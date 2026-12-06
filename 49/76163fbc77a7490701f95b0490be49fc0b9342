@@ -1,0 +1,117 @@
+native/glass/glass.m
+  s_52486121df7958::t_16fe2174c0fd16 1-57
+apps/desktop/src/os/features.ts
+  s_52486121df7958::t_16fe2174c0fd16 22,33
+packages/browser/src/ui/browser-view.tsx
+  s_52486121df7958::t_16fe2174c0fd16 444
+apps/web/src/main/onboarding/setup.tsx
+  s_52486121df7958::t_16fe2174c0fd16 140
+packages/browser/src/ui/permission-prompt.tsx
+  s_52486121df7958::t_16fe2174c0fd16 53
+packages/ui/src/components/tooltip.tsx
+  s_52486121df7958::t_16fe2174c0fd16 54
+packages/ui/src/styles/globals.css
+  s_52486121df7958::t_16fe2174c0fd16 278-281,283-292,295-315,326-327,334-336,346-347
+apps/web/src/main/mail/app-sidebar.tsx
+  s_52486121df7958::t_16fe2174c0fd16 511-512,515,517
+scripts/dev-runner.ts
+  s_52486121df7958::t_16fe2174c0fd16 11,106-123,301
+apps/web/src/main/agent/chat-workspace.tsx
+  s_52486121df7958::t_16fe2174c0fd16 367
+apps/desktop/src/windows/main-window.ts
+  s_52486121df7958::t_16fe2174c0fd16 121,133-134
+apps/web/src/main/settings/appearance-pane.tsx
+  s_52486121df7958::t_16fe2174c0fd16 61,766,772-776
+apps/desktop/src/os/mac/index.ts
+  s_52486121df7958::t_16fe2174c0fd16 1,5,21-23,28
+apps/web/src/main/agent/agent-corner.tsx
+  s_52486121df7958::t_16fe2174c0fd16 82-83,115-116,163
+scripts/build-desktop-artifact.ts
+  s_52486121df7958::t_16fe2174c0fd16 9,256,470-475,515-518
+apps/web/src/main/usage-card.tsx
+  s_52486121df7958::t_16fe2174c0fd16 17
+apps/web/src/main/agent/chat-attachments.tsx
+  s_52486121df7958::t_16fe2174c0fd16 101,184
+apps/web/src/main/mail/conversation-summary.tsx
+  s_52486121df7958::t_16fe2174c0fd16 63
+apps/web/src/main/index.tsx
+  s_52486121df7958::t_16fe2174c0fd16 26-29
+apps/web/src/main/mail/command-palette.tsx
+  s_52486121df7958::t_16fe2174c0fd16 650-652
+apps/web/src/main/onboarding/tour.tsx
+  s_52486121df7958::t_16fe2174c0fd16 220
+docs/development.md
+  s_52486121df7958::t_16fe2174c0fd16 27,35
+apps/web/src/main/settings/settings-search.ts
+  s_52486121df7958::t_16fe2174c0fd16 285
+apps/web/src/main/agent/agent-sidebar.tsx
+  s_52486121df7958::t_16fe2174c0fd16 851
+apps/web/src/main/home-view.tsx
+  s_52486121df7958::t_16fe2174c0fd16 1840,1911-1913,1930,1934-1937
+apps/web/src/main/agent/chat-cite.tsx
+  s_52486121df7958::t_16fe2174c0fd16 77
+apps/web/src/main/updates.tsx
+  s_52486121df7958::t_16fe2174c0fd16 173
+extensions/otter-drive/ui/share.tsx
+  s_52486121df7958::t_16fe2174c0fd16 702
+apps/web/src/main/history-swipe.tsx
+  s_52486121df7958::t_16fe2174c0fd16 246
+package.json
+  s_52486121df7958::t_16fe2174c0fd16 22
+packages/contracts/src/index.ts
+  s_52486121df7958::t_16fe2174c0fd16 70-74
+apps/desktop/src/os/types.ts
+  s_52486121df7958::t_16fe2174c0fd16 30-31
+apps/web/src/main/agent/chat-view.tsx
+  s_52486121df7958::t_16fe2174c0fd16 327
+packages/ui/src/components/toast.tsx
+  s_52486121df7958::t_16fe2174c0fd16 208
+packages/ui/src/styles/tokens.css
+  s_52486121df7958::t_16fe2174c0fd16 13-17,109-111,153-158,226,229-230
+.github/workflows/ci.yml
+  s_52486121df7958::t_16fe2174c0fd16 94
+apps/web/src/main/mail/message-reader.tsx
+  s_52486121df7958::t_16fe2174c0fd16 1137
+apps/web/src/main/agent/agent-browser-overlay.tsx
+  s_52486121df7958::t_16fe2174c0fd16 96
+apps/web/src/web/bridge.ts
+  s_52486121df7958::t_16fe2174c0fd16 339
+scripts/build-addon.ts
+  s_52486121df7958::t_16fe2174c0fd16 1-70
+apps/web/src/main/calendar/team-picker.tsx
+  s_52486121df7958::t_16fe2174c0fd16 70
+apps/web/src/main/mail/composer-kit.tsx
+  s_52486121df7958::t_16fe2174c0fd16 18
+packages/mobile/src/bridge.ts
+  s_52486121df7958::t_16fe2174c0fd16 45
+apps/web/src/main/mail/sidebar-peek.tsx
+  s_52486121df7958::t_16fe2174c0fd16 51
+apps/web/src/main/mail/message-list.tsx
+  s_52486121df7958::t_16fe2174c0fd16 790
+apps/desktop/src/os/mac/glass.ts
+  s_52486121df7958::t_16fe2174c0fd16 1-35
+apps/web/src/main/agent/chat-window.tsx
+  s_52486121df7958::t_16fe2174c0fd16 271,295
+apps/desktop/src/os/linux/index.ts
+  s_52486121df7958::t_16fe2174c0fd16 27
+apps/web/src/main/browser/tab-switcher.tsx
+  s_52486121df7958::t_16fe2174c0fd16 53
+apps/web/src/main/calendar/event-panel.tsx
+  s_52486121df7958::t_16fe2174c0fd16 156
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4976163fbc77a7490701f95b0490be49fc0b9342",
+  "prompts": {},
+  "sessions": {
+    "s_52486121df7958": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fa641b8e-d299-4be5-a693-dadfde5ec657",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
