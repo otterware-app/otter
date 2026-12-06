@@ -1,0 +1,61 @@
+.gitignore
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 10-13,24,26,28-29
+scripts/dev-data.ts
+  s_7366968cdb1eab::t_61f4e5f39c61cd 144-145,165-167
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 10,45,136,155
+scripts/build-desktop-artifact.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 37,39,460,466
+scripts/export-brand-icons.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 9-10,159-162,170,172,178,187,195-197,234-235
+  s_7366968cdb1eab::t_61f4e5f39c61cd 166-169
+scripts/ios-runtime.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 15,18
+scripts/update-release-package-versions.ts
+  s_7366968cdb1eab::t_61f4e5f39c61cd 9-12
+scripts/installed-app.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 10,12,27,76
+scripts/resolve-release-version.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 49,54,59
+scripts/agents-server.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 11
+scripts/dev-runner.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 10,34,37,125,134,206,208,210,234,243,249,303,390
+t3.json
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 7
+scripts/port-offset.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 5
+scripts/bench-mobile-mail.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 27
+scripts/bench-desktop.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 23
+scripts/release-ios.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 6,11,22
+scripts/imap-server.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 8
+scripts/demo-login.ts
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "dd739145ec74cf215f0c710176dfdca315425a1f",
+  "prompts": {},
+  "sessions": {
+    "s_6e70ec5c600085": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a37e0c03-95b4-4c76-91b6-e4d886bfd564",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    },
+    "s_7366968cdb1eab": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "46c9e8e0-672e-4993-b8ab-08ee3ca1e862",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
