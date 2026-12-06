@@ -1,0 +1,86 @@
+apps/otter-drive-cli/README.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 1-26
+apps/otter-drive-server/README.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 1-344
+docs/expo-migration.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 12,83,148,165,185,276,420,448,514
+docs/development.md
+  s_7366968cdb1eab::t_61f4e5f39c61cd 20,23
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 42-43,66,89,99,129,164,171,175,180,186,191,212,326,332-333,350,387
+AGENTS.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 26,44,65,77,79-80,117-118,127,163,175,177,182,190,204,210,220,222-223,247,278,308-309,315,361
+  s_6e70ec5c600085::t_2b78142c3dfd98 295
+README.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 53-54,102
+.agents/skills/test-otter/SKILL.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 3,29,35
+skills/otterdrive/agents/openai.yaml
+  s_7366968cdb1eab::t_61f4e5f39c61cd 2-4
+docs/release.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 35,38,40,158,219-220,262-263
+  s_6e70ec5c600085::t_4fad8edc7f86d9 36
+  s_7366968cdb1eab::t_ff418cd478c5f3 265-267
+apps/otter-agents-mobile/README.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 1-191
+THIRD_PARTY_NOTICES.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 16-17,21,23-25,27,32-33,67
+docs/domain-migration.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 32
+docs/integrations/todoist.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 20-23,27-28,33,41
+apps/otter-mail-mobile/README.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 1-119
+design/README.md
+  s_7366968cdb1eab::t_61f4e5f39c61cd 46-56,58,65
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 57,59-64,66-78
+docs/runbook.md
+  s_6e70ec5c600085::t_2b78142c3dfd98 27
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 4-5,42,92,134,154-155,176,187
+  s_7366968cdb1eab::t_61f4e5f39c61cd 25-26,28-29
+docs/analytics.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 100
+docs/shared-identity.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 3,83-84
+.agents/skills/pr/SKILL.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 23
+docs/outlook.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 24,28,36,39,152
+apps/otter-accounts-server/README.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 1-169
+docs/features.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 4-5,407,650,796
+docs/integrations/otter-drive.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 66,73,75,77
+docs/imap.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 10,124,169
+apps/otter-server/README.md
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 1-380
+docs/error-reports.md
+  s_7366968cdb1eab::t_61f4e5f39c61cd 60-61,67
+  s_6e70ec5c600085::t_1ba1ee56fc9f54 62-66,69,89-90,109
+  s_6e70ec5c600085::t_4c4cde70503b0d 68
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6349ce3c851c66bbf914622f487785c39fbda531",
+  "prompts": {},
+  "sessions": {
+    "s_6e70ec5c600085": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a37e0c03-95b4-4c76-91b6-e4d886bfd564",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    },
+    "s_7366968cdb1eab": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "46c9e8e0-672e-4993-b8ab-08ee3ca1e862",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
