@@ -1,0 +1,19 @@
+apps/otter-web/src/main/mail/rich-text.tsx
+  s_9da1bd142fdd3b::t_4f7684406d792f 196,202-204,383,429
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "364545eb920ad0e8f432a4253a2d0953020fa45e",
+  "prompts": {},
+  "sessions": {
+    "s_9da1bd142fdd3b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "343d2f8c-5708-493e-a1a0-e7f8ce7e2cfd",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
