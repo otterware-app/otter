@@ -1,0 +1,169 @@
+apps/otter-accounts-server/package.json
+  s_6e70ec5c600085::t_5013b3d405f89f 2
+apps/otter-agents-mobile/package.json
+  s_6e70ec5c600085::t_b0b4e0f92cd7ce 2
+apps/otter-agents-mobile/src/agents/otter-mark.tsx
+  s_6e70ec5c600085::t_0b6b9bf68c5c4e 5
+apps/otter-agents-mobile/src/agents/registry.ts
+  s_6e70ec5c600085::t_bcdb1757f504d7 9
+apps/otter-desktop/package.json
+  s_6e70ec5c600085::t_9c49417f16986c 2
+apps/otter-desktop/scripts/dev-home.mjs
+  s_6e70ec5c600085::t_e10e5cb1e69bdf 47,55
+apps/otter-desktop/scripts/electron-launcher.mjs
+  s_6e70ec5c600085::t_d0dbb6496a4ddc 122
+apps/otter-desktop/scripts/start-electron.mjs
+  s_6e70ec5c600085::t_6187c61e9db93c 11
+apps/otter-desktop/src/windows/window-paths.ts
+  s_6e70ec5c600085::t_fc8c323242acbc 18
+apps/otter-desktop/tsconfig.json
+  s_6e70ec5c600085::t_d83ed3209c4720 7
+apps/otter-desktop/vite.config.ts
+  s_6e70ec5c600085::t_80ead2de5b6d2d 27
+apps/otter-drive-cli/package.json
+  s_6e70ec5c600085::t_f97e5d9490f191 12
+apps/otter-drive-server/package.json
+  s_6e70ec5c600085::t_5bcfaae1467a88 2
+apps/otter-mail-mobile/package.json
+  s_6e70ec5c600085::t_493c179b24b237 2
+apps/otter-server/package.json
+  s_6e70ec5c600085::t_46a882d85b3455 2
+apps/otter-server/src/worker.ts
+  s_6e70ec5c600085::t_c0cec5a54757ee 101
+apps/otter-web-server/package.json
+  s_6e70ec5c600085::t_d5b2cdd6edb5cf 2
+apps/otter-web-server/scripts/build.ts
+  s_6e70ec5c600085::t_4426b263c53b4d 6,9-10,28,32
+apps/otter-web-server/tsconfig.json
+  s_6e70ec5c600085::t_2132d20d57f932 2
+apps/otter-web/package.json
+  s_6e70ec5c600085::t_b8b09a734ce66a 2
+apps/otter-web/tsconfig.json
+  s_6e70ec5c600085::t_77b75b8f57c523 9
+apps/otter-web/vite.config.ts
+  s_6e70ec5c600085::t_793608c8f5b63f 63,89
+apps/website/scripts/changelog.ts
+  s_6e70ec5c600085::t_09404dae801d8a 3,18-21
+extensions/calendar-invites/ui/api.ts
+  s_6e70ec5c600085::t_8ccba60f0d6f35 2
+extensions/calendar-invites/ui/index.tsx
+  s_6e70ec5c600085::t_bd5b88a383104d 1
+extensions/calendar-invites/ui/invite-card.tsx
+  s_6e70ec5c600085::t_82a84c1aba2e4b 6
+extensions/claude/desktop/claude.ts
+  s_6e70ec5c600085::t_6ab70dfdd06ecc 33
+extensions/claude/desktop/transcript.test.ts
+  s_6e70ec5c600085::t_ab27cbfff11c98 13
+extensions/claude/ui/index.tsx
+  s_6e70ec5c600085::t_9b541f19ef2d01 6
+extensions/codex/desktop/codex-app-server.ts
+  s_6e70ec5c600085::t_d76d1c164d2096 11
+extensions/codex/desktop/codex.ts
+  s_6e70ec5c600085::t_9c2199a4808192 17
+extensions/codex/desktop/transcript.test.ts
+  s_6e70ec5c600085::t_3a490ae92ae638 13
+extensions/codex/ui/index.tsx
+  s_6e70ec5c600085::t_742f537d9e1384 6
+extensions/hermes/ui/deliveries.tsx
+  s_6e70ec5c600085::t_b3c866219a2f1c 1
+extensions/hermes/ui/index.tsx
+  s_6e70ec5c600085::t_125ab419fc3fdc 1
+extensions/hermes/ui/settings.tsx
+  s_6e70ec5c600085::t_d3b2fc804ef9fa 8
+extensions/openclaw/ui/deliveries.tsx
+  s_6e70ec5c600085::t_3fd519e7d01db5 1
+extensions/openclaw/ui/index.tsx
+  s_6e70ec5c600085::t_3bf32b5a6c73b4 1
+extensions/openclaw/ui/models.tsx
+  s_6e70ec5c600085::t_594def5cd99336 1
+extensions/openclaw/ui/settings.tsx
+  s_6e70ec5c600085::t_6d0e13df1818a7 7
+extensions/otter-drive/ui/actions.tsx
+  s_6e70ec5c600085::t_45f4518d5700df 1
+extensions/otter-drive/ui/dialogs.tsx
+  s_6e70ec5c600085::t_ac9df6129e81e7 1
+extensions/otter-drive/ui/document.tsx
+  s_6e70ec5c600085::t_46ea14ffec9467 1
+extensions/otter-drive/ui/editor.tsx
+  s_6e70ec5c600085::t_6fd928a122ab76 1
+extensions/otter-drive/ui/glyph.tsx
+  s_6e70ec5c600085::t_e2443560ec1b99 1
+extensions/otter-drive/ui/index.tsx
+  s_6e70ec5c600085::t_54a7f787c01d80 1
+extensions/otter-drive/ui/search.ts
+  s_6e70ec5c600085::t_1cc23ba7371001 1
+extensions/otter-drive/ui/settings.tsx
+  s_6e70ec5c600085::t_3cd1923ae87fc0 1
+extensions/otter-drive/ui/workspace.tsx
+  s_6e70ec5c600085::t_7a1d62e33746c4 1
+extensions/sign-in-codes/ui/index.tsx
+  s_6e70ec5c600085::t_b62f80343bae85 2-6
+extensions/todoist/ui/api.ts
+  s_6e70ec5c600085::t_078e8afeb4d779 2
+extensions/todoist/ui/index.tsx
+  s_6e70ec5c600085::t_ec4cf975e26c20 1
+extensions/todoist/ui/settings.tsx
+  s_6e70ec5c600085::t_cd98f5b04eaf2a 1
+extensions/translation/ui/api.ts
+  s_6e70ec5c600085::t_b047e95a183d3f 2
+extensions/translation/ui/index.tsx
+  s_6e70ec5c600085::t_4e92f2cbbccea8 8
+extensions/translation/ui/translate-banner.tsx
+  s_6e70ec5c600085::t_280ba71a129e09 1
+extensions/translation/ui/translation-section.tsx
+  s_6e70ec5c600085::t_dec3b00f8db888 1
+extensions/translation/ui/translation.ts
+  s_6e70ec5c600085::t_2facfc6df9529b 1-2
+extensions/varys/ui/deliveries.tsx
+  s_6e70ec5c600085::t_ab69c3da6bf0f1 1
+extensions/varys/ui/index.tsx
+  s_6e70ec5c600085::t_cceb3bebf7fd41 1
+extensions/varys/ui/settings.tsx
+  s_6e70ec5c600085::t_76f5e4b3d046fe 1-5
+package.json
+  s_6e70ec5c600085::t_72fce852b14224 17-18,24-27,29-30,38
+packages/client/src/agents/chat-context.ts
+  s_6e70ec5c600085::t_3a2d3ed022a022 228
+packages/core/src/services/agent/tools/index.ts
+  s_6e70ec5c600085::t_c53c3cb2052a5c 5
+packages/core/src/services/otter-account-signed-out.test.ts
+  s_6e70ec5c600085::t_89a69a9d947a4c 31
+packages/core/src/services/test/agent-sync.test.ts
+  s_6e70ec5c600085::t_5a742ed52c8ac7 11
+packages/mobile/ios/AgentPicture.swift
+  s_6e70ec5c600085::t_abcb5c0813eba4 6
+packages/mobile/ios/BrowserPage.swift
+  s_6e70ec5c600085::t_f476e3df0dabd4 230
+packages/shared/src/demo-mailboxes.ts
+  s_6e70ec5c600085::t_3a1121e4a55bb3 1183
+packages/shared/src/error-reports.test.ts
+  s_6e70ec5c600085::t_eefea0bd9bbc73 52-53
+packages/shared/src/google-jwt.test.ts
+  s_6e70ec5c600085::t_50cf6a8922f2f8 1-8
+packages/shared/src/theme-display.ts
+  s_6e70ec5c600085::t_6a70883ee419a3 2
+packages/ui/src/styles/globals.css
+  s_6e70ec5c600085::t_5954e9a4d9ab9b 23
+packages/ui/src/styles/tokens.css
+  s_6e70ec5c600085::t_231bf1cd345c4f 3
+pnpm-lock.yaml
+  s_6e70ec5c600085::t_1f81b376af0a81 109-155,321,391-428,567,697-752,840,922,942-960,16059,16061,16848,16853,17802,17812-17813,17824-17825,17836-17837,19005,19508,23046
+vite.config.ts
+  s_6e70ec5c600085::t_45ff000f81e6de 25,40,88-91,94,128-129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f14ce51070031edb8d530be92b85d4556a8613f3",
+  "prompts": {},
+  "sessions": {
+    "s_6e70ec5c600085": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a37e0c03-95b4-4c76-91b6-e4d886bfd564",
+        "model": "unknown"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
