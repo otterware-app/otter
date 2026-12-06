@@ -1,0 +1,25 @@
+packages/ui-native/src/components/badge.tsx
+  s_300817b183b5ad::t_7a8f9128c6768d 17-18
+apps/agents-mobile/src/frame/bottom-bar.tsx
+  s_300817b183b5ad::t_7a8f9128c6768d 26-27,37,43-44
+  s_300817b183b5ad::t_5fc79ddcdaaf0e 30
+packages/ui-native/src/components/floating-bar.tsx
+  s_300817b183b5ad::t_adb842c91b0846 229-230
+  s_300817b183b5ad::t_7a8f9128c6768d 33-34,191,194,231-233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "04bbfbfefd3b2bdcd8a1ee13625072fe9a1deb6e",
+  "prompts": {},
+  "sessions": {
+    "s_300817b183b5ad": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ae18b16d-c507-4021-b831-54f72f5a6232",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
