@@ -1,0 +1,21 @@
+apps/otter-mail-mobile/fingerprint.config.cjs
+  s_6e70ec5c600085::t_ec0dda8ea84d00 6-8,24-31
+apps/otter-agents-mobile/fingerprint.config.cjs
+  s_6e70ec5c600085::t_ec0dda8ea84d00 10-12,39-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "50051cf92de64f5add329ffde6b7fb19e7f739e7",
+  "prompts": {},
+  "sessions": {
+    "s_6e70ec5c600085": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a37e0c03-95b4-4c76-91b6-e4d886bfd564",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
