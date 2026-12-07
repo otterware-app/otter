@@ -1,4 +1,4 @@
-import type { Account, Category, EntryFilter, Workspace } from "./api.ts";
+import type { Account, Category, EntryFilter, Tab, Workspace } from "./api.ts";
 
 /** Where the workspace is: `/accounting/<location>`, a workspace, one of its accounts or its forecast. */
 export const HOME = "home";
@@ -40,6 +40,8 @@ export type Filters = {
   direction: "in" | "out" | null;
   /** Only entries with no proof, and nothing said about it. */
   unproven: boolean;
+  /** A tab's id: the entries on it. A place, as an account is, not one of the bar's filters. */
+  tab: string | null;
   sort: NonNullable<EntryFilter["sort"]>;
 };
 
@@ -49,6 +51,7 @@ export const NO_FILTERS: Filters = {
   category: null,
   direction: null,
   unproven: false,
+  tab: null,
   sort: "newest",
 };
 
@@ -87,6 +90,7 @@ export function entryFilter(account: string | null, f: Filters, now = new Date()
     ...(f.category ? { category: f.category } : {}),
     ...(f.direction ? { direction: f.direction } : {}),
     ...(f.unproven ? { proof: "none" as const } : {}),
+    ...(f.tab ? { tab: f.tab } : {}),
     ...(f.q.trim() ? { q: f.q.trim() } : {}),
     sort: f.sort,
   };
@@ -108,6 +112,32 @@ export function categoryLabel(categories: readonly Category[], id: string | null
   if (!found) return null;
   const parent = categories.find((c) => c.id === found.parentId);
   return parent ? `${parent.name}: ${found.name}` : found.name;
+}
+
+export const TAB_KINDS: Record<Tab["kind"], { label: string; hint: string }> = {
+  reimbursement: {
+    label: "Reimbursements",
+    hint: "An employer or client who pays back what you paid for them.",
+  },
+  owner: {
+    label: "Owner",
+    hint: "What the company and its owner owe each other: what they put in, what they take out.",
+  },
+  loan: { label: "Loan", hint: "Money lent or borrowed, and its repayments." },
+  other: { label: "Someone", hint: "A friend, a flatmate: anyone you settle up with." },
+};
+
+/** A tab's balance in words: who owes whom. */
+export function owedText(tab: Tab, money: (minor: number, currency: string) => string): string {
+  const open = tab.balances.filter((b) => b.balanceMinor !== 0);
+  if (!open.length) return tab.entryCount ? "Settled" : "Nothing on it yet";
+  return open
+    .map((b) =>
+      b.balanceMinor > 0
+        ? `Owes you ${money(b.balanceMinor, b.currency)}`
+        : `You owe ${money(-b.balanceMinor, b.currency)}`,
+    )
+    .join(" · ");
 }
 
 export const ACCOUNT_KINDS: Record<Account["kind"], string> = {

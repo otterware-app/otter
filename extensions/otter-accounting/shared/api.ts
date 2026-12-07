@@ -35,6 +35,9 @@ import type {
   Rule,
   RuleMatch,
   SetBankApplication,
+  CreateTab,
+  Tab,
+  UpdateTab,
   RulePreview,
   TransferSuggestion,
   UpdateAccount,
@@ -69,6 +72,7 @@ export type {
   Recurring,
   Rule,
   RulePreview,
+  Tab,
   TransferSuggestion,
   Workspace,
 };
@@ -195,6 +199,13 @@ export const accountingApi = {
     call("syncFeeds", { workspace, id }),
   disconnectBank: (workspace: string, id: string): Promise<Feed[]> =>
     call("disconnectBank", { workspace, id }),
+
+  /** Money owed between the workspace and someone, each with what its entries add up to. */
+  tabs: (workspace: string): Promise<Tab[]> => call("tabs", { workspace }),
+  createTab: (workspace: string, input: CreateTab): Promise<ApiChanged<Tab>> =>
+    call("createTab", { workspace, input }),
+  updateTab: (workspace: string, id: string, patch: UpdateTab): Promise<ApiChanged<Tab>> =>
+    call("updateTab", { workspace, id, patch }),
 
   /** What recurs in the ledger, and where it takes each account over the next two months. */
   forecast: (workspace: string): Promise<Forecast> => call("forecast", { workspace }),

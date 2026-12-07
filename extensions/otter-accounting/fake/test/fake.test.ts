@@ -229,6 +229,32 @@ describe("the made-up Otter Accounting", () => {
     await accounting.setRecurring(PERSONAL, salary.id, false);
   });
 
+  it("keeps what is owed, and takes an entry on and off a tab", async () => {
+    const [acme] = await accounting.tabs(PERSONAL);
+    expect(acme).toMatchObject({
+      name: "Acme",
+      kind: "reimbursement",
+      balances: [{ currency: "EUR", balanceMinor: 396_60 }],
+      entryCount: 4,
+    });
+    const [holding] = await accounting.tabs("ws-holding");
+    expect(holding!.balances[0]!.balanceMinor).toBeGreaterThan(0);
+
+    const [ticket] = (await accounting.entries(PERSONAL, { q: "sncb", limit: 1 })).data;
+    await accounting.annotate(PERSONAL, [ticket!.id], { tabId: acme!.id });
+    expect((await accounting.tabs(PERSONAL))[0]!.balances[0]!.balanceMinor).toBe(
+      396_60 - ticket!.amountMinor,
+    );
+    expect(
+      (await accounting.entries(PERSONAL, { tab: acme!.id, limit: 50 })).data.map((e) => e.id),
+    ).toContain(ticket!.id);
+    await accounting.annotate(PERSONAL, [ticket!.id], { tabId: null });
+    const friend = await accounting.createTab(PERSONAL, { name: "Sam", kind: "other" });
+    expect(
+      (await accounting.updateTab(PERSONAL, friend.data.id, { archived: true })).data,
+    ).toMatchObject({ name: "Sam", archived: true });
+  });
+
   it("saves an export where the user chooses", async () => {
     expect(await accounting.exportFile("ws-holding", { format: "csv" })).toBe(true);
     expect(saved[0]!.name).toBe("holding.csv");

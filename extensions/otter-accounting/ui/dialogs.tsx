@@ -33,9 +33,17 @@ import {
   type Feed,
   type Proof,
   type ProofSays,
+  type Tab,
   type Workspace,
 } from "../shared/api";
-import { ACCOUNT_KINDS, categoryLabel, categoryTree, shortDay, today } from "../shared/filters";
+import {
+  ACCOUNT_KINDS,
+  TAB_KINDS,
+  categoryLabel,
+  categoryTree,
+  shortDay,
+  today,
+} from "../shared/filters";
 import {
   errorText,
   useCategories,
@@ -83,6 +91,7 @@ export function OtterAccountingDialogs() {
   if (!dialog) return null;
   if (dialog.type === "entry") return <EntryDialog {...dialog} />;
   if (dialog.type === "account") return <AccountDialog {...dialog} />;
+  if (dialog.type === "tab") return <TabDialog {...dialog} />;
   if (dialog.type === "import") return <ImportDialog {...dialog} />;
   if (dialog.type === "categories") return <CategoriesDialog {...dialog} />;
   if (dialog.type === "history") return <HistoryDialog {...dialog} />;
@@ -386,6 +395,87 @@ function AccountDialog({ workspace, account }: { workspace: Workspace; account?:
             className="tabular-nums"
             onChange={(e) => setOpening(e.target.value)}
           />
+        </Field>
+      </div>
+    </Dialog>
+  );
+}
+
+/** Someone the workspace settles up with: who, and what kind of owing it is. */
+function TabDialog({ workspace, tab, entry }: { workspace: Workspace; tab?: Tab; entry?: Entry }) {
+  const change = useChange(workspace.id);
+  const [name, setName] = useState(tab?.name ?? "");
+  const [kind, setKind] = useState<Tab["kind"]>(
+    tab?.kind ?? (workspace.kind === "holding" ? "owner" : "reimbursement"),
+  );
+  const [pending, setPending] = useState(false);
+  const save = async () => {
+    setPending(true);
+    const fields = { name: name.trim(), kind };
+    const done = tab
+      ? await change(() => accountingApi.updateTab(workspace.id, tab.id, fields), "Saved")
+      : await change(async () => {
+          const made = await accountingApi.createTab(workspace.id, fields);
+          return entry
+            ? accountingApi.annotate(workspace.id, [entry.id], { tabId: made.data.id })
+            : made;
+        }, `Added ${fields.name}`);
+    setPending(false);
+    if (done) close();
+  };
+  return (
+    <Dialog
+      open
+      title={tab ? "Edit" : "Money owed"}
+      description={
+        tab
+          ? undefined
+          : "Someone you settle up with. Put entries on them, and Otter keeps what is owed, whichever way."
+      }
+      onOpenChange={(open) => !open && !pending && close()}
+      confirmLabel={tab ? "Save" : "Add"}
+      confirmDisabled={!name.trim() || pending}
+      onConfirm={save}
+      destructiveAction={
+        tab
+          ? {
+              label: tab.archived ? "Restore" : "Archive",
+              onClick: () =>
+                void change(
+                  () => accountingApi.updateTab(workspace.id, tab.id, { archived: !tab.archived }),
+                  tab.archived ? `Restored ${tab.name}` : `Archived ${tab.name}`,
+                ).then((done) => done && close()),
+            }
+          : undefined
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <Field label="Who">
+          <Input
+            autoFocus
+            value={name}
+            maxLength={120}
+            placeholder={kind === "owner" ? "Robin's current account" : "Acme"}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </Field>
+        <Field label="What for" description={TAB_KINDS[kind].hint}>
+          <Select
+            value={kind}
+            items={Object.entries(TAB_KINDS).map(([value, { label }]) => ({ value, label }))}
+            onValueChange={(value) => value && setKind(value as Tab["kind"])}
+          >
+            <SelectTrigger aria-label="What for">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Object.entries(TAB_KINDS).map(([value, { label }]) => (
+                <SelectItem key={value} value={value}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </Field>
       </div>
     </Dialog>

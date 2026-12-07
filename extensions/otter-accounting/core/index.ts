@@ -132,6 +132,9 @@ export default {
     slow("describeProof", (p) => accounting.describeProof(workspace(p), ref(p?.id), p?.says));
     slow("proofMatches", (p) => accounting.proofMatches(workspace(p)));
     slow("matchProofs", (p) => accounting.matchProofs(workspace(p), p?.pairs));
+    slow("tabs", (p) => accounting.tabs(workspace(p)));
+    slow("createTab", (p) => accounting.createTab(workspace(p), p?.input));
+    slow("updateTab", (p) => accounting.updateTab(workspace(p), ref(p?.id), p?.patch));
     slow("forecast", (p) => accounting.forecast(workspace(p)));
     slow("setRecurring", (p) => accounting.setRecurring(workspace(p), ref(p?.id), p?.off === true));
     slow("bankApplication", () => accounting.bankApplication());

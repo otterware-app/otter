@@ -105,6 +105,33 @@ export const updateCategorySchema = z
   .partial();
 export type UpdateCategory = z.infer<typeof updateCategorySchema>;
 
+/**
+ * Money owed between the workspace and someone: an employer who pays expenses back, the owner
+ * of a holding (contributions and what they take out), a loan. Entries are put on it, and its
+ * balance is what they add up to: positive, they owe the workspace; negative, it owes them.
+ */
+export const tabKindSchema = z.enum(["reimbursement", "owner", "loan", "other"]);
+export type TabKind = z.infer<typeof tabKindSchema>;
+
+export const tabSchema = z.object({
+  id: idSchema,
+  name: z.string(),
+  kind: tabKindSchema,
+  archived: z.boolean(),
+  balances: z.array(z.object({ currency: currencySchema, balanceMinor: minorSchema })),
+  entryCount: z.number().int().nonnegative(),
+  lastOn: daySchema.nullable(),
+});
+export type Tab = z.infer<typeof tabSchema>;
+
+export const createTabSchema = z.object({ name: nameSchema, kind: tabKindSchema });
+export type CreateTab = z.input<typeof createTabSchema>;
+
+export const updateTabSchema = z
+  .object({ name: nameSchema, kind: tabKindSchema, archived: z.boolean() })
+  .partial();
+export type UpdateTab = z.infer<typeof updateTabSchema>;
+
 /** A part of one line: the parts add up to the line's amount. */
 export const splitSchema = z.object({
   categoryId: idSchema.nullable(),
@@ -157,6 +184,8 @@ export const entrySchema = z.object({
   proofIds: z.array(idSchema),
   /** Said of an entry with no proof: it is still owed one, or needs none. */
   proofMark: proofMarkSchema.nullable(),
+  /** The tab it is on: money owed, which is then no spending or income to categorize. */
+  tabId: idSchema.nullable(),
 });
 export type Entry = z.infer<typeof entrySchema>;
 
@@ -270,7 +299,17 @@ export const changeSchema = z.object({
   batch: z.string(),
   at: z.string().datetime(),
   actor: actorSchema,
-  kind: z.enum(["layer", "line", "import", "account", "category", "rule", "proof", "recurring"]),
+  kind: z.enum([
+    "layer",
+    "line",
+    "import",
+    "account",
+    "category",
+    "rule",
+    "proof",
+    "recurring",
+    "tab",
+  ]),
   target: z.string(),
   before: z.unknown().nullable(),
   after: z.unknown().nullable(),
@@ -312,6 +351,8 @@ export const entryFilterSchema = z.object({
   category: z.string().max(64).optional(),
   source: entrySourceSchema.optional(),
   tag: z.string().max(60).optional(),
+  /** On this tab. */
+  tab: idSchema.optional(),
   transfers: z.enum(["only", "hide"]).optional(),
   /** `attached`: has proof. `missing`: marked as owed one. `none`: has none and nothing said. */
   proof: z.enum(["attached", "missing", "none"]).optional(),
@@ -488,6 +529,7 @@ export const layerPatchSchema = z
     tags: z.array(z.string().trim().min(1).max(60)).max(30),
     proofIds: z.array(idSchema).max(50),
     proofMark: proofMarkSchema.nullable(),
+    tabId: idSchema.nullable(),
   })
   .partial();
 export type LayerPatch = z.input<typeof layerPatchSchema>;
@@ -640,6 +682,7 @@ export const workspaceExportSchema = z.object({
   workspace: workspaceSchema.pick({ name: true, kind: true, currency: true }),
   accounts: z.array(accountSchema),
   categories: z.array(categorySchema),
+  tabs: z.array(tabSchema),
   entries: z.array(entryDetailSchema.omit({ history: true })),
   changes: z.array(changeSchema),
 });

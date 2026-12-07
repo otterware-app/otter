@@ -180,6 +180,19 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     // Series the ledger found recurring that the user said aren't to be expected.
     `CREATE TABLE ledger_recurring_off (id TEXT PRIMARY KEY, name TEXT NOT NULL)`,
   ],
+  [
+    // Money owed between the workspace and someone, and the entries put on it.
+    `CREATE TABLE ledger_tabs (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      archived INTEGER NOT NULL DEFAULT 0,
+      removed INTEGER NOT NULL DEFAULT 0,
+      position INTEGER NOT NULL
+    )`,
+    `ALTER TABLE ledger_layer ADD COLUMN tab_id TEXT`,
+    `CREATE INDEX ledger_layer_by_tab ON ledger_layer (tab_id) WHERE tab_id IS NOT NULL`,
+  ],
 ];
 
 /**

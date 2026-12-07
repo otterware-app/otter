@@ -41,7 +41,7 @@ import {
 
 const FILE = "demo-accounting.json";
 /** Seeds again when the seed changes. */
-const STATE_VERSION = 4;
+const STATE_VERSION = 5;
 const LATENCY_MS = 30;
 const DAY = 86_400_000;
 const ROBIN = { id: "demo-user", name: "Robin Otter" };
@@ -161,6 +161,19 @@ function importMonthly(ledger: Ledger, accountId: string, bank: string, lines: S
       lines: of.map((line) => importLineSchema.parse(line)),
       key: `seed-${bank}-${month}`,
     });
+}
+
+/** Someone the workspace settles up with, and the entries that are theirs. */
+function onTab(
+  ledger: Ledger,
+  tab: { name: string; kind: "reimbursement" | "owner" | "loan" | "other" },
+  queries: readonly string[],
+): void {
+  const { id } = ledger.createTab(ROBIN, tab).data;
+  const ids = queries.flatMap((q) =>
+    ledger.entries(entryQuerySchema.parse({ q, limit: 500 })).data.map((e) => e.id),
+  );
+  if (ids.length) ledger.annotate(ROBIN, { ids, set: { tabId: id } });
 }
 
 /** Names what a merchant's lines are, as someone would have by now; the last days are left to do. */
@@ -308,6 +321,18 @@ function seedPersonal(ledger: Ledger, now: number): void {
       });
   }
 
+  // A work trip Robin paid for, and the part of it Acme has paid back.
+  mainLines.push(
+    { bookedOn: iso(now - 31 * DAY), amountMinor: -96_40, description: "THALYS PARIS-BRUXELLES" },
+    {
+      bookedOn: iso(now - 19 * DAY),
+      amountMinor: 96_40,
+      description: "ACME NV TRAVEL REFUND",
+      counterparty: "Acme NV",
+    },
+    { bookedOn: iso(now - 12 * DAY), amountMinor: -184_60, description: "THALYS PARIS-BRUXELLES" },
+    { bookedOn: iso(now - 11 * DAY), amountMinor: -212_00, description: "HOTEL IBIS PARIS BERCY" },
+  );
   importMonthly(ledger, main, "n26", mainLines);
   importMonthly(ledger, savings, "belfius-savings", savingsLines);
   importMonthly(ledger, card, "revolut", cardLines);
@@ -367,6 +392,7 @@ function seedPersonal(ledger: Ledger, now: number): void {
       set: { categoryId: categories.find((c) => c.name === category)!.id, merchant },
       applyToPast: false,
     });
+  onTab(ledger, { name: "Acme", kind: "reimbursement" }, ["thalys", "hotel ibis", "travel refund"]);
   // Money moved between Robin's own accounts is paired, but for the last weeks': left to do.
   const settled = iso(now - 16 * DAY);
   ledger.pairTransfers(
@@ -447,6 +473,8 @@ function seedHolding(ledger: Ledger, now: number): void {
       line(7_500_00, "DIVIDEND ACME NV", { counterparty: "Acme NV" });
     if (of === 16 && date.getUTCMonth() % 6 === 1)
       line(10_000_00, "CAPITAL CONTRIBUTION", { counterparty: "Robin Otter" });
+    if (of === 22 && date.getUTCMonth() % 3 === 1)
+      line(-2_000_00, "ADVANCE ROBIN OTTER", { counterparty: "Robin Otter" });
   }
   importMonthly(ledger, kbc, "kbc", lines);
   categorize(ledger, iso(now - 20 * DAY), [
@@ -459,6 +487,7 @@ function seedHolding(ledger: Ledger, now: number): void {
     ["dividend", "Dividends", "Acme"],
     ["capital contribution", "Contributions"],
   ]);
+  onTab(ledger, { name: "Robin's current account", kind: "owner" }, ["advance robin otter"]);
 }
 
 /** A proof's bytes, kept in the app's own files as the server keeps them in its bucket. */

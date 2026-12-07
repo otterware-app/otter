@@ -25,6 +25,7 @@ import type {
   ProofMark,
   ProofMatch,
   ProofSays,
+  Tab,
   Rule,
   RuleMatch,
   RulePreview,
@@ -39,6 +40,7 @@ import type {
   createCategorySchema,
   createEntrySchema,
   createProofSchema,
+  createTabSchema,
   createRuleSchema,
   entryFilterSchema,
   entryQuerySchema,
@@ -46,6 +48,7 @@ import type {
   importRequestSchema,
   updateAccountSchema,
   updateCategorySchema,
+  updateTabSchema,
 } from "@otter/contracts/accounting";
 import type { z } from "zod";
 
@@ -100,7 +103,9 @@ type LayerState = Pick<
   | "ruleId"
   | "proofIds"
   | "proofMark"
+  | "tabId"
 >;
+type TabState = Pick<Tab, "name" | "kind" | "archived">;
 type ProofState = Pick<
   Proof,
   "name" | "contentType" | "size" | "sha256" | "source" | "origin" | "says"
@@ -161,7 +166,7 @@ const SORTS = {
 } as const;
 
 const ENTRY_COLUMNS =
-  "l.seq, l.id, l.account_id, l.booked_on, l.value_on, l.amount_minor, l.currency, l.description, l.counterparty, l.counterparty_account, l.reference, l.source, l.import_id, y.merchant, y.category_id, y.note, y.tags, (SELECT p.id FROM ledger_lines p WHERE p.id = y.paired_with AND p.voided = 0) AS paired_with, (SELECT r.id FROM ledger_rules r WHERE r.id = y.rule_id AND r.removed = 0) AS rule_id, y.proof_mark";
+  "l.seq, l.id, l.account_id, l.booked_on, l.value_on, l.amount_minor, l.currency, l.description, l.counterparty, l.counterparty_account, l.reference, l.source, l.import_id, y.merchant, y.category_id, y.note, y.tags, (SELECT p.id FROM ledger_lines p WHERE p.id = y.paired_with AND p.voided = 0) AS paired_with, (SELECT r.id FROM ledger_rules r WHERE r.id = y.rule_id AND r.removed = 0) AS rule_id, y.proof_mark, (SELECT t.id FROM ledger_tabs t WHERE t.id = y.tab_id AND t.removed = 0) AS tab_id";
 const PROVEN =
   "EXISTS (SELECT 1 FROM ledger_proof_links k JOIN ledger_proofs f ON f.id = k.proof_id AND f.removed = 0 WHERE k.line_id = l.id)";
 const ENTRIES = "ledger_lines l JOIN ledger_layer y ON y.line_id = l.id";
@@ -170,7 +175,9 @@ const NO_SPLITS = "NOT EXISTS (SELECT 1 FROM ledger_splits s WHERE s.line_id = l
 const paired = (layer: string) =>
   `EXISTS (SELECT 1 FROM ledger_lines p WHERE p.id = ${layer}.paired_with AND p.voided = 0)`;
 const PAIRED = paired("y");
-const UNCATEGORIZED = `y.category_id IS NULL AND ${NO_SPLITS} AND NOT ${PAIRED}`;
+const ON_TAB = "EXISTS (SELECT 1 FROM ledger_tabs t WHERE t.id = y.tab_id AND t.removed = 0)";
+// Money owed is no spending or income to name, as a transfer isn't.
+const UNCATEGORIZED = `y.category_id IS NULL AND ${NO_SPLITS} AND NOT ${PAIRED} AND NOT ${ON_TAB}`;
 
 export function openLedger(sql: Sql, options: LedgerOptions = {}) {
   const now = options.now ?? Date.now;
@@ -375,6 +382,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
           ruleId: text(row.rule_id),
           proofIds: proofsOf([id]).get(id) ?? [],
           proofMark: text(row.proof_mark) as ProofMark | null,
+          tabId: text(row.tab_id),
         }
       : null;
   }
@@ -401,7 +409,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
     if (!current) throw conflict("The entry is gone.");
     const next = { ...current, ...patch };
     sql.run(
-      "UPDATE ledger_layer SET merchant = ?, category_id = ?, note = ?, tags = ?, paired_with = ?, rule_id = ?, proof_mark = ? WHERE line_id = ?",
+      "UPDATE ledger_layer SET merchant = ?, category_id = ?, note = ?, tags = ?, paired_with = ?, rule_id = ?, proof_mark = ?, tab_id = ? WHERE line_id = ?",
       next.merchant,
       next.categoryId,
       next.note,
@@ -409,6 +417,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
       next.pairedWith,
       next.ruleId,
       next.proofMark,
+      next.tabId ?? null,
       id,
     );
     if (patch.proofIds) {
@@ -481,6 +490,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
     if (kind === "rule") return ruleState(target);
     if (kind === "proof") return proofState(target);
     if (kind === "recurring") return recurringState(target);
+    if (kind === "tab") return tabState(target);
     const layer = layerState(target) as { [key: string]: unknown } | null;
     return layer && Object.fromEntries((keys ?? Object.keys(layer)).map((k) => [k, layer[k]]));
   }
@@ -494,6 +504,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
     else if (kind === "proof") applyProof(target, state as ProofState | null);
     else if (kind === "recurring")
       applyRecurring(target, state as ReturnType<typeof recurringState>);
+    else if (kind === "tab") applyTab(target, state as TabState | null);
     else applyLayer(target, state as Partial<LayerState>);
   }
 
@@ -682,6 +693,109 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
     );
   }
 
+  function tabState(id: string): TabState | null {
+    const row = sql.all("SELECT * FROM ledger_tabs WHERE id = ? AND removed = 0", id)[0];
+    return row
+      ? { name: String(row.name), kind: row.kind as Tab["kind"], archived: row.archived === 1 }
+      : null;
+  }
+
+  function applyTab(id: string, state: TabState | null): void {
+    if (!state) {
+      if (sql.all("SELECT 1 FROM ledger_layer WHERE tab_id = ? LIMIT 1", id)[0])
+        throw conflict("Entries are on it now.");
+      sql.run("UPDATE ledger_tabs SET removed = 1 WHERE id = ?", id);
+      return;
+    }
+    sql.run(
+      `INSERT INTO ledger_tabs (id, name, kind, archived, position)
+       VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM ledger_tabs))
+       ON CONFLICT (id) DO UPDATE SET name = excluded.name, kind = excluded.kind,
+         archived = excluded.archived, removed = 0`,
+      id,
+      state.name,
+      state.kind,
+      state.archived ? 1 : 0,
+    );
+  }
+
+  /**
+   * Money owed, each with what its entries add up to. Money that left on a tab is owed to the
+   * workspace (an expense to be paid back, a loan given); money that came in is owed by it.
+   */
+  function tabs(): Tab[] {
+    const sums = new Map<string, { currency: string; balanceMinor: number }[]>();
+    const seen = new Map<string, { entries: number; last: string | null }>();
+    for (const row of sql.all(
+      `SELECT y.tab_id AS tab, l.currency, -SUM(l.amount_minor) AS balance, COUNT(*) AS entries, MAX(l.booked_on) AS last
+       FROM ${ENTRIES} WHERE l.voided = 0 AND y.tab_id IS NOT NULL GROUP BY y.tab_id, l.currency`,
+    )) {
+      const id = String(row.tab);
+      sums.set(id, [
+        ...(sums.get(id) ?? []),
+        { currency: String(row.currency), balanceMinor: int(row.balance) },
+      ]);
+      const was = seen.get(id) ?? { entries: 0, last: null };
+      const last = text(row.last);
+      seen.set(id, {
+        entries: was.entries + int(row.entries),
+        last: was.last && last && was.last > last ? was.last : (last ?? was.last),
+      });
+    }
+    return sql
+      .all("SELECT * FROM ledger_tabs WHERE removed = 0 ORDER BY archived, position")
+      .map((row) => ({
+        id: String(row.id),
+        name: String(row.name),
+        kind: row.kind as Tab["kind"],
+        archived: row.archived === 1,
+        balances: sums.get(String(row.id)) ?? [],
+        entryCount: seen.get(String(row.id))?.entries ?? 0,
+        lastOn: seen.get(String(row.id))?.last ?? null,
+      }));
+  }
+
+  const tab = (id: string) => {
+    const found = tabs().find((t) => t.id === id);
+    if (!found) throw notFound("That tab");
+    return found;
+  };
+
+  function createTab(actor: Actor, input: z.infer<typeof createTabSchema>): Changed<Tab> {
+    return change(
+      actor,
+      (t) => `Added ${t.name} to money owed`,
+      (record) => {
+        const id = newId();
+        const state: TabState = { name: input.name, kind: input.kind, archived: false };
+        applyTab(id, state);
+        record("tab", id, null, state);
+        return tab(id);
+      },
+    );
+  }
+
+  function updateTab(
+    actor: Actor,
+    id: string,
+    patch: z.infer<typeof updateTabSchema>,
+  ): Changed<Tab> {
+    const before = tabState(id);
+    if (!before) throw notFound("That tab");
+    const after = { ...before, ...patch };
+    return change(
+      actor,
+      () => `Edited ${after.name} in money owed`,
+      (record) => {
+        if (!same(before, after)) {
+          applyTab(id, after);
+          record("tab", id, before, after);
+        }
+        return tab(id);
+      },
+    );
+  }
+
   /** A new workspace's categories, once. */
   function seed(kind: WorkspaceKind): void {
     if (meta(sql, "seeded")) return;
@@ -721,6 +835,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
       ruleId: text(row.rule_id),
       proofIds: proofs.get(String(row.id)) ?? [],
       proofMark: text(row.proof_mark) as ProofMark | null,
+      tabId: text(row.tab_id),
     }));
   }
 
@@ -754,6 +869,10 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
       );
     }
     if (filter.category === "none") where.push(UNCATEGORIZED);
+    if (filter.tab) {
+      where.push("y.tab_id = ?");
+      params.push(filter.tab);
+    }
     if (filter.transfers) where.push(`${filter.transfers === "hide" ? "NOT " : ""}${PAIRED}`);
     if (filter.proof === "attached") where.push(PROVEN);
     if (filter.proof === "missing") where.push(`y.proof_mark = 'missing' AND NOT ${PROVEN}`);
@@ -1597,6 +1716,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
     if (patch.categoryId) category(patch.categoryId);
     for (const split of patch.splits ?? []) if (split.categoryId) category(split.categoryId);
     if (patch.tags) patch.tags = [...new Set(patch.tags)];
+    if (patch.tabId && !tabState(patch.tabId)) throw notFound("That tab");
     for (const proof of patch.proofIds ?? []) if (!proofState(proof)) throw notFound("The proof");
     // With proof, it is neither owed one nor in no need of one.
     if (patch.proofIds?.length) patch.proofMark = null;
@@ -1611,10 +1731,11 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
     } else if (patch.categoryId !== undefined) patch.splits = [];
     const keys = Object.keys(patch);
     const only = keys.every((k) => k === "categoryId" || k === "splits" || k === "ruleId");
+    const owed = keys.length === 1 && patch.tabId ? tabState(patch.tabId)!.name : null;
     return change(
       actor,
       ({ changed }) =>
-        `${patch.splits?.length ? "Split" : only ? "Categorized" : "Edited"} ${changed === 1 ? "an entry" : `${changed} entries`}`,
+        `${owed ? "Put" : patch.splits?.length ? "Split" : only ? "Categorized" : "Edited"} ${changed === 1 ? "an entry" : `${changed} entries`}${owed ? ` on ${owed}` : ""}`,
       (record) => {
         let changed = 0;
         for (const id of ids) {
@@ -1905,6 +2026,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
       const parent = all.find((c) => c.id === found?.parentId);
       return found ? (parent ? `${parent.name}: ${found.name}` : found.name) : "";
     };
+    const owed = new Map(tabs().map((t) => [t.id, t.name]));
     const rows = [...matching(filter)];
     const list = toEntries(rows).sort((a, b) => (a.bookedOn < b.bookedOn ? -1 : 1));
     return csv(
@@ -1917,6 +2039,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
         "Counterparty account",
         "Reference",
         "Category",
+        "Owed",
         "Amount",
         "Currency",
         "Note",
@@ -1934,6 +2057,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
           e.counterpartyAccount ?? "",
           e.reference ?? "",
           categoryName(split ? split.categoryId : e.categoryId) || (e.pairedWith ? "Transfer" : ""),
+          owed.get(e.tabId ?? "") ?? "",
           { number: decimal(split ? split.amountMinor : e.amountMinor, e.currency) },
           e.currency,
           split?.note || e.note,
@@ -1955,6 +2079,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
       workspace,
       accounts: accounts(),
       categories: categories(),
+      tabs: tabs(),
       entries: list.map((e, i) => ({
         ...e,
         raw:
@@ -1976,6 +2101,9 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
     categories,
     createCategory,
     updateCategory,
+    tabs,
+    createTab,
+    updateTab,
     entries,
     entry,
     createEntry,

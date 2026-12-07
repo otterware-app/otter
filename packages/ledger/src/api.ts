@@ -12,6 +12,7 @@ import {
   createCategorySchema,
   createEntrySchema,
   createProofSchema,
+  createTabSchema,
   describeProofSchema,
   forecastQuerySchema,
   createRuleSchema,
@@ -22,6 +23,7 @@ import {
   importRequestSchema,
   matchProofsSchema,
   setRecurringSchema,
+  updateTabSchema,
   pairTransfersSchema,
   ruleMatchSchema,
   undoSchema,
@@ -91,6 +93,12 @@ function route(ledger: Ledger, request: LedgerRequest): LedgerResponse {
       return changed(ledger.createCategory(actor, createCategorySchema.parse(body)), 201);
     case "PATCH categories/:id":
       return changed(ledger.updateCategory(actor, id!, updateCategorySchema.parse(body)));
+    case "GET tabs":
+      return ok(ledger.tabs());
+    case "POST tabs":
+      return changed(ledger.createTab(actor, createTabSchema.parse(body)), 201);
+    case "PATCH tabs/:id":
+      return changed(ledger.updateTab(actor, id!, updateTabSchema.parse(body)));
     case "GET entries":
       return { status: 200, body: ledger.entries(entryQuerySchema.parse(query)) };
     case "POST entries":

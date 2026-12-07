@@ -12,7 +12,7 @@ const OUTBOX = "otter-accounting/outbox.json";
 const MAX_LISTS = 300;
 
 /** Raised when what a list holds changes shape: a copy kept before isn't shown as if it were whole. */
-const SHAPE = 2;
+const SHAPE = 3;
 
 const listPath = async (user: string, key: string) =>
   `${LISTS}/${await sha256Hex(`${SHAPE}\n${user}\n${key}`)}.json`;

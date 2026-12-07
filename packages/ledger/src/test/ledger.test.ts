@@ -671,6 +671,64 @@ describe("proof", () => {
   });
 });
 
+describe("money owed", () => {
+  it("adds up the entries put on a tab, and what's on one isn't left to categorize", () => {
+    const { ledger, account, groceries, salary } = imported();
+    const acme = ledger.createTab(robin, { name: "Acme", kind: "reimbursement" }).data;
+    expect(acme).toMatchObject({ balances: [], entryCount: 0, lastOn: null, archived: false });
+    expect(ledger.overview().uncategorized).toBe(4);
+
+    // Robin paid 62.10 for work: Acme owes it back.
+    const put = ledger.annotate(robin, { ids: [groceries.id], set: { tabId: acme.id } });
+    expect(ledger.history(1)[0]!.summary).toBe("Put an entry on Acme");
+    expect(ledger.entry(groceries.id).tabId).toBe(acme.id);
+    expect(ledger.tabs()).toMatchObject([
+      { balances: [{ currency: "EUR", balanceMinor: 62_10 }], entryCount: 1, lastOn: "2026-01-05" },
+    ]);
+    expect(ledger.overview().uncategorized).toBe(3);
+    expect(list(ledger, { tab: acme.id }).data.map((e) => e.id)).toEqual([groceries.id]);
+
+    // Acme pays 50 of it back.
+    ledger.importLines(robin, {
+      accountId: account.id,
+      name: "february.csv",
+      format: "csv",
+      lines: [line("2026-02-02", 50_00, "ACME NV EXPENSES")],
+      key: "import-february",
+    });
+    const [back] = list(ledger, { q: "expenses" }).data;
+    ledger.annotate(robin, { ids: [back!.id], set: { tabId: acme.id } });
+    expect(ledger.tabs()[0]).toMatchObject({
+      balances: [{ currency: "EUR", balanceMinor: 12_10 }],
+      entryCount: 2,
+      lastOn: "2026-02-02",
+    });
+
+    ledger.undo(robin, put.batch!);
+    expect(ledger.tabs()[0]!.balances).toEqual([{ currency: "EUR", balanceMinor: -50_00 }]);
+    expect(ledger.entry(salary.id).tabId).toBeNull();
+    expect(() => ledger.annotate(robin, { ids: [salary.id], set: { tabId: "no-tab" } })).toThrow(
+      "isn't there",
+    );
+  });
+
+  it("is renamed and archived, and its export says who owes", () => {
+    const { ledger, coffee } = imported();
+    const loan = ledger.createTab(robin, { name: "Loan to Sam", kind: "loan" });
+    ledger.annotate(robin, { ids: [coffee.id], set: { tabId: loan.data.id } });
+    const edited = ledger.updateTab(robin, loan.data.id, { name: "Sam", archived: true });
+    expect(edited.data).toMatchObject({ name: "Sam", archived: true, entryCount: 1 });
+    expect(ledger.updateTab(robin, loan.data.id, { name: "Sam" }).batch).toBeNull();
+    expect(ledger.exportCsv({ tab: loan.data.id })).toContain(",Sam,-4.50,EUR,");
+    expect(ledger.exportAll({ name: "P", kind: "personal", currency: "EUR" }).tabs).toHaveLength(1);
+    // A tab with entries on it can't be taken back: the undo is refused whole.
+    const other = ledger.createTab(robin, { name: "Flatmate", kind: "other" });
+    ledger.annotate(robin, { ids: [coffee.id], set: { tabId: other.data.id } });
+    expect(() => ledger.undo(robin, other.batch!)).toThrow("Entries are on it now.");
+    expect(ledger.tabs()).toHaveLength(2);
+  });
+});
+
 describe("exporting", () => {
   it("writes a spreadsheet's rows, a split as a row per part, text never a formula", () => {
     const { ledger, category, groceries, coffee } = imported();
@@ -686,10 +744,10 @@ describe("exporting", () => {
     ledger.annotate(robin, { ids: [coffee.id], set: { note: '=HYPERLINK("x")' } });
     const rows = ledger.exportCsv({ to: "2026-01-05" }).trim().split("\r\n");
     expect(rows[0]).toBe(
-      "Date,Account,Description,Merchant,Counterparty,Counterparty account,Reference,Category,Amount,Currency,Note,Tags,Source,Id",
+      "Date,Account,Description,Merchant,Counterparty,Counterparty account,Reference,Category,Owed,Amount,Currency,Note,Tags,Source,Id",
     );
     expect(rows).toHaveLength(5);
-    expect(rows.filter((r) => r.includes("DELHAIZE")).map((r) => r.split(",")[8])).toEqual([
+    expect(rows.filter((r) => r.includes("DELHAIZE")).map((r) => r.split(",")[9])).toEqual([
       "-50.00",
       "-12.10",
     ]);

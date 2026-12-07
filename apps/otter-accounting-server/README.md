@@ -47,6 +47,7 @@ All under `/api/v1`, with `Authorization: Bearer <session>`:
 | `GET …/overview`                           | accounts with balances, balances by currency, uncategorized  |
 | `GET, POST …/accounts`, `PATCH …/:id`      | accounts; archive with `archived`                            |
 | `GET, POST …/categories`, `PATCH …/:id`    | two levels of categories                                     |
+| `GET, POST …/tabs`, `PATCH …/:id`          | money owed: who, and what their entries add up to            |
 | `GET …/entries`                            | filter, search, sort, page (`cursor`), totals of all matches |
 | `POST …/entries`                           | a manual entry; its `key` makes a retry add it once          |
 | `PATCH …/entries`                          | set category, merchant, note, tags or splits on many         |

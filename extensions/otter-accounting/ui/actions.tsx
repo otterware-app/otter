@@ -1,12 +1,21 @@
 import { toast } from "@otter/ui/components/toast";
 import { useSyncExternalStore } from "react";
 
-import { accountingApi, type Account, type Entry, type Feed, type Workspace } from "../shared/api";
+import {
+  accountingApi,
+  type Account,
+  type Entry,
+  type Feed,
+  type Tab,
+  type Workspace,
+} from "../shared/api";
 import { errorText, useRefresh } from "../shared/hooks";
 
 export type DialogState =
   | { type: "entry"; workspace: Workspace; accountId?: string; entry?: Entry }
   | { type: "account"; workspace: Workspace; account?: Account }
+  /** `entry`: put on the tab once it's made. */
+  | { type: "tab"; workspace: Workspace; tab?: Tab; entry?: Entry }
   | { type: "import"; workspace: Workspace; accountId?: string; file?: File }
   | { type: "categories"; workspace: Workspace }
   | { type: "history"; workspace: Workspace }

@@ -340,6 +340,17 @@ no sign-in of its own (the relay trades the Otter session for Accounting's).
   category, and the foot's totals leave them out and say how many. An entry opens to its other
   side and can be unpaired. Where the other account has no statement (cash from an ATM into your
   wallet), "It's a transfer…" on the entry adds that side to the cash account and pairs them.
+- **Money owed.** Someone the workspace settles up with (the sidebar's Money owed): an employer
+  or client who pays expenses back, a holding's owner (what they put in and take out), a loan,
+  or anyone else. An entry is put on them from its panel (Owed), where "Someone new…" makes one
+  for it; what's on someone adds up to what is owed, whichever way: money that left is owed to
+  you, money that came in is owed by you, and the sidebar and the title say which ("Owes you
+  €396.60", "You owe…", "Settled"). Opening someone shows their entries. An entry that is owed
+  isn't left to categorize (it can still have a category), shows "Owed · who" in its row, and
+  the CSV export has an Owed column. Someone is renamed, archived and restored from Edit; putting
+  an entry on, taking it off and every edit are in the history and undo. Only whole entries: an
+  entry can't be part owed yet (a dinner you paid for four). Not there: the accountant's export
+  published to a shared Drive folder.
 - **Forecast.** Forecast (the sidebar; `/accounting/<workspace>.forecast`) is what Otter expects,
   none of it in the ledger. It finds what recurs in the last two years of entries: the same payee
   in the same account at an even rhythm (weekly, every two weeks, monthly, every three months,
@@ -371,7 +382,8 @@ no sign-in of its own (the relay trades the Otter session for Accounting's).
 - **Agents** (the ones the app runs: Claude, Codex) read the ledger with `list_ledger_accounts`
   and `search_ledger_entries`, and read your receipts for you: `list_receipts_to_match`,
   `get_receipt` (the file itself) and `describe_receipt`, which notes what one says and asks you
-  first. `get_ledger_forecast` gives them the forecast. Nothing else lets an agent change the ledger: matching stays yours.
+  first. `get_ledger_forecast` gives them the forecast, and
+  `list_ledger_accounts` says who owes what (`search_ledger_entries` can list one person's). Nothing else lets an agent change the ledger: matching stays yours.
 
 Accounting keeps a little on the device: the lists last seen (not searches) show at once and stay
 when it can't be reached. Signing out of Otter clears them.

@@ -29,6 +29,7 @@ import {
   type Forecast,
   type Proof,
   type ProofMatch,
+  type Tab,
   type Rule,
   type RulePreview,
   type TransferSuggestion,
@@ -324,6 +325,13 @@ export const proofMatches = (workspace: string) =>
   data(read<ApiSuccess<ProofMatch[]>>(within(workspace, "proof-matches")));
 export const matchProofs = (workspace: string, pairs: unknown) =>
   change<ApiChanged<{ matched: number }>>("POST", within(workspace, "proof-matches"), { pairs });
+
+/** Money owed between the workspace and someone, each with what its entries add up to. */
+export const tabs = (workspace: string) => data(read<ApiSuccess<Tab[]>>(within(workspace, "tabs")));
+export const createTab = (workspace: string, input: unknown) =>
+  change<ApiChanged<Tab>>("POST", within(workspace, "tabs"), input);
+export const updateTab = (workspace: string, id: string, patch: unknown) =>
+  change<ApiChanged<Tab>>("PATCH", within(workspace, `tabs/${id}`), patch);
 
 /** What recurs in the ledger, and where it takes each account over the next `days`. */
 export const forecast = (workspace: string, days = 60) =>

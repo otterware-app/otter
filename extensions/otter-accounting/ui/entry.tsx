@@ -21,6 +21,13 @@ import {
   WandSparklesIcon,
   XIcon,
 } from "lucide-react";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@otter/ui/components/select";
 import { toast } from "@otter/ui/components/toast";
 import { useRef, useState, type ReactNode } from "react";
 
@@ -33,7 +40,7 @@ import {
   type Workspace,
 } from "../shared/api";
 import { categoryLabel, longDay, shortDay } from "../shared/filters";
-import { errorText, useEntry, useProofs, useRules, useTransfers } from "../shared/hooks";
+import { errorText, useEntry, useProofs, useRules, useTabs, useTransfers } from "../shared/hooks";
 import { editableMoney, formatMoney, parseMoney } from "../shared/money";
 import { openDialog, useChange } from "./actions";
 import { CategoryPicker } from "./category-picker";
@@ -112,6 +119,8 @@ function Detail({
     void change(() => accountingApi.annotate(workspace.id, [entry.id], patch), done);
   const account = accounts.find((a) => a.id === entry.accountId);
   const manual = entry.source === "manual";
+  const tabs = useTabs(workspace.id).data ?? [];
+  const listed = tabs.filter((t) => !t.archived || t.id === entry.tabId);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pb-6">
@@ -194,6 +203,38 @@ function Detail({
             )}
           </Labeled>
         )}
+        {tabs.length || writable ? (
+          <Labeled label="Owed">
+            <Select
+              value={entry.tabId ?? NOBODY}
+              items={[
+                { value: NOBODY, label: "Nobody" },
+                ...listed.map((t) => ({ value: t.id, label: t.name })),
+                { value: NEW_TAB, label: "Someone new…" },
+              ]}
+              disabled={!writable}
+              onValueChange={(value) => {
+                if (value === NEW_TAB) openDialog({ type: "tab", workspace, entry });
+                else if (value === NOBODY) set({ tabId: null }, "Taken off the tab");
+                else if (value)
+                  set({ tabId: value }, `On ${tabs.find((t) => t.id === value)?.name ?? ""}`);
+              }}
+            >
+              <SelectTrigger aria-label="Owed" className="h-7 w-full text-body">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NOBODY}>Nobody</SelectItem>
+                {listed.map((t) => (
+                  <SelectItem key={t.id} value={t.id}>
+                    {t.name}
+                  </SelectItem>
+                ))}
+                {writable ? <SelectItem value={NEW_TAB}>Someone new…</SelectItem> : null}
+              </SelectContent>
+            </Select>
+          </Labeled>
+        ) : null}
         <RuleLine workspace={workspace} entry={entry} writable={writable} />
         {writable && !entry.pairedWith ? (
           <TransferMenu workspace={workspace} entry={entry} accounts={accounts} />
@@ -610,6 +651,9 @@ function TransferMenu({
   );
 }
 
+const NOBODY = "__nobody__";
+const NEW_TAB = "__new__";
+
 /** One step of an entry's history, in words. */
 function describe(step: EntryDetail["history"][number], categories: Category[]): string {
   const undo = step.undoes ? " (undo)" : "";
@@ -634,6 +678,7 @@ function describe(step: EntryDetail["history"][number], categories: Category[]):
         ? `category: ${categoryLabel(categories, after.categoryId) ?? "one since removed"}`
         : "category cleared",
     );
+  if ("tabId" in after) parts.push(after.tabId ? "marked as owed" : "no longer owed");
   if ("merchant" in after)
     parts.push(after.merchant ? `merchant: ${after.merchant}` : "merchant cleared");
   if ("note" in after) parts.push(after.note ? "note changed" : "note cleared");

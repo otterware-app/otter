@@ -30,7 +30,7 @@ export const accountingTools: AgentTool[] = [
     name: "list_ledger_accounts",
     title: "List ledger accounts",
     description:
-      "The user's Otter Accounting workspaces (Personal, Holding…), each with its bank, savings, card and cash accounts, their balances and how many entries have no category yet. Workspaces never mix: a holding's money isn't the user's own to spend. Amounts are integers in the currency's minor unit (1250 in EUR is €12.50).",
+      "The user's Otter Accounting workspaces (Personal, Holding…), each with its bank, savings, card and cash accounts, their balances how many entries have no category yet, and the money owed between it and others (`moneyOwed`: a positive balance is owed to the user, a negative one is what they owe). Workspaces never mix: a holding's money isn't the user's own to spend. Amounts are integers in the currency's minor unit (1250 in EUR is €12.50).",
     input: { type: "object", properties: {} },
     readOnly: true,
     async run() {
@@ -55,6 +55,9 @@ export const accountingTools: AgentTool[] = [
             categories: (await accounting.categories(workspace.id))
               .filter((c) => !c.archived)
               .map((c) => c.name),
+            moneyOwed: (await accounting.tabs(workspace.id))
+              .filter((t) => !t.archived)
+              .map(({ name, kind, balances, lastOn }) => ({ name, kind, balances, lastOn })),
           };
         }),
       );
@@ -84,6 +87,10 @@ export const accountingTools: AgentTool[] = [
           description: 'A category\'s name (its subcategories too), or "none" for uncategorized.',
         },
         direction: { type: "string", enum: ["in", "out"] },
+        owed: {
+          type: "string",
+          description: "A name from moneyOwed: only the entries on that tab.",
+        },
         limit: { type: "number", description: "At most this many entries (default 50, max 200)." },
       },
     },
@@ -103,6 +110,7 @@ export const accountingTools: AgentTool[] = [
         return found.id;
       };
       const direction = optStr(args, "direction");
+      const tabs = await accounting.tabs(workspace.id);
       const list = await accounting.entries(workspace.id, {
         account: named(accounts, "account"),
         category:
@@ -110,6 +118,7 @@ export const accountingTools: AgentTool[] = [
             ? "none"
             : named(categories, "category"),
         q: optStr(args, "query"),
+        tab: named(tabs, "owed"),
         from: optStr(args, "from"),
         to: optStr(args, "to"),
         direction: direction === "in" || direction === "out" ? direction : undefined,
@@ -137,6 +146,7 @@ export const accountingTools: AgentTool[] = [
             : e.categoryId
               ? categoryName.get(e.categoryId)
               : null,
+          owed: tabs.find((t) => t.id === e.tabId)?.name,
           note: e.note || undefined,
           tags: e.tags.length ? e.tags : undefined,
         })),

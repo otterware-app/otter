@@ -34,6 +34,7 @@ import {
   CircleDashedIcon,
   CreditCardIcon,
   DownloadIcon,
+  HandCoinsIcon,
   HistoryIcon,
   LandmarkIcon,
   MoreHorizontalIcon,
@@ -83,6 +84,7 @@ import {
   entryFilter,
   filtered,
   locationOf,
+  owedText,
   placeOf,
   shortDay,
   type Filters,
@@ -97,6 +99,7 @@ import {
   useForecast,
   useOverview,
   useRefresh,
+  useTabs,
   useWaiting,
   useWorkspaces,
 } from "../shared/hooks";
@@ -176,6 +179,7 @@ export function AccountingSidebar({ location, go }: WorkspaceProps) {
   const { workspaces, workspace, overview, account, forecast, signedOut } = usePlace(location);
   const feeds = useFeeds(workspace?.id);
   const short = runsShort(useForecast(workspace?.id).data);
+  const tabs = useTabs(workspace?.id).data ?? [];
   const f = useFilters();
   if (signedOut || !workspace) return <div className="flex min-h-0 min-w-0 flex-1 flex-col" />;
   const accounts = overview?.accounts ?? [];
@@ -186,7 +190,7 @@ export function AccountingSidebar({ location, go }: WorkspaceProps) {
     setFilters({ ...NO_FILTERS, sort: f.sort, ...patch });
     go({ location: locationOf(workspace.id, accountId) });
   };
-  const everything = account === null && !forecast && f.category !== "none";
+  const everything = account === null && !forecast && !f.tab && f.category !== "none";
   const troubled = new Set(
     (feeds.data ?? []).filter((feed) => feed.status !== "connected").map((feed) => feed.accountId),
   );
@@ -263,7 +267,7 @@ export function AccountingSidebar({ location, go }: WorkspaceProps) {
           <PlaceRow
             icon={<CircleDashedIcon />}
             title="Uncategorized"
-            selected={account === null && !forecast && f.category === "none"}
+            selected={account === null && !forecast && !f.tab && f.category === "none"}
             onClick={() => show(null, { category: "none" })}
             trailing={<span>{overview.uncategorized}</span>}
           />
@@ -319,6 +323,45 @@ export function AccountingSidebar({ location, go }: WorkspaceProps) {
                 onOpen={show}
               />
             ))}
+          </SidebarSection>
+        ) : null}
+        {tabs.length || writable ? (
+          <SidebarSection
+            title="Money owed"
+            action={
+              writable ? (
+                <SidebarSectionAction
+                  label="Someone new"
+                  onClick={() => openDialog({ type: "tab", workspace })}
+                />
+              ) : undefined
+            }
+          >
+            {tabs.map((t) => (
+              <PlaceRow
+                key={t.id}
+                icon={<HandCoinsIcon />}
+                title={t.name}
+                selected={account === null && !forecast && f.tab === t.id}
+                onClick={() => show(null, { tab: t.id })}
+                trailing={
+                  t.archived ? (
+                    <span>Archived</span>
+                  ) : (
+                    t.balances
+                      .filter((b) => b.balanceMinor !== 0)
+                      .map((b) => (
+                        <span key={b.currency}>{formatMoney(b.balanceMinor, b.currency)}</span>
+                      ))
+                  )
+                }
+              />
+            ))}
+            {tabs.length === 0 ? (
+              <p className="px-2 py-2 text-body text-sidebar-muted-foreground">
+                Nobody owes, nothing owed.
+              </p>
+            ) : null}
           </SidebarSection>
         ) : null}
         <SidebarSection title="Workspace">
@@ -447,6 +490,9 @@ export function AccountingMain({
   const { workspace, overview, account, forecast, signedOut, loading, error } = usePlace(location);
   const categories = useCategories(workspace?.id).data ?? [];
   const feeds = useFeeds(workspace?.id).data ?? [];
+  const f = useFilters();
+  const tabs = useTabs(workspace?.id).data ?? [];
+  const tab = account || forecast ? undefined : tabs.find((t) => t.id === f.tab);
 
   if (signedOut)
     return (
@@ -484,13 +530,25 @@ export function AccountingMain({
       <TitleBar leading={titleLeading} trailing={titleTrailing}>
         <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
           <h1 className="truncate text-sm font-medium text-foreground">
-            {forecast ? "Forecast" : account ? account.name : workspace.name}
+            {forecast ? "Forecast" : tab ? tab.name : account ? account.name : workspace.name}
           </h1>
           <span className="truncate text-sm text-muted-foreground tabular-nums">
             {forecast
               ? workspace.name
-              : balance.map((b) => formatMoney(b.balanceMinor, b.currency)).join(" · ")}
+              : tab
+                ? owedText(tab, formatMoney)
+                : balance.map((b) => formatMoney(b.balanceMinor, b.currency)).join(" · ")}
           </span>
+          {tab && writable ? (
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              className="no-drag"
+              onClick={() => openDialog({ type: "tab", workspace, tab })}
+            >
+              Edit
+            </Button>
+          ) : null}
           {feed ? <FeedStatus workspace={workspace} feed={feed} writable={writable} /> : null}
         </div>
         {writable ? (
@@ -902,11 +960,14 @@ function Ledger({
   );
   // What a bank shows but hasn't booked: above the ledger, not in it.
   const connections = useFeeds(workspace.id).data ?? [];
-  const pending = filtered(f)
-    ? []
-    : connections
-        .filter((feed) => !account || feed.accountId === account.id)
-        .flatMap((feed) => feed.pending.map((line) => ({ ...line, accountId: feed.accountId })));
+  const tabs = useTabs(workspace.id).data;
+  const owedBy = useMemo(() => new Map((tabs ?? []).map((t) => [t.id, t.name])), [tabs]);
+  const pending =
+    filtered(f) || f.tab
+      ? []
+      : connections
+          .filter((feed) => !account || feed.accountId === account.id)
+          .flatMap((feed) => feed.pending.map((line) => ({ ...line, accountId: feed.accountId })));
   const rows = useMemo(() => entries.data?.pages.flatMap((p) => p.data) ?? [], [entries.data]);
   const totals = entries.data?.pages[0]?.totals ?? [];
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -1059,6 +1120,7 @@ function Ledger({
                   selected={selected.has(entry.id)}
                   writable={writable}
                   categories={categories}
+                  owed={owedBy.get(entry.tabId ?? "")}
                   accountName={account ? null : (accountNames.get(entry.accountId) ?? "")}
                   onOpen={() => go({ item: entry.id })}
                   onToggle={() => toggle(entry.id)}
@@ -1113,6 +1175,7 @@ function EntryRow({
   selected,
   writable,
   categories,
+  owed,
   accountName,
   onOpen,
   onToggle,
@@ -1124,6 +1187,8 @@ function EntryRow({
   selected: boolean;
   writable: boolean;
   categories: Category[];
+  /** Whose tab it is on. */
+  owed: string | undefined;
   accountName: string | null;
   onOpen: () => void;
   onToggle: () => void;
@@ -1137,7 +1202,7 @@ function EntryRow({
     ? "Transfer"
     : entry.splits.length
       ? `Split in ${entry.splits.length}`
-      : categoryLabel(categories, entry.categoryId);
+      : (categoryLabel(categories, entry.categoryId) ?? (owed ? `Owed · ${owed}` : null));
   return (
     <div
       role="row"
