@@ -12,7 +12,9 @@ workspace the user is in, seen only by that workspace's members.
   categories, entries, changes, imports, exports).
 - `packages/ledger` (`@otter/ledger`): the ledger over any SQLite, and a workspace's routes over
   it. Statement lines are facts that are never rewritten; what's decided about them is a layer;
-  every change is a batch in an append-only log, which Undo reverses.
+  every change is a batch in an append-only log, which Undo reverses. `forecast.ts` is what
+  recurs in the booked lines and where it takes each account: a pure function of them, kept
+  nowhere, but for the series the user turned off.
 - `apps/otter-accounting-server`: the Worker (its README): a directory in D1, a ledger per
   workspace in its own Durable Object, sessions from Otter Accounts through the relay.
   Bank connections are its `feeds.ts`, over a `BankProvider` made from the workspace owner's own
@@ -31,8 +33,8 @@ workspace the user is in, seen only by that workspace's members.
     platform's secrets until it lapses; each call; `exportFile` (saved with `userFiles.save`);
     and `addEntry`, which keeps an entry in an outbox when Accounting can't be reached and sends
     it later, once (its `key`). `local.ts` keeps the lists last seen (not searches) and the
-    outbox, filed under the Otter account. `tools.ts`: `list_ledger_accounts` and
-    `search_ledger_entries`, read-only; `list_receipts_to_match`, `get_receipt` (the file, for
+    outbox, filed under the Otter account. `tools.ts`: `list_ledger_accounts`,
+    `search_ledger_entries` and `get_ledger_forecast`, read-only; `list_receipts_to_match`, `get_receipt` (the file, for
     the agent to read) and `describe_receipt` (what it says, which the user confirms).
   - `shared/`: `api.ts` (only `otterAccounting:*` calls, through `@otter/client`), `hooks.ts`
     (TanStack Query), `filters.ts` (places, periods, the category tree), `money.ts`, and

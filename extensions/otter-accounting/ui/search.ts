@@ -35,6 +35,7 @@ async function open(type: "entry" | "import") {
   const workspace = currentWorkspace(await accountingApi.workspaces(), {
     workspace: null,
     account: null,
+    forecast: false,
   });
   if (workspace) openDialog({ type, workspace });
 }

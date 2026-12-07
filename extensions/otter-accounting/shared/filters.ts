@@ -1,16 +1,19 @@
 import type { Account, Category, EntryFilter, Workspace } from "./api.ts";
 
-/** Where the workspace is: `/accounting/<location>`, a workspace or one of its accounts. */
+/** Where the workspace is: `/accounting/<location>`, a workspace, one of its accounts or its forecast. */
 export const HOME = "home";
+export const FORECAST = "forecast";
 
-export type Place = { workspace: string | null; account: string | null };
+export type Place = { workspace: string | null; account: string | null; forecast: boolean };
 
 export function placeOf(location: string): Place {
-  if (location === HOME) return { workspace: null, account: null };
+  if (location === HOME) return { workspace: null, account: null, forecast: false };
   const at = location.indexOf(".");
-  return at < 0
-    ? { workspace: location, account: null }
-    : { workspace: location.slice(0, at), account: location.slice(at + 1) };
+  if (at < 0) return { workspace: location, account: null, forecast: false };
+  const within = location.slice(at + 1);
+  return within === FORECAST
+    ? { workspace: location.slice(0, at), account: null, forecast: true }
+    : { workspace: location.slice(0, at), account: within, forecast: false };
 }
 
 export const locationOf = (workspace: string, account?: string | null) =>

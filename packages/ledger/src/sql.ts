@@ -176,6 +176,10 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     `ALTER TABLE ledger_proofs ADD COLUMN issued_on TEXT`,
     `ALTER TABLE ledger_proofs ADD COLUMN merchant TEXT`,
   ],
+  [
+    // Series the ledger found recurring that the user said aren't to be expected.
+    `CREATE TABLE ledger_recurring_off (id TEXT PRIMARY KEY, name TEXT NOT NULL)`,
+  ],
 ];
 
 /**

@@ -144,6 +144,62 @@ export const accountingTools: AgentTool[] = [
     },
   },
   {
+    name: "get_ledger_forecast",
+    title: "Forecast the ledger",
+    description:
+      "What Otter Accounting expects of one workspace over the next two months, from what recurs in its ledger: each recurring payment or income (its rhythm, the amount expected, when it was last seen and is next due, `late` when due and not seen), every expected entry by date with the account's balance after it, and per account what is left until payday and the day it would go below zero (`shortOn`). Expectations, not entries: none of it has happened. Amounts are integers in minor units, negative for money out.",
+    input: {
+      type: "object",
+      properties: {
+        workspace: {
+          type: "string",
+          description: "The workspace's name. Required when the user has several.",
+        },
+      },
+    },
+    readOnly: true,
+    async run(args) {
+      const workspace = await workspaceNamed(optStr(args, "workspace"));
+      const [{ accounts }, forecast] = await Promise.all([
+        accounting.overview(workspace.id),
+        accounting.forecast(workspace.id),
+      ]);
+      const account = (id: string | null) => accounts.find((a) => a.id === id)?.name;
+      return {
+        workspace: workspace.name,
+        today: forecast.today,
+        until: forecast.until,
+        accounts: forecast.accounts.map(({ accountId, ...of }) => ({
+          account: account(accountId),
+          ...of,
+        })),
+        thisMonth: forecast.month,
+        recurring: forecast.recurring
+          .filter((r) => !r.off)
+          .map((r) => ({
+            name: r.name,
+            account: account(r.accountId),
+            transferWith: account(r.transferAccountId),
+            cadence: r.cadence,
+            amountMinor: r.amountMinor,
+            currency: r.currency,
+            varies: r.varies,
+            lastOn: r.lastOn,
+            nextOn: r.nextOn,
+            late: r.late,
+          })),
+        expected: forecast.expected.map((e) => ({
+          on: e.on,
+          name: e.name,
+          account: account(e.accountId),
+          amountMinor: e.amountMinor,
+          balanceAfterMinor: e.balanceMinor,
+          late: e.late,
+        })),
+      };
+    },
+  },
+  {
     name: "list_receipts_to_match",
     title: "List receipts to match",
     description:

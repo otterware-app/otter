@@ -28,6 +28,7 @@ import {
   ArrowUpDownIcon,
   BanknoteIcon,
   Building2Icon,
+  CalendarClockIcon,
   CheckIcon,
   ChevronDownIcon,
   CircleDashedIcon,
@@ -72,6 +73,7 @@ import {
   type Workspace,
 } from "../shared/api";
 import {
+  FORECAST,
   HOME,
   NO_FILTERS,
   PERIODS,
@@ -92,6 +94,7 @@ import {
   useCategories,
   useEntries,
   useFeeds,
+  useForecast,
   useOverview,
   useRefresh,
   useWaiting,
@@ -101,6 +104,7 @@ import { formatMoney } from "../shared/money";
 import { openDialog, useChange } from "./actions";
 import { CategoryPicker } from "./category-picker";
 import { EntryPanel } from "./entry";
+import { ForecastView, runsShort } from "./forecast";
 import { Money } from "./money";
 
 export { HOME };
@@ -144,6 +148,7 @@ function usePlace(location: string) {
     workspace,
     overview: overview.data,
     account,
+    forecast: place.forecast,
     loading:
       status.isPending ||
       (connected && (workspaces.isPending || (workspace && overview.isPending))),
@@ -168,8 +173,9 @@ const WorkspaceMark = ({ workspace }: { workspace: Workspace }) => (
 const NEW_WORKSPACE = "__new__";
 
 export function AccountingSidebar({ location, go }: WorkspaceProps) {
-  const { workspaces, workspace, overview, account, signedOut } = usePlace(location);
+  const { workspaces, workspace, overview, account, forecast, signedOut } = usePlace(location);
   const feeds = useFeeds(workspace?.id);
+  const short = runsShort(useForecast(workspace?.id).data);
   const f = useFilters();
   if (signedOut || !workspace) return <div className="flex min-h-0 min-w-0 flex-1 flex-col" />;
   const accounts = overview?.accounts ?? [];
@@ -180,7 +186,7 @@ export function AccountingSidebar({ location, go }: WorkspaceProps) {
     setFilters({ ...NO_FILTERS, sort: f.sort, ...patch });
     go({ location: locationOf(workspace.id, accountId) });
   };
-  const everything = account === null && f.category !== "none";
+  const everything = account === null && !forecast && f.category !== "none";
   const troubled = new Set(
     (feeds.data ?? []).filter((feed) => feed.status !== "connected").map((feed) => feed.accountId),
   );
@@ -237,11 +243,27 @@ export function AccountingSidebar({ location, go }: WorkspaceProps) {
             <span key={b.currency}>{formatMoney(b.balanceMinor, b.currency)}</span>
           ))}
         />
+        {open.length ? (
+          <PlaceRow
+            icon={<CalendarClockIcon />}
+            title="Forecast"
+            selected={forecast}
+            onClick={() => go({ location: locationOf(workspace.id, FORECAST) })}
+            trailing={
+              short ? (
+                <TriangleAlertIcon
+                  aria-label="An account runs short"
+                  className="size-3 text-warning"
+                />
+              ) : undefined
+            }
+          />
+        ) : null}
         {overview?.uncategorized ? (
           <PlaceRow
             icon={<CircleDashedIcon />}
             title="Uncategorized"
-            selected={account === null && f.category === "none"}
+            selected={account === null && !forecast && f.category === "none"}
             onClick={() => show(null, { category: "none" })}
             trailing={<span>{overview.uncategorized}</span>}
           />
@@ -422,7 +444,7 @@ export function AccountingMain({
   titleLeading,
   titleTrailing,
 }: WorkspaceMainProps) {
-  const { workspace, overview, account, signedOut, loading, error } = usePlace(location);
+  const { workspace, overview, account, forecast, signedOut, loading, error } = usePlace(location);
   const categories = useCategories(workspace?.id).data ?? [];
   const feeds = useFeeds(workspace?.id).data ?? [];
 
@@ -462,10 +484,12 @@ export function AccountingMain({
       <TitleBar leading={titleLeading} trailing={titleTrailing}>
         <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
           <h1 className="truncate text-sm font-medium text-foreground">
-            {account ? account.name : workspace.name}
+            {forecast ? "Forecast" : account ? account.name : workspace.name}
           </h1>
           <span className="truncate text-sm text-muted-foreground tabular-nums">
-            {balance.map((b) => formatMoney(b.balanceMinor, b.currency)).join(" · ")}
+            {forecast
+              ? workspace.name
+              : balance.map((b) => formatMoney(b.balanceMinor, b.currency)).join(" · ")}
           </span>
           {feed ? <FeedStatus workspace={workspace} feed={feed} writable={writable} /> : null}
         </div>
@@ -515,6 +539,12 @@ export function AccountingMain({
               }
             />
           </div>
+        ) : forecast ? (
+          <ForecastView
+            workspace={workspace}
+            accounts={overview.accounts}
+            onOpen={(id) => go({ item: id })}
+          />
         ) : (
           <Ledger
             key={`${workspace.id}:${account?.id ?? ""}`}

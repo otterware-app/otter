@@ -57,6 +57,8 @@ All under `/api/v1`, with `Authorization: Bearer <session>`:
 | `GET …/proofs/:id/content`, `DELETE …/:id` | a proof's file; remove it from the workspace and its entries |
 | `PATCH …/proofs/:id`                       | what a proof says: its total, day and issuer (`says`)        |
 | `GET, POST …/proof-matches`                | waiting proofs with the entry each looks to be for; match    |
+| `GET …/forecast?days=`                     | what recurs, what's expected, each account's balance ahead   |
+| `PATCH …/recurring/:id`                    | stop expecting a series (`off`), or expect it again          |
 | `GET …/banks?country=`                     | the banks that can be connected                              |
 | `GET, POST …/feeds`                        | bank connections; start one (answers the bank's consent URL) |
 | `POST …/feeds/sync`, `DELETE …/feeds/:id`  | sync now; disconnect (ends the consent at the bank)          |

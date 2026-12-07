@@ -26,6 +26,7 @@ import {
   type Import,
   type ImportPreview,
   type Overview,
+  type Forecast,
   type Proof,
   type ProofMatch,
   type Rule,
@@ -323,6 +324,13 @@ export const proofMatches = (workspace: string) =>
   data(read<ApiSuccess<ProofMatch[]>>(within(workspace, "proof-matches")));
 export const matchProofs = (workspace: string, pairs: unknown) =>
   change<ApiChanged<{ matched: number }>>("POST", within(workspace, "proof-matches"), { pairs });
+
+/** What recurs in the ledger, and where it takes each account over the next `days`. */
+export const forecast = (workspace: string, days = 60) =>
+  data(read<ApiSuccess<Forecast>>(within(workspace, `forecast?days=${days}`)));
+/** `off`: this series isn't one to expect. */
+export const setRecurring = (workspace: string, id: string, off: boolean) =>
+  change<ApiChanged<null>>("PATCH", within(workspace, `recurring/${id}`), { off });
 
 export async function proofBytes(workspace: string, id: string): Promise<Uint8Array> {
   const response = await call(within(workspace, `proofs/${id}/content`), {});

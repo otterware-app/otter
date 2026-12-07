@@ -340,6 +340,24 @@ no sign-in of its own (the relay trades the Otter session for Accounting's).
   category, and the foot's totals leave them out and say how many. An entry opens to its other
   side and can be unpaired. Where the other account has no statement (cash from an ATM into your
   wallet), "It's a transfer…" on the entry adds that side to the cash account and pairs them.
+- **Forecast.** Forecast (the sidebar; `/accounting/<workspace>.forecast`) is what Otter expects,
+  none of it in the ledger. It finds what recurs in the last two years of entries: the same payee
+  in the same account at an even rhythm (weekly, every two weeks, monthly, every three months,
+  yearly), needing three of them (four for weekly; two for yearly, when they were the same bill),
+  three gaps in four on the rhythm, and the last one recent enough that it hasn't stopped. A
+  subscription whose price went up is still one series; a salary is told from the same
+  employer's reimbursements by its amount; a bill that varies is expected at what it has lately
+  been, marked "about". Each series shows its rhythm, account and when it was last seen;
+  "Not recurring" stops expecting one (and Expect again, or Undo, brings it back). Expected lists
+  every occurrence of the next two months by date with the account's balance after it, what
+  goes out before what comes in on the same day; one that was due and hasn't come is expected
+  still, once, marked with when it was due. Transfers between your accounts move each account's
+  balance and are named by where they go, but are neither payday nor the month's spending. Left
+  until payday is an account's balance less everything expected before its next recurring
+  income. Recurring this month is what has gone and come of it against all the month expects.
+  When what is expected takes an account below zero, Forecast says which day and how far, and
+  its row in the sidebar carries a warning; a card's balance is never called short. Not there:
+  expected entries in Calendar, and a notification when an account runs short.
 - **Entries by hand.** Add entry (the sidebar, the title bar, ⌘K) for cash: money out or in, an
   amount, what for, the account (the wallet first), the day and a category. A manual entry is
   edited and deleted; a statement's line never is. Made while Accounting can't be reached, it is
@@ -353,7 +371,7 @@ no sign-in of its own (the relay trades the Otter session for Accounting's).
 - **Agents** (the ones the app runs: Claude, Codex) read the ledger with `list_ledger_accounts`
   and `search_ledger_entries`, and read your receipts for you: `list_receipts_to_match`,
   `get_receipt` (the file itself) and `describe_receipt`, which notes what one says and asks you
-  first. Nothing else lets an agent change the ledger: matching stays yours.
+  first. `get_ledger_forecast` gives them the forecast. Nothing else lets an agent change the ledger: matching stays yours.
 
 Accounting keeps a little on the device: the lists last seen (not searches) show at once and stay
 when it can't be reached. Signing out of Otter clears them.

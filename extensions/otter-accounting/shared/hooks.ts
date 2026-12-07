@@ -193,6 +193,16 @@ export function useProofMatches(workspace: string | undefined) {
   });
 }
 
+export function useForecast(workspace: string | undefined) {
+  return useQuery({
+    queryKey: [KEY, "forecast", workspace],
+    queryFn: () => accountingApi.forecast(workspace!),
+    enabled: Boolean(workspace),
+    retry: false,
+    staleTime: 60_000,
+  });
+}
+
 export function useRules(workspace: string | undefined) {
   return useQuery({
     queryKey: [KEY, "rules", workspace],

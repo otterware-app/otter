@@ -18,7 +18,9 @@ import type {
   EntryFilter,
   EntryList,
   ExportFormat,
+  Expected,
   Feed,
+  Forecast,
   Import,
   ImportLine,
   ImportPreview,
@@ -29,6 +31,7 @@ import type {
   Proof,
   ProofMatch,
   ProofSays,
+  Recurring,
   Rule,
   RuleMatch,
   SetBankApplication,
@@ -51,7 +54,9 @@ export type {
   EntryDetail,
   EntryFilter,
   EntryList,
+  Expected,
   Feed,
+  Forecast,
   Import,
   ImportLine,
   ImportPreview,
@@ -61,6 +66,7 @@ export type {
   Proof,
   ProofMatch,
   ProofSays,
+  Recurring,
   Rule,
   RulePreview,
   TransferSuggestion,
@@ -189,6 +195,12 @@ export const accountingApi = {
     call("syncFeeds", { workspace, id }),
   disconnectBank: (workspace: string, id: string): Promise<Feed[]> =>
     call("disconnectBank", { workspace, id }),
+
+  /** What recurs in the ledger, and where it takes each account over the next two months. */
+  forecast: (workspace: string): Promise<Forecast> => call("forecast", { workspace }),
+  /** `off`: this series isn't one to expect. */
+  setRecurring: (workspace: string, id: string, off: boolean): Promise<ApiChanged<null>> =>
+    call("setRecurring", { workspace, id, off }),
 
   rules: (workspace: string): Promise<Rule[]> => call("rules", { workspace }),
   /** What a rule would match in the ledger as it is, before the rule exists. */

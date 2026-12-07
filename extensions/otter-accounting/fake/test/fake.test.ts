@@ -214,6 +214,21 @@ describe("the made-up Otter Accounting", () => {
     expect((await accounting.entry(PERSONAL, dinner!.id)).proofIds).toEqual([unread.id]);
   });
 
+  it("forecasts from what recurs in the made-up ledger", async () => {
+    const forecast = await accounting.forecast(PERSONAL);
+    const names = forecast.recurring.map((r) => r.name);
+    expect(names).toEqual(expect.arrayContaining(["Acme", "Netflix", "Spotify"]));
+    const salary = forecast.recurring.find((r) => r.name === "Acme")!;
+    const main = forecast.accounts.find((a) => a.accountId === salary.accountId)!;
+    expect(main.payday).toMatchObject({ name: "Acme", amountMinor: salary.amountMinor });
+    expect(main.shortOn).toBeNull();
+
+    await accounting.setRecurring(PERSONAL, salary.id, true);
+    const without = await accounting.forecast(PERSONAL);
+    expect(without.expected.some((e) => e.recurringId === salary.id)).toBe(false);
+    await accounting.setRecurring(PERSONAL, salary.id, false);
+  });
+
   it("saves an export where the user chooses", async () => {
     expect(await accounting.exportFile("ws-holding", { format: "csv" })).toBe(true);
     expect(saved[0]!.name).toBe("holding.csv");

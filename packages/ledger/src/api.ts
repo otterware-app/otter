@@ -13,6 +13,7 @@ import {
   createEntrySchema,
   createProofSchema,
   describeProofSchema,
+  forecastQuerySchema,
   createRuleSchema,
   entryFilterSchema,
   entryQuerySchema,
@@ -20,6 +21,7 @@ import {
   importPreviewRequestSchema,
   importRequestSchema,
   matchProofsSchema,
+  setRecurringSchema,
   pairTransfersSchema,
   ruleMatchSchema,
   undoSchema,
@@ -146,6 +148,10 @@ function route(ledger: Ledger, request: LedgerRequest): LedgerResponse {
       return ok(ledger.previewRule(ruleMatchSchema.parse(body)));
     case "DELETE rules/:id":
       return changed(ledger.removeRule(actor, id!));
+    case "GET forecast":
+      return ok(ledger.forecast(forecastQuerySchema.parse(query).days));
+    case "PATCH recurring/:id":
+      return changed(ledger.setRecurring(actor, id!, setRecurringSchema.parse(body).off));
     case "GET transfers":
       return ok(ledger.suggestedTransfers());
     case "POST transfers":

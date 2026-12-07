@@ -270,7 +270,7 @@ export const changeSchema = z.object({
   batch: z.string(),
   at: z.string().datetime(),
   actor: actorSchema,
-  kind: z.enum(["layer", "line", "import", "account", "category", "rule", "proof"]),
+  kind: z.enum(["layer", "line", "import", "account", "category", "rule", "proof", "recurring"]),
   target: z.string(),
   before: z.unknown().nullable(),
   after: z.unknown().nullable(),
@@ -354,6 +354,91 @@ export const overviewSchema = z.object({
   proofsToMatch: z.number().int().nonnegative(),
 });
 export type Overview = z.infer<typeof overviewSchema>;
+
+export const cadenceSchema = z.enum(["weekly", "biweekly", "monthly", "quarterly", "yearly"]);
+export type Cadence = z.infer<typeof cadenceSchema>;
+
+/**
+ * Money that comes or goes on a rhythm, found in the ledger: the same payee in the same account,
+ * at even intervals. `amountMinor` is what to expect next (signed); `varies`: it isn't the same
+ * each time. `late`: its next one was due and hasn't been seen. `off`: the user said it isn't
+ * recurring, and nothing is expected of it. `transferAccountId`: it is money moved to or from
+ * this other account of the workspace, neither spending nor income.
+ */
+export const recurringSchema = z.object({
+  id: idSchema,
+  accountId: idSchema,
+  name: z.string(),
+  categoryId: idSchema.nullable(),
+  cadence: cadenceSchema,
+  amountMinor: minorSchema,
+  currency: currencySchema,
+  varies: z.boolean(),
+  count: z.number().int().positive(),
+  lastOn: daySchema,
+  lastAmountMinor: minorSchema,
+  lastEntryId: idSchema,
+  nextOn: daySchema,
+  late: z.boolean(),
+  off: z.boolean(),
+  transferAccountId: idSchema.nullable(),
+});
+export type Recurring = z.infer<typeof recurringSchema>;
+
+/** One expected entry: a recurring's next occurrence, or one after it. */
+export const expectedSchema = z.object({
+  recurringId: idSchema,
+  accountId: idSchema,
+  name: z.string(),
+  on: daySchema,
+  amountMinor: minorSchema,
+  currency: currencySchema,
+  late: z.boolean(),
+  /** The account's balance once this has happened, and everything expected before it. */
+  balanceMinor: minorSchema,
+});
+export type Expected = z.infer<typeof expectedSchema>;
+
+/**
+ * Where an account is headed. `payday`: its next recurring income, and `leftMinor` what is left
+ * of today's balance once everything expected before it has gone. `shortOn`: the first day what
+ * is expected takes it below zero.
+ */
+export const accountForecastSchema = z.object({
+  accountId: idSchema,
+  currency: currencySchema,
+  balanceMinor: minorSchema,
+  lowestMinor: minorSchema,
+  lowestOn: daySchema,
+  shortOn: daySchema.nullable(),
+  payday: z.object({ on: daySchema, name: z.string(), amountMinor: minorSchema }).nullable(),
+  leftMinor: minorSchema.nullable(),
+});
+export type AccountForecast = z.infer<typeof accountForecastSchema>;
+
+/** This calendar month's recurring money: what has been seen of it, and all that is expected by its end. */
+export const monthExpectedSchema = z.object({
+  currency: currencySchema,
+  seenInMinor: minorSchema,
+  seenOutMinor: minorSchema,
+  expectedInMinor: minorSchema,
+  expectedOutMinor: minorSchema,
+});
+
+export const forecastSchema = z.object({
+  today: daySchema,
+  until: daySchema,
+  recurring: z.array(recurringSchema),
+  expected: z.array(expectedSchema),
+  accounts: z.array(accountForecastSchema),
+  month: z.array(monthExpectedSchema),
+});
+export type Forecast = z.infer<typeof forecastSchema>;
+
+export const forecastQuerySchema = z.object({
+  days: z.coerce.number().int().min(7).max(370).default(60),
+});
+export const setRecurringSchema = z.object({ off: z.boolean() });
 
 /** Money out of one account and the same into another, days apart at most. */
 export const transferSuggestionSchema = z.object({ out: entrySchema, in: entrySchema });
