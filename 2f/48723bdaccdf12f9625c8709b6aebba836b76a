@@ -1,0 +1,19 @@
+packages/mobile/ios/ImagePasteView.swift
+  s_d85083e067133b::t_284b1a6a4edae7 61-77,79-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "2f48723bdaccdf12f9625c8709b6aebba836b76a",
+  "prompts": {},
+  "sessions": {
+    "s_d85083e067133b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "916ca143-6b78-4ed0-8f6c-ff3c3d662149",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
