@@ -161,6 +161,18 @@ export const entrySchema = z.object({
 export type Entry = z.infer<typeof entrySchema>;
 
 /**
+ * What a proof says, read off it by the user or their agent: its total (never negative), the day
+ * on it, and who issued it. It is what a waiting proof is matched to its entry by.
+ */
+export const proofSaysSchema = z.object({
+  amountMinor: z.number().int().positive().max(1e13),
+  currency: currencySchema,
+  issuedOn: daySchema.nullable().default(null),
+  merchant: z.string().trim().min(1).max(200).nullable().default(null),
+});
+export type ProofSays = z.infer<typeof proofSaysSchema>;
+
+/**
  * A file that proves an entry: a receipt, an invoice, the email that was the receipt. Kept once
  * per workspace by its content (`sha256`): sent again, it is the same proof. `origin` says where
  * it came from, to find it again (a message, a Drive document).
@@ -177,8 +189,24 @@ export const proofSchema = z.object({
   origin: z.record(z.string(), z.string()).nullable(),
   /** How many entries it is attached to: none, and it waits to be matched. */
   entries: z.number().int().nonnegative(),
+  /** Null until someone has read it. */
+  says: proofSaysSchema.nullable(),
 });
 export type Proof = z.infer<typeof proofSchema>;
+
+export const describeProofSchema = z.object({ says: proofSaysSchema.nullable() });
+
+/** A waiting proof and the one entry it looks to be for: the same amount, about when it says. */
+export const proofMatchSchema = z.object({ proof: proofSchema, entry: entrySchema });
+export type ProofMatch = z.infer<typeof proofMatchSchema>;
+
+/** Each a proof and the entry it goes on. */
+export const matchProofsSchema = z.object({
+  pairs: z
+    .array(z.tuple([idSchema, idSchema]))
+    .min(1)
+    .max(200),
+});
 
 /** A proof's description, once its bytes are kept. `entryId`: the entry it's attached to at once. */
 export const createProofSchema = z.object({

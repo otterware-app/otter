@@ -593,6 +593,82 @@ describe("proof", () => {
     expect(ledger.proof(added.id).entries).toBe(2);
     expect(ledger.entry(coffee.id).proofIds).toEqual([added.id]);
   });
+
+  const says = (amountMinor: number, issuedOn: string | null, merchant: string | null = null) => ({
+    amountMinor,
+    currency: "EUR",
+    issuedOn,
+    merchant,
+  });
+
+  it("says what was read off it, and is matched to the one entry that fits", () => {
+    const { ledger, groceries } = imported();
+    const waiting = ledger.addProof(robin, receipt("e")).data;
+    expect(waiting.says).toBeNull();
+    expect(ledger.proofMatches()).toEqual([]);
+    const read = ledger.describeProof(robin, waiting.id, says(62_10, "2026-01-04", "Delhaize"));
+    expect(read.data.says).toEqual(says(62_10, "2026-01-04", "Delhaize"));
+    expect(ledger.proofMatches()).toMatchObject([
+      { proof: { id: waiting.id }, entry: { id: groceries.id } },
+    ]);
+
+    const matched = ledger.matchProofs(robin, [[waiting.id, groceries.id]]);
+    expect(ledger.history(1)[0]!.summary).toBe("Matched a receipt");
+    expect(ledger.entry(groceries.id).proofIds).toEqual([waiting.id]);
+    expect(ledger.proofMatches()).toEqual([]);
+    expect(ledger.overview().proofsToMatch).toBe(0);
+
+    ledger.undo(robin, matched.batch!);
+    expect(ledger.proofMatches()).toHaveLength(1);
+    ledger.undo(robin, read.batch!);
+    expect(ledger.proof(waiting.id).says).toBeNull();
+    expect(() => ledger.matchProofs(robin, [["no-such-proof", groceries.id]])).toThrow(
+      "isn't there",
+    );
+  });
+
+  it("keeps what it said through being removed and sent again", () => {
+    const { ledger } = imported();
+    const waiting = ledger.addProof(robin, receipt("f")).data;
+    ledger.describeProof(robin, waiting.id, says(62_10, null));
+    ledger.removeProof(robin, waiting.id);
+    expect(ledger.addProof(robin, receipt("f")).data.says).toEqual(says(62_10, null));
+  });
+
+  it("isn't guessed where two entries fit, or two receipts want one entry", () => {
+    const { ledger, account, groceries } = imported();
+    const one = ledger.addProof(robin, receipt("1")).data;
+    ledger.describeProof(robin, one.id, says(4_50, "2026-01-03"));
+    // Two coffees that day, and nothing on the receipt to tell them apart.
+    expect(ledger.proofMatches()).toEqual([]);
+
+    const two = ledger.addProof(robin, receipt("2")).data;
+    const three = ledger.addProof(robin, receipt("3")).data;
+    ledger.describeProof(robin, two.id, says(62_10, "2026-01-05"));
+    expect(ledger.proofMatches()).toHaveLength(1);
+    ledger.describeProof(robin, three.id, says(62_10, "2026-01-05"));
+    expect(ledger.proofMatches()).toEqual([]);
+    ledger.removeProof(robin, three.id);
+
+    // The same amount elsewhere that week: the merchant on the receipt says which.
+    ledger.importLines(robin, {
+      accountId: account.id,
+      name: "more.csv",
+      format: "csv",
+      lines: [line("2026-01-07", -62_10, "COLRUYT ETTERBEEK")],
+      key: "import-more",
+    });
+    expect(ledger.proofMatches()).toEqual([]);
+    ledger.describeProof(robin, two.id, says(62_10, "2026-01-05", "Delhaize SA"));
+    expect(ledger.proofMatches()).toMatchObject([{ entry: { id: groceries.id } }]);
+
+    // Not an entry from long before the receipt, nor one that needs no proof.
+    ledger.describeProof(robin, two.id, says(62_10, "2026-03-20", "Delhaize"));
+    expect(ledger.proofMatches()).toEqual([]);
+    ledger.describeProof(robin, two.id, says(62_10, "2026-01-05", "Delhaize"));
+    ledger.annotate(robin, { ids: [groceries.id], set: { proofMark: "not_required" } });
+    expect(ledger.proofMatches().map((m) => m.entry.description)).toEqual(["COLRUYT ETTERBEEK"]);
+  });
 });
 
 describe("exporting", () => {

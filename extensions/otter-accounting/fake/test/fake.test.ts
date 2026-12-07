@@ -179,8 +179,7 @@ describe("the made-up Otter Accounting", () => {
     expect((await accounting.entry(PERSONAL, entry!.id)).proofIds).toEqual([added.data.id]);
     const again = await accounting.addProof(PERSONAL, { ...file, name: "again.pdf" });
     expect(again.data.id).toBe(added.data.id);
-    expect(await accounting.proofs(PERSONAL, true)).toEqual([]);
-    expect((await accounting.overview(PERSONAL)).proofsToMatch).toBe(0);
+    expect((await accounting.proofs(PERSONAL, true)).map((p) => p.id)).not.toContain(added.data.id);
 
     const opened: { name: string; text: string }[] = [];
     Object.assign(platform.userFiles, {
@@ -189,6 +188,30 @@ describe("the made-up Otter Accounting", () => {
     });
     await accounting.openProof(PERSONAL, added.data.id, added.data.name);
     expect(opened).toEqual([{ name: "receipt.pdf", text: "%PDF a receipt" }]);
+  });
+
+  it("matches a waiting receipt, once read, to its entry", async () => {
+    const waiting = await accounting.proofs(PERSONAL, true);
+    expect(waiting.map((p) => Boolean(p.says))).toEqual([false, true]);
+    const [match] = await accounting.proofMatches(PERSONAL);
+    expect(match!.entry.amountMinor).toBe(-match!.proof.says!.amountMinor);
+
+    const unread = waiting.find((p) => !p.says)!;
+    const [dinner] = (await accounting.entries(PERSONAL, { q: "chez leon", limit: 1 })).data;
+    await accounting.describeProof(PERSONAL, unread.id, {
+      amountMinor: -dinner!.amountMinor,
+      currency: "EUR",
+      issuedOn: dinner!.bookedOn,
+    });
+    const matches = await accounting.proofMatches(PERSONAL);
+    expect(matches.map((m) => m.entry.id)).toContain(dinner!.id);
+    const done = await accounting.matchProofs(
+      PERSONAL,
+      matches.map((m) => [m.proof.id, m.entry.id]),
+    );
+    expect(done.data.matched).toBe(2);
+    expect((await accounting.overview(PERSONAL)).proofsToMatch).toBe(0);
+    expect((await accounting.entry(PERSONAL, dinner!.id)).proofIds).toEqual([unread.id]);
   });
 
   it("saves an export where the user chooses", async () => {

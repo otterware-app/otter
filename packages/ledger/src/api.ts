@@ -12,12 +12,14 @@ import {
   createCategorySchema,
   createEntrySchema,
   createProofSchema,
+  describeProofSchema,
   createRuleSchema,
   entryFilterSchema,
   entryQuerySchema,
   exportFormatSchema,
   importPreviewRequestSchema,
   importRequestSchema,
+  matchProofsSchema,
   pairTransfersSchema,
   ruleMatchSchema,
   undoSchema,
@@ -127,8 +129,14 @@ function route(ledger: Ledger, request: LedgerRequest): LedgerResponse {
       return changed(ledger.addProof(actor, createProofSchema.parse(body)), 201);
     case "GET proofs/:id":
       return ok(ledger.proof(id!));
+    case "PATCH proofs/:id":
+      return changed(ledger.describeProof(actor, id!, describeProofSchema.parse(body).says));
     case "DELETE proofs/:id":
       return changed(ledger.removeProof(actor, id!));
+    case "GET proof-matches":
+      return ok(ledger.proofMatches());
+    case "POST proof-matches":
+      return changed(ledger.matchProofs(actor, matchProofsSchema.parse(body).pairs));
     case "GET rules":
       return ok(ledger.rules());
     case "POST rules":

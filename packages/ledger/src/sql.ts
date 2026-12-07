@@ -169,6 +169,13 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     `CREATE INDEX ledger_proof_links_by_proof ON ledger_proof_links (proof_id)`,
     `ALTER TABLE ledger_layer ADD COLUMN proof_mark TEXT`,
   ],
+  [
+    // What a proof says, once read: its total, the day on it, who issued it.
+    `ALTER TABLE ledger_proofs ADD COLUMN amount_minor INTEGER`,
+    `ALTER TABLE ledger_proofs ADD COLUMN currency TEXT`,
+    `ALTER TABLE ledger_proofs ADD COLUMN issued_on TEXT`,
+    `ALTER TABLE ledger_proofs ADD COLUMN merchant TEXT`,
+  ],
 ];
 
 /**

@@ -32,7 +32,8 @@ workspace the user is in, seen only by that workspace's members.
     and `addEntry`, which keeps an entry in an outbox when Accounting can't be reached and sends
     it later, once (its `key`). `local.ts` keeps the lists last seen (not searches) and the
     outbox, filed under the Otter account. `tools.ts`: `list_ledger_accounts` and
-    `search_ledger_entries`, read-only.
+    `search_ledger_entries`, read-only; `list_receipts_to_match`, `get_receipt` (the file, for
+    the agent to read) and `describe_receipt` (what it says, which the user confirms).
   - `shared/`: `api.ts` (only `otterAccounting:*` calls, through `@otter/client`), `hooks.ts`
     (TanStack Query), `filters.ts` (places, periods, the category tree), `money.ts`, and
     `import/`: reading a statement (`table.ts`: delimited text and workbooks; `coda.ts`: Belgian

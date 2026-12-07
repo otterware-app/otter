@@ -1,5 +1,7 @@
+import { proofSaysSchema } from "@otter/contracts/accounting";
 import { optInt, optStr, type AgentTool } from "@otter/core/extension-kit";
 
+import { formatMoney } from "../shared/money.ts";
 import * as accounting from "./accounting.ts";
 
 async function workspaceNamed(name: string | undefined) {
@@ -16,7 +18,13 @@ async function workspaceNamed(name: string | undefined) {
   );
 }
 
-/** What the agents may read of the ledger. Amounts are in minor units (cents). */
+async function receipt(workspace: string, id: string | undefined) {
+  const found = (await accounting.proofs(workspace)).find((proof) => proof.id === id);
+  if (!found) throw new Error(`No receipt "${id ?? ""}" in that workspace.`);
+  return found;
+}
+
+/** What the agents may read of the ledger, and note of its receipts. Amounts are in minor units (cents). */
 export const accountingTools: AgentTool[] = [
   {
     name: "list_ledger_accounts",
@@ -132,6 +140,119 @@ export const accountingTools: AgentTool[] = [
           note: e.note || undefined,
           tags: e.tags.length ? e.tags : undefined,
         })),
+      };
+    },
+  },
+  {
+    name: "list_receipts_to_match",
+    title: "List receipts to match",
+    description:
+      "The receipts and invoices of one Otter Accounting workspace that aren't on a ledger entry yet. `says` is what was read off one (its total in minor units, the day on it, who issued it), null when nobody has read it: read it with get_receipt, then note it with describe_receipt. `entry` is the ledger entry Otter would match it to, which the user confirms in Accounting.",
+    input: {
+      type: "object",
+      properties: {
+        workspace: {
+          type: "string",
+          description: "The workspace's name. Required when the user has several.",
+        },
+      },
+    },
+    readOnly: true,
+    async run(args) {
+      const workspace = await workspaceNamed(optStr(args, "workspace"));
+      const [waiting, matches] = await Promise.all([
+        accounting.proofs(workspace.id, true),
+        accounting.proofMatches(workspace.id),
+      ]);
+      return {
+        workspace: workspace.name,
+        currency: workspace.currency,
+        receipts: waiting.map((proof) => {
+          const entry = matches.find((m) => m.proof.id === proof.id)?.entry;
+          return {
+            receiptId: proof.id,
+            name: proof.name,
+            type: proof.contentType,
+            added: proof.addedAt.slice(0, 10),
+            fromEmail: proof.origin?.subject,
+            says: proof.says,
+            entry: entry && {
+              date: entry.bookedOn,
+              amountMinor: entry.amountMinor,
+              description: entry.merchant ?? entry.description,
+            },
+          };
+        }),
+      };
+    },
+  },
+  {
+    name: "get_receipt",
+    title: "Download a receipt",
+    description:
+      "Saves a receipt or invoice kept in Otter Accounting (from list_receipts_to_match) to a file on this device and answers its path, to read what it says. The connected agent also receives supported file content.",
+    input: {
+      type: "object",
+      properties: {
+        workspace: { type: "string" },
+        receiptId: { type: "string" },
+      },
+      required: ["receiptId"],
+    },
+    readOnly: true,
+    needsFiles: true,
+    async run(args, ctx) {
+      const workspace = await workspaceNamed(optStr(args, "workspace"));
+      const proof = await receipt(workspace.id, optStr(args, "receiptId"));
+      const bytes = await accounting.proofBytes(workspace.id, proof.id);
+      const path = await ctx.caller.files!.save(proof.name, bytes);
+      return { path, filename: proof.name, mimeType: proof.contentType, size: bytes.length };
+    },
+  },
+  {
+    name: "describe_receipt",
+    title: "Note what a receipt says",
+    description:
+      "Notes what a receipt or invoice says, after reading it: its total as a positive integer in the currency's minor unit (1250 in EUR is €12.50), its currency, the day printed on it and who issued it. Otter Accounting then finds the ledger entry it's for. Only what the document itself says: leave out what it doesn't.",
+    input: {
+      type: "object",
+      properties: {
+        workspace: { type: "string" },
+        receiptId: { type: "string" },
+        amountMinor: { type: "number", description: "The total paid, in minor units." },
+        currency: { type: "string", description: "ISO code, e.g. EUR." },
+        issuedOn: { type: "string", description: "The day on it, YYYY-MM-DD." },
+        merchant: { type: "string", description: "Who issued it." },
+      },
+      required: ["receiptId", "amountMinor", "currency"],
+    },
+    async run(args, ctx) {
+      const workspace = await workspaceNamed(optStr(args, "workspace"));
+      const proof = await receipt(workspace.id, optStr(args, "receiptId"));
+      const says = proofSaysSchema.parse({
+        amountMinor: args.amountMinor,
+        currency: optStr(args, "currency")?.toUpperCase(),
+        issuedOn: optStr(args, "issuedOn") ?? null,
+        merchant: optStr(args, "merchant") ?? null,
+      });
+      await ctx.confirm(
+        `Note in ${workspace.name} that ${proof.name} says ${[
+          formatMoney(says.amountMinor, says.currency),
+          says.issuedOn,
+          says.merchant,
+        ]
+          .filter(Boolean)
+          .join(", ")}`,
+      );
+      const { data } = await accounting.describeProof(workspace.id, proof.id, says);
+      const entry = (await accounting.proofMatches(workspace.id)).find(
+        (m) => m.proof.id === proof.id,
+      )?.entry;
+      return {
+        says: data.says,
+        entry: entry
+          ? { date: entry.bookedOn, amountMinor: entry.amountMinor, description: entry.description }
+          : null,
       };
     },
   },

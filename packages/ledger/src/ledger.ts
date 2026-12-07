@@ -22,6 +22,8 @@ import type {
   PendingLine,
   Proof,
   ProofMark,
+  ProofMatch,
+  ProofSays,
   Rule,
   RuleMatch,
   RulePreview,
@@ -97,7 +99,10 @@ type LayerState = Pick<
   | "proofIds"
   | "proofMark"
 >;
-type ProofState = Pick<Proof, "name" | "contentType" | "size" | "sha256" | "source" | "origin">;
+type ProofState = Pick<
+  Proof,
+  "name" | "contentType" | "size" | "sha256" | "source" | "origin" | "says"
+>;
 type NewProof = z.infer<typeof createProofSchema>;
 type RuleState = Omit<Rule, "id">;
 type NewRule = z.infer<typeof createRuleSchema>;
@@ -992,12 +997,33 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
           sha256: String(row.sha256),
           source: row.source as Proof["source"],
           origin: row.origin === null ? null : (JSON.parse(String(row.origin)) as Proof["origin"]),
+          says: saysOf(row),
         }
       : null;
   }
 
+  const saysOf = (row: SqlRow): ProofSays | null =>
+    row.amount_minor === null
+      ? null
+      : {
+          amountMinor: int(row.amount_minor),
+          currency: String(row.currency),
+          issuedOn: text(row.issued_on),
+          merchant: text(row.merchant),
+        };
+
+  /** A removed proof keeps what it said, for when it comes back. */
   function applyProof(id: string, state: ProofState | null): void {
-    sql.run("UPDATE ledger_proofs SET removed = ? WHERE id = ?", state ? 0 : 1, id);
+    if (!state) return void sql.run("UPDATE ledger_proofs SET removed = 1 WHERE id = ?", id);
+    const says = state.says ?? null;
+    sql.run(
+      "UPDATE ledger_proofs SET removed = 0, amount_minor = ?, currency = ?, issued_on = ?, merchant = ? WHERE id = ?",
+      says?.amountMinor ?? null,
+      says?.currency ?? null,
+      says?.issuedOn ?? null,
+      says?.merchant ?? null,
+      id,
+    );
   }
 
   const PROOFS = `SELECT f.*, (SELECT COUNT(*) FROM ledger_proof_links k JOIN ledger_lines l ON l.id = k.line_id AND l.voided = 0
@@ -1015,6 +1041,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
       source: row.source as Proof["source"],
       origin: row.origin === null ? null : (JSON.parse(String(row.origin)) as Proof["origin"]),
       entries: int(row.entries),
+      says: saysOf(row),
     };
   }
 
@@ -1049,10 +1076,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
    * is added, and it is only attached where it's asked to be.
    */
   function addProof(actor: Actor, input: NewProof): Changed<Proof> {
-    const known = sql.all(
-      "SELECT id, removed FROM ledger_proofs WHERE sha256 = ?",
-      input.sha256,
-    )[0];
+    const known = sql.all("SELECT * FROM ledger_proofs WHERE sha256 = ?", input.sha256)[0];
     const id = known ? String(known.id) : newId();
     const state: ProofState = {
       name: input.name,
@@ -1061,6 +1085,7 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
       sha256: input.sha256,
       source: input.source,
       origin: input.origin,
+      says: known ? saysOf(known) : null,
     };
     return change(
       actor,
@@ -1112,6 +1137,82 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
         applyProof(id, null);
         record("proof", id, before, null);
         return null;
+      },
+    );
+  }
+
+  /** Notes what a proof says, or that nothing is known of it after all. */
+  function describeProof(actor: Actor, id: string, says: ProofSays | null): Changed<Proof> {
+    const before = proofState(id);
+    if (!before) throw notFound("The proof");
+    return change(
+      actor,
+      () => (says ? `Read the proof ${before.name}` : `Cleared what ${before.name} says`),
+      (record) => {
+        const after = { ...before, says };
+        applyProof(id, after);
+        record("proof", id, before, after);
+        return proof(id);
+      },
+    );
+  }
+
+  /**
+   * For each waiting proof that has been read, the entry it looks to be for: the same amount in
+   * its currency, booked from a week before the day on it to two months after (an invoice is paid
+   * later), with no proof yet and none refused. Where several fit, the one that names its
+   * merchant. Only where that leaves one entry, and no other proof wants it.
+   */
+  function proofMatches(): ProofMatch[] {
+    const waiting = proofs(true)
+      .filter((p) => p.says)
+      .slice(0, 200);
+    const wanted = new Map<string, Proof[]>();
+    const entryOf = new Map<string, string>();
+    for (const waits of waiting) {
+      const says = waits.says!;
+      const day = says.issuedOn ?? waits.addedAt.slice(0, 10);
+      const rows = sql.all(
+        `SELECT l.id, y.search FROM ${ENTRIES}
+         WHERE l.voided = 0 AND l.currency = ? AND l.amount_minor IN (?, ?)
+           AND l.booked_on BETWEEN date(?, ?) AND date(?, ?)
+           AND y.proof_mark IS NOT 'not_required' AND NOT ${PROVEN} AND NOT ${PAIRED}
+         ORDER BY l.amount_minor, l.booked_on LIMIT 20`,
+        says.currency,
+        -says.amountMinor,
+        says.amountMinor,
+        day,
+        says.issuedOn ? "-7 days" : "-60 days",
+        day,
+        says.issuedOn ? "+60 days" : "+7 days",
+      );
+      const words = squash(says.merchant)
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter((word) => word.length > 2);
+      const named = rows.filter((row) => words.some((word) => String(row.search).includes(word)));
+      const found = rows.length === 1 ? rows : named.length === 1 ? named : [];
+      if (!found.length) continue;
+      const entry = String(found[0]!.id);
+      entryOf.set(waits.id, entry);
+      wanted.set(entry, [...(wanted.get(entry) ?? []), waits]);
+    }
+    const sure = waiting.filter((p) => wanted.get(entryOf.get(p.id) ?? "")?.length === 1);
+    const found = entriesById(sure.map((p) => entryOf.get(p.id)!));
+    return sure.map((p) => ({ proof: p, entry: found.get(entryOf.get(p.id)!)! }));
+  }
+
+  /** Puts each proof on its entry, as one change. */
+  function matchProofs(
+    actor: Actor,
+    pairs: readonly (readonly [proof: string, entry: string])[],
+  ): Changed<{ matched: number }> {
+    for (const [proofId] of pairs) if (!proofState(proofId)) throw notFound("The proof");
+    return change(
+      actor,
+      () => (pairs.length === 1 ? "Matched a receipt" : `Matched ${pairs.length} receipts`),
+      (record) => {
+        for (const [proofId, entryId] of pairs) attach(record, entryId, proofId);
+        return { matched: pairs.length };
       },
     );
   }
@@ -1820,6 +1921,9 @@ export function openLedger(sql: Sql, options: LedgerOptions = {}) {
     proofs,
     proof,
     addProof,
+    describeProof,
+    proofMatches,
+    matchProofs,
     removeProof,
     feeds,
     feedAccess,

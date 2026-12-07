@@ -31,17 +31,25 @@ import {
   type SqlRow,
   type SqlValue,
 } from "@otter/ledger";
-import { getOtterUser, utf8Decode, type Platform } from "@otter/core/extension-kit";
+import {
+  getOtterUser,
+  sha256Hex,
+  utf8Decode,
+  utf8Encode,
+  type Platform,
+} from "@otter/core/extension-kit";
 
 const FILE = "demo-accounting.json";
 /** Seeds again when the seed changes. */
-const STATE_VERSION = 3;
+const STATE_VERSION = 4;
 const LATENCY_MS = 30;
 const DAY = 86_400_000;
 const ROBIN = { id: "demo-user", name: "Robin Otter" };
 
 /** `n` names the workspace's tables: every made-up ledger is in the one database. */
 type Listed = Omit<Workspace, "role"> & { n: number };
+const proofFile = (workspace: Listed, sha256: string) =>
+  `demo-accounting-proof/${workspace.n}-${sha256}`;
 /** `application`: the made-up account's Enable Banking application, once it brings one. */
 type State = { version: number; next: number; workspaces: Listed[]; application?: string };
 
@@ -106,6 +114,7 @@ async function load(): Promise<State> {
   };
   seedPersonal(ledgerOf(1), Date.now());
   seedHolding(ledgerOf(2), Date.now());
+  await seedReceipts(state.workspaces[0]!, ledgerOf(1));
   await save();
   return state;
 }
@@ -369,6 +378,39 @@ function seedPersonal(ledger: Ledger, now: number): void {
   );
 }
 
+/** Receipts that wait in Personal: one that has been read, its entry in the ledger, and one nobody has read. */
+async function seedReceipts(workspace: Listed, ledger: Ledger): Promise<void> {
+  const latest = (q: string) => ledger.entries(entryQuerySchema.parse({ q, limit: 1 })).data[0];
+  for (const [q, merchant, read] of [
+    ["decathlon", "Decathlon", true],
+    ["chez leon", "Chez Léon", false],
+  ] as const) {
+    const entry = latest(q);
+    if (!entry) continue;
+    const total = (Math.abs(entry.amountMinor) / 100).toFixed(2);
+    const bytes = utf8Encode(
+      `<!doctype html><meta charset="utf-8"><title>${merchant}</title><h1>${merchant}</h1><p>Receipt of ${entry.bookedOn}</p><p>Total paid: € ${total}</p>`,
+    );
+    const sha256 = await sha256Hex(bytes);
+    await platform.files.write(proofFile(workspace, sha256), bytes);
+    const { data } = ledger.addProof(ROBIN, {
+      name: `${merchant} receipt.html`,
+      contentType: "text/html",
+      size: bytes.length,
+      sha256,
+      source: "mail",
+      origin: { subject: `Your receipt from ${merchant}` },
+    });
+    if (read)
+      ledger.describeProof(ROBIN, data.id, {
+        amountMinor: Math.abs(entry.amountMinor),
+        currency: entry.currency,
+        issuedOn: entry.bookedOn,
+        merchant,
+      });
+  }
+}
+
 function seedHolding(ledger: Ledger, now: number): void {
   ledger.seed("holding");
   const kbc = ledger.createAccount(ROBIN, {
@@ -418,9 +460,6 @@ function seedHolding(ledger: Ledger, now: number): void {
     ["capital contribution", "Contributions"],
   ]);
 }
-
-const proofFile = (workspace: Listed, sha256: string) =>
-  `demo-accounting-proof/${workspace.n}-${sha256}`;
 
 /** A proof's bytes, kept in the app's own files as the server keeps them in its bucket. */
 async function proofBytes(

@@ -317,7 +317,15 @@ no sign-in of its own (the relay trades the Otter session for Accounting's).
   In Mail, a message's "Send to Accounting…" keeps one of its attachments, or the email itself
   as a page, in the workspace you choose, with a way back to the message: only that leaves the
   mailbox. It waits in Receipts to match (the sidebar) until it's put on an entry, from the
-  entry's Waiting receipts. Attaching, detaching and removing are in the history and undo.
+  entry's Waiting receipts or by matching. Attaching, detaching and removing are in the history
+  and undo.
+- **Matching receipts.** A waiting receipt can be given what it says: its total, the day on it
+  and who issued it, typed in Receipts to match ("What it says…") or read by your own agent
+  (below); Otter reads none itself. Otter then shows the entry it looks to be for: the same
+  amount in its currency, booked from a week before that day to two months after, with no proof
+  yet. Where several entries fit, the one that names the receipt's issuer; where that still isn't
+  one entry, or two receipts want the same entry, it suggests nothing. Match puts the receipt on
+  its entry, Match all does every suggestion as one change, and Undo takes it back.
 - **Rules.** From an entry you categorized, "Always categorize like this…" makes a rule: the
   words to find in the bank's description or counterparty (whatever their case), and the category
   and merchant's name to give. Before it exists it is tried against the ledger: how many entries
@@ -342,8 +350,10 @@ no sign-in of its own (the relay trades the Otter session for Accounting's).
 - **Export.** The entries shown, as CSV (a split as a row per part); or the whole workspace, its
   accounts, categories, entries with their statements' rows and its history, as JSON.
 - **⌘K** finds entries in every workspace and opens them.
-- **Agents** read the ledger with two tools, `list_ledger_accounts` and `search_ledger_entries`
-  (the agents the app runs: Claude, Codex); nothing lets an agent change it yet.
+- **Agents** (the ones the app runs: Claude, Codex) read the ledger with `list_ledger_accounts`
+  and `search_ledger_entries`, and read your receipts for you: `list_receipts_to_match`,
+  `get_receipt` (the file itself) and `describe_receipt`, which notes what one says and asks you
+  first. Nothing else lets an agent change the ledger: matching stays yours.
 
 Accounting keeps a little on the device: the lists last seen (not searches) show at once and stay
 when it can't be reached. Signing out of Otter clears them.

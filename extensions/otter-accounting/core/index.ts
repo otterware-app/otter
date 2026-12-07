@@ -129,6 +129,9 @@ export default {
       ),
     );
     slow("removeProof", (p) => accounting.removeProof(workspace(p), ref(p?.id)));
+    slow("describeProof", (p) => accounting.describeProof(workspace(p), ref(p?.id), p?.says));
+    slow("proofMatches", (p) => accounting.proofMatches(workspace(p)));
+    slow("matchProofs", (p) => accounting.matchProofs(workspace(p), p?.pairs));
     slow("bankApplication", () => accounting.bankApplication());
     slow("setBankApplication", (p) => accounting.setBankApplication(p?.input));
     slow("removeBankApplication", () => accounting.removeBankApplication());

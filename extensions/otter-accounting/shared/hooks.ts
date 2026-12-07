@@ -182,6 +182,17 @@ export function useProofs(workspace: string | undefined, unmatched = false) {
   });
 }
 
+/** Each waiting proof that has been read, with the one entry it looks to be for. */
+export function useProofMatches(workspace: string | undefined) {
+  return useQuery({
+    queryKey: [KEY, "proofMatches", workspace],
+    queryFn: () => accountingApi.proofMatches(workspace!),
+    enabled: Boolean(workspace),
+    retry: false,
+    staleTime: 60_000,
+  });
+}
+
 export function useRules(workspace: string | undefined) {
   return useQuery({
     queryKey: [KEY, "rules", workspace],

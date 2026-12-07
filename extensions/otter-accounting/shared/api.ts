@@ -27,6 +27,8 @@ import type {
   Overview,
   PendingLine,
   Proof,
+  ProofMatch,
+  ProofSays,
   Rule,
   RuleMatch,
   SetBankApplication,
@@ -57,6 +59,8 @@ export type {
   Overview,
   PendingLine,
   Proof,
+  ProofMatch,
+  ProofSays,
   Rule,
   RulePreview,
   TransferSuggestion,
@@ -154,6 +158,19 @@ export const accountingApi = {
     call("openProof", { workspace, id, name }),
   removeProof: (workspace: string, id: string): Promise<ApiChanged<null>> =>
     call("removeProof", { workspace, id }),
+  /** What a proof says (its total, day and issuer); null: nothing is known of it. */
+  describeProof: (
+    workspace: string,
+    id: string,
+    says: ProofSays | null,
+  ): Promise<ApiChanged<Proof>> => call("describeProof", { workspace, id, says }),
+  /** Each waiting proof that has been read, with the one entry it looks to be for. */
+  proofMatches: (workspace: string): Promise<ProofMatch[]> => call("proofMatches", { workspace }),
+  /** Each a proof and the entry it goes on. */
+  matchProofs: (
+    workspace: string,
+    pairs: [proof: string, entry: string][],
+  ): Promise<ApiChanged<{ matched: number }>> => call("matchProofs", { workspace, pairs }),
 
   /** Your own Enable Banking application (one, for every workspace you own), and the redirect URL to register with it. */
   bankApplication: (): Promise<BankApplication> => call("bankApplication"),

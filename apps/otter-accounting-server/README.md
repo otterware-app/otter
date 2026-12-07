@@ -55,6 +55,8 @@ All under `/api/v1`, with `Authorization: Bearer <session>`:
 | `GET …/imports`, `GET …/history`           | imports; batches, newest first                               |
 | `GET …/proofs`, `POST …/proofs?name=`      | proofs; keep a file (the body) as one, on `entry` if given   |
 | `GET …/proofs/:id/content`, `DELETE …/:id` | a proof's file; remove it from the workspace and its entries |
+| `PATCH …/proofs/:id`                       | what a proof says: its total, day and issuer (`says`)        |
+| `GET, POST …/proof-matches`                | waiting proofs with the entry each looks to be for; match    |
 | `GET …/banks?country=`                     | the banks that can be connected                              |
 | `GET, POST …/feeds`                        | bank connections; start one (answers the bank's consent URL) |
 | `POST …/feeds/sync`, `DELETE …/feeds/:id`  | sync now; disconnect (ends the consent at the bank)          |

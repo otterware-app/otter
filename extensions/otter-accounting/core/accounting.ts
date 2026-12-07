@@ -27,6 +27,7 @@ import {
   type ImportPreview,
   type Overview,
   type Proof,
+  type ProofMatch,
   type Rule,
   type RulePreview,
   type TransferSuggestion,
@@ -314,11 +315,23 @@ export const proofs = (workspace: string, unmatched = false) =>
   data(read<ApiSuccess<Proof[]>>(within(workspace, `proofs${unmatched ? "?unmatched=1" : ""}`)));
 export const removeProof = (workspace: string, id: string) =>
   change<ApiChanged<null>>("DELETE", within(workspace, `proofs/${id}`));
+/** Notes what a proof says (its total, day and issuer), or with null that nothing is known. */
+export const describeProof = (workspace: string, id: string, says: unknown) =>
+  change<ApiChanged<Proof>>("PATCH", within(workspace, `proofs/${id}`), { says });
+/** Each waiting proof that has been read, with the one entry it looks to be for. */
+export const proofMatches = (workspace: string) =>
+  data(read<ApiSuccess<ProofMatch[]>>(within(workspace, "proof-matches")));
+export const matchProofs = (workspace: string, pairs: unknown) =>
+  change<ApiChanged<{ matched: number }>>("POST", within(workspace, "proof-matches"), { pairs });
+
+export async function proofBytes(workspace: string, id: string): Promise<Uint8Array> {
+  const response = await call(within(workspace, `proofs/${id}/content`), {});
+  return new Uint8Array(await response.arrayBuffer());
+}
 
 /** Opens a proof's file, as the app opens an attachment. */
 export async function openProof(workspace: string, id: string, name: string): Promise<void> {
-  const response = await call(within(workspace, `proofs/${id}/content`), {});
-  await platform().userFiles.open(name, new Uint8Array(await response.arrayBuffer()));
+  await platform().userFiles.open(name, await proofBytes(workspace, id));
 }
 
 /** The account's own Enable Banking application: one, for every workspace it owns. */
