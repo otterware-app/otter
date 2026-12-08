@@ -1,0 +1,42 @@
+apps/otter-agents-mobile/src/frame/shortcuts.ts
+  s_7d87a72b70f234::t_bbef9cf22b78e5 6
+  s_7d87a72b70f234::t_0be067336389f9 1-2,4,7,23,28-35,40
+  s_7d87a72b70f234::t_37d09d8a64de72 5,8,10-18,20-22,24-27,36-39,41
+  s_7d87a72b70f234::t_c9bfe9ad293fda 3,9,19
+packages/mobile/ios/OtterAgentShortcutsModule.swift
+  s_7d87a72b70f234::t_61b34200bff0d3 1-34
+apps/otter-agents-mobile/README.md
+  s_7d87a72b70f234::t_c6b4c0bc82ca72 62-64
+  s_7d87a72b70f234::t_1824835d15d27e 55-61,65-66
+apps/otter-agents-mobile/plugins/with-shortcuts.cjs
+  s_7d87a72b70f234::t_e44404548551e6 1-31
+packages/mobile/expo-module.config.json
+  s_7d87a72b70f234::t_bd05ec78801879 8-9
+apps/otter-agents-mobile/shortcuts/NewChatIntent.swift
+  s_7d87a72b70f234::t_019f0fe919f8e5 2
+  s_7d87a72b70f234::t_312779ae51095d 1,3-30
+apps/otter-agents-mobile/src/app/_layout.tsx
+  s_7d87a72b70f234::t_e58ecba1d12dc3 19,78
+docs/features.md
+  s_7d87a72b70f234::t_bd05ec78801879 810
+apps/otter-agents-mobile/fingerprint.config.cjs
+  s_7d87a72b70f234::t_ba32aad43abbbf 4-5,29
+apps/otter-agents-mobile/app.config.ts
+  s_7d87a72b70f234::t_b29e02c807062f 75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "844a4f4ffc0f8691c1f638079e7bd8c09c259fc3",
+  "prompts": {},
+  "sessions": {
+    "s_7d87a72b70f234": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1a0e9d51-780d-4b47-b792-e440455b27fd",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
