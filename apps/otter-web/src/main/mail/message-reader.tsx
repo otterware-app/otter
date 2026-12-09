@@ -123,6 +123,7 @@ import type { RichTextRef } from "./rich-text";
 import { RecipientInput } from "./recipient-input";
 import { addressesOf, chosenAddress, ownAddress, replyAddress } from "@otter/client/mail/send-from";
 import { signatureFor, type AliasMailboxEntry } from "@otter/client/mail/alias-mailboxes";
+import { ownMailboxes, type MailboxLabels } from "../mailboxes";
 import {
   AttachmentChips,
   ComposeDropOverlay,
@@ -192,6 +193,8 @@ type MessageReaderProps = {
   messageId: string | null;
   listLabelId?: string | null;
   alias?: AliasMailboxEntry;
+  /** Where the list mixes mailboxes: the reader says which one each message came to. */
+  mailboxLabels?: MailboxLabels;
   /** Browsing the list previews drafts without taking focus from navigation. */
   autoFocusDraft?: boolean;
   single?: boolean;
@@ -1530,11 +1533,13 @@ export function ExpandedRow({
   onQuoteText,
   onComposeTo,
   onSearchSender,
+  mailboxLabels,
 }: {
   accountId: string;
   summary: MessageSummary;
   /** Opened from its note: shown in full. */
   full?: boolean;
+  mailboxLabels?: MailboxLabels;
   onCollapse?: () => void;
   onTrash?: () => void;
   onDownload: DownloadAttachment;
@@ -1647,6 +1652,7 @@ export function ExpandedRow({
                 <RecipientList
                   list={summary.to}
                   accountId={accountId}
+                  mailboxLabels={mailboxLabels}
                   onComposeTo={onComposeTo}
                   onSearchSender={onSearchSender}
                 />
@@ -1656,6 +1662,7 @@ export function ExpandedRow({
                     <RecipientList
                       list={detail.cc}
                       accountId={accountId}
+                      mailboxLabels={mailboxLabels}
                       onComposeTo={onComposeTo}
                       onSearchSender={onSearchSender}
                     />
@@ -1721,33 +1728,47 @@ export function ExpandedRow({
 function RecipientList({
   list,
   accountId,
+  mailboxLabels,
   onComposeTo,
   onSearchSender,
 }: {
   list: string;
   accountId: string;
+  mailboxLabels?: MailboxLabels;
   onComposeTo?: (email: string) => void;
   onSearchSender?: (email: string) => void;
 }) {
   const people = splitAddressList(list).map(parseAddressEntry);
+  const accounts = useAccounts().data;
+  const mailboxes = useMemo(
+    () => (mailboxLabels ? ownMailboxes(accounts ?? [], accountId, mailboxLabels) : null),
+    [accounts, accountId, mailboxLabels],
+  );
   return (
     <>
-      {withOccurrenceKeys(people, (person) => person.email).map(({ item: p, index: i, key }) => (
-        <span key={key}>
-          {i > 0 ? ", " : null}
-          <SenderHoverCard
-            name={p.name}
-            email={p.email}
-            accountId={accountId}
-            onCompose={onComposeTo}
-            onSearch={onSearchSender}
-          >
-            <span className="cursor-text select-text hover:text-foreground" title={p.email}>
-              {p.name || p.email}
-            </span>
-          </SenderHoverCard>
-        </span>
-      ))}
+      {withOccurrenceKeys(people, (person) => person.email).map(({ item: p, index: i, key }) => {
+        const shown = p.name || p.email;
+        const mailbox = mailboxes?.get(p.email.toLowerCase());
+        return (
+          <span key={key}>
+            {i > 0 ? ", " : null}
+            <SenderHoverCard
+              name={p.name}
+              email={p.email}
+              accountId={accountId}
+              onCompose={onComposeTo}
+              onSearch={onSearchSender}
+            >
+              <span className="cursor-text select-text hover:text-foreground" title={p.email}>
+                {shown}
+              </span>
+            </SenderHoverCard>
+            {mailbox && mailbox.toLowerCase() !== shown.toLowerCase() ? (
+              <span className="ms-1.5">&lt;{mailbox}&gt;</span>
+            ) : null}
+          </span>
+        );
+      })}
     </>
   );
 }
@@ -2263,6 +2284,7 @@ export const MessageReader = memo(function MessageReader({
   messageId,
   listLabelId = null,
   alias,
+  mailboxLabels,
   autoFocusDraft = true,
   single = false,
   onShowConversation,
@@ -3182,6 +3204,7 @@ export const MessageReader = memo(function MessageReader({
                       <ExpandedRow
                         key={m.id}
                         accountId={accountId}
+                        mailboxLabels={mailboxLabels}
                         summary={m}
                         full={fullIds.has(m.id)}
                         onCollapse={rows.length === 1 ? undefined : () => toggleExpanded(m.id)}

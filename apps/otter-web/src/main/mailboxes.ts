@@ -143,6 +143,30 @@ export function tabDetail(tab: MailboxTab): string | undefined {
   return tab.alias ? `in ${getAccountDisplayName(tab.account)}` : undefined;
 }
 
+/** Which of a message's own addresses the reader names the mailbox of: see `ownMailboxes`. */
+export type MailboxLabels = "all" | "aliases";
+
+/**
+ * The name of the mailbox each of `accountId`'s addresses lands in (its own, its alias
+ * mailboxes'), by lower-cased address; with `"aliases"`, only its alias mailboxes'.
+ */
+export function ownMailboxes(
+  allAccounts: MailAccount[],
+  accountId: string,
+  which: MailboxLabels,
+): Map<string, string> {
+  const account = allAccounts.find((a) => a.id === accountId);
+  if (!account) return new Map();
+  const aliases = aliasMailboxesOf(account, allAccounts).map(
+    (alias) => [alias.id, alias.name] as const,
+  );
+  return new Map(
+    which === "aliases"
+      ? aliases
+      : [[account.email.toLowerCase(), getAccountDisplayName(account)], ...aliases],
+  );
+}
+
 export const arrangementKey = (tab: MailboxTab): string =>
   tab.custom ? tab.custom.id : (tab.alias?.id ?? tab.account.email);
 
