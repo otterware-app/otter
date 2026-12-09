@@ -126,7 +126,7 @@ import { GMAIL_CAPABILITIES } from "@otter/contracts";
 import { capabilitiesOf } from "@otter/client/mail/capabilities";
 import { useMonochromeTheme } from "./theme/apply-theme";
 import { features } from "./features";
-import { useMailboxes, type MailboxTab } from "./mailboxes";
+import { useMailboxes, type MailboxLabels, type MailboxTab } from "./mailboxes";
 import type { AliasMailboxEntry } from "@otter/client/mail/alias-mailboxes";
 import {
   modeOf,
@@ -1865,6 +1865,15 @@ function MailHome() {
     openCompose,
     handleSearchChange,
   });
+  // A search goes by the mailboxes it looks in, not the one it was opened from.
+  const searchScope = activeSearch?.scope;
+  const mailboxLabels: MailboxLabels | undefined = (
+    searchScope ? searchScope.length > 1 : spansMailboxes
+  )
+    ? "all"
+    : (searchScope ? aliases.some((a) => a.id === searchScope[0]) : aliasSpace)
+      ? undefined
+      : "aliases";
   const renderReader = (
     leading: ReactNode = readerLeading,
     trailing: ReactNode = titleTrailing,
@@ -1885,6 +1894,7 @@ function MailHome() {
           : selectedLabelId
       }
       alias={aliasSpace ?? undefined}
+      mailboxLabels={mailboxLabels}
       autoFocusDraft={autoFocusDraft}
       single={focusedMessageId != null}
       onShowConversation={() => h.go({ focusId: null })}
