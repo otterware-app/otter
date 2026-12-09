@@ -34,14 +34,14 @@ async function searchAccount(
   mailbox: string,
   q: string,
   cursor: string | undefined,
+  localOnly = false,
 ): Promise<{ rows: MessageSummary[]; next: string | null; estimate: number }> {
   const { accountId, scope } = await resolveMailbox(mailbox);
   // Searching a parent finds all of its mail, on its server, its alias mailboxes' too.
   const alias = scope && "address" in scope ? scope : undefined;
   const provider = providerFor(accountId);
-  if (!provider.search || alias) {
-    const local = searchLocal(accountId, q, alias);
-    return { rows: local, next: null, estimate: local.length };
+  if (localOnly || !provider.search || alias) {
+    return searchLocal(accountId, q, alias, cursor);
   }
   const page = await provider.search(accountId, q, cursor, PAGE_SIZE);
   const unknown = mailStore.filterUnknownIds(
@@ -99,23 +99,40 @@ function labelOf(accountId: string, op: Operator): string | null {
   return label?.id ?? null;
 }
 
-/** Whether a cached message matches one operator; ones this can't judge match. */
+/** Whether a cached thread summary matches one operator; ones this can't judge match. */
 function matches(accountId: string, m: MessageSummary, op: Operator): boolean {
   const includes = (...texts: (string | undefined)[]) =>
     texts.some((t) => t?.toLowerCase().includes(op.value));
+  const labels = m.threadLabelIds?.length ? m.threadLabelIds : m.labelIds;
   switch (op.key) {
     case "in":
     case "label":
     case "is": {
       if (op.value === "anywhere") return true;
-      if (op.value === "read") return !m.labelIds.includes("UNREAD");
+      if (op.value === "read") return !(m.threadUnread ?? m.unread);
+      if (op.value === "unread") return Boolean(m.threadUnread ?? m.unread);
+      if (op.value === "starred" || op.value === "flagged")
+        return Boolean(m.threadStarred ?? m.starred) || labels.includes("STARRED");
       const label = labelOf(accountId, op);
-      return label !== null && m.labelIds.includes(label);
+      return label !== null && labels.includes(label);
     }
-    case "from":
-      return includes(m.fromName, m.fromEmail);
+    case "from": {
+      const target = op.value === "me" ? accountId.toLowerCase() : op.value;
+      const hit = (text?: string) => text?.toLowerCase().includes(target) ?? false;
+      return (
+        hit(m.fromName) ||
+        hit(m.fromEmail) ||
+        (m.threadSenders?.some((s) => hit(s.name) || hit(s.email)) ?? false)
+      );
+    }
     case "to":
-      return includes(m.to);
+    case "cc": {
+      const target = op.value === "me" ? accountId.toLowerCase() : op.value;
+      return (
+        (m.to?.toLowerCase().includes(target) ?? false) ||
+        (m.cc?.toLowerCase().includes(target) ?? false)
+      );
+    }
     case "subject":
       return includes(m.subject);
     case "has":
@@ -141,30 +158,66 @@ function matches(accountId: string, m: MessageSummary, op: Operator): boolean {
 /**
  * Search in the local index, with Gmail's common operators (`in:`, `from:`,
  * `is:unread`, `has:attachment`, `newer_than:`…) applied to what it finds, so
- * the search bar and its chips work the same on mailboxes without server search.
+ * the search bar and its chips work the same locally, offline, and on mailboxes
+ * without server search.
  */
-function searchLocal(accountId: string, q: string, alias?: AliasScope): MessageSummary[] {
+function searchLocal(
+  accountId: string,
+  q: string,
+  alias?: AliasScope,
+  cursor?: string,
+): { rows: MessageSummary[]; next: string | null; estimate: number } {
   const ops = operatorsOf(q);
   const labelId = ops
     .filter((op) => !op.negated)
     .map((op) => labelOf(accountId, op))
-    .find((id) => id !== null);
-  // `from:` and `subject:` are in the index too, so they narrow it down.
+    .find((id) => id !== null && id !== "UNREAD" && id !== "STARRED" && id !== "IMPORTANT");
+  const includeSpamTrash = ops.some(
+    (op) => !op.negated && op.key === "in" && op.value === "anywhere",
+  );
+  // `from:` and `subject:` match the free-text FTS columns; `to:`/`cc:` match recipient columns.
   const text = [
     freeText(q),
     ...ops
       .filter((op) => !op.negated && (op.key === "from" || op.key === "subject"))
-      .map((op) => op.value),
-  ].join(" ");
-  const attachments = ops.some((op) => op.key === "has" && op.value === "attachment");
-  const found = mailStore.searchMessages(text, accountId, 0, 500, {
+      .map((op) => (op.value === "me" ? accountId : op.value)),
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const recipientQuery = ops
+    .filter((op) => !op.negated && (op.key === "to" || op.key === "cc"))
+    .map((op) => (op.value === "me" ? accountId : op.value))
+    .filter(Boolean)
+    .join(" ");
+  const unread = ops.some((op) => !op.negated && op.key === "is" && op.value === "unread");
+  const starred = ops.some(
+    (op) => !op.negated && op.key === "is" && (op.value === "starred" || op.value === "flagged"),
+  );
+  const important = ops.some((op) => !op.negated && op.key === "is" && op.value === "important");
+  const attachments = ops.some(
+    (op) => !op.negated && op.key === "has" && op.value === "attachment",
+  );
+  const offset = cursor ? Number.parseInt(cursor, 10) || 0 : 0;
+  const page = mailStore.searchMessages(text, accountId, offset, 500, {
     labelId: labelId ?? undefined,
     mailbox: alias,
+    recipientQuery: recipientQuery || undefined,
+    unread: unread || undefined,
+    starred: starred || undefined,
+    important: important || undefined,
     hasAttachments: attachments || undefined,
-  }).messages;
-  return found
-    .filter((m) => ops.every((op) => matches(accountId, m, op) !== op.negated))
-    .slice(0, PAGE_SIZE);
+    includeSpamTrash: includeSpamTrash || undefined,
+  });
+  const filtered = page.messages.filter((m) =>
+    ops.every((op) => matches(accountId, m, op) !== op.negated),
+  );
+  const rows = filtered.slice(0, PAGE_SIZE);
+  const hasMore = filtered.length > PAGE_SIZE || page.hasMore;
+  return {
+    rows,
+    next: hasMore ? String(offset + PAGE_SIZE) : null,
+    estimate: filtered.length,
+  };
 }
 
 function isOffline(error: unknown): boolean {
@@ -183,22 +236,20 @@ export async function searchMail(
   q: string,
   accountIds: string[],
   cursors?: Cursors,
+  localOnly = false,
 ): Promise<SearchResult> {
   const active = accountIds.filter((id) => !cursors || cursors[id] !== null);
   const settled = await Promise.allSettled(
-    active.map((id) => searchAccount(id, q, cursors?.[id] ?? undefined)),
+    active.map((id) => searchAccount(id, q, cursors?.[id] ?? undefined, localOnly)),
   );
 
   const failures = settled.filter((s) => s.status === "rejected");
-  if (failures.length === settled.length && failures.length > 0) {
+  if (!localOnly && failures.length === settled.length && failures.length > 0) {
     const reason = (failures[0] as PromiseRejectedResult).reason;
     if (!isOffline(reason)) throw reason;
     logger.info("search", "offline, using the local index", { q });
-    const text = freeText(q);
-    const local = text
-      ? mailStore.searchMessages(text, accountIds.length === 1 ? accountIds[0] : null, 0, PAGE_SIZE)
-      : { messages: [] };
-    return { messages: local.messages, estimate: local.messages.length, offline: true };
+    const offlineResult = await searchMail(q, accountIds, cursors, true);
+    return { ...offlineResult, offline: true };
   }
 
   const next: Cursors = { ...cursors };
@@ -237,9 +288,15 @@ export function registerSearchHandlers(): void {
       : [];
     const cursors =
       p?.cursors && typeof p.cursors === "object" ? (p.cursors as Cursors) : undefined;
+    const localOnly = p?.localOnly === true;
     const taskId = typeof p?.taskId === "string" ? p.taskId : undefined;
     if (!q || accountIds.length === 0) return { messages: [], estimate: 0 };
-    logger.info("search", "gmail search", { accounts: accountIds.length, paged: Boolean(cursors) });
+    logger.info("search", "gmail search", {
+      accounts: accountIds.length,
+      paged: Boolean(cursors),
+      localOnly,
+    });
+    if (localOnly) return searchMail(q, accountIds, cursors, true);
     return runAsTask(taskId, () => searchMail(q, accountIds, cursors));
   });
 }

@@ -1,64 +1,60 @@
 import { useLatest } from "@otter/client/use-latest";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useState, type ReactNode, type RefObject } from "react";
 import {
+  ArrowLeftIcon,
+  CalendarIcon,
   ClockIcon,
+  FolderIcon,
+  MailIcon,
   PaperclipIcon,
+  PlusIcon,
   SearchIcon,
-  SlidersHorizontalIcon,
+  StarIcon,
   UserIcon,
   XIcon,
 } from "lucide-react";
-import type { MailAccount, MessageSummary } from "@otter/client/mail/types";
+import type { MailAccount } from "@otter/client/mail/types";
 import { getAccountDisplayName } from "@otter/client/mail/account-style";
 import { capabilitiesOf } from "@otter/client/mail/capabilities";
-import { senderLabel } from "@otter/client/mail/address";
-import { useDebouncedValue, useSearchMessages, useSuggestContacts } from "@otter/client/mail/hooks";
+import { useMessages, useSuggestContacts } from "@otter/client/mail/hooks";
 import {
-  DATE_WITHIN,
-  EMPTY_ADVANCED,
-  SEARCH_IN,
   TIME_PRESETS,
-  advancedFromQuery,
   clearDates,
   forgetSearch,
-  freeText,
   getOperator,
   hasToken,
-  queryFromAdvanced,
   recentSearches,
   rememberSearch,
   setOperator,
   timeLabel,
   toggleToken,
-  type AdvancedFields,
 } from "@otter/client/mail/gmail-query";
 import { isTypingTarget } from "./keyboard";
+import { SenderAvatar } from "./sender-avatar";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@otter/ui/components/select";
 import { Button, IconButton } from "@otter/ui/components/button";
-import { Checkbox } from "@otter/ui/components/checkbox";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
 import { chipVariants } from "@otter/ui/components/chip";
 
-const SIZE_OPS = { larger: "greater than", smaller: "less than" };
-const SIZE_UNITS = { MB: "MB", KB: "KB", bytes: "Bytes" };
-
 const FIELD =
   "h-7.5 w-full min-w-0 rounded-lg border border-input bg-canvas px-2.5 text-sm text-foreground shadow-xs/5 outline-none placeholder:text-placeholder focus-visible:border-focus-ring focus-visible:ring-[3px] focus-visible:ring-focus-ring/24 dark:bg-input/32 margin:shadow-none";
+
+const FOLDER_FILTERS = [
+  { label: "Inbox", token: "in:inbox" },
+  { label: "Sent", token: "in:sent" },
+  { label: "Drafts", token: "in:drafts" },
+  { label: "Spam & Trash", token: "in:anywhere" },
+] as const;
 
 function chipClass(active: boolean) {
   return cn(
@@ -68,341 +64,17 @@ function chipClass(active: boolean) {
   );
 }
 
-type Suggestion =
-  | { kind: "search"; query: string }
-  | { kind: "recent"; query: string }
-  | { kind: "person"; name: string; email: string }
-  | { kind: "message"; message: MessageSummary };
-
-function useSuggestions(draft: string, accountIds: string[], open: boolean): Suggestion[] {
-  const text = draft.trim();
-  const words = freeText(text);
-  const debouncedWords = useDebouncedValue(words, 150);
-  const contacts = useSuggestContacts(debouncedWords, open && debouncedWords.length > 1);
-  const local = useSearchMessages(
-    debouncedWords,
-    accountIds.length === 1 ? accountIds[0] : null,
-    open && debouncedWords.length > 1,
-  );
-  return useMemo(() => {
-    const recent = recentSearches();
-    if (!text) return recent.map((query) => ({ kind: "recent" as const, query }));
-    const lower = text.toLowerCase();
-    return [
-      { kind: "search" as const, query: text },
-      ...recent
-        .filter((r) => r.toLowerCase().includes(lower) && r !== text)
-        .slice(0, 3)
-        .map((query) => ({ kind: "recent" as const, query })),
-      ...(contacts.data ?? []).slice(0, 3).map((c) => ({ kind: "person" as const, ...c })),
-      ...(local.data?.pages[0]?.messages ?? [])
-        .slice(0, 4)
-        .map((message) => ({ kind: "message" as const, message })),
-    ];
-  }, [text, contacts.data, local.data]);
-}
-
-function SuggestionRow({
-  suggestion,
-  highlighted,
-  onPick,
-  onForget,
-  onHover,
-}: {
-  suggestion: Suggestion;
-  highlighted: boolean;
-  onPick: () => void;
-  onForget: () => void;
-  onHover: () => void;
-}) {
-  const base = cn(
-    "flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm",
-    highlighted && "bg-accent-surface",
-  );
-  const body = (() => {
-    switch (suggestion.kind) {
-      case "search":
-        return (
-          <>
-            <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate">
-              Search mail for <span className="font-medium">“{suggestion.query}”</span>
-            </span>
-          </>
-        );
-      case "recent":
-        return (
-          <>
-            <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate">{suggestion.query}</span>
-            <span
-              role="button"
-              tabIndex={-1}
-              aria-label="Remove from recent searches"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onForget();
-              }}
-              className="shrink-0 rounded-sm p-0.5 text-faint-foreground hover:text-foreground"
-            >
-              <XIcon className="size-3" />
-            </span>
-          </>
-        );
-      case "person":
-        return (
-          <>
-            <UserIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate">
-              {suggestion.name ? <span className="font-medium">{suggestion.name} </span> : null}
-              <span className="text-muted-foreground">{suggestion.email}</span>
-            </span>
-          </>
-        );
-      case "message":
-        return (
-          <>
-            <span className="size-3.5 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">
-              <span className="font-medium">{suggestion.message.subject || "(no subject)"}</span>
-              <span className="text-muted-foreground">
-                {" "}
-                ·{" "}
-                {senderLabel(
-                  suggestion.message.fromName,
-                  suggestion.message.fromEmail,
-                  suggestion.message.accountId,
-                )}
-              </span>
-            </span>
-          </>
-        );
-    }
-  })();
+function ActivePill({ label, onRemove }: { label: string; onRemove: () => void }) {
   return (
-    <div
-      role="option"
-      aria-selected={highlighted}
-      className={base}
-      onMouseMove={onHover}
-      onMouseDown={(e) => {
-        e.preventDefault();
-        onPick();
-      }}
+    <button
+      type="button"
+      onClick={onRemove}
+      className={cn(chipClass(true), "max-w-44 gap-1 pe-1.5")}
+      aria-label={`Remove ${label} filter`}
     >
-      {body}
-    </div>
-  );
-}
-
-function AdvancedSearch({
-  query,
-  onSearch,
-  onClose,
-}: {
-  query: string;
-  onSearch: (q: string) => void;
-  onClose: () => void;
-}) {
-  const [f, setF] = useState<AdvancedFields>(() => advancedFromQuery(query));
-  const set = <K extends keyof AdvancedFields>(key: K, value: AdvancedFields[K]) =>
-    setF((prev) => ({ ...prev, [key]: value }));
-  const built = queryFromAdvanced(f);
-  const row = (label: string, control: ReactNode) => (
-    <label className="grid gap-1 text-sm @min-[30rem]/adv:grid-cols-[7rem_minmax(0,1fr)] @min-[30rem]/adv:items-center @min-[30rem]/adv:gap-3">
-      <span className="text-muted-foreground">{label}</span>
-      {control}
-    </label>
-  );
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (built) onSearch(built);
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          onClose();
-        }
-      }}
-      className="@container/adv dropdown-glass absolute inset-x-3 top-[calc(var(--workspace-topbar-height)-2px)] z-30 flex max-h-[70vh] flex-col gap-2.5 overflow-y-auto rounded-xl p-4 shadow-overlay"
-    >
-      {row(
-        "From",
-        <input
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          autoFocus
-          className={FIELD}
-          value={f.from}
-          onChange={(e) => set("from", e.target.value)}
-        />,
-      )}
-      {row(
-        "To",
-        <input
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          className={FIELD}
-          value={f.to}
-          onChange={(e) => set("to", e.target.value)}
-        />,
-      )}
-      {row(
-        "Subject",
-        <input
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          className={FIELD}
-          value={f.subject}
-          onChange={(e) => set("subject", e.target.value)}
-        />,
-      )}
-      {row(
-        "Has the words",
-        <input
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          className={FIELD}
-          value={f.hasWords}
-          onChange={(e) => set("hasWords", e.target.value)}
-        />,
-      )}
-      {row(
-        "Doesn't have",
-        <input
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          className={FIELD}
-          value={f.doesntHave}
-          onChange={(e) => set("doesntHave", e.target.value)}
-        />,
-      )}
-      {row(
-        "Size",
-        <div className="flex min-w-0 flex-wrap gap-1.5">
-          <Select value={f.sizeOp} items={SIZE_OPS} onValueChange={(v) => v && set("sizeOp", v)}>
-            <SelectTrigger className="w-28 shrink-0" aria-label="Size comparison">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="larger">greater than</SelectItem>
-              <SelectItem value="smaller">less than</SelectItem>
-            </SelectContent>
-          </Select>
-          <input
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            className={cn(FIELD, "w-auto min-w-24 flex-1")}
-            inputMode="decimal"
-            value={f.size}
-            onChange={(e) => set("size", e.target.value.replace(/[^\d.]/g, ""))}
-            aria-label="Size"
-          />
-          <Select
-            value={f.sizeUnit}
-            items={SIZE_UNITS}
-            onValueChange={(v) => v && set("sizeUnit", v)}
-          >
-            <SelectTrigger className="w-18 shrink-0" aria-label="Size unit">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="MB">MB</SelectItem>
-              <SelectItem value="KB">KB</SelectItem>
-              <SelectItem value="bytes">Bytes</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>,
-      )}
-      {row(
-        "Date within",
-        <div className="flex min-w-0 flex-wrap gap-1.5">
-          <Select
-            value={f.withinDays}
-            items={DATE_WITHIN.map((d) => ({ value: d.days, label: d.label }))}
-            onValueChange={(v) => v !== null && set("withinDays", v)}
-          >
-            <SelectTrigger className="w-28 shrink-0" aria-label="Date range">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {DATE_WITHIN.map((d) => (
-                <SelectItem key={d.days} value={d.days}>
-                  {d.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <input
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            type="date"
-            className={cn(FIELD, "w-auto min-w-24 flex-1")}
-            value={f.withinDate}
-            onChange={(e) => set("withinDate", e.target.value)}
-            aria-label="Date"
-          />
-        </div>,
-      )}
-      {row(
-        "Search",
-        <Select
-          value={f.searchIn || "all"}
-          items={SEARCH_IN.map((s) => ({ value: s.value || "all", label: s.label }))}
-          onValueChange={(v) => v && set("searchIn", v === "all" ? "" : v)}
-        >
-          <SelectTrigger className="w-full" aria-label="Search in">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {SEARCH_IN.map((s) => (
-              <SelectItem key={s.label} value={s.value || "all"}>
-                {s.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>,
-      )}
-      <div className="flex flex-wrap items-center gap-4 text-sm @min-[30rem]/adv:pl-[8.75rem]">
-        <label className="inline-flex cursor-pointer items-center gap-2">
-          <Checkbox
-            checked={f.hasAttachment}
-            onCheckedChange={(checked) => set("hasAttachment", checked)}
-          />
-          Has attachment
-        </label>
-        <label className="inline-flex cursor-pointer items-center gap-2">
-          <Checkbox
-            checked={f.excludeChats}
-            onCheckedChange={(checked) => set("excludeChats", checked)}
-          />
-          Don't include chats
-        </label>
-      </div>
-      <div className="flex items-center justify-between gap-2 pt-1">
-        <code className="min-w-0 truncate font-mono text-2xs text-muted-foreground" title={built}>
-          {built}
-        </code>
-        <div className="flex shrink-0 gap-1.5">
-          <Button size="sm" variant="ghost" onClick={() => setF(EMPTY_ADVANCED)}>
-            Clear
-          </Button>
-          <Button size="sm" variant="primary" type="submit" disabled={!built}>
-            Search
-          </Button>
-        </div>
-      </div>
-    </form>
+      <span className="min-w-0 truncate">{label}</span>
+      <XIcon className="size-3 shrink-0 opacity-75" />
+    </button>
   );
 }
 
@@ -410,21 +82,21 @@ function PersonChip({
   label,
   operator,
   query,
-  onSearch,
+  onChange,
 }: {
   label: string;
   operator: "from" | "to";
   query: string;
-  onSearch: (q: string) => void;
+  onChange: (q: string) => void;
 }) {
   const current = getOperator(query, operator);
   const [value, setValue] = useState(current ?? "");
   const contacts = useSuggestContacts(value, value.trim().length > 1);
   return (
     <DropdownMenu onOpenChange={(open) => open && setValue(current ?? "")}>
-      <DropdownMenuTrigger className={chipClass(current !== null)}>
-        {current ? `${label}: ${current}` : label}
-        <span aria-hidden className="text-faint-foreground">
+      <DropdownMenuTrigger className={cn(chipClass(current !== null), "max-w-44")}>
+        <span className="min-w-0 truncate">{current ? `${label}: ${current}` : label}</span>
+        <span aria-hidden className="shrink-0 text-faint-foreground">
           ▾
         </span>
       </DropdownMenuTrigger>
@@ -440,13 +112,13 @@ function PersonChip({
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
             if (e.key !== "Escape") e.stopPropagation();
-            if (e.key === "Enter") onSearch(setOperator(query, operator, value));
+            if (e.key === "Enter") onChange(setOperator(query, operator, value));
           }}
         />
         {(contacts.data ?? []).slice(0, 5).map((c) => (
           <DropdownMenuItem
             key={c.email}
-            onClick={() => onSearch(setOperator(query, operator, c.email))}
+            onClick={() => onChange(setOperator(query, operator, c.email))}
           >
             <span className="min-w-0 truncate">
               {c.name ? `${c.name} · ` : ""}
@@ -457,76 +129,11 @@ function PersonChip({
         {current ? (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => onSearch(setOperator(query, operator, null))}>
+            <DropdownMenuItem onClick={() => onChange(setOperator(query, operator, null))}>
               Clear {label.toLowerCase()}
             </DropdownMenuItem>
           </>
         ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function TimeChip({ query, onSearch }: { query: string; onSearch: (q: string) => void }) {
-  const current = timeLabel(query);
-  const [after, setAfter] = useState("");
-  const [before, setBefore] = useState("");
-  const custom = () => {
-    let q = clearDates(query);
-    if (after) q = setOperator(q, "after", after.replace(/-/g, "/"));
-    if (before) q = setOperator(q, "before", before.replace(/-/g, "/"));
-    onSearch(q);
-  };
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger className={chipClass(current !== null)}>
-        {current ?? "Any time"}
-        <span aria-hidden className="text-faint-foreground">
-          ▾
-        </span>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-60">
-        <DropdownMenuItem onClick={() => onSearch(clearDates(query))}>Any time</DropdownMenuItem>
-        {TIME_PRESETS.map((p) => (
-          <DropdownMenuItem
-            key={p.value}
-            onClick={() => onSearch(`${clearDates(query)} ${p.value}`.trim())}
-          >
-            {p.label}
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        <div
-          className="flex flex-col gap-1.5 p-2"
-          onKeyDown={(e) => {
-            if (e.key !== "Escape") e.stopPropagation();
-          }}
-        >
-          <span className="text-xs text-muted-foreground">Custom range</span>
-          <input
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            type="date"
-            className={FIELD}
-            value={after}
-            onChange={(e) => setAfter(e.target.value)}
-            aria-label="After"
-          />
-          <input
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            type="date"
-            className={FIELD}
-            value={before}
-            onChange={(e) => setBefore(e.target.value)}
-            aria-label="Before"
-          />
-          <Button size="xs" variant="outline" disabled={!after && !before} onClick={custom}>
-            Apply
-          </Button>
-        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -543,15 +150,17 @@ function ScopeChip({
 }) {
   if (accounts.length < 2) return null;
   const all = scope.length === accounts.length;
-  // An alias mailbox's scope is its address (its id).
+  const matched = !all ? accounts.find((a) => a.id === scope[0]) : undefined;
   const label = all
     ? "All accounts"
-    : (accounts.find((a) => a.id === scope[0])?.email ?? scope[0] ?? "Account");
+    : matched
+      ? getAccountDisplayName(matched)
+      : (scope[0] ?? "Account");
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className={chipClass(!all)}>
-        {label}
-        <span aria-hidden className="text-faint-foreground">
+      <DropdownMenuTrigger className={cn(chipClass(!all), "max-w-40")}>
+        <span className="min-w-0 truncate">{label}</span>
+        <span aria-hidden className="shrink-0 text-faint-foreground">
           ▾
         </span>
       </DropdownMenuTrigger>
@@ -570,131 +179,255 @@ function ScopeChip({
   );
 }
 
+function FilterMenu({
+  query,
+  sortsImportant,
+  usesStars,
+  onChange,
+}: {
+  query: string;
+  sortsImportant: boolean;
+  usesStars: boolean;
+  onChange: (q: string) => void;
+}) {
+  const [toValue, setToValue] = useState("");
+  const [after, setAfter] = useState("");
+  const [before, setBefore] = useState("");
+  const toContacts = useSuggestContacts(toValue, toValue.trim().length > 1);
+
+  const applyCustomDates = () => {
+    let q = clearDates(query);
+    if (after) q = setOperator(q, "after", after.replace(/-/g, "/"));
+    if (before) q = setOperator(q, "before", before.replace(/-/g, "/"));
+    onChange(q);
+  };
+
+  const setFolder = (token: string | null) => {
+    let next = setOperator(query, "in", null);
+    if (token) next = `${next} ${token}`.trim();
+    onChange(next);
+  };
+
+  return (
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) setToValue(getOperator(query, "to") ?? "");
+      }}
+    >
+      <DropdownMenuTrigger className={chipClass(false)}>
+        <PlusIcon className="size-3" />
+        Filter
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="w-52">
+        <DropdownMenuCheckboxItem
+          checked={hasToken(query, "has:attachment")}
+          onCheckedChange={() => onChange(toggleToken(query, "has:attachment"))}
+        >
+          Attachments
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuCheckboxItem
+          checked={hasToken(query, "is:unread")}
+          onCheckedChange={() => onChange(toggleToken(query, "is:unread"))}
+        >
+          Unread
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuCheckboxItem
+          checked={hasToken(query, "is:starred")}
+          onCheckedChange={() => onChange(toggleToken(query, "is:starred"))}
+        >
+          {usesStars ? "Starred" : "Flagged"}
+        </DropdownMenuCheckboxItem>
+        {sortsImportant ? (
+          <DropdownMenuCheckboxItem
+            checked={hasToken(query, "is:important")}
+            onCheckedChange={() => onChange(toggleToken(query, "is:important"))}
+          >
+            Important
+          </DropdownMenuCheckboxItem>
+        ) : null}
+        <DropdownMenuSeparator />
+        <DropdownMenuSub label="To" icon={<UserIcon className="size-3.5 text-muted-foreground" />}>
+          <div className="w-60 p-1.5">
+            <input
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              className={FIELD}
+              placeholder="Recipient name or email"
+              value={toValue}
+              onChange={(e) => setToValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Escape") e.stopPropagation();
+                if (e.key === "Enter") onChange(setOperator(query, "to", toValue));
+              }}
+            />
+            {(toContacts.data ?? []).slice(0, 5).map((c) => (
+              <DropdownMenuItem
+                key={c.email}
+                onClick={() => onChange(setOperator(query, "to", c.email))}
+              >
+                <span className="min-w-0 truncate">
+                  {c.name ? `${c.name} · ` : ""}
+                  <span className="text-muted-foreground">{c.email}</span>
+                </span>
+              </DropdownMenuItem>
+            ))}
+          </div>
+        </DropdownMenuSub>
+        <DropdownMenuSub
+          label="Date"
+          icon={<CalendarIcon className="size-3.5 text-muted-foreground" />}
+        >
+          <DropdownMenuItem onClick={() => onChange(clearDates(query))}>Any time</DropdownMenuItem>
+          {TIME_PRESETS.map((p) => (
+            <DropdownMenuItem
+              key={p.value}
+              onClick={() => onChange(`${clearDates(query)} ${p.value}`.trim())}
+            >
+              {p.label}
+            </DropdownMenuItem>
+          ))}
+          <DropdownMenuSeparator />
+          <div
+            className="flex w-52 flex-col gap-1.5 p-2"
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") e.stopPropagation();
+            }}
+          >
+            <span className="text-xs text-muted-foreground">Custom range</span>
+            <input
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              type="date"
+              className={FIELD}
+              value={after}
+              onChange={(e) => setAfter(e.target.value)}
+              aria-label="After"
+            />
+            <input
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              type="date"
+              className={FIELD}
+              value={before}
+              onChange={(e) => setBefore(e.target.value)}
+              aria-label="Before"
+            />
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!after && !before}
+              onClick={applyCustomDates}
+            >
+              Apply
+            </Button>
+          </div>
+        </DropdownMenuSub>
+        <DropdownMenuSub
+          label="Where"
+          icon={<FolderIcon className="size-3.5 text-muted-foreground" />}
+        >
+          <DropdownMenuItem onClick={() => setFolder(null)}>All mail</DropdownMenuItem>
+          {FOLDER_FILTERS.map((f) => (
+            <DropdownMenuItem key={f.token} onClick={() => setFolder(f.token)}>
+              {f.label}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuSub>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function SearchHeader({
   headerLeading,
   headerTrailing,
   query,
-  onSearch,
+  onQueryChange,
+  onCommit,
   onExit,
-  onOpenMessage,
+  onArrowDown,
   accounts,
   scope,
   onScope,
   estimate,
+  localCount,
+  remotePending,
   offline,
   failed,
-  loading,
   focusRef,
-  draft: keptDraft,
-  base,
-  onClear,
-  onDraftChange,
   messageOpen,
 }: {
   headerLeading?: ReactNode;
   headerTrailing?: ReactNode;
   query: string;
-  onSearch: (q: string) => void;
+  onQueryChange: (q: string) => void;
+  onCommit: (q: string) => void;
   onExit: () => void;
-  onOpenMessage: (message: MessageSummary) => void;
+  onArrowDown?: () => void;
   accounts: MailAccount[];
   scope: string[];
   onScope: (accountIds: string[]) => void;
   estimate: number | null;
+  localCount: number;
+  remotePending: boolean;
   offline: boolean;
   failed: string[];
-  loading: boolean;
   focusRef: RefObject<HTMLInputElement | null>;
-  draft: string;
-  base: string;
-  onClear: () => void;
-  onDraftChange: (draft: string) => void;
   messageOpen: boolean;
 }) {
-  const [draft, setDraft] = useState(keptDraft || query);
-  const [suggesting, setSuggesting] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [highlight, setHighlight] = useState(0);
-  const [, forceRecent] = useState(0);
-  const boxRef = useRef<HTMLDivElement>(null);
-  const lastQueryRef = useRef(query);
-  useEffect(() => {
-    if (lastQueryRef.current === query) return;
-    lastQueryRef.current = query;
-    setDraft(query || (base ? `${base} ` : ""));
-  }, [query, base]);
-
-  const draftRef = useLatest(draft);
-  const onDraftChangeRef = useLatest(onDraftChange);
-  useEffect(() => () => onDraftChangeRef.current(draftRef.current), [draftRef, onDraftChangeRef]);
-
-  const escape = () => {
-    if (query || draftRef.current.trim() !== base) {
-      console.log("[SearchHeader:clear]");
-      setDraft(base ? `${base} ` : "");
-      setSuggesting(false);
-      setAdvancedOpen(false);
-      onClear();
-    } else onExit();
-  };
-  const escapeRef = useLatest(escape);
+  const queryRef = useLatest(query);
+  const onQueryChangeRef = useLatest(onQueryChange);
+  const onExitRef = useLatest(onExit);
   const messageOpenRef = useLatest(messageOpen);
+
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || isTypingTarget(e)) return;
       if (messageOpenRef.current) return;
       if (document.querySelector('[role="menu"]')) return;
       e.preventDefault();
-      escapeRef.current();
+      if (queryRef.current.trim()) {
+        onQueryChangeRef.current("");
+        focusRef.current?.focus();
+      } else {
+        onExitRef.current();
+      }
     };
     window.addEventListener("keydown", down);
     return () => window.removeEventListener("keydown", down);
-  }, [escapeRef, messageOpenRef]);
+  }, [queryRef, onQueryChangeRef, onExitRef, messageOpenRef, focusRef]);
 
-  const suggestions = useSuggestions(draft, scope, suggesting);
-  // oxlint-disable-next-line react/set-state-in-effect, react/exhaustive-effect-dependencies -- Re-run this DOM/reset lifecycle when its explicit trigger changes, even when the callback reads refs.
-  useEffect(() => setHighlight(0), [draft]);
-  const sortsImportant = accounts.some((a) => scope.includes(a.id) && capabilitiesOf(a).categories);
+  const scopedAccounts = accounts.filter((a) => scope.includes(a.id));
+  const sortsImportant = scopedAccounts.some((a) => capabilitiesOf(a).categories);
+  const usesStars =
+    scopedAccounts.length === 0 || scopedAccounts.some((a) => capabilitiesOf(a).stars);
 
-  const run = (q: string) => {
-    const text = q.trim();
-    if (!text) return;
-    console.log("[SearchHeader:search]", { length: text.length });
-    rememberSearch(text);
-    setSuggesting(false);
-    setAdvancedOpen(false);
-    setDraft(text);
-    onSearch(text);
-    focusRef.current?.blur();
+  const trimmed = query.trim();
+  const toFilter = getOperator(query, "to");
+  const dateFilter = timeLabel(query);
+  const inFilter = getOperator(query, "in");
+  const hasAttachment = hasToken(query, "has:attachment");
+  const isUnread = hasToken(query, "is:unread");
+  const isStarred = hasToken(query, "is:starred");
+  const isImportant = hasToken(query, "is:important");
+
+  const applyFilter = (next: string) => {
+    onQueryChange(next);
+    if (next.trim()) rememberSearch(next.trim());
   };
-  const pick = (s: Suggestion) => {
-    if (s.kind === "search" || s.kind === "recent") run(s.query);
-    else if (s.kind === "person")
-      run(setOperator(draft.replace(freeText(draft), ""), "from", s.email));
-    else {
-      setSuggesting(false);
-      onOpenMessage(s.message);
-    }
-  };
-
-  useEffect(() => {
-    if (!suggesting && !advancedOpen) return;
-    const down = (e: PointerEvent) => {
-      if (!boxRef.current?.contains(e.target as Node)) {
-        setSuggesting(false);
-        setAdvancedOpen(false);
-      }
-    };
-    window.addEventListener("pointerdown", down);
-    return () => window.removeEventListener("pointerdown", down);
-  }, [suggesting, advancedOpen]);
-
-  const showSuggestions = suggesting && !advancedOpen && suggestions.length > 0;
 
   return (
-    <div ref={boxRef} className="relative shrink-0">
-      <div className="drag-region flex h-(--workspace-topbar-height) items-center gap-2 px-3">
+    <div className="relative shrink-0">
+      <div className="drag-region flex h-(--workspace-topbar-height) items-center gap-1.5 px-3">
         {headerLeading}
+        <HintTooltip label="Back to mail" hint="Esc">
+          <IconButton label="Back to mail" onClick={onExit} className="no-drag shrink-0">
+            <ArrowLeftIcon className="size-4" />
+          </IconButton>
+        </HintTooltip>
         <div className="no-drag relative flex h-8 min-w-0 flex-1 items-center gap-2 rounded-pill bg-accent-surface px-3 transition-colors focus-within:bg-secondary">
           <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
           <input
@@ -702,40 +435,39 @@ export function SearchHeader({
             autoCapitalize="off"
             spellCheck={false}
             ref={focusRef}
-            value={draft}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              setSuggesting(true);
-            }}
-            onFocus={() => setSuggesting(true)}
+            value={query}
+            onChange={(e) => onQueryChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "ArrowDown" && showSuggestions) {
+              if (e.key === "ArrowDown") {
                 e.preventDefault();
-                setHighlight((h) => Math.min(suggestions.length - 1, h + 1));
-              } else if (e.key === "ArrowUp" && showSuggestions) {
-                e.preventDefault();
-                setHighlight((h) => Math.max(0, h - 1));
+                focusRef.current?.blur();
+                onArrowDown?.();
               } else if (e.key === "Enter") {
                 e.preventDefault();
-                if (showSuggestions && suggestions[highlight]) pick(suggestions[highlight]);
-                else run(draft);
+                const text = query.trim();
+                if (text) {
+                  rememberSearch(text);
+                  onCommit(text);
+                  focusRef.current?.blur();
+                }
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
-                escape();
+                if (query.trim()) onQueryChange("");
+                else onExit();
               }
             }}
-            placeholder="Search mail"
-            aria-label="Search mail"
+            placeholder="Search all mail"
+            aria-label="Search all mail"
             autoComplete="off"
             className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
           />
-          {draft ? (
+          {query ? (
             <button
               type="button"
               aria-label="Clear search"
               onClick={() => {
-                setDraft(base ? `${base} ` : "");
+                onQueryChange("");
                 focusRef.current?.focus();
               }}
               className="shrink-0 text-faint-foreground hover:text-foreground"
@@ -743,99 +475,68 @@ export function SearchHeader({
               <XIcon className="size-3.5" />
             </button>
           ) : null}
-          <HintTooltip label="Show search options">
-            <IconButton
-              label="Show search options"
-              active={advancedOpen}
-              className="-me-1.5 size-6"
-              onClick={() => {
-                setAdvancedOpen((o) => !o);
-                setSuggesting(false);
-              }}
-            >
-              <SlidersHorizontalIcon className="size-3.5" />
-            </IconButton>
-          </HintTooltip>
         </div>
         {headerTrailing}
       </div>
 
-      {showSuggestions ? (
-        <div
-          role="listbox"
-          className="dropdown-glass absolute inset-x-3 top-[calc(var(--workspace-topbar-height)-2px)] z-30 flex max-h-96 flex-col overflow-y-auto rounded-xl p-1 shadow-overlay"
-        >
-          {!draft.trim() ? (
-            <div className="px-2.5 pb-1 pt-1.5 text-sm text-muted-foreground">Recent searches</div>
-          ) : null}
-          {suggestions.map((s, i) => (
-            <SuggestionRow
-              key={`${s.kind}:${s.kind === "message" ? s.message.id : s.kind === "person" ? s.email : s.query}`}
-              suggestion={s}
-              highlighted={i === highlight}
-              onHover={() => setHighlight(i)}
-              onPick={() => pick(s)}
-              onForget={() => {
-                if (s.kind === "recent") forgetSearch(s.query);
-                forceRecent((n) => n + 1);
-              }}
-            />
-          ))}
-        </div>
-      ) : null}
-
-      {advancedOpen ? (
-        <AdvancedSearch query={draft} onSearch={run} onClose={() => setAdvancedOpen(false)} />
-      ) : null}
-
-      {/* Gmail's search chips: one row inside the panel, 10px in like the list's
-          rows, scrolling sideways and fading out at the edge. */}
-      <div className="flex items-center gap-1.5 overflow-x-auto px-2.5 pb-1 pt-2.5 [mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {/* Single-line filter row at rest; active extra filters appear as removable pills. */}
+      <div className="flex flex-wrap items-center gap-1.5 px-3 pb-1.5 pt-2">
         <ScopeChip accounts={accounts} scope={scope} onScope={onScope} />
-        <PersonChip label="From" operator="from" query={query} onSearch={run} />
-        <TimeChip query={query} onSearch={run} />
-        <button
-          type="button"
-          className={chipClass(hasToken(query, "has:attachment"))}
-          onClick={() => run(toggleToken(query, "has:attachment"))}
-        >
-          <PaperclipIcon className="size-3" />
-          Has attachment
-        </button>
-        <PersonChip label="To" operator="to" query={query} onSearch={run} />
-        <button
-          type="button"
-          className={chipClass(hasToken(query, "is:unread"))}
-          onClick={() => run(toggleToken(query, "is:unread"))}
-        >
-          Is unread
-        </button>
-        <button
-          type="button"
-          className={chipClass(hasToken(query, "is:starred"))}
-          onClick={() => run(toggleToken(query, "is:starred"))}
-        >
-          Is starred
-        </button>
-        {sortsImportant ? (
-          <button
-            type="button"
-            className={chipClass(hasToken(query, "is:important"))}
-            onClick={() => run(toggleToken(query, "is:important"))}
-          >
-            Is important
-          </button>
+        <PersonChip label="From" operator="from" query={query} onChange={applyFilter} />
+        {hasAttachment ? (
+          <ActivePill
+            label="Attachments"
+            onRemove={() => onQueryChange(toggleToken(query, "has:attachment"))}
+          />
         ) : null}
-        <button type="button" className={chipClass(false)} onClick={() => setAdvancedOpen(true)}>
-          Advanced search
-        </button>
+        {isUnread ? (
+          <ActivePill
+            label="Unread"
+            onRemove={() => onQueryChange(toggleToken(query, "is:unread"))}
+          />
+        ) : null}
+        {isStarred ? (
+          <ActivePill
+            label={usesStars ? "Starred" : "Flagged"}
+            onRemove={() => onQueryChange(toggleToken(query, "is:starred"))}
+          />
+        ) : null}
+        {isImportant ? (
+          <ActivePill
+            label="Important"
+            onRemove={() => onQueryChange(toggleToken(query, "is:important"))}
+          />
+        ) : null}
+        {toFilter ? (
+          <ActivePill
+            label={`To: ${toFilter}`}
+            onRemove={() => onQueryChange(setOperator(query, "to", null))}
+          />
+        ) : null}
+        {dateFilter ? (
+          <ActivePill label={dateFilter} onRemove={() => onQueryChange(clearDates(query))} />
+        ) : null}
+        {inFilter ? (
+          <ActivePill
+            label={inFilter === "anywhere" ? "Spam & Trash" : `In: ${inFilter}`}
+            onRemove={() => onQueryChange(setOperator(query, "in", null))}
+          />
+        ) : null}
+        <FilterMenu
+          query={query}
+          sortsImportant={sortsImportant}
+          usesStars={usesStars}
+          onChange={applyFilter}
+        />
       </div>
 
-      {query ? (
-        <div className="flex h-7 items-center gap-2 px-5 text-xs text-muted-foreground">
+      {trimmed ? (
+        <div className="flex h-6 items-center gap-2 px-4 text-xs text-muted-foreground">
           {offline ? (
-            <span className="text-warning">Offline: showing matches saved on this device</span>
-          ) : loading ? (
+            <span className="text-warning">Offline · showing matches on this device</span>
+          ) : remotePending && localCount > 0 ? (
+            <span>Showing {localCount} cached · checking server…</span>
+          ) : remotePending ? (
             <span>Searching…</span>
           ) : estimate !== null ? (
             <span>
@@ -844,7 +545,7 @@ export function SearchHeader({
                 : `About ${estimate.toLocaleString()} result${estimate === 1 ? "" : "s"}`}
             </span>
           ) : null}
-          {!offline && !loading && failed.length > 0 ? (
+          {!offline && !remotePending && failed.length > 0 ? (
             <span className="min-w-0 truncate text-warning">
               Couldn't search{" "}
               {failed
@@ -861,4 +562,144 @@ export function SearchHeader({
   );
 }
 
-export const SEARCH_HINT = "Try from:, to:, subject:, has:attachment, older_than:1y, is:unread…";
+export function SearchEmptyState({
+  accounts,
+  scope,
+  onPickQuery,
+}: {
+  accounts: MailAccount[];
+  scope: string[];
+  onPickQuery: (q: string) => void;
+}) {
+  const [recent, setRecent] = useState<string[]>(() => recentSearches().slice(0, 6));
+
+  const primaryAccountId = scope[0] ?? accounts[0]?.id ?? null;
+  const primaryAccount = accounts.find((a) => a.id === primaryAccountId);
+  const inbox = useMessages(primaryAccountId, "INBOX");
+  const usesStars =
+    accounts.length === 0 || accounts.some((a) => scope.includes(a.id) && capabilitiesOf(a).stars);
+
+  const people = useMemo(() => {
+    const own = new Set(
+      accounts.flatMap((a) => [a.email, ...(a.sendAs ?? [])].map((e) => e.toLowerCase())),
+    );
+    const counts = new Map<string, { email: string; name: string; count: number }>();
+    const threads = (inbox.data?.pages ?? []).flatMap((p) => p.messages).slice(0, 150);
+    for (const thread of threads) {
+      for (const sender of thread.threadSenders ?? [
+        { name: thread.fromName, email: thread.fromEmail },
+      ]) {
+        const email = sender.email?.toLowerCase();
+        if (!email || own.has(email)) continue;
+        const prev = counts.get(email);
+        if (prev) prev.count += 1;
+        else counts.set(email, { email, name: sender.name || sender.email, count: 1 });
+      }
+    }
+    return [...counts.values()]
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      .slice(0, 6);
+  }, [inbox.data, accounts]);
+
+  const quickFilters = [
+    { label: "Unread", token: "is:unread", icon: <MailIcon className="size-3.5" /> },
+    {
+      label: usesStars ? "Starred" : "Flagged",
+      token: "is:starred",
+      icon: <StarIcon className="size-3.5" />,
+    },
+    {
+      label: "Attachments",
+      token: "has:attachment",
+      icon: <PaperclipIcon className="size-3.5" />,
+    },
+    { label: "Last 7 days", token: "newer_than:7d", icon: <ClockIcon className="size-3.5" /> },
+  ];
+
+  return (
+    <div className="flex flex-col gap-5 px-4 py-4">
+      <div className="flex flex-col gap-2">
+        <span className="text-xs font-medium text-muted-foreground">Quick filters</span>
+        <div className="flex flex-wrap gap-1.5">
+          {quickFilters.map((f) => (
+            <button
+              key={f.token}
+              type="button"
+              onClick={() => {
+                rememberSearch(f.token);
+                onPickQuery(f.token);
+              }}
+              className={chipClass(false)}
+            >
+              {f.icon}
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {recent.length > 0 ? (
+        <div className="flex flex-col gap-1">
+          <span className="pb-1 text-xs font-medium text-muted-foreground">Recent searches</span>
+          {recent.map((q) => (
+            <div
+              key={q}
+              className="group flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-accent-surface"
+            >
+              <button
+                type="button"
+                onClick={() => onPickQuery(q)}
+                className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+              >
+                <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 truncate text-foreground">{q}</span>
+              </button>
+              <button
+                type="button"
+                aria-label={`Remove "${q}" from recent searches`}
+                onClick={() => {
+                  forgetSearch(q);
+                  setRecent(recentSearches().slice(0, 6));
+                }}
+                className="shrink-0 rounded-sm p-0.5 text-faint-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
+              >
+                <XIcon className="size-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {people.length > 0 ? (
+        <div className="flex flex-col gap-0.5">
+          <span className="pb-1 text-xs font-medium text-muted-foreground">People</span>
+          {people.map((p) => (
+            <button
+              key={p.email}
+              type="button"
+              onClick={() => {
+                const q = `from:${p.email}`;
+                rememberSearch(q);
+                onPickQuery(q);
+              }}
+              className="flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-accent-surface"
+            >
+              <SenderAvatar
+                accountId={primaryAccount?.id ?? ""}
+                email={p.email}
+                name={p.name}
+                size="sm"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-medium text-foreground">{p.name}</div>
+                {p.name !== p.email ? (
+                  <div className="truncate text-xs text-muted-foreground">{p.email}</div>
+                ) : null}
+              </div>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}

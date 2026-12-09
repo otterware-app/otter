@@ -1,5 +1,5 @@
 import { memo, useState, type ReactNode } from "react";
-import { ChevronDownIcon, PlusIcon, SettingsIcon, SquarePenIcon } from "lucide-react";
+import { ChevronDownIcon, PlusIcon, SearchIcon, SettingsIcon, SquarePenIcon } from "lucide-react";
 import { useLab } from "@otter/client/flags";
 
 import { BrowserSidebar } from "../browser/browser-workspace";
@@ -14,12 +14,7 @@ import { ShortcutText } from "../keybindings/store";
 import { UpdateButton } from "../updates";
 import { UsageCard } from "../usage-card";
 import { AccountPicture } from "./account-picture";
-import {
-  CustomMailboxFolders,
-  MailboxFolders,
-  SearchRow,
-  type SidebarSearch,
-} from "./accounts-sidebar";
+import { CustomMailboxFolders, MailboxFolders } from "./accounts-sidebar";
 import { AddMailboxMenu } from "./add-mailbox";
 import { AgentSidebar } from "../agent/agent-sidebar";
 import { useChats } from "@otter/client/agents/chat-store";
@@ -63,15 +58,14 @@ function AppSidebarView({
   workspace,
   browser,
   composing,
+  searching,
   onGo,
   onMoveMailbox,
   onSelectChat,
   onNewChat,
   onCompose,
+  onSearch,
   onOpenSettings,
-  searches,
-  onSelectSearch,
-  onCloseSearch,
 }: {
   accounts: MailAccount[];
   tabs: MailboxTab[];
@@ -82,16 +76,15 @@ function AppSidebarView({
   /** Where the Browser module is, while it's shown. */
   browser: WorkspaceProps | null;
   composing: boolean;
+  searching: boolean;
   onGo: (spaceId: string, labelId?: string) => void;
   /** Puts mailbox `id` before or after `target`. */
   onMoveMailbox: (id: string, target: string, after: boolean) => void;
   onSelectChat: (chatId: string) => void;
   onNewChat: () => void;
   onCompose: () => void;
+  onSearch: () => void;
   onOpenSettings: (pane?: SettingsPane, item?: string) => void;
-  searches: SidebarSearch[];
-  onSelectSearch: (id: string) => void;
-  onCloseSearch: (id: string) => void;
 }) {
   const options = useMailboxOptions(tabs);
   const all = useSidebarLayout().mailboxes === "all" && options.length > 1;
@@ -134,6 +127,13 @@ function AppSidebarView({
               {...PLACE}
               onClick={onCompose}
             />
+            <SidebarAction
+              icon={<SearchIcon />}
+              label="Search"
+              selected={searching && !composing}
+              {...PLACE}
+              onClick={onSearch}
+            />
             <ScheduledMailButton />
           </div>
           {options.length > 0 && !all ? (
@@ -155,9 +155,6 @@ function AppSidebarView({
             labelId={labelId}
             onGo={onGo}
             onMailboxSettings={(id) => onOpenSettings("mail", id)}
-            searches={searches}
-            onSelectSearch={onSelectSearch}
-            onCloseSearch={onCloseSearch}
           />
         </>
       )}
@@ -318,9 +315,6 @@ function MailPage({
   onGo,
   onMoveMailbox,
   onMailboxSettings,
-  searches,
-  onSelectSearch,
-  onCloseSearch,
 }: {
   options: MailboxOption[];
   /** The mailboxes shown: every one, or the one picked. */
@@ -331,9 +325,6 @@ function MailPage({
   onGo: (spaceId: string, labelId?: string) => void;
   onMoveMailbox: (id: string, target: string, after: boolean) => void;
   onMailboxSettings: (id: string) => void;
-  searches: SidebarSearch[];
-  onSelectSearch: (id: string) => void;
-  onCloseSearch: (id: string) => void;
 }) {
   const addAccount = useAddAccount();
 
@@ -348,19 +339,6 @@ function MailPage({
       });
     }
   };
-  const searchRows = (parent: string, depth: number) =>
-    searches
-      .filter((search) => search.parent === parent)
-      .map((search) => (
-        <SearchRow
-          key={search.id}
-          search={search}
-          depth={depth}
-          onSelect={() => onSelectSearch(search.id)}
-          onClose={() => onCloseSearch(search.id)}
-        />
-      ));
-
   const folders = (tab: MailboxTab, depth?: number) => {
     const showing = tab.id === spaceId;
     if (tab.custom) {
@@ -372,7 +350,6 @@ function MailPage({
           members={tab.members}
           selectedLabelId={showing ? labelId : ""}
           onSelectLabel={(label) => onGo(tab.id, label)}
-          searchRows={showing ? searchRows : undefined}
           depth={depth}
         />
       );
@@ -385,7 +362,6 @@ function MailPage({
         name={tabName(tab)}
         selectedLabelId={showing ? labelId : ""}
         onSelectLabel={(label) => onGo(tab.id, label)}
-        searchRows={showing ? searchRows : undefined}
         depth={depth}
       />
     );
