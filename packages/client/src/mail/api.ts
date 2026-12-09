@@ -32,6 +32,7 @@ export type SearchMessagesParams = {
   accountId?: string;
   labelId?: string;
   rules?: CombinedRule[];
+  unread?: boolean;
   starred?: boolean;
   important?: boolean;
   hasAttachments?: boolean;
@@ -319,7 +320,9 @@ export const mailApi = {
     q: string;
     accountIds: string[];
     cursors?: Record<string, string | null>;
-  }): Promise<MailSearchResult> => task("gmail:search", params),
+    localOnly?: boolean;
+  }): Promise<MailSearchResult> =>
+    params.localOnly ? ipc("gmail:search", params) : task("gmail:search", params),
 
   searchMessages: (params: SearchMessagesParams): Promise<ListMessagesResult> =>
     ipc("gmail:searchMessages", params),

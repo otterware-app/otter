@@ -676,6 +676,7 @@ export function registerMailHandlers(): void {
         labelId,
         mailbox: scope,
         rules,
+        unread: p?.unread === true || undefined,
         starred: p?.starred === true || undefined,
         important: p?.important === true || undefined,
         hasAttachments: p?.hasAttachments === true || undefined,

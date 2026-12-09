@@ -119,6 +119,7 @@ import {
 } from "@otter/client/mail/reply";
 import { useCommandHandlers } from "../keybindings/dispatch";
 import { ShortcutText, useShortcutLabel } from "../keybindings/store";
+import { ThreadFindBar } from "./thread-find";
 import type { RichTextRef } from "./rich-text";
 import { RecipientInput } from "./recipient-input";
 import { addressesOf, chosenAddress, ownAddress, replyAddress } from "@otter/client/mail/send-from";
@@ -2346,6 +2347,10 @@ export const MessageReader = memo(function MessageReader({
   );
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [summaryFile, setSummaryFile] = useState<PreviewFile | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const threadScrollRef = useRef<HTMLDivElement>(null);
+  const threadContentRef = useRef<HTMLDivElement>(null);
+  if (!messageId && findOpen) setFindOpen(false);
   const summaryShown = summaryFits && summaryPinned;
   const readerAction = (name: "reply" | "replyAll" | "forward") => () => {
     const action = readerActions.current[name];
@@ -2356,6 +2361,10 @@ export const MessageReader = memo(function MessageReader({
     "message.reply": readerAction("reply"),
     "message.replyAll": readerAction("replyAll"),
     "message.forward": readerAction("forward"),
+    "message.find": () => {
+      if (!messageId) return false;
+      setFindOpen(true);
+    },
   });
   const renderedActions: typeof readerActions.current = {};
   useLayoutEffect(() => {
@@ -3122,6 +3131,14 @@ export const MessageReader = memo(function MessageReader({
             {renderTitle(true)}
           </div>
 
+          <ThreadFindBar
+            key={`${accountId}:${messageId ?? ""}`}
+            open={findOpen}
+            onClose={() => setFindOpen(false)}
+            containerRef={threadContentRef}
+            viewportRef={threadScrollRef}
+          />
+
           {/* Beside the pinned summary, as the messages are (the viewport's pr-[18rem]). */}
           {titleInBand ? null : (
             <div className={cn("shrink-0", summaryShown && "pr-[18rem]")}>
@@ -3173,11 +3190,12 @@ export const MessageReader = memo(function MessageReader({
 
           {/* Conversation */}
           <ScrollArea
+            ref={threadScrollRef}
             className="flex-1"
             viewportClassName={cn("pb-agent-corner", summaryShown && "pr-[18rem]")}
             onMouseUp={onParentMouseUp}
           >
-            <div className="mx-auto w-full max-w-(--reading-width)">
+            <div ref={threadContentRef} className="mx-auto w-full max-w-(--reading-width)">
               {(() => {
                 type Segment =
                   | { kind: "day"; ts: number }

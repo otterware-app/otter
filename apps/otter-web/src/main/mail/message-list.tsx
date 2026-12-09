@@ -30,10 +30,12 @@ import { SnoozeDialog } from "./mail-schedule";
 import { toast } from "@otter/ui/components/toast";
 import {
   ArchiveIcon,
+  ArrowUpRightIcon,
   CheckIcon,
   ClockIcon,
   ArchiveXIcon,
   FlagIcon,
+  ListFilterIcon,
   MailIcon,
   MailOpenIcon,
   RotateCcwIcon,
@@ -41,6 +43,7 @@ import {
   SearchIcon,
   SearchXIcon,
   ShieldCheckIcon,
+  StarIcon,
   Trash2Icon,
   XIcon,
   CircleChevronDownIcon,
@@ -58,7 +61,9 @@ import {
   useMessages,
   useCombinedMessages,
   useCombinedCounts,
+  useDebouncedValue,
   useMailSearch,
+  useSearchMessages,
   useModifyMessage,
   useModifyThread,
   useTrashMessage,
@@ -83,8 +88,7 @@ import { actedFrom, archiveFrom, moveToFolder } from "@otter/client/mail/archive
 import { renderLabelChoices, useLabelChoices } from "./label-picker-menu";
 import { isTypingTarget } from "./keyboard";
 import { useCommandHandlers } from "../keybindings/dispatch";
-import { SEARCH_HINT, SearchHeader } from "./search-header";
-import { labelSearchToken, viewSearchQuery } from "@otter/client/mail/gmail-query";
+import { SearchEmptyState, SearchHeader } from "./search-header";
 import { ALL_MAIL_LABEL_ID, folderName, labelDisplayName } from "@otter/client/mail/label-names";
 import { decodeEntities } from "./text";
 import {
@@ -122,7 +126,8 @@ import {
   ContextMenuSeparator,
   ContextMenuSub,
 } from "@otter/ui/components/context-menu";
-import { IconButton } from "@otter/ui/components/button";
+import { Button, IconButton } from "@otter/ui/components/button";
+import { chipVariants } from "@otter/ui/components/chip";
 import { Spinner } from "@otter/ui/components/spinner";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
@@ -148,24 +153,19 @@ type MessageListProps = {
   advanceRef: React.MutableRefObject<(fromMessageId: string) => boolean>;
   onSelectionChange?: (rows: MessageSummary[]) => void;
   onOpenChat?: () => void;
-  onSearchView?: () => void;
-  viewQueryRef?: React.MutableRefObject<string>;
+  onGlobalSearch?: (q?: string) => void;
 
   search?: SearchMode;
 };
 
 export type SearchMode = {
-  id: string;
   query: string;
-  base: string;
-  onClear: () => void;
   accountIds: string[];
-  onSearch: (q: string) => void;
+  onQueryChange: (q: string) => void;
+  onCommit: (q: string) => void;
   onExit: () => void;
   onScope: (accountIds: string[]) => void;
   focusRef: React.RefObject<HTMLInputElement | null>;
-  draft: string;
-  onDraftChange: (draft: string) => void;
   messageOpen: boolean;
 };
 
@@ -1058,8 +1058,7 @@ function MessageListView({
   advanceRef,
   onSelectionChange,
   onOpenChat,
-  onSearchView,
-  viewQueryRef,
+  onGlobalSearch,
   search,
 }: MessageListProps) {
   const groupByDay = useInterfaceToggle(GROUP_MESSAGES_BY_DAY);
@@ -1075,22 +1074,86 @@ function MessageListView({
   const signedOutAccount = useAccounts().data?.find(
     (account) => account.id === accountId && account.signedOut,
   );
+  const viewKey = `${accountId}:${alias ?? ""}:${labelId}:${combined?.id ?? ""}`;
+  const [prevViewKey, setPrevViewKey] = useState(viewKey);
   const [mailboxMode, setMailboxMode] = useState<"all" | "unread">("all");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterText, setFilterText] = useState("");
+  const [filterStarred, setFilterStarred] = useState(false);
+  const [filterAttachments, setFilterAttachments] = useState(false);
+  const filterInputRef = useRef<HTMLInputElement>(null);
+  if (viewKey !== prevViewKey) {
+    setPrevViewKey(viewKey);
+    if (filterOpen) setFilterOpen(false);
+    if (filterText) setFilterText("");
+    if (filterStarred) setFilterStarred(false);
+    if (filterAttachments) setFilterAttachments(false);
+  }
   const unreadOnly = mailboxMode === "unread" && !search;
+  const trimmedFilterText = filterText.trim();
+  const debouncedFilterText = useDebouncedValue(trimmedFilterText, 120);
+  const hasViewFilterChips = filterStarred || filterAttachments;
+  const viewFiltering = !search && (debouncedFilterText.length > 0 || hasViewFilterChips);
 
   const globalSearching = search !== undefined;
-
   const searching = globalSearching;
-  const searchQuery = search?.query ?? "";
+  const liveSearchQuery = search?.query.trim() ?? "";
+  const [committedQuery, setCommittedQuery] = useState("");
+  const debouncedLocalQuery = useDebouncedValue(liveSearchQuery, 120);
+  const debouncedRemoteQuery = useDebouncedValue(liveSearchQuery, 380);
+  const remoteQuery = committedQuery === liveSearchQuery ? liveSearchQuery : debouncedRemoteQuery;
+  const searchQuery = liveSearchQuery;
 
-  const accountMessages = useMessages(isCombined || searching ? null : accountId, labelId, alias);
-  const combinedMessages = useCombinedMessages(combined?.rules ?? [], isCombined && !searching);
-  const gmailSearch = useMailSearch(searchQuery, search?.accountIds ?? [], globalSearching);
+  const accountMessages = useMessages(
+    isCombined || searching || viewFiltering ? null : accountId,
+    labelId,
+    alias,
+  );
+  const combinedMessages = useCombinedMessages(
+    combined?.rules ?? [],
+    isCombined && !searching && !viewFiltering,
+  );
+  const viewFilterScope = useMemo(
+    () => ({
+      labelId: isCombined ? undefined : labelId,
+      rules: combined?.rules,
+      unread: unreadOnly || undefined,
+      starred: filterStarred || undefined,
+      hasAttachments: filterAttachments || undefined,
+    }),
+    [isCombined, labelId, combined?.rules, unreadOnly, filterStarred, filterAttachments],
+  );
+  const viewFilterMessages = useSearchMessages(
+    debouncedFilterText,
+    isCombined ? null : (alias ?? accountId),
+    viewFiltering,
+    viewFilterScope,
+  );
+  const localSearch = useMailSearch(
+    debouncedLocalQuery,
+    search?.accountIds ?? [],
+    globalSearching,
+    true,
+  );
+  const remoteSearch = useMailSearch(remoteQuery, search?.accountIds ?? [], globalSearching, false);
+  const remoteReady =
+    globalSearching &&
+    Boolean(liveSearchQuery) &&
+    remoteQuery === liveSearchQuery &&
+    remoteSearch.data !== undefined;
+  const remotePending =
+    globalSearching &&
+    Boolean(liveSearchQuery) &&
+    (!remoteReady || (remoteSearch.isFetching && !remoteSearch.isFetchingNextPage));
   const messagesQuery = globalSearching
-    ? gmailSearch
-    : isCombined
-      ? combinedMessages
-      : accountMessages;
+    ? remoteReady
+      ? remoteSearch
+      : localSearch
+    : viewFiltering
+      ? viewFilterMessages
+      : isCombined
+        ? combinedMessages
+        : accountMessages;
 
   const resolveLabel = useLabelResolver(isCombined ? accountIds : [accountId]);
   const listLabel = isCombined || searching ? undefined : resolveLabel(accountId, labelId);
@@ -1114,14 +1177,6 @@ function MessageListView({
   const activeLabel = alias
     ? aliasLabels?.find((l) => l.id === labelId)
     : resolveLabel(accountId, labelId);
-  useLayoutEffect(() => {
-    if (viewQueryRef && !search) {
-      const nameOf = (owner: string, id: string) => resolveLabel(owner, id)?.name ?? null;
-      viewQueryRef.current = isCombined
-        ? viewSearchQuery(combined.rules, nameOf)
-        : (labelSearchToken(labelId, nameOf(accountId, labelId)) ?? "");
-    }
-  });
   const listName = combined
     ? combined.name
     : (folderName(labelId, listCapabilities) ??
@@ -1138,13 +1193,14 @@ function MessageListView({
     const pages: { messages: MessageSummary[] }[] = messagesQuery.data?.pages ?? [];
     return onePerConversation(pages.flatMap((p) => p.messages));
   }, [messagesQuery.data]);
-  // In Unread mode, clicking a message marks it read (optimistically), which
-  // would normally drop it from this filter instantly. Keep the currently
-  // selected row pinned in place — Gmail-style — so it only disappears once the
-  // selection moves to another message.
-  const filteredMessages = unreadOnly
-    ? allMessages.filter((m) => (m.threadUnread ?? m.unread) || m.id === openMessageId)
-    : allMessages;
+  // In Unread mode (without text/chip SQLite filter), clicking a message marks it
+  // read (optimistically), which would normally drop it from this filter instantly.
+  // Keep the currently selected row pinned in place — Gmail-style — so it only
+  // disappears once the selection moves to another message.
+  const filteredMessages =
+    unreadOnly && !viewFiltering
+      ? allMessages.filter((m) => (m.threadUnread ?? m.unread) || m.id === openMessageId)
+      : allMessages;
   const dayGroups = groupByDay ? groupMessagesByDay(filteredMessages) : [];
   const visibleMessages = groupByDay
     ? dayGroups.flatMap((group) => (collapsedDays.has(group.day) ? [] : group.messages))
@@ -1285,8 +1341,10 @@ function MessageListView({
     labelId,
     combined?.id,
     searching,
-    search?.id,
     searchQuery,
+    debouncedFilterText,
+    filterStarred,
+    filterAttachments,
     unreadOnly,
     clearCheckedForEffect,
   ]);
@@ -1745,7 +1803,35 @@ function MessageListView({
       ?.querySelector(`[data-message-id="${CSS.escape(ids[to])}"]`)
       ?.scrollIntoView({ block: "nearest", behavior: "instant" });
   };
+  const openViewFilter = () => {
+    setFilterOpen(true);
+    setTimeout(() => {
+      filterInputRef.current?.focus();
+      filterInputRef.current?.select();
+    }, 0);
+  };
+  const closeViewFilter = () => {
+    setFilterOpen(false);
+    setFilterText("");
+    setFilterStarred(false);
+    setFilterAttachments(false);
+  };
+  const clearViewFilterValues = () => {
+    setFilterText("");
+    setFilterStarred(false);
+    setFilterAttachments(false);
+    setMailboxMode("all");
+  };
+  const focusFirstVisible = () => {
+    const first = visibleMessages[0];
+    if (first) selectForNavigation(first);
+  };
+
   useCommandHandlers({
+    "list.filter": () => {
+      if (globalSearching) return false;
+      openViewFilter();
+    },
     "list.next": navCommand(1),
     "list.previous": navCommand(-1),
     "list.extendSelectionDown": extendCommand(1),
@@ -2071,8 +2157,10 @@ function MessageListView({
     labelId,
     combined?.id,
     searching,
-    search?.id,
     searchQuery,
+    debouncedFilterText,
+    filterStarred,
+    filterAttachments,
     unreadOnly,
     syncVisibleRange,
   ]);
@@ -2207,16 +2295,24 @@ function MessageListView({
   }, [startIdx, endIdx, virtualItems.length, defaultRowHeight, rowHeights]);
   /* oxlint-enable react/exhaustive-effect-dependencies */
 
-  const isLoading = messagesQuery.isLoading;
+  const localResultCount = useMemo(() => {
+    if (!globalSearching || !liveSearchQuery) return 0;
+    const pages = localSearch.data?.pages ?? [];
+    return onePerConversation(pages.flatMap((p) => p.messages)).length;
+  }, [globalSearching, liveSearchQuery, localSearch.data]);
+
+  const isLoading = globalSearching
+    ? Boolean(liveSearchQuery) &&
+      filteredMessages.length === 0 &&
+      (localSearch.isLoading || remotePending)
+    : messagesQuery.isLoading;
 
   // Outside the Inbox (labels, other folders, global search), rows still in the inbox say so.
   const inInboxContext = !globalSearching && labelId === "INBOX";
 
-  const firstSearchPage = globalSearching ? gmailSearch.data?.pages[0] : undefined;
+  const firstSearchPage = remoteReady ? remoteSearch.data?.pages[0] : undefined;
   const searchFailed = [
-    ...new Set(
-      globalSearching ? (gmailSearch.data?.pages.flatMap((p) => p.failed ?? []) ?? []) : [],
-    ),
+    ...new Set(remoteReady ? (remoteSearch.data?.pages.flatMap((p) => p.failed ?? []) ?? []) : []),
   ];
   const addressesByAccount = useMemo(
     () => new Map(accounts.map((a) => [a.id, addressesOf(a)])),
@@ -2313,23 +2409,23 @@ function MessageListView({
     <div data-mail-list-pane="" className="relative flex h-full min-w-0 flex-col">
       {search ? (
         <SearchHeader
-          key={search.id}
           query={search.query}
-          base={search.base}
-          onClear={search.onClear}
-          onSearch={search.onSearch}
+          onQueryChange={search.onQueryChange}
+          onCommit={(q) => {
+            setCommittedQuery(q);
+            search.onCommit(q);
+          }}
           onExit={search.onExit}
-          onOpenMessage={openMessage}
+          onArrowDown={focusFirstVisible}
           accounts={accounts}
           scope={search.accountIds}
           onScope={search.onScope}
           estimate={firstSearchPage ? firstSearchPage.estimate : null}
+          localCount={localResultCount}
+          remotePending={remotePending}
           offline={Boolean(firstSearchPage?.offline)}
           failed={searchFailed}
-          loading={gmailSearch.isFetching && !gmailSearch.isFetchingNextPage}
           focusRef={search.focusRef}
-          draft={search.draft}
-          onDraftChange={search.onDraftChange}
           messageOpen={search.messageOpen}
           headerLeading={headerLeading}
           headerTrailing={headerTrailing}
@@ -2353,9 +2449,18 @@ function MessageListView({
           ) : null}
           {formatMailboxSummary(mailboxTotal, mailboxUnread)}
         </div>
-        <HintTooltip label="Search this mailbox" hint={<ShortcutText command="search.focus" />}>
-          <IconButton label="Search this mailbox" onClick={onSearchView}>
-            <SearchIcon className="size-4" />
+        <HintTooltip
+          label={filterOpen ? "Hide filter" : `Filter ${listName || "this list"}`}
+          hint={<ShortcutText command="list.filter" />}
+        >
+          <IconButton
+            label={filterOpen ? "Hide filter" : `Filter ${listName || "this list"}`}
+            aria-pressed={filterOpen || viewFiltering}
+            onClick={() => (filterOpen ? closeViewFilter() : openViewFilter())}
+          >
+            <ListFilterIcon
+              className={cn("size-4", (filterOpen || viewFiltering) && "text-primary")}
+            />
           </IconButton>
         </HintTooltip>
         <HintTooltip label={unreadOnly ? "Show all messages" : "Show unread only"}>
@@ -2372,6 +2477,132 @@ function MessageListView({
         </HintTooltip>
         {headerTrailing}
       </div>
+
+      {/* Slim in-place view filter bar — 100% local, never leaves the current view. */}
+      {!search && filterOpen ? (
+        <div className="flex shrink-0 flex-col gap-2 border-b border-border/50 px-3 pb-2.5 pt-1">
+          <div className="flex h-8 items-center gap-2 rounded-pill bg-accent-surface px-3 transition-colors focus-within:bg-secondary">
+            <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            <input
+              ref={filterInputRef}
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              autoComplete="off"
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  filterInputRef.current?.blur();
+                  focusFirstVisible();
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  if ((e.metaKey || e.ctrlKey) && trimmedFilterText) {
+                    onGlobalSearch?.(trimmedFilterText);
+                  } else if (trimmedFilterText && filteredMessages.length === 0 && !isLoading) {
+                    onGlobalSearch?.(trimmedFilterText);
+                  } else {
+                    filterInputRef.current?.blur();
+                    focusFirstVisible();
+                  }
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (filterText || filterStarred || filterAttachments) {
+                    setFilterText("");
+                    setFilterStarred(false);
+                    setFilterAttachments(false);
+                  } else {
+                    closeViewFilter();
+                  }
+                }
+              }}
+              placeholder={`Filter ${listName || "this list"}…`}
+              aria-label={`Filter ${listName || "this list"}`}
+              className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
+            />
+            {filterText ? (
+              <button
+                type="button"
+                aria-label="Clear filter text"
+                onClick={() => {
+                  setFilterText("");
+                  filterInputRef.current?.focus();
+                }}
+                className="shrink-0 text-faint-foreground hover:text-foreground"
+              >
+                <XIcon className="size-3.5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="Close filter"
+                onClick={closeViewFilter}
+                className="shrink-0 text-faint-foreground hover:text-foreground"
+              >
+                <XIcon className="size-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setMailboxMode(unreadOnly ? "all" : "unread")}
+              className={cn(
+                chipVariants({ size: "sm", variant: unreadOnly ? "active" : "outline" }),
+                "cursor-pointer",
+                !unreadOnly && "border-border/60 hover:bg-accent-surface/60 hover:text-foreground",
+              )}
+            >
+              Unread
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterStarred((v) => !v)}
+              className={cn(
+                chipVariants({ size: "sm", variant: filterStarred ? "active" : "outline" }),
+                "cursor-pointer",
+                !filterStarred &&
+                  "border-border/60 hover:bg-accent-surface/60 hover:text-foreground",
+              )}
+            >
+              {listCapabilities.stars ? (
+                <StarIcon className="size-3" />
+              ) : (
+                <FlagIcon className="size-3" />
+              )}
+              {listCapabilities.stars ? "Starred" : "Flagged"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterAttachments((v) => !v)}
+              className={cn(
+                chipVariants({ size: "sm", variant: filterAttachments ? "active" : "outline" }),
+                "cursor-pointer",
+                !filterAttachments &&
+                  "border-border/60 hover:bg-accent-surface/60 hover:text-foreground",
+              )}
+            >
+              <PaperclipIcon className="size-3" />
+              Attachments
+            </button>
+          </div>
+          {trimmedFilterText && onGlobalSearch ? (
+            <button
+              type="button"
+              onClick={() => onGlobalSearch(trimmedFilterText)}
+              className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg bg-accent-surface/50 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent-surface hover:text-foreground"
+            >
+              <ArrowUpRightIcon className="size-3.5 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">
+                Search all mail for{" "}
+                <span className="font-medium text-foreground">“{trimmedFilterText}”</span>
+              </span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       <ScrollArea
         ref={scrollRef}
@@ -2410,22 +2641,48 @@ function MessageListView({
             <Spinner />
             <span className="text-sm text-muted-foreground">Loading more mail…</span>
           </div>
-        ) : search && !search.query ? (
-          <EmptyState
-            className="h-full px-8"
-            media={<SearchIcon className="size-10 stroke-[1.25] text-muted-foreground" />}
-            title="Search your mail"
-            description={SEARCH_HINT}
+        ) : search && !liveSearchQuery ? (
+          <SearchEmptyState
+            accounts={accounts}
+            scope={search.accountIds}
+            onPickQuery={(q) => {
+              setCommittedQuery(q);
+              search.onQueryChange(q);
+              search.onCommit(q);
+            }}
           />
         ) : search && filteredMessages.length === 0 ? (
           <EmptyState
             className="h-full px-8"
             media={<SearchXIcon className="size-10 stroke-[1.25] text-muted-foreground" />}
-            title={gmailSearch.isError ? "Search failed" : "No messages matched your search"}
+            title={remoteSearch.isError ? "Search failed" : "No messages matched your search"}
             description={
-              gmailSearch.isError
-                ? String(gmailSearch.error?.message ?? "The mail server didn't answer.")
-                : "Try different words, or use Advanced search."
+              remoteSearch.isError
+                ? String(remoteSearch.error?.message ?? "The mail server didn't answer.")
+                : "Try different words or adjust your filters."
+            }
+          />
+        ) : viewFiltering && filteredMessages.length === 0 ? (
+          <EmptyState
+            className="h-full px-6"
+            media={<SearchXIcon className="size-10 stroke-[1.25] text-muted-foreground" />}
+            title={`No matches in ${listName || "this list"}`}
+            description="Only messages in this view are shown while filtering."
+            actions={
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {trimmedFilterText && onGlobalSearch ? (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => onGlobalSearch(trimmedFilterText)}
+                  >
+                    Search all mail
+                  </Button>
+                ) : null}
+                <Button size="sm" variant="outline" onClick={clearViewFilterValues}>
+                  Clear filter
+                </Button>
+              </div>
             }
           />
         ) : filteredMessages.length === 0 ? (

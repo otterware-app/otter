@@ -65,7 +65,6 @@ import {
 import { useMailChatContext } from "@otter/client/agents/chat-context";
 import { useChatProvider } from "@otter/client/agents/agent-providers";
 import { SEARCH_MAILBOX } from "@otter/client/mail/gmail-query";
-import { searchTabId, searchTitle, type SearchTab } from "./mail/search-tabs";
 import {
   PanelControls,
   SidebarControl,
@@ -201,7 +200,6 @@ const BROWSER_OPEN_WIDTH = 720;
 const FRAME_INSET = 4;
 /** `--workspace-rail-width`. */
 const RAIL_WIDTH = 52;
-const IN_EVERY_MAILBOX = new Set(["INBOX", "SENT", "DRAFT", "STARRED", "UNREAD", "SPAM", "TRASH"]);
 
 type MailLoc = {
   mailbox: string;
@@ -555,8 +553,10 @@ function MailHome() {
   const readerAccountId = mailLoc?.account ?? null;
   const focusedMessageId = mailLoc?.focusId ?? null;
   const [autoFocusDraft, setAutoFocusDraft] = useState(true);
-  const [searchTabs, setSearchTabs] = useState<SearchTab[]>([]);
-  const [activeSearchId, setActiveSearchId] = useState<string | null>(null);
+  const [globalSearch, setGlobalSearch] = useState<{ query: string; scope: string[] }>({
+    query: "",
+    scope: [],
+  });
   const composeOpen = useMatch({ from: "/mail/compose", shouldThrow: false }) !== undefined;
   useEffect(() => {
     if (composeOpen) track("compose_opened");
@@ -1335,7 +1335,7 @@ function MailHome() {
       }
       newTab();
     },
-    "search.focus": () => searchFromView(),
+    "search.focus": () => openSearch(),
     "compose.new": () => openCompose(),
     "keybindings.show": () => openSettings({ pane: "keybindings" }),
     "mail.undo": () => {
@@ -1599,119 +1599,41 @@ function MailHome() {
   // Mail search from a workspace or the Browser searches mail, from the first mailbox.
   const searchLeavesSpace = workspace !== undefined || isBrowserModule;
   const searchMailbox = (searchLeavesSpace ? firstRealAccountId : selectedAccountId) ?? "";
-  const topSearchId = searchTabId(searchMailbox, null);
-  const activeSearch = searchActive
-    ? (searchTabs.find((t) => t.id === activeSearchId) ?? null)
-    : null;
-  const patchSearch = (id: string, patch: Partial<SearchTab>) =>
-    setSearchTabs((tabs) => tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)));
-  // Search looks in every mailbox. From a custom mailbox, in the mailboxes it shows: a label, folder or
-  // category is one mailbox's, while every mailbox has an Inbox or Sent.
-  const defaultScope = (fromView: boolean): string[] =>
-    !fromView
-      ? accountIds
-      : combined && selectedLabelId !== SEARCH_MAILBOX
-        ? [...new Set(combined.rules.map((r) => r.alias ?? r.accountId))]
-        : spansMailboxes || !effectiveAccountId || IN_EVERY_MAILBOX.has(selectedLabelId)
-          ? accountIds
-          : [aliasSpace?.id ?? effectiveAccountId];
-  const focusSearchEnd = () =>
+  const validSearchScope = globalSearch.scope.filter((id) => accountIds.includes(id));
+  const activeSearchScope = validSearchScope.length > 0 ? validSearchScope : accountIds;
+  const focusSearchEnd = (selectAll = false) =>
     setTimeout(() => {
       const input = searchRef.current;
-      input?.focus();
-      input?.setSelectionRange(input.value.length, input.value.length);
+      if (!input) return;
+      input.focus();
+      if (selectAll) input.select();
+      else input.setSelectionRange(input.value.length, input.value.length);
     }, 0);
-  const showSearch = (id: string) => {
+  const openSearch = (q?: string) => {
+    console.log("[HomeView:openSearch]", { hasQuery: Boolean(q) });
+    sidebarPeek.close();
+    if (searchActive && q === undefined && !settingsRoute) {
+      focusSearchEnd(true);
+      return;
+    }
     if (!searchActive) searchReturnRef.current = searchLeavesSpace ? "INBOX" : selectedLabelId;
-    setActiveSearchId(id);
+    if (q) track("search");
+    setGlobalSearch({ query: q ?? "", scope: accountIds });
     go({
       ...(searchLeavesSpace ? { mailbox: searchMailbox, account: null, focusId: null } : {}),
       label: SEARCH_MAILBOX,
       messageId: null,
     });
-  };
-  const openSearch = (q?: string) => {
-    console.log("[HomeView:openSearch]", { hasQuery: Boolean(q) });
-    if (q) track("search");
-    setSearchTabs((tabs) => {
-      const existing = tabs.find((t) => t.id === topSearchId);
-      if (existing)
-        return q === undefined
-          ? tabs
-          : tabs.map((t) => (t.id === topSearchId ? { ...t, query: q, draft: q } : t));
-      return [
-        ...tabs,
-        {
-          id: topSearchId,
-          mailbox: searchMailbox,
-          parent: null,
-          base: "",
-          query: q ?? "",
-          draft: q ?? "",
-          scope: defaultScope(false),
-        },
-      ];
-    });
-    showSearch(topSearchId);
     if (!q) focusSearchEnd();
   };
-  const viewQueryRef = useRef("");
-  const searchFromView = () => {
-    if (searchActive && !settingsRoute) {
-      searchRef.current?.focus();
-      return;
-    }
-    const base = viewQueryRef.current;
-    if (!base) return openSearch();
-    const id = searchTabId(searchMailbox, selectedLabelId);
-    console.log("[HomeView:searchFromView]", { base });
-    setSearchTabs((tabs) =>
-      tabs.some((t) => t.id === id)
-        ? tabs
-        : [
-            ...tabs,
-            {
-              id,
-              mailbox: searchMailbox,
-              parent: selectedLabelId,
-              base,
-              query: "",
-              draft: `${base} `,
-              scope: defaultScope(true),
-            },
-          ],
-    );
-    showSearch(id);
-    focusSearchEnd();
-  };
-  const runSearch = (q: string) => {
-    const tab = activeSearch;
-    if (!tab) return openSearch(q);
-    if (q.trim()) track("search");
-    if (tab.parent && !q.includes(tab.base)) {
-      console.log("[HomeView:searchLeavesView]");
-      setSearchTabs((tabs) => [
-        ...tabs.filter((t) => t.id !== tab.id && t.id !== topSearchId),
-        { ...tab, id: topSearchId, parent: null, base: "", query: q, draft: q },
-      ]);
-      setActiveSearchId(topSearchId);
-      return;
-    }
-    patchSearch(tab.id, { query: q, draft: q });
-  };
-  const closeSearch = (id: string) => {
-    const tab = searchTabs.find((t) => t.id === id);
-    console.log("[HomeView:closeSearch]", { child: Boolean(tab?.parent) });
-    setSearchTabs((tabs) => tabs.filter((t) => t.id !== id));
-    if (searchActive && activeSearchId === id) {
-      go({ label: tab?.parent ?? searchReturnRef.current, messageId: null });
+  const closeSearch = () => {
+    console.log("[HomeView:closeSearch]");
+    setGlobalSearch((s) => ({ ...s, query: "" }));
+    if (searchActive) {
+      go({ label: searchReturnRef.current || "INBOX", messageId: null });
     }
   };
   const handleSearchChange = (q: string) => openSearch(q);
-  const openSearchForEffect = useLatest(openSearch);
-  useEffect(() => {
-    if (searchActive && !activeSearch) openSearchForEffect.current();
-  }, [searchActive, activeSearch, openSearchForEffect]);
 
   const handlePaletteOpenMessage = (message: MessageSummary) => {
     console.log("[HomeView:paletteOpenMessage]", {
@@ -1847,10 +1769,7 @@ function MailHome() {
     startNewChat,
     openSettings,
     closeSearch,
-    selectSearch: (id: string) => {
-      showSearch(id);
-      focusSearchEnd();
-    },
+    openSearch,
     composeFromSidebar: () => {
       sidebarPeek.close();
       openCompose();
@@ -1858,7 +1777,6 @@ function MailHome() {
     handleSelectMessage,
     handleReaderAdvance,
     openChat,
-    searchFromView,
     quote: (q: QuoteContext) => {
       if (chatWindowOpen) setPendingQuote(q);
     },
@@ -1866,7 +1784,7 @@ function MailHome() {
     handleSearchChange,
   });
   // A search goes by the mailboxes it looks in, not the one it was opened from.
-  const searchScope = activeSearch?.scope;
+  const searchScope = searchActive ? activeSearchScope : undefined;
   const mailboxLabels: MailboxLabels | undefined = (
     searchScope ? searchScope.length > 1 : spansMailboxes
   )
@@ -1934,22 +1852,14 @@ function MailHome() {
         isBrowserModule ? { location: selectedLabelId, item: browserItem, go: goInWorkspace } : null
       }
       composing={composeOpen}
+      searching={searchActive}
       onGo={h.goToSpace}
       onMoveMailbox={mailboxes.move}
       onSelectChat={(id) => h.go({ label: id }, true)}
       onNewChat={h.startNewChat}
       onCompose={h.composeFromSidebar}
+      onSearch={() => h.openSearch()}
       onOpenSettings={(pane, item) => h.openSettings({ pane: pane ?? lastPaneRef.current, item })}
-      searches={searchTabs
-        .filter((t) => t.mailbox === searchMailbox && t.parent)
-        .map((t) => ({
-          id: t.id,
-          parent: t.parent!,
-          title: searchTitle(t),
-          selected: activeSearch?.id === t.id,
-        }))}
-      onSelectSearch={h.selectSearch}
-      onCloseSearch={h.closeSearch}
     />
   );
   return (
@@ -2123,26 +2033,21 @@ function MailHome() {
                           advanceRef={advanceRef}
                           onSelectionChange={setChatSelection}
                           onOpenChat={h.openChat}
-                          onSearchView={h.searchFromView}
-                          viewQueryRef={viewQueryRef}
+                          onGlobalSearch={h.openSearch}
                           search={
-                            activeSearch
+                            searchActive
                               ? {
-                                  id: activeSearch.id,
-                                  query: activeSearch.query,
-                                  base: activeSearch.base,
-                                  accountIds: activeSearch.scope,
-                                  onSearch: runSearch,
-                                  onClear: () => {
-                                    const base = activeSearch.base ? `${activeSearch.base} ` : "";
-                                    patchSearch(activeSearch.id, { query: "", draft: base });
-                                    focusSearchEnd();
+                                  query: globalSearch.query,
+                                  accountIds: activeSearchScope,
+                                  onQueryChange: (query) =>
+                                    setGlobalSearch((s) => ({ ...s, query })),
+                                  onCommit: (query) => {
+                                    if (query.trim()) track("search");
+                                    setGlobalSearch((s) => ({ ...s, query }));
                                   },
-                                  onExit: () => closeSearch(activeSearch.id),
-                                  onScope: (scope) => patchSearch(activeSearch.id, { scope }),
+                                  onExit: closeSearch,
+                                  onScope: (scope) => setGlobalSearch((s) => ({ ...s, scope })),
                                   focusRef: searchRef,
-                                  draft: activeSearch.draft,
-                                  onDraftChange: (draft) => patchSearch(activeSearch.id, { draft }),
                                   messageOpen: selectedMessageId !== null,
                                 }
                               : undefined

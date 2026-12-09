@@ -11,7 +11,7 @@ import type {
   ContactSuggestion,
 } from "../types.ts";
 
-const MAIL_SCHEMA_VERSION = 1;
+const MAIL_SCHEMA_VERSION = 2;
 const MAX_TRACKED_DELETIONS = 1_000;
 
 let db: SqlDatabase | null = null;
@@ -245,43 +245,48 @@ function getDb(): SqlDatabase {
     handle.exec("INSERT INTO stale_threads SELECT DISTINCT accountId, threadId FROM messages;");
   }
 
-  const ftsExists =
-    handle
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'")
-      .get() !== undefined;
-  if (!ftsExists) {
+  const ftsCols = handle.prepare("PRAGMA table_info(messages_fts)").all() as unknown as {
+    name: string;
+  }[];
+  const ftsReady = ftsCols.some((c) => c.name === "toField");
+  if (!ftsReady) {
     handle.exec(`
+      DROP TRIGGER IF EXISTS messages_fts_ai;
+      DROP TRIGGER IF EXISTS messages_fts_ad;
+      DROP TRIGGER IF EXISTS messages_fts_au;
+      DROP TABLE IF EXISTS messages_fts;
       CREATE VIRTUAL TABLE messages_fts USING fts5(
-        subject, fromName, fromEmail, snippet, bodyText,
+        subject, fromName, fromEmail, toField, cc, snippet, bodyText,
         content='messages', content_rowid='rowid'
       );
     `);
   }
   handle.exec(`
     CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
-      INSERT INTO messages_fts(rowid, subject, fromName, fromEmail, snippet, bodyText)
-      VALUES (new.rowid, new.subject, new.fromName, new.fromEmail, new.snippet, new.bodyText);
+      INSERT INTO messages_fts(rowid, subject, fromName, fromEmail, toField, cc, snippet, bodyText)
+      VALUES (new.rowid, new.subject, new.fromName, new.fromEmail, new.toField, new.cc, new.snippet, new.bodyText);
     END;
     CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
-      INSERT INTO messages_fts(messages_fts, rowid, subject, fromName, fromEmail, snippet, bodyText)
-      VALUES ('delete', old.rowid, old.subject, old.fromName, old.fromEmail, old.snippet, old.bodyText);
+      INSERT INTO messages_fts(messages_fts, rowid, subject, fromName, fromEmail, toField, cc, snippet, bodyText)
+      VALUES ('delete', old.rowid, old.subject, old.fromName, old.fromEmail, old.toField, old.cc, old.snippet, old.bodyText);
     END;
     -- Only when the indexed text changed: sync rewrites the same headers all
     -- the time, and re-indexing means re-tokenizing the whole body.
     DROP TRIGGER IF EXISTS messages_fts_au;
     CREATE TRIGGER messages_fts_au
-      AFTER UPDATE OF subject, fromName, fromEmail, snippet, bodyText ON messages
+      AFTER UPDATE OF subject, fromName, fromEmail, toField, cc, snippet, bodyText ON messages
       WHEN old.subject IS NOT new.subject OR old.fromName IS NOT new.fromName
-        OR old.fromEmail IS NOT new.fromEmail OR old.snippet IS NOT new.snippet
+        OR old.fromEmail IS NOT new.fromEmail OR old.toField IS NOT new.toField
+        OR old.cc IS NOT new.cc OR old.snippet IS NOT new.snippet
         OR old.bodyText IS NOT new.bodyText
     BEGIN
-      INSERT INTO messages_fts(messages_fts, rowid, subject, fromName, fromEmail, snippet, bodyText)
-      VALUES ('delete', old.rowid, old.subject, old.fromName, old.fromEmail, old.snippet, old.bodyText);
-      INSERT INTO messages_fts(rowid, subject, fromName, fromEmail, snippet, bodyText)
-      VALUES (new.rowid, new.subject, new.fromName, new.fromEmail, new.snippet, new.bodyText);
+      INSERT INTO messages_fts(messages_fts, rowid, subject, fromName, fromEmail, toField, cc, snippet, bodyText)
+      VALUES ('delete', old.rowid, old.subject, old.fromName, old.fromEmail, old.toField, old.cc, old.snippet, old.bodyText);
+      INSERT INTO messages_fts(rowid, subject, fromName, fromEmail, toField, cc, snippet, bodyText)
+      VALUES (new.rowid, new.subject, new.fromName, new.fromEmail, new.toField, new.cc, new.snippet, new.bodyText);
     END;
   `);
-  if (!ftsExists) {
+  if (!ftsReady) {
     handle.exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild');");
   }
 
@@ -1647,23 +1652,30 @@ export function countCombinedByRules(rules: ScopedRule[]): { total: number; unre
   return { total: row?.total ?? 0, unread: row?.unread ?? 0 };
 }
 
-function toFtsMatch(query: string): string | null {
+function toFtsMatch(query: string, columns?: readonly string[]): string | null {
   const tokens = query
     .split(/\s+/)
     .map((t) => t.replace(/"/g, ""))
     .filter((t) => t.length > 0);
   if (tokens.length === 0) return null;
-  return tokens.map((t, i) => `"${t}"${i === tokens.length - 1 ? "*" : ""}`).join(" ");
+  const expr = tokens.map((t, i) => `"${t}"${i === tokens.length - 1 ? "*" : ""}`).join(" ");
+  return columns?.length ? `{${columns.join(" ")}} : (${expr})` : expr;
 }
+
+const FREE_TEXT_FTS_COLUMNS = ["subject", "fromName", "fromEmail", "snippet", "bodyText"] as const;
+const RECIPIENT_FTS_COLUMNS = ["toField", "cc"] as const;
 
 export type SearchScope = {
   labelId?: string;
   mailbox?: MailboxScope;
   rules?: ScopedRule[];
+  recipientQuery?: string;
+  unread?: boolean;
   starred?: boolean;
   important?: boolean;
   hasAttachments?: boolean;
   withinDays?: number;
+  includeSpamTrash?: boolean;
 };
 
 /**
@@ -1679,22 +1691,34 @@ export function searchMessages(
   limit: number,
   scope?: SearchScope,
 ): { messages: MessageSummary[]; hasMore: boolean } {
-  const match = toFtsMatch(queryText);
+  const match = toFtsMatch(queryText, FREE_TEXT_FTS_COLUMNS);
+  const recipientMatch = scope?.recipientQuery
+    ? toFtsMatch(scope.recipientQuery, RECIPIENT_FTS_COLUMNS)
+    : null;
   const hasFilters = Boolean(
+    recipientMatch ||
     scope?.labelId ||
+    scope?.unread ||
     scope?.starred ||
     scope?.important ||
     scope?.hasAttachments ||
-    scope?.withinDays,
+    scope?.withinDays ||
+    scope?.includeSpamTrash,
   );
   if (!match && !hasFilters) return { messages: [], hasMore: false };
   if (scope?.rules && scope.rules.length === 0) return { messages: [], hasMore: false };
   const d = getDb();
+  const listed =
+    !scope?.includeSpamTrash && scope?.labelId !== "SPAM" && scope?.labelId !== "TRASH";
   const conds: string[] = [];
   const params: (string | number)[] = [];
   if (match) {
     conds.push("m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)");
     params.push(match);
+  }
+  if (recipientMatch) {
+    conds.push("m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)");
+    params.push(recipientMatch);
   }
   if (accountId) {
     conds.push("m.accountId = ?");
@@ -1704,11 +1728,11 @@ export function searchMessages(
     const { clause, params: ruleParams } = rulesWhere(scope.rules);
     conds.push(`(${clause})`);
     params.push(...ruleParams);
-  } else if (scope?.labelId) {
+  } else if (scope?.labelId && scope.labelId !== ALL_MAIL_LABEL_ID) {
     conds.push(HAS_LABEL);
     params.push(scope.labelId);
-    if (scope.labelId !== "SPAM" && scope.labelId !== "TRASH") conds.push(NOT_SPAM_TRASH);
-  } else {
+    if (listed) conds.push(NOT_SPAM_TRASH);
+  } else if (listed) {
     conds.push(NOT_SPAM_TRASH);
   }
   if (scope?.mailbox) {
@@ -1716,6 +1740,7 @@ export function searchMessages(
     conds.push(own.clause);
     params.push(...own.params);
   }
+  if (scope?.unread) conds.push("m.unread = 1");
   if (scope?.starred) conds.push("m.starred = 1");
   if (scope?.important) {
     conds.push(HAS_LABEL);
@@ -1726,11 +1751,12 @@ export function searchMessages(
     conds.push("m.date >= ?");
     params.push(Date.now() - scope.withinDays * 86_400_000);
   }
+  const where = conds.length > 0 ? conds.join(" AND ") : "1";
   const rows = stmt(
     d,
     `
       SELECT ${SUMMARY_COLUMNS} FROM messages m
-      WHERE ${conds.join(" AND ")}
+      WHERE ${where}
       ORDER BY m.date DESC
       LIMIT ? OFFSET ?
     `,

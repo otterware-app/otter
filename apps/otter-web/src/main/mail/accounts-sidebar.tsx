@@ -1,11 +1,4 @@
-import {
-  Fragment,
-  createContext,
-  useContext,
-  useState,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { PLACE } from "../place-menu";
 import { Dialog } from "@otter/ui/components/dialog";
 import { Field } from "@otter/ui/components/field";
@@ -24,7 +17,6 @@ import {
   FileIcon,
   BookmarkIcon,
   ArchiveXIcon,
-  XIcon,
   Trash2Icon,
   ClockIcon,
   EllipsisIcon,
@@ -33,7 +25,6 @@ import {
   ChevronDownIcon,
   TagIcon,
   FolderIcon,
-  SearchIcon,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -204,52 +195,6 @@ function MoreFolders({
   );
 }
 
-export type SidebarSearch = { id: string; parent: string; title: string; selected: boolean };
-
-const noSearchRows = () => null;
-const SearchRowsContext = createContext<(parent: string, depth: number) => ReactNode>(noSearchRows);
-
-function SearchRows({ parent, depth = 0 }: { parent: string; depth?: number }) {
-  return useContext(SearchRowsContext)(parent, depth);
-}
-
-export function SearchRow({
-  search,
-  depth,
-  onSelect,
-  onClose,
-}: {
-  search: SidebarSearch;
-  depth: number;
-  onSelect: () => void;
-  onClose: () => void;
-}) {
-  return (
-    <SidebarRow
-      icon={<SearchIcon className="size-4" />}
-      title={search.title}
-      depth={depth + 1}
-      selected={search.selected}
-      {...PLACE}
-      onClick={onSelect}
-      trailing={
-        <span
-          role="button"
-          tabIndex={-1}
-          aria-label="Close search"
-          onClick={(e) => {
-            e.stopPropagation();
-            onClose();
-          }}
-          className="flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:text-sidebar-foreground"
-        >
-          <XIcon className="size-3.5" />
-        </span>
-      }
-    />
-  );
-}
-
 function labelIcon(label?: MailLabel): ReactNode {
   if (label?.id.startsWith("folder:")) return <FolderIcon className="size-4" />;
   const color = label?.color?.backgroundColor;
@@ -414,7 +359,6 @@ function LabelNode({
       ) : (
         row
       )}
-      {label ? <SearchRows parent={label.id} depth={depth} /> : null}
       {open
         ? children.map((child) => (
             <LabelNode
@@ -438,7 +382,6 @@ export function CustomMailboxFolders({
   members,
   selectedLabelId,
   onSelectLabel,
-  searchRows,
   depth = 0,
 }: {
   id: string;
@@ -446,7 +389,6 @@ export function CustomMailboxFolders({
   members: CustomMember[];
   selectedLabelId: string;
   onSelectLabel: (labelId: string) => void;
-  searchRows?: (parent: string, depth: number) => ReactNode;
   depth?: number;
 }) {
   const layout = useSidebarLayout();
@@ -468,31 +410,28 @@ export function CustomMailboxFolders({
     return { id: folder, ...meta, count, visible };
   });
   return (
-    <SearchRowsContext.Provider value={searchRows ?? noSearchRows}>
+    <>
       {folders
         .filter((folder) => folder.visible)
         .map(({ id, name, icon, count }) => (
-          <Fragment key={id}>
-            <ContextMenu>
-              <ContextMenuTrigger>
-                <SidebarRow
-                  icon={icon}
-                  title={name}
-                  depth={depth}
-                  selected={selectedLabelId === id}
-                  {...badgeProps(count, layout.badge)}
-                  {...PLACE}
-                  onClick={() => onSelectLabel(id)}
-                />
-              </ContextMenuTrigger>
-              <ContextMenuContent>
-                <ContextMenuItem onClick={() => setCustomizeOpen(true)}>
-                  Customize Sidebar…
-                </ContextMenuItem>
-              </ContextMenuContent>
-            </ContextMenu>
-            <SearchRows parent={id} depth={depth} />
-          </Fragment>
+          <ContextMenu key={id}>
+            <ContextMenuTrigger>
+              <SidebarRow
+                icon={icon}
+                title={name}
+                depth={depth}
+                selected={selectedLabelId === id}
+                {...badgeProps(count, layout.badge)}
+                {...PLACE}
+                onClick={() => onSelectLabel(id)}
+              />
+            </ContextMenuTrigger>
+            <ContextMenuContent>
+              <ContextMenuItem onClick={() => setCustomizeOpen(true)}>
+                Customize Sidebar…
+              </ContextMenuItem>
+            </ContextMenuContent>
+          </ContextMenu>
         ))}
       <MoreFolders
         folders={folders.filter((folder) => !folder.visible)}
@@ -507,7 +446,7 @@ export function CustomMailboxFolders({
         folders={folders}
         defaultOrder={SIDEBAR_SYSTEM_ORDER}
       />
-    </SearchRowsContext.Provider>
+    </>
   );
 }
 
@@ -517,7 +456,6 @@ export function MailboxFolders({
   name,
   selectedLabelId,
   onSelectLabel,
-  searchRows,
   depth = 0,
 }: {
   mailboxId: string;
@@ -526,7 +464,6 @@ export function MailboxFolders({
   name: string;
   selectedLabelId: string;
   onSelectLabel: (labelId: string) => void;
-  searchRows?: (parent: string, depth: number) => ReactNode;
   depth?: number;
 }) {
   const qc = useQueryClient();
@@ -759,109 +696,106 @@ export function MailboxFolders({
     </ContextMenu>
   );
   return (
-    <SearchRowsContext.Provider value={searchRows ?? noSearchRows}>
-      <>
-        {folders
-          .filter((folder) => folder.visible)
-          .map(({ id, name, icon, count }) => (
-            <Fragment key={id}>
-              {withMenu(
-                <SidebarRow
-                  icon={icon}
-                  title={name}
-                  depth={depth}
-                  selected={selectedLabelId === id}
-                  {...badgeProps(count, layout.badge)}
-                  {...PLACE}
-                  onPointerEnter={() => prefetchFolder(id)}
-                  onPointerDown={() => prefetchFolder(id)}
-                  onClick={() => {
-                    console.log("[AccountsSidebar:selectLabel]", { labelId: id });
-                    onSelectLabel(id);
-                  }}
-                />,
-                id,
-              )}
-              <SearchRows parent={id} depth={depth} />
-            </Fragment>
-          ))}
-        <MoreFolders
-          folders={folders.filter((folder) => !folder.visible)}
-          depth={depth}
-          onSelect={onSelectLabel}
-          onCustomize={() => setCustomizeOpen(true)}
-        />
-
-        {labelSections.map((section) =>
-          section.labels.length === 0 ? (
-            section.create ? (
+    <>
+      {folders
+        .filter((folder) => folder.visible)
+        .map(({ id, name, icon, count }) => (
+          <div key={id}>
+            {withMenu(
               <SidebarRow
-                key={section.title}
-                icon={<PlusIcon className="size-4" />}
-                title={`New ${labelNoun.toLowerCase()}`}
+                icon={icon}
+                title={name}
                 depth={depth}
-                onClick={() => setCreateLabelOpen(true)}
-              />
-            ) : null
-          ) : (
-            <SidebarSection
+                selected={selectedLabelId === id}
+                {...badgeProps(count, layout.badge)}
+                {...PLACE}
+                onPointerEnter={() => prefetchFolder(id)}
+                onPointerDown={() => prefetchFolder(id)}
+                onClick={() => {
+                  console.log("[AccountsSidebar:selectLabel]", { labelId: id });
+                  onSelectLabel(id);
+                }}
+              />,
+              id,
+            )}
+          </div>
+        ))}
+      <MoreFolders
+        folders={folders.filter((folder) => !folder.visible)}
+        depth={depth}
+        onSelect={onSelectLabel}
+        onCustomize={() => setCustomizeOpen(true)}
+      />
+
+      {labelSections.map((section) =>
+        section.labels.length === 0 ? (
+          section.create ? (
+            <SidebarRow
               key={section.title}
-              title={section.title}
+              icon={<PlusIcon className="size-4" />}
+              title={`New ${labelNoun.toLowerCase()}`}
               depth={depth}
-              action={
-                section.create ? (
-                  <SidebarSectionAction
-                    label={`Add ${labelNoun.toLowerCase()}`}
-                    onClick={() => setCreateLabelOpen(true)}
-                  />
-                ) : undefined
-              }
-              dropZone={
-                section.title === "Categories"
-                  ? undefined
-                  : {
-                      active: rootDropActive,
-                      onDragOver: (e) => {
-                        if (!e.dataTransfer.types.includes(LABEL_DRAG_MIME)) return;
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = "move";
-                        setRootDropActive(true);
-                      },
-                      onDragLeave: () => setRootDropActive(false),
-                      onDrop: (e) => {
-                        setRootDropActive(false);
-                        const raw = e.dataTransfer.getData(LABEL_DRAG_MIME);
-                        if (!raw) return;
-                        e.preventDefault();
-                        handleMoveLabel(JSON.parse(raw) as LabelDragPayload, null);
-                      },
-                    }
-              }
-            >
-              {(section.title === "Categories"
-                ? section.labels
-                    .toSorted((a, b) => a.name.localeCompare(b.name))
-                    .map((label) => ({
-                      key: label.id,
-                      segment: label.name,
-                      label,
-                      children: [],
-                    }))
-                : buildLabelTree(section.labels)
-              ).map((node) => (
-                <LabelNode
-                  key={node.key}
-                  node={node}
-                  depth={depth}
-                  selectedLabelId={selectedLabelId}
-                  onSelectLabel={onSelectLabel}
-                  actions={labelActions}
+              onClick={() => setCreateLabelOpen(true)}
+            />
+          ) : null
+        ) : (
+          <SidebarSection
+            key={section.title}
+            title={section.title}
+            depth={depth}
+            action={
+              section.create ? (
+                <SidebarSectionAction
+                  label={`Add ${labelNoun.toLowerCase()}`}
+                  onClick={() => setCreateLabelOpen(true)}
                 />
-              ))}
-            </SidebarSection>
-          ),
-        )}
-      </>
+              ) : undefined
+            }
+            dropZone={
+              section.title === "Categories"
+                ? undefined
+                : {
+                    active: rootDropActive,
+                    onDragOver: (e) => {
+                      if (!e.dataTransfer.types.includes(LABEL_DRAG_MIME)) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      setRootDropActive(true);
+                    },
+                    onDragLeave: () => setRootDropActive(false),
+                    onDrop: (e) => {
+                      setRootDropActive(false);
+                      const raw = e.dataTransfer.getData(LABEL_DRAG_MIME);
+                      if (!raw) return;
+                      e.preventDefault();
+                      handleMoveLabel(JSON.parse(raw) as LabelDragPayload, null);
+                    },
+                  }
+            }
+          >
+            {(section.title === "Categories"
+              ? section.labels
+                  .toSorted((a, b) => a.name.localeCompare(b.name))
+                  .map((label) => ({
+                    key: label.id,
+                    segment: label.name,
+                    label,
+                    children: [],
+                  }))
+              : buildLabelTree(section.labels)
+            ).map((node) => (
+              <LabelNode
+                key={node.key}
+                node={node}
+                depth={depth}
+                selectedLabelId={selectedLabelId}
+                onSelectLabel={onSelectLabel}
+                actions={labelActions}
+              />
+            ))}
+          </SidebarSection>
+        ),
+      )}
 
       <Dialog
         open={createLabelOpen}
@@ -980,6 +914,6 @@ export function MailboxFolders({
           can't be undone.
         </Text>
       </Dialog>
-    </SearchRowsContext.Provider>
+    </>
   );
 }

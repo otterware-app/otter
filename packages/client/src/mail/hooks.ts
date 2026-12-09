@@ -402,6 +402,7 @@ export function useDebouncedValue<T>(value: T, delayMs: number): T {
 export type SearchScope = {
   labelId?: string;
   rules?: CombinedRule[];
+  unread?: boolean;
   starred?: boolean;
   important?: boolean;
   hasAttachments?: boolean;
@@ -415,7 +416,11 @@ export function useSearchMessages(
   scope?: SearchScope,
 ) {
   const hasFilters = Boolean(
-    scope?.starred || scope?.important || scope?.hasAttachments || scope?.withinDays,
+    scope?.unread ||
+    scope?.starred ||
+    scope?.important ||
+    scope?.hasAttachments ||
+    scope?.withinDays,
   );
   return useInfiniteQuery<
     ListMessagesResult,
@@ -437,6 +442,7 @@ export function useSearchMessages(
         accountId: accountId ?? undefined,
         labelId: scope?.labelId,
         rules: scope?.rules,
+        unread: scope?.unread,
         starred: scope?.starred,
         important: scope?.important,
         hasAttachments: scope?.hasAttachments,
@@ -452,7 +458,7 @@ export function useSearchMessages(
   });
 }
 
-export function useMailSearch(q: string, accountIds: string[], enabled = true) {
+export function useMailSearch(q: string, accountIds: string[], enabled = true, localOnly = false) {
   return useInfiniteQuery<
     MailSearchResult,
     Error,
@@ -460,19 +466,20 @@ export function useMailSearch(q: string, accountIds: string[], enabled = true) {
     readonly unknown[],
     Record<string, string | null> | undefined
   >({
-    queryKey: ["gmail-search", q, [...accountIds].sort().join(",")],
+    queryKey: ["gmail-search", localOnly ? "local" : "remote", q, [...accountIds].sort().join(",")],
     queryFn: ({ pageParam }) => {
       console.log("[hooks:useMailSearch]", {
         q,
         accounts: accountIds.length,
         paged: Boolean(pageParam),
+        localOnly,
       });
-      return mailApi.gmailSearch({ q, accountIds, cursors: pageParam });
+      return mailApi.gmailSearch({ q, accountIds, cursors: pageParam, localOnly });
     },
     initialPageParam: undefined,
     getNextPageParam: (last) => last.cursors,
     enabled: enabled && q.trim().length > 0 && accountIds.length > 0,
-    staleTime: 60_000,
+    staleTime: localOnly ? STALE_TIME : 60_000,
   });
 }
 
