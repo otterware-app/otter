@@ -394,8 +394,12 @@ export function trackDiagnostics(page: WebContents): void {
     record({ event: "loaded", tab, ...(started > 0 && { ms: Date.now() - started }) });
   });
   page.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
-    // -3: a load given up for another.
-    if (code === -3) return;
+    // -3: a load given up for another; a challenge's, before its page came, is left.
+    if (code === -3) {
+      const open = isMainFrame ? openChallenge(tab, "interstitial") : undefined;
+      if (open?.committing) endChallenge(open, "unknown");
+      return;
+    }
     if (isMainFrame) endChallenges(tab, "unknown");
     record({
       event: isMainFrame ? "load-failed" : "frame-load-failed",
@@ -514,7 +518,7 @@ export function diagnosticsReport({
     agentControl: [...instrumented].filter((id) => tab === undefined || id === tab),
     challenges: challenges
       .filter((c) => inScope(c) && (c.ended ?? Date.now()) >= since)
-      .map(({ timer: _timer, started, ended, ...c }) =>
+      .map(({ timer: _timer, committing: _committing, started, ended, ...c }) =>
         placed(
           {
             ...c,
