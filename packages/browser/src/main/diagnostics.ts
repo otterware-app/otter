@@ -393,13 +393,14 @@ export function trackDiagnostics(page: WebContents): void {
   page.on("did-finish-load", () => {
     record({ event: "loaded", tab, ...(started > 0 && { ms: Date.now() - started }) });
   });
+  /** A challenge's page given up before it came. */
+  const abandoned = (isMainFrame: boolean) => {
+    const open = isMainFrame ? openChallenge(tab, "interstitial") : undefined;
+    if (open?.committing) endChallenge(open, "unknown");
+  };
   page.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
-    // -3: a load given up for another; a challenge's, before its page came, is left.
-    if (code === -3) {
-      const open = isMainFrame ? openChallenge(tab, "interstitial") : undefined;
-      if (open?.committing) endChallenge(open, "unknown");
-      return;
-    }
+    // -3: a load given up for another.
+    if (code === -3) return abandoned(isMainFrame);
     if (isMainFrame) endChallenges(tab, "unknown");
     record({
       event: isMainFrame ? "load-failed" : "frame-load-failed",
@@ -408,6 +409,10 @@ export function trackDiagnostics(page: WebContents): void {
       error: errorName(description),
       ...siteOf(url, page.getURL()),
     });
+  });
+  // Electron 44 was seen reporting it as did-fail-load; its source has did-fail-provisional-load.
+  page.on("did-fail-provisional-load", (_event, code, _description, _url, isMainFrame) => {
+    if (code === -3) abandoned(isMainFrame);
   });
   page.on("render-process-gone", (_event, details) => {
     const reason = GONE_REASONS.has(details.reason) ? details.reason : "other";

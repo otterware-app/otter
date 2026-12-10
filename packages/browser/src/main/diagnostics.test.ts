@@ -285,10 +285,18 @@ it("ends a challenge left for another document, or whose page failed, without a 
   handlers.get("did-fail-load")!({}, -106, "ERR_INTERNET_DISCONNECTED", mocks.top, true);
   // Given up before its page came, then Back to a cached page.
   page({ "cf-mitigated": ["challenge"] }, 403);
+  handlers.get("did-fail-provisional-load")!({}, -3, "ERR_ABORTED", mocks.top, true);
+  commit("https://shop.example.com/", 200);
+  page({ "cf-mitigated": ["challenge"] }, 403);
   handlers.get("did-fail-load")!({}, -3, "ERR_ABORTED", mocks.top, true);
   commit("https://shop.example.com/", 200);
   vi.advanceTimersByTime(60_000);
   expect(mocks.logger.error).not.toHaveBeenCalled();
-  expect(report().challenges.map((c) => c.outcome)).toEqual(["unknown", "unknown", "unknown"]);
+  expect(report().challenges.map((c) => c.outcome)).toEqual([
+    "unknown",
+    "unknown",
+    "unknown",
+    "unknown",
+  ]);
   expect(diagnosticsReport()).not.toContain("committing");
 });
