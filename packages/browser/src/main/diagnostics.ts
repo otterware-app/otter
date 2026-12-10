@@ -47,6 +47,8 @@ type Challenge = {
   outcome: Outcome;
   /** Times the page served the challenge (more than once: solved, then asked again). */
   served: number;
+  /** Its page is on its way: the next document the tab commits is the challenge's own. */
+  committing?: boolean;
   stalled?: true;
   instrumented?: true;
   status?: number;
@@ -82,7 +84,7 @@ export function siteOf(url: string, top?: string): { site: Site; host?: string }
   ) {
     return { site: "private" };
   }
-  const topHost = top ? URL.parse(top)?.hostname.toLowerCase() : undefined;
+  const topHost = top ? URL.parse(top)?.hostname.toLowerCase().replace(/\.$/, "") : undefined;
   return {
     site: topHost && siteKey(topHost) === siteKey(name) ? "same-site" : "cross-site",
     host: name,
@@ -203,6 +205,7 @@ function startChallenge(
     started: Date.now(),
     outcome: "loading",
     served: 1,
+    ...(kind === "interstitial" && { committing: true }),
     ...(instrumented.has(tab) && { instrumented: true as const }),
   };
   challenges.push(challenge);
@@ -262,31 +265,51 @@ type Completed = {
   responseHeaders?: Record<string, string[]>;
 };
 
+const isChallenge = (details: Completed) =>
+  details.resourceType === "mainFrame" &&
+  /\bchallenge\b/i.test(header(details.responseHeaders, "cf-mitigated"));
+
+/**
+ * A document's response, as its headers arrive: before the page commits, which a challenge
+ * episode is matched to (its body, and onCompleted, can come after).
+ */
+export function onDocumentHeaders(details: Completed): void {
+  const tab = details.webContentsId;
+  const status = details.statusCode;
+  // A redirect isn't a document.
+  if (
+    tab === undefined ||
+    details.resourceType !== "mainFrame" ||
+    (status >= 300 && status < 400)
+  ) {
+    return;
+  }
+  const challenged = isChallenge(details);
+  const name = siteOf(details.url).host;
+  const open = openChallenge(tab, "interstitial");
+  for (const widget of challenges) {
+    if (widget.tab === tab && widget.kind === "widget" && widget.outcome === "loading") {
+      endChallenge(widget, "unknown");
+    }
+  }
+  if (challenged && open && open.host === name) {
+    open.served++;
+    open.committing = true;
+    record({ event: "challenge-served-again", tab, vendor: open.vendor, served: open.served });
+  } else if (challenged) {
+    if (open) endChallenge(open, "unknown");
+    startChallenge(tab, "cloudflare", "interstitial", "high", name);
+  } else if (open) {
+    // The site's own page after the challenge: passed. Another site's: left, outcome unseen.
+    endChallenge(open, open.host === name && status < 400 ? "passed" : "unknown", status);
+  }
+}
+
 export function onCompleted(details: Completed): void {
   const tab = details.webContentsId;
   const top = tab === undefined ? undefined : webContents.fromId(tab)?.getURL();
   const { statusCode: status, resourceType: type } = details;
-  const challenged =
-    type === "mainFrame" && /\bchallenge\b/i.test(header(details.responseHeaders, "cf-mitigated"));
-  if (tab !== undefined && type === "mainFrame") {
-    const name = siteOf(details.url).host;
-    const open = openChallenge(tab, "interstitial");
-    for (const widget of challenges) {
-      if (widget.tab === tab && widget.kind === "widget" && widget.outcome === "loading") {
-        endChallenge(widget, "unknown");
-      }
-    }
-    if (challenged && open && open.host === name) {
-      open.served++;
-      record({ event: "challenge-served-again", tab, vendor: open.vendor, served: open.served });
-    } else if (challenged) {
-      if (open) endChallenge(open, "unknown");
-      startChallenge(tab, "cloudflare", "interstitial", "high", name);
-    } else if (open) {
-      // The site's own page after the challenge: passed. Another site's: left, outcome unseen.
-      endChallenge(open, open.host === name && status < 400 ? "passed" : "unknown", status);
-    }
-  }
+  const challenged = isChallenge(details);
   const vendor = widgetVendor(details.url);
   if (tab !== undefined && type === "subFrame") {
     if (
@@ -356,9 +379,10 @@ export function trackDiagnostics(page: WebContents): void {
     if (details.isMainFrame && !details.isSameDocument) started = Date.now();
   });
   page.on("did-frame-navigate", (_event, url, status, _text, isMainFrame) => {
-    // Left for another site without a response to see (from the back-forward cache).
+    // Another document than the challenge's (one from the back-forward cache has no response).
     const open = isMainFrame ? openChallenge(tab, "interstitial") : undefined;
-    if (open && open.host !== siteOf(url).host) endChallenge(open, "unknown");
+    if (open?.committing) open.committing = false;
+    else if (open) endChallenge(open, "unknown");
     record({
       event: isMainFrame ? "navigated" : "frame-navigated",
       tab,
@@ -398,6 +422,17 @@ export function trackDiagnostics(page: WebContents): void {
 export function setupDiagnostics(ses: Session): void {
   browserSession = ses;
   const all = { urls: ["<all_urls>"] };
+  // Only looks: the response goes on unchanged, whatever happens here.
+  ses.webRequest.onHeadersReceived(
+    { urls: ["<all_urls>"], types: ["mainFrame"] },
+    (details, done) => {
+      try {
+        onDocumentHeaders(details);
+      } finally {
+        done({});
+      }
+    },
+  );
   ses.webRequest.onCompleted(all, onCompleted);
   ses.webRequest.onErrorOccurred(all, onErrorOccurred);
   ses.webRequest.onSendHeaders(

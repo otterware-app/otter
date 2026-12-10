@@ -44,7 +44,7 @@ const attached = new Map<number, Attached>();
  */
 const held = new Set<number>();
 /** Tabs whose debugger is being handed back: still the agents' until it's detached. */
-const releasing = new Set<number>();
+const releases = new Map<number, Promise<void>>();
 const watched = new WeakSet<WebContents>();
 
 const WORLD = "otter-agent";
@@ -71,7 +71,7 @@ const send = (contents: WebContents, method: string, params: object = {}, sessio
 let snapshots = 0;
 
 /** A tab the agents' tools are driving (an extension can't debug it meanwhile, nor they one it debugs). */
-export const agentDrives = (tabId: number): boolean => attached.has(tabId) || releasing.has(tabId);
+export const agentDrives = (tabId: number): boolean => attached.has(tabId) || releases.has(tabId);
 
 /** Who has the tab, as its toolbar shows: an agent's debugger, the user (held), or nobody. */
 function showControl(tabId: number): void {
@@ -91,6 +91,11 @@ function forget(tabId: number): Attached | undefined {
 async function attach(contents: WebContents): Promise<Attached> {
   const id = contents.id;
   if (held.has(id)) throw new Error(HELD);
+  const releasing = releases.get(id);
+  if (releasing) {
+    await releasing;
+    if (held.has(id)) throw new Error(HELD);
+  }
   const existing = attached.get(id);
   if (existing && contents.debugger.isAttached()) return existing;
   forget(id);
@@ -177,12 +182,12 @@ export async function holdForUser(tabId: number): Promise<void> {
     contents.once("destroyed", () => held.delete(tabId));
   }
   held.add(tabId);
-  releasing.add(tabId);
-  try {
-    await release(tabId, contents);
-  } finally {
-    releasing.delete(tabId);
+  let releasing = releases.get(tabId);
+  if (!releasing) {
+    releasing = release(tabId, contents).finally(() => releases.delete(tabId));
+    releases.set(tabId, releasing);
   }
+  await releasing;
   record({ event: "control", tab: tabId, control: "user" });
   showControl(tabId);
 }

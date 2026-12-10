@@ -15,6 +15,7 @@ const {
   diagnosticsReport,
   errorName,
   onCompleted,
+  onDocumentHeaders,
   onErrorOccurred,
   onSendHeaders,
   record,
@@ -61,6 +62,7 @@ it("keeps a public host's name at most, never its path, query, credentials or a 
     host: "cdn.example.com",
   });
   expect(siteOf("https://b.shop.co.uk/", "https://a.co.uk/").site).toBe("cross-site");
+  expect(siteOf("https://cdn.example.com/x", "https://example.com./").site).toBe("same-site");
   for (const url of [
     "http://10.0.0.5/admin",
     "http://[::1]:8080/",
@@ -139,14 +141,17 @@ it("marks a challenge's Private Access Token 401 as expected, not as a cause", (
   });
 });
 
-const page = (headers: Record<string, string[]> = {}, statusCode = 200) =>
-  onCompleted({
+const page = (headers: Record<string, string[]> = {}, statusCode = 200) => {
+  const details = {
     url: "https://shop.example.com/cart?__cf_chl_tk=SECRET",
     statusCode,
     resourceType: "mainFrame",
     webContentsId: 4,
     responseHeaders: headers,
-  });
+  };
+  onDocumentHeaders(details);
+  onCompleted(details);
+};
 
 it("follows a challenge page to the site's own: passed, served twice", () => {
   page({ "cf-mitigated": ["challenge"] }, 403);
@@ -231,7 +236,12 @@ it("compares the client hints sent with the engine, without changing them", () =
   setupDiagnostics({
     getUserAgent: () =>
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Otter(Dev)/0.13.60 Chrome/152.0.7977.130 Safari/537.36",
-    webRequest: { onCompleted() {}, onErrorOccurred() {}, onSendHeaders() {} },
+    webRequest: {
+      onHeadersReceived() {},
+      onCompleted() {},
+      onErrorOccurred() {},
+      onSendHeaders() {},
+    },
   } as unknown as Electron.Session);
   expect(report().identity).toMatchObject({ productTokens: ["Otter(Dev)/0.13.60"] });
   onSendHeaders({
@@ -256,7 +266,7 @@ it("compares the client hints sent with the engine, without changing them", () =
   expect(report().identity.checks.clientHintsChromiumIsEngine).toBe(false);
 });
 
-it("ends a challenge left for another site, or whose page failed, without a stall", () => {
+it("ends a challenge left for another document, or whose page failed, without a stall", () => {
   const handlers = new Map<string, (...args: unknown[]) => void>();
   const tab = {
     id: 4,
@@ -265,9 +275,12 @@ it("ends a challenge left for another site, or whose page failed, without a stal
     once: (name: string, listener: (...args: unknown[]) => void) => handlers.set(name, listener),
   };
   trackDiagnostics(tab as unknown as Electron.WebContents);
+  const commit = (url: string, status: number) =>
+    handlers.get("did-frame-navigate")!({}, url, status, "", true);
   page({ "cf-mitigated": ["challenge"] }, 403);
-  // Back to another site's page, from the back-forward cache: no response to see.
-  handlers.get("did-frame-navigate")!({}, "https://other.example.net/", 200, "", true);
+  commit("https://shop.example.com/cart", 403);
+  // Back to the site's page before it, from the back-forward cache: no response to see.
+  commit("https://shop.example.com/", 200);
   page({ "cf-mitigated": ["challenge"] }, 403);
   handlers.get("did-fail-load")!({}, -106, "ERR_INTERNET_DISCONNECTED", mocks.top, true);
   vi.advanceTimersByTime(60_000);

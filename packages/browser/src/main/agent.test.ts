@@ -257,3 +257,19 @@ it("sees a tab the user holds only by its diagnostics, not a screenshot", async 
   await expect(runAgentBrowser("screenshot", { tabId: 12 })).rejects.toThrow(HELD);
   expect(tab.capturePage).toHaveBeenCalledOnce();
 });
+
+it("hands a tab back once, however often it's asked, before an agent can attach again", async () => {
+  const tab = fakeTab(13);
+  await snapshot(tab);
+  const resume = tab.pause("Emulation.setFocusEmulationEnabled");
+  const first = holdForUser(13);
+  const second = holdForUser(13);
+  letAgentsIn(13);
+  const reading = snapshot(tab);
+  expect(agentDrives(13)).toBe(true);
+  resume();
+  await Promise.all([first, second, reading]);
+  expect(tab.debugger.detach).toHaveBeenCalledOnce();
+  expect(tab.debugger.attach).toHaveBeenCalledTimes(2);
+  expect(tab.debugger.isAttached()).toBe(true);
+});

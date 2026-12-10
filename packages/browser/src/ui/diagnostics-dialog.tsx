@@ -34,19 +34,22 @@ export function DiagnosticsDialog({ onClose }: { onClose: () => void }) {
         await navigator.clipboard.writeText(report.data);
         toast.success("Diagnostics copied");
       }}
-      secondaryAction={{
-        label: "Save…",
-        onClick: async () => {
-          if (!report.data) return;
-          try {
-            if (await desktopBridge().invoke<boolean>("browser:saveDiagnostics", report.data)) {
-              toast.success("Diagnostics saved");
+      secondaryAction={
+        report.data
+          ? {
+              label: "Save…",
+              onClick: async () => {
+                try {
+                  if (await desktopBridge().invoke<boolean>("browser:saveDiagnostics", text)) {
+                    toast.success("Diagnostics saved");
+                  }
+                } catch (error) {
+                  toast.error(`Couldn't save the diagnostics: ${error}`);
+                }
+              },
             }
-          } catch (error) {
-            toast.error(`Couldn't save the diagnostics: ${error}`);
-          }
-        },
-      }}
+          : undefined
+      }
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <ToggleGroup
