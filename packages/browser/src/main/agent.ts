@@ -7,6 +7,7 @@
 import { ipcMain, webContents, type WebContents } from "electron";
 
 import { getBrowserSession } from "./browser.ts";
+import { diagnosticsReport, record, setInstrumented } from "./diagnostics.ts";
 import { createTab, currentTabId, extensionDebugs, openTabIds } from "./extensions.ts";
 import { host } from "./host.ts";
 
@@ -27,12 +28,28 @@ type Attached = {
   frames: Frame[];
   /** Which snapshot the refs are from: refs of an older one (another agent's) are refused. */
   snapshot: number;
+  /** The debugger was attached here, not found attached: ours to detach. */
+  owned: boolean;
+  /** Pages in the tab behave as focused (Emulation), until released. */
+  focused: boolean;
+  /** Stops listening to the tab's debugger. */
+  stop: () => void;
 };
 
 const attached = new Map<number, Attached>();
 
+/**
+ * Tabs the user has taken control of: no agent attaches to them, nor acts in them, until the
+ * user lets agents back in or a chat takes the tab (browser_take, which the user approves).
+ */
+const held = new Set<number>();
+const watched = new WeakSet<WebContents>();
+
 const WORLD = "otter-agent";
 const MAX_SNAPSHOT = 40_000;
+
+const HELD =
+  "The user has taken control of this tab: ask them to let you back in, or take it with browser_take.";
 
 function tab(tabId: unknown): WebContents {
   const contents = typeof tabId === "number" ? webContents.fromId(tabId) : undefined;
@@ -42,8 +59,11 @@ function tab(tabId: unknown): WebContents {
   return contents;
 }
 
-const send = (contents: WebContents, method: string, params: object = {}, session?: Session) =>
-  contents.debugger.sendCommand(method, params, session) as Promise<any>;
+const send = (contents: WebContents, method: string, params: object = {}, session?: Session) => {
+  // Work already under way when the user took the tab stops at its next step.
+  if (held.has(contents.id)) return Promise.reject(new Error(HELD));
+  return contents.debugger.sendCommand(method, params, session) as Promise<any>;
+};
 
 /** Snapshots are numbered for the app's life: a ref outlives the debugger reattaching. */
 let snapshots = 0;
@@ -51,25 +71,39 @@ let snapshots = 0;
 /** A tab the agents' tools are driving (an extension can't debug it meanwhile, nor they one it debugs). */
 export const agentDrives = (tabId: number): boolean => attached.has(tabId);
 
+/** Who has the tab, as its toolbar shows: an agent's debugger, the user (held), or nobody. */
+function showControl(tabId: number): void {
+  const control = held.has(tabId) ? "user" : attached.has(tabId) ? "agent" : null;
+  host().broadcast("browser:agentControl", { webContentsId: tabId, control });
+}
+
+function forget(tabId: number): Attached | undefined {
+  const state = attached.get(tabId);
+  if (!state) return undefined;
+  attached.delete(tabId);
+  state.stop();
+  setInstrumented(tabId, false);
+  return state;
+}
+
 async function attach(contents: WebContents): Promise<Attached> {
-  const existing = attached.get(contents.id);
+  const id = contents.id;
+  if (held.has(id)) throw new Error(HELD);
+  const existing = attached.get(id);
   if (existing && contents.debugger.isAttached()) return existing;
-  if (extensionDebugs(contents.id)) {
+  forget(id);
+  if (extensionDebugs(id)) {
     throw new Error("An extension is debugging this tab: use another tab.");
   }
-  if (!contents.debugger.isAttached()) contents.debugger.attach("1.3");
-  const state: Attached = { frameSessions: new Map(), frames: [], snapshot: 0 };
-  attached.set(contents.id, state);
-  contents.debugger.on("detach", () => attached.delete(contents.id));
-  contents.once("destroyed", () => attached.delete(contents.id));
-  const autoAttach = (session?: string) =>
-    send(
-      contents,
-      "Target.setAutoAttach",
-      { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
-      session,
-    ).catch(() => {});
-  contents.debugger.on("message", (_event, method, params, sessionId) => {
+  const owned = !contents.debugger.isAttached();
+  if (owned) contents.debugger.attach("1.3");
+  const onDetach = (_event: unknown, reason: string) => {
+    if (attached.get(id) !== state) return;
+    forget(id);
+    record({ event: "debugger", tab: id, state: "detached", reason: detachReason(reason) });
+    showControl(id);
+  };
+  const onMessage = (_event: unknown, method: string, params: any, sessionId: string) => {
     if (method === "Target.attachedToTarget" && params.targetInfo.type === "iframe") {
       state.frameSessions.set(params.targetInfo.targetId, {
         session: params.sessionId,
@@ -81,11 +115,98 @@ async function attach(contents: WebContents): Promise<Attached> {
         if (frame.session === params.sessionId) state.frameSessions.delete(frameId);
       }
     }
-  });
+  };
+  const onDestroyed = () => {
+    forget(id);
+    held.delete(id);
+  };
+  const state: Attached = {
+    frameSessions: new Map(),
+    frames: [],
+    snapshot: 0,
+    owned,
+    focused: false,
+    stop: () => {
+      if (contents.isDestroyed()) return;
+      contents.debugger.off("detach", onDetach);
+      contents.debugger.off("message", onMessage);
+      contents.off("destroyed", onDestroyed);
+    },
+  };
+  contents.debugger.on("detach", onDetach);
+  contents.debugger.on("message", onMessage);
+  contents.once("destroyed", onDestroyed);
+  attached.set(id, state);
+  setInstrumented(id, true);
+  record({ event: "debugger", tab: id, state: "attached", owned });
+  showControl(id);
+  const autoAttach = (session?: string) =>
+    send(
+      contents,
+      "Target.setAutoAttach",
+      { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+      session,
+    ).catch(() => {});
   await autoAttach();
   // A page in a tab the user isn't looking at still behaves as focused: 1Password's menu opens on focus.
-  await send(contents, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+  await send(contents, "Emulation.setFocusEmulationEnabled", { enabled: true }).then(
+    () => {
+      state.focused = true;
+      record({ event: "emulation", tab: id, focus: true });
+    },
+    () => {},
+  );
   return state;
+}
+
+const detachReason = (reason: unknown) =>
+  typeof reason === "string" && /^[\w -]{1,40}$/.test(reason) ? reason : "other";
+
+/**
+ * Gives a tab back to the user: undoes what the agents' tools set in it (focus emulation, the
+ * refs in its frames) and detaches the debugger if they attached it, never one an extension or
+ * DevTools holds. Agents stay out of it until `letAgentsIn` or a chat takes it again.
+ */
+export async function holdForUser(tabId: number): Promise<void> {
+  const contents = webContents.fromId(tabId);
+  if (contents && !watched.has(contents)) {
+    watched.add(contents);
+    contents.once("destroyed", () => held.delete(tabId));
+  }
+  held.add(tabId);
+  const state = forget(tabId);
+  if (state && contents && !contents.isDestroyed() && contents.debugger.isAttached()) {
+    const direct = (method: string, params: object, session?: Session) =>
+      contents.debugger.sendCommand(method, params, session).catch(() => {});
+    if (state.focused) await direct("Emulation.setFocusEmulationEnabled", { enabled: false });
+    for (const frame of state.frames) {
+      await direct(
+        "Runtime.evaluate",
+        { expression: "delete globalThis.__otterRefs", contextId: frame.contextId },
+        frame.session,
+      );
+    }
+    if (state.owned && !contents.isDestroyed() && contents.debugger.isAttached()) {
+      try {
+        contents.debugger.detach();
+      } catch {
+        // Already gone with its page.
+      }
+    }
+  }
+  if (state) {
+    record({ event: "debugger", tab: tabId, state: "released", detached: Boolean(state.owned) });
+    if (state.focused) record({ event: "emulation", tab: tabId, focus: false });
+  }
+  record({ event: "control", tab: tabId, control: "user" });
+  showControl(tabId);
+}
+
+/** Lets agents use a tab the user held: they attach afresh, with new refs, when next asked to. */
+export function letAgentsIn(tabId: number): void {
+  if (!held.delete(tabId)) return;
+  record({ event: "control", tab: tabId, control: "agents" });
+  showControl(tabId);
 }
 
 type FrameNode = { frame: { id: string; url: string }; childFrames?: FrameNode[] };
@@ -318,6 +439,10 @@ async function takeSnapshot(tabId: unknown): Promise<string> {
           : `\nframe (${frame.url})`;
     parts.push(`${heading}${heading ? "\n" : ""}${result.value}`);
   }
+  // The user took the tab, or its debugger went, while this read it: what it has is partial.
+  if (attached.get(contents.id) !== state) {
+    throw new Error(held.has(contents.id) ? HELD : "The tab's debugger went away: snapshot again.");
+  }
   const text = parts.join("\n");
   return text.length > MAX_SNAPSHOT
     ? `${text.slice(0, MAX_SNAPSHOT)}\n… (cut: the page is long; scroll and snapshot again)`
@@ -478,6 +603,12 @@ export function setupAgentBrowser(): void {
       if (typeof pageId === "number" && typeof chatId === "string") owners.set(pageId, chatId);
     }
   });
+  ipcMain.handle("browser:holdForUser", (_event, webContentsId: unknown) =>
+    holdForUser(tab(webContentsId).id),
+  );
+  ipcMain.handle("browser:letAgentsIn", (_event, webContentsId: unknown) =>
+    letAgentsIn(tab(webContentsId).id),
+  );
 }
 
 /** A chat works in the user's tabs and its own, never another chat's. */
@@ -499,9 +630,17 @@ function tabs(chatId: string | undefined) {
         title: contents.getTitle(),
         owner: owner ? "chat" : "user",
         ...(!owner && id === active && { active: true }),
+        ...(held.has(id) && { control: "user" }),
       },
     ];
   });
+}
+
+/** A tab to act in, with the debugger on: refused while the user holds it. */
+async function acting(tabId: unknown): Promise<WebContents> {
+  const contents = tab(tabId);
+  await attach(contents);
+  return contents;
 }
 
 /** What the agents' browser tools ask for, by name (core's tools/browser.ts). */
@@ -542,6 +681,7 @@ async function run(command: string, args: Record<string, unknown>): Promise<unkn
         owners.set(contents.id, chatId);
         host().broadcast("browser:takeTab", { webContentsId: contents.id, chatId });
       }
+      letAgentsIn(contents.id);
       return snapshot(args.tabId);
     }
     case "open": {
@@ -553,7 +693,7 @@ async function run(command: string, args: Record<string, unknown>): Promise<unkn
       return snapshot(tabId);
     }
     case "navigate": {
-      const contents = tab(args.tabId);
+      const contents = await acting(args.tabId);
       const url = String(args.url ?? "");
       if (url === "back") contents.navigationHistory.goBack();
       else if (url === "forward") contents.navigationHistory.goForward();
@@ -564,25 +704,25 @@ async function run(command: string, args: Record<string, unknown>): Promise<unkn
     case "snapshot":
       return snapshot(args.tabId);
     case "click": {
-      const contents = tab(args.tabId);
+      const contents = await acting(args.tabId);
       await click(contents, args);
       await settle(contents);
       return snapshot(args.tabId);
     }
     case "type": {
-      const contents = tab(args.tabId);
+      const contents = await acting(args.tabId);
       await type(contents, args);
       await settle(contents);
       return snapshot(args.tabId);
     }
     case "press": {
-      const contents = tab(args.tabId);
+      const contents = await acting(args.tabId);
       await press(contents, args.key);
       await settle(contents);
       return snapshot(args.tabId);
     }
     case "scroll": {
-      const contents = tab(args.tabId);
+      const contents = await acting(args.tabId);
       await scroll(contents, args);
       await settle(contents);
       return snapshot(args.tabId);
@@ -594,6 +734,8 @@ async function run(command: string, args: Record<string, unknown>): Promise<unkn
       const image = (await contents.capturePage()).resize({ width: width! });
       return { image: image.toPNG().toString("base64"), mimeType: "image/png" };
     }
+    case "diagnostics":
+      return diagnosticsReport({ tab: tab(args.tabId).id, minutes: 60 });
   }
   throw new Error(`No browser command "${command}".`);
 }

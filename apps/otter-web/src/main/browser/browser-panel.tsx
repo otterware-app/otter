@@ -39,6 +39,7 @@ import {
   reorderTabs,
   resetPinnedTab,
   selectTab,
+  takeControl,
   togglePinTab,
   useBrowser,
   type BrowserTab,
@@ -81,10 +82,11 @@ export function closeAgentTab(tab: BrowserTab): void {
   closeChatPage(tab.chatId, tab.chatTabId);
 }
 
-/** A chat's page made yours: the chat keeps no tab for it. */
+/** A chat's page made yours: the chat keeps no tab for it, and its agent lets go of the page. */
 export function takeBack(tab: BrowserTab): void {
   if (!tab.chatId || !tab.chatTabId) return;
   const { chatId, chatTabId } = tab;
+  takeControl(tab.pageId);
   giveBack(tab.id);
   closeChatTab(chatId, chatTabId);
 }

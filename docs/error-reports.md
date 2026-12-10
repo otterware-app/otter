@@ -18,7 +18,10 @@ Everything goes through `packages/shared/src/error-reports.ts`:
 - **Errors**: a `logger.error` line (with its Error and stack), a handler that failed
   (core's `callHandler`), what threw and nothing caught, React's error boundaries, a
   Durable Object's request or alarm, an agent's failed turn or check (tags `agent`, `phase`),
-  a mailbox that hasn't synced for 6 hours of failing awake time (`sync-health`). The same
+  a mailbox that hasn't synced for 6 hours of failing awake time (`sync-health`), a challenge page in
+  Otter's browser still loading after 30 seconds (tags `vendor`, `kind`, `instrumented`: its
+  site, address and page are never sent; the timeline stays on the device, in Browser
+  Diagnostics, `packages/browser/src/main/diagnostics.ts`). The same
   message is sent at most once every ten minutes per process.
 - **Breadcrumbs**, attached to the next error: our own `info`/`warn` log lines, routes,
   clicks, and the requests made.

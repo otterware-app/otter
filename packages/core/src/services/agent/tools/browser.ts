@@ -158,6 +158,18 @@ export const browserTools: AgentTool[] = [
     true,
   ),
   tool(
+    "browser_diagnostics",
+    "Diagnose a browser tab",
+    "What the browser saw go wrong in a tab over the last hour, for a page that won't load or a " +
+      "CAPTCHA that keeps spinning: failed requests and frames (by error code and site category), " +
+      "refused popups, crashes, challenges seen and their outcome, and when an agent's debugger " +
+      "was attached. It reads nothing in the page and changes nothing. A challenge still loading " +
+      "is a stall, not proof the site rejected the browser; failures marked expected are by design.",
+    { tabId },
+    ["tabId"],
+    true,
+  ),
+  tool(
     "browser_scroll",
     "Scroll a page",
     "Scrolls a tab by most of a screen, then reads it.",
