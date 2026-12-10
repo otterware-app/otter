@@ -385,12 +385,14 @@ function seedPersonal(ledger: Ledger, now: number): void {
     ["colruyt", "Groceries", "Colruyt"],
     ["stib-mivb", "Public transport", "STIB"],
     ["spotify", "Subscriptions", "Spotify"],
+    ["netflix", "Subscriptions", "Netflix"],
     ["acme nv salary", "Salary", "Acme"],
   ] as const)
     ledger.createRule(ROBIN, {
       match: { text },
       set: { categoryId: categories.find((c) => c.name === category)!.id, merchant },
-      applyToPast: false,
+      // The last days' lines came before the rule; it decides them as it would a new statement's.
+      applyToPast: true,
     });
   onTab(ledger, { name: "Acme", kind: "reimbursement" }, ["thalys", "hotel ibis", "travel refund"]);
   // Money moved between Robin's own accounts is paired, but for the last weeks': left to do.
