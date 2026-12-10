@@ -198,6 +198,16 @@ describe("scrubBreadcrumb", () => {
       message: "div.subject",
     });
   });
+
+  it("leaves out the address of a page Electron's breadcrumbs name", () => {
+    expect(
+      scrubBreadcrumb({
+        category: "electron",
+        message: "renderer.dom-ready",
+        data: { id: 7, url: "https://wiki.corp.example/private/page" },
+      }),
+    ).toEqual({ category: "electron", message: "renderer.dom-ready", data: { id: 7 } });
+  });
 });
 
 describe("ConsentGate", () => {

@@ -20,6 +20,8 @@ export type BrowserTab = {
   pageId?: number;
   /** An agent is acting in it now. */
   working?: boolean;
+  /** An agent's debugger is attached ("agent"), or the user took control and keeps agents out ("user"). */
+  control?: "agent" | "user";
   /** Asked for by the main process (an extension, an agent), which waits to hear the page's id. */
   requestId?: string;
   /** Pinned in the Browser sidebar. */
@@ -244,6 +246,15 @@ function agentWorking(pageId: number, working: boolean): void {
       pageId,
       setTimeout(() => mark(false), 1500),
     );
+}
+
+/** The user takes a page from the agents: their debugger leaves it, and they stay out until let back in. */
+export function takeControl(pageId: number | undefined): void {
+  if (pageId !== undefined) void desktopBridge().invoke("browser:holdForUser", pageId);
+}
+
+export function letAgentsIn(pageId: number | undefined): void {
+  if (pageId !== undefined) void desktopBridge().invoke("browser:letAgentsIn", pageId);
 }
 
 export function closeChatPages(chatId: string): void {
@@ -559,6 +570,17 @@ export function useBrowserEvents(): void {
       desktopBridge().on("browser:agentWorking", (params) => {
         const { webContentsId, working } = params as { webContentsId: number; working: boolean };
         agentWorking(webContentsId, working);
+      }),
+      desktopBridge().on("browser:agentControl", (params) => {
+        const { webContentsId, control } = params as {
+          webContentsId: number;
+          control: "agent" | "user" | null;
+        };
+        set((s) => ({
+          tabs: s.tabs.map((t) =>
+            t.pageId === webContentsId ? { ...t, control: control ?? undefined } : t,
+          ),
+        }));
       }),
       desktopBridge().on("browser:newTab", newTab),
       desktopBridge().on("browser:focusAddress", focusAddress),

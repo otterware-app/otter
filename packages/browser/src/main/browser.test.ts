@@ -1,11 +1,15 @@
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
   updateExtensions: vi.fn(),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock("electron", () => ({ app: {}, session: {} }));
+vi.mock("electron", () => ({
+  app: { getVersion: () => "1.0.0" },
+  session: {},
+  webContents: { fromId: () => undefined },
+}));
 vi.mock("electron-chrome-web-store", () => ({
   installChromeWebStore: vi.fn(),
   updateExtensions: mocks.updateExtensions,
@@ -63,6 +67,7 @@ function emitter() {
   const listeners = new Map<string, Listener>();
   return {
     on: (name: string, listener: Listener) => listeners.set(name, listener),
+    once: (name: string, listener: Listener) => listeners.set(name, listener),
     emit: (name: string, ...args: unknown[]) => listeners.get(name)?.(...args),
   };
 }
@@ -70,7 +75,7 @@ function emitter() {
 async function pressInPage(input: Partial<Electron.Input>) {
   const host = { ...emitter(), send: vi.fn() };
   const win = { webContents: host, isDestroyed: () => false } as unknown as Electron.BrowserWindow;
-  const page = { ...emitter(), id: 7, setWindowOpenHandler: vi.fn() };
+  const page = { ...emitter(), id: 7, setWindowOpenHandler: vi.fn(), getURL: () => "" };
   const { attachBrowser } = await import("./browser.ts");
   attachBrowser(win);
   host.emit("did-attach-webview", {}, page);
@@ -96,4 +101,79 @@ it("leaves the page its other keys", async () => {
   const { event, send } = await pressInPage({ key: "f" });
   expect(event.preventDefault).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
+});
+
+describe("windows pages open", () => {
+  const opener = ["https://app.example.com/inbox", ""];
+  const cases: [string, string, string[], string, string][] = [
+    ["https://accounts.example.com/login", "new-window", opener, "window", "popup"],
+    ["https://example.com/", "foreground-tab", opener, "tab", "tab"],
+    ["https://example.com/", "background-tab", opener, "tab", "tab"],
+    ["about:blank", "new-window", opener, "window", "blank"],
+    // A tab would lose the opener that fills it.
+    ["about:blank", "foreground-tab", opener, "window", "blank"],
+    ["blob:https://app.example.com/0b7c-uuid", "new-window", opener, "window", "same-origin-blob"],
+    // A frame's blob, its origin the referrer's.
+    [
+      "blob:https://challenges.cloudflare.com/uuid",
+      "foreground-tab",
+      ["https://app.example.com/", "https://challenges.cloudflare.com/cdn-cgi/x"],
+      "window",
+      "same-origin-blob",
+    ],
+    ["blob:https://evil.example.net/uuid", "new-window", opener, "none", "foreign-blob"],
+    ["blob:null/uuid", "new-window", opener, "none", "foreign-blob"],
+    ["about:srcdoc", "new-window", opener, "none", "scheme"],
+    ["data:text/html,<script>alert(1)</script>", "new-window", opener, "none", "scheme"],
+    ["javascript:alert(1)", "new-window", opener, "none", "scheme"],
+    ["file:///etc/passwd", "new-window", opener, "none", "scheme"],
+    ["not a url", "new-window", opener, "none", "malformed"],
+  ];
+  it.each(cases)("%s (%s)", async (url, disposition, openers, open, reason) => {
+    const { popupPolicy } = await import("./browser.ts");
+    expect(popupPolicy(url, disposition, openers)).toEqual({ open, reason });
+  });
+
+  it("keeps a tab's own addresses to pages", async () => {
+    const { isPageUrl } = await import("./browser.ts");
+    expect(isPageUrl("https://example.com/")).toBe(true);
+    for (const url of ["about:blank", "blob:https://example.com/u", "file:///x", "data:,x"]) {
+      expect(isPageUrl(url)).toBe(false);
+    }
+  });
+
+  it("opens an allowed window with nothing beyond its size, and records why", async () => {
+    const host = { ...emitter(), send: vi.fn() };
+    const win = {
+      webContents: host,
+      isDestroyed: () => false,
+    } as unknown as Electron.BrowserWindow;
+    const page = {
+      ...emitter(),
+      id: 9,
+      getURL: () => "https://app.example.com/inbox?secret=1",
+      setWindowOpenHandler: vi.fn(),
+    };
+    const { preparePage } = await import("./browser.ts");
+    const { diagnosticsReport } = await import("./diagnostics.ts");
+    preparePage(win, page as unknown as Electron.WebContents);
+    const handler = page.setWindowOpenHandler.mock.calls[0]![0] as (
+      details: Partial<Electron.HandlerDetails>,
+    ) => unknown;
+    const referrer = { url: "", policy: "default" as const };
+    expect(handler({ url: "about:blank", disposition: "new-window", referrer })).toEqual({
+      action: "allow",
+      overrideBrowserWindowOptions: { width: 520, height: 680 },
+    });
+    expect(handler({ url: "data:,x", disposition: "new-window", referrer })).toEqual({
+      action: "deny",
+    });
+    expect(host.send).not.toHaveBeenCalled();
+    const report = diagnosticsReport({ tab: 9 });
+    expect(report).toContain('"reason": "blank"');
+    expect(report).toContain('"reason": "scheme"');
+    expect(report).not.toContain("secret");
+    handler({ url: "zoommtg://zoom.us/join?confno=123", disposition: "new-window", referrer });
+    expect(diagnosticsReport({ tab: 9 })).not.toContain("zoommtg");
+  });
 });

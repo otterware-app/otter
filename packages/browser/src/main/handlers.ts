@@ -1,9 +1,11 @@
-import { BrowserWindow, ipcMain } from "electron";
+import { BrowserWindow, dialog, ipcMain } from "electron";
+import * as fs from "node:fs/promises";
 
 import { host } from "./host.ts";
 
 import { clearBrowsingData } from "./browser.ts";
 import { importFromBrowser, importSources } from "./browser-import.ts";
+import { diagnosticsReport } from "./diagnostics.ts";
 import {
   extensionActions,
   listExtensions,
@@ -59,8 +61,29 @@ export function registerBrowserHandlers(): void {
     if (origin !== undefined && (typeof origin !== "string" || !/^https?:\/\//.test(origin))) {
       throw new Error("Invalid parameters for browser:clearData.");
     }
-    host().logger.info("browser", "Clear browsing data", { origin: origin ?? "all" });
+    host().logger.info("browser", "Clear browsing data", { of: origin ? "one site" : "all" });
     await clearBrowsingData(origin);
+  });
+
+  ipcMain.handle("browser:diagnostics", (_event, params: unknown) => {
+    const { minutes, sites } = (params ?? {}) as { minutes?: unknown; sites?: unknown };
+    if (typeof minutes !== "number" || typeof sites !== "boolean") {
+      throw new Error("Invalid parameters for browser:diagnostics.");
+    }
+    return diagnosticsReport({ minutes, sites });
+  });
+
+  ipcMain.handle("browser:saveDiagnostics", async (event, text: unknown) => {
+    if (typeof text !== "string")
+      throw new Error("Invalid parameters for browser:saveDiagnostics.");
+    const window = BrowserWindow.fromWebContents(event.sender);
+    const options = { defaultPath: "otter-browser-diagnostics.json" };
+    const result = window
+      ? await dialog.showSaveDialog(window, options)
+      : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return false;
+    await fs.writeFile(result.filePath, text);
+    return true;
   });
 
   ipcMain.handle("browser:importSources", () => importSources());

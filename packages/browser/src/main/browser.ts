@@ -26,13 +26,44 @@ import {
 } from "./permissions.ts";
 import { setupThumbnails } from "./thumbnails.ts";
 import { setupAgentBrowser } from "./agent.ts";
+import { record, setupDiagnostics, siteOf, trackDiagnostics } from "./diagnostics.ts";
 import { setupDownloads } from "./downloads.ts";
 import { clearHistory, setupHistory, trackHistory } from "./history.ts";
 
 export const BROWSER_PARTITION = "persist:browser";
 
+/** What a tab may load: the address bar's, a link opened in a new tab's. */
 export function isPageUrl(url: string): boolean {
   return /^(https?|chrome-extension):/i.test(url);
+}
+
+type Popup = { open: "window" | "tab" | "none"; reason: string };
+
+/**
+ * What a page opening a window gets (window.open, a target=_blank link), apart from what a tab
+ * may load: a blank window its opener fills or navigates, or a blob of the opener's own origin,
+ * open as a window, the only place that keeps its opener; nothing else outside pages.
+ */
+export function popupPolicy(url: string, disposition: string, openers: string[]): Popup {
+  const parsed = URL.parse(url);
+  if (!parsed) return { open: "none", reason: "malformed" };
+  if (isPageUrl(url)) {
+    return disposition === "new-window"
+      ? { open: "window", reason: "popup" }
+      : { open: "tab", reason: "tab" };
+  }
+  if (parsed.protocol === "about:" && parsed.pathname === "blank") {
+    return { open: "window", reason: "blank" };
+  }
+  if (parsed.protocol === "blob:") {
+    const origin = parsed.origin;
+    const own =
+      /^https?:/.test(origin) && openers.some((opener) => URL.parse(opener)?.origin === origin);
+    return own
+      ? { open: "window", reason: "same-origin-blob" }
+      : { open: "none", reason: "foreign-blob" };
+  }
+  return { open: "none", reason: "scheme" };
 }
 
 export function getBrowserSession(): Session {
@@ -70,6 +101,7 @@ export function setupBrowser(browserHost: BrowserHost, preloadPath: string): voi
   // Chromium sends with it, and Google's sign-in turns that mismatch away.
   const ses = getBrowserSession();
   ses.setUserAgent(ses.getUserAgent().replace(/ Electron\/\S+/, ""));
+  setupDiagnostics(ses);
   ses.setPermissionRequestHandler((page, permission, callback, details) => {
     if (permission === "openExternal" && "externalURL" in details && details.externalURL) {
       void openOutside(page, details.externalURL);
@@ -270,19 +302,42 @@ function openTab(win: BrowserWindow, url: string, background = false): void {
 }
 
 export function preparePage(win: BrowserWindow, page: WebContents): void {
-  page.setWindowOpenHandler(({ url, disposition }) => {
-    // A popup (a site's sign-in window) stays one: it reports back to its opener.
-    if (disposition === "new-window" && isPageUrl(url)) {
+  trackDiagnostics(page);
+  page.setWindowOpenHandler(({ url, disposition, referrer }) => {
+    const { open, reason } = popupPolicy(url, disposition, [page.getURL(), referrer.url]);
+    record({
+      event: "popup",
+      tab: page.id,
+      disposition,
+      open,
+      reason,
+      ...(isPageUrl(url) ? siteOf(url, page.getURL()) : { scheme: schemeOf(url) }),
+    });
+    // A popup (a site's sign-in window) stays one: it reports back to its opener. The window
+    // takes its opener's session, sandbox and isolation.
+    if (open === "window") {
       return { action: "allow", overrideBrowserWindowOptions: { width: 520, height: 680 } };
     }
-    openTab(win, url, disposition === "background-tab");
+    if (open === "tab") openTab(win, url, disposition === "background-tab");
+    else host().logger.info("browser", "Refused a window a page opened", { reason, disposition });
     return { action: "deny" };
   });
-  page.on("did-create-window", (popup) => preparePage(win, popup.webContents));
+  page.on("did-create-window", (popup) => {
+    record({ event: "popup-opened", tab: page.id, popup: popup.webContents.id });
+    preparePage(win, popup.webContents);
+  });
   page.on("context-menu", (_event, params) => {
     Menu.buildFromTemplate(contextMenu(win, page, params)).popup({ window: win });
   });
 }
+
+const SCHEMES = new Set(["about", "blob", "data", "javascript", "file", "mailto"]);
+
+/** A known scheme's name, else "other": an app's own scheme says what's installed. */
+const schemeOf = (url: string) => {
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase() ?? "";
+  return SCHEMES.has(scheme) ? scheme : "other";
+};
 
 function contextMenu(
   win: BrowserWindow,

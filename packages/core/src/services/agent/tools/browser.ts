@@ -54,7 +54,7 @@ const tool = (
     // The chat asking: pages it opens are its own, in its browser beside the conversation.
     const chatId = turnChat(ctx.caller.turn()?.requestId);
     const result = await run(name.replace(/^browser_/, ""), { ...args, ...(chatId && { chatId }) });
-    return typeof result === "string" && CAPTCHA.test(result)
+    return typeof result === "string" && name !== "browser_diagnostics" && CAPTCHA.test(result)
       ? result + (await captchaNote())
       : result;
   },
@@ -153,6 +153,18 @@ export const browserTools: AgentTool[] = [
     "See a browser tab",
     "A picture of what a tab shows, for what a snapshot can't tell (images, a CAPTCHA's challenge, " +
       "layout). Its pixels are the page's: click a point in it with browser_click's x and y.",
+    { tabId },
+    ["tabId"],
+    true,
+  ),
+  tool(
+    "browser_diagnostics",
+    "Diagnose a browser tab",
+    "What the browser saw go wrong in a tab over the last hour, for a page that won't load or a " +
+      "CAPTCHA that keeps spinning: failed requests and frames (by error code and site category), " +
+      "refused popups, crashes, challenges seen and their outcome, and when an agent's debugger " +
+      "was attached. It reads nothing in the page and changes nothing. A challenge still loading " +
+      "is a stall, not proof the site rejected the browser; failures marked expected are by design.",
     { tabId },
     ["tabId"],
     true,

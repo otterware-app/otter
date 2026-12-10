@@ -4,6 +4,7 @@ import {
   ArrowRightIcon,
   ArrowUpRightIcon,
   GlobeIcon,
+  HandIcon,
   LockIcon,
   PuzzleIcon,
   RotateCwIcon,
@@ -14,6 +15,7 @@ import {
 
 import { toast } from "@otter/ui/components/toast";
 import { addressToUrl, hostOf } from "@otter/client/web-address";
+import { DiagnosticsDialog } from "./diagnostics-dialog";
 import { ExtensionToolbar } from "./extension-toolbar";
 import { PermissionPrompt } from "./permission-prompt";
 import {
@@ -26,8 +28,10 @@ import {
 import {
   CHROME_WEB_STORE_URL,
   closeTab,
+  letAgentsIn,
   openTab,
   selectTab,
+  takeControl,
   updateTab,
   useBrowser,
   type BrowserTab,
@@ -95,6 +99,7 @@ export function BrowserPage({ tab, active }: { tab: BrowserTab; active: boolean 
   const [view, setView] = useState<Webview | null>(null);
   const [pageId, setPageId] = useState<number | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   // The address the page opens at; later ones go through loadURL (a new src
   // attribute would load the page over again).
   const [src, setSrc] = useState(tab.url);
@@ -276,6 +281,7 @@ export function BrowserPage({ tab, active }: { tab: BrowserTab; active: boolean 
           onNavigate={navigate}
           onSiteDataCleared={() => view?.reload()}
         />
+        <ControlButton control={tab.control} pageId={pageId} />
         {src ? <ExtensionToolbar /> : null}
         <DownloadsButton />
         <PageMenu
@@ -283,8 +289,10 @@ export function BrowserPage({ tab, active }: { tab: BrowserTab; active: boolean 
           view={src ? (view as unknown as PageView | null) : null}
           onFind={() => setFind((key) => (key ?? 0) + 1)}
           onHistory={() => setHistoryOpen(true)}
+          onDiagnostics={() => setDiagnosticsOpen(true)}
         />
         {historyOpen ? <HistoryDialog onClose={() => setHistoryOpen(false)} /> : null}
+        {diagnosticsOpen ? <DiagnosticsDialog onClose={() => setDiagnosticsOpen(false)} /> : null}
       </div>
       <div className="relative flex min-h-0 flex-1 flex-col">
         {src ? (
@@ -329,6 +337,41 @@ export function BrowserPage({ tab, active }: { tab: BrowserTab; active: boolean 
         ) : null}
       </div>
     </>
+  );
+}
+
+/**
+ * Who has the page, when an agent has been in it: its debugger still attached, or the user's
+ * hold keeping agents out. Shown only then, so it says what main reports, never a guess.
+ */
+function ControlButton({
+  control,
+  pageId,
+}: {
+  control: BrowserTab["control"];
+  pageId: number | null;
+}) {
+  if (!control || pageId === null) return null;
+  const agent = control === "agent";
+  return (
+    <HintTooltip
+      label={
+        agent
+          ? "An agent is connected to this page. Take control to disconnect it."
+          : "Agents can't use this page while you have control."
+      }
+      side="bottom"
+    >
+      <Button
+        size="xs"
+        variant={agent ? "outline" : "ghost-muted"}
+        className="shrink-0 rounded-pill"
+        onClick={() => (agent ? takeControl(pageId) : letAgentsIn(pageId))}
+      >
+        <HandIcon className="size-3.5" />
+        {agent ? "Take control" : "Let agents in"}
+      </Button>
+    </HintTooltip>
   );
 }
 

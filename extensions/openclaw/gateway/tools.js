@@ -41,6 +41,7 @@ export const OTTER_TOOLS = [
   "browser_press",
   "browser_screenshot",
   "browser_scroll",
+  "browser_diagnostics",
   "update_scheduled_task",
 ];
 

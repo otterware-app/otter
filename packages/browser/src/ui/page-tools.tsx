@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ActivityIcon,
   ArrowUpRightIcon,
   CameraIcon,
   CodeIcon,
@@ -90,11 +91,13 @@ export function PageMenu({
   view,
   onFind,
   onHistory,
+  onDiagnostics,
 }: {
   url: string;
   view: PageView | null;
   onFind: () => void;
   onHistory: () => void;
+  onDiagnostics: () => void;
 }) {
   return (
     <DropdownMenu>
@@ -181,6 +184,9 @@ export function PageMenu({
             Developer Tools
           </DropdownMenuItem>
         ) : null}
+        <DropdownMenuItem icon={<ActivityIcon className="size-4" />} onClick={onDiagnostics}>
+          Browser Diagnostics…
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
           icon={<SettingsIcon className="size-4" />}
