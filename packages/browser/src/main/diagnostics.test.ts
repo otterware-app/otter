@@ -22,6 +22,7 @@ const {
   setInstrumented,
   setupDiagnostics,
   siteOf,
+  trackDiagnostics,
 } = await import("./diagnostics.ts");
 
 const SECRETS = ["SECRET", "hunter2", "frag", "/cart", "/private/path", "10.0.0.5", "intranet"];
@@ -67,6 +68,8 @@ it("keeps a public host's name at most, never its path, query, credentials or a 
     "https://wiki.corp/",
     "https://intranet/",
     "https://printer.local/",
+    "https://printer.local./",
+    "http://localhost./",
   ]) {
     expect(siteOf(url)).toEqual({ site: "private" });
   }
@@ -251,4 +254,23 @@ it("compares the client hints sent with the engine, without changing them", () =
   expect(text).not.toContain("SECRET");
   // Chromium 1 is no engine's.
   expect(report().identity.checks.clientHintsChromiumIsEngine).toBe(false);
+});
+
+it("ends a challenge left for another site, or whose page failed, without a stall", () => {
+  const handlers = new Map<string, (...args: unknown[]) => void>();
+  const tab = {
+    id: 4,
+    getURL: () => mocks.top,
+    on: (name: string, listener: (...args: unknown[]) => void) => handlers.set(name, listener),
+    once: (name: string, listener: (...args: unknown[]) => void) => handlers.set(name, listener),
+  };
+  trackDiagnostics(tab as unknown as Electron.WebContents);
+  page({ "cf-mitigated": ["challenge"] }, 403);
+  // Back to another site's page, from the back-forward cache: no response to see.
+  handlers.get("did-frame-navigate")!({}, "https://other.example.net/", 200, "", true);
+  page({ "cf-mitigated": ["challenge"] }, 403);
+  handlers.get("did-fail-load")!({}, -106, "ERR_INTERNET_DISCONNECTED", mocks.top, true);
+  vi.advanceTimersByTime(60_000);
+  expect(mocks.logger.error).not.toHaveBeenCalled();
+  expect(report().challenges.map((c) => c.outcome)).toEqual(["unknown", "unknown"]);
 });

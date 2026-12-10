@@ -18,7 +18,8 @@ export function DiagnosticsDialog({ onClose }: { onClose: () => void }) {
     queryKey: ["browser-diagnostics", minutes, sites],
     queryFn: () => desktopBridge().invoke<string>("browser:diagnostics", { minutes, sites }),
   });
-  const text = report.data ?? "";
+  const text =
+    report.data ?? (report.error ? `Couldn't read the diagnostics: ${report.error}` : "");
   return (
     <Dialog
       open
@@ -27,16 +28,22 @@ export function DiagnosticsDialog({ onClose }: { onClose: () => void }) {
       description="Failed requests and frames, popups, crashes, challenges, and when an agent was connected to a tab. Never page content, addresses' paths or queries, cookies, form input or private hosts."
       size="xl"
       confirmLabel="Copy"
-      confirmDisabled={!text}
+      confirmDisabled={!report.data}
       onConfirm={async () => {
-        await navigator.clipboard.writeText(text);
+        if (!report.data) return;
+        await navigator.clipboard.writeText(report.data);
         toast.success("Diagnostics copied");
       }}
       secondaryAction={{
         label: "Save…",
         onClick: async () => {
-          if (await desktopBridge().invoke<boolean>("browser:saveDiagnostics", text)) {
-            toast.success("Diagnostics saved");
+          if (!report.data) return;
+          try {
+            if (await desktopBridge().invoke<boolean>("browser:saveDiagnostics", report.data)) {
+              toast.success("Diagnostics saved");
+            }
+          } catch (error) {
+            toast.error(`Couldn't save the diagnostics: ${error}`);
           }
         },
       }}

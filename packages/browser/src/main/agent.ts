@@ -43,6 +43,8 @@ const attached = new Map<number, Attached>();
  * user lets agents back in or a chat takes the tab (browser_take, which the user approves).
  */
 const held = new Set<number>();
+/** Tabs whose debugger is being handed back: still the agents' until it's detached. */
+const releasing = new Set<number>();
 const watched = new WeakSet<WebContents>();
 
 const WORLD = "otter-agent";
@@ -69,7 +71,7 @@ const send = (contents: WebContents, method: string, params: object = {}, sessio
 let snapshots = 0;
 
 /** A tab the agents' tools are driving (an extension can't debug it meanwhile, nor they one it debugs). */
-export const agentDrives = (tabId: number): boolean => attached.has(tabId);
+export const agentDrives = (tabId: number): boolean => attached.has(tabId) || releasing.has(tabId);
 
 /** Who has the tab, as its toolbar shows: an agent's debugger, the user (held), or nobody. */
 function showControl(tabId: number): void {
@@ -149,12 +151,13 @@ async function attach(contents: WebContents): Promise<Attached> {
     ).catch(() => {});
   await autoAttach();
   // A page in a tab the user isn't looking at still behaves as focused: 1Password's menu opens on focus.
+  // Marked before it's sent, so a hold meanwhile still turns it off.
+  state.focused = true;
   await send(contents, "Emulation.setFocusEmulationEnabled", { enabled: true }).then(
+    () => record({ event: "emulation", tab: id, focus: true }),
     () => {
-      state.focused = true;
-      record({ event: "emulation", tab: id, focus: true });
+      state.focused = false;
     },
-    () => {},
   );
   return state;
 }
@@ -174,6 +177,17 @@ export async function holdForUser(tabId: number): Promise<void> {
     contents.once("destroyed", () => held.delete(tabId));
   }
   held.add(tabId);
+  releasing.add(tabId);
+  try {
+    await release(tabId, contents);
+  } finally {
+    releasing.delete(tabId);
+  }
+  record({ event: "control", tab: tabId, control: "user" });
+  showControl(tabId);
+}
+
+async function release(tabId: number, contents: WebContents | undefined): Promise<void> {
   const state = forget(tabId);
   if (state && contents && !contents.isDestroyed() && contents.debugger.isAttached()) {
     const direct = (method: string, params: object, session?: Session) =>
@@ -198,8 +212,6 @@ export async function holdForUser(tabId: number): Promise<void> {
     record({ event: "debugger", tab: tabId, state: "released", detached: Boolean(state.owned) });
     if (state.focused) record({ event: "emulation", tab: tabId, focus: false });
   }
-  record({ event: "control", tab: tabId, control: "user" });
-  showControl(tabId);
 }
 
 /** Lets agents use a tab the user held: they attach afresh, with new refs, when next asked to. */
@@ -639,7 +651,9 @@ function tabs(chatId: string | undefined) {
 /** A tab to act in, with the debugger on: refused while the user holds it. */
 async function acting(tabId: unknown): Promise<WebContents> {
   const contents = tab(tabId);
-  await attach(contents);
+  const state = await attach(contents);
+  // The user took the tab while its debugger was being set up.
+  if (attached.get(contents.id) !== state) throw new Error(HELD);
   return contents;
 }
 
@@ -729,9 +743,12 @@ async function run(command: string, args: Record<string, unknown>): Promise<unkn
     }
     case "screenshot": {
       const contents = tab(args.tabId);
+      // What the user does in a tab they hold is theirs.
+      if (held.has(contents.id)) throw new Error(HELD);
       const [width] = (await contents.executeJavaScript("[innerWidth]")) as number[];
       // In the page's own pixels, so a point in it is one browser_click takes.
       const image = (await contents.capturePage()).resize({ width: width! });
+      if (held.has(contents.id)) throw new Error(HELD);
       return { image: image.toPNG().toString("base64"), mimeType: "image/png" };
     }
     case "diagnostics":

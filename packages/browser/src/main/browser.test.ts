@@ -173,5 +173,7 @@ describe("windows pages open", () => {
     expect(report).toContain('"reason": "blank"');
     expect(report).toContain('"reason": "scheme"');
     expect(report).not.toContain("secret");
+    handler({ url: "zoommtg://zoom.us/join?confno=123", disposition: "new-window", referrer });
+    expect(diagnosticsReport({ tab: 9 })).not.toContain("zoommtg");
   });
 });

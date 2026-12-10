@@ -54,7 +54,7 @@ const tool = (
     // The chat asking: pages it opens are its own, in its browser beside the conversation.
     const chatId = turnChat(ctx.caller.turn()?.requestId);
     const result = await run(name.replace(/^browser_/, ""), { ...args, ...(chatId && { chatId }) });
-    return typeof result === "string" && CAPTCHA.test(result)
+    return typeof result === "string" && name !== "browser_diagnostics" && CAPTCHA.test(result)
       ? result + (await captchaNote())
       : result;
   },

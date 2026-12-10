@@ -331,8 +331,13 @@ export function preparePage(win: BrowserWindow, page: WebContents): void {
   });
 }
 
-const schemeOf = (url: string) =>
-  /^([a-z][a-z0-9+.-]{0,30}):/i.exec(url)?.[1]?.toLowerCase() ?? "none";
+const SCHEMES = new Set(["about", "blob", "data", "javascript", "file", "mailto"]);
+
+/** A known scheme's name, else "other": an app's own scheme says what's installed. */
+const schemeOf = (url: string) => {
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase() ?? "";
+  return SCHEMES.has(scheme) ? scheme : "other";
+};
 
 function contextMenu(
   win: BrowserWindow,

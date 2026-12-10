@@ -38,6 +38,7 @@ function fakeTab(id: number, { attachedBy }: { attachedBy?: string } = {}) {
   let destroyed = false;
   const commands: { method: string; params: Record<string, unknown> }[] = [];
   let gate: Promise<void> | null = null;
+  let gated = "Page.getFrameTree";
   const debug = Object.assign(new EventEmitter(), {
     attach: vi.fn(() => {
       if (attached) throw new Error("Another debugger is already attached.");
@@ -51,7 +52,7 @@ function fakeTab(id: number, { attachedBy }: { attachedBy?: string } = {}) {
     sendCommand: vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
       if (!attached) throw new Error("Debugger is not attached.");
       commands.push({ method, params });
-      if (method === "Page.getFrameTree" && gate) await gate;
+      if (method === gated && gate) await gate;
       if (method === "Page.getFrameTree") {
         return { frameTree: { frame: { id: "main", url: "https://a.example.com/" } } };
       }
@@ -66,6 +67,11 @@ function fakeTab(id: number, { attachedBy }: { attachedBy?: string } = {}) {
     debugger: debug,
     isDestroyed: () => destroyed,
     isLoading: () => false,
+    loadURL: vi.fn(async () => {}),
+    executeJavaScript: vi.fn(async () => [800]),
+    capturePage: vi.fn(async () => ({
+      resize: () => ({ toPNG: () => Buffer.from("png") }),
+    })),
     getURL: () => "https://a.example.com/",
     getTitle: () => "A",
     destroy() {
@@ -74,7 +80,8 @@ function fakeTab(id: number, { attachedBy }: { attachedBy?: string } = {}) {
       contents.emit("destroyed");
     },
     /** Holds snapshots at reading the page until the returned function runs. */
-    pause() {
+    pause(method = "Page.getFrameTree") {
+      gated = method;
       let open = () => {};
       gate = new Promise((resolve) => (open = resolve));
       return () => {
@@ -215,4 +222,38 @@ it("forgets a tab whose debugger went away, or that closed", async () => {
   closing.destroy();
   expect(agentDrives(9)).toBe(false);
   await expect(holdForUser(9)).resolves.toBeUndefined();
+});
+
+it("won't navigate when the user took the tab while the debugger was being set up", async () => {
+  const tab = fakeTab(10);
+  const resume = tab.pause("Target.setAutoAttach");
+  const navigating = runAgentBrowser("navigate", { tabId: 10, url: "b.example.com" });
+  await vi.waitFor(() => expect(tab.debugger.attach).toHaveBeenCalledOnce());
+  const holding = holdForUser(10);
+  resume();
+  await holding;
+  await expect(navigating).rejects.toThrow(HELD);
+  expect(tab.loadURL).not.toHaveBeenCalled();
+});
+
+it("turns focus off when the user takes the tab while it was being turned on", async () => {
+  const tab = fakeTab(11, { attachedBy: "someone else" });
+  const resume = tab.pause("Emulation.setFocusEmulationEnabled");
+  const reading = snapshot(tab);
+  await vi.waitFor(() => expect(agentDrives(11)).toBe(true));
+  const holding = holdForUser(11);
+  resume();
+  await holding;
+  await expect(reading).rejects.toThrow();
+  expect(tab.focusEmulation().at(-1)).toBe(false);
+});
+
+it("sees a tab the user holds only by its diagnostics, not a screenshot", async () => {
+  const tab = fakeTab(12);
+  expect(await runAgentBrowser("screenshot", { tabId: 12 })).toMatchObject({
+    mimeType: "image/png",
+  });
+  await holdForUser(12);
+  await expect(runAgentBrowser("screenshot", { tabId: 12 })).rejects.toThrow(HELD);
+  expect(tab.capturePage).toHaveBeenCalledOnce();
 });

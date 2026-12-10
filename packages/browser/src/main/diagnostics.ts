@@ -72,7 +72,8 @@ export function siteOf(url: string, top?: string): { site: Site; host?: string }
   if (!parsed) return { site: "other" };
   if (parsed.protocol === "chrome-extension:") return { site: "extension" };
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return { site: "other" };
-  const name = parsed.hostname.toLowerCase();
+  // A fully qualified name ends in a dot (printer.local.): the same host.
+  const name = parsed.hostname.toLowerCase().replace(/\.$/, "");
   if (
     !name.includes(".") ||
     name.startsWith("[") ||
@@ -205,7 +206,7 @@ function startChallenge(
     ...(instrumented.has(tab) && { instrumented: true as const }),
   };
   challenges.push(challenge);
-  while (challenges.length > MAX_CHALLENGES) challenges.shift();
+  while (challenges.length > MAX_CHALLENGES) clearTimeout(challenges.shift()!.timer);
   record({ event: "challenge-seen", tab, vendor, kind, confidence, ...(name && { host: name }) });
   // Only a whole-page challenge can be seen to finish (the site's page comes back); a widget's
   // state is inside its frame, which nothing here reads.
@@ -355,6 +356,9 @@ export function trackDiagnostics(page: WebContents): void {
     if (details.isMainFrame && !details.isSameDocument) started = Date.now();
   });
   page.on("did-frame-navigate", (_event, url, status, _text, isMainFrame) => {
+    // Left for another site without a response to see (from the back-forward cache).
+    const open = isMainFrame ? openChallenge(tab, "interstitial") : undefined;
+    if (open && open.host !== siteOf(url).host) endChallenge(open, "unknown");
     record({
       event: isMainFrame ? "navigated" : "frame-navigated",
       tab,
@@ -368,6 +372,7 @@ export function trackDiagnostics(page: WebContents): void {
   page.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
     // -3: a load given up for another.
     if (code === -3) return;
+    if (isMainFrame) endChallenges(tab, "unknown");
     record({
       event: isMainFrame ? "load-failed" : "frame-load-failed",
       tab,

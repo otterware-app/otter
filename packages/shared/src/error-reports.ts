@@ -180,9 +180,16 @@ function scrubDeep(value: unknown, depth: number): unknown {
   return out;
 }
 
-/** The console repeats our own log lines, already breadcrumbs. */
+/**
+ * The console repeats our own log lines, already breadcrumbs. Electron's own (a window or page's
+ * events) carry the page's address: a browser tab's is the user's browsing.
+ */
 export function scrubBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb | null {
   if (breadcrumb.category === "console") return null;
+  if (breadcrumb.category === "electron" && breadcrumb.data?.url !== undefined) {
+    const { url: _url, ...data } = breadcrumb.data;
+    return scrubDeep({ ...breadcrumb, data }, 2) as Breadcrumb;
+  }
   return scrubDeep(breadcrumb, 2) as Breadcrumb;
 }
 
