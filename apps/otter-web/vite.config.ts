@@ -149,6 +149,10 @@ export default defineConfig(({ command }) => ({
         main: NodeURL.fileURLToPath(new URL("./index.html", import.meta.url)),
       },
       output: {
+        // The groups below move modules out of their importers' chunks. main/index.tsx installs the
+        // web bridge before the app's modules, which read it as they load, so they must still run in
+        // the order they're imported.
+        strictExecutionOrder: true,
         codeSplitting: {
           minSize: 50_000,
           groups: [
