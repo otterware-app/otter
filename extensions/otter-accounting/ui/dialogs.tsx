@@ -24,7 +24,7 @@ import { close, useChange, useDialog } from "./actions";
 import { CategoryPicker } from "./category-picker";
 import { ImportDialog } from "./import-dialog";
 import { setAccountingOpener } from "./search";
-import { ConnectBankDialog, OwnBankApplicationDialog } from "./bank-dialogs";
+import { BankWaiter, ConnectBankDialog, OwnBankApplicationDialog } from "./bank-dialogs";
 import { ProofsDialog, SendToAccounting, senders } from "./proof-dialogs";
 import { RuleDialog, RulesDialog } from "./rule-dialogs";
 import {
@@ -36,6 +36,15 @@ import {
 } from "./workspace-dialogs";
 
 export function OtterAccountingDialogs() {
+  return (
+    <>
+      <BankWaiter />
+      <AccountingDialog />
+    </>
+  );
+}
+
+function AccountingDialog() {
   const dialog = useDialog();
   const [email, setEmail] = useState<MessageTarget | null>(null);
   const openWorkspace = useOpenWorkspace();

@@ -69,7 +69,7 @@ function Tick({ on }: { on: boolean }) {
 function FilterBar({ categories }: { categories: Category[] }) {
   const f = useFilters();
   return (
-    <div className="flex shrink-0 items-center gap-1.5 px-4 pb-2.5">
+    <div className="flex shrink-0 flex-wrap items-center gap-1.5 px-4 pb-2.5">
       <div className="relative w-64">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
@@ -177,8 +177,11 @@ function FilterBar({ categories }: { categories: Category[] }) {
   );
 }
 
+// Narrow (beside the browser panel), the account column goes and the rest tighten, so the
+// description keeps its room.
 const COLUMNS =
-  "grid grid-cols-[1.75rem_5.5rem_minmax(0,1fr)_13rem_9rem_8.5rem] items-center gap-3";
+  "grid grid-cols-[1.75rem_4rem_minmax(0,1fr)_8rem_7rem] items-center gap-3 @min-[56rem]/ledger:grid-cols-[1.75rem_5.5rem_minmax(0,1fr)_13rem_9rem_8.5rem]";
+const ACCOUNT = "hidden @min-[56rem]/ledger:block";
 const ROW_HEIGHT = 44;
 
 export function Ledger({
@@ -254,7 +257,7 @@ export function Ledger({
   const accountNames = new Map(accounts.map((a) => [a.id, a.name]));
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="@container/ledger flex min-h-0 min-w-0 flex-1 flex-col">
       {picked.length ? (
         <div className="flex h-[calc(--spacing(7)+--spacing(2.5))] shrink-0 items-start gap-2 px-4">
           <span className="flex h-7 items-center text-sm font-medium text-foreground">
@@ -300,7 +303,7 @@ export function Ledger({
           <span>Date</span>
           <span>Description</span>
           <span>Category</span>
-          <span>{account ? "" : "Account"}</span>
+          <span className={ACCOUNT}>{account ? "" : "Account"}</span>
           <span className="text-right">Amount</span>
         </div>
         {pending.map((line, i) => (
@@ -404,7 +407,7 @@ function RowsLoading() {
           <span className="h-3 w-12 animate-pulse rounded bg-foreground/[0.06]" />
           <span className="h-3 w-2/3 animate-pulse rounded bg-foreground/[0.06]" />
           <span className="h-3 w-24 animate-pulse rounded bg-foreground/[0.06]" />
-          <span />
+          <span className={ACCOUNT} />
           <span className="h-3 w-16 animate-pulse justify-self-end rounded bg-foreground/[0.06]" />
         </div>
       ))}
@@ -524,7 +527,7 @@ function EntryRow({
           </span>
         )}
       </span>
-      <span className="truncate text-body text-muted-foreground">{accountName}</span>
+      <span className={cn(ACCOUNT, "truncate text-body text-muted-foreground")}>{accountName}</span>
       <Money
         minor={entry.amountMinor}
         currency={entry.currency}
@@ -547,7 +550,7 @@ function PendingRow({ line, account }: { line: PendingLine; account?: Account })
         <span className="truncate text-xs">Pending at the bank</span>
       </span>
       <span />
-      <span className="truncate text-body">{account?.name}</span>
+      <span className={cn(ACCOUNT, "truncate text-body")}>{account?.name}</span>
       <span className="text-right font-medium tabular-nums">
         {formatMoney(line.amountMinor, line.currency)}
       </span>
@@ -596,7 +599,7 @@ function WaitingRow({
           </Button>
         ) : null}
       </span>
-      <span className="truncate text-body text-muted-foreground">
+      <span className={cn(ACCOUNT, "truncate text-body text-muted-foreground")}>
         {named ? account?.name : null}
       </span>
       <span className="text-right font-medium text-muted-foreground tabular-nums">
