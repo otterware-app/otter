@@ -1,4 +1,4 @@
-import { Outlet } from "@tanstack/react-router";
+import { Outlet, useRouterState } from "@tanstack/react-router";
 import * as React from "react";
 import { startSyncedPreferences } from "@otter/client/preferences";
 import { applyAppTheme, startAppTheme } from "./theme/apply-theme";
@@ -15,6 +15,9 @@ export function RootView() {
   React.useEffect(() => startAppTheme(), []);
   React.useEffect(() => startInterfaceSettings(), []);
   React.useEffect(() => startSyncedPreferences(), []);
+  // The menu bar's small window is all its own: no title bar to drag, no update notice.
+  const menuBar = useRouterState({ select: (s) => s.location.pathname === "/menubar" });
+  if (menuBar) return <Outlet />;
 
   return (
     <div className="h-full relative [&:not(:has([data-toolbar]))_.drag-region]:z-50 [&:has([data-toolbar])>.drag-region]:[-webkit-app-region:none]">

@@ -9,6 +9,7 @@ import { KeybindingsPane } from "./keybindings-pane";
 import { AccountsPane } from "./accounts-pane";
 import { MailPane } from "./mail-pane";
 import { CalendarPane } from "./calendar-pane";
+import { MenuBarSection } from "./menu-bar-section";
 import { ProvidersPane } from "./providers-pane";
 import { ModulesPane } from "./modules-pane";
 import { LabsPane } from "./labs-pane";
@@ -112,6 +113,8 @@ function GeneralPane() {
           />
         </SettingsSection>
       ) : null}
+
+      {features.menuBar ? <MenuBarSection /> : null}
 
       <SettingsSection title="Getting started">
         <SettingsRow

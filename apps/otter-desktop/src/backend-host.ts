@@ -27,10 +27,10 @@ import {
 import { followErrorReportsConfig, reportedByBackend, sendsErrorReports } from "./error-reports.ts";
 import { broadcast } from "./ipc.ts";
 import { logger, writeLog } from "./logger.ts";
-import { openMeeting, setMenuBarEnabled, setMenuBarHours, setUpcomingEvents } from "./menu-bar.ts";
 import { hostOS } from "./os/index.ts";
 import { setPendingOpenMessage } from "./services/open-message-target.ts";
 import { focusMainWindow, getMainWindow } from "./windows/main-window.ts";
+import { menuBar } from "./windows/menu-bar.ts";
 
 let backend: UtilityProcess | null = null;
 let stopping = false;
@@ -253,6 +253,14 @@ function sendToWindow(done: { id?: string; chat?: string; action?: string; reply
   getMainWindow()?.webContents.send("notification:action", done);
 }
 
+/** In the browser, which hands Zoom and Teams links to their apps. */
+function openMeeting(link: string): Promise<void> {
+  if (!/^https:\/\//i.test(link)) return Promise.resolve();
+  return shell
+    .openExternal(link)
+    .catch((error: unknown) => logger.error("notify", "opening the meeting failed", error));
+}
+
 /** Agents get a sound of their own, so you can tell them from mail and the calendar without looking. */
 const AGENT_SOUND = "Glass";
 
@@ -407,9 +415,6 @@ function carryOut(effect: MainEffect): void {
       unreadCount = effect.count;
       showDockBadge();
       return;
-    case "upcoming":
-      setUpcomingEvents(effect.events);
-      return;
     case "settings":
       applySettings(effect.settings, effect.patch);
       return;
@@ -438,8 +443,9 @@ function applySettings(settings: AppSettings, patch: Partial<AppSettings>): void
   if (patch.launchAtLogin !== undefined) {
     hostOS.setLaunchAtLogin(settings.launchAtLogin);
   }
-  if (patch.calendarMenuBar !== undefined) setMenuBarEnabled(settings.calendarMenuBar);
-  if (patch.calendarMenuBarHours !== undefined) setMenuBarHours(settings.calendarMenuBarHours);
+  if (patch.menuBar !== undefined || patch.menuBarShortcut !== undefined) {
+    menuBar?.configure({ enabled: settings.menuBar, shortcut: settings.menuBarShortcut });
+  }
 }
 
 const MIME_BY_EXT: Record<string, string> = {

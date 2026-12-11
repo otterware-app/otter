@@ -55,19 +55,6 @@ export function registerSettingsHandlers(): void {
         }
         patch.calendarReminders = p.calendarReminders;
       }
-      if (p?.calendarMenuBar !== undefined) {
-        if (typeof p.calendarMenuBar !== "boolean") {
-          throw new Error('Invalid parameter: "calendarMenuBar" must be a boolean.');
-        }
-        patch.calendarMenuBar = p.calendarMenuBar;
-      }
-      if (p?.calendarMenuBarHours !== undefined) {
-        const hours = p.calendarMenuBarHours;
-        if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > 24) {
-          throw new Error('Invalid parameter: "calendarMenuBarHours" must be 1 to 24 hours.');
-        }
-        patch.calendarMenuBarHours = hours;
-      }
       if (p?.launchAtLogin !== undefined) {
         if (typeof p.launchAtLogin !== "boolean") {
           throw new Error('Invalid parameter: "launchAtLogin" must be a boolean.');
@@ -79,6 +66,19 @@ export function registerSettingsHandlers(): void {
           throw new Error('Invalid parameter: "dockBadgeEnabled" must be a boolean.');
         }
         patch.dockBadgeEnabled = p.dockBadgeEnabled;
+      }
+      if (p?.menuBar !== undefined) {
+        if (typeof p.menuBar !== "boolean") {
+          throw new Error('Invalid parameter: "menuBar" must be a boolean.');
+        }
+        patch.menuBar = p.menuBar;
+      }
+      if (p?.menuBarShortcut !== undefined) {
+        const shortcut = p.menuBarShortcut;
+        if (shortcut !== null && (typeof shortcut !== "string" || !shortcut.trim())) {
+          throw new Error('Invalid parameter: "menuBarShortcut" must be a shortcut or null.');
+        }
+        patch.menuBarShortcut = shortcut;
       }
       if (p?.errorReports !== undefined) {
         if (typeof p.errorReports !== "boolean") {

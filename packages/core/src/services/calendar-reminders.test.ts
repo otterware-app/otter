@@ -2,13 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { CalendarEvent } from "../providers/provider.ts";
 
 const notify = vi.fn();
-const showUpcoming = vi.fn();
 let events: CalendarEvent[] = [];
 let shared: CalendarEvent[] = [];
 let shown: Record<string, boolean> = {};
 let reminders = true;
 
-vi.mock("../platform.ts", () => ({ platform: () => ({ notify, showUpcoming }) }));
+vi.mock("../platform.ts", () => ({ platform: () => ({ notify }) }));
 vi.mock("./settings-store.ts", () => ({
   getSettings: async () => ({ calendarReminders: reminders }),
   onSettingsChanged: () => {},
@@ -64,7 +63,6 @@ const event = (title: string, inMinutes: number, extra: Partial<CalendarEvent> =
 
 afterEach(() => {
   notify.mockReset();
-  showUpcoming.mockReset();
   events = [];
   shared = [];
   shown = {};
@@ -213,26 +211,6 @@ describe("calendar reminders", () => {
     await checkReminders(NOW + 30_000);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(notify).toHaveBeenCalledTimes(1);
-  });
-  it("tells the menu bar today's and tomorrow's timed events, reminders on or off", async () => {
-    vi.useFakeTimers({ now: NOW });
-    reminders = false;
-    events = [
-      event("Retro", 120, { meetingLink: "https://meet.google.com/abc" }),
-      event("Standup", 30),
-      event("Declined", 60, { response: "declined" }),
-      event("Next week", 7 * 24 * 60),
-    ];
-    await checkReminders(NOW);
-    expect(showUpcoming).toHaveBeenCalledWith([
-      expect.objectContaining({ title: "Standup", meetingLink: null }),
-      expect.objectContaining({
-        title: "Retro",
-        meetingLink: "https://meet.google.com/abc",
-        ref: expect.objectContaining({ calendarId: "primary", id: "Retro" }),
-      }),
-    ]);
-    expect(notify).not.toHaveBeenCalled();
   });
 });
 

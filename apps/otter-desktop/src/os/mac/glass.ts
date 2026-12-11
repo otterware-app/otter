@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { logger } from "../../logger.ts";
 
-type GlassAddon = { supported(): boolean; attach(handle: Buffer): boolean };
+type GlassAddon = { supported(): boolean; attach(handle: Buffer, cornerRadius?: number): boolean };
 
 function addonPath(): string | null {
   if (app.isPackaged) return path.join(process.resourcesPath, "bin", "glass.node");
@@ -50,4 +50,10 @@ function glassAddon(): GlassAddon | null {
 export function addWindowGlass(win: BrowserWindow): void {
   if (glassAddon()?.attach(win.getNativeWindowHandle())) return;
   win.setVibrancy("sidebar");
+}
+
+/** A frameless window's glass, rounded at its corners; before macOS 26, a popover's vibrancy. */
+export function addPopoverGlass(win: BrowserWindow, cornerRadius: number): void {
+  if (glassAddon()?.attach(win.getNativeWindowHandle(), cornerRadius)) return;
+  win.setVibrancy("popover");
 }

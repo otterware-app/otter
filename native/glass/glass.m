@@ -26,12 +26,16 @@ static napi_value Supported(napi_env env, napi_callback_info info) {
   return JSBool(env, false);
 }
 
-// attach(handle: Buffer): whether the window now has its glass. Attaching again is a no-op.
+// attach(handle: Buffer, cornerRadius?: number): whether the window now has its glass, its corners
+// rounded by `cornerRadius` (a frameless window's, which has no corners of its own). Attaching
+// again is a no-op.
 static napi_value Attach(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value argv[1];
+  size_t argc = 2;
+  napi_value argv[2];
   napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
   if (argc < 1) return JSBool(env, false);
+  double radius = 0;
+  if (argc >= 2) napi_get_value_double(env, argv[1], &radius);
   if (@available(macOS 26.0, *)) {
     NSView *content = ContentView(env, argv[0]);
     if (!content) return JSBool(env, false);
@@ -41,6 +45,7 @@ static napi_value Attach(napi_env env, napi_callback_info info) {
     NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:content.bounds];
     glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     glass.style = NSGlassEffectViewStyleRegular;
+    if (radius > 0) glass.cornerRadius = radius;
     [content addSubview:glass positioned:NSWindowBelow relativeTo:nil];
     return JSBool(env, true);
   }

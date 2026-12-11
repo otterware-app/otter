@@ -8,6 +8,7 @@ import { takePendingMailto } from "../services/mailto-target.ts";
 import { takePendingOpenMessage } from "../services/open-message-target.ts";
 import { focusMainWindow, openPlaceWindow } from "../windows/main-window.ts";
 import { setSettingsTarget, takeSettingsTarget } from "../windows/settings-window.ts";
+import { registerMenuBarHandlers } from "./menu-bar.ts";
 import { registerSupportHandlers } from "./support.ts";
 import { registerBrowserHandlers } from "@otter/browser/main";
 
@@ -101,6 +102,7 @@ export function registerHandlers(): void {
   });
 
   registerSupportHandlers();
+  registerMenuBarHandlers();
 
   logger.info("handlers", "✓ IPC handlers registered");
 }

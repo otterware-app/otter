@@ -32,6 +32,8 @@ import {
 } from "./calendars";
 import {
   addDays,
+  dayKey,
+  isWeekend,
   sameDay,
   startOfMonth,
   startOfWeek,
@@ -96,8 +98,6 @@ function MiniMonth({ mode }: { mode: CalendarMode }) {
   const { weekStart: weekStartPref, showWeekends, showWeekNumbers } = useCalendarPreferences();
   const firstWeekday = weekStart(weekStartPref);
   const weekends = showWeekends || mode === "day";
-  const first = startOfWeek(shown, firstWeekday);
-  const days = Array.from({ length: 42 }, (_, i) => addDays(first, i));
   const inView = peek
     ? visibleDays(mode, peek, true, weekends, firstWeekday)
     : visibleDays(mode, date, free, weekends, firstWeekday);
@@ -132,36 +132,84 @@ function MiniMonth({ mode }: { mode: CalendarMode }) {
           <ChevronDownIcon className="size-3.5" />
         </MonthStep>
       </div>
-      <div
-        className={cn(
-          "grid text-center",
-          showWeekNumbers ? "grid-cols-[22px_repeat(7,minmax(0,1fr))]" : "grid-cols-7",
-        )}
-      >
-        {showWeekNumbers ? <span aria-hidden /> : null}
+      <MonthDays
+        month={shown}
+        firstWeekday={firstWeekday}
+        weekNumbers={showWeekNumbers}
+        onPick={goTo}
+        inView={(day) => mode !== "month" && day.getTime() >= viewFrom && day.getTime() <= viewTo}
+      />
+    </div>
+  );
+}
+
+const noDays = () => false;
+
+/**
+ * A month's six weeks, as the sidebar draws them. `inView` is the main view's band; the menu bar
+ * picks a day (`selected`, the one day the grid tabs to) and adds event dots and shaded weekends.
+ */
+export function MonthDays({
+  month,
+  firstWeekday,
+  weekNumbers,
+  onPick,
+  inView = noDays,
+  selected,
+  dots,
+  shadeWeekends = false,
+}: {
+  month: Date;
+  firstWeekday: number;
+  weekNumbers: boolean;
+  onPick: (day: Date) => void;
+  inView?: (day: Date) => boolean;
+  selected?: Date;
+  dots?: (day: Date) => string[];
+  shadeWeekends?: boolean;
+}) {
+  const first = startOfWeek(month, firstWeekday);
+  const days = Array.from({ length: 42 }, (_, i) => addDays(first, i));
+  const today = new Date();
+  const columns = weekNumbers ? "grid-cols-[22px_repeat(7,minmax(0,1fr))]" : "grid-cols-7";
+  return (
+    <div className="relative">
+      {shadeWeekends ? (
+        <div aria-hidden className={cn("pointer-events-none absolute inset-0 grid", columns)}>
+          {weekNumbers ? <span /> : null}
+          {days.slice(0, 7).map((d) => (
+            <span
+              key={d.getDay()}
+              className={cn(isWeekend(d) && "rounded-md bg-foreground/[0.025]")}
+            />
+          ))}
+        </div>
+      ) : null}
+      <div className={cn("relative grid text-center", columns)}>
+        {weekNumbers ? <span aria-hidden /> : null}
         {days.slice(0, 7).map((d) => (
           <span key={d.getDay()} className="py-1 text-3xs text-sidebar-muted-foreground">
             {d.toLocaleDateString(undefined, { weekday: "narrow" })}
           </span>
         ))}
         {days.map((d, i) => {
-          const t = d.getTime();
-          const inView = (day: Date | undefined) =>
-            mode !== "month" && !!day && day.getTime() >= viewFrom && day.getTime() <= viewTo;
           const isToday = sameDay(d, today);
           const viewed = inView(d);
-          const outside = d.getMonth() !== shown.getMonth();
+          const picked = !!selected && sameDay(d, selected);
+          const outside = d.getMonth() !== month.getMonth();
           // The days in view are one band per row, rounded where it starts and ends.
           const col = i % 7;
-          const opens = viewed && (col === 0 || !inView(days[i - 1]));
-          const closes = viewed && (col === 6 || !inView(days[i + 1]));
-          const week = showWeekNumbers && col === 0 ? weekNumber(d, firstWeekday) : null;
+          const opens = viewed && (col === 0 || !inView(days[i - 1]!));
+          const closes = viewed && (col === 6 || !inView(days[i + 1]!));
+          const week = weekNumbers && col === 0 ? weekNumber(d, firstWeekday) : null;
+          const marks = dots?.(d).slice(0, 3) ?? [];
           return (
-            <Fragment key={t}>
+            <Fragment key={d.getTime()}>
               {week !== null ? (
                 <button
                   type="button"
-                  onClick={() => goTo(d)}
+                  onClick={() => onPick(d)}
+                  tabIndex={selected ? -1 : undefined}
                   title={`Week ${week}`}
                   aria-label={`Week ${week}`}
                   className="my-px mr-0.5 flex h-[26px] cursor-pointer items-center justify-center rounded-md text-3xs tabular-nums text-sidebar-muted-foreground/55 outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
@@ -179,19 +227,38 @@ function MiniMonth({ mode }: { mode: CalendarMode }) {
               >
                 <button
                   type="button"
-                  onClick={() => goTo(d)}
+                  data-day={dayKey(d)}
+                  tabIndex={selected ? (picked ? 0 : -1) : undefined}
+                  aria-pressed={selected ? picked : undefined}
+                  aria-current={isToday ? "date" : undefined}
+                  aria-label={d.toLocaleDateString(undefined, { dateStyle: "full" })}
+                  onClick={() => onPick(d)}
                   className={cn(
-                    "flex h-[26px] w-full max-w-[26px] cursor-pointer items-center justify-center rounded-md text-2xs tabular-nums outline-none",
+                    "relative flex h-[26px] w-full max-w-[26px] cursor-pointer items-center justify-center rounded-md text-2xs tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
                     isToday
                       ? "bg-calendar-today font-medium text-white"
-                      : viewed
-                        ? "text-sidebar-foreground"
-                        : outside
-                          ? "text-sidebar-muted-foreground/50 hover:bg-sidebar-row-hover"
-                          : "text-sidebar-foreground hover:bg-sidebar-row-hover",
+                      : picked
+                        ? "bg-sidebar-row-selected font-medium text-sidebar-foreground"
+                        : viewed
+                          ? "text-sidebar-foreground"
+                          : outside
+                            ? "text-sidebar-muted-foreground/50 hover:bg-sidebar-row-hover"
+                            : "text-sidebar-foreground hover:bg-sidebar-row-hover",
                   )}
                 >
                   {d.getDate()}
+                  {marks.length ? (
+                    <span aria-hidden className="absolute bottom-[3px] flex gap-[2px]">
+                      {marks.map((color, at) => (
+                        <span
+                          // oxlint-disable-next-line react/no-array-index-key -- Two events can share a color.
+                          key={at}
+                          className={cn("size-[3px] rounded-full", isToday && "bg-white/85")}
+                          style={isToday ? undefined : { background: color }}
+                        />
+                      ))}
+                    </span>
+                  ) : null}
                 </button>
               </div>
             </Fragment>
@@ -202,7 +269,7 @@ function MiniMonth({ mode }: { mode: CalendarMode }) {
   );
 }
 
-function MonthStep({
+export function MonthStep({
   label,
   onClick,
   children,

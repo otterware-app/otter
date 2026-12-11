@@ -177,7 +177,6 @@ export function desktopPlatform(): Platform {
     notify: (notification) => tellMain({ kind: "notify", ...notification }),
     dismissNotification: (match) => tellMain({ kind: "dismissNotification", ...match }),
     setUnreadCount: (count) => tellMain({ kind: "unread", count }),
-    showUpcoming: (events) => tellMain({ kind: "upcoming", events }),
     onResume(listener) {
       resumeListeners.add(listener);
       return () => resumeListeners.delete(listener);

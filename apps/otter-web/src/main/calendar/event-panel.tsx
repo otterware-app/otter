@@ -215,7 +215,7 @@ function Header({
   );
 }
 
-function Row({
+export function Row({
   icon,
   children,
   className,
@@ -234,9 +234,9 @@ function Row({
   );
 }
 
-const Divider = () => <div className="my-1.5 h-px bg-border/60" />;
+export const Divider = () => <div className="my-1.5 h-px bg-border/60" />;
 
-const FIELD =
+export const FIELD =
   "w-full min-w-0 rounded-md bg-transparent px-1.5 -mx-1.5 py-0.5 text-body text-foreground outline-none placeholder:text-placeholder hover:bg-foreground/[0.04] focus:bg-foreground/[0.06]";
 
 function CommitInput({
@@ -353,7 +353,7 @@ function Pick({
   );
 }
 
-function TimeRows({
+export function TimeRows({
   startMs,
   endMs,
   allDay,
@@ -568,7 +568,7 @@ function Rsvp({
 }
 
 /** A description as text: Google's may be HTML (an invitation's paragraphs, breaks, entities). */
-function plainText(description: string): string {
+export function plainText(description: string): string {
   if (!/<[a-z][^>]*>/i.test(description)) return description;
   const lines = description.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(?:p|div|li|h\d)>/gi, "$&\n");
   // Parsed, never shown as HTML: nothing in it runs.
@@ -576,7 +576,7 @@ function plainText(description: string): string {
   return text.replace(/\n{3,}/g, "\n\n").trim();
 }
 
-function calendarLabel(calendar: ListedCalendar | undefined): string | undefined {
+export function calendarLabel(calendar: ListedCalendar | undefined): string | undefined {
   if (!calendar) return undefined;
   return calendar.info.primary ? getAccountDisplayName(calendar.account) : calendar.info.name;
 }
@@ -605,25 +605,30 @@ function TeammateEvent({
   );
 }
 
-function ReadOnlyEvent({
+/** An event to look at. The menu bar's window gives its own header and asks for the guests too. */
+export function ReadOnlyEvent({
   event,
   color,
   owner,
   note,
   onClose,
+  header,
+  guests = false,
 }: {
   event: CalEvent;
   color: string;
   owner: string;
   note?: string;
   onClose: () => void;
+  header?: ReactNode;
+  guests?: boolean;
 }) {
   const lastDay = event.allDay ? event.endMs - DAY : event.endMs - 1;
   const sameDay =
     startOfDay(new Date(event.startMs)).getTime() === startOfDay(new Date(lastDay)).getTime();
   return (
     <>
-      <Header title="Event" onClose={onClose} />
+      {header ?? <Header title="Event" onClose={onClose} />}
       <div className="px-4 pb-2 text-md font-medium font-reading">{event.title}</div>
       <Divider />
       <Row icon={<ClockIcon />} className="py-1.5">
@@ -652,6 +657,18 @@ function ReadOnlyEvent({
       {event.location ? (
         <Row icon={<MapPinIcon />}>
           <span className="flex min-h-6 items-center text-body">{event.location}</span>
+        </Row>
+      ) : null}
+      {guests && event.attendees.length ? (
+        <Row icon={<UsersIcon />}>
+          <div className="flex h-6 items-baseline gap-2 text-body">
+            <span>
+              {event.attendees.length} {event.attendees.length === 1 ? "guest" : "guests"}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {event.attendees.filter((a) => a.response === "accepted").length} yes
+            </span>
+          </div>
         </Row>
       ) : null}
       {event.description ? (
@@ -965,42 +982,12 @@ function NewEvent({
       </Row>
       <Divider />
       <Row icon={<CalendarIcon />}>
-        <DropdownMenu>
-          <DropdownMenuTrigger className="-mx-1.5 flex h-6 max-w-full cursor-pointer items-center gap-2 rounded-md px-1.5 text-body outline-none hover:bg-foreground/[0.04]">
-            <span
-              className="size-3 shrink-0 rounded-sm"
-              style={{ background: colorOf(calendarKey(draft)) }}
-            />
-            <span className="truncate">{calendarLabel(target) ?? draft.accountId}</span>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent>
-            {/* By mailbox, as in the sidebar. */}
-            {[...new Set(calendars.map((c) => c.account.id))].map((accountId) => {
-              const group = calendars.filter((c) => c.account.id === accountId);
-              return (
-                <div key={accountId}>
-                  <DropdownMenuLabel>{getAccountDisplayName(group[0]!.account)}</DropdownMenuLabel>
-                  {group.map((c) => (
-                    <DropdownMenuItem
-                      key={c.key}
-                      icon={
-                        <span
-                          className="size-3 rounded-sm"
-                          style={{ background: colorOf(c.key) }}
-                        />
-                      }
-                      onClick={() =>
-                        onChange({ ...draft, accountId: c.account.id, calendarId: c.info.id })
-                      }
-                    >
-                      {c.info.primary ? getAccountDisplayName(c.account) : c.info.name}
-                    </DropdownMenuItem>
-                  ))}
-                </div>
-              );
-            })}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <CalendarPicker
+          value={draft}
+          calendars={calendars}
+          colorOf={colorOf}
+          onPick={(c) => onChange({ ...draft, accountId: c.account.id, calendarId: c.info.id })}
+        />
       </Row>
       <div className="flex justify-end gap-2 px-4 pb-3 pt-2">
         <Button variant="primary" size="sm" disabled={saving} onClick={() => void create()}>
@@ -1008,5 +995,53 @@ function NewEvent({
         </Button>
       </div>
     </>
+  );
+}
+
+/** Which calendar a new event goes to, by mailbox as in the sidebar. */
+export function CalendarPicker({
+  value,
+  calendars,
+  colorOf,
+  onPick,
+}: {
+  value: { accountId: string; calendarId: string };
+  calendars: ListedCalendar[];
+  colorOf: (key: string) => string;
+  onPick: (calendar: ListedCalendar) => void;
+}) {
+  const target = calendars.find((c) => c.key === calendarKey(value));
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger className="-mx-1.5 flex h-6 max-w-full cursor-pointer items-center gap-2 rounded-md px-1.5 text-body outline-none hover:bg-foreground/[0.04]">
+        <span
+          className="size-3 shrink-0 rounded-sm"
+          style={{ background: colorOf(calendarKey(value)) }}
+        />
+        <span className="truncate">{calendarLabel(target) ?? value.accountId}</span>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        {/* By mailbox, as in the sidebar. */}
+        {[...new Set(calendars.map((c) => c.account.id))].map((accountId) => {
+          const group = calendars.filter((c) => c.account.id === accountId);
+          return (
+            <div key={accountId}>
+              <DropdownMenuLabel>{getAccountDisplayName(group[0]!.account)}</DropdownMenuLabel>
+              {group.map((c) => (
+                <DropdownMenuItem
+                  key={c.key}
+                  icon={
+                    <span className="size-3 rounded-sm" style={{ background: colorOf(c.key) }} />
+                  }
+                  onClick={() => onPick(c)}
+                >
+                  {c.info.primary ? getAccountDisplayName(c.account) : c.info.name}
+                </DropdownMenuItem>
+              ))}
+            </div>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

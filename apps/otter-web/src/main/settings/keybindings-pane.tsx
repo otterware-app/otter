@@ -41,6 +41,9 @@ import {
 } from "../keybindings/store";
 import { useCommandHandlers } from "../keybindings/dispatch";
 import { useAccounts, useAllAccountLabels } from "@otter/client/mail/hooks";
+import { features } from "../features";
+import { fromAccelerator, toAccelerator } from "../menubar/accelerator";
+import { useMenuBarSettings } from "./menu-bar-section";
 import { keybindingSearchAnchorId, searchableSetting } from "./settings-search";
 import { Button, IconButton } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";
@@ -122,7 +125,7 @@ function KeyChips({ value }: { value: string }) {
 
 const SEQUENCE_WINDOW_MS = 1000;
 
-function KeyControl({
+export function KeyControl({
   value,
   recording,
   onRecordingChange,
@@ -462,6 +465,67 @@ function KeybindingRow({ row, rows, searchId }: { row: Row; rows: Row[]; searchI
   );
 }
 
+/** A shortcut main registers with macOS, so it works whichever app is in front. */
+function GlobalShortcutRow({
+  label,
+  description,
+  value,
+  onChange,
+}: {
+  label: string;
+  description: string;
+  value: string | null;
+  onChange: (accelerator: string | null) => void;
+}) {
+  const [recording, setRecording] = useState(false);
+  return (
+    <SettingsSearchTarget
+      id={searchableSetting("menu-bar-shortcut").id}
+      data-slot="settings-row"
+      className="flex min-h-14 items-center gap-6 px-[17px] py-2"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="text-sm text-foreground">{label}</div>
+        <div className="text-xs text-muted-foreground">{description}</div>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {value && !recording ? (
+          <Button size="xs" variant="ghost-muted" onClick={() => onChange(null)}>
+            Clear
+          </Button>
+        ) : null}
+        <KeyControl
+          value={(value && fromAccelerator(value)) || ""}
+          recording={recording}
+          onRecordingChange={setRecording}
+          onChange={(stroke) => {
+            const accelerator = toAccelerator(stroke);
+            if (accelerator) onChange(accelerator);
+            else toast.error("Use ⌘, ⌃ or ⌥ with a key, so it doesn't catch your typing.");
+          }}
+        />
+      </div>
+    </SettingsSearchTarget>
+  );
+}
+
+/** Shortcuts that work from any app: the menu bar's window, while Otter is in the menu bar. */
+function GlobalShortcuts() {
+  const { settings, update } = useMenuBarSettings();
+  if (!settings?.menuBar) return null;
+  return (
+    <section>
+      <SettingsSectionHeader title="From any app" muted />
+      <GlobalShortcutRow
+        label="Open the menu bar"
+        description="Opens and closes the window under Otter's item in the menu bar."
+        value={settings.menuBarShortcut}
+        onChange={(menuBarShortcut) => update({ menuBarShortcut })}
+      />
+    </section>
+  );
+}
+
 function splitCommandLabel(command: string): { group: string; name: string } {
   const label = commandLabel(command);
   const at = label.indexOf(": ");
@@ -723,6 +787,7 @@ export function KeybindingsPane() {
         </SettingsGroup>
       ) : null}
       <div className="space-y-7">
+        {features.menuBar && !q ? <GlobalShortcuts /> : null}
         {groups.map((group) => (
           <section key={group.name}>
             <SettingsSectionHeader title={group.name} muted />

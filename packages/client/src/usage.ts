@@ -37,8 +37,7 @@ const TRACKED_SETTINGS = [
   "notificationsMode",
   "agentNotificationsMode",
   "calendarReminders",
-  "calendarMenuBar",
-  "calendarMenuBarHours",
+  "menuBar",
   "syncIntervalSeconds",
   "launchAtLogin",
   "dockBadgeEnabled",
@@ -66,6 +65,9 @@ const TRACKED_SETTINGS = [
   "calendar:show-declined",
   "calendar:time-format",
   "calendar:meetings-by-default",
+  "calendar:menu-bar-icon",
+  "calendar:menu-bar-next-meeting",
+  "calendar:menu-bar-meeting-hours",
   "browser:solve-captchas",
 ] as const;
 type TrackedSetting = (typeof TRACKED_SETTINGS)[number];

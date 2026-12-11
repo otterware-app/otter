@@ -14,7 +14,7 @@ import { useNow } from "./time-grid";
 import { Button, IconButton } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
 
-function dayTitle(day: Date, now: Date): string {
+export function dayTitle(day: Date, now: Date): string {
   if (sameDay(day, now)) return "Today";
   if (sameDay(day, addDays(now, 1))) return "Tomorrow";
   return day.toLocaleDateString(undefined, {
@@ -168,45 +168,12 @@ function AgendaDays({
             {dayTitle(day, now)}
           </h3>
           {events.map((event) => (
-            <button
+            <AgendaEvent
               key={`${calendarKey(event)}:${event.id}`}
-              type="button"
-              onClick={() => onOpen(event)}
-              style={{ "--event-color": colorOf(event) } as CSSProperties}
-              className="flex w-full cursor-pointer gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-foreground/[0.05] focus-visible:ring-2 focus-visible:ring-focus-ring"
-            >
-              <span
-                aria-hidden
-                className={cn(
-                  "w-[3px] shrink-0 rounded-full",
-                  isPending(event)
-                    ? "border border-dashed border-(--event-color)"
-                    : "bg-(--event-color)",
-                )}
-              />
-              <span className="flex min-w-0 flex-col">
-                <span
-                  className={cn(
-                    "truncate text-body font-medium text-foreground",
-                    event.response === "declined" && "text-muted-foreground line-through",
-                  )}
-                >
-                  {event.title}
-                </span>
-                <span className="truncate text-xs tabular-nums text-muted-foreground">
-                  {event.allDay ? (
-                    "All-day"
-                  ) : (
-                    <>
-                      {rangeLabel(event.startMs, event.endMs)}
-                      <span className="ml-1.5 text-faint-foreground">
-                        {durationLabel(event.endMs - event.startMs)}
-                      </span>
-                    </>
-                  )}
-                </span>
-              </span>
-            </button>
+              event={event}
+              color={colorOf(event)}
+              onOpen={onOpen}
+            />
           ))}
         </section>
       ))}
@@ -221,5 +188,65 @@ function AgendaDays({
         <p className="px-2 pt-6 text-center text-body text-muted-foreground">{empty}</p>
       ) : null}
     </ScrollArea>
+  );
+}
+
+/** An agenda's event: its calendar's bar, title and time (and, `place`, where). */
+export function AgendaEvent({
+  event,
+  color,
+  onOpen,
+  place = false,
+  className,
+}: {
+  event: CalEvent;
+  color: string;
+  onOpen: (event: CalEvent) => void;
+  place?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(event)}
+      style={{ "--event-color": color } as CSSProperties}
+      className={cn(
+        "flex w-full cursor-pointer gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-foreground/[0.05] focus-visible:ring-2 focus-visible:ring-focus-ring",
+        className,
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "w-[3px] shrink-0 rounded-full",
+          isPending(event) ? "border border-dashed border-(--event-color)" : "bg-(--event-color)",
+        )}
+      />
+      <span className="flex min-w-0 flex-col">
+        <span
+          className={cn(
+            "truncate text-body font-medium text-foreground",
+            event.response === "declined" && "text-muted-foreground line-through",
+          )}
+        >
+          {event.title}
+        </span>
+        <span className="truncate text-xs tabular-nums text-muted-foreground">
+          {event.allDay ? (
+            "All-day"
+          ) : (
+            <>
+              {rangeLabel(event.startMs, event.endMs)}
+              <span className="ml-1.5 text-faint-foreground">
+                {durationLabel(event.endMs - event.startMs)}
+              </span>
+            </>
+          )}
+        </span>
+        {place && event.location ? (
+          <span className="truncate text-xs text-muted-foreground">{event.location}</span>
+        ) : null}
+      </span>
+    </button>
   );
 }

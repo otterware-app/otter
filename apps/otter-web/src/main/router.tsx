@@ -7,6 +7,7 @@ import {
   redirect,
 } from "@tanstack/react-router";
 import { HomeView } from "./home-view";
+import { MenuBarView } from "./menubar/menubar-view";
 import { RootView } from "./root-view";
 import { QueryClient } from "@tanstack/react-query";
 import { ErrorBoundaryView } from "./error-boundary-view";
@@ -207,6 +208,13 @@ const spaceItemRoute = createRoute({
   component: () => null,
 });
 
+/** The menu bar's small window (Mac): no sidebar, no top bar. */
+const menuBarRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "menubar",
+  component: MenuBarView,
+});
+
 /** /app, the web app's address before it moved to /. */
 const appRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -228,6 +236,7 @@ const routeTree = rootRoute.addChildren([
     spaceRoute,
     spaceItemRoute,
   ]),
+  menuBarRoute,
   appRoute,
 ]);
 

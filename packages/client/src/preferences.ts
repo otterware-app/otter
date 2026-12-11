@@ -44,6 +44,15 @@ const SYNCED_KEYS = [
   "calendar:teams",
   "calendar:shown",
   "calendar:off",
+  "calendar:menu-bar-next-meeting",
+  "calendar:menu-bar-meeting-hours",
+  "calendar:menu-bar-icon",
+  "calendar:menu-bar-month",
+  "calendar:menu-bar-weekday",
+  "calendar:menu-bar-clock",
+  "calendar:menu-bar-meeting-dot",
+  "calendar:menu-bar-agenda-days",
+  "calendar:menu-bar-chime",
   "browser:solve-captchas",
 ] as const;
 

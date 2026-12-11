@@ -3,6 +3,7 @@ import { setSyncedPreference } from "@otter/client/preferences";
 
 export type WeekStart = "auto" | "sunday" | "monday" | "saturday";
 export type TimeFormat = "auto" | "12" | "24";
+export type MenuBarIcon = "outline" | "filled" | "none";
 
 export type Teammate = { email: string; name: string };
 export type Team = { id: string; name: string; members: Teammate[] };
@@ -22,6 +23,18 @@ export type CalendarPreferences = {
   shown: Record<string, boolean>;
   /** Accounts whose calendar isn't used, by id (Settings → Accounts); core follows it too. */
   off: string[];
+  /** As Notion Calendar: the next meeting counting down, once it's within `menuBarMeetingHours`. */
+  menuBarNextMeeting: boolean;
+  menuBarMeetingHours: number;
+  menuBarIcon: MenuBarIcon;
+  menuBarMonth: boolean;
+  menuBarWeekday: boolean;
+  /** Text beside the menu bar icon, a date pattern ("EEE d MMM HH:mm"); empty, none. */
+  menuBarClock: string;
+  menuBarMeetingDot: boolean;
+  /** Days the menu bar's agenda lists from the picked one; 0 hides it. */
+  menuBarAgendaDays: number;
+  menuBarChime: boolean;
 };
 
 export const CALENDAR_DEFAULTS: CalendarPreferences = {
@@ -36,6 +49,15 @@ export const CALENDAR_DEFAULTS: CalendarPreferences = {
   teams: [],
   shown: {},
   off: [],
+  menuBarNextMeeting: true,
+  menuBarMeetingHours: 12,
+  menuBarIcon: "none",
+  menuBarMonth: false,
+  menuBarWeekday: false,
+  menuBarClock: "",
+  menuBarMeetingDot: true,
+  menuBarAgendaDays: 7,
+  menuBarChime: false,
 };
 
 const KEYS = {
@@ -50,10 +72,20 @@ const KEYS = {
   teams: "calendar:teams",
   shown: "calendar:shown",
   off: "calendar:off",
+  menuBarNextMeeting: "calendar:menu-bar-next-meeting",
+  menuBarMeetingHours: "calendar:menu-bar-meeting-hours",
+  menuBarIcon: "calendar:menu-bar-icon",
+  menuBarMonth: "calendar:menu-bar-month",
+  menuBarWeekday: "calendar:menu-bar-weekday",
+  menuBarClock: "calendar:menu-bar-clock",
+  menuBarMeetingDot: "calendar:menu-bar-meeting-dot",
+  menuBarAgendaDays: "calendar:menu-bar-agenda-days",
+  menuBarChime: "calendar:menu-bar-chime",
 } as const;
 
 const WEEK_STARTS = new Set<string>(["auto", "sunday", "monday", "saturday"]);
 const TIME_FORMATS = new Set<string>(["auto", "12", "24"]);
+const MENU_BAR_ICONS = new Set<string>(["outline", "filled", "none"]);
 
 function readStorage(key: string): string | null {
   try {
@@ -113,9 +145,15 @@ function readTeams(): Team[] {
   }
 }
 
+function readCount(key: "menuBarAgendaDays" | "menuBarMeetingHours", min: number, max: number) {
+  const value = Number(readStorage(KEYS[key]) ?? NaN);
+  return Number.isInteger(value) && value >= min && value <= max ? value : CALENDAR_DEFAULTS[key];
+}
+
 function read(): CalendarPreferences {
   const weekStart = readStorage(KEYS.weekStart) as WeekStart;
   const timeFormat = readStorage(KEYS.timeFormat) as TimeFormat;
+  const menuBarIcon = readStorage(KEYS.menuBarIcon) as MenuBarIcon;
   return {
     weekStart: WEEK_STARTS.has(weekStart) ? weekStart : CALENDAR_DEFAULTS.weekStart,
     showWeekends: readStorage(KEYS.showWeekends) !== "false",
@@ -128,6 +166,15 @@ function read(): CalendarPreferences {
     teams: readTeams(),
     shown: readShown(),
     off: readList(KEYS.off),
+    menuBarNextMeeting: readStorage(KEYS.menuBarNextMeeting) !== "false",
+    menuBarMeetingHours: readCount("menuBarMeetingHours", 1, 24),
+    menuBarIcon: MENU_BAR_ICONS.has(menuBarIcon) ? menuBarIcon : CALENDAR_DEFAULTS.menuBarIcon,
+    menuBarMonth: readStorage(KEYS.menuBarMonth) === "true",
+    menuBarWeekday: readStorage(KEYS.menuBarWeekday) === "true",
+    menuBarClock: readStorage(KEYS.menuBarClock) ?? "",
+    menuBarMeetingDot: readStorage(KEYS.menuBarMeetingDot) !== "false",
+    menuBarAgendaDays: readCount("menuBarAgendaDays", 0, 9),
+    menuBarChime: readStorage(KEYS.menuBarChime) === "true",
   };
 }
 

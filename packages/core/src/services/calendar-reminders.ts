@@ -1,7 +1,6 @@
 import { logger } from "../logger.ts";
 import { platform } from "../platform.ts";
 import { capabilitiesOf } from "../providers/index.ts";
-import type { UpcomingEvent } from "@otter/contracts";
 import type { CalendarEvent } from "../providers/provider.ts";
 import type { MailAccount } from "../types.ts";
 import { listAccounts } from "./account-store.ts";
@@ -61,33 +60,23 @@ function shownOf(ui: UiPreferences): Record<string, unknown> {
 export async function checkReminders(now = Date.now()): Promise<void> {
   try {
     for (const [key, at] of reminded) if (at <= now - LATE_MS) reminded.delete(key);
-    const reminding = (await getSettings()).calendarReminders;
-    if (!reminding) clearPending();
+    if (!(await getSettings()).calendarReminders) return clearPending();
     const off = turnedOffCalendars();
     const accounts = (await listAccounts()).filter(
       (a) => capabilitiesOf(a)?.calendar && !off.has(a.id),
     );
     for (const id of pending.keys()) if (!accounts.some((a) => a.id === id)) clearPending(id);
     const shown = shownOf(await getUiPreferences());
-    const upcoming = new Map<string, UpcomingEvent>();
-    for (const account of accounts) checkAccount(account, now, shown, reminding, upcoming);
-    platform().showUpcoming?.([...upcoming.values()].sort((a, b) => a.startMs - b.startMs));
+    for (const account of accounts) checkAccount(account, now, shown);
   } catch (err) {
     logger.failure("calendar-reminders", "checking for reminders failed", err);
   }
 }
 
 /** From the synced calendars (calendar-sync.ts), so a check costs no request. */
-function checkAccount(
-  account: MailAccount,
-  now: number,
-  shown: Record<string, unknown>,
-  reminding: boolean,
-  upcoming: Map<string, UpcomingEvent>,
-): void {
+function checkAccount(account: MailAccount, now: number, shown: Record<string, unknown>): void {
   const list = calendarStore.getList(account.id);
   if (!list) return;
-  const dayAfterTomorrow = new Date(now).setHours(48, 0, 0, 0);
   const on = (calendarId: string, hiddenByDefault: boolean) => {
     if (shown[`group:${account.id}`] === false) return false;
     const chosen = shown[`${account.id}|${calendarId}`];
@@ -95,7 +84,7 @@ function checkAccount(
   };
   clearPending(account.id);
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  if (reminding) pending.set(account.id, timers);
+  pending.set(account.id, timers);
   // Only the mailbox's own calendars: someone else's shared one, or a subscription, isn't yours to attend.
   for (const calendar of list.calendars) {
     if (!calendar.owned || !on(calendar.id, calendar.hiddenByDefault)) continue;
@@ -107,16 +96,7 @@ function checkAccount(
     );
     for (const event of events) {
       if (event.status === "cancelled" || event.response === "declined") continue;
-      const { startMs, endMs } = calendarStore.timesOf(event);
-      if (!event.allDay && endMs > now && startMs < dayAfterTomorrow)
-        upcoming.set(`${startMs}:${event.title}`, {
-          title: event.title || "Untitled event",
-          startMs,
-          endMs,
-          meetingLink: event.meetingLink,
-          ref: { accountId: account.id, calendarId: calendar.id, id: event.id, startMs },
-        });
-      if (!reminding) continue;
+      const { startMs } = calendarStore.timesOf(event);
       // Google doesn't say an all-day event's default notifications.
       const minutes = event.reminders ?? (event.allDay ? [] : (calendar.reminders ?? []));
       const times = minutes.map((m) => ({
