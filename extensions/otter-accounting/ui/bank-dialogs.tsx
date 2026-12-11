@@ -1,4 +1,4 @@
-import { openLink } from "@otter/otter-web/extension-kit";
+import { closeTab, openLink, setTabWaiting } from "@otter/otter-web/extension-kit";
 import { Button } from "@otter/ui/components/button";
 import { Dialog } from "@otter/ui/components/dialog";
 import { Field } from "@otter/ui/components/field";
@@ -13,7 +13,7 @@ import {
 import { Textarea } from "@otter/ui/components/textarea";
 import { toast } from "@otter/ui/components/toast";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { accountingApi, type BankApplication, type Feed, type Workspace } from "../shared/api";
 import { errorText, useFeeds, useBankApplication, useRefresh } from "../shared/hooks";
 import { close } from "./actions";
@@ -252,7 +252,6 @@ function BankListDialog({
   const refresh = useRefresh();
   const [country, setCountry] = useState(again?.country ?? "BE");
   const [query, setQuery] = useState("");
-  const [waiting, setWaiting] = useState<{ bank: string; before: string } | null>(null);
   const [starting, setStarting] = useState<string | null>(null);
   const banks = useQuery({
     queryKey: ["otter-accounting", "banks", workspace.id, country],
@@ -261,29 +260,20 @@ function BankListDialog({
     retry: false,
     staleTime: 10 * 60_000,
   });
-  const feeds = useFeeds(workspace.id, waiting !== null);
-  // What the connections were when the bank was opened: any change since is the one being made.
-  const now = JSON.stringify(
-    (feeds.data ?? []).map((f) => [f.id, f.status, f.validUntil, f.lastSyncedAt]),
-  );
-  const connected = (bank: string) => {
-    void refresh(workspace.id);
-    toast.success(`${bank} is connected`);
-    close();
-  };
-  useEffect(() => {
-    if (waiting && feeds.data && now !== waiting.before) connected(waiting.bank);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- runs when the connections change.
-  }, [now, waiting]);
 
   const connect = async (bank: Feed["bank"]) => {
     setStarting(bank.name);
     try {
+      const before = snapshot(await accountingApi.feeds(workspace.id));
       const started = await accountingApi.connectBank(workspace.id, { bank, accountId });
+      close();
       if (started.url) {
-        setWaiting({ bank: bank.name, before: now });
-        openLink(started.url);
-      } else connected(bank.name);
+        const tab = openLink(started.url);
+        waitForBank({ workspace: workspace.id, bank: bank.name, before, tab });
+      } else {
+        void refresh(workspace.id);
+        toast.success(`${bank.name} is connected`);
+      }
     } catch (error) {
       toast.error(errorText(error));
     } finally {
@@ -297,87 +287,145 @@ function BankListDialog({
     <Dialog
       open
       size="large"
-      title={waiting ? `Finish at ${waiting.bank}` : "Connect a bank"}
-      description={
-        waiting
-          ? "Your bank opened in the browser. Sign in there and allow Otter to read the account. This closes by itself when it's done."
-          : "Read only: Otter sees balances and transactions, and can never move money. You sign in at your bank, not here, and can end the permission at any time."
-      }
+      title="Connect a bank"
+      description="Read only: Otter sees balances and transactions, and can never move money. You sign in at your bank, not here, and can end the permission at any time."
       onOpenChange={(open) => !open && close()}
       secondaryAction={
-        waiting || !onApplication
-          ? undefined
-          : { label: "Enable Banking application…", onClick: onApplication }
+        onApplication ? { label: "Enable Banking application…", onClick: onApplication } : undefined
       }
     >
-      {waiting ? (
-        <p className="py-6 text-center text-sm text-muted-foreground">
-          Waiting for {waiting.bank}…
-        </p>
-      ) : (
-        <div className="flex flex-col gap-3">
-          <div className="grid grid-cols-[11rem_minmax(0,1fr)] gap-2">
-            <Select
-              value={country}
-              items={Object.entries(COUNTRIES).map(([value, label]) => ({ value, label }))}
-              onValueChange={(next) => next && setCountry(next)}
-            >
-              <SelectTrigger aria-label="Country">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {Object.entries(COUNTRIES).map(([value, label]) => (
-                  <SelectItem key={value} value={value}>
-                    {label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Input
-              autoFocus
-              value={query}
-              placeholder="Search banks"
-              aria-label="Search banks"
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <div className="flex h-72 flex-col overflow-y-auto rounded-lg border border-border/60">
-            {failure ? (
-              <p className="px-4 py-6 text-center text-sm text-muted-foreground">
-                {errorText(failure)}
-              </p>
-            ) : banks.isPending ? (
-              <p className="py-6 text-center text-sm text-muted-foreground">Loading banks…</p>
-            ) : banks.error ? (
-              <p className="px-4 py-6 text-center text-sm text-muted-foreground">
-                {errorText(banks.error)}
-              </p>
-            ) : shown.length === 0 ? (
-              <p className="py-6 text-center text-sm text-muted-foreground">
-                No bank by that name.
-              </p>
-            ) : (
-              shown.map((bank) => (
-                <button
-                  key={bank.name}
-                  type="button"
-                  disabled={starting !== null}
-                  onClick={() => void connect(bank)}
-                  className="flex h-10 shrink-0 items-center gap-3 border-b border-border/40 px-3 text-left text-sm text-foreground outline-none last:border-b-0 hover:bg-foreground/[0.04] focus-visible:bg-foreground/[0.06] disabled:opacity-64"
-                >
-                  <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-foreground/[0.06] text-xs font-medium">
-                    {bank.name[0]}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{bank.name}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {starting === bank.name ? "Opening…" : ""}
-                  </span>
-                </button>
-              ))
-            )}
-          </div>
+      <div className="flex flex-col gap-3">
+        <div className="grid grid-cols-[11rem_minmax(0,1fr)] gap-2">
+          <Select
+            value={country}
+            items={Object.entries(COUNTRIES).map(([value, label]) => ({ value, label }))}
+            onValueChange={(next) => next && setCountry(next)}
+          >
+            <SelectTrigger aria-label="Country">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Object.entries(COUNTRIES).map(([value, label]) => (
+                <SelectItem key={value} value={value}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Input
+            autoFocus
+            value={query}
+            placeholder="Search banks"
+            aria-label="Search banks"
+            onChange={(e) => setQuery(e.target.value)}
+          />
         </div>
-      )}
+        <div className="flex h-72 flex-col overflow-y-auto rounded-lg border border-border/60">
+          {failure ? (
+            <p className="px-4 py-6 text-center text-sm text-muted-foreground">
+              {errorText(failure)}
+            </p>
+          ) : banks.isPending ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">Loading banks…</p>
+          ) : banks.error ? (
+            <p className="px-4 py-6 text-center text-sm text-muted-foreground">
+              {errorText(banks.error)}
+            </p>
+          ) : shown.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">No bank by that name.</p>
+          ) : (
+            shown.map((bank) => (
+              <button
+                key={bank.name}
+                type="button"
+                disabled={starting !== null}
+                onClick={() => void connect(bank)}
+                className="flex h-10 shrink-0 items-center gap-3 border-b border-border/40 px-3 text-left text-sm text-foreground outline-none last:border-b-0 hover:bg-foreground/[0.04] focus-visible:bg-foreground/[0.06] disabled:opacity-64"
+              >
+                <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-foreground/[0.06] text-xs font-medium">
+                  {bank.name[0]}
+                </span>
+                <span className="min-w-0 flex-1 truncate">{bank.name}</span>
+                <span className="text-xs text-muted-foreground">
+                  {starting === bank.name ? "Opening…" : ""}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      </div>
     </Dialog>
   );
+}
+
+/**
+ * A bank being connected: its page is open, and the connections are watched until they change.
+ * `tab`: the browser panel's tab it opened in, or null when it opened in another browser.
+ */
+type BankWait = { workspace: string; bank: string; before: string; tab: string | null };
+
+let bankWait: BankWait | null = null;
+const waitListeners = new Set<() => void>();
+
+function waitForBank(next: BankWait | null) {
+  bankWait = next;
+  for (const listener of waitListeners) listener();
+}
+
+// What the connections were when the bank was opened: any change since is the one being made.
+const snapshot = (feeds: Feed[]) =>
+  JSON.stringify(feeds.map((f) => [f.id, f.status, f.validUntil, f.lastSyncedAt]));
+
+/**
+ * Waits for the bank without a dialog in the way: the bank's page is where the user signs in.
+ * A bar over that page says what it waits for, and the page closes once the bank is connected;
+ * in another browser, a toast in Otter says it.
+ */
+export function BankWaiter() {
+  const wait = useSyncExternalStore(
+    (listener) => {
+      waitListeners.add(listener);
+      return () => void waitListeners.delete(listener);
+    },
+    () => bankWait,
+  );
+  return wait ? <Waiting key={`${wait.workspace}:${wait.bank}`} {...wait} /> : null;
+}
+
+function Waiting({ workspace, bank, before, tab }: BankWait) {
+  const refresh = useRefresh();
+  const feeds = useFeeds(workspace, true);
+  const now = feeds.data ? snapshot(feeds.data) : null;
+  useEffect(() => {
+    const stop = () => waitForBank(null);
+    const giveUp = setTimeout(stop, 15 * 60_000);
+    if (tab) {
+      setTabWaiting(tab, {
+        text: `Sign in to ${bank} and allow Otter to read your accounts.`,
+        onStop: stop,
+      });
+      return () => {
+        clearTimeout(giveUp);
+        setTabWaiting(tab, null);
+      };
+    }
+    const id = toast.loading(`Finish at ${bank}`, {
+      description: "Sign in at your bank and allow Otter to read the account.",
+      action: { label: "Stop waiting", onClick: stop },
+      onClose: stop,
+    });
+    return () => {
+      clearTimeout(giveUp);
+      toast.close(id);
+    };
+  }, [bank, tab]);
+  useEffect(() => {
+    if (now === null || now === before) return;
+    void refresh(workspace);
+    toast.success(`${bank} is connected`);
+    waitForBank(null);
+    if (tab) closeTab(tab);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- runs when the connections change.
+  }, [now]);
+  return null;
 }

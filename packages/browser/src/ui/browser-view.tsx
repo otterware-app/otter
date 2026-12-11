@@ -27,6 +27,7 @@ import {
 } from "./page-tools";
 import {
   CHROME_WEB_STORE_URL,
+  closePageRef,
   closeTab,
   letAgentsIn,
   openTab,
@@ -294,6 +295,17 @@ export function BrowserPage({ tab, active }: { tab: BrowserTab; active: boolean 
         {historyOpen ? <HistoryDialog onClose={() => setHistoryOpen(false)} /> : null}
         {diagnosticsOpen ? <DiagnosticsDialog onClose={() => setDiagnosticsOpen(false)} /> : null}
       </div>
+      {tab.waiting ? (
+        <div className="flex h-10 shrink-0 items-center gap-2.5 border-b border-border/70 bg-foreground/[0.03] px-3">
+          <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate text-body text-foreground">
+            {tab.waiting.text}
+          </span>
+          <Button size="xs" variant="ghost-muted" onClick={() => closePageRef.current(tab.id)}>
+            Cancel
+          </Button>
+        </div>
+      ) : null}
       <div className="relative flex min-h-0 flex-1 flex-col">
         {src ? (
           <webview

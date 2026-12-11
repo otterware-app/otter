@@ -30,6 +30,7 @@ import { AgentIcon } from "../agent/agent-icon";
 import { closeChatTab } from "@otter/client/agents/chat-store";
 import {
   closeChatPage,
+  closePageRef,
   closeTab,
   duplicateTab,
   giveBack,
@@ -423,6 +424,7 @@ export function BrowserPanel({
 
   const close = (id: string) => {
     const { tabs, activeId: shown } = useBrowser.getState();
+    if (!tabs.some((t) => t.id === id)) return;
     const ids = stripIds(tabs, chatShown);
     if (ids.length < 2) onClosePanel();
     const next = mostRecentTab(ids, id, recentRef.current);
@@ -546,6 +548,3 @@ export function BrowserPanel({
     </div>
   );
 }
-
-/** How a page's tab closes (its × in full view's other strip): the panel's own way. */
-export const closePageRef: { current: (id: string) => void } = { current: closeTab };

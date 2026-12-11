@@ -33,12 +33,8 @@ import { SidebarPeekCard, useSidebarPeek } from "./mail/sidebar-peek";
 import { MessageList } from "./mail/message-list";
 import { MessageReader } from "./mail/message-reader";
 import { CommandPalette } from "./mail/command-palette";
-import {
-  BrowserPanel,
-  BrowserTabStrip,
-  closePageRef,
-  type FullView,
-} from "./browser/browser-panel";
+import { BrowserPanel, BrowserTabStrip, type FullView } from "./browser/browser-panel";
+import { closePageRef } from "@otter/browser/ui/store";
 import { BrowserMain } from "./browser/browser-workspace";
 import { OtterCalendarIcon, OtterMailIcon } from "./mail/app-icons";
 import { PageHost } from "@otter/browser/ui/page-host";

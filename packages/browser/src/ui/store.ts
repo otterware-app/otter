@@ -30,7 +30,12 @@ export type BrowserTab = {
   pinnedUrl?: string;
   /** Ephemeral navigation request from the store (e.g., resetPinnedTab / navigateTab). */
   pendingNavigation?: { url: string; seq: number };
+  /** The app waits on what happens in this page (a bank's sign-in): a bar over it says so. */
+  waiting?: TabWaiting;
 };
+
+/** `onStop`: the tab closed, by the user or by the app once it's done. */
+export type TabWaiting = { text: string; onStop: () => void };
 
 export type OpenLinksIn = "app" | "browser";
 
@@ -409,15 +414,26 @@ export function selectTab(id: string | null): void {
 }
 
 export function closeTab(id: string): void {
+  const closing = get().tabs.find((tab) => tab.id === id);
+  if (!closing) return;
   set((s) => {
-    const closing = s.tabs.find((tab) => tab.id === id);
-    if (!closing) return s;
-    const tabs = s.tabs.filter((tab) => tab !== closing);
+    const tabs = s.tabs.filter((tab) => tab.id !== id);
     if (s.activeId !== id) return { tabs };
     const panel = panelTabs(s.tabs);
-    const at = panel.indexOf(closing);
+    const at = panel.findIndex((tab) => tab.id === id);
     return { tabs, activeId: (panel[at - 1] ?? panel[at + 1])?.id ?? null };
   });
+  closing.waiting?.onStop();
+}
+
+/**
+ * How a tab closes from outside its strip (full view's other strip, a page's own bar, an app
+ * that's done with it): the panel's way once it's shown, which goes with its last tab.
+ */
+export const closePageRef: { current: (id: string) => void } = { current: closeTab };
+
+export function setTabWaiting(id: string, waiting: TabWaiting | null): void {
+  updateTab(id, { waiting: waiting ?? undefined });
 }
 
 export function closeTabOrLeavePinned(id: string): void {
@@ -521,18 +537,20 @@ export function routeLinks(handler: ((url: string) => void) | null): void {
 /**
  * A link from mail or chat: a tab in the browser panel (Mac), or in the AI
  * workspace the chat's own, unless Settings › Browser says otherwise.
- * ⌘-click (`flip`) opens it the other way.
+ * ⌘-click (`flip`) opens it the other way. Answers the panel's tab it opened
+ * in, or null when it went elsewhere.
  */
-export function openLink(url: string, { flip = false } = {}): void {
+export function openLink(url: string, { flip = false } = {}): string | null {
   const inApp = (get().openLinksIn === "app") !== flip;
   if (uiHost().enabled && /^https?:/i.test(url) && inApp) {
-    if (linkHandler) linkHandler(url);
-    else openTab(url);
-    return;
+    if (!linkHandler) return openTab(url);
+    linkHandler(url);
+    return null;
   }
   void desktopBridge()
     .openExternal(url)
     .catch(() => {});
+  return null;
 }
 
 /**
