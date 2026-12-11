@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "@otter/ui/components/popover";
-import { releaseCompareUrl, useReleaseChanges } from "./release-changes";
+import { type ReleaseChanges, releaseCompareUrl, useReleaseChanges } from "./release-changes";
 import { toast } from "@otter/ui/components/toast";
 import { searchableSetting } from "./settings/settings-search";
 import { Button } from "@otter/ui/components/button";
@@ -129,6 +129,8 @@ export function updateNow(): void {
 export function UpdateButton() {
   const state = useUpdateState();
   const version = state?.availableVersion;
+  // Fetched with the button, so the notes are there when it's hovered.
+  const changes = useReleaseChanges(state?.currentVersion ?? "", version ?? null);
   if (!state || !version) return null;
   const { status } = state;
   if (status !== "downloading" && status !== "downloaded" && status !== "error") return null;
@@ -178,6 +180,8 @@ export function UpdateButton() {
         </span>
       </PopoverTrigger>
       <PopoverPopup
+        // The popup is measured when it opens: notes that land while it's open remount it.
+        key={changes ? "notes" : "loading"}
         side="right"
         align="end"
         sideOffset={8}
@@ -185,7 +189,13 @@ export function UpdateButton() {
         width="md"
         padding="none"
       >
-        <UpdateNotes from={state.currentVersion} to={version} title={step.title} note={step.note} />
+        <UpdateNotes
+          from={state.currentVersion}
+          to={version}
+          changes={changes}
+          title={step.title}
+          note={step.note}
+        />
       </PopoverPopup>
     </Popover>
   );
@@ -252,17 +262,18 @@ function byArea(titles: string[]): [string, string[]][] {
 function UpdateNotes({
   from,
   to,
+  changes,
   title,
   note,
 }: {
   from: string;
   to: string;
+  changes: ReleaseChanges | undefined;
   title: string;
   note?: string;
 }) {
-  const changes = useReleaseChanges(from, to);
   return (
-    <div className="flex max-h-[min(32rem,var(--available-height))] flex-col">
+    <div className="flex max-h-[32rem] flex-col">
       <div className="shrink-0 px-4 pt-3.5">
         <PopoverTitle className="font-medium leading-5">{title}</PopoverTitle>
         <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">
