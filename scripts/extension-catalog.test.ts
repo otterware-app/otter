@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -42,10 +42,11 @@ test("the packed SDK creates and checks a standalone project offline", async (t)
     });
 
   run(sdk, "pnpm", "--config.verify-deps-before-run=false", "pack", "--pack-destination", out);
-  run(join(sdk, "node_modules/zod"), "npm", "pack", "--ignore-scripts", "--pack-destination", out);
-  const archives = (await readdir(out))
-    .filter((file) => file.endsWith(".tgz"))
-    .map((file) => join(out, file));
+  const archive = (await readdir(out)).find((file) => file.endsWith(".tgz"));
+  assert.ok(archive, "pnpm pack did not produce the SDK archive");
+  // Keep the dependency inside the offline fixture without repacking pnpm's linked copy.
+  const zod = join(out, "zod");
+  await cp(join(sdk, "node_modules/zod"), zod, { recursive: true, dereference: true });
   const install = (dir: string) =>
     run(
       dir,
@@ -56,7 +57,8 @@ test("the packed SDK creates and checks a standalone project offline", async (t)
       "--offline",
       "--ignore-scripts",
       "--no-save",
-      ...archives,
+      join(out, archive),
+      zod,
     );
 
   await writeFile(join(out, "package.json"), JSON.stringify({ private: true }));
