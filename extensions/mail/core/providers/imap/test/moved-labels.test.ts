@@ -1,11 +1,54 @@
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import type { MessageSummary } from "@otter/contracts/mail-model";
+import { addAccount } from "@otter/runtime/connections/account-store";
+import { setImapPassword } from "@otter/runtime/connections/imap-passwords";
+import { gate } from "@otter/runtime/testing";
+import { reading } from "../../../operations/reading.ts";
+import * as mailStore from "../../../storage/mail-store.ts";
+import { closeImap, withImap } from "../connection.ts";
+import { forgetFolders } from "../folders.ts";
+import { currentId, getMessage, rememberMove } from "../reads.ts";
+import { useNodePlatform } from "./node-platform.ts";
 
-let database: DatabaseSync;
+const connectImap = vi.hoisted(() => vi.fn());
+vi.mock("../../../protocols/index.ts", async (actual) => ({
+  ...(await actual<object>()),
+  connectImap,
+}));
+
+const broadcasts: { channel: string; params: unknown }[] = [];
+beforeEach(() => {
+  const host = useNodePlatform();
+  const database = host.database();
+  broadcasts.length = 0;
+  host.broadcast = (channel, params) => broadcasts.push({ channel, params });
+  return () => {
+    if (database instanceof DatabaseSync) database.close();
+  };
+});
+
+async function addImapAccount(username: string) {
+  const email = `${username}@imap.test`;
+  const id = `imap:${email}`;
+  await addAccount({
+    id,
+    email,
+    name: username,
+    provider: "imap",
+    imap: {
+      username,
+      imap: { host: "imap.example.test", port: 993, security: "tls" },
+      smtp: { host: "smtp.example.test", port: 465, security: "tls" },
+    },
+  });
+  return id;
+}
+
+const getCachedLabelIds = (accountId: string, messageId: string) =>
+  Effect.runSync(reading.getCachedLabelIds({ accountId, messageId }));
 
 const summary = (id: string, labelIds: string[]): MessageSummary => ({
   id,
@@ -22,136 +65,31 @@ const summary = (id: string, labelIds: string[]): MessageSummary => ({
   hasAttachments: false,
 });
 
-beforeEach(() => {
-  vi.resetModules();
-  database = new DatabaseSync(":memory:");
-});
-
-afterEach(() => {
-  database.close();
-});
-
 describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
   it("resolves a moved-to-Trash IMAP message to TRASH via its pre-move ID within the same account", async () => {
-    const { setPlatform } = await import("@otter/runtime/platform");
-    const files = new Map<string, string>();
-    setPlatform({
-      database: () => database as unknown as SqlDatabase,
-      broadcast: () => {},
-      onResume: () => () => {},
-      log: () => {},
-      files: {
-        read: async (name: string) => files.get(name) ?? null,
-        write: async (name: string, content: string) => void files.set(name, content),
-        remove: async (name: string) => void files.delete(name),
-      },
-      secrets: {
-        get: async () => null,
-        set: async () => {},
-        delete: async () => {},
-      },
-    } as unknown as Platform);
-
-    const accountStore = await import("@otter/runtime/connections/account-store");
-    const mailStore = await import("../../../storage/mail-store.ts");
-    const { rememberMove } = await import("../reads.ts");
-    const { reading } = await import("../../../operations/reading.ts");
-
-    const accountA = "imap:alice@imap.test";
-    const accountB = "imap:bob@imap.test";
-    await accountStore.addAccount({
-      id: accountA,
-      email: "alice@imap.test",
-      name: "Alice",
-      provider: "imap",
-      imap: {
-        username: "alice",
-        imap: { host: "imap.example.test", port: 993, security: "tls" },
-        smtp: { host: "smtp.example.test", port: 465, security: "tls" },
-      },
-    });
-    await accountStore.addAccount({
-      id: accountB,
-      email: "bob@imap.test",
-      name: "Bob",
-      provider: "imap",
-      imap: {
-        username: "bob",
-        imap: { host: "imap.example.test", port: 993, security: "tls" },
-        smtp: { host: "smtp.example.test", port: 465, security: "tls" },
-      },
-    });
-
+    const accountA = await addImapAccount("alice");
+    const accountB = await addImapAccount("bob");
     const preMoveId = "100:42:INBOX";
     const trashId = "200:7:Trash";
 
     mailStore.upsertMessages(accountA, [summary(preMoveId, ["INBOX", "UNREAD"])]);
     mailStore.upsertMessages(accountB, [summary(preMoveId, ["INBOX", "UNREAD"])]);
 
-    // Simulate imap/writes.ts moving accountA's message to Trash (rename + rememberMove).
     mailStore.renameMessage(accountA, preMoveId, trashId, ["TRASH", "UNREAD"]);
     rememberMove(accountA, preMoveId, trashId);
 
-    const getCachedLabelIds = (params: { accountId: string; messageId: string }) =>
-      Effect.runSync(reading.getCachedLabelIds(params));
-
-    // Account A's pre-move notification ID resolves to the moved Trash row's labels.
-    expect(getCachedLabelIds({ accountId: accountA, messageId: preMoveId })).toEqual([
-      "TRASH",
-      "UNREAD",
-    ]);
-    // Account B shares the same pre-move IMAP ID string but must NOT inherit account A's move.
-    expect(getCachedLabelIds({ accountId: accountB, messageId: preMoveId })).toEqual([
-      "INBOX",
-      "UNREAD",
-    ]);
+    expect(getCachedLabelIds(accountA, preMoveId)).toEqual(["TRASH", "UNREAD"]);
+    expect(getCachedLabelIds(accountB, preMoveId)).toEqual(["INBOX", "UNREAD"]);
   });
 
   it("handles round-trip folder renames (First -> Second -> First) without alias cycles", async () => {
-    const { setPlatform } = await import("@otter/runtime/platform");
-    const files = new Map<string, string>();
-    setPlatform({
-      database: () => database as unknown as SqlDatabase,
-      broadcast: () => {},
-      onResume: () => () => {},
-      log: () => {},
-      files: {
-        read: async (name: string) => files.get(name) ?? null,
-        write: async (name: string, content: string) => void files.set(name, content),
-        remove: async (name: string) => void files.delete(name),
-      },
-      secrets: {
-        get: async () => null,
-        set: async () => {},
-        delete: async () => {},
-      },
-    } as unknown as Platform);
-
-    const accountStore = await import("@otter/runtime/connections/account-store");
-    const mailStore = await import("../../../storage/mail-store.ts");
-    const { currentId, rememberMove } = await import("../reads.ts");
-    const { reading } = await import("../../../operations/reading.ts");
-
-    const account = "imap:roundtrip@imap.test";
-    await accountStore.addAccount({
-      id: account,
-      email: "roundtrip@imap.test",
-      name: "Roundtrip",
-      provider: "imap",
-      imap: {
-        username: "roundtrip",
-        imap: { host: "imap.example.test", port: 993, security: "tls" },
-        smtp: { host: "smtp.example.test", port: 465, security: "tls" },
-      },
-    });
-
+    const account = await addImapAccount("roundtrip");
     const firstId = "100:42:First";
     const secondId = "100:42:Second";
     const thirdId = "100:42:Third";
 
     mailStore.upsertMessages(account, [summary(firstId, ["folder:First", "UNREAD"])]);
 
-    // First -> Second -> First with unchanged UIDVALIDITY
     mailStore.renameMessage(account, firstId, secondId, ["folder:Second", "UNREAD"]);
     rememberMove(account, firstId, secondId);
     mailStore.renameMessage(account, secondId, firstId, ["folder:First"]);
@@ -160,14 +98,9 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
     expect(currentId(account, firstId)).toBe(firstId);
     expect(currentId(account, secondId)).toBe(firstId);
 
-    const getCachedLabelIds = (params: { accountId: string; messageId: string }) =>
-      Effect.runSync(reading.getCachedLabelIds(params));
-    expect(getCachedLabelIds({ accountId: account, messageId: firstId })).toEqual(["folder:First"]);
-    expect(getCachedLabelIds({ accountId: account, messageId: secondId })).toEqual([
-      "folder:First",
-    ]);
+    expect(getCachedLabelIds(account, firstId)).toEqual(["folder:First"]);
+    expect(getCachedLabelIds(account, secondId)).toEqual(["folder:First"]);
 
-    // 3-step round-trip: First -> Second -> Third -> First
     rememberMove(account, firstId, secondId);
     rememberMove(account, secondId, thirdId);
     rememberMove(account, thirdId, firstId);
@@ -177,32 +110,8 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
   });
 
   it("broadcasts confirmed deletions and distinguishes them from uncached arrivals in getCachedLabelIds", async () => {
-    const { setPlatform } = await import("@otter/runtime/platform");
-    const files = new Map<string, string>();
-    const broadcasts: { channel: string; params: unknown }[] = [];
-    setPlatform({
-      database: () => database as unknown as SqlDatabase,
-      broadcast: (channel: string, params?: unknown) => broadcasts.push({ channel, params }),
-      onResume: () => () => {},
-      log: () => {},
-      files: {
-        read: async (name: string) => files.get(name) ?? null,
-        write: async (name: string, content: string) => void files.set(name, content),
-        remove: async (name: string) => void files.delete(name),
-      },
-      secrets: {
-        get: async () => null,
-        set: async () => {},
-        delete: async () => {},
-      },
-    } as unknown as Platform);
-
-    const accountStore = await import("@otter/runtime/connections/account-store");
-    const mailStore = await import("../../../storage/mail-store.ts");
-    const { reading } = await import("../../../operations/reading.ts");
-
     const account = "me@gmail.test";
-    await accountStore.addAccount({ id: account, email: account, name: "Me" });
+    await addAccount({ id: account, email: account, name: "Me" });
     mailStore.upsertMessages(account, [summary("m-deleted", ["INBOX", "UNREAD"])]);
 
     mailStore.applyHistoryChanges(account, [{ kind: "deleted", id: "m-deleted" }]);
@@ -211,41 +120,13 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
       params: { accountId: account, messageIds: ["m-deleted"] },
     });
 
-    const getCachedLabelIds = (params: { accountId: string; messageId: string }) =>
-      Effect.runSync(reading.getCachedLabelIds(params));
-    // Confirmed deletion returns [] (not unread) without needing a network fetch.
-    expect(getCachedLabelIds({ accountId: account, messageId: "m-deleted" })).toEqual([]);
-    // Uncached arrival still returns null so its alert is preserved.
-    expect(getCachedLabelIds({ accountId: account, messageId: "m-uncached" })).toBeNull();
+    expect(getCachedLabelIds(account, "m-deleted")).toEqual([]);
+    expect(getCachedLabelIds(account, "m-uncached")).toBeNull();
   });
 
   it("records confirmed deletions and broadcasts once even when no cached SQLite row existed", async () => {
-    const { setPlatform } = await import("@otter/runtime/platform");
-    const files = new Map<string, string>();
-    const broadcasts: { channel: string; params: unknown }[] = [];
-    setPlatform({
-      database: () => database as unknown as SqlDatabase,
-      broadcast: (channel: string, params?: unknown) => broadcasts.push({ channel, params }),
-      onResume: () => () => {},
-      log: () => {},
-      files: {
-        read: async (name: string) => files.get(name) ?? null,
-        write: async (name: string, content: string) => void files.set(name, content),
-        remove: async (name: string) => void files.delete(name),
-      },
-      secrets: {
-        get: async () => null,
-        set: async () => {},
-        delete: async () => {},
-      },
-    } as unknown as Platform);
-
-    const accountStore = await import("@otter/runtime/connections/account-store");
-    const mailStore = await import("../../../storage/mail-store.ts");
-    const { reading } = await import("../../../operations/reading.ts");
-
     const account = "me@gmail.test";
-    await accountStore.addAccount({ id: account, email: account, name: "Me" });
+    await addAccount({ id: account, email: account, name: "Me" });
 
     // Opening an uncached message that the provider reports as notFound calls deleteMessage with no SQLite row.
     expect(mailStore.deleteMessage(account, "m-uncached-gone")).toBe(false);
@@ -257,21 +138,14 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
       },
     ]);
 
-    // Repeating deleteMessage for the already-recorded deletion does not re-broadcast.
     expect(mailStore.deleteMessage(account, "m-uncached-gone")).toBe(false);
     expect(broadcasts).toHaveLength(1);
 
-    const getCachedLabelIds = (params: { accountId: string; messageId: string }) =>
-      Effect.runSync(reading.getCachedLabelIds(params));
-    expect(getCachedLabelIds({ accountId: account, messageId: "m-uncached-gone" })).toEqual([]);
+    expect(getCachedLabelIds(account, "m-uncached-gone")).toEqual([]);
 
-    // Re-syncing the same ID as unread clears the deletion marker and returns live labels.
     mailStore.upsertMessages(account, [summary("m-uncached-gone", ["INBOX", "UNREAD"])]);
     expect(mailStore.wasMessageDeleted(account, "m-uncached-gone")).toBe(false);
-    expect(getCachedLabelIds({ accountId: account, messageId: "m-uncached-gone" })).toEqual([
-      "INBOX",
-      "UNREAD",
-    ]);
+    expect(getCachedLabelIds(account, "m-uncached-gone")).toEqual(["INBOX", "UNREAD"]);
   });
 
   it("resolves a queued IMAP read's folder inside withImap after an earlier rename runs", async () => {
@@ -326,58 +200,16 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
       },
     };
 
-    vi.doMock("../../../protocols/index.ts", async (actual) => ({
-      ...(await actual<object>()),
-      connectImap: async () => fakeClient,
-    }));
-
-    const { setPlatform } = await import("@otter/runtime/platform");
-    const files = new Map<string, string>();
-    setPlatform({
-      database: () => database as unknown as SqlDatabase,
-      broadcast: () => {},
-      onResume: () => () => {},
-      asyncContext: () => ({
-        run: (_v: unknown, fn: () => unknown) => fn(),
-        get: () => undefined,
-      }),
-      log: () => {},
-      files: {
-        read: async (name: string) => files.get(name) ?? null,
-        write: async (name: string, content: string) => void files.set(name, content),
-        remove: async (name: string) => void files.delete(name),
-      },
-      secrets: {
-        get: async () => null,
-        set: async () => {},
-        delete: async () => {},
-      },
-    } as unknown as Platform);
-
-    const accountStore = await import("@otter/runtime/connections/account-store");
-    const { setImapPassword } = await import("@otter/runtime/connections/imap-passwords");
-    const { closeImap, withImap } = await import("../connection.ts");
-    const { forgetFolders } = await import("../folders.ts");
-    const { getMessage, rememberMove } = await import("../reads.ts");
-
-    const account = "imap:queued@imap.test";
-    await accountStore.addAccount({
-      id: account,
-      email: "queued@imap.test",
-      name: "Queued",
-      provider: "imap",
-      imap: {
-        username: "queued",
-        imap: { host: "imap.example.test", port: 993, security: "tls" },
-        smtp: { host: "smtp.example.test", port: 465, security: "tls" },
-      },
-    });
+    connectImap.mockResolvedValueOnce(fakeClient);
+    const account = await addImapAccount("queued");
     await setImapPassword(account, "secret");
 
     try {
-      let finishRename!: () => void;
+      const started = gate();
+      const finishRename = gate();
       const renameOp = withImap(account, async () => {
-        await new Promise<void>((resolve) => (finishRename = resolve));
+        started.resolve();
+        await finishRename.promise;
         currentFolders = [
           {
             path: "New",
@@ -391,21 +223,19 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
         forgetFolders(account);
         rememberMove(account, "100:42:Old", "100:42:New");
       });
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await started.promise;
 
-      // Queue the read while renameOp holds the command connection.
       const readOp = getMessage(account, "100:42:Old", {
         signal: new AbortController().signal,
         mark: () => {},
       });
-      finishRename();
+      finishRename.resolve();
       const [_, detail] = await Promise.all([renameOp, readOp]);
       expect(selectedPaths).toEqual(["New"]);
       expect(detail.id).toBe("100:42:New");
       expect(detail.bodyText).toContain("Hello");
     } finally {
       closeImap(account);
-      vi.doUnmock("../../../protocols/index.ts");
     }
   });
 });
