@@ -1,0 +1,84 @@
+import * as Sentry from "@sentry/cloudflare";
+import type { MailProviderKind } from "@otter/contracts/mail";
+import { NotificationFailure, type Connection } from "./notification-connections.ts";
+import { log } from "./log.ts";
+
+export type IncomingMessage = {
+  messageId: string;
+  inbox: boolean;
+  folder?: string;
+  uidValidity?: number;
+};
+
+export type MailCursor = {
+  provider: MailProviderKind;
+  historyId?: string;
+  watchedUntil?: number;
+  subscriptionId?: string;
+  /** What the Graph subscription reports: a lone "created" from before it reported reads too. */
+  subscriptionChanges?: string;
+  since?: string;
+  seen?: string[];
+  folders?: Record<string, { uidValidity: number; uidNext: number; checkedAt: number }>;
+  folderOffset?: number;
+};
+
+/** The messages iPhones alerted about, by when: those a check finds read or deleted are `cleared`. */
+export type Alert = { id: string; at: number };
+
+export type CheckResult = { cursor: MailCursor; messages: IncomingMessage[]; cleared?: string[] };
+
+/**
+ * The alerted messages no longer unread. `unread` is one page of the mailbox's unread mail since
+ * the oldest alert (a day early, for mail dated before it arrived); an alerted message missing
+ * from a page that isn't all of it is asked after on its own, ten a check. Best effort: a failure
+ * clears nothing, and never holds up new mail.
+ */
+export async function cleared(
+  alerted: Alert[],
+  unread: (since: number) => Promise<{ ids: Set<string>; complete: boolean }>,
+  stillUnread: (id: string) => Promise<boolean>,
+): Promise<string[]> {
+  if (!alerted.length) return [];
+  try {
+    const { ids, complete } = await unread(
+      Math.min(...alerted.map((alert) => alert.at)) - 86_400_000,
+    );
+    const missing = alerted.filter((alert) => !ids.has(alert.id)).map((alert) => alert.id);
+    if (complete) return missing;
+    const gone: string[] = [];
+    // Ten at random, so the same unread ones can't keep a read one from ever being asked after.
+    const asked = missing.sort(() => Math.random() - 0.5).slice(0, 10);
+    for (const id of asked) if (!(await stillUnread(id))) gone.push(id);
+    return gone;
+  } catch {
+    return [];
+  }
+}
+
+/** Gmail's watch or Graph's subscription, made again before it lapses; a lapsed one means no push. */
+export async function renewWatch(row: Connection, cursor: MailCursor, renew: () => Promise<void>) {
+  const fields = { provider: row.provider, userId: row.user_id, email: row.email };
+  try {
+    await Sentry.startSpan(
+      { name: "watch.renew", op: "watch.renew", attributes: { provider: row.provider } },
+      renew,
+    );
+    log("watch.renewed", { ...fields, until: cursor.watchedUntil });
+  } catch (error) {
+    const failure = error instanceof NotificationFailure ? error : undefined;
+    log(
+      "watch.failed",
+      { ...fields, reason: failure?.reason ?? "unexpected", detail: failure?.detail },
+      "warn",
+    );
+    // Revoked or missing consent is the user's to fix; the app asks them to reauthorize.
+    if (!failure?.reauthorize)
+      Sentry.captureException(error, {
+        tags: { provider: row.provider, reason: failure?.reason ?? "unexpected" },
+        extra: { detail: failure?.detail },
+        user: { id: row.user_id, email: row.email },
+      });
+    throw error;
+  }
+}

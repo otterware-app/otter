@@ -32,7 +32,7 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
 export type ReportTags = Record<string, string>;
 
 /** Who an event came from: the Otter account when signed in, else this install's report id. */
-export type ReportUser = { id: string; email?: string; username?: string };
+export type { ReportUser } from "@otter/contracts/support";
 
 /** Every transaction is kept while Otter has few users; lower it when Sentry's quota says so. */
 export const TRACES_SAMPLE_RATE = 1;

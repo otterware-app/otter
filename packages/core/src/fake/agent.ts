@@ -9,7 +9,7 @@
  * gateway was removed. Files open by what they are (files.ts); sessions not yet chats are in
  * sessions.ts.
  */
-import type { CoreExtension } from "../extensions.ts";
+import type { CoreExtension } from "../runtime/extensions.ts";
 import type {
   AgentSettings,
   ApprovalDecision,
@@ -17,7 +17,7 @@ import type {
   Emit,
   SendTurnInput,
   ToolStep,
-} from "../services/agent/types.ts";
+} from "../agents/types.ts";
 import { DEMO_AGENTS, DEMO_MODELS, gatewaySession } from "./chats.ts";
 import { readFakeFile } from "./files.ts";
 import { fakeSession, fakeSessions } from "./sessions.ts";
@@ -28,7 +28,7 @@ export function withFakeAgents(extensions: readonly CoreExtension[]): CoreExtens
   return extensions.map((extension) => ({
     ...extension,
     activate: (context) =>
-      extension.activate({
+      extension.activate?.({
         ...context,
         registerAgent: (type) =>
           context.registerAgent({

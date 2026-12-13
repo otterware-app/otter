@@ -13,7 +13,7 @@ import {
   type ThemeDefinition,
   type ThemeDesign,
 } from "@otter/shared/themes";
-import { getCustomThemes, subscribeToCustomThemes } from "./themePalette";
+import { getCustomThemes, subscribeToCustomThemes } from "./custom-themes";
 
 export const DEFAULT_THEME_ID = OTTER_THEME.id;
 export const INITIAL_THEME_ID = DEFAULT_THEME_ID;

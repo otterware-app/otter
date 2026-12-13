@@ -26,7 +26,7 @@ import {
   UNREAD_STYLES,
   type UnreadStyle,
 } from "@otter/client/mail/unread-style";
-import { searchableSetting } from "./settings-search";
+import { searchableSetting } from "./settings-catalog";
 
 const ROW_STYLES = { cards: "Cards", full: "Full width" } as const;
 

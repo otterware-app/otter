@@ -1,0 +1,376 @@
+import * as FiberSet from "effect/FiberSet";
+import { periodic, subscribe, supervised } from "../../runtime/background.ts";
+import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
+import { attempt, evaluate } from "../../runtime/effects.ts";
+import { cacheSent, sendNew } from "../delivery.ts";
+import { landLabelChange, type MailSchedule } from "@otter/contracts";
+import { broadcast } from "../../runtime/events.ts";
+import { platform } from "../../runtime/platform.ts";
+import { capabilitiesOf, providerFor } from "../providers/index.ts";
+import {
+  SendUncertain,
+  type OutgoingMail,
+  type ScheduleOutcome,
+  type SubmissionContext,
+} from "../providers/provider.ts";
+import { getAccount } from "../accounts/account-store.ts";
+import { restoreDeliveryDraft } from "../storage/delivery-receipts.ts";
+import { mailboxSession, type MailboxSession } from "../session.ts";
+import * as store from "../storage/mail-store.ts";
+import { updateDockBadge } from "./notifier.ts";
+
+// The backend is single-owner (a utility process, or the elected web worker).
+// SQLite commits the claim before a send: a crash must never automatically resend it.
+// `serverId`: the message a server holds and sends itself (Outlook).
+const migrated = new WeakSet<import("../../runtime/platform.ts").SqlDatabase>();
+function db() {
+  const db = platform().database();
+  db.exec(`CREATE TABLE IF NOT EXISTS mail_schedule (
+    id TEXT PRIMARY KEY, accountId TEXT NOT NULL, kind TEXT NOT NULL,
+    dueAt INTEGER NOT NULL, state TEXT NOT NULL, subject TEXT NOT NULL,
+    threadId TEXT, payload TEXT, error TEXT, serverId TEXT
+  )`);
+  if (!migrated.has(db)) {
+    const columns = db.prepare("SELECT name FROM pragma_table_info('mail_schedule')").all();
+    if (!columns.some((c) => c.name === "serverId")) {
+      db.exec("ALTER TABLE mail_schedule ADD COLUMN serverId TEXT");
+    }
+    migrated.add(db);
+  }
+  return db;
+}
+
+function mirror(accountId: string, messageId: string, add: string[], remove: string[]): void {
+  const prior = store.getMessageLabelIds(accountId, messageId);
+  if (!prior) return;
+  const archiveFolder = capabilitiesOf(accountId)?.archiveFolder;
+  const landed = landLabelChange(prior, add, remove, { archiveFolder });
+  store.applyLabelChange(accountId, messageId, landed.add, landed.remove);
+}
+
+function changed() {
+  broadcast("gmail:schedule-changed");
+  broadcast("gmail:mail-changed");
+  updateDockBadge();
+}
+
+export function futureTime(value: unknown): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(new Date(value).getTime()) ||
+    value <= Date.now()
+  ) {
+    throw new Error("Choose a date and time in the future.");
+  }
+  return value;
+}
+
+export function listSchedules(): MailSchedule[] {
+  const rows = db()
+    .prepare(
+      "SELECT id, accountId, kind, dueAt, state, subject, threadId, error, serverId FROM mail_schedule ORDER BY dueAt",
+    )
+    .all() as unknown as (Omit<MailSchedule, "onServer"> & { serverId: string | null })[];
+  return rows.map(({ serverId, ...entry }) => ({ ...entry, onServer: serverId !== null }));
+}
+
+export class ScheduledOnServer extends SendUncertain {
+  constructor(
+    readonly serverId: string,
+    cause: unknown,
+  ) {
+    super({ cause });
+  }
+}
+
+/** Queues a send. Returns true when the server holds it. */
+export async function scheduleSend(
+  accountId: string,
+  mail: OutgoingMail,
+  dueAt: number,
+  draftId?: string,
+  ...submission: [context?: SubmissionContext]
+): Promise<boolean> {
+  futureTime(dueAt);
+  const owner = mailboxSession(accountId);
+  const provider = providerFor(accountId);
+  const held =
+    provider.scheduleSend &&
+    (await provider.scheduleSend(accountId, mail, dueAt, draftId, ...submission));
+  owner.assertActive();
+  try {
+    db()
+      .prepare("INSERT INTO mail_schedule VALUES (?, ?, 'send', ?, 'pending', ?, ?, ?, NULL, ?)")
+      .run(
+        crypto.randomUUID(),
+        accountId,
+        dueAt,
+        mail.subject,
+        mail.threadId ?? null,
+        JSON.stringify(mail),
+        held ? held.messageId : null,
+      );
+  } catch (error) {
+    if (held) throw new ScheduledOnServer(held.messageId, error);
+    throw error;
+  }
+  changed();
+  return !!held;
+}
+
+/** A send that may have gone out stays here for review, beside its draft (never a second one). */
+export function holdForReview(
+  accountId: string,
+  mail: OutgoingMail,
+  draftId?: string,
+  serverId?: string,
+): void {
+  db()
+    .prepare("INSERT INTO mail_schedule VALUES (?, ?, 'send', ?, 'failed', ?, ?, ?, ?, ?)")
+    .run(
+      crypto.randomUUID(),
+      accountId,
+      Date.now(),
+      mail.subject,
+      mail.threadId ?? null,
+      JSON.stringify({ ...mail, draftId }),
+      new SendUncertain().message,
+      serverId ?? null,
+    );
+  changed();
+}
+
+function failed(id: string, error: unknown) {
+  db()
+    .prepare("UPDATE mail_schedule SET state = 'failed', error = ? WHERE id = ?")
+    .run(error instanceof Error ? error.message : String(error), id);
+  changed();
+  broadcast("gmail:schedule-failed");
+}
+
+export async function snoozeThread(
+  accountId: string,
+  threadId: string,
+  dueAt: number,
+): Promise<void> {
+  futureTime(dueAt);
+  const owner = mailboxSession(accountId);
+  if (!(await getAccount(accountId))) throw new Error("Mailbox no longer exists.");
+  owner.assertActive();
+  if (
+    listSchedules().some(
+      (s) => s.accountId === accountId && s.threadId === threadId && s.kind === "snooze",
+    )
+  ) {
+    throw new Error("This conversation is already snoozed. Manage it in Scheduled & snoozed.");
+  }
+  const rows = store.getThreadMessages(accountId, threadId);
+  // What's in Trash or Junk isn't part of the conversation the inbox lists.
+  const listed = rows.filter((m) => !m.labelIds.some((l) => l === "TRASH" || l === "SPAM"));
+  if (!listed.some((m) => m.labelIds.includes("INBOX"))) {
+    throw new Error("Only conversations in the inbox can be snoozed.");
+  }
+  const id = crypto.randomUUID();
+  db()
+    .prepare("INSERT INTO mail_schedule VALUES (?, ?, 'snooze', ?, 'running', ?, ?, ?, NULL, NULL)")
+    .run(
+      id,
+      accountId,
+      dueAt,
+      rows[0].subject,
+      threadId,
+      JSON.stringify(rows.filter((m) => m.labelIds.includes("INBOX")).map((m) => m.id)),
+    );
+  changed();
+  try {
+    await providerFor(accountId).modifyThread(accountId, threadId, { removeLabelIds: ["INBOX"] });
+    owner.assertActive();
+    for (const m of store.getThreadMessages(accountId, threadId)) {
+      mirror(accountId, m.id, [], ["INBOX"]);
+    }
+    db().prepare("UPDATE mail_schedule SET state = 'pending' WHERE id = ?").run(id);
+    changed();
+  } catch (error) {
+    if (owner.current()) failed(id, error);
+    throw error;
+  }
+}
+
+async function wake(entry: MailSchedule, owner: MailboxSession): Promise<void> {
+  const provider = providerFor(entry.accountId);
+  // Read current metadata so trash/deletions elsewhere are never resurrected.
+  const cached = store.getThreadMessages(entry.accountId, entry.threadId!);
+  const fresh = await provider.getSummaries(
+    entry.accountId,
+    cached.map((m) => m.id),
+  );
+  owner.assertActive();
+  store.upsertMessages(entry.accountId, fresh);
+  const payload = db()
+    .prepare("SELECT payload FROM mail_schedule WHERE id = ?")
+    .get(entry.id)?.payload;
+  const inboxIds = new Set<string>(payload ? (JSON.parse(String(payload)) as string[]) : []);
+  for (const m of fresh) {
+    if (m.labelIds.some((l) => ["TRASH", "SPAM", "DRAFT"].includes(l))) continue;
+    if (m.labelIds.includes("SENT") && !inboxIds.has(m.id)) continue;
+    await provider.modifyMessage(entry.accountId, m.id, { addLabelIds: ["INBOX"] });
+    owner.assertActive();
+    mirror(entry.accountId, m.id, ["INBOX"], []);
+  }
+}
+
+function claim(id: string): MailSchedule {
+  const entry = listSchedules().find((s) => s.id === id);
+  if (!entry) throw new Error("This item is no longer scheduled.");
+  if (
+    !db()
+      .prepare(
+        "UPDATE mail_schedule SET state = 'running', error = NULL WHERE id = ? AND state != 'running'",
+      )
+      .run(id).changes
+  ) {
+    throw new Error("This item is already being processed.");
+  }
+  changed();
+  return entry;
+}
+
+export async function cancelSchedule(id: string): Promise<ScheduleOutcome | undefined> {
+  const entry = claim(id);
+  const owner = mailboxSession(entry.accountId);
+  let outcome: ScheduleOutcome | undefined;
+  try {
+    if (entry.kind === "send") {
+      const row = db().prepare("SELECT payload, serverId FROM mail_schedule WHERE id = ?").get(id)!;
+      const { draftId, ...mail } = JSON.parse(String(row.payload)) as OutgoingMail & {
+        draftId?: string;
+      };
+      const provider = providerFor(entry.accountId);
+      outcome = "cancelled";
+      if (row.serverId != null) {
+        outcome = await provider.cancelScheduledSend!(entry.accountId, String(row.serverId));
+        owner.assertActive();
+        db().prepare("UPDATE mail_schedule SET serverId = NULL WHERE id = ?").run(id);
+      }
+      if (outcome === "cancelled") {
+        const kept = draftId && (await provider.getDraftVersion(entry.accountId, draftId)) !== null;
+        owner.assertActive();
+        if (kept && draftId) restoreDeliveryDraft(entry.accountId, draftId);
+        else {
+          const draft = await provider.saveDraft(entry.accountId, mail);
+          owner.assertActive();
+          db().prepare("DELETE FROM mail_schedule WHERE id = ?").run(id);
+          if (draft.messageId) {
+            try {
+              const rows = await provider.getSummaries(entry.accountId, [draft.messageId]);
+              if (owner.current()) {
+                store.upsertMessages(entry.accountId, rows, { counted: true });
+                store.setDraftId(entry.accountId, draft.messageId, draft.draftId);
+              }
+            } catch {
+              /* The draft exists; sync will bring it into the cache. */
+            }
+          }
+        }
+      }
+    } else {
+      await wake(entry, owner);
+    }
+    owner.assertActive();
+    db().prepare("DELETE FROM mail_schedule WHERE id = ?").run(id);
+    changed();
+  } catch (error) {
+    if (owner.current()) failed(id, error);
+    throw error;
+  }
+  return outcome;
+}
+
+export function removeAccountSchedules(accountId: string): void {
+  db().prepare("DELETE FROM mail_schedule WHERE accountId = ?").run(accountId);
+  changed();
+}
+
+const lock = Semaphore.makeUnsafe(1);
+
+const runSchedule = Effect.fn("Mail.runSchedule")(function* (
+  entry: MailSchedule,
+  owner: MailboxSession,
+) {
+  if (entry.kind === "send") {
+    const { mail, provider } = yield* evaluate(() => {
+      const row = db().prepare("SELECT payload FROM mail_schedule WHERE id = ?").get(entry.id)!;
+      return {
+        mail: JSON.parse(String(row.payload)) as OutgoingMail,
+        provider: providerFor(entry.accountId),
+      };
+    });
+    const result = yield* sendNew(provider, entry.accountId, mail);
+    if (!owner.current()) return;
+    // Commit completion before best-effort cache work.
+    yield* evaluate(() => db().prepare("DELETE FROM mail_schedule WHERE id = ?").run(entry.id));
+    yield* cacheSent(provider, owner, result.messageId);
+  } else {
+    yield* attempt(() => wake(entry, owner));
+    if (!owner.current()) return;
+    yield* evaluate(() => db().prepare("DELETE FROM mail_schedule WHERE id = ?").run(entry.id));
+  }
+  if (owner.current()) changed();
+});
+
+export const processDue = Effect.gen(function* () {
+  const due = yield* evaluate(() =>
+    listSchedules()
+      .filter((item) => item.state === "pending" && item.dueAt <= Date.now())
+      .map((item) => ({ item, owner: mailboxSession(item.accountId) })),
+  );
+  for (const { item, owner } of due) {
+    if (!owner.current()) continue;
+    if (item.onServer) {
+      db().prepare("DELETE FROM mail_schedule WHERE id = ? AND state = 'pending'").run(item.id);
+      changed();
+      continue;
+    }
+    const account = yield* attempt(() => getAccount(item.accountId));
+    if (!owner.current()) continue;
+    if (!account) {
+      removeAccountSchedules(item.accountId);
+      continue;
+    }
+    if (!listSchedules().some((s) => s.id === item.id && s.state === "pending")) continue;
+    const entry = claim(item.id);
+    // A remote server may already have accepted the send. Keep it for review.
+    yield* runSchedule(entry, owner).pipe(
+      Effect.catch((error) =>
+        evaluate(() => {
+          if (owner.current()) failed(entry.id, error);
+        }),
+      ),
+      Effect.uninterruptible,
+    );
+  }
+}).pipe(lock.withPermitsIfAvailable(1), Effect.asVoid);
+
+export function processSchedules() {
+  return Effect.runPromise(processDue);
+}
+
+export function recoverSchedules() {
+  db()
+    .prepare("UPDATE mail_schedule SET state = 'failed', error = ? WHERE state = 'running'")
+    .run(
+      "Interrupted while processing. Check Sent before restoring a scheduled message to Drafts.",
+    );
+}
+
+export const startMailSchedule = Effect.gen(function* () {
+  yield* evaluate(recoverSchedules);
+  const resume = yield* FiberSet.makeRuntime();
+  yield* subscribe(() =>
+    platform().onResume(() => {
+      resume(supervised("Mail.resume", processDue));
+    }),
+  );
+  yield* Effect.forkScoped(periodic("Mail.schedule", 15_000, processDue));
+});

@@ -1,3 +1,5 @@
+import type { CalEvent } from "./events";
+import type { CalendarInfo } from "@otter/contracts/calendar";
 import { BellIcon, XIcon } from "lucide-react";
 import {
   DropdownMenu,
@@ -6,7 +8,6 @@ import {
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
 import { IconButton } from "@otter/ui/components/button";
-import type { CalEvent, CalendarInfo } from "./api";
 import { timeLabel } from "./dates";
 
 const TIMED = [0, 5, 10, 15, 30, 60, 120, 1440];

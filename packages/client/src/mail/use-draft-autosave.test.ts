@@ -1,6 +1,79 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { draftSaveQueue } from "./use-draft-autosave.ts";
+import type { MessageDetail } from "./types.ts";
+import { adoptDraftVersion, draftSaveQueue, draftStatus } from "./use-draft-autosave.ts";
+
+describe("Applying a draft from another device", () => {
+  const detail: MessageDetail = {
+    id: "next",
+    threadId: "thread",
+    fromName: "Sender",
+    fromEmail: "sender@example.test",
+    to: "other@example.test",
+    subject: "Draft",
+    snippet: "Remote",
+    date: 1,
+    starred: false,
+    unread: false,
+    labelIds: ["DRAFT"],
+    hasAttachments: true,
+    bodyText: "Remote text",
+    bodyHtml: null,
+    attachments: [{ id: "attachment", filename: "note.txt", size: 5, mimeType: "text/plain" }],
+  };
+
+  it("keeps the previous draft and offers retry if loading an attachment fails", async () => {
+    let editor = { body: "My text", files: ["local"] };
+    let available = false;
+    const prepare: Parameters<typeof adoptDraftVersion>[1] = async (version) => {
+      const files = await (available
+        ? Promise.resolve(version.attachments.map(({ id }) => id))
+        : Promise.reject(new Error("offline")));
+      return () => {
+        editor = { body: version.bodyText!, files };
+      };
+    };
+    const conflict = await adoptDraftVersion(detail, prepare, () => true);
+    expect(editor).toEqual({ body: "My text", files: ["local"] });
+    expect(conflict).toMatchObject({ kind: "conflict", detail, failed: true });
+    expect(draftStatus({ remote: conflict, saveState: "idle", remoteNotice: false })).toMatch(
+      /Try again/,
+    );
+    available = true;
+    if (conflict?.kind !== "conflict") throw new Error("Expected a retryable draft");
+    expect(await adoptDraftVersion(conflict.detail, prepare, () => true)).toBeNull();
+    expect(editor).toEqual({ body: "Remote text", files: ["attachment"] });
+  });
+
+  it("only commits a fully prepared draft owned by this editor", async () => {
+    const steps: string[] = [];
+    const prepare: Parameters<typeof adoptDraftVersion>[1] = async () => {
+      steps.push("prepare");
+      return () => {
+        steps.push("commit");
+      };
+    };
+    const pending = adoptDraftVersion(detail, prepare, () => false);
+    expect(await pending).toEqual({ kind: "conflict", detail });
+    expect(steps).toEqual(["prepare"]);
+    await adoptDraftVersion(detail, prepare, () => true);
+    expect(steps).toEqual(["prepare", "prepare", "commit"]);
+  });
+
+  it("does not apply prepared changes over an intervening local edit", async () => {
+    let body = "Original";
+    const result = adoptDraftVersion(
+      detail,
+      async () => () => {
+        body = "Remote";
+      },
+      () => body === "Original",
+    );
+    body = "Edited while loading";
+    expect(await result).toEqual({ kind: "conflict", detail });
+    expect(body).toBe("Edited while loading");
+  });
+});
 
 function fakeDraft() {
   const draft = { content: "", saved: "", saves: [] as string[], finish: [] as (() => void)[] };

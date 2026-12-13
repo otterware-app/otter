@@ -3,7 +3,7 @@ import { chatTabId, type ChatTabRef } from "@otter/contracts/chats";
 import { attachmentPreview } from "../file-preview.ts";
 import { mailApi } from "../mail/api.ts";
 import { agentApi, type AgentId, type ChatChange } from "./api.ts";
-import type { Conversation } from "./chat-store.ts";
+import { get, useChats, type Conversation } from "./chat-state.ts";
 
 /** An image a chat links to (a file of its session's), as a data URL to show. */
 export async function readChatImage(
@@ -11,7 +11,9 @@ export async function readChatImage(
   sessionId: string | null,
   href: string,
 ): Promise<string> {
+  const { owner } = get();
   const file = await agentApi.readFile(provider, sessionId ?? "", href);
+  if (get().owner !== owner) throw new Error("The Otter account changed.");
   const preview = attachmentPreview(file.name, file.mimeType);
   if (preview?.kind !== "image") throw new Error("This file isn't an image.");
   return `data:${preview.mimeType};base64,${file.data}`;
@@ -19,7 +21,9 @@ export async function readChatImage(
 
 /** A file a chat links to, when it's one that can be previewed. */
 export async function readChatFile(provider: AgentId, sessionId: string | null, href: string) {
+  const { owner } = get();
   const file = await agentApi.readFile(provider, sessionId ?? "", href);
+  if (get().owner !== owner) throw new Error("The Otter account changed.");
   if (!attachmentPreview(file.name, file.mimeType))
     throw new Error("This file type can't be previewed.");
   return file;
@@ -29,13 +33,15 @@ export const chatFileKey = (
   provider: AgentId | undefined,
   sessionId: string | null | undefined,
   href: string,
-) => ["chat-file", provider, sessionId, href] as const;
+  owner = get().owner,
+) => ["chat-file", owner?.id, provider, sessionId, href] as const;
 
 /** A file of the chat's session, as its tab shows it. */
 export function useChatFile(convo: Conversation | undefined, href: string) {
+  const owner = useChats((s) => s.owner);
   return useQuery({
-    queryKey: chatFileKey(convo?.provider, convo?.sessionId, href),
-    enabled: Boolean(convo),
+    queryKey: chatFileKey(convo?.provider, convo?.sessionId, href, owner),
+    enabled: Boolean(owner && convo),
     retry: false,
     queryFn: () => agentApi.readFile(convo!.provider, convo!.sessionId ?? "", href),
   });
@@ -53,16 +59,18 @@ export const fileTabTitle = (href: string) => href.split(/[\\/]/).pop() || href;
  * (loaded into the cache to open).
  */
 export function useChatTabMessage(ref: ChatTabRef | undefined) {
+  const owner = useChats((s) => s.owner);
   const mail = ref?.kind === "thread" || ref?.kind === "draft" ? ref : null;
   return useQuery({
-    queryKey: ["chat-tab-message", mail ? chatTabId(mail) : null],
-    enabled: mail !== null,
+    queryKey: ["chat-tab-message", owner?.id, mail ? chatTabId(mail) : null],
+    enabled: !!owner && mail !== null,
     staleTime: 30_000,
     retry: false,
     queryFn: async () => {
-      if (!mail) return null;
+      if (!mail || !owner || get().owner !== owner) return null;
       if (mail.kind === "draft") {
         const version = await mailApi.getDraftVersion(mail.accountId, mail.id);
+        if (get().owner !== owner) return null;
         if (!version.messageId) throw new Error("This draft was sent or deleted.");
         await mailApi.loadDraftVersion(mail.accountId, mail.id, version.messageId);
         return version.messageId;

@@ -2,7 +2,7 @@ import type { UiExtension } from "@otter/otter-web/extension-kit";
 import { CheckIcon, ListPlusIcon } from "lucide-react";
 
 import { manifest } from "../manifest";
-import { todoistApi } from "./api";
+import { todoistStatus } from "./queries";
 import { TodoistDialogs, addEmailToTodoist, browseTodoist } from "./dialogs";
 import { TodoistSettingsPane } from "./settings";
 import { TodoistIcon } from "./icon";
@@ -33,6 +33,6 @@ export default {
   Settings: TodoistSettingsPane,
   connection: {
     provides: "Tasks",
-    status: { queryKey: ["todoist", "status"], queryFn: todoistApi.todoistStatus },
+    status: todoistStatus,
   },
 } satisfies UiExtension;

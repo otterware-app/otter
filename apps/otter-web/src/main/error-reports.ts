@@ -1,3 +1,4 @@
+import { ipc, listen } from "@otter/client/bridge";
 import * as SentryElectron from "@sentry/electron/renderer";
 import * as Sentry from "@sentry/react";
 import type { Integration } from "@sentry/core";
@@ -43,11 +44,10 @@ export function startErrorReports(router: AnyRouter): void {
     Sentry.setContext("install", { reportId: config.reportId });
     gate.set(config.enabled);
   };
-  void window.desktopBridge
-    .invoke<ErrorReportsConfig>("errorReports:config")
+  void ipc("errorReports:config")
     .then(follow)
     .catch(() => {});
-  window.desktopBridge.on("errorReports:changed", (config) => follow(config as ErrorReportsConfig));
+  listen("errorReports:changed", (config) => follow(config));
 }
 
 export const reactErrorHandlers = {

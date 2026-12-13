@@ -34,3 +34,7 @@ export const removeFromTeam = (teamId: string, email: string) =>
       t.id === teamId ? { ...t, members: t.members.filter((m) => m.email !== email) } : t,
     ),
   );
+
+export function initials(name: string) {
+  return (name.match(/\b\p{L}/gu) ?? [name[0] ?? "?"]).slice(0, 2).join("").toUpperCase();
+}

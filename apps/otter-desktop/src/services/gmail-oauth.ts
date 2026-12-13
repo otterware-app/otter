@@ -1,6 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs/promises";
-import * as http from "node:http";
 import * as path from "node:path";
 
 import {
@@ -24,19 +22,14 @@ import {
   type GoogleSignIn,
 } from "@otter/core";
 
-import { signInPage } from "@otter/shared/sign-in-page";
-
 import { appInfo } from "../backend-protocol.ts";
 import { requestMain } from "../main-link.ts";
 import { getCredentials } from "./credentials-store.ts";
+import { loopbackSignIn } from "./loopback-sign-in.ts";
 
 const AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
-
-// Web OAuth clients require this exact loopback redirect URI to be registered.
-const LOOPBACK_PORT = 42813;
-const AUTHORIZE_TIMEOUT_MS = 5 * 60_000;
 
 const IDENTITY_SCOPES = ["openid", "email", "profile"];
 
@@ -113,8 +106,6 @@ async function saveStore(): Promise<void> {
   await storeWrite;
 }
 
-const base64url = (buffer: Buffer) => buffer.toString("base64url");
-
 class SignInExpiredError extends Error {
   constructor(detail: string) {
     super(`Google sign-in expired (${detail}). Sign in to this account again.`);
@@ -175,119 +166,22 @@ function toStored(
   };
 }
 
-/** The sign-in waiting on the browser, if any. Only one runs at a time: they share the port. */
-let pendingSignIn: { cancel: () => void; done: Promise<unknown> } | null = null;
+const { authorize, cancelSignIn } = loopbackSignIn("Google", AUTHORIZE_URL);
 
-function cancelSignIn(): void {
-  pendingSignIn?.cancel();
-}
-
-/**
- * Runs the browser half of the flow and resolves with the authorization code.
- * Mail sign-ins ask for consent every time, so Google always returns a
- * refresh token; identity sign-ins only ask which account.
- */
-async function authorizeInBrowser(opts: {
+function authorizeInBrowser(opts: {
   purpose: "mail" | "identity";
   services?: ResourceKind[];
   loginHint?: string;
-}): Promise<{
-  code: string;
-  redirectUri: string;
-  verifier: string;
-}> {
-  if (pendingSignIn) {
-    pendingSignIn.cancel();
-    await pendingSignIn.done;
-  }
-  const { clientId } = await getCredentials();
-  const verifier = base64url(randomBytes(32));
-  const challenge = base64url(createHash("sha256").update(verifier).digest());
-  const state = base64url(randomBytes(16));
-
-  const server = http.createServer();
-  const port = await new Promise<number>((resolve, reject) => {
-    const listen = (candidate: number) => {
-      server.once("error", (err: NodeJS.ErrnoException) => {
-        // Another app holds the fixed port: any port still works for Desktop clients.
-        if (err.code === "EADDRINUSE" && candidate !== 0) listen(0);
-        else reject(err);
-      });
-      server.listen(candidate, "127.0.0.1", () => {
-        const address = server.address();
-        resolve(typeof address === "object" && address ? address.port : candidate);
-      });
-    };
-    listen(LOOPBACK_PORT);
-  });
-  const redirectUri = `http://127.0.0.1:${port}`;
-
-  let cancel = () => {};
-  const waitForCode = new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(
-      () =>
-        reject(new SignInTimedOutError("Google sign-in timed out. Try adding the account again.")),
-      AUTHORIZE_TIMEOUT_MS,
-    );
-    cancel = () => {
-      clearTimeout(timer);
-      reject(new SignInCancelledError());
-    };
-    server.on("request", (req, res) => {
-      const url = new URL(req.url ?? "/", redirectUri);
-      const error = url.searchParams.get("error");
-      const receivedCode = url.searchParams.get("code");
-      if (!error && !receivedCode) {
-        res.writeHead(404).end();
-        return;
-      }
-      const finish = (status: number, title: string, detail: string) => {
-        res.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
-        res.end(signInPage({ title, detail, ok: status === 200 }));
-        clearTimeout(timer);
-      };
-      if (url.searchParams.get("state") !== state) {
-        finish(400, "This sign-in link is stale", "Return to Otter and try again.");
-        reject(new Error("Google sign-in returned an unexpected state."));
-      } else if (error) {
-        finish(400, "Sign-in cancelled", "You can close this tab.");
-        if (error === "access_denied") reject(new SignInCancelledError());
-        else reject(new Error(`Google sign-in failed: ${error}`));
-      } else {
-        finish(200, "Signed in", "You can close this tab and return to Otter.");
-        resolve(receivedCode!);
-      }
-    });
-
-    const authorizeUrl = new URL(AUTHORIZE_URL);
-    authorizeUrl.search = new URLSearchParams({
-      client_id: clientId,
-      redirect_uri: redirectUri,
-      response_type: "code",
-      scope: (opts.purpose === "mail" ? gmailScopes(opts.services) : IDENTITY_SCOPES).join(" "),
-      state,
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-      ...(opts.purpose === "mail"
-        ? { access_type: "offline", prompt: "consent" }
-        : { prompt: "select_account" }),
-      ...(opts.loginHint ? { login_hint: opts.loginHint } : {}),
-    }).toString();
-    requestMain("openExternal", { url: authorizeUrl.toString() }).catch((err: unknown) => {
-      clearTimeout(timer);
-      reject(err instanceof Error ? err : new Error(String(err)));
-    });
-  });
-  const attempt = { cancel, done: waitForCode.catch(() => {}) };
-  pendingSignIn = attempt;
-
-  try {
-    const code = await waitForCode;
-    return { code, redirectUri, verifier };
-  } finally {
-    if (pendingSignIn === attempt) pendingSignIn = null;
-    server.close();
-  }
+}) {
+  return authorize(async () => ({
+    client_id: (await getCredentials()).clientId,
+    scope: (opts.purpose === "mail" ? gmailScopes(opts.services) : IDENTITY_SCOPES).join(" "),
+    // Mail always needs a refresh token. Identity only needs the user to choose an account.
+    ...(opts.purpose === "mail"
+      ? { access_type: "offline", prompt: "consent" }
+      : { prompt: "select_account" }),
+    ...(opts.loginHint ? { login_hint: opts.loginHint } : {}),
+  }));
 }
 
 async function addAccount(loginHint?: string, services?: ResourceKind[]): Promise<GoogleSignIn> {

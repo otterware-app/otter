@@ -6,7 +6,7 @@ import { Button } from "@/ui/button";
 import { EmptyState } from "@/ui/empty-state";
 import { shortcutLabel } from "../keybindings/commands";
 import { folderLabel, useFolders, type Folder } from "../folders";
-import { DocumentThumb } from "./document-list";
+import { DocumentThumb } from "./document-rows";
 import { KIND_META, WEEK_MS, documentKind, formatRelative } from "./documents";
 import { NewFolderDialog } from "./new-folder-dialog";
 import { useCanCreateFolders } from "./folder-rail";
@@ -14,7 +14,7 @@ import { FolderMark, UserAvatar } from "./folder-mark";
 import { FolderMenuItems, shareFolder } from "./folder-menu";
 import { DocumentMenuItems } from "./document-menu";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/menu";
-import { useDrive } from "../home-view";
+import { useDrive } from "../drive-context";
 import { requestUpload } from "./upload-dialog";
 
 /**

@@ -1,3 +1,4 @@
+import { setPlatform, type Platform } from "@otter/core/testing";
 import type { ChatEvent } from "@otter/core/extension-kit";
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -19,22 +20,21 @@ const fixture = vi.hoisted(() => ({
   request: vi.fn(),
   hello: {} as object,
   fail: null as null | { failure?: Error; error?: Error },
+  deferHello: false,
   clients: [] as { options: Options; connected: boolean }[],
   urls: [] as string[],
   onEvent: (_event: { event: string; payload: unknown }) => {},
   wake: () => {},
 }));
-vi.mock("../../../packages/core/src/platform.ts", () => ({
-  platform: () => ({
-    kind: "desktop",
-    appVersion: "test",
-    log: () => {},
-    onResume: (listener: () => void) => {
-      fixture.wake = listener;
-      return () => {};
-    },
-  }),
-}));
+setPlatform({
+  kind: "desktop",
+  appVersion: "test",
+  log: () => {},
+  onResume: (listener: () => void) => {
+    fixture.wake = listener;
+    return () => {};
+  },
+} as unknown as Platform);
 vi.mock("@openclaw/gateway-client/browser", () => ({
   GatewayBrowserDeviceAuthLifecycle: class {
     buildPlan = vi.fn();
@@ -60,7 +60,7 @@ vi.mock("@openclaw/gateway-client/browser", () => ({
       if (fixture.fail?.error) return this.options.onConnectError(fixture.fail.error);
       fixture.onEvent = this.options.onEvent;
       this.connected = true;
-      this.options.onHello(fixture.hello);
+      if (!fixture.deferHello) this.options.onHello(fixture.hello);
     }
     stop() {
       this.connected = false;
@@ -89,6 +89,7 @@ beforeEach(() => {
   openclaw = createOpenClaw(agent);
   fixture.hello = {};
   fixture.fail = null;
+  fixture.deferHello = false;
   fixture.clients = [];
   fixture.urls = [];
 });
@@ -141,6 +142,47 @@ function resume() {
 }
 
 describe("an OpenClaw connection", () => {
+  it("ignores an old socket's late close after a new connection to the same gateway", async () => {
+    gateway();
+    await openclaw.checkStatus(settings);
+    const stale = fixture.clients[0]!;
+    openclaw.reset(settings.url);
+    await openclaw.checkStatus(settings);
+    expect(fixture.clients).toHaveLength(2);
+    stale.options.onClose();
+    await openclaw.checkStatus(settings);
+    expect(fixture.clients).toHaveLength(2);
+    expect(fixture.clients[1]!.connected).toBe(true);
+  });
+
+  it("stops an unfinished handshake immediately and ignores its late answer", async () => {
+    gateway();
+    fixture.deferHello = true;
+    const connecting = openclaw.checkStatus(settings);
+    await flush();
+    const stale = fixture.clients[0]!;
+    openclaw.shutdown();
+    expect(stale.connected).toBe(false);
+    stale.options.onHello({});
+    await flush();
+    expect((await connecting).status).not.toBe("ready");
+    expect(fixture.request).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancels a pending delivery lookup, reconnect and heartbeat on shutdown", async () => {
+    gateway();
+    openclaw.watch!(settings, [{ id: "s", since: 0 }], () => {});
+    await flush();
+    openclaw.delivered!(settings, "agent:main:otter-mail:late", "message");
+    fixture.clients[0]!.options.onClose();
+    openclaw.shutdown();
+    await flush();
+    expect(vi.getTimerCount()).toBe(0);
+    await flush(65_000);
+    expect(fixture.clients).toHaveLength(1);
+  });
+
   it("drops a socket that misses two ticks, and a running turn picks up on a new one", async () => {
     fixture.hello = { policy: { tickIntervalMs: 1_000 } };
     history = () => running;
@@ -258,7 +300,7 @@ describe("an OpenClaw connection", () => {
     const { events, ended } = send();
     await flush();
     expect(fixture.urls).toEqual(["wss://gateway.test"]);
-    await openclaw.connect("wss://new.test", { token: "new-token" });
+    openclaw.reset("wss://new.test");
     await ended;
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "error", message: "detached" });
     await flush(1_000);
@@ -287,7 +329,7 @@ describe("an OpenClaw connection", () => {
     expect(await startsOn("", ["main"])).toBe("research");
   });
 
-  it("is each agent's own: its pairing, its gateway and its turns", async () => {
+  it("resets only this agent's gateway and turns", async () => {
     gateway();
     const theirs = testAgent({ token: "their-token" }, "openclaw-2");
     const other = createOpenClaw(theirs);
@@ -301,10 +343,9 @@ describe("an OpenClaw connection", () => {
     await flush();
     expect(fixture.urls).toEqual(["wss://gateway.test", "wss://other.test"]);
 
-    await openclaw.connect("wss://new.test", { bootstrapToken: "setup-code" });
+    openclaw.reset("wss://new.test");
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "error", message: "detached" });
     expect(otherEvents.some((e) => e.type === "error")).toBe(false);
-    expect(Object.fromEntries(agent.stored)).toEqual({ "bootstrap-token": "setup-code" });
     expect(Object.fromEntries(theirs.stored)).toEqual({ token: "their-token" });
     other.shutdown();
   });
@@ -429,7 +470,7 @@ describe("an OpenClaw turn whose connection drops", () => {
   it("doesn't send again for a turn that ended while it looked", async () => {
     let first = true;
     history = () => {
-      void openclaw.connect("wss://gateway.test", { token: "test-token" });
+      openclaw.reset("wss://gateway.test");
       return missing;
     };
     gateway((method) => {
@@ -447,7 +488,7 @@ describe("an OpenClaw turn whose connection drops", () => {
   it("stops asking to stop once the connection is reset for a new gateway", async () => {
     gateway((method) => {
       if (method === "chat.abort") {
-        void openclaw.connect("wss://new.test", { token: "new-token" });
+        openclaw.reset("wss://new.test");
         throw new Error("gateway client stopped");
       }
     });

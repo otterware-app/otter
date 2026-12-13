@@ -1,13 +1,6 @@
-/**
- * Where document bytes live. Every file row names its storage (null is
- * Otterware's own R2 bucket), and everything that reads or writes bytes goes
- * through a driver: R2 by binding, any S3-compatible bucket (AWS, GCS
- * through its XML API, a customer's R2, MinIO…), or Azure Blob Storage.
- *
- * Keys are the logical ones stored in the database (`versions/…`,
- * `previews/…`); a driver adds its bucket's prefix. Objects are written once:
- * versions are immutable, so drivers never update in place.
- */
+import * as Effect from "effect/Effect";
+import type { UploadPart } from "@otter/contracts/drive";
+import { attempt } from "@otter/shared/effects";
 
 export interface ObjectInfo {
   size: number;
@@ -34,11 +27,6 @@ export interface ByteRange {
   length: number;
 }
 
-export interface UploadedPart {
-  partNumber: number;
-  etag: string;
-}
-
 export type PutBody = ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array<ArrayBuffer>;
 
 export interface StorageDriver {
@@ -55,11 +43,11 @@ export interface StorageDriver {
     partNumber: number,
     body: ReadableStream<Uint8Array>,
     size: number,
-  ): Promise<UploadedPart>;
+  ): Promise<UploadPart>;
   completeMultipart(
     key: string,
     uploadId: string,
-    parts: UploadedPart[],
+    parts: UploadPart[],
     options: Omit<PutOptions, "size">,
   ): Promise<void>;
   abortMultipart(key: string, uploadId: string): Promise<void>;
@@ -89,16 +77,20 @@ export function sizedBody(body: PutBody, size: number): BodyInit {
   return fixed.readable;
 }
 
-/** Runs `task` over `items`, `limit` at a time. */
-export async function eachLimited<T>(
-  items: T[],
-  limit: number,
-  task: (item: T) => Promise<void>,
-): Promise<void> {
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (next < items.length) await task(items[next++]!);
-    }),
+// After the database rows are gone, a failed delete must not strand the remaining objects.
+export function deleteAll<T>(
+  items: Iterable<T>,
+  remove: (item: T) => Promise<void>,
+  concurrency = 1,
+) {
+  return Effect.runPromise(
+    Effect.validate(items, (item) => attempt(() => remove(item)), {
+      concurrency,
+      discard: true,
+    }).pipe(Effect.mapError(([first]) => first)),
   );
+}
+
+export function deleteKeys(keys: string[], remove: (key: string) => Promise<void>) {
+  return deleteAll(new Set(keys), remove, 8);
 }

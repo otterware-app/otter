@@ -33,7 +33,7 @@ const detail = (error: unknown, fallback: string) =>
 
 function controlInput(hold: ReturnType<typeof holdBrowser>, lost: (error: unknown) => void) {
   let pending: BrowserWheel | null = null;
-  let batch: unknown[] = [];
+  let batch: Record<string, unknown>[] = [];
   let frame: number | null = null;
   let sending = false;
   let stopped = false;
@@ -58,7 +58,7 @@ function controlInput(hold: ReturnType<typeof holdBrowser>, lost: (error: unknow
   }
 
   return {
-    send(events: unknown[]) {
+    send(events: Record<string, unknown>[]) {
       collectWheel();
       batch.push(...events);
       flush();
@@ -341,9 +341,9 @@ export function useBrowserSession(
     take,
     release,
     reconnect: () => controller.current?.reconnect(),
-    send: (events: unknown[]) => held.current?.input.send(events),
+    send: (events: Record<string, unknown>[]) => held.current?.input.send(events),
     wheel: (event: BrowserWheel) => held.current?.input.wheel(event),
-    go(event: unknown) {
+    go(event: Record<string, unknown>) {
       setField(false);
       held.current?.input.send([event]);
     },

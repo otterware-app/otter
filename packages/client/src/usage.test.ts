@@ -7,6 +7,8 @@ const listeners = new Map<string, (params: unknown) => void>();
 const invoke = vi.fn();
 const send = vi.fn();
 const stop = vi.fn();
+let resolveStartup: (settings: { usageAnalytics: boolean }) => void;
+let startup: Promise<void>;
 
 type Usage = typeof import("./usage.ts");
 
@@ -32,16 +34,18 @@ async function load(choice: boolean | null | "pending" = true): Promise<Usage> {
     agentMark: () => undefined,
     usage: { app, send, stop },
   });
-  invoke.mockImplementation((channel: string) =>
+  invoke.mockImplementation((channel: string, patch?: { usageAnalytics?: boolean }) =>
     channel === "settings:get"
       ? choice === "pending"
-        ? new Promise(() => {})
+        ? new Promise((resolve) => {
+            resolveStartup = resolve;
+          })
         : Promise.resolve({ usageAnalytics: choice })
-      : Promise.resolve({}),
+      : Promise.resolve(patch ?? {}),
   );
   const usage = await import("./usage.ts");
-  usage.startUsage();
-  await Promise.resolve();
+  startup = usage.startUsage();
+  if (choice !== "pending") await startup;
   return usage;
 }
 
@@ -373,4 +377,92 @@ it("counts an archive, not a move or Junk", async () => {
   expect(JSON.parse(storage.get("otter:usage-day") ?? "")).toMatchObject({
     counts: { archived: 1, labelled: 1, starred: 1 },
   });
+});
+
+it("keeps a more recent opt-out when the initial settings reply arrives late", async () => {
+  const { track } = await load("pending");
+  listeners.get("settings:changed")!({ usageAnalytics: false });
+  resolveStartup({ usageAnalytics: true });
+  await startup;
+  track("command_run", { command: "compose" });
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("waits for the opt-in write before sending, even if a settings event arrives first", async () => {
+  const { chooseUsage, track } = await load(false);
+  let commit!: (settings: { usageAnalytics: true }) => void;
+  invoke.mockReturnValueOnce(
+    new Promise((resolve) => {
+      commit = resolve;
+    }),
+  );
+  const choosing = chooseUsage(true, "setup");
+  listeners.get("settings:changed")!({ usageAnalytics: true });
+  track("search");
+  expect(send).not.toHaveBeenCalled();
+  commit({ usageAnalytics: true });
+  await choosing;
+  track("search");
+  expect(sentEvents()).toEqual(["usage_enabled", "search"]);
+});
+
+it("never enables tracking or flushes a held event on a failed opt-in", async () => {
+  const { chooseUsage, track } = await load("pending");
+  track("search");
+  invoke.mockRejectedValueOnce(new Error("not saved"));
+  const rejected = chooseUsage(true, "setup");
+  listeners.get("settings:changed")!({ usageAnalytics: true });
+  await expect(rejected).rejects.toThrow("not saved");
+  resolveStartup({ usageAnalytics: true });
+  await startup;
+  track("search");
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("honors an opt-out immediately even when saving fails and a stale yes follows", async () => {
+  const { chooseUsage, track } = await load(true);
+  invoke.mockRejectedValueOnce(new Error("not saved"));
+  const rejected = chooseUsage(false, "settings");
+  track("search");
+  expect(stop).toHaveBeenCalledOnce();
+  await expect(rejected).rejects.toThrow("not saved");
+  listeners.get("settings:changed")!({ usageAnalytics: true });
+  track("search");
+  expect(send).not.toHaveBeenCalled();
+  await chooseUsage(true, "settings");
+  track("search");
+  expect(sentEvents()).toEqual(["usage_enabled", "search"]);
+});
+
+it("does not revive a delayed opt-in over a later opt-out", async () => {
+  const { chooseUsage, track } = await load(false);
+  let commit!: (settings: { usageAnalytics: true }) => void;
+  invoke.mockReturnValueOnce(
+    new Promise((resolve) => {
+      commit = resolve;
+    }),
+  );
+  const enabling = chooseUsage(true, "settings");
+  await chooseUsage(false, "settings");
+  commit({ usageAnalytics: true });
+  await enabling;
+  track("search");
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("follows a more recent remote opt-out while an opt-in reply is in flight", async () => {
+  const { chooseUsage, track } = await load(null);
+  let commit!: (settings: { usageAnalytics: true }) => void;
+  invoke.mockReturnValueOnce(
+    new Promise((resolve) => {
+      commit = resolve;
+    }),
+  );
+  const enabling = chooseUsage(true, "settings");
+  listeners.get("settings:changed")!({ usageAnalytics: true });
+  listeners.get("settings:changed")!({ usageAnalytics: false });
+  commit({ usageAnalytics: true });
+  await enabling;
+  track("search");
+  expect(send).not.toHaveBeenCalled();
 });

@@ -1,3 +1,4 @@
+import { listen } from "@otter/client/bridge";
 /**
  * Connections (docs/connections.md) in the renderer: what each sign-in provides and needs
  * permission for, and the one way to allow it: signing in again for that address, which
@@ -21,15 +22,12 @@ export function useConnections() {
   const qc = useQueryClient();
   useEffect(() => {
     const refresh = () => void qc.invalidateQueries({ queryKey: CONNECTIONS });
-    const off = [
-      window.desktopBridge.on("connections:changed", refresh),
-      window.desktopBridge.on("gmail:accounts-changed", refresh),
-    ];
+    const off = [listen("connections:changed", refresh), listen("gmail:accounts-changed", refresh)];
     return () => off.forEach((unsubscribe) => unsubscribe());
   }, [qc]);
   return useQuery({
     queryKey: CONNECTIONS,
-    queryFn: () => ipc<ConnectionSummary[]>("connections:list", {}),
+    queryFn: () => ipc("connections:list"),
     staleTime: 5 * 60_000,
   });
 }

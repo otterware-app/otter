@@ -105,9 +105,9 @@ export function webMicrosoftAuth(deps: {
       if (bytes) tokens = new Map(Object.entries(JSON.parse(new TextDecoder().decode(bytes))));
     },
 
-    async addAccount(loginHint, services) {
+    async addAccount(loginHint, services, origin) {
       const result = await page
-        .request("outlookSignIn", { loginHint, services })
+        .request("outlookSignIn", { loginHint, services }, origin)
         .catch((err: unknown) => {
           throw err instanceof Error && err.message === SIGN_IN_CANCELLED
             ? new SignInCancelledError()

@@ -1,6 +1,8 @@
+import * as Effect from "effect/Effect";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, utf8Encode } from "@otter/core/extension-kit";
+import { setPlatform } from "@otter/core/testing";
+import { utf8Encode } from "@otter/core/extension-kit";
 import { installFakeDrive } from "@otter/core/fake";
 
 import * as drive from "./drive.ts";
@@ -84,11 +86,13 @@ describe("the made-up Otter Drive", () => {
   });
 
   it("saves an edit as a new version, and makes an earlier one current", async () => {
-    const edited = await drive.saveEdit(
-      "doc-launch-checklist",
-      "folder-launch",
-      { text: "# Launch checklist\n\n- [x] Everything\n" },
-      { version: 2, count: 2 },
+    const edited = await Effect.runPromise(
+      drive.saveEdit(
+        "doc-launch-checklist",
+        "folder-launch",
+        { text: "# Launch checklist\n\n- [x] Everything\n" },
+        { version: 2, count: 2 },
+      ),
     );
     expect(edited.current).toMatchObject({ number: 3, label: "Edited in Otter" });
     expect(await textOf("doc-launch-checklist")).toContain("Everything");
@@ -97,11 +101,13 @@ describe("the made-up Otter Drive", () => {
   });
 
   it("uploads, renames, moves, archives and deletes", async () => {
-    const made = await drive.uploadBytes("drive-robin", {
-      name: "notes.txt",
-      type: "text/plain",
-      base64: btoa("Hello"),
-    });
+    const made = await Effect.runPromise(
+      drive.uploadBytes("drive-robin", {
+        name: "notes.txt",
+        type: "text/plain",
+        base64: btoa("Hello"),
+      }),
+    );
     expect(made).toMatchObject({ title: "notes", versionCount: 1 });
     expect(await textOf(made.id)).toBe("Hello");
     await drive.rename(made.id, "drive-robin", "Call notes");

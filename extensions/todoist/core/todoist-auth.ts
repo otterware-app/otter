@@ -1,12 +1,109 @@
-/** Public-client OAuth: PKCE verifier and all credentials stay in the backend. */
+import {
+  attempt,
+  backendCache,
+  broadcast,
+  interactionsFor,
+  platform,
+  type Platform,
+} from "@otter/core/extension-kit";
+import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 
-import { platform } from "@otter/core/extension-kit";
 const AUTH = "todoist-oauth";
 const TOKEN = "todoist-token";
 type Session = { clientId: string; accessToken: string; refreshToken?: string; expiresAt: number };
-let refreshing: Promise<string> | undefined;
-let signingIn = false;
-let generation = 0;
+
+type Connection = { refreshing?: Promise<string>; signingIn?: boolean };
+const backend = backendCache(() => ({
+  connection: {} as Connection,
+  secrets: platform().secrets,
+  lock: Semaphore.makeUnsafe(1),
+}));
+
+export const connection = () => backend().connection;
+
+export function assertConnection(owner: Connection) {
+  if (owner !== connection()) throw new Error("Todoist connection changed. Please try again.");
+}
+
+function withSecrets<T>(
+  owner: Connection | undefined,
+  run: (secrets: Platform["secrets"]) => Promise<T>,
+) {
+  const host = backend();
+  return Effect.runPromise(
+    Semaphore.withPermit(
+      host.lock,
+      attempt(async () => {
+        if (owner) assertConnection(owner);
+        if (host !== backend()) throw new Error("Todoist connection changed. Please try again.");
+        const result = await run(host.secrets);
+        if (host !== backend()) throw new Error("Todoist connection changed. Please try again.");
+        return result;
+      }),
+    ),
+  );
+}
+
+function readCredential(owner: Connection) {
+  return withSecrets(owner, async (secrets) => {
+    const saved = await secrets.get(AUTH);
+    return saved ? (JSON.parse(saved) as Session) : secrets.get(TOKEN);
+  });
+}
+
+export async function todoistStatus() {
+  const owner = connection();
+  const saved = await readCredential(owner);
+  assertConnection(owner);
+  return { connected: Boolean(saved) };
+}
+
+// Disconnect also supersedes a connection already being written. Delayed sign-ins and
+// refreshes must still own the connection they started with to change credentials.
+export function replaceCredential(value: Session | string | null, owner?: Connection) {
+  const host = backend();
+  return withSecrets(owner, async (secrets) => {
+    const replacing = typeof value === "string" ? TOKEN : AUTH;
+    const retiring = replacing === TOKEN ? AUTH : TOKEN;
+    const invalidate = () => {
+      host.connection = {};
+      if (host === backend()) broadcast("todoist:changed");
+    };
+    if (value === null) {
+      try {
+        try {
+          await secrets.delete(TOKEN);
+        } finally {
+          await secrets.delete(AUTH);
+        }
+      } finally {
+        invalidate();
+      }
+      return;
+    }
+    const previous = await secrets.get(replacing);
+    await secrets.set(replacing, typeof value === "string" ? value : JSON.stringify(value));
+    try {
+      await secrets.delete(retiring);
+    } catch (error) {
+      // A failure removing the other sign-in method cannot silently switch the account.
+      try {
+        if (previous === null) await secrets.delete(replacing);
+        else await secrets.set(replacing, previous);
+      } catch (rollback) {
+        invalidate();
+        throw new AggregateError(
+          [error, rollback],
+          "Todoist connection changed. Please try again.",
+          { cause: rollback },
+        );
+      }
+      throw error;
+    }
+    invalidate();
+  });
+}
 
 async function oauth<T>(path: string, body: URLSearchParams | Record<string, unknown>): Promise<T> {
   let response: Response;
@@ -44,73 +141,71 @@ const base64url = (bytes: Uint8Array) =>
 async function exchange(
   clientId: string,
   params: Record<string, string>,
-  currentGeneration: number,
+  owner: Connection,
 ): Promise<string> {
+  assertConnection(owner);
   const result = await oauth<{ access_token: string; refresh_token?: string; expires_in?: number }>(
     "access_token",
     new URLSearchParams({ client_id: clientId, ...params }),
   );
-  if (!result.access_token || (params.grant_type === "refresh_token" && !result.refresh_token)) {
-    // A grace-window retry cannot recover the rotated refresh token: reconnect rather than replaying it.
-    if (generation === currentGeneration && params.grant_type === "refresh_token")
-      await clearTodoistOAuth();
+  assertConnection(owner);
+  const refresh = params.grant_type === "refresh_token";
+  if (!result.access_token || (refresh && !result.refresh_token)) {
+    // A grace-window retry cannot recover a consumed refresh token.
+    if (refresh) await replaceCredential(null, owner);
     throw new Error("Please reconnect Todoist to renew your sign-in.");
   }
-  if (generation !== currentGeneration)
-    throw new Error("Todoist connection changed. Please try again.");
   const session: Session = {
     clientId,
     accessToken: result.access_token,
     refreshToken: result.refresh_token,
     expiresAt: Date.now() + (result.expires_in ?? 3600) * 1000,
   };
-  await platform().secrets.set(AUTH, JSON.stringify(session));
-  await platform().secrets.delete(TOKEN);
+  if (refresh) await withSecrets(owner, (secrets) => secrets.set(AUTH, JSON.stringify(session)));
+  else await replaceCredential(session, owner);
   return result.access_token;
 }
-export async function todoistAccessToken(rejectedToken?: string): Promise<string | null> {
-  const saved = await platform().secrets.get(AUTH);
-  if (!saved) return platform().secrets.get(TOKEN);
-  const session = JSON.parse(saved) as Session;
+
+export async function todoistAccessToken(
+  rejectedToken?: string,
+  owner = connection(),
+): Promise<string | null> {
+  const session = await readCredential(owner);
+  assertConnection(owner);
+  if (!session || typeof session === "string") return rejectedToken ? null : session;
   if (session.accessToken !== rejectedToken && session.expiresAt > Date.now() + 60000)
     return session.accessToken;
   if (!session.refreshToken)
     throw new Error("Your Todoist sign-in expired. Connect again in Settings → Accounts.");
-  refreshing ??= exchange(
+  owner.refreshing ??= exchange(
     session.clientId,
     { grant_type: "refresh_token", refresh_token: session.refreshToken },
-    generation,
+    owner,
   ).finally(() => {
-    refreshing = undefined;
+    delete owner.refreshing;
   });
-  return refreshing;
-}
-export async function hasTodoistOAuth(): Promise<boolean> {
-  return Boolean(await platform().secrets.get(AUTH));
-}
-export async function clearTodoistOAuth(): Promise<void> {
-  generation++;
-  await platform().secrets.delete(AUTH);
+  return owner.refreshing;
 }
 
-export async function signInTodoist(): Promise<void> {
-  if (signingIn) throw new Error("A Todoist sign-in is already in progress.");
-  const authorize = platform().todoistSignIn;
+export async function signInTodoist(origin?: number): Promise<void> {
+  const owner = connection();
+  if (owner.signingIn) throw new Error("A Todoist sign-in is already in progress.");
+  const authorize = interactionsFor(origin).todoistSignIn;
   if (!authorize) throw new Error("Todoist browser sign-in is not available here.");
-  signingIn = true;
-  const currentGeneration = generation;
-  const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
-  const challenge = base64url(
-    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))),
-  );
-  const state = base64url(crypto.getRandomValues(new Uint8Array(32)));
-  let clientId = "",
-    redirectUri = "";
+  owner.signingIn = true;
   try {
+    const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
+    const challenge = base64url(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))),
+    );
+    const state = base64url(crypto.getRandomValues(new Uint8Array(32)));
+    let clientId = "",
+      redirectUri = "";
+    assertConnection(owner);
     const callback = new URL(
       await authorize(async (uri) => {
         redirectUri = uri;
-        const saved = await platform().secrets.get("todoist-client");
+        const saved = await withSecrets(owner, (secrets) => secrets.get("todoist-client"));
         const client = saved
           ? (JSON.parse(saved) as { clientId: string; redirectUri: string })
           : null;
@@ -128,9 +223,8 @@ export async function signInTodoist(): Promise<void> {
           if (!registered.client_id)
             throw new Error("Todoist could not register this device. Try again.");
           clientId = registered.client_id;
-          await platform().secrets.set(
-            "todoist-client",
-            JSON.stringify({ clientId, redirectUri: uri }),
+          await withSecrets(owner, (secrets) =>
+            secrets.set("todoist-client", JSON.stringify({ clientId, redirectUri: uri })),
           );
         }
         return `https://app.todoist.com/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: uri, scope: "data:read_write,data:delete", state, response_type: "code", code_challenge: challenge, code_challenge_method: "S256" })}`;
@@ -152,9 +246,9 @@ export async function signInTodoist(): Promise<void> {
         redirect_uri: redirectUri,
         code_verifier: verifier,
       },
-      currentGeneration,
+      owner,
     );
   } finally {
-    signingIn = false;
+    delete owner.signingIn;
   }
 }

@@ -1,67 +1,41 @@
 import { Markdown } from "@otter/otter-web/extension-kit";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import { PlusIcon } from "lucide-react";
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useMemo, useState, type KeyboardEvent } from "react";
 import { Button, IconButton } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
 
-import type { DrivePreview } from "../shared/api";
-import { parseDelimited } from "../shared/table";
-
-export type Edit = { text: string } | { sheets: { name: string; rows: string[][] }[] };
-
-export function editable(preview: DrivePreview | undefined): Edit | null {
-  if (!preview || "url" in preview || preview.truncated) return null;
-  if (preview.kind === "workbook")
-    return { sheets: preview.sheets.map((s) => ({ name: s.name, rows: s.rows })) };
-  if (preview.kind === "table")
-    return {
-      // Every row: an edit is saved over the whole file.
-      sheets: [
-        {
-          name: "Sheet1",
-          rows: parseDelimited(preview.text, preview.delimiter ?? ",", Number.POSITIVE_INFINITY),
-        },
-      ],
-    };
-  return { text: preview.text };
-}
+import { columnName, editCell, type Edit } from "./document-edit";
+import { ROW_HEIGHT, SheetTabs, useSheetRows } from "./sheet-grid";
 
 export function Editor({
-  initial,
+  value,
   markdown,
   disabled,
   onChange,
 }: {
-  initial: Edit;
+  value: Edit;
   markdown: boolean;
   disabled: boolean;
   onChange: (edit: Edit) => void;
 }) {
-  return "text" in initial ? (
-    <TextEditor
-      initial={initial.text}
-      markdown={markdown}
-      disabled={disabled}
-      onChange={onChange}
-    />
+  return "text" in value ? (
+    <TextEditor text={value.text} markdown={markdown} disabled={disabled} onChange={onChange} />
   ) : (
-    <SheetEditor initial={initial.sheets} disabled={disabled} onChange={onChange} />
+    <SheetEditor sheets={value.sheets} disabled={disabled} onChange={onChange} />
   );
 }
 
 function TextEditor({
-  initial,
+  text,
   markdown,
   disabled,
   onChange,
 }: {
-  initial: string;
+  text: string;
   markdown: boolean;
   disabled: boolean;
   onChange: (edit: Edit) => void;
 }) {
-  const [text, setText] = useState(initial);
   const area = (
     <textarea
       autoFocus
@@ -69,10 +43,7 @@ function TextEditor({
       disabled={disabled}
       spellCheck={markdown}
       aria-label="Document text"
-      onChange={(e) => {
-        setText(e.target.value);
-        onChange({ text: e.target.value });
-      }}
+      onChange={(e) => onChange({ text: e.target.value })}
       className="min-h-0 flex-1 resize-none bg-transparent px-6 py-5 font-mono text-body leading-relaxed text-foreground outline-none"
     />
   );
@@ -92,26 +63,17 @@ function TextEditor({
   );
 }
 
-const ROW = 32;
 const MIN_COLUMNS = 6;
 
-function columnName(i: number): string {
-  let name = "";
-  for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26))
-    name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
-  return name;
-}
-
 function SheetEditor({
-  initial,
+  sheets,
   disabled,
   onChange,
 }: {
-  initial: { name: string; rows: string[][] }[];
+  sheets: { name: string; rows: string[][] }[];
   disabled: boolean;
   onChange: (edit: Edit) => void;
 }) {
-  const [sheets, setSheets] = useState(initial);
   const [open, setOpen] = useState(0);
   const sheet = sheets[open] ?? sheets[0]!;
   const rows = sheet.rows;
@@ -125,37 +87,17 @@ function SheetEditor({
   );
   const update = (next: string[][]) => {
     const all = sheets.map((s, i) => (i === open ? { ...s, rows: next } : s));
-    setSheets(all);
     onChange({ sheets: all });
   };
-  const setCell = (r: number, c: number, value: string) => {
-    const next = rows.slice();
-    while (next.length <= r) next.push([]);
-    const row = next[r]!.slice();
-    while (row.length <= c) row.push("");
-    row[c] = value;
-    next[r] = row;
-    update(next);
-  };
-  const scroller = useRef<HTMLDivElement>(null);
   const count = rows.length + 1;
-  // oxlint-disable-next-line react/incompatible-library -- read in render only, as TanStack documents.
-  const virtualizer = useVirtualizer({
-    count,
-    getScrollElement: () => scroller.current,
-    estimateSize: () => ROW,
-    overscan: 20,
-  });
-  const items = virtualizer.getVirtualItems();
-  const before = items[0]?.start ?? 0;
-  const after = virtualizer.getTotalSize() - (items.at(-1)?.end ?? 0);
+  const { scroller, items, before, after, scrollToIndex } = useSheetRows(count);
   const down = (e: KeyboardEvent<HTMLInputElement>, r: number, c: number) => {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
     e.preventDefault();
     const next = r + (e.shiftKey ? -1 : 1);
     if (next < 0) return;
     if (next >= count - 1) update([...rows, []]);
-    virtualizer.scrollToIndex(next);
+    scrollToIndex(next);
     requestAnimationFrame(() =>
       scroller.current?.querySelector<HTMLInputElement>(`[data-cell="${next}:${c}"]`)?.focus(),
     );
@@ -195,7 +137,7 @@ function SheetEditor({
             {before > 0 ? <tr aria-hidden style={{ height: before }} /> : null}
             {items.map(({ index: r }) =>
               r === count - 1 ? (
-                <tr key="add" style={{ height: ROW }}>
+                <tr key="add" style={{ height: ROW_HEIGHT }}>
                   <td colSpan={width + 2} className="px-2">
                     <Button
                       variant="ghost-muted"
@@ -210,7 +152,7 @@ function SheetEditor({
                   </td>
                 </tr>
               ) : (
-                <tr key={r} style={{ height: ROW }} className={cn(r === 0 && "font-medium")}>
+                <tr key={r} style={{ height: ROW_HEIGHT }} className={cn(r === 0 && "font-medium")}>
                   <td className="px-2 text-right text-xs text-muted-foreground tabular-nums">
                     {r + 1}
                   </td>
@@ -221,7 +163,7 @@ function SheetEditor({
                         value={rows[r]?.[c] ?? ""}
                         disabled={disabled}
                         aria-label={`${columnName(c)}${r + 1}`}
-                        onChange={(e) => setCell(r, c, e.target.value)}
+                        onChange={(e) => update(editCell(rows, r, c, e.target.value))}
                         onKeyDown={(e) => down(e, r, c)}
                         className="h-8 w-full min-w-32 bg-transparent px-2 text-foreground outline-none focus:bg-accent-surface/40 focus:ring-2 focus:ring-focus-ring focus:ring-inset"
                       />
@@ -235,25 +177,7 @@ function SheetEditor({
           </tbody>
         </table>
       </div>
-      {sheets.length > 1 ? (
-        <div className="flex shrink-0 gap-1 overflow-x-auto border-t border-border px-2 py-1.5">
-          {sheets.map((s, i) => (
-            <button
-              key={s.name}
-              type="button"
-              onClick={() => setOpen(i)}
-              className={cn(
-                "shrink-0 rounded-md px-2.5 py-1 text-xs",
-                i === open
-                  ? "bg-accent-surface font-medium text-foreground"
-                  : "text-muted-foreground hover:bg-accent-surface/60 hover:text-foreground",
-              )}
-            >
-              {s.name}
-            </button>
-          ))}
-        </div>
-      ) : null}
+      <SheetTabs sheets={sheets} open={open} onChange={setOpen} />
     </div>
   );
 }

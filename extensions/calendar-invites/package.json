@@ -19,6 +19,7 @@
     "@otter/core": "workspace:*",
     "@otter/ui": "workspace:*",
     "@tanstack/react-query": "^5.87.4",
+    "effect": "catalog:",
     "lucide-react": "^0.542.0",
     "react": "catalog:"
   },
@@ -29,6 +30,7 @@
   },
   "otter": {
     "id": "calendar-invites",
+    "order": 20,
     "name": "Calendar invites",
     "description": "Shows an invitation's event and answers it: Yes, Maybe or No.",
     "category": "mail",

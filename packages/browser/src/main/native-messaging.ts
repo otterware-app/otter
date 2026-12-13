@@ -65,8 +65,11 @@ export async function connectNativeHost(
   extensionId: string,
   onMessage: (message: unknown) => void,
   onDisconnect: (error?: string) => void,
+  signal?: AbortSignal,
 ): Promise<NativePort> {
+  signal?.throwIfAborted();
   const manifest = await findNativeHost(directories, name, extensionId);
+  signal?.throwIfAborted();
   const child = spawn(manifest.path, [`chrome-extension://${extensionId}/`], {
     cwd: path.dirname(manifest.path),
     stdio: ["pipe", "pipe", "pipe"],

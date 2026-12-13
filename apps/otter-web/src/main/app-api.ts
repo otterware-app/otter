@@ -1,28 +1,19 @@
-import { ipc, task } from "@otter/client/bridge";
-
-/** Settings' own panes, before and after the modules'. */
-export const APP_SETTINGS_PANES = [
-  "general",
-  "accounts",
-  "appearance",
-  "keybindings",
-  "modules",
-  "labs",
-] as const;
-export type AppSettingsPane = (typeof APP_SETTINGS_PANES)[number];
-/** One of Settings' own panes, or a module's (`AppModule.settingsPane`: "mail", "drive"…). */
-export type SettingsPane = AppSettingsPane | (string & {});
-export type SettingsTarget = { pane?: SettingsPane; item?: string };
-
-export type MailtoTarget = { to: string; cc: string; subject: string; body: string };
-
-export type MailApp = { id: string; name: string; path: string };
-export type MailAppsResult = { apps: MailApp[]; defaultId: string | null };
+import { ipc } from "@otter/client/bridge";
+import type { SettingsTarget, MailtoTarget, MailAppsResult } from "@otter/contracts/shell";
+export {
+  APP_SETTINGS_PANES,
+  type SettingsTarget,
+  type SettingsPane,
+  type AppSettingsPane,
+  type MailtoTarget,
+  type MailApp,
+  type MailAppsResult,
+} from "@otter/contracts/shell";
 
 /** The app's own calls: its windows, Settings, the default mail app, saving a report. */
 export const appApi = {
   saveSupportReport: (contents: string, filename?: "Otter diagnostics.json") =>
-    task<boolean>("support:saveReport", { contents, filename }),
+    ipc("support:saveReport", { contents, filename }),
 
   openSettings: (target?: SettingsTarget): Promise<void> => ipc("window:openSettings", target),
   closeMainWindow: (): Promise<void> => ipc("window:closeMain"),

@@ -1,0 +1,185 @@
+import { DatabaseSync } from "node:sqlite";
+import * as Effect from "effect/Effect";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+
+import { gate } from "./gate.ts";
+import { attempt } from "../runtime/effects.ts";
+import { setPlatform, type Platform } from "../runtime/platform.ts";
+import { settleLabelWrite } from "../mail/operations/label-writes.ts";
+import { closeMailbox, closeMailboxes } from "../mail/session.ts";
+import { changes } from "../mail/operations/changes.ts";
+import {
+  getMessageLabelIds,
+  upsertMessages,
+  applyLabelChanges,
+  removeAccountData,
+} from "../mail/storage/mail-store.ts";
+import {
+  forgetPendingLabels,
+  hasPendingLabelWrites,
+} from "../mail/storage/pending-label-writes.ts";
+
+const provider = vi.hoisted(() => ({ trashMessage: vi.fn(), getSummaries: vi.fn() }));
+vi.mock("../mail/providers/index.ts", () => ({
+  capabilitiesOf: () => ({}),
+  providerFor: () => provider,
+}));
+vi.mock("../mail/sync/notifier.ts", () => ({ updateDockBadge: vi.fn() }));
+vi.mock("../mail/accounts/account-store.ts", () => ({ providerKindOf: () => "gmail" }));
+vi.mock("../runtime/logger.ts", () => ({ logger: { failure: vi.fn() } }));
+
+let db: DatabaseSync;
+beforeEach(() => {
+  db = new DatabaseSync(":memory:");
+  setPlatform({ database: () => db } as unknown as Platform);
+  upsertMessages(
+    "me",
+    ["a", "b"].map((id) => ({
+      id,
+      threadId: "same",
+      fromName: "",
+      fromEmail: "them@example.com",
+      to: "me@example.com",
+      subject: id,
+      date: 1,
+      snippet: "",
+      labelIds: ["UNREAD", "INBOX"],
+      unread: true,
+      starred: false,
+      hasAttachments: false,
+    })),
+  );
+});
+afterEach(async () => {
+  await closeMailboxes();
+  forgetPendingLabels();
+  db.close();
+});
+
+it("keeps a successful copy, reverts a refusal and waits for both before the next change", async () => {
+  const copied = gate(),
+    release = gate();
+  const first = Effect.runPromise(
+    settleLabelWrite("gmail:modifyMessage", "me", ["a", "b"], [], ["UNREAD"], (id) =>
+      id === "a"
+        ? Effect.fail(new Error("refused"))
+        : attempt(async () => {
+            copied.resolve();
+            await release.promise;
+          }),
+    ),
+  ).catch((error) => error);
+  await copied.promise;
+  const next = vi.fn();
+  const second = Effect.runPromise(
+    settleLabelWrite("gmail:modifyMessage", "me", ["a"], ["STARRED"], [], Effect.sync(next)),
+  );
+  await Effect.runPromise(Effect.yieldNow);
+  expect(next).not.toHaveBeenCalled();
+  release.resolve();
+  expect(await first).toEqual(new Error("refused"));
+  await second;
+  expect(getMessageLabelIds("me", "a")).toContain("UNREAD");
+  expect(getMessageLabelIds("me", "a")).toContain("STARRED");
+  expect(getMessageLabelIds("me", "b")).not.toContain("UNREAD");
+});
+it("takes the second snapshot after rolling back a failed earlier edit", async () => {
+  const started = gate(),
+    release = gate();
+  const edit = (write: Effect.Effect<void, Error>) =>
+    Effect.runPromise(settleLabelWrite("gmail:modifyMessage", "me", ["a"], [], ["UNREAD"], write));
+  const first = edit(
+    attempt(async () => {
+      started.resolve();
+      await release.promise;
+      throw new Error("offline");
+    }),
+  );
+  await started.promise;
+  const second = edit(Effect.void);
+  release.resolve();
+  await expect(first).rejects.toThrow("offline");
+  await second;
+  expect(getMessageLabelIds("me", "a")).not.toContain("UNREAD");
+});
+it("doesn't roll back a confirmed trash if the refresh went offline", async () => {
+  provider.trashMessage.mockResolvedValueOnce(undefined);
+  provider.getSummaries.mockRejectedValueOnce(new Error("offline"));
+  await expect(
+    Effect.runPromise(changes.trashMessage({ accountId: "me", messageId: "a" })),
+  ).resolves.toMatchObject({ ok: true });
+  expect(getMessageLabelIds("me", "a")).toContain("TRASH");
+  expect(hasPendingLabelWrites("me")).toBe(true);
+  removeAccountData("me");
+  expect(hasPendingLabelWrites("me")).toBe(false);
+});
+it("rolls back every message if SQLite cannot apply the entire change", () => {
+  db.exec(
+    "CREATE TRIGGER refusal BEFORE UPDATE ON messages WHEN new.id='b' BEGIN SELECT RAISE(ABORT,'disk full'); END;",
+  );
+  expect(() =>
+    applyLabelChanges(
+      "me",
+      ["a", "b"].map((id) => ({ id, add: ["STARRED"], remove: [] })),
+    ),
+  ).toThrow("disk full");
+  for (const id of ["a", "b"]) expect(getMessageLabelIds("me", id)).not.toContain("STARRED");
+});
+
+it("discards old rollbacks and queued writes after the same address reconnects", async () => {
+  const started = gate(),
+    release = gate();
+  const edit = (operation: Effect.Effect<unknown, Error>) =>
+    Effect.runPromiseExit(
+      settleLabelWrite("gmail:modifyMessage", "me", ["a"], [], ["UNREAD"], operation),
+    );
+  const first = edit(
+    attempt(async () => {
+      started.resolve();
+      await release.promise;
+      throw new Error("Old account refused");
+    }),
+  );
+  await started.promise;
+  const queued = vi.fn();
+  const second = edit(Effect.sync(queued));
+  await closeMailbox("me");
+  removeAccountData("me");
+  upsertMessages("me", [
+    {
+      id: "a",
+      threadId: "other",
+      labelIds: ["INBOX"],
+      unread: false,
+      starred: false,
+      hasAttachments: false,
+      date: 2,
+      subject: "New",
+      snippet: "",
+      fromName: "",
+      fromEmail: "",
+      to: "",
+    },
+  ]);
+  release.resolve();
+  await Promise.all([first, second]);
+  expect(queued).not.toHaveBeenCalled();
+  expect(getMessageLabelIds("me", "a")).toEqual(["INBOX"]);
+  expect(hasPendingLabelWrites("me")).toBe(false);
+});
+
+it("doesn't refresh metadata from a replacement mailbox after trashing", async () => {
+  const started = gate(),
+    release = gate();
+  provider.trashMessage.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+  });
+  provider.getSummaries.mockClear();
+  const trash = Effect.runPromiseExit(changes.trashMessage({ accountId: "me", messageId: "a" }));
+  await started.promise;
+  await closeMailbox("me");
+  release.resolve();
+  await trash;
+  expect(provider.getSummaries).not.toHaveBeenCalled();
+});

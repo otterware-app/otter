@@ -33,7 +33,7 @@ pnpm --filter @otter/website typecheck
   `scripts/layout.ts`, and names what it is about with `<body data-app="mail">` (`otter` for
   Otter's own pages), which marks it in the nav and points "Sign in" at Otter.
 - `scripts/changelog.ts` builds `/mail/changelog/` directly from `../../changelog` (markdown notes
-  and `images/`) and the current released version in `../desktop/package.json`, using
+  and `images/`) and the current released version in `../otter-desktop/package.json`, using
   `@otter/shared/changelog`.
 - `scripts/build.ts` assembles `dist/` (wrangler runs it before deploying); `scripts/dev.ts`
   serves the site for development.

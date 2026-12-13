@@ -1,6 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs/promises";
-import * as http from "node:http";
 import * as path from "node:path";
 
 import {
@@ -23,16 +21,14 @@ import {
   type MicrosoftSignIn,
 } from "@otter/core";
 
-import { signInPage } from "@otter/shared/sign-in-page";
-
 import { appInfo } from "../backend-protocol.ts";
 import { requestMain } from "../main-link.ts";
+import { loopbackSignIn } from "./loopback-sign-in.ts";
 
 declare const __MICROSOFT_CLIENT_ID__: string;
 
 const AUTHORIZE_URL = `${MICROSOFT_AUTHORITY}/authorize`;
 const TOKEN_URL = `${MICROSOFT_AUTHORITY}/token`;
-const AUTHORIZE_TIMEOUT_MS = 5 * 60_000;
 
 function clientId(): string {
   return process.env.OTTER_MICROSOFT_CLIENT_ID?.trim() || __MICROSOFT_CLIENT_ID__;
@@ -115,8 +111,6 @@ async function saveStore(): Promise<void> {
   await storeWrite;
 }
 
-const base64url = (buffer: Buffer) => buffer.toString("base64url");
-
 class SignInExpiredError extends Error {}
 
 type TokenResponse = {
@@ -166,119 +160,20 @@ function toStored(
   };
 }
 
-let pendingSignIn: { cancel: () => void; done: Promise<unknown> } | null = null;
-
-function cancelSignIn(): void {
-  pendingSignIn?.cancel();
-}
-
-async function authorizeInBrowser(
-  loginHint: string | undefined,
-  scope: string,
-): Promise<{
-  code: string;
-  redirectUri: string;
-  verifier: string;
-}> {
-  if (pendingSignIn) {
-    pendingSignIn.cancel();
-    await pendingSignIn.done;
-  }
-  const id = requireClientId();
-  const verifier = base64url(randomBytes(32));
-  const challenge = base64url(createHash("sha256").update(verifier).digest());
-  const state = base64url(randomBytes(16));
-
-  const server = http.createServer();
-  const port = await new Promise<number>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (typeof address === "object" && address) resolve(address.port);
-      else reject(new Error("Couldn't listen for the Microsoft sign-in."));
-    });
-  });
-  // Microsoft only matches http://localhost (any port) for desktop clients, not 127.0.0.1.
-  const redirectUri = `http://localhost:${port}`;
-
-  let cancel = () => {};
-  const waitForCode = new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(
-      () =>
-        reject(
-          new SignInTimedOutError("Microsoft sign-in timed out. Try adding the mailbox again."),
-        ),
-      AUTHORIZE_TIMEOUT_MS,
-    );
-    cancel = () => {
-      clearTimeout(timer);
-      reject(new SignInCancelledError());
-    };
-    server.on("request", (req, res) => {
-      const url = new URL(req.url ?? "/", redirectUri);
-      const error = url.searchParams.get("error");
-      const receivedCode = url.searchParams.get("code");
-      if (!error && !receivedCode) {
-        res.writeHead(404).end();
-        return;
-      }
-      const finish = (status: number, title: string, detail: string) => {
-        res.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
-        res.end(signInPage({ title, detail, ok: status === 200 }));
-        clearTimeout(timer);
-      };
-      if (url.searchParams.get("state") !== state) {
-        finish(400, "This sign-in link is stale", "Return to Otter and try again.");
-        reject(new Error("Microsoft sign-in returned an unexpected state."));
-      } else if (error) {
-        finish(400, "Sign-in cancelled", "You can close this tab.");
-        if (error === "access_denied") reject(new SignInCancelledError());
-        else {
-          const detail = url.searchParams.get("error_description") || error;
-          reject(new Error(`Microsoft sign-in failed: ${detail}`));
-        }
-      } else {
-        finish(200, "Signed in", "You can close this tab and return to Otter.");
-        resolve(receivedCode!);
-      }
-    });
-
-    const authorizeUrl = new URL(AUTHORIZE_URL);
-    authorizeUrl.search = new URLSearchParams({
-      client_id: id,
-      redirect_uri: redirectUri,
-      response_type: "code",
-      response_mode: "query",
-      scope,
-      state,
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-      prompt: "select_account",
-      ...(loginHint ? { login_hint: loginHint } : {}),
-    }).toString();
-    requestMain("openExternal", { url: authorizeUrl.toString() }).catch((err: unknown) => {
-      clearTimeout(timer);
-      reject(err instanceof Error ? err : new Error(String(err)));
-    });
-  });
-  const attempt = { cancel, done: waitForCode.catch(() => {}) };
-  pendingSignIn = attempt;
-
-  try {
-    const code = await waitForCode;
-    return { code, redirectUri, verifier };
-  } finally {
-    if (pendingSignIn === attempt) pendingSignIn = null;
-    server.close();
-  }
-}
+const { authorize, cancelSignIn } = loopbackSignIn("Microsoft", AUTHORIZE_URL);
 
 async function addAccount(loginHint?: string, services?: ResourceKind[]): Promise<MicrosoftSignIn> {
   const scope = outlookScopes(services).join(" ");
   let tokens: StoredTokens;
   let granted: ResourceKind[] | undefined;
   try {
-    const { code, redirectUri, verifier } = await authorizeInBrowser(loginHint, scope);
+    const { code, redirectUri, verifier } = await authorize(async () => ({
+      client_id: requireClientId(),
+      response_mode: "query",
+      scope,
+      prompt: "select_account",
+      ...(loginHint ? { login_hint: loginHint } : {}),
+    }));
     const response = await tokenRequest(
       {
         grant_type: "authorization_code",

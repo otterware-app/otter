@@ -1,183 +1,36 @@
-import { type WorkspaceMainProps, type WorkspaceProps } from "@otter/otter-web/extension-kit";
-import { toast } from "@otter/ui/components/toast";
-import { SidebarAction, SidebarBody, SidebarSwitcher } from "@otter/ui/components/sidebar";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import {
-  ArchiveIcon,
-  ArrowUpDownIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronLeftIcon,
-  ClockIcon,
-  FileImageIcon,
-  FileSpreadsheetIcon,
-  FileTextIcon,
-  FileTypeIcon,
-  FileVideoCameraIcon,
-  FolderIcon,
-  FolderPlusIcon,
-  GlobeIcon,
-  MoreHorizontalIcon,
-  PackageIcon,
-  SearchIcon,
-  UploadIcon,
-  UsersIcon,
-  XIcon,
-} from "lucide-react";
-import {
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ComponentType,
-  type DragEvent,
-  type ReactElement,
-  type ReactNode,
-} from "react";
-import { Button, IconButton } from "@otter/ui/components/button";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuTrigger,
-} from "@otter/ui/components/context-menu";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@otter/ui/components/dropdown-menu";
+import type { WorkspaceMainProps, WorkspaceProps } from "@otter/otter-web/extension-kit";
+import { Button } from "@otter/ui/components/button";
 import { Input } from "@otter/ui/components/input";
-import { HintTooltip } from "@otter/ui/components/tooltip";
-import { cn } from "@otter/ui/lib/utils";
+import { SidebarAction, SidebarBody, SidebarSwitcher } from "@otter/ui/components/sidebar";
+import { useNavigate } from "@tanstack/react-router";
+import { ChevronLeftIcon, FolderPlusIcon, SearchIcon, UploadIcon, XIcon } from "lucide-react";
+import { useRef, useState } from "react";
 
-import {
-  ActionItems,
-  openDialog,
-  useDocumentActions,
-  useFolderActions,
-  type Action,
-} from "./actions";
-import { SHARED, driveApi, driveLabel, type DriveArtifact, type DriveFolder } from "../shared/api";
-import {
-  KINDS,
-  NO_FILTERS,
-  SORTS,
-  kindOf,
-  previewQuery,
-  when,
-  type Filters,
-  type Kind,
-  type Sort,
-} from "../shared/documents";
-import { errorText, useDriveStatus, usePlace, type Place } from "../shared/hooks";
-import { DocumentView, Empty, TitleBar } from "./document";
+import { SHARED, driveLabel } from "../shared/api";
+import { useDriveStatus, usePlace } from "../shared/hooks";
+import { openDialog } from "./actions";
+import { DocumentView } from "./document";
+import { DocumentList } from "./document-list";
 import { DriveMark, SharedMark } from "./drive-mark";
 import { OtterDriveIcon } from "./icon";
-import { chipVariants } from "@otter/ui/components/chip";
+import { ListFilters, setFilters, useFilters } from "./list-filters";
+import { Overview } from "./overview";
+import { useUpload } from "./use-upload";
+import { TitleBar } from "./workspace-ui";
 
 export const MINE = "mine";
-
-const KIND_ICONS: Record<Kind, ComponentType<{ className?: string }>> = {
-  documents: FileTextIcon,
-  spreadsheets: FileSpreadsheetIcon,
-  pages: GlobeIcon,
-  pdfs: FileTypeIcon,
-  images: FileImageIcon,
-  videos: FileVideoCameraIcon,
-  other: PackageIcon,
-};
-
-let filters: Filters = NO_FILTERS;
-const listeners = new Set<() => void>();
-
-function setFilters(patch: Partial<Filters>) {
-  filters = { ...filters, ...patch };
-  for (const listener of listeners) listener();
-}
-
-function useFilters(): Filters {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    () => filters,
-  );
-}
-
-function readBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.addEventListener("load", () =>
-      resolve(String(reader.result).replace(/^data:[^,]*,/, "")),
-    );
-    reader.addEventListener("error", () => reject(new Error(`Couldn't read ${file.name}.`)));
-    reader.readAsDataURL(file);
-  });
-}
-
-function useUpload(folderId: string | undefined, go: WorkspaceProps["go"]) {
-  const qc = useQueryClient();
-  const [busy, setBusy] = useState(false);
-  const finish = async (run: (folderId: string) => Promise<DriveArtifact[]>) => {
-    if (!folderId) return;
-    setBusy(true);
-    try {
-      const done = await run(folderId);
-      if (!done.length) return;
-      await qc.invalidateQueries({ queryKey: ["otter-drive", "artifacts"] });
-      toast.success(
-        done.length === 1 ? `Uploaded “${done[0]!.title}”` : `Uploaded ${done.length} documents`,
-      );
-      if (done.length === 1) go({ item: done[0]!.id });
-    } catch (error) {
-      toast.error(errorText(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return {
-    busy,
-    pick: () => void finish(driveApi.uploadPicked),
-    files: (files: File[]) =>
-      void finish(async (id) => {
-        const done: DriveArtifact[] = [];
-        for (const file of files) {
-          if (file.size > 100 * 1024 * 1024) throw new Error(`${file.name} is over 100 MB.`);
-          done.push(
-            await driveApi.uploadBytes(id, {
-              name: file.name,
-              type: file.type,
-              base64: await readBase64(file),
-            }),
-          );
-        }
-        return done;
-      }),
-  };
-}
-
-const chip = (on: boolean) =>
-  cn(
-    chipVariants({ size: "sm" }),
-    "cursor-pointer gap-1 text-xs font-medium",
-    on
-      ? "border-transparent bg-sidebar-row-selected text-sidebar-foreground"
-      : "border-sidebar-border text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-  );
 
 export function DriveSidebar({ location, item, go }: WorkspaceProps) {
   const status = useDriveStatus();
   const connected = status.data?.connected === true;
-  const place = usePlace(location, useFilters());
-  const f = useFilters();
+  const filters = useFilters();
+  const place = usePlace(location, filters);
   const upload = useUpload(place.folder?.id, go);
-  const [searching, setSearching] = useState(f.query !== "");
+  const [searching, setSearching] = useState(filters.query !== "");
   const searchRef = useRef<HTMLInputElement>(null);
   const sharedOn = !(status.data?.hidden ?? []).includes(SHARED);
-  const inFolder = place.folder !== null && place.drive?.id !== place.folder.id;
+  const { folder } = place;
+  const parentId = folder && place.drive?.id !== folder.id ? folder.parentId : null;
   const closeSearch = () => {
     setFilters({ query: "" });
     setSearching(false);
@@ -203,14 +56,14 @@ export function DriveSidebar({ location, item, go }: WorkspaceProps) {
             onClick={upload.pick}
           />
         ) : null}
-        {place.writable && place.folder ? (
+        {place.writable && folder ? (
           <SidebarAction
             icon={<FolderPlusIcon />}
             label="New folder"
             onClick={() =>
               openDialog({
                 type: "newFolder",
-                parent: place.folder!,
+                parent: folder,
                 onCreated: (id) => go({ location: id }),
               })
             }
@@ -235,7 +88,7 @@ export function DriveSidebar({ location, item, go }: WorkspaceProps) {
             <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-sidebar-muted-foreground" />
             <Input
               ref={searchRef}
-              value={f.query}
+              value={filters.query}
               placeholder="Search documents"
               aria-label="Search documents"
               className="h-7 pr-7 pl-8 text-body"
@@ -256,288 +109,40 @@ export function DriveSidebar({ location, item, go }: WorkspaceProps) {
             </button>
           </div>
         ) : null}
-        <div className="no-drag scroll-fade-x -mx-(--sidebar-content-inset) flex gap-1.5 overflow-x-auto px-(--sidebar-content-inset) [scrollbar-width:none]">
-          <DropdownMenu>
-            <DropdownMenuTrigger className={chip(f.kind !== null)}>
-              {f.kind ? KINDS[f.kind].label : "Type"}
-              <ChevronDownIcon />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="min-w-44">
-              <DropdownMenuItem
-                icon={<Tick on={f.kind === null} />}
-                onClick={() => setFilters({ kind: null })}
-              >
-                Any type
-              </DropdownMenuItem>
-              {(Object.keys(KINDS) as Kind[]).map((k) => {
-                const { label } = KINDS[k];
-                const Icon = KIND_ICONS[k];
-                return (
-                  <DropdownMenuItem
-                    key={k}
-                    icon={
-                      <>
-                        <Tick on={f.kind === k} />
-                        <Icon className="size-4 text-muted-foreground" />
-                      </>
-                    }
-                    onClick={() => setFilters({ kind: k })}
-                  >
-                    {label}
-                  </DropdownMenuItem>
-                );
-              })}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <button
-            type="button"
-            aria-pressed={f.recent}
-            className={chip(f.recent)}
-            onClick={() => setFilters({ recent: !f.recent })}
-          >
-            <ClockIcon />
-            Updated this week
-          </button>
-          {place.sharedWithMe ? null : (
-            <button
-              type="button"
-              aria-pressed={f.archived}
-              className={chip(f.archived)}
-              onClick={() => setFilters({ archived: !f.archived })}
-            >
-              <ArchiveIcon />
-              Archived
-            </button>
-          )}
-        </div>
+        <ListFilters filters={filters} sharedWithMe={place.sharedWithMe} />
       </div>
       <SidebarBody>
-        {inFolder && place.folder?.parentId ? (
+        {parentId && folder ? (
           <button
             type="button"
-            onClick={() => go({ location: place.folder!.parentId! })}
+            onClick={() => go({ location: parentId })}
             className="mb-1 flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-body text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
           >
             <ChevronLeftIcon className="size-4 shrink-0" />
-            <span className="truncate">{place.folder.name}</span>
+            <span className="truncate">{folder.name}</span>
           </button>
         ) : null}
-        <DocumentList place={place} item={item} go={go} />
+        <DocumentList place={place} filters={filters} item={item} go={go} />
       </SidebarBody>
     </div>
   );
 }
 
-function Tick({ on }: { on: boolean }) {
-  return <span className="flex w-4">{on ? <CheckIcon className="size-4" /> : null}</span>;
-}
-
-function DocumentList({
-  place,
-  item,
-  go,
-}: {
-  place: Place;
-  item: string | null;
-  go: WorkspaceProps["go"];
-}) {
-  const f = useFilters();
-  if (place.error)
-    return (
-      <p className="px-2 py-4 text-body text-sidebar-muted-foreground">{errorText(place.error)}</p>
-    );
-  if (place.loading)
-    return (
-      <div className="flex flex-col">
-        {["a", "b", "c", "d", "e", "f"].map((k) => (
-          <div key={k} className="flex items-center gap-2.5 px-2 py-1.5">
-            <div className="size-8 animate-pulse rounded-md bg-sidebar-row-hover" />
-            <div className="flex flex-1 flex-col gap-1.5">
-              <div className="h-3 w-3/4 animate-pulse rounded bg-sidebar-row-hover" />
-              <div className="h-2.5 w-1/2 animate-pulse rounded bg-sidebar-row-hover" />
-            </div>
-          </div>
-        ))}
-      </div>
-    );
-  if (place.subfolders.length === 0 && place.documents.length === 0)
-    return (
-      <p className="px-2 py-4 text-body text-sidebar-muted-foreground">
-        {f.query || f.kind || f.recent
-          ? "No documents match."
-          : f.archived
-            ? "Nothing archived."
-            : place.sharedWithMe
-              ? "Nothing's been shared with you yet."
-              : "No documents yet."}
-      </p>
-    );
-  return (
-    <div className="flex flex-col">
-      {place.subfolders.map((folder) => (
-        <FolderRow key={folder.id} folder={folder} onOpen={() => go({ location: folder.id })} />
-      ))}
-      {place.documents.map((a) => (
-        <DocumentRow
-          key={a.id}
-          artifact={a}
-          folderId={place.folder?.id}
-          selected={a.id === item}
-          onOpen={() => go({ item: a.id })}
-          onGone={() => a.id === item && go({})}
-        />
-      ))}
-    </div>
-  );
-}
-
-function WithMenu({ actions, children }: { actions: Action[]; children: ReactElement }) {
-  return (
-    <ContextMenu>
-      <ContextMenuTrigger render={children} />
-      <ContextMenuContent className="min-w-56">
-        <ActionItems actions={actions} menu="context" />
-      </ContextMenuContent>
-    </ContextMenu>
-  );
-}
-
-function FolderRow({ folder, onOpen }: { folder: DriveFolder; onOpen: () => void }) {
-  const actions = useFolderActions(folder, { onOpen });
-  return (
-    <WithMenu actions={actions}>
-      <button
-        type="button"
-        onClick={onOpen}
-        className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-sidebar-row-hover"
-      >
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-sidebar-border">
-          <FolderIcon className="size-4 text-sidebar-muted-foreground" />
-        </span>
-        <span className="min-w-0 flex-1 truncate text-body font-medium text-sidebar-foreground">
-          {folder.name}
-        </span>
-        {folder.shared ? (
-          <UsersIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
-        ) : null}
-      </button>
-    </WithMenu>
-  );
-}
-
-function DocumentRow({
-  artifact,
-  folderId,
-  selected,
-  onOpen,
-  onGone,
-}: {
-  artifact: DriveArtifact;
-  folderId: string | undefined;
-  selected: boolean;
-  onOpen: () => void;
-  onGone: () => void;
-}) {
-  const kind = KINDS[kindOf(artifact)];
-  const KindIcon = KIND_ICONS[kindOf(artifact)];
-  const thumb = useThumbnail(artifact);
-  const warm = useWarm(artifact);
-  const actions = useDocumentActions(artifact, { folderId, onGone });
-  const subtitle = artifact.description || artifact.current?.entryPath || "";
-  return (
-    <WithMenu actions={actions}>
-      <button
-        type="button"
-        onClick={onOpen}
-        {...warm}
-        aria-current={selected ? "page" : undefined}
-        className={cn(
-          "flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
-          selected ? "bg-sidebar-row-selected" : "hover:bg-sidebar-row-hover",
-        )}
-      >
-        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-sidebar-border bg-background">
-          {thumb.src ? (
-            <img
-              src={thumb.src}
-              alt=""
-              loading="lazy"
-              onError={thumb.failed}
-              className="size-full object-cover object-top"
-            />
-          ) : (
-            <KindIcon className="size-4 text-sidebar-muted-foreground" />
-          )}
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col leading-snug">
-          <span className="flex items-baseline gap-2">
-            <span className="min-w-0 flex-1 truncate text-body font-medium text-sidebar-foreground">
-              {artifact.title}
-            </span>
-            <span className="shrink-0 text-2xs text-sidebar-muted-foreground tabular-nums">
-              {when(artifact.updatedAt)}
-            </span>
-          </span>
-          {subtitle ? (
-            <span className="truncate text-xs text-sidebar-muted-foreground">{subtitle}</span>
-          ) : null}
-          <span className="flex items-center gap-1 truncate text-2xs text-sidebar-muted-foreground/80">
-            {artifact.shared ? <UsersIcon className="size-3 shrink-0" /> : null}
-            {[
-              kind.one,
-              artifact.shared ? "Shared" : null,
-              artifact.versionCount > 1
-                ? `v${artifact.current?.number ?? artifact.versionCount}`
-                : null,
-              artifact.archived ? "Archived" : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </span>
-        </span>
-      </button>
-    </WithMenu>
-  );
-}
-
-function useWarm({ id, folderId, current }: DriveArtifact) {
-  const qc = useQueryClient();
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  return {
-    onPointerEnter: () => {
-      timer.current = setTimeout(
-        () =>
-          void qc.prefetchQuery(previewQuery(id, folderId || undefined, current?.number ?? null)),
-        120,
-      );
-    },
-    onPointerLeave: () => clearTimeout(timer.current),
-  };
-}
-
-function useThumbnail({ id, folderId, thumbnailUrl: url }: DriveArtifact) {
-  const [direct, setDirect] = useState(true);
-  const fetched = useQuery({
-    queryKey: ["otter-drive", "thumbnail", id],
-    queryFn: () => driveApi.thumbnail(id, folderId || undefined),
-    enabled: url !== null && !direct,
-    retry: false,
-    staleTime: 4 * 60_000,
-  });
-  return {
-    src: !url ? null : direct ? url : (fetched.data ?? null),
-    failed: () => setDirect(false),
-  };
-}
-
 export function DriveMain(props: WorkspaceMainProps) {
   const status = useDriveStatus();
-  const place = usePlace(props.location, useFilters());
+  const filters = useFilters();
+  const place = usePlace(props.location, filters);
   if (status.data && !status.data.connected) return <SignInScreen {...props} />;
   return props.item ? (
     <DocumentView key={props.item} {...props} id={props.item} folderId={place.folder?.id} />
   ) : (
-    <Overview {...props} place={place} />
+    <Overview
+      place={place}
+      filters={filters}
+      go={props.go}
+      titleLeading={props.titleLeading}
+      titleTrailing={props.titleTrailing}
+    />
   );
 }
 
@@ -570,280 +175,5 @@ function SignInScreen({ titleLeading, titleTrailing }: WorkspaceMainProps) {
         </Button>
       </div>
     </div>
-  );
-}
-
-function useDropUpload(enabled: boolean, onFiles: (files: File[]) => void) {
-  const [over, setOver] = useState(false);
-  const depth = useRef(0);
-  const hasFiles = (e: DragEvent) => enabled && e.dataTransfer.types.includes("Files");
-  return {
-    over,
-    handlers: {
-      onDragEnter: (e: DragEvent) => {
-        if (!hasFiles(e)) return;
-        depth.current++;
-        setOver(true);
-      },
-      onDragLeave: (e: DragEvent) => {
-        if (!hasFiles(e)) return;
-        if (--depth.current <= 0) setOver(false);
-      },
-      onDragOver: (e: DragEvent) => {
-        if (hasFiles(e)) e.preventDefault();
-      },
-      onDrop: (e: DragEvent) => {
-        if (!hasFiles(e)) return;
-        e.preventDefault();
-        depth.current = 0;
-        setOver(false);
-        const files = [...e.dataTransfer.files];
-        if (files.length) onFiles(files);
-      },
-    },
-  };
-}
-
-function Overview({
-  go,
-  place,
-  titleLeading,
-  titleTrailing,
-}: WorkspaceMainProps & { place: Place }) {
-  const upload = useUpload(place.folder?.id, go);
-  const drop = useDropUpload(place.writable, upload.files);
-  const f = useFilters();
-  const title = place.sharedWithMe
-    ? "Shared with me"
-    : place.folder
-      ? place.folder.parentId
-        ? place.folder.name
-        : driveLabel(place.folder)
-      : "Drive";
-  const where = place.sharedWithMe ? SHARED : place.folder?.id;
-  const filtered = Boolean(f.query || f.kind || f.recent);
-
-  return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" {...drop.handlers}>
-      <TitleBar leading={titleLeading} trailing={titleTrailing}>
-        {place.sharedWithMe ? (
-          <SharedMark />
-        ) : place.drive ? (
-          <DriveMark folder={place.drive} />
-        ) : null}
-        <Crumbs place={place} title={title} go={go} />
-        {place.folder ? <FolderMenu folder={place.folder} go={go} /> : null}
-        {place.loading ? null : (
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {place.documents.length}
-          </span>
-        )}
-        <span className="min-w-0 flex-1" />
-        <SortMenu />
-        {place.writable ? (
-          <Button
-            size="sm"
-            variant="primary"
-            className="no-drag"
-            disabled={upload.busy}
-            onClick={upload.pick}
-          >
-            <UploadIcon />
-            {upload.busy ? "Uploading…" : "Upload"}
-          </Button>
-        ) : null}
-      </TitleBar>
-      <div key={where} className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-agent-corner">
-        {place.error ? (
-          <Empty title="Couldn't load your documents" detail={errorText(place.error)} />
-        ) : place.loading ? (
-          <Grid>
-            {["a", "b", "c", "d", "e", "f", "g", "h"].map((k) => (
-              <div key={k} className="aspect-[4/3] animate-pulse rounded-xl bg-muted/60" />
-            ))}
-          </Grid>
-        ) : place.documents.length === 0 ? (
-          <Empty
-            title={
-              filtered ? "No documents match" : f.archived ? "Nothing archived" : "No documents yet"
-            }
-            detail={
-              filtered
-                ? "Try another filter."
-                : place.writable
-                  ? "Upload a file, drop one here, or save an attachment from an email."
-                  : "Documents shared with you show up here."
-            }
-          />
-        ) : (
-          <Grid>
-            {place.documents.map((a) => (
-              <DocumentCard
-                key={a.id}
-                artifact={a}
-                folderId={place.folder?.id}
-                onOpen={() => go({ item: a.id })}
-              />
-            ))}
-          </Grid>
-        )}
-      </div>
-      {drop.over ? (
-        <div className="pointer-events-none absolute inset-2 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/70 bg-background/80">
-          <p className="text-sm font-medium text-foreground">Drop to upload to {title}</p>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function Grid({ children }: { children: ReactNode }) {
-  return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] gap-4">{children}</div>
-  );
-}
-
-function DocumentCard({
-  artifact,
-  folderId,
-  onOpen,
-}: {
-  artifact: DriveArtifact;
-  folderId: string | undefined;
-  onOpen: () => void;
-}) {
-  const kind = KINDS[kindOf(artifact)];
-  const KindIcon = KIND_ICONS[kindOf(artifact)];
-  const thumb = useThumbnail(artifact);
-  const warm = useWarm(artifact);
-  const actions = useDocumentActions(artifact, { folderId });
-  return (
-    <WithMenu actions={actions}>
-      <button
-        type="button"
-        onClick={onOpen}
-        {...warm}
-        className="group flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card text-left outline-none transition-shadow hover:shadow-md focus-visible:ring-2 focus-visible:ring-focus-ring"
-      >
-        <div className="relative aspect-[4/3] overflow-hidden border-b border-border bg-muted/50">
-          {thumb.src ? (
-            <img
-              src={thumb.src}
-              alt=""
-              loading="lazy"
-              onError={thumb.failed}
-              className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
-            />
-          ) : (
-            <div className="flex size-full items-center justify-center">
-              <KindIcon className="size-8 text-faint-foreground" />
-            </div>
-          )}
-        </div>
-        <div className="flex min-w-0 flex-col gap-0.5 px-3 py-2.5">
-          <span className="truncate text-body font-medium text-foreground">{artifact.title}</span>
-          <span className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
-            {artifact.shared ? (
-              <UsersIcon className="size-3 shrink-0" />
-            ) : (
-              <KindIcon className="size-3 shrink-0" />
-            )}
-            <span className="truncate">
-              {kind.one}
-              {artifact.versionCount > 1 ? ` · v${artifact.current?.number ?? ""}` : ""} ·{" "}
-              {when(artifact.updatedAt)}
-            </span>
-          </span>
-        </div>
-      </button>
-    </WithMenu>
-  );
-}
-
-function Crumbs({ place, title, go }: { place: Place; title: string; go: WorkspaceProps["go"] }) {
-  if (place.sharedWithMe || place.trail.length < 2)
-    return <h1 className="truncate text-sm font-medium text-foreground">{title}</h1>;
-  const steps =
-    place.trail.length > 3 ? [place.trail[0]!, null, ...place.trail.slice(-2)] : place.trail;
-  return (
-    <nav aria-label="Location" className="no-drag flex min-w-0 items-center gap-0.5 text-sm">
-      {steps.map((f, i) => {
-        const last = i === steps.length - 1;
-        return (
-          <span key={f?.id ?? "more"} className="flex min-w-0 items-center gap-0.5">
-            {i > 0 ? <span className="px-0.5 text-muted-foreground">›</span> : null}
-            {!f ? (
-              <span className="text-muted-foreground">…</span>
-            ) : last ? (
-              <h1 className="truncate font-medium text-foreground">{f.name}</h1>
-            ) : (
-              <button
-                type="button"
-                onClick={() => go({ location: f.id })}
-                className="truncate rounded px-1 text-muted-foreground hover:bg-accent-surface hover:text-foreground"
-              >
-                {f.parentId ? f.name : driveLabel(f)}
-              </button>
-            )}
-          </span>
-        );
-      })}
-    </nav>
-  );
-}
-
-function FolderMenu({ folder, go }: { folder: DriveFolder; go: WorkspaceProps["go"] }) {
-  const actions = useFolderActions(folder);
-  if (!actions.some((a) => !("separator" in a))) return null;
-  const shown = actions.map((a) =>
-    a.id === "new" && "run" in a
-      ? {
-          ...a,
-          run: () =>
-            openDialog({
-              type: "newFolder",
-              parent: folder,
-              onCreated: (id) => go({ location: id }),
-            }),
-        }
-      : a,
-  );
-  return (
-    <DropdownMenu>
-      <HintTooltip label="Folder actions">
-        <DropdownMenuTrigger render={<IconButton label="Folder actions" className="no-drag" />}>
-          <MoreHorizontalIcon />
-        </DropdownMenuTrigger>
-      </HintTooltip>
-      <DropdownMenuContent align="start" className="min-w-52">
-        <ActionItems actions={shown} menu="dropdown" />
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function SortMenu() {
-  const f = useFilters();
-  return (
-    <DropdownMenu>
-      <HintTooltip label="Sort">
-        <DropdownMenuTrigger render={<IconButton label="Sort" className="no-drag" />}>
-          <ArrowUpDownIcon />
-        </DropdownMenuTrigger>
-      </HintTooltip>
-      <DropdownMenuContent align="end" className="min-w-44">
-        <DropdownMenuLabel>Sort by</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        {(Object.keys(SORTS) as Sort[]).map((k) => (
-          <DropdownMenuItem
-            key={k}
-            icon={<Tick on={f.sort === k} />}
-            onClick={() => setFilters({ sort: k })}
-          >
-            {SORTS[k]}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }

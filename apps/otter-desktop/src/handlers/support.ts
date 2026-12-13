@@ -1,8 +1,8 @@
-import { app, ipcMain, shell } from "electron";
+import { handleShell } from "./ipc.ts";
+import { app, shell } from "electron";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { ProvidersState } from "@otter/core";
 import {
   buildSupportPrompt,
   MAX_SUPPORT_BODY,
@@ -36,10 +36,7 @@ export function requestSupportReport(): void {
 }
 
 async function launchAgents() {
-  const [, state] = await Promise.all([
-    ensureShellPath(),
-    invokeBackend("agent:providers") as Promise<ProvidersState>,
-  ]);
+  const [, state] = await Promise.all([ensureShellPath(), invokeBackend("agent:providers")]);
   const agents = await Promise.all(
     (["claude", "codex"] as const).map(async (id) => {
       // The first one added, else the CLI on PATH as it comes.
@@ -64,39 +61,39 @@ async function launchAgents() {
 }
 
 export function registerSupportHandlers(): void {
-  ipcMain.handle("support:terminals", () =>
+  handleShell("support:terminals", () =>
     getSupportTerminals(app.getPath("userData"), hostOS.terminals),
   );
-  ipcMain.handle("support:setTerminal", (_event, params: unknown) =>
+  handleShell("support:setTerminal", (_event, params: unknown) =>
     setSupportTerminal(
       app.getPath("userData"),
       hostOS.terminals,
       (params as { id?: unknown } | undefined)?.id,
     ),
   );
-  ipcMain.handle("support:resumeSession", () => resumeSupportSession(app.getPath("userData")));
-  ipcMain.handle("support:readDraft", (_event, params: unknown) =>
+  handleShell("support:resumeSession", () => resumeSupportSession(app.getPath("userData")));
+  handleShell("support:readDraft", (_event, params: unknown) =>
     readSupportDraft(app.getPath("userData"), (params as { id?: unknown } | undefined)?.id),
   );
-  ipcMain.handle("support:forgetSession", (_event, params: unknown) =>
+  handleShell("support:forgetSession", (_event, params: unknown) =>
     forgetSupportSession(app.getPath("userData"), (params as { id?: unknown } | undefined)?.id),
   );
-  ipcMain.handle("support:showFiles", async (_event, params: unknown) => {
+  handleShell("support:showFiles", async (_event, params: unknown) => {
     const id = (params as { id?: unknown } | undefined)?.id;
     const session = await resumeSupportSession(app.getPath("userData"));
     if (!session || session.id !== id) throw new Error("Invalid support session.");
     shell.showItemInFolder(path.join(supportDirectory(app.getPath("userData"), id), "report.md"));
   });
-  ipcMain.handle("support:takeRequested", async () => {
+  handleShell("support:takeRequested", async () => {
     const requested = reportRequested;
     reportRequested = false;
     return requested;
   });
-  ipcMain.handle("support:agents", async (): Promise<SupportAgent[]> =>
+  handleShell("support:agents", async (): Promise<SupportAgent[]> =>
     (await launchAgents()).map(({ id, label }) => ({ id, label })),
   );
 
-  ipcMain.handle("support:launchAgent", async (_event, params: unknown) => {
+  handleShell("support:launchAgent", async (_event, params: unknown) => {
     const p = params as
       | {
           agent?: unknown;

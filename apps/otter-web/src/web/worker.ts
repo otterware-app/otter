@@ -1,13 +1,7 @@
 /// <reference lib="webworker" />
 
 import { parseDemoMailboxes } from "@otter/contracts/demo";
-import {
-  addDemoAgents,
-  addDemoMailboxes,
-  callHandler,
-  startCore,
-  type Platform,
-} from "@otter/core";
+import { addDemoAgents, addDemoMailboxes, type Core, startCore, type Platform } from "@otter/core";
 import { serializeError, type ReportTags } from "@otter/shared/error-reports";
 
 import { webExtensions } from "./extensions";
@@ -26,14 +20,23 @@ const pending = new Map<
 const resumeListeners = new Set<() => void>();
 
 const page: Page = {
-  request<K extends keyof PageRequests>(kind: K, params: PageRequests[K]["params"]) {
+  request<K extends keyof PageRequests>(
+    kind: K,
+    params: PageRequests[K]["params"],
+    origin?: number,
+  ) {
     const id = nextRequestId++;
-    post({ type: "request", id, kind, params });
     return new Promise<PageRequests[K]["result"]>((resolve, reject) => {
       pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      try {
+        post({ type: "request", id, kind, params, origin });
+      } catch (error) {
+        pending.delete(id);
+        reject(error);
+      }
     });
   },
-  effect: (effect) => post({ type: "effect", ...effect }),
+  effect: (effect, origin) => post({ type: "effect", origin, ...effect }),
   broadcast: (channel, params) => post({ type: "event", channel, params }),
   onResume(listener) {
     resumeListeners.add(listener);
@@ -54,9 +57,17 @@ self.addEventListener("error", (event) =>
 self.addEventListener("unhandledrejection", (event) =>
   page.report("error", "backend", "Unhandled rejection", event.reason),
 );
+self.addEventListener("messageerror", () =>
+  post({ type: "failed", error: "Otter couldn't read a background request." }),
+);
 
-async function invoke(id: number, channel: string, params: unknown): Promise<void> {
-  post({ type: "result", id, ...(await callHandler(channel, params)) });
+async function invoke(core: Core, id: number, channel: string, params: unknown): Promise<void> {
+  try {
+    post({ type: "result", id, ...(await core.call(channel, params, id)) });
+  } catch (error) {
+    // Even a result that cannot be cloned must settle the page's invocation.
+    post({ type: "result", id, error: error instanceof Error ? error.message : String(error) });
+  }
 }
 
 /**
@@ -64,7 +75,7 @@ async function invoke(id: number, channel: string, params: unknown): Promise<voi
  * first mailbox's address) before core asks who's here, and its mailboxes are
  * added before the page asks for any.
  */
-async function startDemo(platform: Platform): Promise<void> {
+async function startDemo(platform: Platform): Promise<Core> {
   const json = await (await fetch("/__dev/demo-mailboxes")).text();
   const email = parseDemoMailboxes(json)[0]?.email;
   const me = await fetch(`${platform.relayUrl}/v1/me`, { credentials: "include" });
@@ -78,27 +89,28 @@ async function startDemo(platform: Platform): Promise<void> {
     });
     if (!response.ok) throw new Error(`The relay couldn't sign in ${email} (${response.status}).`);
   }
-  await startCore(platform, webExtensions);
+  const core = await startCore(platform, webExtensions);
   await addDemoMailboxes(json).catch((err: unknown) => console.error("Demo mailboxes:", err));
   const agents = await (await fetch(new URL("/__dev/demo-agents", self.location.href))).text();
-  void addDemoAgents(agents).catch((err: unknown) => console.error("Demo agents:", err));
+  void addDemoAgents(core, agents).catch((err: unknown) => console.error("Demo agents:", err));
+  return core;
 }
 
 /**
  * `pnpm dev:fake`: the made-up services' agents are scripted, unless the run started local
  * gateways (`--agents`): then the agents are real and connect to them.
  */
-async function startFake(platform: Platform): Promise<void> {
+async function startFake(platform: Platform): Promise<Core> {
   const agents = import.meta.env.DEV
     ? await (await fetch(new URL("/__dev/demo-agents", self.location.href))).text()
     : "{}";
   if (agents === "{}") {
     const { withFakeAgents } = await import("@otter/core/fake");
-    await startCore(platform, withFakeAgents(webExtensions));
-    return;
+    return startCore(platform, withFakeAgents(webExtensions));
   }
-  await startCore(platform, webExtensions);
-  void addDemoAgents(agents).catch((err: unknown) => console.error("Demo agents:", err));
+  const core = await startCore(platform, webExtensions);
+  void addDemoAgents(core, agents).catch((err: unknown) => console.error("Demo agents:", err));
+  return core;
 }
 
 const ready = webPlatform(page).then(
@@ -112,7 +124,10 @@ const ready = webPlatform(page).then(
 self.addEventListener("message", (event: MessageEvent<ToWorker>) => {
   const message = event.data;
   if (message.type === "invoke") {
-    void ready.then(() => invoke(message.id, message.channel, message.params));
+    void ready.then(
+      (core) => invoke(core, message.id, message.channel, message.params),
+      () => {},
+    );
   } else if (message.type === "reply") {
     const request = pending.get(message.id);
     pending.delete(message.id);

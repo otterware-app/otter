@@ -61,7 +61,7 @@ export function followErrorReports(): void {
     Sentry.setContext("install", { reportId: config.reportId });
     gate.set(config.enabled);
   };
-  ipc<ErrorReportsConfig>("errorReports:config")
+  ipc("errorReports:config")
     .then(follow)
     .catch(() => {});
   listen("errorReports:changed", (config) => follow(config as ErrorReportsConfig));

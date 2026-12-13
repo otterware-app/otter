@@ -1,7 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { SearchIcon } from "lucide-react";
-import { mailApi } from "@otter/client/mail/api";
-import type { ContactSuggestion } from "@otter/client/mail/types";
+import { useDebouncedValue, useSuggestContacts } from "@otter/client/mail/hooks";
 import type { Teammate } from "./preferences";
 import { Kbd } from "@otter/ui/components/kbd";
 import { cn } from "@otter/ui/lib/utils";
@@ -19,31 +18,12 @@ export function TeamPicker({
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [found, setFound] = useState<ContactSuggestion[]>([]);
   const [highlight, setHighlight] = useState(0);
-
-  useEffect(() => {
-    const q = query.trim();
-    if (!q) return;
-    let live = true;
-    const timer = setTimeout(() => {
-      mailApi
-        .suggestContacts({ q, limit: 8 })
-        .then((list) => {
-          if (live) setFound(list);
-        })
-        .catch(() => {
-          if (live) setFound([]);
-        });
-    }, 80);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [query]);
-
   const typed = query.trim();
-  const suggested = typed ? found : [];
+  const search = useDebouncedValue(typed, 80);
+  const suggestions = useSuggestContacts(search, !!typed);
+  const suggested =
+    typed && typed === search && !suggestions.isPlaceholderData ? (suggestions.data ?? []) : [];
   const options: Teammate[] = [
     ...suggested.map((c) => ({ email: c.email, name: c.name || c.email })),
     ...(EMAIL.test(typed) && !suggested.some((c) => c.email.toLowerCase() === typed.toLowerCase())
@@ -80,9 +60,10 @@ export function TeamPicker({
               setHighlight(0);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
-                setHighlight((h) => Math.min(h + 1, options.length - 1));
+                setHighlight((h) => Math.max(0, Math.min(h + 1, options.length - 1)));
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
                 setHighlight((h) => Math.max(h - 1, 0));

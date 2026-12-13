@@ -3,7 +3,7 @@ import { useQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { KeyRoundIcon, RotateCwIcon } from "lucide-react";
 
-import { searchableSetting } from "../settings/settings-search";
+import { searchableSetting } from "../settings/settings-catalog";
 import { useMailboxes } from "../mailboxes";
 import { useLatest } from "@otter/client/use-latest";
 import { getAccountDisplayName } from "@otter/client/mail/account-style";

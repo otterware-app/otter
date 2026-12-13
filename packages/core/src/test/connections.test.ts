@@ -1,0 +1,117 @@
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { MailAccount } from "@otter/contracts/mail-model";
+
+const mocks = vi.hoisted(() => ({
+  accounts: [] as MailAccount[],
+  listCalendars: vi.fn(),
+  broadcast: vi.fn(),
+}));
+
+vi.mock("../mail/accounts/account-store.ts", () => ({
+  listAccounts: async () => mocks.accounts,
+  grantsService: (a: MailAccount, service: string) =>
+    !a.services || (a.services as string[]).includes(service),
+}));
+vi.mock("../runtime/events.ts", () => ({ broadcast: mocks.broadcast }));
+vi.mock("../runtime/logger.ts", () => ({ logger: { info: () => {} } }));
+vi.mock("../mail/providers/index.ts", () => ({
+  isSignedIn: () => true,
+  capabilitiesOf: (a: MailAccount) => ({
+    calendar: a.provider !== "imap" && (!a.services || a.services.includes("calendar")),
+  }),
+  providerCapabilitiesOf: (a: MailAccount) => ({ calendar: a.provider !== "imap" }),
+  findProvider: (a: MailAccount) =>
+    a.provider === "imap" ? {} : { calendar: { listCalendars: mocks.listCalendars } },
+}));
+
+const { NoCalendarAccess } = await import("../mail/providers/provider.ts");
+const { forgetRefusals, generationOf, listConnections, noteAllowed } =
+  await import("../identity/connections.ts");
+
+const gmail: MailAccount = { id: "me@gmail.com", email: "me@gmail.com", name: "Me" };
+const icloud: MailAccount = {
+  id: "me@icloud.com",
+  email: "me@icloud.com",
+  name: "Me",
+  provider: "imap",
+};
+
+beforeEach(() => {
+  mocks.accounts = [gmail, icloud];
+  mocks.listCalendars.mockReset();
+  mocks.broadcast.mockReset();
+  forgetRefusals(gmail.id);
+});
+
+describe("listConnections", () => {
+  it("derives a connection per mailbox, with a calendar only where there is one", async () => {
+    mocks.listCalendars.mockResolvedValue([]);
+    const connections = await listConnections();
+    expect(connections.map((c) => [c.id, c.provider, c.resources.map((r) => r.kind)])).toEqual([
+      ["me@gmail.com", "google", ["mail", "calendar"]],
+      ["me@icloud.com", "imap", ["mail"]],
+    ]);
+    expect(connections.flatMap((c) => c.resources.flatMap((r) => r.needs))).toEqual([]);
+  });
+
+  it("says which services a sign-in was granted, offering the others to allow", async () => {
+    mocks.listCalendars.mockResolvedValue([]);
+    mocks.accounts = [{ ...gmail, services: ["calendar"] }];
+    const [connection] = await listConnections();
+    expect(connection!.resources.map((r) => [r.kind, r.granted])).toEqual([
+      ["mail", false],
+      ["calendar", true],
+    ]);
+  });
+
+  it("asks once whether the calendar may list every calendar, and says what's missing", async () => {
+    mocks.listCalendars.mockRejectedValue(new NoCalendarAccess("insufficient scopes"));
+    const [first] = await listConnections();
+    expect(first!.resources[1]!.needs.map((n) => n.allow)).toEqual(["Allow calendar access"]);
+    await listConnections();
+    expect(mocks.listCalendars).toHaveBeenCalledTimes(1);
+    expect(mocks.broadcast).toHaveBeenCalledWith("connections:changed");
+  });
+
+  it("forgets a refusal once the calendar works or the mailbox signs in again", async () => {
+    mocks.listCalendars.mockRejectedValue(new NoCalendarAccess("insufficient scopes"));
+    await listConnections();
+    noteAllowed(gmail.id, "listCalendars", generationOf(gmail.id));
+    expect((await listConnections())[0]!.resources[1]!.needs).toEqual([]);
+
+    forgetRefusals(gmail.id);
+    mocks.listCalendars.mockResolvedValue([]);
+    await listConnections();
+    expect(mocks.listCalendars).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a signature kept only here as a mail permission", async () => {
+    mocks.listCalendars.mockResolvedValue([]);
+    mocks.accounts = [{ ...gmail, signatureInGmail: false }];
+    const [connection] = await listConnections();
+    expect(connection!.resources[0]!.needs.map((n) => n.operation)).toEqual(["saveSignature"]);
+  });
+
+  it("drops an answer to a check made before signing in again", async () => {
+    let refuse!: () => void;
+    mocks.listCalendars.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        refuse = () => reject(new NoCalendarAccess("insufficient scopes"));
+      }),
+    );
+    const listing = listConnections();
+    await vi.waitFor(() => expect(mocks.listCalendars).toHaveBeenCalled());
+    forgetRefusals(gmail.id);
+    refuse();
+    await listing;
+    mocks.listCalendars.mockResolvedValue([]);
+    expect((await listConnections())[0]!.resources[1]!.needs).toEqual([]);
+  });
+
+  it("shares a running check, and waits before retrying one that failed", async () => {
+    mocks.listCalendars.mockRejectedValue(new Error("offline"));
+    await Promise.all([listConnections(), listConnections()]);
+    await listConnections();
+    expect(mocks.listCalendars).toHaveBeenCalledTimes(1);
+  });
+});

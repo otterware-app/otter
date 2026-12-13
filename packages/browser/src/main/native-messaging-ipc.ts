@@ -21,11 +21,108 @@ let wired = false;
 
 function disconnectOwner(profile: Profile, owner: Owner): void {
   const ports = profile.owners.get(owner);
+  if (!ports) return;
   profile.owners.delete(owner);
-  for (const [id, connection] of ports ?? []) {
-    ports!.delete(id);
-    connection.port?.disconnect();
+  // A disconnect can synchronously call back into the port being retired.
+  const closing = [...ports.values()];
+  ports.clear();
+  for (const connection of closing) {
+    try {
+      connection.port?.disconnect();
+    } catch {
+      // The native host may have exited before the worker.
+    } finally {
+      connection.release();
+    }
+  }
+}
+
+function watchPage(profile: Profile, contents: WebContents) {
+  if (watchedPages.has(contents)) return;
+  watchedPages.add(contents);
+  const closePage = () => {
+    for (const each of profile.owners.keys()) {
+      if ("frameTreeNodeId" in each && (each.isDestroyed() || each.top === contents.mainFrame)) {
+        disconnectOwner(profile, each);
+      }
+    }
+  };
+  contents.on("render-process-gone", closePage);
+  contents.once("destroyed", () => {
+    for (const each of profile.owners.keys()) {
+      if ("frameTreeNodeId" in each && each.isDestroyed()) disconnectOwner(profile, each);
+    }
+  });
+  contents.on("did-start-navigation", (details) => {
+    if (details.isSameDocument) return;
+    for (const each of profile.owners.keys()) {
+      if ("frameTreeNodeId" in each && each.frameTreeNodeId === details.frame?.frameTreeNodeId) {
+        disconnectOwner(profile, each);
+      }
+    }
+  });
+}
+
+async function connect(
+  profile: Profile,
+  owner: Owner,
+  extensionId: string,
+  id: string,
+  name: string,
+) {
+  const connections = profile.owners.get(owner) ?? new Map<string, Connection>();
+  if (connections.has(id)) throw new Error("Native messaging port already exists.");
+  const task = "startTask" in owner ? owner.startTask() : null;
+  const lifetime = new AbortController();
+  const connection: Connection = {
+    extensionId,
+    release() {
+      if (lifetime.signal.aborted) return;
+      lifetime.abort();
+      try {
+        task?.end();
+      } catch {
+        // Stopping the worker can already have released its task.
+      }
+    },
+  };
+  profile.owners.set(owner, connections);
+  connections.set(id, connection);
+  const send = (kind: string, payload?: unknown) => {
+    if (owner.isDestroyed() || ("detached" in owner && owner.detached)) {
+      disconnectOwner(profile, owner);
+      return;
+    }
+    try {
+      owner.send("crx:nativeEvent", id, kind, payload);
+    } catch {
+      disconnectOwner(profile, owner);
+    }
+  };
+  const close = (error?: string) => {
+    if (connections.get(id) !== connection) return;
+    connections.delete(id);
+    if (connections.size === 0) profile.owners.delete(owner);
     connection.release();
+    send("disconnect", error);
+  };
+  try {
+    const port = await connectNativeHost(
+      profile.directories,
+      name,
+      extensionId,
+      (message) => {
+        if (connections.get(id) === connection) send("message", message);
+      },
+      close,
+      lifetime.signal,
+    );
+    if (connections.get(id) !== connection) port.disconnect();
+    else connection.port = port;
+  } catch (error) {
+    close(
+      error instanceof Error ? error.message : "Couldn't connect to the native messaging host.",
+    );
   }
 }
 
@@ -58,86 +155,14 @@ async function call(event: CallEvent, extensionId: unknown, method: unknown, arg
     throw new Error("Invalid native messaging port.");
   }
   const [id, value] = args as [string, unknown];
-  let ports = profile.owners.get(owner);
   if (method === "connect") {
     if (typeof value !== "string") throw new Error("Invalid native messaging host name specified.");
-    if (ports?.has(id)) throw new Error("Native messaging port already exists.");
-    if (!ports) {
-      ports = new Map();
-      profile.owners.set(owner, ports);
-    }
-    if (frame && event.type === "frame" && !watchedPages.has(event.sender)) {
-      const contents = event.sender;
-      watchedPages.add(contents);
-      const closePage = () => {
-        for (const each of profile.owners.keys()) {
-          if (
-            "frameTreeNodeId" in each &&
-            (each.isDestroyed() || each.top === contents.mainFrame)
-          ) {
-            disconnectOwner(profile, each);
-          }
-        }
-      };
-      contents.on("render-process-gone", closePage);
-      contents.once("destroyed", () => {
-        for (const each of profile.owners.keys()) {
-          if ("frameTreeNodeId" in each && each.isDestroyed()) disconnectOwner(profile, each);
-        }
-      });
-      contents.on("did-start-navigation", (details) => {
-        if (details.isSameDocument) return;
-        for (const each of profile.owners.keys()) {
-          if (
-            "frameTreeNodeId" in each &&
-            each.frameTreeNodeId === details.frame?.frameTreeNodeId
-          ) {
-            disconnectOwner(profile, each);
-          }
-        }
-      });
-    }
-    const task = worker?.startTask();
-    const connections = ports;
-    const connection: Connection = { extensionId: extension.id, release: () => task?.end() };
-    connections.set(id, connection);
-    const send = (kind: string, payload?: unknown) => {
-      if (owner.isDestroyed() || ("detached" in owner && owner.detached)) {
-        disconnectOwner(profile, owner);
-        return;
-      }
-      try {
-        owner.send("crx:nativeEvent", id, kind, payload);
-      } catch {
-        disconnectOwner(profile, owner);
-      }
-    };
-    const close = (error?: string) => {
-      if (connections.get(id) !== connection) return;
-      connections.delete(id);
-      if (connections.size === 0) profile.owners.delete(owner);
-      connection.release();
-      send("disconnect", error);
-    };
-    try {
-      const port = await connectNativeHost(
-        profile.directories,
-        value,
-        extension.id,
-        (message) => send("message", message),
-        close,
-      );
-      if (connections.get(id) !== connection) port.disconnect();
-      else connection.port = port;
-    } catch (error) {
-      close(
-        error instanceof Error ? error.message : "Couldn't connect to the native messaging host.",
-      );
-    }
-    return;
+    if (event.type === "frame") watchPage(profile, event.sender);
+    return connect(profile, owner, extension.id, id, value);
   }
+  const ports = profile.owners.get(owner);
   const connection = ports?.get(id);
-  if (!connection || connection.extensionId !== extension.id)
+  if (!ports || !connection || connection.extensionId !== extension.id)
     throw new Error("Attempting to use a disconnected port object.");
   if (method === "postMessage") {
     if (!connection.port) throw new Error("Native messaging port is still connecting.");
@@ -146,8 +171,8 @@ async function call(event: CallEvent, extensionId: unknown, method: unknown, arg
   } else if (method === "disconnect") {
     if (connection.port) connection.port.disconnect();
     else {
-      ports!.delete(id);
-      if (ports!.size === 0) profile.owners.delete(owner);
+      ports.delete(id);
+      if (ports.size === 0) profile.owners.delete(owner);
       connection.release();
     }
   } else throw new Error("Unknown native messaging method.");

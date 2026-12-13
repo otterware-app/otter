@@ -9,7 +9,8 @@ import { Switch } from "@otter/ui/components/switch";
 
 import { SHARED, driveApi, driveLabel, type DriveFolder } from "../shared/api";
 import { DriveMark, SharedMark } from "./drive-mark";
-import { AgentsSection, DrivePage, NewDriveDialog } from "./drive-settings";
+import { AgentsSection } from "./agent-settings";
+import { DrivePage, NewDriveDialog } from "./drive-settings";
 import { errorText, useDriveStatus, useDrives } from "../shared/hooks";
 import { SettingsRow, SettingsSection } from "@otter/ui/components/settings";
 

@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/shared/effects";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
@@ -11,7 +13,7 @@ export interface LocalArtifactFile extends ArtifactFile {
   absolutePath: string;
 }
 
-async function hashFile(path: string): Promise<string> {
+async function hashFile(path: string, signal: AbortSignal): Promise<string> {
   const hash = createHash("sha256");
   await pipeline(
     createReadStream(path),
@@ -21,6 +23,7 @@ async function hashFile(path: string): Promise<string> {
         callback();
       },
     }),
+    { signal },
   );
   return hash.digest("hex");
 }
@@ -45,20 +48,28 @@ export async function discoverFiles(source: string): Promise<LocalArtifactFile[]
   const root = sourceStat.isDirectory() ? absoluteSource : resolve(absoluteSource, "..");
   const paths = sourceStat.isDirectory() ? await walk(root) : [absoluteSource];
 
-  return Promise.all(
-    paths.sort().map(async (absolutePath) => {
-      const stat = await lstat(absolutePath);
-      const path = sourceStat.isDirectory()
-        ? relative(root, absolutePath).split(sep).join(posix.sep)
-        : basename(absolutePath);
-      return {
-        absolutePath,
-        path,
-        contentType: lookup(path) || "application/octet-stream",
-        size: stat.size,
-        sha256: await hashFile(absolutePath),
-      };
-    }),
+  return Effect.runPromise(
+    Effect.forEach(
+      paths.sort(),
+      (absolutePath) =>
+        attempt(async (signal) => {
+          const stat = await lstat(absolutePath);
+          if (stat.isSymbolicLink())
+            throw new Error(`Symbolic links are not supported: ${absolutePath}`);
+          if (!stat.isFile()) throw new Error(`Expected a regular file: ${absolutePath}`);
+          const path = sourceStat.isDirectory()
+            ? relative(root, absolutePath).split(sep).join(posix.sep)
+            : basename(absolutePath);
+          return {
+            absolutePath,
+            path,
+            contentType: lookup(path) || "application/octet-stream",
+            size: stat.size,
+            sha256: await hashFile(absolutePath, signal),
+          };
+        }),
+      { concurrency: 4 },
+    ),
   );
 }
 

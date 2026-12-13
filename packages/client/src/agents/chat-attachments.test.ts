@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { set } from "./chat-state.ts";
 
 const notice = vi.hoisted(() => vi.fn());
 vi.mock("../host.ts", () => ({ host: () => ({ notice }) }));
@@ -71,6 +72,7 @@ describe("attachments", () => {
 describe("attachmentTray", () => {
   let staged = 0;
   beforeEach(() => {
+    set({ owner: { id: "copy-a", userId: "a", legacy: false } });
     notice.mockClear();
     agentApi.stageAttachments.mockClear();
     staged = 0;
@@ -85,6 +87,46 @@ describe("attachmentTray", () => {
       })),
       errors: [],
     }));
+  });
+
+  it("discards files when the owner changes before the composer's cleanup", async () => {
+    let finish!: (data: Uint8Array) => void;
+    const { tray: t, discard } = tray({
+      bytes: () => new Promise<Uint8Array>((resolve) => (finish = resolve)),
+    });
+    const close = t.open();
+    await t.add([png(1)]);
+    set({ owner: { id: "copy-b", userId: "b", legacy: false } });
+    finish(new Uint8Array([1]));
+    await t.add([png(2)]);
+    await settle();
+    expect(t.items()).toEqual([]);
+    expect(t.take()).toBeNull();
+    expect(agentApi.stageAttachments).not.toHaveBeenCalled();
+    close();
+    expect(discard.mock.calls).toEqual([[png(1)], [png(2)]]);
+  });
+
+  it("cannot take staged files or report late errors from the previous sign-in", async () => {
+    const { tray: t, discard } = tray();
+    const close = t.open();
+    await t.add([png(1)]);
+    await settle();
+    expect(t.items()[0]?.staged).toBeDefined();
+    let reject!: (error: Error) => void;
+    agentApi.stageAttachments.mockImplementationOnce(
+      () => new Promise((_, fail) => (reject = fail)),
+    );
+    await t.add([png(2)]);
+    await settle();
+    set({ owner: null });
+    set({ owner: { id: "copy-a", userId: "a", legacy: false } });
+    reject(new Error("Private filename"));
+    await settle();
+    expect(t.take()).toBeNull();
+    expect(notice).not.toHaveBeenCalled();
+    close();
+    expect(discard.mock.calls).toEqual([[png(1)], [png(2)]]);
   });
 
   it("never holds more than ten, with two pastes in one batch at nine", async () => {

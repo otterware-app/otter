@@ -41,11 +41,11 @@ test("each app ships when what it is built from changed", () => {
   // The web app's Worker deploys with each Mac, Linux and web release.
   assert.equal(ships("desktop", ["apps/otter-web-server/src/worker.ts"]), true);
   assert.equal(ships("desktop", ["apps/otter-desktop/src/main.ts"]), true);
-  assert.equal(ships("agents", ["packages/core/src/services/agent-sync.ts"]), true);
+  assert.equal(ships("agents", ["packages/core/src/identity/account-sync.ts"]), true);
   assert.equal(ships("agents", ["extensions/hermes/mobile/mark.tsx"]), true);
   assert.equal(ships("agents", ["apps/otter-mail-mobile/src/settings/licenses-screen.tsx"]), false);
   assert.equal(ships("agents", ["apps/otter-mail-mobile/src/settings/settings-screen.tsx"]), false);
-  assert.equal(ships("iphone", ["packages/core/src/providers/imap/structures.ts"]), true);
+  assert.equal(ships("iphone", ["packages/core/src/mail/providers/imap/structures.ts"]), true);
   assert.equal(ships("iphone", ["extensions/translation/core/translation.ts"]), true);
   assert.equal(ships("iphone", ["extensions/translation/ui/index.tsx"]), false);
   assert.equal(ships("iphone", ["extensions/translation/package.json"]), true);
@@ -184,6 +184,6 @@ test("unreleased checks stop at both native build tags and OTA update tags", () 
     commitFile("apps/otter-web/package.json", '{"version":"0.1.1"}', "chore(release): v0.1.1");
     assert.deepEqual(runPlan(), { desktop: false, iphone: false, agents: false });
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   }
 });

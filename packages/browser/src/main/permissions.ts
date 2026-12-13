@@ -1,4 +1,6 @@
-import { app, ipcMain, systemPreferences, type WebContents } from "electron";
+import type { SitePermission, Request as Asked } from "../protocol.ts";
+import { handleBrowser } from "./ipc.ts";
+import { app, systemPreferences, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -6,7 +8,7 @@ import * as path from "node:path";
 import { host } from "./host.ts";
 
 /** What a site may ask for, Chrome's way: the user answers, once or for good. */
-export type SitePermission = "camera" | "microphone" | "location" | "notifications" | "clipboard";
+export type { SitePermission } from "../protocol.ts";
 
 type Decisions = Record<string, Partial<Record<SitePermission, boolean>>>;
 
@@ -62,8 +64,6 @@ function asked(permission: string, details: { mediaTypes?: string[] }): SitePerm
   }
   return [];
 }
-
-type Asked = { id: string; webContentsId: number; site: string; permissions: SitePermission[] };
 
 const pending = new Map<
   string,
@@ -127,7 +127,7 @@ export function checkPermission(origin: string, permission: string, mediaType?: 
 }
 
 export function setupPermissionPrompts(): void {
-  ipcMain.handle("browser:answerPermission", (_event, params: unknown) => {
+  handleBrowser("browser:answerPermission", (_event, params: unknown) => {
     const { id, allow, remember } = (params ?? {}) as {
       id?: unknown;
       allow?: unknown;
@@ -139,15 +139,15 @@ export function setupPermissionPrompts(): void {
     pending.get(id)?.resolve({ allow, remember: remember === true });
   });
   // A page can ask before its tab hears it: the tab asks what's waiting once it's there.
-  ipcMain.handle("browser:pendingPermissions", (_event, webContentsId: unknown) =>
+  handleBrowser("browser:pendingPermissions", (_event, webContentsId: unknown) =>
     [...pending.values()]
       .map((p) => p.asked)
       .filter((asked) => asked.webContentsId === webContentsId),
   );
-  ipcMain.handle("browser:sitePermissions", (_event, origin: unknown) =>
+  handleBrowser("browser:sitePermissions", (_event, origin: unknown) =>
     typeof origin === "string" ? sitePermissions(origin) : {},
   );
-  ipcMain.handle("browser:forgetPermissions", (_event, origin: unknown) => {
+  handleBrowser("browser:forgetPermissions", (_event, origin: unknown) => {
     if (typeof origin === "string") forgetPermissions(origin);
   });
 }

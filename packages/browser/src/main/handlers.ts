@@ -1,4 +1,5 @@
-import { BrowserWindow, dialog, ipcMain } from "electron";
+import { handleBrowser } from "./ipc.ts";
+import { BrowserWindow, dialog } from "electron";
 import * as fs from "node:fs/promises";
 
 import { host } from "./host.ts";
@@ -17,15 +18,15 @@ import {
 } from "./extensions.ts";
 
 export function registerBrowserHandlers(): void {
-  ipcMain.handle("browser:extensions", () => listExtensions());
+  handleBrowser("browser:extensions", () => listExtensions());
 
-  ipcMain.handle("browser:removeExtension", async (_event, id: unknown) => {
+  handleBrowser("browser:removeExtension", async (_event, id: unknown) => {
     if (typeof id !== "string") throw new Error("Invalid parameters for browser:removeExtension.");
     host().logger.info("browser", "Remove extension", { id });
     await removeExtension(id);
   });
 
-  ipcMain.handle("browser:setExtensionEnabled", async (_event, params: unknown) => {
+  handleBrowser("browser:setExtensionEnabled", async (_event, params: unknown) => {
     const { id, enabled } = (params ?? {}) as { id?: unknown; enabled?: unknown };
     if (typeof id !== "string" || typeof enabled !== "boolean") {
       throw new Error("Invalid parameters for browser:setExtensionEnabled.");
@@ -33,13 +34,13 @@ export function registerBrowserHandlers(): void {
     await setExtensionEnabled(id, enabled);
   });
 
-  ipcMain.handle("browser:loadUnpacked", (event) =>
+  handleBrowser("browser:loadUnpacked", (event) =>
     loadUnpacked(BrowserWindow.fromWebContents(event.sender)),
   );
 
-  ipcMain.handle("browser:extensionActions", () => extensionActions());
+  handleBrowser("browser:extensionActions", () => extensionActions());
 
-  ipcMain.handle("browser:runAction", (_event, params: unknown) => {
+  handleBrowser("browser:runAction", (_event, params: unknown) => {
     const { id, anchor } = (params ?? {}) as {
       id?: unknown;
       anchor?: { x?: unknown; y?: unknown; width?: unknown; height?: unknown };
@@ -52,11 +53,11 @@ export function registerBrowserHandlers(): void {
     runAction(id, { x: x!, y: y!, width: width!, height: height! });
   });
 
-  ipcMain.handle("browser:activeTab", (_event, webContentsId: unknown) => {
+  handleBrowser("browser:activeTab", (_event, webContentsId: unknown) => {
     if (typeof webContentsId === "number") setActiveTab(webContentsId);
   });
 
-  ipcMain.handle("browser:clearData", async (_event, params: unknown) => {
+  handleBrowser("browser:clearData", async (_event, params: unknown) => {
     const origin = (params as { origin?: unknown } | undefined)?.origin;
     if (origin !== undefined && (typeof origin !== "string" || !/^https?:\/\//.test(origin))) {
       throw new Error("Invalid parameters for browser:clearData.");
@@ -65,7 +66,7 @@ export function registerBrowserHandlers(): void {
     await clearBrowsingData(origin);
   });
 
-  ipcMain.handle("browser:diagnostics", (_event, params: unknown) => {
+  handleBrowser("browser:diagnostics", (_event, params: unknown) => {
     const { minutes, sites } = (params ?? {}) as { minutes?: unknown; sites?: unknown };
     if (typeof minutes !== "number" || typeof sites !== "boolean") {
       throw new Error("Invalid parameters for browser:diagnostics.");
@@ -73,7 +74,7 @@ export function registerBrowserHandlers(): void {
     return diagnosticsReport({ minutes, sites });
   });
 
-  ipcMain.handle("browser:saveDiagnostics", async (event, text: unknown) => {
+  handleBrowser("browser:saveDiagnostics", async (event, text: unknown) => {
     if (typeof text !== "string")
       throw new Error("Invalid parameters for browser:saveDiagnostics.");
     const window = BrowserWindow.fromWebContents(event.sender);
@@ -86,9 +87,9 @@ export function registerBrowserHandlers(): void {
     return true;
   });
 
-  ipcMain.handle("browser:importSources", () => importSources());
+  handleBrowser("browser:importSources", () => importSources());
 
-  ipcMain.handle("browser:import", async (_event, params: unknown) => {
+  handleBrowser("browser:import", async (_event, params: unknown) => {
     const { source, cookies, extensions } = (params ?? {}) as {
       source?: unknown;
       cookies?: unknown;

@@ -3,6 +3,7 @@ import { host } from "../host.ts";
 import { useLatest } from "../use-latest.ts";
 import type { ChatSentAttachment } from "@otter/contracts/chats";
 import { agentApi, type ChatAttachment } from "./api.ts";
+import { captureChatOwner, get, useChats } from "./chat-state.ts";
 
 export type SentAttachment = ChatSentAttachment;
 
@@ -71,13 +72,14 @@ export const attachmentDetail = (item: DraftAttachment) =>
  * device, or once that's gone) the small picture its message kept.
  */
 export async function sentImageSource(file: SentAttachment): Promise<string | undefined> {
+  const current = captureChatOwner();
   const local = file.id
     ? await agentApi.stagedAttachmentUri(file.id, file.name).then(
         (r) => r.uri,
         () => null,
       )
     : null;
-  return local ?? file.thumb;
+  return current() ? (local ?? file.thumb) : undefined;
 }
 
 /** What the composer asks of the app for the files it attaches. */
@@ -96,6 +98,9 @@ export type AttachmentFiles<F extends PickedFile> = {
  * as each is added, before anything renders, so adds in one batch never pass the limit.
  */
 export function attachmentTray<F extends PickedFile>(io: () => AttachmentFiles<F>) {
+  const { owner } = get();
+  const current = () => !!owner && get().owner === owner && !disposed;
+  const empty: DraftAttachment[] = [];
   let items: DraftAttachment[] = [];
   let disposed = false;
   const files = new Map<string, F>();
@@ -113,7 +118,7 @@ export function attachmentTray<F extends PickedFile>(io: () => AttachmentFiles<F
   };
 
   const add = async (picked: F[]) => {
-    if (disposed) {
+    if (!current()) {
       for (const file of picked) io().discard?.(file);
       return;
     }
@@ -139,7 +144,7 @@ export function attachmentTray<F extends PickedFile>(io: () => AttachmentFiles<F
       void (async () => {
         try {
           const bytes = await io().bytes(file);
-          if (disposed || !items.some((a) => a.key === key)) return;
+          if (!current() || !items.some((a) => a.key === key)) return;
           const item = {
             name,
             mime: file.type || "application/octet-stream",
@@ -149,13 +154,13 @@ export function attachmentTray<F extends PickedFile>(io: () => AttachmentFiles<F
             previewUrl ? io().thumbnail?.(previewUrl) : Promise.resolve(undefined),
             agentApi.stageAttachments([item]),
           ]);
-          if (disposed || !items.some((a) => a.key === key)) return;
+          if (!current() || !items.some((a) => a.key === key)) return;
           const staged = result.attachments[0];
           if (!staged) throw new Error(result.errors[0] ?? `'${name}' could not be attached.`);
           set(items.map((a) => (a.key === key ? { ...a, staged, thumb } : a)));
         } catch (error) {
           const item = items.find((a) => a.key === key);
-          if (disposed || !item) return;
+          if (!current() || !item) return;
           fail(error instanceof Error ? error.message : String(error));
           set(items.filter((a) => a.key !== key));
           done(item);
@@ -180,6 +185,7 @@ export function attachmentTray<F extends PickedFile>(io: () => AttachmentFiles<F
 
   /** Empties the composer of them for the message, or null (keeping them) while any is still staging. */
   const take = (): { staged: ChatAttachment[]; sent: SentAttachment[] } | null => {
+    if (!current()) return null;
     const taken = items;
     if (taken.some((a) => !a.staged)) return null;
     const ready = taken.filter((a) => a.staged);
@@ -198,7 +204,7 @@ export function attachmentTray<F extends PickedFile>(io: () => AttachmentFiles<F
   };
 
   return {
-    items: () => items,
+    items: () => (current() ? items : empty),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -211,7 +217,16 @@ export function attachmentTray<F extends PickedFile>(io: () => AttachmentFiles<F
     /** The composer is (back) on screen, as React's strict mode remounts it; returns `dispose`. */
     open: () => {
       disposed = false;
-      return dispose;
+      const off = useChats.subscribe((state) => {
+        if (state.owner !== owner && !disposed) {
+          dispose();
+          for (const listener of listeners) listener();
+        }
+      });
+      return () => {
+        off();
+        dispose();
+      };
     },
   };
 }

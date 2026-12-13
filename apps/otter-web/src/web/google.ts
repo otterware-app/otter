@@ -97,9 +97,9 @@ export function webGoogleAuth(deps: {
       if (bytes) tokens = new Map(Object.entries(JSON.parse(new TextDecoder().decode(bytes))));
     },
 
-    async addAccount(loginHint, services) {
+    async addAccount(loginHint, services, origin) {
       const result = await page
-        .request("googleSignIn", { loginHint, services })
+        .request("googleSignIn", { loginHint, services }, origin)
         .catch((err: unknown) => {
           throw err instanceof Error && err.message === SIGN_IN_CANCELLED
             ? new SignInCancelledError()

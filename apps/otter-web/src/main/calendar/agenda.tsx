@@ -1,16 +1,16 @@
+import { calendarKey, type CalEvent } from "./events";
+import { useUpcomingEvents } from "./api";
+import { useNow } from "./use-now";
 import type { CSSProperties, ReactNode } from "react";
 import { ChevronsLeftIcon } from "lucide-react";
 import { ScrollArea } from "@otter/ui/components/scroll-area";
 import { useAccounts } from "@otter/client/mail/hooks";
 import { PanelControlSlot } from "../mail/top-bar";
-import { calendarKey, useUpcomingEvents, type CalEvent } from "./api";
 import { useCalendar } from "./calendar-store";
-import { legible } from "./calendar-view";
 import { useCalendars, type ListedCalendar } from "./calendars";
 import { addDays, dayKey, durationLabel, sameDay, startOfDay } from "./dates";
-import { isPending, rangeLabel } from "./event-style";
+import { legible, isPending, rangeLabel } from "./event-style";
 import { useCalendarPreferences } from "./preferences";
-import { useNow } from "./time-grid";
 import { Button, IconButton } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
 
@@ -39,7 +39,6 @@ export function CalendarPanel({ onOpen }: { onOpen: (event: CalEvent) => void })
     visible.map((c) => ({
       accountId: c.account.id,
       calendarId: c.info.id,
-      writable: c.info.writable,
     })),
     from,
     PANEL_DAYS,
@@ -93,7 +92,6 @@ export function AgendaDrawer({
       {
         accountId: calendar.account.id,
         calendarId: calendar.info.id,
-        writable: calendar.info.writable,
       },
     ],
     from,

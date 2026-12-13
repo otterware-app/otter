@@ -24,7 +24,7 @@ import {
   thumbnailUrl,
   type ArtifactListRow,
   type ArtifactRow,
-} from "./artifacts";
+} from "./artifacts/records";
 import { sendShareEmail } from "./email";
 import {
   folderAccess,

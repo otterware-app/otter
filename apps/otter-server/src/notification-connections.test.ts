@@ -19,7 +19,7 @@ import {
   validateScopes,
   NotificationFailure,
 } from "./notification-connections.ts";
-import type { App, Env } from "./worker.ts";
+import type { App, Env } from "./env.ts";
 
 vi.mock("./tunnel.ts", () => ({ allowed: () => true }));
 let db: DatabaseSync;

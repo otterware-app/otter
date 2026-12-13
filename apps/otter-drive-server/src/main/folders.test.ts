@@ -1,19 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { driveForFolder, folderLabel, folderPath, isInSharedFolder, type Folder } from "./folders";
-
-const folder = (
-  id: string,
-  parentId: string | null,
-  kind: Folder["kind"] = parentId ? "folder" : "shared",
-): Folder => ({
-  id,
-  name: id,
-  slug: id,
-  parentId,
-  kind,
-  ownerUserId: "owner",
-  role: "owner",
-});
+import { driveForFolder, folderLabel, folderPath, isInSharedFolder } from "./folders";
+import { folder } from "./drive/test-fixtures";
 
 describe("folders", () => {
   const mine = folder("chris", null, "personal");

@@ -2,6 +2,12 @@ import { calendarPreferences, type WeekStart } from "./preferences";
 
 export type CalendarMode = "day" | "week" | "month";
 
+export const CALENDAR_MODES: { mode: CalendarMode; label: string }[] = [
+  { mode: "day", label: "Day" },
+  { mode: "week", label: "Week" },
+  { mode: "month", label: "Month" },
+];
+
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
@@ -38,6 +44,17 @@ export function addDays(date: Date, days: number): Date {
   const d = new Date(date);
   d.setDate(d.getDate() + days);
   return d;
+}
+
+/** Count calendar days across local offset changes. */
+export function daysBetween(from: Date, to: Date) {
+  const civil = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  return (civil(to) - civil(from)) / DAY;
+}
+
+export function atMinute(day: Date, minute: number): number {
+  const local = new Date(day);
+  return local.setHours(0, minute, 0, 0);
 }
 
 export function startOfWeek(date: Date, start = weekStart()): Date {
@@ -98,9 +115,31 @@ export function visibleDays(
   }
   const first = startOfWeek(startOfMonth(date), start);
   const last = new Date(date.getFullYear(), date.getMonth() + 1, 0);
-  const weeks = Math.ceil((last.getTime() - first.getTime() + DAY) / (7 * DAY));
+  const weeks = Math.ceil((daysBetween(first, last) + 1) / 7);
   const days = Array.from({ length: Math.max(weeks, 5) * 7 }, (_, i) => addDays(first, i));
   return weekends ? days : days.filter((d) => !isWeekend(d));
+}
+
+export type CalendarRange = ReturnType<typeof calendarRange>;
+
+export function calendarRange(
+  mode: CalendarMode,
+  date: Date,
+  free: boolean,
+  showWeekends: boolean,
+  firstWeekday: number,
+) {
+  const weekends = showWeekends || mode === "day";
+  const days = visibleDays(mode, date, free, weekends, firstWeekday);
+  const buffer = mode === "month" ? 0 : 7;
+  const strip = buffer
+    ? Array.from({ length: days.length + buffer * 2 }, (_, i) =>
+        stepDays(days[0], i - buffer, weekends),
+      )
+    : days;
+  const from = strip[0].getTime();
+  const to = addDays(strip[strip.length - 1], 1).getTime();
+  return { mode, date, days, strip, buffer, from, to, weekends, firstWeekday };
 }
 
 export function step(mode: CalendarMode, date: Date, by: number): Date {

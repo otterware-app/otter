@@ -79,20 +79,20 @@ export async function startMobileCore(options: {
     platform = await withFakeServices(platform, { gmailMessages: options.fakeGmailMessages });
     if (!options.agents) extensions = withFakeAgents(extensions);
   }
-  installBridge({ appVersion: platform.appVersion, storage });
   setHost({
     ...phoneHost(storage, options.usage),
     releaseTrack: () => (__DEV__ ? "dev" : "stable"),
   });
   await options.prepare?.(platform);
-  await startCore(platform, extensions, {
+  const core = await startCore(platform, extensions, {
     modules: options.modules,
     existingDeviceId: options.existingDeviceId,
     existingAgentOutbox: options.existingAgentOutbox,
   });
+  installBridge({ appVersion: platform.appVersion, storage, core });
   if (!options.modules.includes("mail")) startChats();
   if (options.agents) {
-    addDemoAgents(options.agents).catch((error: unknown) =>
+    addDemoAgents(core, options.agents).catch((error: unknown) =>
       console.error("Couldn't connect the local agents", error),
     );
   }

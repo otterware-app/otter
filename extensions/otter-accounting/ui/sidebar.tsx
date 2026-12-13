@@ -32,7 +32,7 @@ import { type Account, type Workspace } from "../shared/api";
 import { FORECAST, NO_FILTERS, locationOf, type Filters } from "../shared/filters";
 import { useFeeds, useForecast, useTabs } from "../shared/hooks";
 import { formatMoney } from "../shared/money";
-import { openDialog } from "./actions";
+import { openDialog } from "./dialog-state";
 import { runsShort } from "./forecast";
 import { setFilters, useFilters, usePlace } from "./place";
 
@@ -61,14 +61,14 @@ export function AccountingSidebar({ location, go }: WorkspaceProps) {
   const feeds = useFeeds(workspace?.id);
   const short = runsShort(useForecast(workspace?.id).data);
   const tabs = useTabs(workspace?.id).data ?? [];
-  const f = useFilters();
+  const f = useFilters(workspace?.id);
   if (signedOut || !workspace) return <div className="flex min-h-0 min-w-0 flex-1 flex-col" />;
   const accounts = overview?.accounts ?? [];
   const open = accounts.filter((a) => !a.archived);
   const archived = accounts.filter((a) => a.archived);
   const writable = workspace.role !== "viewer";
   const show = (accountId: string | null, patch: Partial<Filters> = {}) => {
-    setFilters({ ...NO_FILTERS, sort: f.sort, ...patch });
+    setFilters(workspace.id, { ...NO_FILTERS, sort: f.sort, ...patch });
     go({ location: locationOf(workspace.id, accountId) });
   };
   const everything = account === null && !forecast && !f.tab && f.category !== "none";
@@ -104,7 +104,7 @@ export function AccountingSidebar({ location, go }: WorkspaceProps) {
             if (id === NEW_WORKSPACE)
               openDialog({ type: "workspace", onCreated: (made) => go({ location: made }) });
             else {
-              setFilters(NO_FILTERS);
+              setFilters(workspace.id, NO_FILTERS);
               go({ location: id });
             }
           }}

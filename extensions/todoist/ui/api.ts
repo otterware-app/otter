@@ -1,40 +1,34 @@
+import { clientFor } from "@otter/client/bridge";
 import { track } from "@otter/client/usage";
-import { ipc, task } from "@otter/otter-web/extension-kit";
 import type {
-  TodoistPage,
-  TodoistProject,
   TodoistTaskInput,
   TodoistTaskUpdate,
-  TodoistSection,
-  TodoistCollaborator,
-  TodoistReminder,
   TodoistReminderInput,
 } from "@otter/contracts/todoist";
+import type { TodoistCalls } from "../shared/operations.ts";
+
+const ipc = clientFor<TodoistCalls>();
 
 export const todoistApi = {
-  todoistStatus: (): Promise<{ connected: boolean }> => ipc("todoist:status"),
-  signInTodoist: (): Promise<void> => task("todoist:signIn", {}),
-  connectTodoist: (token: string): Promise<void> => task("todoist:connect", { token }),
-  disconnectTodoist: (): Promise<void> => ipc("todoist:disconnect"),
-  todoistProjects: (): Promise<TodoistProject[]> => task("todoist:projects", {}),
-  todoistTasks: (projectId?: string, cursor?: string, filter?: string): Promise<TodoistPage> =>
-    task("todoist:tasks", { projectId, cursor, filter }),
-  createTodoistTask: async (input: TodoistTaskInput): Promise<void> => {
-    await task("todoist:create", { ...input });
+  todoistStatus: () => ipc("todoist:status"),
+  signInTodoist: () => ipc("todoist:signIn"),
+  connectTodoist: (token: string) => ipc("todoist:connect", { token }),
+  disconnectTodoist: () => ipc("todoist:disconnect"),
+  todoistProjects: () => ipc("todoist:projects"),
+  todoistTasks: (projectId?: string, cursor?: string, filter?: string) =>
+    ipc("todoist:tasks", { projectId, cursor, filter }),
+  createTodoistTask: async (input: TodoistTaskInput) => {
+    await ipc("todoist:create", { ...input });
     track("plugin_used", { plugin: "todoist", action: "task_created" });
   },
-  updateTodoistTask: (input: TodoistTaskUpdate): Promise<void> =>
-    task("todoist:update", { ...input }),
-  todoistLabels: (): Promise<{ id: string; name: string }[]> => task("todoist:labels", {}),
-  todoistSections: (projectId: string): Promise<TodoistSection[]> =>
-    task("todoist:sections", { projectId }),
-  todoistCollaborators: (projectId: string): Promise<TodoistCollaborator[]> =>
-    task("todoist:collaborators", { projectId }),
-  todoistReminders: (id: string): Promise<TodoistReminder[]> => task("todoist:reminders", { id }),
-  addTodoistReminder: (input: TodoistReminderInput): Promise<void> =>
-    task("todoist:addReminder", { ...input }),
-  deleteTodoistReminder: (id: string, requestId: string): Promise<void> =>
-    task("todoist:deleteReminder", { id, requestId }),
-  completeTodoistTask: (id: string, requestId: string): Promise<void> =>
-    task("todoist:complete", { id, requestId }),
+  updateTodoistTask: (input: TodoistTaskUpdate) => ipc("todoist:update", { ...input }),
+  todoistLabels: () => ipc("todoist:labels"),
+  todoistSections: (projectId: string) => ipc("todoist:sections", { projectId }),
+  todoistCollaborators: (projectId: string) => ipc("todoist:collaborators", { projectId }),
+  todoistReminders: (id: string) => ipc("todoist:reminders", { id }),
+  addTodoistReminder: (input: TodoistReminderInput) => ipc("todoist:addReminder", { ...input }),
+  deleteTodoistReminder: (id: string, requestId: string) =>
+    ipc("todoist:deleteReminder", { id, requestId }),
+  completeTodoistTask: (id: string, requestId: string) =>
+    ipc("todoist:complete", { id, requestId }),
 };

@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { deliverToAll } from "./delivery.ts";
 /**
  * One Durable Object per Otter account: holds the WebSocket of every device
  * signed in to it and fans relay events out to them. Uses hibernation, so
@@ -22,7 +24,7 @@ import * as apns from "./apns.ts";
 import * as push from "./push.ts";
 import { connection, NotificationFailure } from "./notification-connections.ts";
 import { stillEligible } from "./notification-providers.ts";
-import type { Env } from "./worker.ts";
+import type { Env } from "./env.ts";
 
 type PendingPush = {
   userId: string;
@@ -86,8 +88,8 @@ export async function deliverAgentPush(
 ): Promise<void> {
   if (!apns.configured(env)) return;
   const devices = await push.agentDevices(env, userId, modes);
-  await Promise.all(
-    devices.map(async (device) => {
+  await Effect.runPromise(
+    deliverToAll(devices, async (device) => {
       if (pointer.kind === "finished" && device.agent_notification_mode === "needs-you") return;
       const result = await apns.sendAgent(env, device, userId, pointer);
       if (result === "invalid") await push.invalidate(env, device);
@@ -104,8 +106,8 @@ export async function clearAgentPush(
 ): Promise<void> {
   if (!apns.configured(env)) return;
   const devices = await push.agentDevices(env, userId, modes);
-  await Promise.all(
-    devices.map(async (device) => {
+  await Effect.runPromise(
+    deliverToAll(devices, async (device) => {
       const result = await apns.clearAgent(env, device, userId, sessionKey);
       if (result === "invalid") await push.invalidate(env, device);
     }),
@@ -422,16 +424,17 @@ export class UserHub extends DurableObject<Env> {
     if (!cleared) return;
     const sessions = new Set(cleared.now.flatMap((alert) => alert.sessions));
     const devices = await this.mailDevices(userId, email);
-    await Promise.all(
-      devices
-        .filter((device) => sessions.has(device.session_id))
-        .map(async (device) => {
+    await Effect.runPromise(
+      deliverToAll(
+        devices.filter((device) => sessions.has(device.session_id)),
+        async (device) => {
           const messageIds = cleared.recent
             .filter((alert) => alert.sessions.includes(device.session_id))
             .map((alert) => alert.id);
           const result = await apns.clearMail(this.env, device, userId, email, messageIds);
           if (result === "invalid") await push.invalidate(this.env, device);
-        }),
+        },
+      ),
     );
   }
 

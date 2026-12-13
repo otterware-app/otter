@@ -15,14 +15,9 @@ import { StyleSheet, View } from "react-native";
 
 import { MailBar, MailPopover, RecentsCard } from "../frame/mail-bar.tsx";
 import { mailHref, setPlace, usePlace } from "../frame/navigation.ts";
-import {
-  CustomMailboxList,
-  customFolder,
-  lookId,
-  memberOf,
-  ownFolder,
-} from "./custom-mailbox-screen.tsx";
-import { MailboxList, type HomeFrame } from "./mailbox-screen.tsx";
+import { customFolder, lookId, memberOf, ownFolder } from "./mailbox/custom-folders.ts";
+import { CustomMailboxList } from "./mailbox/custom-mailbox-list.tsx";
+import { MailboxList } from "./mailbox/mailbox-list.tsx";
 import { isCustomBox, useMailboxes, type CustomBox, type Mailbox } from "./mailboxes.ts";
 
 const empty: MessageSummary[] = [];
@@ -122,10 +117,6 @@ function Home({
     draftsOpen,
   );
   const writer = box ? box.members[0] && lookId(box.members[0]) : look.id;
-  const frame: HomeFrame = {
-    selected,
-    setSelected,
-  };
 
   function compose() {
     if (writer) router.push({ pathname: "/compose", params: { account: writer } });
@@ -154,7 +145,8 @@ function Home({
           mailbox={current}
           label={label}
           mailboxes={mailboxes}
-          frame={frame}
+          selected={selected}
+          setSelected={setSelected}
         />
       )}
       <TopHeaderFade />

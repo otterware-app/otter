@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "../platform.ts";
+import { setPlatform, type Platform } from "../runtime/platform.ts";
 import {
   DEMO_ID_TOKEN,
   FAKE_RELAY_URL,

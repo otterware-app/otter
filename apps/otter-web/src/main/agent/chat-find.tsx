@@ -146,6 +146,11 @@ export function DomFind({
   );
 }
 
+function focusFind(input: HTMLInputElement | null) {
+  input?.focus();
+  input?.select();
+}
+
 export function FindBar({
   label,
   focusKey,
@@ -166,19 +171,14 @@ export function FindBar({
   onStep: (by: 1 | -1) => void;
   onClose: () => void;
 }) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    inputRef.current?.focus();
-    inputRef.current?.select();
-  }, [focusKey]);
-
   return (
     <div
       data-own-escape=""
       className="dropdown-glass flex items-center gap-1 rounded-lg py-1 pr-1 pl-3 shadow-overlay"
     >
       <input
-        ref={inputRef}
+        key={focusKey}
+        ref={focusFind}
         value={query}
         onChange={(e) => onQuery(e.target.value)}
         onKeyDown={(e) => {
@@ -192,7 +192,7 @@ export function FindBar({
           } else if (isFindKey(e.nativeEvent)) {
             e.preventDefault();
             e.stopPropagation();
-            inputRef.current?.select();
+            e.currentTarget.select();
           }
         }}
         placeholder={label}

@@ -60,7 +60,7 @@ jobs:
         run: |
           vp run fmt:check
           vp run lint
-          node --test scripts/release.test.ts scripts/release-plan.test.ts scripts/ios-runtime.test.ts .github/scripts/release-source.test.cjs
+          node --test scripts/architecture.test.ts scripts/extensions.test.ts scripts/release.test.ts scripts/release-plan.test.ts scripts/ios-runtime.test.ts .github/scripts/release-source.test.cjs
           node scripts/resolve-release-version.ts --bump patch
           node scripts/build-desktop-artifact.ts --help > /dev/null
           node scripts/dev-runner.ts dev --dry-run
@@ -112,7 +112,7 @@ jobs:
         if: env.PULL_DOCKER == 'true'
         run: |
           docker info > /dev/null
-          grep -oE '"(greenmail|dovecot)/[^"]+"' packages/core/src/protocols/test/servers.ts \
+          grep -oE '"(greenmail|dovecot)/[^"]+"' packages/core/src/mail/protocols/test/servers.ts \
             | tr -d '"' | xargs -P 2 -n 1 docker pull --quiet > /dev/null 2>&1 &
 
       - name: Setup

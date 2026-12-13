@@ -1,22 +1,27 @@
-import { pair } from "@generalpursuit/varys";
+import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
 import {
-  agentProvider,
-  agentSettings,
+  attempt,
+  background,
+  evaluate,
+  extensionAgent,
   getOtterUser,
   logger,
   onOtterAccountChange,
   platform,
   providersState,
-  refreshProvider,
-  saveAgentSettings,
+  subscribe,
+  supervised,
   type AgentId,
   type CoreExtension,
+  type ExtensionOperations,
 } from "@otter/core/extension-kit";
-
+import type { VarysCalls } from "../shared/operations.ts";
+import { pair } from "@generalpursuit/varys";
 import { manifest } from "../manifest.ts";
+import { TOKEN } from "./client.ts";
 import { registerRelay, removeRelay, revokeGrant } from "./relay.ts";
-import type { VarysSettings } from "./settings.ts";
-import { varysAgent, type VarysProvider } from "./varys.ts";
+import { varysAgent } from "./varys.ts";
 
 const str = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
@@ -27,9 +32,6 @@ function agentOf(params: unknown): AgentId {
   return agent;
 }
 
-const providerOf = async (agent: AgentId) => (await agentProvider(agent)) as VarysProvider;
-const settingsNow = async (agent: AgentId) => (await agentSettings(agent)) as VarysSettings;
-
 /** How the grant is listed in varys's Settings → Sharing & access. */
 function appName(): string {
   const { kind, deviceName } = platform();
@@ -37,87 +39,115 @@ function appName(): string {
   return deviceName ? `Otter on ${deviceName}` : "Otter";
 }
 
+const agent = (id: AgentId) => extensionAgent(id, varysAgent);
+
 /** This device's grant tells Otter's relay while the Otter account is signed in, and not after. */
-async function syncRelay(agent: AgentId): Promise<void> {
-  const settings = await settingsNow(agent);
-  const varys = await (await providerOf(agent)).client(settings).catch(() => null);
-  if (!varys) return;
-  if (getOtterUser() && !settings.relayChannel) await registerRelay(agent, varys, appName());
-  else if (!getOtterUser() && settings.relayChannel) await removeRelay(agent, varys, settings);
-}
+const syncRelay = Effect.fn("Varys.relay")(function* (
+  connection: Effect.Success<ReturnType<typeof agent>>,
+) {
+  const { provider, settings, current, run } = connection;
+  const client = yield* run(() => provider.client(settings).catch(() => null));
+  if (!client) return;
+  if (getOtterUser() && !settings.relayChannel) {
+    const relayChannel = yield* run(() => registerRelay(current, client, appName()));
+    if (relayChannel) yield* connection.save({ relayChannel });
+  } else if (!getOtterUser() && settings.relayChannel) {
+    yield* run(() => removeRelay(current, client, settings));
+    yield* connection.save({ relayChannel: "" });
+  }
+});
 
-const relayFailed = (error: unknown) =>
-  logger.info("agent", "varys relay failed", { error: String(error) });
-
-async function syncRelays(): Promise<void> {
-  const { providers } = await providersState();
-  for (const { id, kind } of providers)
-    if (kind === varysAgent.kind) await syncRelay(id).catch(relayFailed);
-}
-
-/**
- * Trades varys's app code for this device's grant. Pairing again (a new code) replaces the
- * grant this device had, as it pairs as the same installation.
- */
-async function connect(agent: AgentId, code: { link: string } | { address: string; code: string }) {
-  const settings = await settingsNow(agent);
-  const installation = settings.installation || crypto.randomUUID();
-  const paired = await pair({ ...code, name: appName(), installation });
-  if (paired.isErr()) throw new Error(paired.error.message);
-  const { address, agentId, token, grant } = paired.value;
-  // The grant it replaces took its relay with it; the channel goes too.
-  await removeRelay(agent, null, settings);
-  await (await providerOf(agent)).grant(token);
-  await saveAgentSettings(agent, { address, agentId, installation });
-  logger.info("agent", "varys paired", { address, actsAs: grant.actsAs, scopes: grant.scopes });
-  await syncRelay(agent).catch(relayFailed);
-  void refreshProvider(agent);
-  return providersState();
-}
-
-/**
- * Ends this device's grant in varys and forgets it here. One varys couldn't be asked to end is
- * forgotten here all the same, and the owner told to remove it in varys.
- */
-async function disconnect(agent: AgentId) {
-  const settings = await settingsNow(agent);
-  const provider = await providerOf(agent);
-  const revoked = await revokeGrant(
-    agent,
-    await provider.client(settings).catch(() => null),
-    settings,
+const syncRelays = Effect.gen(function* () {
+  const owner = getOtterUser();
+  const { providers } = yield* attempt(() => providersState());
+  yield* Effect.forEach(
+    providers.filter((p) => p.kind === varysAgent.kind),
+    ({ id }) =>
+      supervised(
+        "Varys.relay",
+        Effect.gen(function* () {
+          if (getOtterUser() !== owner) return;
+          yield* syncRelay(yield* agent(id));
+        }),
+      ),
+    { concurrency: 4, discard: true },
   );
-  await provider.grant(null);
-  await saveAgentSettings(agent, { address: "", agentId: "" });
-  void refreshProvider(agent);
-  return {
-    state: await providersState(),
-    ...(!revoked && {
-      notice: `Disconnected here, but varys couldn't be reached: remove “${appName()}” in varys's Sharing & access.`,
-    }),
-  };
+});
+
+function credentials(params: unknown) {
+  const p = params as Record<string, unknown>;
+  const link = str(p.link);
+  if (link) return { link };
+  const address = str(p.address);
+  const code = str(p.code);
+  if (!address || !code) throw new Error("Paste the pairing link, or varys's address and code.");
+  return { address, code };
 }
+
+const operations = {
+  "agent:connectVarys": (params) =>
+    Effect.gen(function* () {
+      const id = yield* evaluate(() => agentOf(params));
+      const connection = yield* agent(id);
+      const { settings, provider, run } = connection;
+      const installation = settings.installation || crypto.randomUUID();
+      const code = yield* evaluate(() => credentials(params));
+      const paired = yield* run(() => pair({ ...code, name: appName(), installation }));
+      if (paired.isErr()) return yield* Effect.fail(new Error(paired.error.message));
+      const { address, agentId, token } = paired.value;
+      yield* connection.save(
+        { address, agentId, installation, relayChannel: "" },
+        { [TOKEN]: token },
+        provider.reset,
+      );
+      yield* run(() => removeRelay(connection.current, null, settings));
+      logger.info("agent", "varys paired");
+      yield* supervised("Varys.relay", syncRelay(connection));
+      yield* background("Varys.refresh", attempt(connection.refresh));
+      return yield* run(() => providersState(false));
+    }),
+  "agent:disconnectVarys": (params) =>
+    Effect.gen(function* () {
+      const id = yield* evaluate(() => agentOf(params));
+      const connection = yield* agent(id);
+      const { provider, settings, run } = connection;
+      const client = yield* run(() => provider.client(settings).catch(() => null));
+      const revoked = yield* run(() => revokeGrant(connection.current, client, settings));
+      yield* connection.save(
+        { address: "", agentId: "", relayChannel: "" },
+        { [TOKEN]: null },
+        provider.reset,
+      );
+      yield* background("Varys.refresh", attempt(connection.refresh));
+      const state = yield* run(() => providersState(false));
+      return {
+        state,
+        ...(!revoked && {
+          notice:
+            "Disconnected here, but varys couldn't be reached. Remove “" +
+            appName() +
+            "” in varys's Sharing & access.",
+        }),
+      };
+    }),
+  "agent:varysRelay": (params) =>
+    Effect.gen(function* () {
+      const id = yield* evaluate(() => agentOf(params));
+      const connection = yield* agent(id);
+      yield* syncRelay(connection);
+      return yield* connection.run(() => providersState());
+    }),
+} satisfies ExtensionOperations<VarysCalls>;
 
 export default {
   manifest,
-  activate({ handle, registerAgent }) {
-    registerAgent(varysAgent);
-    onOtterAccountChange(() => void syncRelays());
-    handle("agent:connectVarys", async (params: unknown) => {
-      const agent = agentOf(params);
-      const p = params as Record<string, unknown>;
-      const link = str(p.link);
-      if (link) return connect(agent, { link });
-      const address = str(p.address);
-      const code = str(p.code);
-      if (!address || !code)
-        throw new Error("Paste the pairing link, or varys's address and code.");
-      return connect(agent, { address, code });
-    });
-    handle("agent:disconnectVarys", (params: unknown) => disconnect(agentOf(params)));
-    handle("agent:varysRelay", async (params: unknown) => {
-      await syncRelay(agentOf(params));
-      return providersState();
-    });
-  },
+  operations,
+  activate: ({ registerAgent }) =>
+    Effect.gen(function* () {
+      registerAgent(varysAgent);
+      const run = yield* FiberSet.makeRuntime();
+      yield* subscribe(() =>
+        onOtterAccountChange(() => run(supervised("Varys.relay", syncRelays))),
+      );
+    }),
 } satisfies CoreExtension;

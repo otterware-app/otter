@@ -1,3 +1,4 @@
+import { useNow } from "@otter/client/agents/chat-shelves";
 import { useState, type RefObject } from "react";
 import {
   ClockIcon,
@@ -216,8 +217,8 @@ function ScheduledSection({
 }) {
   const { data } = useScheduledTasks(true);
   const tasks = chatTasks(data ?? [], sessionId);
+  const now = useNow(30_000);
   if (tasks.length === 0) return null;
-  const now = Date.now();
   return (
     <section className={sectionClass}>
       <h3 className={headingClass}>Scheduled</h3>

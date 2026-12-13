@@ -1,0 +1,222 @@
+import { mailApi } from "@otter/client/mail/api";
+import { signInName, signInProvider } from "@otter/client/mail/capabilities";
+import { useAddAccount } from "@otter/client/mail/hooks";
+import type { MailAccount } from "@otter/client/mail/types";
+import { ACCOUNT_SERVICES, type ResourceKind } from "@otter/contracts";
+import { Button } from "@otter/ui/components/button";
+import { Dialog } from "@otter/ui/components/dialog";
+import { SettingsGroup, SettingsRow, SettingsSection } from "@otter/ui/components/settings";
+import { Switch } from "@otter/ui/components/switch";
+import { toast } from "@otter/ui/components/toast";
+import { PlusIcon } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { AddMailboxMenu } from "../mail/add-mailbox";
+import { AllowAccessButton, useConnections } from "../mail/allow-access";
+import { CalendarOutlineIcon, MailOutlineIcon } from "../mail/app-icons";
+import {
+  applyChosenServices,
+  requestAccountService,
+  setAccountService,
+} from "./account-service-access";
+import { searchableSetting } from "./settings-catalog";
+
+export const SERVICE_DETAILS = {
+  mail: {
+    Icon: MailOutlineIcon,
+    label: "Mail",
+    description: "Its mail in the sidebar, synced on every device.",
+  },
+  calendar: {
+    Icon: CalendarOutlineIcon,
+    label: "Calendar",
+    description: "Its calendars in Calendar, with their reminders.",
+  },
+};
+
+type SignInProvider = "gmail" | "outlook";
+
+const PROVIDER_NAMES: Record<SignInProvider, string> = { gmail: "Google", outlook: "Microsoft" };
+
+/**
+ * Adds an account from a menu of kinds. Google and Microsoft first ask what it's for, as macOS's
+ * Internet Accounts does, so their sign-in asks only for those services.
+ */
+export function AddAccountButton({
+  services,
+  onAdded,
+}: {
+  services: ReactNode;
+  onAdded: (account: MailAccount) => void;
+}) {
+  const google = useAddAccount("gmail");
+  const microsoft = useAddAccount("outlook");
+  const [choosing, setChoosing] = useState<SignInProvider | null>(null);
+  if (google.isPending || microsoft.isPending) {
+    return (
+      <Button size="sm" onClick={() => void mailApi.cancelAddAccount()}>
+        Cancel sign-in
+      </Button>
+    );
+  }
+  const signIn = (provider: SignInProvider, chosen: ResourceKind[]) => {
+    setChoosing(null);
+    const mutation = provider === "outlook" ? microsoft : google;
+    void mutation.mutateAsync({ services: chosen }).then(
+      (account) => {
+        if (!account) return;
+        applyChosenServices(account, chosen);
+        onAdded(account);
+      },
+      (err: unknown) =>
+        toast.error("Couldn't add the account", {
+          description: err instanceof Error ? err.message : String(err),
+        }),
+    );
+  };
+  return (
+    <>
+      <AddMailboxMenu
+        onGmail={() => setChoosing("gmail")}
+        onOutlook={() => setChoosing("outlook")}
+        onAdded={onAdded}
+        align="end"
+        services={services}
+      >
+        <Button size="sm" variant="outline">
+          <PlusIcon className="size-3.5" />
+          Add account
+        </Button>
+      </AddMailboxMenu>
+      {choosing ? (
+        <ChooseServices
+          provider={choosing}
+          onCancel={() => setChoosing(null)}
+          onContinue={(chosen) => signIn(choosing, chosen)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** Before signing in to Google or Microsoft: what the account is for. */
+function ChooseServices({
+  provider,
+  onCancel,
+  onContinue,
+}: {
+  provider: SignInProvider;
+  onCancel: () => void;
+  onContinue: (services: ResourceKind[]) => void;
+}) {
+  const [chosen, setChosen] = useState<Record<ResourceKind, boolean>>({
+    mail: true,
+    calendar: true,
+  });
+  const services = ACCOUNT_SERVICES.filter((kind) => chosen[kind]);
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onCancel();
+      }}
+      title={`Add a ${PROVIDER_NAMES[provider]} account`}
+      description={`Choose what Otter uses it for. ${PROVIDER_NAMES[provider]} asks you to allow only that, and you can change it later on its page in Accounts.`}
+      confirmLabel="Continue"
+      confirmDisabled={services.length === 0}
+      onConfirm={() => onContinue(services)}
+    >
+      <SettingsGroup>
+        {ACCOUNT_SERVICES.map((kind) => {
+          const { Icon, label, description } = SERVICE_DETAILS[kind];
+          return (
+            <label
+              key={kind}
+              data-slot="settings-row"
+              className="flex cursor-pointer items-center gap-3 px-4 py-2.5"
+            >
+              <Icon className="size-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm text-foreground">{label}</span>
+                <span className="block text-body leading-[18px] text-muted-foreground">
+                  {description}
+                </span>
+              </span>
+              <Switch
+                checked={chosen[kind]}
+                onCheckedChange={(on) => setChosen((c) => ({ ...c, [kind]: on }))}
+                aria-label={label}
+              />
+            </label>
+          );
+        })}
+      </SettingsGroup>
+    </Dialog>
+  );
+}
+
+export function AccountServices({
+  account,
+  enabled,
+}: {
+  account: MailAccount;
+  enabled: Record<ResourceKind, boolean>;
+}) {
+  const connection = useConnections().data?.find((c) => c.id === account.id);
+  const signIn = useAddAccount(signInProvider(account));
+  if (!connection) return null;
+  const allow = (kind: ResourceKind) => {
+    void requestAccountService(account, kind, connection.resources, signIn.mutateAsync).catch(
+      (err: unknown) =>
+        toast.error(`Couldn't sign in to ${account.email}`, {
+          description: err instanceof Error ? err.message : String(err),
+        }),
+    );
+  };
+  // IMAP gives no access to allow, and a signed-out sign-in is asked to sign in above.
+  const asks = connection.provider !== "imap" && connection.signedIn;
+  return (
+    <SettingsSection
+      {...searchableSetting("account-services")}
+      description={`What Otter uses from ${account.email}, on every device.`}
+    >
+      {connection.resources.map((resource) => {
+        const { label, description } = SERVICE_DETAILS[resource.kind];
+        const on = enabled[resource.kind];
+        const needs = asks && on ? resource.needs : [];
+        const [first] = needs;
+        return (
+          <SettingsRow
+            key={resource.kind}
+            title={label}
+            description={
+              !resource.granted
+                ? `Not allowed: turning it on asks ${signInName(account)} to allow it.`
+                : !on
+                  ? "Turned off: not synced or shown."
+                  : first
+                    ? needs.map((need) => need.consequence).join(". ")
+                    : description
+            }
+            control={
+              <div className="flex items-center gap-3">
+                {first ? (
+                  <AllowAccessButton account={account} label={first.allow} className="h-7" />
+                ) : null}
+                <Switch
+                  checked={on}
+                  disabled={signIn.isPending}
+                  onCheckedChange={(next) =>
+                    next && !resource.granted
+                      ? allow(resource.kind)
+                      : setAccountService(account, resource.kind, next)
+                  }
+                  aria-label={`Use ${account.email}'s ${label.toLowerCase()}`}
+                />
+              </div>
+            }
+          />
+        );
+      })}
+    </SettingsSection>
+  );
+}

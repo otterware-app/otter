@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, utf8Encode } from "@otter/core/extension-kit";
+import { setPlatform } from "@otter/core/testing";
+import { utf8Encode } from "@otter/core/extension-kit";
 
 import * as drive from "./drive.ts";
 import * as local from "./local.ts";
+import { call } from "./transport.ts";
 
 // Drive is the Otter account's: its session comes from the relay for the account signed in.
 let user: string | null = null;
@@ -184,6 +186,96 @@ describe("what this device keeps", () => {
     expect(asked).toEqual([]);
   });
 
+  it("shares the folder lookup across a burst of readers and retries a failed request", async () => {
+    const original = globalThis.fetch;
+    let refused = true;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (refused) {
+        refused = false;
+        return new Response(null, { status: 503 });
+      }
+      return original(input, init);
+    });
+    await expect(drive.folders()).rejects.toThrow("503");
+    await Promise.all([drive.folders(), drive.folders(), drive.getArtifact("a1", "f1")]);
+    expect(asked.filter((path) => path === "/api/v1/folders")).toHaveLength(1);
+  });
+
+  it("cannot reuse a listing's thumbnail after the account changes", async () => {
+    listing = [{ ...notes, thumbnailUrl: "https://usercontent.otterware.app/raw/thumbnail/first" }];
+    await drive.artifacts("f1");
+    user = crypto.randomUUID();
+    await drive.accountChanged();
+    expect(await drive.thumbnail("a1", "f1")).toBeNull();
+    expect(asked).not.toContain("/raw/thumbnail/first");
+  });
+
+  it("rejects a repeated cursor even when both pages are empty", async () => {
+    const original = globalThis.fetch;
+    let pages = 0;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (new URL(input).pathname === "/api/v1/artifacts") {
+        if (++pages > 2) throw new Error("repeated page escaped");
+        return Response.json({ data: [], pagination: { nextCursor: "again" } });
+      }
+      return original(input, init);
+    });
+    await expect(drive.artifacts("f1")).rejects.toThrow("repeated a page");
+    expect(pages).toBe(2);
+  });
+
+  it("releases the response reader after the last chunk", async () => {
+    const response = Response.json({ data: [folder] });
+    vi.stubGlobal("fetch", async () => response);
+    expect(await drive.folders()).toHaveLength(1);
+    expect(response.body?.locked).toBe(false);
+  });
+
+  it("forwards a cancelled download to the response reader and releases its lock", async () => {
+    const cancel = vi.fn();
+    const source = new ReadableStream<Uint8Array>({ cancel });
+    vi.stubGlobal("fetch", async () => new Response(source));
+    const response = await call("/api/v1/artifacts/a1/download");
+    const reader = response.body!.getReader();
+    const pending = reader.read();
+    await reader.cancel("stopped");
+    expect(await pending).toMatchObject({ done: true });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith("stopped");
+    expect(source.locked).toBe(false);
+  });
+
+  it("cancels the response body and drops the result if sign-out follows the headers", async () => {
+    const cancel = vi.fn();
+    const reading = vi.fn();
+    const source = new ReadableStream<Uint8Array>({ pull: reading, cancel });
+    vi.stubGlobal("fetch", async () => new Response(source));
+    const opening = drive.folders();
+    const rejected = expect(opening).rejects.toThrow("Sign in to Otter");
+    await vi.waitFor(() => expect(reading).toHaveBeenCalled());
+    user = null;
+    await drive.accountChanged();
+    await rejected;
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(source.locked).toBe(false);
+  });
+
+  it("cancels an unresponsive download after a minute of silence", async () => {
+    vi.useFakeTimers();
+    try {
+      const cancel = vi.fn();
+      const source = new ReadableStream<Uint8Array>({ cancel });
+      vi.stubGlobal("fetch", async () => new Response(source));
+      const waiting = drive.folders();
+      const rejected = expect(waiting).rejects.toThrow("stopped answering");
+      await vi.advanceTimersByTimeAsync(60_001);
+      await rejected;
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(source.locked).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the lists, and leaves out a drive turned off", async () => {
     await drive.artifacts("f1");
     await settle();
@@ -341,7 +433,7 @@ describe("opening a document in place", () => {
     user = null;
     answer();
     contentAnswers = null;
-    await opening;
+    await expect(opening).rejects.toThrow("Sign in to Otter");
     await settle();
     expect([...files.keys()].filter((path) => path.startsWith("otter-drive/documents/"))).toEqual(
       [],
@@ -380,7 +472,7 @@ describe("opening a document in place", () => {
   it("leaves the copy a later download kept when an earlier one finishes", async () => {
     await drive.artifacts("f1");
     const { answer, held } = holdContent();
-    const earlier = drive.preview("a2", "f1", 3);
+    const earlier = expect(drive.preview("a2", "f1", 3)).rejects.toThrow("Sign in to Otter");
     await held;
     const signedIn = user;
     user = null;
@@ -389,7 +481,7 @@ describe("opening a document in place", () => {
     contentAnswers = null;
     const later = await drive.preview("a2", "f1", 3);
     answer();
-    await expect(earlier).rejects.toThrow("Sign in to Otter");
+    await earlier;
     expect([...files.keys()].filter((path) => path.startsWith("otter-drive/files/"))).toHaveLength(
       1,
     );

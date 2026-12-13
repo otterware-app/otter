@@ -6,10 +6,10 @@ import {
   archiveArtifact,
   listArtifacts,
   moveArtifact,
-  permanentlyDeleteArtifact,
   showArtifact,
   updateArtifact,
-} from "./artifacts";
+} from "./artifacts/documents";
+import { permanentlyDeleteArtifact } from "./artifacts/deletion";
 import { createAuth } from "./auth";
 import { signContentGrant, startContentSession } from "./content";
 import {

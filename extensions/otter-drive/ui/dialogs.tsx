@@ -15,7 +15,7 @@ import {
   SelectValue,
 } from "@otter/ui/components/select";
 
-import { DriveActionDialogs } from "./actions";
+import { DriveActionDialogs } from "./action-dialogs";
 import { setDriveConnected, setDriveOpener } from "./search";
 import { ShareDialogHost } from "./share";
 import { driveApi, driveLabel, type DriveFolder } from "../shared/api";

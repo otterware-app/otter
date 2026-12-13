@@ -2,8 +2,11 @@ import { useEffect } from "react";
 import { create } from "zustand";
 
 import { hostOf } from "@otter/client/web-address";
+
+import { desktopBridge, browserCall, onBrowser } from "./bridge";
 import { uiHost } from "./host";
-import { desktopBridge } from "./bridge";
+import { watchPageActivity } from "./page-activity";
+import { persistTabs, restoreTabs, storePreference } from "./tab-storage";
 
 export type BrowserTab = {
   id: string;
@@ -49,95 +52,16 @@ type BrowserState = {
   extensionsButton: boolean;
 };
 
-const TABS_KEY = "gmail:browser-tabs";
-const LINKS_KEY = "gmail:browser-open-links";
-const PINNED_KEY = "gmail:browser-pinned";
-const EXTENSIONS_BUTTON_KEY = "gmail:browser-extensions-button";
-
-function savedPinned(): string[] {
-  try {
-    const pinned: unknown = JSON.parse(localStorage.getItem(PINNED_KEY) ?? "[]");
-    return Array.isArray(pinned) ? pinned.filter((id) => typeof id === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
 export const CHROME_WEB_STORE_URL = "https://chromewebstore.google.com/";
 
-function savedTabs(): Pick<BrowserState, "tabs" | "activeId"> {
-  try {
-    const saved = JSON.parse(localStorage.getItem(TABS_KEY) ?? "") as {
-      tabs?: {
-        id?: unknown;
-        url?: unknown;
-        title?: unknown;
-        favicon?: unknown;
-        chatId?: unknown;
-        chatTabId?: unknown;
-        pinned?: unknown;
-        pinnedUrl?: unknown;
-      }[];
-      activeId?: unknown;
-    };
-    const tabs = (saved.tabs ?? []).flatMap((tab) => {
-      if (typeof tab.id !== "string" || typeof tab.url !== "string") return [];
-      const chatId = typeof tab.chatId === "string" ? tab.chatId : undefined;
-      const pinned = !chatId && tab.pinned === true;
-      const pinnedUrl = pinned
-        ? typeof tab.pinnedUrl === "string" && tab.pinnedUrl
-          ? tab.pinnedUrl
-          : tab.url || undefined
-        : undefined;
-      return [
-        {
-          id: tab.id,
-          url: tab.url,
-          title: typeof tab.title === "string" ? tab.title : "",
-          favicon: typeof tab.favicon === "string" ? tab.favicon : null,
-          loading: false,
-          ...(chatId ? { chatId } : {}),
-          ...(typeof tab.chatTabId === "string" ? { chatTabId: tab.chatTabId } : {}),
-          ...(pinned ? { pinned: true } : {}),
-          ...(pinnedUrl ? { pinnedUrl } : {}),
-        },
-      ];
-    });
-    const activeId = tabs.find((tab) => tab.id === saved.activeId)?.id ?? null;
-    return { tabs, activeId };
-  } catch {
-    return { tabs: [], activeId: null };
-  }
-}
-
 export const useBrowser = create<BrowserState>(() => ({
-  ...savedTabs(),
+  ...restoreTabs(),
   revealed: 0,
   addressFocus: null,
-  openLinksIn: localStorage.getItem(LINKS_KEY) === "browser" ? "browser" : "app",
-  pinned: savedPinned(),
-  extensionsButton: localStorage.getItem(EXTENSIONS_BUTTON_KEY) !== "0",
 }));
 
-let lastPersistedTabs = "";
 useBrowser.subscribe((state, prev) => {
-  if (state.tabs === prev.tabs && state.activeId === prev.activeId) return;
-  const tabs = state.tabs.map(
-    ({ id, url, title, favicon, chatId, chatTabId, pinned, pinnedUrl }) => ({
-      id,
-      url,
-      title,
-      favicon,
-      chatId,
-      chatTabId,
-      ...(pinned ? { pinned: true } : {}),
-      ...(pinned && pinnedUrl ? { pinnedUrl } : {}),
-    }),
-  );
-  const serialized = JSON.stringify({ tabs, activeId: state.activeId });
-  if (serialized === lastPersistedTabs) return;
-  lastPersistedTabs = serialized;
-  localStorage.setItem(TABS_KEY, serialized);
+  if (state.tabs !== prev.tabs || state.activeId !== prev.activeId) persistTabs(state);
 });
 
 // Main asks whose a page is before an agent works in it: a page no chat owns is the user's.
@@ -145,14 +69,14 @@ let ownersSent = "[]";
 useBrowser.subscribe((state, prev) => {
   if (state.tabs === prev.tabs) return;
   const owners = state.tabs.flatMap((t) =>
-    t.chatId && t.pageId !== undefined ? [[t.pageId, t.chatId]] : [],
+    t.chatId && t.pageId !== undefined ? [[t.pageId, t.chatId] as const] : [],
   );
   const sent = JSON.stringify(owners);
   if (sent === ownersSent) return;
   ownersSent = sent;
-  void desktopBridge()
-    .invoke("browser:owners", owners)
-    .catch(() => {});
+  void browserCall("browser:owners", owners).catch(() => {
+    if (ownersSent === sent) ownersSent = "";
+  });
 });
 
 const { getState: get, setState: set } = useBrowser;
@@ -193,7 +117,7 @@ export function ensureChatPage(chatId: string, tabId: string, url: string, title
 
 export function closeChatPage(chatId: string, tabId: string): void {
   const page = chatPage(get().tabs, chatId, tabId);
-  if (page) set((s) => ({ tabs: s.tabs.filter((tab) => tab !== page) }));
+  if (page) closeTabs([page]);
 }
 
 /** A page an agent opened for its chat: the chat's tab, the page waiting for main to hear its id. */
@@ -237,33 +161,17 @@ export function giveBack(id: string): void {
   }));
 }
 
-const idle = new Map<number, ReturnType<typeof setTimeout>>();
-
-/** Held a moment after the agent's last command, so a run of them reads as one. */
-function agentWorking(pageId: number, working: boolean): void {
-  clearTimeout(idle.get(pageId));
-  idle.delete(pageId);
-  const mark = (on: boolean) =>
-    set((s) => ({ tabs: s.tabs.map((t) => (t.pageId === pageId ? { ...t, working: on } : t)) }));
-  if (working) mark(true);
-  else
-    idle.set(
-      pageId,
-      setTimeout(() => mark(false), 1500),
-    );
-}
-
 /** The user takes a page from the agents: their debugger leaves it, and they stay out until let back in. */
 export function takeControl(pageId: number | undefined): void {
-  if (pageId !== undefined) void desktopBridge().invoke("browser:holdForUser", pageId);
+  if (pageId !== undefined) void browserCall("browser:holdForUser", pageId);
 }
 
 export function letAgentsIn(pageId: number | undefined): void {
-  if (pageId !== undefined) void desktopBridge().invoke("browser:letAgentsIn", pageId);
+  if (pageId !== undefined) void browserCall("browser:letAgentsIn", pageId);
 }
 
 export function closeChatPages(chatId: string): void {
-  set((s) => ({ tabs: s.tabs.filter((tab) => tab.chatId !== chatId) }));
+  closeTabs(get().tabs.filter((tab) => tab.chatId === chatId));
 }
 
 let navigationSeq = 0;
@@ -414,16 +322,27 @@ export function selectTab(id: string | null): void {
 }
 
 export function closeTab(id: string): void {
-  const closing = get().tabs.find((tab) => tab.id === id);
-  if (!closing) return;
+  const tab = get().tabs.find((tab) => tab.id === id);
+  if (tab) closeTabs([tab]);
+}
+
+function closeTabs(closing: BrowserTab[]) {
+  if (!closing.length) return;
+  const removed = new Set(closing);
   set((s) => {
-    const tabs = s.tabs.filter((tab) => tab.id !== id);
-    if (s.activeId !== id) return { tabs };
+    const tabs = s.tabs.filter((tab) => !removed.has(tab));
+    if (!closing.some((tab) => tab.id === s.activeId)) return { tabs };
     const panel = panelTabs(s.tabs);
-    const at = panel.findIndex((tab) => tab.id === id);
+    const at = panel.findIndex((tab) => tab.id === s.activeId);
     return { tabs, activeId: (panel[at - 1] ?? panel[at + 1])?.id ?? null };
   });
-  closing.waiting?.onStop();
+  for (const tab of closing) {
+    try {
+      tab.waiting?.onStop();
+    } catch (error) {
+      console.warn("Couldn't stop work in a closed tab", error);
+    }
+  }
 }
 
 /**
@@ -512,18 +431,18 @@ export function setPinned(id: string, pinned: boolean): void {
     const next = pinned
       ? [...s.pinned.filter((each) => each !== id), id]
       : s.pinned.filter((each) => each !== id);
-    localStorage.setItem(PINNED_KEY, JSON.stringify(next));
+    storePreference("pinned", JSON.stringify(next));
     return { pinned: next };
   });
 }
 
 export function setExtensionsButton(shown: boolean): void {
-  localStorage.setItem(EXTENSIONS_BUTTON_KEY, shown ? "1" : "0");
+  storePreference("extensionsButton", shown ? "1" : "0");
   set({ extensionsButton: shown });
 }
 
 export function setOpenLinksIn(value: OpenLinksIn): void {
-  localStorage.setItem(LINKS_KEY, value);
+  storePreference("links", value);
   set({ openLinksIn: value });
 }
 
@@ -569,39 +488,20 @@ export function useBrowserEvents(): void {
     if (!uiHost().enabled) return;
     window.addEventListener("error", quietDetachError, true);
     const offs = [
-      desktopBridge().on("browser:openTab", (params) => {
-        const { url, background, requestId, chatId } = params as {
-          url: string;
-          background?: boolean;
-          requestId?: string;
-          chatId?: string;
-        };
+      onBrowser("browser:openTab", (params) => {
+        const { url, background, requestId, chatId } = params;
         if (chatId && requestId) openForChat(chatId, url, requestId);
         else if (linkHandler && !requestId) linkHandler(url);
         else openTab(url, { background, requestId });
       }),
-      desktopBridge().on("browser:takeTab", (params) => {
-        const { webContentsId, chatId } = params as { webContentsId: number; chatId: string };
+      onBrowser("browser:takeTab", (params) => {
+        const { webContentsId, chatId } = params;
         const tab = get().tabs.find((t) => t.pageId === webContentsId);
         if (tab) giveToChat(tab.id, chatId);
       }),
-      desktopBridge().on("browser:agentWorking", (params) => {
-        const { webContentsId, working } = params as { webContentsId: number; working: boolean };
-        agentWorking(webContentsId, working);
-      }),
-      desktopBridge().on("browser:agentControl", (params) => {
-        const { webContentsId, control } = params as {
-          webContentsId: number;
-          control: "agent" | "user" | null;
-        };
-        set((s) => ({
-          tabs: s.tabs.map((t) =>
-            t.pageId === webContentsId ? { ...t, control: control ?? undefined } : t,
-          ),
-        }));
-      }),
-      desktopBridge().on("browser:newTab", newTab),
-      desktopBridge().on("browser:focusAddress", focusAddress),
+      watchPageActivity(useBrowser),
+      onBrowser("browser:newTab", newTab),
+      onBrowser("browser:focusAddress", focusAddress),
     ];
     return () => {
       window.removeEventListener("error", quietDetachError, true);

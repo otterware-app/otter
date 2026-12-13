@@ -18,6 +18,7 @@
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
     "@otter/ui": "workspace:*",
+    "effect": "catalog:",
     "react": "catalog:"
   },
   "devDependencies": {
@@ -35,6 +36,7 @@
   },
   "otter": {
     "id": "codex",
+    "order": 100,
     "name": "Codex",
     "description": "Runs Codex, installed on this computer.",
     "category": "agent",

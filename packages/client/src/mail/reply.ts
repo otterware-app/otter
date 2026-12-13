@@ -1,4 +1,4 @@
-import { formatAddressEntry, parseAddressEntry, splitAddressList } from "./address.ts";
+export { computeReply, computeReplyAll, prefixSubject } from "@otter/shared/mail-address";
 import { formatFullDate } from "./format.ts";
 import type { MessageSummary } from "./types.ts";
 
@@ -20,63 +20,6 @@ export function splitPlainQuote(text: string): [string, string] {
     }
   }
   return [text, ""];
-}
-
-export function computeReplyAll(
-  last: MessageSummary & { cc?: string; replyTo?: string },
-  ownAddresses: string[],
-): { to: string; cc: string | undefined } {
-  const own = ownAddresses.map((a) => a.toLowerCase());
-  const fromSelf = own.includes(last.fromEmail.toLowerCase());
-  const seen = new Set<string>(own);
-  const to: string[] = [];
-  const cc: string[] = [];
-  if (!fromSelf) {
-    for (const entry of splitAddressList(replyTarget(last))) {
-      const email = parseAddressEntry(entry).email.toLowerCase();
-      if (!email || seen.has(email)) continue;
-      seen.add(email);
-      to.push(entry);
-    }
-    seen.add(last.fromEmail.toLowerCase());
-  }
-  for (const entry of splitAddressList(last.to)) {
-    const email = parseAddressEntry(entry).email.toLowerCase();
-    if (!email || seen.has(email)) continue;
-    seen.add(email);
-    (fromSelf ? to : cc).push(entry);
-  }
-  for (const entry of splitAddressList(last.cc ?? "")) {
-    const email = parseAddressEntry(entry).email.toLowerCase();
-    if (!email || seen.has(email)) continue;
-    seen.add(email);
-    cc.push(entry);
-  }
-  if (to.length === 0) to.push(senderAddress(last));
-  return { to: to.join(", "), cc: cc.length > 0 ? cc.join(", ") : undefined };
-}
-
-function senderAddress(m: MessageSummary): string {
-  return formatAddressEntry(m.fromName, m.fromEmail);
-}
-
-/** Where a reply goes: Reply-To when the sender set one, else From. */
-function replyTarget(m: MessageSummary & { replyTo?: string }): string {
-  return m.replyTo || senderAddress(m);
-}
-
-export function computeReply(
-  last: MessageSummary & { replyTo?: string },
-  ownAddresses: string[],
-): { to: string; cc: string | undefined } {
-  const fromSelf = ownAddresses.some((a) => a.toLowerCase() === last.fromEmail.toLowerCase());
-  // Replying to your own message targets its recipients instead of yourself.
-  return { to: fromSelf ? last.to : replyTarget(last), cc: undefined };
-}
-
-export function prefixSubject(prefix: "Re" | "Fwd", subject: string): string {
-  const already = prefix === "Re" ? /^re:/i : /^(fwd?|fw):/i;
-  return already.test(subject.trim()) ? subject : `${prefix}: ${subject}`;
 }
 
 export function replyBlock(

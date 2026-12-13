@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { host } from "../host.ts";
 import { useHandlers, useLatest } from "../use-latest.ts";
@@ -7,7 +7,28 @@ import type { ComposeAttachment, MessageDetail } from "./types.ts";
 
 export type DraftSaveState = "idle" | "saving" | "saved" | "error";
 
-export type DraftRemoteState = { kind: "conflict"; detail: MessageDetail } | { kind: "gone" };
+export type DraftRemoteState =
+  | { kind: "conflict"; detail: MessageDetail; failed?: true }
+  | { kind: "unavailable"; messageId: string }
+  | { kind: "gone" };
+
+type PrepareDraft = (detail: MessageDetail) => Promise<() => undefined>;
+
+/** Load attachments first. Only the current editor may apply the prepared changes. */
+export async function adoptDraftVersion(
+  detail: MessageDetail,
+  prepare: PrepareDraft,
+  current: () => boolean,
+): Promise<DraftRemoteState | null> {
+  try {
+    const commit = await prepare(detail);
+    if (!current()) return { kind: "conflict", detail };
+    commit();
+    return null;
+  } catch {
+    return { kind: "conflict", detail, failed: true };
+  }
+}
 
 export type DraftAnchor = {
   sessionKey: string;
@@ -29,7 +50,6 @@ export function useDraftAutosave({
   getPayload,
   delayMs = 1500,
   enabled = true,
-  seeded = false,
   initialDraftId,
   initialMessageId,
   initialRevision,
@@ -54,7 +74,6 @@ export function useDraftAutosave({
     attachments?: ComposeAttachment[];
   } | null;
   enabled?: boolean;
-  seeded?: boolean;
   initialDraftId?: string | null;
   initialMessageId?: string;
   initialRevision?: string;
@@ -62,11 +81,18 @@ export function useDraftAutosave({
   initialDirty?: boolean;
   initialSessionKey?: string;
   autosave?: boolean;
-  onRemoteChange?: (detail: MessageDetail) => void | Promise<void>;
+  onRemoteChange: PrepareDraft;
 }) {
   const qc = useQueryClient();
   const [saveState, setSaveState] = useState<DraftSaveState>("idle");
-  const [remote, setRemote] = useState<DraftRemoteState | null>(null);
+  const [remote, showRemote] = useState<DraftRemoteState | null>(
+    initialGone ? { kind: "gone" } : null,
+  );
+  const remoteRef = useRef(remote);
+  const setRemote = (state: DraftRemoteState | null) => {
+    remoteRef.current = state;
+    showRemote(state);
+  };
   const [remoteNotice, setRemoteNotice] = useState(false);
 
   const draftIdRef = useRef<string | null>(initialDraftId ?? null);
@@ -78,12 +104,13 @@ export function useDraftAutosave({
   const adoptedThreadRef = useRef<string | null>(null);
   const doneRef = useRef(false);
   const savingRef = useRef(false);
+  const applyingRef = useRef(false);
   const unmountedRef = useRef(false);
-  const pausedRef = useRef(!enabled);
-  const remoteRef = useLatest(remote);
+  const pausedRef = useRef(!!initialGone);
+  const enabledRef = useLatest(enabled);
   // Core's session keeps the draft id the last save made: a new draft needs a new session.
   const sessionKeyRef = useRef(initialSessionKey ?? crypto.randomUUID());
-  const snapshotRef = useRef(initialDirty ? "" : signal);
+  const snapshotRef = useRef<string | null>(initialDirty ? null : signal);
 
   const signalRef = useLatest(signal);
   const accountRef = useLatest(accountId);
@@ -92,33 +119,25 @@ export function useDraftAutosave({
   const onRemoteChangeRef = useLatest(onRemoteChange);
   const autosaveRef = useLatest(autosave);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (initialDraftId && !draftIdRef.current) {
       draftIdRef.current = initialDraftId;
       draftAccountRef.current = accountRef.current;
     }
   }, [initialDraftId, accountRef]);
 
-  /**
-   * Treats whatever the composer shows a moment from now as already saved:
-   * after it seeds itself (editor, signature) or loads another version, those
-   * state updates must not look like edits and trigger a save.
-   */
-  const adoptingRef = useRef(false);
-  const adoptCurrentSoon = () => {
-    adoptingRef.current = true;
-    setTimeout(() => {
-      snapshotRef.current = signalRef.current;
-      adoptingRef.current = false;
-    }, 300);
-  };
+  // Capture the editor's committed version before the user can type another edit.
+  const [adoptions, setAdoptions] = useState(0);
+  useLayoutEffect(() => {
+    if (!adoptions) return;
+    snapshotRef.current = signalRef.current;
+  }, [adoptions, signalRef]);
 
-  const adoptCurrentSoonForEffect = useLatest(adoptCurrentSoon);
   useEffect(() => {
-    if (!enabled) return;
-    if (!seeded) adoptCurrentSoonForEffect.current();
-    pausedRef.current = remoteRef.current != null;
-  }, [enabled, seeded, adoptCurrentSoonForEffect, remoteRef]);
+    if (!remoteNotice) return;
+    const timer = setTimeout(() => setRemoteNotice(false), REMOTE_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [remoteNotice]);
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["gmail:messages"] });
@@ -130,14 +149,39 @@ export function useDraftAutosave({
   const refreshRef = useLatest(refresh);
 
   const applyVersion = async (detail: MessageDetail) => {
+    if (applyingRef.current || doneRef.current || unmountedRef.current) return false;
+    const account = accountRef.current;
+    const draftId = draftIdRef.current;
+    const before = signalRef.current;
+    const sameDraft = () =>
+      !doneRef.current &&
+      !unmountedRef.current &&
+      accountRef.current === account &&
+      draftIdRef.current === draftId;
+    applyingRef.current = true;
     pausedRef.current = true;
     try {
-      await onRemoteChangeRef.current?.(detail);
+      const conflict = await adoptDraftVersion(
+        detail,
+        onRemoteChangeRef.current,
+        () => sameDraft() && signalRef.current === before,
+      );
+      if (!sameDraft()) {
+        pausedRef.current = remoteRef.current != null;
+        return false;
+      }
+      if (conflict) {
+        setRemote(conflict);
+        return false;
+      }
       versionRef.current = detail.draftRevision ?? detail.id;
       messageIdRef.current = detail.id;
-      adoptCurrentSoon();
-    } finally {
+      setRemote(null);
       pausedRef.current = false;
+      setAdoptions((count) => count + 1);
+      return true;
+    } finally {
+      applyingRef.current = false;
     }
   };
 
@@ -148,30 +192,38 @@ export function useDraftAutosave({
     pausedRef.current = true;
     try {
       const detail = await mailApi.loadDraftVersion(account, draftId, messageId);
+      if (
+        doneRef.current ||
+        unmountedRef.current ||
+        accountRef.current !== account ||
+        draftIdRef.current !== draftId
+      ) {
+        pausedRef.current = remoteRef.current != null;
+        return;
+      }
       const dirty = signalRef.current !== snapshotRef.current;
-      console.log("[useDraftAutosave:remoteChange]", { draftId, dirty });
       if (dirty) {
         setRemote({ kind: "conflict", detail });
         return;
       }
-      await applyVersion(detail);
+      if (!(await applyVersion(detail))) return;
       setRemoteNotice(true);
-      setTimeout(() => setRemoteNotice(false), REMOTE_NOTICE_MS);
-    } catch (err) {
-      console.log("[useDraftAutosave:remoteLoadFailed]", { error: String(err) });
+    } catch {
+      if (!doneRef.current && accountRef.current === account && draftIdRef.current === draftId)
+        setRemote({ kind: "unavailable", messageId });
       pausedRef.current = remoteRef.current != null;
     }
   };
 
   const startNewDraft = () => {
     draftIdRef.current = null;
+    draftAccountRef.current = null;
     versionRef.current = null;
     messageIdRef.current = null;
     sessionKeyRef.current = crypto.randomUUID();
   };
 
   const markGone = () => {
-    console.log("[useDraftAutosave:gone]", { draftId: draftIdRef.current });
     pausedRef.current = true;
     setRemote({ kind: "gone" });
   };
@@ -179,7 +231,7 @@ export function useDraftAutosave({
   const save = async () => {
     const account = accountRef.current;
     if (!account || doneRef.current || savingRef.current || pausedRef.current) return;
-    if (adoptingRef.current || signalRef.current === snapshotRef.current) return;
+    if (!enabledRef.current || signalRef.current === snapshotRef.current) return;
     const payload = getPayloadRef.current();
     if (!payload) return;
     const snapshotAtSave = signalRef.current;
@@ -223,8 +275,7 @@ export function useDraftAutosave({
       if (!threadRef.current && res.threadId) adoptedThreadRef.current = res.threadId;
       snapshotRef.current = snapshotAtSave;
       setSaveState("saved");
-    } catch (err) {
-      console.log("[useDraftAutosave:saveFailed]", { error: String(err) });
+    } catch {
       setSaveState("error");
       // Retry while the composer is open; a closed one's last save carries on
       // in the backend (same session, so no duplicate draft).
@@ -240,11 +291,11 @@ export function useDraftAutosave({
   const trigger = saves.trigger;
 
   useEffect(() => {
-    if (!autosave) return;
+    if (!autosave || !enabled) return;
     const timer = setTimeout(() => void trigger(), delayMs);
     return () => clearTimeout(timer);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Re-run this DOM/reset lifecycle when its explicit trigger changes, even when the callback reads refs.
-  }, [signal, delayMs, trigger, autosave]);
+  }, [signal, delayMs, trigger, autosave, enabled]);
 
   const handleRemoteVersionForEffect = useLatest(handleRemoteVersion);
   const markGoneForEffect = useLatest(markGone);
@@ -255,17 +306,34 @@ export function useDraftAutosave({
     const check = async () => {
       const account = accountRef.current;
       const draftId = draftIdRef.current;
-      if (!account || !draftId || !versionRef.current) return;
+      const version = versionRef.current;
+      if (
+        !enabledRef.current ||
+        !account ||
+        !draftId ||
+        !version ||
+        draftAccountRef.current !== account
+      )
+        return;
       if (doneRef.current || pausedRef.current || savingRef.current) return;
       if (!host().focused()) return;
       try {
         const { messageId, revision } = await mailApi.getDraftVersion(account, draftId);
-        if (doneRef.current || savingRef.current || pausedRef.current) return;
+        if (
+          doneRef.current ||
+          unmountedRef.current ||
+          savingRef.current ||
+          pausedRef.current ||
+          account !== accountRef.current ||
+          draftId !== draftIdRef.current ||
+          version !== versionRef.current
+        )
+          return;
         if (messageId === null) markGoneForEffect.current();
         else if ((revision ?? messageId) !== versionRef.current)
           await handleRemoteVersionForEffect.current(messageId);
-      } catch (err) {
-        console.log("[useDraftAutosave:checkFailed]", { error: String(err) });
+      } catch {
+        // A failed poll says nothing about the remote version. Saves recheck it.
       }
     };
     const timer = setInterval(() => void check(), REMOTE_CHECK_MS);
@@ -274,40 +342,44 @@ export function useDraftAutosave({
       clearInterval(timer);
       offFocus();
     };
-  }, [accountRef, handleRemoteVersionForEffect, markGoneForEffect]);
+  }, [accountRef, enabledRef, handleRemoteVersionForEffect, markGoneForEffect]);
 
   const startNewDraftForEffect = useLatest(startNewDraft);
   // Flush the last edits and refresh the lists once, on the way out. With an
   // unresolved conflict (or the draft gone), the user's text is kept as a new
   // draft instead of overwriting the other version.
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
       unmountedRef.current = true;
-      if (!autosaveRef.current) {
+      if (!autosaveRef.current || doneRef.current) {
         refreshRef.current();
         return;
       }
-      if (remoteRef.current) {
+      if (remoteRef.current && signalRef.current !== snapshotRef.current) {
         startNewDraftForEffect.current();
         pausedRef.current = false;
       }
       void trigger().finally(() => refreshRef.current());
-    },
-    [refreshRef, remoteRef, trigger, autosaveRef, startNewDraftForEffect],
-  );
+    };
+  }, [refreshRef, trigger, autosaveRef, startNewDraftForEffect, signalRef]);
 
   const takeTheirs = () => {
     const current = remoteRef.current;
-    if (current?.kind !== "conflict") return;
-    setRemote(null);
+    if (current?.kind === "unavailable") {
+      void handleRemoteVersion(current.messageId);
+      return;
+    }
+    if (current?.kind !== "conflict" || !pausedRef.current) return;
     void applyVersion(current.detail);
   };
 
   const keepMine = () => {
     const current = remoteRef.current;
-    if (current?.kind !== "conflict") return;
+    if (current?.kind !== "conflict" || applyingRef.current) return;
     versionRef.current = current.detail.draftRevision ?? current.detail.id;
     messageIdRef.current = current.detail.id;
+    snapshotRef.current = null;
     setRemote(null);
     pausedRef.current = false;
     void trigger();
@@ -315,15 +387,26 @@ export function useDraftAutosave({
 
   const saveAsNew = () => {
     startNewDraft();
-    snapshotRef.current = "";
+    snapshotRef.current = null;
     setRemote(null);
     pausedRef.current = false;
     void trigger();
   };
 
-  const flush = async () => {
+  const flush = async ({ ensureDraft = false }: { ensureDraft?: boolean } = {}) => {
+    if (pausedRef.current || doneRef.current || !enabledRef.current) return false;
+    const before = signalRef.current;
+    if (ensureDraft && !draftIdRef.current) snapshotRef.current = null;
     await trigger();
-    return signalRef.current === snapshotRef.current && remoteRef.current === null;
+    return (
+      !pausedRef.current &&
+      !doneRef.current &&
+      !unmountedRef.current &&
+      enabledRef.current &&
+      signalRef.current === before &&
+      snapshotRef.current === before &&
+      (!ensureDraft || !!draftIdRef.current)
+    );
   };
 
   const finalize = async (opts?: { deleteDraft?: boolean }) => {
@@ -349,9 +432,6 @@ export function useDraftAutosave({
 
   const savedDraft = async (): Promise<{ accountId: string; messageId: string } | null> => {
     await saves.pending();
-    for (let i = 0; i < 100 && savingRef.current; i++) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
     const account = draftAccountRef.current;
     const draftId = draftIdRef.current;
     // Sending may have saved it again since (a new message id): ask for its current version.
@@ -362,10 +442,21 @@ export function useDraftAutosave({
   };
 
   /** What sending needs to send the draft itself: the backend knows the session's draft. */
-  const sending = (accountId: string) => ({
-    sessionKey: sessionKeyRef.current,
-    draftId: draftAccountRef.current === accountId ? (draftIdRef.current ?? undefined) : undefined,
-  });
+  const sending = (accountId: string) => {
+    if (
+      pausedRef.current ||
+      remoteRef.current ||
+      !enabledRef.current ||
+      accountRef.current !== accountId
+    )
+      throw new Error("Check this draft before sending.");
+    const draftId = draftAccountRef.current === accountId ? draftIdRef.current : null;
+    return {
+      sessionKey: sessionKeyRef.current,
+      draftId: draftId ?? undefined,
+      expectRevision: draftId ? (versionRef.current ?? undefined) : undefined,
+    };
+  };
 
   const anchor = (account: string): DraftAnchor => ({
     sessionKey: sessionKeyRef.current,
@@ -399,7 +490,11 @@ export function useDraftAutosave({
 export function draftStatus(draft: {
   saveState: DraftSaveState;
   remoteNotice: boolean;
+  remote?: DraftRemoteState | null;
 }): string | null {
+  if (draft.remote?.kind === "unavailable") return "Couldn’t load the changed draft. Try again.";
+  if (draft.remote?.kind === "conflict" && draft.remote.failed)
+    return "Couldn't load the other version. Try again or keep yours.";
   if (draft.remoteNotice) return "Updated elsewhere";
   return draftStatusText(draft.saveState);
 }

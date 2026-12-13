@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 const state = vi.hoisted(() => ({ home: "" }));
 vi.mock("../../backend-protocol.ts", () => ({ appInfo: () => ({ stateDir: state.home }) }));
 vi.mock("../../main-link.ts", () => ({ requestMain: vi.fn() }));
-vi.mock("@otter/core", async () => ({
-  ...(await import("../../../../../packages/core/src/services/agent/files.ts")),
+vi.mock("@otter/core", async (original) => ({
+  ...(await original<typeof import("@otter/core")>()),
   ATTACHMENTS_DIR: "assistant-attachments",
 }));
 const { agentWorkspace, readAgentFile } = await import("./local.ts");

@@ -7,7 +7,6 @@ export { ChatMarkdown as Markdown } from "../agent/chat-markdown";
 export { useCommandHandlers } from "../keybindings/dispatch";
 export { ShortcutText, useShortcutLabel } from "../keybindings/store";
 
-export { ipc, task } from "@otter/client/bridge";
 export { openLink, setTabWaiting } from "@otter/browser/ui/store";
 /** Closes a browser tab as its × would: the panel goes with its last tab. */
 export const closeTab = (id: string) => closePageRef.current(id);
@@ -19,10 +18,10 @@ export type { ProviderSnapshot, ProvidersState, RuntimeMode } from "@otter/clien
 export { useCapabilities } from "@otter/client/mail/capabilities";
 export { useDefaultCalendar } from "../calendar/calendars";
 export type { MessageDetail, MessageSummary } from "@otter/client/mail/types";
-export { searchableSetting } from "../settings/settings-search";
+export { searchableSetting } from "../settings/settings-catalog";
 export { PictureError, mailboxPicture } from "../settings/mailbox-picture-image";
 
-export { RUNTIME_MODE_OPTIONS } from "../mail/model-picker";
+export { RUNTIME_MODE_OPTIONS } from "../agent/pickers/runtime-modes";
 export {
   Command,
   LocalAgentSettings,

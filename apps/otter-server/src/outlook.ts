@@ -12,7 +12,7 @@ import { base64url, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 
 import { popupPage } from "./gmail.ts";
 import { derivedKey } from "./keys.ts";
-import type { Env } from "./worker.ts";
+import type { Env } from "./env.ts";
 
 const tokenUrl = (env: Env) => env.MICROSOFT_TOKEN_URL || `${MICROSOFT_AUTHORITY}/token`;
 const meUrl = (env: Env) =>

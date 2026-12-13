@@ -1,43 +1,69 @@
+import { toast } from "@otter/ui/components/toast";
+import type { QueryClient } from "@tanstack/react-query";
+import { captureAccountingSession, errorText } from "../shared/hooks";
 import type { PaletteCommand, PaletteSearch } from "@otter/otter-web/extension-kit";
 import { PlusIcon, ReceiptTextIcon, UploadIcon } from "lucide-react";
 
 import { accountingApi } from "../shared/api";
 import { currentWorkspace, locationOf, shortDay } from "../shared/filters";
 import { formatMoney } from "../shared/money";
-import { openDialog } from "./actions";
+import { openDialog, pendingDialog } from "./dialog-state";
 
-let opener: ((location: string, item: string | null) => void) | null = null;
-export function setAccountingOpener(open: typeof opener) {
-  opener = open;
+type Opener = { client: QueryClient; open: (location: string, item: string | null) => void };
+let opener: Opener | null = null;
+export function bindAccountingOpener(next: Opener) {
+  opener = next;
+  return () => {
+    if (opener === next) opener = null;
+  };
 }
 
 export const paletteSearch: PaletteSearch = {
   label: "Accounting",
   search: async (query) => {
-    if (!(await accountingApi.status()).connected) return [];
+    const target = opener;
+    if (!target) return [];
+    const session = captureAccountingSession(target.client);
+    const current = () => session() && target === opener;
+    if (!(await accountingApi.status()).connected || !current()) return [];
+    const workspaces = await accountingApi.workspaces();
+    if (!current()) return [];
     const found = await Promise.all(
-      (await accountingApi.workspaces()).map(async (workspace) =>
+      workspaces.map(async (workspace) =>
         (await accountingApi.entries(workspace.id, { q: query, limit: 5 })).data.map((entry) => ({
-          id: `otter-accounting:${entry.id}`,
+          id: `otter-accounting:${workspace.id}:${entry.id}`,
           title: entry.merchant ?? entry.counterparty ?? entry.description,
           description: `${formatMoney(entry.amountMinor, entry.currency, true)} · ${shortDay(entry.bookedOn)} · ${workspace.name}`,
           Icon: ReceiptTextIcon,
-          run: () => opener?.(locationOf(workspace.id), entry.id),
+          run: () => {
+            if (current()) target.open(locationOf(workspace.id), entry.id);
+          },
         })),
       ),
     );
-    return found.flat();
+    return current() ? found.flat() : [];
   },
 };
 
-/** ⌘K is in no workspace: its dialogs open in the user's Personal one. */
 async function open(type: "entry" | "import") {
-  const workspace = currentWorkspace(await accountingApi.workspaces(), {
-    workspace: null,
-    account: null,
-    forecast: false,
-  });
-  if (workspace) openDialog({ type, workspace });
+  if (!opener) return;
+  const target = opener;
+  const session = captureAccountingSession(target.client);
+  const current = () => session() && target === opener;
+  const pending = pendingDialog();
+  try {
+    const workspace = currentWorkspace(
+      (await accountingApi.workspaces()).filter((workspace) => workspace.role !== "viewer"),
+      {
+        workspace: null,
+        account: null,
+        forecast: false,
+      },
+    );
+    if (current() && pending() && workspace) openDialog({ type, workspace });
+  } catch (error) {
+    if (current() && pending()) toast.error(errorText(error));
+  }
 }
 
 export const commands: PaletteCommand[] = [

@@ -1,9 +1,9 @@
+import { mobileExtensions } from "./extensions";
 import { mailApi } from "@otter/client/mail/api";
 import { parseCustomMailboxes } from "@otter/client/mail/custom-mailboxes";
 import { otterApi } from "@otter/client/otter-account";
 import { getSyncedPreference } from "@otter/client/preferences";
 import { bucket, startHeartbeat, startUsage, type UsageEvents } from "@otter/client/usage";
-import translation from "@otter/extension-translation/core";
 import { demo } from "@otter/mobile/demo";
 import { native } from "@otter/mobile/native";
 import { watchLongTasks } from "@otter/mobile/long-tasks";
@@ -34,7 +34,7 @@ const legacy = fake ? undefined : native.existingMailSettings();
 export const coreStarted = startMobileCore({
   secretsService: "dev.otterware.mail",
   modules: ["mail"],
-  extensions: [translation],
+  extensions: mobileExtensions,
   fake,
   prepare: legacy ? (platform) => importSwiftMailState(platform, legacy) : undefined,
   initialStorage: legacy?.ui,

@@ -22,8 +22,10 @@ function fakeCore() {
     answers,
     calls: (channel: string) =>
       invoke.mock.calls.filter(([c]) => c === channel).map(([, params]) => params as any),
-    emit: (event: TalkEvent) =>
-      listeners.get("agent:talkEvent")?.forEach((listener) => listener(event)),
+    emit: (event: TalkEvent & { owner?: string }) =>
+      listeners
+        .get("agent:talkEvent")
+        ?.forEach((listener) => listener({ owner: "copy-a", ...event })),
     bridge: {
       platform: "test",
       features: {},
@@ -103,6 +105,7 @@ beforeEach(async () => {
     agentMark: () => undefined,
   };
   (await import("../host.ts")).setHost(host);
+  (await import("./chat-state.ts")).set({ owner: { id: "copy-a", userId: "a", legacy: false } });
   talk = await import("./talk.ts");
 });
 
@@ -120,9 +123,38 @@ async function connected() {
 }
 
 describe("a call", () => {
+  it("only plays its own audio and stops the microphone as soon as the owner changes", async () => {
+    await connected();
+    core.emit({ owner: "copy-b", talkId: "t1", type: "audio", audio: btoa("\x01\x00") });
+    expect(audio.speaker.play).not.toHaveBeenCalled();
+    (await import("./chat-state.ts")).set({ owner: { id: "copy-b", userId: "b", legacy: false } });
+    audio.hear();
+    expect(call()).toBeNull();
+    expect(audio.mic.stop).toHaveBeenCalledOnce();
+    expect(audio.speaker.close).toHaveBeenCalledOnce();
+    expect(core.calls("agent:talkAudio")).toEqual([]);
+    expect(core.calls("agent:talkEnd")).toEqual([]);
+    expect(leaving.size).toBe(0);
+  });
+
+  it("does not start a call for an expired account after the microphone opens", async () => {
+    const release = audio.holdOpen();
+    const ended = vi.fn();
+    const starting = talk.startCall("chat-1", "oc", "s0", audio.audio, ended);
+    (await import("./chat-state.ts")).set({ owner: null });
+    release();
+    await starting;
+    expect(call()).toBeNull();
+    expect(audio.device.release).toHaveBeenCalledOnce();
+    expect(core.calls("agent:talkStart")).toEqual([]);
+    expect(ended).not.toHaveBeenCalled();
+  });
+
   it("starts in the chat's session, listening at the call's rate and speaking at its own", async () => {
     const started = await connected();
-    expect(core.calls("agent:talkStart")).toEqual([{ provider: "oc", sessionId: "s0" }]);
+    expect(core.calls("agent:talkStart")).toEqual([
+      { owner: "copy-a", provider: "oc", sessionId: "s0" },
+    ]);
     expect(started).toMatchObject({ chatId: "chat-1", talkId: "t1", liveAt: null, muted: false });
     expect(audio.device.listen).toHaveBeenCalledWith(16000, expect.any(Function), 24000);
     expect(audio.device.speak).toHaveBeenCalledWith(24000);
@@ -167,7 +199,9 @@ describe("a call", () => {
     core.emit({ talkId: "t1", type: "mark", name: "m1" });
     expect(core.calls("agent:talkPlayed")).toEqual([]);
     await vi.advanceTimersByTimeAsync(250);
-    expect(core.calls("agent:talkPlayed")).toEqual([{ provider: "oc", talkId: "t1", mark: "m1" }]);
+    expect(core.calls("agent:talkPlayed")).toEqual([
+      { owner: "copy-a", provider: "oc", talkId: "t1", mark: "m1" },
+    ]);
   });
 
   it("gets playback timing from the native queue and drops a mark for a call that ended", async () => {
@@ -183,7 +217,7 @@ describe("a call", () => {
     await vi.advanceTimersByTimeAsync(249);
     expect(core.calls("agent:talkPlayed")).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    const played = [{ provider: "oc", talkId: "t1", mark: "m1" }];
+    const played = [{ owner: "copy-a", provider: "oc", talkId: "t1", mark: "m1" }];
     expect(core.calls("agent:talkPlayed")).toEqual(played);
     core.emit({ talkId: "t1", type: "mark", name: "m2" });
     await settle();
@@ -254,7 +288,9 @@ describe("a call", () => {
   it("hangs up: the gateway hears it, and the microphone and speaker close", async () => {
     await connected();
     talk.endCall();
-    expect(core.calls("agent:talkEnd")).toEqual([{ provider: "oc", talkId: "t1" }]);
+    expect(core.calls("agent:talkEnd")).toEqual([
+      { owner: "copy-a", provider: "oc", talkId: "t1" },
+    ]);
     expect(audio.mic.stop).toHaveBeenCalled();
     expect(audio.speaker.close).toHaveBeenCalled();
     expect(call()).toBeNull();

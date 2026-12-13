@@ -4,6 +4,7 @@ import { useChats } from "@otter/client/agents/chat-store";
 import {
   followTaps,
   localChat,
+  localNotificationChat,
   localSession,
   pushPointer,
   pushShows,
@@ -31,6 +32,7 @@ import { notificationsNative } from "./native.ts";
 
 /** Installs the account's foreground policy and handles a tap when the router is ready. */
 export function useFollowAgentNotifications(userId: string | null | undefined) {
+  const owner = useChats((state) => state.owner);
   const navigationKey = useRootNavigationState()?.key;
   const { mode } = useAgentNotificationsMode();
 
@@ -40,16 +42,18 @@ export function useFollowAgentNotifications(userId: string | null | undefined) {
   }, [userId]);
 
   useEffect(() => {
-    if (!userId) return;
-    const enabled = () => deviceNotificationsEnabled() && mode !== "off";
+    if (!userId || owner?.userId !== userId) return;
+    const enabled = () =>
+      useChats.getState().owner === owner && deviceNotificationsEnabled() && mode !== "off";
     setAgentNotificationPolicy({
       userId,
+      owner: owner.id,
       enabled,
       present(notification) {
         const { watched, conversations } = useChats.getState();
         const push = pushTrigger(notification);
         const pointer = pushPointer(push?.payload?.otter, userId);
-        const data = notification.request.content.data;
+        const chat = localNotificationChat(notification.request.content.data, owner);
         const show =
           enabled() &&
           (push
@@ -60,7 +64,7 @@ export function useFollowAgentNotifications(userId: string | null | undefined) {
                 mode ?? "all",
                 conversations.find((chat) => chat.id === watched),
               )
-            : data?.userId === userId && data?.chat !== watched);
+            : chat !== null && chat !== watched);
         return {
           shouldShowBanner: show,
           shouldShowList: false,
@@ -70,24 +74,28 @@ export function useFollowAgentNotifications(userId: string | null | undefined) {
       },
     });
     return () => setAgentNotificationPolicy(null);
-  }, [userId, mode]);
+  }, [userId, mode, owner]);
 
   useEffect(() => {
-    if (userId === undefined || !navigationKey) return;
+    if (!userId || owner?.userId !== userId || !navigationKey) return;
     const taps = followTaps({ open: openChat, failed: tapFailed, cancelOpen: cancelPendingOpen });
-    function tapped(response: NotificationResponse) {
-      if (!userId || response.actionIdentifier !== DEFAULT_ACTION_IDENTIFIER) return;
+    const tapped = (response: NotificationResponse) => {
+      if (
+        useChats.getState().owner !== owner ||
+        response.actionIdentifier !== DEFAULT_ACTION_IDENTIFIER
+      )
+        return;
       const { notification } = response;
       const data = notification.request.content.data;
       const metadata = pushTrigger(notification)?.payload?.otter ?? data?.otter;
       const pointer = pushPointer(metadata, userId);
-      const chat = data?.userId === userId && typeof data.chat === "string" ? data.chat : null;
+      const chat = localNotificationChat(data, owner);
       if (!pointer && !chat) return;
       clearLastNotificationResponse();
       const id = tapId(notification.request.identifier, notification.date, metadata);
       if (pointer) taps.tap(id, () => pushedChat(pointer));
       else if (chat) taps.tap(id, () => localChat(chat, localSession(data)));
-    }
+    };
     const subscription = addNotificationResponseReceivedListener(tapped);
     const last = getLastNotificationResponse();
     if (last) tapped(last);
@@ -95,7 +103,7 @@ export function useFollowAgentNotifications(userId: string | null | undefined) {
       taps.stop();
       subscription.remove();
     };
-  }, [userId, navigationKey]);
+  }, [userId, navigationKey, owner]);
 }
 
 /** The signed-in account's device registration and the alerts it has already seen. */

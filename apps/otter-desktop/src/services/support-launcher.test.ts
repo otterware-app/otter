@@ -121,7 +121,7 @@ describe("support handoff", () => {
 describe("diagnostics privacy", () => {
   it("keeps useful classifications and source frames while dropping free-form private data", () => {
     const text =
-      '2026-09-30T12:00:00.000Z ERROR [mail-sync] sync failed for chris@private.example: HTTP 401 token=TOP_SECRET subject="Private subject" /Users/chris/private at packages/core/src/services/mail-sync.ts:344:4\n' +
+      '2026-09-30T12:00:00.000Z ERROR [mail-sync] sync failed for chris@private.example: HTTP 401 token=TOP_SECRET subject="Private subject" /Users/chris/private at packages/core/src/mail/sync/mail-sync.ts:344:4\n' +
       '2026-09-30T12:00:01.000Z INFO [search] offline, using the local index { q: "Private search" }\n' +
       "2026-09-30T12:00:02.000Z ERROR [custom-private-scope] Sensitive custom log\n";
     const summaries = summarizeSupportLog(text);
@@ -131,7 +131,7 @@ describe("diagnostics privacy", () => {
         scope: "mail-sync",
         category: "authentication",
         httpStatus: 401,
-        frames: ["packages/core/src/services/mail-sync.ts:344:4"],
+        frames: ["packages/core/src/mail/sync/mail-sync.ts:344:4"],
       },
     ]);
     for (const privateText of [

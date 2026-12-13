@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import type * as Fiber from "effect/Fiber";
 /**
  * What Hermes has for you that no message of yours asked for, as runs of the agent's own
  * (`ChatProvider.watch`): what it sent to Otter through Otter's plugin (a session of source
@@ -6,7 +9,7 @@
  * Checked every minute, and at once when Otter's relay says Hermes delivered something.
  */
 
-import { agentSettings, logger } from "@otter/core/extension-kit";
+import { agentSettings, logger, attempt } from "@otter/core/extension-kit";
 import type {
   AgentContext,
   AgentRun,
@@ -60,9 +63,8 @@ export type Deliveries = {
   agent: AgentContext;
   runs: Runs;
   watching: Watching | null;
-  poll?: ReturnType<typeof setInterval>;
-  checking: Promise<void> | null;
-  again: boolean;
+  poll?: Fiber.Fiber<never>;
+  updates: Queue.Queue<void>;
   checkedAt: number;
   /** Sessions already shown, or with nothing to show. */
   seen: Set<string>;
@@ -76,8 +78,7 @@ export const newDeliveries = (agent: AgentContext, runs: Runs): Deliveries => ({
   agent,
   runs,
   watching: null,
-  checking: null,
-  again: false,
+  updates: Effect.runSync(Queue.dropping<void>(1)),
   checkedAt: 0,
   seen: new Set(),
   readAt: new Map(),
@@ -112,6 +113,7 @@ async function newChats(
 ): Promise<void> {
   const since = Date.now() - BACKLOG_MS;
   for (const session of sessions) {
+    if (!d.watching) return;
     const id = String(session.id ?? "");
     // A job's run is shown once it has finished.
     if (session.source === "cron" && !session.ended_at) continue;
@@ -168,6 +170,10 @@ async function inChats(
     if ([...d.runs.following.values()].some((run) => run.sessionId === id)) continue;
     if (d.readAt.get(id) === lastActive) continue;
     const rows = await rawMessages(ready, id, 50);
+    if (w !== d.watching) {
+      if (d.watching) check(d);
+      return;
+    }
     d.readAt.set(id, lastActive);
     const last = rows.at(-1)?.id;
     if (last === undefined) continue;
@@ -197,47 +203,64 @@ async function inChats(
   }
 }
 
-async function checkDeliveries(d: Deliveries): Promise<void> {
+const checkDeliveries = Effect.fn("Hermes.checkDeliveries")(function* (d: Deliveries) {
   const w = d.watching;
   if (!w) return;
-  // As they are now: a task turned off, here or on another device, stays off.
-  const settings = (await agentSettings(d.agent.id)) as HermesSettings;
-  const ready = await requireReady(settings, d.agent.secrets).catch(() => null);
-  if (!ready) return;
-  const [cron, sent, recent, { jobs }] = await Promise.all([
-    listSessions(ready, 100, "cron"),
-    listSessions(ready, 50, "otter"),
-    listSessions(ready, 200),
-    jobsRequest<{ jobs: HermesJob[] }>(ready, "?include_disabled=true"),
-  ]);
-  await newChats(d, w, ready, sent, (session) => {
-    const name = untitled(session.title ?? "");
-    const job = jobs.find((j) => j.name && j.name === name);
-    return job ? automation(job) : { kind: "message", from: "Hermes" };
+  const settings = (yield* attempt(() => agentSettings(d.agent.id))) as HermesSettings;
+  const ready = yield* attempt(() => requireReady(settings, d.agent.secrets));
+  const [cron, sent, recent, { jobs }] = yield* Effect.all(
+    [
+      attempt((signal) => listSessions({ ...ready, signal }, 100, "cron")),
+      attempt((signal) => listSessions({ ...ready, signal }, 50, "otter")),
+      attempt((signal) => listSessions({ ...ready, signal }, 200)),
+      attempt((signal) =>
+        jobsRequest<{ jobs: HermesJob[] }>({ ...ready, signal }, "?include_disabled=true"),
+      ),
+    ],
+    { concurrency: 4 },
+  );
+  yield* attempt(async (signal) => {
+    const connected = { ...ready, signal };
+    await newChats(d, w, connected, sent, (session) => {
+      const name = untitled(session.title ?? "");
+      const job = jobs.find((j) => j.name && j.name === name);
+      return job ? automation(job) : { kind: "message", from: "Hermes" };
+    });
+    await newChats(d, w, connected, cron, (session) => {
+      const job = jobOf(session, jobs);
+      return job && toOtter(job, settings) ? automation(job) : null;
+    });
+    if (d.watching) await inChats(d, d.watching, connected, recent);
   });
-  await newChats(d, w, ready, cron, (session) => {
-    const job = jobOf(session, jobs);
-    return job && toOtter(job, settings) ? automation(job) : null;
-  });
-  if (d.watching) await inChats(d, d.watching, ready, recent);
+});
+
+function check(d: Deliveries) {
+  if (!d.watching) return;
+  d.checkedAt = Date.now();
+  Queue.offerUnsafe(d.updates, undefined);
 }
 
-function check(d: Deliveries): void {
-  d.checkedAt = Date.now();
-  if (d.checking) {
-    d.again = true;
-    return;
-  }
-  d.checking = checkDeliveries(d)
-    .catch((error: unknown) =>
-      logger.info("agent", "hermes deliveries unavailable", { error: String(error) }),
-    )
-    .finally(() => {
-      d.checking = null;
-      if (!d.again) return;
-      d.again = false;
-      check(d);
-    });
+// Relay hints during a check need one follow-up, even if several arrive at once.
+function watch(d: Deliveries) {
+  return Effect.scoped(
+    Effect.gen(function* () {
+      yield* Effect.forkScoped(
+        Effect.forever(Effect.sync(() => check(d)).pipe(Effect.delay(POLL_MS))),
+      );
+      return yield* Effect.forever(
+        Effect.gen(function* () {
+          yield* Queue.take(d.updates);
+          yield* checkDeliveries(d).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() =>
+                logger.info("agent", "hermes deliveries unavailable", { error: String(error) }),
+              ),
+            ),
+          );
+        }),
+      );
+    }),
+  );
 }
 
 export function watchDeliveries(
@@ -247,7 +270,7 @@ export function watchDeliveries(
   read?: (sessionId: string, cursor: string) => void,
 ): void {
   d.watching = { sessions: new Map(sessions.map((s) => [s.id, { ...s }])), started, read };
-  d.poll ??= setInterval(() => check(d), POLL_MS);
+  d.poll ??= d.runs.activity.run(watch(d));
   if (Date.now() - d.checkedAt > RECHECK_MS) check(d);
 }
 
@@ -259,7 +282,7 @@ export function deliveredNow(d: Deliveries): void {
 export function stopWatching(d: Deliveries): void {
   d.watching = null;
   d.checkedAt = 0;
-  clearInterval(d.poll);
+  d.poll?.interruptUnsafe();
   d.poll = undefined;
 }
 

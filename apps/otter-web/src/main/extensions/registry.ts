@@ -1,79 +1,35 @@
-import calendarInvites from "@otter/extension-calendar-invites/ui";
-import claude from "@otter/extension-claude/ui";
-import codex from "@otter/extension-codex/ui";
-import hermes from "@otter/extension-hermes/ui";
-import otterAccounting from "@otter/extension-otter-accounting/ui";
-import openclaw from "@otter/extension-openclaw/ui";
-import otterDrive from "@otter/extension-otter-drive/ui";
-import signInCodes from "@otter/extension-sign-in-codes/ui";
-import todoist from "@otter/extension-todoist/ui";
-import translation from "@otter/extension-translation/ui";
-import varys from "@otter/extension-varys/ui";
 import { useMemo, useSyncExternalStore } from "react";
 
 import { runsOn, type AppPlatform } from "@otter/contracts/extensions";
-import type { ModuleManifest } from "@otter/contracts/modules";
+import { extensionModule } from "@otter/contracts/modules";
 
 import { subscribeLabs } from "@otter/client/flags";
 import { getModuleOverrides, isModuleEnabled, setModuleEnabled } from "@otter/client/modules";
 import { onSyncedPreferenceChange } from "@otter/client/preferences";
 import type { AgentContribution, UiExtension } from "./types";
 
-export const EXTENSIONS: readonly UiExtension[] = [
-  signInCodes,
-  calendarInvites,
-  translation,
-  todoist,
-  otterDrive,
-  otterAccounting,
-  hermes,
-  openclaw,
-  varys,
-  codex,
-  claude,
-];
+import { EXTENSIONS } from "./builtins";
 
-export const APP_PLATFORM: AppPlatform =
-  window.desktopBridge.platform === "web"
-    ? "web"
-    : window.desktopBridge.platform === "darwin"
-      ? "mac"
-      : "linux";
+export { EXTENSIONS };
+
+export function appPlatform(): AppPlatform {
+  const platform = window.desktopBridge.platform;
+  return platform === "web" ? "web" : platform === "darwin" ? "mac" : "linux";
+}
 
 export function availableExtensions(): readonly UiExtension[] {
-  return EXTENSIONS.filter((e) => runsOn(e.manifest, APP_PLATFORM) && (e.available?.() ?? true));
+  return EXTENSIONS.filter((e) => runsOn(e.manifest, appPlatform()) && (e.available?.() ?? true));
 }
 
-/**
- * An extension that contributes a single workspace (e.g. `otter-drive` -> `"drive"`)
- * shares its enablement state under that workspace id so toggling the module cleanly
- * controls both the workspace and the extension without split state.
- */
+const modules = new Map(EXTENSIONS.map(({ manifest }) => [manifest.id, extensionModule(manifest)]));
+
 export function extensionModuleId(id: string): string {
-  const ext = EXTENSIONS.find((e) => e.manifest.id === id);
-  const workspaces = ext?.manifest.contributes?.workspaces;
-  if (workspaces && workspaces.length === 1) return workspaces[0]!.id;
-  return id;
-}
-
-function extensionAsModule(ext: UiExtension): ModuleManifest {
-  const { manifest } = ext;
-  return {
-    id: extensionModuleId(manifest.id),
-    title: manifest.name,
-    description: manifest.description,
-    home: "",
-    platforms: manifest.platforms,
-    defaultEnabled: manifest.defaultEnabled,
-    lab: manifest.lab,
-    entitlement: manifest.entitlement,
-  };
+  return modules.get(id)?.id ?? id;
 }
 
 export function extensionEnabled(id: string): boolean {
-  const ext = EXTENSIONS.find((e) => e.manifest.id === id);
-  if (ext) return isModuleEnabled(extensionAsModule(ext));
-  return getModuleOverrides()[extensionModuleId(id)] ?? true;
+  const manifest = modules.get(id);
+  return manifest ? isModuleEnabled(manifest) : (getModuleOverrides()[id] ?? true);
 }
 
 /** Hears any change to which modules and extensions are on: the user's choices, Labs, the account's. */
@@ -89,7 +45,7 @@ export function subscribeModuleState(listener: () => void): () => void {
 }
 
 function readDisabledIds(): string {
-  return EXTENSIONS.filter((e) => !isModuleEnabled(extensionAsModule(e)))
+  return EXTENSIONS.filter((e) => !extensionEnabled(e.manifest.id))
     .map((e) => e.manifest.id)
     .join("\n");
 }

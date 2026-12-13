@@ -13,9 +13,13 @@ phone app's layout, the data home, the release trains. Most of that is our own c
 after theirs. These files are ported or adapted from T3 Code's source:
 
 - The color themes and their editor: `packages/shared/src/theme-palettes.ts`,
-  `apps/otter-web/src/main/theme/themePalette.ts`, `vscodeThemeImport.ts` and their tests,
-  `apps/otter-web/src/main/settings/theme/` (`ThemeEditorHost.tsx`, `ThemeEditorPanel.tsx`,
-  `ThemeImportDialog.tsx`, `ThemeColorPicker.tsx`, `themeEditorStore.ts`, `themeInspector.ts`)
+  `apps/otter-web/src/main/theme/` (`custom-themes.ts`, `theme-color.ts`, `theme-files.ts`,
+  `theme-palette.ts`, `vscode-theme-import.ts` and their tests),
+  `apps/otter-web/src/main/settings/theme/`
+  (`theme-editor-host.tsx`, `theme-editor-panel.tsx`, `theme-editor-frame.tsx`,
+  `theme-editor-draft.ts`, `theme-editor-roles.ts`, `theme-editor-store.ts`, `save-theme.ts`,
+  `theme-import-dialog.tsx`, `import-theme.ts`, `theme-json-editor.tsx`, `theme-color-picker.tsx`,
+  `theme-inspector.ts` and `use-theme-role-usage.ts`)
 - UI components in `packages/ui/src/components/`: `alert.tsx`, `popover.tsx`, `toggle.tsx`,
   `toggle-group.tsx`, `tooltip.tsx` (after shadcn/ui and coss ui, below), and the color picker,
   `apps/otter-web/src/main/settings/theme/color-picker.tsx`
@@ -24,8 +28,8 @@ after theirs. These files are ported or adapted from T3 Code's source:
 - Panel animations: `apps/otter-web/src/main/panel-animations.ts`,
   `apps/otter-web/src/main/settings/panel-animations-preview.tsx`
 - The iPhone apps' over-the-air updates: `packages/mobile/src/updates.ts` and its test
-- Dragging chats in the sidebar: `apps/otter-web/src/main/agent/sidebar-drag.ts`, `sidebar-list.tsx`,
-  `sidebar-motion.ts` and `sidebar-pointer.ts`
+- Dragging chats in `apps/otter-web/src/main/agent/sidebar/` (`drag.ts`, `chat-list.tsx`,
+  `motion.ts` and `pointer.ts`)
 - The list of open-source licenses: `scripts/lib/third-party-licenses.ts` and its test,
   `scripts/sync-third-party-license-notices.ts`, `packages/shared/src/third-party-licenses.ts`
 - Parts of `packages/ui/src/styles/globals.css` (contrast, borders, the settings search pulse) and

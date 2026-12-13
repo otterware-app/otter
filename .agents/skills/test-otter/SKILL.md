@@ -26,13 +26,13 @@ linked worktree or when 5833 is busy. The page title ends in "(demo)".
 
 Three mailboxes: Personal (`demo@otter.example`) and Work (`sam@acme.example`),
 on a pretend Gmail, and Contoso (`jordan.lee@contoso.example`), on a pretend
-Outlook (Microsoft Graph, `apps/otter-web/src/web/demo/outlook.ts`) with an Archive. A few weeks of mail: multi-message threads, newsletters
+Outlook (Microsoft Graph, `packages/core/src/fake/outlook.ts`) with an Archive. A few weeks of mail: multi-message threads, newsletters
 with unsubscribe, PDF/SVG/CSV attachments, calendar invitations (RSVP),
 drafts, spam, trash, nested labels (`Projects/Otter`), non-ASCII names.
 The seed is `packages/shared/src/demo-mailboxes.ts`; add to it when a flow needs
 mail it doesn't have.
 
-A pretend Gmail (`apps/otter-web/src/web/demo/gmail.ts`) answers the backend: archive,
+A pretend Gmail (`packages/core/src/fake/gmail.ts`) answers the backend: archive,
 labels, stars, trash, send and drafts change it and its history feed, so sync
 behaves as with Gmail. Search supports the common operators and free text.
 It's signed in to a made-up Otter account with scripted agents, fourteen chats and

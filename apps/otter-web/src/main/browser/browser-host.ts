@@ -6,7 +6,7 @@ import { appApi } from "../app-api";
 import { features } from "../features";
 import { shortcutText } from "../keybindings/keys";
 import { osNames } from "../os-names";
-import { searchableSetting } from "../settings/settings-search";
+import { searchableSetting } from "../settings/settings-catalog";
 
 /** @otter/browser's screens in this app: before the app renders. */
 export function startBrowserUI(): void {

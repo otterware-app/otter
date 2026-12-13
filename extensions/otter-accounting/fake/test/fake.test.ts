@@ -1,7 +1,9 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, utf8Decode, utf8Encode } from "@otter/core/extension-kit";
+import { setPlatform } from "@otter/core/testing";
+import { utf8Decode, utf8Encode } from "@otter/core/extension-kit";
 import { installFakeAccounting } from "../index.ts";
 
 import * as accounting from "../../core/accounting.ts";
@@ -119,7 +121,7 @@ describe("the made-up Otter Accounting", () => {
       "Waffle",
     ]);
     online = true;
-    await accounting.flush();
+    await Effect.runPromise(accounting.flush);
     expect(await accounting.waiting(PERSONAL)).toEqual([]);
     expect((await accounting.entries(PERSONAL, { q: "waffle" })).data).toHaveLength(1);
     // Sent again by a retry, it's still one entry.

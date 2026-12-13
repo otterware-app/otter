@@ -21,7 +21,7 @@ function subscribe(channel: string, listener: (params: unknown) => void): () => 
 }
 
 // Channels served directly by Electron's main process never need to wait for the backend utility process.
-const MAIN_CHANNEL_PREFIXES = ["window:", "browser:", "app:", "support:", "edit:"];
+const MAIN_CHANNEL_PREFIXES = ["window:", "browser:", "app:", "edit:"];
 const MAIN_CHANNELS = new Set(["gmail:dragAttachment"]);
 const isMainChannel = (channel: string) =>
   MAIN_CHANNELS.has(channel) || MAIN_CHANNEL_PREFIXES.some((prefix) => channel.startsWith(prefix));

@@ -12,6 +12,7 @@ import {
 
 type AgentNotificationPolicy = {
   userId: string;
+  owner: string;
   enabled(): boolean;
   present(notification: Notification): NotificationBehavior;
 };
@@ -77,7 +78,11 @@ export function localNotifications(): Pick<
         return;
       void (async () => {
         const agent = notification.category === "agent" ? agents : null;
-        if (notification.category === "agent" && !agent?.enabled()) return;
+        if (
+          notification.category === "agent" &&
+          (!agent?.enabled() || agent.owner !== notification.owner)
+        )
+          return;
         if (!(await requestPermissionsAsync()).granted) return;
         if (agent && (agent !== agents || !agent.enabled())) return;
         await scheduleNotificationAsync({
@@ -92,7 +97,9 @@ export function localNotifications(): Pick<
               ...(notification.chat ? { chat: notification.chat } : {}),
               ...notification.session,
               ...(notification.open ? { open: notification.open } : {}),
-              ...(agent ? { agentNotification: true, userId: agent.userId } : {}),
+              ...(agent
+                ? { agentNotification: true, userId: agent.userId, owner: notification.owner }
+                : {}),
             },
           },
           trigger: null,
@@ -102,9 +109,12 @@ export function localNotifications(): Pick<
     dismissNotification(match) {
       void (async () => {
         if (match.id) await dismissNotificationAsync(match.id);
-        if (!match.chat) return;
+        if (!match.chat && !match.owner) return;
         for (const shown of await getPresentedNotificationsAsync())
-          if (shown.request.content.data?.chat === match.chat)
+          if (
+            (match.chat && shown.request.content.data?.chat === match.chat) ||
+            (match.owner && shown.request.content.data?.owner === match.owner)
+          )
             await dismissNotificationAsync(shown.request.identifier);
       })().catch(() => {});
     },

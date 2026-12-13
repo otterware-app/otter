@@ -1,4 +1,4 @@
-import { broadcast, platform, listAccounts, getMessageLabelIds } from "@otter/core/extension-kit";
+import { broadcast, listAccounts, getMessageLabelIds } from "@otter/core/extension-kit";
 import {
   todoistTaskInput,
   todoistTaskUpdate,
@@ -11,20 +11,23 @@ import {
 } from "@otter/contracts/todoist";
 
 import {
+  assertConnection,
+  connection,
+  replaceCredential,
   todoistAccessToken,
-  hasTodoistOAuth,
-  clearTodoistOAuth,
-  signInTodoist,
 } from "./todoist-auth.ts";
 
-const SECRET = "todoist-token";
+export { todoistStatus, signInTodoist as authorizeTodoist } from "./todoist-auth.ts";
+
 const API = "https://api.todoist.com/api/v1";
 
 async function request<T>(
   path: string,
-  options: { token?: string; form?: URLSearchParams; retried?: boolean } = {},
+  options: { token?: string; form?: URLSearchParams } = {},
+  owner = connection(),
 ): Promise<T> {
-  const token = options.token ?? (await todoistAccessToken());
+  const token = options.token ?? (await todoistAccessToken(undefined, owner));
+  assertConnection(owner);
   if (!token) throw new Error("Connect Todoist in Settings → Accounts first.");
   let response: Response;
   try {
@@ -44,9 +47,10 @@ async function request<T>(
   } catch {
     throw new Error("Could not reach Todoist. Check your connection and try again.");
   }
-  if (response.status === 401 && !options.token && !options.retried && (await hasTodoistOAuth())) {
-    const refreshed = await todoistAccessToken(token);
-    if (refreshed) return request(path, { ...options, token: refreshed, retried: true });
+  assertConnection(owner);
+  if (response.status === 401 && !options.token) {
+    const refreshed = await todoistAccessToken(token, owner);
+    if (refreshed) return request(path, { ...options, token: refreshed }, owner);
   }
   if (!response.ok) {
     if (response.status === 401)
@@ -64,51 +68,33 @@ async function request<T>(
     throw new Error(`Todoist is unavailable (${response.status}). Try again shortly.`);
   }
   if (response.status === 204) return undefined as T;
+  let result: T;
   try {
     const body = await response.text();
-    return (body ? JSON.parse(body) : undefined) as T;
+    result = (body ? JSON.parse(body) : undefined) as T;
   } catch {
     throw new Error("Todoist returned an unreadable response. Try again shortly.");
   }
-}
-
-export async function todoistStatus(): Promise<{ connected: boolean }> {
-  return { connected: Boolean(await platform().secrets.get(SECRET)) || (await hasTodoistOAuth()) };
+  assertConnection(owner);
+  return result;
 }
 
 export async function connectTodoist(token: unknown): Promise<void> {
   if (typeof token !== "string" || !token.trim() || /\s/.test(token.trim()) || token.length > 512)
     throw new Error("Enter a valid Todoist API token.");
   const cleaned = token.trim();
-  await request("/projects?limit=1", { token: cleaned });
-  await clearTodoistOAuth();
-  await platform().secrets.set(SECRET, cleaned);
-  broadcast("todoist:changed");
+  const owner = connection();
+  await request("/projects?limit=1", { token: cleaned }, owner);
+  await replaceCredential(cleaned, owner);
 }
 
 export async function disconnectTodoist(): Promise<void> {
-  await clearTodoistOAuth();
-  await platform().secrets.delete(SECRET);
-  broadcast("todoist:changed");
+  await replaceCredential(null);
 }
 
 export async function todoistProjects(): Promise<TodoistProject[]> {
-  const projects: TodoistProject[] = [];
-  let cursor: string | null = null;
-  const seen = new Set<string>();
-  do {
-    const query = new URLSearchParams({ limit: "200" });
-    if (cursor) query.set("cursor", cursor);
-    const page: { results: TodoistProject[]; next_cursor: string | null } = await request(
-      `/projects?${query}`,
-    );
-    projects.push(...page.results.map(({ id, name }) => ({ id, name })));
-    cursor = page.next_cursor;
-    if (cursor && seen.has(cursor))
-      throw new Error("Todoist returned a repeated page. Try refreshing.");
-    if (cursor) seen.add(cursor);
-  } while (cursor);
-  return projects;
+  const projects = await allPages<TodoistProject>("/projects");
+  return projects.map(({ id, name }) => ({ id, name }));
 }
 
 export function todoistTasks(
@@ -130,6 +116,7 @@ export function todoistTasks(
 /** Sync command UUIDs make retries safe without custom headers (Todoist's CORS
  * policy only allows Authorization and Content-Type in browsers). */
 async function command(
+  owner: ReturnType<typeof connection>,
   type:
     | "item_add"
     | "item_close"
@@ -149,7 +136,9 @@ async function command(
         ]),
       }),
     },
+    owner,
   );
+  assertConnection(owner);
   if (result?.sync_status?.[requestId] !== "ok")
     throw new Error(
       "Todoist could not save this change. Check the task, project permissions and due date, then try again.",
@@ -157,10 +146,12 @@ async function command(
 }
 
 export async function createTodoistTask(input: unknown): Promise<void> {
+  const owner = connection();
   const p = todoistTaskInput.parse(input);
   let description = p.description;
   if (p.email) {
     const account = (await listAccounts()).find((a) => a.id === p.email!.accountId);
+    assertConnection(owner);
     const message = account && getMessageLabelIds(account.id, p.email.messageId);
     if (!account || !message)
       throw new Error("This email is no longer available. Reopen it and try again.");
@@ -169,7 +160,7 @@ export async function createTodoistTask(input: unknown): Promise<void> {
     const link = `https://mail.otterware.app/${encodeURIComponent(account.id)}/INBOX/${encodeURIComponent(p.email.messageId)}`;
     description = `${description}${description ? "\n\n" : ""}[Open conversation in Otter](${link})`;
   }
-  await command("item_add", p.requestId, {
+  await command(owner, "item_add", p.requestId, {
     content: p.content,
     description,
     project_id: p.projectId,
@@ -179,22 +170,31 @@ export async function createTodoistTask(input: unknown): Promise<void> {
     responsible_uid: p.assigneeId,
     labels: p.labels,
   });
+  assertConnection(owner);
   broadcast("todoist:tasksChanged");
 }
 
 export async function completeTodoistTask(id: string, requestId: string): Promise<void> {
-  await command("item_close", requestId, { id });
+  const owner = connection();
+  await command(owner, "item_close", requestId, { id });
+  assertConnection(owner);
   broadcast("todoist:tasksChanged", { completedId: id });
 }
 
 async function allPages<T>(path: string, params: Record<string, string> = {}): Promise<T[]> {
+  const owner = connection();
   const results: T[] = [];
   let cursor: string | null = null;
   const seen = new Set<string>();
   do {
     const query = new URLSearchParams({ ...params, limit: "200" });
     if (cursor) query.set("cursor", cursor);
-    const page: { results: T[]; next_cursor: string | null } = await request(`${path}?${query}`);
+    const page: { results: T[]; next_cursor: string | null } = await request(
+      `${path}?${query}`,
+      {},
+      owner,
+    );
+    assertConnection(owner);
     results.push(...page.results);
     cursor = page.next_cursor;
     if (cursor && seen.has(cursor))
@@ -212,17 +212,19 @@ export const todoistReminders = (taskId: string) =>
   allPages<TodoistReminder>("/reminders", { task_id: taskId });
 
 export async function updateTodoistTask(input: unknown): Promise<void> {
+  const owner = connection();
   const p = todoistTaskUpdate.parse(input);
   // Each operation has a stable UUID so a retry can finish a partially applied save.
   if (p.projectId || p.sectionId !== undefined) {
     if (!p.sectionId && !p.projectId) throw new Error("Choose a destination project.");
-    await command("item_move", p.moveRequestId, {
+    await command(owner, "item_move", p.moveRequestId, {
       id: p.id,
       ...(p.sectionId ? { section_id: p.sectionId } : { project_id: p.projectId }),
     });
+    assertConnection(owner);
     broadcast("todoist:tasksChanged");
   }
-  await command("item_update", p.requestId, {
+  await command(owner, "item_update", p.requestId, {
     id: p.id,
     content: p.content,
     description: p.description,
@@ -231,21 +233,17 @@ export async function updateTodoistTask(input: unknown): Promise<void> {
     responsible_uid: p.assigneeId,
     due: p.due === undefined ? undefined : p.due ? { string: p.due } : null,
   });
+  assertConnection(owner);
   broadcast("todoist:tasksChanged");
 }
 export async function addTodoistReminder(input: unknown): Promise<void> {
   const p = todoistReminderInput.parse(input);
-  await command("reminder_add", p.requestId, {
+  await command(connection(), "reminder_add", p.requestId, {
     item_id: p.itemId,
     type: "absolute",
     due: { string: p.due },
   });
 }
 export async function deleteTodoistReminder(id: string, requestId: string): Promise<void> {
-  await command("reminder_delete", requestId, { id });
-}
-
-export async function authorizeTodoist(): Promise<void> {
-  await signInTodoist();
-  broadcast("todoist:changed");
+  await command(connection(), "reminder_delete", requestId, { id });
 }

@@ -14,7 +14,7 @@ import type { ThemeSource, UpdateChannel } from "@otter/contracts";
 import type { ReleaseTrack } from "@otter/contracts/flags";
 import { toast } from "@otter/ui/components/toast";
 import { startWebPresence } from "./agent/web-presence";
-import { closeChatPages } from "@otter/browser/ui/store";
+import { closeRemovedChatPages } from "./home/chat-pages";
 import { startBrowserUI } from "./browser/browser-host";
 import { usageSnapshot, usageTransport } from "./usage";
 
@@ -108,11 +108,6 @@ export async function startClient(): Promise<void> {
       resolveAgentContribution = agentContribution;
     });
   }, 300);
-  // A chat gone takes the pages it had open with it.
-  useChats.subscribe((state, prev) => {
-    if (state.conversations === prev.conversations) return;
-    const kept = new Set(state.conversations.map((c) => c.id));
-    for (const c of prev.conversations) if (!kept.has(c.id)) closeChatPages(c.id);
-  });
+  useChats.subscribe(closeRemovedChatPages);
   if (window.desktopBridge.platform === "web") startWebPresence();
 }

@@ -16,6 +16,7 @@
     "@otter/core": "workspace:*",
     "@otter/shared": "workspace:*",
     "@tanstack/react-query": "catalog:",
+    "effect": "catalog:",
     "zustand": "catalog:"
   },
   "devDependencies": {

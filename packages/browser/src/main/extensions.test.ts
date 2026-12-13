@@ -48,7 +48,11 @@ it("skips waking the worker of an extension that's been unloaded since it listen
   const { setupExtensions } = await import("./extensions.ts");
   setupExtensions("/preload.js");
   mocks.extension = { id: ID, manifest: { background: { service_worker: "worker.js" } } };
-  const page = Object.assign(new EventEmitter(), { isDestroyed: () => false, send: vi.fn() });
+  const page = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    getURL: () => "chrome-extension://" + ID + "/popup.html",
+    send: vi.fn(),
+  });
   const event = { sender: page, senderFrame: { url: `chrome-extension://${ID}/popup.html` } };
   mocks.handlers.get("crx:listen")!(event, ID, "windows.onFocusChanged");
 

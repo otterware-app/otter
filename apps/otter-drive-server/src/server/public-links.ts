@@ -5,7 +5,7 @@ import {
   type LinkFolder,
 } from "@otter/contracts/drive";
 import { linkOpensDocument } from "./access";
-import { versionArchive, versionFile } from "./artifacts";
+import { versionArchive, versionFile } from "./artifacts/versions";
 import { signContentGrant } from "./content";
 import type { FolderRow } from "./folders";
 import { HttpError, json } from "./http";

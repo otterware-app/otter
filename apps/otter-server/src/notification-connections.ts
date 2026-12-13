@@ -6,7 +6,7 @@ import { base64url, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 import { z } from "zod";
 import type { ImapSettings, MailProviderKind } from "@otter/contracts/mail";
 import type { NotificationConnection } from "@otter/contracts/relay";
-import type { App, Env } from "./worker.ts";
+import type { App, Env } from "./env.ts";
 import { derivedKey } from "./keys.ts";
 import { allowed } from "./tunnel.ts";
 

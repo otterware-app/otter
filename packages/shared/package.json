@@ -2,9 +2,16 @@
   "name": "@otter/shared",
   "version": "0.1.0",
   "private": true,
-  "description": "What every app shows the same, the iPhone app included: the color themes, the demo mailbox, what views can wear and the codes sign-in mail carries; and the changelog's format, for the website and the GitHub Releases.",
+  "description": "Shared Otter logic, including themes, demo data, mail addresses, identity sessions, Drive transfers, reporting and release formats.",
   "type": "module",
   "exports": {
+    "./accounts-session": "./src/accounts-session.ts",
+    "./drive-sharing": "./src/drive-sharing.ts",
+    "./drive-storage": "./src/drive-storage.ts",
+    "./palette-search": "./src/palette-search.ts",
+    "./drive-upload": "./src/drive-upload.ts",
+    "./effects": "./src/effects.ts",
+    "./mail-address": "./src/mail-address.ts",
     "./release-channel": "./src/release-channel.ts",
     "./themes": "./src/theme-palettes.ts",
     "./theme-display": "./src/theme-display.ts",
@@ -23,7 +30,9 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.mobile.json"
   },
   "dependencies": {
+    "@otter/contracts": "workspace:*",
     "@sentry/core": "11.8.0",
+    "effect": "catalog:",
     "jose": "^6.2.12"
   },
   "devDependencies": {

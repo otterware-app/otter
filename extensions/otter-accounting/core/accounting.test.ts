@@ -1,0 +1,120 @@
+import { setPlatform, type Platform } from "@otter/core/testing";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { amendEntry, exportFile, openProof, proofFromMessage, saved } from "./accounting.ts";
+import { saveList, forgetLists } from "./local.ts";
+
+let user = "first";
+const fetch = vi.fn<typeof globalThis.fetch>();
+const files = {
+  read: vi.fn(async (_path: string) => null as string | null),
+  list: vi.fn(async () => [] as { name: string }[]),
+  write: vi.fn(async () => {}),
+  remove: vi.fn(async () => {}),
+};
+const userFiles = { open: vi.fn(), save: vi.fn(), pick: vi.fn() };
+vi.mock("@otter/core/extension-kit", async (original) => ({
+  ...(await original<typeof import("@otter/core/extension-kit")>()),
+  getOtterUser: () => ({ id: user }),
+  cachedMessage: () => ({ subject: "Receipt", attachments: [{ id: "file" }] }),
+  getAttachmentData: async () => {
+    user = "other";
+    return { base64: "T0s=" };
+  },
+}));
+
+beforeEach(() => {
+  user = "first";
+  vi.clearAllMocks();
+  vi.stubGlobal("fetch", fetch);
+  setPlatform({
+    files,
+    userFiles,
+    secrets: {
+      get: async () => JSON.stringify({ user, token: "fixture", expiresAt: Date.now() + 600_000 }),
+    },
+  } as unknown as Platform);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+it("does not submit a proof fetched for another user's mail", async () => {
+  await expect(
+    proofFromMessage("workspace", {
+      accountId: "account",
+      messageId: "message",
+      attachmentId: "file",
+    }),
+  ).rejects.toThrow("Sign in");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("drops a mutation result decoded after an account switch", async () => {
+  fetch.mockResolvedValueOnce(
+    Object.assign(Response.json({}), {
+      json: async () => {
+        user = "other";
+        return { data: {}, batch: "batch" };
+      },
+    }),
+  );
+  await expect(amendEntry("workspace", "entry", {})).rejects.toThrow("Sign in");
+});
+
+it("does not open a proof or offer to save an export after a switch during download", async () => {
+  fetch.mockResolvedValueOnce(
+    Object.assign(new Response("proof"), {
+      arrayBuffer: async () => {
+        user = "other";
+        return new ArrayBuffer(2);
+      },
+    }),
+  );
+  await expect(openProof("workspace", "proof", "proof.pdf")).rejects.toThrow("Sign in");
+  expect(userFiles.open).not.toHaveBeenCalled();
+  user = "first";
+  fetch.mockResolvedValueOnce(
+    Object.assign(new Response("export"), {
+      text: async () => {
+        user = "other";
+        return "private";
+      },
+    }),
+  );
+  await expect(exportFile("workspace", {})).rejects.toThrow("Sign in");
+  expect(userFiles.save).not.toHaveBeenCalled();
+});
+
+it("drops an old saved list after account switch", async () => {
+  files.read.mockImplementationOnce(async () => {
+    user = "other";
+    return JSON.stringify({ at: 1, data: { data: ["old"] } });
+  });
+  expect(await saved("workspaces", "")).toBeNull();
+  expect(files.read).toHaveBeenCalledOnce();
+});
+
+it("clears saved lists after already accepted writes finish", async () => {
+  let begin!: () => void;
+  const started = new Promise<void>((resolve) => {
+    begin = resolve;
+  });
+  let release!: () => void;
+  files.write.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        begin();
+        release = resolve;
+      }),
+  );
+  files.list
+    .mockResolvedValueOnce([{ name: "private.json" }])
+    .mockResolvedValueOnce([{ name: "private.json" }]);
+  saveList(user, "workspaces", { data: [] });
+  await started;
+  user = "other";
+  const forgetting = forgetLists();
+  await Promise.resolve();
+  expect(files.list).not.toHaveBeenCalled();
+  release();
+  await forgetting;
+  expect(files.remove).toHaveBeenCalledWith("otter-accounting/lists/private.json");
+});

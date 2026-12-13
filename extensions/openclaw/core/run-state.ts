@@ -1,0 +1,227 @@
+import {
+  type ApprovalDecision,
+  type ChatEvent,
+  type ChatSessionMessage,
+  type Emit,
+} from "@otter/core/extension-kit";
+import { OpenClawText, openClawMessageText as textOf } from "./openclaw-stream.ts";
+import { type Gateway } from "./gateway.ts";
+import { runOf, isSpoken, isDelivery, transcript } from "./transcript.ts";
+import { sendKeyOf } from "./rows.ts";
+
+export type Turn = {
+  requestId: string;
+  sessionKey: string;
+  runId: string;
+  /**
+   * The runs its steers started: a steer the runtime takes mid-turn joins
+   * the run, one it can't runs after it, under its own id. The turn lasts
+   * until they're all over.
+   */
+  steers: Set<string>;
+  /**
+   * The run handed off with `sessions_yield`: the turn waits for the run
+   * its subagents' or background commands' completion starts, which joins it.
+   */
+  yielded: boolean;
+  /** The subagents its run started, each by its label when it has one: what it waits on once it yields. */
+  spawned: (string | null)[];
+  /** Settling: a run that starts now is the agent's own, not this turn's. */
+  ending: boolean;
+  /** Its runs that are over. */
+  finals: Set<string>;
+  gateway: Gateway;
+  emit: Emit;
+  text: OpenClawText;
+  resynced: boolean;
+  sessionApprovals: boolean;
+  descendants: Map<string, Promise<boolean>>;
+  finish: (event: ChatEvent) => void;
+};
+
+/** A run the agent started on its own (a completion it was woken for, a cron job) is followed as `run:<id>`. */
+export const AGENT_RUN = "run:";
+
+export const DECISIONS: Record<ApprovalDecision, string> = {
+  once: "allow-once",
+  session: "allow-once",
+  always: "allow-always",
+  deny: "deny",
+};
+
+export const CHOICES: Record<string, ApprovalDecision> = {
+  "allow-once": "once",
+  "allow-always": "always",
+  deny: "deny",
+};
+
+export function newTurn(requestId: string, sessionKey: string, gateway: Gateway, emit: Emit): Turn {
+  return {
+    requestId,
+    sessionKey,
+    runId: requestId.startsWith(AGENT_RUN) ? requestId.slice(AGENT_RUN.length) : requestId,
+    steers: new Set(),
+    yielded: false,
+    spawned: [],
+    ending: false,
+    finals: new Set(),
+    gateway,
+    emit,
+    text: new OpenClawText(requestId, emit),
+    resynced: false,
+    sessionApprovals: false,
+    descendants: new Map(),
+    finish: () => {},
+  };
+}
+
+export const ownsRun = (turn: Turn, runId: unknown) =>
+  runId === turn.runId || (typeof runId === "string" && turn.steers.has(runId));
+
+/** Whether the rows end with an accepted `sessions_yield`: the run's continuation hasn't come yet. */
+export function waitingOnYield(rows: Record<string, unknown>[]): boolean {
+  const at = rows.findLastIndex(
+    (m) =>
+      m.role === "toolResult" && m.toolName === "sessions_yield" && /"yielded"/.test(textOf(m)),
+  );
+  if (at < 0) return false;
+  const run = runOf(rows[at]);
+  return rows.slice(at + 1).every((m) => m.role === "assistant" && runOf(m) === run && !textOf(m));
+}
+
+export type RunState = {
+  found: boolean;
+  messages: ChatSessionMessage[];
+  /** Runs going in the session: the turn's, or (while it waits on a yield) its continuation. */
+  active: string[];
+  waiting: boolean;
+  spawned: (string | null)[];
+};
+
+/** A subagent a tool call starts, by its label when it has one. */
+export const spawnedBy = (name: unknown, args: unknown): (string | null)[] => {
+  if (name !== "sessions_spawn") return [];
+  const label = (args as { label?: unknown } | undefined)?.label;
+  return [typeof label === "string" && label ? label : null];
+};
+
+/** The subagents the last run in the rows started: what a turn that yielded there waits on. */
+export function spawnedIn(rows: Record<string, unknown>[]): (string | null)[] {
+  const run = rows.length > 0 ? runOf(rows[rows.length - 1]) : undefined;
+  return rows
+    .filter((m) => m.role === "assistant" && runOf(m) === run && Array.isArray(m.content))
+    .flatMap((m) => m.content as Record<string, unknown>[])
+    .filter((part) => part.type === "toolCall")
+    .flatMap((part) => spawnedBy(part.name, part.arguments));
+}
+
+/** The turn starts or stops waiting on a yield: the chat says so, with what it waits on. */
+export function waitOn(turn: Turn, waiting: boolean, spawned = turn.spawned): void {
+  if (waiting === turn.yielded) return;
+  turn.yielded = waiting;
+  turn.emit({ requestId: turn.requestId, type: "waiting", subagents: waiting ? spawned : null });
+}
+
+/**
+ * Rows grouped by run into what each turn showed: a run that starts after one
+ * that yielded is its continuation, one after a message sent mid-turn (a
+ * steer) that message's run; any other is a turn of its own. A message sent
+ * after a yield starts a turn of its own, as it does in the chat.
+ */
+export function runChains(rows: Record<string, unknown>[]): Record<string, unknown>[][] {
+  const chains: Record<string, unknown>[][] = [];
+  let run: unknown;
+  let steered = false;
+  let last: Record<string, unknown>[] | undefined;
+  for (const row of rows) {
+    if (isSpoken(row)) continue;
+    // A delivery is a turn of its own that leaves the runs around it as they were.
+    if (isDelivery(row)) {
+      chains.push([row]);
+      continue;
+    }
+    const id = runOf(row) ?? run;
+    const sentAfterYield = row.role === "user" && last !== undefined && waitingOnYield(last);
+    if (!last || sentAfterYield || (id !== run && !steered && !waitingOnYield(last))) {
+      last = [row];
+      chains.push(last);
+    } else last.push(row);
+    if (row.role === "user") steered = true;
+    else if (id !== run) steered = false;
+    run = id;
+  }
+  return chains;
+}
+
+/** A turn's rows: from its message (or a run the agent started, its first row), its chain. */
+export function turnRows(
+  rows: Record<string, unknown>[],
+  requestId: string,
+  runId: string,
+): Record<string, unknown>[] | null {
+  const start = requestId.startsWith(AGENT_RUN)
+    ? rows.findIndex((m) => runOf(m) === runId)
+    : rows.findLastIndex((m) => m.role === "user" && sendKeyOf(m) === requestId) + 1;
+  if (requestId.startsWith(AGENT_RUN) ? start < 0 : start === 0) return null;
+  return runChains(rows.slice(start))[0] ?? [];
+}
+
+export async function runState(turn: Turn): Promise<RunState> {
+  const result = await turn.gateway.client.request<{
+    messages?: Record<string, unknown>[];
+    sessionInfo?: { hasActiveRun?: boolean; activeRunIds?: string[] };
+  }>("chat.history", { sessionKey: turn.sessionKey, limit: 200 });
+  const all = result.messages ?? [];
+  const rows = turnRows(all, turn.requestId, turn.runId);
+  const info = result.sessionInfo ?? {};
+  // A continuation joins the chain: anything after it (a message sent since) ends the wait.
+  const last = rows?.at(-1);
+  const waiting =
+    rows && last ? waitingOnYield(rows) && all.findLast((m) => !isDelivery(m)) === last : false;
+  const chain = new Set((rows ?? []).map(runOf));
+  const ids = info.activeRunIds ?? (info.hasActiveRun ? [turn.runId] : []);
+  return {
+    found: rows !== null,
+    messages: rows ? transcript(rows) : [],
+    // While it waits on a yield, the run that starts is its continuation.
+    active: ids.filter((id) => ownsRun(turn, id) || chain.has(id) || waiting),
+    waiting,
+    spawned: rows ? spawnedIn(rows) : [],
+  };
+}
+
+export async function sessionName(turn: Turn, key: string): Promise<string> {
+  const { session } = await turn.gateway.client
+    .request<{ session?: Record<string, unknown> }>("sessions.describe", { key })
+    .catch(() => ({ session: undefined }));
+  const name = session?.label ?? session?.displayName ?? session?.derivedTitle;
+  return typeof name === "string" && name ? name : "a subagent";
+}
+
+export function descends(turn: Turn, key: string): Promise<boolean> {
+  let known = turn.descendants.get(key);
+  if (!known) {
+    known = (async () => {
+      let current = key;
+      for (let depth = 0; depth < 8; depth++) {
+        const { session } = await turn.gateway.client.request<{
+          session?: { parentSessionKey?: unknown; spawnedBy?: unknown };
+        }>("sessions.describe", { key: current });
+        const parent = session?.parentSessionKey ?? session?.spawnedBy;
+        if (typeof parent !== "string" || !parent) return false;
+        if (parent === turn.sessionKey) return true;
+        current = parent;
+      }
+      return false;
+    })().catch(() => false);
+    turn.descendants.set(key, known);
+  }
+  return known;
+}
+
+export function catchUp(turn: Turn, state: RunState): void {
+  turn.resynced = true;
+  if (state.found)
+    turn.emit({ requestId: turn.requestId, type: "transcript", messages: state.messages });
+  turn.text.replay();
+}

@@ -1,27 +1,38 @@
+import type { Events } from "@otter/contracts/events";
 import type { DesktopBridge } from "@otter/contracts";
+import type { ClientCalls } from "@otter/contracts/operations";
+import * as Effect from "effect/Effect";
 
-/** The app's way to core: installed as a global by the Electron preload, the web app or the phone app. */
 const bridge = () => (globalThis as unknown as { desktopBridge: DesktopBridge }).desktopBridge;
 
-export const ipc = <T = unknown>(channel: string, params?: unknown): Promise<T> =>
-  bridge().invoke<T>(channel, params);
+function channelRequest<A>(channel: string, params: unknown) {
+  return Effect.tryPromise({
+    try: () => bridge().invoke<A>(channel, params),
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause), { cause })),
+  }).pipe(Effect.withSpan(channel));
+}
 
-/** Hears what core broadcasts on `channel`; returns a way to stop. */
-export const listen = (channel: string, listener: (params: unknown) => void): (() => void) =>
-  bridge().on(channel, listener);
+export function request<K extends keyof ClientCalls>(
+  channel: K,
+  ...args: Parameters<ClientCalls[K]>
+) {
+  return channelRequest<ReturnType<ClientCalls[K]>>(channel, args[0]);
+}
 
-export const task = <T>(channel: string, params: Record<string, unknown>): Promise<T> =>
-  new Promise<T>((resolve, reject) => {
-    const taskId = crypto.randomUUID();
-    const off = listen("task:done", (payload: unknown) => {
-      const p = payload as { taskId?: string; result?: T; error?: string } | undefined;
-      if (p?.taskId !== taskId) return;
-      off();
-      if (p.error) reject(new Error(p.error));
-      else resolve(p.result as T);
-    });
-    ipc(channel, { ...params, taskId }).catch((err: unknown) => {
-      off();
-      reject(err);
-    });
-  });
+export function clientFor<Calls extends Record<keyof Calls, (...args: never[]) => unknown>>() {
+  return <K extends keyof Calls & string>(
+    channel: K,
+    ...args: Parameters<Calls[K]>
+  ): Promise<ReturnType<Calls[K]>> => Effect.runPromise(channelRequest(channel, args[0]));
+}
+
+export const ipc = clientFor<ClientCalls>();
+
+export function listenerFor<Messages>() {
+  return <K extends keyof Messages & string>(
+    channel: K,
+    listener: (params: Messages[K]) => void,
+  ): (() => void) => bridge().on(channel, (value) => listener(value as Messages[K]));
+}
+
+export const listen = listenerFor<Events>();

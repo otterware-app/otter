@@ -219,10 +219,11 @@ export const messageSearchQuery = (query: string) =>
   messageTokens(query).length > 0 ? query.trim() : "";
 
 export function useChatMessageSearch(query: string) {
+  const owner = useChats((s) => s.owner);
   const messageQuery = messageSearchQuery(query);
   return useQuery({
-    queryKey: ["chat-search", messageQuery],
-    enabled: messageQuery !== "",
+    queryKey: ["chat-search", owner?.id, messageQuery],
+    enabled: !!owner && messageQuery !== "",
     queryFn: () => searchChatMessages(messageQuery),
   });
 }

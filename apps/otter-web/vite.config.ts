@@ -180,7 +180,7 @@ export default defineConfig(({ command }) => ({
                   return false;
                 }
                 if (
-                  /[\\/](packages[\\/]core|apps[\\/]otter-web[\\/](index\.html|todoist-callback|src[\\/](web[\\/]|main[\\/](index\.tsx|settings[\\/]|onboarding[\\/]|mail[\\/](rich-text|new-message-view|draft-editor|pdf-viewer)))))/.test(
+                  /[\\/](packages[\\/]core|apps[\\/]otter-web[\\/](index\.html|todoist-callback|src[\\/](web[\\/]|main[\\/](index\.tsx|settings[\\/]|onboarding[\\/]|editor[\\/]|mail[\\/](compose[\\/](new-message|draft-editor)|pdf-viewer)))))/.test(
                     id,
                   )
                 ) {

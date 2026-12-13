@@ -1,17 +1,5 @@
-export type SettingsTarget = {
-  pane?:
-    | "general"
-    | "accounts"
-    | "appearance"
-    | "keybindings"
-    | "mail"
-    | "calendar"
-    | "drive"
-    | "agents"
-    | "integrations"
-    | "browser";
-  item?: string;
-};
+import type { SettingsTarget } from "@otter/contracts/shell";
+export type { SettingsTarget };
 
 let pendingTarget: SettingsTarget | null = null;
 

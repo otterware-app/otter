@@ -1,3 +1,4 @@
+import { setPlatform, type Platform } from "@otter/core/testing";
 import type {
   Answer,
   Approval,
@@ -17,9 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import type { VarysSettings } from "./settings.ts";
 
-vi.mock("../../../packages/core/src/platform.ts", () => ({
-  platform: () => ({ kind: "desktop", appVersion: "test", log: () => {} }),
-}));
+setPlatform({ kind: "desktop", appVersion: "test", log: () => {} } as unknown as Platform);
 /** A varys agent as the SDK shows it, played by the test. */
 const agent = vi.hoisted(() => ({ fake: null as unknown as ReturnType<typeof fakeVarys> }));
 vi.mock("@generalpursuit/varys", () => ({ connect: () => ok(agent.fake.varys) }));
@@ -290,6 +289,31 @@ function send(input: { requestId?: string; sessionId?: string } = {}, picked = s
 }
 
 describe("varys turns", () => {
+  it("ignores a grant lookup that comes back after shutdown", async () => {
+    const context = paired("retiring");
+    let release!: (token: string) => void;
+    const token = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    context.secrets.get = vi.fn(() => token);
+    const provider = varysAgent.create(context);
+    const connecting = provider.client(settings);
+    await vi.waitFor(() => expect(context.secrets.get).toHaveBeenCalled());
+    provider.shutdown();
+    release("retired");
+    expect(await connecting).toBeNull();
+    expect(await provider.client(settings)).toBeNull();
+  });
+
+  it("opens a new connection after changing the grant on a live provider", async () => {
+    const first = await varysProvider.client(settings);
+    agent.fake = fakeVarys();
+    varysProvider.reset(settings);
+    const next = await varysProvider.client(settings);
+    expect(next).not.toBeNull();
+    expect(next).not.toBe(first);
+  });
+
   it("sends your message with Otter's request id, and streams the turn it starts", async () => {
     const { events, sending } = send();
     await fake.play("req-1", [
@@ -471,6 +495,7 @@ describe("varys turns", () => {
     await sending;
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "error", message: "detached" });
 
+    varysProvider = varysAgent.create(paired("agent-a"));
     const resumed: ChatEvent[] = [];
     const resuming = varysProvider.resume!(
       { requestId: "req-1", sessionId: "t1" },

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { CheckIcon, StarIcon } from "lucide-react";
 import { Switch } from "@otter/ui/components/switch";
-import { RUNTIME_MODE_OPTIONS } from "../mail/model-picker";
+import { RUNTIME_MODE_OPTIONS } from "../agent/pickers/runtime-modes";
 import {
   modelKey,
   resetModelPrefs,
@@ -15,7 +15,7 @@ import { shortcutText } from "../keybindings/keys";
 import { AgentAvatar } from "../agent/agent-providers";
 import type { AgentSettingsProps } from "../extensions/types";
 import { CopyButton } from "./agent-tokens-section";
-import { searchableSetting } from "./settings-search";
+import { searchableSetting } from "./settings-catalog";
 import {
   Select,
   SelectContent,

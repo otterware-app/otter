@@ -1,0 +1,102 @@
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { setPlatform, type Platform } from "../runtime/platform.ts";
+import { closeMailbox } from "../mail/session.ts";
+import {
+  getAttachmentBytes,
+  hasCachedAttachment,
+  pruneAttachmentCache,
+} from "../mail/storage/attachment-cache.ts";
+import { removeAccountData } from "../mail/storage/mail-store.ts";
+import { gate } from "./gate.ts";
+
+const fetchAttachment = vi.hoisted(() => vi.fn<() => Promise<Uint8Array>>());
+vi.mock("../mail/providers/index.ts", () => ({ providerFor: () => ({ fetchAttachment }) }));
+
+const account = "one@example.test";
+const other = "two@example.test";
+const contents = new Map<string, Uint8Array>();
+const write = vi.fn(async (path: string, value: Uint8Array) => {
+  contents.set(path, value);
+});
+const host = () =>
+  setPlatform({
+    database: () => database,
+    files: {
+      read: async (path: string) => contents.get(path) ?? null,
+      write,
+      list: async () =>
+        Array.from(contents, ([path, value]) => ({
+          name: path.split("/").pop(),
+          size: value.length,
+          modifiedAt: 1,
+        })),
+      remove: async (path: string) => {
+        contents.delete(path);
+      },
+    },
+  } as unknown as Platform);
+
+const get = (accountId = account, messageId = "item", partId = "part") =>
+  getAttachmentBytes(accountId, messageId, partId);
+let database: DatabaseSync;
+
+beforeEach(() => {
+  contents.clear();
+  database = new DatabaseSync(":memory:");
+  fetchAttachment.mockReset().mockResolvedValue(Uint8Array.of(1));
+  host();
+});
+afterEach(() => database.close());
+
+it("retains a mailbox's downloads across restart and forgets only its own bytes on removal", async () => {
+  await get();
+  await get(other);
+  host();
+  expect(await get()).toEqual(Uint8Array.of(1));
+  expect(fetchAttachment).toHaveBeenCalledTimes(2);
+  await closeMailbox(account);
+  removeAccountData(account);
+  expect(await hasCachedAttachment(account, "item", "part")).toBe(false);
+  await pruneAttachmentCache();
+  expect(contents.size).toBe(1);
+  fetchAttachment.mockResolvedValue(Uint8Array.of(2));
+  expect(await get()).toEqual(Uint8Array.of(2));
+  expect(await get(other)).toEqual(Uint8Array.of(1));
+  expect(fetchAttachment).toHaveBeenCalledTimes(3);
+});
+
+it("doesn't expose stale bytes if a write finishes after a mailbox is reconnected", async () => {
+  const started = gate(),
+    release = gate();
+  write.mockImplementationOnce(async (path, bytes) => {
+    started.resolve();
+    await release.promise;
+    contents.set(path, bytes);
+  });
+  const old = get();
+  await started.promise;
+  await closeMailbox(account);
+  removeAccountData(account);
+  fetchAttachment.mockResolvedValue(Uint8Array.of(42));
+  expect(await get()).toEqual(Uint8Array.of(42));
+  release.resolve();
+  await expect(old).rejects.toThrow();
+  expect(await get()).toEqual(Uint8Array.of(42));
+  await pruneAttachmentCache();
+  expect(contents.size).toBe(1);
+});
+
+it("keeps delimiters in provider identifiers distinct", async () => {
+  await get(account, "a:b", "c");
+  fetchAttachment.mockResolvedValue(Uint8Array.of(2));
+  expect(await get(account, "a", "b:c")).toEqual(Uint8Array.of(2));
+});
+
+it("recognizes an empty attachment as a completed download", async () => {
+  fetchAttachment.mockResolvedValue(new Uint8Array());
+  await get();
+  expect(await hasCachedAttachment(account, "item", "part")).toBe(true);
+  expect(await get()).toHaveLength(0);
+  expect(fetchAttachment).toHaveBeenCalledOnce();
+});

@@ -1,6 +1,7 @@
-import { PROVIDERS_KEY } from "@otter/client/agents/agent-providers";
+import { providersKey } from "@otter/client/agents/agent-providers";
 import { agentApi } from "@otter/client/agents/api";
-import { newChat } from "@otter/client/agents/chat-store";
+import { newChat, useChats } from "@otter/client/agents/chat-store";
+import { host } from "@otter/client/host";
 import { useQueryClient } from "@tanstack/react-query";
 import { requireNativeModule, type EventSubscription } from "expo";
 import { router, useRootNavigationState } from "expo-router";
@@ -21,21 +22,32 @@ const shortcuts = requireNativeModule<{
 export function useFollowShortcuts(signedIn: boolean) {
   const navigationKey = useRootNavigationState()?.key;
   const qc = useQueryClient();
+  const owner = useChats((s) => s.owner);
 
   useEffect(() => {
-    if (!signedIn || !navigationKey) return;
+    if (!signedIn || !owner || !navigationKey) return;
+    let active = true;
+    const current = () => active && useChats.getState().owner === owner;
     async function take() {
-      if ((await shortcuts.take()) !== "new-chat") return;
+      if ((await shortcuts.take()) !== "new-chat" || !current()) return;
       const { selected } = await qc.ensureQueryData({
-        queryKey: PROVIDERS_KEY,
+        queryKey: providersKey(),
         queryFn: () => agentApi.providers(),
       });
+      if (!current()) return;
       if (selected) return void openChat(newChat(selected));
       closeSheets();
       router.navigate("/settings/agents/new");
     }
-    void take();
-    const subscription = shortcuts.addListener("request", () => void take());
-    return () => subscription.remove();
-  }, [signedIn, navigationKey, qc]);
+    const requested = () =>
+      void take().catch(() => {
+        if (current()) host().notice({ tone: "error", title: "Couldn't open a new chat" });
+      });
+    requested();
+    const subscription = shortcuts.addListener("request", requested);
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, [signedIn, navigationKey, qc, owner]);
 }

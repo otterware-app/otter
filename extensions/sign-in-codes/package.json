@@ -27,6 +27,7 @@
   },
   "otter": {
     "id": "sign-in-codes",
+    "order": 10,
     "name": "Sign-in codes",
     "description": "Puts the code a verification email carries on a card, with Copy & trash.",
     "category": "mail",

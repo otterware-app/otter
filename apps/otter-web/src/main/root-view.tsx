@@ -4,7 +4,7 @@ import { startSyncedPreferences } from "@otter/client/preferences";
 import { applyAppTheme, startAppTheme } from "./theme/apply-theme";
 import { applyInterfaceSettings, startInterfaceSettings } from "./theme/interface-settings";
 import { UpdateNotifier } from "./updates";
-import { ThemeEditorHost } from "./settings/theme/ThemeEditorHost";
+import { ThemeEditorHost } from "./settings/theme/theme-editor-host";
 
 // Color theme (Settings → Appearance) for the current appearance, applied
 // before first paint. It also owns the `dark` class on <html>.

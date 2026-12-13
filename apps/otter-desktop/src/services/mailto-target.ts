@@ -1,9 +1,5 @@
-export type MailtoTarget = {
-  to: string;
-  cc: string;
-  subject: string;
-  body: string;
-};
+import type { MailtoTarget } from "@otter/contracts/shell";
+export type { MailtoTarget };
 
 let pending: MailtoTarget | null = null;
 

@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/shared/effects";
 /**
  * The account's store (contracts' agent-sync.ts: preferences, mailboxes, agents and chats), in its
  * UserHub's SQLite: an entry per
@@ -120,8 +122,13 @@ export class AgentData {
         this.sql.exec("SELECT last FROM agent_clients WHERE id = ?", request.client).toArray()[0]
           ?.last ?? 0,
       );
-    const fresh = request.mutations.filter((m) => m.id > last());
-    const sealed = await Promise.all(fresh.map((m) => this.sealed(userId, m.mutation)));
+    const applied = last();
+    const fresh = request.mutations.filter((m) => m.id > applied);
+    const sealed = await Effect.runPromise(
+      Effect.forEach(fresh, (m) => attempt(() => this.sealed(userId, m.mutation)), {
+        concurrency: 6,
+      }),
+    );
     // Sealing waited: another request may have applied some of these since.
     const already = last();
     const store = this.store();

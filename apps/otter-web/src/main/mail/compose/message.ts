@@ -1,0 +1,40 @@
+import type { ComposeAttachment } from "@otter/client/mail/types";
+import {
+  normalizeAddressList,
+  parseAddressEntry,
+  splitAddressList,
+} from "@otter/client/mail/address";
+import { textToHtml } from "../../editor/text-to-html";
+
+export type MessageFields = {
+  from?: string;
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  text: string;
+};
+
+export function hasRecipient(to: string) {
+  return splitAddressList(to).some((entry) => parseAddressEntry(entry).email.includes("@"));
+}
+
+export function messageContent(
+  fields: MessageFields,
+  editor: { getText(): string; getHTML(): string } | null,
+  files: ComposeAttachment[],
+  quoted = "",
+) {
+  const plain = editor?.getText() ?? fields.text;
+  const html = editor?.getHTML() ?? textToHtml(plain);
+  return {
+    from: fields.from,
+    to: normalizeAddressList(fields.to),
+    cc: normalizeAddressList(fields.cc) || undefined,
+    bcc: normalizeAddressList(fields.bcc) || undefined,
+    subject: fields.subject,
+    body: plain + quoted,
+    bodyHtml: `<div dir="auto">${html}${textToHtml(quoted)}</div>`,
+    attachments: files.length ? files : undefined,
+  };
+}

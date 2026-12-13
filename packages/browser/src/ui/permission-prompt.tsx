@@ -1,11 +1,10 @@
+import { browserCall, onBrowser } from "./bridge";
+import type { Request } from "../protocol.ts";
 import { useEffect, useState } from "react";
 import { XIcon } from "lucide-react";
 
 import { Button, IconButton } from "@otter/ui/components/button";
 import { Text } from "@otter/ui/components/text";
-import { desktopBridge } from "./bridge";
-
-type Request = { id: string; webContentsId: number; site: string; permissions: string[] };
 
 const WANTS: Record<string, string> = {
   camera: "use your camera",
@@ -27,28 +26,26 @@ export function PermissionPrompt({ pageId }: { pageId: number | null }) {
   const [requests, setRequests] = useState<Request[]>([]);
   useEffect(() => {
     const offs = [
-      desktopBridge().on("browser:permissionRequest", (params) => {
-        const request = params as Request;
+      onBrowser("browser:permissionRequest", (params) => {
+        const request = params;
         if (request.webContentsId === pageId) setRequests((all) => [...all, request]);
       }),
-      desktopBridge().on("browser:permissionAnswered", (params) => {
-        const { id } = params as { id: string };
+      onBrowser("browser:permissionAnswered", (params) => {
+        const { id } = params;
         setRequests((all) => all.filter((r) => r.id !== id));
       }),
     ];
     if (pageId !== null) {
-      void desktopBridge()
-        .invoke<Request[]>("browser:pendingPermissions", pageId)
-        .then((waiting) =>
-          setRequests((all) => [...all, ...waiting.filter((w) => !all.some((r) => r.id === w.id))]),
-        );
+      void browserCall("browser:pendingPermissions", pageId).then((waiting) =>
+        setRequests((all) => [...all, ...waiting.filter((w) => !all.some((r) => r.id === w.id))]),
+      );
     }
     return () => offs.forEach((off) => off());
   }, [pageId]);
   const request = requests[0];
   if (!request) return null;
   const answer = (allow: boolean, remember: boolean) =>
-    void desktopBridge().invoke("browser:answerPermission", { id: request.id, allow, remember });
+    void browserCall("browser:answerPermission", { id: request.id, allow, remember });
   return (
     <div className="dropdown-glass absolute top-3 left-3 z-20 flex w-80 max-w-[calc(100%-1.5rem)] flex-col gap-3 rounded-xl p-4 shadow-overlay">
       <div className="flex items-start gap-2">

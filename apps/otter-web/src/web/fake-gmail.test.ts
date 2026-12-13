@@ -6,7 +6,12 @@ import { DEMO_ACCOUNTS } from "@otter/shared/demo-mailboxes";
 const EMAIL = DEMO_ACCOUNTS[0]!.email;
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
 
-afterEach(() => vi.unstubAllGlobals());
+let shutdown: (() => Promise<void>) | undefined;
+afterEach(async () => {
+  await shutdown?.();
+  shutdown = undefined;
+  vi.unstubAllGlobals();
+});
 
 function memoryFiles(): Platform["files"] {
   const files = new Map<string, Uint8Array>();
@@ -79,9 +84,10 @@ async function boot() {
   });
   vi.spyOn(console, "log").mockImplementation(() => {});
   const { webExtensions } = await import("./extensions");
-  await core.startCore(platform, webExtensions);
+  const backend = await core.startCore(platform, webExtensions);
+  shutdown = backend.shutdown;
   const invoke = <T>(channel: string, params?: unknown) =>
-    core.registeredHandlers().get(channel)!(params) as Promise<T>;
+    backend.invoke(channel, params) as Promise<T>;
   const gmail = (path: string, init: RequestInit = {}) =>
     fetch(`${GMAIL}${path}`, { ...init, headers: { Authorization: `Bearer demo:${EMAIL}` } });
   return { core, invoke, gmail };

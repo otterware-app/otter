@@ -7,7 +7,7 @@ import { EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 import { googleKeys } from "./auth.ts";
 import { derivedKey } from "./keys.ts";
 import { verifyGoogleJwt } from "@otter/shared/google-jwt";
-import type { Env } from "./worker.ts";
+import type { Env } from "./env.ts";
 
 const AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";

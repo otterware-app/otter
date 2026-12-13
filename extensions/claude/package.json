@@ -19,6 +19,7 @@
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
     "@otter/ui": "workspace:*",
+    "effect": "catalog:",
     "react": "catalog:"
   },
   "devDependencies": {
@@ -36,6 +37,7 @@
   },
   "otter": {
     "id": "claude",
+    "order": 110,
     "name": "Claude",
     "description": "Runs Claude Code, installed on this computer.",
     "category": "agent",

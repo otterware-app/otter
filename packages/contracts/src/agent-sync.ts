@@ -152,6 +152,7 @@ export interface AgentSyncResponse {
 
 /** One request's mutations, at most, so a long upload goes in parts. */
 export const AGENT_SYNC_BATCH = { mutations: 200, bytes: 4_000_000 } as const;
+export const AGENT_SYNC_TURNS = 5_000;
 /** Entries in one answer. */
 export const AGENT_SYNC_PAGE = 500;
 /** A turn, at most, as kept: the relay keeps rows up to 2 MB. */

@@ -7,7 +7,7 @@ import { DocumentRoute } from "./document-route";
 const { useDrive } = vi.hoisted(() => ({ useDrive: vi.fn() }));
 
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
-vi.mock("../home-view", () => ({ useDrive }));
+vi.mock("../drive-context", () => ({ useDrive }));
 vi.mock("./document-viewer", () => ({
   DocumentViewer: ({
     location,

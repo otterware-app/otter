@@ -2,7 +2,7 @@ import type { CloudflareOptions } from "@sentry/cloudflare";
 
 import { errorReportOptions, SENTRY_DSN } from "@otter/shared/error-reports";
 
-import type { Env } from "./worker.ts";
+import type { Env } from "./env.ts";
 
 export function errorReports(env: Env): CloudflareOptions {
   return errorReportOptions({

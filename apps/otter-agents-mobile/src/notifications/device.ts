@@ -47,6 +47,7 @@ let updating = Promise.resolve();
 export function followDeviceRegistration(userId: string, canPrompt: boolean): () => void {
   const config = notificationsNative.pushConfig();
   if (!config) return () => {};
+  const { topic, environment } = config;
   let active = true;
   let allowed = false;
   let revision = 0;
@@ -60,7 +61,7 @@ export function followDeviceRegistration(userId: string, canPrompt: boolean): ()
         if (!active || token !== wanted || registered === token) return;
         await ipc("otter:setAgentPushDevice", {
           userId,
-          device: token ? { ...config, token } : null,
+          device: token ? { topic, environment, token } : null,
         });
         registered = token;
       })

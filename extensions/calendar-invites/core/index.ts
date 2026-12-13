@@ -1,11 +1,5 @@
 import type { CoreExtension } from "@otter/core/extension-kit";
-
 import { manifest } from "../manifest.ts";
-import { registerInviteHandlers } from "./handlers.ts";
+import { operations } from "./operations.ts";
 
-export default {
-  manifest,
-  activate({ handle }) {
-    registerInviteHandlers(handle);
-  },
-} satisfies CoreExtension;
+export default { manifest, operations } satisfies CoreExtension;

@@ -12,8 +12,8 @@ import {
   type Folder as ContractFolder,
   type ShareRole,
 } from "@otter/contracts/drive";
-import { fromBase64, toBase64, utf8Decode, utf8Encode } from "../bytes.ts";
-import type { Platform } from "../platform.ts";
+import { fromBase64, toBase64, utf8Decode, utf8Encode } from "../runtime/bytes.ts";
+import type { Platform } from "../runtime/platform.ts";
 import { DEMO_USER, DRIVE_TOKEN } from "./relay.ts";
 
 const FILE = "demo-drive.json";
@@ -904,11 +904,19 @@ const folderJson = (f: Folder) => ({
 });
 
 const versionJson = (v: Version) => ({
+  id: `version-${v.createdAt}-${v.number}`,
+  contentHash: `demo-${v.number}-${v.byteSize}`,
   number: v.number,
   label: v.label,
   entryPath: v.entryPath,
   createdAt: v.createdAt,
-  createdBy: v.createdBy ? { name: v.createdBy } : null,
+  createdBy: v.createdBy
+    ? {
+        id: PEOPLE.find((person) => person.name === v.createdBy)?.userId ?? "demo",
+        name: v.createdBy,
+        type: "user",
+      }
+    : null,
   fileCount: 1,
   byteSize: v.byteSize,
 });
@@ -941,6 +949,8 @@ function docJson(doc: Doc) {
   const current = currentOf(doc);
   return {
     id: doc.id,
+    ownerUserId: driveOf(folderById(doc.folderId)!).ownerId ?? null,
+    createdAt: doc.versions[0]?.createdAt ?? doc.updatedAt,
     folderId: doc.folderId,
     role: docRole(doc),
     shared: doc.people.length > 0 || doc.link !== null,
@@ -1186,6 +1196,8 @@ async function answerArtifact(
       uploads.set(upload.id, upload);
       return data({
         id: upload.id,
+        artifactId: doc.id,
+        expiresAt: new Date(Date.now() + 2 * HOUR).toISOString(),
         files: [
           {
             path: file.path,
@@ -1372,7 +1384,7 @@ export async function answerDrive(
       doc.current = created.number;
       doc.updatedAt = created.createdAt;
       await save();
-      return data({ artifact: docJson(doc) });
+      return data({ artifact: docJson(doc), version: versionJson(created) });
     }
   }
 

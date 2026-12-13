@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/core/extension-kit";
 import { hermesStep } from "@otter/core/extension-kit";
 import type { AgentSecrets, ChatSession, ChatSessionMessage } from "@otter/core/extension-kit";
 
@@ -21,7 +23,17 @@ export function authHeaders(key: string, json = false): Record<string, string> {
   };
 }
 
-export type Ready = { baseUrl: string; root: string; key: string; agentModel: string };
+export type Ready = {
+  signal?: AbortSignal;
+  baseUrl: string;
+  root: string;
+  key: string;
+  agentModel: string;
+};
+
+export function request<A>(ready: Ready, ms: number, work: (signal: AbortSignal) => Promise<A>) {
+  return Effect.runPromise(attempt(work).pipe(Effect.timeout(ms)), { signal: ready.signal });
+}
 
 export async function requireReady(
   settings: HermesSettings,
@@ -165,12 +177,14 @@ export async function rawMessages(
   latest?: number,
 ): Promise<RawMessage[]> {
   const page = latest ? `order=latest&limit=${latest}` : "order=oldest&limit=500";
-  const response = await fetch(
-    `${ready.root}/api/sessions/${encodeURIComponent(sessionId)}/messages?${page}`,
-    { headers: authHeaders(ready.key), signal: AbortSignal.timeout(10_000) },
-  );
-  if (!response.ok) throw new Error(await readError(response));
-  return ((await response.json()) as { data?: RawMessage[] }).data ?? [];
+  return request(ready, 10_000, async (signal) => {
+    const response = await fetch(
+      `${ready.root}/api/sessions/${encodeURIComponent(sessionId)}/messages?${page}`,
+      { headers: authHeaders(ready.key), signal },
+    );
+    if (!response.ok) throw new Error(await readError(response));
+    return ((await response.json()) as { data?: RawMessage[] }).data ?? [];
+  });
 }
 
 export async function sessionMessages(
@@ -186,35 +200,41 @@ export async function listSessions(
   limit: number,
   source?: string,
 ): Promise<RawSession[]> {
-  const response = await fetch(
-    `${ready.root}/api/sessions?${source ? `source=${source}&` : ""}limit=${limit}`,
-    { headers: authHeaders(ready.key), signal: AbortSignal.timeout(10_000) },
-  );
-  if (!response.ok) throw new Error(await readError(response));
-  return ((await response.json()) as { data?: RawSession[] }).data ?? [];
+  return request(ready, 10_000, async (signal) => {
+    const response = await fetch(
+      `${ready.root}/api/sessions?${source ? `source=${source}&` : ""}limit=${limit}`,
+      { headers: authHeaders(ready.key), signal },
+    );
+    if (!response.ok) throw new Error(await readError(response));
+    return ((await response.json()) as { data?: RawSession[] }).data ?? [];
+  });
 }
 
 /** The gateway's platforms (GET /health/detailed): Otter's plugin, Telegram…, by name. */
 export async function connectedPlatforms(ready: Ready): Promise<string[]> {
-  const response = await fetch(`${ready.root}/health/detailed`, {
-    headers: authHeaders(ready.key),
-    signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+  return request(ready, PROBE_TIMEOUT_MS, async (signal) => {
+    const response = await fetch(`${ready.root}/health/detailed`, {
+      headers: authHeaders(ready.key),
+      signal,
+    });
+    if (!response.ok) return [];
+    const body = (await response.json()) as { platforms?: Record<string, { state?: string }> };
+    return Object.entries(body.platforms ?? {})
+      .filter(([, p]) => p.state === "connected")
+      .map(([name]) => name);
   });
-  if (!response.ok) return [];
-  const body = (await response.json()) as { platforms?: Record<string, { state?: string }> };
-  return Object.entries(body.platforms ?? {})
-    .filter(([, p]) => p.state === "connected")
-    .map(([name]) => name);
 }
 
 export async function sessionOf(ready: Ready, sessionId: string): Promise<RawSession | null> {
-  const response = await fetch(`${ready.root}/api/sessions/${encodeURIComponent(sessionId)}`, {
-    headers: authHeaders(ready.key),
-    signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+  return request(ready, PROBE_TIMEOUT_MS, async (signal) => {
+    const response = await fetch(`${ready.root}/api/sessions/${encodeURIComponent(sessionId)}`, {
+      headers: authHeaders(ready.key),
+      signal,
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(await readError(response));
+    return ((await response.json()) as { session?: RawSession }).session ?? null;
   });
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error(await readError(response));
-  return ((await response.json()) as { session?: RawSession }).session ?? null;
 }
 
 /** What follows the last message of yours: the reply to it, so far. */

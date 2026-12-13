@@ -6,26 +6,31 @@ live.com ones) is a provider of its own, through Microsoft Graph, next to Gmail'
 labels, so lists, the reader, search, undo and custom mailboxes work as they do for Gmail.
 
 ```
-MailProvider               packages/core/src/providers/provider.ts
+MailProvider               packages/core/src/mail/providers/provider.ts
   ├─ gmail/
   ├─ imap/
   └─ outlook/              Microsoft Graph: folders + categories as labels, delta sync,
                            Outlook's search and calendar, a Graph subscription → relay push
 ```
 
+Paths starting with `outlook/` below are relative to `packages/core/src/mail/providers/`.
+
 ## Signing in
 
-- Microsoft's OAuth (`login.microsoftonline.com/common`, any account type), scopes in
-  `contracts/src/microsoft.ts`: Graph's `Mail.ReadWrite`, `Mail.Send`, `MailboxSettings.ReadWrite`
-  (categories), `Calendars.ReadWrite`, `User.Read`, and `offline_access` for a refresh token.
-- It's the platform's `MicrosoftAuth` (core's platform.ts), like Google's `GoogleAuth`:
-  - the desktop app signs in itself, installed-app flow with PKCE and a loopback redirect
+- Microsoft OAuth uses `login.microsoftonline.com/common` for both account types.
+  `outlookScopes` in `packages/contracts/src/microsoft.ts` requests `Mail.ReadWrite`,
+  `Mail.Send` and `MailboxSettings.ReadWrite` for Mail and `Calendars.ReadWrite` for Calendar.
+  All sign-ins request `User.Read` and `offline_access` for a refresh token.
+- `packages/core/src/runtime/platform.ts` defines `MicrosoftAuth` alongside `GoogleAuth`.
+  - The desktop app signs in itself, installed-app flow with PKCE and a loopback redirect
     (`http://localhost:<port>`), as a public client (no secret); tokens sealed with safeStorage
-    in `microsoft-tokens.json` (`apps/otter-desktop/src/services/microsoft-oauth.ts`);
-  - the web app signs in through the relay's popup (`/v1/outlook/authorize`), which exchanges the
+    in `microsoft-tokens.json` (`apps/otter-desktop/src/services/microsoft-oauth.ts`).
+  - The web app signs in through the relay's popup (`/v1/outlook/authorize`), which exchanges the
     code with its confidential client and seals the refresh token for the Otter user; the browser
     keeps the sealed token and asks `/v1/outlook/token` for access tokens
-    (`apps/otter-web/src/web/microsoft.ts`, `apps/otter-server/src/outlook.ts`).
+    (`apps/otter-web/src/web/microsoft.ts`). The relay registers these endpoints in
+    `apps/otter-server/src/provider-routes.ts` and handles the exchange in
+    `apps/otter-server/src/outlook.ts`.
 - Microsoft rotates refresh tokens: every refresh stores the new one (the relay answers a new
   sealed token).
 - The mailbox's address is Graph's `/me` `mail` (else `userPrincipalName`), lowercased; it's the
@@ -125,7 +130,8 @@ MailProvider               packages/core/src/providers/provider.ts
 ## Live mail
 
 A Graph subscription on the mailbox's messages (`outlook/watch.ts`) sends every change to the
-relay: `POST /v1/outlook/watch` says where (`/push/outlook/:email`) and with what `clientState`
+relay. `POST /v1/outlook/watch` supplies the callback (`/push/outlook/:email` in
+`apps/otter-server/src/push-routes.ts`) and `clientState`
 (an HMAC of the address, checked on every notification). The relay answers Graph's validation
 handshake and publishes a `mail` event to every Otter user who linked the mailbox as Outlook;
 devices sync on it as on a Gmail push. Each signed-in device keeps its own subscription,

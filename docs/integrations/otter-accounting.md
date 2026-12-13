@@ -2,8 +2,9 @@
 
 Otter Accounting (https://accounting.otterware.app) is the Otter account's: it has no sign-in of
 its own. It does not own mailbox sync, mail storage, Otter account preferences, relay data or
-Drive's documents. Requests start only when the user opens Accounting, searches it from ⌘K, or
-an agent asks its tools. A statement is read on the device; only its lines are sent, into the
+Drive's documents. Opening Accounting, searching from ⌘K and using its agent tools can start
+requests. When enabled, Accounting also retries queued entries at startup, on resume and when
+it comes back online. A statement is read on the device. Only its lines are sent into the
 workspace the user is in, seen only by that workspace's members.
 
 ## Owned modules
@@ -24,8 +25,9 @@ workspace the user is in, seen only by that workspace's members.
   application (one per Otter account, kept in the directory; Otterware has none): Enable Banking on the server
   (`apps/otter-accounting-server/src/enable-banking.ts`, the key sealed by `seal.ts`), a made-up
   bank in the extension's fake.
-- `apps/otter-server`: `POST /v1/accounting/session` trades the Otter session for Accounting's
-  (`ACCOUNTING_ORIGIN`'s `suite-session`), beside Drive's.
+- `apps/otter-server/src/account-routes.ts` trades the Otter session for Accounting's through
+  `POST /v1/accounting/session`. Accounting's `suite-session` endpoint checks the token with
+  Otter Accounts through `packages/shared/src/accounts-session.ts`, as Drive does.
 - `extensions/otter-accounting` (`@otter/extension-otter-accounting`), a built-in extension, on
   Mac, Linux and web:
   - `package.json`: its manifest (`otter`): category `accounting`, kind `module`, contributing
@@ -33,51 +35,54 @@ workspace the user is in, seen only by that workspace's members.
     (`LAB_FLAGS` in contracts' `flags.ts`) and `defaultEnabled: false`, so it is on once the
     user turns on the Lab and then the module in Settings → Modules. The flag's `visibility` is
     `nightly`: not stable, while deleting an Otter account doesn't delete its workspaces.
-  - `core/`: `index.ts` registers the `otterAccounting:*` handlers and the agents' tools;
-    `accounting.ts` is the API's client: the session, asked of the relay and kept in the
-    platform's secrets until it lapses; each call; `exportFile` (saved with `userFiles.save`);
-    and `addEntry`, which keeps an entry in an outbox when Accounting can't be reached and sends
-    it later, once (its `key`). `local.ts` keeps the lists last seen (not searches) and the
-    outbox, filed under the Otter account. `tools.ts`: `list_ledger_accounts`,
-    `search_ledger_entries` and `get_ledger_forecast`, read-only; `list_receipts_to_match`, `get_receipt` (the file, for
-    the agent to read) and `describe_receipt` (what it says, which the user confirms).
+  - `core/index.ts` exports the `otterAccounting:*` operations typed by `shared/operations.ts`.
+    Activation registers the agent tools and scopes account, connection and resume listeners
+    to the backend. `core/accounting.ts` uses `serviceSession` from `@otter/core/extension-kit`
+    to share session exchanges and store credentials in the platform's secrets. `exportFile`
+    saves through `userFiles.save` in the originating window. `addEntry` queues an entry when
+    Accounting is unreachable and retries it with the same idempotency key. `core/local.ts`
+    stores the outbox and last seen lists by Otter account. `core/tools.ts` contributes three
+    read-only tools (`list_ledger_accounts`, `search_ledger_entries`, `get_ledger_forecast`).
+    It also contributes `list_receipts_to_match`, `get_receipt` for reading a file and
+    `describe_receipt` for the user to confirm what the agent read.
   - `shared/`: `api.ts` (only `otterAccounting:*` calls, through `@otter/client`), `hooks.ts`
     (TanStack Query), `filters.ts` (places, periods, the category tree), `money.ts`, and
     `import/`: reading a statement (`table.ts`: delimited text and workbooks; `coda.ts`: Belgian
     CODA; `mapping.ts`: which column is which, guessed then corrected).
-  - `ui/`: the workspace (`sidebar.tsx`: the workspace picker, accounts and money owed;
-    `workspace.tsx`: the main area and its title bar; `ledger-view.tsx`: the ledger with its
-    filters, selection and totals; `forecast.tsx`; `entry.tsx`: an entry beside it; `place.ts`:
-    where the workspace is), the dialogs (`dialogs.tsx`: which is open, an entry, transfers,
-    history; `workspace-dialogs.tsx`: an account, someone owed, a workspace, categories;
-    `proof-dialogs.tsx`, `bank-dialogs.tsx`, `rule-dialogs.tsx`, `import-dialog.tsx`),
-    ⌘K's results and commands (`search.ts`), Settings → Accounting (`settings.tsx`) and the
-    glyph (`glyph.tsx`, standing in until the Otterware kit has an Accounting symbol).
+  - `ui/workspace.tsx` assembles the main area and its title bar. `ui/sidebar.tsx` shows the
+    workspace picker, accounts and money owed. `ui/place.ts` describes the location.
+    `ui/ledger/ledger.tsx` owns the ledger, `ui/entry/entry-panel.tsx` the selected entry and
+    `ui/forecast.tsx` the forecast. `ui/dialog-state.ts` and `ui/dialogs/host.tsx` coordinate
+    dialogs in `ui/dialogs/`, including `proofs-dialog.tsx`, `bank-dialogs.tsx`,
+    `rule-dialogs.tsx` and `import-dialog.tsx`. `ui/search.ts` contributes ⌘K results and
+    commands, `ui/settings.tsx` the Settings page and `ui/glyph.tsx` the glyph.
   - `fake/`: the made-up Accounting for `pnpm dev:fake`: the same ledger in the app's own
     database, seeded with a Personal and a Holding workspace. The shells install it beside
     core's made-up services.
 
 ## What the platform gained for it
 
-- An `accounting` extension category beside `drive` (contracts' `extensions.ts`), so Settings'
-  search finds its page as it finds Drive's (`settings-search.ts`). Its rail module, its row in
-  Settings → Modules and its Settings page come from its manifest and workspace, as any
-  extension's do (`apps/otter-web/src/main/modules/registry.ts`): nothing else was wired.
+- `packages/contracts/src/extensions.ts` defines the `accounting` category, which
+  `apps/otter-web/src/main/settings/settings-search.ts` maps to Settings → Accounting. The
+  manifest and workspace supply the rail module and its row in Settings → Modules through
+  `apps/otter-web/src/main/modules/registry.ts`. The renderer reads the UI contribution from
+  the generated `apps/otter-web/src/main/extensions/builtins.ts`.
 - `ExtensionContext.registerTools`: an extension adds tools every agent gets beside Otter's own
   while the user has the extension on (its module, lab and entitlement: core's
-  `isUserExtensionEnabled` in `modules.ts`, as the app's own tools follow their modules;
-  `extensions.ts`, `services/agent/tools/contributed.ts`). They reach the agents the app runs
+  `isUserExtensionEnabled` in `runtime/modules.ts`). `packages/core/src/runtime/extensions.ts`
+  registers them through `packages/core/src/agents/tools/contributed.ts` for the backend's
+  lifetime. They reach the agents the app runs
   (Claude, Codex, through its MCP server). A gateway's agent (OpenClaw) is lent only the tools
   its gateway plugin declares, which don't include these yet.
 
 ## Removing it
 
 Delete `extensions/otter-accounting`, `packages/ledger`, `apps/otter-accounting-server` and
-`packages/contracts/src/accounting.ts` (and its export); its lines in the three extension lists
-(`apps/otter-desktop/src/extensions.ts`, `apps/otter-web/src/web/extensions.ts`,
-`apps/otter-web/src/main/extensions/registry.ts`), the two `installFakeAccounting` calls
-(`apps/otter-web/src/web/platform.ts`, `apps/otter-desktop/src/backend.ts`), the
-`otterAccounting:exportFile` download channel (`apps/otter-web/src/web/backend.ts`), the relay's
-`/v1/accounting/session` and `ACCOUNTING_ORIGIN` (and core's made-up relay's route), the
-`modules:accounting` flag in `LAB_FLAGS`, the `accounting` extension category with its entry in
-`settings-search.ts`, and this page with its section in `docs/features.md`.
+`packages/contracts/src/accounting.ts` with its export. Remove the corresponding package
+dependencies and run `pnpm extensions:sync` to regenerate the desktop, web and UI lists.
+
+Remove the `installFakeAccounting` calls in `apps/otter-web/src/web/platform.ts` and
+`apps/otter-desktop/src/backend.ts`, the relay's `/v1/accounting/session` and `ACCOUNTING_ORIGIN`,
+and the fake route in `packages/core/src/fake/relay.ts`. Remove the `modules:accounting` flag
+in `LAB_FLAGS`, the `accounting` extension category and its entry in `settings-search.ts`,
+this page and its section in `docs/features.md`.

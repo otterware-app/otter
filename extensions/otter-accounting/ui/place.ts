@@ -2,22 +2,25 @@ import { useSyncExternalStore } from "react";
 import { NO_FILTERS, currentWorkspace, placeOf, type Filters } from "../shared/filters";
 import { useAccountingStatus, useOverview, useWorkspaces } from "../shared/hooks";
 
-let filters: Filters = NO_FILTERS;
+let selection = { workspace: "", filters: NO_FILTERS };
 const listeners = new Set<() => void>();
 
-export function setFilters(patch: Partial<Filters>) {
-  filters = { ...filters, ...patch };
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+export const filtersFor = (workspace?: string) =>
+  selection.workspace === workspace ? selection.filters : NO_FILTERS;
+export function setFilters(workspace: string, patch: Partial<Filters>) {
+  selection = { workspace, filters: { ...filtersFor(workspace), ...patch } };
   for (const listener of listeners) listener();
 }
+export const resetFilters = () => setFilters("", NO_FILTERS);
 
-export function useFilters(): Filters {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    () => filters,
-  );
+export function useFilters(workspace?: string) {
+  return useSyncExternalStore(subscribe, () => filtersFor(workspace));
 }
 
 export function usePlace(location: string) {
@@ -25,14 +28,15 @@ export function usePlace(location: string) {
   const connected = status.data?.connected === true;
   const workspaces = useWorkspaces(connected);
   const place = placeOf(location);
-  const workspace = currentWorkspace(workspaces.data ?? [], place);
+  const list = connected ? (workspaces.data ?? []) : [];
+  const workspace = currentWorkspace(list, place);
   const overview = useOverview(workspace?.id);
   const account = overview.data?.accounts.find((a) => a.id === place.account) ?? null;
   return {
     signedOut: status.data !== undefined && !connected,
-    workspaces: workspaces.data ?? [],
+    workspaces: list,
     workspace,
-    overview: overview.data,
+    overview: workspace ? overview.data : undefined,
     account,
     forecast: place.forecast,
     loading:

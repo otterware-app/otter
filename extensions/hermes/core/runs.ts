@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import type * as Fiber from "effect/Fiber";
+import { forgetRun } from "./saved-runs.ts";
 /**
  * A turn is a run on the gateway (POST /v1/runs into the chat's session), followed over its event
  * stream (GET /v1/runs/{id}/events), which replays from any event. The run belongs to Hermes, not
@@ -8,10 +11,11 @@
 import {
   hermesStep,
   logger,
-  readJson,
+  attempt,
+  agentActivity,
+  type AgentActivity,
   TextStream,
   TOOL_OUTPUT_CHARS,
-  writeJson,
 } from "@otter/core/extension-kit";
 import type {
   AgentId,
@@ -56,6 +60,7 @@ type End = Extract<ChatEvent, { type: "done" | "error" }>;
 /** One agent's runs: those this device follows, and the approvals they wait on. */
 export type Runs = {
   agent: AgentId;
+  activity: AgentActivity;
   following: Map<string, Run>;
   pendingApprovals: Map<
     string,
@@ -65,6 +70,7 @@ export type Runs = {
 
 export const newRuns = (agent: AgentId): Runs => ({
   agent,
+  activity: agentActivity(),
   following: new Map(),
   pendingApprovals: new Map(),
 });
@@ -75,49 +81,6 @@ export function dropApprovals(runs: Runs, requestId: string): void {
     runs.pendingApprovals.delete(approvalId);
     pending.emit({ requestId, type: "approvalResolved", approvalId });
   }
-}
-
-const RUNS_FILE = "hermes-runs.json";
-/** The gateway keeps a run's record for a day. */
-const KEPT_MS = 24 * 60 * 60 * 1000;
-type Kept = { runId: string; sessionId: string; at: number };
-/** Each agent's runs, by request id. */
-type KeptRuns = Record<AgentId, Record<string, Kept>>;
-/** One change to the file at a time, so none is lost: every Hermes agent keeps its runs in it. */
-let saving: Promise<void> = Promise.resolve();
-
-const keptRuns = async () => (await readJson<KeptRuns>(RUNS_FILE)) ?? {};
-
-function saveKept(agent: AgentId, change: (runs: Record<string, Kept>) => void): Promise<void> {
-  saving = saving.then(async () => {
-    const all = await keptRuns();
-    change((all[agent] ??= {}));
-    const now = Date.now();
-    for (const [id, runs] of Object.entries(all)) {
-      for (const [requestId, run] of Object.entries(runs))
-        if (!(run.at > now - KEPT_MS)) delete runs[requestId];
-      if (Object.keys(runs).length === 0) delete all[id];
-    }
-    await writeJson(RUNS_FILE, all).catch((error: unknown) =>
-      logger.info("agent", "hermes runs not saved", { error: String(error) }),
-    );
-  });
-  return saving;
-}
-
-export const keepRun = (agent: AgentId, requestId: string, run: Kept) =>
-  saveKept(agent, (runs) => {
-    runs[requestId] = run;
-  });
-
-export const forgetRun = (agent: AgentId, requestId: string) =>
-  saveKept(agent, (runs) => {
-    delete runs[requestId];
-  });
-
-export async function keptRun(agent: AgentId, requestId: string): Promise<Kept | undefined> {
-  await saving;
-  return (await keptRuns())[agent]?.[requestId];
 }
 
 /**
@@ -247,80 +210,93 @@ async function settle(runs: Runs, run: Run): Promise<End | undefined> {
   return { requestId, type: "done", responseId: null };
 }
 
-const pause = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => {
-      clearTimeout(timer);
-      resolve();
-    });
+function stream(runs: Runs, run: Run, received: () => void) {
+  return attempt(async (signal) => {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener("abort", abort);
+    let silence: Fiber.Fiber<void> | undefined;
+    const alive = () => {
+      silence?.interruptUnsafe();
+      silence = runs.activity.after(SILENT_MS, abort);
+    };
+    try {
+      alive();
+      const response = await fetch(
+        `${run.ready.root}/v1/runs/${encodeURIComponent(run.runId)}/events?last_seq=${run.seq}`,
+        {
+          headers: { ...authHeaders(run.ready.key), Accept: "text/event-stream" },
+          signal: controller.signal,
+        },
+      );
+      if (response.status === 401)
+        return { requestId: run.requestId, type: "error", message: "unauthorized" } as const;
+      if (response.status === 404) return await settle(runs, run);
+      if (!response.ok || !response.body) throw new Error(`http_${response.status}`);
+      let end: End | undefined;
+      await readSse(
+        response.body,
+        (_name, json) => {
+          if (end || signal.aborted) return;
+          const frame = parseJson(json);
+          if (!frame) return;
+          received();
+          if (typeof frame.seq === "number") run.seq = frame.seq;
+          end = onRunEvent(runs, run, frame);
+        },
+        alive,
+      );
+      if (signal.aborted) return;
+      return end ?? (await settle(runs, run));
+    } finally {
+      silence?.interruptUnsafe();
+      signal.removeEventListener("abort", abort);
+    }
   });
+}
 
-/** Follows the run to its end, through dropped connections; `detached` when the gateway stays out of reach. */
+const watchRun = Effect.fn("Hermes.watchRun")(function* (runs: Runs, run: Run) {
+  let failures = 0;
+  while (true) {
+    const end = yield* stream(runs, run, () => {
+      failures = 0;
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          logger.info("agent", "hermes run stream dropped", {
+            requestId: run.requestId,
+            error: String(error),
+          });
+          return undefined;
+        }),
+      ),
+    );
+    if (end) return end;
+    if (failures === RECONNECT_MS.length) return;
+    yield* Effect.sleep(RECONNECT_MS[failures++]);
+  }
+});
+
+/** A detached run keeps its cursor on the device so the next launch can resume it. */
 export async function follow(runs: Runs, run: Run): Promise<void> {
   const { requestId, emit } = run;
-  runs.following.set(requestId, run);
   const detached = { requestId, type: "error", message: "detached" } as const;
-  let failures = 0;
+  if (runs.activity.closed) return emit(detached);
+  runs.following.set(requestId, run);
   try {
-    for (;;) {
-      const attempt = new AbortController();
-      const abort = () => attempt.abort();
-      run.stop.signal.addEventListener("abort", abort);
-      let silence: ReturnType<typeof setTimeout> | undefined;
-      const alive = () => {
-        clearTimeout(silence);
-        silence = setTimeout(abort, SILENT_MS);
-      };
-      let end: End | undefined;
-      try {
-        alive();
-        const response = await fetch(
-          `${run.ready.root}/v1/runs/${encodeURIComponent(run.runId)}/events?last_seq=${run.seq}`,
-          {
-            headers: { ...authHeaders(run.ready.key), Accept: "text/event-stream" },
-            signal: attempt.signal,
-          },
-        );
-        if (response.status === 401) end = { requestId, type: "error", message: "unauthorized" };
-        else if (response.status === 404) end = await settle(runs, run);
-        else if (!response.ok || !response.body) throw new Error(`http_${response.status}`);
-        else {
-          await readSse(
-            response.body,
-            (_name, json) => {
-              const p = end ? null : parseJson(json);
-              if (!p) return;
-              failures = 0;
-              if (typeof p.seq === "number") run.seq = p.seq;
-              end = onRunEvent(runs, run, p);
-            },
-            alive,
-          );
-          // Closed without saying how the run ended.
-          end ??= await settle(runs, run);
-        }
-      } catch (error) {
-        if (run.stop.signal.reason === LET_GO) return emit(detached);
-        if (run.stop.signal.aborted) end = { requestId, type: "error", message: "cancelled" };
-        else logger.info("agent", "hermes run stream dropped", { requestId, error: String(error) });
-      } finally {
-        clearTimeout(silence);
-        run.stop.signal.removeEventListener("abort", abort);
-      }
-      if (end) {
-        if (end.type === "done") await run.finishing?.().catch(() => {});
-        emit(end);
-        await forgetRun(runs.agent, requestId);
-        return;
-      }
-      if (failures >= RECONNECT_MS.length) return emit(detached);
-      await pause(RECONNECT_MS[failures++], run.stop.signal);
-      if (run.stop.signal.reason === LET_GO) return emit(detached);
-      if (run.stop.signal.aborted) return emit({ requestId, type: "error", message: "cancelled" });
-    }
+    const { signal } = run.stop;
+    const end = await Effect.runPromise(watchRun(runs, run), { signal }).catch((error: unknown) => {
+      if (!signal.aborted) throw error;
+      return signal.reason === LET_GO
+        ? undefined
+        : ({ requestId, type: "error", message: "cancelled" } as const);
+    });
+    if (!end || runs.activity.closed) return emit(detached);
+    if (end.type === "done") await run.finishing?.().catch(() => {});
+    emit(end);
+    await forgetRun(runs.agent, requestId);
   } finally {
-    runs.following.delete(requestId);
+    if (runs.following.get(requestId) === run) runs.following.delete(requestId);
     dropApprovals(runs, requestId);
   }
 }
@@ -354,6 +330,7 @@ export async function startRun(
   instructions?: string,
 ): Promise<{ runId: string } | { error: string }> {
   const response = await fetch(`${ready.root}/v1/runs`, {
+    signal: ready.signal,
     method: "POST",
     headers: { ...authHeaders(ready.key, true), "Idempotency-Key": requestId },
     body: JSON.stringify({

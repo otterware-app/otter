@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/shared/effects";
 /** Browser sign-in and account management for the shared Otter identity. */
 import { eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
@@ -579,22 +581,38 @@ routes.post("/delete-account", async (c) => {
       },
     });
     // Each app releases its own data before the canonical identity is removed.
-    const response = await fetch(`${app.origin}${app.path}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(15_000),
-    }).catch(() => {
-      throw new HTTPException(409, {
-        message: `${app.name} is unavailable. Your account has not been deleted; please try again.`,
-      });
-    });
-    if (!response.ok)
-      throw new HTTPException(409, {
-        message: `${app.name} couldn't release this account. Please try again.`,
-      });
+    await Effect.runPromise(releaseAccount(app, token));
   }
   await c.var.db.delete(identityApps).where(eq(identityApps.userId, found.user.id));
   return c.var.auth.api.deleteUser({ headers: c.req.raw.headers, body: {}, asResponse: true });
 });
 
 export default routes;
+
+const releaseAccount = Effect.fn("Accounts.releaseAccount")(function* (
+  app: { name: string; origin: string; path: string },
+  token: string,
+) {
+  const response = yield* attempt((signal) =>
+    fetch(`${app.origin}${app.path}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      redirect: "manual",
+      signal,
+    }),
+  ).pipe(
+    Effect.timeout(15_000),
+    Effect.mapError(
+      () =>
+        new HTTPException(409, {
+          message: `${app.name} is unavailable. Your account is still active. Please try again.`,
+        }),
+    ),
+  );
+  if (!response.ok)
+    return yield* Effect.fail(
+      new HTTPException(409, {
+        message: `${app.name} couldn't release this account. Please try again.`,
+      }),
+    );
+});

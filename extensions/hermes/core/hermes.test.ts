@@ -1,3 +1,4 @@
+import { setPlatform, type Platform } from "@otter/core/testing";
 import {
   UserError,
   type AgentRun,
@@ -8,27 +9,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { HermesSettings } from "./settings.ts";
 
 const files = vi.hoisted(() => new Map<string, string>());
-vi.mock("../../../packages/core/src/platform.ts", () => ({
-  platform: () => ({
-    kind: "desktop",
-    appVersion: "test",
-    log: () => {},
-    files: {
-      read: async (name: string) =>
-        files.has(name) ? new TextEncoder().encode(files.get(name)) : null,
-      write: async (name: string, data: string) => void files.set(name, data),
-    },
-  }),
-}));
+const platform = {
+  kind: "desktop",
+  appVersion: "test",
+  log: () => {},
+  files: {
+    read: async (name: string) =>
+      files.has(name) ? new TextEncoder().encode(files.get(name)) : null,
+    write: async (name: string, data: string) => void files.set(name, data),
+  },
+} as unknown as Platform;
 const current = vi.hoisted(() => ({ settings: {} as Record<string, unknown> }));
-vi.mock("../../../packages/core/src/services/agent/service.ts", () => ({
+vi.mock("@otter/core/extension-kit", async (original) => ({
+  ...(await original<typeof import("@otter/core/extension-kit")>()),
   saveAgentSettings: vi.fn(async () => {}),
   agentSettings: async () => current.settings,
 }));
 const { hermesAgent } = await import("./hermes.ts");
 const secrets = { get: async () => "test-key", set: async () => {}, delete: async () => {} };
 const create = (id = "hermes-1") => hermesAgent.create({ id, secrets, recheck: () => {} });
-let hermes = create();
+let hermes: ReturnType<typeof create>;
 const settings = {
   baseUrl: "https://hermes.test/v1",
   agentModel: "hermes",
@@ -64,6 +64,7 @@ function serve(routes: Record<string, Route>) {
 }
 
 beforeEach(() => {
+  setPlatform({ ...platform });
   files.clear();
   hermes = create();
 });
@@ -404,6 +405,50 @@ describe("A run picked up again", () => {
     expect((await resume("req-elsewhere")).map((e) => e.type)).toEqual(["transcript", "done"]);
   });
 
+  it("interrupts reconnect backoff on shutdown and leaves the run resumable", async () => {
+    vi.useFakeTimers();
+    try {
+      serve({
+        ...started,
+        "GET /v1/runs/run-1/events": () => {
+          throw new Error("offline");
+        },
+      });
+      const sending = send();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls.filter((c) => c.url.pathname.endsWith("/events"))).toHaveLength(1);
+      hermes.shutdown();
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await sending).at(-1)).toMatchObject({ type: "error", message: "detached" });
+      expect(vi.getTimerCount()).toBe(0);
+      expect(JSON.parse(files.get("hermes-runs.json")!)).toHaveProperty(["hermes-1", "req-1"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("forgets a run the user cancelled while waiting to reconnect", async () => {
+    vi.useFakeTimers();
+    try {
+      serve({
+        ...started,
+        "GET /v1/runs/run-1/events": () => {
+          throw new Error("offline");
+        },
+      });
+      const sending = send();
+      await vi.advanceTimersByTimeAsync(1);
+      hermes.cancel("req-1");
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await sending).at(-1)).toMatchObject({ type: "error", message: "cancelled" });
+      expect(calls.filter((c) => c.url.pathname.endsWith("/stop"))).toHaveLength(1);
+      expect(JSON.parse(files.get("hermes-runs.json")!)).toEqual({});
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("lets a run go on when the app closes", async () => {
     serve({
       ...started,
@@ -477,6 +522,33 @@ describe("Scheduled runs that come to Otter", () => {
     );
     return runs;
   }
+
+  it("coalesces relay hints and stops in-flight reads when the provider closes", async () => {
+    vi.useFakeTimers();
+    try {
+      current.settings = settings;
+      const signals: AbortSignal[] = [];
+      const pending: Route = (_url, init) =>
+        new Promise((_, reject) => {
+          signals.push(init.signal!);
+          init.signal!.addEventListener("abort", () => reject(new Error("stopped")));
+        });
+      serve({ "GET /api/sessions": pending, "GET /api/jobs": pending });
+      const started = vi.fn();
+      hermes.watch!(settings, [], started);
+      await vi.advanceTimersByTimeAsync(1);
+      for (let i = 0; i < 20; i++) hermes.delivered!(settings);
+      expect(signals).toHaveLength(4);
+      hermes.shutdown();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(signals).toHaveLength(4);
+      expect(signals.every((signal) => signal.aborted)).toBe(true);
+      expect(started).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("starts a chat for each finished run of a job that keeps its results", async () => {
     const runs = watch(

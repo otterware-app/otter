@@ -1,15 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
 import { BotIcon } from "lucide-react";
 import { EXTENSIONS, agentContribution } from "../extensions/registry";
 import { cn } from "@otter/ui/lib/utils";
+import { type AgentId, type ProviderKind, type ProviderSnapshot } from "@otter/client/agents/api";
 import {
-  agentApi,
-  type AgentId,
-  type ProviderKind,
-  type ProviderSnapshot,
-} from "@otter/client/agents/api";
-import {
-  PROVIDERS_KEY,
+  useAgentProviders,
   agentFace,
   providerSummary as summarize,
 } from "@otter/client/agents/agent-providers";
@@ -37,11 +31,7 @@ export function AgentAvatar({
   agent?: string | null;
   className?: string;
 }) {
-  const state = useQuery({
-    queryKey: PROVIDERS_KEY,
-    queryFn: () => agentApi.providers(),
-    staleTime: 30_000,
-  }).data;
+  const state = useAgentProviders().data;
   const provider = state?.providers.find((p) => p.id === (id ?? state.selected));
   const other = provider ? undefined : state?.others.find((o) => o.id === id);
   if (other)

@@ -1,5 +1,5 @@
-import { useModifyThread, useUntrashThread } from "@otter/client/mail/hooks";
-import { onUndoableAction, quietParams, takeUndo, type UndoAction } from "@otter/client/mail/undo";
+import { useRunMailAction } from "@otter/client/mail/hooks";
+import { onUndoableAction, takeUndo } from "@otter/client/mail/undo";
 import { showNotice, useNotices } from "@otter/mobile/notices";
 import { Text } from "@otter/ui-native/components/text";
 import { useTheme } from "@otter/ui-native/theme";
@@ -10,35 +10,24 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MAIL_BAR_HEIGHT } from "./mail-bar.tsx";
 
 export function MailNotices() {
-  const { mutateAsync: modify } = useModifyThread();
-  const { mutateAsync: untrash } = useUntrashThread();
+  const run = useRunMailAction();
   const notices = useNotices();
   const insets = useSafeAreaInsets();
   const theme = useTheme();
 
   useEffect(() => {
-    async function undo(action: UndoAction) {
-      if (action.kind === "batch") {
-        for (const row of action.actions) await undo(row);
-      } else if (action.kind === "modifyThread") {
-        await modify(quietParams(action.params));
-      } else if (action.kind === "untrashThread") {
-        await untrash(action.params);
-      }
-    }
-    return onUndoableAction((title, action) => {
-      const archived = title.startsWith("Archived");
-      if (!archived && !title.includes(" to Trash")) return;
+    return onUndoableAction((_title, action, kind) => {
+      if (!kind) return;
       const count = action.kind === "batch" ? action.actions.length : 1;
       showNotice({
-        title: `${count === 1 ? "Conversation" : `${count} conversations`} ${archived ? "archived" : "trashed"}`,
+        title: `${count === 1 ? "Conversation" : `${count} conversations`} ${kind === "archive" ? "archived" : "trashed"}`,
         tone: "success",
         timeout: 6000,
         action: {
           label: "Undo",
           run: () => {
             if (!takeUndo(action)) return;
-            void undo(action).then(
+            void run(action, true).then(
               () => showNotice({ title: "Undone", tone: "success" }),
               () => showNotice({ title: "Couldn't undo", tone: "error" }),
             );
@@ -46,7 +35,7 @@ export function MailNotices() {
         },
       });
     });
-  }, [modify, untrash]);
+  }, [run]);
 
   return (
     <View
@@ -56,6 +45,7 @@ export function MailNotices() {
       {notices.map((notice) => (
         <Pressable
           key={notice.id}
+          accessible={!notice.action}
           accessibilityLiveRegion="polite"
           onPress={notice.close}
           style={[

@@ -6,8 +6,8 @@ import type {
 
 import type { Translator } from "@otter/core";
 
-export type MailApp = { id: string; name: string; path: string };
-export type MailApps = { apps: MailApp[]; defaultId: string | null };
+import type { MailAppsResult as MailApps } from "@otter/contracts/shell";
+export type { MailApp, MailAppsResult as MailApps } from "@otter/contracts/shell";
 
 export type TerminalApp = { id: string; name: string };
 

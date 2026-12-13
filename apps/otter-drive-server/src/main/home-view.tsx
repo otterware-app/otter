@@ -1,115 +1,29 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import type { Artifact, SharedItem } from "@otter/contracts/drive";
-import { EmptyState } from "@/ui/empty-state";
 import { toast } from "@/ui/toast";
 import { cn } from "@/lib/utils";
-import { ArrowLeftIcon, FolderPlusIcon, UploadIcon, UsersIcon } from "lucide-react";
-import { IconButton } from "@/ui/button";
-import { DropdownMenuItem, DropdownMenuSeparator } from "@/ui/menu";
-import { HintTooltip } from "@/ui/tooltip";
+import { DriveContext, type DriveContextValue } from "./drive-context";
 import { CommandPalette } from "./drive/command-palette";
 import { DeleteDocumentDialogHost } from "./drive/delete-dialog";
-import {
-  Breadcrumbs,
-  DocumentList,
-  requestOpenSearch,
-  type ListEntry,
-} from "./drive/document-list";
-import {
-  documentKind,
-  inView,
-  useDocumentActions,
-  useDocuments,
-  visibleDocuments,
-  type DriveSearch,
-} from "./drive/documents";
+import { DocumentList } from "./drive/document-list";
+import { requestOpenSearch } from "./drive/list-heading";
+import { useDocumentActions, useDocuments, type DriveSearch } from "./drive/documents";
 import { DropOverlay, useDropUpload } from "./drive/drop-upload";
 import { FolderDialogsHost } from "./drive/folder-dialogs";
-import { FolderMenuItems } from "./drive/folder-menu";
-import { ListFilters, NewMenu } from "./drive/list-filters";
 import { NewFolderDialog, NewFolderDialogHost } from "./drive/new-folder-dialog";
-import { FolderRail, useCanCreateFolders } from "./drive/folder-rail";
+import { FolderRail } from "./drive/folder-rail";
 import { ShareDialogHost } from "./drive/share-dialog";
 import { UploadDialogHost, requestUpload } from "./drive/upload-dialog";
 import { useCommandHandlers } from "./keybindings/dispatch";
 import { PaneResizer, useIsNarrow, useStoredBoolean, useStoredWidth } from "./panes";
 import { SettingsNav } from "./settings/settings-nav";
 import { useFolderRole } from "./folder-role";
-import { shortcutLabel } from "./keybindings/commands";
 import { SidebarControl } from "./top-bar";
-import {
-  driveForFolder,
-  folderLabel,
-  folderPath,
-  isInSharedFolder,
-  useFolders,
-  useSharedWithMe,
-  type Folder,
-} from "./folders";
+import { useSharedWithMe, type Folder } from "./folders";
+import { useDriveSelection, type ChangeSearch, type Place } from "./use-drive-selection";
 
-/**
- * The window (Otter Mail's home-view.tsx): ChatGPT-style chrome where the
- * frame wears the sidebar's surface, the rail of drives runs down its left
- * edge, and the columns after it share one inset panel with rounded
- * corners: the list (or, in Settings, its sections) and the main pane (the
- * overview, a document, or a Settings pane) that the routes fill.
- *
- * The list is the way around, like a file manager: the open folder
- * (`?folder=` in the URL, so Back walks folders) with its folders first,
- * breadcrumbs and Up above them, and filter chips for kinds, this week and
- * the archive. "Shared with me" (`?view=shared`) lists the folders and
- * documents other people shared with you, Google Drive's way.
- */
-
-export type Place =
-  | { kind: "home" }
-  | { kind: "document"; folderSlug: string; slug: string }
-  | { kind: "settings"; pane: string };
-
-interface DriveContextValue {
-  /** The folder showing: the open document's, else the open one. */
-  folder: Folder | null;
-  folders: Folder[];
-  /** Your folders are known. */
-  foldersLoaded: boolean;
-  /** Folders are known and there are none. */
-  noFolder: boolean;
-  /** The folder's active documents (the overview's and the counts'). */
-  documents: Artifact[];
-  documentsLoading: boolean;
-  /** "Shared with me" is showing. */
-  sharedView: boolean;
-  /** What other people shared with you, archived documents included. */
-  sharedItems: SharedItem[];
-  /** What Shared with me lists. */
-  sharedListed: SharedItem[];
-  sharedLoading: boolean;
-  openFolder: (folder: Folder) => void;
-  openShared: () => void;
-  narrow: boolean;
-  /** The viewer has the window: the list hidden. */
-  expanded: boolean;
-  toggleExpanded: () => void;
-  /** Nothing sits left of the main pane (its corner follows the panel's). */
-  mainIsLeftmost: boolean;
-}
-
-const DriveContext = createContext<DriveContextValue | null>(null);
-
-export function useDrive(): DriveContextValue {
-  const value = useContext(DriveContext);
-  if (!value) throw new Error("useDrive() outside the drive window");
-  return value;
-}
+export { useDrive } from "./drive-context";
+export type { Place } from "./use-drive-selection";
 
 /** Settings' sections sit in the panel, heading and all, between the
     frame's tone and the canvas, with a faint divider before the pane. */
@@ -121,10 +35,6 @@ const PANE_LIST =
 /** Clips a collapsible pane while its width animates open or closed. */
 const PANE_FRAME = "flex min-h-0 shrink-0 overflow-hidden";
 
-function matches(needle: string, ...values: string[]) {
-  return !needle || values.join(" ").toLowerCase().includes(needle);
-}
-
 export function DriveHome({
   place,
   search,
@@ -134,140 +44,29 @@ export function DriveHome({
   place: Place;
   search: DriveSearch;
   /** Changes the list's URL state (typing replaces, clicks push). */
-  onSearchChange: (update: Partial<DriveSearch>, replace?: boolean) => void;
+  onSearchChange: ChangeSearch;
   children: ReactNode;
 }) {
   const navigate = useNavigate();
   const narrow = useIsNarrow();
-  const { activeFolder, loaded, folders, selectFolder } = useFolders();
-  const shared = useSharedWithMe();
-  const canCreateFolders = useCanCreateFolders();
-
-  // The folder showing: the open document's (by its URL), else the open one.
-  const routeFolder =
-    place.kind === "document"
-      ? (folders.find((folder) => folder.slug === place.folderSlug) ?? null)
-      : null;
-  // A document shared on its own lives in a folder you can't open: the list
-  // shows what's shared with you instead.
-  const sharedDocumentOpen = place.kind === "document" && loaded && !routeFolder;
-  const sharedView = search.view === "shared" || sharedDocumentOpen;
-  const folder = sharedView ? null : place.kind === "document" ? routeFolder : activeFolder;
-
-  // The open folder follows the URL (links, Back), and the URL names the
-  // open folder once it's known.
-  useEffect(() => {
-    if (!loaded || place.kind !== "home" || search.view === "shared") return;
-    if (search.folder && search.folder !== activeFolder?.id) {
-      if (folders.some((item) => item.id === search.folder)) void selectFolder(search.folder);
-    } else if (!search.folder && activeFolder) onSearchChange({ folder: activeFolder.id }, true);
-  }, [
-    loaded,
-    place.kind,
-    search.view,
-    search.folder,
-    activeFolder,
+  const {
     folders,
+    loaded,
     selectFolder,
-    onSearchChange,
-  ]);
-
-  // A document opened from another folder (a link, the palette) makes that
-  // folder the open one, so closing it, uploads and Settings follow it.
-  const selecting = useRef<string | null>(null);
-  useEffect(() => {
-    if (!routeFolder || !activeFolder || routeFolder.id === activeFolder.id) return;
-    if (search.view === "shared") return;
-    if (selecting.current === routeFolder.id) return;
-    selecting.current = routeFolder.id;
-    // A failure keeps the mark, so it isn't retried on every render.
-    void selectFolder(routeFolder.id).then(
-      () => {
-        selecting.current = null;
-      },
-      () => undefined,
-    );
-  }, [routeFolder, activeFolder, selectFolder, search.view]);
-
+    folder,
+    sharedView,
+    drive,
+    parentFolder,
+    drives,
+    inSharedFolder,
+  } = useDriveSelection(place, search, onSearchChange);
+  const shared = useSharedWithMe();
   useFolderRole(folder?.id, Boolean(folder));
   const status = search.view === "archived" ? "archived" : "active";
   const active = useDocuments(folder?.id, "active");
   // The list's own source: the same query as `active` unless it's Archived.
   const listSource = useDocuments(folder?.id, status);
   const { put, removed } = useDocumentActions(folder?.id);
-
-  // What the filter chips count.
-  const sharedDocuments = useMemo(
-    () => shared.listed.flatMap((item) => (item.artifact ? [item.artifact] : [])),
-    [shared.listed],
-  );
-
-  // The list: the folder's folders (Google Drive puts them first) and its
-  // documents, or what's shared with you.
-  const { entries, totalInView } = useMemo((): {
-    entries: ListEntry[];
-    totalInView: number;
-  } => {
-    const needle = search.q?.trim().toLowerCase() ?? "";
-    const byName = (left: string, right: string) =>
-      search.sort === "za" ? right.localeCompare(left) : left.localeCompare(right);
-    if (sharedView) {
-      const items = shared.listed.filter((item) =>
-        item.type === "folder"
-          ? !search.kind && matches(needle, item.folder!.name)
-          : (!search.kind || documentKind(item.artifact!) === search.kind) &&
-            matches(needle, item.artifact!.title, item.artifact!.slug, item.artifact!.description),
-      );
-      const name = (item: SharedItem) => item.folder?.name ?? item.artifact!.title;
-      items.sort((left, right) => {
-        if (left.type !== right.type) return left.type === "folder" ? -1 : 1;
-        if (search.sort === "az" || search.sort === "za") return byName(name(left), name(right));
-        return right.sharedAt.localeCompare(left.sharedAt);
-      });
-      return {
-        totalInView: shared.listed.length,
-        entries: items.map((item): ListEntry => {
-          const sharedBy = { person: item.sharedBy, at: item.sharedAt };
-          if (item.type === "folder") return { type: "folder", folder: item.folder!, sharedBy };
-          const artifact = item.artifact!;
-          // Through a folder you can open, or on its own, by id.
-          const via = folders.find((entry) => entry.id === artifact.folderId);
-          return {
-            type: "document",
-            artifact,
-            folderSlug: item.folderSlug,
-            folderId: via?.id,
-            sharedBy,
-          };
-        }),
-      };
-    }
-    if (!folder) return { entries: [], totalInView: 0 };
-    const view = search.view ?? "all";
-    const subfolders =
-      view === "all" && !search.kind
-        ? folders
-            .filter((item) => item.parentId === folder.id && matches(needle, item.name))
-            .sort((left, right) => byName(left.name, right.name))
-        : [];
-    return {
-      totalInView:
-        listSource.documents.filter((artifact) => inView(artifact, view)).length +
-        subfolders.length,
-      entries: [
-        ...subfolders.map((item): ListEntry => ({
-          type: "folder",
-          folder: item,
-        })),
-        ...visibleDocuments(listSource.documents, search).map((artifact): ListEntry => ({
-          type: "document",
-          artifact,
-          folderSlug: folder.slug,
-          folderId: folder.id,
-        })),
-      ],
-    };
-  }, [sharedView, shared.listed, folder, folders, listSource.documents, search]);
 
   // Layout: Settings' sections (a drawer on phones), the list, and the
   // viewer at full width.
@@ -305,7 +104,6 @@ export function DriveHome({
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
-  const searchRef = useRef<HTMLInputElement>(null);
 
   const goHome = (update: Partial<DriveSearch> = {}) =>
     void navigate({
@@ -345,13 +143,7 @@ export function DriveHome({
     requestOpenSearch();
   };
 
-  const drives = folders.filter((item) => !item.parentId);
-  const inSharedFolder = isInSharedFolder(folders, folder);
   const view = search.view ?? "all";
-  // Up: the folder above, or "Shared with me" above a folder shared with you.
-  const parentFolder = folder?.parentId
-    ? (folders.find((item) => item.id === folder.parentId) ?? null)
-    : null;
   const goUp =
     sharedView || !folder || view !== "all"
       ? null
@@ -360,7 +152,6 @@ export function DriveHome({
         : inSharedFolder
           ? openShared
           : null;
-  const canAdd = Boolean(folder) && folder?.role !== "viewer" && !sharedView;
 
   useCommandHandlers({
     "commandPalette.toggle": () => setPaletteOpen((open) => !open),
@@ -404,44 +195,6 @@ export function DriveHome({
     mainIsLeftmost: !showSidebar && !showList,
   };
 
-  const heading = sharedView ? (
-    <Breadcrumbs trail={[{ label: "Shared with me" }]} />
-  ) : folder ? (
-    <Breadcrumbs
-      trail={[
-        ...(inSharedFolder ? [{ label: "Shared with me", onClick: openShared }] : []),
-        ...folderPath(folders, folder).map((item) => ({
-          label: folderLabel(item),
-          onClick: () => openFolder(item),
-          contextMenu: <FolderMenuItems folder={item} onOpen={() => openFolder(item)} />,
-        })),
-      ]}
-      menu={
-        <>
-          {canAdd ? (
-            <>
-              <DropdownMenuItem
-                icon={<UploadIcon />}
-                accelerator={shortcutLabel("document.upload")}
-                onClick={requestUpload}
-              >
-                Upload files or a folder
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-            </>
-          ) : null}
-          <FolderMenuItems
-            folder={folder}
-            onDeleted={(deleted) => {
-              const parent = folders.find((item) => item.id === deleted.parentId);
-              if (parent) openFolder(parent);
-            }}
-          />
-        </>
-      }
-    />
-  ) : null;
-
   const sidebarContent = settingsOpen ? (
     <SettingsNav
       pane={place.pane}
@@ -454,7 +207,6 @@ export function DriveHome({
   ) : null;
 
   return (
-    // oxlint-disable-next-line react/jsx-no-constructed-context-values -- The window renders as one; its handlers aren't stable to memoize on.
     <DriveContext value={context}>
       <div
         className="surface-grain flex h-dvh bg-sidebar-surface text-foreground"
@@ -462,7 +214,7 @@ export function DriveHome({
       >
         <FolderRail
           folders={drives}
-          currentFolderId={driveForFolder(folders, folder)?.id ?? null}
+          currentFolderId={drive?.id ?? null}
           settingsOpen={settingsOpen}
           sharedOpen={sharedView || inSharedFolder}
           reserveTop={settingsOpen && narrow}
@@ -508,65 +260,7 @@ export function DriveHome({
                 className={cn(PANE_LIST, narrow ? "min-w-0 flex-1" : "shrink-0")}
               >
                 <DocumentList
-                  entries={entries}
-                  heading={heading}
-                  headerLeading={
-                    goUp ? (
-                      <HintTooltip label="Up" hint={shortcutLabel("folder.up")} side="bottom">
-                        <IconButton
-                          label="Up to the folder above"
-                          className="-ms-1.5"
-                          onClick={goUp}
-                        >
-                          <ArrowLeftIcon className="size-4" />
-                        </IconButton>
-                      </HintTooltip>
-                    ) : null
-                  }
-                  backgroundMenu={
-                    canAdd ? (
-                      <>
-                        <DropdownMenuItem
-                          icon={<FolderPlusIcon />}
-                          onClick={() => setNewFolderOpen(true)}
-                        >
-                          New folder
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          icon={<UploadIcon />}
-                          accelerator={shortcutLabel("document.upload")}
-                          onClick={requestUpload}
-                        >
-                          Upload files or a folder
-                        </DropdownMenuItem>
-                      </>
-                    ) : null
-                  }
-                  actions={
-                    sharedView ? null : (
-                      <NewMenu
-                        disabled={!canAdd}
-                        onNewFolder={() => setNewFolderOpen(true)}
-                        onUpload={requestUpload}
-                      />
-                    )
-                  }
-                  filters={
-                    sharedView || folder ? (
-                      <ListFilters
-                        documents={sharedView ? sharedDocuments : active.documents}
-                        search={search}
-                        sharedView={sharedView}
-                        onChange={(update) => onSearchChange(update)}
-                      />
-                    ) : null
-                  }
-                  searchPlaceholder={
-                    sharedView
-                      ? "Search Shared with me"
-                      : `Search ${folder ? folderLabel(folder) : "documents"}`
-                  }
-                  totalInView={totalInView}
+                  folderDocuments={listSource.documents}
                   loading={
                     sharedView
                       ? shared.loading
@@ -575,19 +269,9 @@ export function DriveHome({
                   error={sharedView ? shared.error : listSource.error}
                   search={search}
                   selectedSlug={documentOpen ? place.slug : null}
-                  searchRef={searchRef}
-                  emptyState={
-                    sharedView && !search.q && !search.kind ? (
-                      <EmptyState
-                        className="h-full px-6"
-                        icon={UsersIcon}
-                        title="Nothing shared with you yet"
-                        description="When someone shares a folder or a document with you, it shows up here."
-                      />
-                    ) : undefined
-                  }
-                  onOpenFolder={openFolder}
-                  onSearchChange={(update) => onSearchChange(update, "q" in update)}
+                  goUp={goUp}
+                  onNewFolder={() => setNewFolderOpen(true)}
+                  onSearchChange={onSearchChange}
                 />
               </div>
               {narrow ? null : <PaneResizer label="Resize list" onPointerDown={startListResize} />}
@@ -619,17 +303,13 @@ export function DriveHome({
       {settingsOpen && narrow ? (
         <SidebarControl sidebarOpen={drawerOpen} onToggleSidebar={toggleSidebar} />
       ) : null}
-      <CommandPalette
-        open={paletteOpen}
-        onOpenChange={setPaletteOpen}
-        folders={folders}
-        currentFolder={folder}
-        canCreateFolders={canCreateFolders}
-        onSelectFolder={openFolder}
-        onOpenShared={openShared}
-        onNewFolder={() => setNewFolderOpen(true)}
-        onToggleSidebar={toggleSidebar}
-      />
+      {paletteOpen ? (
+        <CommandPalette
+          onClose={() => setPaletteOpen(false)}
+          onNewFolder={() => setNewFolderOpen(true)}
+          onToggleSidebar={toggleSidebar}
+        />
+      ) : null}
       <NewFolderDialog open={newFolderOpen} onOpenChange={setNewFolderOpen} parent={folder} />
       <NewFolderDialogHost />
       <FolderDialogsHost />

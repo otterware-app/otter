@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type MutableRefObject,
@@ -10,64 +9,39 @@ import {
   type RefObject,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useShallow } from "zustand/react/shallow";
-import { PlusIcon, TriangleAlertIcon } from "lucide-react";
 import type { ChatTabRef } from "@otter/contracts/chats";
-
-import { PageSlot } from "@otter/browser/ui/page-host";
-import {
-  chatPage,
-  closeChatPage,
-  ensureChatPage,
-  routeLinks,
-  useBrowser,
-} from "@otter/browser/ui/store";
-import { hostOf } from "@otter/client/web-address";
-import { browserActivity } from "@otter/client/agents/agent-browser";
 import {
   chatChangeTab,
   chatFileKey,
-  chatFileProblem,
   fileTabTitle,
-  useChatFile,
   useChatTabMessage,
 } from "@otter/client/agents/chat-files";
 import { features } from "../features";
-import { matchesCommand, useCommandHandlers } from "../keybindings/dispatch";
+import { matchesCommand } from "../keybindings/dispatch";
 import { useLatest } from "@otter/client/use-latest";
 import { useMailChatContext } from "@otter/client/agents/chat-context";
 import {
-  closeChatTab,
   isBlank,
-  isOpenTab,
   newChat,
   openChatTab,
-  reorderChatTabs,
-  showChatTab,
   useChats,
   watchChat,
-  type ChatTab,
 } from "@otter/client/agents/chat-store";
-import { AgentBrowser, AgentBrowserTabIcon } from "./agent-browser";
-import { ChatContextButton, ChatDetailsDock, TAB_ICONS } from "./chat-context-panel";
+import { AgentBrowser } from "./browser/agent-browser";
+import { ChatContextButton, ChatDetailsDock } from "./chat-context-panel";
 import { readDetailsDocked, saveDetailsDocked } from "@otter/client/agents/chat-details";
-import { CiteSelectionButton, useCitations } from "./chat-cite";
 import { DomFind } from "./chat-find";
 import { ChatTitle } from "./chat-title";
 import { ChatView } from "./chat-view";
-import { FilePreview } from "../mail/attachment-preview";
-import { MessageReader } from "../mail/message-reader";
-import { PanelTab } from "../mail/panel-tab";
-import { mostRecentTab } from "../mail/panel-tabs";
 import { AgentAvatar } from "./agent-providers";
-import { usePanelTabDrag } from "../mail/use-panel-tab-drag";
 import { usePanelAnimationSettings, usePanelPresence } from "../panel-animations";
-import { ShortcutText } from "../keybindings/store";
-import { HintTooltip } from "@otter/ui/components/tooltip";
-import { IconButton } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
 import type { ChatChange } from "@otter/client/agents/api";
-import { openClawAgentId, useChatProvider } from "@otter/client/agents/agent-providers";
+import { openClawAgentId } from "@otter/client/agents/agent-providers";
+import { useChatWidth } from "./workspace/use-chat-width";
+import { useWorkspaceTabs } from "./workspace/use-workspace-tabs";
+import { TabContent } from "./workspace/tab-content";
+import { TabStrip } from "./workspace/tab-strip";
 
 export type ChatPanelControl = { toggle: () => void; newPage: () => void };
 
@@ -84,38 +58,6 @@ function useWideEnough(ref: RefObject<HTMLElement | null>, min: number): boolean
     return () => observer.disconnect();
   }, [ref, min]);
   return wide;
-}
-
-/** The agent's browser, live: a tab of this device's, not one the chat keeps. */
-const LIVE_TAB = "agent-browser";
-
-function useChatWidth() {
-  const key = "gmail:pane:workspace-chat";
-  const [width, setWidth] = useState(() => Number(localStorage.getItem(key)) || 460);
-  const start = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const startX = e.clientX;
-    const startWidth = width;
-    // Pages and message frames must not swallow the release.
-    const cover = document.createElement("div");
-    cover.className = "no-drag fixed inset-0 z-[200] cursor-col-resize";
-    document.body.append(cover);
-    let latest = startWidth;
-    const move = (ev: PointerEvent) => {
-      latest = Math.min(900, Math.max(340, startWidth + ev.clientX - startX));
-      setWidth(latest);
-    };
-    const up = () => {
-      cover.remove();
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      localStorage.setItem(key, String(latest));
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
-  return { width, start };
 }
 
 export function ChatWorkspace({
@@ -142,32 +84,20 @@ export function ChatWorkspace({
   onOpenTask: (key: string) => void;
 }) {
   const convo = useChats((s) => s.conversations.find((c) => c.id === chatId));
-  const activeTab = useChats((s) => s.activeTabs[chatId]);
-  const selectedKind = useChatProvider(undefined).selectedId ?? "";
-  const tabs = (convo?.tabs ?? []).filter(
-    (t) => isOpenTab(t) && (features.browser || t.ref.kind !== "page"),
-  );
-  const chatAgent = useChatProvider(convo);
-  const [browserSteps, browserDone] = useChats(
-    useShallow((s) => {
-      const { steps, done } = browserActivity(
-        s.conversations.find((c) => c.id === chatId)?.turns ?? [],
-      );
-      return [steps, done];
-    }),
-  );
-  const run = useChats((s) => s.runs[chatId]?.requestId);
-  const [liveClosed, setLiveClosed] = useState<string | null>(null);
-  const [livePage, setLivePage] = useState<string | undefined>();
-  const liveSession =
-    chatAgent.provider?.liveBrowser && convo?.sessionId && browserSteps > 0 && liveClosed !== chatId
-      ? convo.sessionId
-      : null;
-  const liveShown = liveSession !== null && (activeTab === LIVE_TAB || tabs.length === 0);
-  const agentName =
-    chatAgent.provider?.models.find((m) => m.slug === openClawAgentId(liveSession))?.name ??
-    chatAgent.name;
-  const shown = liveShown ? undefined : (tabs.find((t) => t.id === activeTab) ?? tabs.at(-1));
+  const ownerId = useChats((state) => state.owner?.id);
+  const chatKey = JSON.stringify([ownerId, chatId]);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
+
+  const { tabs, shown, live, panelOpen, newPage, close, openDetail, selectedAgent } =
+    useWorkspaceTabs({
+      chatId,
+      convo,
+      workspaceRef,
+      closeTabRef,
+      panelRef,
+      onPanelOpen,
+    });
   const message = useChatTabMessage(shown?.ref);
   const mail = shown?.ref.kind === "thread" || shown?.ref.kind === "draft" ? shown.ref : null;
   const context = useMailChatContext({
@@ -190,8 +120,8 @@ export function ChatWorkspace({
     if (!missing) return;
     const { activeId, conversations } = useChats.getState();
     const there = activeId !== chatId && conversations.some((c) => c.id === activeId);
-    onSelectChatRef.current(there ? activeId : newChat(selectedKind));
-  }, [missing, chatId, selectedKind, onSelectChatRef]);
+    onSelectChatRef.current(there ? activeId : newChat(selectedAgent));
+  }, [missing, chatId, selectedAgent, onSelectChatRef]);
 
   const open = useCallback(
     (ref: ChatTabRef, title: string) => openChatTab(chatId, ref, title),
@@ -215,148 +145,30 @@ export function ChatWorkspace({
     if (tab) open(tab.ref, tab.title);
     else await onNavigate(change);
   };
-  useEffect(() => {
-    routeLinks((url) => openChatTab(chatId, { kind: "page", url }, url));
-    return () => routeLinks(null);
-  }, [chatId]);
-  const close = (tab: ChatTab) => {
-    if (tab.ref.kind === "page") closeChatPage(chatId, tab.id);
-    closeChatTab(chatId, tab.id);
-  };
-  useEffect(() => {
-    closeTabRef.current = () => {
-      if (liveShown) {
-        setLiveClosed(chatId);
-        return true;
-      }
-      if (!shown) return false;
-      close(shown);
-      return true;
-    };
-    return () => {
-      closeTabRef.current = null;
-    };
-  });
-
-  const recentRef = useRef<string[]>([]);
-  const [livePageChatId, setLivePageChatId] = useState(chatId);
-  if (livePageChatId !== chatId) {
-    setLivePageChatId(chatId);
-    if (livePage !== undefined) setLivePage(undefined);
-  }
-  /* oxlint-disable react/exhaustive-effect-dependencies -- Reset recent tab history when switching chats. */
-  useEffect(() => {
-    recentRef.current = [];
-  }, [chatId]);
-  /* oxlint-enable react/exhaustive-effect-dependencies */
-  const shownId = shown?.id;
-  useEffect(() => {
-    if (!shownId) return;
-    recentRef.current = [shownId, ...recentRef.current.filter((id) => id !== shownId)];
-  }, [shownId, recentRef]);
-  const workspaceRef = useRef<HTMLDivElement>(null);
-  const columnRef = useRef<HTMLDivElement>(null);
-  const previousTab = () => {
-    const id = mostRecentTab(
-      tabs.map((t) => t.id),
-      shown?.id ?? "",
-      recentRef.current,
-    );
-    if (!id) return false;
-    showChatTab(chatId, id);
-    return true;
-  };
-  useCommandHandlers({
-    "tab.previous": (event) => {
-      if (!(event.target instanceof Element)) return false;
-      if (
-        !workspaceRef.current?.contains(event.target) &&
-        !event.target.closest("[data-browser-page]")
-      )
-        return false;
-      return previousTab();
-    },
-  });
-  // Control + Tab in one of the chat's pages (their keys never reach the window's dispatcher).
-  useEffect(() => window.desktopBridge.on("browser:previousTab", previousTab));
-  const {
-    ref: stripRef,
-    draggingId,
-    handlers,
-  } = usePanelTabDrag((order) => reorderChatTabs(chatId, order));
-
-  const [panelHidden, setPanelHidden] = useState(false);
-  const panelOpen = (tabs.length > 0 || liveSession !== null) && !panelHidden;
   const { active: animated, durationMs } = usePanelAnimationSettings(`chat:${chatId}`);
   const panelPresent = usePanelPresence(panelOpen, animated, durationMs);
   // The chat and its panel trade the room: one's grow rises as the other's falls, so they always fill it.
   const sliding =
     animated &&
     "transition-[flex-grow,min-width] [transition-duration:var(--panel-animation-duration)] ease-out";
-  // The agent starts browsing in a turn you're watching: show it, once a turn.
-  const seenSteps = useRef({ chatId, browserSteps, shownFor: "" });
-  useEffect(() => {
-    const seen = seenSteps.current;
-    seenSteps.current = { ...seen, chatId, browserSteps };
-    if (seen.chatId !== chatId || browserSteps <= seen.browserSteps) return;
-    if (!run || seen.shownFor === run) return;
-    seenSteps.current.shownFor = run;
-    setLiveClosed(null);
-    showChatTab(chatId, LIVE_TAB);
-    setPanelHidden(false);
-  }, [chatId, browserSteps, run]);
-  const newPage = () => {
-    if (!features.browser) return;
-    openChatTab(chatId, { kind: "page", url: "" }, "New tab", {
-      id: `page:new:${crypto.randomUUID()}`,
-    });
-    setPanelHidden(false);
-  };
-  useEffect(() => {
-    panelRef.current = {
-      toggle: () =>
-        tabs.length === 0 && !liveSession ? newPage() : setPanelHidden((hidden) => !hidden),
-      newPage,
-    };
-    return () => {
-      panelRef.current = null;
-    };
-  });
-  const onPanelOpenRef = useLatest(onPanelOpen);
-  useEffect(() => onPanelOpenRef.current(panelOpen), [panelOpen, onPanelOpenRef]);
-
-  const pages = tabs.filter((t) => t.ref.kind === "page");
-  useEffect(() => {
-    for (const tab of pages)
-      if (tab.ref.kind === "page") ensureChatPage(chatId, tab.id, tab.ref.url, tab.title);
-  });
-  const allPages = useBrowser((s) => s.tabs);
-  const pageTabs = allPages.filter((t) => t.chatId === chatId);
-
   const blank = !convo || isBlank(convo);
-  const openDetail = (tab: ChatTab) => {
-    if (tab.ref.kind === "page" && !features.browser) {
-      window.open(tab.ref.url, "_blank", "noopener");
-      return;
-    }
-    openChatTab(chatId, tab.ref, tab.title, { id: tab.id });
-    setPanelHidden(false);
-  };
   const roomy = useWideEnough(columnRef, DOCK_WIDTH);
   const [detailsShown, setDetailsShown] = useState(readDetailsDocked);
   const docked = roomy && !blank;
   const transcriptRef = useRef<HTMLElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
-  const [find, setFind] = useState<number | null>(null);
+  const [find, setFind] = useState<{ chatKey: string; focusKey: number } | null>(null);
+  if (find && find.chatKey !== chatKey) setFind(null);
   // ⌘F in the chat finds in it; elsewhere it's the app's search.
   const findInChat = (event: KeyboardEvent<HTMLDivElement>) => {
     if (blank || !matchesCommand(event.nativeEvent, "search.focus")) return;
     event.preventDefault();
     transcriptRef.current = columnRef.current?.querySelector<HTMLElement>('[role="log"]') ?? null;
-    setFind((key) => (key ?? 0) + 1);
+    setFind((previous) => ({ chatKey, focusKey: (previous?.focusKey ?? 0) + 1 }));
   };
   const chat = (
     <ChatView
+      key={chatKey}
       chatId={chatId}
       context={context}
       centered={blank}
@@ -427,7 +239,7 @@ export function ChatWorkspace({
               <DomFind
                 root={transcriptRef}
                 label="Find in chat"
-                focusKey={find}
+                focusKey={find.focusKey}
                 onClose={() => {
                   setFind(null);
                   columnRef.current?.focus();
@@ -460,133 +272,44 @@ export function ChatWorkspace({
             )}
           >
             <div className="relative flex min-h-0 flex-1 flex-col">
-              {liveShown && convo ? (
+              {live?.shown && convo ? (
                 <AgentBrowser
-                  key={liveSession}
+                  key={JSON.stringify([ownerId, chatId, convo.provider, live.sessionId])}
                   provider={convo.provider}
-                  sessionId={liveSession}
-                  agentName={agentName}
-                  activity={browserSteps + browserDone}
-                  browsing={Boolean(run) && browserSteps > browserDone}
-                  onPage={setLivePage}
+                  sessionId={live.sessionId}
+                  agentName={live.agentName}
+                  activity={live.activity}
+                  browsing={live.browsing}
+                  onPage={live.onPage}
                 />
               ) : null}
-              {shown && (shown.ref.kind === "thread" || shown.ref.kind === "draft") ? (
-                message.error ? (
-                  <TabProblem message={message.error.message} />
-                ) : message.data ? (
-                  <MessageReader
-                    key={shown.id}
-                    accountId={shown.ref.accountId}
-                    messageId={message.data}
-                    autoFocusDraft={false}
-                    onDeselect={() => close(shown)}
-                    onAdvance={() => close(shown)}
-                  />
-                ) : null
-              ) : shown?.ref.kind === "file" ? (
-                <FileTab
-                  key={shown.id}
+              {shown ? (
+                <TabContent
+                  key={JSON.stringify([ownerId, chatId, shown.id])}
                   chatId={chatId}
-                  href={shown.ref.href}
+                  tab={shown}
+                  message={message}
+                  onClose={() => close(shown)}
                   onCited={() => inputRef.current?.focus()}
-                />
-              ) : null}
-              {features.browser && shown?.ref.kind === "page" ? (
-                <PageSlot
-                  key={shown.id}
-                  tabId={chatPage(allPages, chatId, shown.id)?.id ?? `${chatId}|${shown.id}`}
                 />
               ) : null}
             </div>
             {/* After the tab's page, as the chat's bar is: so it scrolls under the bar without cutting it out. */}
-            <div className="drag-region order-first flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 px-3">
-              <div
-                role="tablist"
-                ref={stripRef}
-                aria-label="What this chat opened"
-                className="no-drag scroll-fade-x relative flex min-w-0 shrink items-center gap-1 overflow-x-auto [scrollbar-width:none]"
-                {...handlers}
-              >
-                {liveSession ? (
-                  <PanelTab
-                    id={LIVE_TAB}
-                    title={livePage ? hostOf(livePage) : "Browser"}
-                    tooltip={`${agentName}'s browser, on the OpenClaw gateway${livePage ? `\n${livePage}` : ""}`}
-                    selected={liveShown}
-                    onSelect={() => showChatTab(chatId, LIVE_TAB)}
-                    onClose={() => setLiveClosed(chatId)}
-                    icon={<AgentBrowserTabIcon page={livePage} />}
-                  />
-                ) : null}
-                {tabs.map((tab) => {
-                  const Icon = TAB_ICONS[tab.ref.kind];
-                  const page =
-                    tab.ref.kind === "page" ? chatPage(pageTabs, chatId, tab.id) : undefined;
-                  const title = page?.title || tab.title;
-                  return (
-                    <PanelTab
-                      key={tab.id}
-                      id={tab.id}
-                      title={title}
-                      tooltip={tab.ref.kind === "page" ? `${title}\n${tab.ref.url}` : title}
-                      selected={tab.id === shown?.id}
-                      dragging={draggingId === tab.id}
-                      onSelect={() => showChatTab(chatId, tab.id)}
-                      onClose={() => close(tab)}
-                      icon={<Icon className="size-3.5" />}
-                    />
-                  );
-                })}
-              </div>
-              {features.browser ? (
-                <HintTooltip
-                  label="New tab"
-                  hint={<ShortcutText command="browser.newTab" />}
-                  side="bottom"
-                >
-                  <IconButton label="New tab" size="icon-xs" className="no-drag" onClick={newPage}>
-                    <PlusIcon />
-                  </IconButton>
-                </HintTooltip>
-              ) : null}
-              <span className="min-w-0 flex-1" />
+
+            <TabStrip
+              key={chatKey}
+              chatId={chatId}
+              tabs={tabs}
+              shownId={shown?.id}
+              live={live}
+              onClose={close}
+              newPage={newPage}
+            >
               {titleTrailing}
-            </div>
+            </TabStrip>
           </div>
         </>
       ) : null}
-    </div>
-  );
-}
-
-function TabProblem({ message }: { message: string }) {
-  return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-      <TriangleAlertIcon className="size-5 text-muted-foreground" />
-      <p className="text-sm text-muted-foreground">{message}</p>
-    </div>
-  );
-}
-
-function FileTab({ chatId, href, onCited }: { chatId: string; href: string; onCited: () => void }) {
-  const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const citing = useCitations(chatId, onCited);
-  const convo = useChats((s) => s.conversations.find((c) => c.id === chatId));
-  const file = useChatFile(convo, href);
-  const data = file.data;
-  // Stable while the bytes are, so the preview reloads only when they change.
-  const preview = useMemo(() => data && { ...data, load: async () => data.data }, [data]);
-  if (file.error) return <TabProblem message={chatFileProblem(file.error, convo)} />;
-  if (!preview) return null;
-  return (
-    <div ref={setRoot} data-cite-source className="flex min-h-0 flex-1 flex-col">
-      <FilePreview file={preview} />
-      <CiteSelectionButton
-        root={root}
-        onCite={(text, range) => citing.cite(text, range, preview.name)}
-      />
-      {citing.editor}
     </div>
   );
 }

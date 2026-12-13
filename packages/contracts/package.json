@@ -10,6 +10,7 @@
     "./chats": "./src/chats.ts",
     "./scheduled": "./src/scheduled.ts",
     "./demo": "./src/demo.ts",
+    "./mail-model": "./src/mail-model.ts",
     "./mail": "./src/mail.ts",
     "./todoist": "./src/todoist.ts",
     "./extensions": "./src/extensions.ts",
@@ -19,7 +20,15 @@
     "./accounting": "./src/accounting.ts",
     "./identity": "./src/identity.ts",
     "./flags": "./src/flags.ts",
-    "./modules": "./src/modules.ts"
+    "./modules": "./src/modules.ts",
+    "./agent-model": "./src/agent-model.ts",
+    "./calendar": "./src/calendar.ts",
+    "./mail-operations": "./src/mail-operations.ts",
+    "./agent-operations": "./src/agent-operations.ts",
+    "./support": "./src/support.ts",
+    "./operations": "./src/operations.ts",
+    "./shell": "./src/shell.ts",
+    "./events": "./src/events.ts"
   },
   "scripts": {
     "test": "vp test run",

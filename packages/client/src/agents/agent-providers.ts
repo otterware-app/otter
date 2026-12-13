@@ -1,22 +1,34 @@
 import { useEffect } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "../bridge.ts";
+import { shareQuerySubscription } from "../query-subscription.ts";
 import type { AgentTraits } from "./agent-traits.ts";
 import { agentApi, type AgentId, type ProviderSnapshot, type ProvidersState } from "./api.ts";
+import { type ChatOwner, get, ownsEvent, useChats } from "./chat-state.ts";
 
 export const PROVIDERS_KEY = ["agent-providers"] as const;
+export const providersKey = (owner = get().owner) => [...PROVIDERS_KEY, owner?.id] as const;
+
+function applyProviders(qc: QueryClient, owner: ChatOwner | null, state: ProvidersState) {
+  if (!owner || owner !== get().owner) return;
+  const queryKey = providersKey(owner);
+  void qc.cancelQueries({ queryKey, exact: true });
+  qc.setQueryData(queryKey, state);
+}
+
+export const followProviderChanges = shareQuerySubscription((qc) =>
+  listen("agent:providersChanged", (state) => {
+    if (ownsEvent(state)) applyProviders(qc, get().owner, state);
+  }),
+);
 
 export function useAgentProviders() {
   const qc = useQueryClient();
-  useEffect(
-    () =>
-      listen("agent:providersChanged", (state: unknown) =>
-        qc.setQueryData(PROVIDERS_KEY, state as ProvidersState),
-      ),
-    [qc],
-  );
+  const owner = useChats((s) => s.owner);
+  useEffect(() => followProviderChanges(qc), [qc]);
   return useQuery({
-    queryKey: PROVIDERS_KEY,
+    queryKey: providersKey(owner),
+    enabled: !!owner,
     queryFn: () => agentApi.providers(),
     staleTime: 30_000,
   });
@@ -52,7 +64,8 @@ export type ChatProvider = ReturnType<typeof useChatProvider>;
 
 export function useSetProvidersState() {
   const qc = useQueryClient();
-  return (state: ProvidersState) => qc.setQueryData(PROVIDERS_KEY, state);
+  const owner = useChats((s) => s.owner);
+  return (state: ProvidersState) => applyProviders(qc, owner, state);
 }
 
 export function openClawAgentId(sessionKey: string | null): string | null {

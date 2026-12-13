@@ -1,10 +1,10 @@
+import { browserCall } from "@otter/browser/ui/bridge";
 import { useState } from "react";
 
 import { Dialog } from "@otter/ui/components/dialog";
 import { Text } from "@otter/ui/components/text";
-import { ipc } from "@otter/client/bridge";
 import { toast } from "@otter/ui/components/toast";
-import { searchableSetting } from "../settings/settings-search";
+import { searchableSetting } from "../settings/settings-catalog";
 import { osNames } from "../os-names";
 import { modKeyName } from "../keybindings/keys";
 import { ExtensionsSection } from "@otter/browser/ui/extensions-section";
@@ -95,7 +95,7 @@ export function BrowserSettingsPane() {
         confirmVariant="destructive"
         onConfirm={async () => {
           try {
-            await ipc("browser:clearData");
+            await browserCall("browser:clearData");
             setClearing(false);
             toast.success("Browsing data cleared");
           } catch (error) {

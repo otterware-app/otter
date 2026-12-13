@@ -1,3 +1,4 @@
+import { listen } from "@otter/client/bridge";
 import { useEffect, useRef, useState } from "react";
 import type { UpdateState, UpdateChannel } from "@otter/contracts";
 import { openLink } from "@otter/browser/ui/store";
@@ -13,7 +14,7 @@ import {
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "@otter/ui/components/popover";
 import { type ReleaseChanges, releaseCompareUrl, useReleaseChanges } from "./release-changes";
 import { toast } from "@otter/ui/components/toast";
-import { searchableSetting } from "./settings/settings-search";
+import { searchableSetting } from "./settings/settings-catalog";
 import { Button } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
 import { SettingsSelect, SettingsRow, SettingsSection } from "@otter/ui/components/settings";
@@ -43,7 +44,7 @@ export function UpdateNotifier() {
 
   useEffect(
     () =>
-      window.desktopBridge.on("updates:checkRequested", () => {
+      listen("updates:checkRequested", () => {
         manualCheck.current = true;
         void window.desktopBridge.updates.check();
       }),

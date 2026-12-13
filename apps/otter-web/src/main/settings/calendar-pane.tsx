@@ -1,3 +1,4 @@
+import { listen } from "@otter/client/bridge";
 import { useEffect, useState } from "react";
 import { Switch } from "@otter/ui/components/switch";
 import { useCalendarLists } from "../calendar/api";
@@ -17,7 +18,7 @@ import {
   type WeekStart,
 } from "../calendar/preferences";
 import { features } from "../features";
-import { searchableSetting } from "./settings-search";
+import { searchableSetting, type SettingsSearchItemId } from "./settings-catalog";
 import {
   SettingsSelect,
   SettingsResetButton,
@@ -110,7 +111,7 @@ function SettingSwitch({
   description,
 }: {
   setting: "calendarReminders" | "calendarMenuBar";
-  search: string;
+  search: SettingsSearchItemId;
   label: string;
   description: string;
 }) {
@@ -124,7 +125,7 @@ function SettingSwitch({
         if (active) setOn(settings[setting]);
       })
       .catch(() => {});
-    const off = window.desktopBridge.on("settings:changed", (raw: unknown) => {
+    const off = listen("settings:changed", (raw: unknown) => {
       const value = (raw as Partial<SyncSettings> | null)?.[setting];
       if (typeof value === "boolean") setOn(value);
     });
@@ -174,7 +175,7 @@ function MenuBarHoursRow() {
         if (active) setHours(settings.calendarMenuBarHours);
       })
       .catch(() => {});
-    const off = window.desktopBridge.on("settings:changed", (raw: unknown) => {
+    const off = listen("settings:changed", (raw: unknown) => {
       const value = (raw as Partial<SyncSettings> | null)?.calendarMenuBarHours;
       if (typeof value === "number") setHours(value);
     });

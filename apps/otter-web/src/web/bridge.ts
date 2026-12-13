@@ -14,7 +14,7 @@ import { prepareTodoistPopup, closeTodoistPopup, authorizeTodoistPopup } from ".
 import type { MeResponse, OutlookSignInResult } from "@otter/contracts/relay";
 import type { DesktopBridge, NativeThemeInfo, ThemeSource } from "@otter/contracts";
 
-import { connectBackend } from "./backend";
+import { connectBackend, type StartedAction } from "./backend";
 import { detectLanguage, hasBuiltInTranslator, translate } from "./translator";
 import { webUpdates } from "./updates";
 import {
@@ -35,8 +35,6 @@ const listeners = new Map<string, Set<Listener>>();
 function emit(channel: string, params?: unknown): void {
   for (const listener of listeners.get(channel) ?? []) listener(params);
 }
-
-const started: { [K in keyof PageRequests]?: Promise<PageRequests[K]["result"]> } = {};
 
 function pickFiles(): Promise<PageRequests["pickFiles"]["result"]> {
   return new Promise((resolve) => {
@@ -143,7 +141,12 @@ function saveBytes(name: string, bytes: Uint8Array, open: boolean): void {
 }
 
 let pendingOpenMessage: { accountId: string; messageId: string; mailbox?: string } | null = null;
-const shownNotifications = new Set<{ notification: Notification; id?: string; chat?: string }>();
+const shownNotifications = new Set<{
+  notification: Notification;
+  id?: string;
+  chat?: string;
+  owner?: string;
+}>();
 
 function applyEffect(effect: PageEffect): void {
   switch (effect.kind) {
@@ -156,14 +159,18 @@ function applyEffect(effect: PageEffect): void {
           ...(effect.id || effect.chat ? { tag: effect.id ?? effect.chat } : {}),
           ...(effect.silent !== undefined ? { silent: effect.silent } : {}),
         });
-        const shown = { notification, id: effect.id, chat: effect.chat };
+        const shown = { notification, id: effect.id, chat: effect.chat, owner: effect.owner };
         shownNotifications.add(shown);
         notification.addEventListener("close", () => shownNotifications.delete(shown));
         notification.addEventListener("click", () => {
           shownNotifications.delete(shown);
           window.focus();
           notification.close();
-          if (effect.chat) emit("agent:openChat", effect.chat);
+          if (effect.chat)
+            emit(
+              "agent:openChat",
+              effect.owner ? { id: effect.chat, owner: effect.owner } : effect.chat,
+            );
           if (effect.event) emit("calendar:openEvent", effect.event);
           if (!effect.open) return;
           pendingOpenMessage = effect.open;
@@ -173,7 +180,11 @@ function applyEffect(effect: PageEffect): void {
       break;
     case "dismissNotification":
       for (const shown of shownNotifications) {
-        if ((effect.id && shown.id === effect.id) || (effect.chat && shown.chat === effect.chat)) {
+        if (
+          (effect.owner && effect.owner === shown.owner) ||
+          (effect.id && shown.id === effect.id) ||
+          (effect.chat && shown.chat === effect.chat)
+        ) {
           shownNotifications.delete(shown);
           shown.notification.close();
         }
@@ -211,11 +222,9 @@ const backend = connectBackend({
     const { loginHint, services } =
       (params as { loginHint?: string; services?: string[] } | undefined) ?? {};
     const action =
-      started[kind] ??
-      (kind === "pickFiles"
+      kind === "pickFiles"
         ? pickFiles()
-        : signIn(kind === "outlookSignIn" ? "outlook" : "gmail", loginHint, services));
-    delete started[kind];
+        : signIn(kind === "outlookSignIn" ? "outlook" : "gmail", loginHint, services);
     return action as never;
   },
   onEffect: applyEffect,
@@ -253,20 +262,20 @@ async function invoke<T>(channel: string, params?: unknown): Promise<T> {
   const local = pageChannels[channel];
   if (local) return (await local(params)) as T;
 
-  // Start what needs the click now, while it counts as the user's.
+  let started: StartedAction | undefined;
   if (channel === "todoist:signIn") prepareTodoistPopup();
   if (
     channel === "gmail:pickAttachments" ||
     channel === "otterDrive:uploadPicked" ||
     channel === "otterDrive:uploadVersion"
   )
-    started.pickFiles = pickFiles();
+    started = { kind: "pickFiles", result: pickFiles() };
   const { email, services } = (params as { email?: string; services?: string[] } | undefined) ?? {};
   if (channel === "gmail:addAccount" && !__DEMO__) {
-    started.googleSignIn = signIn("gmail", email, services);
+    started = { kind: "googleSignIn", result: signIn("gmail", email, services) };
   }
   if (channel === "gmail:addOutlookAccount" && !__DEMO__) {
-    started.outlookSignIn = signIn("outlook", email, services);
+    started = { kind: "outlookSignIn", result: signIn("outlook", email, services) };
   }
   if (channel === "gmail:cancelAddAccount") signInPopup?.close();
 
@@ -291,7 +300,7 @@ async function invoke<T>(channel: string, params?: unknown): Promise<T> {
   }
   let result: T;
   try {
-    result = await backend.invoke<T>(channel, params);
+    result = await backend.invoke<T>(channel, params, started);
   } catch (error) {
     if (channel === "todoist:signIn") closeTodoistPopup();
     throw error;

@@ -28,3 +28,5 @@ export function useChatAgent(chatId: string) {
     label: agentNameOf(chat.state, chat.id ?? "", gatewayAgent),
   };
 }
+
+export type ChatAgent = ReturnType<typeof useChatAgent>;

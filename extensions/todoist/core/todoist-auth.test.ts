@@ -1,18 +1,24 @@
-import { setPlatform } from "@otter/core/extension-kit";
-import type { Platform } from "@otter/core/extension-kit";
+import { setPlatform } from "@otter/core/testing";
+import { platform, type Platform } from "@otter/core/extension-kit";
 import { beforeEach, afterEach, it, expect, vi } from "vite-plus/test";
-import { signInTodoist, todoistAccessToken, clearTodoistOAuth } from "./todoist-auth.ts";
+import {
+  signInTodoist,
+  todoistAccessToken,
+  replaceCredential,
+  connection,
+} from "./todoist-auth.ts";
 const secrets = new Map<string, string>();
 const fetchMock = vi.fn<typeof fetch>();
 let callbackState: "valid" | "wrong" | "denied" = "valid";
 let authorization: URL;
 const redirect = "https://mail.otterware.app/todoist-callback/";
-beforeEach(async () => {
+beforeEach(() => {
   secrets.clear();
   fetchMock.mockReset();
   callbackState = "valid";
   vi.stubGlobal("fetch", fetchMock);
   setPlatform({
+    broadcast: vi.fn(),
     secrets: {
       get: async (k) => secrets.get(k) ?? null,
       set: async (k, v) => {
@@ -27,7 +33,6 @@ beforeEach(async () => {
       return `${redirect}?${new URLSearchParams({ state: callbackState === "wrong" ? "wrong" : authorization.searchParams.get("state")!, ...(callbackState === "denied" ? { error: "access_denied" } : { code: "test-code" }) })}`;
     },
   } as Partial<Platform> as Platform);
-  await clearTodoistOAuth();
 });
 afterEach(() => vi.unstubAllGlobals());
 function ready() {
@@ -93,7 +98,7 @@ it("refreshes a rejected token even before its local expiry", async () => {
 it("does not reconnect after the user disconnects during consent", async () => {
   fetchMock.mockResolvedValueOnce(Response.json({ client_id: "tdd_public" }));
   fetchMock.mockImplementationOnce(async () => {
-    await clearTodoistOAuth();
+    await replaceCredential(null);
     return Response.json({ access_token: "access", refresh_token: "refresh" });
   });
   await expect(signInTodoist()).rejects.toThrow("connection changed");
@@ -106,4 +111,85 @@ it("discards a consumed refresh token when its replacement cannot be recovered",
   await expect(todoistAccessToken("access")).rejects.toThrow("reconnect");
   expect(await todoistAccessToken()).toBeNull();
   expect(fetchMock).toHaveBeenCalledTimes(3);
+});
+
+it("a late refresh cannot overwrite the next connection or block its own refresh", async () => {
+  ready();
+  await signInTodoist();
+  let start!: () => void;
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  let finish!: (response: Response) => void;
+  const response = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  fetchMock.mockImplementationOnce(() => {
+    start();
+    return response;
+  });
+  const old = todoistAccessToken("access");
+  await started;
+  await replaceCredential(null);
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ access_token: "new", refresh_token: "new-refresh", expires_in: 3600 }),
+  );
+  await signInTodoist();
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ access_token: "updated", refresh_token: "newer", expires_in: 3600 }),
+  );
+  const fresh = todoistAccessToken("new");
+  finish(Response.json({ access_token: "old", refresh_token: "old-refresh", expires_in: 3600 }));
+  await expect(old).rejects.toThrow("connection changed");
+  expect(await fresh).toBe("updated");
+  expect(await todoistAccessToken()).toBe("updated");
+});
+
+it("a failed PKCE setup releases the sign-in lock", async () => {
+  vi.spyOn(crypto.subtle, "digest").mockRejectedValueOnce(new Error("digest failed"));
+  try {
+    await expect(signInTodoist()).rejects.toThrow("digest failed");
+    ready();
+    await signInTodoist();
+    expect(await todoistAccessToken()).toBe("access");
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it("keeps the previous token if removing it after OAuth sign-in fails", async () => {
+  secrets.set("todoist-token", "old");
+  const owner = connection();
+  vi.spyOn(platform().secrets, "delete").mockRejectedValueOnce(new Error("locked"));
+  ready();
+  await expect(signInTodoist()).rejects.toThrow("locked");
+  expect(await todoistAccessToken()).toBe("old");
+  expect(connection()).toBe(owner);
+  expect(platform().broadcast).not.toHaveBeenCalled();
+});
+
+it("releases the old sign-in lock on disconnect and ignores consent from the earlier connection", async () => {
+  let begin!: () => void;
+  let answer!: (callback: string) => void;
+  const waiting = new Promise<void>((resolve) => {
+    begin = resolve;
+  });
+  const oldConsent = new Promise<string>((resolve) => {
+    answer = resolve;
+  });
+  let previousState = "";
+  vi.spyOn(platform(), "todoistSignIn").mockImplementationOnce(async (build) => {
+    previousState = new URL(await build(redirect)).searchParams.get("state")!;
+    begin();
+    return oldConsent;
+  });
+  ready();
+  const old = signInTodoist();
+  await waiting;
+  await replaceCredential(null);
+  await signInTodoist();
+  answer(redirect + "?code=old&state=" + previousState);
+  await expect(old).rejects.toThrow("connection changed");
+  expect(await todoistAccessToken()).toBe("access");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });

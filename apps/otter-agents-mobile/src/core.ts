@@ -1,12 +1,9 @@
+import { mobileExtensions } from "./extensions";
 import { flushChats } from "@otter/client/agents/chat-store";
 import { agentApi } from "@otter/client/agents/api";
 import { useTalk } from "@otter/client/agents/talk";
 import { otterApi } from "@otter/client/otter-account";
 import { startHeartbeat, startUsage, type UsageEvents } from "@otter/client/usage";
-import hermes from "@otter/extension-hermes/core";
-import openclaw from "@otter/extension-openclaw/core";
-import otterDrive from "@otter/extension-otter-drive/core";
-import varys from "@otter/extension-varys/core";
 import { watchLongTasks } from "@otter/mobile/long-tasks";
 import { native } from "@otter/mobile/native";
 import { startMobileCore } from "@otter/mobile/start";
@@ -42,7 +39,7 @@ const existing = FAKE ? undefined : native.existingAgentSettings();
 export const coreStarted = startMobileCore({
   secretsService: "dev.otterware.agents",
   modules: [],
-  extensions: [hermes, openclaw, varys, otterDrive],
+  extensions: mobileExtensions,
   existingDeviceId: existing?.deviceId,
   existingAgentOutbox: existing?.deviceId ? (user) => native.existingAgentOutbox(user) : undefined,
   initialStorage: existing?.notifications === "off" ? { "otter:notifications": "off" } : undefined,

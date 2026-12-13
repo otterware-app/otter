@@ -26,7 +26,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { DEMO_ACCOUNTS } from "@otter/shared/demo-mailboxes";
-import type { Platform, SqlDatabase } from "../src/platform.ts";
+import type { Platform, SqlDatabase } from "../src/runtime/platform.ts";
 
 const MESSAGES = Number(process.env.OTTER_BENCH_MESSAGES ?? 50_000);
 const CHANGES = 200;
@@ -216,8 +216,8 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
     async () => {
       const { stageLargeGmailChanges, withFakeServices } = await import("../src/fake/index.ts");
       const { startCore } = await import("../src/index.ts");
-      const mailSync = await import("../src/services/mail-sync.ts");
-      const store = await import("../src/services/mail-store.ts");
+      const mailSync = await import("../src/mail/sync/mail-sync.ts");
+      const store = await import("../src/mail/storage/mail-store.ts");
       const unused = () => {
         throw new Error("Not in the benchmark.");
       };

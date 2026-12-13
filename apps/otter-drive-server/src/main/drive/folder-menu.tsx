@@ -9,16 +9,11 @@ import {
   UsersIcon,
 } from "lucide-react";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/ui/menu";
-import { toast } from "@/ui/toast";
-import { folderLabel, type Folder } from "../folders";
+import { copy } from "../clipboard";
+import { folderLabel, folderLink, type Folder } from "../folders";
 import { requestFolderDialog } from "./folder-dialogs";
 import { requestNewFolder } from "./new-folder-dialog";
 import { requestShare } from "./share-dialog";
-
-/** Where a folder opens: `/home?folder=…`, for anyone with access. */
-export function folderLink(folder: Pick<Folder, "id">) {
-  return `${location.origin}/home?folder=${encodeURIComponent(folder.id)}`;
-}
 
 export function shareFolder(folder: Folder) {
   requestShare({ type: "folder", id: folder.id, name: folderLabel(folder) });
@@ -58,12 +53,7 @@ export function FolderMenuItems({
       ) : null}
       <DropdownMenuItem
         icon={<LinkIcon />}
-        onClick={() =>
-          void navigator.clipboard.writeText(folderLink(folder)).then(
-            () => toast.success("Link copied"),
-            () => toast.error("Could not copy to the clipboard"),
-          )
-        }
+        onClick={() => void copy(folderLink(folder), "Link copied")}
       >
         Copy link
       </DropdownMenuItem>

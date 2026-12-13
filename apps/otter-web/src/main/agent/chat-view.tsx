@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState, type RefObject } from "react";
 import { MessageScroller } from "@shadcn/react/message-scroller";
 import { ArrowDownIcon, MailIcon } from "lucide-react";
 import { ScrollArea } from "@otter/ui/components/scroll-area";
-import { AgentFace, providerSummary } from "./agent-providers";
 import { callTurns } from "@otter/client/agents/transcript";
 import type { MailChatContext } from "@otter/client/agents/chat-context";
 import { CiteSelectionButton, useCitations } from "./chat-cite";
@@ -11,52 +10,33 @@ import { readChatFile, readChatImage } from "@otter/client/agents/chat-files";
 import { canSteer, runAsking } from "@otter/client/agents/composer";
 import { DropOverlay, useComposerAttachments, useFileDrop } from "./chat-attachments";
 import {
-  canReconnect,
   cancelQueuedEdit,
   editQueued,
   forkChat,
   isElsewhere,
   loadChat,
-  reconnectChat,
-  reconnectTargets,
   removeQueued,
   steerQueued,
   useChats,
-  type Conversation,
   type QueuedMessage,
 } from "@otter/client/agents/chat-store";
 import { QueuedMessages } from "./chat-queue";
 import { agentNameOf, waitingLabel } from "@otter/client/agents/chat-list";
-import { ChatTranscript } from "./chat-transcript";
-import { ChatComposer } from "./chat-composer";
-import { AgentIcon } from "./agent-icon";
-import { useOtterAccount } from "@otter/client/otter-account";
+import { ChatTranscript } from "./transcript/chat-transcript";
+import { ChatComposer } from "./composer/chat-composer";
 import { toast } from "@otter/ui/components/toast";
 import { Button } from "@otter/ui/components/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "@otter/ui/components/dropdown-menu";
 import { cn } from "@otter/ui/lib/utils";
-import {
-  type AgentId,
-  type AgentSettingsPatch,
-  type ChatChange,
-  agentApi,
-} from "@otter/client/agents/api";
+import { type AgentId, type ChatChange } from "@otter/client/agents/api";
 import {
   canRunChat,
   isProviderUsable,
-  kindList,
   openClawAgentId,
   useChatProvider,
-  useSetProvidersState,
-  type ChatProvider,
 } from "@otter/client/agents/agent-providers";
 import { appApi } from "../app-api";
+import { useUpdateAgents } from "@otter/client/agents/agent-settings";
+import { ChatSetup, RemovedAgent } from "./chat-setup";
 
 const NO_QUEUE: QueuedMessage[] = [];
 
@@ -112,12 +92,7 @@ export function ChatView({
   const hydrating = useChats((s) => s.hydrating === chatId);
   const turns = callTurns(convo?.turns ?? []);
   const chat = useChatProvider(convo);
-  const otter = useOtterAccount();
-  const setProvidersState = useSetProvidersState();
-  const updateSettings = (patch: AgentSettingsPatch) => {
-    console.log("[AgentChat:updateSettings]", patch);
-    agentApi.updateSettings(patch).then(setProvidersState, () => {});
-  };
+  const updateSettings = useUpdateAgents();
 
   const files = useComposerAttachments();
   const drop = useFileDrop((dropped) => {
@@ -149,12 +124,7 @@ export function ChatView({
 
   const openChatFile = onOpenFile ?? previewChatFile;
   const needsSetup = Boolean(chat.state) && !chat.usable && turns.length === 0;
-  const signedOut = otter !== null && !otter.user;
   const elsewhere = convo && isElsewhere(convo, device) ? convo.device : null;
-  const setupSummary = providerSummary(chat.provider);
-  const fallback = chat.state?.providers.find(
-    (p) => p.id !== chat.id && isProviderUsable(p) && p.checkedAt !== null,
-  );
   const hero = turns.length === 0 && !hydrating && !unloaded;
   const started = convo && turns.length > 0 ? convo : null;
   const removed =
@@ -200,63 +170,7 @@ export function ChatView({
     >
       {drop.active ? <DropOverlay /> : null}
       {needsSetup ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-          {chat.provider ? (
-            <>
-              <AgentFace provider={chat.provider} className="mb-1 size-6" />
-              <span className="text-sm font-medium text-foreground font-reading">
-                {chat.name}: {setupSummary.headline}
-              </span>
-              {setupSummary.detail ? (
-                <span className="text-sm text-muted-foreground">{setupSummary.detail}</span>
-              ) : null}
-            </>
-          ) : signedOut ? (
-            <>
-              <AgentIcon className="mb-1 size-6 text-muted-foreground" />
-              <span className="text-sm font-medium text-foreground font-reading">
-                Sign in to chat with your agents
-              </span>
-              <span className="max-w-80 text-sm text-pretty text-muted-foreground">
-                Your agents and chats are in your Otter account, the same on every device.
-              </span>
-            </>
-          ) : (
-            <>
-              <AgentIcon className="mb-1 size-6 text-muted-foreground" />
-              <span className="text-sm font-medium text-foreground font-reading">
-                Add an agent to chat with
-              </span>
-              <span className="max-w-80 text-sm text-pretty text-muted-foreground">
-                Connect {kindList(chat.state?.kinds ?? [])} in Settings → Agents. Add as many as you
-                work with.
-              </span>
-            </>
-          )}
-          <div className="mt-1 flex items-center gap-2">
-            <Button
-              size="sm"
-              onClick={() =>
-                void appApi.openSettings(
-                  signedOut && !chat.provider
-                    ? { pane: "accounts", item: "otter" }
-                    : { pane: "agents", item: chat.provider?.id },
-                )
-              }
-            >
-              {chat.provider ? "Open Settings" : signedOut ? "Sign in" : "Add agent"}
-            </Button>
-            {fallback ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => updateSettings({ selected: fallback.id })}
-              >
-                Use {fallback.name}
-              </Button>
-            ) : null}
-          </div>
-        </div>
+        <ChatSetup chat={chat} />
       ) : (
         <MessageScroller.Provider autoScroll defaultScrollPosition="end">
           <MessageScroller.Root className="relative min-h-0 flex-1">
@@ -371,50 +285,6 @@ export function ChatView({
         </MessageScroller.Provider>
       )}
       <AttachmentPreview file={previewFile} onClose={() => setPreviewFile(null)} />
-    </div>
-  );
-}
-
-/** A chat whose agent was removed: an OpenClaw one goes on with its gateway added again. */
-function RemovedAgent({ convo, chat }: { convo: Conversation; chat: ChatProvider }) {
-  const providers = chat.state?.providers ?? [];
-  const reconnectable = useChats((s) => canReconnect(s, convo, providers));
-  const gateways = reconnectTargets(providers);
-  const [connecting, setConnecting] = useState(false);
-  const reconnect = (gateway: (typeof gateways)[number]) => {
-    setConnecting(true);
-    reconnectChat(convo.id, gateway)
-      .catch((error: unknown) =>
-        toast.error(error instanceof Error ? error.message : "Couldn't reconnect this chat."),
-      )
-      .finally(() => setConnecting(false));
-  };
-  return (
-    <div className="flex shrink-0 flex-col items-center gap-2 px-6 pb-4 pt-2 text-center text-body text-muted-foreground">
-      This chat&apos;s agent was removed.
-      {!reconnectable ? null : gateways.length > 0 ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger render={<Button size="sm" disabled={connecting} />}>
-            {connecting ? "Reconnecting…" : "Reconnect agent"}
-          </DropdownMenuTrigger>
-          <DropdownMenuContent>
-            <DropdownMenuLabel>The OpenClaw gateway this chat ran on</DropdownMenuLabel>
-            {gateways.map((gateway) => (
-              <DropdownMenuItem key={gateway.id} onClick={() => reconnect(gateway)}>
-                <AgentFace provider={gateway} className="size-4" />
-                {gateway.name}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : (
-        <>
-          <span>Connect the OpenClaw gateway this chat ran on, then come back here.</span>
-          <Button size="sm" onClick={() => void appApi.openSettings({ pane: "agents" })}>
-            Open Settings
-          </Button>
-        </>
-      )}
     </div>
   );
 }

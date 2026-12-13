@@ -14,6 +14,7 @@ export type UndoAction =
   | { kind: "batch"; actions: UndoAction[] };
 
 export type ActionSummary = {
+  kind?: "archive" | "trash";
   verb: string;
   suffix?: string;
   noun: "conversation" | "message";
@@ -23,7 +24,7 @@ const history: UndoAction[] = [];
 const redos: UndoAction[] = [];
 const HISTORY_LIMIT = 20;
 
-type ActionListener = (title: string, action: UndoAction) => void;
+type ActionListener = (title: string, action: UndoAction, kind: ActionSummary["kind"]) => void;
 const listeners = new Set<ActionListener>();
 
 export function onUndoableAction(listener: ActionListener): () => void {
@@ -50,15 +51,15 @@ function titleFor(summaries: ActionSummary[]): string {
  */
 let group: {
   remaining: number;
-  actions: UndoAction[];
-  summaries: ActionSummary[];
+  entries: { action: UndoAction; summary?: ActionSummary }[];
   timer: ReturnType<typeof setTimeout>;
 } | null = null;
 
 function announce(action: UndoAction, summaries: ActionSummary[]): void {
   if (summaries.length === 0) return;
   const title = titleFor(summaries);
-  for (const listener of listeners) listener(title, action);
+  const kind = summaries.every((s) => s.kind === summaries[0].kind) ? summaries[0].kind : undefined;
+  for (const listener of listeners) listener(title, action, kind);
 }
 
 function targets(action: UndoAction): string[] {
@@ -131,8 +132,10 @@ function inverse(action: UndoAction): UndoAction | null {
 function commitGroup(): void {
   if (!group) return;
   clearTimeout(group.timer);
-  const { actions, summaries } = group;
+  const { entries } = group;
   group = null;
+  const actions = entries.map((row) => row.action);
+  const summaries = entries.flatMap((row) => (row.summary ? [row.summary] : []));
   if (actions.length === 0) return;
   const action: UndoAction = actions.length === 1 ? actions[0] : { kind: "batch", actions };
   push(action);
@@ -144,8 +147,7 @@ export function beginUndoGroup(size: number): void {
   if (size > 1) {
     group = {
       remaining: size,
-      actions: [],
-      summaries: [],
+      entries: [],
       timer: setTimeout(commitGroup, 2000),
     };
   }
@@ -155,8 +157,7 @@ export function beginUndoGroup(size: number): void {
     action is itself an undo, or shouldn't show a toast). */
 export function registerUndo(action: UndoAction, summary?: ActionSummary): void {
   if (group) {
-    group.actions.push(action);
-    if (summary) group.summaries.push(summary);
+    group.entries.push({ action, summary });
     if (--group.remaining <= 0) commitGroup();
     return;
   }
@@ -165,16 +166,34 @@ export function registerUndo(action: UndoAction, summary?: ActionSummary): void 
 }
 
 export function clearUndo(): void {
-  commitGroup();
+  if (group) clearTimeout(group.timer);
+  group = null;
   history.length = 0;
   redos.length = 0;
 }
 
 /** Whether it was still there to forget. */
 export function forgetUndo(action: UndoAction): boolean {
-  const i = history.indexOf(action);
-  if (i !== -1) history.splice(i, 1);
-  return i !== -1;
+  if (group) {
+    const index = group.entries.findIndex((entry) => entry.action === action);
+    if (index >= 0) {
+      group.entries.splice(index, 1);
+      return true;
+    }
+  }
+  for (const entry of history) {
+    if (entry === action) {
+      history.splice(history.indexOf(entry), 1);
+      return true;
+    }
+    if (entry.kind !== "batch") continue;
+    const index = entry.actions.indexOf(action);
+    if (index < 0) continue;
+    entry.actions.splice(index, 1);
+    if (entry.actions.length === 0) history.splice(history.indexOf(entry), 1);
+    return true;
+  }
+  return false;
 }
 
 export function takeUndo(action?: UndoAction): UndoAction | null {
@@ -204,9 +223,7 @@ export function isPureMarkRead(addLabelIds?: string[], removeLabelIds?: string[]
   );
 }
 
-// Mutations run by an undo re-register (so z toggles) but don't announce
-// themselves: the undo shows its own "Undone". Marked by params identity —
-// TanStack hands the same variables object to onMutate.
+// Undo must not create another history entry. TanStack passes the same variables to onMutate.
 const quiet = new WeakSet<object>();
 
 export function quietParams<T extends object>(params: T): T {

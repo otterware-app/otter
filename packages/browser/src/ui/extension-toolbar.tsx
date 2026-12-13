@@ -1,3 +1,5 @@
+import { browserCall, onBrowser } from "./bridge";
+import type { ExtensionAction } from "../protocol.ts";
 import { useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -10,7 +12,6 @@ import {
   Settings2Icon,
 } from "lucide-react";
 
-import { ipc } from "@otter/client/bridge";
 import { CHROME_WEB_STORE_URL, openTab, setExtensionsButton, setPinned, useBrowser } from "./store";
 import {
   DropdownMenu,
@@ -25,20 +26,6 @@ import { HintTooltip } from "@otter/ui/components/tooltip";
 import { IconButton, buttonVariants } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
 import { uiHost } from "./host";
-import { desktopBridge } from "./bridge";
-
-type ExtensionAction = {
-  id: string;
-  name: string;
-  title: string;
-  icon: string | null;
-  badgeText: string;
-  badgeBackgroundColor: string;
-  badgeTextColor: string;
-  hasPopup: boolean;
-  enabled: boolean;
-  optionsUrl: string | null;
-};
 
 const ACTIONS_KEY = ["browser-extension-actions"];
 let actionSubscribers = 0;
@@ -48,15 +35,15 @@ export function useExtensionActions(): ExtensionAction[] {
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ACTIONS_KEY,
-    queryFn: () => ipc<ExtensionAction[]>("browser:extensionActions"),
+    queryFn: () => browserCall("browser:extensionActions"),
   });
   useEffect(() => {
     actionSubscribers++;
     if (actionSubscribers === 1) {
       const refresh = () => void queryClient.invalidateQueries({ queryKey: ACTIONS_KEY });
       const offs = [
-        desktopBridge().on("browser:extensionActionsChanged", refresh),
-        desktopBridge().on("browser:extensionsChanged", refresh),
+        onBrowser("browser:extensionActionsChanged", refresh),
+        onBrowser("browser:extensionsChanged", refresh),
       ];
       stopActionListeners = () => {
         offs.forEach((off) => off());
@@ -74,7 +61,7 @@ export function useExtensionActions(): ExtensionAction[] {
 function run(id: string, anchor: Element | null) {
   const rect = anchor?.getBoundingClientRect();
   if (!rect) return;
-  void ipc("browser:runAction", {
+  void browserCall("browser:runAction", {
     id,
     anchor: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
   });
@@ -112,8 +99,8 @@ export function ExtensionToolbar() {
 
   useEffect(
     () =>
-      desktopBridge().on("browser:openExtensionPopup", (params) => {
-        const { id } = params as { id: string };
+      onBrowser("browser:openExtensionPopup", (params) => {
+        const { id } = params;
         run(id, buttons.current.get(id) ?? menuButton.current);
       }),
     [],

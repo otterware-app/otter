@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { fromBase64 } from "../bytes.ts";
+import { fromBase64 } from "../runtime/bytes.ts";
 import { readFakeFile } from "./files.ts";
 
 describe("the made-up agents' files", () => {

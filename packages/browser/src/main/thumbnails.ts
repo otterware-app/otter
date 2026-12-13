@@ -1,4 +1,5 @@
-import { ipcMain, webContents, type WebContents } from "electron";
+import { handleBrowser } from "./ipc.ts";
+import { webContents, type WebContents } from "electron";
 
 /** A picture of each tab, for the ⌃Tab switcher: a hidden page can't be captured, so it's kept. */
 const thumbnails = new Map<number, string>();
@@ -37,7 +38,7 @@ export function leavingTab(id: number): void {
 }
 
 export function setupThumbnails(): void {
-  ipcMain.handle("browser:thumbnails", async (_event, ids: unknown) => {
+  handleBrowser("browser:thumbnails", async (_event, ids: unknown) => {
     if (!Array.isArray(ids)) return {};
     // Only capture the currently visible tab; hidden tabs never resolve capturePage() and
     // would otherwise stall Ctrl+Tab for the full timeout.

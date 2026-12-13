@@ -29,6 +29,7 @@ import {
   toMillis,
   type RawSession,
   type Ready,
+  request,
 } from "./http.ts";
 import type { HermesSettings } from "./settings.ts";
 
@@ -152,24 +153,26 @@ export async function jobsRequest<T>(
   path: string,
   init: { method?: string; body?: unknown } = {},
 ): Promise<T> {
-  const response = await fetch(`${ready.root}/api/jobs${path}`, {
-    signal: AbortSignal.timeout(JOBS_TIMEOUT_MS),
-    method: init.method ?? "GET",
-    headers: authHeaders(ready.key, init.body !== undefined),
-    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+  return request(ready, JOBS_TIMEOUT_MS, async (signal) => {
+    const response = await fetch(`${ready.root}/api/jobs${path}`, {
+      signal,
+      method: init.method ?? "GET",
+      headers: authHeaders(ready.key, init.body !== undefined),
+      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+    if (!response.ok) {
+      const body = (await response.json().catch(() => null)) as {
+        error?: string | { message?: string };
+      } | null;
+      const message = typeof body?.error === "string" ? body.error : body?.error?.message;
+      if (response.status === 404 && path.startsWith("/"))
+        throw new Error("That task is gone from Hermes.");
+      if (response.status === 404 || response.status === 501)
+        throw new Error("This Hermes doesn't run scheduled tasks. Update it to manage them here.");
+      throw new Error(message ?? `Hermes answered ${response.status}.`);
+    }
+    return (await response.json().catch(() => ({}))) as T;
   });
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as {
-      error?: string | { message?: string };
-    } | null;
-    const message = typeof body?.error === "string" ? body.error : body?.error?.message;
-    if (response.status === 404 && path.startsWith("/"))
-      throw new Error("That task is gone from Hermes.");
-    if (response.status === 404 || response.status === 501)
-      throw new Error("This Hermes doesn't run scheduled tasks. Update it to manage them here.");
-    throw new Error(message ?? `Hermes answered ${response.status}.`);
-  }
-  return (await response.json().catch(() => ({}))) as T;
 }
 
 const jobPath = (id: string) => `/${encodeURIComponent(id)}`;

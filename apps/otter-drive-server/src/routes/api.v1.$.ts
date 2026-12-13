@@ -12,26 +12,29 @@ import { authenticate } from "#/server/actor";
 import { notifying } from "#/server/changes";
 import {
   archiveArtifact,
-  bootstrapArtifact,
-  completeUpload,
-  completeMultipartFile,
   createArtifact,
-  createUpload,
-  deleteDraft,
-  downloadArtifact,
   listArtifacts,
-  listFiles,
-  listVersions,
   moveArtifact,
-  permanentlyDeleteArtifact,
-  previewArtifact,
   promoteVersion,
-  regenerateThumbnail,
-  readContent,
   showArtifact,
   updateArtifact,
+} from "#/server/artifacts/documents";
+import {
+  bootstrapArtifact,
+  downloadArtifact,
+  listFiles,
+  listVersions,
+  previewArtifact,
+  regenerateThumbnail,
+  readContent,
+} from "#/server/artifacts/versions";
+import {
+  completeUpload,
+  completeMultipartFile,
+  createUpload,
   uploadFile,
-} from "#/server/artifacts";
+} from "#/server/artifacts/uploads";
+import { deleteDraft, permanentlyDeleteArtifact } from "#/server/artifacts/deletion";
 import { createAuth } from "#/server/auth";
 import { preflight, withCors } from "#/server/cors";
 import { driveStorage } from "#/server/storage-backends";

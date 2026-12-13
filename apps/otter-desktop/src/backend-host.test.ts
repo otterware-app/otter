@@ -65,12 +65,87 @@ async function start() {
 }
 
 describe("the mail backend's exit", () => {
+  it("forwards renderer calls once and keeps process-only operations in main", async () => {
+    const child = await start();
+    const { ipcMain } = await import("electron");
+    const channels = [
+      "gmail:listAccounts",
+      "mcp:listAgents",
+      "desktop:syncAll",
+      "desktop:attachmentBytes",
+    ];
+    child.emit("message", { type: "ready", channels });
+    child.emit("message", { type: "ready", channels });
+    const registered = vi.mocked(ipcMain.handle).mock.calls.map(([channel]) => channel);
+    expect(registered).toContain("mcp:listAgents");
+    expect(registered.filter((channel) => channel === "gmail:listAccounts")).toHaveLength(1);
+    expect(registered).not.toContain("desktop:syncAll");
+    expect(registered).not.toContain("desktop:attachmentBytes");
+    const { invokeBackend } = await import("./backend-host.ts");
+    const call = invokeBackend("desktop:syncAll");
+    await Promise.resolve();
+    expect(child.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "invoke", channel: "desktop:syncAll" }),
+    );
+    child.emit("message", { type: "result", id: 1, result: { ok: true } });
+    await expect(call).resolves.toEqual({ ok: true });
+  });
+
   it("reports and restarts a backend that dies while the app runs", async () => {
     const child = await start();
     child.emit("exit", 9);
     expect(fixture.error).toHaveBeenCalledOnce();
     vi.advanceTimersByTime(1_000);
     expect(fixture.children).toHaveLength(2);
+  });
+
+  it("keeps callers waiting through a failed startup and rejects accepted writes only once", async () => {
+    const first = await start();
+    const { invokeBackend } = await import("./backend-host.ts");
+    const reading = invokeBackend("settings:get");
+    first.emit("exit", 1);
+    vi.advanceTimersByTime(1_000);
+    const second = fixture.children[1]!;
+    second.emit("message", { type: "ready", channels: [] });
+    await Promise.resolve();
+    expect(second.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "invoke", id: 1 }),
+    );
+    second.emit("message", { type: "result", id: 1, result: { ok: true } });
+    await expect(reading).resolves.toEqual({ ok: true });
+    const write = invokeBackend("gmail:sendMessage", {
+      accountId: "demo@otter.example",
+      to: "other@otter.example",
+      subject: "Delivery",
+      body: "Test",
+    });
+    await Promise.resolve();
+    second.emit("exit", 9);
+    await expect(write).rejects.toThrow("stopped");
+    const retry = invokeBackend("gmail:listAccounts");
+    vi.advanceTimersByTime(1_000);
+    const replacement = fixture.children[2]!;
+    replacement.emit("message", { type: "ready", channels: [] });
+    await Promise.resolve();
+    expect(replacement.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ channel: "gmail:sendMessage" }),
+    );
+    expect(replacement.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "invoke", id: 3 }),
+    );
+    replacement.emit("message", { type: "result", id: 3, result: [] });
+    await expect(retry).resolves.toEqual([]);
+  });
+
+  it("settles queued calls and cancels restarts on quit", async () => {
+    const child = await start();
+    const { invokeBackend, stopBackend } = await import("./backend-host.ts");
+    child.emit("exit", 1);
+    const queued = invokeBackend("settings:get");
+    stopBackend();
+    vi.advanceTimersByTime(30_000);
+    await expect(queued).rejects.toThrow("stopped");
+    expect(fixture.children).toHaveLength(1);
   });
 
   it("lets the backend go once the app is quitting, before will-quit", async () => {

@@ -18,7 +18,7 @@ import {
 } from "@otter/ui/components/select";
 import { cn } from "@otter/ui/lib/utils";
 
-import type { OpenClawAgent, OpenClawChange, OpenClawModel, OpenClawSetup } from "../core/models";
+import type { OpenClawAgent, OpenClawChange, OpenClawModel, OpenClawSetup } from "../shared/setup";
 import { setupChoices, useOpenClawAgents, type Option, type SetupChoice } from "../shared/models";
 import { OpenClawIcon } from "./icon";
 import { SettingsResetButton, SettingsRow, SettingsSection } from "@otter/ui/components/settings";

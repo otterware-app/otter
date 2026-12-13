@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { QueryClient } from "@tanstack/react-query";
 import type { ChatListing } from "@otter/contracts/chats";
 import type { Host, Notice } from "../host.ts";
 import type { ChatEvent, ProviderSnapshot } from "./api.ts";
@@ -26,10 +27,17 @@ const agent = {
   settings: { enabled: true, model: "" },
 } satisfies ProviderSnapshot;
 
+const account = (id: string | null, accountDataId?: string) => ({
+  user: id ? { id, email: `${id}@example.test`, name: null, picture: null } : null,
+  ...(accountDataId && { accountDataId }),
+  realtime: id ? "live" : "off",
+});
+
 /** Core as the bridge shows it: what each channel answers, and what it broadcasts. */
 function fakeBridge() {
   const listeners = new Map<string, Set<(params: unknown) => void>>();
   const answers: Record<string, (params: any) => unknown> = {
+    "otter:getState": () => account("a", "copy-a"),
     "chats:list": () => ({ chats: [] as ChatListing[], device: { id: "mac", name: "Mac" } }),
     "chats:get": () => null,
     "agent:steer": () => ({ accepted: true }),
@@ -41,10 +49,15 @@ function fakeBridge() {
   return {
     answers,
     invoke,
+    listenerCount: (channel: string) => listeners.get(channel)?.size ?? 0,
     calls: (channel: string) =>
       invoke.mock.calls.filter(([c]) => c === channel).map(([, params]) => params as any),
-    emit: (channel: string, params: unknown) =>
-      listeners.get(channel)?.forEach((listener) => listener(params)),
+    emit: (channel: string, params: object) =>
+      listeners
+        .get(channel)
+        ?.forEach((listener) =>
+          listener(channel === "otter:state" ? params : { owner: "copy-a", ...params }),
+        ),
     bridge: {
       platform: "test",
       features: {},
@@ -94,9 +107,13 @@ let app: ReturnType<typeof fakeHost>;
 let store: Store;
 
 /** A fresh store, as on the app's launch, over what this device kept. */
-async function launch(storage?: Map<string, string>): Promise<Store> {
+async function launch(
+  storage?: Map<string, string>,
+  prepare?: (bridge: typeof core) => void,
+): Promise<Store> {
   vi.resetModules();
   core = fakeBridge();
+  prepare?.(core);
   app = fakeHost(storage);
   (globalThis as { desktopBridge?: unknown }).desktopBridge = core.bridge;
   const { setHost } = await import("../host.ts");
@@ -104,6 +121,7 @@ async function launch(storage?: Map<string, string>): Promise<Store> {
   const chats = await import("./chat-store.ts");
   chats.startChats();
   chats.followChats();
+  await settle();
   chats.followAgents([agent]);
   await settle();
   return chats;
@@ -138,6 +156,14 @@ async function running(text = "Hello there") {
 
 const event = (e: ChatEvent) => core.emit("agent:chatEvent", e);
 
+function saveGate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { resolve, promise };
+}
+
 beforeEach(async () => {
   vi.useFakeTimers();
   store = await launch();
@@ -149,6 +175,536 @@ afterEach(() => {
 });
 
 describe("the chat store", () => {
+  it("keeps a sign-in event that overtakes the initial account read", async () => {
+    const read = saveGate();
+    store = await launch(undefined, (bridge) => {
+      bridge.answers["otter:getState"] = async () => {
+        await read.promise;
+        return account("a", "copy-a");
+      };
+    });
+    expect(core.calls("chats:list")).toEqual([]);
+    core.emit("otter:state", account("b", "copy-b"));
+    await settle();
+    const owner = store.useChats.getState().owner;
+    expect(owner).toMatchObject({ id: "copy-b", userId: "b" });
+    const id = store.newChat(agent.id);
+    store.setDraft(id, "B's draft");
+    core.emit("otter:state", { ...account("b", "copy-b"), realtime: "connecting" });
+    read.resolve();
+    await settle();
+    expect(store.useChats.getState().owner).toBe(owner);
+    expect(store.useChats.getState().drafts[id]).toBe("B's draft");
+    expect(core.calls("chats:list")).toEqual([{ owner: "copy-b" }]);
+  });
+
+  it("ignores unowned drafts and malformed per-copy storage without blocking sign-in", async () => {
+    store = await launch(
+      new Map([
+        ["gmail:chat-drafts", JSON.stringify({ legacy: "unowned" })],
+        [
+          "gmail:chat-new-drafts",
+          JSON.stringify([{ id: "legacy", provider: agent.id, createdAt: 1 }]),
+        ],
+        ["gmail:chat-drafts:copy-a", JSON.stringify({ invalid: 42, good: "editable" })],
+        [
+          "gmail:chat-new-drafts:copy-a",
+          JSON.stringify([null, { id: "good", provider: agent.id, createdAt: 1 }]),
+        ],
+        ["gmail:chat-pending:copy-a", JSON.stringify([{ chat: { id: "broken" }, turns: [] }])],
+        ["gmail:chat-open-requests:copy-a", "{invalid"],
+      ]),
+    );
+    expect(store.useChats.getState()).toMatchObject({ ready: true, drafts: { good: "editable" } });
+    expect(chat("good")).toBeDefined();
+    expect(chat("legacy")).toBeUndefined();
+    expect(store.useChats.getState().drafts).toEqual({ good: "editable" });
+    expect(core.calls("chats:save")).toHaveLength(0);
+  });
+
+  it("scopes untagged events to a worker predating account copy ids", async () => {
+    store = await launch(undefined, (bridge) => {
+      bridge.answers["otter:getState"] = () => account("a");
+    });
+    const { request, id } = await running();
+    expect(core.calls("agent:send")[0]).not.toHaveProperty("owner");
+    core.emit("agent:chatEvent", {
+      requestId: request,
+      owner: undefined,
+      type: "delta",
+      text: "Old worker",
+    });
+    expect(turn(id, `a-${request}`).items).toEqual([{ kind: "text", text: "Old worker" }]);
+    core.emit("otter:state", account("a", "copy-a"));
+    await settle();
+    expect(chat(id)).toBeUndefined();
+    const next = await running();
+    expect(core.calls("agent:send")[1]).toHaveProperty("owner", "copy-a");
+    core.emit("agent:chatEvent", {
+      requestId: next.request,
+      owner: undefined,
+      type: "delta",
+      text: "Old worker",
+    });
+    expect(turn(next.id, `a-${next.request}`).items ?? []).toEqual([]);
+  });
+
+  it("adds the initiating copy to agent object requests without changing the caller's payload", async () => {
+    const { agentApi } = await import("./api.ts");
+    const { agentClientFor } = await import("./agent-client.ts");
+    const extension = agentClientFor<{ "agent:configure"(params: { agent: string }): void }>();
+    const settings = { selected: agent.id };
+    const params = { agent: agent.id };
+    await agentApi.updateSettings(settings);
+    await extension("agent:configure", params);
+    expect(core.calls("agent:updateSettings")).toEqual([{ ...settings, owner: "copy-a" }]);
+    expect(core.calls("agent:configure")).toEqual([{ ...params, owner: "copy-a" }]);
+    expect(settings).not.toHaveProperty("owner");
+    expect(params).not.toHaveProperty("owner");
+    core.emit("otter:state", account("b", "copy-b"));
+    await extension("agent:configure", params);
+    expect(core.calls("agent:configure")[1]).toEqual({ ...params, owner: "copy-b" });
+    await agentApi.providers();
+    await agentApi.refreshProviders();
+    await agentApi.channels();
+    await agentApi.scheduledTasks();
+    for (const channel of [
+      "agent:providers",
+      "agent:refreshProviders",
+      "agent:channels",
+      "agent:scheduled",
+    ]) {
+      expect(core.calls(channel)).toEqual([undefined]);
+    }
+    await agentApi.removeConnectedAgent("test");
+    expect(core.calls("mcp:removeAgent")).toEqual([{ id: "test" }]);
+  });
+
+  it("shares one live providers subscription per query client and ignores stale snapshots", async () => {
+    const { followProviderChanges, providersKey } = await import("./agent-providers.ts");
+    const qc = new QueryClient();
+    const off = followProviderChanges(qc);
+    const offOther = followProviderChanges(qc);
+    expect(core.listenerCount("agent:providersChanged")).toBe(1);
+    const snapshot = { providers: [agent], others: [], selected: agent.id };
+    core.emit("agent:providersChanged", snapshot);
+    expect(qc.getQueryData(providersKey())).toMatchObject(snapshot);
+    off();
+    core.emit("otter:state", account("b", "copy-b"));
+    core.emit("agent:providersChanged", snapshot);
+    core.emit("agent:providersChanged", { ...snapshot, owner: undefined });
+    expect(qc.getQueryData(providersKey())).toBeUndefined();
+    core.emit("agent:providersChanged", {
+      providers: [],
+      others: [],
+      selected: null,
+      owner: "copy-b",
+    });
+    expect(qc.getQueryData(providersKey())).toMatchObject({ providers: [] });
+    offOther();
+    expect(core.listenerCount("agent:providersChanged")).toBe(0);
+    qc.clear();
+  });
+
+  it("does not remove an agent after the lookup outlives its account", async () => {
+    const { agentApi } = await import("./api.ts");
+    const read = saveGate();
+    core.answers["agent:providers"] = async () => {
+      await read.promise;
+      return { providers: [agent] };
+    };
+    const removing = agentApi.remove(agent.id);
+    core.emit("otter:state", account("b", "copy-b"));
+    read.resolve();
+    await expect(removing).rejects.toThrow("account changed");
+    expect(core.calls("agent:remove")).toEqual([]);
+  });
+
+  it("discards a new chat when the account changes during its save debounce", async () => {
+    const accepted = saveGate();
+    core.answers["agent:send"] = async () => {
+      await accepted.promise;
+      return { ok: true };
+    };
+    const { id, request } = await running("Private to A");
+    store.setDraft(id, "A's next question");
+    send(id, "Also private");
+    core.emit("otter:state", account(null));
+    core.emit("otter:state", account("b", "copy-b"));
+    accepted.resolve();
+    event({ requestId: request, type: "done", responseId: null });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(core.calls("chats:save")).toEqual([]);
+    expect(core.calls("agent:send")).toHaveLength(1);
+    expect(chat(id)).toBeUndefined();
+    expect(store.useChats.getState()).toMatchObject({ drafts: {}, runs: {}, queue: [] });
+    expect(JSON.stringify([...app.storage])).not.toContain("private");
+  });
+
+  it("ignores a delayed Hermes session read even if the new account has no agents", async () => {
+    const read = saveGate();
+    core.answers["agent:sessionMessages"] = async () => {
+      await read.promise;
+      return [{ role: "user", text: "A's previous message" }];
+    };
+    store.openServerSession(
+      {
+        id: "session-a",
+        title: "Only A",
+        source: "hermes",
+        messageCount: 1,
+        preview: "",
+        lastActive: 123,
+      },
+      agent.id,
+      agent.name,
+    );
+    await settle();
+    expect(core.calls("agent:sessionMessages")).toHaveLength(1);
+    core.emit("otter:state", account(null));
+    core.emit("otter:state", account("b", "copy-b"));
+    store.followAgents([]);
+    read.resolve();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(core.calls("chats:save")).toEqual([]);
+    expect(store.useChats.getState().hydrating).toBeNull();
+    expect(store.useChats.getState().conversations.some((c) => c.sessionId === "session-a")).toBe(
+      false,
+    );
+  });
+
+  it("reports a watched session again under its new owner without sending the old presence there", async () => {
+    const first = await running();
+    event({ requestId: first.request, type: "session", sessionId: "same" });
+    store.watchChat(first.id);
+    core.emit("otter:state", account(null));
+    core.emit("otter:state", account("b", "copy-b"));
+    await settle();
+    const second = await running();
+    core.emit("agent:chatEvent", {
+      requestId: second.request,
+      owner: "copy-b",
+      type: "session",
+      sessionId: "same",
+    });
+    store.watchChat(second.id);
+    expect(core.calls("agent:watching")).toMatchObject([
+      { session: "same", owner: "copy-a" },
+      { session: "same", owner: "copy-b" },
+    ]);
+  });
+
+  it("hides an unsaved chat on expiry and saves it when its own account returns", async () => {
+    const accepted = saveGate();
+    core.answers["agent:send"] = async () => {
+      await accepted.promise;
+      return { ok: true };
+    };
+    const { id } = await running("Remember on reconnect");
+    core.emit("otter:state", account(null, "copy-a"));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(core.calls("chats:save")).toEqual([]);
+    expect(chat(id)).toBeUndefined();
+    core.emit("otter:state", account("a", "copy-a"));
+    accepted.resolve();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(core.calls("chats:save")).toEqual([
+      expect.objectContaining({
+        owner: "copy-a",
+        chat: expect.objectContaining({ id }),
+        turns: expect.arrayContaining([expect.objectContaining({ text: "Remember on reconnect" })]),
+      }),
+    ]);
+  });
+
+  it("checkpoints just the unacknowledged turn on expiry and drains it once after a reload", async () => {
+    const { request, id } = await running();
+    event({ requestId: request, type: "delta", text: "Still streaming" });
+    expect(app.storage.has("gmail:chat-pending:copy-a")).toBe(false);
+    core.emit("otter:state", account(null, "copy-a"));
+    const key = "gmail:chat-pending:copy-a";
+    const pending = JSON.parse(app.storage.get(key)!);
+    expect(pending).toMatchObject([
+      { chat: { id }, turns: [{ id: `a-${request}`, items: [{ text: "Still streaming" }] }] },
+    ]);
+    expect(pending[0].turns).toHaveLength(1);
+    const ack = saveGate();
+    store = await launch(app.storage, (bridge) => {
+      bridge.answers["otter:getState"] = () => account(null, "copy-a");
+      bridge.answers["chats:save"] = () => ack.promise;
+    });
+    expect(core.calls("chats:save")).toHaveLength(0);
+    core.emit("otter:state", account("a", "copy-a"));
+    core.emit("otter:state", account("a", "copy-a"));
+    const flush = store.flushChats();
+    await settle();
+    expect(core.calls("chats:list")).toEqual([]);
+    expect(core.calls("chats:save")).toEqual([
+      { ...pending[0], owner: "copy-a", recovering: true },
+    ]);
+    expect(app.storage.get(key)).toBeTruthy();
+    ack.resolve();
+    await flush;
+    await settle();
+    expect(app.storage.get(key)).toBe("");
+    expect(core.calls("chats:list")).toEqual([{ owner: "copy-a" }]);
+    await store.flushChats();
+    expect(core.calls("chats:save")).toHaveLength(1);
+  });
+
+  it("forgets an expired copy's checkpoint and drafts on discard, even if the user signs back in", async () => {
+    const { request, id } = await running("Private");
+    store.setDraft(id, "Also private");
+    event({ requestId: request, type: "delta", text: "Private answer" });
+    core.emit("otter:state", account(null, "copy-a"));
+    expect(app.storage.get("gmail:chat-pending:copy-a")).toContain("Private answer");
+    expect(app.storage.get("gmail:chat-drafts:copy-a")).toContain("Also private");
+    core.emit("otter:state", account(null));
+    core.emit("otter:state", account("a", "replacement-a"));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(core.calls("chats:save")).toHaveLength(1);
+    expect(JSON.stringify([...app.storage]).toLowerCase()).not.toContain("private");
+    expect(store.useChats.getState().drafts).toEqual({});
+    expect(chat(id)).toBeUndefined();
+  });
+
+  it("preserves another window's pending chat and retries only the unacknowledged one", async () => {
+    const key = "gmail:chat-pending:copy-a";
+    const { request } = await running();
+    const other = {
+      ...core.calls("chats:save")[0],
+      chat: { ...core.calls("chats:save")[0].chat, id: "other" },
+    };
+    app.storage.set(key, JSON.stringify([other]));
+    event({ requestId: request, type: "delta", text: "In this window" });
+    core.emit("otter:state", account(null, "copy-a"));
+    expect(JSON.parse(app.storage.get(key)!)).toHaveLength(2);
+    let fail = true;
+    store = await launch(app.storage, (bridge) => {
+      bridge.answers["chats:save"] = ({ chat }) => {
+        if (fail && chat.id !== "other") throw new Error("device offline");
+      };
+    });
+    expect(store.useChats.getState().ready).toBe(true);
+    expect(JSON.parse(app.storage.get(key)!)).toHaveLength(1);
+    expect(app.storage.get(key)).toContain("In this window");
+    await expect(store.flushChats()).rejects.toThrow("device offline");
+    fail = false;
+    await store.flushChats();
+    expect(app.storage.get(key)).toBe("");
+    expect(core.calls("chats:save").filter((call) => call.chat.id === "other")).toHaveLength(1);
+  });
+
+  it("keeps the other window's pending reply when this window only pins the same chat", async () => {
+    const key = "gmail:chat-pending:copy-a";
+    const { id, request } = await running();
+    const { chat: metadata, turnIds } = core.calls("chats:save")[0];
+    const reply = { id: `a-${request}`, role: "assistant", text: "Other window" };
+    app.storage.set(
+      key,
+      JSON.stringify([{ chat: metadata, turns: [reply], turnIds, removed: [], settled: false }]),
+    );
+    await store.pinChat(id, true, 123);
+    core.emit("otter:state", account(null, "copy-a"));
+    expect(JSON.parse(app.storage.get(key)!)).toMatchObject([
+      { chat: { id, pinnedAt: 123 }, turns: [reply], turnIds },
+    ]);
+    core.emit("otter:state", account("a", "copy-a"));
+    await settle();
+    expect(core.calls("chats:save").at(-1)).toMatchObject({
+      recovering: true,
+      owner: "copy-a",
+      chat: { id, pinnedAt: 123 },
+      turns: [reply],
+    });
+    expect(app.storage.get(key)).toBe("");
+  });
+
+  it("refuses an update if its flush turned into a memory-only checkpoint", async () => {
+    const saving = saveGate();
+    core.answers["chats:save"] = () => saving.promise;
+    await running();
+    app.host.storage.set = () => {
+      throw new Error("storage full");
+    };
+    const flush = store.flushChats();
+    const result = expect(flush).rejects.toThrow("Sign back in");
+    await settle();
+    core.emit("otter:state", account(null, "copy-a"));
+    saving.resolve();
+    await result;
+  });
+
+  it("does not drain more old checkpoints or clear the new copy's work after a delayed acknowledgment", async () => {
+    const first = await running();
+    const second = await running();
+    event({ requestId: first.request, type: "delta", text: "First" });
+    event({ requestId: second.request, type: "delta", text: "Second" });
+    core.emit("otter:state", account(null, "copy-a"));
+    const gate = saveGate();
+    core.answers["chats:save"] = ({ recovering }) => (recovering ? gate.promise : undefined);
+    core.invoke.mockClear();
+    core.emit("otter:state", account("a", "copy-a"));
+    await settle();
+    expect(core.calls("chats:save")).toHaveLength(1);
+    core.emit("otter:state", account("b", "copy-b"));
+    await settle();
+    const third = await running("B's work");
+    core.emit("agent:chatEvent", {
+      requestId: third.request,
+      owner: "copy-b",
+      type: "delta",
+      text: "Third",
+    });
+    core.emit("otter:state", account(null, "copy-b"));
+    gate.resolve();
+    await settle();
+    expect(core.calls("chats:save").map((call) => call.owner)).toEqual(["copy-a", "copy-b"]);
+    expect(app.storage.get("gmail:chat-pending:copy-a")).toBe("");
+    expect(app.storage.get("gmail:chat-pending:copy-b")).toContain("Third");
+  });
+
+  it.each(["full storage", "disabled storage", "oversize checkpoint"])(
+    "keeps unsaved changes in memory on %s",
+    async (failure) => {
+      const { request } = await running();
+      if (failure === "full storage")
+        app.host.storage.set = () => {
+          throw new Error("storage full");
+        };
+      if (failure === "disabled storage") app.host.storage.set = () => {};
+      const text = failure === "oversize checkpoint" ? "x".repeat(1_000_001) : "Unsaved";
+      event({ requestId: request, type: "delta", text });
+      core.emit("otter:state", account(null, "copy-a"));
+      expect(app.storage.get("gmail:chat-pending:copy-a")).toBeFalsy();
+      await expect(store.flushChats()).rejects.toThrow("Sign back in");
+      core.emit("otter:state", account("a", "copy-a"));
+      await settle();
+      expect(core.calls("chats:save")).toHaveLength(2);
+      expect(core.calls("chats:save")[1].turns[0].items[0].text).toBe(text);
+      await store.flushChats();
+    },
+  );
+
+  it("does not apply an old listing or a deferred read to the next account's same chat id", async () => {
+    const listing = {
+      id: "shared",
+      title: "Only A",
+      provider: agent.id,
+      sessionId: "shared",
+      sessionOwned: true,
+      lastResponseId: null,
+      device: null,
+      createdAt: 1,
+      updatedAt: 1,
+      tabs: [],
+    };
+    const delayedList = saveGate();
+    const delayedRead = saveGate();
+    const nextRead = saveGate();
+    core.answers["chats:list"] = async ({ owner }) => {
+      if (owner === "copy-a") await delayedList.promise;
+      return {
+        chats: [{ ...listing, title: owner === "copy-a" ? "Only A" : "Only B" }],
+        device: null,
+      };
+    };
+    core.answers["chats:get"] = async ({ owner }) => {
+      await (owner === "copy-a" ? delayedRead.promise : nextRead.promise);
+      return {
+        ...listing,
+        title: owner === "copy-a" ? "Only A" : "Only B",
+        turns: [{ id: "u", role: "user", text: owner }],
+      };
+    };
+    core.emit("chats:changed", { ids: ["shared"] });
+    await vi.advanceTimersByTimeAsync(200);
+    const readA = store.loadChat("shared");
+    core.emit("notification:action", { id: "reply", chat: "shared", reply: "A private reply" });
+    core.emit("otter:state", account("b", "copy-b"));
+    await settle();
+    const readB = store.loadChat("shared");
+    delayedList.resolve();
+    delayedRead.resolve();
+    await readA;
+    await settle();
+    expect(chat("shared")).toMatchObject({ title: "Only B", loaded: false, turns: [] });
+    expect(store.loadChat("shared")).toBe(readB);
+    nextRead.resolve();
+    await readB;
+    expect(turn("shared", "u").text).toBe("copy-b");
+    expect(core.calls("agent:send")).toEqual([]);
+    expect(core.calls("chats:get")).toEqual([
+      { id: "shared", owner: "copy-a" },
+      { id: "shared", owner: "copy-b" },
+    ]);
+  });
+
+  it("drops delayed runs, notification actions and fork completions when the owner changes", async () => {
+    const { request, id } = await running();
+    event({ requestId: request, type: "session", sessionId: "old" });
+    const done = saveGate();
+    core.answers["agent:fork"] = async () => {
+      await done.promise;
+      return "forked";
+    };
+    const fork = store.forkChat(id, `a-${request}`);
+    const open = vi.fn();
+    store.showAgentInAppNotice(
+      { owner: "copy-a", id: "n", kind: "message", title: "Private", chat: id },
+      open,
+    );
+    expect(core.calls("agent:fork")).toHaveLength(1);
+    core.emit("otter:state", account("b", "copy-b"));
+    const run = {
+      provider: agent.id,
+      requestId: "r",
+      sessionId: "cron",
+      chat: { title: "Only A" },
+    };
+    core.emit("agent:runStarted", run);
+    core.emit("agent:runStarted", { ...run, owner: undefined });
+    core.emit("notification:action", { id: "n", chat: id, reply: "Only A" });
+    core.emit("chats:changed", { ids: [] });
+    app.notices.at(-1)!.action!.run();
+    done.resolve();
+    expect(await fork).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(open).not.toHaveBeenCalled();
+    expect(core.calls("chats:get")).toEqual([]);
+    expect(core.calls("chats:list")).toHaveLength(2);
+    expect(core.calls("agent:resume")).toEqual([]);
+    expect(core.calls("chats:save")).toHaveLength(1);
+    core.emit("agent:runStarted", { ...run, owner: "copy-b", chat: { title: "Only B" } });
+    await settle();
+    expect(chat(`${agent.id}-cron`).title).toBe("Only B");
+    expect(core.calls("agent:resume")).toHaveLength(1);
+  });
+
+  it("only reports failed forks to the sign-in that asked for them", async () => {
+    const { request, id } = await running();
+    event({ requestId: request, type: "session", sessionId: "private" });
+    const fail = () => {
+      throw new Error("Old session detail");
+    };
+    core.answers["agent:fork"] = fail;
+    await expect(store.forkChat(id, `a-${request}`)).rejects.toThrow("Old session detail");
+    const gate = saveGate();
+    core.answers["agent:fork"] = () => gate.promise.then(fail);
+    core.answers["chats:get"] = () => gate.promise.then(fail);
+    core.answers["chats:search"] = () => gate.promise.then(fail);
+    const fork = store.forkChat(id, `a-${request}`);
+    const load = store.loadChat(id);
+    const search = store.searchChatMessages("secret");
+    core.emit("otter:state", account(null, "copy-a"));
+    core.emit("otter:state", account("a", "copy-a"));
+    gate.resolve();
+    await expect(fork).resolves.toBeUndefined();
+    await expect(load).resolves.toBeUndefined();
+    await expect(search).resolves.toEqual([]);
+    expect(app.notices).toEqual([]);
+  });
+
   it("keeps mounted chat previews loaded when they exceed the cache limit", async () => {
     const listings: ChatListing[] = Array.from({ length: 10 }, (_, index) => ({
       id: `chat-${index}`,
@@ -167,7 +723,7 @@ describe("the chat store", () => {
       ...listings.find((listing) => listing.id === id),
       turns: [],
     });
-    core.emit("chats:changed", {});
+    core.emit("chats:changed", { ids: [] });
     await vi.advanceTimersByTimeAsync(200);
 
     const previews = listings.slice(0, 9);
@@ -189,7 +745,12 @@ describe("the chat store", () => {
   it("starts a turn, names the chat, and follows its events to the finished reply", async () => {
     const { id, request } = await running("Plan my week");
     expect(core.calls("agent:send")).toEqual([
-      expect.objectContaining({ provider: agent.id, requestId: request, input: "Plan my week" }),
+      expect.objectContaining({
+        owner: "copy-a",
+        provider: agent.id,
+        requestId: request,
+        input: "Plan my week",
+      }),
     ]);
     expect(chat(id).title).toBe("Plan my week");
     expect(chat(id).openRequest).toBe(request);
@@ -230,7 +791,7 @@ describe("the chat store", () => {
     send(id, "Shorter, please", "steer");
     await settle();
     expect(core.calls("agent:steer")).toEqual([
-      { provider: agent.id, requestId: request, input: "Shorter, please" },
+      { owner: "copy-a", provider: agent.id, requestId: request, input: "Shorter, please" },
     ]);
     expect(chat(id).turns.find((t) => t.text === "Shorter, please")?.intent).toBe("steer");
 
@@ -263,9 +824,73 @@ describe("the chat store", () => {
     store.steerQueued(queued.id);
     await settle();
     expect(core.calls("agent:steer")).toEqual([
-      { provider: agent.id, requestId: request, input: "Second, edited" },
+      { owner: "copy-a", provider: agent.id, requestId: request, input: "Second, edited" },
     ]);
     expect(chat(id).turns.find((t) => t.text === "Second, edited")?.intent).toBe("promoted");
+  });
+
+  it("routes identical card ids to their own runs and ignores replies to superseded cards", async () => {
+    const first = await running();
+    const second = await running();
+    const ask = (requestId: string) => {
+      event({
+        requestId,
+        type: "approval",
+        approval: { id: "card", kind: "command", title: "Run tests", choices: ["once", "deny"] },
+      });
+      event({
+        requestId,
+        type: "question",
+        question: { id: "card", expiresAt: Date.now() + 60_000, questions: [] },
+      });
+    };
+    ask(first.request);
+    ask(second.request);
+    const { approvals, questions } = store.useChats.getState();
+    expect(approvals.map((a) => a.requestId)).toEqual([first.request, second.request]);
+    expect(questions.map((q) => q.requestId)).toEqual([first.request, second.request]);
+    const gate = saveGate();
+    core.answers["agent:respondApproval"] = core.answers["agent:answerQuestion"] = () =>
+      gate.promise;
+    const replying = Promise.all([
+      store.respondApproval(approvals[1], "once"),
+      store.answerQuestion(questions[1], { q: ["B"] }),
+    ]);
+    event({ requestId: second.request, type: "approvalResolved", approvalId: "card" });
+    event({ requestId: second.request, type: "questionResolved", questionId: "card" });
+    expect(store.useChats.getState().approvals).toEqual([approvals[0]]);
+    expect(store.useChats.getState().questions).toEqual([questions[0]]);
+    ask(second.request);
+    gate.resolve();
+    await replying;
+    await store.respondApproval(approvals[1], "deny");
+    await store.answerQuestion(questions[1], null);
+    expect(core.calls("agent:respondApproval")).toEqual([
+      {
+        owner: "copy-a",
+        provider: agent.id,
+        requestId: second.request,
+        approvalId: "card",
+        decision: "once",
+      },
+    ]);
+    expect(core.calls("agent:answerQuestion")).toEqual([
+      {
+        owner: "copy-a",
+        provider: agent.id,
+        requestId: second.request,
+        questionId: "card",
+        answers: { q: ["B"] },
+      },
+    ]);
+    expect(store.useChats.getState().approvals).toHaveLength(2);
+    expect(store.useChats.getState().questions).toHaveLength(2);
+    core.emit("notification:action", {
+      id: `${agent.id}:${second.request}:approval:card`,
+      action: "Approve",
+    });
+    await settle();
+    expect(store.useChats.getState().approvals).toEqual([approvals[0]]);
   });
 
   it("asks for an approval and takes the answer", async () => {
@@ -281,12 +906,20 @@ describe("the chat store", () => {
       expect.objectContaining({ kind: "approval", title: "Run tests", chat: id, viewing: false }),
     ]);
 
-    await store.respondApproval("ap1", "once");
+    await store.respondApproval(store.useChats.getState().approvals[0], "once");
     expect(core.calls("agent:respondApproval")).toEqual([
-      { provider: agent.id, requestId: request, approvalId: "ap1", decision: "once" },
+      {
+        owner: "copy-a",
+        provider: agent.id,
+        requestId: request,
+        approvalId: "ap1",
+        decision: "once",
+      },
     ]);
     expect(store.useChats.getState().approvals).toEqual([]);
-    expect(core.calls("agent:noteResolved")).toEqual([{ session: "s1", id: "approval:ap1" }]);
+    expect(core.calls("agent:noteResolved")).toEqual([
+      { owner: "copy-a", session: "s1", id: "approval:ap1" },
+    ]);
   });
 
   it("asks a question and takes the answer, or says it couldn't send it", async () => {
@@ -316,15 +949,21 @@ describe("the chat store", () => {
       title: "Which?",
       options: ["A", "B"],
     });
-    await store.answerQuestion("qu1", { q: ["A"] });
+    await store.answerQuestion(store.useChats.getState().questions[0], { q: ["A"] });
     expect(core.calls("agent:answerQuestion")).toEqual([
-      { provider: agent.id, requestId: request, questionId: "qu1", answers: { q: ["A"] } },
+      {
+        owner: "copy-a",
+        provider: agent.id,
+        requestId: request,
+        questionId: "qu1",
+        answers: { q: ["A"] },
+      },
     ]);
     expect(store.useChats.getState().questions).toEqual([]);
 
     question("qu2");
     core.answers["agent:answerQuestion"] = () => Promise.reject(new Error("gone"));
-    await store.answerQuestion("qu2", null);
+    await store.answerQuestion(store.useChats.getState().questions[0], null);
     expect(store.useChats.getState().questions).toHaveLength(1);
     expect(app.notices).toEqual([
       expect.objectContaining({ tone: "error", title: "Couldn't send the answer", body: "gone" }),
@@ -339,7 +978,7 @@ describe("the chat store", () => {
     };
     const open = vi.fn();
     store.showAgentInAppNotice(
-      { id: "n1", kind: "question", title: "A question", chat: "c1" },
+      { id: "n1", owner: "copy-a", kind: "question", title: "A question", chat: "c1" },
       open,
     );
     expect(app.notices).toEqual([
@@ -349,17 +988,22 @@ describe("the chat store", () => {
     expect(open).toHaveBeenCalledWith("c1");
     store.showChat("c1");
     expect(close).toHaveBeenCalled();
-    expect(core.calls("agent:dismissNotification")).toEqual([{ chat: "c1" }]);
+    expect(core.calls("agent:dismissNotification")).toEqual([{ owner: "copy-a", chat: "c1" }]);
 
     app.setFocused(false);
-    store.showAgentInAppNotice({ id: "n2", kind: "finished", title: "Done" }, open);
+    store.showAgentInAppNotice(
+      { id: "n2", owner: "copy-a", kind: "finished", title: "Done" },
+      open,
+    );
     expect(app.notices).toHaveLength(1);
   });
 
   it("stops a turn", async () => {
     const { id, request } = await running();
     store.stopRun(id);
-    expect(core.calls("agent:cancel")).toEqual([{ provider: agent.id, requestId: request }]);
+    expect(core.calls("agent:cancel")).toEqual([
+      { owner: "copy-a", provider: agent.id, requestId: request },
+    ]);
     event({ requestId: request, type: "error", message: "cancelled" });
     expect(turn(id, `a-${request}`).error).toBe("Stopped.");
     expect(store.useChats.getState().runs[id]).toBeUndefined();
@@ -397,7 +1041,9 @@ describe("the chat store", () => {
     const id = store.newChat(agent.id);
     store.setDraft(id, "Dear team,");
     app.leave();
-    expect(JSON.parse(app.storage.get("gmail:chat-drafts")!)).toEqual({ [id]: "Dear team," });
+    expect(JSON.parse(app.storage.get("gmail:chat-drafts:copy-a")!)).toEqual({
+      [id]: "Dear team,",
+    });
 
     const kept = app.storage;
     store = await launch(kept);
@@ -409,9 +1055,9 @@ describe("the chat store", () => {
   it("writes drafts a moment after typing stops", async () => {
     const id = store.newChat(agent.id);
     store.setDraft(id, "Dear");
-    expect(app.storage.get("gmail:chat-drafts")).toBeUndefined();
+    expect(app.storage.get("gmail:chat-drafts:copy-a")).toBeUndefined();
     await vi.advanceTimersByTimeAsync(300);
-    expect(JSON.parse(app.storage.get("gmail:chat-drafts")!)).toEqual({ [id]: "Dear" });
+    expect(JSON.parse(app.storage.get("gmail:chat-drafts:copy-a")!)).toEqual({ [id]: "Dear" });
   });
 
   it("picks a turn in flight up again on the next launch", async () => {
@@ -419,7 +1065,7 @@ describe("the chat store", () => {
     event({ requestId: request, type: "session", sessionId: "s1" });
     const listing = { ...chat(id), turns: undefined } as unknown as ChatListing;
     const kept = app.storage;
-    expect(JSON.parse(kept.get("gmail:chat-open-requests")!)).toEqual({ [id]: request });
+    expect(JSON.parse(kept.get("gmail:chat-open-requests:copy-a")!)).toEqual({ [id]: request });
 
     vi.resetModules();
     const next = fakeBridge();
@@ -436,7 +1082,7 @@ describe("the chat store", () => {
     store.followAgents([agent]);
     await settle();
     expect(next.calls("agent:resume")).toEqual([
-      { provider: agent.id, requestId: request, sessionId: "s1", chatId: id },
+      { owner: "copy-a", provider: agent.id, requestId: request, sessionId: "s1", chatId: id },
     ]);
     expect(store.useChats.getState().runs[id].requestId).toBe(request);
   });
@@ -506,13 +1152,23 @@ describe("the chat store", () => {
     expect(store.useChats.getState().runs[id]).toBeUndefined();
   });
 
-  it("saves a chat to core a moment after it changes", async () => {
+  it("saves an accepted message immediately, then debounces only the changed turns", async () => {
     const { id, request } = await running();
+    expect(core.calls("chats:save")).toHaveLength(1);
+    expect(core.calls("chats:save")[0]).toMatchObject({
+      chat: { id },
+      owner: "copy-a",
+      settled: false,
+      turns: [{ id: `u-${request}`, text: "Hello there" }, { id: `a-${request}` }],
+    });
     event({ requestId: request, type: "done", responseId: null });
-    await vi.advanceTimersByTimeAsync(1500);
-    const [save] = core.calls("chats:save");
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(core.calls("chats:save")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const [, save] = core.calls("chats:save");
     expect(save.chat.id).toBe(id);
     expect(save.turnIds).toEqual([`u-${request}`, `a-${request}`]);
+    expect(save.turns).toMatchObject([{ id: `a-${request}` }]);
     expect(save.removed).toEqual([]);
     expect(save.settled).toBe(true);
   });
@@ -527,13 +1183,14 @@ describe("the chat store", () => {
       ),
     }));
     await vi.advanceTimersByTimeAsync(1500);
-    const [, save] = core.calls("chats:save");
+    const save = core.calls("chats:save").at(-1);
     expect(save.turnIds).toEqual([`u-${request}`]);
     expect(save.removed).toEqual([`a-${request}`]);
   });
 
   it("saves drafts and chats at once when asked to, as before restarting into an update", async () => {
     const { id, request } = await running();
+    core.invoke.mockClear();
     store.setDraft(id, "And then");
     event({ requestId: request, type: "done", responseId: null });
     await settle();
@@ -541,11 +1198,88 @@ describe("the chat store", () => {
 
     await store.flushChats();
     expect(core.calls("chats:save").map((save) => save.chat.id)).toEqual([id]);
-    expect(JSON.parse(app.storage.get("gmail:chat-drafts")!)).toEqual({ [id]: "And then" });
+    expect(JSON.parse(app.storage.get("gmail:chat-drafts:copy-a")!)).toEqual({ [id]: "And then" });
+  });
+
+  it("writes the newest edit after the pending save, including while flushing for an update", async () => {
+    const { id, request } = await running();
+    core.invoke.mockClear();
+    event({ requestId: request, type: "done", responseId: null });
+    const first = saveGate();
+    let overlap = false;
+    let writing = false;
+    core.answers["chats:save"] = async () => {
+      if (writing) overlap = true;
+      writing = true;
+      await first.promise;
+      writing = false;
+    };
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(core.calls("chats:save")).toHaveLength(1);
+    const flushing = store.flushChats();
+    store.useChats.setState((s) => ({
+      conversations: s.conversations.map((c) => (c.id === id ? { ...c, title: "First edit" } : c)),
+    }));
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(core.calls("chats:save")).toHaveLength(1);
+    store.useChats.setState((s) => ({
+      conversations: s.conversations.map((c) => (c.id === id ? { ...c, title: "Saved last" } : c)),
+    }));
+    first.resolve();
+    await flushing;
+    expect(overlap).toBe(false);
+    expect(core.calls("chats:save").at(-1).chat.title).toBe("Saved last");
+    expect(core.calls("chats:save").at(-1).turns).toEqual([]);
+  });
+
+  it("discards queued follow-ups without starting another run when deleting a busy chat", async () => {
+    const { id, request } = await running();
+    send(id, "Never send this");
+    expect(store.useChats.getState().queue).toHaveLength(1);
+    store.deleteConversation(id, agent.id);
+    await settle();
+    expect(core.calls("agent:cancel")).toEqual([
+      { owner: "copy-a", provider: agent.id, requestId: request },
+    ]);
+    expect(core.calls("agent:send")).toHaveLength(1);
+    expect(store.useChats.getState().runs[id]).toBeUndefined();
+    expect(store.useChats.getState().queue).toHaveLength(0);
+    event({ requestId: request, type: "done", responseId: null });
+    expect(core.calls("agent:send")).toHaveLength(1);
+  });
+
+  it("deletes only after a pending save, so that edit cannot recreate the chat", async () => {
+    const { id, request } = await running();
+    core.invoke.mockClear();
+    event({ requestId: request, type: "done", responseId: null });
+    const first = saveGate();
+    core.answers["chats:save"] = () => first.promise;
+    await vi.advanceTimersByTimeAsync(1500);
+    store.deleteConversation(id, agent.id);
+    expect(core.calls("chats:delete")).toEqual([]);
+    first.resolve();
+    await settle();
+    expect(core.calls("chats:delete")).toEqual([{ id, owner: "copy-a" }]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(core.calls("chats:save")).toHaveLength(1);
+  });
+
+  it("does not resume a waiting delete under the next owner when interrupting its pending save", async () => {
+    const saving = saveGate();
+    core.answers["chats:save"] = () => saving.promise;
+    const { id } = await running();
+    store.deleteConversation(id, agent.id);
+    await settle();
+    core.emit("otter:state", account("b", "copy-b"));
+    saving.resolve();
+    await settle();
+    expect(core.calls("chats:delete")).toEqual([]);
+    expect(app.notices).toEqual([]);
   });
 
   it("fails to flush a chat it couldn't save, and saves it again on the next flush", async () => {
     const { id, request } = await running();
+    core.invoke.mockClear();
     event({ requestId: request, type: "done", responseId: null });
     core.answers["chats:save"] = () => {
       throw new Error("disk full");
@@ -799,7 +1533,7 @@ describe("the chat store, as the phone uses it", () => {
       vi.advanceTimersByTime(1000);
       await store.reconnectChat(id, gateway);
       expect(core.calls("agent:sessionMessages")).toEqual([
-        { provider: "gw", sessionId: "agent:research:otter-mail:existing" },
+        { owner: "copy-a", provider: "gw", sessionId: "agent:research:otter-mail:existing" },
       ]);
       const after = chat(id);
       expect(after).toMatchObject({
@@ -929,7 +1663,7 @@ describe("the chat store, as the phone uses it", () => {
         const listing = listings.find((l) => l.id === id);
         return listing ? { ...listing, turns: turns[id] ?? [] } : null;
       };
-      core.emit("chats:changed", {});
+      core.emit("chats:changed", { ids: [] });
       return vi.advanceTimersByTimeAsync(200);
     }
 
@@ -950,7 +1684,7 @@ describe("the chat store, as the phone uses it", () => {
 
       event({ requestId: "r1", type: "done", responseId: null });
       await vi.advanceTimersByTimeAsync(200);
-      expect(core.calls("chats:adopt")).toEqual([{ from: id, into: "original" }]);
+      expect(core.calls("chats:adopt")).toEqual([{ from: id, into: "original", owner: "copy-a" }]);
       expect(chat(id)).toBeUndefined();
       expect(store.useChats.getState().replacedIds[id]).toBe("original");
       expect(core.calls("chats:delete")).toEqual([]);
@@ -1000,7 +1734,7 @@ describe("the chat store, as the phone uses it", () => {
       adopts(chat(id).turns);
 
       await sync([original("s-delivery"), derived], { [id]: chat(id).turns });
-      expect(core.calls("chats:adopt")).toEqual([{ from: id, into: "original" }]);
+      expect(core.calls("chats:adopt")).toEqual([{ from: id, into: "original", owner: "copy-a" }]);
       expect(chat(id)).toBeUndefined();
     });
 

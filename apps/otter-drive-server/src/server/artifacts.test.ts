@@ -1,5 +1,7 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { waitUntil } from "cloudflare:workers";
+import { Database } from "./test-database";
+import { deleteDraft } from "./artifacts/deletion";
+import type { DatabaseSync } from "node:sqlite";
 import { unzipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -8,15 +10,19 @@ import {
   uploadSessionResponseSchema,
   artifactPreviewResponseSchema,
 } from "@otter/contracts/drive";
+import { createArtifact, listArtifacts } from "./artifacts/documents";
 import {
-  completeUpload,
-  createUpload,
   downloadArtifact,
-  listArtifacts,
   previewArtifact,
   readContent,
+  versionArchive,
+} from "./artifacts/versions";
+import {
+  completeMultipartFile,
+  completeUpload,
+  createUpload,
   uploadFile,
-} from "./artifacts";
+} from "./artifacts/uploads";
 import { serveRawContent, startContentSession } from "./content";
 import type { AuthenticatedActor, Env } from "./types";
 
@@ -29,6 +35,7 @@ const databases: DatabaseSync[] = [];
 afterEach(() => {
   databases.splice(0).forEach((db) => db.close());
   vi.useRealTimers();
+  vi.clearAllMocks();
 });
 
 const actor: AuthenticatedActor = {
@@ -49,53 +56,17 @@ async function hash(text: string) {
 }
 
 async function fixture() {
-  const db = new DatabaseSync(":memory:");
+  const database = new Database();
+  const db = database.sqlite;
   databases.push(db);
-  for (const name of readdirSync(new URL("../../migrations/", import.meta.url))
-    .filter((f) => f.endsWith(".sql"))
-    .sort())
-    db.exec(readFileSync(new URL(`../../migrations/${name}`, import.meta.url), "utf8"));
   db.exec(`INSERT INTO user(id,name,email,emailVerified,createdAt,updatedAt) VALUES('user-1','Test','test@example.com',1,'2026-01-01','2026-01-01');
     INSERT INTO folder(id,name,slug,owner_user_id,kind,created_at,updated_at) VALUES('org-1','Test','test','user-1','personal','2026-01-01','2026-01-01');`);
-  function prepare(sql: string) {
-    let values: Array<string | number | null> = [];
-    const statement = {
-      bind: (...args: Array<string | number | null>) => {
-        values = args;
-        return statement;
-      },
-      first: async () => db.prepare(sql).get(...values) ?? null,
-      all: async () => ({
-        results: db.prepare(sql).all(...values),
-        success: true,
-      }),
-      run: async () => ({
-        success: true,
-        meta: { changes: Number(db.prepare(sql).run(...values).changes) },
-      }),
-    };
-    return statement;
-  }
   const objects = new Map<string, { text: string; contentType: string; sha256: string }>();
   const env = {
     APP_URL: "https://drive.otterware.app",
     CONTENT_URL: "https://usercontent.otterware.app",
     CONTENT_SIGNING_KEY: "test-content-key-at-least-thirty-two-characters",
-    DB: {
-      prepare,
-      batch: async (statements: Array<ReturnType<typeof prepare>>) => {
-        db.exec("BEGIN");
-        try {
-          const results = [];
-          for (const statement of statements) results.push(await statement.run());
-          db.exec("COMMIT");
-          return results;
-        } catch (error) {
-          db.exec("ROLLBACK");
-          throw error;
-        }
-      },
-    },
+    DB: database,
     ARTIFACTS: {
       delete: vi.fn(async (keys: string[]) => {
         keys.forEach((key) => objects.delete(key));
@@ -236,10 +207,274 @@ async function fixture() {
       await (await completeUpload(env, actor, session.id)).json(),
     ).data;
   }
-  return { db, env, objects, create, publish, requestForFile, edited };
+  async function draft() {
+    await createArtifact(
+      new Request(env.APP_URL, {
+        method: "POST",
+        body: JSON.stringify({ title: "Test", slug: "test", entryPath: file.path }),
+      }),
+      env,
+      actor,
+    );
+    const session = uploadSessionResponseSchema.parse(
+      await (
+        await createUpload(
+          new Request(env.APP_URL, {
+            method: "POST",
+            body: JSON.stringify({ label: "Initial", entryPath: file.path, files: [file] }),
+          }),
+          env,
+          actor,
+          "test",
+        )
+      ).json(),
+    ).data;
+    const upload = requestForFile();
+    await uploadFile(upload.request, env, actor, session.id, upload.encodedPath);
+    return session;
+  }
+  return { db, database, env, objects, create, publish, requestForFile, edited, draft };
 }
 
+describe("discarding unpublished versions", () => {
+  it("deletes only the draft's storage, including partially received files", async () => {
+    const { env, db, draft, objects } = await fixture();
+    const before = [...objects.keys()];
+    const session = await draft();
+    expect(objects.size).toBe(before.length + 1);
+    expect((await deleteDraft(env, actor, session.artifactId)).status).toBe(204);
+    await Promise.all(vi.mocked(waitUntil).mock.calls.map(([work]) => work));
+    expect([...objects.keys()]).toEqual(before);
+    expect(
+      db.prepare("SELECT id FROM artifact_upload WHERE id = ?").get(session.id),
+    ).toBeUndefined();
+  });
+
+  it("cleans up the remaining storage if one bucket is unavailable", async () => {
+    const { env, db, draft, objects } = await fixture();
+    const before = [...objects.keys()];
+    const session = await draft();
+    const row = db
+      .prepare("SELECT manifest_json FROM artifact_upload WHERE id = ?")
+      .get(session.id);
+    const files = JSON.parse(String(row?.manifest_json));
+    files.unshift({ ...files[0], storageBackendId: "disconnected", r2Key: "unreachable" });
+    db.prepare("UPDATE artifact_upload SET manifest_json = ? WHERE id = ?").run(
+      JSON.stringify(files),
+      session.id,
+    );
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await deleteDraft(env, actor, session.artifactId);
+      await Promise.all(vi.mocked(waitUntil).mock.calls.map(([work]) => work));
+      expect([...objects.keys()]).toEqual(before);
+      expect(log).toHaveBeenCalledWith(
+        "Draft storage cleanup failed",
+        session.artifactId,
+        expect.objectContaining({ code: "storage_missing" }),
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("keeps a document published between the access check and cleanup", async () => {
+    const { env, db, database, draft, objects } = await fixture();
+    const session = await draft();
+    const batch = database.batch.bind(database);
+    vi.spyOn(database, "batch").mockImplementationOnce(async (statements) => {
+      await completeUpload(env, actor, session.id);
+      return batch(statements);
+    });
+    await expect(deleteDraft(env, actor, session.artifactId)).rejects.toMatchObject({
+      code: "not_a_draft",
+    });
+    expect(
+      db.prepare("SELECT state FROM artifact WHERE id = ?").get(session.artifactId)?.state,
+    ).toBe("published");
+    expect(objects.size).toBe(7);
+    expect(env.ARTIFACTS.delete).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    null,
+    {},
+    { parts: [null] },
+    { parts: [{ partNumber: 1, etag: null }] },
+    { parts: [{ partNumber: 2, etag: "part" }] },
+  ])("refuses malformed receipts without completing storage (%j)", async (body) => {
+    const { db, env, create, requestForFile } = await fixture();
+    const session = await create();
+    const row = db
+      .prepare("SELECT manifest_json FROM artifact_upload WHERE id = ?")
+      .get(session.id);
+    const manifest = JSON.parse(String(row?.manifest_json));
+    manifest[0].multipartUploadId = "multipart";
+    db.prepare("UPDATE artifact_upload SET manifest_json = ? WHERE id = ?").run(
+      JSON.stringify(manifest),
+      session.id,
+    );
+    await expect(
+      completeMultipartFile(
+        new Request(env.APP_URL, { method: "POST", body: JSON.stringify(body) }),
+        env,
+        actor,
+        session.id,
+        requestForFile().encodedPath,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_parts" });
+  });
+});
+
+describe("streaming a version archive", () => {
+  const archive = (env: Env) => versionArchive(env, "roadmap", { id: "version-1", number: 1 });
+
+  it("reads on demand and finishes empty and multi-chunk members in order", async () => {
+    const { env } = await fixture();
+    const chunks = [new Uint8Array(), Uint8Array.of(1, 2), new Uint8Array(), Uint8Array.of(3)];
+    const source = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          const chunk = chunks.shift();
+          if (chunk) controller.enqueue(chunk);
+          else controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const get = vi.mocked(env.ARTIFACTS.get);
+    get
+      .mockResolvedValueOnce({ body: source } as R2ObjectBody)
+      .mockResolvedValueOnce({ body: new Response("").body } as R2ObjectBody);
+    const response = await archive(env);
+    expect(get).not.toHaveBeenCalled();
+    expect(response.headers.get("content-disposition")).toContain("roadmap-v1.zip");
+    const files = unzipSync(new Uint8Array(await response.arrayBuffer()));
+    expect(Object.keys(files)).toEqual([
+      "docs/README.md",
+      "docs/images/chart.svg",
+      "files/report.pdf",
+    ]);
+    expect(files["docs/README.md"]).toEqual(Uint8Array.of(1, 2, 3));
+    expect(files["docs/images/chart.svg"]).toHaveLength(0);
+    expect(new TextDecoder().decode(files["files/report.pdf"])).toBe("Report from version 1");
+    expect(source.locked).toBe(false);
+  });
+
+  it("stops at backpressure and cancels the active reader without opening another file", async () => {
+    const { env } = await fixture();
+    const cancel = vi.fn();
+    const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+      if (pull.mock.calls.length === 1) controller.enqueue(Uint8Array.of(1));
+    });
+    const source = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 });
+    const get = vi.mocked(env.ARTIFACTS.get);
+    get.mockResolvedValueOnce({ body: source } as R2ObjectBody);
+    const reader = (await archive(env)).body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    expect(pull).toHaveBeenCalledTimes(1);
+    await reader.cancel("download stopped");
+    expect(cancel).toHaveBeenCalledExactlyOnceWith("download stopped");
+    expect(source.locked).toBe(false);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("interrupts a pending storage read when the download is cancelled", async () => {
+    const { env } = await fixture();
+    let started!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const cancel = vi.fn();
+    const source = new ReadableStream<Uint8Array>({ pull: started, cancel }, { highWaterMark: 0 });
+    const get = vi.mocked(env.ARTIFACTS.get);
+    get.mockResolvedValueOnce({ body: source } as R2ObjectBody);
+    const reader = (await archive(env)).body!.getReader();
+    const pending = reader.read();
+    await reading;
+    await reader.cancel("disconnect");
+    expect(await pending).toMatchObject({ done: true });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith("disconnect");
+    expect(source.locked).toBe(false);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a file that arrives after the download was cancelled", async () => {
+    const { env } = await fixture();
+    const cancel = vi.fn();
+    const source = new ReadableStream<Uint8Array>({ cancel });
+    const get = vi.mocked(env.ARTIFACTS.get);
+    let deliver!: (object: R2ObjectBody) => void;
+    get.mockReturnValueOnce(
+      new Promise<R2ObjectBody>((resolve) => {
+        deliver = resolve;
+      }),
+    );
+    const reader = (await archive(env)).body!.getReader();
+    const pending = reader.read();
+    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+    await reader.cancel("closed");
+    deliver({ body: source } as R2ObjectBody);
+    expect(await pending).toMatchObject({ done: true });
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledExactlyOnceWith("closed"));
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("propagates a storage error and releases the failed reader", async () => {
+    const { env } = await fixture();
+    const error = new Error("storage interrupted");
+    const source = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(error);
+      },
+    });
+    const get = vi.mocked(env.ARTIFACTS.get);
+    get.mockResolvedValueOnce({ body: source } as R2ObjectBody);
+    await expect((await archive(env)).arrayBuffer()).rejects.toBe(error);
+    expect(source.locked).toBe(false);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("publishing document edits", () => {
+  it("accepts a zero-byte PUT with no request stream only for an empty file", async () => {
+    const { env, create, requestForFile } = await fixture();
+    const path = "docs/README.md";
+    const sha256 = await hash("");
+    const request = () =>
+      new Request(env.APP_URL, {
+        method: "PUT",
+        headers: { "content-length": "0", "x-content-sha256": sha256 },
+      });
+    const { encodedPath } = requestForFile();
+    const nonempty = await create();
+    await expect(uploadFile(request(), env, actor, nonempty.id, encodedPath)).rejects.toMatchObject(
+      { code: "body_required" },
+    );
+    const session = uploadSessionResponseSchema.parse(
+      await (
+        await createUpload(
+          new Request(env.APP_URL, {
+            method: "POST",
+            body: JSON.stringify({
+              label: "Empty",
+              entryPath: path,
+              files: [{ path, contentType: "text/markdown", size: 0, sha256 }],
+            }),
+          }),
+          env,
+          actor,
+          "roadmap",
+        )
+      ).json(),
+    ).data;
+    expect((await uploadFile(request(), env, actor, session.id, encodedPath)).status).toBe(204);
+    const published = completeUploadResponseSchema.parse(
+      await (await completeUpload(env, actor, session.id)).json(),
+    );
+    expect(published.data.version.byteSize).toBe(0);
+  });
+
   it("preserves all companion files from the source version and leaves old versions intact", async () => {
     const { db, env, objects, create, requestForFile, edited } = await fixture();
     const before = [...objects.entries()].map(([key, object]) => [key, { ...object }]);

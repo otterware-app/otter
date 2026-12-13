@@ -4,6 +4,7 @@ import { listen } from "../bridge.ts";
 import { track } from "../usage.ts";
 import { host } from "../host.ts";
 import { agentApi, type ProviderKind, type TalkEvent } from "./api.ts";
+import { ownsEvent, useChats } from "./chat-state.ts";
 import { endSpoken, hearSpoken, setChatSession } from "./chat-store.ts";
 
 /** The microphone, capturing for a call. */
@@ -104,6 +105,8 @@ export async function startCall(
   /** The call ended, after being live this long (ms). */
   ended?: (error: string | null, liveFor: number) => void,
 ): Promise<void> {
+  const { owner } = useChats.getState();
+  if (!owner) return;
   endCall();
   const call: Call = {
     id: crypto.randomUUID(),
@@ -116,7 +119,18 @@ export async function startCall(
   };
   onEnd = ended;
   set({ call });
-  stopListening ??= listen("agent:talkEvent", (event: unknown) => onTalkEvent(event as TalkEvent));
+  const off = listen("agent:talkEvent", (event) => {
+    if (ownsEvent(event)) onTalkEvent(event);
+  });
+  const unsubscribe = useChats.subscribe((state) => {
+    if (state.owner === owner) return;
+    onEnd = undefined;
+    hangUp();
+  });
+  stopListening = () => {
+    off();
+    unsubscribe();
+  };
   stopLeaving = host().onLeave(() => {
     if (!audio.staysActiveInBackground || !get().call?.talkId) endCall();
   });
@@ -150,7 +164,8 @@ export async function startCall(
       onTalkEvent(event);
     }
   } catch (error) {
-    if (talkId) void agentApi.talkEnd(provider, talkId).catch(() => {});
+    if (talkId && useChats.getState().owner === owner)
+      void agentApi.talkEnd(provider, talkId).catch(() => {});
     opened?.stop();
     device?.release();
     if (!isCurrent(call.id)) return;
@@ -170,6 +185,8 @@ export function endCall(): void {
 }
 
 function hangUp(error?: { title: string; body: string }): void {
+  stopListening?.();
+  stopListening = null;
   const call = get().call;
   if (call) endSpoken(call.chatId);
   const liveFor = call?.liveAt ? Date.now() - call.liveAt : 0;

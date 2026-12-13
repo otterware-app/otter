@@ -1,4 +1,5 @@
-import { app, ipcMain, type WebContents } from "electron";
+import { handleBrowser } from "./ipc.ts";
+import { app, type WebContents } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -100,12 +101,12 @@ export function suggestFromHistory(typed: string): Visit[] {
 
 export function setupHistory(): void {
   app.on("before-quit", flushHistory);
-  ipcMain.handle("browser:history", (_event, params: unknown) => {
+  handleBrowser("browser:history", (_event, params: unknown) => {
     const { query } = (params ?? {}) as { query?: unknown };
     return searchHistory(typeof query === "string" ? query : "", 300);
   });
-  ipcMain.handle("browser:suggest", (_event, typed: unknown) =>
+  handleBrowser("browser:suggest", (_event, typed: unknown) =>
     typeof typed === "string" ? suggestFromHistory(typed) : [],
   );
-  ipcMain.handle("browser:clearHistory", () => clearHistory());
+  handleBrowser("browser:clearHistory", () => clearHistory());
 }

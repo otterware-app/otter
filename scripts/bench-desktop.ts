@@ -49,11 +49,14 @@ async function launch(home: string): Promise<{ app: ElectronApplication; page: P
   const t0 = Date.now();
   const app = await electron.launch({
     executablePath: resolveElectronPath() as string,
-    args: [desktopDir as string],
+    args: [desktopDir as string, "--use-mock-keychain"],
     cwd: desktopDir as string,
     env: { ...env, OTTER_HOME: home, OTTER_DEV_DATA: "fake" },
   });
   const page = await app.firstWindow();
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]!.setContentSize(1600, 1000),
+  );
   return { app, page, t0 };
 }
 
@@ -104,9 +107,9 @@ async function growMailbox(userData: string, count: number): Promise<void> {
 
   const { DatabaseSync } = await import("node:sqlite");
   const database = new DatabaseSync(NodePath.join(userData, "mail-cache.db"));
-  const { setPlatform } = await import("../packages/core/src/platform.ts");
+  const { setPlatform } = await import("../packages/core/src/runtime/platform.ts");
   setPlatform({ database: () => database, broadcast: () => {}, log: () => {} } as never);
-  const store = await import("../packages/core/src/services/mail-store.ts");
+  const store = await import("../packages/core/src/mail/storage/mail-store.ts");
   const header = (m: Record<string, any>, name: string) =>
     (m.headers as Array<{ name: string; value: string }>).find((h) => h.name.toLowerCase() === name)
       ?.value ?? "";
@@ -358,8 +361,8 @@ async function measure(home: string, interact: boolean): Promise<Sample> {
     sample.rowsRendered = scroll.rows;
 
     // Search the mailbox.
-    await page.getByRole("button", { name: "Search this mailbox" }).first().click();
-    const box = page.locator("input[type=search], [data-mail-list-pane] input").first();
+    await page.getByRole("button", { name: "Search", exact: true }).first().click();
+    const box = page.getByLabel("Search all mail", { exact: true });
     await box.waitFor();
     sample.search = await timed(
       page,
@@ -399,7 +402,7 @@ async function measure(home: string, interact: boolean): Promise<Sample> {
     // Agents: the chats list, then a chat's transcript.
     sample.openAgents = await timed(
       page,
-      () => page.getByRole("button", { name: "Agent", exact: true }).first().click(),
+      () => page.getByRole("button", { name: "Agents", exact: true }).first().click(),
       () =>
         location.hash.includes("/agents") &&
         document.querySelectorAll("[data-chat-item]").length > 0 &&
@@ -454,7 +457,7 @@ async function measure(home: string, interact: boolean): Promise<Sample> {
  * with this again.
  */
 async function openEverything(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Agent", exact: true }).first().click();
+  await page.getByRole("button", { name: "Agents", exact: true }).first().click();
   await page.locator("[data-chat-item]").first().click();
   await page.locator("[data-message-id]:not([data-message-row])").first().waitFor();
   await page.evaluate((mailbox) => {

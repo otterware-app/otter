@@ -1,5 +1,26 @@
-import { ipc, task } from "../bridge.ts";
+import type {
+  BrowserEvents,
+  BrowserInput,
+  ProviderKind,
+  AgentId,
+  ProvidersState,
+  ApprovalDecision,
+  Skill,
+  ChatSession,
+  ChatSessionMessage,
+  ChatAttachment,
+  BrowserView,
+  AgentSettingsPatch,
+  AgentNoticeKind,
+  AgentChannel,
+} from "@otter/contracts/agent-model";
+export type * from "@otter/contracts/agent-model";
+import type { AgentOperations } from "@otter/contracts/agent-operations";
+import type { Channels } from "@otter/contracts/operations";
+import { ipc as invoke } from "../bridge.ts";
+import { agentClientFor } from "./agent-client.ts";
 import { track } from "../usage.ts";
+import { captureChatOwner } from "./chat-state.ts";
 import type { ChatChange } from "@otter/contracts";
 import type { AgentAccess, AgentTokens, ConnectedAgent } from "@otter/contracts/agent-tokens";
 import type {
@@ -12,211 +33,7 @@ import type {
 
 export type { ChatChange };
 
-/** A kind of agent, its extension's id: hermes, openclaw, claude… */
-export type ProviderKind = string;
-/** One agent you added: what chats, tasks and every agent call name (as `provider`). */
-export type AgentId = string;
-export type ProviderState = "ready" | "warning" | "error" | "disabled";
-export type ProviderOptionChoice = {
-  id: string;
-  label: string;
-  description?: string;
-  isDefault?: boolean;
-};
-export type ProviderModelOption = {
-  id: "reasoningEffort" | "serviceTier";
-  label: string;
-  choices: ProviderOptionChoice[];
-};
-export type ProviderModel = {
-  slug: string;
-  name: string;
-  /** Upstream provider behind an aggregating agent (Hermes: "Anthropic"). */
-  subProvider?: string;
-  isDefault?: boolean;
-  options?: ProviderModelOption[];
-  avatar?: string;
-  emoji?: string;
-};
-export type ProviderSnapshot = {
-  id: AgentId;
-  kind: ProviderKind;
-  /** The name you gave it. */
-  name: string;
-  /** The picture you gave it (a data URL). */
-  avatar: string | null;
-  enabled: boolean;
-  installed: boolean;
-  version: string | null;
-  status: ProviderState;
-  auth: {
-    status: "authenticated" | "unauthenticated" | "unknown";
-    label?: string;
-    email?: string;
-  };
-  /** Epoch ms of the last check; null while the first check runs. */
-  checkedAt: number | null;
-  message?: string;
-  models: ProviderModel[];
-  model: string | null;
-  sessions: boolean;
-  forks: boolean;
-  titles: boolean;
-  liveBrowser: boolean;
-  /** Whether you can talk with it in a chat now. */
-  talk?: boolean;
-  /** Its sessions list only Otter's own unless asked for every one. */
-  otherSessions: boolean;
-  /** The agent's settings, plus what it adds for its settings form (never its secrets). */
-  settings: AgentSettingsView;
-};
-export type AgentSettingsView = {
-  enabled: boolean;
-  model: string;
-  reasoningEffort?: string;
-  serviceTier?: string;
-  runtimeMode?: RuntimeMode;
-} & Record<string, unknown>;
-export type RuntimeMode = "approval-required" | "auto-accept-edits" | "full-access";
-
-export type ApprovalDecision = "once" | "session" | "always" | "deny";
-
-export type ApprovalRequest = {
-  id: string;
-  kind: "command" | "fileChange" | "permission" | "tool";
-  title: string;
-  detail?: string;
-  reason?: string;
-  choices: ApprovalDecision[];
-};
-export type ProvidersState = {
-  providers: ProviderSnapshot[];
-  /** The agent new chats start with; null when none is added. */
-  selected: AgentId | null;
-  /** The kinds this device can add. */
-  kinds: { kind: ProviderKind; name: string }[];
-  /** The account's agents this device can't run (a Mac's Claude): what their chats are named by. */
-  others: { id: AgentId; name: string; kind: ProviderKind }[];
-};
-/** `{ selected?, [agent id]: its settings, name, avatar }`. */
-export type AgentSettingsPatch = { selected?: AgentId } & {
-  [id: string]: Record<string, string | boolean | string[]> | string | undefined;
-};
-
-export type ToolStep = {
-  kind: "command" | "read" | "edit" | "search" | "web" | "skill" | "tool";
-  title: string;
-  detail?: string;
-  source?: string;
-  compaction?: true;
-};
-
-export type ChatQuestion = {
-  id: string;
-  questions: {
-    id: string;
-    header: string;
-    question: string;
-    options: { label: string; description?: string }[];
-    multiSelect: boolean;
-    secret: boolean;
-  }[];
-  /** Epoch ms when it stops waiting. */
-  expiresAt: number;
-};
-
-export type ChatEvent =
-  | { requestId: string; type: "session"; sessionId: string }
-  | { requestId: string; type: "title"; title: string }
-  | { requestId: string; type: "delta"; id?: string; text: string }
-  | { requestId: string; type: "text"; id: string; text: string }
-  | { requestId: string; type: "tool"; id?: string; step: ToolStep }
-  | { requestId: string; type: "toolResult"; id?: string; output: string }
-  | { requestId: string; type: "change"; change: ChatChange }
-  | { requestId: string; type: "approval"; approval: ApprovalRequest }
-  | { requestId: string; type: "approvalResolved"; approvalId: string }
-  | { requestId: string; type: "question"; question: ChatQuestion }
-  | { requestId: string; type: "questionResolved"; questionId: string }
-  /** The run so far from the provider's record: replaces what follows the turn's message. */
-  | { requestId: string; type: "transcript"; messages: ChatSessionMessage[] }
-  | { requestId: string; type: "steerReturned"; text: string }
-  /** Handed off (OpenClaw's yield): the subagents the turn waits on, by label when they have one; null once it works again. */
-  | { requestId: string; type: "waiting"; subagents: (string | null)[] | null }
-  | { requestId: string; type: "done"; responseId: string | null }
-  | { requestId: string; type: "error"; message: string };
-
-export type TalkEvent =
-  | { talkId: string; type: "ready" }
-  | { talkId: string; type: "audio"; audio: string }
-  | { talkId: string; type: "clear" }
-  | { talkId: string; type: "mark"; name: string }
-  | { talkId: string; type: "transcript"; role: "user" | "assistant"; text: string; final: boolean }
-  | { talkId: string; type: "closed"; error?: string };
-
-export type ChatAttachment = {
-  id: string;
-  name: string;
-  mime: string;
-  size: number;
-  path: string;
-  kind: "image" | "file";
-};
-
-export type Skill = { name: string; description: string; category: string | null; path?: string };
-
-export type ChatSession = {
-  id: string;
-  title: string | null;
-  source: string;
-  /** Epoch ms. */
-  lastActive: number;
-  messageCount: number;
-  preview: string | null;
-};
-
-export type ChatSessionMessage = {
-  role: "user" | "assistant" | "tool" | "system";
-  text: string;
-  toolName?: string;
-  toolCalls?: ToolStep[];
-};
-
-export type AgentNotificationsMode = "off" | "needs-you" | "all";
-export type AgentNoticeKind = "approval" | "question" | "message" | "finished";
-
-/** A way in for a gateway to send to Otter (its plugin's token), named for the agent. */
-export type AgentChannel = {
-  id: string;
-  label: string;
-  createdAt: number;
-  lastUsedAt: number | null;
-};
-
-export type BrowserView =
-  | {
-      targetId: string;
-      url: string | null;
-      page?: string;
-      profile?: string;
-      unsupported?: undefined;
-      pending?: undefined;
-    }
-  | {
-      targetId?: undefined;
-      url: null;
-      page?: string;
-      profile?: string;
-      unsupported: string;
-      pending?: undefined;
-    }
-  | {
-      targetId?: undefined;
-      url: null;
-      page?: string;
-      profile?: string;
-      unsupported?: undefined;
-      pending: true;
-    };
+const ipc = agentClientFor<Channels<"agent", AgentOperations>>();
 
 export const agentApi = {
   providers: (): Promise<ProvidersState> => ipc("agent:providers"),
@@ -230,16 +47,18 @@ export const agentApi = {
 
   /** Adds an agent of this kind, to set up on its page. */
   add: async (kind: ProviderKind): Promise<{ id: AgentId; state: ProvidersState }> => {
-    const added = await ipc<{ id: AgentId; state: ProvidersState }>("agent:add", { kind });
+    const added = await ipc("agent:add", { kind });
     track("agent_added", { agent_kind: kind });
     return added;
   },
 
   remove: async (id: AgentId): Promise<ProvidersState> => {
+    const current = captureChatOwner();
     const kind = (await agentApi.providers().catch(() => null))?.providers.find(
       (p) => p.id === id,
     )?.kind;
-    const state = await ipc<ProvidersState>("agent:remove", { provider: id });
+    if (!current()) throw new Error("The Otter account changed.");
+    const state = await ipc("agent:remove", { provider: id });
     if (kind) track("agent_removed", { agent_kind: kind });
     return state;
   },
@@ -369,7 +188,7 @@ export const agentApi = {
     mimeType: string;
     data: string;
     size: number;
-  }> => task("agent:readFile", { provider, sessionId, href }),
+  }> => ipc("agent:readFile", { provider, sessionId, href }),
 
   fork: (
     provider: ProviderKind,
@@ -406,28 +225,13 @@ export const agentApi = {
     request: { width: number; height: number; except?: string },
   ): Promise<BrowserView | null> => ipc("agent:browserView", { provider, sessionId, ...request }),
 
-  browserInput: (
-    provider: ProviderKind,
-    input: {
-      targetId: string;
-      profile?: string;
-      take?: boolean;
-      seq?: number;
-      events?: unknown[];
-    },
-  ): Promise<{ ok: boolean }> => ipc("agent:browserInput", { provider, ...input }),
+  browserInput: (provider: ProviderKind, input: BrowserInput): Promise<{ ok: boolean }> =>
+    ipc("agent:browserInput", { provider, ...input }),
 
   browserEvents: (
     provider: ProviderKind,
     request: { targetId: string; profile?: string; since?: number; run?: string; waitMs: number },
-  ): Promise<{
-    run: string;
-    seq: number;
-    dialog: { dialogType: string; message: string; defaultPrompt: string } | null;
-    /** A field that takes typing has the focus. */
-    field?: boolean;
-    events: ({ type: string; seq: number } & Record<string, unknown>)[];
-  } | null> => ipc("agent:browserEvents", { provider, ...request }),
+  ): Promise<BrowserEvents | null> => ipc("agent:browserEvents", { provider, ...request }),
 
   browserUpload: (
     provider: ProviderKind,
@@ -470,12 +274,12 @@ export const agentApi = {
     runId: string,
   ): Promise<ChatSessionMessage[]> => ipc("agent:scheduledRunTranscript", { provider, id, runId }),
 
-  connectedAgents: (): Promise<AgentTokens<ConnectedAgent>> => ipc("mcp:listAgents"),
+  connectedAgents: (): Promise<AgentTokens<ConnectedAgent>> => invoke("mcp:listAgents"),
   addConnectedAgent: (name: string, access: AgentAccess): Promise<string> =>
-    ipc("mcp:addAgent", { name, access }),
+    invoke("mcp:addAgent", { name, access }),
   setConnectedAgentAccess: (id: string, access: AgentAccess): Promise<void> =>
-    ipc("mcp:setAgentAccess", { id, access }),
-  removeConnectedAgent: (id: string): Promise<void> => ipc("mcp:removeAgent", { id }),
+    invoke("mcp:setAgentAccess", { id, access }),
+  removeConnectedAgent: (id: string): Promise<void> => invoke("mcp:removeAgent", { id }),
 
   channels: (): Promise<{ channels: AgentChannel[]; relayUrl: string }> => ipc("agent:channels"),
   /** Its token is shown only now. */

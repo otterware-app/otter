@@ -8,7 +8,6 @@ import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
 import { useThemeDesign } from "../theme/apply-theme";
 
-/** The list's status colors (agent-sidebar.tsx's `STATUS_LOOK`). */
 const STATUS_DOT: Record<ChatStatus, string> = {
   approval: "bg-warning-foreground",
   input: "bg-question-foreground",
