@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform } from "@otter/core/testing";
+import { drainWrites, setPlatform } from "@otter/core/testing";
 import { utf8Decode, utf8Encode } from "@otter/core/extension-kit";
 import { installFakeAccounting } from "../index.ts";
 
@@ -88,7 +88,7 @@ describe("the made-up Otter Accounting", () => {
 
   it("keeps the lists it saw, and not the searches", async () => {
     await accounting.overview(PERSONAL);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await Effect.runPromise(drainWrites);
     expect(await accounting.saved("overview", PERSONAL)).toMatchObject({
       data: { data: { accounts: expect.any(Array) } },
     });

@@ -1,4 +1,4 @@
-import { setPlatform, type Platform } from "@otter/core/testing";
+import { setPlatform, writesUnderway, type Platform } from "@otter/core/testing";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { amendEntry, exportFile, openProof, proofFromMessage, saved } from "./accounting.ts";
@@ -129,11 +129,13 @@ it("clears saved lists after already accepted writes finish", async () => {
     .mockResolvedValueOnce([{ name: "private.json" }]);
   saveList(user, "workspaces", { data: [] });
   await started;
+  expect(writesUnderway()).toBe(true);
   user = "other";
   const forgetting = forgetLists();
   await Promise.resolve();
   expect(files.list).not.toHaveBeenCalled();
   release();
   await forgetting;
+  expect(writesUnderway()).toBe(false);
   expect(files.remove).toHaveBeenCalledWith("otter-accounting/lists/private.json");
 });
