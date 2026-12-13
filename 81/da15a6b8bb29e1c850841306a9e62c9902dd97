@@ -1,0 +1,19 @@
+scripts/extension-catalog.test.ts
+  s_8080767aee1dca::t_eeb1047e627c74 3,45-49,60-61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "81da15a6b8bb29e1c850841306a9e62c9902dd97",
+  "prompts": {},
+  "sessions": {
+    "s_8080767aee1dca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26f4a-01df-76e1-967d-6cb7e6829f1b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
