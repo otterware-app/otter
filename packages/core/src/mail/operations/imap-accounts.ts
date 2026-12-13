@@ -1,15 +1,25 @@
 import * as Effect from "effect/Effect";
 import { attempt, evaluate, type Operations } from "../../runtime/effects.ts";
 import type { MailOperations } from "@otter/contracts/mail-operations";
-import { IMAP_CAPABILITIES, type ImapSettings, type MailServer } from "@otter/contracts/mail";
+import {
+  IMAP_CAPABILITIES,
+  imapMailboxKey,
+  type ImapSettings,
+  type MailServer,
+} from "@otter/contracts/mail";
 import { broadcast } from "../../runtime/events.ts";
 import { MailProtocolError, connectImap, connectSmtp } from "../protocols/index.ts";
 import { capabilitiesOf } from "../providers/index.ts";
 import * as accountStore from "../accounts/account-store.ts";
 import { appPasswordUrl, discoverImap, mxHosts, servesImap } from "../accounts/imap-discovery.ts";
-import { setImapPassword } from "../accounts/imap-passwords.ts";
+import { retireImapSession, saveImapLogin, setImapPassword } from "../accounts/imap-passwords.ts";
 import { accountAdded, recordOf } from "../../identity/linked-accounts.ts";
 import * as mailSync from "../sync/mail-sync.ts";
+import { resetImapConnection } from "../providers/imap/index.ts";
+import { forgetLiveCursors } from "../sync/live-paging.ts";
+import { markMailboxSchedulesForReview } from "../sync/mail-schedule.ts";
+import { removeAccountData } from "../storage/mail-store.ts";
+import { pruneAttachmentCache } from "../storage/attachment-cache.ts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
 const VERIFY_TIMEOUT_MS = 20_000;
@@ -43,17 +53,20 @@ export async function verifyLogin(
   settings: ImapSettings,
   password: string,
   email?: string,
+  assertActive?: () => void,
 ): Promise<void> {
   const auth = { user: settings.username, pass: password };
   try {
     const imap = await connectImap({ ...settings.imap, auth, timeoutMs: VERIFY_TIMEOUT_MS });
     await imap.logout();
   } catch (err) {
+    assertActive?.();
     const message = describe(err, settings.imap, settings);
     throw new Error(email ? await certificateHint(message, settings.imap.host, email) : message, {
       cause: err,
     });
   }
+  assertActive?.();
   try {
     const smtp = await connectSmtp({ ...settings.smtp, auth, timeoutMs: VERIFY_TIMEOUT_MS });
     await smtp.quit();
@@ -92,6 +105,65 @@ const withCapabilities = (account: MailAccount) => ({
   capabilities: capabilitiesOf(account) ?? IMAP_CAPABILITIES,
 });
 
+function imapLogin(id: string) {
+  const initiator = accountStore.captureMailbox();
+  let owner = accountStore.captureMailbox(id);
+  const assertActive = () => {
+    initiator.assertActive();
+    owner.assertActive();
+  };
+
+  function retire() {
+    assertActive();
+    const closing = retireImapSession(id, () => mailSync.forgetAccount(id));
+    owner = accountStore.captureMailbox(id);
+    return closing;
+  }
+
+  async function detach(previous: ImapSettings) {
+    const closing = retire();
+    try {
+      forgetLiveCursors(id);
+      markMailboxSchedulesForReview(id, previous);
+    } finally {
+      await Promise.all([closing, resetImapConnection(id)]);
+    }
+    assertActive();
+    removeAccountData(id, { keepDeliveries: true });
+  }
+
+  async function finish() {
+    // Also detach work that arrived while the device files were changing.
+    if (!owner.current()) return;
+    await retire();
+    if (!owner.current()) return;
+    broadcast("gmail:schedule-changed");
+    broadcast("gmail:mail-changed");
+    await pruneAttachmentCache();
+  }
+
+  function save(account: MailAccount, password: string, previous: ImapSettings | undefined) {
+    return accountStore.commitAuthorization(id, assertActive, async () => {
+      const write = () => saveImapLogin(account, password, previous, assertActive);
+      if (!previous || !account.imap || imapMailboxKey(previous) === imapMailboxKey(account.imap))
+        return write();
+      if (accountStore.imapSettingsOf(id) !== previous)
+        throw new Error("The mailbox settings changed.");
+
+      // Provider UIDs, drafts and attachment ids can all collide on the other server.
+      return accountStore.reconfigureMailbox(id, async () => {
+        try {
+          await detach(previous);
+          return await write();
+        } finally {
+          await finish();
+        }
+      });
+    });
+  }
+  return { save, assertActive };
+}
+
 export const addImapAccount = Effect.fn("Mail.addImap")(function* (params: unknown) {
   const p = (params ?? {}) as Record<string, unknown>;
   const email = yield* evaluate(() => text(p.email, "Email"));
@@ -101,12 +173,15 @@ export const addImapAccount = Effect.fn("Mail.addImap")(function* (params: unkno
   if (!password) return yield* Effect.fail(new Error("Password is required."));
   const imap = yield* evaluate(() => settings(p.imap));
   const id = email.toLowerCase();
+  yield* evaluate(() => accountStore.assertMailboxActive(id));
+  const owner = imapLogin(id);
   const existing = yield* attempt(() => accountStore.getAccount(id));
+  yield* evaluate(owner.assertActive);
   if (existing && existing.provider !== "imap")
     return yield* Effect.fail(new Error(`${email} is already added.`));
 
-  yield* attempt(() => verifyLogin(imap, password, email));
-  yield* attempt(() => setImapPassword(id, password));
+  yield* attempt(() => verifyLogin(imap, password, email, owner.assertActive));
+  yield* evaluate(owner.assertActive);
   const name = typeof p.name === "string" && p.name.trim() ? p.name.trim() : email;
   const kept = recordOf(email);
   const account: MailAccount = {
@@ -120,11 +195,13 @@ export const addImapAccount = Effect.fn("Mail.addImap")(function* (params: unkno
     sendAs: existing?.sendAs ?? kept?.sendAs,
     aliasMailboxes: existing?.aliasMailboxes ?? kept?.aliasMailboxes,
   };
-  yield* attempt(() => accountStore.addAccount(account));
-  yield* accountAdded(account);
+  const saved = yield* attempt(() => owner.save(account, password, existing?.imap));
+  yield* evaluate(owner.assertActive);
+  yield* accountAdded(saved);
+  yield* evaluate(owner.assertActive);
   mailSync.syncAccount(id, { force: true });
   broadcast("gmail:accounts-changed");
-  return withCapabilities(account);
+  return withCapabilities(saved);
 });
 
 export const signInImap = Effect.fn("Mail.signInImap")(function* (params: unknown) {
@@ -132,13 +209,25 @@ export const signInImap = Effect.fn("Mail.signInImap")(function* (params: unknow
   const accountId = yield* evaluate(() => text(p.accountId, "accountId"));
   const password = typeof p.password === "string" ? p.password : "";
   if (!password) return yield* Effect.fail(new Error("Password is required."));
+  yield* evaluate(() => accountStore.assertMailboxActive(accountId));
+  const owner = accountStore.captureMailbox(accountId);
   const account = yield* attempt(() => accountStore.getAccount(accountId));
+  yield* evaluate(owner.assertActive);
   if (!account?.imap || account.provider !== "imap") {
     return yield* Effect.fail(new Error(`${accountId} isn't an IMAP mailbox.`));
   }
-  yield* attempt(() => verifyLogin(account.imap!, password, account.email));
-  yield* attempt(() => setImapPassword(account.id, password));
+  const imap = account.imap;
+  const assertActive = () => {
+    owner.assertActive();
+    if (accountStore.imapSettingsOf(accountId) !== imap)
+      throw new Error("The mailbox settings changed.");
+  };
+  yield* attempt(() => verifyLogin(imap, password, account.email, assertActive));
+  yield* evaluate(assertActive);
+  yield* attempt(() => setImapPassword(account.id, password, assertActive));
+  yield* evaluate(assertActive);
   yield* accountAdded(account);
+  yield* evaluate(assertActive);
   mailSync.syncAccount(account.id, { force: true });
   broadcast("gmail:accounts-changed");
 });

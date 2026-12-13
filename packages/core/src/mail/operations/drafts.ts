@@ -162,7 +162,16 @@ export const drafts = {
       // By id, or by composer session (its first save's reply may never have
       // reached the renderer). Waits for that session's queued saves first.
       const session = draftSession(accountId, asString(p?.sessionKey), asString(p?.draftId));
-      yield* session.run(Effect.uninterruptible(deleteComposerDraft(session)));
-      return { ok: true as const };
+      const expected = asString(p?.expectRevision);
+      const remove = Effect.gen(function* () {
+        if (expected && session.draftId) {
+          const provider = yield* evaluate(() => providerFor(accountId));
+          const { revision } = yield* versionOf(provider, accountId, session.draftId);
+          yield* evaluate(session.owner.assertActive);
+          if (revision !== expected) return { ok: false };
+        }
+        return { ok: yield* deleteComposerDraft(session, expected) };
+      });
+      return yield* session.run(Effect.uninterruptible(remove));
     }),
 } satisfies Partial<Operations<MailOperations>>;

@@ -84,7 +84,16 @@ function targets(action: UndoAction): string[] {
 function retire(action: UndoAction): void {
   const touched = new Set(targets(action));
   if (touched.size === 0) return;
-  const stale = (a: UndoAction) => targets(a).some((t) => touched.has(t));
+  retireWhere((a) => targets(a).some((t) => touched.has(t)));
+}
+
+export function forgetMailboxActions(changed: ReadonlySet<string>) {
+  const stale = (a: UndoAction) => "params" in a && changed.has(a.params.accountId);
+  if (group) group.entries = group.entries.filter(({ action }) => !stale(action));
+  retireWhere(stale);
+}
+
+function retireWhere(stale: (action: UndoAction) => boolean) {
   for (const list of [history, redos]) {
     for (let i = list.length - 1; i >= 0; i--) {
       const entry = list[i];
@@ -102,7 +111,8 @@ function push(action: UndoAction): void {
 
 /** The action an undo took back, to run again; null for what can't be redone
     (a send held back reopened its draft). */
-function inverse(action: UndoAction): UndoAction | null {
+function inverse(action: UndoAction, current?: (id: string) => boolean): UndoAction | null {
+  if ("params" in action && current && !current(action.params.accountId)) return null;
   switch (action.kind) {
     case "modifyThread":
     case "modifyMessage": {
@@ -123,7 +133,9 @@ function inverse(action: UndoAction): UndoAction | null {
     case "callback":
       return null;
     case "batch": {
-      const actions = action.actions.map(inverse).filter((a) => a !== null);
+      const actions = action.actions
+        .map((entry) => inverse(entry, current))
+        .filter((a) => a !== null);
       return actions.length > 0 ? { kind: "batch", actions } : null;
     }
   }
@@ -203,8 +215,8 @@ export function takeUndo(action?: UndoAction): UndoAction | null {
   return history.splice(i, 1)[0];
 }
 
-export function registerRedo(undone: UndoAction): void {
-  const action = inverse(undone);
+export function registerRedo(undone: UndoAction, current?: (id: string) => boolean): void {
+  const action = inverse(undone, current);
   if (!action) return;
   redos.push(action);
   if (redos.length > HISTORY_LIMIT) redos.shift();

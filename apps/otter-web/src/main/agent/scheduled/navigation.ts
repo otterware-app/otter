@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import type { ScheduledTask } from "@otter/contracts/scheduled";
-import { isOverlayOpen, isTypingTarget } from "../../mail/keyboard";
+import { isOverlayOpen, isTypingTarget } from "../../keybindings/targets";
 import { useLatest } from "@otter/client/use-latest";
 import { keyOf } from "@otter/client/agents/agent-scheduled";
 

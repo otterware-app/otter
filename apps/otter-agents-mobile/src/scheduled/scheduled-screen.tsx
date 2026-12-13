@@ -24,7 +24,7 @@ import { Icon } from "@otter/ui-native/components/icon";
 import { Spinner } from "@otter/ui-native/components/spinner";
 import { Text } from "@otter/ui-native/components/text";
 import { useTheme } from "@otter/ui-native/theme";
-import { Stack, router } from "expo-router";
+import { Stack, router, useIsFocused } from "expo-router";
 import { useState, type ReactNode } from "react";
 import { RefreshControl, ScrollView, View } from "react-native";
 
@@ -37,7 +37,8 @@ const CONTENT_PADDING_TOP = 4;
 
 /** What the agents do on their own, on a schedule (ScheduledScreen.swift): what needs you, what's coming up, what's paused. */
 export function ScheduledScreen() {
-  const query = useScheduledTasks(true);
+  const focused = useIsFocused();
+  const query = useScheduledTasks(focused ? "live" : "paused");
   const agents = query.data ?? [];
   const tasks = agents.flatMap((a) => a.tasks);
   const [filter, setFilter] = useState<TaskFilter>(NO_FILTER);
@@ -261,9 +262,14 @@ function AgentProblem({ agent, onRetry }: { agent: AgentScheduledTasks; onRetry?
         size={15}
         color={agent.error ? "warningForeground" : "mutedForeground"}
       />
-      <Text size="sm" style={{ flex: 1 }}>
-        {agentName(agent.provider)}: {agent.error ?? agent.readOnly}
-      </Text>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text size="sm" weight="medium">
+          {agentName(agent.provider)}
+        </Text>
+        <Text size="sm" color="mutedForeground">
+          {agent.error ?? agent.readOnly}
+        </Text>
+      </View>
       {onRetry ? <Button title="Retry" variant="ghost" size="sm" onPress={onRetry} /> : null}
     </View>
   );

@@ -68,6 +68,34 @@ test("each app ships when what it is built from changed", () => {
   }
 });
 
+test("phone releases follow the extension packages each phone bundles", () => {
+  for (const file of [
+    "extensions/otter-drive/core/upload.ts",
+    "extensions/otter-drive/shared/hooks.ts",
+    "extensions/otter-drive/manifest.ts",
+    "extensions/otter-drive/package.json",
+    "extensions/claude/manifest.ts",
+    "extensions/codex/package.json",
+    "extensions/openclaw/mobile/index.ts",
+    "extensions/hermes/shared/api.ts",
+    "extensions/varys/core/index.ts",
+  ]) {
+    assert.equal(ships("agents", [file]), true, file);
+    assert.equal(ships("iphone", [file]), false, file);
+  }
+  assert.equal(ships("iphone", ["extensions/translation/shared/operations.ts"]), true);
+  assert.equal(ships("agents", ["extensions/translation/core/index.ts"]), false);
+  for (const file of [
+    "extensions/otter-drive/ui/index.tsx",
+    "extensions/claude/desktop/index.ts",
+    "extensions/openclaw/gateway/index.js",
+    "extensions/otter-accounting/core/index.ts",
+  ]) {
+    assert.equal(ships("agents", [file]), false, file);
+    assert.equal(ships("desktop", [file]), true, file);
+  }
+});
+
 test("what no app is built from ships nothing", () => {
   for (const file of [
     "README.md",

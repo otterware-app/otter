@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { attempt } from "../runtime/effects.ts";
+import { backendCache } from "../runtime/cache.ts";
+import { AccountChanged, captureAccount } from "../runtime/account-copy.ts";
 import { ACCOUNT_SERVICES, type ImapSettings, type ResourceKind } from "@otter/contracts";
 import { mailboxKey, type MailboxFields, type MailboxRecord } from "@otter/contracts/agent-sync";
 import type { ListAccountsResponse, PutAccountRequest } from "@otter/contracts/relay";
@@ -149,26 +151,53 @@ const link = Effect.fn("Identity.linkMailbox")(function* (account: MailAccount) 
   yield* attempt(() => relayRequest("PUT", accountRoute(account.email), body));
 });
 
-export const accountAdded = Effect.fn("Identity.mailboxAdded")(function* (account: MailAccount) {
-  const owner = getOtterUser();
+// Background fibers can start after a sign-out or a new login. Capture at the call site.
+function mailboxOwner() {
+  const user = getOtterUser();
+  const active = captureAccount();
+  const current = () => !!user && user === getOtterUser() && active();
+  return {
+    current,
+    assertActive() {
+      if (!current()) throw new AccountChanged();
+    },
+  };
+}
+
+export function accountAdded(account: MailAccount) {
+  return addMailbox(account, mailboxOwner());
+}
+
+const addMailbox = Effect.fn("Identity.mailboxAdded")(function* (
+  account: MailAccount,
+  owner: ReturnType<typeof mailboxOwner>,
+) {
+  if (!owner.current()) return;
   const email = key(account.email);
   yield* attempt(() =>
     mutate([{ op: "mailbox.add", mailbox: { ...shared(account), email, addedAt: Date.now() } }]),
   );
-  if (!owner || getOtterUser() !== owner) return;
+  if (!owner.current()) return;
   const result = yield* Effect.result(link(account));
-  if (getOtterUser() !== owner) return;
+  if (!owner.current()) return;
   if (result._tag === "Failure")
     logger.failure("linked-accounts", "Couldn't link mailbox", result.failure);
   else writeLinked([...linkedAccountIds(), account.email]);
 });
 
-export const accountRemoved = Effect.fn("Identity.mailboxRemoved")(function* (email: string) {
-  const owner = getOtterUser();
+export function accountRemoved(email: string) {
+  return removeMailbox(email, mailboxOwner());
+}
+
+const removeMailbox = Effect.fn("Identity.mailboxRemoved")(function* (
+  email: string,
+  owner: ReturnType<typeof mailboxOwner>,
+) {
+  if (!owner.current()) return;
   yield* attempt(() => mutate([{ op: "mailbox.remove", email: key(email) }]));
-  if (!owner || getOtterUser() !== owner) return;
+  if (!owner.current()) return;
   const result = yield* Effect.result(attempt(() => relayRequest("DELETE", accountRoute(email))));
-  if (getOtterUser() !== owner) return;
+  if (!owner.current()) return;
   if (result._tag === "Failure") {
     logger.failure("linked-accounts", "Couldn't unlink mailbox", result.failure);
     return;
@@ -224,39 +253,43 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
   if (getOtterUser() === owner) writeLinked(linked);
 });
 
-const following = Semaphore.makeUnsafe(1);
+const following = backendCache(() => Semaphore.makeUnsafe(1));
 
 /**
  * Makes this device's mailboxes the account's: adds those added elsewhere (signed out here),
  * removes those removed, takes their changes, and gives the account those only this device has.
  */
-export function followMailboxes(removeLocal: (accountId: string) => Promise<void>) {
+export function followMailboxes(
+  removeLocal: (accountId: string, assertActive: () => void) => Promise<void>,
+) {
+  const owner = mailboxOwner();
   return Semaphore.withPermit(
-    following,
+    following(),
     Effect.gen(function* () {
-      const owner = getOtterUser();
-      if (!owner || !runs("mail")) return;
+      if (!owner.current() || !runs("mail")) return;
       const accounts = yield* attempt(accountStore.listAccounts);
-      if (getOtterUser() !== owner) return;
+      if (!owner.current()) return;
       const here = new Set(accounts.map((account) => key(account.email)));
       let changed = false;
       const records = entries<MailboxRecord>("mailbox/")
         .map(({ value }) => value)
         .sort((a, b) => a.addedAt - b.addedAt);
       for (const record of records) {
-        if (getOtterUser() !== owner) return;
+        if (!owner.current()) return;
         if (here.has(key(record.email)) || (record.provider === "imap" && !record.imap)) continue;
-        yield* attempt(() => accountStore.addAccount(accountFromRecord(record)));
+        yield* attempt(() =>
+          accountStore.addAccount(accountFromRecord(record), owner.assertActive),
+        );
         changed = true;
       }
       const missing: MailAccount[] = [];
       const granted: MailAccount[] = [];
       for (const account of accounts) {
-        if (getOtterUser() !== owner) return;
+        if (!owner.current()) return;
         const record = recordOf(account.email);
         const signedIn = isSignedIn(account);
         if (record === null) {
-          yield* attempt(() => removeLocal(account.id));
+          yield* attempt(() => removeLocal(account.id, owner.assertActive));
           changed = true;
           continue;
         }
@@ -277,17 +310,22 @@ export function followMailboxes(removeLocal: (accountId: string) => Promise<void
         }
         if (
           yield* attempt(() =>
-            accountStore.editAccount(account.id, (a) => followed(a, record, signedIn)),
+            accountStore.editAccount(
+              account.id,
+              (a) => followed(a, record, signedIn),
+              owner.assertActive,
+            ),
           )
         )
           changed = true;
       }
+      if (!owner.current()) return;
       if (changed) broadcast("gmail:accounts-changed");
       for (const account of missing) {
-        if (getOtterUser() !== owner) return;
+        if (!owner.current()) return;
         yield* accountAdded(account);
       }
-      if (getOtterUser() !== owner) return;
+      if (!owner.current()) return;
       // Only while the account still has no grant for it: a sign-in elsewhere since knows better.
       yield* attempt(() =>
         mutate(

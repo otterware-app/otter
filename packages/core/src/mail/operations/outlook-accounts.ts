@@ -1,6 +1,6 @@
 import { background } from "../../runtime/background.ts";
 import * as Effect from "effect/Effect";
-import { attempt, RequestOrigin, type Operations } from "../../runtime/effects.ts";
+import { attempt, evaluate, RequestOrigin, type Operations } from "../../runtime/effects.ts";
 import type { MailOperations } from "@otter/contracts/mail-operations";
 import { OUTLOOK_CAPABILITIES } from "@otter/contracts";
 import { SignInCancelledError } from "../../identity/google.ts";
@@ -16,49 +16,64 @@ import type { MailAccount } from "@otter/contracts/mail-model";
 const addOutlookAccount = Effect.fn("Mail.addOutlook")(function* (
   params?: Parameters<MailOperations["addOutlookAccount"]>[0],
 ) {
+  const email = typeof params?.email === "string" ? params.email : undefined;
+  const check = accountStore.captureAuthorization(email);
   const auth = platform().microsoft;
   if (!auth || !(yield* attempt(() => auth.available())))
     return yield* Effect.fail(new Error("This app can't sign in to Outlook."));
-  const email = typeof params?.email === "string" ? params.email : undefined;
+  yield* evaluate(() => check());
   const services = yield* attempt(() => accountStore.servicesToAsk(email, params?.services));
+  yield* evaluate(() => check());
   const origin = yield* RequestOrigin;
   const result = yield* Effect.result(attempt(() => auth.addAccount(email, services, origin)));
   if (result._tag === "Failure") {
     if (result.failure instanceof SignInCancelledError) return null;
     return yield* Effect.fail(result.failure);
   }
-  return yield* saveOutlookAccount(result.success, services);
+  const assertActive = () => check(result.success.email);
+  yield* evaluate(assertActive);
+  return yield* saveOutlookAccount(result.success, services, assertActive);
 });
 
 export const saveOutlookAccount = Effect.fn("Mail.saveOutlook")(function* (
   signIn: MicrosoftSignIn,
   services?: MailAccount["services"],
+  assertActive = accountStore.captureMailbox(signIn.email).assertActive,
 ) {
-  const auth = platform().microsoft!;
-  const existing = yield* attempt(() => accountStore.getAccount(signIn.email));
-  if (existing && existing.provider !== "outlook") {
-    yield* attempt(() => auth.removeTokens(signIn.email));
-    return yield* Effect.fail(new Error(`${signIn.email} is already added.`));
-  }
-  const account: MailAccount = {
-    ...existing,
-    id: signIn.email,
-    email: signIn.email,
-    name: existing?.name && existing.name !== existing.email ? existing.name : signIn.name,
-    provider: "outlook",
-    signature: existing?.signature ?? recordOf(signIn.email)?.signature,
-  };
-  yield* attempt(() => accountStore.addAccount(account));
   const saved = yield* attempt(() =>
-    accountStore.setGrantedServices(account.id, services, signIn.granted),
+    accountStore.commitAuthorization(signIn.email, assertActive, async () => {
+      const auth = platform().microsoft!;
+      const existing = await accountStore.getAccount(signIn.email);
+      assertActive();
+      if (existing && existing.provider !== "outlook") {
+        await auth.removeTokens(signIn.email);
+        throw new Error(`${signIn.email} is already added.`);
+      }
+      const account = accountStore.grantedAccount(
+        {
+          ...existing,
+          id: signIn.email,
+          email: signIn.email,
+          name: existing?.name && existing.name !== existing.email ? existing.name : signIn.name,
+          provider: "outlook",
+          signature: existing?.signature ?? recordOf(signIn.email)?.signature,
+        },
+        services,
+        signIn.granted,
+      );
+      await accountStore.addAccount(account, assertActive);
+      return account;
+    }),
   );
-  forgetRefusals(account.id);
-  mailSync.syncAccount(account.id, { force: true });
+  yield* evaluate(assertActive);
+  forgetRefusals(saved.id);
+  mailSync.syncAccount(saved.id, { force: true });
   yield* background("Identity.addMailbox", accountAdded(saved));
   yield* background(
     "Mail.profiles",
-    attempt(() => refreshProfiles()),
+    attempt(() => refreshProfiles(assertActive)),
   );
+  yield* evaluate(assertActive);
   broadcast("gmail:accounts-changed");
   return { ...saved, capabilities: OUTLOOK_CAPABILITIES };
 });

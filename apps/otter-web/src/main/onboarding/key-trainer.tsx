@@ -4,7 +4,7 @@ import { CheckIcon, StarIcon } from "lucide-react";
 import type { KeybindingCommand } from "../keybindings/commands";
 import { isModifierOnly, matchesStroke } from "../keybindings/keys";
 import { getKeybindings } from "../keybindings/store";
-import { isTypingTarget } from "../mail/keyboard";
+import { isTypingTarget } from "../keybindings/targets";
 import { ShortcutKeys } from "./keycap";
 import { cn } from "@otter/ui/lib/utils";
 

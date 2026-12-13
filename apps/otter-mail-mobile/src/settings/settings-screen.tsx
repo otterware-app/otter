@@ -15,8 +15,7 @@ import { Stack, useRouter } from "expo-router";
 import { View } from "react-native";
 
 import otterMark from "../account/otter-mark.png";
-import { usageAvailable } from "../core.ts";
-import { errorReportsAvailable } from "../error-reports.ts";
+import { errorReportsAvailable, usageAvailable } from "../core.ts";
 import { MailboxAvatar } from "../frame/mail-places.tsx";
 import { mailFailure } from "../mail/mail-actions.tsx";
 import { useMailboxes } from "../mail/mailboxes.ts";

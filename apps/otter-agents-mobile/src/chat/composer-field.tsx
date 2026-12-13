@@ -123,7 +123,7 @@ export function ComposerField({
           }}
           placeholder="Message"
           placeholderTextColor={theme.colors.mutedForeground}
-          accessibilityLabel="Message"
+          accessibilityLabel={empty ? undefined : "Message"}
           multiline
           selectionColor={theme.colors.ring}
           style={[

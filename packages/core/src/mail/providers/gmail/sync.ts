@@ -1,25 +1,18 @@
-import { backendCache } from "../../../runtime/cache.ts";
-// Replay history from the backfill seed after it finishes so newer changes overwrite older backfill copies.
-
+import type { MessageSummary } from "@otter/contracts/mail-model";
 import { logger } from "../../../runtime/logger.ts";
 import { platform } from "../../../runtime/platform.ts";
 import { yieldThread } from "../../../runtime/pool.ts";
+import { mailboxSession, mailboxState } from "../../session.ts";
 import * as store from "../../storage/mail-store.ts";
-import type { MessageSummary } from "@otter/contracts/mail-model";
 import { SyncCancelled, type SyncContext } from "../provider.ts";
-import {
-  describeError,
-  fetchMessagesForIds,
-  fetchMetadataForIds,
-  getProfile,
-  isHistoryExpiredError,
-  listDraftIds,
-  listHistory,
-  listLabelNames,
-  listLabels,
-  listMessageIdsPage,
-} from "./api.ts";
+import { listDraftIds } from "./drafts.ts";
+import { describeError, GmailApiError } from "./errors.ts";
+import { getProfile, isHistoryExpiredError, listHistory } from "./history.ts";
 import { fillOverImap } from "./imap-fill.ts";
+import { listLabelNames, listLabels } from "./labels.ts";
+import { listAllIds, listMessageIdsPage } from "./listing.ts";
+import { fetchMessagesForIds, fetchMetadataForIds } from "./messages.ts";
+import { gmailPages } from "./request.ts";
 
 // Kept in kv, so a backfill survives quitting and picks up where it stopped.
 const seedKey = (accountId: string) => `fullSyncSeed:${accountId}`;
@@ -27,6 +20,7 @@ const cursorKey = (accountId: string) => `fullSyncCursor:${accountId}`;
 const refreshKey = (accountId: string) => `fullSyncRefresh:${accountId}`;
 const replayKey = (accountId: string) => `replayFrom:${accountId}`;
 const spamTrashKey = (accountId: string) => `spamTrashBackfilled:${accountId}`;
+const lastRefresh = mailboxState(() => ({ labelsAt: 0, labelsDirty: true, draftsAt: 0 }));
 
 export async function syncGmail(accountId: string, ctx: SyncContext): Promise<void> {
   ctx.update({ phase: "incremental" });
@@ -40,9 +34,10 @@ export async function syncGmail(accountId: string, ctx: SyncContext): Promise<vo
   }
 
   const delta = await incrementalSync(accountId, historyId, ctx);
+  ctx.assertActive();
   if (await refreshLabels(accountId, delta.changed, ctx)) ctx.bumpRevision();
   await ctx.newMail(delta.added);
-
+  ctx.assertActive();
   await learnDraftIds(accountId, delta.changed, ctx);
 }
 
@@ -59,6 +54,7 @@ export async function backfillGmail(accountId: string, ctx: SyncContext): Promis
   if (!store.getSyncState(accountId).historyId) return;
   if (store.getKv(refreshKey(accountId)) === "1") await refreshMailbox(accountId, ctx);
   else if (!store.getSyncState(accountId).fullSyncDone) await fillMailbox(accountId, ctx);
+  ctx.assertActive();
   if (store.getKv(spamTrashKey(accountId)) !== "1") await backfillSpamTrash(accountId, ctx);
 }
 
@@ -129,30 +125,21 @@ async function fetchAndStore(
     : write(await fetchMetadataForIds(accountId, ids), store.upsertMessages);
 }
 
-export function forgetGmailSync(accountId: string): void {
-  labelRefresh().delete(accountId);
-  draftCheckAt().delete(accountId);
-}
-
 const LABEL_DETAIL_MIN_GAP_MS = 60_000;
 const LABEL_DETAIL_MAX_AGE_MS = 10 * 60_000;
-const labelRefresh = backendCache(() => new Map<string, { refreshedAt: number; dirty: boolean }>());
 
 async function refreshLabels(
   accountId: string,
   mailChanged: boolean,
   ctx: SyncContext,
 ): Promise<boolean> {
-  let state = labelRefresh().get(accountId);
-  if (!state) {
-    state = { refreshedAt: 0, dirty: true };
-    labelRefresh().set(accountId, state);
-  }
-  if (mailChanged) state.dirty = true;
-  const age = Date.now() - state.refreshedAt;
-  let due = age > LABEL_DETAIL_MAX_AGE_MS || (state.dirty && age > LABEL_DETAIL_MIN_GAP_MS);
+  const state = lastRefresh(mailboxSession(accountId));
+  if (mailChanged) state.labelsDirty = true;
+  const age = Date.now() - state.labelsAt;
+  let due = age > LABEL_DETAIL_MAX_AGE_MS || (state.labelsDirty && age > LABEL_DETAIL_MIN_GAP_MS);
   if (!due) {
     const names = await listLabelNames(accountId);
+    ctx.assertActive();
     const cached = new Map(store.getLabels(accountId).map((l) => [l.id, l.name]));
     due = names.length !== cached.size || names.some((l) => cached.get(l.id) !== l.name);
   }
@@ -160,8 +147,8 @@ async function refreshLabels(
   const labels = await listLabels(accountId);
   ctx.assertActive();
   store.upsertLabels(accountId, labels);
-  state.refreshedAt = Date.now();
-  state.dirty = false;
+  state.labelsAt = Date.now();
+  state.labelsDirty = false;
   return true;
 }
 
@@ -181,6 +168,7 @@ async function fillMailbox(accountId: string, ctx: SyncContext): Promise<void> {
   if (platform().kind === "desktop") {
     try {
       await fillOverImap(accountId, ctx);
+      ctx.assertActive();
       await fillCategories(accountId, ctx);
       ctx.assertActive();
       finishBackfill(accountId);
@@ -188,6 +176,7 @@ async function fillMailbox(accountId: string, ctx: SyncContext): Promise<void> {
       return;
     } catch (err) {
       if (err instanceof SyncCancelled) throw err;
+      ctx.assertActive();
       logger.info("mail-sync", `filling ${accountId} through the API: ${describeError(err)}`);
     }
   }
@@ -195,20 +184,21 @@ async function fillMailbox(accountId: string, ctx: SyncContext): Promise<void> {
   let total: number | null = null;
   try {
     total = (await getProfile(accountId)).messagesTotal || null;
-  } catch {
-    // keep going without a total
+  } catch (error) {
+    if (error instanceof SyncCancelled) throw error;
   }
-
-  let pageToken = store.getKv(cursorKey(accountId)) || undefined;
+  ctx.assertActive();
+  const resume = store.getKv(cursorKey(accountId)) || undefined;
   let synced = store.countAllMessages(accountId);
   ctx.update({ phase: "full", synced, total });
-  if (pageToken) logger.info("mail-sync", `full sync resuming for ${accountId} at ${synced}`);
+  if (resume) logger.info("mail-sync", `full sync resuming for ${accountId} at ${synced}`);
 
   const inbox = await listMessageIdsPage(accountId, {
     labelIds: ["INBOX"],
     maxResults: 500,
     spamTrash: false,
   });
+  ctx.assertActive();
   const inboxFresh = store.filterUnknownIds(accountId, inbox.ids);
   for (let i = 0; i < inboxFresh.length; i += META_CHUNK) {
     synced += (await fetchAndStore(accountId, inboxFresh.slice(i, i + META_CHUNK), ctx, "uncached"))
@@ -217,20 +207,28 @@ async function fillMailbox(accountId: string, ctx: SyncContext): Promise<void> {
     ctx.bumpRevision();
   }
 
-  for (;;) {
-    let page: Awaited<ReturnType<typeof listMessageIdsPage>>;
-    try {
-      page = await listMessageIdsPage(accountId, { pageToken, maxResults: 500, spamTrash: false });
-    } catch (err) {
-      if (pageToken && err instanceof Error && err.message.includes("Gmail API error: 400")) {
+  const pages = gmailPages(
+    accountId,
+    async (pageToken) => {
+      try {
+        return await listMessageIdsPage(accountId, { pageToken, spamTrash: false });
+      } catch (err) {
+        if (
+          !resume ||
+          pageToken !== resume ||
+          !(err instanceof GmailApiError) ||
+          err.status !== 400
+        )
+          throw err;
         ctx.assertActive();
         store.setKv(cursorKey(accountId), "");
-        pageToken = undefined;
-        continue;
+        return listMessageIdsPage(accountId, { spamTrash: false });
       }
-      throw err;
-    }
-
+    },
+    resume,
+  );
+  for await (const page of pages) {
+    ctx.assertActive();
     if (total === null && page.resultSizeEstimate) ctx.update({ total: page.resultSizeEstimate });
 
     const fresh = store.filterUnknownIds(accountId, page.ids);
@@ -242,9 +240,7 @@ async function fillMailbox(accountId: string, ctx: SyncContext): Promise<void> {
     }
 
     ctx.assertActive();
-    pageToken = page.nextPageToken;
-    store.setKv(cursorKey(accountId), pageToken ?? "");
-    if (!pageToken) break;
+    store.setKv(cursorKey(accountId), page.nextPageToken ?? "");
   }
 
   ctx.assertActive();
@@ -368,22 +364,7 @@ async function refreshMailbox(accountId: string, ctx: SyncContext): Promise<void
   finishBackfill(accountId);
 }
 
-async function listAllIds(accountId: string, labelId?: string): Promise<string[]> {
-  const ids: string[] = [];
-  let pageToken: string | undefined;
-  do {
-    const page = await listMessageIdsPage(accountId, {
-      pageToken,
-      labelIds: labelId ? [labelId] : undefined,
-    });
-    ids.push(...page.ids);
-    pageToken = page.nextPageToken;
-  } while (pageToken);
-  return ids;
-}
-
 const DRAFT_CHECK_MAX_AGE_MS = 10 * 60_000;
-const draftCheckAt = backendCache(() => new Map<string, number>());
 
 /**
  * One cheap drafts.list: records each cached draft's id (opening a draft then
@@ -397,18 +378,19 @@ async function learnDraftIds(
   mailChanged: boolean,
   ctx: SyncContext,
 ): Promise<void> {
-  if (!mailChanged && Date.now() - (draftCheckAt().get(accountId) ?? 0) < DRAFT_CHECK_MAX_AGE_MS) {
+  const state = lastRefresh(mailboxSession(accountId));
+  if (!mailChanged && Date.now() - state.draftsAt < DRAFT_CHECK_MAX_AGE_MS) {
     return;
   }
   const local = store.getMessageIdsForLabel(accountId, "DRAFT");
   if (local.length === 0) return;
   try {
     const listedAt = Date.now();
-    const drafts = await listDraftIds(accountId);
+    const { drafts, complete } = await listDraftIds(accountId);
     ctx.assertActive();
-    draftCheckAt().set(accountId, listedAt);
+    state.draftsAt = listedAt;
     for (const d of drafts) store.setDraftId(accountId, d.messageId, d.draftId);
-    if (drafts.length < 500) {
+    if (complete) {
       const current = new Set(drafts.map((d) => d.messageId));
       const stale = store
         .getMessageDates(accountId, local)
@@ -428,16 +410,17 @@ async function learnDraftIds(
 
 async function backfillSpamTrash(accountId: string, ctx: SyncContext): Promise<void> {
   for (const labelId of ["SPAM", "TRASH"]) {
-    let pageToken: string | undefined;
-    do {
-      const page = await listMessageIdsPage(accountId, { pageToken, labelIds: [labelId] });
+    const pages = gmailPages(accountId, (pageToken) =>
+      listMessageIdsPage(accountId, { pageToken, labelIds: [labelId] }),
+    );
+    for await (const page of pages) {
+      ctx.assertActive();
       const fresh = store.filterUnknownIds(accountId, page.ids);
       if (fresh.length > 0) {
         await fetchAndStore(accountId, fresh, ctx, "uncached");
         ctx.bumpRevision();
       }
-      pageToken = page.nextPageToken;
-    } while (pageToken);
+    }
   }
   ctx.assertActive();
   store.setKv(spamTrashKey(accountId), "1");
@@ -468,11 +451,13 @@ async function incrementalSync(
     else byMessage.set(op.id, [op]);
   };
   let latestHistoryId = startHistoryId;
-  let pageToken: string | undefined;
 
   try {
-    do {
-      const page = await listHistory(accountId, startHistoryId, pageToken);
+    const pages = gmailPages(accountId, (pageToken) =>
+      listHistory(accountId, startHistoryId, pageToken),
+    );
+    for await (const page of pages) {
+      ctx.assertActive();
       if (page.historyId) latestHistoryId = page.historyId;
 
       for (const entry of page.history ?? []) {
@@ -490,9 +475,7 @@ async function incrementalSync(
           addOp({ kind: "labelsRemoved", id: change.message.id, labelIds: change.labelIds });
         }
       }
-
-      pageToken = page.nextPageToken;
-    } while (pageToken);
+    }
   } catch (err) {
     // Gmail purges history older than ~1 week: what changed meanwhile can't be
     // replayed. Start the feed over from now, and let a backfill compare the

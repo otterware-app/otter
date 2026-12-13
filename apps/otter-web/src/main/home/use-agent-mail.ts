@@ -1,6 +1,10 @@
 import { useCallback, useState } from "react";
-import { useMailChatContext, type QuoteContext } from "@otter/client/agents/chat-context";
-import { useChats, type ChatsState } from "@otter/client/agents/chat-store";
+import {
+  useAgentMailSelection,
+  useMailChatContext,
+  type QuoteContext,
+} from "@otter/client/agents/chat-context";
+import type { ChatsState } from "@otter/client/agents/chat-store";
 import { useMailSearchProfile } from "@otter/client/mail/search-profile";
 import type { MessageSummary } from "@otter/client/mail/types";
 import { searchOwner } from "../mail/search/scope";
@@ -21,8 +25,10 @@ export function useAgentMail({
 }) {
   const profile = useMailSearchProfile();
   const mailboxes = searchOwner(profile?.scopeKey, accountIds);
-  const owner = useChats((state) => state.owner);
-  const ready = !!owner && owner.userId === profile?.userId;
+  const { owner, ready, changed, source } = useAgentMailSelection(
+    readerAccount,
+    selectedMessageId ? JSON.stringify([readerAccount, selectedMessageId]) : null,
+  );
   const [draft, setDraft] = useState<Draft>(() => ({
     scope: { owner, mailboxes },
     rows: [],
@@ -32,16 +38,6 @@ export function useAgentMail({
   const current = scope.owner === owner && scope.mailboxes === mailboxes;
   if (!current) setDraft({ scope: { owner, mailboxes }, rows: [], quote: null });
   else if (!chatWindowOpen && draft.quote) setDraft({ ...draft, quote: null });
-
-  // Keep the open conversation bound to the profile that opened it, even when both
-  // profiles have the same mailbox and message IDs. A new selection can attach again.
-  const [reader, setReader] = useState({ readerAccount, selectedMessageId, owner });
-  if (
-    reader.readerAccount !== readerAccount ||
-    reader.selectedMessageId !== selectedMessageId ||
-    (!reader.owner && owner)
-  )
-    setReader({ readerAccount, selectedMessageId, owner });
 
   const onSelectionChange = useCallback(
     (rows: MessageSummary[]) => {
@@ -63,7 +59,11 @@ export function useAgentMail({
 
   const attach = current && ready;
   const read =
-    attach && owner === reader.owner && readerAccount && accountIds.includes(readerAccount);
+    attach &&
+    !changed &&
+    source !== undefined &&
+    readerAccount &&
+    accountIds.includes(readerAccount);
   const context = useMailChatContext({
     accountId: read && selectedMessageId ? readerAccount : null,
     messageId: read ? selectedMessageId : null,

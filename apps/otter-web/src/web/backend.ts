@@ -1,5 +1,13 @@
 import type { PageEffect, PageRequests } from "./protocol";
-import { ALL_TABS, disconnected, hostWorker, type ToHost, type ToPage } from "./worker-host";
+import {
+  ALL_TABS,
+  disconnected,
+  hostWorker,
+  needsCurrentPeer,
+  reload,
+  type ToHost,
+  type ToPage,
+} from "./worker-host";
 
 export type PageHandlers = {
   onEvent(channel: string, params: unknown): void;
@@ -26,7 +34,6 @@ type Pending = {
 };
 
 const NAME = __DEMO__ ? "otter-mail-demo" : __DEV_DEMO__ ? "otter-mail-dev-demo" : "otter-mail";
-const reload = "Reload all open Otter tabs before continuing this action.";
 
 export function connectBackend(page: PageHandlers) {
   const lifetime = new AbortController();
@@ -103,7 +110,10 @@ function connectTab(page: PageHandlers) {
   function dispatch(id: number, call: Pending) {
     if (host === null) return;
     // Older hosts cannot bind a popup or file selection to a specific invocation.
-    if (!routed && (call.started || call.channel === "todoist:signIn")) {
+    if (
+      !routed &&
+      (call.started || call.channel === "todoist:signIn" || needsCurrentPeer(call.channel))
+    ) {
       pending.delete(id);
       call.reject(new Error(reload));
       return;

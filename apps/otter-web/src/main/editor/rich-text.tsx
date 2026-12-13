@@ -37,6 +37,13 @@ import { Popover, PopoverPopup, PopoverTrigger } from "@otter/ui/components/popo
 import { shortcutText } from "../keybindings/keys";
 import { cn } from "@otter/ui/lib/utils";
 
+export type RichTextBody = { text: string; html: string };
+
+function readBody(editor: Editor): RichTextBody {
+  const html = editor.getHTML();
+  return { text: textOfHtml(html), html: emailHtml(html) };
+}
+
 export type RichTextRef = {
   getHTML: () => string;
   getText: () => string;
@@ -105,7 +112,7 @@ export const RichTextArea = forwardRef<
   {
     placeholder: string;
     ariaLabel: string;
-    onTextChange?: (plainText: string, origin: "edit" | "seed") => void;
+    onBodyChange?: (body: RichTextBody, origin: "edit" | "seed") => void;
     onBlur?: () => void;
     autoFocus?: boolean;
     minHeightClass?: string;
@@ -122,7 +129,7 @@ export const RichTextArea = forwardRef<
   {
     placeholder,
     ariaLabel,
-    onTextChange,
+    onBodyChange,
     onBlur,
     autoFocus,
     minHeightClass,
@@ -135,7 +142,7 @@ export const RichTextArea = forwardRef<
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
   const [styleMenu, setStyleMenu] = useState<"size" | "color" | null>(null);
-  const onTextChangeRef = useLatest(onTextChange);
+  const onBodyChangeRef = useLatest(onBodyChange);
   const onBlurRef = useLatest(onBlur);
 
   const editor = useEditor({
@@ -157,12 +164,11 @@ export const RichTextArea = forwardRef<
       }),
       transformPastedHTML: withoutPastedStyles,
     },
-    onUpdate: ({ editor }) => onTextChangeRef.current?.(readText(editor), "edit"),
+    onUpdate: ({ editor }) => onBodyChangeRef.current?.(readBody(editor), "edit"),
     onBlur: () => onBlurRef.current?.(),
   });
 
-  const readText = (e: Editor) => textOfHtml(e.getHTML());
-  const emitChange = () => onTextChangeRef.current?.(readText(editor), "seed");
+  const emitChange = () => onBodyChangeRef.current?.(readBody(editor), "seed");
 
   const replaceContent = (html: string) => {
     editor
@@ -175,7 +181,7 @@ export const RichTextArea = forwardRef<
 
   useImperativeHandle(ref, () => ({
     getHTML: () => emailHtml(editor.getHTML()),
-    getText: () => readText(editor),
+    getText: () => textOfHtml(editor.getHTML()),
     setHTML: replaceContent,
     clear: () => replaceContent(""),
     focus: () => editor.commands.focus(),

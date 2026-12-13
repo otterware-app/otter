@@ -33,44 +33,38 @@ const NOT_DESKTOP = [
   ".github/",
   ".agents/",
 ];
-const IPHONE = [
-  "apps/otter-mail-mobile/",
-  "packages/client/",
-  "packages/contracts/",
-  "packages/core/",
-  "packages/mobile/",
-  "packages/shared/",
-  "packages/ui-native/",
-  "extensions/translation/core/",
-  "extensions/translation/manifest.ts",
-  "extensions/translation/package.json",
-  "pnpm-lock.yaml",
-  "pnpm-workspace.yaml",
-  "patches/",
-  "scripts/ios-runtime.ts",
-  "scripts/release-ios.ts",
-];
-const AGENTS = [
-  "apps/otter-agents-mobile/",
-  "packages/client/",
-  "packages/contracts/",
-  "packages/core/",
-  "packages/mobile/",
-  "packages/shared/",
-  "packages/ui-native/",
-  "extensions/claude/mobile/",
-  "extensions/claude/shared/",
-  "extensions/codex/mobile/",
-  "extensions/codex/shared/",
-  "extensions/hermes/",
-  "extensions/openclaw/",
-  "extensions/varys/",
-  "pnpm-lock.yaml",
-  "pnpm-workspace.yaml",
-  "patches/",
-  "scripts/ios-runtime.ts",
-  "scripts/release-ios.ts",
-];
+// The release job runs before pnpm install. Read the same package dependencies
+// the registry generator uses, without loading the extensions or their SDKs.
+function mobileInputs(app: string) {
+  const directory = `apps/${app}/`;
+  const manifest = NodeFS.readFileSync(NodePath.join(repoRoot, directory, "package.json"), "utf8");
+  const dependencies = Object.keys(JSON.parse(manifest).dependencies);
+  const prefix = "@otter/extension-";
+  const extensions = dependencies.flatMap((name) => {
+    if (!name.startsWith(prefix)) return [];
+    const base = `extensions/${name.slice(prefix.length)}/`;
+    return ["core/", "mobile/", "shared/", "manifest.ts", "package.json"].map(
+      (part) => base + part,
+    );
+  });
+  return [
+    directory,
+    "packages/client/",
+    "packages/contracts/",
+    "packages/core/",
+    "packages/mobile/",
+    "packages/shared/",
+    "packages/ui-native/",
+    ...extensions,
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "patches/",
+    "scripts/ios-runtime.ts",
+    "scripts/release-ios.ts",
+  ];
+}
+const IPHONE = mobileInputs("otter-mail-mobile");
+const AGENTS = mobileInputs("otter-agents-mobile");
 
 const within = (file: string, paths: readonly string[]) =>
   paths.some((path) => (path.endsWith("/") ? file.startsWith(path) : file === path));

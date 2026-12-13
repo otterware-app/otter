@@ -1,7 +1,7 @@
 import { listen } from "@otter/client/bridge";
 import { useHandlers, useLatest } from "@otter/client/use-latest";
 import { CHATS_SPACE } from "@otter/client/places";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SCHEDULED_TASKS } from "../agent/scheduled/navigation";
 import { settleChat } from "@otter/client/agents/chat-actions";
 import {
@@ -14,7 +14,6 @@ import {
 } from "@otter/client/agents/chat-store";
 import { useChatProvider } from "@otter/client/agents/agent-providers";
 import { useCommandHandlers, useKeybindingContext } from "../keybindings/dispatch";
-import type { QuoteContext } from "@otter/client/agents/chat-context";
 import { features } from "../features";
 import { NEW_CHAT } from "../mail/spaces";
 import type { HomeRoutes } from "./use-routes";
@@ -39,11 +38,9 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void) {
   const [chatWindowOpen, setChatWindowOpen] = useState(
     () => localStorage.getItem("gmail:chat-window-open") === "1",
   );
-  const [pendingQuote, setPendingQuote] = useState<QuoteContext | null>(null);
   const setChatWindow = (open: boolean) => {
     localStorage.setItem("gmail:chat-window-open", open ? "1" : "0");
     setChatWindowOpen(open);
-    if (!open) setPendingQuote(null);
   };
   const openChat = () => {
     dismissSettings();
@@ -73,7 +70,7 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void) {
       const owner = useChats.getState().owner;
       if (typeof target === "string") {
         if (owner?.legacy) openWorkspace(target);
-      } else if (target.owner === owner?.id) openWorkspace(target.id);
+      } else if (owner && target.owner === owner.id) openWorkspace(target.id);
     });
     const offNotice = listen("agent:inAppNotice", (notice) => {
       if (notice?.id && notice.title) showAgentInAppNotice(notice, openWorkspace);
@@ -101,14 +98,29 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void) {
     if (chatsLabel === NEW_CHAT) showNewChat.current();
     else if (chatsLabel && chatsLabel !== SCHEDULED_TASKS) showChat(chatsLabel);
   }, [chatsLabel, showNewChat]);
+  const focusFrame = useRef<number | null>(null);
+  const showing = useLatest(chatWindowShown);
+  useLayoutEffect(
+    () => () => {
+      if (focusFrame.current !== null) cancelAnimationFrame(focusFrame.current);
+    },
+    [],
+  );
   const startNewChat = () => {
     if (isChats && !settingsRoute) {
       go({ label: newChat(selectedKind) });
       return;
     }
-    newChat(selectedKind);
+    const owner = useChats.getState().owner;
+    const id = newChat(selectedKind);
     openChat();
-    requestAnimationFrame(() => chatInputRef.current?.focus());
+    if (focusFrame.current !== null) cancelAnimationFrame(focusFrame.current);
+    focusFrame.current = requestAnimationFrame(() => {
+      focusFrame.current = null;
+      const current = useChats.getState();
+      if (showing.current && current.owner === owner && current.activeId === id)
+        chatInputRef.current?.focus();
+    });
   };
   useKeybindingContext("agentOpen", !settingsRoute && (isChats || chatWindowOpen));
 
@@ -134,12 +146,9 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void) {
     chatInputRef,
     chatWindowOpen,
     chatWindowShown,
-    openChat,
-    closeChat,
-    toggleChat,
-    startNewChat,
+    ...useHandlers({ openChat, closeChat, toggleChat, startNewChat }),
     openWorkspace,
-    pendingQuote,
-    setPendingQuote,
   };
 }
+
+export type HomeAgent = ReturnType<typeof useHomeAgent>;

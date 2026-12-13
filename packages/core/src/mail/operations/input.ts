@@ -52,6 +52,7 @@ export function parseAttachments(raw: unknown): ComposeAttachment[] | undefined 
     const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
     const length = base64.length - padding;
     if (
+      (!length && (file.size ?? 0) > 0) ||
       length % 4 === 1 ||
       (padding && base64.length % 4) ||
       /[^A-Za-z0-9+/_-]/.test(base64.slice(0, length))

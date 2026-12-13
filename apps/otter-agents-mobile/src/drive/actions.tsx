@@ -11,12 +11,7 @@ import {
   folderAccess,
   folderDestinations,
 } from "@otter/extension-otter-drive/shared/documents";
-import {
-  errorText,
-  useDriveStatus,
-  useFolders,
-  useRefresh,
-} from "@otter/extension-otter-drive/shared/hooks";
+import { errorText, useDriveStatus, useFolders } from "@otter/extension-otter-drive/shared/hooks";
 import type { IconName } from "@otter/ui-native/components/icon";
 import { useQueryClient } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
@@ -27,6 +22,7 @@ import { ActionSheetIOS, Alert } from "react-native";
 
 import type { RowAction } from "../frame/held-row.tsx";
 import { openChat } from "../frame/navigation.ts";
+import { useDriveChange } from "./use-drive.ts";
 
 /** Something to do to a document or folder: a menu's entry, or a submenu of more. */
 export type DriveAction =
@@ -37,22 +33,6 @@ export type DriveAction =
 export type ActionGroups = DriveAction[][];
 
 const notice = (tone: "success" | "error", title: string) => host().notice({ tone, title });
-
-/** Runs a change, then fetches the lists again; says what went wrong, or `done`. */
-export function useRun() {
-  const refresh = useRefresh();
-  return async (action: () => Promise<unknown>, done?: string) => {
-    try {
-      await action();
-      await refresh();
-      if (done) notice("success", done);
-      return true;
-    } catch (error) {
-      notice("error", errorText(error));
-      return false;
-    }
-  };
-}
 
 const copy = (text: string, done: string) =>
   void Clipboard.setStringAsync(text).then(
@@ -137,8 +117,7 @@ export function useDocumentActions(
   a: DriveArtifact,
   options: { folderId: string | undefined; version?: number | null; onGone?: () => void },
 ): ActionGroups {
-  const run = useRun();
-  const qc = useQueryClient();
+  const run = useDriveChange(a.id);
   const list = useFolderList();
   const selected = useAgentProviders().data?.selected;
   const { folderId, version, onGone } = options;
@@ -199,11 +178,9 @@ export function useDocumentActions(
               title: "Upload new version…",
               icon: "arrow.up.doc" as const,
               run: () =>
-                void run(async () => {
-                  const done = await driveApi.uploadVersion(a.id, folderId);
-                  if (!done) return;
-                  await qc.resetQueries({ queryKey: ["otter-drive", "preview", a.id] });
-                  notice("success", `Uploaded version ${done.current?.number ?? ""}`);
+                void run(() => driveApi.uploadVersion(a.id, folderId)).then((result) => {
+                  const number = result?.value?.current?.number;
+                  if (number) notice("success", `Uploaded version ${number}`);
                 }),
             },
           ]
@@ -272,7 +249,7 @@ export function useFolderActions(
   folder: DriveFolder,
   options: { onCreated?: (id: string) => void; onGone?: () => void } = {},
 ): ActionGroups {
-  const run = useRun();
+  const run = useDriveChange(folder.id);
   const qc = useQueryClient();
   const list = useFolderList();
   const access = folderAccess(folder);
@@ -287,17 +264,16 @@ export function useFolderActions(
               icon: "folder.badge.plus" as const,
               run: () =>
                 askName("New folder", "Create", "", (name) => {
-                  let made: { id: string } | null = null;
                   // Opened once the folders fetched again have it: before, its place isn't known.
-                  void run(async () => {
-                    made = await driveApi.createFolder(folder.id, name);
-                  }, `Created “${name}”`).then((ok) => {
-                    const id = ok ? made?.id : undefined;
-                    const listed = qc
-                      .getQueryData<DriveFolder[]>(["otter-drive", "folders"])
-                      ?.some((f) => f.id === id);
-                    if (id && listed) options.onCreated?.(id);
-                  });
+                  void run(() => driveApi.createFolder(folder.id, name), `Created “${name}”`).then(
+                    (result) => {
+                      const id = result?.value.id;
+                      const listed = qc
+                        .getQueryData<DriveFolder[]>(["otter-drive", "folders"])
+                        ?.some((f) => f.id === id);
+                      if (id && listed) options.onCreated?.(id);
+                    },
+                  );
                 }),
             },
           ]
@@ -384,44 +360,49 @@ const PHOTOS: ImagePicker.ImagePickerOptions = {
 
 /** Adding to a folder: files from Files, or photos, each a new document. */
 export function useUpload(folderId: string | undefined, opened?: (id: string) => void) {
-  const qc = useQueryClient();
-  const finish = async (work: (folderId: string) => Promise<DriveArtifact[]>) => {
+  const run = useDriveChange(folderId);
+  const finish = async (work: (id: string, current: () => boolean) => Promise<DriveArtifact[]>) => {
     if (!folderId) return;
-    const close = host().notice({ tone: "info", title: "Uploading…", timeout: 0 });
-    try {
-      const done = await work(folderId);
-      close();
-      if (!done.length) return;
-      await qc.invalidateQueries({ queryKey: ["otter-drive", "artifacts"] });
-      notice(
-        "success",
-        done.length === 1 ? `Uploaded “${done[0]!.title}”` : `Uploaded ${done.length} documents`,
-      );
-      if (done.length === 1) opened?.(done[0]!.id);
-    } catch (error) {
-      close();
-      notice("error", errorText(error));
-    }
+    const result = await run(async (current) => {
+      const close = host().notice({ tone: "info", title: "Uploading…", timeout: 0 });
+      try {
+        return await work(folderId, current);
+      } finally {
+        close();
+      }
+    });
+    const done = result?.value;
+    if (!done?.length) return;
+    notice(
+      "success",
+      done.length === 1 ? `Uploaded “${done[0]!.title}”` : `Uploaded ${done.length} documents`,
+    );
+    if (done.length === 1) opened?.(done[0]!.id);
   };
+
   return {
     files: () => void finish(driveApi.uploadPicked),
     photos: () =>
-      void ImagePicker.launchImageLibraryAsync(PHOTOS).then((picked) =>
-        picked.canceled
-          ? undefined
-          : finish(async (id) => {
-              const done: DriveArtifact[] = [];
-              for (const [i, photo] of picked.assets.entries())
-                if (photo.base64)
-                  done.push(
-                    await driveApi.uploadBytes(id, {
-                      name: photo.fileName ?? `Photo ${i + 1}.jpg`,
-                      type: photo.mimeType ?? "image/jpeg",
-                      base64: photo.base64,
-                    }),
-                  );
-              return done;
-            }),
+      void ImagePicker.launchImageLibraryAsync(PHOTOS).then(
+        (picked) => {
+          if (picked.canceled) return;
+          return finish(async (id, current) => {
+            const done: DriveArtifact[] = [];
+            for (const [i, photo] of picked.assets.entries()) {
+              if (!current()) break;
+              if (!photo.base64) continue;
+              done.push(
+                await driveApi.uploadBytes(id, {
+                  name: photo.fileName ?? `Photo ${i + 1}.jpg`,
+                  type: photo.mimeType ?? "image/jpeg",
+                  base64: photo.base64,
+                }),
+              );
+            }
+            return done;
+          });
+        },
+        (error: unknown) => notice("error", errorText(error)),
       ),
   };
 }

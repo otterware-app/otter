@@ -1,38 +1,35 @@
-import { ipc, listen } from "@otter/client/bridge";
-import type { ErrorReportsConfig } from "@otter/core";
+import { followReportConfig } from "@otter/client/follow-state";
 import {
   ConsentGate,
   errorReportOptions,
   reportEnvironment,
   SENTRY_DSN,
 } from "@otter/shared/error-reports";
-import { demo } from "@otter/mobile/demo";
 import * as Sentry from "@sentry/react-native";
 import Constants from "expo-constants";
 
 const version = Constants.expoConfig?.version ?? "0.0.0";
 const build = Constants.expoConfig?.ios?.buildNumber ?? "0";
 
-/** Release builds over real mail, and a development one started with `EXPO_PUBLIC_OTTER_ERROR_REPORTS=1`. */
-export const errorReportsAvailable =
-  Boolean(SENTRY_DSN.mail) &&
-  !demo &&
-  (__DEV__
-    ? process.env.EXPO_PUBLIC_OTTER_ERROR_REPORTS === "1"
-    : process.env.EXPO_PUBLIC_OTTER_DATA !== "fake");
+/** Start before core so consent can cover a failure during startup. */
+export function startPhoneReports(
+  app: "agents" | "mail",
+  { fake, demo = false }: { fake: boolean; demo?: boolean },
+) {
+  const dsn = SENTRY_DSN[app];
+  const available =
+    Boolean(dsn) &&
+    !demo &&
+    (__DEV__ ? process.env.EXPO_PUBLIC_OTTER_ERROR_REPORTS === "1" : !fake);
+  if (!available) return false;
 
-// One @sentry/core in the bundle (metro.config.cjs): shared's events are the SDK's.
-const gate = new ConsentGate((event) => Sentry.getClient()?.sendEvent(event as Sentry.Event));
-
-/** Before core starts, so what fails while it does is reported. */
-export function startErrorReports(): void {
-  if (!errorReportsAvailable) return;
+  const gate = new ConsentGate((event) => Sentry.getClient()?.sendEvent(event as Sentry.Event));
   Sentry.init({
     ...errorReportOptions({
-      dsn: SENTRY_DSN.mail,
+      dsn,
       version,
       // What scripts/sentry-release-ios.ts creates for each release.
-      release: `otter-mail-ios@${version}+${build}`,
+      release: `otter-${app}-ios@${version}+${build}`,
       environment: reportEnvironment(version, !__DEV__),
       allowed: gate.allowed,
     }),
@@ -51,18 +48,13 @@ export function startErrorReports(): void {
     enableWatchdogTerminationTracking: false,
     enableMetricKit: true,
   } as Sentry.ReactNativeOptions);
+  return gate;
 }
 
-/** Who events come from and whether they're sent, as core says once it runs. */
-export function followErrorReports(): void {
-  if (!errorReportsAvailable) return;
-  const follow = (config: ErrorReportsConfig) => {
+export function followPhoneReports(gate: ConsentGate) {
+  return followReportConfig((config) => {
     Sentry.setUser(config.user);
     Sentry.setContext("install", { reportId: config.reportId });
     gate.set(config.enabled);
-  };
-  ipc("errorReports:config")
-    .then(follow)
-    .catch(() => {});
-  listen("errorReports:changed", (config) => follow(config as ErrorReportsConfig));
+  });
 }

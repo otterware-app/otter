@@ -1,3 +1,6 @@
+import { mailboxPrincipal, type ImapSettings } from "@otter/contracts/mail";
+import { reconfigureMailbox } from "../mail/accounts/account-store.ts";
+import { bindAccountEvents } from "../runtime/account-copy.ts";
 import { gate as makeGate } from "./gate.ts";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
@@ -8,6 +11,7 @@ import { attempt } from "../runtime/effects.ts";
 import { background } from "../runtime/background.ts";
 import { platform, type Platform, type SqlDatabase } from "../runtime/platform.ts";
 import { withinBudget, writesUnderway } from "../runtime/writes.ts";
+import { getOtterUser, SESSION_SECRET } from "../identity/otter-account.ts";
 import { accountDb } from "../identity/account-sync.ts";
 import { getSettings, updateSettings } from "../preferences/settings-store.ts";
 
@@ -58,6 +62,19 @@ it("releases a failed startup and prevents a second owner taking the first one's
   expect(platform()).toBe(second.host);
   expect(live.channels()).toContain("otter:getState");
   expect(live.channels()).not.toContain("gmail:listAccounts");
+});
+
+it("restores the account before mail adapters load local mailboxes", async () => {
+  const { host } = fixture();
+  const restored = { id: "local", email: "demo@example.test", name: "Demo" };
+  host.secrets.get = async (key) =>
+    key === SESSION_SECRET ? JSON.stringify({ token: "fixture", user: restored }) : null;
+  let owner: string | undefined;
+  host.google.load = async () => {
+    owner = getOtterUser()?.id;
+  };
+  await own(startCore(host));
+  expect(owner).toBe(restored.id);
 });
 
 it("owns its extensions, operation table, timers, subscriptions and database for exactly one lifetime", async () => {
@@ -284,4 +301,104 @@ it("cancels the host's outstanding sign-ins exactly once on shutdown", async () 
   await Promise.all([live.shutdown(), live.shutdown()]);
   expect(google).toHaveBeenCalledOnce();
   expect(microsoft).toHaveBeenCalledOnce();
+});
+
+it("checks the originating account copy and IMAP mailbox before accepting composer writes", async () => {
+  const { host } = fixture();
+  const imap: ImapSettings = {
+    username: "Robin",
+    imap: { host: "imap.example.test", port: 993, security: "tls" },
+    smtp: { host: "smtp.example.test", port: 465, security: "tls" },
+  };
+  const id = "shared@example.test";
+  const mailbox = { id, email: id, name: "Shared", provider: "imap", imap };
+  host.files.read = async (path) =>
+    path === "accounts.json" ? new TextEncoder().encode(JSON.stringify([mailbox])) : null;
+  const live = await own(startCore(host, [], { modules: ["mail"] }));
+  bindAccountEvents("current");
+  const payload = {
+    accountId: id,
+    sessionKey: "composer",
+    owner: "current",
+    to: "demo@example.test",
+    subject: "Review",
+    body: "Test",
+    scheduledAt: Date.now() + 60_000,
+  };
+  const principal = mailboxPrincipal({ id, imap: { ...imap, username: "previous" } });
+  for (const op of ["saveDraft", "deleteDraft", "sendMessage", "scheduleMessage"]) {
+    for (const owner of [null, "previous"]) {
+      await expect(live.invoke("gmail:" + op, { ...payload, owner })).rejects.toThrow(
+        "The Otter account changed",
+      );
+    }
+    await expect(live.invoke("gmail:" + op, { ...payload, principal })).rejects.toThrow(
+      "The mailbox changed",
+    );
+    await reconfigureMailbox(id, async () => {
+      await expect(
+        live.invoke("gmail:" + op, { ...payload, principal: mailboxPrincipal(mailbox) }),
+      ).rejects.toThrow("being reconfigured");
+    });
+  }
+});
+
+it("keeps the reporting ID scoped to one installation after a backend restart", async () => {
+  for (const reportId of ["profile-one", "profile-two"]) {
+    const { host } = fixture();
+    host.files.read = async (name) =>
+      name === "error-reports.json" ? new TextEncoder().encode(JSON.stringify({ reportId })) : null;
+    const live = await own(startCore(host, [], { modules: [] }));
+    expect(await live.invoke("errorReports:config")).toMatchObject({
+      reportId,
+      user: { id: reportId },
+    });
+    await live.shutdown();
+  }
+});
+
+it("retries a failed reporting ID write and shares one successful result", async () => {
+  const { host } = fixture();
+  const writes: string[] = [];
+  host.files.write = async (name, value) => {
+    if (name !== "error-reports.json") return;
+    writes.push(String(value));
+    if (writes.length === 1) throw new Error("storage full");
+  };
+  const live = await own(startCore(host, [], { modules: [] }));
+  await expect(live.invoke("errorReports:config")).rejects.toThrow("storage full");
+  const [a, b] = await Promise.all([
+    live.invoke("errorReports:config"),
+    live.invoke("errorReports:config"),
+  ]);
+  expect(writes).toHaveLength(2);
+  expect(a).toMatchObject(JSON.parse(writes[1]!));
+  expect(b).toEqual(a);
+});
+
+it("never creates a reporting ID on a replacement host after a delayed lookup", async () => {
+  const first = fixture();
+  const second = fixture();
+  const started = makeGate();
+  const release = makeGate();
+  first.host.files.read = async (name) => {
+    if (name === "error-reports.json") {
+      started.resolve();
+      await release.promise;
+    }
+    return null;
+  };
+  const writes: string[] = [];
+  second.host.files.write = async (name) => {
+    writes.push(name);
+  };
+  const live = await own(startCore(first.host, [], { modules: [] }));
+  const request = live.invoke("errorReports:config").catch(() => undefined);
+  await started.promise;
+  await live.shutdown();
+  await own(startCore(second.host, [], { modules: [] }));
+  release.resolve();
+  await request;
+  await new Promise<void>((complete) => setImmediate(complete));
+  expect(writes).not.toContain("error-reports.json");
 });

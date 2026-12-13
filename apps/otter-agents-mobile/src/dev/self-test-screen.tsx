@@ -22,9 +22,7 @@ export function SelfTestScreen() {
     ).finally(() => setRunning(false));
   useEffect(check, []);
 
-  const failed = results.filter((r) => !r.ok && !r.gap).length;
-  const gaps = results.filter((r) => r.gap).length;
-  const known = gaps ? `; ${gaps} known gap${gaps > 1 ? "s" : ""}` : "";
+  const failed = results.filter((r) => !r.ok).length;
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
@@ -34,8 +32,8 @@ export function SelfTestScreen() {
         {running
           ? `Running… ${results.length} done`
           : failed
-            ? `${failed} of ${results.length - gaps} failed${known}`
-            : `All ${results.length - gaps} passed${known}`}
+            ? `${failed} of ${results.length} failed`
+            : `All ${results.length} passed`}
       </Text>
       {FAKE ? null : (
         <Text size="body" color="mutedForeground">
@@ -44,11 +42,8 @@ export function SelfTestScreen() {
       )}
       {results.map((result) => (
         <View key={result.name} style={{ gap: 2 }}>
-          <Text
-            size="md"
-            color={result.gap ? "warningForeground" : result.ok ? "successForeground" : "error"}
-          >
-            {result.gap ? "○" : result.ok ? "✓" : "✗"} {result.name}
+          <Text size="md" color={result.ok ? "successForeground" : "error"}>
+            {result.ok ? "✓" : "✗"} {result.name}
           </Text>
           {result.detail ? (
             <Text size="body" color="mutedForeground">

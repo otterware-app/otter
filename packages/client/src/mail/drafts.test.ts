@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import type { MessageDetail } from "./types.ts";
-import { adoptDraftVersion, draftSaveQueue, draftStatus } from "./use-draft-autosave.ts";
+import { adoptDraftVersion, draftSaveQueue, draftStatus } from "./drafts.ts";
 
 describe("Applying a draft from another device", () => {
   const detail: MessageDetail = {

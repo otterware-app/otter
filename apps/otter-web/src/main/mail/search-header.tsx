@@ -3,7 +3,7 @@ import { ArrowLeftIcon, SearchIcon, XIcon } from "lucide-react";
 import type { MailAccount } from "@otter/client/mail/types";
 import { getAccountDisplayName } from "@otter/client/mail/account-style";
 import { rememberSearch } from "@otter/client/mail/gmail-query";
-import { isTypingTarget } from "./keyboard";
+import { isTypingTarget } from "../keybindings/targets";
 import { IconButton } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { useHandlers } from "@otter/client/use-latest";

@@ -1,7 +1,6 @@
-import { useLatest } from "@otter/client/use-latest";
 import { track } from "@otter/client/usage";
 import { useExtensionConversation } from "../extensions/slots";
-import { Suspense, lazy, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, memo, useMemo, useRef, useState, type ReactNode } from "react";
 import { findCachedThreadId } from "./list-cache";
 import { useQueryClient } from "@tanstack/react-query";
 import { Popover } from "@base-ui/react/popover";
@@ -11,6 +10,7 @@ import { ScrollArea } from "@otter/ui/components/scroll-area";
 import { Text } from "@otter/ui/components/text";
 import { MailIcon, MailWarningIcon, Trash2Icon, ListTodoIcon } from "lucide-react";
 import { useAccounts, useMessage, useThread } from "@otter/client/mail/hooks";
+import { principalFor } from "@otter/client/mail/mailbox-cache";
 import { CategoryChip, InboxChip, LabelChip, isCategoryLabelId } from "./label-chip";
 import { ConversationSummary } from "./conversation-summary";
 import { formatFullDate } from "@otter/client/mail/format";
@@ -85,6 +85,11 @@ function ReaderShell({
 }
 
 export const MessageReader = memo(function MessageReader(props: MessageReaderProps) {
+  const principal = principalFor(useAccounts().data, props.accountId);
+  return <Reader key={principal} {...props} />;
+});
+
+function Reader(props: MessageReaderProps) {
   const {
     accountId,
     messageId,
@@ -184,7 +189,7 @@ export const MessageReader = memo(function MessageReader(props: MessageReaderPro
       closeFind={() => setFindOpen(false)}
     />
   );
-});
+}
 
 function ConversationReader({
   accountId,
@@ -285,24 +290,6 @@ function ConversationReader({
   const onParentMouseUp = () => {
     emitQuote(window.getSelection()?.toString() ?? "");
   };
-
-  // Escape closes the inline composer before anything else: registered in the
-  // capture phase so home-view's Escape-deselects-message listener never fires
-  // while a draft is open (dialogs keep their own Escape handling).
-  const inlineRef = useLatest(inline);
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || !inlineRef.current) return;
-      const el = e.target as Element | null;
-      if (el && typeof el.closest === "function" && el.closest('[role="dialog"]')) return;
-      if (el && typeof el.closest === "function" && el.closest('[data-ac-open="true"]')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      setInline(null);
-    };
-    window.addEventListener("keydown", down, true);
-    return () => window.removeEventListener("keydown", down, true);
-  }, [inlineRef]);
 
   const openInline = (mode: InlineMode) => {
     setInline(mode);

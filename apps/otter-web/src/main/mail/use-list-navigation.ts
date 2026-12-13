@@ -7,7 +7,7 @@ import {
   useInterfaceToggle,
 } from "../theme/interface-settings";
 import { useThreads } from "@otter/client/mail/hooks";
-import { isTypingTarget } from "./keyboard";
+import { isTypingTarget } from "../keybindings/targets";
 import { useCommandHandlers } from "../keybindings/dispatch";
 import type { MessageSummary } from "@otter/client/mail/types";
 import { type MessageDay } from "@otter/client/mail/rows";

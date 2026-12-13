@@ -125,7 +125,25 @@ function retireOldCredentials(local: AgentStore, touched: Touched, retained: Set
   }
 }
 
-export function applyPage(db: SqlDatabase, changes: AgentChange[], through: number) {
+// A rejected edit requires a full download. Keep serving the local copy until
+// the last page proves which keys never reached the relay, even across restarts.
+function reconcile(db: SqlDatabase, local: AgentStore, changes: AgentChange[], complete: boolean) {
+  if (!db.prepare("SELECT 1 FROM agent_unconfirmed LIMIT 1").get()) return;
+  const confirm = db.prepare("DELETE FROM agent_unconfirmed WHERE key = ?");
+  for (const { key } of changes) confirm.run(key);
+  if (!complete) return;
+  for (const { key } of db.prepare("SELECT key FROM agent_unconfirmed").all())
+    local.set(String(key), null);
+  db.exec(`DELETE FROM agent_entries WHERE key IN (SELECT key FROM agent_unconfirmed);
+    DELETE FROM agent_unconfirmed;`);
+}
+
+export function applyPage(
+  db: SqlDatabase,
+  changes: AgentChange[],
+  through: number,
+  complete: boolean,
+) {
   const touched = touching();
   transaction(db, () => {
     acknowledge(db, through);
@@ -135,6 +153,7 @@ export function applyPage(db: SqlDatabase, changes: AgentChange[], through: numb
       if (change.value === null && change.key.startsWith("chat/"))
         local.removeTurns(segments(change.key)[1]!);
     }
+    reconcile(db, local, changes, complete);
     const retained = new Set<string>();
     for (const row of db.prepare("SELECT mutation FROM agent_outbox ORDER BY id").all()) {
       const queued = JSON.parse(String(row.mutation)) as StoredMutation;

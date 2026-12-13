@@ -25,6 +25,7 @@ export type CalendarSession = {
   current(): boolean;
   assertActive(): void;
   calendars: Map<string, CalendarState>;
+  reminders: Map<string, Fiber.Fiber<void>>;
   lastSyncAt: number;
   rerun: boolean;
   pushed: boolean;
@@ -35,6 +36,11 @@ export type CalendarSession = {
 export const calendarRuntime = backendCache(() => ({
   stopped: false,
   accounts: new Map<string, CalendarSession>(),
+  reminders: {
+    generation: 0,
+    owner: undefined as string | undefined,
+    fired: new Map<string, number>(),
+  },
   running: jobsByKey<CalendarSession>(),
   covering: jobsByKey<CalendarState, void, Error>(),
   listeners: new Set<(accountId: string) => void>(),
@@ -52,6 +58,7 @@ export function calendarSession(accountId: string): CalendarSession {
       if (!session.current()) throw new Superseded();
     },
     calendars: new Map(),
+    reminders: new Map(),
     lastSyncAt: 0,
     rerun: false,
     pushed: false,
@@ -76,11 +83,19 @@ export function changed(session: CalendarSession) {
   for (const listener of calendarRuntime().listeners) listener(accountId);
 }
 
+export function clearReminders(session: CalendarSession) {
+  for (const timer of session.reminders.values()) timer.interruptUnsafe();
+  session.reminders.clear();
+}
+
 export function closeCalendarAccount(accountId: string) {
   const runtime = calendarRuntime();
+  // A reminder check may still be loading the mailbox list before a session exists.
+  runtime.reminders.generation++;
   const session = runtime.accounts.get(accountId);
   if (!session) return;
   runtime.accounts.delete(accountId);
+  clearReminders(session);
   session.pending?.interruptUnsafe();
   runtime.running.get(session)?.interruptUnsafe();
   for (const state of session.calendars.values()) runtime.covering.get(state)?.interruptUnsafe();
@@ -91,7 +106,12 @@ export function openCalendarSync() {
   runtime.stopped = false;
   return async () => {
     runtime.stopped = true;
-    for (const session of runtime.accounts.values()) session.pending?.interruptUnsafe();
+    runtime.reminders.generation++;
+    runtime.reminders.fired.clear();
+    for (const session of runtime.accounts.values()) {
+      clearReminders(session);
+      session.pending?.interruptUnsafe();
+    }
     runtime.running.cancelAll();
     runtime.covering.cancelAll();
     await Effect.runPromise(

@@ -11,7 +11,7 @@ import { ChatSwitcherItems } from "./chat-switcher";
 import { ChatTitle, TitleMenuButton } from "./chat-title";
 import { ChatView } from "./chat-view";
 import { features } from "../features";
-import { isOverlayOpen } from "../mail/keyboard";
+import { isOverlayOpen } from "../keybindings/targets";
 import { ShortcutText } from "../keybindings/store";
 import {
   DropdownMenu,

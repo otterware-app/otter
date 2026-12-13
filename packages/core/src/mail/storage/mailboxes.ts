@@ -15,7 +15,7 @@ import {
 } from "./scope.ts";
 import { getDb, inTransaction } from "./database.ts";
 import { hasStaleThreads, refreshThreads, kept, threadPageQuery } from "./thread-index.ts";
-import { stmt } from "./statements.ts";
+import { stmt } from "../../runtime/sqlite.ts";
 import { type ThreadRow, rowToThreadSummary } from "./rows.ts";
 import { getLabels } from "./labels.ts";
 

@@ -1,7 +1,7 @@
 import type { AgentMutation } from "@otter/contracts/agent-sync";
 import { logger } from "../runtime/logger.ts";
 import { platform, type SqlDatabase } from "../runtime/platform.ts";
-import { setState, state, transaction } from "./account-store.ts";
+import { setState, state } from "./account-store.ts";
 
 type Protected = {
   op: "secret.set";
@@ -74,33 +74,5 @@ export async function clearUnusedSecrets(db: SqlDatabase) {
     } catch (error) {
       logger.failure("agent-sync", "Couldn't clear a queued credential", error, { phase: "sync" });
     }
-  }
-}
-
-// Older clients stored secret.set in the same form they sent it. Preserve the
-// mutation id and the relay's deduplication watermark on upgrade.
-export async function protectInstalledChanges(db: SqlDatabase, current: () => boolean) {
-  const rows = db
-    .prepare(`
-    SELECT id, mutation FROM agent_outbox
-    WHERE json_extract(mutation, '$.op') = 'secret.set'
-      AND json_type(mutation, '$.value') = 'text'
-  `)
-    .all();
-  try {
-    if (!rows.length) return;
-    const queued = rows.map((row) => JSON.parse(String(row.mutation)) as AgentMutation);
-    const stored = await protectChanges(queued, current);
-    if (!current()) return;
-    transaction(db, () => {
-      const update = db.prepare(
-        "UPDATE agent_outbox SET mutation = ? WHERE id = ? AND mutation = ?",
-      );
-      rows.forEach((row, i) =>
-        update.run(JSON.stringify(stored[i]), Number(row.id), String(row.mutation)),
-      );
-    });
-  } finally {
-    await clearUnusedSecrets(db);
   }
 }

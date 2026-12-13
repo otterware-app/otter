@@ -215,7 +215,7 @@ function ScheduledSection({
   sessionId: string;
   onOpen: (key: string) => void;
 }) {
-  const { data } = useScheduledTasks(true);
+  const { data } = useScheduledTasks("live");
   const tasks = chatTasks(data ?? [], sessionId);
   const now = useNow(30_000);
   if (tasks.length === 0) return null;

@@ -1,9 +1,10 @@
 import { useModifyThread, useSyncStatus, useThread } from "@otter/client/mail/hooks";
+import { useMailboxSelection } from "@otter/client/mail/selection";
 import type { MessageSummary } from "@otter/client/mail/types";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useMailboxes } from "../mailboxes.ts";
-import { conversation, readKey, type ThreadTarget } from "./conversation.ts";
+import { conversation, readKey, threadRequest, type ThreadTarget } from "./conversation.ts";
 
 const NOTIFICATION_SYNC_WAIT_MS = 12_000;
 const empty: MessageSummary[] = [];
@@ -12,19 +13,24 @@ export function useConversation(target: ThreadTarget) {
   const { thread, message, tap, error } = target;
   const mailboxes = useMailboxes();
   const mailbox = mailboxes.mailboxes.find(({ look }) => look.id === target.account);
-  const accountId = mailbox?.account.id;
+  const { changed: mailboxChanged } = useMailboxSelection(
+    JSON.stringify([target.account, thread, tap]),
+    mailbox?.account,
+  );
+  const request = threadRequest(target, mailbox?.account.id, mailboxChanged);
+  const accountId = request?.accountId;
   const notified = target.source === "notification";
   const result = useThread(
-    !error && thread && accountId ? accountId : null,
-    !error && thread ? thread : null,
+    accountId ?? null,
+    request?.threadId ?? null,
     mailbox?.alias,
-    notified ? { hydrate: true, fullThread: target.full === "1", messageId: message } : undefined,
+    request?.options,
   );
   const { refetch, isFetching } = result;
-  const messages = result.data ?? empty;
+  const messages = request ? (result.data ?? empty) : empty;
   const threadData = useMemo(() => conversation(messages, thread), [messages, thread]);
   const missing = Boolean(message && !messages.some((entry) => entry.id === message));
-  const resolveTarget = Boolean(notified && !error && thread && (!threadData || missing));
+  const resolveTarget = Boolean(notified && request && (!threadData || missing));
   const syncing = useSyncStatus(
     resolveTarget ? (accountId ?? null) : null,
     (status) => status.syncing,
@@ -69,6 +75,7 @@ export function useConversation(target: ThreadTarget) {
 
   return {
     mailbox,
+    mailboxChanged,
     mailboxes,
     result,
     threadData,

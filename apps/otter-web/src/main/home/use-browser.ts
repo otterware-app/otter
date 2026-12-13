@@ -1,4 +1,4 @@
-import { useLatest } from "@otter/client/use-latest";
+import { useHandlers } from "@otter/client/use-latest";
 import { countSpace, track } from "@otter/client/usage";
 import { useEffect, useRef, useState } from "react";
 import { type ChatPanelControl } from "../agent/chat-workspace";
@@ -32,10 +32,9 @@ export function useHomeBrowser(
   // The Browser module shows the pages itself: the panel beside steps aside, its tabs kept.
   const browserVisible = browserOpen && !settingsRoute && !isChats && !isBrowserModule;
   useEffect(() => {
-    if (browserVisible) track("browser_opened");
-  }, [browserVisible]);
-  useEffect(() => {
-    if (browserVisible) countSpace("browser", true);
+    if (!browserVisible) return;
+    track("browser_opened");
+    countSpace("browser", true);
   }, [browserVisible]);
   const fullView = browserFull && browserVisible;
   // In full view the mode (Mail…) is a tab beside the pages: shown alone, as they are.
@@ -79,22 +78,24 @@ export function useHomeBrowser(
     openBrowser();
   };
   // Entering the Browser module leaves the panel's full view: the module is the full view.
-  const leaveFullView = useLatest(() => setFullView(false));
+  const { leaveFullView, reveal } = useHandlers({
+    leaveFullView: () => setFullView(false),
+    reveal: openBrowser,
+  });
   const browserModuleOverFull = isBrowserModule && browserFull;
   useEffect(() => {
-    if (browserModuleOverFull) leaveFullView.current();
+    if (browserModuleOverFull) leaveFullView();
   }, [browserModuleOverFull, leaveFullView]);
   // The panel's pages move to the module, open on the tab shown.
   const openInBrowserModule = () => {
     closeBrowser();
     openBrowserModule();
   };
-  const openBrowserForEffect = useLatest(openBrowser);
   useEffect(() => {
     if (!revealed) return;
     dismissSettings();
-    openBrowserForEffect.current();
-  }, [revealed, dismissSettings, openBrowserForEffect]);
+    reveal();
+  }, [revealed, dismissSettings, reveal]);
   // A page its agent opens while you're in the mail: the browser opens on it, as ChatGPT's does.
   const agentPages = useBrowser(
     useShallow((s) =>
@@ -109,9 +110,9 @@ export function useHomeBrowser(
     seenAgentPages.current = agentPages;
     const page = fresh.at(-1);
     if (!page) return;
-    openBrowserForEffect.current();
+    reveal();
     selectTab(page);
-  }, [agentPages, openBrowserForEffect]);
+  }, [agentPages, reveal]);
 
   useCommandHandlers({
     "browser.toggle": () => toggleBrowser(),
@@ -141,14 +142,18 @@ export function useHomeBrowser(
     browserFull,
     fullView,
     homeShown,
-    showHome,
-    showPage,
-    setFullView,
-    toggleBrowser,
-    closeBrowser,
-    openInBrowserModule,
+    ...useHandlers({
+      showHome,
+      showPage,
+      setFullView,
+      toggleBrowser,
+      closeBrowser,
+      openInBrowserModule,
+    }),
     chatPanelRef,
     chatPanelOpen,
     setChatPanelOpen,
   };
 }
+
+export type HomeBrowser = ReturnType<typeof useHomeBrowser>;

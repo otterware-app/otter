@@ -1,10 +1,11 @@
 import { useChatEvents } from "@otter/client/agents/chat-store";
 import { useOtterAccount } from "@otter/client/otter-account";
 import { startSyncedPreferences } from "@otter/client/preferences";
+import { phoneQueryClient } from "@otter/mobile/queries";
 import { Spinner } from "@otter/ui-native/components/spinner";
 import { useTheme } from "@otter/ui-native/theme";
 import * as Sentry from "@sentry/react-native";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { Suspense, use, useEffect, type ReactNode } from "react";
@@ -13,7 +14,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { FullWindowOverlay } from "react-native-screens";
 
-import { DEV_TOOLS, coreStarted } from "../core.ts";
+import { DEV_TOOLS, coreStarted, errorReportsAvailable } from "../core.ts";
 import { useFollowNavigation } from "../frame/navigation.ts";
 import { Notices } from "../frame/notices.tsx";
 import { useFollowShortcuts } from "../frame/shortcuts.ts";
@@ -26,10 +27,10 @@ export { ErrorBoundary } from "expo-router";
 // A link that opens Settings on launch opens it over the tabs, so closing it has somewhere to go.
 export const unstable_settings = { anchor: "(tabs)" };
 
-const queryClient = new QueryClient();
+const queryClient = phoneQueryClient();
 
 // What was touched, as breadcrumbs for error reports.
-export default Sentry.wrap(RootLayout);
+export default errorReportsAvailable ? Sentry.wrap(RootLayout) : RootLayout;
 
 function RootLayout() {
   return (

@@ -69,7 +69,7 @@ shortcut from the Shortcuts app.
 Release builds report to Sentry (`otter-agents-ios`, `SENTRY_DSN.agents` in
 `packages/shared/src/error-reports.ts`) as the desktop and web apps do (docs/error-reports.md):
 crashes, what core logs as an error, traces and what was touched (never a screenshot: it shows mail), from the Otter
-account (or the install's report id). `src/error-reports.ts` starts it before core;
+account (or the install's report id). `packages/mobile/src/error-reports.ts` starts it before core;
 `EXPO_PUBLIC_OTTER_ERROR_REPORTS=1` makes a development build report too. `metro.config.cjs`
 gives the bundle the SDK's `@sentry/core` for `@otter/shared` as well, so core's reports reach
 its client. The release uploads the source maps and dSYMs and makes the Sentry release
@@ -82,7 +82,9 @@ over the fake, never in a release) runs what core needs of Hermes and of the pho
 `TextDecoder`, SQLite's FTS5 and JSON1, the Keychain, files…) and, over the fake, a round trip
 through `@otter/client`: the agents, the chats, and a message to a scripted agent followed to the
 end of its reply, with how long the JavaScript thread was held meanwhile (a chat it deletes
-after). A known gap (Blob from bytes) shows without failing it.
+after). The performance sampler pauses when the app leaves the foreground. The attachment check
+builds a binary file from a byte range and verifies its SHA-256 digest. Otter Agents installs
+`expo-blob` in `src/polyfills.ts` so the varys SDK and Expo's fetch agree on the file type.
 
 ## The fake
 

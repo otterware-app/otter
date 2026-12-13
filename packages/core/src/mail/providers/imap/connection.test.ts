@@ -1,6 +1,9 @@
 import { gate } from "../../../test/gate.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { resetImapConnection } from "./index.ts";
+import { foldersOf } from "./folders.ts";
+import type { ImapClient } from "../../protocols/index.ts";
 import { setPlatform, type Platform } from "../../../runtime/platform.ts";
 import { closeImap, closeImapConnections, tier, withImap } from "./connection.ts";
 
@@ -35,13 +38,15 @@ vi.mock("../../protocols/index.ts", async (actual) => ({
     return client;
   },
 }));
-vi.mock("../../accounts/account-store.ts", () => ({
+vi.mock("../../accounts/account-store.ts", async (actual) => ({
+  ...(await actual<object>()),
   getAccount: async () => ({
     email: "me@example.test",
     imap: { username: "me", imap: { host: "imap.example.test" }, smtp: {} },
   }),
 }));
 vi.mock("../../accounts/imap-passwords.ts", () => ({
+  hasImapPassword: () => true,
   getImapPassword: () => "password",
   setAsideImapPassword: () => {},
 }));
@@ -107,6 +112,44 @@ describe("an IMAP account's command connection", () => {
     await withImap(ME, next);
     expect(next).toHaveBeenCalledTimes(1);
     expect(clients).toHaveLength(2);
+  });
+
+  it("drains the active command before a mailbox reset can clear local state", async () => {
+    const started = gate(),
+      release = gate();
+    const order: string[] = [];
+    const command = withImap(ME, async () => {
+      started.resolve();
+      await release.promise;
+      order.push("last cache update");
+    });
+    await started.promise;
+    const clearing = closeImap(ME).then(() => order.push("reset"));
+    await settle();
+    expect(order).toEqual([]);
+    release.resolve();
+    await Promise.all([command, clearing]);
+    expect(order).toEqual(["last cache update", "reset"]);
+  });
+
+  it("leaves a replacement host's folder list alone when an old connection finishes closing", async () => {
+    const started = gate(),
+      release = gate();
+    const command = withImap(ME, async () => {
+      started.resolve();
+      await release.promise;
+    });
+    await started.promise;
+    const clearing = resetImapConnection(ME);
+    setPlatform({} as Platform);
+    const list = vi.fn(async () => []);
+    const client = { list, has: () => false } as unknown as ImapClient;
+    const current = await foldersOf(ME, client);
+    release.resolve();
+    await expect(command).rejects.toThrow();
+    await expect(clearing).rejects.toThrow();
+    expect(await foldersOf(ME, client)).toBe(current);
+    expect(list).toHaveBeenCalledOnce();
   });
 
   it("puts what the user opened first, when nothing tells sync from the user", async () => {

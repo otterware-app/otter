@@ -1,10 +1,10 @@
 // Writes an Expo app's list of licenses, `apps/<app>/src/settings/licenses.json`: the packages
-// whose JavaScript is in its iOS bundle (an `expo export`'s source map), the packages autolinked
+// whose JavaScript is in its native and DOM bundles (an `expo export`'s source maps), the packages autolinked
 // into its Release build for their native code, and the notices third-party-licenses.config.json
-// gives its bundle (named for the app). `node scripts/export-mobile-licenses.ts agents-mobile
+// gives its bundle (named for the app). `node scripts/export-mobile-licenses.ts otter-agents-mobile
 // [--check]`; `--check` fails when the committed list is stale.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { globSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,14 +49,17 @@ function bundledSources(): string[] {
     "--output-dir",
     out,
   ]);
-  const js = join(out, "_expo/static/js/ios");
-  const mapFile = readdirSync(js).find((file) => file.endsWith(".js.map"));
-  if (!mapFile) throw new Error("expo export wrote no source map.");
-  const map = JSON.parse(readFileSync(join(js, mapFile), "utf8")) as {
-    sources?: string[];
-    sections?: { map: { sources: string[] } }[];
-  };
-  const sources = map.sections?.flatMap((section) => section.map.sources) ?? map.sources ?? [];
+  const native = globSync("_expo/static/js/ios/**/*.js.map", { cwd: out });
+  if (!native.length) throw new Error("expo export wrote no iOS source map.");
+  // Expo embeds DOM components as a separate web bundle alongside the native app.
+  const dom = globSync("www.bundle/**/*.map", { cwd: out });
+  const sources = [...native, ...dom].flatMap((file) => {
+    const map = JSON.parse(readFileSync(join(out, file), "utf8")) as {
+      sources?: string[];
+      sections?: { map: { sources: string[] } }[];
+    };
+    return map.sections?.flatMap((section) => section.map.sources) ?? map.sources ?? [];
+  });
   const assets = JSON.parse(readFileSync(join(out, "assetmap.json"), "utf8")) as Record<
     string,
     { files: string[] }

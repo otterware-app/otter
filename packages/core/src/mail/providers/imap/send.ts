@@ -14,7 +14,13 @@ import {
   splitAddressList,
   type OutgoingMessage,
 } from "../../outgoing.ts";
-import { SendUncertain, type DraftSave, type OutgoingMail } from "../provider.ts";
+import {
+  DraftChanged,
+  SendUncertain,
+  type DraftSave,
+  type OutgoingMail,
+  type SubmissionContext,
+} from "../provider.ts";
 import {
   accessFor,
   findByMessageId,
@@ -152,15 +158,17 @@ export async function sendDraft(
   accountId: string,
   draftId: string,
   mail: OutgoingMail,
+  context?: SubmissionContext,
 ): Promise<{ messageId?: string }> {
   const owner = mailboxSession(accountId);
   const sent = await send(accountId, mail);
   if (!owner.current()) return sent;
   try {
-    const { messageId } = await deleteDraft(accountId, draftId);
+    const { messageId } = await deleteDraft(accountId, draftId, context?.expectRevision);
     if (owner.current() && messageId) store.deleteMessage(accountId, messageId);
   } catch (err) {
-    if (owner.current()) logger.warn("imap", `Sent, but couldn't delete its draft: ${String(err)}`);
+    if (owner.current() && !(err instanceof DraftChanged))
+      logger.warn("imap", `Sent, but couldn't delete its draft: ${String(err)}`);
   }
   return sent;
 }
@@ -270,6 +278,7 @@ export async function saveDraft(
       const appended = await client.append(drafts.path, raw, { flags: ["\\Draft", "\\Seen"] });
       const mailbox = await selectFolder(client, drafts.path);
       owner.assertActive();
+      if (appended && appended.uidValidity !== mailbox.uidValidity) throw new DraftChanged();
       const versions = await versionUids(
         accountId,
         client,
@@ -277,8 +286,10 @@ export async function saveDraft(
         drafts.path,
         mailbox.uidValidity,
       );
-      const uid = appended?.uid ?? versions.at(-1);
-      const older = versions.filter((v) => v !== uid);
+      const latest = versions.at(-1);
+      if (appended && latest !== undefined && latest > appended.uid) throw new DraftChanged();
+      const uid = appended?.uid ?? latest;
+      const older = uid === undefined ? [] : versions.filter((version) => version < uid);
       if (older.length > 0) {
         owner.assertActive();
         await client.store(older, { add: ["\\Deleted"] });
@@ -302,11 +313,14 @@ export async function saveDraft(
 export async function deleteDraft(
   accountId: string,
   draftId: string,
+  expectRevision?: string,
 ): Promise<{ messageId?: string }> {
   const owner = mailboxSession(accountId);
   const found = await draftVersions(accountId, draftId);
   owner.assertActive();
   if (!found || found.uids.length === 0) return {};
+  const ids = found.uids.map((uid) => messageId(found.uidValidity, uid, found.path));
+  if (expectRevision && ids.at(-1) !== expectRevision) throw new DraftChanged();
   await withImap(accountId, async (client) => {
     await selectFolder(client, found.path, found.uidValidity);
     owner.assertActive();
@@ -314,7 +328,6 @@ export async function deleteDraft(
     await expungeOnly(client, found.uids);
   });
   owner.assertActive();
-  const ids = found.uids.map((uid) => messageId(found.uidValidity, uid, found.path));
   for (const id of ids.slice(0, -1)) store.deleteMessage(accountId, id);
   return { messageId: ids.at(-1) };
 }

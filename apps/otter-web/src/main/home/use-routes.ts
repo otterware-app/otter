@@ -6,8 +6,9 @@ import { useMatch, useNavigate, useRouter } from "@tanstack/react-router";
 import { CALENDAR_MODES } from "../calendar/dates";
 import { SEARCH_MAILBOX } from "@otter/client/mail/gmail-query";
 import type { SettingsRoute } from "../settings/settings-page";
-import { isTypingTarget } from "../mail/keyboard";
+import { isTypingTarget } from "../keybindings/targets";
 import { loadLastLocation, saveLastLocation } from "@otter/client/mail/last-location";
+import { useMailboxSelection } from "@otter/client/mail/selection";
 import { CUSTOM_MAILBOX_FOLDERS } from "@otter/client/mail/custom-mailboxes";
 import type { useMailboxes } from "../mailboxes";
 import { firstLabelOf, spaceOf } from "../mail/spaces";
@@ -195,7 +196,23 @@ export function useHomeRoutes(mailboxes: ReturnType<typeof useMailboxes>, ready:
   if (routeLoc && !sameLoc(routeLoc, lastMail)) setLastMail(routeLoc);
   // Settings and Compose temporarily replace the address of the underlying mail or workspace.
   const placed = routeLoc ?? lastMail;
-  const mailLoc = ready ? placeFor(placed ?? savedLoc(), mailboxes) : placed;
+  const location = ready ? placeFor(placed ?? savedLoc(), mailboxes) : placed;
+  const selectedAccountId = location?.mailbox ?? null;
+  const space = selectedAccountId ? spaceOf(selectedAccountId, mailboxes) : null;
+  const account = location?.account
+    ? mailboxes.accounts.find((account) => account.id === location.account)
+    : space?.kind === "mailbox" || space?.kind === "alias"
+      ? space.account
+      : space?.kind === "custom"
+        ? mailboxes.accounts[0]
+        : undefined;
+  const selection = useMailboxSelection(
+    location?.messageId
+      ? JSON.stringify([location.mailbox, location.account, location.messageId])
+      : null,
+    account,
+  );
+  const mailLoc = selection.changed ? nextLocation(location, { messageId: null }) : location;
   const initialized = ready && !!mailLoc;
   const { go, leaveSettings } = useHandlers({
     go(change: Partial<MailLoc>, replace = false) {
@@ -217,9 +234,7 @@ export function useHomeRoutes(mailboxes: ReturnType<typeof useMailboxes>, ready:
     },
   });
 
-  const selectedAccountId = mailLoc?.mailbox ?? null;
   const selectedLabelId = mailLoc?.label ?? "INBOX";
-  const space = selectedAccountId ? spaceOf(selectedAccountId, mailboxes) : null;
   const correctedLabel =
     space?.kind === "calendar" && !CALENDAR_MODES.some((m) => m.mode === selectedLabelId)
       ? "week"

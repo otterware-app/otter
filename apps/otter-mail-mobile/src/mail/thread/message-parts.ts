@@ -1,5 +1,11 @@
 import type { MessageDetail } from "@otter/client/mail/types";
 
+// A fixed table width counts toward the parent table's minimum size in WebKit.
+export function tableWidthLimit(width: string | null): string | undefined {
+  const pixels = width?.trim().match(/^(\d+(?:\.\d+)?)(?:px)?$/i);
+  return pixels ? `${pixels[1]}px` : undefined;
+}
+
 export function isImageSource(url: string): boolean {
   return /^(https?:\/\/|data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon);base64,)/i.test(url);
 }

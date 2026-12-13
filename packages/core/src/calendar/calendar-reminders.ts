@@ -3,6 +3,10 @@ import * as Effect from "effect/Effect";
 import * as FiberHandle from "effect/FiberHandle";
 import { onShutdown, periodic, subscribe, supervised } from "../runtime/background.ts";
 import { attempt } from "../runtime/effects.ts";
+import { accountDataId, captureAccount } from "../runtime/account-copy.ts";
+import { captureBackend } from "../runtime/cache.ts";
+import { mailboxSession } from "../mail/session.ts";
+import { calendarRuntime, calendarSession, clearReminders } from "./session.ts";
 import { logger } from "../runtime/logger.ts";
 import { platform } from "../runtime/platform.ts";
 import { capabilitiesOf } from "../mail/providers/index.ts";
@@ -26,36 +30,47 @@ const LATE_MS = 10 * 60_000;
 /** Google's furthest reminder: four weeks. */
 const FURTHEST_MS = 28 * 86_400_000;
 
-/** Reminders waiting to fire, by account, replaced by each check that reads the account. */
-const pending = new Map<string, Map<string, Fiber.Fiber<void>>>();
-/** Reminders shown, by when and what, with when they were due: one event on two calendars or mailboxes reminds once. */
-const reminded = new Map<string, number>();
-
 export const startCalendarReminders = Effect.gen(function* () {
+  const active = captureBackend();
+  const runtime = calendarRuntime();
   const check = attempt((signal) => checkReminders(Date.now(), signal));
   const refresh = yield* FiberHandle.makeRuntime<never>();
   const request = (delay = 0) => {
-    refresh(supervised("Calendar.checkReminders", check).pipe(Effect.delay(delay)));
+    if (!active() || runtime.stopped) return;
+    refresh(supervised("Calendar.checkReminders", delay ? check.pipe(Effect.delay(delay)) : check));
+  };
+  const cancel = () => {
+    runtime.reminders.generation++;
+    for (const session of runtime.accounts.values()) clearReminders(session);
   };
   yield* onShutdown(() => {
-    clearPending();
-    reminded.clear();
+    cancel();
+    runtime.reminders.fired.clear();
   });
   yield* subscribe(() =>
     onSettingsChanged((_settings, patch) => {
-      if (patch.calendarReminders !== undefined) request();
+      if (patch.calendarReminders === undefined) return;
+      if (!patch.calendarReminders) cancel();
+      request();
     }),
   );
-  yield* subscribe(() => onCalendarChanged(() => request(1_000)));
-  let shownBefore: string | undefined;
+  yield* subscribe(() =>
+    onCalendarChanged((id) => {
+      const session = runtime.accounts.get(id);
+      if (session) clearReminders(session);
+      request(1_000);
+    }),
+  );
+  let shownBefore: string | undefined | null = null;
   yield* subscribe(() =>
     onUiPreferencesChanged((ui) => {
       if (ui[SHOWN] === shownBefore) return;
       shownBefore = ui[SHOWN];
+      cancel();
       request();
     }),
   );
-  yield* Effect.forkScoped(periodic("Calendar.reminders", CHECK_MS, check));
+  yield* Effect.forkScoped(periodic("Calendar.reminders", CHECK_MS, Effect.sync(request)));
 });
 
 const SHOWN = "calendar:shown";
@@ -73,36 +88,62 @@ function shownOf(ui: UiPreferences): Record<string, unknown> {
   }
 }
 
+function source(account: MailAccount, owner: () => boolean) {
+  const session = calendarSession(account.id);
+  const mailbox = mailboxSession(account.id);
+  return { account, session, current: () => owner() && session.current() && mailbox.current() };
+}
+
 /** Reminders due before the next check, as each event (or its calendar) says, from the calendars shown. */
 export async function checkReminders(now = Date.now(), signal?: AbortSignal): Promise<void> {
+  const runtime = calendarRuntime();
+  if (signal?.aborted || runtime.stopped) return;
+  const { reminders } = runtime;
+  const owner = captureAccount();
+  const generation = ++reminders.generation;
+  const current = () =>
+    !signal?.aborted && owner() && !runtime.stopped && generation === reminders.generation;
   try {
-    for (const [key, at] of reminded) if (at <= now - LATE_MS) reminded.delete(key);
     const reminding = (await getSettings()).calendarReminders;
-    if (signal?.aborted) return;
-    if (!reminding) clearPending();
+    if (!current()) return;
+    const accounts = await listAccounts();
+    if (!current()) return;
     const off = turnedOffCalendars();
-    const accounts = (await listAccounts()).filter(
-      (a) => capabilitiesOf(a)?.calendar && !off.has(a.id),
-    );
-    for (const id of pending.keys()) if (!accounts.some((a) => a.id === id)) clearPending(id);
+    const sources = accounts
+      .filter((a) => capabilitiesOf(a)?.calendar && !off.has(a.id))
+      .map((a) => source(a, owner));
     const shown = shownOf(await getUiPreferences());
-    if (signal?.aborted) return;
+    if (!current()) return;
+
+    // Copies of one meeting in several mailboxes should still produce one notice.
+    const copy = accountDataId();
+    if (reminders.owner !== copy) {
+      reminders.owner = copy;
+      reminders.fired.clear();
+    }
+    for (const [key, at] of reminders.fired) if (at <= now - LATE_MS) reminders.fired.delete(key);
+    for (const session of runtime.accounts.values()) clearReminders(session);
     const upcoming = new Map<string, UpcomingEvent>();
-    for (const account of accounts) checkAccount(account, now, shown, reminding, upcoming);
+    for (const target of sources) {
+      if (target.current()) checkAccount(target, now, shown, reminding, upcoming);
+    }
     platform().showUpcoming?.([...upcoming.values()].sort((a, b) => a.startMs - b.startMs));
   } catch (err) {
-    logger.failure("calendar-reminders", "checking for reminders failed", err);
+    if (current()) logger.failure("calendar-reminders", "checking for reminders failed", err);
   }
 }
 
 /** From the synced calendars (calendar-sync.ts), so a check costs no request. */
 function checkAccount(
-  account: MailAccount,
+  target: ReturnType<typeof source>,
   now: number,
   shown: Record<string, unknown>,
   reminding: boolean,
   upcoming: Map<string, UpcomingEvent>,
 ): void {
+  const { account, session } = target;
+  const timers = session.reminders;
+  const reminded = calendarRuntime().reminders.fired;
   const list = calendarStore.getList(account.id);
   if (!list) return;
   const dayAfterTomorrow = new Date(now).setHours(48, 0, 0, 0);
@@ -111,9 +152,6 @@ function checkAccount(
     const chosen = shown[`${account.id}|${calendarId}`];
     return typeof chosen === "boolean" ? chosen : !hiddenByDefault;
   };
-  clearPending(account.id);
-  const timers = new Map<string, Fiber.Fiber<void>>();
-  if (reminding) pending.set(account.id, timers);
   // Only the mailbox's own calendars: someone else's shared one, or a subscription, isn't yours to attend.
   for (const calendar of list.calendars) {
     if (!calendar.owned || !on(calendar.id, calendar.hiddenByDefault)) continue;
@@ -145,28 +183,21 @@ function checkAccount(
         if (at <= now - LATE_MS || at > now + CHECK_MS + 60_000) continue;
         if (reminded.has(key) || timers.has(key)) continue;
         const fire = () => {
+          if (timers.get(key) !== timer) return;
           timers.delete(key);
-          if (reminded.has(key)) return;
+          if (!target.current() || reminded.has(key)) return;
           reminded.set(key, at);
           const firedAt = Date.now();
           // Too late (the computer slept), or a later one of the event is due too: that one shows.
           if (firedAt - at > LATE_MS || times.some((o) => o.at > at && o.at <= firedAt)) return;
           remind(account, calendar.id, event, startMs);
         };
-        timers.set(
-          key,
-          Effect.runFork(Effect.sync(fire).pipe(Effect.delay(Math.max(0, at - now)))),
+        const timer: Fiber.Fiber<void> = Effect.runFork(
+          Effect.sync(fire).pipe(Effect.delay(Math.max(0, at - Date.now()))),
         );
+        timers.set(key, timer);
       }
     }
-  }
-}
-
-function clearPending(accountId?: string): void {
-  for (const [id, timers] of pending) {
-    if (accountId && id !== accountId) continue;
-    for (const fiber of timers.values()) fiber.interruptUnsafe();
-    pending.delete(id);
   }
 }
 

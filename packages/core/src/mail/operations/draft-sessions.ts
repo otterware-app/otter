@@ -10,7 +10,7 @@ import * as mailStore from "../storage/mail-store.ts";
 import type { ComposeAttachment, MessageSummary } from "@otter/contracts/mail-model";
 
 const drafts = mailboxState(() => ({
-  sessions: new Map<string, string>(),
+  sessions: new Map<string, { id: string; revision?: string }>(),
   saved: new Map<string, { fingerprint: string; messageId?: string; revision?: string }>(),
   serial: serialByKeys<string>(),
 }));
@@ -20,22 +20,33 @@ export type DraftSession = ReturnType<typeof draftSession>;
 export function draftSession(accountId: string, key?: string, requested?: string) {
   const owner = mailboxSession(accountId);
   const state = drafts(owner);
-  const current = () => requested ?? (key ? state.sessions.get(key) : undefined);
+  const composer = () => (key ? state.sessions.get(key) : undefined);
+  const current = () => requested ?? composer()?.id;
   return {
     owner,
     key,
     get draftId() {
       return current();
     },
+    get savedRevision() {
+      const id = current();
+      if (!id) return;
+      const saved = composer();
+      return saved?.id === id ? saved.revision : state.saved.get(id)?.revision;
+    },
     saved(id: string) {
       return state.saved.get(id);
     },
     remember(id: string, fingerprint: string, messageId?: string, revision?: string) {
-      if (key) state.sessions.set(key, id);
+      if (key) state.sessions.set(key, { id, revision });
       state.saved.set(id, { fingerprint, messageId, revision });
     },
     forget(id: string) {
-      if (key && state.sessions.get(key) === id) state.sessions.delete(key);
+      const saved = composer();
+      if (key && saved?.id === id) {
+        state.sessions.delete(key);
+        if (saved.revision && saved.revision !== state.saved.get(id)?.revision) return;
+      }
       state.saved.delete(id);
     },
     // An autosave can be pending in this composer or a different window on the same draft.

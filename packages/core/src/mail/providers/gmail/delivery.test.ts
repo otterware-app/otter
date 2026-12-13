@@ -4,7 +4,7 @@ import { gate } from "../../../test/gate.ts";
 import { closeMailbox } from "../../session.ts";
 import { platform, setPlatform, type Platform } from "../../../runtime/platform.ts";
 import { SendUncertain } from "../provider.ts";
-import { sendDraft, sendMessage } from "./api.ts";
+import { sendDraft, sendMessage } from "./send.ts";
 
 const account = "me@example.test";
 const mail = { to: "team@example.test", subject: "Team", body: "Hello" };
@@ -101,5 +101,23 @@ it("doesn't look up a lost submission in a replacement mailbox", async () => {
   release.resolve();
   await vi.runAllTimersAsync();
   expect(await result).toBeInstanceOf(SendUncertain);
+  expect(post).toHaveBeenCalledOnce();
+});
+
+it("retains a confirmed delivery when the mailbox closes after submission", async () => {
+  const started = gate(),
+    release = gate();
+  const post = vi.fn(async (_url: string, init: RequestInit) => {
+    started.resolve();
+    await release.promise;
+    expect(init.signal?.aborted).toBe(false);
+    return new Response('{"id":"sent"}');
+  });
+  vi.stubGlobal("fetch", post);
+  const result = sendMessage(account, mail);
+  await started.promise;
+  await closeMailbox(account);
+  release.resolve();
+  expect(await result).toEqual({ ok: true, messageId: "sent" });
   expect(post).toHaveBeenCalledOnce();
 });

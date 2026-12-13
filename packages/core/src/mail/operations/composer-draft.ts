@@ -3,6 +3,7 @@ import { attempt, evaluate } from "../../runtime/effects.ts";
 import { logger } from "../../runtime/logger.ts";
 import { mailboxSession } from "../session.ts";
 import { providerFor } from "../providers/index.ts";
+import { DraftChanged } from "../providers/provider.ts";
 import * as mailStore from "../storage/mail-store.ts";
 import { mirrorDraft, type DraftContent, type DraftSession } from "./draft-sessions.ts";
 
@@ -39,6 +40,7 @@ export const finalDraft = Effect.fn("Mail.finalDraft")(function* (
   session: DraftSession,
   content: DraftContent & { threadId?: string },
   fingerprint: string,
+  expectRevision?: string,
 ) {
   const { owner, draftId } = session;
   const { accountId } = owner;
@@ -49,6 +51,7 @@ export const finalDraft = Effect.fn("Mail.finalDraft")(function* (
   );
   yield* evaluate(owner.assertActive);
   if (saved._tag === "Failure") {
+    if (expectRevision) return yield* Effect.fail(saved.failure);
     logger.info("mail", "Could not update a draft before sending");
     return;
   }
@@ -61,18 +64,23 @@ export const finalDraft = Effect.fn("Mail.finalDraft")(function* (
 
 export const deleteComposerDraft = Effect.fn("Mail.deleteComposerDraft")(function* (
   session: DraftSession,
+  expectRevision?: string,
 ) {
   const { owner, draftId } = session;
-  if (!draftId) return;
+  if (!draftId) return true;
   const { accountId } = owner;
   yield* evaluate(owner.assertActive);
   const provider = yield* evaluate(() => providerFor(accountId));
-  const result = yield* Effect.result(attempt(() => provider.deleteDraft(accountId, draftId)));
+  const result = yield* Effect.result(
+    attempt(() => provider.deleteDraft(accountId, draftId, expectRevision)),
+  );
   yield* evaluate(owner.assertActive);
+  if (result._tag === "Failure" && result.failure instanceof DraftChanged) return false;
   if (result._tag === "Failure" && provider.errorKind(result.failure) !== "notFound")
     return yield* Effect.fail(result.failure);
   const messageId =
     result._tag === "Success" ? result.success.messageId : session.saved(draftId)?.messageId;
   session.forget(draftId);
   if (messageId) yield* evaluate(() => mailStore.deleteMessage(accountId, messageId));
+  return true;
 });

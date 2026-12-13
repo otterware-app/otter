@@ -73,6 +73,7 @@ export function MessageContent({
             onSelection={onSelection}
             dom={{
               matchContents: true,
+              containerStyle: { width: "100%" },
               scrollEnabled: false,
               automaticallyAdjustContentInsets: false,
               allowFileAccess: false,

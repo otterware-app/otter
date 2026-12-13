@@ -1,0 +1,384 @@
+import { DatabaseSync } from "node:sqlite";
+import type { MessageDetail } from "@otter/contracts/mail-model";
+import * as Effect from "effect/Effect";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+
+import {
+  aliasScope,
+  followAliasMailApart,
+  resolveMailbox,
+  restScope,
+} from "../mail/accounts/alias-mailboxes.ts";
+import { searchMail } from "../mail/operations/search.ts";
+import { closeMailbox, closeMailboxes } from "../mail/session.ts";
+import { forgetDeletions, recordDeleted, wasMessageDeleted } from "../mail/storage/deletions.ts";
+import * as store from "../mail/storage/mail-store.ts";
+import {
+  forgetPendingLabels,
+  hasPendingLabelWrites,
+  trackLabelWrite,
+  withPendingLabelIds,
+} from "../mail/storage/pending-label-writes.ts";
+import { pageWithLiveFill, reconcileUnread, stopPaging } from "../mail/sync/live-paging.ts";
+import { getUnsubscribe, isUnsubscribed, unsubscribe } from "../mail/unsubscribe.ts";
+import { turnedOffMailboxes, updateVisibility } from "../mail/visibility.ts";
+import { setPlatform, type Platform } from "../runtime/platform.ts";
+import { gate } from "./gate.ts";
+
+const id = "me@example.test";
+const alias = "work@example.test";
+const account = {
+  id,
+  email: id,
+  name: "Me",
+  sendAs: [alias],
+  aliasMailboxes: [{ address: alias }],
+};
+const message: MessageDetail = {
+  id: "same",
+  threadId: "thread",
+  fromName: "Team",
+  fromEmail: "team@example.test",
+  to: id,
+  subject: "Previous mailbox",
+  snippet: "",
+  date: 1,
+  unread: true,
+  starred: false,
+  labelIds: ["INBOX"],
+  hasAttachments: false,
+  bodyHtml: null,
+  bodyText: "",
+  attachments: [],
+};
+const { getAccount, listAccounts, headers, sendRaw, listIds, getSummaries, search } = vi.hoisted(
+  () => ({
+    getAccount: vi.fn(),
+    listAccounts: vi.fn(),
+    headers: vi.fn(),
+    sendRaw: vi.fn(),
+    listIds: vi.fn(),
+    getSummaries: vi.fn(),
+    search: vi.fn(),
+  }),
+);
+vi.mock("../mail/accounts/account-store.ts", () => ({
+  getAccount,
+  listAccounts,
+  maillessAccounts: () => [],
+  assertMailboxActive: () => {},
+}));
+vi.mock("../mail/providers/index.ts", () => ({
+  providerFor: () => ({ getUnsubscribeHeaders: headers, sendRaw, getSummaries, search }),
+  findProvider: () => ({ listIds, getSummaries }),
+  isSignedIn: () => true,
+}));
+
+const databases: DatabaseSync[] = [];
+function open() {
+  const database = new DatabaseSync(":memory:");
+  databases.push(database);
+  setPlatform({
+    database: () => database,
+    log: vi.fn(),
+    broadcast: vi.fn(),
+  } as unknown as Platform);
+}
+
+beforeEach(() => {
+  open();
+  vi.resetAllMocks();
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unexpected request")));
+  getAccount.mockResolvedValue(account);
+  listAccounts.mockResolvedValue([account]);
+  listIds.mockResolvedValue({ ids: [message.id] });
+  getSummaries.mockResolvedValue([message]);
+  search.mockResolvedValue({ refs: [message], resultSizeEstimate: 1 });
+});
+
+afterEach(async () => {
+  stopPaging();
+  forgetPendingLabels();
+  forgetDeletions();
+  updateVisibility(undefined);
+  followAliasMailApart(undefined);
+  await closeMailboxes();
+  vi.unstubAllGlobals();
+  for (const database of databases.splice(0)) database.close();
+});
+
+it("starts a new backend without the previous mailbox and alias visibility choices", async () => {
+  followAliasMailApart(JSON.stringify([id]));
+  updateVisibility(JSON.stringify({ off: ["other"] }));
+  expect(await restScope(id)).toMatchObject({ aliases: [alias] });
+  open();
+  expect([...turnedOffMailboxes()]).toEqual([]);
+  expect(await restScope(id)).toBeUndefined();
+});
+
+it("does not return an old alias scope after a mailbox is replaced mid-read", async () => {
+  const release = gate();
+  getAccount.mockImplementationOnce(async () => {
+    await release.promise;
+    return account;
+  });
+  const result = aliasScope(id, alias);
+  await closeMailbox(id);
+  release.resolve();
+  await expect(result).rejects.toThrow();
+});
+
+it("does not combine an old account list with a new backend's alias settings", async () => {
+  const release = gate();
+  listAccounts.mockImplementationOnce(async () => {
+    await release.promise;
+    return [account];
+  });
+  const result = resolveMailbox(id);
+  open();
+  release.resolve();
+  await expect(result).rejects.toThrow();
+});
+
+for (const mode of ["backend", "mailbox"]) {
+  const replace = async () => {
+    if (mode === "backend") open();
+    else await closeMailbox(id);
+  };
+
+  it("isolates pending labels and deletion records after replacing the " + mode, async () => {
+    const old = trackLabelWrite(id, [message.id], [], ["INBOX"]);
+    recordDeleted(id, [message.id]);
+    expect(hasPendingLabelWrites(id)).toBe(true);
+    expect(wasMessageDeleted(id, message.id)).toBe(true);
+    await replace();
+    expect(hasPendingLabelWrites(id)).toBe(false);
+    expect(wasMessageDeleted(id, message.id)).toBe(false);
+    trackLabelWrite(id, [message.id], ["STARRED"], []);
+    old.dropped();
+    expect(withPendingLabelIds(id, message.id, ["INBOX"])).toEqual(["INBOX", "STARRED"]);
+  });
+
+  it("does not reuse unsubscribe links after replacing the " + mode, async () => {
+    headers
+      .mockResolvedValueOnce({ listUnsubscribe: "<https://first.example.test/out>" })
+      .mockResolvedValueOnce({ listUnsubscribe: "<https://second.example.test/out>" });
+    expect((await getUnsubscribe(id, mode))?.target).toBe("first.example.test");
+    await getUnsubscribe(id, mode);
+    expect(headers).toHaveBeenCalledOnce();
+    await replace();
+    expect((await getUnsubscribe(id, mode))?.target).toBe("second.example.test");
+  });
+}
+
+it("does not let a delayed unsubscribe header replace the new mailbox's cached link", async () => {
+  const release = gate();
+  headers
+    .mockImplementationOnce(async () => {
+      await release.promise;
+      return { listUnsubscribe: "<https://first.example.test/out>" };
+    })
+    .mockResolvedValueOnce({ listUnsubscribe: "<https://second.example.test/out>" });
+  const previous = getUnsubscribe(id, message.id);
+  await closeMailbox(id);
+  const next = await getUnsubscribe(id, message.id);
+  release.resolve();
+  await expect(previous).rejects.toThrow();
+  expect(next?.target).toBe("second.example.test");
+  expect(await getUnsubscribe(id, message.id)).toEqual(next);
+  expect(headers).toHaveBeenCalledTimes(2);
+});
+
+it.each([204, 405])(
+  "records a successful unsubscribe in the active mailbox (%s)",
+  async (status) => {
+    store.upsertMessageDetail(id, message);
+    headers.mockResolvedValueOnce({
+      listUnsubscribe: "<https://sender.example.test/out>, <mailto:leave@example.test>",
+      oneClick: true,
+    });
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status }));
+    expect(await unsubscribe(id, message.id)).toEqual({ done: true });
+    expect(sendRaw).toHaveBeenCalledTimes(status === 204 ? 0 : 1);
+    expect(isUnsubscribed(id, message.fromEmail)).toBe(true);
+  },
+);
+
+it.each([204, 405])(
+  "does not mark an unsubscribe or try mailto after a late one-click reply (%s)",
+  async (status) => {
+    const started = gate(),
+      release = gate();
+    headers.mockResolvedValueOnce({
+      listUnsubscribe: "<https://sender.example.test/out>, <mailto:leave@example.test>",
+      oneClick: true,
+    });
+    vi.mocked(fetch).mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return new Response(null, { status });
+    });
+    const result = unsubscribe(id, message.id);
+    await started.promise;
+    open();
+    store.upsertMessageDetail(id, message);
+    release.resolve();
+    await expect(result).rejects.toThrow();
+    expect(sendRaw).not.toHaveBeenCalled();
+    expect(isUnsubscribed(id, message.fromEmail)).toBe(false);
+  },
+);
+
+it("never sends mailto with a new mailbox's credentials after a delayed account lookup", async () => {
+  const started = gate(),
+    release = gate();
+  headers.mockResolvedValueOnce({ listUnsubscribe: "<mailto:leave@example.test>" });
+  getAccount.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return account;
+  });
+  const result = unsubscribe(id, "delayed");
+  await started.promise;
+  await closeMailbox(id);
+  release.resolve();
+  await expect(result).rejects.toThrow();
+  expect(sendRaw).not.toHaveBeenCalled();
+});
+
+it("does not submit mailto when the mailbox is no longer configured", async () => {
+  headers.mockResolvedValueOnce({ listUnsubscribe: "<mailto:leave@example.test>" });
+  getAccount.mockResolvedValueOnce(null);
+  await expect(unsubscribe(id, message.id)).rejects.toThrow("no longer exists");
+  expect(sendRaw).not.toHaveBeenCalled();
+});
+
+it("does not write or reread a replacement backend's database when a live page resolves", async () => {
+  const started = gate(),
+    release = gate();
+  getSummaries.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return [message];
+  });
+  const read = vi.fn(() => store.getThreadsPage(id, "INBOX", 0, 50));
+  const page = () =>
+    Effect.runPromise(pageWithLiveFill([{ accountId: id, labelId: "INBOX" }], 50, read));
+  const result = page();
+  await started.promise;
+  open();
+  release.resolve();
+  expect(await result).toEqual({ messages: [], more: false });
+  expect(read).toHaveBeenCalledOnce();
+  expect(store.getMessageLabelIds(id, message.id)).toBeNull();
+  listIds.mockResolvedValueOnce({ ids: [] });
+  expect(await page()).toEqual({ messages: [], more: false });
+  expect(listIds).toHaveBeenCalledTimes(2);
+});
+
+it("never loads stale search hits with a replacement mailbox's credentials", async () => {
+  const started = gate(),
+    release = gate();
+  search.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return { refs: [message], resultSizeEstimate: 1 };
+  });
+  const result = Effect.runPromise(searchMail("Previous", [id]));
+  await started.promise;
+  await closeMailbox(id);
+  release.resolve();
+  await expect(result).rejects.toThrow();
+  expect(getSummaries).not.toHaveBeenCalled();
+});
+
+it("drops a stale search page before it can populate a new backend's cache", async () => {
+  const started = gate(),
+    release = gate();
+  getSummaries.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return [message];
+  });
+  const result = Effect.runPromise(searchMail("Previous", [id]));
+  await started.promise;
+  open();
+  release.resolve();
+  await expect(result).rejects.toThrow();
+  expect(store.getMessageLabelIds(id, message.id)).toBeNull();
+});
+
+it("does not retry a failed remote search in a new backend's local index", async () => {
+  const started = gate(),
+    release = gate();
+  search.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    throw new Error("network unavailable");
+  });
+  const result = Effect.runPromise(searchMail("Previous", [id]));
+  await started.promise;
+  open();
+  store.upsertMessages(id, [message]);
+  release.resolve();
+  await expect(result).rejects.toThrow("sync cancelled");
+});
+
+it("does not overwrite a newer copy from sync with a late search summary", async () => {
+  const started = gate(),
+    release = gate();
+  getSummaries.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return [message];
+  });
+  const result = Effect.runPromise(searchMail("Previous", [id]));
+  await started.promise;
+  store.upsertMessages(id, [{ ...message, subject: "Newer" }]);
+  release.resolve();
+  expect((await result).messages).toMatchObject([{ subject: "Newer" }]);
+});
+
+it("keeps live results if a different mailbox is removed after returning its rows", async () => {
+  const other = "other@example.test";
+  const started = gate(),
+    release = gate();
+  store.upsertMessages(id, [message]);
+  search.mockImplementation(async (accountId: string) => {
+    if (accountId === other) {
+      started.resolve();
+      await release.promise;
+    }
+    return { refs: [message], resultSizeEstimate: 1 };
+  });
+  const result = Effect.runPromise(searchMail("Previous", [id, other]));
+  await started.promise;
+  await Effect.runPromise(Effect.yieldNow);
+  await closeMailbox(id);
+  release.resolve();
+  expect(await result).toMatchObject({
+    messages: [{ accountId: other }],
+    estimate: 1,
+    failed: [id],
+  });
+});
+
+it("discards a late unread reconciliation without consuming the new mailbox's cooldown", async () => {
+  const started = gate(),
+    release = gate();
+  store.upsertLabels(id, [{ id: "INBOX", name: "Inbox", type: "system", unread: 2 }]);
+  listIds.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return { ids: [message.id] };
+  });
+  reconcileUnread(id, "INBOX");
+  await started.promise;
+  await closeMailbox(id);
+  release.resolve();
+  await Effect.runPromise(Effect.yieldNow);
+  expect(getSummaries).not.toHaveBeenCalled();
+  reconcileUnread(id, "INBOX");
+  await Effect.runPromise(Effect.yieldNow);
+  expect(listIds).toHaveBeenCalledTimes(2);
+});

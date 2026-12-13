@@ -10,6 +10,8 @@ export { ShortcutText, useShortcutLabel } from "../keybindings/store";
 export { openLink, setTabWaiting } from "@otter/browser/ui/store";
 /** Closes a browser tab as its × would: the panel goes with its last tab. */
 export const closeTab = (id: string) => closePageRef.current(id);
+export const siteOrigin = window.desktopBridge.platform === "web" ? location.origin : null;
+export const openExternal = (url: string) => window.desktopBridge.openExternal(url);
 export { features } from "../features";
 export { isModClick } from "../keybindings/keys";
 export { mailApi } from "@otter/client/mail/api";

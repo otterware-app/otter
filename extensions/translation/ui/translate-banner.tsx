@@ -1,4 +1,4 @@
-import type { MessageDetail } from "@otter/otter-web/extension-kit";
+import { openExternal, type MessageDetail } from "@otter/otter-web/extension-kit";
 import { createContext, useContext, useState } from "react";
 import { ChevronDownIcon, LanguagesIcon } from "lucide-react";
 import { Button, IconButton } from "@otter/ui/components/button";
@@ -135,7 +135,7 @@ function TranslateBanner({
       {notInstalled ? (
         <Button
           size="sm"
-          onClick={() => void window.desktopBridge.openExternal(TRANSLATION_SETTINGS_URL)}
+          onClick={() => void openExternal(TRANSLATION_SETTINGS_URL)}
           className={PILL}
         >
           Open Settings

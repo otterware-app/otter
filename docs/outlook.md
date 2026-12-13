@@ -28,7 +28,7 @@ Paths starting with `outlook/` below are relative to `packages/core/src/mail/pro
   - The web app signs in through the relay's popup (`/v1/outlook/authorize`), which exchanges the
     code with its confidential client and seals the refresh token for the Otter user; the browser
     keeps the sealed token and asks `/v1/outlook/token` for access tokens
-    (`apps/otter-web/src/web/microsoft.ts`). The relay registers these endpoints in
+    (`apps/otter-web/src/web/mail-oauth.ts`). The relay registers these endpoints in
     `apps/otter-server/src/provider-routes.ts` and handles the exchange in
     `apps/otter-server/src/outlook.ts`.
 - Microsoft rotates refresh tokens: every refresh stores the new one (the relay answers a new
@@ -113,14 +113,21 @@ Paths starting with `outlook/` below are relative to `packages/core/src/mail/pro
   (`/messages/{id}/$value`, parsed with postal-mime as IMAP's are). Attachment ids are indexes
   into that list.
 - Draft edits use Graph's `changeKey` separately from the immutable message ID, with revision checks
-  and the returned ETag for conditional writes, so another client's edit is detected. Cached bodies keep their revision and Bcc;
-  attachment bytes are cached by draft revision so same-named replacements do not reuse old data.
-- Sending: everything starts as a draft. A reply is made with `createReply` on the message it
-  answers (its `In-Reply-To`, else the thread's latest), so Outlook keeps it in the
-  conversation; then it gets the composer's recipients, subject and HTML body, its attachments
-  (an upload session for those over 3 MB), and `/send`. Drafts are messages in Drafts updated
-  in place, so a draft's id never changes. Ready-made MIME (unsubscribe mail, invitation replies)
-  goes through `/sendMail` as MIME.
+  and the returned ETag for conditional writes. Cached bodies keep their revision and Bcc.
+  The attachment cache is keyed by draft revision. Each file write advances the key, so
+  [draft verification](../packages/core/src/mail/providers/outlook/draft-files.ts) compares
+  the message before and after the upload and checks the attachment IDs, including the ID in
+  [the final chunk's receipt](https://learn.microsoft.com/en-us/graph/outlook-large-attachments).
+  When an ID is unavailable or in a different format, Otter compares the saved file's SHA-256
+  digest with the local bytes before accepting the new revision.
+- Send checks the saved revision and stages a fresh outgoing draft, including for scheduled
+  sends. A reply uses `createReply` on the message it answers (its `In-Reply-To`, else the
+  thread's latest) to keep the conversation together. The outgoing copy gets the composer's
+  recipients, subject, HTML and attachments (an upload session for those over 3 MB) before
+  `/send`. A concurrent edit to the saved draft therefore cannot change the recipients or
+  files being sent. After Outlook accepts the submission, Otter deletes the saved draft only
+  if its revision still matches. Ready-made MIME (unsubscribe mail, invitation replies) goes
+  through `/sendMail` as MIME.
 - Search is Outlook's (`$search`, KQL), with Gmail's common operators translated: `from:`, `to:`,
   `cc:` (`me` is the mailbox's address), `subject:`, `has:attachment`, `after:`/`before:`, `newer_than:`/`older_than:`, and `in:` a
   folder; `is:unread`, `is:starred`, `is:important` and categories are checked on each result.

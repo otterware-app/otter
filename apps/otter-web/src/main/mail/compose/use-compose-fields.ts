@@ -1,10 +1,16 @@
 import { useRef, useState } from "react";
 import type { MessageDetail } from "@otter/client/mail/types";
 import { useHandlers } from "@otter/client/use-latest";
-import type { RichTextRef } from "../../editor/rich-text";
+import type { RichTextBody, RichTextRef } from "../../editor/rich-text";
 import { textToHtml } from "../../editor/text-to-html";
+
 type Recipients = { to: string; cc: string; bcc: string };
-type Initial = Partial<Recipients> & { from?: string; subject?: string; body?: string };
+type Initial = Partial<Recipients> & {
+  from?: string;
+  subject?: string;
+  body?: string;
+  bodyHtml?: string | null;
+};
 export type ComposeFields = ReturnType<typeof useComposeFields>;
 
 function addresses(initial: Partial<Recipients>) {
@@ -22,7 +28,11 @@ type Change = "edit" | "seed";
 export function useComposeFields(initial: Initial = {}) {
   const [pickedAddress, pick] = useState(initial.from);
   const [subject, subjectChanged] = useState(initial.subject ?? "");
-  const [text, textChanged] = useState(initial.body ?? "");
+  // The editor ref is gone by the time autosave flushes an unmounted composer.
+  const [body, bodyChanged] = useState<RichTextBody>(() => ({
+    text: initial.body ?? "",
+    html: initial.bodyHtml ?? textToHtml(initial.body ?? ""),
+  }));
   const [recipients, setRecipients] = useState(() => ({
     ...addresses(initial),
     toEdited: false,
@@ -41,8 +51,8 @@ export function useComposeFields(initial: Initial = {}) {
       subjectChanged(value);
       edit();
     },
-    setText(value: string, origin: Change = "edit") {
-      textChanged(value);
+    setBody(value: RichTextBody, origin: Change = "edit") {
+      bodyChanged(value);
       // A rich-text change may leave the plain text identical.
       if (origin === "edit") edit();
     },
@@ -72,7 +82,7 @@ export function useComposeFields(initial: Initial = {}) {
       subjectChanged(detail.subject ?? "");
       const html = detail.bodyHtml ?? textToHtml(detail.bodyText ?? "");
       if (editorRef.current) editorRef.current.setHTML(html);
-      else textChanged(detail.bodyText ?? "");
+      else bodyChanged({ text: detail.bodyText ?? "", html });
     },
   });
   return {
@@ -81,7 +91,7 @@ export function useComposeFields(initial: Initial = {}) {
     toEdited: recipients.toEdited,
     pickedAddress,
     subject,
-    text,
+    ...body,
     edits,
     toRef,
     editorRef,

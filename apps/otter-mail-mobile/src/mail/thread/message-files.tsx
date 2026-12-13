@@ -23,7 +23,7 @@ export function useMessageFiles(
   const parts = useMemo(() => (body ? messageParts(body) : undefined), [body]);
   const inline = parts?.inline ?? [];
   const { data: images } = useQuery({
-    queryKey: ["mobile:inlineImages", accountId, messageId, inline],
+    queryKey: ["gmail:inlineImages", accountId, messageId, inline],
     enabled: inline.length > 0,
     queryFn: async () => {
       const loaded = await Promise.allSettled(

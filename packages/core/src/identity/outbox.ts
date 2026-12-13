@@ -120,6 +120,7 @@ function enqueue(db: SqlDatabase, mutation: StoredMutation) {
 // An address and its credentials are one edit. Store the boundary locally so that
 // retries and app restarts keep them in the same relay transaction.
 export function queueChanges(db: SqlDatabase, mutations: StoredMutation[]) {
+  const connections = new Map<string, number>();
   for (let i = 0; i < mutations.length;) {
     const start = i;
     const mutation = mutations[i++]!;
@@ -129,11 +130,14 @@ export function queueChanges(db: SqlDatabase, mutations: StoredMutation[]) {
     while (i < mutations.length && connectionId(mutations[i]!) === agent)
       enqueue(db, mutations[i++]!);
     const size = i - start;
-    if (size === 1) continue;
     if (size > AGENT_SYNC_BATCH.mutations) throw new Error("Too many changes to one agent.");
-    db.prepare(`INSERT INTO agent_outbox_groups (first_id, size)
-      SELECT id, ? FROM agent_outbox ORDER BY id DESC LIMIT 1 OFFSET ?`).run(size, size - 1);
+    const first = Number(
+      db.prepare("SELECT id FROM agent_outbox ORDER BY id DESC LIMIT 1 OFFSET ?").get(size - 1)!.id,
+    );
+    db.prepare("INSERT INTO agent_outbox_groups (first_id, size) VALUES (?, ?)").run(first, size);
+    connections.set(agent, first);
   }
+  return connections;
 }
 
 export function acknowledge(db: SqlDatabase, through: number) {

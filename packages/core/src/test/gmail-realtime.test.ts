@@ -476,8 +476,7 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
       existingDeviceId: "previous-device",
       existingAgentOutbox,
     });
-    const { deviceId, restoreAgentOutbox, syncAccountData } =
-      await import("../identity/account-sync.ts");
+    const { deviceId, syncAccountData } = await import("../identity/account-sync.ts");
     await syncAccountData();
     expect(existingAgentOutbox).toHaveBeenCalledWith("u1");
     expect(deviceId()).toBe("previous-device");
@@ -487,9 +486,8 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
       since: 0,
       mutations: [{ id: 13, mutation }],
     });
-    await restoreAgentOutbox("u1", existingAgentOutbox);
-    expect(existingAgentOutbox).toHaveBeenCalledTimes(1);
     await syncAccountData();
+    expect(existingAgentOutbox).toHaveBeenCalledTimes(1);
     expect(exchanges().at(-1)?.body).toMatchObject({ mutations: [] });
   });
 

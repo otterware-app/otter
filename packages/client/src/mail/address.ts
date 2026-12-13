@@ -1,6 +1,7 @@
 export {
   type ParsedAddress,
   splitAddressList,
+  addressInput,
   parseAddressEntry,
   formatAddressEntry,
   normalizeAddressList,

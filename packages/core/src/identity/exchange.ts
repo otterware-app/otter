@@ -94,8 +94,8 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
             );
             transaction(db, () => {
               acknowledge(db, sending);
-              maskSecrets(revoked);
-              db.exec("DELETE FROM agent_entries");
+              maskSecrets(revoked, sending);
+              db.exec("INSERT OR IGNORE INTO agent_unconfirmed SELECT key FROM agent_entries");
               setState("version", 0);
             });
             await clearUnusedSecrets(db);
@@ -113,7 +113,7 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
     yield* attempt(() =>
       withSecretWrite(async () => {
         if (!current()) return;
-        const touched = applyPage(db, changes, response.lastMutationId);
+        const touched = applyPage(db, changes, response.lastMutationId, !response.more);
         await settle(db, touched, true);
         if (current() && !pending.size) setState("version", since);
         await clearUnusedSecrets(db);

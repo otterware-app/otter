@@ -2,7 +2,7 @@ import { type SqlDatabase } from "../../runtime/platform.ts";
 import { ALL_MAIL_LABEL_ID } from "@otter/contracts/mail-model";
 import { notInBins } from "./scope.ts";
 import { SUMMARY_COLUMNS } from "./rows.ts";
-import { stmt } from "./statements.ts";
+import { stmt } from "../../runtime/sqlite.ts";
 
 export const kept = (listed: boolean, alias: string) => (listed ? `AND ${notInBins(alias)}` : "");
 

@@ -39,7 +39,7 @@ nonisolated enum VerifiedNotification {
         case "outlook": return try await outlook(metadata, mode: mode)
         case "imap":
             guard let settings = configuration.imapSettings?[metadata.email.lowercased()],
-                  let password = Keychain.get("imap-password:" + metadata.email.lowercased()) else { return nil }
+                  let password = settings.boundPassword(for: metadata.email, read: Keychain.get) else { return nil }
             return try await imap(metadata, settings: settings, password: password,
                                   aliases: configuration.aliases?[metadata.email.lowercased()] ?? [])
         default: return nil

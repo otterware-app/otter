@@ -10,6 +10,9 @@ import { accountDb, setState, state, transaction } from "./account-store.ts";
 import { protectChanges, clearUnusedSecrets, type StoredMutation } from "./outbox-secrets.ts";
 import { getOtterUser } from "./otter-account.ts";
 
+// Only a newer, successfully committed connection may survive an earlier refusal.
+type SecretBinding = boolean | { pending: number };
+
 const keychain = backendCache(() => ({
   lock: Semaphore.makeUnsafe(1),
   versions: new Map<string, number>(),
@@ -34,7 +37,7 @@ export async function readAgentSecret(key: string, current: () => boolean): Prom
   const user = state<string>("user");
   if (user && user !== owner.id) return "";
   // Only the original account may claim a pairing from an install that didn't track it.
-  const recorded = state<boolean>(key);
+  const recorded = state<SecretBinding>(key);
   if (recorded === false || (recorded === null && state("account-cleared"))) return "";
   const host = captureBackend();
   const { versions } = keychain();
@@ -55,7 +58,7 @@ type Changes = ReadonlyMap<string, string | null>;
 export function commitSecrets(
   changes: Changes,
   current: () => boolean,
-  apply: (queued: StoredMutation[]) => void,
+  apply: (queued: StoredMutation[]) => ReadonlyMap<string, number> | undefined,
   mutations: AgentMutation[] = [],
 ) {
   const active = captureBackend();
@@ -79,8 +82,11 @@ export function commitSecrets(
       const queued = await protectChanges(mutations, valid);
       check();
       transaction(db, () => {
-        apply(queued);
-        for (const [key, value] of changes) setState(key, value !== null);
+        const connections = apply(queued);
+        for (const [key, value] of changes) {
+          const pending = connections?.get(key.split("/")[1]!);
+          setState(key, value !== null && (pending ? { pending } : true));
+        }
       });
     } catch (error) {
       await clearUnusedSecrets(db);
@@ -90,11 +96,15 @@ export function commitSecrets(
 }
 
 export function writeDeviceSecret(key: string, value: string | null, current = () => true) {
-  return commitSecrets(new Map([[key, value]]), current, () => {});
+  return commitSecrets(new Map([[key, value]]), current, () => undefined);
 }
 
-export function maskSecrets(keys: Iterable<string>) {
+export function maskSecrets(keys: Iterable<string>, through?: number) {
   for (const key of keys) {
+    if (through !== undefined) {
+      const binding = state<SecretBinding>(key);
+      if (binding && typeof binding === "object" && binding.pending > through) continue;
+    }
     invalidate(key);
     setState(key, false);
   }

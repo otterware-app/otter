@@ -2,7 +2,7 @@ import { getDb } from "./database.ts";
 import { forgetPendingLabels } from "./pending-label-writes.ts";
 import { forgetDeletions } from "./deletions.ts";
 
-export function removeAccountData(accountId: string): void {
+export function removeAccountData(accountId: string, options?: { keepDeliveries?: boolean }): void {
   const d = getDb();
   d.exec("BEGIN");
   try {
@@ -13,7 +13,7 @@ export function removeAccountData(accountId: string): void {
     // A re-added account must start its first sync from scratch.
     const kvKeys = [
       "attachmentCache",
-      "deliveryReceipts",
+      ...(options?.keepDeliveries ? [] : ["deliveryReceipts"]),
       "fullSyncCursor",
       "fullSyncSeed",
       "fullSyncRefresh",
@@ -35,10 +35,12 @@ export function removeAccountData(accountId: string): void {
     d.prepare(`DELETE FROM kv
       WHERE instr(key, ?) = 1
          OR instr(key, ?) = 1
+         OR instr(key, ?) = 1
          OR (instr(key, 'invite-added:') = 1 AND
              CASE WHEN json_valid(value) THEN json_extract(value, '$.accountId') END = ?)`).run(
       `outlookDraftAttachments:${accountId}:`,
       `invite-added:${accountId}:`,
+      `unsubscribed:${accountId}:`,
       accountId,
     );
     d.exec("COMMIT");

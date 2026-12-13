@@ -5,6 +5,7 @@ import { attempt, evaluate, type Operations } from "../../runtime/effects.ts";
 import { logger } from "../../runtime/logger.ts";
 import { providerFor } from "../providers/index.ts";
 import { resolveMailbox } from "../accounts/alias-mailboxes.ts";
+import { mailboxSession, type MailboxSession } from "../session.ts";
 import * as mailStore from "../storage/mail-store.ts";
 import type { AliasScope } from "../storage/mail-store.ts";
 import type { MessageSummary } from "@otter/contracts/mail-model";
@@ -14,29 +15,38 @@ const PAGE_SIZE = 50;
 type Cursors = Record<string, string | null>;
 
 const searchAccount = Effect.fn("Mail.searchAccount")(function* (
-  mailbox: string,
+  mailbox: MailboxSession,
   q: string,
   cursor: string | undefined,
   localOnly: boolean,
 ) {
-  const { accountId, scope } = yield* attempt(() => resolveMailbox(mailbox));
+  yield* evaluate(mailbox.assertActive);
+  const { accountId, scope } = yield* attempt(() => resolveMailbox(mailbox.accountId));
+  yield* evaluate(mailbox.assertActive);
+  const owner = mailboxSession(accountId);
   const alias = scope && "address" in scope ? scope : undefined;
   const provider = yield* evaluate(() => providerFor(accountId));
   if (localOnly || !provider.search || alias)
-    return yield* searchLocal(accountId, q, alias, cursor);
+    return { owner, ...(yield* searchLocal(owner, q, alias, cursor)) };
 
   const page = yield* attempt(() => provider.search!(accountId, q, cursor, PAGE_SIZE));
+  yield* evaluate(owner.assertActive);
   const unknown = mailStore.filterUnknownIds(
     accountId,
     page.refs.map((r) => r.id),
   );
   if (unknown.length > 0) {
     const fresh = yield* attempt(() => provider.getSummaries(accountId, unknown));
-    mailStore.upsertMessages(accountId, fresh);
+    yield* evaluate(owner.assertActive);
+    const missing = new Set(mailStore.filterUnknownIds(accountId, unknown));
+    mailStore.upsertMessages(
+      accountId,
+      fresh.filter((row) => missing.has(row.id)),
+    );
   }
   const threadIds = [...new Set(page.refs.map((r) => r.threadId))];
   const rows = mailStore.getThreadSummaries(accountId, threadIds).map((m) => ({ ...m, accountId }));
-  return { rows, next: page.nextPageToken ?? null, estimate: page.resultSizeEstimate };
+  return { owner, rows, next: page.nextPageToken ?? null, estimate: page.resultSizeEstimate };
 });
 
 const SYSTEM_LABELS: Record<string, string> = {
@@ -145,11 +155,12 @@ function matches(accountId: string, m: MessageSummary, op: Operator): boolean {
  * without server search.
  */
 const searchLocal = Effect.fn("Mail.searchLocal")(function* (
-  accountId: string,
+  owner: MailboxSession,
   q: string,
   alias?: AliasScope,
   cursor?: string,
 ) {
+  const { accountId } = owner;
   const ops = operatorsOf(q);
   const labelId = ops
     .filter((op) => !op.negated)
@@ -197,9 +208,10 @@ const searchLocal = Effect.fn("Mail.searchLocal")(function* (
   // The cursor counts candidates consumed, including skipped rows. Look one match ahead
   // so a sparse filter never creates an empty final page.
   while (true) {
-    const page = yield* evaluate(() =>
-      mailStore.searchMessages(text, accountId, offset, 500, scope),
-    );
+    const page = yield* evaluate(() => {
+      owner.assertActive();
+      return mailStore.searchMessages(text, accountId, offset, 500, scope);
+    });
     for (const message of page.messages) {
       if (ops.every((op) => matches(accountId, message, op) !== op.negated)) {
         if (rows.length === PAGE_SIZE)
@@ -232,11 +244,14 @@ export const searchMail = Effect.fn("Mail.search")(function* (
   cursors?: Cursors,
   localOnly = false,
 ) {
-  const active = [...new Set(accountIds)].filter((id) => !cursors || cursors[id] !== null);
+  const active = [...new Set(accountIds)]
+    .filter((id) => !cursors || cursors[id] !== null)
+    .map(mailboxSession);
   const search = (local: boolean) =>
     Effect.forEach(
       active,
-      (id) => Effect.result(searchAccount(id, q, cursors?.[id] ?? undefined, local)),
+      (mailbox) =>
+        Effect.result(searchAccount(mailbox, q, cursors?.[mailbox.accountId] ?? undefined, local)),
       { concurrency: 4 },
     );
   let settled = yield* search(localOnly);
@@ -245,6 +260,7 @@ export const searchMail = Effect.fn("Mail.search")(function* (
   if (offline) {
     const refused = failures.find(({ failure }) => !isOffline(failure));
     if (refused) return yield* Effect.fail(refused.failure);
+    yield* evaluate(() => active.forEach((mailbox) => mailbox.assertActive()));
     logger.info("search", "offline, using the local index");
     settled = yield* search(true);
   }
@@ -254,8 +270,8 @@ export const searchMail = Effect.fn("Mail.search")(function* (
   const messages: MessageSummary[] = [];
   const failed: string[] = [];
   settled.forEach((s, i) => {
-    const accountId = active[i];
-    if (Result.isSuccess(s)) {
+    const { accountId } = active[i];
+    if (Result.isSuccess(s) && s.success.owner.current()) {
       messages.push(...s.success.rows);
       next[accountId] = s.success.next;
       estimate += s.success.estimate;

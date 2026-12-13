@@ -15,6 +15,12 @@ export const native = requireNativeModule<{
   cancelGoogleSignIn(): Promise<void>;
   mailSignedInAddresses(provider: MailOAuthProvider): Promise<string[]>;
   mailSignIn(provider: MailOAuthProvider, loginHint: string | null): Promise<MailSignIn | null>;
+  prepareMailSignIn?(
+    provider: MailOAuthProvider,
+    loginHint: string | null,
+  ): Promise<(MailSignIn & { ticket: string }) | null>;
+  commitMailSignIn?(ticket: string): Promise<void>;
+  finishMailSignIn?(ticket: string, keep: boolean): Promise<void>;
   mailToken(
     provider: MailOAuthProvider,
     email: string,

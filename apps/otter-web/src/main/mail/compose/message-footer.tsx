@@ -1,4 +1,4 @@
-import { draftStatus } from "@otter/client/mail/use-draft-autosave";
+import { draftStatus } from "@otter/client/mail/drafts";
 import type { ComposeFiles } from "./use-compose-files";
 import type { useComposer } from "./use-composer";
 import { ComposerFooter } from "./composer-layout";
@@ -48,7 +48,7 @@ export function MessageFooter({
       onAttach={attachments.attach}
       attachDisabled={attachments.disabled}
       onDiscard={discard}
-      discardDisabled={!ready || sending}
+      discardDisabled={!draft.identity.ready || !ready || sending}
       status={status}
       statusTone={draft.saveState === "error" || retry || attachments.failed ? "error" : "muted"}
       accountId={accountId}

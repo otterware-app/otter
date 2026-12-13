@@ -22,7 +22,7 @@ export function SenderAvatar({
 }) {
   const normalizedEmail = email.trim().toLowerCase();
   const photoQuery = useQuery({
-    queryKey: ["gmail:senderAvatar", normalizedEmail],
+    queryKey: ["gmail:senderAvatar", accountId, normalizedEmail],
     queryFn: () => mailApi.getSenderAvatar(accountId!, normalizedEmail),
     enabled: !!accountId && normalizedEmail.includes("@"),
     staleTime: Infinity,

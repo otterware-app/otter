@@ -1,6 +1,7 @@
 import { logger } from "../../../runtime/logger.ts";
 import * as mailStore from "../../storage/mail-store.ts";
-import { watchMailbox } from "./api.ts";
+import { mailboxSession } from "../../session.ts";
+import { gmailFetch } from "./request.ts";
 
 const RENEW_AFTER_MS = 24 * 60 * 60_000;
 
@@ -24,12 +25,18 @@ function readWatch(accountId: string): Watch | null {
  * polling and retried next time.
  */
 export async function renewWatch(accountId: string, topic: string): Promise<boolean> {
+  const owner = mailboxSession(accountId);
   const watch = readWatch(accountId);
   if (watch?.topic === topic && Date.now() - watch.renewedAt < RENEW_AFTER_MS) {
     return watch.expiration > Date.now();
   }
   try {
-    const { expiration } = await watchMailbox(accountId, topic);
+    const response = await gmailFetch<{ expiration?: string }>(accountId, "/watch", {
+      method: "POST",
+      body: { topicName: topic },
+    });
+    owner.assertActive();
+    const expiration = Number(response.expiration ?? 0);
     mailStore.setKv(
       watchKey(accountId),
       JSON.stringify({ topic, renewedAt: Date.now(), expiration } satisfies Watch),
@@ -40,6 +47,7 @@ export async function renewWatch(accountId: string, topic: string): Promise<bool
     });
     return true;
   } catch (err) {
+    if (!owner.current()) return false;
     logger.failure("gmail-watch", `Couldn't watch ${accountId}`, err);
     return false;
   }

@@ -6,6 +6,7 @@ import {
   useSyncAccountLabels,
 } from "@otter/client/mail/hooks";
 import type { MessageSummary } from "@otter/client/mail/types";
+import { mailboxPrincipal } from "@otter/contracts/mail";
 import { Button } from "@otter/ui-native/components/button";
 import { EmptyState } from "@otter/ui-native/components/empty-state";
 import { TopHeaderFade } from "@otter/ui-native/components/glass";
@@ -102,7 +103,13 @@ function Home({
   const { look } = current;
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string> | null>(null);
-  const place = `${look.id}\n${label}`;
+  const place = JSON.stringify([
+    look.id,
+    label,
+    mailbox
+      ? mailboxPrincipal(mailbox.account)
+      : box?.members.map(({ account }) => mailboxPrincipal(account)),
+  ]);
   const [shownPlace, setShownPlace] = useState(place);
   if (shownPlace !== place) {
     setShownPlace(place);

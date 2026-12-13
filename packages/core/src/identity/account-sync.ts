@@ -14,12 +14,8 @@ import { touching, store, type Touched } from "./account-replica.ts";
 import { exchange } from "./exchange.ts";
 import { observers } from "./observers.ts";
 import { parts, queueChanges } from "./outbox.ts";
-import {
-  clearUnusedSecrets,
-  protectChanges,
-  protectInstalledChanges,
-  type StoredMutation,
-} from "./outbox-secrets.ts";
+import { protectInstalledChanges, restoreAgentOutbox, type ReadOutbox } from "./outbox-import.ts";
+import type { StoredMutation } from "./outbox-secrets.ts";
 import { broadcast } from "../runtime/events.ts";
 import { bindAccountEvents } from "../runtime/account-copy.ts";
 export { accountDataId } from "../runtime/account-copy.ts";
@@ -59,52 +55,6 @@ export function canImportLocalPreferences(): boolean {
 
 export function finishLocalAgentImport(): void {
   setState("local-agents", true);
-}
-
-/** Restore pending Swift edits under the same exchange client so the relay can deduplicate them. */
-export async function restoreAgentOutbox(
-  user: string,
-  read: (user: string) => Promise<string | null>,
-): Promise<void> {
-  const owner = getOtterUser();
-  if (owner?.id !== user) return;
-  const db = accountDb();
-  if (state("client") || state("swift-outbox") || db.prepare("SELECT 1 FROM agent_outbox").get())
-    return;
-  const raw = await read(user);
-  if (!raw || getOtterUser() !== owner || state("user") !== user) return;
-  const { client, sent, nextId, outbox } = JSON.parse(raw) as {
-    client: string;
-    sent: number;
-    nextId: number;
-    outbox: { id: number; mutation: AgentMutation }[];
-  };
-  if (!client || !Array.isArray(outbox) || outbox.length === 0) return;
-  const newest = Math.max(outbox.at(-1)!.id, sent, nextId - 1);
-  const current = () => getOtterUser() === owner && state("user") === user;
-  await withSecretWrite(async () => {
-    if (!current()) return;
-    const stored = await protectChanges(
-      outbox.map(({ mutation }) => mutation),
-      current,
-    );
-    if (!current()) return;
-    if (state("client") || db.prepare("SELECT 1 FROM agent_outbox").get()) {
-      await clearUnusedSecrets(db);
-      return;
-    }
-    transaction(db, () => {
-      const insert = db.prepare("INSERT INTO agent_outbox (id, mutation) VALUES (?, ?)");
-      outbox.forEach(({ id }, index) => insert.run(id, JSON.stringify(stored[index])));
-      db.prepare("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'agent_outbox'").run(
-        newest,
-      );
-      setState("user", user);
-      setState("client", client);
-      setState("sent", sent);
-      setState("swift-outbox", true);
-    });
-  });
 }
 
 const agentsChanged = observers<{ agents: Set<string>; selected: boolean }>("agents");
@@ -185,8 +135,9 @@ export async function mutate(
     if (user && !owner) setState("user", user.id);
     const local = store(db, touched);
     for (const mutation of mutations) applyMutation(local, mutation);
-    queueChanges(db, queued);
+    const connections = queueChanges(db, queued);
     maskSecrets(touched.secrets.keys());
+    return connections;
   };
   if (credentials.size) {
     await commitSecrets(credentials, current, apply, mutations);
@@ -238,9 +189,7 @@ export async function selectAccountData(user: string | null, discard = false): P
   if (!owner) setState("user", user);
   else if (owner !== user) await clearAccountData(user);
   const copy = ownId("copy");
-  await withSecretWrite(() =>
-    protectInstalledChanges(accountDb(), () => state("copy") === copy),
-  ).catch((error) =>
+  await prepareOutbox(copy).catch((error) =>
     logger.failure("agent-sync", "Couldn't move queued credentials to the keychain", error, {
       phase: "sync",
     }),
@@ -265,7 +214,7 @@ export async function clearAccountData(next?: string): Promise<void> {
       .all())
       secrets.set(String(key), null);
     db.exec(
-      "DELETE FROM agent_entries; DELETE FROM agent_outbox; DELETE FROM agent_outbox_groups;",
+      "DELETE FROM agent_entries; DELETE FROM agent_unconfirmed; DELETE FROM agent_outbox; DELETE FROM agent_outbox_groups;",
     );
     db.prepare(
       "DELETE FROM agent_sync_state WHERE key IN ('version', 'client', 'user', 'sent', 'copy') OR key GLOB 'secret/*'",
@@ -275,7 +224,16 @@ export async function clearAccountData(next?: string): Promise<void> {
   await clearSecrets(secrets.keys());
 }
 
+async function prepareOutbox(copy: string) {
+  const { cycle } = coordinator();
+  cycle.ready = false;
+  const current = () => coordinator().cycle === cycle && state("copy") === copy;
+  await withSecretWrite(() => protectInstalledChanges(accountDb(), current));
+  if (current()) cycle.ready = true;
+}
+
 type Cycle = {
+  ready: boolean;
   timer?: Fiber.Fiber<void>;
   due: number;
   running?: Fiber.Fiber<void>;
@@ -284,13 +242,24 @@ type Cycle = {
   arrived: Set<string>;
 };
 
-const freshCycle = (): Cycle => ({ due: 0, again: false, failures: 0, arrived: new Set() });
-const coordinator = backendCache(() => ({ stopped: false, cycle: freshCycle() }));
+const freshCycle = (): Cycle => ({
+  ready: false,
+  due: 0,
+  again: false,
+  failures: 0,
+  arrived: new Set(),
+});
+const coordinator = backendCache(() => ({
+  stopped: false,
+  cycle: freshCycle(),
+  readOutbox: undefined as ReadOutbox | undefined,
+}));
 const RETRY_MS = [2_000, 5_000, 15_000, 60_000];
 
-export function openAccountSync() {
+export function openAccountSync(readOutbox?: ReadOutbox) {
   const host = coordinator();
   host.stopped = false;
+  host.readOutbox = readOutbox;
   return async () => {
     host.stopped = true;
     const running = host.cycle.running;
@@ -330,6 +299,11 @@ function sync(cycle: Cycle) {
   return Effect.gen(function* () {
     if (!user || !current()) return;
     if (state("user") !== user.id) yield* attempt(() => selectAccountData(user.id));
+    if (current() && !cycle.ready) yield* attempt(() => prepareOutbox(ownId("copy")));
+    const { readOutbox } = coordinator();
+    if (readOutbox && current() && !state("client")) {
+      yield* attempt(() => restoreAgentOutbox(user.id, readOutbox, current));
+    }
     do {
       cycle.again = false;
       yield* exchange(() => current() && state("user") === user.id, settle);

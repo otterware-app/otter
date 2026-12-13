@@ -11,6 +11,7 @@ import type {
   GetThreadOptions,
   SendMessageParams,
   SaveDraftParams,
+  DeleteDraftParams,
   SaveDraftResult,
   GetAttachmentParams,
   GetAttachmentResult,
@@ -303,16 +304,7 @@ export const mailApi = {
     messageId: string,
   ): Promise<MessageDetail> => ipc("gmail:loadDraftVersion", { accountId, draftId, messageId }),
 
-  deleteDraft: (accountId: string, draftId: string): Promise<{ ok: boolean }> =>
-    ipc("gmail:deleteDraft", { accountId, draftId }),
-
-  /** Deletes a composer's draft: by id when known, else whatever its session's
-      saves created (even if that id never reached the renderer). */
-  deleteSessionDraft: (
-    accountId: string,
-    sessionKey: string,
-    draftId?: string,
-  ): Promise<{ ok: boolean }> => ipc("gmail:deleteDraft", { accountId, sessionKey, draftId }),
+  deleteDraft: (params: DeleteDraftParams) => ipc("gmail:deleteDraft", params),
 
   getDraftForMessage: (
     accountId: string,

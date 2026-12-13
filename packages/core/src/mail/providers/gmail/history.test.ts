@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "../../../runtime/platform.ts";
-import { isHistoryExpiredError, listHistory } from "./api.ts";
+import { isHistoryExpiredError, listHistory } from "./history.ts";
 import { inTier } from "./quota.ts";
 
 const PRECONDITION = {

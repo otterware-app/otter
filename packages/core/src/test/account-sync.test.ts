@@ -335,6 +335,18 @@ describe("the account's mailboxes", () => {
     ]);
   });
 
+  it("does not start a deferred mailbox link or removal under a replacement identity", async () => {
+    const mac = await device("mac");
+    const add = mac.mailboxes.accountAdded(gmail("former@gmail.test"));
+    const remove = mac.mailboxes.accountRemoved("current@gmail.test");
+    relay.linked.add("current@gmail.test");
+    account.user = { id: "u2" };
+    await mac.on(() => Effect.runPromise(Effect.all([add, remove])));
+    await mac.catchUp();
+    expect([...relay.linked]).toEqual(["current@gmail.test"]);
+    expect([...relay.entries.keys()].filter((k) => k.startsWith("mailbox/"))).toEqual([]);
+  });
+
   it("ignores an old mailbox list after switching Otter accounts", async () => {
     const mac = await device("mac");
     const started = makeGate();

@@ -146,9 +146,10 @@ export const realtime = backendCache(() => {
       }),
     );
 
+  const following = () => current() && !!owner && getOtterUser()?.id === owner;
   const followSocket = Effect.gen(function* () {
     let failures = 0;
-    while (current() && owner && getOtterUser()?.id === owner) {
+    while (following()) {
       if (!handlers) return;
       setState("connecting");
       let opened = false;
@@ -186,7 +187,7 @@ export const realtime = backendCache(() => {
     handlers = next;
     if (!watch) {
       const started = (watch = {});
-      const active = () => current() && watch === started && owner === getOtterUser()?.id;
+      const active = () => watch === started && following();
       stopWatchingResume = platform().onResume(() => {
         if (active()) reconnectNow();
       });

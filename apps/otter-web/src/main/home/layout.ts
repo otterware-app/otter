@@ -27,3 +27,22 @@ export function mailLayoutFor(setting: MailLayout, width: number, occupied: Widt
   if (setting !== "auto") return setting;
   return remaining(width, occupied) >= AUTO_SPLIT_READER_WIDTH ? "split" : "full";
 }
+
+export function mailPaneLayout({
+  fullInbox,
+  hasList,
+  settings,
+  composing,
+  reading,
+}: {
+  fullInbox: boolean;
+  hasList: boolean;
+  settings: boolean;
+  composing: boolean;
+  reading: boolean;
+}) {
+  const listMounted = hasList && !settings;
+  const showMain = !fullInbox || !listMounted || reading || composing;
+  const listVisible = listMounted && !composing && (!fullInbox || !showMain);
+  return { listMounted, listVisible, showMain, joined: listVisible && showMain };
+}

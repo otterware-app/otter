@@ -86,6 +86,7 @@ export async function syncImap(accountId: string, ctx: SyncContext): Promise<voi
 
   const newMail: MessageSummary[] = [];
   for (const folder of folders.synced) {
+    ctx.assertActive();
     if (relabelFolder(accountId, folder, state[folder.path])) ctx.bumpRevision();
     const run = new FolderSync(accountId, folder, ctx, state[folder.path]);
     let added: MessageSummary[];
@@ -95,6 +96,7 @@ export async function syncImap(accountId: string, ctx: SyncContext): Promise<voi
       if (!(err instanceof FolderGone)) throw err;
       continue;
     }
+    ctx.assertActive();
     state[folder.path] = run.state!;
     writeState(accountId, state);
     if (folder.role === "INBOX") for (const message of added) newMail.push(message);
@@ -144,6 +146,7 @@ export async function backfillDeliveredTo(accountId: string, ctx: SyncContext): 
       );
     }
   }
+  ctx.assertActive();
   store.setKv(deliveredToKey(accountId), "1");
   ctx.bumpRevision();
   logger.info("imap-sync", "read the delivery headers of the mail cached before");
@@ -356,6 +359,7 @@ class FolderSync {
   }
 
   private run<T>(fn: (client: ImapClient, mailbox: SelectedMailbox) => Promise<T>): Promise<T> {
+    this.ctx.assertActive();
     return inFolder(this.accountId, this.folder.path, fn, { uidValidity: this.state!.uidValidity });
   }
 
@@ -405,6 +409,7 @@ class FolderSync {
   }
 
   private saveCursor(): void {
+    this.ctx.assertActive();
     const all = readState(this.accountId);
     all[this.folder.path] = this.state!;
     writeState(this.accountId, all);
@@ -504,6 +509,7 @@ class FolderSync {
       await this.fetchAndStore(missing);
     }
     const added = fresh.length > 0 ? await this.fetchAndStore(fresh) : [];
+    this.ctx.assertActive();
     if (added.length > 0) {
       store.recountLabels(accountId, [...new Set(added.flatMap((m) => m.labelIds))]);
     }

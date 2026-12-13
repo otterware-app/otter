@@ -2,6 +2,7 @@ import { TimePicker } from "../mail-schedule";
 import { useCapabilities } from "@otter/client/mail/capabilities";
 import type { ReactNode } from "react";
 import { PaperclipIcon, Trash2Icon } from "lucide-react";
+import { isOverlayOpen } from "../../keybindings/targets";
 import { matchesCommand } from "../../keybindings/dispatch";
 import { ShortcutText } from "../../keybindings/store";
 import { HintTooltip } from "@otter/ui/components/tooltip";
@@ -26,8 +27,8 @@ export function ComposerCard({
     <div
       className={cn("flex min-w-0 flex-col", variant === "card" && COMPOSER_SURFACE, className)}
       onKeyDown={(e) => {
-        if ((e.target as Element).closest('[role="dialog"]')) return;
-        if (matchesCommand(e.nativeEvent, "composer.send")) {
+        if (e.defaultPrevented || e.nativeEvent.isComposing) return;
+        if (matchesCommand(e.nativeEvent, "composer.send") && !isOverlayOpen()) {
           e.preventDefault();
           onSend();
         }

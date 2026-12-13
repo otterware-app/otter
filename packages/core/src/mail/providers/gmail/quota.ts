@@ -1,10 +1,10 @@
 import { backendCache } from "../../../runtime/cache.ts";
-// Full-format fetches cost more quota than Google's published method costs.
-// Pace all callers through one per-account budget and reduce it when Gmail reports exhaustion.
-
 import { platform } from "../../../runtime/platform.ts";
+import { sleepAbortable, throwIfAborted } from "../../../runtime/pool.ts";
+import { mailboxSession } from "../../session.ts";
 import type { Lane } from "../provider.ts";
 
+// Full-format fetches cost more quota than Google's published method costs.
 const UNITS_PER_MINUTE_LIMIT = 6_000;
 /**
  * What a minute may spend (a full minute of refill plus one full burst): it
@@ -52,8 +52,6 @@ function record(accountId: string, units: number): void {
 }
 const tier = backendCache(() => platform().asyncContext<Lane>());
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 function bucketFor(accountId: string): Bucket {
   let bucket = buckets().get(accountId);
   if (!bucket) {
@@ -96,9 +94,12 @@ export async function acquireQuota(
   accountId: string,
   units: number,
   opened = false,
+  signal?: AbortSignal,
 ): Promise<void> {
+  const owner = mailboxSession(accountId);
+  throwIfAborted(signal);
   const current = tier().get();
-  if (current === undefined) {
+  if (current === undefined || opened) {
     let bucket = bucketFor(accountId);
     if (opened || bucket.tokens >= units) {
       bucket.tokens -= units;
@@ -108,7 +109,8 @@ export async function acquireQuota(
     bucket.foregroundWaiting += 1;
     try {
       while (bucket.tokens < units) {
-        await sleep(((units - bucket.tokens) / unitsPerSecond(bucket)) * 1000);
+        await sleepAbortable(((units - bucket.tokens) / unitsPerSecond(bucket)) * 1000, signal);
+        owner.assertActive();
         bucket = bucketFor(accountId);
       }
       bucket.tokens -= units;
@@ -124,10 +126,11 @@ export async function acquireQuota(
   counted.waiting[current] += 1;
   try {
     for (;;) {
+      owner.assertActive();
       const bucket = bucketFor(accountId);
       const now = Date.now();
       if (now < bucket.cooldownUntil) {
-        await sleep(bucket.cooldownUntil - now);
+        await sleepAbortable(bucket.cooldownUntil - now, signal);
         continue;
       }
       const needed = units + RESERVE[current];
@@ -138,7 +141,10 @@ export async function acquireQuota(
         record(accountId, units);
         return;
       }
-      await sleep(Math.max(50, ((needed - bucket.tokens) / unitsPerSecond(bucket)) * 1000));
+      await sleepAbortable(
+        Math.max(50, ((needed - bucket.tokens) / unitsPerSecond(bucket)) * 1000),
+        signal,
+      );
     }
   } finally {
     counted.waiting[current] -= 1;

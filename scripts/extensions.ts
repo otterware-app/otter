@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { join, sep } from "node:path";
 import { format } from "vite-plus/fmt";
 import {
   extensionManifest,
@@ -34,13 +34,44 @@ export function validate(packages: Package[]) {
     if (!manifest.kind || name !== "@otter/extension-" + manifest.id)
       throw new Error(name + " needs a matching id and a kind.");
     if (!exports["./manifest"]) throw new Error(name + " needs a manifest export.");
-    if (manifest.kind === "agent" && !exports["./core"] && !exports["./desktop"])
-      throw new Error(name + " needs an agent implementation.");
+    if (manifest.kind === "agent" && !exports["./core"]) {
+      if (!exports["./desktop"]) throw new Error(name + " needs an agent implementation.");
+      if (runsOn(manifest, "web") || runsOn(manifest, "ios"))
+        throw new Error(name + " needs a ./core implementation for web or iOS.");
+    }
     for (const { id } of manifest.contributes?.workspaces ?? []) {
       if (!exports["./ui"]) throw new Error(name + " needs a workspace UI.");
       if (workspaces.has(id)) throw new Error("Duplicate workspace " + id);
       workspaces.add(id);
     }
+  }
+}
+
+export function validateExports(directory: string, exports: Record<string, string>) {
+  if (!exports || typeof exports !== "object" || Array.isArray(exports))
+    throw new Error(directory + " needs an exports map.");
+  const base = realpathSync(directory);
+  for (const key of ["./core", "./ui", "./desktop", "./mobile", "./manifest", "./fake"]) {
+    if (!Object.hasOwn(exports, key)) continue;
+    const file = exports[key];
+    const invalid = () =>
+      new Error(directory + " must export " + key + " from a file in its package.");
+    if (
+      typeof file !== "string" ||
+      !file.startsWith("./") ||
+      file.includes("\\") ||
+      file
+        .slice(2)
+        .split("/")
+        .some((part) => ["", ".", "..", "node_modules"].includes(part))
+    )
+      throw invalid();
+    const target = join(base, file);
+    if (
+      !statSync(target, { throwIfNoEntry: false })?.isFile() ||
+      !realpathSync(target).startsWith(base + sep)
+    )
+      throw invalid();
   }
 }
 
@@ -52,11 +83,7 @@ function discover(): Package[] {
     const pkg = read(join(directory, "package.json"));
     const manifest = extensionManifest(pkg);
     if (manifest.id !== dir.name) throw new Error("Unexpected extension directory " + directory);
-    for (const key of ["./core", "./ui", "./desktop", "./mobile", "./manifest"]) {
-      const file = pkg.exports[key];
-      if (file && !existsSync(join(root, directory, file)))
-        throw new Error(pkg.name + " has no " + file);
-    }
+    validateExports(join(root, directory), pkg.exports);
     found.push({ name: pkg.name, manifest, exports: pkg.exports });
   }
   validate(found);
@@ -66,7 +93,7 @@ function discover(): Package[] {
   );
 }
 
-function entry(pkg: Package, app: string, role: Contribution, dependencies: Set<string>) {
+export function entry(pkg: Package, app: string, role: Contribution, dependencies: Set<string>) {
   const { manifest, exports, name } = pkg;
   const phone = app.endsWith("-mobile");
   if (phone && !dependencies.has(name)) return;
@@ -79,7 +106,7 @@ function entry(pkg: Package, app: string, role: Contribution, dependencies: Set<
   return {
     name,
     part,
-    identifier: manifest.id.replace(/-([a-z0-9])/g, (_, c: string) => c.toUpperCase()),
+    identifier: "ext_" + manifest.id.replaceAll("-", "_"),
   };
 }
 

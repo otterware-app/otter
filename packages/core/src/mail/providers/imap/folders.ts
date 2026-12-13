@@ -1,4 +1,5 @@
 import { backendCache } from "../../../runtime/cache.ts";
+import { mailboxSession } from "../../session.ts";
 import { ARCHIVE_LABEL_ID } from "@otter/contracts";
 
 import type { ImapClient, ImapFolder, SpecialUse } from "../../protocols/index.ts";
@@ -173,7 +174,9 @@ export async function foldersOf(accountId: string, client: ImapClient): Promise<
 }
 
 export async function listFolders(accountId: string, client: ImapClient): Promise<Folders> {
+  const owner = mailboxSession(accountId);
   const folders = new Folders(await client.list(), client.has("X-GM-EXT-1"));
+  owner.assertActive();
   folderCache().set(accountId, folders);
   return folders;
 }

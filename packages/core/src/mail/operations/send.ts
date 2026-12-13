@@ -93,8 +93,8 @@ const review = (
     Effect.as({ status: "uncertain" } as const),
   );
 
-const discardDraft = (session: DraftSession) =>
-  deleteComposerDraft(session).pipe(
+const discardDraft = (session: DraftSession, expectRevision?: string) =>
+  deleteComposerDraft(session, expectRevision).pipe(
     Effect.catch((error) =>
       Effect.sync(() => {
         if (session.owner.current())
@@ -131,7 +131,7 @@ const schedule = Effect.fn("Mail.schedule")(function* (
     return yield* Effect.fail(error);
   }
   if (scheduled.success && draft) session.forget(draft);
-  else yield* discardDraft(session);
+  else yield* discardDraft(session, message.expectRevision);
   return { status: "scheduled" } as const;
 });
 
@@ -150,10 +150,12 @@ const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?
   let gone = false;
   const send = Effect.gen(function* () {
     if (draft) {
+      const revision = session.saved(draft)?.messageId ?? message.expectRevision;
+      const context = message.context ?? (revision ? { expectRevision: revision } : undefined);
       const sent = yield* Effect.result(
         attempt(() =>
-          message.context
-            ? provider.sendDraft(accountId, draft, mail, message.context)
+          context
+            ? provider.sendDraft(accountId, draft, mail, context)
             : provider.sendDraft(accountId, draft, mail),
         ),
       );
@@ -197,7 +199,7 @@ const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?
     const error = result.failure;
     const existing = gone ? undefined : (draft ?? session.draftId);
     if (error instanceof SendUncertain) return yield* review(message, error.draftId ?? existing);
-    if (!owner.current()) return yield* Effect.fail(error);
+    if (!owner.current() || (draft && error instanceof UserError)) return yield* Effect.fail(error);
     if (draft && !gone) return yield* Effect.fail(new DeliveryFailed(error, true));
     const saved = yield* Effect.result(
       attempt(() => provider.saveDraft(accountId, { ...mail, draftId: existing })),
@@ -249,23 +251,17 @@ const sendPrepared = Effect.fn("Mail.sendPrepared")(function* (
     const headers = yield* replyHeaders(accountId, replyTo);
     message.mail = { ...message.mail, ...headers };
   }
-  let draft = session.draftId;
-  if (message.expectRevision && !draft)
+  const source = session.draftId;
+  if (message.expectRevision && !source)
     return yield* Effect.fail(
       new UserError(
         "This draft is no longer available. Check Sent and Drafts before trying again.",
       ),
     );
-  if (provider.getDraftRevision) {
-    // Providers whose id survives edits submit a private copy and compare the source before cleanup.
-    message.context = {
-      expectRevision: message.expectRevision,
-      savedRevision: draft ? session.saved(draft)?.revision : undefined,
-      linkDraft: claim?.linkDraft,
-    };
-  } else {
-    if (draft && message.expectRevision) {
-      const version = yield* attempt(() => provider.getDraftVersion(accountId, draft!));
+  let draft = source;
+  if (!message.context) {
+    if (source && message.expectRevision) {
+      const version = yield* attempt(() => provider.getDraftVersion(accountId, source));
       yield* evaluate(owner.assertActive);
       if (version !== message.expectRevision)
         return yield* Effect.fail(
@@ -274,7 +270,7 @@ const sendPrepared = Effect.fn("Mail.sendPrepared")(function* (
     }
     draft =
       fingerprint && (time === undefined || provider.scheduleSend)
-        ? yield* finalDraft(session, message.mail, fingerprint)
+        ? yield* finalDraft(session, message.mail, fingerprint, message.expectRevision)
         : undefined;
   }
   yield* evaluate(owner.assertActive);
@@ -298,14 +294,17 @@ const submit = Effect.fn("Mail.submit")(function* (
       sha256Hex(JSON.stringify([fingerprint, mail.threadId, replyTo, time])),
     );
     yield* evaluate(owner.assertActive);
-    const sourceRevision =
-      provider.getDraftRevision && draftId
-        ? (message.expectRevision ?? session.saved(draftId)?.revision)
-        : undefined;
     const claim = yield* evaluate(() =>
-      claimDelivery(accountId, key, draftId, digest, sourceRevision),
+      claimDelivery(accountId, key, draftId, digest, message.expectRevision),
     );
     if ("prior" in claim) return claim.prior;
+    // Providers whose id survives edits submit a private copy and compare the source before cleanup.
+    if (provider.getDraftRevision)
+      submission.context = {
+        expectRevision: message.expectRevision,
+        savedRevision: session.savedRevision,
+        linkDraft: claim.linkDraft,
+      };
     submission.claim = claim;
     submission.fingerprint = fingerprint;
   }

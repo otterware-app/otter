@@ -1,5 +1,6 @@
-import { useQuery, useQueries, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useQueries, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { mailApi, type GetThreadOptions } from "./api.ts";
+import { cachedMailboxSource } from "./selection.ts";
 import { type MessageDetail, type MessageSummary } from "./types.ts";
 import { STALE_TIME, queryKeys } from "./query-keys.ts";
 
@@ -28,8 +29,18 @@ export function useThread(
   alias?: string,
   options?: GetThreadOptions,
 ) {
+  const client = useQueryClient();
+  const query = threadQuery(accountId ?? "", threadId ?? "", alias, options);
+  // Resetting the cache can refetch an active notification before its reader rerenders.
+  const source = accountId && options?.hydrate ? cachedMailboxSource(client, accountId) : undefined;
   return useQuery<MessageSummary[]>({
-    ...threadQuery(accountId ?? "", threadId ?? "", alias, options),
+    ...query,
+    queryKey: source ? [...query.queryKey, source] : query.queryKey,
+    queryFn: () => {
+      if (source && accountId && cachedMailboxSource(client, accountId) !== source)
+        throw new Error("This mailbox changed.");
+      return query.queryFn();
+    },
     enabled: accountId != null && threadId != null,
   });
 }

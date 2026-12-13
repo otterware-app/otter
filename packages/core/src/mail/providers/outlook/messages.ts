@@ -45,6 +45,7 @@ export type ApiMessage = {
   changeKey?: string;
   "@odata.etag"?: string;
   subject?: string | null;
+  body?: { content?: string };
   bodyPreview?: string;
   from?: Recipient | null;
   sender?: Recipient | null;

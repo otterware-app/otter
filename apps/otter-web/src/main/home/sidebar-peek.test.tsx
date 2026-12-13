@@ -10,7 +10,7 @@ afterEach(() => {
 });
 
 it.each(["drop", "dragend"])("cancels the delayed peek on %s", (event) => {
-  const { result } = renderHook(useSidebarPeek);
+  const { result } = renderHook(() => useSidebarPeek(true));
   act(() => result.current.hover(true));
   act(() => window.dispatchEvent(new Event(event)));
   act(() => vi.advanceTimersByTime(200));
@@ -19,7 +19,7 @@ it.each(["drop", "dragend"])("cancels the delayed peek on %s", (event) => {
 });
 
 it("keeps the peek while its menu is open and drops the retry on unmount", () => {
-  const { result, unmount } = renderHook(useSidebarPeek);
+  const { result, unmount } = renderHook(() => useSidebarPeek(true));
   act(() => result.current.hover(true));
   act(() => vi.advanceTimersByTime(120));
   const menu = document.createElement("div");
@@ -33,3 +33,17 @@ it("keeps the peek while its menu is open and drops the retry on unmount", () =>
   unmount();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it.each([50, 150])(
+  "clears pending and open previews on entering Settings after %ims",
+  (elapsed) => {
+    const { result, rerender } = renderHook(useSidebarPeek, { initialProps: true });
+    act(() => result.current.hover(true));
+    act(() => vi.advanceTimersByTime(elapsed));
+    rerender(false);
+    act(() => vi.advanceTimersByTime(200));
+    rerender(true);
+    expect(result.current.open).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);

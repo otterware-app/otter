@@ -13,6 +13,22 @@ export type ThreadTarget = {
   errorMessage?: string;
 };
 
+export function threadRequest(
+  target: ThreadTarget,
+  accountId: string | undefined,
+  mailboxChanged: boolean,
+) {
+  if (!accountId || !target.thread || target.error || mailboxChanged) return null;
+  return {
+    accountId,
+    threadId: target.thread,
+    options:
+      target.source === "notification"
+        ? { hydrate: true, fullThread: target.full === "1", messageId: target.message }
+        : undefined,
+  };
+}
+
 export function conversation(messages: MessageSummary[], threadId: string) {
   const latest = messages.at(-1);
   if (!latest) return null;

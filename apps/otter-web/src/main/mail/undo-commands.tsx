@@ -1,6 +1,10 @@
 import { useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ipc, listen } from "@otter/client/bridge";
 import { useRunMailAction } from "@otter/client/mail/hooks";
+import { cachedPrincipal, principalFor } from "@otter/client/mail/mailbox-cache";
+import { queryKeys } from "@otter/client/mail/query-keys";
+import type { MailAccount } from "@otter/client/mail/types";
 import {
   onUndoableAction,
   registerRedo,
@@ -13,6 +17,7 @@ import { toast, type ToastId } from "@otter/ui/components/toast";
 import { keybindingContext, useCommandHandlers } from "../keybindings/dispatch";
 
 export function UndoCommands() {
+  const client = useQueryClient();
   const runAction = useRunMailAction();
   const toasts = useRef(new Map<UndoAction, ToastId>());
 
@@ -29,9 +34,10 @@ export function UndoCommands() {
       const id = toasts.current.get(action);
       if (id !== undefined) toast.close(id);
       toasts.current.delete(action);
+      const accounts = client.getQueryData<MailAccount[]>(queryKeys.accounts());
       runAction(action, true).then(
         () => {
-          registerRedo(action);
+          registerRedo(action, (id) => principalFor(accounts, id) === cachedPrincipal(client, id));
           if (action.kind !== "callback") toast.success("Undone");
         },
         () => toast.error("Could not undo"),

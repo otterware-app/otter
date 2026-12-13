@@ -4,9 +4,12 @@ import { summarizeLabelChange } from "./action-summary.ts";
 import {
   beginUndoGroup,
   clearUndo,
+  forgetMailboxActions,
   forgetUndo,
   onUndoableAction,
   registerUndo,
+  registerRedo,
+  takeRedo,
   takeUndo,
   type UndoAction,
 } from "./undo.ts";
@@ -20,6 +23,32 @@ const row = (threadId: string, accountId = "personal"): UndoAction => ({
 afterEach(clearUndo);
 
 describe("undoing mailbox changes", () => {
+  it("only keeps rows still owned when a pending bulk Undo finishes", () => {
+    registerRedo(
+      { kind: "batch", actions: [row("same"), row("same", "other")] },
+      (id) => id === "other",
+    );
+    const redo = takeRedo();
+    expect(redo).toMatchObject({ kind: "batch", actions: [{ params: { accountId: "other" } }] });
+  });
+
+  it("removes a reconfigured mailbox from undo, redo and unfinished groups", () => {
+    const changed = row("same");
+    const other = row("same", "other");
+    beginUndoGroup(2);
+    registerUndo(changed, archive);
+    registerUndo(other, archive);
+    registerRedo(changed);
+    beginUndoGroup(2);
+    registerUndo(changed, archive);
+    forgetMailboxActions(new Set(["personal"]));
+    const latest = row("other", "other");
+    registerUndo(latest, archive);
+    expect(takeUndo()).toBe(latest);
+    expect(takeUndo()).toEqual({ kind: "batch", actions: [other] });
+    expect(takeUndo()).toBeNull();
+    expect(takeRedo()).toBeNull();
+  });
   it("announces the kind of an action without requiring the phone to parse English", () => {
     const listener = vi.fn();
     const off = onUndoableAction(listener);

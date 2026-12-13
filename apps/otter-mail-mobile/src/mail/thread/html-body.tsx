@@ -3,7 +3,7 @@
 import type { DOMProps } from "expo/dom";
 import { useEffect, useMemo, useRef } from "react";
 
-import { isImageSource } from "./message-parts.ts";
+import { isImageSource, tableWidthLimit } from "./message-parts.ts";
 
 const tags = new Set(
   "a abbr b blockquote br caption center code dd del div dl dt em h1 h2 h3 h4 h5 h6 hr i img ins li ol p pre s small span strong sub sup table tbody td th thead tr u ul".split(
@@ -107,6 +107,14 @@ function safeHtml(html: string, light: boolean, inlineImages: Record<string, str
           }
         }
       }
+      if (tag === "table") {
+        const limit = tableWidthLimit(to.style.width || to.getAttribute("width"));
+        if (limit) {
+          to.removeAttribute("width");
+          to.style.width = "100%";
+          to.style.maxWidth = limit;
+        }
+      }
       into.append(to);
     }
     for (const child of Array.from(from.childNodes)) copy(child, to);
@@ -158,9 +166,11 @@ export default function HTMLBody({
     <>
       <style>{`
         html, body { margin: 0; padding: 0; color-scheme: ${light ? "light" : "dark"}; }
-        .mail { font: -apple-system-body; color: ${colors.foreground}; overflow-wrap: anywhere; overflow: hidden; }
+        .mail { font: -apple-system-body; color: ${colors.foreground}; overflow-wrap: anywhere; overflow-x: auto; }
         .mail a { color: ${colors.link}; }
-        .mail * { box-sizing: border-box; max-width: 100% !important; }
+        .mail * { box-sizing: border-box; }
+        .mail *:not(table) { max-width: 100% !important; }
+        .mail table { min-width: 0 !important; }
         .mail img { height: auto; }
         .mail pre { white-space: pre-wrap; }
         .mail blockquote { margin: 0 0 0 4px; padding-left: 12px; border-left: 2px solid ${colors.border}; }

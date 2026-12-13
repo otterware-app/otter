@@ -3,7 +3,7 @@ import type { CalendarActions } from "./actions";
 import { useEffect, useRef } from "react";
 import { useLatest } from "@otter/client/use-latest";
 import { isModClick } from "../keybindings/keys";
-import { isTypingTarget } from "../mail/keyboard";
+import { isTypingTarget } from "../keybindings/targets";
 import { useCalendar } from "./calendar-store";
 import {
   sameDay,

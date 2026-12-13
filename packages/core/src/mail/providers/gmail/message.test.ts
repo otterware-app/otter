@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "../../../runtime/platform.ts";
-import { errorKind, getMessage, mapMessageSummary } from "./api.ts";
+import { detailOf, mapMessageSummary } from "./decode.ts";
+import { errorKind } from "./errors.ts";
+import { getMessage } from "./messages.ts";
 
 let reply: { status: number; body: unknown };
 
@@ -201,6 +203,57 @@ describe("Gmail getMessage", () => {
 });
 
 describe("Gmail mapMessageSummary", () => {
+  it("uses the shared quoted-address rules and keeps Cc for alias matching", () => {
+    const row = mapMessageSummary({
+      id: "message",
+      threadId: "thread",
+      payload: {
+        headers: [
+          { name: "from", value: '"Sam \\"SJ\\", Lee"\r\n <sam@example.test>' },
+          { name: "CC", value: "work@example.test" },
+        ],
+      },
+    });
+    expect(row).toMatchObject({
+      fromName: 'Sam "SJ", Lee',
+      fromEmail: "sam@example.test",
+      cc: "work@example.test",
+    });
+  });
+
+  it("keeps the first plain and HTML bodies alongside nested inline attachments", () => {
+    const detail = detailOf({
+      id: "message",
+      threadId: "thread",
+      payload: {
+        headers: [{ name: "Reply-To", value: "reply@example.test" }],
+        parts: [
+          {
+            mimeType: "multipart/alternative",
+            parts: [
+              { mimeType: "text/plain", body: { data: "SGVsbG8" } },
+              { mimeType: "text/html", body: { data: "PGI+SGVsbG88L2I+" } },
+            ],
+          },
+          { mimeType: "text/plain", body: { data: "VXBkYXRl" } },
+          {
+            mimeType: "image/png",
+            filename: "inline.png",
+            headers: [{ name: "content-id", value: "<banner>" }],
+            body: { attachmentId: "image", size: 12 },
+          },
+        ],
+      },
+    });
+    expect(detail).toMatchObject({
+      replyTo: "reply@example.test",
+      bodyText: "Hello",
+      bodyHtml: "<b>Hello</b>",
+      hasAttachments: true,
+      attachments: [{ id: "image", contentId: "banner", size: 12 }],
+    });
+  });
+
   it("guesses attachments from a mixed multipart", () => {
     const summary = (mimeType: string) =>
       mapMessageSummary({ id: "1", threadId: "1", payload: { mimeType, headers: [] } });

@@ -56,6 +56,7 @@ export function useComposeActions(
     files,
     snapshot: () => ({
       account: sender.id === mailbox.account.id ? mailbox.look.id : sender.id,
+      principal: draft.identity.principal,
       sender,
       fields,
       bodyHtml: payload.bodyHtml,
@@ -103,6 +104,7 @@ export function useComposeActions(
 
   function run(command: Command) {
     if (busy || (command === "send" && !canSend)) return;
+    if (command !== "keep" && (!draft.identity.ready || !draft.identity.current(sender.id))) return;
     void action
       .run(command, async (stillHere) => {
         const release = holdUpdateRestart(() => true);
@@ -125,7 +127,8 @@ export function useComposeActions(
             const saved = await draft.savedDraft();
             if (!saved || !editor.fromAccount || !stillHere()) return;
             const detail = await mailApi.getMessage(saved.accountId, saved.messageId);
-            if (detail && stillHere()) sendToAgent([mailPointer(editor.fromAccount.email, detail)]);
+            if (detail && stillHere() && draft.identity.current(saved.accountId))
+              sendToAgent([mailPointer(editor.fromAccount.email, detail)]);
             return;
           }
           if (command === "send") await sendNow();

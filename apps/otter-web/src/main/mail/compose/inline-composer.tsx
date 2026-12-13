@@ -106,7 +106,7 @@ export function InlineComposer({
 }) {
   const form = useComposeFields();
   const {
-    setText,
+    setBody,
     pickedAddress,
     setPickedAddress,
     recipients: { to, cc, bcc },
@@ -288,7 +288,7 @@ export function InlineComposer({
             ref={editorRef}
             placeholder={placeholder}
             ariaLabel={INLINE_MODE_LABEL[mode]}
-            onTextChange={setText}
+            onBodyChange={setBody}
             minHeightClass="min-h-[120px]"
             maxHeightClass="max-h-[45vh]"
             signatureHTML={account ? signatureFor(account, fromAddress) : undefined}

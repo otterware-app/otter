@@ -2,6 +2,7 @@ import {
   Command,
   ModelsSection,
   osNames,
+  siteOrigin,
   searchableSetting,
   type AgentSettingsProps,
   type ProviderSnapshot,
@@ -13,18 +14,15 @@ import { HermesDeliveries } from "./deliveries";
 import { SettingsRow, SettingsSection } from "@otter/ui/components/settings";
 import { Input } from "@otter/ui/components/input";
 
-const SITE_ORIGIN = window.desktopBridge.platform === "web" ? location.origin : null;
-
-export const HERMES_URL_HINT =
-  window.desktopBridge.platform === "web"
-    ? `Hermes' built-in API server (port 8642), over HTTPS. Allow ${location.origin} in its API_SERVER_CORS_ORIGINS.`
-    : "Hermes' built-in API server (port 8642), reached over Tailscale.";
+export const HERMES_URL_HINT = siteOrigin
+  ? `Hermes' built-in API server (port 8642), over HTTPS. Allow ${siteOrigin} in its API_SERVER_CORS_ORIGINS.`
+  : "Hermes' built-in API server (port 8642), reached over Tailscale.";
 
 export function HermesSettings({ provider, update }: AgentSettingsProps) {
   const settings = hermesSettings(provider);
   const { baseUrl, setBaseUrl, apiKey, setApiKey, saving, connect } = useConnectHermes(provider);
   const connected = hermesConnected(provider);
-  const device = window.desktopBridge.platform === "web" ? "browser" : osNames.computer;
+  const { device } = osNames;
 
   return (
     <>
@@ -50,12 +48,12 @@ export function HermesSettings({ provider, update }: AgentSettingsProps) {
           <SettingsRow title="3. Copy the API key" description="Paste it below with the address.">
             <Command value={`sed -n 's/^API_SERVER_KEY=//p' "$(hermes config env-path)"`} />
           </SettingsRow>
-          {SITE_ORIGIN ? (
+          {siteOrigin ? (
             <SettingsRow
               title="4. Allow Otter on the web"
               description="Browsers may only call Hermes from sites it allows. Separate sites with commas, and keep any you allowed before."
             >
-              <Command value={`hermes config set API_SERVER_CORS_ORIGINS ${SITE_ORIGIN}`} />
+              <Command value={`hermes config set API_SERVER_CORS_ORIGINS ${siteOrigin}`} />
               <Command value="hermes gateway restart" />
             </SettingsRow>
           ) : null}

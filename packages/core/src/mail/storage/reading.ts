@@ -8,7 +8,7 @@ import {
   rowToThreadSummary,
   rowToDetail,
 } from "./rows.ts";
-import { stmt } from "./statements.ts";
+import { stmt } from "../../runtime/sqlite.ts";
 import { getDb, inTransaction } from "./database.ts";
 import { addressSet, recipientsOf } from "./contacts.ts";
 import { threadPageQuery, matchedPage } from "./thread-index.ts";

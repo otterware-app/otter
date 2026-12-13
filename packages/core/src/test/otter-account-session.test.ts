@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { platform, setPlatform, type Platform } from "../runtime/platform.ts";
 import {
@@ -6,12 +7,15 @@ import {
   forgetSession,
   getOtterAccountFlags,
   getOtterUser,
+  getSessionToken,
+  relayRequest,
   loadOtterAccount,
   signInWithSession,
 } from "../identity/otter-account.ts";
 import { retryPhoneSignOuts } from "../identity/phone-sign-out.ts";
 import { gate } from "./gate.ts";
 
+let database: DatabaseSync;
 const saved = new Map<string, string>();
 const user = {
   id: "canonical-otter-id",
@@ -20,9 +24,12 @@ const user = {
   picture: null,
 };
 beforeEach(async () => {
+  database = new DatabaseSync(":memory:");
   saved.clear();
   setPlatform({
+    database: () => database,
     relayUrl: "https://relay.mail.test",
+    log: vi.fn(),
     relaySession: "bearer",
     secrets: {
       get: async (name: string) => saved.get(name) ?? null,
@@ -33,10 +40,11 @@ beforeEach(async () => {
         saved.delete(name);
       },
     },
-  } as Platform);
+  } as unknown as Platform);
   await clearOtterSession();
 });
 afterEach(() => {
+  database.close();
   forgetSession();
   vi.unstubAllGlobals();
 });
@@ -157,4 +165,34 @@ it("removes finished retries while preserving outages and concurrent phone sign-
   await retryPhoneSignOuts();
   expect(revoked).toEqual(["ended", "busy", "active"]);
   expect(JSON.parse(saved.get(PENDING)!)).toEqual(["busy", "new"]);
+});
+
+it("ignores an old 401 while preparing a new session for the same account", async () => {
+  const preparing = gate();
+  const release = gate();
+  const response = gate();
+  const expired = gate();
+  saved.set("otter-session", JSON.stringify({ token: "previous", user }));
+  await loadOtterAccount(async () => {
+    if (getSessionToken() !== "previous") return;
+    preparing.resolve();
+    await release.promise;
+  });
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user });
+    await response.promise;
+    expired.resolve();
+    return Response.json({}, { status: 401 });
+  });
+  const old = relayRequest("GET", "/old").catch((error: unknown) => error);
+  const next = signInWithSession("new");
+  await preparing.promise;
+  response.resolve();
+  await expired.promise;
+  await new Promise<void>((resume) => setImmediate(resume));
+  release.resolve();
+  await next;
+  expect(await old).toMatchObject({ status: 401 });
+  expect(getSessionToken()).toBe("new");
+  expect(JSON.parse(saved.get("otter-session")!).token).toBe("new");
 });

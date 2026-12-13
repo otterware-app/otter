@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { gate } from "./gate.ts";
 import type { Platform, SqlDatabase } from "../runtime/platform.ts";
+import type { ImapSettings } from "@otter/contracts/mail";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 
 const mocks = vi.hoisted(() => ({
@@ -13,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   modifyThread: vi.fn(),
   modifyMessage: vi.fn(),
   getAccount: vi.fn(),
+  imapSettingsOf: vi.fn(),
+  assertMailboxActive: vi.fn(),
   broadcast: vi.fn(),
 }));
 const held = vi.hoisted(() => ({ scheduleSend: vi.fn(), cancelScheduledSend: vi.fn() }));
@@ -20,7 +23,11 @@ vi.mock("../mail/providers/index.ts", () => ({
   providerFor: (accountId: string) => (accountId === "outlook" ? { ...mocks, ...held } : mocks),
   capabilitiesOf: () => mocks.capabilities,
 }));
-vi.mock("../mail/accounts/account-store.ts", () => ({ getAccount: mocks.getAccount }));
+vi.mock("../mail/accounts/account-store.ts", () => ({
+  getAccount: mocks.getAccount,
+  imapSettingsOf: mocks.imapSettingsOf,
+  assertMailboxActive: mocks.assertMailboxActive,
+}));
 vi.mock("../mail/sync/notifier.ts", () => ({ updateDockBadge: () => {} }));
 let database: DatabaseSync;
 let schedule: typeof import("../mail/sync/mail-schedule.ts");
@@ -48,12 +55,8 @@ const row = (id: string, labels: string[]): MessageSummary => ({
   hasAttachments: false,
 });
 
-beforeEach(async () => {
+async function loadScheduler() {
   vi.resetModules();
-  vi.resetAllMocks();
-  vi.useFakeTimers();
-  vi.setSystemTime(new Date("2026-10-02T12:00:00Z"));
-  database = new DatabaseSync(":memory:");
   const { setPlatform } = await import("../runtime/platform.ts");
   setPlatform({
     database: () => database as unknown as SqlDatabase,
@@ -63,6 +66,14 @@ beforeEach(async () => {
   } as unknown as Platform);
   schedule = await import("../mail/sync/mail-schedule.ts");
   store = await import("../mail/storage/mail-store.ts");
+}
+
+beforeEach(async () => {
+  vi.resetAllMocks();
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-10-02T12:00:00Z"));
+  database = new DatabaseSync(":memory:");
+  await loadScheduler();
   mocks.capabilities.archiveFolder = false;
   mocks.getAccount.mockResolvedValue({ id: "me" });
   mocks.send.mockResolvedValue({});
@@ -89,17 +100,11 @@ describe("persistent mail scheduling", () => {
   });
   it("loads overdue work from the durable queue after restarting the service", async () => {
     await schedule.scheduleSend("me", mail, Date.now() + 60_000);
-    vi.resetModules();
-    const { setPlatform } = await import("../runtime/platform.ts");
-    setPlatform({
-      database: () => database as unknown as SqlDatabase,
-      broadcast: mocks.broadcast,
-    } as unknown as Platform);
-    const restarted = await import("../mail/sync/mail-schedule.ts");
+    await loadScheduler();
     vi.setSystemTime(Date.now() + 120_000);
-    await restarted.processSchedules();
+    await schedule.processSchedules();
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith("me", mail);
-    expect(restarted.listSchedules()).toEqual([]);
+    expect(schedule.listSchedules()).toEqual([]);
   });
   it("rejects invalid and past times", async () => {
     for (const time of [NaN, Infinity, Date.now(), Date.now() - 1])
@@ -336,6 +341,212 @@ async function reconnect(accountId: string) {
   mailboxSession(accountId);
   mocks.broadcast.mockClear();
 }
+
+describe("replacing an IMAP mailbox at the same address", () => {
+  const first: ImapSettings = {
+    username: "Alice",
+    imap: { host: "imap.example.org", port: 993, security: "tls" },
+    smtp: { host: "smtp.example.org", port: 465, security: "tls" },
+  };
+  const second = { ...first, username: "alice" };
+  const third = { ...second, smtp: { ...second.smtp, host: "new.example.org" } };
+  const originals = () =>
+    database
+      .prepare(
+        "SELECT id, subject, threadId, payload FROM mail_schedule WHERE accountId = 'me' ORDER BY id",
+      )
+      .all();
+
+  async function replace(previous = first, next = second) {
+    const { closeMailbox, mailboxSession } = await import("../mail/session.ts");
+    const closing = closeMailbox("me");
+    schedule.markMailboxSchedulesForReview("me", previous);
+    store.removeAccountData("me", { keepDeliveries: true });
+    mocks.imapSettingsOf.mockReturnValue(next);
+    mailboxSession("me");
+    await closing;
+  }
+
+  it("preserves the positional schedule inserts used by installed clients", async () => {
+    await schedule.scheduleSend("me", mail, Date.now() + 1);
+    await replace();
+    database
+      .prepare(
+        "INSERT INTO mail_schedule VALUES ('other', 'me', 'send', ?, 'pending', 'Current', NULL, ?, NULL, NULL)",
+      )
+      .run(Date.now() + 1, JSON.stringify({ ...mail, subject: "Current" }));
+    vi.setSystemTime(Date.now() + 2);
+    await schedule.processSchedules();
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith("me", { ...mail, subject: "Current" });
+    expect(schedule.listSchedules()).toMatchObject([{ state: "failed" }]);
+  });
+
+  it("rolls back the review marker if SQLite cannot pause a schedule", async () => {
+    await schedule.scheduleSend("me", mail, Date.now() + 1);
+    database.exec(
+      "CREATE TRIGGER refuse BEFORE UPDATE ON mail_schedule BEGIN SELECT RAISE(ABORT,'disk full'); END;",
+    );
+    expect(() => schedule.markMailboxSchedulesForReview("me", first)).toThrow("disk full");
+    expect(schedule.listSchedules()).toMatchObject([{ state: "pending", subject: mail.subject }]);
+  });
+
+  it("preserves payloads and receipts but blocks automatic and manual recovery into the replacement", async () => {
+    store.upsertMessages("me", [row("received", ["INBOX"])]);
+    store.setKv("deliveryReceipts:me", "prior receipts");
+    await schedule.scheduleSend("me", mail, Date.now() + 1);
+    await schedule.snoozeThread("me", "thread", Date.now() + 1);
+    schedule.holdForReview("me", mail, "private-draft");
+    await schedule.scheduleSend("other", mail, Date.now() + 1);
+    const before = originals();
+    mocks.broadcast.mockClear();
+    await replace();
+    expect(mocks.broadcast).toHaveBeenCalledWith("gmail:schedule-changed", undefined);
+    expect(mocks.broadcast).toHaveBeenCalledWith("gmail:schedule-failed", undefined);
+    vi.setSystemTime(Date.now() + 2);
+    await loadScheduler();
+    schedule.recoverSchedules();
+    await schedule.processSchedules();
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith("other", mail);
+    expect(schedule.listSchedules()).toHaveLength(3);
+    for (const entry of schedule.listSchedules()) {
+      expect(entry).toMatchObject({
+        state: "failed",
+        error: expect.stringMatching(/reconnect the original mailbox/i),
+        threadId: null,
+      });
+      expect(entry.subject).not.toBe(mail.subject);
+      expect(entry).not.toHaveProperty("originalMailbox");
+      await expect(schedule.cancelSchedule(entry.id)).rejects.toThrow(
+        /reconnect the original mailbox/i,
+      );
+    }
+    expect(mocks.saveDraft).not.toHaveBeenCalled();
+    expect(mocks.getDraftVersion).not.toHaveBeenCalled();
+    expect(mocks.getSummaries).not.toHaveBeenCalled();
+    expect(originals()).toEqual(before);
+    expect(store.getKv("deliveryReceipts:me")).toBe("prior receipts");
+    store.upsertMessages("me", [row("received", ["INBOX"])]);
+    await schedule.snoozeThread("me", "thread", Date.now() + 10_000);
+    expect(schedule.listSchedules().filter((entry) => entry.state === "pending")).toHaveLength(1);
+  });
+
+  it("remembers each original mailbox across switches and permits manual recovery only there", async () => {
+    await schedule.scheduleSend("me", mail, Date.now() + 1);
+    const original = schedule.listSchedules()[0].id;
+    await replace();
+    await schedule.scheduleSend("me", { ...mail, subject: "Second" }, Date.now() + 2);
+    const newer = schedule.listSchedules()[1].id;
+    await replace(second, third);
+    await expect(schedule.cancelSchedule(newer)).rejects.toThrow(/original mailbox/i);
+    await replace(third, { ...first, imap: { ...first.imap, host: "IMAP.EXAMPLE.ORG" } });
+    vi.setSystemTime(Date.now() + 3);
+    await schedule.processSchedules();
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(schedule.listSchedules()[0]).toMatchObject({ state: "failed", subject: mail.subject });
+    expect(await schedule.cancelSchedule(original)).toBe("cancelled");
+    expect(mocks.saveDraft).toHaveBeenCalledExactlyOnceWith("me", mail);
+    await expect(schedule.cancelSchedule(newer)).rejects.toThrow(/original mailbox/i);
+    expect(database.prepare("SELECT id FROM mail_schedule_origins").all()).toEqual([{ id: newer }]);
+    schedule.removeAccountSchedules("me");
+    expect(database.prepare("SELECT id FROM mail_schedule_origins").all()).toEqual([]);
+  });
+
+  it("keeps an in-flight SMTP send for review without filing or replaying it on the new server", async () => {
+    const started = gate(),
+      release = gate();
+    mocks.send.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return { messageId: "sent" };
+    });
+    await schedule.scheduleSend("me", mail, Date.now() + 1);
+    const before = originals();
+    vi.setSystemTime(Date.now() + 2);
+    const tick = schedule.processSchedules();
+    await started.promise;
+    await replace();
+    release.resolve();
+    await tick;
+    await schedule.processSchedules();
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.getSummaries).not.toHaveBeenCalled();
+    expect(originals()).toEqual(before);
+    expect(schedule.listSchedules()[0].state).toBe("failed");
+  });
+
+  it("does not restore a draft after an old mailbox lookup resolves", async () => {
+    const started = gate(),
+      release = gate();
+    schedule.holdForReview("me", mail, "old-draft");
+    mocks.getDraftVersion.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return null;
+    });
+    const result = schedule.cancelSchedule(schedule.listSchedules()[0].id);
+    await started.promise;
+    await replace();
+    release.resolve();
+    await expect(result).rejects.toThrow();
+    expect(mocks.saveDraft).not.toHaveBeenCalled();
+    expect(schedule.listSchedules()[0].state).toBe("failed");
+  });
+
+  it("keeps a late snooze from archiving a collision on the new server", async () => {
+    const started = gate(),
+      release = gate();
+    mocks.modifyThread.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+    });
+    store.upsertMessages("me", [row("same-id", ["INBOX"])]);
+    const pending = schedule.snoozeThread("me", "thread", Date.now() + 1);
+    await started.promise;
+    const before = originals();
+    await replace();
+    store.upsertMessages("me", [row("same-id", ["INBOX"])]);
+    release.resolve();
+    await expect(pending).rejects.toThrow();
+    vi.setSystemTime(Date.now() + 2);
+    await schedule.processSchedules();
+    expect(store.getMessageLabelIds("me", "same-id")).toEqual(["INBOX"]);
+    expect(mocks.getSummaries).not.toHaveBeenCalled();
+    expect(mocks.modifyMessage).not.toHaveBeenCalled();
+    expect(originals()).toEqual(before);
+    expect(schedule.listSchedules()[0].state).toBe("failed");
+  });
+
+  it("blocks new scheduling and manual recovery while credentials are changing", async () => {
+    const time = Date.now() + 30_000;
+    await schedule.scheduleSend("me", mail, time);
+    schedule.markMailboxSchedulesForReview("me", first);
+    mocks.imapSettingsOf.mockReturnValue(first);
+    mocks.assertMailboxActive.mockImplementation(() => {
+      throw new Error("Reconfiguring");
+    });
+    await expect(schedule.cancelSchedule(schedule.listSchedules()[0].id)).rejects.toThrow(
+      "Reconfiguring",
+    );
+    await expect(schedule.scheduleSend("me", mail, time)).rejects.toThrow("Reconfiguring");
+    await expect(schedule.snoozeThread("me", "thread", time)).rejects.toThrow("Reconfiguring");
+    expect(mocks.saveDraft).not.toHaveBeenCalled();
+    expect(schedule.listSchedules()).toMatchObject([{ state: "failed" }]);
+  });
+
+  it("cannot cross a mailbox change during the claim notification", async () => {
+    const { closeMailbox } = await import("../mail/session.ts");
+    await schedule.scheduleSend("me", mail, Date.now() + 1);
+    mocks.broadcast.mockImplementationOnce(() => {
+      void closeMailbox("me");
+      schedule.markMailboxSchedulesForReview("me", first);
+      mocks.imapSettingsOf.mockReturnValue(second);
+    });
+    vi.setSystemTime(Date.now() + 2);
+    await schedule.processSchedules();
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(schedule.listSchedules()[0].state).toBe("failed");
+  });
+});
 
 it("doesn't refresh Sent in a replacement mailbox after a delayed scheduled send", async () => {
   const started = gate(),

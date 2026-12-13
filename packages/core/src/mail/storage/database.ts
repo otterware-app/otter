@@ -1,21 +1,13 @@
-import { platform, type SqlDatabase } from "../../runtime/platform.ts";
+import { databaseFor, transaction } from "../../runtime/sqlite.ts";
 import { refreshThreads } from "./thread-index.ts";
 
 const MAIL_SCHEMA_VERSION = 2;
 
-const initialized = new WeakSet<SqlDatabase>();
-
-export function getDb(): SqlDatabase {
-  const handle = platform().database();
-  if (initialized.has(handle)) return handle;
-
+export const getDb = databaseFor((handle) => {
   const versionRow = handle.prepare("PRAGMA user_version").get() as
     | { user_version?: number }
     | undefined;
-  if (versionRow?.user_version === MAIL_SCHEMA_VERSION) {
-    initialized.add(handle);
-    return handle;
-  }
+  if (versionRow?.user_version === MAIL_SCHEMA_VERSION) return;
 
   handle.exec(`
     CREATE TABLE IF NOT EXISTS messages (
@@ -230,19 +222,12 @@ export function getDb(): SqlDatabase {
   }
 
   handle.exec(`PRAGMA user_version = ${MAIL_SCHEMA_VERSION};`);
-  initialized.add(handle);
-  return handle;
-}
+});
 
 export function inTransaction(fn: () => void): void {
   const d = getDb();
-  d.exec("BEGIN");
-  try {
+  transaction(d, () => {
     fn();
     refreshThreads(d);
-    d.exec("COMMIT");
-  } catch (err) {
-    d.exec("ROLLBACK");
-    throw err;
-  }
+  });
 }

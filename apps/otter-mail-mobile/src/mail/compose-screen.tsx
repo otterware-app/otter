@@ -1,6 +1,7 @@
 import { mailApi } from "@otter/client/mail/api";
 import { loadMessageAttachments } from "@otter/client/mail/compose-attachments";
 import { useMessage, useThread } from "@otter/client/mail/hooks";
+import { mailboxPrincipal } from "@otter/contracts/mail";
 import { track } from "@otter/client/usage";
 import { Button } from "@otter/ui-native/components/button";
 import { EmptyState } from "@otter/ui-native/components/empty-state";
@@ -32,15 +33,24 @@ export function ComposeScreen() {
     else if (!params.mode && !params.draft && !params.recovery) track("compose_opened");
   }, [params.mode, params.draft, params.recovery]);
   const { mailboxes, isPending } = useMailboxes();
+  const requested = composeMailbox(mailboxes, params.account);
   const recovery = useQuery({
-    queryKey: ["mail:recovery", owner, params.recovery],
-    enabled: Boolean(owner && params.recovery),
-    queryFn: () => loadRecovery(owner!, params.recovery!),
+    queryKey: [
+      "mail:recovery",
+      owner,
+      params.recovery,
+      requested && mailboxPrincipal(requested.account),
+    ],
+    enabled: Boolean(owner && params.recovery && !isPending),
+    queryFn: () => loadRecovery(owner!, params.recovery!, mailboxes),
     gcTime: 0,
   });
   const recovered = recovery.data?.record;
-  const mailbox = composeMailbox(mailboxes, params.account, recovered);
+  const mailbox = params.recovery
+    ? recovered && composeMailbox(mailboxes, params.account, recovered)
+    : requested;
   const accountId = mailbox?.account.id ?? null;
+  const principal = mailbox && mailboxPrincipal(mailbox.account);
   const detail = useMessage(accountId, params.draft ?? params.replyTo ?? null);
   const thread = useThread(
     params.draft || recovery.data ? accountId : null,
@@ -50,7 +60,15 @@ export function ComposeScreen() {
     accountId && detail.data && (params.draft || params.mode === "forward"),
   );
   const setup = useQuery({
-    queryKey: ["mobile:compose", owner, accountId, params.draft, params.mode, detail.data?.id],
+    queryKey: [
+      "mobile:compose",
+      owner,
+      accountId,
+      principal,
+      params.draft,
+      params.mode,
+      detail.data?.id,
+    ],
     enabled: needsSetup,
     queryFn: async ({ signal }) => {
       const message = detail.data!;
@@ -108,6 +126,7 @@ export function ComposeScreen() {
       key={JSON.stringify([
         owner,
         mailbox.look.id,
+        principal,
         params.recovery,
         params.draft,
         params.replyTo,

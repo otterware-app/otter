@@ -36,6 +36,22 @@ export type ToPage =
   | { type: "effect"; tab?: string; effect: PageEffect };
 
 export const disconnected = "The tab that requested this action closed.";
+export const reload = "Reload all open Otter tabs before continuing this action.";
+
+// Old tabs interpret an uncertain delivery as success with the new result shape, and vice versa.
+export function needsCurrentPeer(channel: string) {
+  return channel === "gmail:sendMessage" || channel === "gmail:scheduleMessage";
+}
+
+function awaitsTaskEvent(params: unknown) {
+  return (
+    typeof params === "object" &&
+    params !== null &&
+    "taskId" in params &&
+    typeof params.taskId === "string" &&
+    params.taskId.length > 0
+  );
+}
 
 export function hostWorker(
   worker: Worker,
@@ -107,8 +123,14 @@ export function hostWorker(
           announce();
           return;
         }
+        const legacy = message.host === undefined;
+        // An older task caller ignores a direct success and waits for a separate event.
+        if (legacy && (awaitsTaskEvent(message.params) || needsCurrentPeer(message.channel))) {
+          deliver({ type: "result", id: message.id, tab: message.tab, error: reload });
+          return;
+        }
         const id = nextId++;
-        calls.set(id, { tab: message.tab, id: message.id, legacy: message.host === undefined });
+        calls.set(id, { tab: message.tab, id: message.id, legacy });
         try {
           post({ type: "invoke", id, channel: message.channel, params: message.params });
         } catch (error) {

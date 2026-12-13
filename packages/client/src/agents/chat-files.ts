@@ -1,7 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { chatTabId, type ChatTabRef } from "@otter/contracts/chats";
 import { attachmentPreview } from "../file-preview.ts";
 import { mailApi } from "../mail/api.ts";
+import { mailIdentity } from "../mail/identity.ts";
+import { cachedMailboxSource } from "../mail/selection.ts";
+import { useAgentMailSelection } from "./chat-context.ts";
 import { agentApi, type AgentId, type ChatChange } from "./api.ts";
 import { get, useChats, type Conversation } from "./chat-state.ts";
 
@@ -54,33 +57,56 @@ export const chatFileProblem = (error: Error, convo: Conversation | undefined) =
 /** A file's tab title: its name. */
 export const fileTabTitle = (href: string) => href.split(/[\\/]/).pop() || href;
 
+const mailboxChanged = "This mailbox changed. Close this tab and reopen the conversation.";
+
 /**
  * The message a mail tab of the chat shows: a thread's latest, or a draft's current version
  * (loaded into the cache to open).
  */
-export function useChatTabMessage(ref: ChatTabRef | undefined) {
-  const owner = useChats((s) => s.owner);
+export function useChatTabMessage(ref: ChatTabRef | undefined, chatId: string) {
+  const client = useQueryClient();
   const mail = ref?.kind === "thread" || ref?.kind === "draft" ? ref : null;
-  return useQuery({
-    queryKey: ["chat-tab-message", owner?.id, mail ? chatTabId(mail) : null],
-    enabled: !!owner && mail !== null,
+  const { owner, identity, ready, changed, source, accounts } = useAgentMailSelection(
+    mail?.accountId ?? null,
+    mail ? JSON.stringify([chatId, chatTabId(mail)]) : null,
+  );
+  const enabled = ready && !!mail && !changed && source !== undefined;
+  const query = useQuery({
+    queryKey: ["gmail:chatTabMessage", mail?.accountId, owner?.id, mail?.kind, mail?.id, source],
+    enabled,
     staleTime: 30_000,
     retry: false,
-    queryFn: async () => {
-      if (!mail || !owner || get().owner !== owner) return null;
+    queryFn: async ({ signal }) => {
+      if (!enabled || !mail) return null;
+      const assertCurrent = () => {
+        if (
+          signal.aborted ||
+          get().owner !== owner ||
+          mailIdentity.read() !== identity ||
+          cachedMailboxSource(client, mail.accountId) !== source
+        )
+          throw new Error(mailboxChanged);
+      };
+      assertCurrent();
       if (mail.kind === "draft") {
         const version = await mailApi.getDraftVersion(mail.accountId, mail.id);
-        if (get().owner !== owner) return null;
+        assertCurrent();
         if (!version.messageId) throw new Error("This draft was sent or deleted.");
         await mailApi.loadDraftVersion(mail.accountId, mail.id, version.messageId);
+        assertCurrent();
         return version.messageId;
       }
       const messages = await mailApi.getThread(mail.accountId, mail.id);
+      assertCurrent();
       const last = messages.at(-1);
       if (!last) throw new Error("This conversation is no longer available.");
       return last.id;
     },
   });
+  if (enabled) return { data: query.data, error: query.error };
+  if (!mail || !ready || accounts.isPending) return { data: undefined, error: null };
+  const reason = changed ? mailboxChanged : "This mailbox is unavailable.";
+  return { data: undefined, error: accounts.error ?? new Error(reason) };
 }
 
 /**

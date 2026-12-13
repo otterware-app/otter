@@ -2,6 +2,7 @@ import * as Semaphore from "effect/Semaphore";
 import { backendCache, captureBackend } from "../runtime/cache.ts";
 import { attempt } from "../runtime/effects.ts";
 import { runCommit } from "../runtime/writes.ts";
+import { setState, state } from "./account-store.ts";
 import { observers } from "./observers.ts";
 import { request } from "./relay-transport.ts";
 import { endPhoneSession, retryPhoneSignOuts } from "./phone-sign-out.ts";
@@ -93,10 +94,25 @@ export async function refreshOtterAccount(): Promise<MeResponse> {
 
 const usesCookie = () => platform().relaySession === "cookie";
 
+// Record expiry before notifying listeners. Keychain deletion can fail while iOS is locked.
+function markSessionEnded() {
+  if (!usesCookie() && !state("session-ended")) setState("session-ended", true);
+}
+
 async function persist(session: Session | null) {
   if (usesCookie()) return;
-  if (session) await platform().secrets.set(SESSION_SECRET, JSON.stringify(session));
-  else await platform().secrets.delete(SESSION_SECRET);
+  if (session) {
+    await platform().secrets.set(SESSION_SECRET, JSON.stringify(session));
+  } else {
+    markSessionEnded();
+    try {
+      await platform().secrets.delete(SESSION_SECRET);
+    } catch (error) {
+      logger.failure("otter-account", "Couldn't remove the ended session", error);
+      return;
+    }
+  }
+  if (state("session-ended")) setState("session-ended", false);
 }
 
 function setSession(next: Session | null, expected: symbol, end?: "expired" | "sign-out") {
@@ -116,13 +132,15 @@ function setSession(next: Session | null, expected: symbol, end?: "expired" | "s
         throw new SignInCancelledError();
       }
     }
-    if (end !== "expired") identity.login = Symbol();
+    if (!next) markSessionEnded();
+    if (!next && end !== "expired") identity.login = Symbol();
     const detached = previous && previous.user.id !== next?.user.id;
     if (detached) identity.current = null;
     const prepared = identity.prepare?.(next?.user.id ?? null, end === "sign-out");
     if (detached || end === "sign-out") account.notify();
     await prepared;
     if (!next) return persist(null);
+    identity.login = Symbol();
     identity.current = next;
     account.notify();
   });
@@ -139,6 +157,10 @@ export function forgetSession() {
 
 async function savedSession(): Promise<Session | null> {
   if (usesCookie()) return { token: null, ...fromMe(await request<MeResponse>("GET", "/v1/me")) };
+  if (state("session-ended")) {
+    await persist(null);
+    return null;
+  }
   const saved = await platform().secrets.get(SESSION_SECRET);
   if (!saved) return null;
   if (platform().kind !== "mobile" || saved.startsWith("{")) return JSON.parse(saved) as Session;
@@ -149,8 +171,7 @@ async function savedSession(): Promise<Session | null> {
     await platform().secrets.set(SESSION_SECRET, JSON.stringify(next));
     return next;
   } catch (error) {
-    if (error instanceof RelayError && error.status === 401)
-      await platform().secrets.delete(SESSION_SECRET);
+    if (error instanceof RelayError && error.status === 401) await persist(null);
     return null;
   }
 }
@@ -181,7 +202,7 @@ export async function relayRequest<T = null>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const current = sessions().current;
+  const { current, login } = sessions();
   if (!current) throw new RelayError(401, OTTER_SIGNED_OUT_MESSAGE);
   const active = captureBackend();
   try {
@@ -198,7 +219,7 @@ export async function relayRequest<T = null>(
       sessions().current?.user === current.user
     ) {
       logger.warn("otter-account", "The relay ended this session; signing out");
-      await setSession(null, sessions().login, "expired");
+      await setSession(null, login, "expired");
     }
     throw err;
   }
@@ -241,14 +262,15 @@ async function unwrap<T>(
   attempt?: symbol,
 ): Promise<T> {
   const active = captureBackend();
-  const previous = sessions().current?.user;
+  const { current, login } = sessions();
+  const previous = current?.user;
   const { data, error } = await call;
   if (attempt && attempt !== sessions().attempt) throw new SignInCancelledError();
   if (!active() || previous !== sessions().current?.user)
     throw new Error("The Otter account changed.");
   if (error) {
     if (!attempt && error.status === 401 && previous && previous === sessions().current?.user)
-      await setSession(null, sessions().login, "expired");
+      await setSession(null, login, "expired");
     throw new RelayError(error.status, error.message || `The relay answered ${error.status}.`);
   }
   return data;

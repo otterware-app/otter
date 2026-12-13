@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "../../../runtime/platform.ts";
-import { listLabels } from "./api.ts";
+import { listLabels } from "./labels.ts";
 
 let replies: Map<string, { status: number; body: unknown }>;
 

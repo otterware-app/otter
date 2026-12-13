@@ -1,7 +1,9 @@
 import { validAliasMailboxes, type AliasMailbox } from "@otter/contracts";
 
+import { backendCache } from "../../runtime/cache.ts";
 import { broadcast } from "../../runtime/events.ts";
-import { getAccount, isAccountId, listAccounts } from "./account-store.ts";
+import { getAccount, listAccounts } from "./account-store.ts";
+import { mailboxSession } from "../session.ts";
 import {
   addressList,
   type AliasScope,
@@ -58,14 +60,17 @@ export function aliasScopeOf(parent: MailAccount | null, alias: string): AliasSc
 }
 
 export async function aliasScope(accountId: string, alias: string): Promise<AliasScope> {
-  return aliasScopeOf(await getAccount(accountId), alias);
+  const owner = mailboxSession(accountId);
+  const account = await getAccount(accountId);
+  owner.assertActive();
+  return aliasScopeOf(account, alias);
 }
 
 /**
  * Parents, by address lower-cased, whose tab leaves out their alias mailboxes' mail: the
  * renderer's synced UI preference `mail:alias-mail-apart`.
  */
-let apart = new Set<string>();
+const apart = backendCache(() => new Set<string>());
 
 export function followAliasMailApart(value: string | undefined): void {
   let next: string[] = [];
@@ -75,19 +80,24 @@ export function followAliasMailApart(value: string | undefined): void {
   } catch {
     // Unreadable: every parent shows all of its mail.
   }
-  const changed = next.length !== apart.size || next.some((key) => !apart.has(key));
-  apart = new Set(next);
-  if (changed) broadcast("gmail:mail-changed");
+  const current = apart();
+  const addresses = new Set(next);
+  if (addresses.size === current.size && next.every((key) => current.has(key))) return;
+  current.clear();
+  for (const address of addresses) current.add(address);
+  broadcast("gmail:mail-changed");
 }
 
 /**
  * The parent's tab without its alias mailboxes' mail, when it's set apart and has any turned on:
  * a turned-off one's mail stays in the parent, or it would be nowhere.
  */
-export async function restScope(accountId: string): Promise<RestScope | undefined> {
-  const account = await getAccount(accountId);
-  if (!account || !apart.has(account.email.toLowerCase())) return undefined;
-  const emails = (await listAccounts()).map((a) => a.email);
+function restScopeOf(
+  account: MailAccount | undefined,
+  accounts: MailAccount[],
+): RestScope | undefined {
+  if (!account || !apart().has(account.email.toLowerCase())) return undefined;
+  const emails = accounts.map((a) => a.email);
   const off = turnedOffMailboxes();
   const aliases = validAliasMailboxes(account, emails)
     .map((a) => a.address.toLowerCase())
@@ -96,13 +106,24 @@ export async function restScope(accountId: string): Promise<RestScope | undefine
   return { aliases, sendAs: (account.sendAs ?? []).map((a) => a.toLowerCase()) };
 }
 
+export async function restScope(accountId: string): Promise<RestScope | undefined> {
+  const owner = mailboxSession(accountId);
+  const accounts = await listAccounts();
+  owner.assertActive();
+  return restScopeOf(
+    accounts.find((a) => a.id === accountId),
+    accounts,
+  );
+}
+
 export async function resolveMailbox(
   id: string,
 ): Promise<{ accountId: string; scope?: MailboxScope }> {
+  const owner = mailboxSession(id);
   const accounts = await listAccounts();
-  if (isAccountId(id) || accounts.some((a) => a.id === id)) {
-    return { accountId: id, scope: await restScope(id) };
-  }
+  owner.assertActive();
+  const account = accounts.find((a) => a.id === id);
+  if (account) return { accountId: id, scope: restScopeOf(account, accounts) };
   const emails = accounts.map((a) => a.email);
   const parent = accounts.find((account) =>
     validAliasMailboxes(account, emails).some((alias) => alias.address.toLowerCase() === id),

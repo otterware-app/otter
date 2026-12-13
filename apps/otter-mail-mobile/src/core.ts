@@ -12,7 +12,7 @@ import { installAppUpdateChecks } from "@otter/mobile/updates";
 import { phoneUsage } from "@otter/mobile/usage";
 
 import { importSwiftMailState } from "./account/migration.ts";
-import { errorReportsAvailable, followErrorReports, startErrorReports } from "./error-reports.ts";
+import { startPhoneReports, followPhoneReports } from "@otter/mobile/error-reports";
 
 export const fake = process.env.EXPO_PUBLIC_OTTER_DATA === "fake" || demo;
 const benchmarkMode = fake ? process.env.EXPO_PUBLIC_OTTER_MAIL_BENCHMARK : undefined;
@@ -21,7 +21,8 @@ export const benchmark = benchmarkMode === "1" || benchmarkMode === "auto";
 export const autoBenchmark = benchmarkMode === "auto";
 export let benchmarkAccountId: string | undefined;
 
-startErrorReports();
+const reports = startPhoneReports("mail", { fake, demo });
+export const errorReportsAvailable = Boolean(reports);
 installAppUpdateChecks();
 
 const usage = phoneUsage("mail", { fake });
@@ -43,7 +44,7 @@ export const coreStarted = startMobileCore({
   errorReports: errorReportsAvailable,
   usage,
 }).then(async () => {
-  followErrorReports();
+  if (reports) followPhoneReports(reports);
   startUsage();
   startHeartbeat(usageSnapshot);
   if (!benchmark) return;

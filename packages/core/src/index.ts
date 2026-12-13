@@ -18,6 +18,7 @@ export { logger, UserError } from "./runtime/logger.ts";
 export type * from "./runtime/platform.ts";
 export type { CoreModule } from "./runtime/modules.ts";
 export { getCoreLabValue, isUserModuleEnabled } from "./runtime/modules.ts";
+export { oauthTokens } from "./mail/accounts/oauth-tokens.ts";
 export * as accountStore from "./mail/accounts/account-store.ts";
 export * as mailStore from "./mail/storage/mail-store.ts";
 export { writesUnderway } from "./runtime/writes.ts";

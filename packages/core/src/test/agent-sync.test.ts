@@ -768,6 +768,121 @@ describe("agent sync", () => {
     expect(mac.secrets.size).toBe(0);
   });
 
+  it.each(["Swift", "SQLite"])(
+    "keeps an installed %s gateway edit intact at a batch boundary",
+    async (source) => {
+      const mac = await device();
+      const previous = [
+        ...Array.from({ length: AGENT_SYNC_BATCH.mutations - 1 }, (_, i) => ({
+          op: "pref.set",
+          name: "option" + i,
+          value: true,
+        })),
+        { op: "secret.set", agent: "h", name: "key", value: "installed-key" },
+        {
+          op: "agent.set",
+          id: "h",
+          kind: "hermes",
+          name: "Work",
+          settings: { baseUrl: "installed" },
+        },
+      ].map((mutation, i) => ({ id: i + 14, mutation }));
+      if (source === "Swift") {
+        mac.sync.openAccountSync(async () =>
+          JSON.stringify({ client: "iphone", sent: 14, nextId: 300, outbox: previous }),
+        );
+      } else {
+        const insert = mac.database.prepare(
+          "INSERT INTO agent_outbox (id, mutation) VALUES (?, ?)",
+        );
+        for (const { id, mutation } of previous) insert.run(id, JSON.stringify(mutation));
+        await mac.sync.selectAccountData("u1");
+      }
+      await mac.sync.syncAccountData();
+      expect(relay.requests[0]?.mutations).toEqual(previous.slice(0, -2));
+      expect(relay.requests[1]?.mutations).toEqual(previous.slice(-2));
+    },
+  );
+
+  it.each([1, 2])(
+    "resumes a Swift queue interrupted on credential %d before sending newer edits",
+    async (failAt) => {
+      const phone = await device();
+      const { secrets } = (await import("../runtime/platform.ts")).platform();
+      const write = secrets.set;
+      let count = 0;
+      let locked = true;
+      secrets.set = async (name, value) => {
+        if (locked && ++count >= failAt) throw new Error("locked");
+        await write(name, value);
+      };
+      const previous = [
+        { id: 11, mutation: { op: "pref.set", name: "earlier", value: true } },
+        { id: 12, mutation: { op: "secret.set", agent: "a", name: "key", value: "first" } },
+        { id: 13, mutation: { op: "secret.set", agent: "b", name: "key", value: "second" } },
+      ];
+      const read = async () =>
+        JSON.stringify({ client: "previous", sent: 11, nextId: 18, outbox: previous });
+      const stop = phone.sync.openAccountSync(read);
+      await phone.sync.syncAccountData();
+      await phone.sync.mutate([{ op: "pref.set", name: "later", value: true }]);
+      await phone.sync.syncAccountData();
+      expect(relay.requests).toEqual([]);
+      expect(phone.secrets.size).toBe(0);
+      await stop();
+      locked = false;
+      const finish = phone.sync.openAccountSync(read);
+      await phone.sync.syncAccountData();
+      expect(relay.requests[0]?.client).toBe("previous");
+      expect(relay.requests[0]?.mutations.slice(0, 3)).toEqual(previous);
+      expect(relay.requests[0]?.mutations[3]?.id).toBeGreaterThanOrEqual(18);
+      expect(relay.entries.get("pref/earlier")?.value).toBe(true);
+      expect(relay.entries.get("pref/later")?.value).toBe(true);
+      expect(phone.secrets.size).toBe(0);
+      await finish();
+    },
+  );
+
+  it("waits for the keychain before draining an installed SQLite queue", async () => {
+    const mac = await device();
+    const mutation = { op: "secret.set", agent: "h", name: "key", value: "from-install" };
+    mac.database
+      .prepare("INSERT INTO agent_outbox (id, mutation) VALUES (?,?)")
+      .run(53, JSON.stringify(mutation));
+    const { secrets } = (await import("../runtime/platform.ts")).platform();
+    const write = secrets.set;
+    secrets.set = async () => {
+      throw new Error("locked");
+    };
+    await mac.sync.selectAccountData("u1");
+    await mac.sync.syncAccountData();
+    expect(relay.requests).toEqual([]);
+    secrets.set = write;
+    await mac.sync.syncAccountData();
+    expect(relay.requests[0]?.mutations).toEqual([{ id: 53, mutation }]);
+    expect(mac.secrets.size).toBe(0);
+  });
+
+  it("finds a complete connection at the end of a long installed settings history", async () => {
+    const mac = await device();
+    const insert = mac.database.prepare("INSERT INTO agent_outbox (mutation) VALUES (?)");
+    for (let i = 0; i < AGENT_SYNC_BATCH.mutations - 1; i++)
+      insert.run(JSON.stringify({ op: "agent.set", id: "h", kind: "hermes", name: "Name " + i }));
+    insert.run(JSON.stringify({ op: "secret.set", agent: "h", name: "key", value: "key" }));
+    insert.run(
+      JSON.stringify({ op: "agent.set", id: "h", kind: "hermes", settings: { baseUrl: "two" } }),
+    );
+    await mac.sync.selectAccountData("u1");
+    await mac.sync.syncAccountData();
+    expect(relay.requests.length).toBe(2);
+    for (const { mutations } of relay.requests) {
+      const changed = mutations.some(
+        ({ mutation }) => mutation.op === "agent.set" && !!mutation.settings?.baseUrl,
+      );
+      expect(mutations.some(({ mutation }) => mutation.op === "secret.set")).toBe(changed);
+    }
+  });
+
   it("sends a gateway and key in the same relay transaction across batch boundaries", async () => {
     const { mac, change } = await connected();
     await mac.sync.mutate(
@@ -915,6 +1030,101 @@ describe("agent sync", () => {
     expect(mac.sync.entry("pref/theme")).toBe("new");
     await mac.sync.syncAccountData();
     expect(relay.entries.get("pref/theme")?.value).toBe("new");
+  });
+
+  it("retains unrelated offline chats while recovering from a refused preference", async () => {
+    const mac = await device();
+    await save(mac, chat("cached"));
+    await mac.sync.syncAccountData();
+    await mac.sync.mutate([{ op: "pref.set", name: "option", value: "refused" }]);
+    relay.refuses = "refused";
+    let n = 0;
+    relay.hold = async () => {
+      if (++n > 1) throw new RelayError(0, "offline");
+    };
+    await mac.sync.syncAccountData();
+    expect((await mac.chats.getChat("cached"))?.title).toBe("Plan the offsite");
+    relay.hold = null;
+    await mac.sync.syncAccountData();
+    expect(mac.sync.entry("pref/option")).toBeUndefined();
+    expect((await mac.chats.getChat("cached"))?.title).toBe("Plan the offsite");
+  });
+
+  it("resumes a paged rebuild without dropping confirmed keys or newer work", async () => {
+    const mac = await device();
+    const stop = mac.sync.openAccountSync();
+    await save(mac, chat("kept"));
+    await save(mac, chat("edited"));
+    await mac.sync.syncAccountData();
+    await mac.sync.mutate([
+      {
+        op: "chat.set",
+        chat: { id: "refused", title: "Unconfirmed", provider: "h", createdAt: 1 },
+      },
+    ]);
+    relay.refuses = "refused";
+    relay.page = 1;
+    let n = 0;
+    relay.hold = async () => {
+      if (++n > 2) throw new RelayError(0, "offline");
+    };
+    await mac.sync.syncAccountData();
+    await stop();
+    expect(mac.database.prepare("SELECT key FROM agent_unconfirmed").all()).toHaveLength(4);
+    expect((await mac.chats.getChat("kept"))?.turns).toHaveLength(1);
+    expect((await mac.chats.getChat("edited"))?.turns).toHaveLength(1);
+    const finish = mac.sync.openAccountSync();
+    await mac.sync.selectAccountData("u1");
+    await save(mac, chat("edited", { title: "Changed while offline" }));
+    relay.hold = null;
+    await mac.sync.syncAccountData();
+    expect(await mac.chats.getChat("kept")).toMatchObject({ title: "Plan the offsite" });
+    expect(await mac.chats.getChat("edited")).toMatchObject({ title: "Changed while offline" });
+    expect(await mac.chats.getChat("refused")).toBeNull();
+    expect(mac.database.prepare("SELECT key FROM agent_unconfirmed").all()).toEqual([]);
+    await finish();
+  });
+
+  it("retires the old pairing if a gateway moved during recovery from another refused edit", async () => {
+    const mac = await device();
+    await mac.sync.mutate([
+      { op: "agent.set", id: "c", kind: "openclaw", name: "Work", settings: { url: "first" } },
+    ]);
+    await mac.sync.syncAccountData();
+    const keys = mac.settings.agentSecrets("c", openclaw.deviceSecrets);
+    await keys.set("device-key", "first-pairing");
+    relayStore.set("agent/c", {
+      id: "c",
+      name: "Work",
+      kind: "openclaw",
+      settings: { url: "second" },
+    });
+    await mac.sync.mutate([{ op: "pref.set", name: "bad", value: "refused" }]);
+    relay.refuses = "refused";
+    await mac.sync.syncAccountData();
+    expect(mac.settings.getAgentEntry("c")?.settings).toMatchObject({ url: "second" });
+    expect(await keys.get("device-key")).toBe("");
+  });
+
+  it("keeps the newer local pairing when only its predecessor was refused", async () => {
+    const mac = await device();
+    await mac.sync.mutate([
+      { op: "agent.set", id: "c", kind: "openclaw", name: "Work", settings: { url: "first" } },
+    ]);
+    await mac.sync.syncAccountData();
+    for (const url of ["refused", "replacement"]) {
+      await mac.sync.mutate(
+        [{ op: "agent.set", id: "c", kind: "openclaw", settings: { url } }],
+        undefined,
+        { deviceSecrets: new Map([["secret/c/device-key", url + "-pairing"]]) },
+      );
+    }
+    relay.refuses = "refused";
+    await mac.sync.syncAccountData();
+    expect(mac.settings.getAgentEntry("c")?.settings).toMatchObject({ url: "replacement" });
+    expect(await mac.settings.agentSecrets("c", openclaw.deviceSecrets).get("device-key")).toBe(
+      "replacement-pairing",
+    );
   });
 
   it("drops a change the relay refuses, with what it did here, and sends the rest", async () => {

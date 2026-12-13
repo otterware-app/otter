@@ -24,6 +24,7 @@ export function useListPrefetch(
       (m) => !qc.getQueryState(queryKeys.message(m.accountId ?? accountId, m.id)),
     );
     if (missing.length === 0) return;
+    const accounts = qc.getQueryData(queryKeys.accounts());
     let cancelled = false;
     void mailApi
       .getCachedMessages({
@@ -35,7 +36,8 @@ export function useListPrefetch(
         alias,
       })
       .then((res) => {
-        if (!cancelled) warmListCache(qc, res, alias);
+        if (!cancelled && qc.getQueryData(queryKeys.accounts()) === accounts)
+          warmListCache(qc, res, alias);
       })
       .catch(() => {});
     return () => {

@@ -1,34 +1,42 @@
 # Development
 
+Start with `pnpm install` and `pnpm dev:fake` for the web app or `pnpm dev:desktop:fake` for
+Electron. [Architecture](architecture.md) covers the domain layout, platform hosts, client and
+extension boundaries, and how to add a typed operation.
+
 ## Prerequisites
 
 - An Apple Silicon Mac with macOS 26 or newer (the translator uses Apple's Translation framework),
   or Linux (Debian 12+, Ubuntu 22.04+) for everything but the translator and the iPhone app.
-- Node 24 (`engines` in `package.json`) and pnpm 11 via `corepack enable`.
+- Node 24 (`^24.13.1` in `package.json`) and pnpm 11 via `corepack enable`.
 - Full Xcode 26 or newer, selected with `sudo xcode-select -s /Applications/Xcode.app`, to build
   `native/translator`. Without it the app still runs; translation just fails.
 
 ## Commands
 
-| Command                                 | What it does                                                                                |
-| --------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `pnpm install`                          | Installs dependencies and the git pre-commit hook (formats staged files).                   |
-| `pnpm dev[:fake\|:demo]`                | The web app and a local relay (see [What a dev run opens on](#what-a-dev-run-opens-on)).    |
-| `pnpm dev:desktop[:fake\|:demo\|:real]` | Vite dev server + main-process watcher + Electron, restarting on main changes.              |
-| `pnpm imap-server [down]`               | A local IMAP server with a seeded mailbox (see [IMAP locally](#imap-locally)).              |
-| `pnpm agents-server [down]`             | Local OpenClaw and Hermes gateways (see [Agent gateways](#agent-gateways)).                 |
-| `pnpm dev:mobile:mail`                  | Builds Otter Mail and runs it in the simulator (see `apps/otter-mail-mobile/README.md`).    |
-| `pnpm licenses:mobile:agents`           | Re-exports the licenses Otter Agents on Expo lists (see [below](#open-source-licenses)).    |
-| `pnpm start`                            | Runs the built app unpackaged (`pnpm build` first).                                         |
-| `pnpm build`                            | Builds `apps/otter-web/dist` and `apps/otter-desktop/dist-electron`.                        |
-| `pnpm bench:desktop`                    | Times the built desktop app on a large made-up mailbox (see [Speed](#speed)).               |
-| `pnpm bench:mobile:mail`                | Otter Mail's JavaScript thread on the simulator over 50,000 messages (see [Speed](#speed)). |
-| `pnpm build:translator`                 | Builds the Swift translator helper.                                                         |
-| `pnpm build:addons`                     | Builds the Mac's addons: agents' notifications (see below) and the window's Liquid Glass.   |
-| `pnpm typecheck`                        | TypeScript across the workspace.                                                            |
-| `pnpm lint` / `pnpm fmt`                | Oxlint and Oxfmt through Vite+.                                                             |
-| `pnpm dist:desktop:dmg`                 | Unsigned DMG + ZIP for this Mac's architecture in `release/`.                               |
-| `pnpm dist:desktop:deb`                 | The Linux .deb (x64) in `release/`; on Linux.                                               |
+| Command                                 | What it does                                                                                    |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `pnpm install`                          | Installs dependencies and the git pre-commit hook (formats staged files).                       |
+| `pnpm dev[:fake\|:demo]`                | Web app with a local relay for empty and demo runs. Fake runs use the in-process relay.         |
+| `pnpm dev:desktop[:fake\|:demo\|:real]` | Vite dev server + main-process watcher + Electron, restarting on main changes.                  |
+| `pnpm imap-server [down]`               | A local IMAP server with a seeded mailbox (see [IMAP locally](#imap-locally)).                  |
+| `pnpm agents-server [down]`             | Local OpenClaw and Hermes gateways (see [Agent gateways](#agent-gateways)).                     |
+| `pnpm dev:mobile:mail[:fake]`           | Builds and opens [Otter Mail](../apps/otter-mail-mobile/README.md) in the iPhone simulator.     |
+| `pnpm dev:mobile:agents[:fake]`         | Builds and opens [Otter Agents](../apps/otter-agents-mobile/README.md) in the iPhone simulator. |
+| `pnpm licenses:mobile:agents`           | Re-exports Otter Agents' [licenses](#open-source-licenses).                                     |
+| `pnpm licenses:mobile:mail`             | Re-exports Otter Mail's [licenses](#open-source-licenses).                                      |
+| `pnpm extensions:sync`                  | Regenerates the desktop, web and iPhone extension registries from package manifests.            |
+| `pnpm start`                            | Runs the built app unpackaged (`pnpm build` first).                                             |
+| `pnpm build`                            | Builds workspace apps including `apps/otter-web/dist` and `apps/otter-desktop/dist-electron`.   |
+| `pnpm bench:desktop`                    | Times the built desktop app on a large made-up mailbox (see [Speed](#speed)).                   |
+| `pnpm bench:mobile:mail`                | Otter Mail's JavaScript thread on the simulator over 50,000 messages (see [Speed](#speed)).     |
+| `pnpm build:translator`                 | Builds the Swift translator helper.                                                             |
+| `pnpm build:addons`                     | Builds the Mac's addons: agents' notifications (see below) and the window's Liquid Glass.       |
+| `pnpm typecheck`                        | TypeScript across the workspace.                                                                |
+| `pnpm test`                             | Runs package test suites across the workspace.                                                  |
+| `pnpm lint` / `pnpm fmt`                | Oxlint and Oxfmt through Vite+.                                                                 |
+| `pnpm dist:desktop:dmg`                 | Unsigned DMG + ZIP for this Mac's architecture in `release/`.                                   |
+| `pnpm dist:desktop:deb`                 | The Linux .deb (x64) in `release/`; on Linux.                                                   |
 
 Agents' notifications with the agent's picture (Mac, `native/notifier`) need a Developer ID
 signature and an embedded profile, which the dev app lacks: it falls back to Otter's icon. To see
@@ -43,6 +51,29 @@ then symlinks to the main checkout's `.env.local`, `apps/otter-server/.dev.vars`
 `apps/otter-accounts-server/.dev.vars` and `apps/otter-drive-server/.dev.vars`) and offers the dev
 commands, all but `:real`, as scripts. These files are shared, so editing them in a worktree changes the main
 checkout's copy too.
+
+## Verifying a change
+
+Run the affected package tests while working, for example `pnpm --filter @otter/client test`.
+Before handing off, run the workspace checks and the repository-level tests from the root.
+
+```sh
+pnpm typecheck
+pnpm lint
+pnpm fmt
+pnpm test
+node --test scripts/architecture.test.ts scripts/extensions.test.ts
+```
+
+[Architecture tests](../scripts/architecture.test.ts) check imports, runtime cycles, extension
+kits and test doubles. [Registry tests](../scripts/extensions.test.ts) compare the generated
+lists with the manifests and each app's dependencies. Run `pnpm extensions:sync` after
+[adding or changing an extension](architecture.md#adding-an-extension) and include any
+regenerated files with the change.
+
+Check UI behavior at 1600×1000 in the app. For an iPhone change, build the affected app
+and check it in the simulator in light and dark. For a gateway or agent client change, use
+the [local gateways](#agent-gateways) for a turn, delivery, approval and relay check.
 
 ## What a dev run opens on
 
@@ -154,7 +185,8 @@ password and sign-ins out of commits, logs, screenshots and app bundles, and nev
 
 ## Google sign-in
 
-Accounts sign in through the browser with PKCE and a loopback redirect (`127.0.0.1`), using the
+The desktop app's [loopback sign-in](../apps/otter-desktop/src/services/loopback-sign-in.ts)
+serves Google and Microsoft OAuth. Google uses PKCE and a loopback redirect (`127.0.0.1`) with the
 "Desktop app" OAuth client of the `otterware` Google Cloud project. The client ID and secret are
 baked in at build time and never committed: copy `.env.example` to `.env.local` and fill them in
 (Credentials: https://console.cloud.google.com/auth/clients?project=otterware). The same
@@ -168,29 +200,42 @@ flows" on). Its Application (client) ID is `OTTER_MICROSOFT_CLIENT_ID`, baked in
 overridable like Google's; without one the app doesn't offer Outlook. The web app signs in to
 Outlook through the relay instead.
 
-The same client signs in to the Otter account (`apps/otter-server`): with a Gmail account already on the
-Mac, the app proves the identity with a fresh ID token from that account's refresh token, no
-browser needed; otherwise it runs the same browser flow with identity scopes only.
+Desktop and web share [mailbox token handling](../packages/core/src/mail/accounts/oauth-tokens.ts).
+Desktop stores credentials through [oauth-file.ts](../apps/otter-desktop/src/services/oauth-file.ts).
+The browser's [mail-oauth.ts](../apps/otter-web/src/web/mail-oauth.ts) exchanges sealed tokens
+through the relay. On iPhone, [mail-auth.ts](../packages/mobile/src/mail-auth.ts) coordinates
+staged sign-in with [MailAuth.swift](../packages/mobile/ios/MailAuth.swift). Keep an authorization
+bound to its original account until the credentials and mailbox metadata are committed.
+
+To sign in to the Otter account, a desktop app with a Gmail mailbox can prove identity with a
+fresh Google ID token. Otherwise it opens the Google browser flow with identity scopes only.
 `OTTER_RELAY_URL` points the app at another relay (e.g. `http://127.0.0.1:8787` for
 `pnpm --filter @otter/otter-server dev`).
 
-The consent screen is published but not yet verified by Google, so sign-in shows an "unverified
-app" warning and is capped at 100 users. The home page, privacy policy and terms it links to are
-on https://otterware.app/mail/ (`apps/website`); the web app, at
-https://otter.otterware.app, is `apps/otter-web-server/`, which the Release workflow deploys with each nightly and
-stable release (docs/runbook.md).
+See [Google verification](google-verification.md) for the consent screen and scope review.
+The home page, privacy policy and terms live on https://otterware.app/mail/ (`apps/website`).
+The Release workflow deploys the web app (`apps/otter-web-server`) with each nightly and
+stable release. See the [runbook](runbook.md).
 
 ## The web app
 
-The same renderer runs in a browser, with the mail backend (`packages/core`) in a Web Worker
-(`apps/otter-web/src/web`). It needs an Otter account, so `pnpm dev` runs a local relay next to it
-(applying the relay's local D1 migrations first) and points the app at it:
+The browser runs the same renderer. One tab hosts core in a Web Worker
+(`apps/otter-web/src/web/`) and holds the lock for the site's SQLite cache. Another tab can
+take over when the host closes. When testing an upgrade, reload all open tabs if the app asks
+you to. A tab using the old completion protocol gets a reload error before the worker starts
+the operation. Mail submission also requires both tabs to understand uncertain delivery.
 
-```sh
-# once (gitignored): the relay's secrets
-printf 'BETTER_AUTH_SECRET=any-long-local-secret\nGOOGLE_GMAIL_CLIENT_SECRET=...\n' > apps/otter-server/.dev.vars
-pnpm dev    # the app on http://localhost:5833, the relay on http://localhost:8787
+For local sign-in, `pnpm dev` applies local D1 migrations and starts a relay beside the app.
+Add these values to `apps/otter-server/.dev.vars` if missing. Preserve any existing values,
+especially in a worktree where the file may be shared.
+
+```dotenv
+BETTER_AUTH_SECRET=<long local secret>
+GOOGLE_GMAIL_CLIENT_SECRET=<local OAuth client secret>
 ```
+
+With the default ports, `pnpm dev` serves the app at http://localhost:5833 and the relay at
+http://localhost:8787. `pnpm dev:fake` needs neither secret.
 
 Signing in with Google locally uses the web OAuth client from `wrangler.jsonc`, whose redirect
 URIs include `http://localhost:8787/...`, so it works in the main checkout (worktrees' relays sit
@@ -256,38 +301,109 @@ development bundle).
   out, start `codex` once and run the command again. What the gateways do counts against your
   ChatGPT plan. OpenClaw's calls (Talk with OpenClaw in a chat) use the same sign-in, with
   OpenAI's GPT-Live voice.
-- **What a plugin tells the relay.** The gateways start without a relay, so a delivery or a
-  finished run tells no one. To see what a plugin sends, run a recorder on this computer:
 
-  ```sh
-  node -e 'require("http").createServer((q,s)=>{let b="";q.on("data",c=>b+=c).on("end",()=>{console.log(q.url,b);s.writeHead(202).end()})}).listen(48787)'
-  ```
+### Verifying a delivery
 
-  Then point the channels at it, with any token that starts with `otter_ch_`. For OpenClaw, run
-  `docker exec <checkout's openclaw container> sh -c 'cd /app && node openclaw.mjs config set
-channels.otter.relayUrl http://host.docker.internal:48787 && node openclaw.mjs config set
-channels.otter.token otter_ch_dev'` (`docker ps` names the container). For Hermes, add
-  `OTTER_RELAY_URL=http://host.docker.internal:48787` and `OTTER_CHANNEL_TOKEN=otter_ch_dev` to
-  `/opt/data/.env` in its container. Drive them from inside the containers:
+Use `pnpm dev:desktop:fake --agents openclaw,hermes` and disposable local gateway data. Send a
+turn from an Otter chat and check its reply. The gateways start without a relay. To check the
+pointers they send, run this temporary recorder on the Docker host with fake data only.
 
-  - OpenClaw: `node openclaw.mjs agent --session-key agent:main:otter-mail:<id> --message …`
-    ends a run in an Otter chat. `node openclaw.mjs gateway call sessions.patch --params
-'{"key":…,"label":…}'` titles the chat the way Otter does. `node openclaw.mjs message send
---channel otter --target chat:new --message …` is a delivery.
-  - Hermes: `hermes send -t otter:new …` is a delivery.
+```sh
+node <<'JS'
+require("node:http").createServer((request, response) => {
+  if (request.method !== "POST" || request.url !== "/channel/v1/pointers" ||
+      request.headers.authorization !== "Bearer otter_ch_dev") {
+    return response.writeHead(404).end()
+  }
+  let body = ""
+  request.setEncoding("utf8")
+  request.on("data", chunk => { body += chunk })
+  request.on("end", () => {
+    try {
+      const { kind, sessionKey } = JSON.parse(body)
+      console.log(request.url, kind, sessionKey)
+      response.writeHead(202).end()
+    } catch {
+      response.writeHead(400).end()
+    }
+  })
+}).listen(48787)
+JS
+```
 
-  Remove the settings afterwards (`config unset`, and delete the lines from the `.env`). Otherwise
-  the gateways keep posting to a recorder that's gone.
+Use `docker ps` to identify this checkout's containers. Record any existing relay settings
+before changing them. In the OpenClaw container, run the following from `/app`. Use a recorder
+address reachable from the container. Docker Desktop exposes the host as `host.docker.internal`.
 
-`pnpm agents-server down` removes the checkout's containers; `down --volumes` also forgets their
-chats and settings, which is how to clean up before deleting a worktree.
+```sh
+node openclaw.mjs config set channels.otter.relayUrl http://host.docker.internal:48787
+node openclaw.mjs config set channels.otter.token otter_ch_dev
+```
+
+Once the gateway has reloaded, send the delivery.
+
+```sh
+node openclaw.mjs gateway call send --params "$(node -p 'JSON.stringify({
+  channel: "otter",
+  to: "chat:new",
+  message: "Local delivery check",
+  idempotencyKey: crypto.randomUUID()
+})')"
+```
+
+Each new delivery needs a fresh `idempotencyKey`. Check for a recorder line like
+`/channel/v1/pointers message agent:main:otter-mail:<id>`. The OpenClaw channel gets the recipient's key from the committed
+transcript. The CLI's `message send` skips transcript creation, so it cannot exercise this path.
+
+The recorder acknowledges the pointer and stops there. To test receipt in the fake desktop
+app, replay that pointer in the renderer's DevTools console using the recorded session key.
+Check that the chat contains the delivery once and has the same key.
+
+```js
+await window.desktopBridge.invoke("agent:delivered", {
+  kind: "message",
+  sessionKey: "agent:main:otter-mail:<id>",
+});
+```
+
+To finish a run in an existing Otter chat, use `node openclaw.mjs agent --session-key
+agent:main:otter-mail:<id> --message …` with its actual key. To title it, use
+`node openclaw.mjs gateway call sessions.patch --params '{"key":"…","label":"…"}'`.
+
+For Hermes, pass the recorder settings just for this delivery. Run this on the Docker host,
+replacing `<container>` with the checkout's Hermes container. Check the pointer and the
+chat after the app polls the gateway.
+
+```sh
+docker exec -e OTTER_RELAY_URL=http://host.docker.internal:48787 \
+  -e OTTER_CHANNEL_TOKEN=otter_ch_dev <container> hermes send -t otter:new "Local delivery check"
+```
+
+### Checking tool approvals
+
+Only on a disposable local OpenClaw gateway attached to the fake app, record the previous
+`commands.ownerAllowFrom` setting and temporarily set it to `["otter:owner"]` for a supervised
+tool check. Ask the agent to perform a harmless action against a made-up fixture that requires
+approval. Deny it and verify nothing changed. Repeat, approve it and verify the result once.
+Restore the previous setting immediately afterwards. If it was absent, run
+`node openclaw.mjs config unset commands.ownerAllowFrom`. Leave shared and personal gateways
+untouched.
+
+Restore the previous relay settings too. Unset the temporary `channels.otter.relayUrl` and
+`channels.otter.token` with `node openclaw.mjs config unset <key>` if they were absent, then
+stop the recorder.
+
+`pnpm agents-server down` removes the checkout's containers. Use
+`pnpm agents-server down --volumes` only when intentionally discarding the checkout's
+gateway chats and settings.
 
 ## Made-up mailbox
 
 `pnpm dev:fake` (the web app, alone, with `VITE_DEMO=1`) and `pnpm dev:desktop:fake` open on
-made-up mail: no relay, no Google, Microsoft or Otter account. The backend (the web app's Worker,
-the desktop app's backend process) puts pretend services in front of `fetch` (`packages/core/src/fake`:
-Gmail with its Calendar, Outlook, Todoist and the relay), seeded with two Gmail mailboxes, "Personal" (`demo@otter.example`) and "Work" (`sam@acme.example`): a few weeks
+made-up mail without live Google, Microsoft or Otter accounts. The backend (the web app's Worker,
+the desktop app's backend process) puts [pretend services](../packages/core/src/fake) in front
+of `fetch`. They include Gmail with Calendar, Outlook, Drive, Todoist and the relay. The two
+Gmail mailboxes, "Personal" (`demo@otter.example`) and "Work" (`sam@acme.example`), have a few weeks
 of threads, newsletters with unsubscribe links, attachments, calendar invitations, drafts, spam
 and trash, and plenty of non-ASCII names. Use it to build and test without your own accounts.
 
@@ -388,9 +504,9 @@ generated (`scripts/lib/third-party-licenses.ts`, T3 Code's):
   the workspace packages they use, with the license text its package ships. The dev server
   answers the same path.
 - `pnpm licenses:mobile:agents` and `pnpm licenses:mobile:mail` write each Expo app's
-  `src/settings/licenses.json`. Each list reflects what its iPhone build ships. That is every package whose JavaScript is in the app's
-  bundle (an `expo export` for iOS, read from its source map, with its own Metro cache), and
-  every package Expo autolinks into a Release build for its native code. It takes about 15
+  `src/settings/licenses.json`. The script reads source maps from both the iOS bundle and embedded
+  DOM components, including the HTML message viewer. It also collects native packages that Expo
+  autolinks into a Release build. It takes about 15
   seconds. CI's Mobile licenses job runs both apps in parallel with `--check` when mobile code,
   dependencies or the license config change, failing while a committed list is stale:
   run it again after a dependency, an import of a new package or the config changes.

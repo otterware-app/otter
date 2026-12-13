@@ -34,7 +34,7 @@ export function ScheduledTasksView({
   titleTrailing?: ReactNode;
   onSelectChat: (chatId: string) => void;
 }) {
-  const query = useScheduledTasks(true);
+  const query = useScheduledTasks("live");
   const agents = query.data ?? [];
   const now = useNow(30_000);
   const [editing, setEditing] = useState<ScheduledTask | "new" | null>(null);

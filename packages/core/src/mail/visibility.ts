@@ -1,10 +1,11 @@
+import { backendCache } from "../runtime/cache.ts";
 import { maillessAccounts } from "./accounts/account-store.ts";
 
-let turnedOff = new Set<string>();
+const visibility = backendCache(() => ({ off: new Set<string>() }));
 
 /** The synchronized mailbox preference leaves calendar-only sign-ins out of Mail as well. */
 export const turnedOffMailboxes = (): ReadonlySet<string> =>
-  new Set([...turnedOff, ...maillessAccounts()]);
+  new Set([...visibility().off, ...maillessAccounts()]);
 
 export function updateVisibility(value: string | undefined) {
   let off: string[] = [];
@@ -15,7 +16,8 @@ export function updateVisibility(value: string | undefined) {
   } catch {
     // An unreadable preference leaves every mailbox on.
   }
-  const was = turnedOff;
-  turnedOff = new Set(off);
-  return { was, turnedOff };
+  const state = visibility();
+  const was = state.off;
+  state.off = new Set(off);
+  return { was, turnedOff: state.off };
 }

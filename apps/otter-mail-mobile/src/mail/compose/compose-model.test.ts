@@ -1,4 +1,5 @@
 import type { MailAccount, MessageDetail } from "@otter/client/mail/types";
+import { mailboxPrincipal } from "@otter/contracts/mail";
 import { expect, it } from "vite-plus/test";
 
 import type { RecoveryDraft } from "../draft-recovery.ts";
@@ -63,6 +64,40 @@ it("never substitutes another mailbox for a removed account or draft owner", () 
       sender: { id: "other", address: "other@example.test" },
     }),
   ).toBeUndefined();
+});
+
+it("only recovers an IMAP draft for its recorded login, even with a matching address and alias", () => {
+  const original: MailAccount = {
+    ...account,
+    provider: "imap",
+    imap: {
+      username: "original",
+      imap: { host: "in.example.test", port: 993, security: "tls" },
+      smtp: { host: "out.example.test", port: 587, security: "starttls" },
+    },
+  };
+  const originalAlias = { ...work, account: original };
+  const other = {
+    ...originalAlias,
+    account: { ...original, imap: { ...original.imap!, username: "new" } },
+  };
+  const draft: RecoveryDraft = {
+    id: "local",
+    account: work.look.id,
+    principal: mailboxPrincipal(original),
+    sender: { id: account.id, address: work.look.id },
+    fields: { to: "", cc: "", bcc: "", subject: "", body: "Private" },
+    bodyHtml: "",
+    updated: 0,
+    anchor: { sessionKey: "session", draftId: null, messageId: null, revision: null },
+  };
+  expect(composeMailbox([other, mailbox], work.look.id, draft)).toBeUndefined();
+  expect(
+    composeMailbox([originalAlias], work.look.id, { ...draft, principal: undefined }),
+  ).toBeUndefined();
+  expect(composeMailbox([originalAlias], work.look.id, draft)).toBe(originalAlias);
+  const restored = { ...mailbox, account: original };
+  expect(composeMailbox([restored], work.look.id, draft)).toBe(restored);
 });
 
 it("uses the chosen mailbox address and shared Reply-To rules without quoting twice", () => {

@@ -140,6 +140,54 @@ it("asks to reload instead of guessing which invocation owns a file for an older
   expect(guest.onRequest).not.toHaveBeenCalled();
 });
 
+it.each(["gmail:search", "gmail:scheduleMessage"])(
+  "rejects an older tab's %s task before its work can run without a completion",
+  (channel) => {
+    open();
+    const guest = new TestChannel();
+    const worker = workers[0]!;
+    worker.send({ type: "ready" });
+    guest.send({
+      type: "invoke",
+      tab: "old",
+      id: 7,
+      channel,
+      params: { taskId: crypto.randomUUID() },
+    });
+    expect(guest.received.at(-1)).toMatchObject({
+      type: "result",
+      id: 7,
+      tab: "old",
+      error: expect.stringContaining("Reload all open Otter tabs"),
+    });
+    expect(worker.log.some((m) => m.type === "invoke")).toBe(false);
+  },
+);
+
+it.each(["gmail:sendMessage", "gmail:scheduleMessage"])(
+  "keeps %s off an older host that cannot check draft ownership or report uncertainty",
+  async (channel) => {
+    const { host, guest } = olderHost();
+    await expect(guest.invoke(channel, {})).rejects.toThrow("Reload all open Otter tabs");
+    expect(host.received.some((m) => m.type === "invoke")).toBe(false);
+  },
+);
+
+it("rejects an older tab's direct send before submitting it with an incompatible result format", () => {
+  open();
+  const guest = new TestChannel();
+  const worker = workers[0]!;
+  worker.send({ type: "ready" });
+  guest.send({ type: "invoke", tab: "old", id: 8, channel: "gmail:sendMessage", params: {} });
+  expect(guest.received.at(-1)).toMatchObject({
+    type: "result",
+    tab: "old",
+    id: 8,
+    error: expect.stringContaining("Reload all open Otter tabs"),
+  });
+  expect(worker.log.some((m) => m.type === "invoke")).toBe(false);
+});
+
 it("accepts the ID-only reply from an older guest and keeps its broadcast address", () => {
   const host = open();
   const guest = new TestChannel();

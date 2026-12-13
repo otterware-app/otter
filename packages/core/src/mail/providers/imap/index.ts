@@ -1,5 +1,6 @@
 import { IMAP_CAPABILITIES } from "@otter/contracts";
 
+import { mailboxSession } from "../../session.ts";
 import { MailProtocolError } from "../../protocols/index.ts";
 import { hasImapPassword } from "../../accounts/imap-passwords.ts";
 import type { ErrorKind, MailProvider } from "../provider.ts";
@@ -46,17 +47,21 @@ function describeError(err: unknown): string {
   return text.length > 240 ? `${text.slice(0, 240)}…` : text;
 }
 
+export async function resetImapConnection(accountId: string) {
+  const owner = mailboxSession(accountId);
+  await closeImap(accountId);
+  owner.assertActive();
+  forgetFolders(accountId);
+  reads.forgetMoves(accountId);
+}
+
 export const imapProvider: MailProvider = {
   kind: "imap",
   capabilities: IMAP_CAPABILITIES,
 
   isSignedIn: hasImapPassword,
   signedOutMessage: "Enter this mailbox's password to sync it.",
-  async removeAccount(accountId) {
-    closeImap(accountId);
-    forgetFolders(accountId);
-    reads.forgetMoves(accountId);
-  },
+  removeAccount: resetImapConnection,
 
   sync: syncImap,
   needsBackfill: needsDeliveredTo,

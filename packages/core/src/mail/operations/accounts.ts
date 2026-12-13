@@ -11,6 +11,10 @@ import { broadcast } from "../../runtime/events.ts";
 import { platform } from "../../runtime/platform.ts";
 import { capabilitiesOf, findProvider, isSignedIn } from "../providers/index.ts";
 import {
+  assertMailboxActive,
+  captureAuthorization,
+  captureMailbox,
+  commitAuthorization,
   getAccount,
   keepsSendAsOnDevice,
   listAccounts,
@@ -20,6 +24,7 @@ import {
   setGrantedServices,
   updateAccount as storeUpdateAccount,
 } from "../accounts/account-store.ts";
+import { mailboxSession } from "../session.ts";
 import { deleteImapPassword } from "../accounts/imap-passwords.ts";
 import { pruneAttachmentCache } from "../storage/attachment-cache.ts";
 import * as mailStore from "../storage/mail-store.ts";
@@ -39,23 +44,41 @@ import {
 import { suggestSendAs } from "../accounts/send-as-suggestions.ts";
 import { asNumber, asString, assertString, requiredString } from "./input.ts";
 
-export async function removeLocalAccount(accountId: string): Promise<void> {
-  removeAccountSchedules(accountId);
-  forgetLiveCursors(accountId);
-  forgetCalendarAccount(accountId);
-  await mailSync.forgetAccount(accountId);
-  await findProvider(accountId)?.removeAccount(accountId);
-  if (providerKindOf(accountId) === "imap") await deleteImapPassword(accountId);
-  await storeRemoveAccount(accountId);
-  mailStore.removeAccountData(accountId);
-  updateDockBadge();
-  await pruneAttachmentCache();
+export function removeLocalAccount(accountId: string, check?: () => void) {
+  const owner = captureMailbox();
+  const previous = mailboxSession(accountId);
+  const assertActive = () => {
+    owner.assertActive();
+    check?.();
+  };
+  return commitAuthorization(accountId, assertActive, async () => {
+    previous.assertActive();
+    const provider = findProvider(accountId);
+    const imap = providerKindOf(accountId) === "imap";
+    removeAccountSchedules(accountId);
+    forgetLiveCursors(accountId);
+    forgetCalendarAccount(accountId);
+    // Closing this mailbox invalidates pending reads and sign-ins. Cleanup still belongs to the host.
+    await mailSync.forgetAccount(accountId);
+    assertActive();
+    await provider?.removeAccount(accountId);
+    assertActive();
+    if (imap) await deleteImapPassword(accountId);
+    assertActive();
+    await storeRemoveAccount(accountId, assertActive);
+    assertActive();
+    mailStore.removeAccountData(accountId);
+    updateDockBadge();
+    await pruneAttachmentCache();
+  });
 }
 
 export const accounts = {
   listAccounts: () =>
     Effect.gen(function* () {
+      const owner = captureMailbox();
       const accounts = yield* attempt(() => listAccounts());
+      yield* evaluate(owner.assertActive);
       return accounts.map((account) => ({
         ...account,
         capabilities: capabilitiesOf(account) ?? GMAIL_CAPABILITIES,
@@ -66,8 +89,10 @@ export const accounts = {
   addAccount: (p) =>
     Effect.gen(function* () {
       const email = asString(p?.email);
+      const check = captureAuthorization(email);
       const origin = yield* RequestOrigin;
       const services = yield* attempt(() => servicesToAsk(email, p?.services));
+      yield* evaluate(() => check());
       const signedIn = yield* attempt(() =>
         platform().google.addAccount(email, services, origin),
       ).pipe(
@@ -76,30 +101,40 @@ export const accounts = {
         ),
       );
       if (!signedIn) return null;
+      const assertActive = () => check(signedIn.id);
+      yield* evaluate(assertActive);
       const granted = yield* attempt(() =>
-        setGrantedServices(signedIn.id, services, signedIn.granted),
+        setGrantedServices(signedIn.id, services, signedIn.granted, assertActive),
       );
+      yield* evaluate(assertActive);
       const account = { ...granted, capabilities: signedIn.capabilities };
       forgetRefusals(account.id);
       mailSync.syncAccount(account.id, { force: true });
       yield* background("Identity.addMailbox", accountAdded(account));
+      yield* evaluate(assertActive);
       yield* background(
         "Mail.signatures",
-        attempt(() => refreshSignatures()),
+        attempt(() => refreshSignatures(assertActive)),
       );
+      yield* evaluate(assertActive);
       broadcast("gmail:accounts-changed");
       return account;
     }),
 
   refreshSignatures: () =>
     Effect.gen(function* () {
+      const owner = captureMailbox();
       yield* background(
         "Mail.signatures",
-        attempt(() => refreshSignatures()),
+        attempt(async () => {
+          if (owner.current()) await refreshSignatures();
+        }),
       );
       yield* background(
         "Mail.profiles",
-        attempt(() => refreshProfiles()),
+        attempt(async () => {
+          if (owner.current()) await refreshProfiles();
+        }),
       );
     }),
 
@@ -112,8 +147,13 @@ export const accounts = {
   removeAccount: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredString(p?.accountId, "accountId");
+      const owner = captureMailbox();
+      const mailbox = mailboxSession(accountId);
       const account = yield* attempt(() => getAccount(accountId));
-      yield* attempt(() => removeLocalAccount(accountId));
+      yield* evaluate(owner.assertActive);
+      yield* evaluate(mailbox.assertActive);
+      yield* attempt(() => removeLocalAccount(accountId, owner.assertActive));
+      yield* evaluate(owner.assertActive);
       if (account) yield* background("Identity.removeMailbox", accountRemoved(account.email));
       return { ok: true as const };
     }),
@@ -121,6 +161,8 @@ export const accounts = {
   updateAccount: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredString(p?.accountId, "accountId");
+      yield* evaluate(() => assertMailboxActive(accountId));
+      const owner = captureMailbox(accountId);
       const displayName = asString(p?.displayName);
       const color = asString(p?.color);
       const signature = asString(p?.signature);
@@ -131,7 +173,7 @@ export const accounts = {
       }
       // { address, picture }: one alias mailbox's; "" removes it.
       const aliasPicture = p?.aliasPicture as { address?: unknown; picture?: unknown } | undefined;
-      let aliasPictures: Record<string, string> | undefined;
+      let aliasEdit: { address: string; picture: string } | undefined;
       if (aliasPicture) {
         const address = (yield* requiredString(
           aliasPicture.address,
@@ -141,46 +183,59 @@ export const accounts = {
         if (picture && !isMailboxPicture(picture)) {
           return yield* Effect.fail(new Error("That picture is too large, or isn't an image."));
         }
-        const { [address]: _, ...others } =
-          (yield* attempt(() => getAccount(accountId)))?.aliasPictures ?? {};
-        aliasPictures = picture ? { ...others, [address]: picture } : others;
-        if (Object.keys(aliasPictures).length > ALIAS_PICTURES_MAX) {
-          return yield* Effect.fail(
-            new Error(`Up to ${ALIAS_PICTURES_MAX} addresses of a mailbox can have a picture.`),
-          );
-        }
+        aliasEdit = { address, picture };
       }
       let updated = yield* attempt(() =>
-        storeUpdateAccount(accountId, {
-          displayName,
-          color,
-          customPicture,
-          aliasPictures,
-        }),
+        storeUpdateAccount(
+          accountId,
+          (current) => {
+            const patch = { displayName, color, customPicture };
+            if (!aliasEdit) return patch;
+            const { address, picture } = aliasEdit;
+            const { [address]: _, ...others } = current.aliasPictures ?? {};
+            const aliasPictures = picture ? { ...others, [address]: picture } : others;
+            if (Object.keys(aliasPictures).length > ALIAS_PICTURES_MAX)
+              throw new Error(
+                `Up to ${ALIAS_PICTURES_MAX} addresses of a mailbox can have a picture.`,
+              );
+            return { ...patch, aliasPictures };
+          },
+          owner.assertActive,
+        ),
       );
       if (signature !== undefined)
-        updated = yield* attempt(() => saveSignature(updated, signature));
+        updated = yield* attempt(() => saveSignature(updated, signature, owner.assertActive));
       const sendAs = p?.sendAs;
-      if (Array.isArray(sendAs)) updated = yield* attempt(() => saveSendAs(updated, sendAs));
+      if (Array.isArray(sendAs))
+        updated = yield* attempt(() => saveSendAs(updated, sendAs, owner.assertActive));
       if (Array.isArray(p?.aliasMailboxes)) {
-        updated = yield* attempt(() => saveAliasMailboxes(updated, p.aliasMailboxes));
+        updated = yield* attempt(() =>
+          saveAliasMailboxes(updated, p.aliasMailboxes, owner.assertActive),
+        );
       }
+      yield* evaluate(owner.assertActive);
       broadcast("gmail:accounts-changed");
-      const edited = Object.entries({ displayName, color, customPicture, aliasPictures })
+      const edited = Object.entries({ displayName, color, customPicture, aliasPictures: aliasEdit })
         .filter(([, value]) => value !== undefined)
         .map(([field]) => field as "displayName" | "color" | "customPicture" | "aliasPictures");
       if (edited.length > 0)
         yield* background(
           "Identity.editMailbox",
-          attempt(() => accountEdited(updated, edited)),
+          attempt(async () => {
+            if (owner.current()) await accountEdited(updated, edited);
+          }),
         );
+      yield* evaluate(owner.assertActive);
       updateDockBadge();
       return updated;
     }),
 
   suggestSendAs: (p) =>
     Effect.gen(function* () {
-      const account = yield* attempt(() => getAccount(assertString(p?.accountId, "accountId")));
+      const accountId = yield* requiredString(p?.accountId, "accountId");
+      const owner = captureMailbox(accountId);
+      const account = yield* attempt(() => getAccount(accountId));
+      yield* evaluate(owner.assertActive);
       if (!account || !keepsSendAsOnDevice(account)) return [];
       return suggestSendAs(
         [account.email, ...(account.sendAs ?? [])],
@@ -192,7 +247,9 @@ export const accounts = {
     Effect.gen(function* () {
       const accountId = yield* requiredString(p?.accountId, "accountId");
       const email = yield* requiredString(p?.email, "email");
+      const owner = captureMailbox(accountId);
       const dataUrl = yield* attempt(() => getSenderAvatar(accountId, email));
+      yield* evaluate(owner.assertActive);
       return { dataUrl };
     }),
 

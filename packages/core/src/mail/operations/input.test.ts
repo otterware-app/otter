@@ -21,6 +21,7 @@ it("preserves empty files and counts unpadded and wrapped base64", () => {
 
 it("never silently drops an attachment that hasn't loaded", () => {
   expect(() => parseAttachments([file("YQ=="), { name: "other.txt" }])).toThrow(/attachment/i);
+  expect(() => parseAttachments([{ ...file(""), size: 12 }])).toThrow(/attachment/i);
   expect(() => parseAttachments([file("A")])).toThrow(/attachment/i);
   expect(() => parseAttachments([file("not a file!")])).toThrow(/attachment/i);
 });

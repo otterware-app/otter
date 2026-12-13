@@ -14,7 +14,7 @@ import {
 } from "@otter/mobile/updates";
 import { phoneUsage } from "@otter/mobile/usage";
 
-import { errorReportsAvailable, followErrorReports, startErrorReports } from "./error-reports.ts";
+import { startPhoneReports, followPhoneReports } from "@otter/mobile/error-reports";
 
 /** `pnpm dev:mobile:agents:fake`: core's made-up account, agents and chats, no network. */
 export const FAKE = process.env.EXPO_PUBLIC_OTTER_DATA === "fake";
@@ -25,7 +25,8 @@ const AGENTS = __DEV__ ? process.env.EXPO_PUBLIC_OTTER_AGENTS : undefined;
 /** The self-test and the long-task watch: in development builds and builds over the fake, never in a release. */
 export const DEV_TOOLS = __DEV__ || FAKE;
 
-startErrorReports();
+const reports = startPhoneReports("agents", { fake: FAKE });
+export const errorReportsAvailable = Boolean(reports);
 
 const usage = phoneUsage("agents", { fake: FAKE });
 /** Whether this build sends anonymous usage: the choice is offered only then. */
@@ -51,7 +52,7 @@ export const coreStarted = startMobileCore({
 });
 
 void coreStarted.then(() => {
-  followErrorReports();
+  if (reports) followPhoneReports(reports);
   startUsage();
   startHeartbeat(usageSnapshot);
 });

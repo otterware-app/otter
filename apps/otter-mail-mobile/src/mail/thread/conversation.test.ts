@@ -2,8 +2,15 @@ import type { MessageSummary } from "@otter/client/mail/types";
 import { expect, it } from "vite-plus/test";
 
 import { folderActions } from "../folder-actions.ts";
-import { conversation, readKey, type ThreadTarget } from "./conversation.ts";
-import { isImageSource, messageParts, visibleFiles } from "./message-parts.ts";
+import { conversation, readKey, threadRequest, type ThreadTarget } from "./conversation.ts";
+import { isImageSource, messageParts, tableWidthLimit, visibleFiles } from "./message-parts.ts";
+
+it("treats fixed newsletter table widths as limits and leaves fluid widths alone", () => {
+  expect(tableWidthLimit("480")).toBe("480px");
+  expect(tableWidthLimit(" 612.5px ")).toBe("612.5px");
+  for (const width of [null, "", "100%", "40em", "auto", "480px; display:none"])
+    expect(tableWidthLimit(width)).toBeUndefined();
+});
 
 const first: MessageSummary = {
   id: "original",
@@ -61,6 +68,25 @@ it("waits for the notified message and reads again when it arrives after timeout
   expect(readKey({ ...target, tap: "2" }, [first, latest], false)).not.toEqual(hydrated);
   expect(readKey({ ...target, error: "signed-out" }, [first], false)).toBeUndefined();
   expect(readKey({ ...target, source: undefined }, [first], true)).toBe("t");
+});
+
+it("blocks a stale notification from hydrating a reused thread on a new login", () => {
+  const target: ThreadTarget = {
+    account: "alias",
+    thread: "thread",
+    message: "same-id",
+    label: "INBOX",
+    full: "1",
+    source: "notification",
+  };
+  expect(threadRequest(target, "parent", true)).toBeNull();
+  expect(threadRequest(target, undefined, false)).toBeNull();
+  expect(threadRequest({ ...target, error: "signed-out" }, "parent", false)).toBeNull();
+  expect(threadRequest(target, "parent", false)).toEqual({
+    accountId: "parent",
+    threadId: "thread",
+    options: { hydrate: true, messageId: "same-id", fullThread: true },
+  });
 });
 
 it("uses the same destructive action in lists and conversations", () => {

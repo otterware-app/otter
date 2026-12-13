@@ -10,6 +10,7 @@ import { XIcon } from "lucide-react";
 import { useDebouncedValue, useSuggestContacts } from "@otter/client/mail/hooks";
 import {
   splitAddressList,
+  addressInput,
   parseAddressEntry,
   formatAddressEntry,
 } from "@otter/client/mail/address";
@@ -36,19 +37,22 @@ export const RecipientInput = forwardRef<
 >(function RecipientInput({ value, onChange, placeholder, ariaLabel }, ref) {
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  // Set while a chip is being turned back into text, so focusing doesn't re-chip it.
-  const editingRef = useRef(false);
+  const [editing, setEditing] = useState<{
+    value: string;
+    entries: string[];
+    token: string;
+  } | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
 
-  const lastComma = value.lastIndexOf(",");
-  const entries = splitAddressList(lastComma >= 0 ? value.slice(0, lastComma) : "");
-  const token = value.slice(lastComma + 1).trimStart();
-  const chips = focused ? entries : splitAddressList(value);
-  const typing = focused ? token : "";
-
-  const write = (next: string[], typing: string) =>
-    onChange(next.length > 0 ? `${next.join(", ")}, ${typing}` : typing);
+  const draft = editing?.value === value ? editing : null;
+  const entries = draft?.entries ?? splitAddressList(value);
+  const token = draft?.token ?? "";
+  const write = (entries: string[], token: string) => {
+    const value = (token ? [...entries, token] : entries).join(", ");
+    setEditing(token ? { value, entries, token } : null);
+    onChange(value);
+  };
 
   const query = useDebouncedValue(token.trim(), 120);
   const suggestQuery = useSuggestContacts(query, focused && query.length > 0);
@@ -58,7 +62,8 @@ export const RecipientInput = forwardRef<
     .filter((s) => !existing.has(s.email.toLowerCase()))
     .slice(0, 6);
 
-  const open = focused && !dismissed && token.trim().length > 0 && suggestions.length > 0;
+  const open = focused && !dismissed && !!query && query === token.trim() && suggestions.length > 0;
+  const active = activeIdx < suggestions.length ? activeIdx : 0;
 
   const accept = (index: number) => {
     const suggestion = suggestions[index];
@@ -68,21 +73,14 @@ export const RecipientInput = forwardRef<
     setDismissed(false);
   };
 
-  const commitToken = () => {
-    const typed = token.trim();
-    if (!typed) return false;
-    write([...entries, ...splitAddressList(typed)], "");
-    return true;
-  };
-
   const removeAt = (index: number) =>
     write(
-      chips.filter((_, i) => i !== index),
-      typing,
+      entries.filter((_, i) => i !== index),
+      token,
     );
 
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
     if (open) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -97,7 +95,7 @@ export const RecipientInput = forwardRef<
       if (e.key === "Enter" || e.key === "Tab") {
         e.preventDefault();
         e.stopPropagation();
-        accept(activeIdx);
+        accept(active);
         return;
       }
       if (e.key === "Escape") {
@@ -109,12 +107,12 @@ export const RecipientInput = forwardRef<
     }
     if ((e.key === "Enter" || e.key === "Tab") && token.trim()) {
       if (e.key === "Enter") e.preventDefault();
-      commitToken();
+      setEditing(null);
       return;
     }
-    if (e.key === "Backspace" && token.length === 0 && chips.length > 0) {
+    if (e.key === "Backspace" && token.length === 0 && entries.length > 0) {
       e.preventDefault();
-      removeAt(chips.length - 1);
+      removeAt(entries.length - 1);
     }
   };
 
@@ -126,9 +124,8 @@ export const RecipientInput = forwardRef<
   };
 
   const editAt = (index: number) => {
-    const others = chips.filter((_, i) => i !== index);
-    editingRef.current = true;
-    write(others, chips[index]);
+    const others = entries.filter((_, i) => i !== index);
+    write(others, entries[index]);
     inputRef.current?.focus();
   };
 
@@ -136,7 +133,13 @@ export const RecipientInput = forwardRef<
     const text = e.clipboardData.getData("text");
     if (!text.includes(",") && !text.includes(";")) return;
     e.preventDefault();
-    write([...entries, ...splitAddressList(`${token}${text}`.replace(/;/g, ","))], "");
+    const { selectionStart, selectionEnd } = e.currentTarget;
+    const pasted = addressInput(
+      token.slice(0, selectionStart ?? token.length) +
+        text +
+        token.slice(selectionEnd ?? token.length),
+    );
+    write([...entries, ...pasted.entries, ...splitAddressList(pasted.token)], "");
   };
 
   return (
@@ -144,7 +147,7 @@ export const RecipientInput = forwardRef<
       className="relative flex min-w-0 flex-1 flex-wrap items-center gap-1 py-0.5"
       data-ac-open={open ? "true" : "false"}
     >
-      {withOccurrenceKeys(chips, (entry) => entry).map(({ item: entry, index: i, key }) => {
+      {withOccurrenceKeys(entries, (entry) => entry).map(({ item: entry, index: i, key }) => {
         const { name, email } = parseAddressEntry(entry);
         const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
         return (
@@ -213,29 +216,21 @@ export const RecipientInput = forwardRef<
           if (typeof ref === "function") ref(el);
           else if (ref) ref.current = el;
         }}
-        value={typing}
+        value={token}
         onChange={(e) => {
-          const next = e.target.value;
-          if (next.endsWith(",") || next.endsWith(";")) {
-            write([...entries, ...splitAddressList(next.replace(/;/g, ","))], "");
-          } else {
-            write(entries, next);
-          }
+          const next = addressInput(e.target.value);
+          write([...entries, ...next.entries], next.token);
           setDismissed(false);
           setActiveIdx(0);
         }}
-        onFocus={() => {
-          setFocused(true);
-          if (editingRef.current) editingRef.current = false;
-          else if (token.trim()) write([...entries, ...splitAddressList(token)], "");
-        }}
+        onFocus={() => setFocused(true)}
         onBlur={() => {
           setFocused(false);
-          commitToken();
+          setEditing(null);
         }}
         onKeyDown={handleKeyDown}
         onPaste={handlePaste}
-        placeholder={chips.length === 0 ? placeholder : undefined}
+        placeholder={entries.length === 0 ? placeholder : undefined}
         aria-label={ariaLabel}
         autoComplete="off"
         spellCheck={false}
@@ -254,7 +249,7 @@ export const RecipientInput = forwardRef<
               onMouseEnter={() => setActiveIdx(i)}
               className={cn(
                 "flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left",
-                i === activeIdx && "bg-accent-surface",
+                i === active && "bg-accent-surface",
               )}
             >
               <SenderAvatar name={suggestion.name} email={suggestion.email} size="sm" />

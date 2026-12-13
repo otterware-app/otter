@@ -20,20 +20,19 @@ export const scheduledTasksKey = (owner = get().owner) =>
 const IDLE_REFRESH_MS = 20_000;
 export const BUSY_REFRESH_MS = 3_000;
 
-/** Every agent's tasks; `live` keeps them current while they're on screen, asking the agents again. */
-export function useScheduledTasks(live = false) {
+/** Tabs stay mounted on iPhone. Only the visible screen polls, while badges share its cache. */
+export function useScheduledTasks(mode: "summary" | "live" | "paused" = "summary") {
   const owner = useChats((s) => s.owner);
   return useQuery({
     queryKey: scheduledTasksKey(owner),
-    enabled: !!owner,
+    enabled: !!owner && mode !== "paused",
     queryFn: () => agentApi.scheduledTasks(),
-    staleTime: live ? 5_000 : 5 * 60_000,
-    refetchInterval: (query) =>
-      !live
-        ? false
-        : query.state.data?.some((agent) => agent.tasks.some((t) => t.running))
-          ? BUSY_REFRESH_MS
-          : IDLE_REFRESH_MS,
+    staleTime: mode === "summary" ? 5 * 60_000 : 5_000,
+    refetchInterval: (query) => {
+      if (mode !== "live") return false;
+      const busy = query.state.data?.some((agent) => agent.tasks.some((task) => task.running));
+      return busy ? BUSY_REFRESH_MS : IDLE_REFRESH_MS;
+    },
   });
 }
 
@@ -327,11 +326,11 @@ export function taskResults(conversations: Conversation[], task: ScheduledTask):
 }
 
 /** A task's past runs, latest first, kept current while it runs. */
-export function useTaskRuns(task: ScheduledTask) {
+export function useTaskRuns(task: ScheduledTask, active = true) {
   const owner = useChats((s) => s.owner);
   return useQuery({
     queryKey: ["agent-scheduled-runs", owner?.id, task.provider, task.id, task.lastRun?.at ?? 0],
-    enabled: !!owner,
+    enabled: !!owner && active,
     queryFn: () => agentApi.scheduledTaskRuns(task.provider, task.id, 20),
     refetchInterval: task.running ? BUSY_REFRESH_MS : false,
   });

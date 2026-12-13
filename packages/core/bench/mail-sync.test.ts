@@ -49,6 +49,7 @@ function lagSampler() {
     timer = setTimeout(tick, TICK_MS);
   };
   timer = setTimeout(tick, TICK_MS);
+  onTestFinished(() => clearTimeout(timer));
   return {
     stop() {
       clearTimeout(timer);
@@ -186,6 +187,7 @@ const SYNCHRONOUS = process.env.OTTER_BENCH_SYNCHRONOUS ?? "NORMAL";
 /** The phone's adapter (packages/mobile/src/database.ts), on node:sqlite. */
 function phoneDatabase(path: string): SqlDatabase {
   const db = new DatabaseSync(path);
+  onTestFinished(() => db.close());
   db.exec(
     `PRAGMA journal_mode = WAL; PRAGMA synchronous = ${SYNCHRONOUS}; PRAGMA cache_size = -32768;`,
   );
@@ -341,7 +343,8 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
         const coreStartedAt = now();
         const { longest: _samples, ...lag } = fixtureSampler.stop();
         fixtureStartup = { durationMs: round(coreStartedAt - startedAt), ...lag };
-        await startCore(gmailOnly, [], { modules: ["mail"] });
+        const core = await startCore(gmailOnly, [], { modules: ["mail"] });
+        onTestFinished(() => core.shutdown());
         await scrollUntil(listReads.initial, settled, () => {
           const shownAt = now();
           firstRowsMs = round(shownAt - startedAt);

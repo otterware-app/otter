@@ -9,7 +9,7 @@
  * shared, editable draft must never be the message submitted by id.
  */
 
-import { fromBase64, toBase64, utf8Encode } from "../../../runtime/bytes.ts";
+import { toBase64, utf8Encode } from "../../../runtime/bytes.ts";
 import { logger, UserError } from "../../../runtime/logger.ts";
 import { mailboxSession } from "../../session.ts";
 import * as store from "../../storage/mail-store.ts";
@@ -23,12 +23,10 @@ import {
   type ScheduleOutcome,
   type SubmissionContext,
 } from "../provider.ts";
+import { attach, draftFiles, verifyUpload, type Uploaded } from "./draft-files.ts";
 import { folderLabel, isSyncedFolder, stillInMailbox, wellKnownId } from "./folders.ts";
-import { graph, graphAll, isNotFound, GraphError } from "./graph.ts";
+import { graph, isNotFound, GraphError } from "./graph.ts";
 import { messagePath, type ApiMessage } from "./messages.ts";
-
-const INLINE_ATTACHMENT_BYTES = 3 * 1024 * 1024;
-const UPLOAD_CHUNK_BYTES = 10 * 320 * 1024;
 
 type Recipient = { emailAddress: { address: string; name?: string } };
 
@@ -138,77 +136,24 @@ async function submit(accountId: string, id: string): Promise<void> {
   }
 }
 
-async function attach(
-  accountId: string,
-  draftId: string,
-  attachments: ComposeAttachment[],
-): Promise<void> {
-  const owner = mailboxSession(accountId);
-  const path = `${messagePath(draftId)}/attachments`;
-  for (const attachment of attachments) {
-    owner.assertActive();
-    const bytes = fromBase64(attachment.base64);
-    if (bytes.length <= INLINE_ATTACHMENT_BYTES) {
-      await graph(accountId, path, {
-        method: "POST",
-        body: {
-          "@odata.type": "#microsoft.graph.fileAttachment",
-          name: attachment.name,
-          contentType: attachment.mimeType,
-          contentBytes: toBase64(bytes),
-        },
-      });
-      continue;
-    }
-    const session = await graph<{ uploadUrl: string }>(accountId, `${path}/createUploadSession`, {
-      method: "POST",
-      body: {
-        AttachmentItem: {
-          attachmentType: "file",
-          name: attachment.name,
-          size: bytes.length,
-          contentType: attachment.mimeType,
-        },
-      },
-    });
-    for (let start = 0; start < bytes.length; start += UPLOAD_CHUNK_BYTES) {
-      owner.assertActive();
-      const chunk = bytes.subarray(start, start + UPLOAD_CHUNK_BYTES);
-      const response = await fetch(session.uploadUrl, {
-        method: "PUT",
-        headers: {
-          "Content-Range": `bytes ${start}-${start + chunk.length - 1}/${bytes.length}`,
-        },
-        body: chunk.slice(),
-      });
-      if (!response.ok) {
-        throw new UserError(
-          `Couldn't upload ${attachment.name} to Outlook (${response.status}).`,
-          `Couldn't upload an attachment to Outlook (${response.status}).`,
-        );
-      }
-    }
-  }
-}
-
 async function syncAttachments(
   accountId: string,
-  draftId: string,
+  saved: ApiMessage,
   attachments: ComposeAttachment[],
-): Promise<void> {
+): Promise<Uploaded[] | undefined> {
   const owner = mailboxSession(accountId);
-  const path = `${messagePath(draftId)}/attachments`;
-  const existing = await graphAll<{ id: string; name: string; size: number; isInline?: boolean }>(
-    accountId,
-    `${path}?$select=id,name,size,isInline`,
-  );
-  for (const current of existing) {
-    if (current.isInline) continue;
+  const path = `${messagePath(saved.id)}/attachments`;
+  const remove = await draftFiles(accountId, saved.id);
+  if (!remove.length && !attachments.length) return;
+  owner.assertActive();
+  if (saved.changeKey && (await getDraftRevision(accountId, saved.id)) !== saved.changeKey)
+    throw new DraftChanged();
+  for (const current of remove) {
     owner.assertActive();
     await graph(accountId, `${path}/${encodeURIComponent(current.id)}`, { method: "DELETE" });
   }
   owner.assertActive();
-  await attach(accountId, draftId, attachments);
+  return attach(accountId, saved.id, attachments);
 }
 
 /**
@@ -250,7 +195,7 @@ export async function send(
   const draft = await createDraft(accountId, mail, replyTo);
   owner.assertActive();
   try {
-    context?.linkDraft?.(draft.id);
+    context?.linkDraft?.(draft.id, context.savedRevision);
     if (mail.attachments?.length) await attach(accountId, draft.id, mail.attachments);
     owner.assertActive();
     if (sendAt !== undefined) await hold(accountId, draft.id, sendAt);
@@ -279,14 +224,15 @@ export async function sendDraft(
     throw new UserError(
       "This draft changed or was removed. Check Drafts and Sent before sending again.",
     );
-  const sent = await send(accountId, mail, sendAt, context);
   const expected = context?.expectRevision ?? context?.savedRevision ?? revision;
+  const sent = await send(accountId, mail, sendAt, { ...context, savedRevision: expected });
   if (owner.current() && revision === expected) {
     try {
       const removed = await deleteDraft(accountId, draftId, expected);
       if (owner.current() && removed.messageId) store.deleteMessage(accountId, removed.messageId);
     } catch (error) {
-      if (owner.current()) logger.failure("outlook", "Could not remove a sent draft", error);
+      if (owner.current() && !(error instanceof DraftChanged))
+        logger.failure("outlook", "Could not remove a sent draft", error);
     }
   }
   return sent;
@@ -382,10 +328,12 @@ export async function saveDraft(
     } catch (err) {
       if (err instanceof GraphError && err.status === 412) throw new DraftChanged();
       if (!isNotFound(err)) throw err;
+      if (draft.expectRevision) throw new DraftChanged();
     }
   }
 
   owner.assertActive();
+  let uploaded: Uploaded[] | undefined;
   if (saved) {
     let prior: { fingerprint?: string; revision?: string } = {};
     try {
@@ -394,7 +342,7 @@ export async function saveDraft(
       /* First save of an existing draft. */
     }
     if (prior.fingerprint !== fingerprint || prior.revision !== beforeRevision) {
-      await syncAttachments(accountId, saved.id, draft.attachments ?? []);
+      uploaded = await syncAttachments(accountId, saved, draft.attachments ?? []);
     }
   } else {
     const replyTo = await repliedTo(accountId, undefined, draft.threadId);
@@ -402,15 +350,22 @@ export async function saveDraft(
     saved = await createDraft(accountId, draft, replyTo);
     owner.assertActive();
     try {
-      if (draft.attachments?.length) await attach(accountId, saved.id, draft.attachments);
+      if (draft.attachments?.length)
+        uploaded = await attach(accountId, saved.id, draft.attachments);
     } catch (err) {
       if (owner.current()) await discard(accountId, saved.id);
       throw err;
     }
   }
   owner.assertActive();
-  const revision = await getDraftRevision(accountId, saved.id);
+  const current = await readDraft(accountId, saved.id, !!uploaded);
   owner.assertActive();
+  if (!current) throw new DraftChanged();
+  const revision = current.changeKey;
+  if (uploaded) {
+    await verifyUpload(accountId, saved, current, uploaded);
+    owner.assertActive();
+  } else if (saved.changeKey && revision !== saved.changeKey) throw new DraftChanged();
   store.setKv(
     `outlookDraftAttachments:${accountId}:${saved.id}`,
     JSON.stringify({ fingerprint, revision }),
@@ -435,23 +390,30 @@ export async function deleteDraft(
     owner.assertActive();
     const current = await readDraft(accountId, draftId);
     owner.assertActive();
-    if (!current || (expectRevision && current.changeKey !== expectRevision)) return {};
+    if (expectRevision && current?.changeKey !== expectRevision) throw new DraftChanged();
+    if (!current) return {};
     await graph(accountId, `${messagePath(draftId)}/move`, {
       method: "POST",
       body: { destinationId },
       ...(current["@odata.etag"] ? { headers: { "If-Match": current["@odata.etag"] } } : {}),
     });
   } catch (err) {
+    if (err instanceof GraphError && err.status === 412) throw new DraftChanged();
     if (!isNotFound(err)) throw err;
   }
   return { messageId: draftId };
 }
 
-async function readDraft(accountId: string, draftId: string): Promise<ApiMessage | null> {
+async function readDraft(
+  accountId: string,
+  draftId: string,
+  withFields = false,
+): Promise<ApiMessage | null> {
+  const fields = withFields ? ",subject,body,toRecipients,ccRecipients,bccRecipients" : "";
   try {
     const message = await graph<ApiMessage>(
       accountId,
-      `${messagePath(draftId)}?$select=id,isDraft,changeKey,parentFolderId`,
+      `${messagePath(draftId)}?$select=id,isDraft,changeKey,parentFolderId${fields}`,
     );
     return (await isLiveDraft(accountId, message)) ? message : null;
   } catch (err) {

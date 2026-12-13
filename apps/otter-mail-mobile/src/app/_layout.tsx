@@ -1,18 +1,19 @@
 import { startSyncedPreferences } from "@otter/client/preferences";
 import { useExternalMailChanges, useWriteFailureToasts } from "@otter/client/mail/hooks";
 import { EmptyState } from "@otter/ui-native/components/empty-state";
+import { phoneQueryClient } from "@otter/mobile/queries";
 import { Spinner } from "@otter/ui-native/components/spinner";
 import { useGlassStackOptions } from "@otter/ui-native/navigation";
 import { useTheme } from "@otter/ui-native/theme";
 import * as Sentry from "@sentry/react-native";
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { Suspense, use, useEffect } from "react";
-import { AppState, View } from "react-native";
+import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 
-import { coreStarted } from "../core.ts";
+import { coreStarted, errorReportsAvailable } from "../core.ts";
 import { MailNotices } from "../frame/mail-notices.tsx";
 import { useFollowNavigation } from "../frame/navigation.ts";
 import { useMailboxes } from "../mail/mailboxes.ts";
@@ -25,24 +26,16 @@ export { ErrorBoundary } from "expo-router";
 // A link that opens Compose on launch opens it over the mail.
 export const unstable_settings = { anchor: "index" };
 
-const queries = new QueryClient();
-
-// In front is focused: what went stale refetches on return, and retries wait while the app is away.
-focusManager.setEventListener((setFocused) => {
-  const subscription = AppState.addEventListener("change", (state) =>
-    setFocused(state === "active"),
-  );
-  return () => subscription.remove();
-});
+const queryClient = phoneQueryClient();
 
 // What was touched, as breadcrumbs for error reports.
-export default Sentry.wrap(RootLayout);
+export default errorReportsAvailable ? Sentry.wrap(RootLayout) : RootLayout;
 
 function RootLayout() {
   const theme = useTheme();
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.colors.canvas }}>
-      <QueryClientProvider client={queries}>
+      <QueryClientProvider client={queryClient}>
         <Suspense fallback={<Starting />}>
           <MailStack />
         </Suspense>

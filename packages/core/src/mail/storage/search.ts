@@ -2,7 +2,7 @@ import { ALL_MAIL_LABEL_ID, type MessageSummary } from "@otter/contracts/mail-mo
 import { type MailboxScope, NOT_SPAM_TRASH, scopeWhere } from "./scope.ts";
 import { type ScopedRule, rulesWhere, HAS_LABEL } from "./combined.ts";
 import { getDb } from "./database.ts";
-import { stmt } from "./statements.ts";
+import { stmt } from "../../runtime/sqlite.ts";
 import { SUMMARY_COLUMNS, type MessageRow, rowToSummary } from "./rows.ts";
 
 function toFtsMatch(query: string, columns?: readonly string[]): string | null {

@@ -3,7 +3,10 @@ import type { PropsWithChildren } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import * as files from "@otter/client/mail/compose-attachments";
 import { mailApi } from "@otter/client/mail/api";
+import { queryKeys } from "@otter/client/mail/query-keys";
+import { mailboxPrincipal } from "@otter/contracts/mail";
 import { setHost } from "@otter/client/host";
 import type { MessageDetail } from "@otter/client/mail/types";
 import { useComposeFields } from "./use-compose-fields";
@@ -11,6 +14,12 @@ import { useComposeFiles } from "./use-compose-files";
 import { useComposer } from "./use-composer";
 import { sendWithUndo } from "./undo-send";
 
+vi.mock("@otter/client/otter-account", () => ({
+  followOtterAccount(update: (state: { user: null }) => void) {
+    update({ user: null });
+    return () => {};
+  },
+}));
 vi.mock("./undo-send", () => ({ sendWithUndo: vi.fn() }));
 vi.mock("./attachments", () => ({
   useComposeFileDrop: () => ({ isDragging: false, dropProps: {} }),
@@ -53,26 +62,48 @@ const remote: MessageDetail = {
   unread: false,
   attachments: [{ id: "file", filename: "changed.txt", size: 5, mimeType: "text/plain" }],
 };
+const attachment = {
+  key: "file",
+  name: "test.txt",
+  mimeType: "text/plain",
+  base64: "ZmlsZQ==",
+  size: 4,
+};
 const onClose = vi.fn();
+const notice = vi.fn(() => () => {});
+const plain = (text: string) => ({ text, html: text });
 
-function composer(origin: Parameters<typeof useComposer>[0]["origin"] = saved, loading = false) {
-  const client = new QueryClient();
+type EditorProps = {
+  origin: Parameters<typeof useComposer>[0]["origin"];
+  loading: boolean;
+  accountId?: string;
+};
+
+function composer(
+  origin: EditorProps["origin"] = saved,
+  loading = false,
+  client = new QueryClient(),
+  withAttachment = false,
+) {
+  const initialProps: EditorProps = { origin, loading };
   return renderHook(
-    ({ origin, loading }) => {
+    ({ origin, loading, accountId = mailbox }: EditorProps) => {
       const fields = useComposeFields(origin.kind === "draft" ? original : {});
-      const attachments = useComposeFiles();
+      const attachments = useComposeFiles(
+        withAttachment ? { accountId, message: remote } : undefined,
+      );
       const composer = useComposer({
         fields,
         sender,
         origin,
-        accountId: mailbox,
+        accountId,
         onClose,
         attachments: loading ? { ...attachments, files: null, disabled: true } : attachments,
       });
       return { fields, ...composer };
     },
     {
-      initialProps: { origin, loading },
+      initialProps,
       wrapper: ({ children }: PropsWithChildren) => (
         <QueryClientProvider client={client}>{children}</QueryClientProvider>
       ),
@@ -80,9 +111,19 @@ function composer(origin: Parameters<typeof useComposer>[0]["origin"] = saved, l
   );
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 let focus: () => void;
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+  });
   setHost({
     storage: { get: () => null, set: () => {} },
     focused: () => true,
@@ -91,7 +132,7 @@ beforeEach(() => {
       return () => {};
     },
     onLeave: () => () => {},
-    notice: () => () => {},
+    notice,
     agentMark: () => undefined,
   });
   vi.spyOn(mailApi, "saveDraft").mockResolvedValue({
@@ -107,6 +148,82 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+const login = (username: string) => ({
+  id: mailbox,
+  email: sender.address,
+  name: "Me",
+  imap: {
+    username,
+    imap: { host: "in.example.test", port: 993, security: "tls" as const },
+    smtp: { host: "out.example.test", port: 587, security: "starttls" as const },
+  },
+});
+
+it("keeps an open editor with its original IMAP login through a stale Send callback and a reconnect", async () => {
+  const client = new QueryClient();
+  client.setQueryData(queryKeys.accounts(), [login("original")]);
+  const { result } = composer(saved, false, client);
+  act(() => result.current.fields.setBody(plain("Only for the original login")));
+  const previous = result.current;
+  expect(previous.canSend).toBe(true);
+  await act(async () => {
+    client.setQueryData(queryKeys.accounts(), [login("other")]);
+    await previous.send();
+    await vi.advanceTimersByTimeAsync(2000);
+    focus();
+  });
+  expect(result.current.draft.identity.mailboxChanged).toBe(true);
+  expect(result.current.canSend).toBe(false);
+  expect(mailApi.saveDraft).not.toHaveBeenCalled();
+  expect(mailApi.getDraftVersion).not.toHaveBeenCalled();
+  expect(sendWithUndo).not.toHaveBeenCalled();
+  await act(async () => {
+    client.setQueryData(queryKeys.accounts(), [login("original")]);
+    await vi.advanceTimersByTimeAsync(2000);
+  });
+  await act(() => result.current.send());
+  expect(mailApi.saveDraft).toHaveBeenCalledWith(
+    expect.objectContaining({
+      principal: mailboxPrincipal(login("original")),
+      body: "Only for the original login",
+    }),
+  );
+  const pending = vi.mocked(sendWithUndo).mock.calls[0]![0];
+  await pending.send();
+  expect(vi.mocked(mailApi.sendMessage).mock.calls[0]?.[0].principal).toBe(
+    mailboxPrincipal(login("original")),
+  );
+});
+
+it("prevents a stale Discard callback from pruning or deleting a replacement mailbox's draft", async () => {
+  const client = new QueryClient();
+  client.setQueryData(queryKeys.accounts(), [login("original")]);
+  const { result } = composer(saved, false, client);
+  const remove = vi.spyOn(mailApi, "deleteDraft").mockResolvedValue({ ok: true });
+  const discard = result.current.discard;
+  await act(async () => {
+    client.setQueryData(queryKeys.accounts(), [login("other")]);
+    discard();
+  });
+  expect(remove).not.toHaveBeenCalled();
+  expect(saved.prune).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it("does not arm delivery after the IMAP login changes during the final save", async () => {
+  const client = new QueryClient();
+  client.setQueryData(queryKeys.accounts(), [login("original")]);
+  const { result } = composer(saved, false, client);
+  vi.mocked(mailApi.saveDraft).mockImplementationOnce(async () => {
+    client.setQueryData(queryKeys.accounts(), [login("other")]);
+    return { draftId: "draft", messageId: "message", revision: "v2" };
+  });
+  act(() => result.current.fields.setBody(plain("Private text")));
+  await act(() => result.current.send());
+  expect(sendWithUndo).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
 });
 
 it("resets all addressed fields including blind copies when switching modes", () => {
@@ -177,7 +294,7 @@ it("keeps edits made before forward attachments finish for both Undo and closing
   const { result, rerender, unmount } = composer(forward, true);
   act(() => {
     result.current.fields.update({ to: original.to });
-    result.current.fields.setText("Typed while waiting");
+    result.current.fields.setBody(plain("Typed while waiting"));
   });
   rerender({ origin: forward, loading: false });
   await act(() => vi.advanceTimersByTimeAsync(500));
@@ -195,17 +312,31 @@ it("flushes a first keystroke on immediate close and leaves untouched drafts alo
   opened.unmount();
   expect(mailApi.saveDraft).not.toHaveBeenCalled();
   const { result, unmount } = composer();
-  act(() => result.current.fields.setText("Quick edit"));
+  act(() => result.current.fields.setBody(plain("Quick edit")));
   unmount();
   expect(mailApi.saveDraft).toHaveBeenCalledWith(
     expect.objectContaining({ body: "Quick edit", expectRevision: "v1" }),
   );
 });
 
+it("keeps the edited HTML when the editor detaches before the final draft save", () => {
+  const { result, unmount } = composer();
+  act(() =>
+    result.current.fields.setBody({ text: "Quick edit", html: "<strong>Quick edit</strong>" }),
+  );
+  unmount();
+  expect(mailApi.saveDraft).toHaveBeenCalledWith(
+    expect.objectContaining({
+      body: "Quick edit",
+      bodyHtml: '<div dir="auto"><strong>Quick edit</strong></div>',
+    }),
+  );
+});
+
 it("does not arm delayed delivery when the final autosave discovers an earlier submit", async () => {
   const { result } = composer();
   vi.mocked(mailApi.saveDraft).mockResolvedValue({ gone: true, draftId: "draft" });
-  act(() => result.current.fields.setText("Last edit"));
+  act(() => result.current.fields.setBody(plain("Last edit")));
   await act(() => result.current.send());
   expect(sendWithUndo).not.toHaveBeenCalled();
   expect(result.current.draft.remote?.kind).toBe("gone");
@@ -242,7 +373,7 @@ it("retries a known remote revision without enabling Send on an offline read", a
 it("does not mistake initialization or a server signature for an edit", async () => {
   const { result, unmount } = composer();
   act(() => {
-    result.current.fields.setText("Normalized text", "seed");
+    result.current.fields.setBody(plain("Normalized text"), "seed");
     result.current.fields.setPickedAddress(sender.address, "seed");
   });
   await act(() => vi.advanceTimersByTimeAsync(2000));
@@ -253,7 +384,7 @@ it("does not mistake initialization or a server signature for an edit", async ()
 it("keeps the editor open while the final save fails, then retries once", async () => {
   const { result } = composer();
   vi.mocked(mailApi.saveDraft).mockRejectedValueOnce(new Error("offline"));
-  act(() => result.current.fields.setText("Last edit"));
+  act(() => result.current.fields.setBody(plain("Last edit")));
   await act(() => result.current.send());
   expect(result.current.draft.saveState).toBe("error");
   expect(onClose).not.toHaveBeenCalled();
@@ -274,12 +405,12 @@ it("requires a fresh Send when the user edits during the final save", async () =
         finish = () => resolve({ draftId: "draft", messageId: "message", revision: "v2" });
       }),
   );
-  act(() => result.current.fields.setText("First edit"));
+  act(() => result.current.fields.setBody(plain("First edit")));
   let submitting!: Promise<void>;
   act(() => {
     submitting = result.current.send();
   });
-  act(() => result.current.fields.setText("Changed again"));
+  act(() => result.current.fields.setBody(plain("Changed again")));
   await act(async () => {
     finish();
     await submitting;
@@ -293,6 +424,54 @@ it("requires a fresh Send when the user edits during the final save", async () =
   expect(sendWithUndo).toHaveBeenCalledTimes(1);
 });
 
+it("finishes a draft with all the original attachments when closing during download", async () => {
+  let finish!: () => void;
+  vi.spyOn(files, "loadMessageAttachments").mockImplementationOnce(
+    (_account, _message, _attachments, signal) =>
+      new Promise((resolve) => {
+        finish = () => {
+          if (!signal?.aborted) resolve([attachment]);
+        };
+      }),
+  );
+  const { result, unmount } = composer(forward, false, new QueryClient(), true);
+  act(() => {
+    result.current.fields.update({ to: original.to });
+    result.current.fields.setBody(plain("Keep this"));
+  });
+  expect(result.current.canSend).toBe(false);
+  unmount();
+  expect(mailApi.saveDraft).not.toHaveBeenCalled();
+  await act(async () => finish());
+  expect(mailApi.saveDraft).toHaveBeenCalledWith(
+    expect.objectContaining({ body: "Keep this" + forward.quote(), attachments: [attachment] }),
+  );
+});
+
+it("keeps a saved draft in the first mailbox when saving in the next mailbox fails", async () => {
+  const origin = { kind: "new" } as const;
+  const { result, rerender } = composer(origin);
+  const remove = vi.spyOn(mailApi, "deleteDraft").mockResolvedValue({ ok: true });
+  act(() => result.current.fields.setBody(plain("Keep a copy")));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(mailApi.saveDraft).toHaveBeenCalledOnce();
+  vi.mocked(mailApi.saveDraft).mockRejectedValueOnce(new Error("offline"));
+  rerender({ origin, loading: false, accountId: "second" });
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(result.current.draft.saveState).toBe("error");
+  expect(remove).not.toHaveBeenCalled();
+  await act(() => vi.advanceTimersByTimeAsync(5500));
+  expect(result.current.draft.saveState).toBe("saved");
+  expect(remove).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      accountId: mailbox,
+      draftId: "draft",
+      owner: null,
+      expectRevision: "v3",
+    }),
+  );
+});
+
 it("keeps a forward without a note, including the quotation, when closed", async () => {
   const { result, rerender, unmount } = composer(forward, true);
   act(() => result.current.fields.update({ to: original.to }));
@@ -301,5 +480,278 @@ it("keeps a forward without a note, including the quotation, when closed", async
   unmount();
   expect(mailApi.saveDraft).toHaveBeenCalledWith(
     expect.objectContaining({ body: forward.quote(), to: original.to }),
+  );
+});
+
+it("leaves Escape to the From menu and the IME before closing the editor", () => {
+  composer();
+  const menu = document.createElement("div");
+  menu.role = "menu";
+  document.body.append(menu);
+  const escape = (isComposing = false) =>
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", isComposing, cancelable: true }),
+    );
+  expect(escape()).toBe(true);
+  menu.remove();
+  expect(escape(true)).toBe(true);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(escape()).toBe(false);
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("keeps local edits in a separate draft when closed during a remote reload", async () => {
+  const { result, unmount } = composer();
+  const loading = deferred<MessageDetail>();
+  vi.spyOn(mailApi, "loadDraftVersion").mockReturnValue(loading.promise);
+  await act(async () => focus());
+  expect(mailApi.loadDraftVersion).toHaveBeenCalledOnce();
+  act(() => result.current.fields.setBody(plain("While loading")));
+  unmount();
+  await act(async () => loading.resolve(remote));
+  expect(mailApi.saveDraft).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      draftId: undefined,
+      expectRevision: undefined,
+      body: "While loading",
+    }),
+  );
+});
+
+it.each([
+  { draftId: "draft", gone: true as const },
+  { draftId: "draft", conflict: true as const, messageId: "elsewhere" },
+])("preserves edits when the last save reports $draftId changed after close", async (response) => {
+  const { result, unmount } = composer();
+  vi.mocked(mailApi.saveDraft).mockResolvedValueOnce(response);
+  const load = vi.spyOn(mailApi, "loadDraftVersion").mockResolvedValue(remote);
+  act(() => result.current.fields.setBody(plain("Last edit")));
+  unmount();
+  await act(async () => {});
+  const saves = vi.mocked(mailApi.saveDraft).mock.calls.map(([p]) => p);
+  expect(saves).toHaveLength(2);
+  expect(saves[0]).toMatchObject({ draftId: "draft", expectRevision: "v1" });
+  expect(saves[1]).toMatchObject({
+    draftId: undefined,
+    expectRevision: undefined,
+    body: "Last edit",
+  });
+  expect(saves[0]!.sessionKey).not.toEqual(saves[1]!.sessionKey);
+  expect(load).not.toHaveBeenCalled();
+  expect(sendWithUndo).not.toHaveBeenCalled();
+});
+
+it("never loads another sender's draft when a previous save discovers a conflict", async () => {
+  const origin = { kind: "new" } as const;
+  const { result, rerender } = composer(origin);
+  const later = deferred<Awaited<ReturnType<typeof mailApi.saveDraft>>>();
+  const load = vi.spyOn(mailApi, "loadDraftVersion").mockResolvedValue(remote);
+  vi.spyOn(mailApi, "deleteDraft").mockResolvedValue({ ok: true });
+  act(() => result.current.fields.setBody(plain("First")));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  vi.mocked(mailApi.saveDraft).mockReturnValueOnce(later.promise);
+  act(() => result.current.fields.setBody(plain("Second")));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  rerender({ origin, loading: false, accountId: "second" });
+  await act(async () => later.resolve({ draftId: "draft", conflict: true, messageId: "other" }));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(load).not.toHaveBeenCalled();
+  expect(mailApi.saveDraft).toHaveBeenLastCalledWith(
+    expect.objectContaining({ accountId: "second", draftId: undefined, body: "Second" }),
+  );
+});
+
+it("cancels the failed save's retry after a newer edit saves successfully", async () => {
+  const { result } = composer();
+  vi.mocked(mailApi.saveDraft).mockRejectedValueOnce(new Error("offline"));
+  act(() => result.current.fields.setBody(plain("First")));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(result.current.draft.saveState).toBe("error");
+  act(() => result.current.fields.setBody(plain("Second")));
+  await act(() => vi.advanceTimersByTimeAsync(4000));
+  expect(result.current.draft.saveState).toBe("saved");
+  act(() => result.current.fields.setBody(plain("Sti")));
+  await act(() => vi.advanceTimersByTimeAsync(600));
+  expect(mailApi.saveDraft).toHaveBeenCalledTimes(2);
+  act(() => result.current.fields.setBody(plain("Still typing")));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(mailApi.saveDraft).toHaveBeenCalledTimes(3);
+  expect(mailApi.saveDraft).toHaveBeenLastCalledWith(
+    expect.objectContaining({ body: "Still typing" }),
+  );
+});
+
+it.each([true, false])(
+  "only reports losing edits if the queued close fails (saved: %s)",
+  async (savedOnClose) => {
+    const { result, unmount } = composer();
+    const first = deferred<void>();
+    vi.mocked(mailApi.saveDraft).mockImplementationOnce(async () => {
+      await first.promise;
+      throw new Error("offline");
+    });
+    act(() => result.current.fields.setBody(plain("First edit")));
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(mailApi.saveDraft).toHaveBeenCalledOnce();
+    act(() => result.current.fields.setBody(plain("Final edit")));
+    if (!savedOnClose) vi.mocked(mailApi.saveDraft).mockRejectedValueOnce(new Error("offline"));
+    unmount();
+    await act(async () => first.resolve());
+    expect(mailApi.saveDraft).toHaveBeenCalledTimes(2);
+    expect(mailApi.saveDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({ body: "Final edit" }),
+    );
+    expect(notice).toHaveBeenCalledTimes(savedOnClose ? 0 : 1);
+  },
+);
+
+it("keeps a changed draft on close if lookup has not identified the provider copy", async () => {
+  const { result, unmount } = composer({ ...saved, ready: false, draftId: null });
+  act(() => result.current.fields.setBody(plain("Unconfirmed but important")));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(mailApi.saveDraft).not.toHaveBeenCalled();
+  await act(async () => unmount());
+  expect(mailApi.saveDraft).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      draftId: undefined,
+      expectRevision: undefined,
+      body: "Unconfirmed but important",
+    }),
+  );
+  expect(sendWithUndo).not.toHaveBeenCalled();
+});
+
+it("does not discard a version another editor wrote after ours", async () => {
+  const remove = vi.spyOn(mailApi, "deleteDraft").mockResolvedValue({ ok: false });
+  const { result } = composer();
+  await act(async () => result.current.discard());
+  expect(remove).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      accountId: mailbox,
+      draftId: "draft",
+      expectRevision: "v1",
+    }),
+  );
+});
+
+it("keeps the downloaded files if the final save needs a separate draft after close", async () => {
+  const download = deferred<(typeof attachment)[]>();
+  const load = vi.spyOn(files, "loadMessageAttachments").mockReturnValueOnce(download.promise);
+  vi.mocked(mailApi.saveDraft).mockResolvedValueOnce({
+    draftId: "draft",
+    conflict: true,
+    messageId: "elsewhere",
+  });
+  const { result, unmount } = composer(saved, false, new QueryClient(), true);
+  act(() => result.current.fields.setBody(plain("Keep these words")));
+  unmount();
+  await act(async () => download.resolve([attachment]));
+  const saves = vi.mocked(mailApi.saveDraft).mock.calls.map(([p]) => p);
+  expect(saves).toHaveLength(2);
+  expect(saves[0]).toMatchObject({ draftId: "draft", attachments: [attachment] });
+  expect(saves[1]).toMatchObject({
+    draftId: undefined,
+    body: "Keep these words",
+    attachments: [attachment],
+  });
+  expect(load).toHaveBeenCalledOnce();
+});
+
+it("does not overwrite a saved draft with missing files if the download fails during close", async () => {
+  let fail!: () => void;
+  vi.spyOn(files, "loadMessageAttachments").mockImplementationOnce(
+    () =>
+      new Promise((_res, reject) => {
+        fail = () => reject(new Error("download failed"));
+      }),
+  );
+  const { result, unmount } = composer(saved, false, new QueryClient(), true);
+  act(() => result.current.fields.setBody(plain("Keep these words")));
+  unmount();
+  await act(async () => fail());
+  expect(mailApi.saveDraft).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      draftId: undefined,
+      expectRevision: undefined,
+      body: "Keep these words",
+    }),
+  );
+  expect(sendWithUndo).not.toHaveBeenCalled();
+});
+
+it("allows only one remote version read at a time", async () => {
+  const version = deferred<{ messageId: string }>();
+  vi.mocked(mailApi.getDraftVersion).mockReturnValueOnce(version.promise);
+  const { unmount } = composer();
+  await act(async () => {
+    focus();
+    focus();
+  });
+  expect(mailApi.getDraftVersion).toHaveBeenCalledOnce();
+  unmount();
+  await act(async () => version.resolve({ messageId: "same" }));
+});
+
+it("keeps the previous revision guard when the provider acknowledges only the draft id", async () => {
+  const { result } = composer();
+  vi.mocked(mailApi.saveDraft).mockResolvedValueOnce({ draftId: "draft" });
+  act(() => result.current.fields.setBody(plain("Update")));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  act(() => result.current.fields.setBody(plain("And another")));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(mailApi.saveDraft).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      draftId: "draft",
+      expectRevision: "v1",
+      expectMessageId: "message",
+    }),
+  );
+});
+
+it("leaves unconfirmed reply recipients empty when closing before Reply-To loads", async () => {
+  const { result, unmount } = composer({
+    kind: "reply",
+    subject: "Re: Example",
+    threadId: "thread",
+    replyTo: "last",
+    ready: false,
+  });
+  act(() => {
+    result.current.fields.suggest(
+      { to: "unverified@example.test", cc: "unverified-cc@example.test" },
+      false,
+    );
+    result.current.fields.setBody(plain("Wait for the right recipient"));
+  });
+  expect(result.current.canSend).toBe(false);
+  await act(async () => unmount());
+  expect(mailApi.saveDraft).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      to: "",
+      cc: undefined,
+      body: "Wait for the right recipient",
+    }),
+  );
+});
+
+it("keeps the original recipients out of the copy after a stale read and a sender change", async () => {
+  const origin = { kind: "new" } as const;
+  const { result, rerender } = composer(origin);
+  const loading = deferred<MessageDetail>();
+  vi.spyOn(mailApi, "loadDraftVersion").mockReturnValueOnce(loading.promise);
+  vi.spyOn(mailApi, "deleteDraft").mockResolvedValue({ ok: false });
+  act(() => result.current.fields.setBody(plain("For me")));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  vi.mocked(mailApi.getDraftVersion).mockResolvedValue({ messageId: "another", revision: "v8" });
+  await act(async () => focus());
+  expect(mailApi.loadDraftVersion).toHaveBeenCalledOnce();
+  rerender({ origin, loading: false, accountId: "second" });
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(mailApi.saveDraft).toHaveBeenCalledTimes(2);
+  await act(async () => loading.resolve(remote));
+  expect(result.current.draft.remote).toBeNull();
+  expect(result.current.fields.recipients.to).toBe("");
+  expect(mailApi.saveDraft).toHaveBeenLastCalledWith(
+    expect.objectContaining({ accountId: "second", draftId: undefined }),
   );
 });

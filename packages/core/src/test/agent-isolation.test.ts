@@ -167,6 +167,51 @@ it("isolates an expired account before the next account's realtime connection op
   expect(exchanges.at(-1)!.client).not.toBe(exchanges[0]!.client);
 });
 
+it.each(["expired", "signed out"])(
+  "stays %s across a restart if the keychain is locked",
+  async (end) => {
+    const { host, core, open, queued, secrets } = await fixture();
+    const id = accountDataId();
+    const pending = queued();
+    const remove = host.secrets.delete;
+    host.secrets.delete = async (name) => {
+      if (name === SESSION_SECRET) throw new Error("locked");
+      await remove(name);
+    };
+    if (end === "expired") {
+      await expect(relayRequest("GET", "/expired")).rejects.toMatchObject({ status: 401 });
+    } else {
+      await core.invoke("otter:signOut");
+    }
+    expect(getOtterUser()).toBeNull();
+    expect(secrets.get(SESSION_SECRET)).toBe(session("a"));
+    await core.shutdown();
+    const offline = await open();
+    expect(getOtterUser()).toBeNull();
+    await expectEmpty(offline);
+    await offline.shutdown();
+    host.secrets.delete = remove;
+    const recovered = await open();
+    expect(getOtterUser()).toBeNull();
+    expect(secrets.has(SESSION_SECRET)).toBe(false);
+    await signInWithSession("a");
+    if (end === "expired") {
+      expect(accountDataId()).toBe(id);
+      expect(queued()).toEqual(pending);
+      expect(await recovered.invoke("chats:get", { id: "old" })).toMatchObject({
+        title: "Private",
+      });
+    } else {
+      expect(accountDataId()).not.toBe(id);
+      expect(queued()).toEqual([]);
+      await expectEmpty(recovered);
+    }
+    await recovered.shutdown();
+    await open();
+    expect(getOtterUser()).toEqual(user("a"));
+  },
+);
+
 it("keeps local edits, secrets and exchange identity when the same account reconnects", async () => {
   const { core, create, secrets, exchanges, queued } = await fixture();
   secrets.set("agent:first:pairing", "device-only");

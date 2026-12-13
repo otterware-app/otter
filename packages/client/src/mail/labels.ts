@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-query";
 import { mailApi } from "./api.ts";
 import { PENDING_LABEL_PREFIX } from "./label-tree.ts";
+import { cachedPrincipal } from "./mailbox-cache.ts";
 import type { MailLabel } from "./types.ts";
 import { STALE_TIME, queryKeys } from "./query-keys.ts";
 
@@ -61,24 +62,36 @@ const mutationKey = ["mail:labelWrite"];
 
 // A refresh or a read action can change the counts while a rename is pending.
 // Keep edits in submission order over the live query, including later edits that finish first.
-type Batch = { edits: Entry[]; refreshCounts: boolean };
+type Batch = { edits: Entry[]; refreshCounts: boolean; principal?: string };
 const batches = new WeakMap<object, Batch>();
 
 function beginLabelEdit(client: QueryClient, accountId: string, edit: Edit) {
   const cache = client.getQueryCache();
   const row = cache.build(client, labelQuery(accountId));
-  const batch: Batch = batches.get(row) ?? { edits: [], refreshCounts: false };
+  const principal = cachedPrincipal(client, accountId);
+  const previous = batches.get(row);
+  const batch: Batch =
+    previous && previous.principal === principal
+      ? previous
+      : { edits: [], refreshCounts: false, principal };
   const { edits } = batch;
   const entry = { edit, pending: true };
   edits.push(entry);
   if (edit.kind === "delete") batch.refreshCounts = true;
   batches.set(row, batch);
 
-  const current = () => Object.is(cache.get(row.queryHash), row) && batches.get(row) === batch;
+  const current = () =>
+    Object.is(cache.get(row.queryHash), row) &&
+    batches.get(row) === batch &&
+    cachedPrincipal(client, accountId) === principal;
   const project = (labels: MailLabel[], entries: Entry[]) =>
     entries.reduce((rows, change) => applyEdit(rows, change.edit), labels);
   const settle = (result?: WriteResult) => {
-    if (!current() || !entry.pending) return;
+    if (!current()) {
+      if (batches.get(row) === batch) batches.delete(row);
+      return;
+    }
+    if (!entry.pending) return;
     entry.pending = false;
     if (!result || ("ok" in result && !result.ok)) edits.splice(edits.indexOf(entry), 1);
     else if ("id" in result) entry.edit = { kind: "create", label: result };

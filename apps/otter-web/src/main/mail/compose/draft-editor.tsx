@@ -17,7 +17,7 @@ import { addressesOf, chosenAddress } from "@otter/client/mail/send-from";
 import { IconButton } from "@otter/ui/components/button";
 import { XIcon } from "lucide-react";
 import { FromPicker } from "./from-picker";
-import { useCloseOnEscape, useComposer } from "./use-composer";
+import { useComposer } from "./use-composer";
 import { ComposerField, ComposerCard, ComposeDocument } from "./composer-layout";
 import { RichTextArea } from "../../editor/rich-text";
 import { textToHtml } from "../../editor/text-to-html";
@@ -43,7 +43,7 @@ export function DraftEditor({
   const form = useComposeFields({ ...detail, from: detail.fromEmail, body: detail.bodyText ?? "" });
   const {
     editorRef,
-    setText,
+    setBody,
     pickedAddress,
     recipients: { to, cc, bcc },
     text,
@@ -93,7 +93,6 @@ export function DraftEditor({
     },
   });
   const { draft } = composer;
-  useCloseOnEscape(onDone);
 
   const inThread = conversation.length > 0;
   const fields = (
@@ -126,7 +125,7 @@ export function DraftEditor({
       ref={editorRef}
       placeholder="Write your message…"
       ariaLabel="Message"
-      onTextChange={setText}
+      onBodyChange={setBody}
       autoFocus={autoFocus}
       minHeightClass={inThread ? "min-h-[140px]" : "min-h-[40vh]"}
       maxHeightClass={inThread ? "max-h-[45vh]" : "max-h-none"}

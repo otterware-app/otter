@@ -16,11 +16,13 @@ nonisolated enum MailAuth: String {
     }
 
     func forget(_ email: String) async throws {
-        try await MailCredentialStore.locked(lockPrefix + email) {
-            switch self {
-            case .gmail: try GoogleCredentials.forget(email)
-            case .outlook: try MicrosoftCredentials.forget(email)
-            }
+        try await MailCredentialStore.locked(lockPrefix + email) { try clear(email) }
+    }
+
+    private func clear(_ email: String) throws {
+        switch self {
+        case .gmail: try GoogleCredentials.forget(email)
+        case .outlook: try MicrosoftCredentials.forget(email)
         }
     }
 
@@ -59,7 +61,7 @@ nonisolated enum MailAuth: String {
     }
 
     @MainActor
-    func signIn(browser: OAuthSignIn, loginHint: String?) async throws -> [String: String] {
+    func signIn(browser: OAuthSignIn, loginHint: String?) async throws -> Grant {
         let request: OAuthSignIn.Request
         switch self {
         case .gmail:
@@ -90,13 +92,12 @@ nonisolated enum MailAuth: String {
                     "https://www.googleapis.com/oauth2/v3/userinfo", token: response.tokens.accessToken
                 )
                 let email = try address(profile.email, hint: loginHint)
-                try await MailCredentialStore.locked(lockPrefix + email) {
-                    try GoogleCredentials.save(email, credential: .init(refreshToken: refresh, clientID: request.clientID),
-                                               tokens: response.tokens)
-                }
                 var signedIn = ["email": email, "name": profile.name ?? email]
                 signedIn["picture"] = profile.picture
-                return signedIn
+                let credential = GoogleCredentials.Credential(refreshToken: refresh, clientID: request.clientID)
+                return Grant(auth: self, email: email, profile: signedIn) {
+                    try GoogleCredentials.save(email, credential: credential, tokens: response.tokens)
+                }
             case .outlook:
                 let response = try await exchange { try await MicrosoftCredentials.request(form) }
                 let refresh = try refreshToken(response.refresh_token)
@@ -105,13 +106,55 @@ nonisolated enum MailAuth: String {
                     token: response.tokens.accessToken
                 )
                 let email = try address([profile.mail, profile.userPrincipalName].compactMap { $0 }.first { $0.contains("@") }, hint: loginHint)
-                try await MailCredentialStore.locked(lockPrefix + email) {
+                let name = profile.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let signedIn = ["email": email, "name": name.flatMap { $0.isEmpty ? nil : $0 } ?? email]
+                return Grant(auth: self, email: email, profile: signedIn) {
                     try MicrosoftCredentials.save(email, refreshToken: refresh, tokens: response.tokens)
                 }
-                let name = profile.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
-                return ["email": email, "name": name.flatMap { $0.isEmpty ? nil : $0 } ?? email]
             }
         }
+    }
+
+    struct Grant: Sendable {
+        let auth: MailAuth
+        let email: String
+        let profile: [String: String]
+        let save: @Sendable () throws -> Void
+
+        func commit() async throws -> Receipt {
+            let key = auth.refreshKey(email)
+            return try await MailCredentialStore.locked(auth.lockPrefix + email) {
+                let previous = try MailCredentialStore.read(key)
+                do {
+                    try save()
+                    let saved = try MailCredentialStore.read(key)
+                    return Receipt(auth: auth, email: email, previous: previous, saved: saved)
+                } catch {
+                    try auth.restore(email, previous)
+                    throw error
+                }
+            }
+        }
+    }
+
+    struct Receipt: Sendable {
+        let auth: MailAuth
+        let email: String
+        let previous: String?
+        let saved: String?
+
+        func undo() async throws {
+            try await MailCredentialStore.locked(auth.lockPrefix + email) {
+                // A notification or a replacement sign-in may already have rotated this grant.
+                guard try MailCredentialStore.read(auth.refreshKey(email)) == saved else { return }
+                try auth.restore(email, previous)
+            }
+        }
+    }
+
+    private func restore(_ email: String, _ previous: String?) throws {
+        try clear(email)
+        try MailCredentialStore.write(refreshKey(email), previous)
     }
 
     private struct GoogleProfile: Decodable {
@@ -158,5 +201,35 @@ nonisolated enum MailAuth: String {
             throw OAuthSignIn.Failure.message("That's \(email). Sign in as \(hint).")
         }
         return email
+    }
+}
+
+// Only an opaque ticket crosses the bridge. A reload can abandon an unfinished sign-in.
+@MainActor
+final class MailSignIns {
+    private var pending: [String: MailAuth.Grant] = [:]
+    private var receipts: [String: MailAuth.Receipt] = [:]
+
+    func prepare(_ grant: MailAuth.Grant) -> [String: String] {
+        let ticket = UUID().uuidString
+        pending[ticket] = grant
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(120))
+            self?.pending[ticket] = nil
+            self?.receipts[ticket] = nil
+        }
+        var result = grant.profile
+        result["ticket"] = ticket
+        return result
+    }
+
+    func commit(_ ticket: String) async throws {
+        guard let grant = pending.removeValue(forKey: ticket) else { throw OAuthSignIn.Failure.cancelled }
+        receipts[ticket] = try await grant.commit()
+    }
+
+    func finish(_ ticket: String, keep: Bool) async throws {
+        pending[ticket] = nil
+        if let receipt = receipts.removeValue(forKey: ticket), !keep { try await receipt.undo() }
     }
 }

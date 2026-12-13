@@ -1,40 +1,60 @@
 import type { QueryClient } from "@tanstack/react-query";
+import type { VersionRef } from "./document.ts";
 
-/** A page opened here: its own address on Drive's content host, and what it was. */
 export type Page = { href: string; type: string };
 
-const pageKey = (id: string, version: number | null) => ["otter-drive", "page", id, version];
+const pageKey = ({ owner, id, folderId, version }: VersionRef) => [
+  "otter-drive",
+  "page",
+  id,
+  version,
+  owner,
+  folderId,
+];
 
-/**
- * How long a page opened here opens again from its own address, with no link and nothing asked of
- * Drive: the cookie its first opening left on Drive's content host lasts four hours.
- */
+// The content host's cookie lasts four hours. Don't restore near its expiry.
 const OPENED_FOR = 3.5 * 60 * 60_000;
 
-/** The address to open a version's page from, when it was opened here within the cookie's life. */
-export function openedPage(qc: QueryClient, id: string, version: number | null): Page | null {
-  const query = qc.getQueryCache().find<Page | null>({ queryKey: pageKey(id, version) });
+export function openedPage(client: QueryClient, target: VersionRef): Page | null {
+  const query = client.getQueryCache().find<Page>({ queryKey: pageKey(target) });
   return query && !query.isStaleByTime(OPENED_FOR) ? (query.state.data ?? null) : null;
 }
 
-/** Where a page loaded from Drive's `link`, kept when it's under the document's own address there. */
-export function rememberPage(
-  qc: QueryClient,
-  id: string,
-  version: number | null,
-  link: string,
-  page: Page,
-): void {
+function restorable(id: string, link: string, page: Page) {
   try {
     const at = new URL(page.href);
-    if (at.origin !== new URL(link).origin || !at.pathname.startsWith(`/raw/a/${id}/`)) return;
+    const prefix = `/raw/a/${id}/`;
+    return (
+      (at.protocol === "https:" || at.protocol === "http:") &&
+      !at.username &&
+      !at.password &&
+      !!page.type &&
+      at.origin === new URL(link).origin &&
+      at.pathname.startsWith(prefix) &&
+      at.pathname.slice(prefix.length).indexOf("/") > 0
+    );
   } catch {
-    return;
+    return false;
   }
-  qc.setQueryDefaults(["otter-drive", "page"], { gcTime: OPENED_FOR });
-  qc.setQueryData<Page | null>(pageKey(id, version), page);
 }
 
-export function forgetPage(qc: QueryClient, id: string, version: number | null): void {
-  qc.setQueryData<Page | null>(pageKey(id, version), null);
+/** An older WebView may finish after a retry, an account switch, or a more recent opening. */
+export function pageVisit(client: QueryClient, target: VersionRef, current: () => boolean) {
+  const queryKey = pageKey(target);
+  let state = client.getQueryState(queryKey);
+  const unchanged = () => current() && client.getQueryState(queryKey) === state;
+  const opened = openedPage(client, target);
+  return {
+    opened,
+    current,
+    forget() {
+      if (unchanged()) client.removeQueries({ queryKey, exact: true });
+    },
+    remember(link: string, page: Page) {
+      if (!unchanged() || !restorable(target.id, link, page)) return;
+      client.setQueryDefaults(["otter-drive", "page"], { gcTime: OPENED_FOR });
+      client.setQueryData(queryKey, page);
+      state = client.getQueryState(queryKey);
+    },
+  };
 }

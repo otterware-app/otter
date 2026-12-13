@@ -3,7 +3,7 @@ import type { MailAccount, MessageSummary } from "@otter/contracts/mail-model";
 export type ParsedAddress = { name: string; email: string };
 
 // A quoted display name may contain a comma or an escaped quote. Folded headers become one line.
-export function splitAddressList(value: string): string[] {
+function tokenize(value: string, allowSemicolons: boolean) {
   const entries: string[] = [];
   let quoted = false;
   let escaped = false;
@@ -19,13 +19,26 @@ export function splitAddressList(value: string): string[] {
       continue;
     }
     if (ch === '"') quoted = !quoted;
-    if (!quoted && ch === ",") {
+    if (!quoted && (ch === "," || (allowSemicolons && ch === ";"))) {
       entries.push(value.slice(start, i));
       start = i + 1;
     }
   }
-  entries.push(value.slice(start));
+  return { entries, remaining: value.slice(start) };
+}
+
+function clean(entries: string[]) {
   return entries.map((entry) => entry.replace(/[\r\n]+/g, " ").trim()).filter(Boolean);
+}
+
+export function splitAddressList(value: string): string[] {
+  const { entries, remaining } = tokenize(value, false);
+  return clean([...entries, remaining]);
+}
+
+export function addressInput(value: string) {
+  const { entries, remaining } = tokenize(value, true);
+  return { entries: clean(entries), token: remaining.trimStart() };
 }
 
 export function parseAddressEntry(entry: string): ParsedAddress {

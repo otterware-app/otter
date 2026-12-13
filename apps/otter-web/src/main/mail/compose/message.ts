@@ -13,6 +13,7 @@ export type MessageFields = {
   bcc: string;
   subject: string;
   text: string;
+  html?: string;
 };
 
 export function hasRecipient(to: string) {
@@ -26,7 +27,7 @@ export function messageContent(
   quoted = "",
 ) {
   const plain = editor?.getText() ?? fields.text;
-  const html = editor?.getHTML() ?? textToHtml(plain);
+  const html = editor?.getHTML() ?? fields.html ?? textToHtml(plain);
   return {
     from: fields.from,
     to: normalizeAddressList(fields.to),

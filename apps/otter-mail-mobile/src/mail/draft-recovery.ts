@@ -1,18 +1,21 @@
 import { host } from "@otter/client/host";
 import { mailApi } from "@otter/client/mail/api";
 import type { ComposeAttachment } from "@otter/client/mail/types";
-import type { DraftAnchor } from "@otter/client/mail/use-draft-autosave";
+import type { DraftAnchor } from "@otter/client/mail/drafts";
 import { useOtterAccount } from "@otter/client/otter-account";
 import { appFiles } from "@otter/mobile/files";
 import { native } from "@otter/mobile/native";
 import { useQuery } from "@tanstack/react-query";
 
 import { fake } from "../core.ts";
+import { composeMailbox } from "./compose/compose-model.ts";
+import type { Mailbox } from "./mailboxes.ts";
 
 export type DraftFields = { to: string; cc: string; bcc: string; subject: string; body: string };
 export type RecoveryDraft = {
   id: string;
   account: string;
+  principal?: string;
   sender: { id: string; address: string };
   fields: DraftFields;
   bodyHtml: string;
@@ -81,11 +84,11 @@ export function forgetDraft(owner: string, id: string) {
   });
 }
 
-export async function loadRecovery(owner: string, id: string) {
+export async function loadRecovery(owner: string, id: string, mailboxes: Mailbox[]) {
   if (!allowedId(id)) return null;
   await writing;
   const record = await read<Record>(owner, recordFile(id));
-  if (!record) return null;
+  if (!record || !composeMailbox(mailboxes, undefined, record)) return null;
   const files = record.attachments
     ? await read<ComposeAttachment[]>(owner, record.attachments)
     : await Promise.all(
@@ -110,8 +113,16 @@ export async function loadRecovery(owner: string, id: string) {
             };
           if (!original?.id || !messageID)
             throw new Error("This draft’s attachment is no longer available.");
+          const accountId = sourceMailbox ?? record.sender.id;
+          // Swift recovery records don't identify the IMAP login that held this file.
+          const source = mailboxes.find(
+            ({ account }) =>
+              account.id === accountId || account.email.toLowerCase() === accountId.toLowerCase(),
+          );
+          if (!source || source.account.imap)
+            throw new Error("This draft’s attachment is no longer available.");
           const data = await mailApi.getAttachmentData({
-            accountId: sourceMailbox ?? record.sender.id,
+            accountId: source.account.id,
             messageId: messageID,
             attachmentId: original.id,
           });

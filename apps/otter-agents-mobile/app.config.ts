@@ -11,7 +11,7 @@ const googleScheme = googleClientId.split(".").toReversed().join(".");
 const projectId = "1536a3a4-40a7-477e-8c1b-00c7e29ff6dc";
 /**
  * The native app's fingerprint, which a release build and the updates published for it share
- * (scripts/agents-runtime.ts): an update reaches only the builds whose native code it runs on.
+ * (scripts/ios-runtime.ts): an update reaches only the builds whose native code it runs on.
  */
 const runtimeVersion = process.env.OTTER_AGENTS_RUNTIME_VERSION;
 

@@ -2,22 +2,26 @@ import { useEffect } from "react";
 import { useQuery, useMutation, useQueryClient, queryOptions } from "@tanstack/react-query";
 import { type ResourceKind } from "@otter/contracts";
 import { listen } from "../bridge.ts";
+import { shareQuerySubscription } from "../query-subscription.ts";
+import { watchMailboxCache } from "./mailbox-cache.ts";
 import { mailApi, type AddImapAccountParams, type UpdateAccountParams } from "./api.ts";
 import { type MailAccount } from "./types.ts";
 import { STALE_TIME, queryKeys } from "./query-keys.ts";
 
+const followAccounts = shareQuerySubscription((client) => {
+  const off = listen("gmail:accounts-changed", () => {
+    void client.invalidateQueries({ queryKey: queryKeys.accounts() });
+  });
+  const stop = watchMailboxCache(client);
+  return () => {
+    stop();
+    off();
+  };
+});
+
 export function useAccounts() {
   const qc = useQueryClient();
-
-  // Account edits (name/color) can happen in the Settings window, which has its
-  // own QueryClient — listen for the backend broadcast so every window refreshes.
-  useEffect(() => {
-    const unsubscribe = listen("gmail:accounts-changed", () => {
-      void qc.invalidateQueries({ queryKey: queryKeys.accounts() });
-    });
-    return unsubscribe;
-  }, [qc]);
-
+  useEffect(() => followAccounts(qc), [qc]);
   return useQuery(accountsQuery());
 }
 
@@ -48,7 +52,7 @@ export function useUpdateAccount() {
     onMutate: async (params) => {
       await qc.cancelQueries({ queryKey: queryKeys.accounts() });
       const prev = qc.getQueryData<MailAccount[]>(queryKeys.accounts());
-      qc.setQueryData<MailAccount[]>(queryKeys.accounts(), (accounts) =>
+      const applied = qc.setQueryData<MailAccount[]>(queryKeys.accounts(), (accounts) =>
         (accounts ?? []).map((a) =>
           a.id === params.accountId
             ? {
@@ -70,10 +74,12 @@ export function useUpdateAccount() {
             : a,
         ),
       );
-      return { prev };
+      return { prev, applied };
     },
     onError: (_err, _vars, context) => {
-      if (context?.prev) qc.setQueryData(queryKeys.accounts(), context.prev);
+      if (context?.prev && qc.getQueryData(queryKeys.accounts()) === context.applied)
+        qc.setQueryData(queryKeys.accounts(), context.prev);
+      else void qc.invalidateQueries({ queryKey: queryKeys.accounts() });
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.accounts() });
@@ -139,13 +145,15 @@ export function useRemoveAccount() {
     onMutate: async (accountId) => {
       await qc.cancelQueries({ queryKey: queryKeys.accounts() });
       const prev = qc.getQueryData<MailAccount[]>(queryKeys.accounts());
-      qc.setQueryData<MailAccount[]>(queryKeys.accounts(), (accounts) =>
+      const applied = qc.setQueryData<MailAccount[]>(queryKeys.accounts(), (accounts) =>
         (accounts ?? []).filter((a) => a.id !== accountId),
       );
-      return { prev };
+      return { prev, applied };
     },
     onError: (_err, _vars, context) => {
-      if (context?.prev) qc.setQueryData(queryKeys.accounts(), context.prev);
+      if (context?.prev && qc.getQueryData(queryKeys.accounts()) === context.applied)
+        qc.setQueryData(queryKeys.accounts(), context.prev);
+      else void qc.invalidateQueries({ queryKey: queryKeys.accounts() });
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.accounts() });

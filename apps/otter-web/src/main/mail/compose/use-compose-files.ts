@@ -26,6 +26,11 @@ export function useComposeFiles(source?: Source) {
   const [added, setAdded] = useState<ComposeAttachment[]>([]);
   const [edited, setEdited] = useState(false);
   const [picking, setPicking] = useState<object | null>(null);
+  const download = useRef<{
+    key: object;
+    files: Promise<ComposeAttachment[]>;
+    retained: boolean;
+  } | null>(null);
   const pending = useRef<{ key: object } | null>(null);
   const stored = batch?.source === key ? batch : undefined;
   const needsFiles = source && (!source.message || source.message.attachments.length > 0);
@@ -38,13 +43,20 @@ export function useComposeFiles(source?: Source) {
     const controller = new AbortController();
     const { signal } = controller;
     const { id, attachments } = input.message;
-    const complete = (files: ComposeAttachment[] | null) => {
-      if (!signal.aborted) setBatch({ source: key, files });
+    const request = {
+      key,
+      files: loadMessageAttachments(input.accountId, id, attachments, signal),
+      retained: false,
     };
-    void loadMessageAttachments(input.accountId, id, attachments, signal).then(complete, () =>
-      complete(null),
-    );
-    return () => controller.abort();
+    download.current = request;
+    const complete = (files: ComposeAttachment[] | null) => {
+      if (download.current === request) setBatch({ source: key, files });
+    };
+    void request.files.then(complete, () => complete(null));
+    return () => {
+      download.current = null;
+      if (!request.retained) controller.abort();
+    };
   }, [key, original, stored]);
 
   useEffect(
@@ -86,6 +98,13 @@ export function useComposeFiles(source?: Source) {
   return {
     ...drop,
     files,
+    // Only the final save of an edited draft can outlive the editor.
+    finishDownload() {
+      const request = download.current;
+      if (!request || request.key !== key) return null;
+      request.retained = true;
+      return request.files.then((files) => [...files, ...added]);
+    },
     edited,
     disabled,
     failed: stored?.files === null || !!source?.retryMessage,

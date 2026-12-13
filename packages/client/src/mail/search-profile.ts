@@ -1,32 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useSyncExternalStore } from "react";
-import { followOtterAccount } from "../otter-account.ts";
+import { useMemo } from "react";
+import { mailboxPrincipal } from "@otter/contracts/mail";
+import { useMailIdentity, type MailIdentity } from "./identity.ts";
 import { accountsQuery } from "./accounts.ts";
 import type { MailAccount } from "./types.ts";
-
-type Identity = { userId: string | null; copy?: string };
-let identity: Identity | null = null;
-let stop: (() => void) | undefined;
-const listeners = new Set<() => void>();
-
-export const searchIdentity = {
-  read: () => identity,
-  subscribe(changed: () => void) {
-    listeners.add(changed);
-    stop ??= followOtterAccount(({ user, accountDataId: copy }) => {
-      const userId = user?.id ?? null;
-      if (identity?.userId === userId && identity.copy === copy) return;
-      identity = { userId, copy };
-      for (const listener of listeners) listener();
-    });
-    return () => {
-      if (!listeners.delete(changed) || listeners.size) return;
-      stop?.();
-      stop = undefined;
-      identity = null;
-    };
-  },
-};
 
 export function searchMailboxes(accounts: MailAccount[]) {
   return accounts
@@ -34,6 +11,7 @@ export function searchMailboxes(accounts: MailAccount[]) {
       id: account.id,
       email: account.email,
       provider: account.provider ?? "gmail",
+      principal: mailboxPrincipal(account),
       signedOut: !!account.signedOut,
       mail: account.services?.includes("mail") ?? true,
       aliases: account.aliasMailboxes?.map((alias) => alias.address).sort() ?? [],
@@ -42,7 +20,7 @@ export function searchMailboxes(accounts: MailAccount[]) {
 }
 
 export function searchProfile(
-  owner: Identity | null,
+  owner: MailIdentity | null,
   mailboxes: ReturnType<typeof searchMailboxes> | undefined,
 ) {
   if (!owner) return null;
@@ -54,7 +32,7 @@ export function searchProfile(
 }
 
 export function useMailSearchProfile() {
-  const owner = useSyncExternalStore(searchIdentity.subscribe, searchIdentity.read);
+  const owner = useMailIdentity();
   const { data: mailboxes } = useQuery({
     ...accountsQuery(),
     select: searchMailboxes,

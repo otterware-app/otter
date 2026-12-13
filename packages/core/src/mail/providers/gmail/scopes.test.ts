@@ -6,14 +6,10 @@ import {
 } from "../../../identity/google.ts";
 import { logger } from "../../../runtime/logger.ts";
 import { setPlatform, type Platform } from "../../../runtime/platform.ts";
-import {
-  describeError,
-  errorKind,
-  getSendAs,
-  getUnsubscribeHeaders,
-  GmailApiError,
-  listLabelNames,
-} from "./api.ts";
+import { describeError, errorKind, GmailApiError } from "./errors.ts";
+import { listLabelNames } from "./labels.ts";
+import { getUnsubscribeHeaders } from "./messages.ts";
+import { getSendAs } from "./settings.ts";
 import { gmailProvider } from "./index.ts";
 
 const insufficientScopes = {

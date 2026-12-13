@@ -14,6 +14,7 @@ vi.mock("../backend-protocol.ts", () => ({ appInfo: () => ({ stateDir: stateDir.
 
 import { MICROSOFT_AUTHORITY } from "@otter/contracts";
 import { GRAPH_ME_URL } from "@otter/core";
+import { setPlatform, type Platform } from "@otter/core/testing";
 
 import { microsoftAuth } from "./microsoft-oauth.ts";
 
@@ -23,6 +24,11 @@ const tokenScopes: string[] = [];
 
 beforeEach(async () => {
   process.env.OTTER_MICROSOFT_CLIENT_ID = "client";
+  setPlatform({
+    files: { read: async () => null },
+    broadcast: vi.fn(),
+    log: vi.fn(),
+  } as unknown as Platform);
   stateDir.path = await fs.mkdtemp(path.join(os.tmpdir(), "microsoft-oauth-"));
   tokenScopes.length = 0;
   requestMain.mockImplementation(async (kind: string, params: { url?: string; text?: string }) => {
@@ -62,4 +68,58 @@ it("asks Microsoft only for the services chosen, at sign-in and on every refresh
     expect(scope).not.toContain("Mail.");
   }
   expect(tokenScopes).toHaveLength(2);
+});
+
+it("keeps a rotated Microsoft grant in the installed sealed format", async () => {
+  const mailbox = {
+    provider: "outlook" as const,
+    email: "me@contoso.test",
+    refreshTokens: { desktop: "refresh" },
+  };
+  await microsoftAuth.addDemoAccount!(mailbox);
+  vi.stubGlobal("fetch", async () =>
+    Response.json({ access_token: "new", refresh_token: "rotated", expires_in: 3600 }),
+  );
+  expect(await microsoftAuth.getAccessToken(mailbox.email, { forceRefresh: true })).toBe("new");
+  const file = JSON.parse(
+    await fs.readFile(path.join(stateDir.path, "microsoft-tokens.json"), "utf8"),
+  );
+  expect(file.version).toBe(1);
+  expect(JSON.parse(file.accounts[mailbox.email])).toMatchObject({
+    accessToken: "new",
+    refreshToken: "rotated",
+  });
+});
+
+it("discards a Microsoft identity response from the previous host", async () => {
+  const request = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    if (String(input) === GRAPH_ME_URL) setPlatform({} as Platform);
+    return request(input, init);
+  });
+  await expect(
+    microsoftAuth.addDemoAccount!({
+      provider: "outlook",
+      email: "me@contoso.test",
+      refreshTokens: { desktop: "refresh" },
+    }),
+  ).rejects.toThrow("Otter account changed");
+  expect(microsoftAuth.isSignedIn("me@contoso.test")).toBe(false);
+  expect(await fs.readdir(stateDir.path)).toEqual([]);
+});
+
+it("retries a locked keychain without losing the installed Microsoft grant", async () => {
+  const file = path.join(stateDir.path, "microsoft-tokens.json");
+  const id = "me@contoso.test";
+  const saved = JSON.stringify({ version: 1, accounts: { [id]: "sealed" } });
+  await fs.writeFile(file, saved);
+  requestMain.mockRejectedValueOnce(new Error("locked"));
+  await microsoftAuth.load();
+  expect(microsoftAuth.isSignedIn(id)).toBe(false);
+  requestMain.mockResolvedValueOnce([
+    JSON.stringify({ accessToken: "cached", expiresAt: Date.now() + 3600_000 }),
+  ]);
+  expect(await microsoftAuth.getAccessToken(id)).toBe("cached");
+  expect(microsoftAuth.isSignedIn(id)).toBe(true);
+  expect(await fs.readFile(file, "utf-8")).toBe(saved);
 });

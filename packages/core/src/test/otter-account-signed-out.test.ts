@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const { log, secrets } = vi.hoisted(() => ({
   log: vi.fn(),
@@ -8,8 +9,15 @@ const { log, secrets } = vi.hoisted(() => ({
     delete: vi.fn(async (_name: string) => {}),
   },
 }));
+let database: DatabaseSync;
+beforeEach(() => {
+  database = new DatabaseSync(":memory:");
+});
+afterEach(() => database.close());
+
 vi.mock("../runtime/platform.ts", () => ({
   platform: () => ({
+    database: () => database,
     log,
     kind: "mobile",
     relayUrl: "https://relay.demo.invalid",
@@ -26,7 +34,7 @@ import {
   loadOtterAccount,
   OTTER_SIGNED_OUT_MESSAGE,
   signOutDevice,
-} from "./otter-account.ts";
+} from "../identity/otter-account.ts";
 
 // The demo mailbox's relay (apps/otter-web/src/web/demo/gmail.ts): every request is a 401.
 const relay = vi.fn(

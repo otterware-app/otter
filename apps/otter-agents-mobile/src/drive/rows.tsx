@@ -8,8 +8,6 @@ import {
   KINDS,
   documentAccess,
   kindOf,
-  previewQuery,
-  streamQuery,
   type Kind,
 } from "@otter/extension-otter-drive/shared/documents";
 import { Icon, type IconName } from "@otter/ui-native/components/icon";
@@ -24,13 +22,14 @@ import { Pressable, View } from "react-native";
 
 import { HeldRow } from "../frame/held-row.tsx";
 import { openedPage } from "./pages.ts";
+import { documentPreview, documentStream, previewTarget, thumbnailQuery } from "./document.ts";
+import { useDriveChange } from "./use-drive.ts";
 import {
   linkMenuItems,
   rowActions,
   useDocumentActions,
   useFolderActions,
   useFolderList,
-  useRun,
   type ActionGroups,
 } from "./actions.tsx";
 
@@ -145,35 +144,36 @@ export const FolderRow = memo(function FolderRow({ folder }: { folder: DriveFold
 });
 
 /**
- * A thumbnail's place on disk, by the document's version rather than its URL: Drive's thumbnail
- * links expire within minutes, so each list hands out new ones for the same picture.
- */
-const thumbnailKey = (a: DriveArtifact) =>
-  `otter-drive:thumb:${a.id}:${a.current?.number ?? a.updatedAt}`;
-
-/**
  * A document's picture: its thumbnail, else its kind's symbol. Drive serves thumbnails same-site
  * only: one that won't load comes through core instead, as the web's cards do.
  */
-function Thumbnail({ artifact: a, size }: { artifact: DriveArtifact; size: number }) {
-  const [direct, setDirect] = useState(true);
+function Thumbnail({
+  artifact: a,
+  owner,
+  size,
+}: {
+  artifact: DriveArtifact;
+  owner: string | null;
+  size: number;
+}) {
+  const [refused, setRefused] = useState<string | null>(null);
+  const direct = a.thumbnailUrl !== refused;
+  const query = thumbnailQuery(owner, a);
+  const cacheKey = JSON.stringify(query.queryKey);
   const fetched = useQuery({
-    queryKey: ["otter-drive", "thumbnail", a.id],
-    queryFn: () => driveApi.thumbnail(a.id, a.folderId || undefined),
-    enabled: a.thumbnailUrl !== null && !direct,
-    retry: false,
-    staleTime: 4 * 60_000,
+    ...query,
+    enabled: !!owner && !!a.thumbnailUrl && !direct,
   });
-  const src = !a.thumbnailUrl ? null : direct ? a.thumbnailUrl : (fetched.data ?? null);
+  const src = !owner || !a.thumbnailUrl ? null : direct ? a.thumbnailUrl : (fetched.data ?? null);
   if (!src) return <Icon name={KIND_ICONS[kindOf(a)]} size={size * 0.42} color="mutedForeground" />;
   return (
     <Image
-      source={{ uri: src, cacheKey: thumbnailKey(a) }}
-      recyclingKey={a.id}
+      source={{ uri: src, cacheKey }}
+      recyclingKey={cacheKey}
       contentFit="cover"
       contentPosition="top"
       transition={0}
-      onError={() => setDirect(false)}
+      onError={() => setRefused(a.thumbnailUrl)}
       style={{ width: size, height: size }}
     />
   );
@@ -182,14 +182,16 @@ function Thumbnail({ artifact: a, size }: { artifact: DriveArtifact; size: numbe
 export const DocumentRow = memo(function DocumentRow({
   artifact: a,
   folderId,
+  owner,
   now,
 }: {
   artifact: DriveArtifact;
   folderId: string | undefined;
+  owner: string | null;
   now: number;
 }) {
   const theme = useTheme();
-  const run = useRun();
+  const run = useDriveChange(a.id);
   const qc = useQueryClient();
   const groups = useDocumentActions(a, { folderId });
   const { canEdit } = documentAccess(a, useFolderList());
@@ -205,7 +207,7 @@ export const DocumentRow = memo(function DocumentRow({
   return (
     <Row
       href={documentHref(a.id, folderId)}
-      tile={<Thumbnail artifact={a} size={TILE} />}
+      tile={<Thumbnail artifact={a} size={TILE} owner={owner} />}
       title={a.title}
       trailing={
         <Text size="sm" color="faintForeground" tabular>
@@ -226,10 +228,12 @@ export const DocumentRow = memo(function DocumentRow({
       }
       groups={groups}
       warm={() => {
-        const version = a.current?.number ?? null;
-        if (kindOf(a) === "videos") void qc.prefetchQuery(streamQuery(a.id, folderId, version));
-        else if (!openedPage(qc, a.id, version))
-          void qc.prefetchQuery(previewQuery(a.id, folderId, version));
+        if (!owner) return;
+        const preview = previewTarget({ owner, id: a.id, folderId }, a, null);
+        if (!preview) return;
+        if (preview.video) void qc.prefetchQuery(documentStream(preview.target));
+        else if (!openedPage(qc, preview.target))
+          void qc.prefetchQuery(documentPreview(preview.target));
       }}
       swipe={
         canEdit

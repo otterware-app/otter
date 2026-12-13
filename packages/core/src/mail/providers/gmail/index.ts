@@ -1,13 +1,27 @@
-import { GMAIL_CAPABILITIES, GMAIL_SETTINGS_PERMISSION } from "@otter/contracts";
+import { GMAIL_CAPABILITIES } from "@otter/contracts";
 
 import { SIGNED_OUT_MESSAGE } from "../../../identity/google.ts";
 import { platform } from "../../../runtime/platform.ts";
 import type { MailProvider } from "../provider.ts";
-import * as api from "./api.ts";
 import * as calendar from "./calendar.ts";
+import { deleteDraft, findDraftIdByMessageId, getDraftVersion } from "./drafts.ts";
+import { describeError, errorKind } from "./errors.ts";
+import { createLabel, deleteLabel, listLabels, updateLabel } from "./labels.ts";
+import { listMessageIdsPage, searchMailPage } from "./listing.ts";
+import {
+  fetchAttachment,
+  fetchMetadataForIds,
+  fetchReplyHeaders,
+  getMessage,
+  getThread,
+  getUnsubscribeHeaders,
+} from "./messages.ts";
 import { inTier, isCoolingDown } from "./quota.ts";
-import { backfillGmail, forgetGmailSync, needsBackfill, syncGmail } from "./sync.ts";
+import { saveDraft, sendDraft, sendMessage, sendRawMessage } from "./send.ts";
+import { getSendAs, getSignature, setSignature } from "./settings.ts";
+import { backfillGmail, needsBackfill, syncGmail } from "./sync.ts";
 import { renewWatch } from "./watch.ts";
+import * as writes from "./writes.ts";
 
 export const gmailProvider: MailProvider = {
   kind: "gmail",
@@ -16,7 +30,6 @@ export const gmailProvider: MailProvider = {
   isSignedIn: (accountId) => platform().google.isSignedIn(accountId),
   signedOutMessage: SIGNED_OUT_MESSAGE,
   async removeAccount(accountId) {
-    forgetGmailSync(accountId);
     await platform().google.removeTokens(accountId);
   },
 
@@ -25,93 +38,45 @@ export const gmailProvider: MailProvider = {
   backfill: backfillGmail,
   background: inTier,
   isCoolingDown,
-  errorKind: api.errorKind,
-  describeError: api.describeError,
-
+  errorKind,
+  describeError,
   watchViaRelay: renewWatch,
 
-  listLabels: api.listLabels,
-  getSummaries: api.fetchMetadataForIds,
-  getMessage: api.getMessage,
-  getThread: api.getThread,
+  listLabels,
+  getSummaries: fetchMetadataForIds,
+  getMessage,
+  getThread,
   webLink: async (accountId, threadId) =>
     `https://mail.google.com/mail/u/${encodeURIComponent(accountId)}/#all/${threadId}`,
-  fetchAttachment: api.fetchAttachment,
-  getReplyHeaders: api.fetchReplyHeaders,
-  getUnsubscribeHeaders: api.getUnsubscribeHeaders,
-  listIds: api.listMessageIdsPage,
-  search: api.searchMailPage,
+  fetchAttachment,
+  getReplyHeaders: fetchReplyHeaders,
+  getUnsubscribeHeaders,
+  listIds: listMessageIdsPage,
+  search: searchMailPage,
 
-  async modifyMessage(accountId, messageId, change) {
-    await api.modifyMessage(accountId, messageId, change);
-  },
-  async modifyThread(accountId, threadId, change) {
-    await api.modifyThread(accountId, threadId, change);
-  },
-  async trashMessage(accountId, messageId) {
-    await api.trashMessage(accountId, messageId);
-  },
-  async trashThread(accountId, threadId) {
-    await api.trashThread(accountId, threadId);
-  },
-  untrashMessage: api.untrashMessage,
-  untrashThread: api.untrashThread,
-  markRead: api.batchMarkRead,
-  deleteForever: api.batchDeleteMessages,
-  async emptyFolder(accountId, labelId) {
-    // Only what Gmail lists: cached mail may have been restored elsewhere since.
-    const ids = new Set<string>();
-    let pageToken: string | undefined;
-    do {
-      const page = await api.listMessageIdsPage(accountId, { labelIds: [labelId], pageToken });
-      for (const id of page.ids) ids.add(id);
-      pageToken = page.nextPageToken;
-    } while (pageToken);
-    const messageIds = [...ids];
-    if (messageIds.length > 0) await api.batchDeleteMessages(accountId, messageIds);
-    return messageIds;
-  },
+  modifyMessage: writes.modifyMessage,
+  modifyThread: writes.modifyThread,
+  trashMessage: writes.trashMessage,
+  trashThread: writes.trashThread,
+  untrashMessage: writes.untrashMessage,
+  untrashThread: writes.untrashThread,
+  markRead: writes.batchMarkRead,
+  deleteForever: writes.batchDeleteMessages,
+  emptyFolder: writes.emptyFolder,
 
-  createLabel: api.createLabel,
-  async updateLabel(accountId, params) {
-    await api.updateLabel(accountId, params);
-  },
-  async deleteLabel(accountId, labelId) {
-    await api.deleteLabel(accountId, labelId);
-  },
+  createLabel,
+  updateLabel,
+  deleteLabel,
 
-  send: api.sendMessage,
-  sendDraft: api.sendDraft,
-  async sendRaw(accountId, raw, threadId) {
-    await api.sendRawMessage(accountId, raw, threadId);
-  },
+  send: sendMessage,
+  sendDraft,
+  sendRaw: sendRawMessage,
+  saveDraft,
+  deleteDraft,
+  getDraftVersion,
+  findDraftId: findDraftIdByMessageId,
 
-  saveDraft: api.saveDraft,
-  deleteDraft: api.deleteDraft,
-  getDraftVersion: api.getDraftVersion,
-  findDraftId: api.findDraftIdByMessageId,
-
-  sendAs: api.getSendAs,
-
-  signatures: {
-    get: api.getSignature,
-    async set(accountId, email, html) {
-      try {
-        return await api.setSignature(accountId, email, html);
-      } catch (err) {
-        // Only a sign-in without the settings scope; not rate limits or other refusals.
-        if (
-          err instanceof api.GmailApiError &&
-          err.status === 403 &&
-          !err.rateLimited &&
-          /insufficient|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(err.body)
-        ) {
-          throw new Error(GMAIL_SETTINGS_PERMISSION, { cause: err });
-        }
-        throw err;
-      }
-    },
-  },
-
+  sendAs: getSendAs,
+  signatures: { get: getSignature, set: setSignature },
   calendar,
 };

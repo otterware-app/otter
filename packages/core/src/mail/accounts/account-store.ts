@@ -1,36 +1,36 @@
-import { backendCache } from "../../runtime/cache.ts";
-/**
- * account-store.ts
- *
- * Persists non-sensitive MailAccount metadata to accounts.json. Tokens are
- * never stored here; the platform's Google sign-in keeps them.
- */
-
 import {
   ACCOUNT_SERVICES,
   parseServices,
   type AliasMailbox,
+  type ImapSettings,
   type MailProviderKind,
   type ResourceKind,
 } from "@otter/contracts";
 import type { AliasPictures } from "@otter/contracts/relay";
 
 import * as Effect from "effect/Effect";
+import { captureBackend, backendCache } from "../../runtime/cache.ts";
+import { AccountChanged, captureAccount } from "../../runtime/account-copy.ts";
+import { getOtterUser } from "../../identity/otter-account.ts";
+import { attempt } from "../../runtime/effects.ts";
+import { serialBy } from "../../runtime/serial.ts";
+import { runCommit } from "../../runtime/writes.ts";
+import { mailboxSession, closeMailbox } from "../session.ts";
 import { localState } from "../../runtime/local-state.ts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
 /** Each account's provider (and IMAP server) as last read or written, for lookups by id that can't wait. */
 const providerKinds = backendCache(() => new Map<string, MailProviderKind>());
-const imapHosts = backendCache(() => new Map<string, string>());
+const imapSettings = backendCache(() => new Map<string, ImapSettings>());
 const grantedServices = backendCache(() => new Map<string, ResourceKind[]>());
 
 function rememberProviders(accounts: MailAccount[]) {
   providerKinds().clear();
-  imapHosts().clear();
+  imapSettings().clear();
   grantedServices().clear();
   for (const account of accounts) {
     providerKinds().set(account.id, account.provider ?? "gmail");
-    if (account.imap) imapHosts().set(account.id, account.imap.imap.host);
+    if (account.imap) imapSettings().set(account.id, account.imap);
     if (account.services) grantedServices().set(account.id, account.services);
     else grantedServices().delete(account.id);
   }
@@ -55,8 +55,12 @@ export function isAccountId(id: string): boolean {
   return providerKinds().has(id);
 }
 
+export function imapSettingsOf(accountId: string) {
+  return imapSettings().get(accountId);
+}
+
 export function imapHostOf(accountId: string): string | null {
-  return imapHosts().get(accountId) ?? null;
+  return imapSettingsOf(accountId)?.imap.host ?? null;
 }
 
 /**
@@ -78,8 +82,77 @@ const accountsFile = localState<MailAccount[]>(
   rememberProviders,
 );
 
-function change<T>(edit: (accounts: MailAccount[]) => T): Promise<T> {
-  return Effect.runPromise(
+export function captureMailbox(accountId?: string) {
+  const host = captureBackend();
+  const copy = captureAccount();
+  const user = getOtterUser();
+  const mailbox = accountId ? mailboxSession(accountId) : undefined;
+  const sameOwner = () => host() && copy() && getOtterUser() === user;
+  return {
+    current: () => sameOwner() && (!mailbox || mailbox.current()),
+    assertActive() {
+      if (!sameOwner()) throw new AccountChanged();
+      mailbox?.assertActive();
+    },
+  };
+}
+
+// A provider can return an address other than the hint, or the picker might have had no hint.
+export function captureAuthorization(hint?: string) {
+  const owner = captureMailbox(hint?.toLowerCase());
+  const mailboxes = new Map([...providerKinds().keys()].map((id) => [id, mailboxSession(id)]));
+  return (id?: string) => {
+    owner.assertActive();
+    if (!id) return;
+    const session = mailboxes.get(id) ?? mailboxSession(id);
+    session.assertActive();
+    mailboxes.set(id, session);
+  };
+}
+
+const credentials = backendCache(() => serialBy<string>());
+const changing = backendCache(() => new Set<string>());
+
+export function isReconfiguringMailbox(id: string) {
+  return changing().has(id);
+}
+
+export function assertMailboxActive(id: string) {
+  if (isReconfiguringMailbox(id)) throw new Error("This mailbox is being reconfigured. Try again.");
+}
+
+export async function reconfigureMailbox<T>(id: string, work: () => Promise<T>) {
+  const active = changing();
+  assertMailboxActive(id);
+  active.add(id);
+  try {
+    return await work();
+  } finally {
+    active.delete(id);
+  }
+}
+
+// Keep device commits and removal in order. Never hold the slot while waiting for consent.
+export function commitAuthorization<T>(
+  accountId: string,
+  assertActive: () => void,
+  work: () => Promise<T>,
+) {
+  return runCommit(
+    credentials()(
+      accountId,
+      attempt(async () => {
+        assertActive();
+        const result = await work();
+        assertActive();
+        return result;
+      }),
+    ),
+  );
+}
+
+function change<T>(edit: (accounts: MailAccount[]) => T, assertActive: () => void): Promise<T> {
+  return runCommit(
     accountsFile.modify((current) => {
       const accounts = [...current];
       const changed = edit(accounts);
@@ -89,13 +162,32 @@ function change<T>(edit: (accounts: MailAccount[]) => T): Promise<T> {
           ? current
           : accounts,
       ];
-    }),
+    }, assertActive),
   );
 }
 
 export const listAccounts = () => Effect.runPromise(accountsFile.read);
 
-export async function addAccount(account: MailAccount): Promise<void> {
+export type OAuthProfile = Pick<MailAccount, "email" | "name" | "picture">;
+
+export async function saveGoogleProfile(profile: OAuthProfile, assertActive: () => void) {
+  return change((accounts) => {
+    const index = accounts.findIndex((account) => account.id === profile.email);
+    const existing = accounts[index];
+    if (existing?.provider && existing.provider !== "gmail") {
+      throw new Error(`${profile.email} is already added.`);
+    }
+    const account = { ...existing, ...profile, id: profile.email };
+    if (index >= 0) accounts[index] = account;
+    else accounts.push(account);
+    return account;
+  }, assertActive);
+}
+
+export async function addAccount(
+  account: MailAccount,
+  assertActive = captureMailbox(account.id).assertActive,
+): Promise<void> {
   await change((accounts) => {
     const exists = accounts.findIndex((a) => a.id === account.id);
     if (exists >= 0) {
@@ -103,20 +195,26 @@ export async function addAccount(account: MailAccount): Promise<void> {
     } else {
       accounts.push(account);
     }
-  });
+  }, assertActive);
 }
 
-export async function removeAccount(accountId: string): Promise<void> {
+export async function removeAccount(
+  accountId: string,
+  assertActive = captureMailbox(accountId).assertActive,
+): Promise<void> {
   await change((accounts) => {
     const index = accounts.findIndex((a) => a.id === accountId);
     if (index >= 0) accounts.splice(index, 1);
-  });
+  }, assertActive);
+  assertActive();
+  await closeMailbox(accountId);
 }
 
 /** Rewrites the account as `edit` makes it, in its turn; whether that changed it. */
 export async function editAccount(
   accountId: string,
   edit: (account: MailAccount) => MailAccount,
+  assertActive = captureMailbox(accountId).assertActive,
 ): Promise<boolean> {
   return change((accounts) => {
     const index = accounts.findIndex((a) => a.id === accountId);
@@ -125,7 +223,7 @@ export async function editAccount(
     if (JSON.stringify(next) === JSON.stringify(accounts[index])) return false;
     accounts[index] = next;
     return true;
-  });
+  }, assertActive);
 }
 
 export async function getAccount(accountId: string): Promise<MailAccount | null> {
@@ -155,37 +253,53 @@ export async function servicesToAsk(
  * Records what the account's new sign-in was granted: what its consent said (`granted`), else
  * what it asked for. Every service is stored as none chosen.
  */
+export function grantedAccount(
+  account: MailAccount,
+  asked?: ResourceKind[],
+  granted?: ResourceKind[],
+) {
+  const services = granted ?? asked;
+  const all = !services || ACCOUNT_SERVICES.every((s) => services.includes(s));
+
+  const next = { ...account, services };
+  if (all) delete next.services;
+  return next;
+}
+
 export async function setGrantedServices(
   accountId: string,
   asked: ResourceKind[] | undefined,
   granted?: ResourceKind[],
+  assertActive = captureMailbox(accountId).assertActive,
 ): Promise<MailAccount> {
-  const services = granted ?? asked;
-  const all = !services || ACCOUNT_SERVICES.every((s) => services.includes(s));
   return change((accounts) => {
     const index = accounts.findIndex((a) => a.id === accountId);
     if (index < 0) throw new Error(`Account not found: ${accountId}`);
-    const account: MailAccount = { ...accounts[index], services };
-    if (all) delete account.services;
+    const account = grantedAccount(accounts[index], asked, granted);
     accounts[index] = account;
     return account;
-  });
+  }, assertActive);
 }
+
+type AccountPatch = {
+  name?: string;
+  picture?: string;
+  displayName?: string;
+  color?: string;
+  customPicture?: string;
+  signature?: string;
+  signatureInGmail?: boolean;
+  sendAs?: string[];
+  aliasMailboxes?: AliasMailbox[];
+  aliasPictures?: AliasPictures;
+};
 
 export async function updateAccount(
   accountId: string,
-  patch: {
-    name?: string;
-    picture?: string;
-    displayName?: string;
-    color?: string;
-    customPicture?: string;
-    signature?: string;
-    signatureInGmail?: boolean;
-    sendAs?: string[];
-    aliasMailboxes?: AliasMailbox[];
-    aliasPictures?: AliasPictures;
-  },
+  changes:
+    | AccountPatch
+    | ((current: MailAccount, accounts: readonly MailAccount[]) => AccountPatch),
+  assertActive = captureMailbox(accountId).assertActive,
 ): Promise<MailAccount> {
   return change((accounts) => {
     const index = accounts.findIndex((a) => a.id === accountId);
@@ -193,6 +307,7 @@ export async function updateAccount(
       throw new Error(`Account not found: ${accountId}`);
     }
     const current = accounts[index];
+    const patch = typeof changes === "function" ? changes(current, accounts) : changes;
     const updated: MailAccount = {
       ...current,
       name: patch.name || current.name,
@@ -222,5 +337,5 @@ export async function updateAccount(
     };
     accounts[index] = updated;
     return updated;
-  });
+  }, assertActive);
 }

@@ -1,6 +1,7 @@
 import { logger } from "../runtime/logger.ts";
-import { getAccount } from "./accounts/account-store.ts";
+import { assertMailboxActive, getAccount } from "./accounts/account-store.ts";
 import { providerFor } from "./providers/index.ts";
+import { mailboxSession, mailboxState, type MailboxSession } from "./session.ts";
 import * as store from "./storage/mail-store.ts";
 import { buildMime, formatAddress } from "./outgoing.ts";
 
@@ -11,7 +12,8 @@ export type UnsubscribeInfo = {
 
 type Parsed = { https?: string; mailto?: string; oneClick: boolean };
 
-const cache = new Map<string, Parsed | null>();
+const MAX_CACHED_HEADERS = 1_000;
+const headers = mailboxState(() => new Map<string, Parsed | null>());
 
 function parse(header: string, oneClick: boolean): Parsed | null {
   const links = [...header.matchAll(/<([^>]+)>/g)].map((m) => m[1].trim());
@@ -20,15 +22,19 @@ function parse(header: string, oneClick: boolean): Parsed | null {
   return https || mailto ? { https, mailto, oneClick: oneClick && Boolean(https) } : null;
 }
 
-async function lookup(accountId: string, messageId: string): Promise<Parsed | null> {
-  const key = `${accountId}:${messageId}`;
-  if (cache.has(key)) return cache.get(key)!;
+async function lookup(owner: MailboxSession, messageId: string): Promise<Parsed | null> {
+  const { accountId } = owner;
+  assertMailboxActive(accountId);
+  const cache = headers(owner);
+  if (cache.has(messageId)) return cache.get(messageId)!;
   const { listUnsubscribe, oneClick } = await providerFor(accountId).getUnsubscribeHeaders(
     accountId,
     messageId,
   );
+  owner.assertActive();
   const parsed = listUnsubscribe ? parse(listUnsubscribe, oneClick) : null;
-  cache.set(key, parsed);
+  cache.set(messageId, parsed);
+  if (cache.size > MAX_CACHED_HEADERS) cache.delete(cache.keys().next().value!);
   return parsed;
 }
 
@@ -43,7 +49,9 @@ export async function getUnsubscribe(
   accountId: string,
   messageId: string,
 ): Promise<UnsubscribeInfo | null> {
-  const parsed = await lookup(accountId, messageId);
+  const owner = mailboxSession(accountId);
+  const parsed = await lookup(owner, messageId);
+  owner.assertActive();
   return parsed ? describe(parsed) : null;
 }
 
@@ -63,10 +71,12 @@ export function unsubscribeEmail(
   return { to, subject, body, raw };
 }
 
-async function sendUnsubscribeEmail(accountId: string, mailto: string): Promise<void> {
+async function sendUnsubscribeEmail(owner: MailboxSession, mailto: string): Promise<void> {
+  const { accountId } = owner;
   const account = await getAccount(accountId);
-  const me = account?.email ?? accountId;
-  const { raw } = unsubscribeEmail(mailto, formatAddress(account?.name ?? "", me));
+  owner.assertActive();
+  if (!account) throw new Error("This mailbox no longer exists.");
+  const { raw } = unsubscribeEmail(mailto, formatAddress(account.name ?? "", account.email));
   await providerFor(accountId).sendRaw(accountId, raw);
 }
 
@@ -74,7 +84,9 @@ export async function unsubscribe(
   accountId: string,
   messageId: string,
 ): Promise<{ done: true } | { openUrl: string }> {
-  const parsed = await lookup(accountId, messageId);
+  const owner = mailboxSession(accountId);
+  const parsed = await lookup(owner, messageId);
+  owner.assertActive();
   if (!parsed) throw new Error("This message has no unsubscribe link.");
   if (parsed.oneClick && parsed.https) {
     const response = await fetch(parsed.https, {
@@ -83,7 +95,8 @@ export async function unsubscribe(
       body: "List-Unsubscribe=One-Click",
       signal: AbortSignal.timeout(15_000),
     });
-    if (response.ok || response.status === 202 || response.status === 204) {
+    owner.assertActive();
+    if (response.ok) {
       logger.info("unsubscribe", "one-click", { host: new URL(parsed.https).hostname });
       remember(accountId, messageId);
       return { done: true };
@@ -91,7 +104,8 @@ export async function unsubscribe(
     logger.info("unsubscribe", "one-click refused", { status: response.status });
   }
   if (parsed.mailto) {
-    await sendUnsubscribeEmail(accountId, parsed.mailto);
+    await sendUnsubscribeEmail(owner, parsed.mailto);
+    owner.assertActive();
     logger.info("unsubscribe", "mailto");
     remember(accountId, messageId);
     return { done: true };

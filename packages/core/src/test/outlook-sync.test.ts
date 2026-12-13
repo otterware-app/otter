@@ -995,16 +995,23 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     it("finds Recoverable Items for a mailbox read before, and drops what it cached from there", async () => {
       recoverableKnown = false;
       deliver("draft", "drafts");
-      const { status, sync, labelsOf, mailStore } = await boot();
+      const { status, sync, labelsOf, mailStore, provider } = await boot();
       await until(() => status().fullSyncDone && !status().syncing, "the first sync");
 
       move("draft", "recoverableitemspurges");
       await sync();
       expect(labelsOf("draft")).toEqual(["folder:recoverableitemspurges", "UNREAD"]);
 
+      // A second folder read starts a one-hour cooldown for unnamed Recoverable Items.
+      // Trigger it explicitly so background reads cannot change which retry we exercise.
+      await provider.listLabels(account.id);
       recoverableKnown = true;
       const now = Date.now();
-      vi.spyOn(Date, "now").mockImplementation(() => now + 5 * 60_000);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now + 5 * 60_000);
+      await sync();
+      expect(labelsOf("draft")).toContain("folder:recoverableitemspurges");
+
+      clock.mockReturnValue(now + 60 * 60_000);
       await sync();
       expect(labelsOf("draft")).toBeUndefined();
       expect(mailStore.getLabels(account.id).map((l) => l.id)).not.toContain(

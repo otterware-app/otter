@@ -15,6 +15,8 @@ const queries = extensionQueries({
   refresh: (client) => refresh(client),
 });
 
+export const captureDriveSession = queries.capture;
+
 /** Drive is the Otter account's: signing out of it, or into another, starts Drive over. */
 export function useDriveStatus() {
   queries.useEvents();

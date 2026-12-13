@@ -98,7 +98,7 @@ export function ChatWorkspace({
       panelRef,
       onPanelOpen,
     });
-  const message = useChatTabMessage(shown?.ref);
+  const message = useChatTabMessage(shown?.ref, chatId);
   const mail = shown?.ref.kind === "thread" || shown?.ref.kind === "draft" ? shown.ref : null;
   const context = useMailChatContext({
     accountId: mail && message.data ? mail.accountId : null,

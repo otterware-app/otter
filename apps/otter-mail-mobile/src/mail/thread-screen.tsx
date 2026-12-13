@@ -1,5 +1,6 @@
 import { getAccountColor, getAccountDisplayName } from "@otter/client/mail/account-style";
 import { count, track } from "@otter/client/usage";
+import { mailboxPrincipal } from "@otter/contracts/mail";
 import { Button } from "@otter/ui-native/components/button";
 import { Text } from "@otter/ui-native/components/text";
 import { alpha, useTheme } from "@otter/ui-native/theme";
@@ -50,7 +51,7 @@ function Reader({ target }: { target: ThreadTarget }) {
       />
       {mailbox && threadData && !target.error ? (
         <ConversationView
-          key={target.tap}
+          key={JSON.stringify([target.tap, mailboxPrincipal(mailbox.account)])}
           mailbox={mailbox}
           label={target.label}
           thread={threadData}

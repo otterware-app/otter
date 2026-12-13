@@ -11,7 +11,7 @@ import { getAccount } from "../../accounts/account-store.ts";
 import * as store from "../../storage/mail-store.ts";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import type { SyncContext } from "../provider.ts";
-import { mapMessageSummary } from "./api.ts";
+import { mapMessageSummary } from "./decode.ts";
 
 const ROWS_PER_FETCH = 1000;
 const HEADERS = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "References"];
@@ -33,17 +33,22 @@ const FOLDERS: [SpecialUse, string | null][] = [
 
 export async function fillOverImap(accountId: string, ctx: SyncContext): Promise<void> {
   const account = await getAccount(accountId);
+  ctx.assertActive();
+  const accessToken = await platform().google.getAccessToken(accountId);
+  ctx.assertActive();
   const client = await connectImap({
     host: "imap.gmail.com",
     port: 993,
     security: "tls",
     auth: {
       user: account?.email ?? accountId,
-      accessToken: await platform().google.getAccessToken(accountId),
+      accessToken,
     },
   });
   try {
+    ctx.assertActive();
     const folders = await client.list();
+    ctx.assertActive();
     const userLabels = new Map(
       store
         .getLabels(accountId)
@@ -60,6 +65,7 @@ export async function fillOverImap(accountId: string, ctx: SyncContext): Promise
         continue;
       }
       await client.select(folder.path, { readOnly: true });
+      ctx.assertActive();
       const uids = (await client.search("ALL")).sort((a, b) => b - a);
       total += uids.length;
       ctx.update({ total });

@@ -76,7 +76,14 @@ export type GetThreadOptions = {
   messageId?: string;
 };
 
-export type SendMessageParams = {
+type ComposerOwner = {
+  /** Local copy that initiated the write. Null for standalone mail, absent on older clients. */
+  owner?: string | null;
+  /** An IMAP mailbox can change its login while retaining its account ID. */
+  principal?: string;
+};
+
+export type SendMessageParams = ComposerOwner & {
   scheduledAt?: number;
   accountId: string;
   /** One of the mailbox's addresses (its own or `sendAs`); absent: its own. */
@@ -90,13 +97,18 @@ export type SendMessageParams = {
   threadId?: string;
   replyToMessageId?: string;
   attachments?: ComposeAttachment[];
-  /** The composer's autosave session and draft: that draft is what's sent. */
+  /** The reviewed autosave. Outlook stages a private copy for submission. */
   sessionKey?: string;
   draftId?: string;
   expectRevision?: string;
 };
 
-export type SaveDraftParams = {
+export type DeleteDraftParams = ComposerOwner & {
+  accountId: string;
+  expectRevision?: string;
+} & ({ draftId: string; sessionKey?: string } | { sessionKey: string; draftId?: string });
+
+export type SaveDraftParams = ComposerOwner & {
   accountId: string;
   draftId?: string;
   /** Stable per composer: the backend serializes its saves and remembers its
@@ -256,11 +268,7 @@ export interface MailOperations {
     draftId: string;
     messageId: string;
   }): MessageDetail;
-  deleteDraft(
-    params:
-      | { accountId: string; draftId: string; sessionKey?: string }
-      | { accountId: string; sessionKey: string; draftId?: string },
-  ): { ok: boolean };
+  deleteDraft(params: DeleteDraftParams): { ok: boolean };
   getDraftForMessage(params: { accountId: string; messageId: string; threadId?: string }): {
     draftId: string | null;
     gone?: true;

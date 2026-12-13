@@ -1,4 +1,5 @@
-import { beforeEach, expect, it, vi } from "vite-plus/test";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { setPlatform, type Platform } from "../runtime/platform.ts";
 import {
   getOtterUser,
@@ -9,6 +10,7 @@ import {
 } from "../identity/otter-account.ts";
 
 const user = { id: "phone-user", email: "phone@example.test", name: null, picture: null };
+let database: DatabaseSync;
 const saved = new Map<string, string>();
 
 // The relay as the phone sees it: sessions, the APNs registration each holds, and whether it answers.
@@ -45,7 +47,10 @@ async function signInWithPush(): Promise<void> {
   calls.length = 0;
 }
 
+afterEach(() => database.close());
+
 beforeEach(async () => {
+  database = new DatabaseSync(":memory:");
   saved.clear();
   relay.online = true;
   relay.sessions.clear();
@@ -53,6 +58,7 @@ beforeEach(async () => {
   calls.length = 0;
   vi.stubGlobal("fetch", vi.fn(fakeRelay));
   setPlatform({
+    database: () => database,
     kind: "mobile",
     relayUrl: "https://relay.phone.test",
     relaySession: "bearer",

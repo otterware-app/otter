@@ -16,9 +16,8 @@ import type {
 } from "@otter/core";
 import { SENTRY_DSN, type LogLevel } from "@otter/shared/error-reports";
 
-import { webGoogleAuth } from "./google";
+import { webGoogleAuth, webMicrosoftAuth } from "./mail-oauth";
 import { connectMailSocket } from "./mail-socket";
-import { webMicrosoftAuth } from "./microsoft";
 import { webSecrets } from "./secrets";
 import { RELAY_URL } from "./relay";
 import type { PageEffect, PageRequests } from "./protocol";

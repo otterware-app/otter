@@ -83,7 +83,7 @@ Release builds report to Sentry (`otter-mail-ios`, `SENTRY_DSN.mail` in
 `packages/shared/src/error-reports.ts`) as the desktop and web apps do (docs/error-reports.md):
 crashes, what core logs as an error, traces and what was touched (never a screenshot or the view
 hierarchy: they show mail), from the Otter account (or the install's report id), while Settings →
-Support → **Send error reports** is on; the Swift install's choice carries over. `src/error-reports.ts`
+Support → **Send error reports** is on; the Swift install's choice carries over. `packages/mobile/src/error-reports.ts`
 starts it before core; `EXPO_PUBLIC_OTTER_ERROR_REPORTS=1` makes a development build report
 too. `metro.config.cjs` gives the bundle the SDK's `@sentry/core` for `@otter/shared` as well, so
 core's reports reach its client. The release uploads the source maps and dSYMs and makes the

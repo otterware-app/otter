@@ -12,7 +12,7 @@ import { addressesOf, chosenAddress } from "@otter/client/mail/send-from";
 import { IconButton } from "@otter/ui/components/button";
 import { XIcon } from "lucide-react";
 import { FromPicker } from "./from-picker";
-import { useCloseOnEscape, useComposer } from "./use-composer";
+import { useComposer } from "./use-composer";
 import { ComposerField, ComposerCard, ComposeDocument } from "./composer-layout";
 import { RichTextArea } from "../../editor/rich-text";
 import { textToHtml } from "../../editor/text-to-html";
@@ -34,7 +34,7 @@ export function NewMessageView({
   const form = useComposeFields({ ...prefill, from: defaultAddress });
   const {
     editorRef,
-    setText,
+    setBody,
     pickedAddress,
     toRef,
     recipients: { to, cc, bcc },
@@ -61,24 +61,36 @@ export function NewMessageView({
     onClose,
   });
   const { draft } = composer;
-  useCloseOnEscape(onClose);
+  const changed = !fromAccount || draft.identity.mailboxChanged;
   useEffect(() => {
     toRef.current?.focus();
   }, [toRef]);
 
   return (
-    <div className="relative flex h-full min-w-0 flex-col" {...attachments.dropProps}>
-      <ComposeDropOverlay visible={attachments.isDragging} />
+    <div
+      className="relative flex h-full min-w-0 flex-col"
+      {...(changed ? {} : attachments.dropProps)}
+    >
+      <ComposeDropOverlay visible={!changed && attachments.isDragging} />
       <div className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4">
         <div className="min-w-0 flex-1 truncate text-sm text-muted-foreground">New message</div>
-        <HintTooltip label="Close (keeps the draft)" hint="Esc" side="bottom">
+        <HintTooltip label={changed ? "Close" : "Close (keeps the draft)"} hint="Esc" side="bottom">
           <IconButton label="Close" onClick={onClose}>
             <XIcon className="size-4" />
           </IconButton>
         </HintTooltip>
       </div>
 
-      <ComposerCard onSend={() => void composer.send()} variant="plain" className="min-h-0 flex-1">
+      {changed && (
+        <p role="status" className="p-4 text-sm text-muted-foreground">
+          The mailbox changed. Reconnect the original mailbox to continue editing.
+        </p>
+      )}
+      <ComposerCard
+        onSend={() => void composer.send()}
+        variant="plain"
+        className={changed ? "hidden" : "min-h-0 flex-1"}
+      >
         <ComposeDocument
           fields={
             <>
@@ -110,7 +122,7 @@ export function NewMessageView({
               ref={editorRef}
               placeholder="Write your message…"
               ariaLabel="Message"
-              onTextChange={setText}
+              onBodyChange={setBody}
               minHeightClass="min-h-[40vh]"
               maxHeightClass="max-h-none"
               initialHTML={prefill?.body ? textToHtml(prefill.body) : undefined}

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useHandlers } from "@otter/client/use-latest";
 
-export function useSidebarPeek() {
+export function useSidebarPeek(enabled: boolean) {
   const [open, setOpen] = useState(false);
   const timer = useRef(0);
   const hover = (inside: boolean) => {
     window.clearTimeout(timer.current);
+    if (!enabled) return;
     if (inside) {
       timer.current = window.setTimeout(() => setOpen(true), open ? 0 : 120);
       return;
@@ -18,23 +20,25 @@ export function useSidebarPeek() {
     };
     timer.current = window.setTimeout(close, 200);
   };
-  const close = () => {
-    window.clearTimeout(timer.current);
-    setOpen(false);
-  };
-  useEffect(() => {
-    const done = () => {
+  const { close } = useHandlers({
+    close() {
       window.clearTimeout(timer.current);
       setOpen(false);
-    };
-    window.addEventListener("drop", done);
-    window.addEventListener("dragend", done);
+    },
+  });
+  useEffect(() => {
+    if (!enabled) {
+      close();
+      return;
+    }
+    window.addEventListener("drop", close);
+    window.addEventListener("dragend", close);
     return () => {
       window.clearTimeout(timer.current);
-      window.removeEventListener("drop", done);
-      window.removeEventListener("dragend", done);
+      window.removeEventListener("drop", close);
+      window.removeEventListener("dragend", close);
     };
-  }, []);
+  }, [close, enabled]);
   return { open, hover, close };
 }
 
@@ -61,5 +65,27 @@ export function SidebarPeekCard({
         {children}
       </div>
     </div>
+  );
+}
+
+export type SidebarPeek = ReturnType<typeof useSidebarPeek>;
+
+export function SidebarPeekEdge({
+  onHover,
+  rail = false,
+}: {
+  onHover: SidebarPeek["hover"];
+  rail?: boolean;
+}) {
+  return (
+    <div
+      aria-hidden
+      onMouseEnter={() => onHover(true)}
+      onMouseLeave={() => onHover(false)}
+      onDragEnter={() => onHover(true)}
+      className={
+        rail ? "no-drag absolute inset-y-0 left-0 z-30 w-1" : "absolute inset-y-0 -left-1 z-30 w-3"
+      }
+    />
   );
 }

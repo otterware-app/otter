@@ -5,7 +5,8 @@ import {
 } from "@otter/client/mail/compose-attachments";
 import { addressesOf, chosenAddress } from "@otter/client/mail/send-from";
 import type { ComposeAttachment, MailAccount, MessageDetail } from "@otter/client/mail/types";
-import { draftStatus, useDraftAutosave } from "@otter/client/mail/use-draft-autosave";
+import { draftStatus } from "@otter/client/mail/drafts";
+import { useDraftAutosave } from "@otter/client/mail/use-draft-autosave";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -56,7 +57,7 @@ export function useComposeDraft(initial: ComposeDraft, mailboxes: Mailbox[]) {
   const previous = restored?.anchor;
   const legacyMessageId = previous?.draftId ? null : previous?.messageId;
   const legacyDraft = useQuery({
-    queryKey: ["mobile:legacy-draft", original.id, legacyMessageId],
+    queryKey: ["gmail:legacyDraft", original.id, legacyMessageId],
     enabled: Boolean(legacyMessageId && !original.signedOut),
     queryFn: () => mailApi.getDraftForMessage(original.id, legacyMessageId!, previous?.threadId),
   });
@@ -129,6 +130,7 @@ export function useComposeDraft(initial: ComposeDraft, mailboxes: Mailbox[]) {
     dirty,
     draft,
     canSend: Boolean(
+      draft.identity.ready &&
       fromAccount &&
       !from.unavailable &&
       !fromAccount.signedOut &&

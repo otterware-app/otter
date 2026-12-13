@@ -1,5 +1,6 @@
 import { agentMarkImage } from "@otter/ui-native/components/agent-mark";
 import { Button } from "@otter/ui-native/components/button";
+import { EmptyState } from "@otter/ui-native/components/empty-state";
 import { Text } from "@otter/ui-native/components/text";
 import { typeStyle, useTheme } from "@otter/ui-native/theme";
 import { Stack } from "expo-router";
@@ -43,6 +44,16 @@ export function Composer({
     bodyInput.current?.setSelection(0, 0);
     bodyInput.current?.focus();
   }, [focusBody]);
+
+  if (draft.identity.mailboxChanged)
+    return (
+      <EmptyState
+        icon="square.and.pencil"
+        title="The mailbox changed"
+        description={error ?? "Reconnect the original mailbox to continue editing."}
+        actions={<Button title="Keep on This iPhone" disabled={busy} onPress={() => run("keep")} />}
+      />
+    );
 
   const inputStyle = [typeStyle(theme, "lg"), { color: theme.colors.foreground }];
   return (
@@ -90,7 +101,7 @@ export function Composer({
       <SenderField from={from} choose={chooseSender} disabled={busy} />
       <Recipients fields={fields} update={update} disabled={busy} />
       <TextInput
-        accessibilityLabel="Subject"
+        accessibilityLabel={fields.subject ? "Subject" : undefined}
         placeholder="Subject"
         placeholderTextColor={theme.colors.mutedForeground}
         value={fields.subject}
@@ -110,7 +121,7 @@ export function Composer({
           positioned.current = true;
           bodyInput.current?.setSelection(0, 0);
         }}
-        accessibilityLabel="Message"
+        accessibilityLabel={fields.body ? "Message" : undefined}
         placeholder="Message"
         placeholderTextColor={theme.colors.mutedForeground}
         value={fields.body}

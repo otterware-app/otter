@@ -1,4 +1,5 @@
-import { platform, type SqlDatabase, type SqlStatement } from "../runtime/platform.ts";
+import type { SqlDatabase } from "../runtime/platform.ts";
+import { databaseFor, stmt, transaction as sqliteTransaction } from "../runtime/sqlite.ts";
 import type { CalendarEvent, CalendarInfo } from "../mail/providers/provider.ts";
 
 /**
@@ -15,27 +16,7 @@ const DAY_MS = 86_400_000;
 
 const CALENDAR_SCHEMA_VERSION = "1";
 
-let db: SqlDatabase | null = null;
-const stmtCache = new WeakMap<SqlDatabase, Map<string, SqlStatement>>();
-
-function stmt(d: SqlDatabase, sql: string): SqlStatement {
-  let map = stmtCache.get(d);
-  if (!map) {
-    map = new Map();
-    stmtCache.set(d, map);
-  }
-  let s = map.get(sql);
-  if (!s) {
-    s = d.prepare(sql);
-    map.set(sql, s);
-  }
-  return s;
-}
-
-function getDb(): SqlDatabase {
-  const handle = platform().database();
-  if (db === handle) return db;
-
+const getDb = databaseFor((handle) => {
   const hasMeta =
     handle
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'calendar_meta'")
@@ -44,10 +25,7 @@ function getDb(): SqlDatabase {
     const row = handle
       .prepare("SELECT value FROM calendar_meta WHERE key = 'schemaVersion'")
       .get() as { value?: string } | undefined;
-    if (row?.value === CALENDAR_SCHEMA_VERSION) {
-      db = handle;
-      return handle;
-    }
+    if (row?.value === CALENDAR_SCHEMA_VERSION) return;
   }
 
   handle.exec(`
@@ -92,20 +70,11 @@ function getDb(): SqlDatabase {
     DELETE FROM calendar_events WHERE (accountId, calendarId) IN (${broken});
     INSERT OR REPLACE INTO calendar_meta (key, value) VALUES ('schemaVersion', '${CALENDAR_SCHEMA_VERSION}');
   `);
-  db = handle;
-  return handle;
-}
+});
 
 function transaction(run: (d: SqlDatabase) => void): void {
   const d = getDb();
-  d.exec("BEGIN");
-  try {
-    run(d);
-    d.exec("COMMIT");
-  } catch (err) {
-    d.exec("ROLLBACK");
-    throw err;
-  }
+  sqliteTransaction(d, () => run(d));
 }
 
 /** All-day dates are local days, their end the day after; as the renderer reads them. */

@@ -34,7 +34,6 @@ function backendLayer(extensions: readonly CoreExtension[], options: CoreOptions
       const mail = yield* Mail;
       const calendar = yield* openCalendar;
       const preferences = yield* openPreferences;
-      yield* identity.restore;
       const agents = yield* openAgents;
 
       const router = createRouter();
@@ -80,8 +79,10 @@ export async function startCore(
   extensions: readonly CoreExtension[] = [],
   options: CoreOptions = {},
 ): Promise<Core> {
+  // Mail adapters can restore mailboxes during load and need the current account first.
+  const services = Layer.provideMerge(mailLayer, identityLayer(options));
   const layer = backendLayer(extensions, options).pipe(
-    Layer.provide(Layer.merge(identityLayer(options), mailLayer)),
+    Layer.provide(services),
     Layer.provide(hostLayer(platform, options.modules)),
   );
   const runtime = ManagedRuntime.make(layer);

@@ -78,6 +78,7 @@ export function ComposerExtras({
         {files.count > 0 ? (
           <ScrollView
             horizontal
+            keyboardShouldPersistTaps="handled"
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ gap: 9 }}
           >
@@ -89,6 +90,7 @@ export function ComposerExtras({
         {mail || skill ? (
           <ScrollView
             horizontal
+            keyboardShouldPersistTaps="handled"
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ gap: 6 }}
           >
@@ -175,7 +177,7 @@ function Chip({
       </Text>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Remove"
+        accessibilityLabel={`Remove ${text}`}
         onPress={onRemove}
         hitSlop={8}
         style={{ width: 20, height: 24, alignItems: "center", justifyContent: "center" }}

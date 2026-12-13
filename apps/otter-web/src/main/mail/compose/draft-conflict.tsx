@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
-import type { DraftRemoteState } from "@otter/client/mail/use-draft-autosave";
+import type { DraftRemoteState } from "@otter/client/mail/drafts";
 import { normalizeAddressList } from "@otter/client/mail/address";
 import { diffText } from "@otter/client/mail/text-diff";
 import { htmlToText } from "../text";

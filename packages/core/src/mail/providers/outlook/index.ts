@@ -2,6 +2,7 @@ import { OUTLOOK_CAPABILITIES } from "@otter/contracts";
 
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "../../../identity/microsoft.ts";
 import { platform } from "../../../runtime/platform.ts";
+import { captureMailbox } from "../../accounts/account-store.ts";
 import * as mailStore from "../../storage/mail-store.ts";
 import type { MailProvider } from "../provider.ts";
 import * as calendar from "./calendar.ts";
@@ -22,11 +23,14 @@ export const outlookProvider: MailProvider = {
   isSignedIn: (accountId) => platform().microsoft?.isSignedIn(accountId) ?? false,
   signedOutMessage: OUTLOOK_SIGNED_OUT_MESSAGE,
   async removeAccount(accountId) {
+    const owner = captureMailbox(accountId);
+    const auth = platform().microsoft;
     await endSubscription(accountId);
+    owner.assertActive();
     forgetOutlookSync(accountId);
     forgetFolders(accountId);
     forgetGraph(accountId);
-    await platform().microsoft?.removeTokens(accountId);
+    await auth?.removeTokens(accountId);
   },
 
   sync: syncOutlook,

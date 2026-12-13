@@ -299,4 +299,5 @@ export function forgetCalendarAccount(accountId: string): void {
     ?.calendar?.stopWatchingEvents(accountId)
     .catch(() => {});
   store.removeAccount(accountId);
+  for (const listener of calendarRuntime().listeners) listener(accountId);
 }

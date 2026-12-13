@@ -27,6 +27,15 @@ export function ThreadPlaceholder({
     />
   );
 
+  if (state.mailboxChanged)
+    return (
+      <EmptyState
+        icon="envelope"
+        title="Mailbox changed"
+        description="Open the conversation again from Mail."
+        actions={back}
+      />
+    );
   if (target.error === "missing-account")
     return (
       <EmptyState

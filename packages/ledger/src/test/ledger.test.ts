@@ -12,10 +12,10 @@ import { memorySql } from "./sqlite.ts";
 
 const robin: Actor = { id: "robin", name: "Robin" };
 
-function setup() {
+function setup(sql = memorySql()) {
   let n = 0;
   let clock = Date.UTC(2026, 0, 1);
-  const ledger = openLedger(memorySql(), { id: () => `id-${++n}`, now: () => (clock += 1000) });
+  const ledger = openLedger(sql, { id: () => `id-${++n}`, now: () => (clock += 1000) });
   ledger.seed("personal");
   const account = ledger.createAccount(robin, {
     name: "Main",
@@ -111,6 +111,50 @@ describe("importing a statement", () => {
     expect(send("PENDING SHOP", "a").added).toBe(1);
     expect(send("SHOP BRUSSELS", "b")).toMatchObject({ added: 0, duplicates: 1 });
   });
+
+  it.each(["mixed", "duplicate-only"])(
+    "rolls back newly learned bank IDs when a %s import fails",
+    (kind) => {
+      const sql = memorySql();
+      const { ledger, account } = setup(sql);
+      const input = {
+        accountId: account.id,
+        name: "original.csv",
+        format: "csv" as const,
+        key: "original",
+        lines: statement.slice(2),
+      };
+      ledger.importLines(robin, input);
+      const history = ledger.history(10);
+      const known = input.lines.map((l, i) => ({ ...l, externalId: `bank-${i}` }));
+      const revised = known.map((l) => ({ ...l, description: "Corrected by the bank" }));
+      const mixed = kind === "mixed";
+      const next = {
+        ...input,
+        key: "named",
+        lines: mixed ? [...known, statement[0]!] : known,
+      };
+      const failAt = mixed
+        ? "BEFORE INSERT ON ledger_batches"
+        : "BEFORE UPDATE OF external_id ON ledger_lines WHEN NEW.external_id = 'bank-1'";
+      sql.run(
+        `CREATE TRIGGER stop_import ${failAt} BEGIN SELECT RAISE(ABORT, 'Import stopped'); END`,
+      );
+      expect(() => ledger.importLines(robin, next)).toThrow("Import stopped");
+      expect(ledger.history(10)).toEqual(history);
+      expect(list(ledger).data).toHaveLength(2);
+      expect(ledger.previewImport(account.id, revised).new).toBe(2);
+
+      sql.run("DROP TRIGGER stop_import");
+      const retried = ledger.importLines(robin, next);
+      expect(retried.data).toMatchObject({ added: mixed ? 1 : 0, duplicates: 2 });
+      expect(ledger.previewImport(account.id, revised).duplicates).toBe(2);
+      if (!mixed) {
+        expect(retried.batch).toBeNull();
+        expect(ledger.history(10)).toEqual(history);
+      }
+    },
+  );
 
   it("is taken back whole by undo, and brought back by undoing that", () => {
     const { ledger, account } = setup();
@@ -389,6 +433,45 @@ describe("what was decided on an entry's amount", () => {
     expect(ledger.undo(robin, apart.batch!).data).toEqual({ reverted: 1, skipped: 2 });
     expect(ledger.entry(into.id)).toMatchObject({ amountMinor: 50_00, pairedWith: null });
     expect(ledger.entry(out.id)).toMatchObject({ amountMinor: -60_00, pairedWith: null });
+  });
+
+  function splitCash() {
+    const made = cash();
+    const parts = [
+      { categoryId: made.category("Groceries"), amountMinor: -20_00, note: "" },
+      { categoryId: made.category("Household"), amountMinor: -30_00, note: "" },
+    ];
+    made.ledger.annotate(robin, { ids: [made.out.id], set: { splits: parts } });
+    return { ...made, parts };
+  }
+
+  it("undoes and redoes a manual amount and its cleared splits together", () => {
+    const { ledger, out, parts } = splitCash();
+    const edited = ledger.amendEntry(robin, out.id, { amountMinor: -60_00 });
+    expect(ledger.entry(out.id)).toMatchObject({ amountMinor: -60_00, splits: [] });
+    const undone = ledger.undo(robin, edited.batch!);
+    expect(undone.data).toEqual({ reverted: 2, skipped: 0 });
+    expect(ledger.entry(out.id)).toMatchObject({ amountMinor: -50_00, splits: parts });
+    const redone = ledger.undo(robin, undone.batch!);
+    expect(redone.data).toEqual({ reverted: 2, skipped: 0 });
+    expect(ledger.entry(out.id)).toMatchObject({ amountMinor: -60_00, splits: [] });
+  });
+
+  it("leaves a later amount untouched when undo would restore parts that no longer fit", () => {
+    const { ledger, out } = splitCash();
+    const edited = ledger.amendEntry(robin, out.id, { amountMinor: -60_00 });
+    ledger.amendEntry(robin, out.id, { amountMinor: -70_00 });
+    expect(() => ledger.undo(robin, edited.batch!)).toThrow("changed since");
+    expect(ledger.entry(out.id)).toMatchObject({ amountMinor: -70_00, splits: [] });
+  });
+
+  it("keeps the category chosen after a manual edit instead of restoring old splits over it", () => {
+    const { ledger, out, category } = splitCash();
+    const edited = ledger.amendEntry(robin, out.id, { amountMinor: -60_00 });
+    const categoryId = category("Going out");
+    ledger.annotate(robin, { ids: [out.id], set: { categoryId } });
+    expect(ledger.undo(robin, edited.batch!).data).toEqual({ reverted: 1, skipped: 1 });
+    expect(ledger.entry(out.id)).toMatchObject({ amountMinor: -50_00, categoryId, splits: [] });
   });
 
   it("keeps an amount its parts or its transfer were since decided on, when an older edit is undone", () => {

@@ -13,6 +13,7 @@ import {
 } from "@otter/client/mail/reply";
 import { addressesOf, replyAddress } from "@otter/client/mail/send-from";
 import type { ComposeAttachment, MailAccount, MessageDetail } from "@otter/client/mail/types";
+import { mailboxPrincipal } from "@otter/contracts/mail";
 
 import { htmlToPlain, plainToHtml } from "../compose-text.ts";
 import type { DraftFields, RecoveryDraft } from "../draft-recovery.ts";
@@ -35,8 +36,9 @@ export function composeMailbox(mailboxes: Mailbox[], requested?: string, restore
   // Swift stored the mailbox email as the sender id. An alias may since have been removed.
   const matching = mailboxes.filter(
     ({ account }) =>
-      account.id === restored.sender.id ||
-      account.email.toLowerCase() === restored.sender.id.toLowerCase(),
+      mailboxPrincipal(account) === restored.principal &&
+      (account.id === restored.sender.id ||
+        account.email.toLowerCase() === restored.sender.id.toLowerCase()),
   );
   return (
     matching.find(({ look }) => look.id === restored.account) ??

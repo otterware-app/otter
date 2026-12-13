@@ -1,3 +1,5 @@
+import { onPresence } from "./app-state.ts";
+
 /**
  * How long the JavaScript thread was held, for development: a 10 ms interval that notes how late
  * each tick came. A tick late by n ms means something ran about n ms without yielding.
@@ -6,8 +8,31 @@ const EVERY_MS = 10;
 const ticks: { at: number; late: number; cpu?: number }[] = [];
 let timer: ReturnType<typeof setInterval> | null = null;
 
-export function watchLongTasks(threadCpuMs?: () => number): void {
-  if (timer) return;
+let stopWatching: (() => void) | undefined;
+
+export function watchLongTasks(threadCpuMs?: () => number): () => void {
+  if (stopWatching) return stopWatching;
+  // React Native treats sub-frame intervals as zero-delay timers in the background.
+  const unsubscribe = onPresence((active) => {
+    if (!active) stopSampling();
+    else if (timer === null) startSampling(threadCpuMs);
+  });
+  const stop = () => {
+    if (stopWatching !== stop) return;
+    unsubscribe();
+    stopSampling();
+    stopWatching = undefined;
+  };
+  stopWatching = stop;
+  return stop;
+}
+
+function stopSampling() {
+  if (timer !== null) clearInterval(timer);
+  timer = null;
+}
+
+function startSampling(threadCpuMs?: () => number) {
   let expected = Date.now() + EVERY_MS;
   let previousCpu = threadCpuMs?.();
   timer = setInterval(() => {

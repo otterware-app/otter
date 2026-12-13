@@ -26,7 +26,10 @@ const provider = {
   errorKind: () => null,
 };
 vi.mock("../mail/providers/index.ts", () => ({ providerFor: () => provider }));
-vi.mock("../mail/accounts/account-store.ts", () => ({ getAccount: async () => ({ id: "me" }) }));
+vi.mock("../mail/accounts/account-store.ts", () => ({
+  getAccount: async () => ({ id: "me" }),
+  assertMailboxActive: () => {},
+}));
 vi.mock("../mail/sync/notifier.ts", () => ({ updateDockBadge: () => {} }));
 
 const params = {
@@ -297,6 +300,14 @@ it("remembers a provider's replacement draft id as well as the one that was open
   expect(await send({ sessionKey: "third", draftId: "original" })).toEqual(sent);
   expect(provider.sendDraft).toHaveBeenCalledOnce();
   expect(provider.saveDraft).toHaveBeenCalledOnce();
+});
+
+it("passes the revision of the last save to provider cleanup", async () => {
+  provider.saveDraft.mockResolvedValueOnce({ draftId: "draft", messageId: "new-version" });
+  expect(await send({ draftId: "draft", expectRevision: "draft-message" })).toEqual(sent);
+  expect(provider.sendDraft).toHaveBeenCalledWith(params.accountId, "draft", expect.any(Object), {
+    expectRevision: "new-version",
+  });
 });
 
 it("protects the draft created during an ambiguous send, then allows a restored edit", async () => {

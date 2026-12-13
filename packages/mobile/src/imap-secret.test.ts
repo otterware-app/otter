@@ -1,0 +1,101 @@
+import { accountStore } from "@otter/core";
+import { setPlatform, type Platform } from "@otter/core/testing";
+import { beforeEach, expect, it, vi } from "vite-plus/test";
+
+const keychain = vi.hoisted(() => new Map<string, string>());
+const bridge = vi.hoisted(() => ({
+  keychainSet: vi.fn(async (_service: string, key: string, value: string) => {
+    keychain.set(key, value);
+  }),
+  keychainDelete: vi.fn(async (_service: string, key: string) => {
+    keychain.delete(key);
+  }),
+  keychainGet: vi.fn(async (_service: string, key: string) => keychain.get(key) ?? null),
+}));
+vi.mock("./native.ts", () => ({ native: bridge }));
+import { keychainSecrets } from "./secrets.ts";
+
+const id = "mail@example.test";
+const key = "imap-password:" + id;
+const marker = "imap-password:settings:" + id;
+const imap = {
+  username: "user",
+  imap: { host: "first.example.test", port: 993, security: "tls" as const },
+  smtp: { host: "first.example.test", port: 465, security: "tls" as const },
+};
+const mailbox = { id, email: id, name: "Name", imap, provider: "imap" as const };
+const service = "dev.otterware.mail";
+const secrets = keychainSecrets(service);
+
+beforeEach(async () => {
+  keychain.clear();
+  vi.clearAllMocks();
+  setPlatform({
+    files: { read: async () => null, write: async () => {} },
+    secrets,
+  } as unknown as Platform);
+  await accountStore.addAccount(mailbox);
+});
+
+it("binds an installed raw password to the local IMAP settings on first load", async () => {
+  keychain.set(key, "installed-password");
+  expect(await secrets.get(key)).toBe("installed-password");
+  expect(keychain.get(key)).toBe("installed-password");
+  expect(JSON.parse(keychain.get(marker)!)).toMatchObject({
+    settings: imap,
+    generation: expect.any(String),
+  });
+  expect(keychain.get(marker)).not.toContain("installed-password");
+  expect(await secrets.get(key)).toBe("installed-password");
+  expect(bridge.keychainSet).toHaveBeenCalledTimes(1);
+});
+
+it("moves through a closed state before changing the password and rebinds every time", async () => {
+  await secrets.set(key, "first");
+  const original = keychain.get(marker);
+  expect(bridge.keychainSet).toHaveBeenNthCalledWith(1, service, marker, "pending");
+  expect(bridge.keychainSet).toHaveBeenNthCalledWith(2, service, key, "first");
+  expect(bridge.keychainSet).toHaveBeenNthCalledWith(3, service, marker, original);
+  await secrets.set(key, "second");
+  expect(keychain.get(marker)).not.toEqual(original);
+  expect(await secrets.get(key)).toBe("second");
+  await secrets.delete(key);
+  expect(keychain.size).toBe(0);
+});
+
+it.each(["pending", "invalid", "{}"])(
+  "never adopts an interrupted or malformed marker %s",
+  async (binding) => {
+    keychain.set(marker, binding);
+    keychain.set(key, "private");
+    expect(await secrets.get(key)).toBeNull();
+    expect(bridge.keychainGet).not.toHaveBeenCalledWith(service, key);
+    expect(bridge.keychainSet).not.toHaveBeenCalled();
+  },
+);
+
+it("does not read credentials after changing the endpoint, username or connection security", async () => {
+  await secrets.set(key, "old");
+  for (const settings of [
+    { ...imap, username: "new" },
+    { ...imap, imap: { ...imap.imap, host: "new.example.test" } },
+    { ...imap, imap: { ...imap.imap, security: "starttls" as const } },
+    { ...imap, smtp: { ...imap.smtp, port: 587 } },
+  ]) {
+    await accountStore.addAccount({ ...mailbox, imap: settings });
+    expect(await secrets.get(key)).toBeNull();
+  }
+  expect(bridge.keychainGet).not.toHaveBeenCalledWith(service, key);
+});
+
+it("leaves a failed raw password update marked as incomplete", async () => {
+  await secrets.set(key, "before");
+  bridge.keychainSet
+    .mockImplementationOnce(async (_service, key, value) => {
+      keychain.set(key, value);
+    })
+    .mockRejectedValueOnce(new Error("locked"));
+  await expect(secrets.set(key, "new")).rejects.toThrow("locked");
+  expect(keychain.get(marker)).toBe("pending");
+  expect(await secrets.get(key)).toBeNull();
+});

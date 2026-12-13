@@ -233,3 +233,25 @@ it.each(["work@example.test", "other@example.test"])(
     expect(provider.respond).not.toHaveBeenCalled();
   },
 );
+
+it("reopens the calendar schema and statements when a database bridge is reused by another host", () => {
+  const first = db;
+  const bridge = {
+    exec: (sql: string) => db.exec(sql),
+    prepare: (sql: string) => db.prepare(sql),
+  };
+  const host = () => setPlatform({ database: () => bridge } as unknown as Platform);
+  const events = () => store.eventsIn(accountId, calendarId, 0, Date.parse("2030-01-01"));
+  host();
+  store.putEvent(accountId, calendarId, original);
+  expect(events()).toEqual([original]);
+  db = new DatabaseSync(":memory:");
+  try {
+    host();
+    expect(events()).toEqual([]);
+    store.putEvent(accountId, calendarId, { ...original, title: "Next" });
+    expect(read()?.title).toBe("Next");
+  } finally {
+    first.close();
+  }
+});

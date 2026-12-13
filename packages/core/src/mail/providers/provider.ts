@@ -95,7 +95,7 @@ export type DraftSave = OutgoingMail & {
 export type SubmissionContext = {
   expectRevision?: string;
   savedRevision?: string;
-  linkDraft?(id: string): void;
+  linkDraft?(id: string, sourceRevision?: string): void;
 };
 
 export class DraftChanged extends Error {}
@@ -237,7 +237,11 @@ export interface MailProvider {
     accountId: string,
     draft: DraftSave,
   ): Promise<{ draftId: string; messageId?: string; threadId?: string; revision?: string }>;
-  deleteDraft(accountId: string, draftId: string): Promise<{ messageId?: string }>;
+  deleteDraft(
+    accountId: string,
+    draftId: string,
+    expectRevision?: string,
+  ): Promise<{ messageId?: string }>;
   getDraftVersion(accountId: string, draftId: string): Promise<string | null>;
   getDraftRevision?(accountId: string, draftId: string): Promise<string | null>;
   findDraftId(accountId: string, messageId: string, threadId?: string): Promise<string | null>;

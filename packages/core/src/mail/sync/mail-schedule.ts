@@ -1,12 +1,16 @@
 import * as FiberSet from "effect/FiberSet";
 import { periodic, subscribe, supervised } from "../../runtime/background.ts";
+import { backendCache } from "../../runtime/cache.ts";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { attempt, evaluate } from "../../runtime/effects.ts";
 import { cacheSent, sendNew } from "../delivery.ts";
 import { landLabelChange, type MailSchedule } from "@otter/contracts";
+import { imapMailboxKey, type ImapSettings } from "@otter/contracts/mail";
 import { broadcast } from "../../runtime/events.ts";
+import { UserError } from "../../runtime/logger.ts";
 import { platform } from "../../runtime/platform.ts";
+import { databaseFor, stmt, transaction } from "../../runtime/sqlite.ts";
 import { capabilitiesOf, providerFor } from "../providers/index.ts";
 import {
   SendUncertain,
@@ -14,7 +18,7 @@ import {
   type ScheduleOutcome,
   type SubmissionContext,
 } from "../providers/provider.ts";
-import { getAccount } from "../accounts/account-store.ts";
+import { assertMailboxActive, getAccount, imapSettingsOf } from "../accounts/account-store.ts";
 import { restoreDeliveryDraft } from "../storage/delivery-receipts.ts";
 import { mailboxSession, type MailboxSession } from "../session.ts";
 import * as store from "../storage/mail-store.ts";
@@ -23,23 +27,23 @@ import { updateDockBadge } from "./notifier.ts";
 // The backend is single-owner (a utility process, or the elected web worker).
 // SQLite commits the claim before a send: a crash must never automatically resend it.
 // `serverId`: the message a server holds and sends itself (Outlook).
-const migrated = new WeakSet<import("../../runtime/platform.ts").SqlDatabase>();
-function db() {
-  const db = platform().database();
-  db.exec(`CREATE TABLE IF NOT EXISTS mail_schedule (
+const db = databaseFor((storage) => {
+  storage.exec(`CREATE TABLE IF NOT EXISTS mail_schedule (
     id TEXT PRIMARY KEY, accountId TEXT NOT NULL, kind TEXT NOT NULL,
     dueAt INTEGER NOT NULL, state TEXT NOT NULL, subject TEXT NOT NULL,
     threadId TEXT, payload TEXT, error TEXT, serverId TEXT
   )`);
-  if (!migrated.has(db)) {
-    const columns = db.prepare("SELECT name FROM pragma_table_info('mail_schedule')").all();
-    if (!columns.some((c) => c.name === "serverId")) {
-      db.exec("ALTER TABLE mail_schedule ADD COLUMN serverId TEXT");
-    }
-    migrated.add(db);
+  const columns = storage.prepare("SELECT name FROM pragma_table_info('mail_schedule')").all();
+  if (!columns.some((c) => c.name === "serverId")) {
+    storage.exec("ALTER TABLE mail_schedule ADD COLUMN serverId TEXT");
   }
-  return db;
-}
+  // Installed clients insert into mail_schedule positionally.
+  storage.exec(`
+    CREATE TABLE IF NOT EXISTS mail_schedule_origins (id TEXT PRIMARY KEY, mailboxKey TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS mail_schedule_origin_cleanup AFTER DELETE ON mail_schedule
+    BEGIN DELETE FROM mail_schedule_origins WHERE id = old.id; END;
+  `);
+});
 
 function mirror(accountId: string, messageId: string, add: string[], remove: string[]): void {
   const prior = store.getMessageLabelIds(accountId, messageId);
@@ -66,13 +70,59 @@ export function futureTime(value: unknown): number {
   return value;
 }
 
+const RECONNECT_ORIGINAL = "Reconnect the original mailbox to recover this item.";
+
+export function markMailboxSchedulesForReview(accountId: string, previous: ImapSettings): void {
+  const storage = db();
+  const updated = transaction(storage, () => {
+    // Keep the first owner through successive switches, including interrupted restores.
+    const marked = storage
+      .prepare(`INSERT INTO mail_schedule_origins (id, mailboxKey)
+        SELECT id, ? FROM mail_schedule WHERE accountId = ?
+        ON CONFLICT(id) DO NOTHING`)
+      .run(imapMailboxKey(previous), accountId);
+    const paused = storage
+      .prepare(`UPDATE mail_schedule SET state = 'failed', error = 'Mailbox settings changed.'
+        WHERE accountId = ? AND state != 'failed'`)
+      .run(accountId);
+    return marked.changes || paused.changes;
+  });
+  if (!updated) return;
+  broadcast("gmail:schedule-changed");
+  broadcast("gmail:schedule-failed");
+}
+
+type ScheduleRow = Omit<MailSchedule, "onServer"> & {
+  serverId: string | null;
+  originalMailbox: string | null;
+};
+
+function schedules() {
+  const rows = stmt(
+    db(),
+    `SELECT id, accountId, kind, dueAt, state, subject, threadId, error, serverId,
+              mailboxKey AS originalMailbox
+         FROM mail_schedule LEFT JOIN mail_schedule_origins USING (id)
+        ORDER BY dueAt`,
+  ).all() as unknown as ScheduleRow[];
+  return rows.map(({ originalMailbox, serverId, ...row }) => {
+    const entry: MailSchedule = { ...row, onServer: serverId !== null };
+    if (originalMailbox !== null) {
+      const current = imapSettingsOf(entry.accountId);
+      if (!current || imapMailboxKey(current) !== originalMailbox) {
+        entry.state = "failed";
+        entry.subject = entry.kind === "send" ? "Scheduled message" : "Snoozed conversation";
+        entry.threadId = null;
+        entry.error = RECONNECT_ORIGINAL;
+        return { entry, blocked: true };
+      }
+    }
+    return { entry, blocked: false };
+  });
+}
+
 export function listSchedules(): MailSchedule[] {
-  const rows = db()
-    .prepare(
-      "SELECT id, accountId, kind, dueAt, state, subject, threadId, error, serverId FROM mail_schedule ORDER BY dueAt",
-    )
-    .all() as unknown as (Omit<MailSchedule, "onServer"> & { serverId: string | null })[];
-  return rows.map(({ serverId, ...entry }) => ({ ...entry, onServer: serverId !== null }));
+  return schedules().map(({ entry }) => entry);
 }
 
 export class ScheduledOnServer extends SendUncertain {
@@ -93,6 +143,7 @@ export async function scheduleSend(
   ...submission: [context?: SubmissionContext]
 ): Promise<boolean> {
   futureTime(dueAt);
+  assertMailboxActive(accountId);
   const owner = mailboxSession(accountId);
   const provider = providerFor(accountId);
   const held =
@@ -101,7 +152,8 @@ export async function scheduleSend(
   owner.assertActive();
   try {
     db()
-      .prepare("INSERT INTO mail_schedule VALUES (?, ?, 'send', ?, 'pending', ?, ?, ?, NULL, ?)")
+      .prepare(`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload,serverId)
+        VALUES (?, ?, 'send', ?, 'pending', ?, ?, ?, ?)`)
       .run(
         crypto.randomUUID(),
         accountId,
@@ -127,7 +179,8 @@ export function holdForReview(
   serverId?: string,
 ): void {
   db()
-    .prepare("INSERT INTO mail_schedule VALUES (?, ?, 'send', ?, 'failed', ?, ?, ?, ?, ?)")
+    .prepare(`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload,error,serverId)
+      VALUES (?, ?, 'send', ?, 'failed', ?, ?, ?, ?, ?)`)
     .run(
       crypto.randomUUID(),
       accountId,
@@ -155,6 +208,7 @@ export async function snoozeThread(
   dueAt: number,
 ): Promise<void> {
   futureTime(dueAt);
+  assertMailboxActive(accountId);
   const owner = mailboxSession(accountId);
   if (!(await getAccount(accountId))) throw new Error("Mailbox no longer exists.");
   owner.assertActive();
@@ -173,7 +227,8 @@ export async function snoozeThread(
   }
   const id = crypto.randomUUID();
   db()
-    .prepare("INSERT INTO mail_schedule VALUES (?, ?, 'snooze', ?, 'running', ?, ?, ?, NULL, NULL)")
+    .prepare(`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload)
+      VALUES (?, ?, 'snooze', ?, 'running', ?, ?, ?)`)
     .run(
       id,
       accountId,
@@ -184,6 +239,7 @@ export async function snoozeThread(
     );
   changed();
   try {
+    owner.assertActive();
     await providerFor(accountId).modifyThread(accountId, threadId, { removeLabelIds: ["INBOX"] });
     owner.assertActive();
     for (const m of store.getThreadMessages(accountId, threadId)) {
@@ -198,6 +254,7 @@ export async function snoozeThread(
 }
 
 async function wake(entry: MailSchedule, owner: MailboxSession): Promise<void> {
+  owner.assertActive();
   const provider = providerFor(entry.accountId);
   // Read current metadata so trash/deletions elsewhere are never resurrected.
   const cached = store.getThreadMessages(entry.accountId, entry.threadId!);
@@ -220,9 +277,13 @@ async function wake(entry: MailSchedule, owner: MailboxSession): Promise<void> {
   }
 }
 
-function claim(id: string): MailSchedule {
-  const entry = listSchedules().find((s) => s.id === id);
-  if (!entry) throw new Error("This item is no longer scheduled.");
+function claim(id: string) {
+  const item = schedules().find((s) => s.entry.id === id);
+  if (!item) throw new Error("This item is no longer scheduled.");
+  if (item.blocked) throw new UserError(RECONNECT_ORIGINAL);
+  const { entry } = item;
+  assertMailboxActive(entry.accountId);
+  const owner = mailboxSession(entry.accountId);
   if (
     !db()
       .prepare(
@@ -233,14 +294,14 @@ function claim(id: string): MailSchedule {
     throw new Error("This item is already being processed.");
   }
   changed();
-  return entry;
+  return { entry, owner };
 }
 
 export async function cancelSchedule(id: string): Promise<ScheduleOutcome | undefined> {
-  const entry = claim(id);
-  const owner = mailboxSession(entry.accountId);
+  const { entry, owner } = claim(id);
   let outcome: ScheduleOutcome | undefined;
   try {
+    owner.assertActive();
     if (entry.kind === "send") {
       const row = db().prepare("SELECT payload, serverId FROM mail_schedule WHERE id = ?").get(id)!;
       const { draftId, ...mail } = JSON.parse(String(row.payload)) as OutgoingMail & {
@@ -292,12 +353,13 @@ export function removeAccountSchedules(accountId: string): void {
   changed();
 }
 
-const lock = Semaphore.makeUnsafe(1);
+const lock = backendCache(() => Semaphore.makeUnsafe(1));
 
 const runSchedule = Effect.fn("Mail.runSchedule")(function* (
   entry: MailSchedule,
   owner: MailboxSession,
 ) {
+  if (!owner.current()) return;
   if (entry.kind === "send") {
     const { mail, provider } = yield* evaluate(() => {
       const row = db().prepare("SELECT payload FROM mail_schedule WHERE id = ?").get(entry.id)!;
@@ -319,7 +381,7 @@ const runSchedule = Effect.fn("Mail.runSchedule")(function* (
   if (owner.current()) changed();
 });
 
-export const processDue = Effect.gen(function* () {
+const tick = Effect.gen(function* () {
   const due = yield* evaluate(() =>
     listSchedules()
       .filter((item) => item.state === "pending" && item.dueAt <= Date.now())
@@ -339,7 +401,7 @@ export const processDue = Effect.gen(function* () {
       continue;
     }
     if (!listSchedules().some((s) => s.id === item.id && s.state === "pending")) continue;
-    const entry = claim(item.id);
+    const { entry } = claim(item.id);
     // A remote server may already have accepted the send. Keep it for review.
     yield* runSchedule(entry, owner).pipe(
       Effect.catch((error) =>
@@ -350,7 +412,11 @@ export const processDue = Effect.gen(function* () {
       Effect.uninterruptible,
     );
   }
-}).pipe(lock.withPermitsIfAvailable(1), Effect.asVoid);
+});
+
+export const processDue = Effect.suspend(() =>
+  tick.pipe(lock().withPermitsIfAvailable(1), Effect.asVoid),
+);
 
 export function processSchedules() {
   return Effect.runPromise(processDue);

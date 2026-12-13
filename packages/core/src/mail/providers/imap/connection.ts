@@ -24,14 +24,14 @@ import {
   type SelectedMailbox,
   type SmtpOptions,
 } from "../../protocols/index.ts";
-import { getAccount } from "../../accounts/account-store.ts";
+import { assertMailboxActive, captureMailbox, getAccount } from "../../accounts/account-store.ts";
 import { getImapPassword, setAsideImapPassword } from "../../accounts/imap-passwords.ts";
 import { SyncCancelled, type Lane, type Opened } from "../provider.ts";
 import { NeedsPassword } from "./sign-in-failure.ts";
 
 const IDLE_CLOSE_MS = 2 * 60_000;
 
-export type ImapAccess = { settings: ImapSettings; password: string };
+export type ImapAccess = { settings: ImapSettings; password: string; current(): boolean };
 
 export const tier = backendCache(() => platform().asyncContext<Lane>());
 const RANK = { opened: 0, user: 1, sync: 2, backfill: 3, prefetch: 4 } as const;
@@ -39,28 +39,39 @@ const RANK = { opened: 0, user: 1, sync: 2, backfill: 3, prefetch: 4 } as const;
 type Connection = {
   client: ImapClient | null;
   busy: boolean;
+  command?: Promise<unknown>;
   closed: boolean;
   waiting: { rank: number; start: () => void; cancel: (error: Error) => void }[];
   idle?: Fiber.Fiber<void>;
 };
 
-const connections = new Map<string, Connection>();
-let stopResume: (() => void) | undefined;
+const sockets = backendCache(() => ({
+  connections: new Map<string, Connection>(),
+  stopResume: undefined as (() => void) | undefined,
+}));
 
 export const failedServer = new WeakMap<object, { host: string; user: string }>();
 
 export function noteSignInFailure(accountId: string, access: ImapAccess, err: unknown): void {
-  if (err instanceof MailProtocolError && err.kind === "auth") {
+  if (access.current() && err instanceof MailProtocolError && err.kind === "auth") {
     setAsideImapPassword(accountId, access.password, err.message);
   }
 }
 
 export async function accessFor(accountId: string): Promise<ImapAccess> {
+  assertMailboxActive(accountId);
+  const owner = captureMailbox(accountId);
   const account = await getAccount(accountId);
+  owner.assertActive();
+  assertMailboxActive(accountId);
   if (!account?.imap) throw new Error(`${accountId} isn't an IMAP mailbox.`);
-  const password = getImapPassword(accountId);
+  const password = getImapPassword(accountId, account.imap);
   if (!password) throw new NeedsPassword(account.email);
-  return { settings: account.imap, password };
+  return {
+    settings: account.imap,
+    password,
+    current: () => owner.current() && getImapPassword(accountId, account.imap) === password,
+  };
 }
 
 export function imapOptions({ settings, password }: ImapAccess): ImapOptions {
@@ -88,11 +99,14 @@ export async function openImap(accountId: string, signal?: AbortSignal): Promise
   throwIfAborted(signal);
   let client: ImapClient | null = null;
   try {
+    if (!access.current()) throw new SyncCancelled(accountId);
     const options = imapOptions(access);
     client = await connectImap(signal ? { ...options, signal } : options, signal);
     throwIfAborted(signal);
+    if (!access.current()) throw new SyncCancelled(accountId);
     await raceAbort(client.enable(["CONDSTORE", "QRESYNC"], signal), signal, () => client?.close());
     throwIfAborted(signal);
+    if (!access.current()) throw new SyncCancelled(accountId);
     return client;
   } catch (err) {
     client?.close();
@@ -103,7 +117,7 @@ export async function openImap(accountId: string, signal?: AbortSignal): Promise
 }
 
 /** After the device slept, a kept connection's socket is likely dead: the next command opens a new one. */
-function closeIdleConnections(): void {
+function closeIdleConnections(connections: Map<string, Connection>): void {
   for (const connection of connections.values()) {
     if (connection.busy || !connection.client) continue;
     connection.idle?.interruptUnsafe();
@@ -113,7 +127,9 @@ function closeIdleConnections(): void {
 }
 
 function connectionFor(accountId: string): Connection {
-  stopResume ??= platform().onResume(closeIdleConnections);
+  const active = sockets();
+  const { connections } = active;
+  active.stopResume ??= platform().onResume(() => closeIdleConnections(connections));
   let connection = connections.get(accountId);
   if (!connection) {
     connection = { client: null, busy: false, waiting: [], closed: false };
@@ -193,6 +209,8 @@ export async function withImap<T>(
   const { opened } = opts;
   const signal = opened?.signal;
   throwIfAborted(signal);
+  assertMailboxActive(accountId);
+  const owner = captureMailbox(accountId);
   const connection = connectionFor(accountId);
   await acquire(connection, opened !== undefined, signal);
   connection.idle?.interruptUnsafe();
@@ -203,9 +221,14 @@ export async function withImap<T>(
     }
   };
   signal?.addEventListener("abort", onAbort, { once: true });
-  const openWithSignal = async () => {
+  const assertActive = () => {
     throwIfAborted(signal);
+    owner.assertActive();
+    assertMailboxActive(accountId);
     if (connection.closed) throw new SyncCancelled(accountId);
+  };
+  const openWithSignal = async () => {
+    assertActive();
     const opening = openImap(accountId, signal);
     const client = await raceAbort(opening, signal, () => {
       void opening.then(
@@ -213,36 +236,46 @@ export async function withImap<T>(
         () => {},
       );
     });
-    if (connection.closed || signal?.aborted) {
-      client.close();
-      if (connection.closed) throw new SyncCancelled(accountId);
-      throwIfAborted(signal);
-    }
-    return client;
-  };
-  try {
-    if (connection.closed) throw new SyncCancelled(accountId);
-    opened?.mark("queued");
-    throwIfAborted(signal);
-    const reused = connection.client?.isOpen === true;
-    if (!reused) connection.client = await openWithSignal();
-    opened?.mark("signedIn");
     try {
-      const result = await fn(connection.client!);
+      assertActive();
+    } catch (error) {
+      client.close();
+      throw error;
+    }
+    connection.client = client;
+  };
+  const execute = async () => {
+    assertActive();
+    if (!connection.client) throw new SyncCancelled(accountId);
+    const command = fn(connection.client);
+    connection.command = command;
+    try {
+      const result = await command;
+      owner.assertActive();
       opened?.mark("read");
       return result;
+    } finally {
+      connection.command = undefined;
+    }
+  };
+  try {
+    assertActive();
+    opened?.mark("queued");
+    const reused = connection.client?.isOpen === true;
+    if (!reused) await openWithSignal();
+    opened?.mark("signedIn");
+    try {
+      return await execute();
     } catch (err) {
       if (!connection.client?.isOpen) connection.client = null;
       throwIfAborted(signal);
       if (!reused || opts.retry === false || !isConnectionFailure(err)) throw err;
-      connection.client = await openWithSignal();
-      const result = await fn(connection.client);
-      opened?.mark("read");
-      return result;
+      await openWithSignal();
+      return await execute();
     }
   } catch (err) {
     if (connection.closed) throw new SyncCancelled(accountId);
-    if (!signal?.aborted) {
+    if (owner.current() && !signal?.aborted) {
       const access = await accessFor(accountId).catch(() => null);
       if (access) tagFailure(err, access.settings.imap.host, access.settings.username);
     }
@@ -320,7 +353,9 @@ export function inFolder<T>(
   );
 }
 
-export function closeImap(accountId: string): void {
+export async function closeImap(accountId: string): Promise<void> {
+  const active = sockets();
+  const { connections } = active;
   const connection = connections.get(accountId);
   if (!connection) return;
   connections.delete(accountId);
@@ -330,11 +365,13 @@ export function closeImap(accountId: string): void {
   connection.client?.close();
   connection.client = null;
   if (connections.size === 0) {
-    stopResume?.();
-    stopResume = undefined;
+    active.stopResume?.();
+    active.stopResume = undefined;
   }
+  // An accepted command can still be applying its result to SQLite as the socket closes.
+  await connection.command?.catch(() => {});
 }
 
-export function closeImapConnections(): void {
-  for (const id of connections.keys()) closeImap(id);
+export async function closeImapConnections(): Promise<void> {
+  await Promise.all([...sockets().connections.keys()].map(closeImap));
 }

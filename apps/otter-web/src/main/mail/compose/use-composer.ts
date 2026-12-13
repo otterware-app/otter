@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@otter/ui/components/toast";
 import { MAY_HAVE_BEEN_SENT, useSendMessage } from "@otter/client/mail/hooks";
 import {
@@ -10,6 +11,7 @@ import { useDraftAutosave } from "@otter/client/mail/use-draft-autosave";
 import type { ComposeFields } from "./use-compose-fields";
 import type { ComposeFiles } from "./use-compose-files";
 import { hasRecipient, messageContent } from "./message";
+import { isOverlayOpen } from "../../keybindings/targets";
 import { sendWithUndo } from "./undo-send";
 
 type Origin =
@@ -51,6 +53,8 @@ export function useComposer({
   attachments: ComposeFiles;
   onClose: () => void;
 }) {
+  useCloseOnEscape(onClose);
+  const client = useQueryClient();
   const saved = origin.kind === "draft" ? origin : null;
   const inline = origin.kind === "reply" || origin.kind === "forward";
   const { to, cc, bcc } = fields.recipients;
@@ -62,17 +66,17 @@ export function useComposer({
   const message = { to, cc, bcc, subject, text, from: sender?.address };
   const { files } = attachments;
   const threadId = origin.kind === "reply" ? origin.threadId : saved?.threadId;
-  const content = () =>
+  const content = (included = files ?? []) =>
     messageContent(
-      message,
+      { ...message, html: fields.html },
       editorRef.current,
-      files ?? [],
+      included,
       origin.kind === "forward" && !restored ? origin.quote() : "",
     );
   const draft = useDraftAutosave({
     accountId: accountId ?? null,
     threadId,
-    enabled: files !== null && ready,
+    enabled: ready,
     initialDraftId: saved?.draftId,
     initialMessageId: saved?.messageId,
     initialRevision: saved?.revision,
@@ -84,11 +88,16 @@ export function useComposer({
             accountId,
             ...message,
             edits: fields.edits,
-            files: attachmentSignature(files),
+            files: files && attachmentSignature(files),
           })
         : "",
-    getPayload: () => {
-      if (!files || (inline && !sender)) return null;
+    getPayload: (closing) => {
+      if (inline && !sender && !closing) return null;
+      if (!files) {
+        if (!closing) return null;
+        const textOnly = () => ({ withoutAttachments: content([]) });
+        return attachments.finishDownload()?.then(content, textOnly) ?? textOnly();
+      }
       if (origin.kind === "reply" && !text.trim() && !files.length) return null;
       if (
         origin.kind === "new" &&
@@ -96,7 +105,13 @@ export function useComposer({
         ![to, cc, bcc, subject, text].some((value) => value.trim())
       )
         return null;
-      return content();
+      const payload = content();
+      // The summary's From may differ from Reply-To. Only keep addresses the user entered.
+      if (origin.kind === "reply" && !origin.ready) {
+        if (!fields.toEdited) payload.to = "";
+        if (!fields.recipients.ccEdited) payload.cc = undefined;
+      }
+      return payload;
     },
     onRemoteChange: async (detail) => {
       if (!accountId) throw new Error("The mailbox is unavailable.");
@@ -112,6 +127,7 @@ export function useComposer({
   const accepted = useRef(false);
   const [sending, setSending] = useState(false);
   const canSend =
+    draft.identity.ready &&
     ready &&
     !draft.remote &&
     !sending &&
@@ -144,13 +160,16 @@ export function useComposer({
       const submission = { ...payload, ...draft.sending(accountId) };
       await draft.finalize();
       if (scheduledAt === undefined) {
-        saved?.prune();
-        onClose();
         sendWithUndo({
           subject: payload.subject,
+          mailbox: submission.principal
+            ? { client, id: accountId, principal: submission.principal }
+            : undefined,
           send: () => delivery.mutateAsync(submission),
           savedDraft: draft.savedDraft,
         });
+        saved?.prune();
+        onClose();
         return;
       }
       const scheduled = await delivery.mutateAsync({ ...submission, scheduledAt });
@@ -162,12 +181,14 @@ export function useComposer({
       draft.reopen();
       if (scheduledAt !== undefined) throw error;
       toast.error(error instanceof Error ? error.message : "Couldn’t send the message.");
+      return;
     }
     onClose();
   };
 
   const discard = () => {
-    if (!ready || accepted.current) return;
+    if (!draft.identity.ready || !ready || accepted.current) return;
+    if (accountId && !draft.identity.current(accountId)) return;
     accepted.current = true;
     void draft.finalize({ deleteDraft: true });
     saved?.prune();
@@ -176,13 +197,14 @@ export function useComposer({
   return { draft, canSend, send, discard, ready, retry, sending };
 }
 
-export function useCloseOnEscape(close: () => void) {
+function useCloseOnEscape(close: () => void) {
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || isOverlayOpen())
+        return;
       if (
         event.target instanceof Element &&
-        event.target.closest('[role="dialog"], [data-ac-open="true"], [data-keybinding-capture]')
+        event.target.closest('[data-ac-open="true"], [data-keybinding-capture]')
       )
         return;
       event.preventDefault();
