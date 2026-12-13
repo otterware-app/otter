@@ -14,6 +14,8 @@
   "dependencies": {
     "@otter/contracts": "workspace:*",
     "@otter/ledger": "workspace:*",
+    "@otter/shared": "workspace:*",
+    "effect": "catalog:",
     "hono": "4.13.9",
     "zod": "^4.6.5"
   },

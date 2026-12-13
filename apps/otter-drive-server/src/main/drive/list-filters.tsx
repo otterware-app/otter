@@ -3,9 +3,8 @@ import {
   ArchiveIcon,
   ChevronDownIcon,
   ClockIcon,
-  FolderPlusIcon,
   PlusIcon,
-  UploadIcon,
+  SlidersHorizontalIcon,
   XIcon,
 } from "lucide-react";
 import type { Artifact } from "@otter/contracts/drive";
@@ -14,12 +13,12 @@ import {
   DropdownMenu,
   DropdownMenuCheckItem,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/ui/menu";
 import { HintTooltip } from "@/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { shortcutLabel } from "../keybindings/commands";
 import { DOCUMENT_KINDS, KIND_META, documentKind, inView, type DriveSearch } from "./documents";
 
 /** A filter chip (Google Drive's Type, Modified…): lit while it applies. */
@@ -214,15 +213,7 @@ function Chip({
 }
 
 /** The list's New: a folder here, or an upload (what the sidebar's New was). */
-export function NewMenu({
-  disabled,
-  onNewFolder,
-  onUpload,
-}: {
-  disabled: boolean;
-  onNewFolder: () => void;
-  onUpload: () => void;
-}) {
+export function NewMenu({ disabled, children }: { disabled: boolean; children: ReactNode }) {
   return (
     <DropdownMenu>
       <HintTooltip label="New" side="bottom">
@@ -234,16 +225,57 @@ export function NewMenu({
         </DropdownMenuTrigger>
       </HintTooltip>
       <DropdownMenuContent align="end" className="min-w-56">
-        <DropdownMenuItem icon={<FolderPlusIcon />} onClick={onNewFolder}>
-          New folder
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          icon={<UploadIcon />}
-          accelerator={shortcutLabel("document.upload")}
-          onClick={onUpload}
+        {children}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+const SORTS = [
+  { value: "updated", label: "Last updated" },
+  { value: "az", label: "Name, A to Z" },
+  { value: "za", label: "Name, Z to A" },
+] as const;
+
+export function ViewOptions({
+  sort,
+  compact,
+  onSort,
+  onCompact,
+}: {
+  sort: DriveSearch["sort"];
+  compact: boolean;
+  onSort: (sort: DriveSearch["sort"]) => void;
+  onCompact: (compact: boolean) => void;
+}) {
+  return (
+    <DropdownMenu>
+      <HintTooltip label="View options" side="bottom">
+        <DropdownMenuTrigger
+          render={<IconButton label="View options" active={Boolean(sort && sort !== "updated")} />}
         >
-          Upload files or a folder
-        </DropdownMenuItem>
+          <SlidersHorizontalIcon className="size-4" />
+        </DropdownMenuTrigger>
+      </HintTooltip>
+      <DropdownMenuContent align="end" className="min-w-48">
+        <DropdownMenuLabel>Sort by</DropdownMenuLabel>
+        {SORTS.map((option) => (
+          <DropdownMenuCheckItem
+            key={option.value}
+            checked={(sort ?? "updated") === option.value}
+            onClick={() => onSort(option.value === "updated" ? undefined : option.value)}
+          >
+            {option.label}
+          </DropdownMenuCheckItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Density</DropdownMenuLabel>
+        <DropdownMenuCheckItem checked={!compact} onClick={() => onCompact(false)}>
+          Comfortable
+        </DropdownMenuCheckItem>
+        <DropdownMenuCheckItem checked={compact} onClick={() => onCompact(true)}>
+          Compact
+        </DropdownMenuCheckItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

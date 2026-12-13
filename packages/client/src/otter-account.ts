@@ -1,21 +1,21 @@
 import { useEffect, useState } from "react";
-import {
-  OTTER_ACCOUNT_STATE_CHANNEL,
-  type OtterAccountState,
-  type OtterDevice,
-} from "@otter/contracts";
+import { OTTER_ACCOUNT_STATE_CHANNEL, type OtterAccountState } from "@otter/contracts";
 
-import { ipc, listen } from "./bridge.ts";
+import { ipc } from "./bridge.ts";
+import { followState } from "./follow-state.ts";
 import { setAccountFlags } from "./flags.ts";
 
 export const otterApi = {
-  getState: () => ipc<OtterAccountState>("otter:getState"),
-  signIn: () => ipc<OtterAccountState | null>("otter:signIn"),
-  cancelSignIn: () => ipc<void>("otter:cancelSignIn"),
-  signOut: () => ipc<OtterAccountState>("otter:signOut"),
-  listDevices: () => ipc<OtterDevice[]>("otter:listDevices"),
-  signOutDevice: (token: string) => ipc<void>("otter:signOutDevice", { token }),
-  deleteAccount: () => ipc<OtterAccountState>("otter:deleteAccount"),
+  getState: () => ipc("otter:getState"),
+  signIn: async () => {
+    const result = await ipc("otter:signIn");
+    return result && "redirectTo" in result ? null : result;
+  },
+  cancelSignIn: () => ipc("otter:cancelSignIn"),
+  signOut: () => ipc("otter:signOut"),
+  listDevices: () => ipc("otter:listDevices"),
+  signOutDevice: (token: string) => ipc("otter:signOutDevice", { token }),
+  deleteAccount: () => ipc("otter:deleteAccount"),
 };
 
 function applyAccountFlags(state: OtterAccountState): void {
@@ -25,37 +25,20 @@ function applyAccountFlags(state: OtterAccountState): void {
   );
 }
 
+export function followOtterAccount(update: (state: OtterAccountState) => void): () => void {
+  return followState(OTTER_ACCOUNT_STATE_CHANNEL, otterApi.getState, update, (error) => {
+    console.warn("Couldn't read the Otter account", error);
+  });
+}
+
 /** Keeps the account's flags and entitlements (`flags.ts`) current; each app starts it once. */
 export function startAccountFlags(): () => void {
-  let alive = true;
-  void otterApi
-    .getState()
-    .then((state) => {
-      if (alive) applyAccountFlags(state);
-    })
-    .catch((err) => console.warn("Couldn't read the Otter account's flags", err));
-  const off = listen(OTTER_ACCOUNT_STATE_CHANNEL, (state) =>
-    applyAccountFlags(state as OtterAccountState),
-  );
-  return () => {
-    alive = false;
-    off();
-  };
+  return followOtterAccount(applyAccountFlags);
 }
 
 /** The Otter account core is signed in to, kept current; null until core says. */
 export function useOtterAccount(): OtterAccountState | null {
   const [state, setState] = useState<OtterAccountState | null>(null);
-  useEffect(() => {
-    let alive = true;
-    void otterApi.getState().then((next) => {
-      if (alive) setState(next);
-    });
-    const off = listen(OTTER_ACCOUNT_STATE_CHANNEL, (next) => setState(next as OtterAccountState));
-    return () => {
-      alive = false;
-      off();
-    };
-  }, []);
+  useEffect(() => followOtterAccount(setState), []);
   return state;
 }

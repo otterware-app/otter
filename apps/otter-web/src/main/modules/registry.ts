@@ -5,8 +5,8 @@ import { BUILTIN_MODULE_MANIFESTS, type ModuleManifest } from "@otter/contracts/
 import { useMemo, useSyncExternalStore } from "react";
 
 import { AgentIcon } from "../agent/agent-icon";
-import { BrowserModuleIcon } from "../browser/browser-workspace";
-import { EXTENSIONS, APP_PLATFORM, subscribeModuleState } from "../extensions/registry";
+import { BrowserModuleIcon } from "../browser/browser-module-icon";
+import { EXTENSIONS, appPlatform, subscribeModuleState } from "../extensions/registry";
 import { allWorkspaces, workspaceAsModule, type Workspace } from "../extensions/workspaces";
 import { features } from "../features";
 import { OtterCalendarIcon, OtterMailIcon } from "../mail/app-icons";
@@ -84,7 +84,7 @@ function isUnlocked({ lab, entitlement }: ModuleManifest): boolean {
 export function availableAppModules(): readonly AppModule[] {
   return allAppModules().filter(
     (m) =>
-      (!m.manifest.platforms || m.manifest.platforms.includes(APP_PLATFORM)) &&
+      (!m.manifest.platforms || m.manifest.platforms.includes(appPlatform())) &&
       (m.available?.() ?? true) &&
       isUnlocked(m.manifest),
   );

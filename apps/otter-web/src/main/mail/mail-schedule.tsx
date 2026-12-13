@@ -1,3 +1,4 @@
+import { listen } from "@otter/client/bridge";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ClockIcon } from "lucide-react";
@@ -203,7 +204,7 @@ export function ScheduledMailButton() {
   });
   useEffect(
     () =>
-      window.desktopBridge.on("gmail:schedule-changed", () => {
+      listen("gmail:schedule-changed", () => {
         void qc.invalidateQueries({ queryKey: ["gmail:schedules"] });
       }),
     [qc],

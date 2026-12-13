@@ -276,6 +276,14 @@
       }
     },
     {
+      "name": "@react-native/normalize-colors",
+      "sourceUrl": "https://github.com/facebook/react-native/tree/main/packages/normalize-color",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) Meta Platforms, Inc. and affiliates."]
+      }
+    },
+    {
       "name": "metro-runtime",
       "sourceUrl": "https://github.com/facebook/metro",
       "generatedNotice": {

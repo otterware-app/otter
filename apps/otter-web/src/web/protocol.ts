@@ -1,7 +1,13 @@
 import type { LogLevel, ReportTags, SerializedError } from "@otter/shared/error-reports";
 import type { OutlookSignInResult } from "@otter/contracts/relay";
 import type { ResourceKind } from "@otter/contracts";
-import type { LanguageDetection, PickedFile, TranslationResult } from "@otter/core";
+import type {
+  LanguageDetection,
+  NotificationMatch,
+  NotificationSpec,
+  PickedFile,
+  TranslationResult,
+} from "@otter/core";
 
 export type GoogleSignInResult = {
   email: string;
@@ -34,20 +40,8 @@ export type PageRequests = {
 };
 
 export type PageEffect =
-  | {
-      kind: "notify";
-      id?: string;
-      title: string;
-      subtitle?: string;
-      body?: string;
-      category: "mail" | "agent" | "calendar";
-      icon?: string;
-      silent?: boolean;
-      open?: { accountId: string; messageId: string; mailbox?: string };
-      chat?: string;
-      event?: { accountId: string; calendarId: string; id: string; startMs: number };
-    }
-  | { kind: "dismissNotification"; id?: string; chat?: string }
+  | ({ kind: "notify" } & NotificationSpec)
+  | ({ kind: "dismissNotification" } & NotificationMatch)
   | { kind: "badge"; count: number }
   | { kind: "download"; name: string; bytes: Uint8Array }
   | { kind: "open"; name: string; bytes: Uint8Array };
@@ -64,11 +58,12 @@ export type FromWorker =
   | { type: "event"; channel: string; params: unknown }
   | {
       type: "request";
+      origin?: number;
       id: number;
       kind: keyof PageRequests;
       params: PageRequests[keyof PageRequests]["params"];
     }
-  | ({ type: "effect" } & PageEffect)
+  | ({ type: "effect"; origin?: number } & PageEffect)
   | {
       type: "report";
       level: LogLevel;

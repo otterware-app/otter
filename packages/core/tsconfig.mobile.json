@@ -7,9 +7,9 @@
     "lib": ["ES2023", "WebWorker", "WebWorker.Iterable"]
   },
   "exclude": [
-    "src/protocols/test",
-    "src/providers/imap/test",
-    "src/services/test",
+    "src/mail/protocols/test",
+    "src/mail/providers/imap/test",
+    "src/test",
     "src/**/*.test.ts"
   ]
 }

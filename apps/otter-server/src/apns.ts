@@ -8,7 +8,7 @@ import type {
   MailPushMetadata,
   NewMailPushMetadata,
 } from "@otter/contracts/relay";
-import type { Env } from "./worker.ts";
+import type { Env } from "./env.ts";
 import { log } from "./log.ts";
 import type { PushDevice } from "./push.ts";
 

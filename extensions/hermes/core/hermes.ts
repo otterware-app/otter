@@ -1,3 +1,5 @@
+import type * as Fiber from "effect/Fiber";
+import { keepRun, keptRun } from "./saved-runs.ts";
 /**
  * Hermes over its built-in API server (https://<host>:8642, Bearer API_SERVER_KEY). Each Otter
  * chat is a Hermes session (/api/sessions), and each turn a run into it (runs.ts), which outlives
@@ -6,25 +8,22 @@
  */
 
 import {
-  utf8Decode,
-  logger,
-  dataUrl,
-  readAttachment,
-  TextStream,
-  hermesStep,
   TOOL_OUTPUT_CHARS,
+  TextStream,
   UserError,
+  dataUrl,
+  hermesStep,
+  logger,
+  readAttachment,
+  type AgentContext,
+  type AgentType,
+  type ChatAttachment,
+  type ChatProvider,
+  type ProviderModel,
+  type ProviderModelOption,
+  type Skill,
+  utf8Decode,
 } from "@otter/core/extension-kit";
-import type {
-  AgentContext,
-  AgentType,
-  ChatAttachment,
-  ChatProvider,
-  ProviderModel,
-  ProviderModelOption,
-  Skill,
-} from "@otter/core/extension-kit";
-
 import {
   PROBE_TIMEOUT_MS,
   apiRoot,
@@ -43,17 +42,7 @@ import {
   type RawSession,
   type Ready,
 } from "./http.ts";
-import {
-  LET_GO,
-  follow,
-  keepRun,
-  keptRun,
-  newRun,
-  newRuns,
-  replyOf,
-  startRun,
-  type Run,
-} from "./runs.ts";
+import { LET_GO, follow, newRun, newRuns, replyOf, startRun, type Run } from "./runs.ts";
 import {
   DELIVERED,
   deliveredNow,
@@ -253,6 +242,7 @@ export async function fetchHermesModels(baseUrl: string, key: string): Promise<s
 /** A new session, which Hermes names itself from the first message (as its own apps' chats). */
 async function createSession(ready: Ready): Promise<string> {
   const response = await fetch(`${ready.root}/api/sessions`, {
+    signal: ready.signal,
     method: "POST",
     headers: authHeaders(ready.key, true),
     body: JSON.stringify({ source: "api_server" }),
@@ -392,13 +382,10 @@ function ownRun(deliveries: Deliveries, run: Run, first: boolean): Run {
   return run;
 }
 
-export type HermesProvider = ChatProvider<HermesSettings> & {
-  saveKey(key: string): Promise<void>;
-};
-
-function createHermes(agent: AgentContext): HermesProvider {
+function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
   const { id, secrets } = agent;
   const runs = newRuns(id);
+  const { activity } = runs;
   const deliveries = newDeliveries(agent, runs);
   let skillsCache: { at: number; baseUrl: string; data: Skill[] } | null = null;
   /** Hermes has Otter's plugin: its agent can send to Otter's chats. */
@@ -408,7 +395,6 @@ function createHermes(agent: AgentContext): HermesProvider {
 
   return {
     otherSessions: true,
-    saveKey: (key) => secrets.set("key", key),
     async settingsView() {
       return { hasKey: (await secrets.get("key")).length > 0 };
     },
@@ -481,6 +467,9 @@ function createHermes(agent: AgentContext): HermesProvider {
       const ready = await requireReady(settings, secrets).catch(() => null);
       if (!ready) return emit({ requestId, type: "error", message: "not_configured" });
 
+      const detached = () => emit({ requestId, type: "error", message: "detached" });
+      if (activity.closed) return detached();
+      ready.signal = activity.signal;
       const input = turn.skill
         ? `[IMPORTANT: The user invoked the "${turn.skill.name}" skill. Load it with skill_view and follow its instructions.]${
             turn.input ? `\n\n${turn.input}` : ""
@@ -507,6 +496,7 @@ function createHermes(agent: AgentContext): HermesProvider {
         }
       }
 
+      if (activity.closed) return detached();
       if (sessionId) {
         let started: Awaited<ReturnType<typeof startRun>>;
         try {
@@ -519,6 +509,7 @@ function createHermes(agent: AgentContext): HermesProvider {
             otterPlatform ? otterTargetsNote(sessionId) : undefined,
           );
         } catch (error) {
+          if (activity.closed) return detached();
           logger.info("agent", "hermes run not started", { requestId, error: String(error) });
           return emit({ requestId, type: "error", message: "unreachable" });
         }
@@ -532,10 +523,12 @@ function createHermes(agent: AgentContext): HermesProvider {
 
       const controller = new AbortController();
       responding.set(requestId, controller);
-      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      let idleTimer: Fiber.Fiber<void> | undefined;
       const resetIdle = () => {
-        if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => controller.abort(new Error("idle_timeout")), IDLE_TIMEOUT_MS);
+        idleTimer?.interruptUnsafe();
+        idleTimer = activity.after(IDLE_TIMEOUT_MS, () =>
+          controller.abort(new Error("idle_timeout")),
+        );
       };
       try {
         resetIdle();
@@ -563,7 +556,7 @@ function createHermes(agent: AgentContext): HermesProvider {
         });
         emit({ requestId, type: "error", message });
       } finally {
-        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer?.interruptUnsafe();
         responding.delete(requestId);
       }
     },
@@ -661,7 +654,7 @@ function createHermes(agent: AgentContext): HermesProvider {
         ).catch(() => null);
         if (response?.ok) return true;
         if (response?.status !== 409) return false;
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (attempt === 2 || !(await activity.wait(300))) return false;
       }
       return false;
     },
@@ -735,13 +728,14 @@ function createHermes(agent: AgentContext): HermesProvider {
 
     shutdown() {
       stopWatching(deliveries);
+      activity.close();
       for (const run of runs.following.values()) run.stop.abort(LET_GO);
       for (const controller of responding.values()) controller.abort();
     },
   };
 }
 
-export const hermesAgent: AgentType<HermesSettings> = {
+export const hermesAgent = {
   kind: "hermes",
   displayName: "Hermes",
   defaults: HERMES_DEFAULTS,
@@ -749,4 +743,4 @@ export const hermesAgent: AgentType<HermesSettings> = {
   restartFields: ["baseUrl"],
   secrets: ["key"],
   create: createHermes,
-};
+} satisfies AgentType<HermesSettings>;

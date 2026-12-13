@@ -399,3 +399,55 @@ describe("pinned browser tabs", () => {
     expect(JSON.parse(storage.get("gmail:browser-pinned") ?? "[]")).toEqual(["ext-2"]);
   });
 });
+
+describe("browser page lifetimes", () => {
+  it("honors handback even when tab storage is full", async () => {
+    const invoke = vi.fn(async () => {});
+    vi.stubGlobal("desktopBridge", { invoke });
+    const { ensureChatPage, chatPageId, updateTab, giveBack } = await import("./store");
+    const id = chatPageId("one", "page");
+    ensureChatPage("one", "page", "https://example.test/", "Example");
+    updateTab(id, { pageId: 12 });
+    expect(invoke).toHaveBeenCalledWith("browser:owners", [[12, "one"]]);
+    vi.stubGlobal("localStorage", {
+      setItem: () => {
+        throw new Error("Quota exceeded");
+      },
+    });
+    giveBack(id);
+    expect(invoke).toHaveBeenLastCalledWith("browser:owners", []);
+  });
+
+  it("retries an undelivered ownership change on the next tab update", async () => {
+    const invoke = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("host unavailable"))
+      .mockResolvedValue(undefined);
+    vi.stubGlobal("desktopBridge", { invoke });
+    const { ensureChatPage, chatPageId, updateTab } = await import("./store");
+    const id = chatPageId("one", "page");
+    ensureChatPage("one", "page", "https://example.test/", "Example");
+    updateTab(id, { pageId: 12 });
+    await new Promise((resolve) => setImmediate(resolve));
+    updateTab(id, { loading: true });
+    expect(invoke.mock.calls).toEqual([
+      ["browser:owners", [[12, "one"]]],
+      ["browser:owners", [[12, "one"]]],
+    ]);
+  });
+
+  it("stops pending work on individual and bulk chat page closure exactly once", async () => {
+    const { ensureChatPage, chatPageId, setTabWaiting, closeChatPage, closeChatPages } =
+      await import("./store");
+    const stop = [vi.fn(), vi.fn(), vi.fn()];
+    for (const [index, chat] of ["one", "one", "two"].entries()) {
+      const page = String(index);
+      ensureChatPage(chat, page, "https://example.test/", "Example");
+      setTabWaiting(chatPageId(chat, page), { text: "Waiting", onStop: stop[index] });
+    }
+    closeChatPage("one", "0");
+    closeChatPages("one");
+    closeChatPages("one");
+    expect(stop.map((fn) => fn.mock.calls.length)).toEqual([1, 1, 0]);
+  });
+});

@@ -5,6 +5,9 @@
  * response. Protocol types: `codex app-server generate-ts --out <dir>`.
  */
 
+import { once } from "node:events";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -12,10 +15,7 @@ import { ensureShellPath, logger } from "@otter/otter-desktop/extension-kit";
 
 import type { CodexSettings } from "./settings.ts";
 
-type Pending = {
-  resolve: (value: unknown) => void;
-  reject: (error: Error) => void;
-};
+import { REQUEST_TIMEOUT_MS } from "./timeouts.ts";
 
 export type Notification = { method: string; params: Record<string, unknown> };
 export type ServerRequest = Notification & { id: number | string };
@@ -37,7 +37,7 @@ export function codexBinary(settings: CodexSettings): string {
 export class CodexAppServer {
   private child: ChildProcessWithoutNullStreams;
   private nextId = 1;
-  private pending = new Map<number, Pending>();
+  private pending = new Map<number, Deferred.Deferred<unknown, Error>>();
   private buffer = "";
   private exited = false;
   version: string | null = null;
@@ -59,16 +59,29 @@ export class CodexAppServer {
           });
       }
     });
-    child.on("exit", (code) => {
-      this.exited = true;
-      for (const p of this.pending.values()) p.reject(new Error("Codex app-server exited."));
-      this.pending.clear();
-      this.onExit(code);
+    child.once("exit", (code) => this.disconnected(code));
+    child.on("error", (error) => this.disconnected(null, error));
+    child.stdin.on("error", (error) => {
+      this.disconnected(null, error);
+      child.kill();
     });
   }
 
-  static async start(settings: CodexSettings, cwd: string): Promise<CodexAppServer> {
+  private disconnected(code: number | null, error = new Error("Codex app-server exited.")) {
+    if (this.exited) return;
+    this.exited = true;
+    for (const waiting of this.pending.values()) Deferred.doneUnsafe(waiting, Effect.fail(error));
+    this.pending.clear();
+    this.onExit(code);
+  }
+
+  static async start(
+    settings: CodexSettings,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<CodexAppServer> {
     await ensureShellPath();
+    signal?.throwIfAborted();
     const binary = codexBinary(settings);
     const env = { ...process.env };
     if (settings.homePath.trim()) env.CODEX_HOME = expandHome(settings.homePath.trim());
@@ -77,20 +90,36 @@ export class CodexAppServer {
       env,
       stdio: ["pipe", "pipe", "pipe"],
     });
-    await new Promise<void>((resolve, reject) => {
-      child.once("spawn", resolve);
-      child.once("error", (error) =>
-        reject(new CodexSpawnError(`Could not start Codex CLI (\`${binary}\`): ${error.message}`)),
+    const stop = () => child.kill();
+    signal?.addEventListener("abort", stop, { once: true });
+    try {
+      try {
+        await once(child, "spawn");
+      } catch (error) {
+        throw new CodexSpawnError(
+          `Could not start Codex CLI (\`${binary}\`): ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      signal?.throwIfAborted();
+      const server = new CodexAppServer(child);
+      const init = await server.request<{ userAgent?: string }>(
+        "initialize",
+        {
+          clientInfo: { name: "otter", title: "Otter", version: "1.0.0" },
+          capabilities: { experimentalApi: true },
+        },
+        REQUEST_TIMEOUT_MS,
       );
-    });
-    const server = new CodexAppServer(child);
-    const init = await server.request<{ userAgent?: string }>("initialize", {
-      clientInfo: { name: "otter", title: "Otter", version: "1.0.0" },
-      capabilities: { experimentalApi: true },
-    });
-    server.version = init.userAgent?.match(/\/([^\s]+)/)?.[1] ?? null;
-    server.notify("initialized");
-    return server;
+      signal?.throwIfAborted();
+      server.version = init.userAgent?.match(/\/([^\s]+)/)?.[1] ?? null;
+      server.notify("initialized");
+      return server;
+    } catch (error) {
+      child.kill();
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", stop);
+    }
   }
 
   get alive(): boolean {
@@ -100,26 +129,30 @@ export class CodexAppServer {
   request<T>(method: string, params: unknown = {}, timeoutMs = 0): Promise<T> {
     if (this.exited) return Promise.reject(new Error("Codex app-server exited."));
     const id = this.nextId++;
-    return new Promise<T>((resolve, reject) => {
-      const timer =
-        timeoutMs > 0
-          ? setTimeout(() => {
-              this.pending.delete(id);
-              reject(new Error(`Timed out waiting for Codex (${method}).`));
-            }, timeoutMs)
-          : null;
-      this.pending.set(id, {
-        resolve: (value) => {
-          if (timer) clearTimeout(timer);
-          resolve(value as T);
-        },
-        reject: (error) => {
-          if (timer) clearTimeout(timer);
-          reject(error);
-        },
-      });
-      this.write({ id, method, params });
-    });
+    const waiting = Deferred.makeUnsafe<unknown, Error>();
+    this.pending.set(id, waiting);
+    const reply = Deferred.await(waiting);
+    const response =
+      timeoutMs > 0
+        ? reply.pipe(
+            Effect.timeoutOrElse({
+              duration: timeoutMs,
+              orElse: () => Effect.fail(new Error(`Timed out waiting for Codex (${method}).`)),
+            }),
+          )
+        : reply;
+    return Effect.runPromise(
+      Effect.try(() => this.write({ id, method, params })).pipe(
+        Effect.andThen(response),
+        Effect.map((value) => value as T),
+        Effect.ensuring(
+          Effect.sync(() => {
+            this.pending.delete(id);
+          }),
+        ),
+        Effect.withSpan("Codex.request", { attributes: { method } }),
+      ),
+    );
   }
 
   notify(method: string, params?: unknown): void {
@@ -131,7 +164,9 @@ export class CodexAppServer {
   }
 
   kill(): void {
-    if (!this.exited) this.child.kill();
+    if (this.exited) return;
+    this.child.kill();
+    this.disconnected(null);
   }
 
   private write(message: unknown): void {
@@ -139,6 +174,7 @@ export class CodexAppServer {
   }
 
   private read(chunk: string): void {
+    if (this.exited) return;
     this.buffer += chunk;
     for (;;) {
       const newline = this.buffer.indexOf("\n");
@@ -177,9 +213,12 @@ export class CodexAppServer {
       const pending = this.pending.get(message.id);
       if (!pending) return;
       this.pending.delete(message.id);
-      if (message.error)
-        pending.reject(new Error(message.error.message ?? "Codex request failed."));
-      else pending.resolve(message.result);
+      Deferred.doneUnsafe(
+        pending,
+        message.error
+          ? Effect.fail(new Error(message.error.message ?? "Codex request failed."))
+          : Effect.succeed(message.result),
+      );
     }
   }
 }

@@ -36,8 +36,10 @@
   },
   "devDependencies": {
     "@otter/contracts": "workspace:*",
+    "@otter/shared": "workspace:*",
     "@types/mime-types": "3.0.1",
     "@types/node": "catalog:",
+    "effect": "catalog:",
     "rolldown": "1.1.5",
     "tsx": "4.23.0",
     "typescript": "catalog:",

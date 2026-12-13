@@ -1,7 +1,8 @@
+import { browserCall } from "./bridge";
+import type { ImportSource, ImportResult } from "../protocol.ts";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { ipc } from "@otter/client/bridge";
 import { Button } from "@otter/ui/components/button";
 import { Checkbox } from "@otter/ui/components/checkbox";
 import { Dialog } from "@otter/ui/components/dialog";
@@ -10,13 +11,10 @@ import { Text } from "@otter/ui/components/text";
 import { toast } from "@otter/ui/components/toast";
 import { uiHost } from "./host";
 
-type ImportSource = { id: string; name: string; extensions: { id: string; name: string }[] };
-type ImportResult = { cookies: number; extensions: number; failed: string[] };
-
 export function ImportSection() {
   const sources = useQuery({
     queryKey: ["browser-import-sources"],
-    queryFn: () => ipc<ImportSource[]>("browser:importSources"),
+    queryFn: () => browserCall("browser:importSources"),
   });
   const [open, setOpen] = useState(false);
   if (!sources.data?.length) return null;
@@ -70,7 +68,7 @@ function ImportDialog({ sources, onClose }: { sources: ImportSource[]; onClose: 
       confirmDisabled={!cookies && extensions.length === 0}
       onConfirm={async () => {
         try {
-          const result = await ipc<ImportResult>("browser:import", {
+          const result = await browserCall("browser:import", {
             source: source.id,
             cookies,
             extensions: extensions.map((e) => e.id),

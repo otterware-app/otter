@@ -1,51 +1,9 @@
+import { UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
 import { ipc, listen } from "./bridge.ts";
 import { trackSetting } from "./usage.ts";
 import { host } from "./host.ts";
 
-const SYNCED_KEYS = [
-  "otter:theme-source",
-  // Before the picks: apply() goes in order, so a theme made elsewhere exists here before it's worn.
-  "otter:themes:v1",
-  "otter:theme:light",
-  "otter:theme:dark",
-  "otter:contrast",
-  "otter:glass-opacity",
-  "otter:interface-font-size",
-  "otter:reading-width",
-  "otter:group-messages-by-day",
-  "otter:full-width-rows",
-  "otter:unread-style",
-  "otter:full-width-messages",
-  "otter:mail-layout",
-  "otter:open-messages-with-arrows",
-  "otter:mark-read-delay",
-  "gmail:panel-animation-duration",
-  "gmail:advance-direction",
-  "assistant:favorite-models",
-  "assistant:hidden-models",
-  "assistant:follow-up-behavior",
-  "assistant:auto-settle-days",
-  "mail:mailboxes",
-  "mail:custom-mailboxes",
-  "mail:alias-mail-apart",
-  "mail:sidebar",
-  // Before otter:modules, which reads it until it's first written; older devices still write it.
-  "otter:extensions:disabled",
-  "otter:modules",
-  "otter:labs",
-  "calendar:week-start",
-  "calendar:show-weekends",
-  "calendar:show-week-numbers",
-  "calendar:show-declined",
-  "calendar:time-format",
-  "calendar:meetings-by-default",
-  "calendar:default-calendar",
-  "calendar:colors",
-  "calendar:teams",
-  "calendar:shown",
-  "calendar:off",
-  "browser:solve-captchas",
-] as const;
+const SYNCED_KEYS = UI_PREFERENCE_FIELDS.keys;
 
 /** A preference that follows the Otter account to each device (core's `preferences:*`). */
 export type SyncedKey = (typeof SYNCED_KEYS)[number];
@@ -55,25 +13,94 @@ type UiPreferences = Partial<Record<string, string>>;
 const isSynced = (key: string): key is SyncedKey =>
   (SYNCED_KEYS as readonly string[]).includes(key);
 
-/** Keys set since startup: the startup snapshot, answered later, mustn't undo them. */
-const settled = new Set<string>();
+const OWNER_KEY = "otter:preferences-owner";
 const changes = new Set<(key: SyncedKey) => void>();
 const arrivals = new Set<(key: SyncedKey, value: string) => void>();
 
-export function getSyncedPreference(key: SyncedKey): string | null {
-  return host().storage.get(key);
+function view(
+  owner?: string | null,
+  early = new Map<SyncedKey, { marker: string | null; value: string }>(),
+) {
+  return {
+    owner,
+    settled: new Set<SyncedKey>(),
+    early,
+    writes: new Map<SyncedKey, { pending: boolean }>(),
+    arrived: undefined as UiPreferences | undefined,
+    loading: undefined as Promise<void> | undefined,
+  };
 }
 
-export function setSyncedPreference(key: SyncedKey, value: string): void {
-  save(key, value);
-  trackSetting(key, value);
+let current = view();
+let stop: (() => void) | undefined;
+
+function ownsStorage(): boolean {
+  const marker = host().storage.get(OWNER_KEY);
+  return current.owner === undefined ? !marker : marker === (current.owner ?? "");
+}
+
+export function getSyncedPreference(key: SyncedKey): string | null {
+  if (current.owner === undefined && stop) return current.early.get(key)?.value ?? null;
+  return ownsStorage() ? host().storage.get(key) || null : null;
+}
+
+function notify(key: SyncedKey): void {
   for (const listener of changes) listener(key);
 }
 
-function save(key: SyncedKey, value: string): void {
-  settled.add(key);
+function arrive(key: SyncedKey, value: string): void {
+  if (value === host().storage.get(key)) return;
   host().storage.set(key, value);
-  void ipc("preferences:setUi", { key, value });
+  for (const listener of arrivals)
+    listener(key, key === "otter:theme-source" && !value ? "system" : value);
+  notify(key);
+}
+
+export function setSyncedPreference(key: SyncedKey, value: string): void {
+  if (current.owner === undefined && stop)
+    current.early.set(key, { marker: host().storage.get(OWNER_KEY), value });
+  else {
+    if (!ownsStorage()) return;
+    host().storage.set(key, value);
+    save(key, value);
+  }
+  trackSetting(key, value);
+  notify(key);
+}
+
+function save(key: SyncedKey, value: string, missing = false): void {
+  const session = current;
+  session.settled.add(key);
+  session.early.delete(key);
+  // An import only fills a gap. A saved choice arriving during it always wins.
+  const write = { pending: !missing };
+  session.writes.set(key, write);
+  const latest = () => current === session && session.writes.get(key) === write && ownsStorage();
+  void ipc("preferences:setUi", {
+    key,
+    value,
+    ...(session.owner !== undefined && { owner: session.owner }),
+    ...(missing && { missing: true }),
+  })
+    .catch(async (error) => {
+      if (!latest()) return;
+      write.pending = false;
+      console.warn("Couldn't save UI preference", error);
+      try {
+        const ui = await ipc("preferences:getUi");
+        if (
+          latest() &&
+          (ui[UI_PREFERENCE_FIELDS.owner] ?? null) === session.owner &&
+          host().storage.get(key) === value
+        )
+          arrive(key, ui[key] ?? "");
+      } catch (error) {
+        console.warn("Couldn't reload UI preference", error);
+      }
+    })
+    .finally(() => {
+      if (session.writes.get(key) === write) session.writes.delete(key);
+    });
 }
 
 /** Hears a synced preference change: set here, in another window, or on another device. */
@@ -92,39 +119,126 @@ export function onSyncedPreferenceArrival(
 
 /** A host whose windows share its storage tells the client of another window's change. */
 export function syncedPreferenceChanged(key: string): void {
-  if (!isSynced(key)) return;
-  for (const listener of changes) listener(key);
+  if (key === OWNER_KEY) {
+    for (const name of SYNCED_KEYS) notify(name);
+    return;
+  }
+  if (!isSynced(key) || (current.owner !== undefined && !ownsStorage())) return;
+  current.settled.add(key);
+  current.early.delete(key);
+  current.writes.delete(key);
+  notify(key);
 }
 
-function apply(ui: UiPreferences, skip: ReadonlySet<string> = new Set()): void {
+function selectStorage(owner: string | null, canImport: boolean): void {
+  const storage = host().storage;
+  const previous = storage.get(OWNER_KEY);
+  const verified = current.owner !== undefined;
+  current.owner = owner;
+  if (previous !== (owner ?? "")) {
+    // Mail and Calendar also read the bare keys directly. Clear the previous
+    // account's mirror before marking it as belonging to the next one.
+    if (previous || !canImport) {
+      current.settled.clear();
+      for (const key of SYNCED_KEYS) if (storage.get(key)) arrive(key, "");
+    }
+    storage.set(OWNER_KEY, owner ?? "");
+  }
+  if (!verified)
+    for (const key of SYNCED_KEYS)
+      if (storage.get(key) && (previous || !current.settled.has(key))) notify(key);
+}
+
+const snapshotOwner = (ui: UiPreferences) => ui[UI_PREFERENCE_FIELDS.owner] ?? null;
+
+function apply(ui: UiPreferences, initial = false): void {
+  const owner = snapshotOwner(ui);
+  if (current.owner !== undefined && current.owner !== owner) return;
+  if (!initial && (current.owner === undefined || !ownsStorage())) {
+    current.arrived = ui;
+    return;
+  }
+  const canImport = ui[UI_PREFERENCE_FIELDS.canImport] !== "false";
+  if (initial) {
+    selectStorage(owner, canImport);
+    for (const [key, { marker, value }] of current.early) {
+      const sameOwner = marker ? marker === owner : canImport;
+      if (!sameOwner) notify(key);
+      else {
+        arrive(key, value);
+        save(key, value);
+      }
+    }
+    current.early.clear();
+    if (current.arrived && snapshotOwner(current.arrived) === owner)
+      ui = { ...ui, ...current.arrived };
+    current.arrived = undefined;
+  }
+  if (!ownsStorage()) return;
   for (const key of SYNCED_KEYS) {
+    if (current.writes.get(key)?.pending || (initial && current.settled.has(key))) continue;
     const value = ui[key];
-    if (value === undefined || skip.has(key)) continue;
-    settled.add(key);
-    if (value === host().storage.get(key)) continue;
-    host().storage.set(key, value);
-    for (const listener of arrivals) listener(key, value);
-    for (const listener of changes) listener(key);
+    if (value !== undefined) {
+      current.settled.add(key);
+      current.writes.delete(key);
+      arrive(key, value);
+    } else if (initial) {
+      const here = getSyncedPreference(key);
+      if (here && canImport) save(key, here, true);
+      else if (here) arrive(key, "");
+    }
   }
 }
 
-let initialPreferences: Promise<void> | undefined;
+function load(initialize = false) {
+  void loadSyncedPreferences(initialize).catch((err) =>
+    console.warn("Couldn't load UI preferences", err),
+  );
+}
+
+function watch(initialize: boolean) {
+  const offAccount = listen("otter:state", ({ user, accountDataId }) => {
+    const owner = user ? (accountDataId ?? null) : null;
+    if (owner === current.owner) return;
+    current = view(owner, current.owner === undefined ? current.early : undefined);
+    const stored = host().storage.get(OWNER_KEY);
+    if (stored && stored !== owner) selectStorage(owner, false);
+    for (const key of SYNCED_KEYS) notify(key);
+    load(initialize);
+  });
+  const offUi = listen("preferences:uiChanged", (ui) => apply(ui));
+  return () => {
+    offAccount();
+    offUi();
+  };
+}
 
 /** A browser awaits this before it renders, so its first render wears the saved palette. */
 export function loadSyncedPreferences(initialize = false): Promise<void> {
-  return (initialPreferences ??= ipc<UiPreferences>("preferences:getUi", { initialize }).then(
-    (ui) => {
-      const newer = new Set(settled);
-      for (const key of SYNCED_KEYS) {
-        const here = host().storage.get(key);
-        if (ui[key] === undefined && here !== null && !newer.has(key)) save(key, here);
-      }
-      apply(ui, newer);
-    },
-  ));
+  stop ??= watch(initialize);
+  const session = current;
+  if (session.loading) return session.loading;
+  const marker = host().storage.get(OWNER_KEY);
+  session.loading = ipc("preferences:getUi", { initialize })
+    .then((ui) => {
+      if (current !== session) return current.loading;
+      const stored = host().storage.get(OWNER_KEY);
+      if (stored !== marker && stored !== (snapshotOwner(ui) ?? "")) return;
+      apply(ui, true);
+    })
+    .catch((error) => {
+      session.loading = undefined;
+      if (current !== session) return current.loading;
+      throw error;
+    });
+  return session.loading;
 }
 
 export function startSyncedPreferences(): () => void {
-  void loadSyncedPreferences().catch((err) => console.warn("Couldn't load UI preferences", err));
-  return listen("preferences:uiChanged", (ui) => apply(ui as UiPreferences));
+  load();
+  return () => {
+    stop?.();
+    stop = undefined;
+    current = view();
+  };
 }

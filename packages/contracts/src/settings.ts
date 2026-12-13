@@ -1,26 +1,35 @@
-export type NotificationsMode = "off" | "inbox" | "all";
+import { z } from "zod";
 
-export type AgentNotificationsMode = "off" | "needs-you" | "all";
+const writable = z.strictObject({
+  syncIntervalSeconds: z
+    .number()
+    .nonnegative()
+    .transform((value) => Math.min(Math.round(value), 24 * 60 * 60)),
+  notificationsMode: z.enum(["off", "inbox", "all"]),
+  agentNotificationsMode: z.enum(["off", "needs-you", "all"]),
+  calendarReminders: z.boolean(),
+  calendarMenuBar: z.boolean(),
+  calendarMenuBarHours: z.number().int().min(1).max(24),
+  launchAtLogin: z.boolean(),
+  dockBadgeEnabled: z.boolean(),
+  errorReports: z.boolean(),
+  usageAnalytics: z.boolean(),
+});
 
-export type AppSettings = {
-  syncIntervalSeconds: number;
-  notificationsMode: NotificationsMode;
-  agentNotificationsMode: AgentNotificationsMode;
-  /** A notification when each event says. */
-  calendarReminders: boolean;
-  /** The next meeting and the day's events in the Mac's menu bar. */
-  calendarMenuBar: boolean;
-  /** It shows only when a meeting starts within this many hours (or is on). */
-  calendarMenuBarHours: number;
-  launchAtLogin: boolean;
-  dockBadgeEnabled: boolean;
-  /** Languages the user reads (BCP-47 codes, first = where translations go).
-      Empty until set: the renderer then falls back to the system languages. */
+export const settingsPatch = writable.partial();
+export type SettingsPatch = z.input<typeof settingsPatch>;
+export type SyncSettings = Omit<z.output<typeof writable>, "usageAnalytics"> & {
+  /** No decision yet. Only an explicit yes or no is writable. */
+  usageAnalytics: boolean | null;
+};
+export type NotificationsMode = SyncSettings["notificationsMode"];
+export type AgentNotificationsMode = SyncSettings["agentNotificationsMode"];
+
+/** Translation owns edits to these two settings through its own operation table. */
+export type AppSettings = SyncSettings & {
+  /** BCP-47 codes in reading order. An empty list follows the system languages. */
   readLanguages: string[];
   autoTranslate: boolean;
-  errorReports: boolean;
-  /** Anonymous usage (docs/analytics.md): null until the user is asked; follows the Otter account. */
-  usageAnalytics: boolean | null;
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {

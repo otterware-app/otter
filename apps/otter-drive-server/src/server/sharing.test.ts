@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { Sharing } from "@otter/contracts/drive";
+import type { SharedItem, Sharing, SharingResponse } from "@otter/contracts/drive";
 import { Database } from "./test-database";
 import { authenticate } from "./actor";
 import {
   archiveArtifact,
   listArtifacts,
   moveArtifact,
-  permanentlyDeleteArtifact,
   showArtifact,
   updateArtifact,
-} from "./artifacts";
+} from "./artifacts/documents";
+import { permanentlyDeleteArtifact } from "./artifacts/deletion";
 import { createAuth } from "./auth";
 import { signContentGrant, startContentSession } from "./content";
 import {
@@ -63,7 +63,7 @@ async function data<T = Sharing>(response: Response | Promise<Response>) {
 }
 
 async function folder(name: string, parentId?: string) {
-  return data<{ id: string }>(
+  return data<{ id: string; slug: string }>(
     createFolder(body(parentId ? { name, parentId } : { name, kind: "shared" }), env, owner),
   );
 }
@@ -259,6 +259,34 @@ describe("sharing folders", () => {
 });
 
 describe("sharing documents", () => {
+  it("lists the nearest grant per person while access still uses the strongest role", async () => {
+    const projects = await folder("Projects", "home_owner");
+    const design = await folder("Design", projects.id);
+    publish("plan", design.id);
+    const emails = ["alex@example.com", "sam@example.com"];
+    await folderSharing(body({ emails, role: "editor" }), env, owner, projects.id, ["people"]);
+    await folderSharing(body({ emails, role: "viewer" }), env, owner, design.id, ["people"]);
+    const sharing = await data(
+      artifactSharing(
+        body({ emails: ["Sam@example.com", "sam@example.com"], role: "viewer" }),
+        env,
+        await inFolder("owner", design.id),
+        "plan",
+        ["people"],
+      ),
+    );
+    expect(sharing.people).toMatchObject([
+      { userId: "sam", role: "viewer", inheritedFrom: null },
+      { userId: "alex", role: "viewer", inheritedFrom: { id: design.id, name: "Design" } },
+    ]);
+    const items = await data<SharedItem[]>(sharedWithMe(env, actor("sam")));
+    expect(items.find((item) => item.artifact?.id === "plan")).toMatchObject({
+      role: "editor",
+      owner: { userId: "owner" },
+      sharedBy: { userId: "owner" },
+    });
+  });
+
   it("opens a document shared on its own by id, and only that document", async () => {
     const projects = await folder("Projects", "home_owner");
     publish("report", projects.id, "Report");
@@ -386,6 +414,67 @@ describe("sharing documents", () => {
 });
 
 describe("links", () => {
+  it("keeps a named invitation when the link someone first joined through changes or closes", async () => {
+    const projects = await folder("Projects", "home_owner");
+    const link = (role: string) =>
+      data(folderSharing(body({ role }, "PUT"), env, owner, projects.id, ["link"]));
+    const enabled = await link("viewer");
+    await acceptLink(env, actor("alex"), enabled.link!.url.split("/s/")[1]!);
+    await folderSharing(
+      body({ emails: ["alex@example.com"], role: "viewer" }),
+      env,
+      owner,
+      projects.id,
+      ["people"],
+    );
+    const updated = await link("editor");
+    expect(updated.link?.url).toBe(enabled.link?.url);
+    expect(updated.people).toMatchObject([{ userId: "alex", role: "viewer", viaLink: false }]);
+    await folderSharing(del(), env, owner, projects.id, ["link"]);
+    expect((await folderAccess(env, "alex", projects.id)).role).toBe("viewer");
+  });
+
+  it("inherits people and links only from folders inside an API key’s scope", async () => {
+    const projects = await folder("Projects", "home_owner");
+    const design = await folder("Design", projects.id);
+    publish("plan", design.id);
+    await folderSharing(body({ role: "editor" }, "PUT"), env, owner, projects.id, ["link"]);
+    await folderSharing(
+      body({ emails: ["sam@example.com"], role: "editor" }),
+      env,
+      owner,
+      projects.id,
+      ["people"],
+    );
+    const key = {
+      ...actor("owner", design.id),
+      id: "key",
+      type: "api_key",
+      keyScopeId: design.id,
+      permissions: { artifact: ["read"] },
+    } satisfies AuthenticatedActor;
+    const read = () => data(artifactSharing(get(), env, key, "plan", []));
+    expect(await read()).toMatchObject({ canShare: false, inheritedLink: null, people: [] });
+    await folderSharing(body({ role: "viewer" }, "PUT"), env, owner, design.id, ["link"]);
+    await folderSharing(
+      body({ emails: ["alex@example.com"], role: "viewer" }),
+      env,
+      owner,
+      design.id,
+      ["people"],
+    );
+    expect(await read()).toMatchObject({
+      link: null,
+      inheritedLink: { folderId: design.id, folderName: "Design", role: "viewer" },
+      people: [{ userId: "alex", inheritedFrom: { id: design.id, name: "Design" } }],
+    });
+    expect(await data(folderSharing(get(), env, key, design.id, []))).toMatchObject({
+      link: { role: "viewer" },
+      inheritedLink: null,
+      people: [{ userId: "alex", inheritedFrom: null }],
+    });
+  });
+
   it("adds whoever opens the link, and removes them when it is turned off", async () => {
     const projects = await folder("Projects", "home_owner");
     publish("report", projects.id);
@@ -586,16 +675,7 @@ describe("shared with me", () => {
       "team-plan",
       ["people"],
     );
-    const items = await data<
-      Array<{
-        type: string;
-        role: string;
-        folderSlug: string;
-        sharedBy: { userId: string } | null;
-        folder?: { id: string };
-        artifact?: { id: string };
-      }>
-    >(sharedWithMe(env, actor("alex")));
+    const items = await data<SharedItem[]>(sharedWithMe(env, actor("alex")));
     expect(items.map((item) => [item.type, item.folder?.id ?? item.artifact?.id])).toEqual(
       expect.arrayContaining([
         ["folder", projects.id],
@@ -677,7 +757,7 @@ describe("signing in", () => {
   });
 });
 
-describe("review hardening", () => {
+describe("sharing permissions", () => {
   it("never changes access given by name when a link is opened or turned off", async () => {
     publish("report", "home_owner");
     await artifactSharing(
@@ -789,34 +869,73 @@ describe("review hardening", () => {
       await data(suggestPeople(new Request("http://drive.test/api/v1/people"), env, key)),
     ).toEqual([]);
   });
+});
+
+describe("sharing notifications", () => {
+  let messages: { to: string[]; text: string }[];
+
+  beforeEach(() => {
+    messages = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      messages.push(JSON.parse(String(init.body)));
+      return new Response(null, { status: 200 });
+    });
+    env.RESEND_API_KEY = "re_test";
+    env.EMAIL_FROM = "Otter Drive <noreply@example.com>";
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("emails one invitation per address and audits the document in its actual folder", async () => {
+    const projects = await folder("Projects", "home_owner");
+    publish("plan", projects.id, "Plan");
+    const response = await artifactSharing(
+      body({
+        emails: ["Sam@example.com", "sam@example.com"],
+        role: "editor",
+        message: "Please review",
+      }),
+      env,
+      owner,
+      "plan",
+      ["people"],
+    );
+    expect(await response.json()).toMatchObject({ notified: true });
+    expect(messages).toMatchObject([{ to: ["sam@example.com"] }]);
+    expect(messages[0]!.text).toContain(`http://drive.test/${projects.slug}/a/plan`);
+    expect(messages[0]!.text).toContain("Please review");
+    const event = db.sqlite
+      .prepare(
+        `SELECT folder_id, resource_type, resource_id, json_extract(metadata_json, '$.driveId') AS drive,
+        json_extract(metadata_json, '$.notified') AS notified FROM audit_event WHERE action = 'share.added'`,
+      )
+      .get();
+    expect(event).toEqual({
+      folder_id: projects.id,
+      resource_type: "artifact",
+      resource_id: "plan",
+      drive: "home_owner",
+      notified: 1,
+    });
+  });
 
   it("stops emailing past the daily limit but still shares", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    env.RESEND_API_KEY = "re_test";
-    env.EMAIL_FROM = "Otter Drive <noreply@otterware.app>";
-    try {
-      const projects = await folder("Projects", "home_owner");
-      const batch = (from: number) =>
-        Array.from({ length: 20 }, (_, index) => `p${from + index}@example.com`);
-      const results = [];
-      for (const from of [0, 20, 40])
-        results.push(
-          (await (
-            await folderSharing(
-              body({ emails: batch(from), role: "viewer" }),
-              env,
-              owner,
-              projects.id,
-              ["people"],
-            )
-          ).json()) as { notified: boolean; data: Sharing },
-        );
-      expect(results.map((result) => result.notified)).toEqual([true, true, false]);
-      expect(results[2]!.data.people).toHaveLength(60);
-      expect(fetchMock).toHaveBeenCalledTimes(40);
-    } finally {
-      vi.unstubAllGlobals();
+    const projects = await folder("Projects", "home_owner");
+    const results: SharingResponse[] = [];
+    for (const from of [0, 20, 40]) {
+      const emails = Array.from({ length: 20 }, (_, index) => `p${from + index}@example.com`);
+      const response = await folderSharing(
+        body({ emails, role: "viewer" }),
+        env,
+        owner,
+        projects.id,
+        ["people"],
+      );
+      results.push((await response.json()) as SharingResponse);
     }
+    expect(results.map((result) => result.notified)).toEqual([true, true, false]);
+    expect(results[2]!.data.people).toHaveLength(60);
+    expect(messages).toHaveLength(40);
   });
 });

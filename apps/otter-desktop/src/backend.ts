@@ -3,17 +3,15 @@ import { devDataFrom } from "@otter/contracts/dev-data";
 import {
   addDemoAgents,
   addDemoMailboxes,
-  callHandler,
+  type Core,
   onSettingsChanged,
-  registeredHandlers,
-  shutdownProviders,
   startCore,
 } from "@otter/core";
 import { errorReportOptions, reportLog, SENTRY_DSN } from "@otter/shared/error-reports";
 
 import { appInfo, type ToBackend } from "./backend-protocol.ts";
 import { desktopExtensions } from "./extensions.ts";
-import { registerBackendHandlers } from "./handlers/backend.ts";
+import { backendOperations } from "./handlers/backend.ts";
 import { ignoreClosedStdio, logger, reportLogsTo, sendLogsTo } from "./logger.ts";
 import { postToMain, settleRequest, tellMain } from "./main-link.ts";
 import {
@@ -44,11 +42,12 @@ if (appInfo().errorReports) {
   });
 }
 
-async function start(): Promise<void> {
+async function start(): Promise<Core> {
   const { platform, extensions } = await services();
-  await startCore(platform, extensions);
-  registerBackendHandlers();
-  onSettingsChanged((settings, patch) => tellMain({ kind: "settings", settings, patch }));
+  const core = await startCore(platform, extensions, { operations: backendOperations });
+  const offSettings = onSettingsChanged((settings, patch) =>
+    tellMain({ kind: "settings", settings, patch }),
+  );
   const demo = process.env[DEMO_MAILBOXES_ENV];
   if (demo && !appInfo().packaged) {
     await addDemoMailboxes(demo).catch((error: unknown) =>
@@ -57,16 +56,28 @@ async function start(): Promise<void> {
   }
   const agents = process.env[DEMO_AGENTS_ENV];
   if (agents && !appInfo().packaged) {
-    void addDemoAgents(agents).catch((error: unknown) =>
+    void addDemoAgents(core, agents).catch((error: unknown) =>
       logger.error("backend", "Couldn't connect the demo agents", error),
     );
   }
-  postToMain({ type: "ready", channels: [...registeredHandlers().keys()] });
-  setTimeout(() => {
+  postToMain({ type: "ready", channels: core.channels() });
+  const startup = setTimeout(() => {
     serverUrl().catch((error: unknown) =>
       logger.error("backend", "MCP server failed to start", error),
     );
   }, 500).unref();
+  return {
+    ...core,
+    shutdown: async () => {
+      clearTimeout(startup);
+      offSettings();
+      try {
+        await closeMcpServer();
+      } finally {
+        await core.shutdown();
+      }
+    },
+  };
 }
 
 /**
@@ -89,8 +100,8 @@ async function services() {
   };
 }
 
-async function invoke(id: number, channel: string, params: unknown): Promise<void> {
-  postToMain({ type: "result", id, ...(await callHandler(channel, params)) });
+async function invoke(core: Core, id: number, channel: string, params: unknown): Promise<void> {
+  postToMain({ type: "result", id, ...(await core.call(channel, params)) });
 }
 
 const ready = start();
@@ -104,7 +115,10 @@ ready.catch(async (err: unknown) => {
 process.parentPort.on("message", (event) => {
   const message = event.data as ToBackend;
   if (message.type === "invoke") {
-    void ready.then(() => invoke(message.id, message.channel, message.params));
+    void ready.then(
+      (core) => invoke(core, message.id, message.channel, message.params),
+      () => {},
+    );
   } else if (message.type === "reply") {
     settleRequest(message.id, message.result, message.error);
   } else if (message.type === "resume") {
@@ -112,9 +126,17 @@ process.parentPort.on("message", (event) => {
   } else if (message.type === "presence") {
     setDesktopPresence(message.active);
   } else if (message.type === "shutdown") {
-    shutdownProviders();
-    closeMcpServer();
-    closeDesktopDatabase();
-    process.exit(0);
+    void ready
+      .then((core) => core.shutdown())
+      .then(
+        () => {
+          closeDesktopDatabase();
+          process.exit(0);
+        },
+        (error: unknown) => {
+          logger.error("backend", "Shutdown failed", error);
+          process.exit(1);
+        },
+      );
   }
 });

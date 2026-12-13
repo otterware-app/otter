@@ -1,3 +1,18 @@
+import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
+import {
+  attempt,
+  backendCache,
+  broadcast,
+  cachedMessage,
+  fromBase64,
+  getAttachmentData,
+  getOtterUser,
+  platform,
+  relayRequest,
+  serviceSession,
+  utf8Encode,
+} from "@otter/core/extension-kit";
 /**
  * Otter Accounting's API (https://accounting.otterware.app), as the Otter account signed in
  * here: its session comes from the relay for the Otter session (`/v1/accounting/session`) and
@@ -36,17 +51,7 @@ import {
   type Workspace,
 } from "@otter/contracts/accounting";
 import type { AccountingSessionResponse } from "@otter/contracts/relay";
-import {
-  broadcast,
-  fromBase64,
-  getAttachmentData,
-  getOtterUser,
-  mailStore,
-  platform,
-  relayRequest,
-  utf8Encode,
-} from "@otter/core/extension-kit";
-
+import type { SavedList } from "../shared/operations.ts";
 import * as local from "./local.ts";
 
 const API = `/api/${API_VERSION}`;
@@ -56,64 +61,36 @@ const SIGN_IN = "Sign in to Otter to use Otter Accounting.";
 /** Accounting didn't answer at all: what's kept here is shown, and a cash entry waits. */
 class Unreachable extends Error {}
 
-type Saved = AccountingSessionResponse & { user: string };
+const state = backendCache(() => ({
+  online: undefined as (() => void) | undefined,
+  flushPermit: Semaphore.makeUnsafe(1),
+  credentials: serviceSession({
+    key: SECRET,
+    signInMessage: SIGN_IN,
+    user: getOtterUser,
+    exchange: () => relayRequest<AccountingSessionResponse>("POST", "/v1/accounting/session"),
+  }),
+}));
 
-async function savedSession(): Promise<Saved | null> {
-  try {
-    return JSON.parse((await platform().secrets.get(SECRET)) ?? "null") as Saved | null;
-  } catch {
-    return null;
-  }
-}
-
-let exchanging: { user: string; session: Promise<Saved> } | null = null;
-
-/**
- * Accounting's session for the Otter account signed in here: kept until it lapses (or
- * Accounting turns `stale` away), then asked of the relay again, once for everyone waiting.
- */
-async function session(stale?: string): Promise<Saved> {
-  const user = getOtterUser()?.id;
-  if (!user) throw new Error(SIGN_IN);
-  const saved = await savedSession();
-  if (saved?.user === user && saved.token !== stale && saved.expiresAt > Date.now() + 60_000)
-    return saved;
-  if (exchanging?.user !== user) {
-    const mine = {
-      user,
-      session: (async () => {
-        const fresh = await relayRequest<AccountingSessionResponse>(
-          "POST",
-          "/v1/accounting/session",
-        );
-        const next = { token: fresh.token, expiresAt: fresh.expiresAt, user };
-        // Signed out or into another account meanwhile: this one's session isn't kept.
-        if (getOtterUser()?.id !== user) throw new Error(SIGN_IN);
-        await platform().secrets.set(SECRET, JSON.stringify(next));
-        return next;
-      })().finally(() => exchanging === mine && (exchanging = null)),
-    };
-    exchanging = mine;
-  }
-  return exchanging.session;
-}
-
-/** Signed out of Otter, or into another account: the session and the lists kept here go. */
 export async function accountChanged(): Promise<void> {
-  const saved = await savedSession();
-  if (saved && saved.user === getOtterUser()?.id) return;
-  await platform().secrets.delete(SECRET);
-  await local.forgetLists();
+  const host = state();
+  if (!(await Effect.runPromise(host.credentials.clearIfChanged)) || host !== state()) return;
   broadcast("otterAccounting:account", null);
+  await local.forgetLists();
 }
 
 /** `type`: what a body that isn't JSON is (a proof's file). */
-async function call(
+async function call<T>(
   path: string,
   init: RequestInit & { type?: string },
-  renewed = false,
-): Promise<Response> {
-  const auth = await session();
+  decode: (response: Response) => Promise<T> = (response) => response.json(),
+  renewed?: { user: string; token: string },
+): Promise<T> {
+  const host = state();
+  const user = getOtterUser()?.id;
+  const auth = renewed ?? (await Effect.runPromise(host.credentials.get()));
+  const current = () => host === state() && auth.user === user && getOtterUser()?.id === user;
+  if (!current()) throw new Error(SIGN_IN);
   let response: Response;
   try {
     response = await fetch(`${DEFAULT_API_URL}${path}`, {
@@ -128,37 +105,55 @@ async function call(
       signal: AbortSignal.timeout(60_000),
     });
   } catch {
+    if (!current()) throw new Error(SIGN_IN);
     throw new Unreachable("Could not reach Otter Accounting. Check your connection and try again.");
+  }
+  if (!current()) {
+    await response.body?.cancel();
+    throw new Error(SIGN_IN);
   }
   if (response.status === 401 && !renewed) {
     await response.body?.cancel();
-    const fresh = await session(auth.token);
-    if (fresh.user === auth.user) return call(path, init, true);
+    if (!current()) throw new Error(SIGN_IN);
+    const fresh = await Effect.runPromise(host.credentials.get(auth.token));
+    if (!current() || fresh.user !== auth.user) throw new Error(SIGN_IN);
+    return call(path, init, decode, fresh);
   }
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as ApiError | null;
+    if (!current()) throw new Error(SIGN_IN);
     if (response.status === 401)
       throw new Error("Otter Accounting didn't accept your Otter account. Try again.");
     throw new Error(body?.error?.message ?? `Otter Accounting answered ${response.status}.`);
   }
-  if (!flushing) void flush();
-  return response;
+  const value = await decode(response);
+  if (!current()) throw new Error(SIGN_IN);
+  if (!init.method) host.online?.();
+  return value;
 }
 
 /** What a list is kept under: its own path. A search isn't kept: there's no end of them. */
 async function read<T>(path: string): Promise<T> {
-  const body = (await (await call(path, {})).json()) as T;
   const user = getOtterUser()?.id;
+  const body = await call<T>(path, {});
+  if (user !== getOtterUser()?.id) throw new Error(SIGN_IN);
   if (user && !/[?&](q|cursor)=/.test(path)) local.saveList(user, path, body);
   return body;
 }
 
-async function change<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await call(path, {
+async function change<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  fromOutbox = false,
+): Promise<T> {
+  const host = state();
+  const result = await call<T>(path, {
     method,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return (await response.json()) as T;
+  if (!fromOutbox) host.online?.();
+  return result;
 }
 
 const data = async <T>(answer: Promise<ApiSuccess<T>>) => (await answer).data;
@@ -187,9 +182,11 @@ export async function saved(
   what: Kept,
   workspace: string,
   query?: Record<string, unknown>,
-): Promise<{ at: number; data: unknown } | null> {
+): Promise<{ at: number; data: SavedList } | null> {
   const user = getOtterUser()?.id;
-  return user ? local.savedList(user, PATHS[what](workspace, query)) : null;
+  if (!user) return null;
+  const saved = await local.savedList<SavedList>(user, PATHS[what](workspace, query));
+  return getOtterUser()?.id === user ? saved : null;
 }
 
 /** Accounting is there while you're signed in to Otter. */
@@ -246,7 +243,7 @@ export async function addProof(
   more: { entryId?: string; source?: Proof["source"]; origin?: Record<string, string> } = {},
 ): Promise<ApiChanged<Proof>> {
   if (file.bytes.length > MAX_PROOF_BYTES) throw new Error(`${file.name} is over 25 MB.`);
-  const response = await call(
+  return call<ApiChanged<Proof>>(
     within(
       workspace,
       `proofs${search({
@@ -262,7 +259,6 @@ export async function addProof(
       type: file.type || "application/octet-stream",
     },
   );
-  return (await response.json()) as ApiChanged<Proof>;
 }
 
 const escaped = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -276,7 +272,7 @@ export async function proofFromMessage(
   from: { accountId: string; messageId: string; attachmentId?: string },
   entryId?: string,
 ): Promise<ApiChanged<Proof>> {
-  const message = mailStore.getMessageDetail(from.accountId, from.messageId);
+  const message = cachedMessage(from.accountId, from.messageId);
   if (!message) throw new Error("Open the email again and retry.");
   const origin = { accountId: from.accountId, messageId: from.messageId, subject: message.subject };
   if (!from.attachmentId)
@@ -301,7 +297,10 @@ export async function proofFromMessage(
     );
   const part = message.attachments.find((a) => a.id === from.attachmentId);
   if (!part) throw new Error("That attachment isn't on this email.");
+  const host = state();
+  const user = getOtterUser()?.id;
   const { base64 } = await getAttachmentData(from.accountId, from.messageId, part.id);
+  if (!user || user !== getOtterUser()?.id || host !== state()) throw new Error(SIGN_IN);
   return addProof(
     workspace,
     {
@@ -341,13 +340,21 @@ export const setRecurring = (workspace: string, id: string, off: boolean) =>
   change<ApiChanged<null>>("PATCH", within(workspace, `recurring/${id}`), { off });
 
 export async function proofBytes(workspace: string, id: string): Promise<Uint8Array> {
-  const response = await call(within(workspace, `proofs/${id}/content`), {});
-  return new Uint8Array(await response.arrayBuffer());
+  return call(
+    within(workspace, `proofs/${id}/content`),
+    {},
+    async (response) => new Uint8Array(await response.arrayBuffer()),
+  );
 }
 
 /** Opens a proof's file, as the app opens an attachment. */
-export async function openProof(workspace: string, id: string, name: string): Promise<void> {
-  await platform().userFiles.open(name, await proofBytes(workspace, id));
+export async function openProof(
+  workspace: string,
+  id: string,
+  name: string,
+  files = platform().userFiles,
+): Promise<void> {
+  await files.open(name, await proofBytes(workspace, id));
 }
 
 /** The account's own Enable Banking application: one, for every workspace it owns. */
@@ -402,61 +409,77 @@ export async function addEntry(
   workspace: string,
   input: CreateEntry,
 ): Promise<{ entry: Entry | null; batch: string | null; waiting: boolean }> {
+  const user = getOtterUser()?.id;
   try {
     const done = await change<ApiChanged<Entry>>("POST", within(workspace, "entries"), input);
     return { entry: done.data, batch: done.batch, waiting: false };
   } catch (error) {
-    const user = getOtterUser()?.id;
-    if (!(error instanceof Unreachable) || !user) throw error;
-    await local.keepWaiting({ user, workspace, input, at: Date.now() });
+    if (!(error instanceof Unreachable) || !user || getOtterUser()?.id !== user) throw error;
+    await Effect.runPromise(local.keepWaiting({ user, workspace, input, at: Date.now() }));
+    if (getOtterUser()?.id !== user) throw new Error(SIGN_IN, { cause: error });
     return { entry: null, batch: null, waiting: true };
   }
 }
 
 export async function waiting(workspace: string): Promise<local.Waiting[]> {
   const user = getOtterUser()?.id;
-  return user ? (await local.waiting(user)).filter((w) => w.workspace === workspace) : [];
+  if (!user) return [];
+  const items = await Effect.runPromise(local.waiting(user));
+  return user === getOtterUser()?.id ? items.filter((w) => w.workspace === workspace) : [];
 }
 
-export const discardWaiting = (key: string) => local.stopWaiting(key);
-
-let flushing = false;
-
-/** Sends what waited, oldest first. One Accounting refuses stays, with why, for the user to see. */
-export async function flush(): Promise<void> {
+export const discardWaiting = (key: string) => {
   const user = getOtterUser()?.id;
-  if (flushing || !user) return;
-  flushing = true;
-  try {
-    let sent = 0;
-    for (const item of (await local.waiting(user)).filter((w) => !w.error)) {
-      try {
-        await change("POST", within(item.workspace, "entries"), item.input);
-        await local.stopWaiting(item.input.key);
-        sent++;
-      } catch (error) {
-        if (error instanceof Unreachable) break;
-        await local.keepWaiting({
-          ...item,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        sent++;
-      }
-    }
-    if (sent) broadcast("otterAccounting:changed", null);
-  } finally {
-    flushing = false;
-  }
+  return user ? Effect.runPromise(local.stopWaiting(user, key)) : Promise.resolve();
+};
+
+export function onOnline(listener: () => void) {
+  const host = state();
+  host.online = listener;
+  return () => {
+    if (host.online === listener) host.online = undefined;
+  };
 }
+
+/** Send in creation order. Keep refusals visible. Stop at the first network failure. */
+export const flush = Effect.suspend(() =>
+  state()
+    .flushPermit.withPermitsIfAvailable(1)(
+      Effect.gen(function* () {
+        const user = getOtterUser()?.id;
+        if (!user) return;
+        const waiting = yield* local.waiting(user);
+        let changed = false;
+        for (const item of waiting) {
+          if (getOtterUser()?.id !== user) return;
+          if (item.error) continue;
+          const result = yield* Effect.result(
+            attempt(() => change("POST", within(item.workspace, "entries"), item.input, true)),
+          );
+          if (getOtterUser()?.id !== user) return;
+          if (result._tag === "Failure") {
+            if (result.failure instanceof Unreachable) break;
+            yield* local.keepWaiting({ ...item, error: result.failure.message });
+          } else yield* local.stopWaiting(user, item.input.key);
+          changed = true;
+        }
+        if (changed && getOtterUser()?.id === user) broadcast("otterAccounting:changed", null);
+      }),
+    )
+    .pipe(Effect.asVoid),
+);
 
 /** Saves the export where the user chooses. False: they chose nowhere. */
 export async function exportFile(
   workspace: string,
   query: Record<string, unknown>,
+  files = platform().userFiles,
 ): Promise<boolean> {
-  const response = await call(within(workspace, `export${search(query)}`), {});
-  const name =
-    /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ??
-    `accounting.${query.format === "json" ? "json" : "csv"}`;
-  return platform().userFiles.save(name, utf8Encode(await response.text()));
+  const file = await call(within(workspace, `export${search(query)}`), {}, async (response) => {
+    const name =
+      /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ??
+      `accounting.${query.format === "json" ? "json" : "csv"}`;
+    return { name, bytes: utf8Encode(await response.text()) };
+  });
+  return files.save(file.name, file.bytes);
 }

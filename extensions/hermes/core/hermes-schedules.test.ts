@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { HermesSettings } from "./settings.ts";
 
 const saved = vi.hoisted(() => [] as unknown[]);
-vi.mock("../../../packages/core/src/services/agent/service.ts", () => ({
+vi.mock("@otter/core/extension-kit", async (original) => ({
+  ...(await original<typeof import("@otter/core/extension-kit")>()),
   saveAgentSettings: async (agent: string, change: unknown) => void saved.push([agent, change]),
 }));
 const { hermesAgent, hermesSchedule, hermesTask } = await import("./hermes.ts");

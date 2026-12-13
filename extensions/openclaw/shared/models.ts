@@ -7,7 +7,7 @@ import type {
   OpenClawModel,
   OpenClawModels,
   OpenClawSetup,
-} from "../core/models";
+} from "../shared/setup";
 import { openClawApi } from "./api";
 
 /** A select's value for what isn't set: an agent follows the default. */

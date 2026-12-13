@@ -2,10 +2,29 @@
 
 Otter Mail and Otter Agents for iPhone were rebuilt on Expo (React Native), so they run the
 same TypeScript as the Mac, Linux and web apps instead of a Swift port of it. Both now ship
-from Expo, and both Swift apps are deleted. The plan below is kept as it was written. Checked
+from Expo, and both Swift apps are deleted. The original plan below retains its historical
+estimates and proposed names. The current source locations follow. The plan was checked
 against the code and against Expo SDK 58 (October 2026: React Native 0.88, React 19.3, Hermes
 V1, built for iOS 27). What is marked "verify" was not confirmed and belongs to a spike in
 phase 0. iPhone only: there is no Android app, and nothing here is shaped for one.
+
+## Current source locations
+
+- `apps/otter-mail-mobile/src/core.ts` starts the mail module. `apps/otter-agents-mobile/src/core.ts`
+  starts the shared account, agents and chats without mail. Both call `startMobileCore` in
+  `packages/mobile/src/start.ts`. The phone platform and bridge live beside it in
+  `platform.ts` and `bridge.ts`.
+- `pnpm extensions:sync` generates each app's `src/extensions.ts` from its dependencies and
+  the extensions' manifests and package exports. Otter Mail includes Translation. Otter Agents
+  includes Drive, Hermes, OpenClaw and varys. The separate UI list in
+  `apps/otter-agents-mobile/src/agents/builtins.ts` includes the Claude and Codex marks for
+  chats from a desktop.
+- `packages/core/src/identity/account-sync.ts` synchronizes account data.
+  `packages/client/src/agents/` owns shared chat state, shelves and runs. The iPhone screens
+  live in `apps/otter-agents-mobile/src/chat/` and `apps/otter-agents-mobile/src/chats/`.
+  `packages/client/src/mail/` holds shared mail calls and hooks. HTML rendering lives in
+  `apps/otter-mail-mobile/src/mail/thread/html-body.tsx` on iPhone and
+  `apps/otter-web/src/main/mail/message-body.tsx` on desktop and web.
 
 ## Where we are
 
@@ -142,8 +161,8 @@ About half of the Swift was a second implementation of code that already existed
   in JSON.
 - Otter Agents' `Clients/` (OpenClaw, Hermes, varys), `Schedules.swift`, `AgentSync.swift`,
   `AgentEntries.swift` and `ChatStore.swift` were the extensions' `./core` halves, core's
-  `agent-sync.ts`, contracts' `applyMutation` and `@otter/client`'s `chat-store.ts`, each with a
-  "change both together" rule.
+  `identity/account-sync.ts`, `applyMutation` in `packages/contracts/src/agent-sync.ts` and
+  `@otter/client`'s `agents/chat-store.ts`, each with a "change both together" rule.
 - `VerificationCode.swift`, `Scrubber.swift`, `ScheduleText.swift`, `ChatShelves.swift` and
   `MailContext.swift` were ports of files in `packages/shared` and `apps/otter-web/src/main/agent`.
 
@@ -151,7 +170,7 @@ The iPhone column of `docs/features.md` was mostly a list of what the port hadn'
 on: invitations, sender photos, snooze, send later, undo send, label editing, views, themes.
 
 Core was built for this. It has no `node:` imports, no DOM and no `Buffer`; everything that
-differs by host goes through `Platform` (`packages/core/src/platform.ts`), and it already runs
+differs by host goes through `Platform` (`packages/core/src/runtime/platform.ts`), and it already runs
 in two hosts (an Electron utility process, a Web Worker). The renderer reaches it only through
 `window.desktopBridge`. A phone is a third host.
 
@@ -215,9 +234,9 @@ config. Names are proposals.
 | `translator`             | Apple's Translation through the module (`native/translator`'s `TranslationSession(installedSource:target:)`), which brings the Translation extension |
 | the demo                 | `@otter/core/fake` (`withFakeServices`, `withFakeAgents`), replacing `DemoMail.swift` and `Demo/DemoAgent.swift`                                     |
 
-The renderer's contract is kept: the phone sets `window.desktopBridge` (`invoke` to
-`callHandler`, `on` from `broadcast`, `features` with what a phone has), so the shared hooks
-and stores run unchanged.
+The phone installs `globalThis.desktopBridge`. `invoke` calls `core.call`, `on` subscribes to
+broadcasts and `features` describes what the phone supports. The shared hooks and stores use
+this same contract on every platform.
 
 ### Changes to core
 
@@ -227,8 +246,8 @@ Small, and each one is also right for the other hosts:
   the Gmail-over-IMAP backfill and `"web"` picks the web sign-in return; the phone is neither.
 - `startCore` takes which modules to start. Otter Agents has no mail, and today it starts mail
   sync, calendar sync and reminders unconditionally.
-- `services/realtime.ts:171` passes the bearer header in Node's argument position; React
-  Native's `WebSocket` takes it in a third argument.
+- `packages/core/src/identity/realtime.ts` passes the bearer header in the second argument
+  of Node's `WebSocket` constructor and in the third argument on React Native.
 - Relative imports ending in `.js` that name `.ts` files (123 files in core, 4 in contracts, 50
   in extensions) become `.ts`, which the base tsconfig already allows and 40 core files
   already use. Metro reads source as written; a resolver shim is the alternative.
@@ -243,19 +262,19 @@ Checked on the simulator (iOS 27, React Native 0.88.1, Expo SDK 58) by the self-
 (`packages/mobile/src/self-test.ts`, at `/self-test` in Otter Agents' development builds), which
 also runs core's fake end to end through the bridge; CI is to run it on the simulator.
 
-| Needed                                                     | Used by                                                    | SDK 58                                                                               | What we do                                                                                                                                                    |
-| ---------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Streaming `response.body`, streams                         | Hermes's event stream, chat files, Drive                   | built in (Expo's fetch is the global)                                                | nothing                                                                                                                                                       |
-| `URL`, `structuredClone`, `atob`, `TextEncoder`            | throughout; the fake                                       | built in (Expo installs `URL` and `structuredClone`)                                 | nothing                                                                                                                                                       |
-| `TextDecoder` for any charset                              | IMAP mail (`imap/structures.ts`, postal-mime)              | UTF-8, UTF-16, windows-1252; not Shift_JIS, GBK, EUC-KR, ISO-2022-JP                 | Foundation decodes the rest (Shift_JIS, GBK…) through the module, in phase 2                                                                                  |
-| `crypto.randomUUID`, `getRandomValues`, `subtle` (SHA-256) | 12 places in core; Todoist's PKCE                          | missing: no `crypto` at all                                                          | `expo-crypto`, installed as `crypto` by `@otter/mobile/polyfills` before core loads                                                                           |
-| `crypto.subtle` Ed25519                                    | OpenClaw's device key                                      | missing                                                                              | CryptoKit through our module (`packages/mobile/ios`), as the Swift app signs: `generateKey`, `exportKey`/`importKey` as JWK, `sign`                           |
-| `AbortSignal.timeout`, `any`, `throwIfAborted`             | every Gmail and Graph request                              | built in (React Native's abort API)                                                  | nothing                                                                                                                                                       |
-| `Blob` built from bytes                                    | postal-mime (every IMAP body part), varys's uploads        | refused: "Creating blobs from 'ArrayBuffer' and 'ArrayBufferView' are not supported" | postal-mime is patched to join bytes itself (`patches/postal-mime@4.0.0.patch`, to offer upstream); varys's uploads wait (the phone doesn't offer them today) |
-| `EventTarget`, `Event`, `MessageEvent`                     | the fake relay's socket                                    | `EventTarget` and `Event` built in; no `MessageEvent`                                | the fake sends an `Event` with `data`, as its close event has a `code`                                                                                        |
-| `Intl…formatToParts` with a time zone; `\p{…}`, lookbehind | calendar wall-clock; `verification-code.ts`, `chat-search` | built in (Hermes V1)                                                                 | nothing                                                                                                                                                       |
-| SQLite: FTS5, JSON1, WAL                                   | the mail store's search; chats and agent sync              | built in (`expo-sqlite` ships its own SQLite)                                        | nothing                                                                                                                                                       |
-| `Array#toSorted`                                           | `@otter/client`, the recents card                          | missing (`toReversed`, `toSpliced`, `with`, `findLast`, `at` are built in)           | `@otter/mobile/polyfills` installs it                                                                                                                         |
+| Needed                                                     | Used by                                                    | SDK 58                                                                     | What we do                                                                                                                          |
+| ---------------------------------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Streaming `response.body`, streams                         | Hermes's event stream, chat files, Drive                   | built in (Expo's fetch is the global)                                      | nothing                                                                                                                             |
+| `URL`, `structuredClone`, `atob`, `TextEncoder`            | throughout; the fake                                       | built in (Expo installs `URL` and `structuredClone`)                       | nothing                                                                                                                             |
+| `TextDecoder` for any charset                              | IMAP mail (`imap/structures.ts`, postal-mime)              | UTF-8, UTF-16, windows-1252; not Shift_JIS, GBK, EUC-KR, ISO-2022-JP       | Foundation decodes the rest (Shift_JIS, GBK…) through the module, in phase 2                                                        |
+| `crypto.randomUUID`, `getRandomValues`, `subtle` (SHA-256) | 12 places in core; Todoist's PKCE                          | missing: no `crypto` at all                                                | `expo-crypto`, installed as `crypto` by `@otter/mobile/polyfills` before core loads                                                 |
+| `crypto.subtle` Ed25519                                    | OpenClaw's device key                                      | missing                                                                    | CryptoKit through our module (`packages/mobile/ios`), as the Swift app signs: `generateKey`, `exportKey`/`importKey` as JWK, `sign` |
+| `AbortSignal.timeout`, `any`, `throwIfAborted`             | every Gmail and Graph request                              | built in (React Native's abort API)                                        | nothing                                                                                                                             |
+| `Blob` built from bytes                                    | postal-mime (IMAP body parts), varys uploads               | React Native refuses binary parts                                          | Otter Agents uses `expo-blob` for the SDK and fetch. Otter Mail joins the bytes directly (`patches/postal-mime@4.0.0.patch`).       |
+| `EventTarget`, `Event`, `MessageEvent`                     | the fake relay's socket                                    | `EventTarget` and `Event` built in; no `MessageEvent`                      | the fake sends an `Event` with `data`, as its close event has a `code`                                                              |
+| `Intl…formatToParts` with a time zone; `\p{…}`, lookbehind | calendar wall-clock; `verification-code.ts`, `chat-search` | built in (Hermes V1)                                                       | nothing                                                                                                                             |
+| SQLite: FTS5, JSON1, WAL                                   | the mail store's search; chats and agent sync              | built in (`expo-sqlite` ships its own SQLite)                              | nothing                                                                                                                             |
+| `Array#toSorted`                                           | `@otter/client`, the recents card                          | missing (`toReversed`, `toSpliced`, `with`, `findLast`, `at` are built in) | `@otter/mobile/polyfills` installs it                                                                                               |
 
 `react-native-quick-crypto` was the plan for Web Crypto; `expo-crypto` and CryptoKit cover what
 core uses without OpenSSL, Nitro or a global `Buffer`. Core, contracts, shared and client are

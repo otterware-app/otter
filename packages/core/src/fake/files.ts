@@ -2,8 +2,8 @@
  * The files the made-up agents made, by path, as a real agent's reader gives them: Markdown, code,
  * a picture, a log too long to show whole, a kind with no preview, and one outside its workspace.
  */
-import { chatFile, chatFilePath } from "../services/agent/files.ts";
-import type { ChatFile } from "../services/agent/types.ts";
+import { chatFile, chatFilePath } from "../agents/files.ts";
+import type { ChatFile } from "../agents/types.ts";
 
 const AGENDA = `# Q4 planning, Thursday 2pm
 

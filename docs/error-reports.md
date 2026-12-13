@@ -11,13 +11,14 @@ look first.
 Everything goes through `packages/shared/src/error-reports.ts`:
 
 - **Who**: the Otter account (`user.id`, `email`, `username`) when signed in, else the
-  install's report id (core's `services/error-reports.ts`, followed through
+  install's report id (`packages/core/src/support/error-reports.ts`, followed through
   `errorReports:changed`); the report id is also in the `install` context. The relay sets the
   user of each signed-in request. Search Sentry for `user.email:<address>`; Send feedback
   includes the report id (`install.reportId:<id>`).
 - **Errors**: a `logger.error` line (with its Error and stack), a handler that failed
-  (core's `callHandler`), what threw and nothing caught, React's error boundaries, a
-  Durable Object's request or alarm, an agent's failed turn or check (tags `agent`, `phase`),
+  (`describeFailure` in `packages/core/src/support/operation-errors.ts`), uncaught exceptions,
+  React's error boundaries, a Durable Object's request or alarm, an agent's failed turn or
+  check (tags `agent`, `phase`),
   a mailbox that hasn't synced for 6 hours of failing awake time (`sync-health`), a challenge page in
   Otter's browser still loading after 30 seconds (tags `vendor`, `kind`, `instrumented`: its
   site, address and page are never sent; the timeline stays on the device, in Browser
@@ -71,10 +72,10 @@ A relay 5xx is a warning on the devices too: the relay reports it once itself.
 | Part    | Sends from                                                                  | Code                                                                  |
 | ------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | Desktop | main, for every process (Sentry's Electron IPC)                             | `apps/otter-desktop/src/error-reports.ts`, `backend.ts`, `preload.ts` |
-| Web     | the page; the worker hands it its lines                                     | `apps/otter-web/src/main/error-reports.ts`, `src/web/backend.ts`      |
+| Web     | the page; the worker hands it its lines                                     | `apps/otter-web/src/main/error-reports.ts`, `src/web/worker-host.ts`  |
 | Relay   | the Worker and its Durable Objects                                          | `apps/otter-server/src/error-reports.ts`                              |
-| iPhone  | Otter Mail for iPhone, core's lines through `reportLog`; Settings › Support | `apps/otter-mail-mobile/src/error-reports.ts`, `packages/mobile`      |
-| Agents  | Otter Agents for iPhone, core's lines through `reportLog`                   | `apps/otter-agents-mobile/src/error-reports.ts`, `packages/mobile`    |
+| iPhone  | Otter Mail for iPhone, core's lines through `reportLog`; Settings › Support | `packages/mobile/src/error-reports.ts`                                |
+| Agents  | Otter Agents for iPhone, core's lines through `reportLog`                   | `packages/mobile/src/error-reports.ts`                                |
 | Site    | the site Worker                                                             | `apps/otter-web-server/src/worker.ts`                                 |
 
 The relay logs its push pipeline as one JSON line per event (`apps/otter-server/src/log.ts`):
@@ -117,7 +118,7 @@ environment for `pnpm dev:mobile:mail`, `pnpm dev:mobile:agents`). A local relay
    Sentry resolves an issue only through a release in the issue's own project, so the iPhone has
    its own: the last step of the Release workflow's iPhone job (`scripts/sentry-release-ios.ts`)
    runs once App Store Connect has the build, and creates `otter-mail-ios@<version>+<build>` in
-   `otter-mail-ios`, the exact name the app reports (`apps/otter-mail-mobile/src/error-reports.ts`;
+   `otter-mail-ios`, the exact name the app reports (`packages/mobile/src/error-reports.ts`;
    Otter Agents' `otter-agents-ios@…` in its own project, with `--app agents`). It attaches every
    commit from the previous `ios-vX.Y.Z` tag to the released commit, then finalizes the release.
    An iPhone fix says `Fixes OTTER-MAIL-IOS-<n>` and resolves with the next iPhone release. If

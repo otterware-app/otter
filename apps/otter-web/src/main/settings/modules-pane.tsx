@@ -16,7 +16,7 @@ import { ChevronRightIcon } from "lucide-react";
 
 import { useAvailableAppModules, useEnabledAppModules } from "../modules/registry";
 import type { AppModule } from "../modules/types";
-import { moduleSearchAnchorId } from "./settings-search";
+import { moduleSearchAnchorId } from "./settings-catalog";
 
 export function ModulesPane() {
   const modules = useAvailableAppModules();

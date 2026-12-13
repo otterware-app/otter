@@ -1,5 +1,5 @@
 import type { UpcomingEvent } from "@otter/contracts";
-import type { AppSettings, PickedFile } from "@otter/core";
+import type { AppSettings, NotificationMatch, NotificationSpec, PickedFile } from "@otter/core";
 
 import type { Level } from "./logger.ts";
 
@@ -17,25 +17,8 @@ export type MainRequests = {
 
 export type MainEffect =
   | { kind: "broadcast"; channel: string; params: unknown }
-  | {
-      kind: "notify";
-      id?: string;
-      title: string;
-      subtitle?: string;
-      body?: string;
-      category: "mail" | "agent" | "calendar";
-      icon?: string;
-      agent?: { id: string; name: string; emoji?: string; mark?: string; conversation?: string };
-      silent?: boolean;
-      open?: { accountId: string; messageId: string; mailbox?: string };
-      chat?: string;
-      event?: { accountId: string; calendarId: string; id: string; startMs: number };
-      join?: string;
-      code?: string;
-      actions?: string[];
-      reply?: string;
-    }
-  | { kind: "dismissNotification"; id?: string; chat?: string }
+  | ({ kind: "notify" } & NotificationSpec)
+  | ({ kind: "dismissNotification" } & NotificationMatch)
   | { kind: "unread"; count: number }
   | { kind: "upcoming"; events: UpcomingEvent[] }
   | { kind: "settings"; settings: AppSettings; patch: Partial<AppSettings> }

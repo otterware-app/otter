@@ -1,6 +1,6 @@
-import { listen } from "@otter/client/bridge";
+import { extensionQueries } from "@otter/client/extension-queries";
 import { useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 
 import { SHARED, driveApi, type DriveArtifact, type DriveFolder } from "./api";
 import { shownDocuments, shownFolders, topOf, type Filters } from "./documents";
@@ -8,18 +8,18 @@ import { shownDocuments, shownFolders, topOf, type Filters } from "./documents";
 export const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-let following: QueryClient | null = null;
+const queries = extensionQueries({
+  key: "otter-drive",
+  account: "otterDrive:account",
+  changed: "otterDrive:changed",
+  refresh: (client) => refresh(client),
+});
+
+export const captureDriveSession = queries.capture;
 
 /** Drive is the Otter account's: signing out of it, or into another, starts Drive over. */
 export function useDriveStatus() {
-  const qc = useQueryClient();
-  useEffect(() => {
-    if (following === qc) return;
-    following = qc;
-    listen("otterDrive:account", () => void qc.resetQueries({ queryKey: ["otter-drive"] }));
-    // Changed elsewhere (another device, someone sharing, an agent): what's shown is fetched again.
-    listen("otterDrive:changed", () => void refresh(qc));
-  }, [qc]);
+  queries.useEvents();
   return useQuery({ queryKey: ["otter-drive", "status"], queryFn: driveApi.status });
 }
 
@@ -41,19 +41,7 @@ export function useSaved(
   what: "folders" | "artifacts" | "shared",
   folderId?: string,
 ) {
-  const qc = useQueryClient();
-  const key = JSON.stringify(queryKey);
-  useEffect(() => {
-    const queryKey = JSON.parse(key) as QueryKey;
-    if (!enabled || qc.getQueryData(queryKey) !== undefined) return;
-    void driveApi
-      .saved(what, folderId)
-      .then((saved) => {
-        if (saved && qc.getQueryData(queryKey) === undefined)
-          qc.setQueryData(queryKey, saved.data, { updatedAt: saved.at });
-      })
-      .catch(() => {});
-  }, [qc, key, enabled, what, folderId]);
+  queries.useSaved(queryKey, enabled, () => driveApi.saved(what, folderId));
 }
 
 export function useFolders(enabled: boolean) {
@@ -96,7 +84,7 @@ export function usePlace(location: string, f: Filters): Place {
   const connected = status.data?.connected === true;
   const sharedOn = !(status.data?.hidden ?? []).includes(SHARED);
   const folders = useFolders(connected);
-  const list = useMemo(() => folders.data ?? [], [folders.data]);
+  const list = useMemo(() => (connected ? (folders.data ?? []) : []), [connected, folders.data]);
 
   const sharedWithMe = location === SHARED && sharedOn;
   const folder = sharedWithMe
@@ -131,8 +119,8 @@ export function usePlace(location: string, f: Filters): Place {
 
   // Filtered and sorted once per list and filter, not on every render (a keystroke elsewhere).
   const shown = useMemo(
-    () => shownDocuments(documents.data ?? [], f, documents.dataUpdatedAt),
-    [documents.data, documents.dataUpdatedAt, f],
+    () => shownDocuments(connected ? (documents.data ?? []) : [], f, documents.dataUpdatedAt),
+    [connected, documents.data, documents.dataUpdatedAt, f],
   );
   const subfolders = useMemo(
     () => shownFolders(list, { folderId: folder?.id ?? null, sharedWithMe }, f),

@@ -7,7 +7,8 @@ import { useNavigate } from "@tanstack/react-router";
 import { accountingApi, type Workspace } from "../shared/api";
 import { locationOf } from "../shared/filters";
 import { errorText, useAccountingStatus, useBankApplication, useWorkspaces } from "../shared/hooks";
-import { openDialog } from "./actions";
+import { useAccountingAction } from "./actions";
+import { openDialog } from "./dialog-state";
 
 const KIND_TEXT: Record<Workspace["kind"], string> = {
   personal: "Personal",
@@ -27,10 +28,11 @@ export function OtterAccountingSettingsPane() {
   const navigate = useNavigate();
   const openWorkspace = useOpenWorkspace();
 
+  const run = useAccountingAction();
   const save = (workspace: Workspace) =>
-    void accountingApi.exportFile(workspace.id, { format: "json" }).then(
+    void run(
+      () => accountingApi.exportFile(workspace.id, { format: "json" }),
       (saved) => saved && toast.success(`Exported ${workspace.name}`),
-      (error) => toast.error(errorText(error)),
     );
 
   if (status.data && !connected)

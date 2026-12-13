@@ -1,14 +1,10 @@
-import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   ActivityIcon,
   ArrowUpRightIcon,
   CameraIcon,
   CodeIcon,
   CopyIcon,
-  DownloadIcon,
-  FileIcon,
-  FolderIcon,
   HistoryIcon,
   ImportIcon,
   MinusIcon,
@@ -18,11 +14,11 @@ import {
   SearchIcon,
   SettingsIcon,
   Trash2Icon,
-  XIcon,
 } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { hostOf } from "@otter/client/web-address";
-import { Button, IconButton } from "@otter/ui/components/button";
+import { IconButton } from "@otter/ui/components/button";
 import { Dialog } from "@otter/ui/components/dialog";
 import {
   DropdownMenu,
@@ -31,22 +27,18 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
-import { Popover, PopoverPopup, PopoverTrigger } from "@otter/ui/components/popover";
 import { Text } from "@otter/ui/components/text";
 import { toast } from "@otter/ui/components/toast";
 import { HintTooltip } from "@otter/ui/components/tooltip";
-import { cn } from "@otter/ui/lib/utils";
-import { desktopBridge } from "./bridge";
+
+import type { Visit } from "../protocol.ts";
+import { desktopBridge, browserCall } from "./bridge";
 import { uiHost } from "./host";
 import { openTab } from "./store";
+import type { PageView } from "./use-browser-page";
 
-export type PageView = HTMLElement & {
-  getWebContentsId(): number;
-  print(): Promise<void>;
-  getZoomFactor(): number;
-  setZoomFactor(factor: number): void;
-  openDevTools(): void;
-};
+export { DownloadsButton } from "./downloads-button";
+export type { PageView } from "./use-browser-page";
 
 /** Chrome's zoom steps. */
 const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
@@ -128,10 +120,7 @@ export function PageMenu({
             <DropdownMenuItem
               icon={<CameraIcon className="size-4" />}
               onClick={async () => {
-                const copied = await desktopBridge().invoke<boolean>(
-                  "browser:screenshot",
-                  view.getWebContentsId(),
-                );
+                const copied = await browserCall("browser:screenshot", view.getWebContentsId());
                 if (copied) toast.success("Screenshot copied");
               }}
             >
@@ -199,144 +188,6 @@ export function PageMenu({
   );
 }
 
-type Download = {
-  id: number;
-  filename: string;
-  path: string;
-  state: "progressing" | "completed" | "cancelled" | "interrupted";
-  received: number;
-  total: number;
-  paused: boolean;
-};
-
-const DOWNLOADS_KEY = ["browser-downloads"];
-
-const size = (bytes: number) =>
-  bytes < 1024 * 1024
-    ? `${Math.max(1, Math.round(bytes / 1024))} KB`
-    : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-
-const act = (id: number, action: string) =>
-  void desktopBridge().invoke("browser:downloadAction", { id, action });
-
-let downloadSubscribers = 0;
-let stopDownloadListeners: (() => void) | null = null;
-const downloadOpenListeners = new Set<() => void>();
-
-/** The toolbar's downloads, Chrome's bubble: there once something's downloaded, open as one starts. */
-export function DownloadsButton() {
-  const queryClient = useQueryClient();
-  const downloads = useQuery({
-    queryKey: DOWNLOADS_KEY,
-    queryFn: () => desktopBridge().invoke<Download[]>("browser:downloads"),
-  });
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    const onStarted = () => setOpen(true);
-    downloadOpenListeners.add(onStarted);
-    downloadSubscribers++;
-    if (downloadSubscribers === 1) {
-      const offs = [
-        desktopBridge().on("browser:downloadsChanged", () => {
-          void queryClient.invalidateQueries({ queryKey: DOWNLOADS_KEY });
-        }),
-        desktopBridge().on("browser:downloadStarted", () => {
-          for (const listener of downloadOpenListeners) listener();
-        }),
-      ];
-      stopDownloadListeners = () => {
-        offs.forEach((off) => off());
-        stopDownloadListeners = null;
-      };
-    }
-    return () => {
-      downloadOpenListeners.delete(onStarted);
-      downloadSubscribers--;
-      if (downloadSubscribers === 0) stopDownloadListeners?.();
-    };
-  }, [queryClient]);
-  const list = downloads.data ?? [];
-  if (list.length === 0) return null;
-  const busy = list.some((d) => d.state === "progressing");
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <HintTooltip label="Downloads" side="bottom">
-        <PopoverTrigger
-          render={
-            <IconButton
-              label="Downloads"
-              size="icon"
-              className={cn("shrink-0 rounded-pill", busy && "text-primary")}
-            />
-          }
-        >
-          <DownloadIcon className="size-4" />
-        </PopoverTrigger>
-      </HintTooltip>
-      <PopoverPopup align="end" width="md" padding="compact">
-        <div className="flex items-center justify-between px-1 pb-1">
-          <Text variant="strong">Downloads</Text>
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            onClick={() => void desktopBridge().invoke("browser:clearDownloads")}
-          >
-            Clear
-          </Button>
-        </div>
-        <div className="flex max-h-80 flex-col overflow-y-auto">
-          {list.map((d) => (
-            <div
-              key={d.id}
-              className="group flex items-center gap-2 rounded-lg px-1 py-1.5 hover:bg-accent-surface"
-            >
-              <FileIcon className="size-4 shrink-0 text-muted-foreground" />
-              <button
-                type="button"
-                className="flex min-w-0 flex-1 flex-col text-left"
-                disabled={d.state !== "completed"}
-                onClick={() => act(d.id, "open")}
-              >
-                <span className={cn("truncate text-sm", d.state === "cancelled" && "line-through")}>
-                  {d.filename}
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  {d.state === "progressing"
-                    ? `${size(d.received)}${d.total ? ` of ${size(d.total)}` : ""}${d.paused ? " · Paused" : ""}`
-                    : d.state === "completed"
-                      ? size(d.received)
-                      : d.state === "cancelled"
-                        ? "Cancelled"
-                        : "Failed"}
-                </span>
-                {d.state === "progressing" && d.total > 0 ? (
-                  <span className="mt-1 h-1 overflow-hidden rounded-full bg-foreground/10">
-                    <span
-                      className="block h-full bg-primary"
-                      style={{ width: `${(d.received / d.total) * 100}%` }}
-                    />
-                  </span>
-                ) : null}
-              </button>
-              {d.state === "completed" ? (
-                <IconButton label="Show in Folder" size="icon-xs" onClick={() => act(d.id, "show")}>
-                  <FolderIcon className="size-3.5" />
-                </IconButton>
-              ) : d.state === "progressing" ? (
-                <IconButton label="Cancel" size="icon-xs" onClick={() => act(d.id, "cancel")}>
-                  <XIcon className="size-3.5" />
-                </IconButton>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      </PopoverPopup>
-    </Popover>
-  );
-}
-
-type Visit = { url: string; title: string; time: number };
-
 const day = (time: number) =>
   new Date(time).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
 
@@ -345,7 +196,7 @@ export function HistoryDialog({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState("");
   const history = useQuery({
     queryKey: ["browser-history", query],
-    queryFn: () => desktopBridge().invoke<Visit[]>("browser:history", { query }),
+    queryFn: () => browserCall("browser:history", { query }),
   });
   const visits = history.data ?? [];
   return (
@@ -357,7 +208,7 @@ export function HistoryDialog({ onClose }: { onClose: () => void }) {
       destructiveAction={{
         label: "Clear History",
         onClick: async () => {
-          await desktopBridge().invoke("browser:clearHistory");
+          await browserCall("browser:clearHistory");
           void history.refetch();
         },
       }}
@@ -412,15 +263,17 @@ export function HistoryDialog({ onClose }: { onClose: () => void }) {
 
 /** What the address bar suggests from history for what's typed. */
 export function useSuggestions(typed: string | null): Visit[] {
-  const [suggestions, setSuggestions] = useState<Visit[]>([]);
+  const [suggestions, setSuggestions] = useState<{ typed: string; visits: Visit[] } | null>(null);
   useEffect(() => {
     if (!typed?.trim()) return;
     let current = true;
     const timer = setTimeout(() => {
-      void desktopBridge()
-        .invoke<Visit[]>("browser:suggest", typed)
+      void browserCall("browser:suggest", typed)
         .then((found) => {
-          if (current) setSuggestions(found);
+          if (current) setSuggestions({ typed, visits: found });
+        })
+        .catch(() => {
+          if (current) setSuggestions(null);
         });
     }, 80);
     return () => {
@@ -428,5 +281,5 @@ export function useSuggestions(typed: string | null): Visit[] {
       clearTimeout(timer);
     };
   }, [typed]);
-  return typed?.trim() ? suggestions : [];
+  return suggestions && typed === suggestions.typed ? suggestions.visits : [];
 }

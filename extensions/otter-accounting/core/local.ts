@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 /**
  * What this device keeps of Accounting: the lists last seen, shown at once and when Accounting
  * can't be reached, and the entries made then, waiting to be sent. All of it is filed under the
@@ -5,7 +7,15 @@
  */
 
 import type { CreateEntry } from "@otter/contracts/accounting";
-import { platform, readJson, sha256Hex, writeJson } from "@otter/core/extension-kit";
+import {
+  attempt,
+  backendCache,
+  getOtterUser,
+  localState,
+  platform,
+  readJson,
+  sha256Hex,
+} from "@otter/core/extension-kit";
 
 const LISTS = "otter-accounting/lists";
 const OUTBOX = "otter-accounting/outbox.json";
@@ -17,37 +27,48 @@ const SHAPE = 3;
 const listPath = async (user: string, key: string) =>
   `${LISTS}/${await sha256Hex(`${SHAPE}\n${user}\n${key}`)}.json`;
 
+const cache = backendCache(() => ({ files: platform().files, lock: Semaphore.makeUnsafe(1) }));
+
 export async function savedList<T>(
   user: string,
   key: string,
 ): Promise<{ at: number; data: T } | null> {
-  return readJson(await listPath(user, key));
+  const owner = cache();
+  const path = await listPath(user, key);
+  if (owner !== cache() || getOtterUser()?.id !== user) return null;
+  return readJson(path);
+}
+
+// Finish accepted writes before clearing the old account's lists.
+function updateLists(item?: { user: string; key: string; data: unknown }) {
+  const host = cache();
+  return Effect.runPromise(
+    Semaphore.withPermit(
+      host.lock,
+      attempt(async () => {
+        if (host !== cache()) return;
+        if (item) {
+          const { user } = item;
+          const path = await listPath(user, item.key);
+          if (host !== cache() || getOtterUser()?.id !== user) return;
+          await host.files.write(path, JSON.stringify({ at: Date.now(), data: item.data }));
+        }
+        const files = await host.files.list(LISTS);
+        const keep = item ? MAX_LISTS : 0;
+        if (files.length <= keep) return;
+        if (keep) files.sort((a, b) => a.modifiedAt - b.modifiedAt);
+        for (const file of files.slice(0, files.length - keep))
+          await host.files.remove(`${LISTS}/${file.name}`).catch(() => {});
+      }),
+    ),
+  ).catch(() => {});
 }
 
 export function saveList(user: string, key: string, data: unknown): void {
-  void (async () => {
-    await platform().files.write(
-      await listPath(user, key),
-      JSON.stringify({ at: Date.now(), data }),
-    );
-    const files = await platform().files.list(LISTS);
-    if (files.length <= MAX_LISTS) return;
-    files.sort((a, b) => a.modifiedAt - b.modifiedAt);
-    for (const f of files.slice(0, files.length - MAX_LISTS))
-      await platform()
-        .files.remove(`${LISTS}/${f.name}`)
-        .catch(() => {});
-  })().catch(() => {});
+  void updateLists({ user, key, data });
 }
 
-export async function forgetLists(): Promise<void> {
-  for (const f of await platform()
-    .files.list(LISTS)
-    .catch(() => []))
-    await platform()
-      .files.remove(`${LISTS}/${f.name}`)
-      .catch(() => {});
-}
+export const forgetLists = () => updateLists();
 
 /** An entry made while Accounting couldn't be reached. `error`: Accounting refused it since. */
 export type Waiting = {
@@ -58,21 +79,16 @@ export type Waiting = {
   error?: string;
 };
 
-let outbox: Promise<Waiting[]> | null = null;
-const load = () => (outbox ??= readJson<Waiting[]>(OUTBOX).then((list) => list ?? []));
+const outbox = localState<Waiting[]>(OUTBOX, (saved) => saved ?? []);
 
-export async function waiting(user: string): Promise<Waiting[]> {
-  return (await load()).filter((w) => w.user === user);
-}
-
-async function setOutbox(change: (list: Waiting[]) => Waiting[]): Promise<void> {
-  const next = change(await load());
-  outbox = Promise.resolve(next);
-  await writeJson(OUTBOX, next);
-}
+export const waiting = (user: string) =>
+  Effect.map(outbox.read, (list) => list.filter((w) => w.user === user));
 
 export const keepWaiting = (item: Waiting) =>
-  setOutbox((list) => [...list.filter((w) => w.input.key !== item.input.key), item]);
+  outbox.modify((list) => [
+    undefined,
+    [...list.filter((w) => w.user !== item.user || w.input.key !== item.input.key), item],
+  ]);
 
-export const stopWaiting = (key: string) =>
-  setOutbox((list) => list.filter((w) => w.input.key !== key));
+export const stopWaiting = (user: string, key: string) =>
+  outbox.modify((list) => [undefined, list.filter((w) => w.user !== user || w.input.key !== key)]);

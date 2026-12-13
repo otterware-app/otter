@@ -68,8 +68,7 @@ export function pointerOf({ sessionKey, to, payload, at = Date.now() }) {
   const approval = data.execApproval;
   const question = data.askUser;
   const session = approval?.sessionKey ?? sessionKey;
-  // A new chat's session is the one its delivery was routed to.
-  const chat = chatOf(to) ?? (isNewChat(to) && agentOf(sessionKey) ? sessionKey : undefined);
+  const chat = chatOf(to);
   const agentId = approval?.agentId ?? agentOf(chat ?? session) ?? "main";
   return {
     kind: approval ? "approval" : question ? "question" : "message",
@@ -83,6 +82,18 @@ export function pointerOf({ sessionKey, to, payload, at = Date.now() }) {
     ...(question && { questionId: String(question.questionId) }),
     at,
   };
+}
+
+const otterChat = (key) => /^agent:[^:]+:otter-mail:.+/.test(key ?? "");
+
+/** The send callback sees the producer's session. Only the committed transcript
+ * has the recipient of a delivery to a new Otter chat. */
+export function deliveryOf(update, at = Date.now()) {
+  const { message, target } = update;
+  const sessionKey = target?.sessionKey ?? update.sessionKey;
+  if (!otterChat(sessionKey) || message?.role !== "assistant") return;
+  if (message.model !== "delivery-mirror" && message.model !== "automation-result") return;
+  return { kind: "message", agentId: agentOf(sessionKey), sessionKey, at };
 }
 
 /** What a run is for when it isn't an answer to you: a schedule's delivery tells Otter itself. */
@@ -147,17 +158,17 @@ export async function tell(account, pointer, { fetch = globalThis.fetch, signal 
 
 /** A delivery to Otter: kept on the gateway even when the relay can't be told of it. */
 export async function deliver(ctx, payload, { warn, fetch, look } = {}) {
-  const pointer = await titled(
-    pointerOf({ sessionKey: ctx.sessionKey, to: ctx.to, payload }),
-    look,
-  );
+  const notice = pointerOf({ sessionKey: ctx.sessionKey, to: ctx.to, payload });
+  const result = { channel: "otter", messageId: randomUUID(), timestamp: notice.at };
+  if (notice.kind === "message" && (isNewChat(ctx.to) || otterChat(chatOf(ctx.to)))) return result;
+  const pointer = await titled(notice, look);
   try {
     await tell(accountOf(ctx.cfg), pointer, { fetch, signal: ctx.signal });
   } catch (error) {
     if (ctx.signal?.aborted) throw error;
     warn?.(`otter: couldn't tell Otter's devices of a delivery: ${String(error)}`);
   }
-  return { channel: "otter", messageId: randomUUID(), timestamp: pointer.at };
+  return result;
 }
 
 /**

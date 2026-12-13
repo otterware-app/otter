@@ -1,3 +1,4 @@
+import { browserCall } from "./bridge";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -6,7 +7,6 @@ import { Dialog } from "@otter/ui/components/dialog";
 import { Text } from "@otter/ui/components/text";
 import { toast } from "@otter/ui/components/toast";
 import { Toggle, ToggleGroup } from "@otter/ui/components/toggle-group";
-import { desktopBridge } from "./bridge";
 
 const WINDOWS = [5, 15, 60];
 
@@ -16,7 +16,7 @@ export function DiagnosticsDialog({ onClose }: { onClose: () => void }) {
   const [sites, setSites] = useState(false);
   const report = useQuery({
     queryKey: ["browser-diagnostics", minutes, sites],
-    queryFn: () => desktopBridge().invoke<string>("browser:diagnostics", { minutes, sites }),
+    queryFn: () => browserCall("browser:diagnostics", { minutes, sites }),
   });
   const text =
     report.data ?? (report.error ? `Couldn't read the diagnostics: ${report.error}` : "");
@@ -40,7 +40,7 @@ export function DiagnosticsDialog({ onClose }: { onClose: () => void }) {
               label: "Save…",
               onClick: async () => {
                 try {
-                  if (await desktopBridge().invoke<boolean>("browser:saveDiagnostics", text)) {
+                  if (await browserCall("browser:saveDiagnostics", text)) {
                     toast.success("Diagnostics saved");
                   }
                 } catch (error) {

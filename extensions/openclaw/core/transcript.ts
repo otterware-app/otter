@@ -1,0 +1,76 @@
+import { openClawStep, type ChatSessionMessage, type ToolStep } from "@otter/core/extension-kit";
+import { openClawMessageText as textOf } from "./openclaw-stream.ts";
+import { isYours } from "./rows.ts";
+
+/** Tools the chat doesn't show as steps: a yield is the turn waiting, not something it did. */
+export const UNSHOWN_TOOLS = new Set(["sessions_yield"]);
+
+export const COMPACTION: ToolStep = { kind: "tool", title: "Compacting context", compaction: true };
+
+/** The row a compaction leaves in the session: OpenClaw's own, or Codex's. */
+export const isCompaction = (row: Record<string, unknown>) =>
+  (row.__openclaw as { kind?: unknown } | undefined)?.kind === "compaction" ||
+  row.customType === "openclaw.context-compaction";
+
+/** A compaction is known by its item, the same in its events and its row. */
+export const compactionId = (item: unknown) => `compaction:${String(item)}`;
+
+export function transcript(messages: Record<string, unknown>[]): ChatSessionMessage[] {
+  const unshown = new Set(
+    messages.flatMap((m) => {
+      const meta = m.__openclaw as { toolOutput?: { source?: string } } | undefined;
+      if (m.role === "toolResult" && meta?.toolOutput?.source === "provider-response")
+        return [m.toolCallId];
+      if (m.role !== "assistant" || !Array.isArray(m.content)) return [];
+      return (m.content as Record<string, unknown>[])
+        .filter((part) => part.type === "toolCall" && UNSHOWN_TOOLS.has(String(part.name)))
+        .map((part) => part.id);
+    }),
+  );
+  return messages.flatMap((m): ChatSessionMessage[] => {
+    if (isCompaction(m)) return [{ role: "assistant", text: "", toolCalls: [COMPACTION] }];
+    if (m.role === "user") return isYours(m) ? [{ role: "user", text: textOf(m) }] : [];
+    if (m.role === "toolResult")
+      return unshown.has(m.toolCallId)
+        ? []
+        : [{ role: "tool", text: textOf(m), toolName: String(m.toolName ?? "") }];
+    if (m.role !== "assistant") return [];
+    const toolCalls = (Array.isArray(m.content) ? (m.content as Record<string, unknown>[]) : [])
+      .filter((part) => part.type === "toolCall" && !unshown.has(part.id))
+      .map((part) => openClawStep(String(part.name ?? "tool"), part.arguments));
+    const text = isDelivery(m) ? withoutInspectLink(textOf(m)) : textOf(m);
+    if (!text && toolCalls.length === 0) return [];
+    return [{ role: "assistant", text, ...(toolCalls.length > 0 ? { toolCalls } : {}) }];
+  });
+}
+
+const MAX_TOOL_OUTPUT = 20_000;
+
+/** A tool result's text (a `tool` event's `result`, or a transcript row). */
+export function toolOutput(result: unknown): string {
+  const text = (typeof result === "string" ? result : textOf(result)).trim();
+  return text.length > MAX_TOOL_OUTPUT ? `${text.slice(0, MAX_TOOL_OUTPUT)}…` : text;
+}
+
+/** What OpenClaw wrote into a session as delivered to a channel (a cron job's announce, the message tool), not by a run. */
+const DELIVERED_MODELS = new Set(["delivery-mirror", "automation-result"]);
+
+/** A row's run; a delivery, which no run wrote, is a run of its own: `delivery:<row id>`. */
+export const runOf = (row: Record<string, unknown>) => {
+  const meta = row.__openclaw as { runId?: unknown; id?: unknown } | undefined;
+  if (meta?.runId !== undefined) return meta.runId;
+  if (row.role === "assistant" && DELIVERED_MODELS.has(String(row.model)) && meta?.id)
+    return `delivery:${String(meta.id)}`;
+  return undefined;
+};
+
+export const isDelivery = (row: Record<string, unknown>) =>
+  String(runOf(row)).startsWith("delivery:");
+
+/** What was said in a call, which no run wrote: the chat has it from the call itself. */
+export const isSpoken = (row: Record<string, unknown>) =>
+  String((row.__openclaw as { id?: unknown } | undefined)?.id).startsWith("voice:");
+
+/** A cron job's announce ends with a link to the run in the gateway's own UI, which needs its own login. */
+const withoutInspectLink = (text: string) =>
+  text.replace(/\n+Inspect: https?:\/\/\S+\/cron\/\S+\s*$/, "");

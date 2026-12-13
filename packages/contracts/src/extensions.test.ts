@@ -27,7 +27,21 @@ describe("extensionManifest", () => {
   });
 
   it.each([
+    { id: "../feature" },
     { kind: "widget" },
+    { order: -1 },
+    { category: "constructor" },
+    { platforms: [] },
+    { platforms: ["ios", "ios"] },
+    { contributes: { workspaces: [{ id: "mail", title: "Mine" }] } },
+    {
+      contributes: {
+        workspaces: [
+          { id: "notes", title: "Notes" },
+          { id: "notes", title: "Other" },
+        ],
+      },
+    },
     { defaultEnabled: "no" },
     { lab: "not-a-flag" },
     { entitlement: " " },

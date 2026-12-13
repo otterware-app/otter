@@ -1,5 +1,6 @@
 import type { AgentPointer } from "@otter/contracts/relay";
 import { agentApi, type AgentNoticeKind, type AgentNotificationsMode } from "./api.ts";
+import { captureChatOwner, type ChatOwner } from "./chat-state.ts";
 import { useChats, type Conversation } from "./chat-store.ts";
 
 /** Whether an agent's notice of this kind shows, in this mode (core's notifyAsk decides alike). */
@@ -52,6 +53,7 @@ export type PushedChat = { chat: Conversation } | PushFailure;
  * the one the agent makes of it once asked to catch up (or the account brings). Never another.
  */
 export async function pushedChat(pointer: PushPointer): Promise<PushedChat> {
+  const current = captureChatOwner();
   const { sessionKey } = pointer;
   if (!sessionKey) return { failure: "missing" };
   const find = () => pointerChat(useChats.getState().conversations, pointer);
@@ -64,13 +66,15 @@ export async function pushedChat(pointer: PushPointer): Promise<PushedChat> {
       resolve(result);
     };
     const off = useChats.subscribe(() => {
+      if (!current()) return done({ failure: "missing" });
       const chat = find();
       if (chat) done({ chat });
     });
     const timer = setTimeout(() => done({ failure: "timeout" }), PUSHED_CHAT_WAIT_MS);
     Promise.resolve()
-      .then(() => agentApi.delivered(sessionKey, pointer.kind))
+      .then(() => (current() ? agentApi.delivered(sessionKey, pointer.kind) : undefined))
       .catch((error: unknown) => {
+        if (!current()) return;
         const chat = find();
         done(chat ? { chat } : { failure: "failed", error });
       });
@@ -78,6 +82,15 @@ export async function pushedChat(pointer: PushPointer): Promise<PushedChat> {
 }
 
 export type LocalSession = { agentId: string; sessionKey: string };
+
+export function localNotificationChat(
+  data: Record<string, unknown> | undefined,
+  owner: ChatOwner,
+): string | null {
+  if (data?.userId !== owner.userId) return null;
+  if (data.owner !== undefined && data.owner !== owner.id) return null;
+  return typeof data.chat === "string" && data.chat ? data.chat : null;
+}
 
 /** The agent session a local notification carries, when it does. */
 export function localSession(data: Record<string, unknown> | undefined): LocalSession | null {
@@ -93,7 +106,9 @@ export function localSession(data: Record<string, unknown> | undefined): LocalSe
  * if it was deleted.
  */
 export async function localChat(id: string, session?: LocalSession | null): Promise<PushedChat> {
+  const current = captureChatOwner();
   const check = (): PushedChat | null => {
+    if (!current()) return { failure: "missing" };
     const state = useChats.getState();
     const target = state.replacedIds[id] ?? id;
     const chat =
@@ -160,6 +175,15 @@ export function followTaps({
   let opened: string | undefined;
   let opening: string | undefined;
   let stopped = false;
+  const off = useChats.subscribe((state, previous) => {
+    if (state.owner !== previous.owner) stop();
+  });
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    off();
+    if (opening !== undefined) cancelOpen?.();
+  }
   function tap(id: string, chat: () => Promise<{ chat: { id: string } } | PushFailure>): void {
     if (stopped || id === opened || id === pending) return;
     if (opening !== undefined) cancelOpen?.();
@@ -185,13 +209,7 @@ export function followTaps({
         }
       });
   }
-  return {
-    tap,
-    stop() {
-      stopped = true;
-      if (opening !== undefined) cancelOpen?.();
-    },
-  };
+  return { tap, stop };
 }
 
 /** Whether a push shows while the app is open: by the setting, and not for the chat on screen. */

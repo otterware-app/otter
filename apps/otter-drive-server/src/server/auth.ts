@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { accountsSession } from "@otter/shared/accounts-session";
 import { apiKey } from "@better-auth/api-key";
 import { betterAuth } from "better-auth";
 import { APIError, createAuthEndpoint, createAuthMiddleware } from "better-auth/api";
@@ -14,6 +16,14 @@ import type { DriveSessionResponse } from "@otter/contracts/relay";
 import { authorizeNewUser, normalizeEmail } from "./auth-policy";
 import { isPreviewHost } from "./host-policy";
 import type { Env } from "./types";
+
+function readSession(env: Env, authorization: string) {
+  return Effect.runPromise(
+    accountsSession(env.OTTER_AUTH_URL, authorization).pipe(
+      Effect.mapError(() => new APIError("SERVICE_UNAVAILABLE")),
+    ),
+  );
+}
 
 export function createAuth(env: Env) {
   // Bind each callback to its verified token, even when a user signs in on
@@ -153,22 +163,8 @@ export function createAuth(env: Env) {
                   return ctx.json(null);
                 }
                 // This private table never appears in the browser's session JSON.
-                const response = await fetch(`${env.OTTER_AUTH_URL}/get-session`, {
-                  headers: {
-                    authorization: `Bearer ${linked.accounts_token}`,
-                  },
-                  redirect: "manual",
-                  signal: AbortSignal.timeout(10_000),
-                });
-                if (!response.ok) throw new APIError("SERVICE_UNAVAILABLE");
-                const parent = (await response.json()) as {
-                  user?: { id: string };
-                  session?: { expiresAt: string };
-                } | null;
-                if (
-                  parent?.user?.id === device.userId &&
-                  new Date(parent.session?.expiresAt ?? "").getTime() > Date.now()
-                ) {
+                const parent = await readSession(env, `Bearer ${linked.accounts_token}`);
+                if (parent?.user.id === device.userId) {
                   // Prevent the default sliding session lifetime from extending this grant.
                   await env.DB.prepare("UPDATE session SET expiresAt = ? WHERE id = ?")
                     .bind(new Date(linked.expires_at).toISOString(), device.id)
@@ -191,32 +187,9 @@ export function createAuth(env: Env) {
           suiteSession: createAuthEndpoint("/suite-session", { method: "POST" }, async (ctx) => {
             const authorization = ctx.headers?.get("authorization");
             if (!authorization?.startsWith("Bearer ")) throw new APIError("UNAUTHORIZED");
-            // Only the configured Accounts host can attest the canonical identity.
-            const response = await fetch(`${env.OTTER_AUTH_URL}/get-session`, {
-              headers: { authorization },
-              redirect: "manual",
-              signal: AbortSignal.timeout(10_000),
-            });
-            if (!response.ok) throw new APIError("UNAUTHORIZED");
-            const identity = (await response.json()) as {
-              user?: {
-                id: string;
-                email: string;
-                emailVerified: boolean;
-                name?: string;
-                image?: string | null;
-              };
-              session?: { id: string; expiresAt: string };
-            } | null;
-            const expiresAt = new Date(identity?.session?.expiresAt ?? "");
-            if (
-              !identity?.user?.id ||
-              !identity.session?.id ||
-              !identity.user.emailVerified ||
-              !Number.isFinite(expiresAt.getTime()) ||
-              expiresAt.getTime() <= Date.now()
-            )
-              throw new APIError("UNAUTHORIZED");
+            const identity = await readSession(env, authorization);
+            if (!identity?.session.id) throw new APIError("UNAUTHORIZED");
+            const { expiresAt } = identity.session;
             const subject = identity.user.id;
             const deleted = await env.DB.prepare(
               "SELECT subject FROM otter_identity_deleted WHERE subject = ?",

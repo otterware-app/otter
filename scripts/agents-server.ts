@@ -115,12 +115,18 @@ if [ ! -f ~/.openclaw/.otter-dev ]; then
   node openclaw.mjs config set plugins.entries.codex.enabled true
   node openclaw.mjs config set plugins.entries.codex.config.appServer.homeScope user
   node openclaw.mjs config set agents.defaults.model.primary openai/${MODEL}
-  node openclaw.mjs plugins install /otter-plugin --link --force --accept-capabilities
-  node openclaw.mjs config set plugins.entries.otter.hooks.allowConversationAccess true
   touch ~/.openclaw/.otter-dev
 else
   node openclaw.mjs config set gateway.auth.token "$key"
 fi
+# OpenClaw requires the extension to belong to its own user. A read-only
+# bind mount keeps the host's UID on Linux.
+plugin="$HOME/.openclaw/otter-dev-plugin"
+mkdir -p "$plugin"
+rm -f -- "$plugin"/*.js "$plugin"/*.json
+cp /otter-plugin/*.js /otter-plugin/*.json "$plugin/"
+node openclaw.mjs plugins install "$plugin" --link --force --accept-capabilities
+node openclaw.mjs config set plugins.entries.otter.hooks.allowConversationAccess true
 umask 077
 mkdir -p "$CODEX_HOME"
 cat > "$CODEX_HOME/auth.json"

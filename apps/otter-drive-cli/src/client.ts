@@ -1,6 +1,16 @@
 import { apiErrorSchema } from "@otter/contracts/drive";
 import type { Profile } from "./config";
 
+export class ApiFailure extends Error {
+  constructor(
+    readonly code: string | undefined,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiFailure";
+  }
+}
+
 export class ApiClient {
   readonly baseUrl: string;
 
@@ -36,7 +46,12 @@ export class ApiClient {
         : typeof generic?.error === "string"
           ? `${generic.error}: ${String(generic.error_description ?? generic.message ?? "")}`
           : `${response.status} ${response.statusText}`;
-      throw new Error(message);
+      const code = parsed.success
+        ? parsed.data.error.code
+        : typeof generic?.error === "string"
+          ? generic.error
+          : undefined;
+      throw new ApiFailure(code, message);
     }
     if (init.raw) return response as T;
     if (response.status === 204) return undefined as T;
@@ -47,8 +62,9 @@ export class ApiClient {
     return this.request<T>(path);
   }
 
-  post<T>(path: string, body?: unknown): Promise<T> {
+  post<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const init: RequestInit = { method: "POST" };
+    if (signal) init.signal = signal;
     if (body !== undefined) init.body = JSON.stringify(body);
     return this.request<T>(path, init);
   }

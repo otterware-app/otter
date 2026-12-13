@@ -7,7 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { localConfig } from "../scripts/local-config.ts";
 import { errorReports } from "./error-reports.ts";
-import type { Env } from "./worker.ts";
+import type { Env } from "./env.ts";
 
 function vars(source: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "otter-relay-config-"));

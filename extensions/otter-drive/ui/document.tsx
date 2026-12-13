@@ -1,8 +1,6 @@
-import { Markdown, type WorkspaceMainProps } from "@otter/otter-web/extension-kit";
+import type { WorkspaceMainProps } from "@otter/otter-web/extension-kit";
 import { toast } from "@otter/ui/components/toast";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowLeftIcon,
   DownloadIcon,
@@ -12,7 +10,7 @@ import {
   PencilIcon,
   UserPlusIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, IconButton } from "@otter/ui/components/button";
 import { Dialog } from "@otter/ui/components/dialog";
 import {
@@ -29,53 +27,18 @@ import {
   SelectValue,
 } from "@otter/ui/components/select";
 import { HintTooltip } from "@otter/ui/components/tooltip";
-import { cn } from "@otter/ui/lib/utils";
 
-import { ActionItems, useDocumentActions } from "./actions";
-import { driveApi, type DriveArtifact, type DrivePreview } from "../shared/api";
-import { Editor, editable, type Edit } from "./editor";
-import { listed, previewQuery, when } from "../shared/documents";
+import { ActionItems } from "./action-menu";
+import { downloadDocument, shareDocument, useDocumentActions } from "./actions";
+import { copy } from "./clipboard";
+import { driveApi, type DriveArtifact } from "../shared/api";
+import { editable, type Edit } from "./document-edit";
+import { Editor } from "./editor";
+import { when } from "../shared/documents";
 import { errorText } from "../shared/hooks";
-import { parseDelimited } from "../shared/table";
-
-export function TitleBar({
-  leading,
-  trailing,
-  children,
-}: {
-  leading: ReactNode;
-  trailing: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <div
-      data-toolbar=""
-      className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4"
-    >
-      {leading}
-      {children}
-      {trailing}
-    </div>
-  );
-}
-
-export function Empty({
-  title,
-  detail,
-  action,
-}: {
-  title: string;
-  detail: string;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="flex h-full min-h-64 flex-col items-center justify-center gap-2 text-center">
-      <p className="text-sm font-medium text-foreground">{title}</p>
-      <p className="max-w-sm text-sm text-muted-foreground">{detail}</p>
-      {action}
-    </div>
-  );
-}
+import { DocumentPreview } from "./document-preview";
+import { useDocument } from "./use-document";
+import { Empty, TitleBar } from "./workspace-ui";
 
 export function DocumentView({
   id,
@@ -85,38 +48,8 @@ export function DocumentView({
   titleLeading,
   titleTrailing,
 }: WorkspaceMainProps & { id: string; folderId: string | undefined }) {
-  const qc = useQueryClient();
-  const artifact = useQuery({
-    queryKey: ["otter-drive", "artifact", id],
-    queryFn: () => driveApi.artifact(id, folderId),
-    placeholderData: () => listed(qc, id),
-    retry: false,
-  });
-  const versions = useQuery({
-    queryKey: ["otter-drive", "versions", id],
-    queryFn: () => driveApi.versions(id, folderId),
-    enabled: (artifact.data?.versionCount ?? 0) > 1,
-    retry: false,
-  });
-  const [version, setVersion] = useState<number | null>(null);
-  const current = artifact.data?.current?.number ?? null;
-  const preview = useQuery({
-    ...previewQuery(id, folderId, version ?? current),
-    enabled: artifact.data !== undefined,
-  });
-  // An expired URL isn't opened; one already open stays up, though it ages past
-  // its freshness (swapping it would reload the video or page, or blank it).
-  const fresh = preview.data && "url" in preview.data && preview.isStale ? undefined : preview.data;
-  // Kept for the version shown, and the current one it was (a new version replaces it).
-  const [open, setOpen] = useState<{
-    version: number | null;
-    current: number | null;
-    data: DrivePreview;
-  } | null>(null);
-  if (open && (open.version !== version || open.current !== current)) setOpen(null);
-  const kept = open?.version === version && open.current === current ? open.data : undefined;
-  if (fresh && !kept) setOpen({ version, current, data: fresh });
-  const shown = kept ?? fresh;
+  const { artifact, error, shown, versions, version, setVersion, reload, promote, rename } =
+    useDocument(id, folderId);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [editing, setEditing] = useState<{
     edit: Edit;
@@ -124,8 +57,7 @@ export function DocumentView({
   } | null>(null);
   const [draft, setDraft] = useState<Edit | null>(null);
   const [saving, setSaving] = useState(false);
-  const [leaving, setLeaving] = useState<(() => void) | null>(null);
-  const unlessUnsaved = (then: () => void) => (draft ? setLeaving(() => then) : then());
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const back = () => go({ location });
   const discarded = useRef(false);
   const blocker = useBlocker({
@@ -145,26 +77,14 @@ export function DocumentView({
     return () => window.removeEventListener("keydown", down);
   });
 
-  const a = artifact.data;
-  const canEdit = a !== undefined && a.role !== "viewer";
-  const refresh = () =>
-    Promise.all([
-      qc.invalidateQueries({ queryKey: ["otter-drive", "artifact", id] }),
-      qc.invalidateQueries({ queryKey: ["otter-drive", "artifacts"] }),
-      qc.invalidateQueries({ queryKey: ["otter-drive", "versions", id] }),
-    ]);
-  const reload = async () => {
-    await qc.resetQueries({ queryKey: ["otter-drive", "preview", id] });
-    setOpen(null);
-    await refresh();
-  };
-  const startEdit = editable(shown);
-  const canStartEdit = canEdit && !a?.archived && version === null && startEdit !== null;
+  const canEdit = artifact !== undefined && artifact.role !== "viewer";
+  const source = canEdit && !artifact.archived && version === null ? shown : undefined;
+  const startEdit = useMemo(() => editable(source), [source]);
   const save = async () => {
-    if (!draft) return setEditing(null);
+    if (!draft || !editing) return setEditing(null);
     setSaving(true);
     try {
-      const saved = await driveApi.saveEdit(id, folderId, draft, editing!.source);
+      const saved = await driveApi.saveEdit(id, folderId, draft, editing.source);
       setEditing(null);
       setDraft(null);
       await reload();
@@ -175,31 +95,9 @@ export function DocumentView({
       setSaving(false);
     }
   };
-  const promote = async (number: number) => {
-    try {
-      await driveApi.promoteVersion(id, folderId, number);
-      setVersion(null);
-      await reload();
-      toast.success(`Version ${number} is current again`);
-    } catch (error) {
-      toast.error(errorText(error));
-    }
-  };
-  const act = async (action: () => Promise<unknown>, done?: string) => {
-    try {
-      await action();
-      await refresh();
-      if (done) toast.success(done);
-      return true;
-    } catch (error) {
-      toast.error(errorText(error));
-      return false;
-    }
-  };
-  const rename = (title: string) => {
+  const finishRename = (title: string) => {
     setRenaming(null);
-    if (a && title.trim() && title.trim() !== a.title)
-      void act(() => driveApi.rename(id, folderId, title.trim()));
+    void rename(title);
   };
 
   return (
@@ -219,9 +117,9 @@ export function DocumentView({
               aria-label="Title"
               className="no-drag h-7 max-w-md text-sm font-medium"
               onChange={(e) => setRenaming(e.target.value)}
-              onBlur={() => rename(renaming)}
+              onBlur={() => finishRename(renaming)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") rename(renaming);
+                if (e.key === "Enter") finishRename(renaming);
                 if (e.key === "Escape") {
                   e.preventDefault();
                   setRenaming(null);
@@ -233,35 +131,35 @@ export function DocumentView({
               type="button"
               title={canEdit ? "Rename" : undefined}
               disabled={!canEdit}
-              onClick={() => a && setRenaming(a.title)}
+              onClick={() => artifact && setRenaming(artifact.title)}
               className="no-drag min-w-0 truncate rounded px-1 text-left text-sm font-medium text-foreground enabled:hover:bg-accent-surface"
             >
-              {a?.title ?? "Loading…"}
+              {artifact?.title ?? "Loading…"}
             </button>
           )}
-          {a?.current ? (
+          {artifact?.current ? (
             <span className="shrink-0 truncate text-xs text-muted-foreground">
-              {when(a.updatedAt)}
-              {a.current.createdBy ? ` · ${a.current.createdBy}` : ""}
+              {when(artifact.updatedAt)}
+              {artifact.current.createdBy ? ` · ${artifact.current.createdBy}` : ""}
             </span>
           ) : null}
         </div>
-        {a && a.versionCount > 1 && versions.data && !editing ? (
+        {artifact && artifact.versionCount > 1 && versions && !editing ? (
           <Select
-            value={String(version ?? a.current?.number ?? "")}
-            items={versions.data.map((v) => ({
+            value={String(version ?? artifact.current?.number ?? "")}
+            items={versions.map((v) => ({
               value: String(v.number),
               label: `v${v.number} · ${v.label}`,
             }))}
             onValueChange={(v) => {
-              if (v !== null) setVersion(Number(v) === a.current?.number ? null : Number(v));
+              if (v !== null) setVersion(Number(v) === artifact.current?.number ? null : Number(v));
             }}
           >
             <SelectTrigger aria-label="Version" className="no-drag h-7 w-auto gap-1 text-body">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {versions.data.map((v) => (
+              {versions.map((v) => (
                 <SelectItem key={v.number} value={String(v.number)}>
                   v{v.number} · {v.label}
                 </SelectItem>
@@ -269,7 +167,7 @@ export function DocumentView({
             </SelectContent>
           </Select>
         ) : null}
-        {a && version !== null && canEdit && !a.archived && !editing ? (
+        {artifact && version !== null && canEdit && !artifact.archived && !editing ? (
           <Button size="sm" className="no-drag" onClick={() => void promote(version)}>
             <HistoryIcon />
             Make current
@@ -280,7 +178,7 @@ export function DocumentView({
             <Button
               size="sm"
               disabled={saving}
-              onClick={() => unlessUnsaved(() => setEditing(null))}
+              onClick={() => (draft ? setConfirmDiscard(true) : setEditing(null))}
             >
               Cancel
             </Button>
@@ -293,17 +191,17 @@ export function DocumentView({
               {saving ? "Saving…" : "Save"}
             </Button>
           </div>
-        ) : a ? (
+        ) : artifact ? (
           <>
-            {canStartEdit ? (
+            {startEdit ? (
               <Button
                 size="sm"
                 className="no-drag"
                 onClick={() =>
-                  a.current &&
+                  artifact.current &&
                   setEditing({
-                    edit: startEdit!,
-                    source: { version: a.current.number, count: a.versionCount },
+                    edit: startEdit,
+                    source: { version: artifact.current.number, count: artifact.versionCount },
                   })
                 }
               >
@@ -311,52 +209,55 @@ export function DocumentView({
                 Edit
               </Button>
             ) : null}
-            <DocumentButtons a={a} folderId={folderId} version={version} onGone={back} />
+            <DocumentButtons
+              artifact={artifact}
+              folderId={folderId}
+              version={version}
+              onGone={back}
+            />
           </>
         ) : null}
       </TitleBar>
       <div className="flex min-h-0 flex-1 flex-col p-1">
-        {artifact.isError || preview.isError ? (
+        {error ? (
           <Empty
             title="Couldn't open this document"
-            detail={errorText(artifact.error ?? preview.error)}
+            detail={errorText(error)}
             action={<Button onClick={back}>Back to documents</Button>}
           />
         ) : !shown ? (
           <div className="flex-1 animate-pulse rounded-lg bg-muted/50" />
         ) : editing ? (
           <Editor
-            initial={editing.edit}
+            value={draft ?? editing.edit}
             markdown={shown.kind === "markdown"}
             disabled={saving}
             onChange={setDraft}
           />
         ) : (
-          <Preview preview={shown} />
+          <DocumentPreview preview={shown} />
         )}
       </div>
-      {leaving || blocker.status === "blocked" ? (
+      {confirmDiscard || blocker.status === "blocked" ? (
         <Dialog
           open
           title="Discard your changes?"
           description="They haven't been saved as a version."
           onOpenChange={(o) => {
             if (o || discarded.current) return;
-            setLeaving(null);
+            setConfirmDiscard(false);
             if (blocker.status === "blocked") blocker.reset();
           }}
           confirmLabel="Discard"
           confirmVariant="destructive"
           onConfirm={() => {
-            // The dialog closes after this: that close isn't a Cancel.
+            // The dialog also closes after confirming. Only a cancellation resets the blocker.
             discarded.current = true;
             requestAnimationFrame(() => (discarded.current = false));
-            const then = leaving;
-            setLeaving(null);
+            setConfirmDiscard(false);
             setDraft(null);
             setEditing(null);
             if (blocker.status === "blocked") blocker.proceed();
-            else then?.();
           }}
         />
       ) : null}
@@ -365,34 +266,30 @@ export function DocumentView({
 }
 
 function DocumentButtons({
-  a,
+  artifact,
   folderId,
   version,
   onGone,
 }: {
-  a: DriveArtifact;
+  artifact: DriveArtifact;
   folderId: string | undefined;
   version: number | null;
   onGone: () => void;
 }) {
-  const actions = useDocumentActions(a, { folderId, version, onGone });
-  const run = (id: string) => {
-    const action = actions.find((x) => x.id === id);
-    if (action && "run" in action) action.run();
-  };
+  const actions = useDocumentActions(artifact, { folderId, version, onGone });
   return (
     <div className="no-drag flex items-center gap-0.5">
-      <Button size="sm" className="me-1" onClick={() => run("share")}>
+      <Button size="sm" className="me-1" onClick={() => shareDocument(artifact, folderId)}>
         <UserPlusIcon />
         Share
       </Button>
       <HintTooltip label="Copy link">
-        <IconButton label="Copy link" onClick={() => run("link")}>
+        <IconButton label="Copy link" onClick={() => void copy(artifact.url, "Link copied")}>
           <LinkIcon />
         </IconButton>
       </HintTooltip>
       <HintTooltip label="Download">
-        <IconButton label="Download" onClick={() => run("download")}>
+        <IconButton label="Download" onClick={() => downloadDocument(artifact, folderId, version)}>
           <DownloadIcon />
         </IconButton>
       </HintTooltip>
@@ -406,188 +303,6 @@ function DocumentButtons({
           <ActionItems actions={actions} menu="dropdown" />
         </DropdownMenuContent>
       </DropdownMenu>
-    </div>
-  );
-}
-
-function Preview({ preview }: { preview: DrivePreview }) {
-  if (preview.kind === "frame")
-    return (
-      <iframe
-        title="Document preview"
-        src={preview.url}
-        // Otter Drive's own sandbox. Same-origin is Drive's content host, apart from the app.
-        // oxlint-disable-next-line react/iframe-missing-sandbox -- its origin isn't the app's.
-        sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-downloads allow-modals"
-        referrerPolicy="no-referrer"
-        className="min-h-0 flex-1 rounded-lg border border-border bg-white [color-scheme:light]"
-      />
-    );
-  if (preview.kind === "video")
-    return (
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg bg-black">
-        <video
-          src={preview.url}
-          aria-label="Video"
-          controls
-          playsInline
-          preload="metadata"
-          className="size-full object-contain"
-        />
-      </div>
-    );
-  if (preview.kind === "image")
-    return (
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-lg border border-border bg-muted/30 p-6">
-        <img
-          src={preview.url}
-          alt=""
-          referrerPolicy="no-referrer"
-          className="max-h-full max-w-full object-contain"
-        />
-      </div>
-    );
-  if (preview.kind === "workbook")
-    return <Workbook sheets={preview.sheets} truncated={preview.truncated} />;
-  if (preview.kind === "table")
-    return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
-        <DelimitedTable
-          text={preview.text}
-          delimiter={preview.delimiter ?? ","}
-          footer={preview.truncated ? <Truncated /> : null}
-        />
-      </div>
-    );
-  return (
-    <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-card">
-      {preview.kind === "markdown" ? (
-        <div className="mx-auto max-w-3xl px-8 py-8">
-          <Markdown text={preview.text} />
-        </div>
-      ) : (
-        <pre className="px-6 py-5 font-mono text-body leading-relaxed whitespace-pre-wrap text-foreground select-text">
-          {preview.text}
-        </pre>
-      )}
-      {preview.truncated ? <Truncated /> : null}
-    </div>
-  );
-}
-
-function Truncated() {
-  return (
-    <p className="px-6 py-4 text-xs text-muted-foreground">
-      Only the beginning is shown here. Open it in Otter Drive for the rest.
-    </p>
-  );
-}
-
-function Workbook({
-  sheets,
-  truncated,
-}: {
-  sheets: { name: string; rows: string[][] }[];
-  truncated: boolean;
-}) {
-  const [open, setOpen] = useState(0);
-  const sheet = sheets[open] ?? sheets[0];
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
-      <Table key={open} rows={sheet?.rows ?? []} footer={truncated ? <Truncated /> : null} />
-      {sheets.length > 1 ? (
-        <div className="flex shrink-0 gap-1 overflow-x-auto border-t border-border px-2 py-1.5">
-          {sheets.map((s, i) => (
-            <button
-              key={s.name}
-              type="button"
-              onClick={() => setOpen(i)}
-              className={cn(
-                "shrink-0 rounded-md px-2.5 py-1 text-xs",
-                i === open
-                  ? "bg-accent-surface font-medium text-foreground"
-                  : "text-muted-foreground hover:bg-accent-surface/60 hover:text-foreground",
-              )}
-            >
-              {s.name}
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function DelimitedTable({
-  text,
-  delimiter,
-  footer,
-}: {
-  text: string;
-  delimiter: string;
-  footer: ReactNode;
-}) {
-  const rows = useMemo(() => parseDelimited(text, delimiter), [text, delimiter]);
-  return <Table rows={rows} footer={footer} />;
-}
-
-const ROW = 32;
-
-function Table({ rows, footer }: { rows: string[][]; footer: ReactNode }) {
-  const scroller = useRef<HTMLDivElement>(null);
-  const [first, ...body] = rows;
-  // oxlint-disable-next-line react/incompatible-library -- read in render only, as TanStack documents.
-  const virtualizer = useVirtualizer({
-    count: body.length,
-    getScrollElement: () => scroller.current,
-    estimateSize: () => ROW,
-    overscan: 20,
-  });
-  const width = useMemo(() => rows.reduce((most, r) => Math.max(most, r.length), 0), [rows]);
-  if (!first) return <p className="p-6 text-sm text-muted-foreground">This table is empty.</p>;
-  const head = Array.from({ length: width }, (_, i) => first[i] ?? "");
-  const items = virtualizer.getVirtualItems();
-  const before = items[0]?.start ?? 0;
-  const after = virtualizer.getTotalSize() - (items.at(-1)?.end ?? 0);
-  return (
-    <div ref={scroller} className="min-h-0 flex-1 overflow-auto">
-      <table className="w-max min-w-full border-collapse text-body select-text">
-        <thead className="sticky top-0 z-10 bg-card">
-          <tr>
-            <th className="w-10 border-b border-border px-3 py-2" />
-            {head.map((h, i) => (
-              <th
-                // oxlint-disable-next-line react/no-array-index-key -- a table's columns are its positions.
-                key={i}
-                className="border-b border-l border-border px-3 py-2 text-left font-medium text-foreground"
-              >
-                {h}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {before > 0 ? <tr aria-hidden style={{ height: before }} /> : null}
-          {items.map(({ index: i }) => (
-            <tr key={i} style={{ height: ROW }} className={cn(i % 2 === 1 && "bg-muted/30")}>
-              <td className="px-3 text-right text-xs text-muted-foreground tabular-nums">
-                {i + 1}
-              </td>
-              {head.map((_, j) => (
-                <td
-                  // oxlint-disable-next-line react/no-array-index-key -- a table's columns are its positions.
-                  key={j}
-                  className="max-w-80 truncate border-l border-border px-3 whitespace-nowrap text-foreground"
-                >
-                  {body[i]![j] ?? ""}
-                </td>
-              ))}
-            </tr>
-          ))}
-          {after > 0 ? <tr aria-hidden style={{ height: after }} /> : null}
-        </tbody>
-      </table>
-      {footer}
     </div>
   );
 }

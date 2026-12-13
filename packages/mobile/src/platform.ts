@@ -7,8 +7,8 @@ import {
 } from "@otter/core";
 import { reportLog } from "@otter/shared/error-reports";
 import Constants from "expo-constants";
-import { AppState } from "react-native";
 
+import { onPresence, onResume } from "./app-state.ts";
 import { emit } from "./bridge.ts";
 import { openDatabase } from "./database.ts";
 import { appFiles } from "./files.ts";
@@ -39,22 +39,6 @@ const google: GoogleAuth = {
 };
 
 const noContext = <T>(): AsyncContext<T> => ({ run: (_value, fn) => fn(), get: () => undefined });
-
-/** The user is here while the app is active, in front. */
-function onPresence(listener: (active: boolean) => void): () => void {
-  listener(AppState.currentState === "active");
-  const subscription = AppState.addEventListener("change", (state) => listener(state === "active"));
-  return () => subscription.remove();
-}
-
-function onResume(listener: () => void): () => void {
-  let last = AppState.currentState;
-  const subscription = AppState.addEventListener("change", (state) => {
-    if (state === "active" && last !== "active") listener();
-    last = state;
-  });
-  return () => subscription.remove();
-}
 
 /**
  * `home`: where its files and database are, apart from another home's (the fake's).

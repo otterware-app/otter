@@ -1,9 +1,9 @@
+import { handleShell } from "./handlers/ipc.ts";
 import { app, BrowserWindow, Menu, ipcMain, nativeTheme, shell } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 import type { NativeThemeInfo, ThemeSource } from "@otter/contracts";
-import type { AppSettings, ErrorReportsConfig } from "@otter/core";
 
 import { invokeBackend, setDockBadgeEnabled, startBackend, stopBackend } from "./backend-host.ts";
 import { registerHandlers } from "./handlers/index.ts";
@@ -127,14 +127,14 @@ ipcMain.handle("shell:openExternal", async (_event, url: unknown) => {
   }
 });
 
-ipcMain.handle("edit:nativeUndo", (event) => {
+handleShell("edit:nativeUndo", (event) => {
   event.sender.undo();
 });
-ipcMain.handle("edit:nativeRedo", (event) => {
+handleShell("edit:nativeRedo", (event) => {
   event.sender.redo();
 });
 
-ipcMain.handle("window:closeMain", (event) => {
+handleShell("window:closeMain", (event) => {
   BrowserWindow.fromWebContents(event.sender)?.close();
 });
 
@@ -339,14 +339,12 @@ void app.whenReady().then(async () => {
   });
 
   await backendStarted;
-  const startupSettings = (await invokeBackend("settings:get")) as AppSettings;
+  const startupSettings = await invokeBackend("settings:get");
   if (app.isPackaged) {
     hostOS.setLaunchAtLogin(startupSettings.launchAtLogin);
   }
   setDockBadgeEnabled(startupSettings.dockBadgeEnabled);
   setMenuBarHours(startupSettings.calendarMenuBarHours);
   setMenuBarEnabled(startupSettings.calendarMenuBar);
-  void invokeBackend("errorReports:config").then((config) =>
-    followErrorReportsConfig(config as ErrorReportsConfig),
-  );
+  void invokeBackend("errorReports:config").then(followErrorReportsConfig);
 });

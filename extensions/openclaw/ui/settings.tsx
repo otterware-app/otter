@@ -2,6 +2,7 @@ import {
   ModelsSection,
   Command,
   osNames,
+  siteOrigin,
   searchableSetting,
   type AgentSettingsProps,
 } from "@otter/otter-web/extension-kit";
@@ -14,8 +15,6 @@ import { OpenClawDeliveries } from "./deliveries";
 import { OpenClawAgents } from "./models";
 import { SettingsRow, SettingsSection } from "@otter/ui/components/settings";
 import { Input } from "@otter/ui/components/input";
-
-const SITE_ORIGIN = window.desktopBridge.platform === "web" ? location.origin : null;
 
 export function OpenClawSettings({ provider, update }: AgentSettingsProps) {
   const {
@@ -41,7 +40,7 @@ export function OpenClawSettings({ provider, update }: AgentSettingsProps) {
     allowFullAccess,
     allowOwner,
   } = useOpenClawConnection(provider);
-  const device = window.desktopBridge.platform === "web" ? "browser" : osNames.computer;
+  const { device } = osNames;
 
   return (
     <>
@@ -57,7 +56,7 @@ export function OpenClawSettings({ provider, update }: AgentSettingsProps) {
             <Command value="openclaw config set gateway.tailscale.mode serve" />
             <Command value="openclaw gateway restart" />
           </SettingsRow>
-          {SITE_ORIGIN ? (
+          {siteOrigin ? (
             <SettingsRow
               title="2. Allow Otter on the web"
               description="Browsers may only connect from sites the gateway allows. This keeps the gateway's own Control UI allowed; add any other sites you allowed before."
@@ -65,13 +64,13 @@ export function OpenClawSettings({ provider, update }: AgentSettingsProps) {
               <Command
                 value={`openclaw config set gateway.controlUi.allowedOrigins '${JSON.stringify([
                   `https://${host || "<computer>.<tailnet>.ts.net"}`,
-                  SITE_ORIGIN,
+                  siteOrigin,
                 ])}'`}
               />
             </SettingsRow>
           ) : null}
           <SettingsRow
-            title={`${SITE_ORIGIN ? 3 : 2}. Make a setup code`}
+            title={`${siteOrigin ? 3 : 2}. Make a setup code`}
             description="Paste it below. It holds the gateway's address and works once, for 10 minutes."
           >
             <Command value="openclaw qr --setup-code-only --limited" />

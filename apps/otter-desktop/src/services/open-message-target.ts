@@ -1,4 +1,5 @@
-export type OpenMessageTarget = { accountId: string; messageId: string; mailbox?: string };
+import type { OpenMessage as OpenMessageTarget } from "@otter/contracts/shell";
+export type { OpenMessageTarget };
 
 let pending: OpenMessageTarget | null = null;
 

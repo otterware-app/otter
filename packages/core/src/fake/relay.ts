@@ -26,9 +26,9 @@ import type {
   RelayUser,
 } from "@otter/contracts/relay";
 
-import { platform, type Platform } from "../platform.ts";
-import * as accountStore from "../services/account-store.ts";
-import type { MailAccount } from "../types.ts";
+import { platform, type Platform } from "../runtime/platform.ts";
+import * as accountStore from "../mail/accounts/account-store.ts";
+import type { MailAccount } from "@otter/contracts/mail-model";
 import { seedAgents } from "./chats.ts";
 
 export const FAKE_RELAY_URL = "https://relay.demo.invalid";

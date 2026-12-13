@@ -1,13 +1,9 @@
+import { calendarKey, personKey } from "./events";
+import { useCalendarLists } from "./api";
+import type { CalendarInfo, AccountCalendars } from "@otter/contracts/calendar";
 import { getAccountColor, getAccountDisplayName } from "@otter/client/mail/account-style";
 import { useAccounts } from "@otter/client/mail/hooks";
 import type { MailAccount } from "@otter/client/mail/types";
-import {
-  calendarKey,
-  personKey,
-  useCalendarLists,
-  type AccountCalendars,
-  type CalendarInfo,
-} from "./api";
 import { useCalendar } from "./calendar-store";
 import {
   calendarPreferences,

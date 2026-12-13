@@ -66,6 +66,7 @@ describe("the OpenClaw gateway plugin browser helper", () => {
     plugin.registerFull({
       logger: { warn: vi.fn() },
       config: {},
+      runtime: { events: { onSessionTranscriptUpdate: vi.fn(() => vi.fn()) } },
       on: vi.fn(),
       registerTool: vi.fn(),
       registerGatewayMethod: vi.fn(),

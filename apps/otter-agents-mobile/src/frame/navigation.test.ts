@@ -49,7 +49,17 @@ vi.mock("expo-router", () => ({ router, useNavigationContainerRef: () => nav }))
 vi.mock("react", () => ({ useEffect: (effect: () => void) => effect() }));
 vi.mock("@otter/ui-native/haptics", () => ({ haptics: { tap: () => {} } }));
 vi.mock("@otter/client/agents/agent-providers", () => ({ useAgentProviders: () => ({}) }));
-vi.mock("@otter/client/agents/chat-store", () => ({ newChat: () => "new" }));
+type ChatListener = (next: { owner: string }, previous: { owner: string }) => void;
+const listeners = vi.hoisted(() => new Set<ChatListener>());
+vi.mock("@otter/client/agents/chat-store", () => ({
+  newChat: () => "new",
+  useChats: {
+    subscribe(listener: ChatListener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  },
+}));
 
 const { cancelPendingOpen, openChat, presents, useFollowNavigation } =
   await import("./navigation.ts");
@@ -66,6 +76,7 @@ const tabs = (stack: Nav): Route => ({
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
+  listeners.clear();
   nav.reset();
   router.navigate.mockClear();
   router.replace.mockClear();
@@ -150,21 +161,26 @@ describe("opening a chat from behind sheets", () => {
     expect(router.navigate).not.toHaveBeenCalled();
   });
 
-  it("doesn't open a tap's chat behind a sheet once taps stop being followed", async () => {
-    nav.root = { key: "root", index: 1, routes: [tabs(chatsStack()), { name: "settings" }] };
-    nav.held.add("root");
-    const taps = followTaps({ open: openChat, failed: vi.fn(), cancelOpen: cancelPendingOpen });
-    taps.tap("push-A", async () => ({ chat: { id: "A2" } }));
-    await flush();
-    taps.stop();
+  it.each(["stopped", "changed account"])(
+    "cancels a tap behind a sheet when %s",
+    async (reason) => {
+      nav.root = { key: "root", index: 1, routes: [tabs(chatsStack()), { name: "settings" }] };
+      nav.held.add("root");
+      const taps = followTaps({ open: openChat, failed: vi.fn(), cancelOpen: cancelPendingOpen });
+      taps.tap("push-A", async () => ({ chat: { id: "A2" } }));
+      await flush();
+      if (reason === "stopped") taps.stop();
+      else for (const listener of listeners) listener({ owner: "B" }, { owner: "A" });
+      expect(listeners.size).toBe(0);
 
-    nav.held.clear();
-    nav.dispatch({ type: "POP", payload: { count: 1 }, target: "root" });
-    nav.commit();
-    await flush();
-    expect(router.replace).not.toHaveBeenCalled();
-    expect(router.navigate).not.toHaveBeenCalled();
-  });
+      nav.held.clear();
+      nav.dispatch({ type: "POP", payload: { count: 1 }, target: "root" });
+      nav.commit();
+      await flush();
+      expect(router.replace).not.toHaveBeenCalled();
+      expect(router.navigate).not.toHaveBeenCalled();
+    },
+  );
 
   it("says so when opening behind a closed sheet throws, so tapping again tries again", async () => {
     nav.root = { key: "root", index: 1, routes: [tabs(chatsStack()), { name: "settings" }] };

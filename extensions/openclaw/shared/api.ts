@@ -1,23 +1,20 @@
-import { ipc } from "@otter/client/bridge";
-import type { ProvidersState } from "@otter/client/agents/api";
+import { agentClientFor } from "@otter/client/agents/agent-client";
+import type { OpenClawChange } from "../shared/setup";
+import type { OpenClawCalls } from "./operations.ts";
 
-import type { OpenClawChange, OpenClawModels } from "../core/models";
+const ipc = agentClientFor<OpenClawCalls>();
 
 export const openClawApi = {
-  connectOpenClaw: (
-    agent: string,
-    params: { code: string } | { url: string; token: string },
-  ): Promise<ProvidersState> => ipc("agent:connectOpenClaw", { ...params, agent }),
+  connectOpenClaw: (agent: string, params: { code: string } | { url: string; token: string }) =>
+    ipc("agent:connectOpenClaw", { ...params, agent }),
 
-  agentAllowOpenClawFullAccess: (agent: string): Promise<ProvidersState> =>
-    ipc("agent:allowOpenClawFullAccess", { agent }),
+  agentAllowOpenClawFullAccess: (agent: string) => ipc("agent:allowOpenClawFullAccess", { agent }),
 
-  agentAllowOpenClawOwner: (agent: string): Promise<ProvidersState> =>
-    ipc("agent:allowOpenClawOwner", { agent }),
+  agentAllowOpenClawOwner: (agent: string) => ipc("agent:allowOpenClawOwner", { agent }),
 
-  models: (agent: string): Promise<OpenClawModels | null> => ipc("agent:openClawModels", { agent }),
+  models: (agent: string) => ipc("agent:openClawModels", { agent }),
 
   /** The gateway's defaults (`gatewayAgent` null), or its agent `gatewayAgent`. */
-  change: (agent: string, gatewayAgent: string | null, change: OpenClawChange): Promise<void> =>
+  change: (agent: string, gatewayAgent: string | null, change: OpenClawChange) =>
     ipc("agent:changeOpenClaw", { agent, gatewayAgent, change }),
 };

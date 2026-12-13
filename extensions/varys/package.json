@@ -20,6 +20,7 @@
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
     "@otter/ui": "workspace:*",
+    "effect": "catalog:",
     "neverthrow": "8.2.0",
     "react": "catalog:"
   },
@@ -44,6 +45,7 @@
   },
   "otter": {
     "id": "varys",
+    "order": 90,
     "name": "varys",
     "description": "Chats with your varys agent.",
     "category": "agent",

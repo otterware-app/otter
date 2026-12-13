@@ -1,7 +1,7 @@
 import { base64url } from "jose";
 
 import { derivedKey } from "./keys.ts";
-import type { Env } from "./worker.ts";
+import type { Env } from "./env.ts";
 
 export const notificationUrl = (env: Env, email: string) =>
   `${env.BETTER_AUTH_URL}/push/calendar/${encodeURIComponent(email)}`;

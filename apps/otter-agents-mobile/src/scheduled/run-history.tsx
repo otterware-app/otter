@@ -15,6 +15,7 @@ import { SettingsCell, SettingsSection } from "@otter/ui-native/components/setti
 import { Spinner } from "@otter/ui-native/components/spinner";
 import { Text } from "@otter/ui-native/components/text";
 import { haptics } from "@otter/ui-native/haptics";
+import { useIsFocused } from "expo-router";
 import { useState } from "react";
 import { LayoutAnimation, Pressable, View } from "react-native";
 
@@ -28,7 +29,8 @@ export function RunHistory({
   agent: AgentScheduledTasks;
   now: number;
 }) {
-  const runs = useTaskRuns(task);
+  const focused = useIsFocused();
+  const runs = useTaskRuns(task, focused);
   const [open, setOpen] = useState<string | null>(null);
   if (runs.isLoading) return null;
   if (runs.isError)

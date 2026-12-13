@@ -65,7 +65,12 @@ const folderId = async (name: string) =>
 
 const select = "id,subject,isRead,parentFolderId,conversationId";
 
-afterEach(() => vi.unstubAllGlobals());
+let shutdown: (() => Promise<void>) | undefined;
+afterEach(async () => {
+  await shutdown?.();
+  shutdown = undefined;
+  vi.unstubAllGlobals();
+});
 
 describe("the pretend Graph", () => {
   beforeEach(install);
@@ -283,9 +288,10 @@ async function boot() {
   vi.spyOn(console, "log").mockImplementation(() => {});
   // After resetModules: the extensions must share this test's fresh core.
   const { webExtensions } = await import("./extensions");
-  await core.startCore(platform, webExtensions);
+  const backend = await core.startCore(platform, webExtensions);
+  shutdown = backend.shutdown;
   const invoke = <T>(channel: string, params?: unknown) =>
-    core.registeredHandlers().get(channel)!(params) as Promise<T>;
+    backend.invoke(channel, params) as Promise<T>;
   return { core, invoke };
 }
 

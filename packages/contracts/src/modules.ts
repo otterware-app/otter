@@ -1,4 +1,4 @@
-import type { AppPlatform } from "./extensions.ts";
+import type { AppPlatform, ExtensionManifest } from "./extensions.ts";
 import type { LabFlagId, ReleaseTrack } from "./flags.ts";
 
 export type ModuleId = string;
@@ -19,6 +19,14 @@ export type ModuleManifest = {
   /** Optional account entitlement required for this module. */
   entitlement?: string;
 };
+
+/** An extension with a single workspace shares that workspace's settings key. */
+export function extensionModule(manifest: ExtensionManifest): ModuleManifest {
+  const { name, description, platforms, defaultEnabled, lab, entitlement } = manifest;
+  const workspaces = manifest.contributes?.workspaces;
+  const id = workspaces?.length === 1 ? workspaces[0]!.id : manifest.id;
+  return { id, title: name, description, home: "", platforms, defaultEnabled, lab, entitlement };
+}
 
 export const BUILTIN_MODULE_MANIFESTS = [
   {

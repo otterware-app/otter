@@ -1,20 +1,25 @@
-import { sha256Hex, platform } from "@otter/core/extension-kit";
-import type { LanguageDetection, TranslationResult } from "@otter/core/extension-kit";
+import {
+  interactionsFor,
+  platform,
+  sha256Hex,
+  type LanguageDetection,
+  type TranslationResult,
+} from "@otter/core/extension-kit";
 
 const MAX_DETECTIONS = 500;
 const detections = new Map<string, LanguageDetection>();
 
-function translator() {
-  const available = platform().translator;
+function translator(origin?: number) {
+  const available = interactionsFor(origin).translator;
   if (!available) throw new Error("Translation isn't available here.");
   return available;
 }
 
-export async function detectLanguage(text: string): Promise<LanguageDetection> {
+export async function detectLanguage(text: string, origin?: number): Promise<LanguageDetection> {
   const key = await sha256Hex(text);
   const cached = detections.get(key);
   if (cached) return cached;
-  const result = await translator().detect(text);
+  const result = await translator(origin).detect(text);
   if (detections.size >= MAX_DETECTIONS) {
     const oldest = detections.keys().next().value;
     if (oldest !== undefined) detections.delete(oldest);
@@ -27,6 +32,7 @@ export async function translateSegments(
   segments: string[],
   source: string,
   target: string,
+  origin?: number,
 ): Promise<TranslationResult> {
   const cacheFile = `translation-cache/${await sha256Hex(JSON.stringify([source, target, segments]))}.json`;
   try {
@@ -39,7 +45,7 @@ export async function translateSegments(
     // Not cached yet.
   }
 
-  const result = await translator().translate(segments, source, target);
+  const result = await translator(origin).translate(segments, source, target);
   if (result.status !== "ok") return { status: result.status, texts: [] };
   if (result.texts.length !== segments.length) {
     throw new Error("The translator returned an incomplete result.");

@@ -1,7 +1,6 @@
 import { ipc } from "@otter/client/bridge";
 import { getAccountDisplayName } from "@otter/client/mail/account-style";
 import { mailApi } from "@otter/client/mail/api";
-import type { ErrorReportsConfig } from "@otter/core";
 import { demo, setDemo } from "@otter/mobile/demo";
 import { SettingsIndex } from "@otter/mobile/settings/settings-index";
 import {
@@ -16,8 +15,7 @@ import { Stack, useRouter } from "expo-router";
 import { View } from "react-native";
 
 import otterMark from "../account/otter-mark.png";
-import { usageAvailable } from "../core.ts";
-import { errorReportsAvailable } from "../error-reports.ts";
+import { errorReportsAvailable, usageAvailable } from "../core.ts";
 import { MailboxAvatar } from "../frame/mail-places.tsx";
 import { mailFailure } from "../mail/mail-actions.tsx";
 import { useMailboxes } from "../mail/mailboxes.ts";
@@ -111,7 +109,7 @@ function useErrorReports() {
   const settings = useQuery({ queryKey: mailSettingsKey, queryFn: mailApi.getSyncSettings });
   const config = useQuery({
     queryKey: ["errorReports:config"],
-    queryFn: () => ipc<ErrorReportsConfig>("errorReports:config"),
+    queryFn: () => ipc("errorReports:config"),
     enabled: errorReportsAvailable,
   });
   const update = useMutation({

@@ -11,6 +11,7 @@ import {
   type ProviderSnapshot,
 } from "./api.ts";
 import type { FollowUpBehavior } from "./chat-queue.ts";
+import { get, useChats, useCurrentChatOwner, type ChatOwner } from "./chat-state.ts";
 
 const failed = (what: string, error: unknown) =>
   host().notice({
@@ -21,25 +22,30 @@ const failed = (what: string, error: unknown) =>
 /** Changes your agents' settings (which one new chats start with, an agent's name, picture, model…). */
 export function useUpdateAgents() {
   const setState = useSetProvidersState();
+  const current = useCurrentChatOwner();
   return (patch: AgentSettingsPatch) => {
-    console.log("[Settings:updateAgent]", patch);
-    agentApi
-      .updateSettings(patch)
-      .then(setState, (error: unknown) => failed("Could not save", error));
+    if (!current()) return;
+    agentApi.updateSettings(patch).then(setState, (error: unknown) => {
+      if (current()) failed("Could not save", error);
+    });
   };
 }
 
 /** Adds an agent of a kind; `onAdded` hears its id, to open its page and set it up. */
 export function useAddAgent(onAdded: (id: string) => void) {
   const setState = useSetProvidersState();
+  const current = useCurrentChatOwner();
   return (kind: string) => {
-    console.log("[Settings:addAgent]", { kind });
+    if (!current()) return;
     agentApi.add(kind).then(
       ({ id, state }) => {
+        if (!current()) return;
         setState(state);
         onAdded(id);
       },
-      (error: unknown) => failed("Could not add it", error),
+      (error: unknown) => {
+        if (current()) failed("Could not add it", error);
+      },
     );
   };
 }
@@ -47,22 +53,26 @@ export function useAddAgent(onAdded: (id: string) => void) {
 /** Removes an agent from every device; `onRemoved` once it's gone. */
 export function useRemoveAgent(id: string, onRemoved: () => void) {
   const setState = useSetProvidersState();
-  const [removing, setRemoving] = useState(false);
+  const owner = useChats((s) => s.owner);
+  const current = useCurrentChatOwner();
+  const [removing, setRemoving] = useState<ChatOwner | null>(null);
   const remove = () => {
-    setRemoving(true);
-    console.log("[Settings:removeAgent]", { id });
+    if (!current()) return;
+    setRemoving(owner);
     agentApi.remove(id).then(
       (next) => {
+        if (!current()) return;
         setState(next);
         onRemoved();
       },
       (error: unknown) => {
-        setRemoving(false);
+        if (!current()) return;
+        setRemoving(null);
         failed("Could not remove it", error);
       },
     );
   };
-  return { remove, removing };
+  return { remove, removing: !!owner && removing === owner };
 }
 
 /** An agent's status needs a look: a warning, or it's unavailable. */
@@ -101,29 +111,39 @@ export function agentNotificationsDescription(
 
 /** Which agent notifications reach your phone (a setting that follows the account), as it changes. */
 export function useAgentNotificationsMode() {
-  const [mode, setMode] = useState<AgentNotificationsMode | null>(null);
+  const owner = useChats((s) => s.owner);
+  const [saved, setSaved] = useState<{ owner: ChatOwner; mode: AgentNotificationsMode } | null>(
+    null,
+  );
+  const mode = saved?.owner === owner ? saved.mode : null;
   useEffect(() => {
+    if (!owner) return;
     let active = true;
     void mailApi
       .getSyncSettings()
       .then((settings) => {
-        if (active) setMode(settings.agentNotificationsMode ?? "all");
+        if (active && get().owner === owner)
+          setSaved({ owner, mode: settings.agentNotificationsMode ?? "all" });
       })
       .catch(() => {});
     const off = listen("settings:changed", (raw: unknown) => {
       const settings = raw as Partial<SyncSettings> | null;
-      if (settings?.agentNotificationsMode) setMode(settings.agentNotificationsMode);
+      if (settings?.agentNotificationsMode && get().owner === owner) {
+        active = false;
+        setSaved({ owner, mode: settings.agentNotificationsMode });
+      }
     });
     return () => {
       active = false;
       off();
     };
-  }, []);
+  }, [owner]);
   const update = (next: AgentNotificationsMode) => {
-    const previous = mode;
-    setMode(next);
+    if (!owner || get().owner !== owner) return;
+    setSaved({ owner, mode: next });
     void mailApi.setSyncSettings({ agentNotificationsMode: next }).catch((error: unknown) => {
-      setMode(previous);
+      if (get().owner !== owner) return;
+      setSaved(saved);
       failed("Could not save", error);
     });
   };

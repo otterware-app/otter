@@ -20,6 +20,7 @@
     "@otter/ui": "workspace:*",
     "@tanstack/react-query": "^5.87.4",
     "@tanstack/react-router": "^1.131.36",
+    "effect": "catalog:",
     "lucide-react": "^0.542.0",
     "react": "catalog:"
   },
@@ -30,6 +31,7 @@
   },
   "otter": {
     "id": "todoist",
+    "order": 40,
     "name": "Todoist",
     "description": "Turns email into Todoist tasks, and browses your tasks.",
     "category": "connection",

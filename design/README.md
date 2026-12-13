@@ -61,20 +61,20 @@ new component starts in `@otter/ui` when more than one screen will use it, else 
 | Mail Sidebar · Sidebar Footer                                                                       | `apps/otter-web/src/main/mail/app-sidebar.tsx`                                               |
 | Reading Toolbar · Sender Header · Email Frame · Attachment Chip · File Row                          | `apps/otter-web/src/main/mail/message-reader.tsx`                                            |
 | Details Card · Attachments Card · Person Row                                                        | `apps/otter-web/src/main/mail/conversation-summary.tsx`                                      |
-| Recipient Field · Reply Composer                                                                    | `apps/otter-web/src/main/mail/recipient-input.tsx`, `composer-kit.tsx`                       |
+| Recipient Field · Reply Composer                                                                    | `apps/otter-web/src/main/mail/compose/` (`recipient-input.tsx`, `inline-composer.tsx`)       |
 | Invite Card                                                                                         | `extensions/calendar-invites/ui/invite-card.tsx`                                             |
 | Upcoming Event · Day Group · Upcoming Panel · Panel Header                                          | `apps/otter-web/src/main/calendar/agenda.tsx`                                                |
 | Calendar Sidebar · Mini Calendar · Calendar List Item                                               | `apps/otter-web/src/main/calendar/calendar-sidebar.tsx`                                      |
 | Week Grid · Calendar Event · Day Header                                                             | `apps/otter-web/src/main/calendar/time-grid.tsx`                                             |
 | Calendar Toolbar                                                                                    | `apps/otter-web/src/main/calendar/calendar-view.tsx`                                         |
 | Chat Panel · Chat Header                                                                            | `apps/otter-web/src/main/agent/chat-window.tsx`                                              |
-| Chat Composer · Chat Send Button                                                                    | `apps/otter-web/src/main/agent/chat-composer.tsx`                                            |
-| User Message · Agent Message · Work Summary · Work Log · Tool Step · Message Meta · Message Actions | `apps/otter-web/src/main/agent/chat-transcript.tsx`                                          |
-| Agent Sidebar · Thread Item                                                                         | `apps/otter-web/src/main/agent/agent-sidebar.tsx`                                            |
+| Chat Composer · Chat Send Button                                                                    | `apps/otter-web/src/main/agent/composer/chat-composer.tsx`                                   |
+| User Message · Agent Message · Work Summary · Work Log · Tool Step · Message Meta · Message Actions | `apps/otter-web/src/main/agent/transcript/chat-transcript.tsx`                               |
+| Agent Sidebar · Thread Item                                                                         | `apps/otter-web/src/main/agent/sidebar/agent-sidebar.tsx`                                    |
 | Agents Tab                                                                                          | `apps/otter-web/src/main/agent/agent-corner.tsx`                                             |
 | Agent Avatar                                                                                        | `apps/otter-web/src/main/agent/agent-icon.tsx`                                               |
-| Browser Tab · File Viewer                                                                           | `apps/otter-web/src/main/agent/chat-workspace.tsx`, `agent-browser.tsx`                      |
-| Task Group Header · Task Row · Detail Field · History Run · Tasks Toolbar                           | `apps/otter-web/src/main/agent/agent-scheduled.tsx`                                          |
+| Browser Tab · File Viewer                                                                           | `apps/otter-web/src/main/agent/` (`chat-workspace.tsx`, `browser/agent-browser.tsx`)         |
+| Task Group Header · Task Row · Detail Field · History Run · Tasks Toolbar                           | `apps/otter-web/src/main/agent/scheduled/scheduled-tasks.tsx`                                |
 | App Shell · Calendar Shell · Agent Shell · Window Controls                                          | `apps/otter-web/src/main/root-view.tsx`, `home-view.tsx`                                     |
 
 ## Editing the file

@@ -9,6 +9,7 @@ import SwiftUI
 /** What the phone apps' JavaScript needs of iOS that Expo's packages don't give it. */
 public class OtterMobileModule: Module {
   @MainActor private static let signIn = OAuthSignIn()
+  @MainActor private static let mailSignIns = MailSignIns()
   private let mailSockets = MailSockets()
 
   public func definition() -> ModuleDefinition {
@@ -77,10 +78,26 @@ public class OtterMobileModule: Module {
     }
     AsyncFunction("mailSignIn") { (provider: String, loginHint: String?) async throws -> [String: String]? in
       do {
-        return try await Self.mailAuth(provider).signIn(browser: Self.signIn, loginHint: loginHint)
+        let grant = try await Self.mailAuth(provider).signIn(browser: Self.signIn, loginHint: loginHint)
+        _ = try await grant.commit()
+        return grant.profile
       } catch OAuthSignIn.Failure.cancelled {
         return nil
       }
+    }
+    AsyncFunction("prepareMailSignIn") { (provider: String, loginHint: String?) async throws -> [String: String]? in
+      do {
+        let grant = try await Self.mailAuth(provider).signIn(browser: Self.signIn, loginHint: loginHint)
+        return await Self.mailSignIns.prepare(grant)
+      } catch OAuthSignIn.Failure.cancelled {
+        return nil
+      }
+    }
+    AsyncFunction("commitMailSignIn") { (ticket: String) in
+      try await Self.mailSignIns.commit(ticket)
+    }
+    AsyncFunction("finishMailSignIn") { (ticket: String, keep: Bool) in
+      try await Self.mailSignIns.finish(ticket, keep: keep)
     }
     AsyncFunction("mailToken") { (provider: String, email: String, id: Bool, force: Bool) in
       try await Self.mailAuth(provider).token(email, id: id, force: force)

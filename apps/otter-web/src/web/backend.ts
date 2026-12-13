@@ -1,19 +1,13 @@
-/**
- * The connection to the mail backend, from any number of tabs. The backend
- * (core, in a Web Worker) runs once: in whichever tab holds the
- * "otter-mail:backend" Web Lock (its cache is SQLite on OPFS, which one tab
- * at a time can open). The other tabs reach it over a BroadcastChannel. When
- * the hosting tab closes, the lock passes to another tab, which starts the
- * backend on the same cache and says so; waiting tabs then carry on.
- *
- * What needs a page (a file picker, the Gmail sign-in popup, a download)
- * happens in the tab whose invoke asked for it; notifications show once,
- * from the hosting tab; the unread badge shows in every tab.
- */
-
-import { reportLog } from "@otter/shared/error-reports";
-
-import type { FromWorker, PageEffect, PageRequests, ToWorker } from "./protocol";
+import type { PageEffect, PageRequests } from "./protocol";
+import {
+  ALL_TABS,
+  disconnected,
+  hostWorker,
+  needsCurrentPeer,
+  reload,
+  type ToHost,
+  type ToPage,
+} from "./worker-host";
 
 export type PageHandlers = {
   onEvent(channel: string, params: unknown): void;
@@ -25,54 +19,140 @@ export type PageHandlers = {
   onFailed(error: string): void;
 };
 
-const ORIGIN_CHANNELS: Record<keyof PageRequests | "download" | "open", string[]> = {
-  todoistSignIn: ["todoist:signIn"],
-  pickFiles: ["gmail:pickAttachments", "otterDrive:uploadPicked", "otterDrive:uploadVersion"],
-  googleSignIn: ["gmail:addAccount"],
-  outlookSignIn: ["gmail:addOutlookAccount"],
-  download: ["gmail:getAttachment", "otterDrive:download", "otterAccounting:exportFile"],
-  open: ["gmail:openAttachment", "gmail:openComposeAttachment", "otterAccounting:openProof"],
-  detectLanguage: ["translation:detect"],
-  translate: ["translation:translate"],
+/** The browser must start these actions while the click still counts as a user gesture. */
+export type StartedAction = {
+  [K in keyof PageRequests]: { kind: K; result: Promise<PageRequests[K]["result"]> };
+}[keyof PageRequests];
+
+type Pending = {
+  channel: string;
+  params: unknown;
+  started?: StartedAction;
+  sent: boolean;
+  resolve(value: unknown): void;
+  reject(error: Error): void;
 };
 
-type TabMessage =
-  | { type: "invoke"; tab: string; id: number; channel: string; params: unknown }
-  | { type: "result"; tab: string; id: number; result?: unknown; error?: string }
-  | { type: "event"; channel: string; params: unknown }
-  | { type: "request"; tab: string; id: number; kind: keyof PageRequests; params: unknown }
-  | { type: "reply"; id: number; result?: unknown; error?: string }
-  | { type: "effect"; tab: string; effect: PageEffect }
-  | { type: "failed"; error: string }
-  | { type: "resume" }
-  | { type: "host"; host: string }
-  | { type: "hello" };
-
-const ALL_TABS = "*";
 const NAME = __DEMO__ ? "otter-mail-demo" : __DEV_DEMO__ ? "otter-mail-dev-demo" : "otter-mail";
 
 export function connectBackend(page: PageHandlers) {
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  const frame = window;
+  let connection = connectTab(page);
+
+  function close() {
+    lifetime.abort();
+    connection.close();
+  }
+
+  function restore() {
+    const restored = connectTab(page);
+    connection = restored;
+    restored.resume();
+    // A sign-out while this page was frozen stops the account's resume listener.
+    void restored.invoke("otter:getState").then(
+      (state) => {
+        if (!signal.aborted && connection === restored) page.onEvent("otter:state", state);
+      },
+      () => {},
+    );
+  }
+
+  frame.addEventListener(
+    "pagehide",
+    (event) => {
+      if (!event.persisted) return close();
+      // A frozen page cannot serve the other tabs or hear a change of host.
+      connection.close();
+      frame.addEventListener("pageshow", restore, { once: true, signal });
+    },
+    { signal },
+  );
+  return {
+    invoke<T>(name: string, params?: unknown, started?: StartedAction) {
+      return connection.invoke<T>(name, params, started);
+    },
+    resume: () => connection.resume(),
+    close,
+  };
+}
+
+/** One tab holds the Web Lock and owns the OPFS database for all tabs. */
+function connectTab(page: PageHandlers) {
   const tab = crypto.randomUUID();
   const channel = new BroadcastChannel(NAME);
-  const toTabs = (message: TabMessage) =>
+  const pending = new Map<number, Pending>();
+  let nextId = 1;
+  let hosting: ReturnType<typeof hostWorker> | null = null;
+  let host: string | null = null;
+  let routed = false;
+  let failure: Error | undefined;
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  let waiting = false;
+  let restart: ReturnType<typeof setTimeout> | undefined;
+
+  function post(message: ToHost | ToPage) {
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a BroadcastChannel has none
     channel.postMessage(message);
-  let hosting: ((message: TabMessage) => void) | null = null;
-  let host: string | null = null;
+  }
+  function send(message: ToHost) {
+    if (hosting) hosting.receive(message);
+    else post(message);
+  }
 
-  let nextId = 1;
-  const pending = new Map<
-    number,
-    {
-      channel: string;
-      params: unknown;
-      sent: boolean;
-      resolve: (value: unknown) => void;
-      reject: (error: Error) => void;
+  function rejectAll(error: Error) {
+    for (const call of pending.values()) call.reject(error);
+    pending.clear();
+  }
+
+  function dispatch(id: number, call: Pending) {
+    if (host === null) return;
+    // Older hosts cannot bind a popup or file selection to a specific invocation.
+    if (
+      !routed &&
+      (call.started || call.channel === "todoist:signIn" || needsCurrentPeer(call.channel))
+    ) {
+      pending.delete(id);
+      call.reject(new Error(reload));
+      return;
     }
-  >();
+    try {
+      call.sent = true;
+      send({ type: "invoke", host, tab, id, channel: call.channel, params: call.params });
+    } catch (error) {
+      pending.delete(id);
+      call.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
 
-  function receive(message: TabMessage): void {
+  async function answer(message: Extract<ToPage, { type: "request" }>) {
+    const { id, callId, kind } = message;
+    const owner = message.host ?? (routed ? null : host);
+    if (owner === null || owner !== (hosting?.host ?? host)) return;
+    const reply = (response: { result?: unknown; error?: string }) => {
+      if (signal.aborted || owner !== (hosting?.host ?? host)) return;
+      send({ type: "reply", tab, host: owner, id, ...response });
+    };
+    if (message.host === undefined && kind !== "translate" && kind !== "detectLanguage")
+      return reply({ error: reload });
+    const call = callId === undefined ? undefined : pending.get(callId);
+    if (callId !== undefined && !call) return reply({ error: disconnected });
+    try {
+      if (call?.started?.kind === kind) {
+        const { result } = call.started;
+        call.started = undefined;
+        reply({ result: await result });
+      } else {
+        reply({ result: await page.onRequest(kind, message.params as never) });
+      }
+    } catch (error) {
+      reply({ error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  function receive(message: ToPage | ToHost) {
     switch (message.type) {
       case "result": {
         if (message.tab !== tab) return;
@@ -86,170 +166,140 @@ export function connectBackend(page: PageHandlers) {
         page.onEvent(message.channel, message.params);
         break;
       case "request":
-        if (message.tab !== tab) return;
-        void page.onRequest(message.kind, message.params as never).then(
-          (result) => send({ type: "reply", id: message.id, result }),
-          (err: unknown) =>
-            send({
-              type: "reply",
-              id: message.id,
-              error: err instanceof Error ? err.message : String(err),
-            }),
-        );
+        if (message.tab === tab) void answer(message);
         break;
-      case "effect":
-        if (message.tab === tab || message.tab === ALL_TABS) page.onEffect(message.effect);
+      case "effect": {
+        const broadcast =
+          message.effect.kind === "badge" || message.effect.kind === "dismissNotification";
+        if (
+          message.tab === tab ||
+          (broadcast && (message.tab === ALL_TABS || message.tab === undefined))
+        )
+          page.onEffect(message.effect);
         break;
+      }
       case "failed":
+        failure = new Error(message.error);
+        host = null;
+        rejectAll(failure);
         page.onFailed(message.error);
         break;
       case "host":
         if (message.host === host) return;
         host = message.host;
+        routed = !!message.routed;
+        failure = undefined;
+        if (!hosting) void acquire();
         for (const [id, call] of pending) {
+          // A write accepted by the previous host may already have reached the provider.
           if (call.sent) {
-            // The previous host went away mid-call: don't risk doing it twice.
             pending.delete(id);
-            call.reject(new Error("Otter reconnected in another tab. Try again."));
-          } else {
-            call.sent = true;
-            send({ type: "invoke", tab, id, channel: call.channel, params: call.params });
-          }
+            call.reject(
+              new Error("Otter reconnected in another tab. Check the result before trying again."),
+            );
+          } else dispatch(id, call);
         }
         break;
     }
   }
 
-  function send(message: TabMessage): void {
-    if (hosting) hosting(message);
-    else toTabs(message);
+  function deliver(message: ToPage) {
+    const target = "tab" in message ? message.tab : undefined;
+    if (target !== tab) post(message);
+    receive(message);
   }
 
-  channel.addEventListener("message", (event: MessageEvent<TabMessage>) => {
-    if (hosting) hosting(event.data);
-    else receive(event.data);
-  });
+  channel.addEventListener(
+    "message",
+    (event: MessageEvent<ToHost | ToPage>) => {
+      if (hosting) hosting.receive(event.data);
+      else receive(event.data);
+    },
+    { signal },
+  );
 
-  function startHosting(): void {
+  async function runWorker(resetDemo: boolean) {
     host = null;
-    const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
-    const post = (message: ToWorker) => worker.postMessage(message, []);
-    const invokes = new Map<number, { tab: string; id: number }>();
-    const lastOrigin = new Map<string, string>();
-    let nextWorkerId = 1;
-
-    function deliver(message: TabMessage & { tab?: string }): void {
-      if (message.tab === undefined || message.tab === tab || message.tab === ALL_TABS) {
-        receive(message);
+    try {
+      if (resetDemo) {
+        const root = await navigator.storage.getDirectory();
+        for (const name of [".otter-mail-demo", "demo-files"]) {
+          if (signal.aborted) return false;
+          await root.removeEntry(name, { recursive: true }).catch(() => {});
+        }
       }
-      if (message.tab !== tab) toTabs(message);
+      if (signal.aborted) return false;
+      const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+      return await new Promise<boolean>((release) => {
+        hosting = hostWorker(worker, tab, deliver, (wasReady) => {
+          hosting = null;
+          release(wasReady);
+        });
+      });
+    } catch (error) {
+      if (!signal.aborted)
+        deliver({ type: "failed", error: error instanceof Error ? error.message : String(error) });
+      return false;
     }
-
-    const originOf = (kind: keyof typeof ORIGIN_CHANNELS) =>
-      ORIGIN_CHANNELS[kind].map((c) => lastOrigin.get(c)).find(Boolean) ?? tab;
-
-    hosting = (message) => {
-      if (message.type === "invoke") {
-        const workerId = nextWorkerId++;
-        invokes.set(workerId, { tab: message.tab, id: message.id });
-        lastOrigin.set(message.channel, message.tab);
-        post({ type: "invoke", id: workerId, channel: message.channel, params: message.params });
-      } else if (message.type === "reply") {
-        post({ type: "reply", id: message.id, result: message.result, error: message.error });
-      } else if (message.type === "resume") {
-        post({ type: "resume" });
-      } else if (message.type === "hello" && host === tab) {
-        toTabs({ type: "host", host: tab });
-      }
-    };
-
-    worker.addEventListener("message", (event: MessageEvent<FromWorker>) => {
-      const message = event.data;
-      switch (message.type) {
-        case "ready":
-          toTabs({ type: "host", host: tab });
-          receive({ type: "host", host: tab });
-          break;
-        case "failed":
-          deliver({ type: "failed", error: message.error, tab: ALL_TABS });
-          break;
-        case "result": {
-          const origin = invokes.get(message.id);
-          invokes.delete(message.id);
-          if (origin)
-            deliver({ type: "result", ...origin, result: message.result, error: message.error });
-          break;
-        }
-        case "event":
-          deliver({
-            type: "event",
-            channel: message.channel,
-            params: message.params,
-            tab: ALL_TABS,
-          });
-          break;
-        case "request":
-          deliver({
-            type: "request",
-            tab: originOf(message.kind),
-            id: message.id,
-            kind: message.kind,
-            params: message.params,
-          });
-          break;
-        case "effect": {
-          const { type: _type, ...effect } = message;
-          const target =
-            effect.kind === "badge" || effect.kind === "dismissNotification"
-              ? ALL_TABS
-              : effect.kind === "notify"
-                ? tab
-                : originOf(effect.kind);
-          deliver({ type: "effect", tab: target, effect });
-          break;
-        }
-        case "report":
-          reportLog(
-            message.level,
-            message.scope,
-            message.message,
-            message.tags ? { error: message.error, tags: message.tags } : message.error,
-          );
-          break;
-      }
-    });
   }
 
-  const resetDemo = __DEMO__ && new URLSearchParams(location.search).has("reset-demo");
-  if (resetDemo) history.replaceState(null, "", location.pathname + location.hash);
-  void navigator.locks.request(`${NAME}:backend`, async () => {
-    if (resetDemo) {
-      const root = await navigator.storage.getDirectory();
-      for (const name of [".otter-mail-demo", "demo-files"]) {
-        await root.removeEntry(name, { recursive: true }).catch(() => {});
-      }
+  async function acquire() {
+    if (waiting || signal.aborted) return;
+    waiting = true;
+    clearTimeout(restart);
+    let wasReady = false;
+    try {
+      const resetDemo = __DEMO__ && new URLSearchParams(location.search).has("reset-demo");
+      if (resetDemo) history.replaceState(null, "", location.pathname + location.hash);
+      wasReady = await navigator.locks.request(NAME + ":backend", { signal }, () =>
+        runWorker(resetDemo),
+      );
+    } catch (error) {
+      if (!signal.aborted)
+        receive({ type: "failed", error: error instanceof Error ? error.message : String(error) });
     }
-    startHosting();
-    return new Promise<never>(() => {});
-  });
-  toTabs({ type: "hello" });
+    waiting = false;
+    if (signal.aborted) return;
+    if (host !== null) void acquire();
+    else if (wasReady) restart = setTimeout(acquire, 1_000);
+  }
+
+  function close() {
+    if (signal.aborted) return;
+    clearTimeout(restart);
+    if (!hosting) post({ type: "depart", tab });
+    lifetime.abort();
+    hosting?.close();
+    channel.close();
+    failure = new Error(disconnected);
+    rejectAll(failure);
+  }
+
+  void acquire();
+  post({ type: "hello" });
 
   return {
-    invoke<T>(invokedChannel: string, params?: unknown): Promise<T> {
+    invoke<T>(channelName: string, params?: unknown, started?: StartedAction): Promise<T> {
+      // A popup can finish before the worker requests its result.
+      void started?.result.catch(() => {});
+      if (failure) return Promise.reject(failure);
       const id = nextId++;
       return new Promise<T>((resolve, reject) => {
-        pending.set(id, {
-          channel: invokedChannel,
+        const call = {
+          channel: channelName,
           params,
-          sent: host !== null,
+          started,
+          sent: false,
           resolve: resolve as (value: unknown) => void,
           reject,
-        });
-        if (host !== null) send({ type: "invoke", tab, id, channel: invokedChannel, params });
+        };
+        pending.set(id, call);
+        dispatch(id, call);
       });
     },
-    resume(): void {
-      send({ type: "resume" });
+    resume() {
+      if (!signal.aborted) send({ type: "resume" });
     },
+    close,
   };
 }

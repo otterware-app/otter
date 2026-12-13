@@ -25,6 +25,7 @@ import {
   chatOf,
   chatTarget,
   deliver,
+  deliveryOf,
   finishedOf,
   isNewChat,
   isOwnerConfigured,
@@ -243,19 +244,24 @@ export default defineChannelPluginEntry({
     api.on("before_compaction", compaction("start"));
     api.on("after_compaction", compaction("end"));
 
-    // A run in an Otter chat ended: the relay tells the phones no one has that chat open on.
-    api.on("agent_end", async (_event, ctx) => {
-      const pointer = finishedOf(ctx);
+    const notify = async (pointer) => {
       if (!pointer) return;
-      const cfg = api.runtime?.config?.current?.() ?? api.config;
+      const cfg = api.runtime.config.current?.() ?? api.config;
+      const account = accountOf(cfg);
+      if (!account.enabled || !account.token || !account.relayUrl) return;
       try {
-        await tell(accountOf(cfg), await titled(pointer, lookIn(cfg)), {
+        await tell(account, await titled(pointer, lookIn(cfg)), {
           signal: AbortSignal.timeout(10_000),
         });
       } catch (error) {
-        warn(`otter: couldn't tell Otter's devices a run finished: ${String(error)}`);
+        warn(`otter: couldn't tell Otter's devices of a ${pointer.kind}: ${String(error)}`);
       }
+    };
+    const stop = api.runtime.events.onSessionTranscriptUpdate((update) => {
+      void notify(deliveryOf(update));
     });
+    api.lifecycle.onDispose(stop);
+    api.on("agent_end", (_event, ctx) => notify(finishedOf(ctx)));
 
     // What you send in an Otter chat, as the gateway's owner: `chat.send`'s run, as a configured
     // channel owner's. OpenClaw vouches only for channels it ships or installs from its catalog,

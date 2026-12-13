@@ -1,3 +1,4 @@
+import { listen } from "@otter/client/bridge";
 /**
  * Ported from T3 Code (github.com/pingdotgg/t3code at 470ca6349; MIT, see
  * THIRD_PARTY_NOTICES.md): apps/web/src/components/HistorySwipeNavigation.tsx.
@@ -169,10 +170,10 @@ export function HistorySwipeNavigation() {
       hideIndicator();
     };
     // Chromium brackets each trackpad scroll, momentum included, with these.
-    const unsubscribeScrollBegin = window.desktopBridge.on("trackpad:scroll-begin", () => {
+    const unsubscribeScrollBegin = listen("trackpad:scroll-begin", () => {
       if (gesture?.kind === "ignored") gesture = null;
     });
-    const unsubscribeScrollEnd = window.desktopBridge.on("trackpad:scroll-end", () => {
+    const unsubscribeScrollEnd = listen("trackpad:scroll-end", () => {
       if (gesture?.kind === "tracking") release();
       gesture = null;
     });

@@ -1,7 +1,9 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, utf8Decode, utf8Encode, type AgentTool } from "@otter/core/extension-kit";
+import { setPlatform } from "@otter/core/testing";
+import { utf8Decode, utf8Encode, type AgentTool } from "@otter/core/extension-kit";
 import { installFakeAccounting } from "../index.ts";
 
 import { accountingTools } from "../../core/tools.ts";
@@ -53,11 +55,16 @@ const context = {
       },
     },
   },
-  confirm: async (detail: string) => void asked.push(detail),
+  confirm: (detail: string) =>
+    Effect.sync(() => {
+      asked.push(detail);
+    }),
 } as unknown as Parameters<AgentTool["run"]>[1];
 
 const run = <T>(name: string, args: Record<string, unknown> = {}) =>
-  accountingTools.find((tool) => tool.name === name)!.run(args, context) as Promise<T>;
+  Effect.runPromise(
+    accountingTools.find((tool) => tool.name === name)!.run(args, context),
+  ) as Promise<T>;
 
 type Listed = {
   workspace: string;

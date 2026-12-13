@@ -31,7 +31,7 @@ import {
 import { Spinner } from "@otter/ui-native/components/spinner";
 import { Text } from "@otter/ui-native/components/text";
 import { useTheme, type ColorToken } from "@otter/ui-native/theme";
-import { Stack, router, useLocalSearchParams } from "expo-router";
+import { Stack, router, useLocalSearchParams, useIsFocused } from "expo-router";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -43,7 +43,8 @@ import { confirmDelete } from "./task-row.tsx";
 /** One scheduled task (TaskScreen.swift): when it runs next, what it does, and what its past runs wrote. */
 export function TaskScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const query = useScheduledTasks(true);
+  const focused = useIsFocused();
+  const query = useScheduledTasks(focused ? "live" : "paused");
   const agents = query.data ?? [];
   const task = agents.flatMap((a) => a.tasks).find((t) => keyOf(t) === id);
   const agent = task && agents.find((a) => a.provider === task.provider);

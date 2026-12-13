@@ -1,9 +1,9 @@
+import { followReportConfig } from "@otter/client/follow-state";
 import * as SentryElectron from "@sentry/electron/renderer";
 import * as Sentry from "@sentry/react";
 import type { Integration } from "@sentry/core";
 import type { AnyRouter } from "@tanstack/react-router";
 
-import type { ErrorReportsConfig } from "@otter/core";
 import {
   ConsentGate,
   errorReportOptions,
@@ -38,16 +38,11 @@ export function startErrorReports(router: AnyRouter): void {
   if (desktop) SentryElectron.init(options, Sentry.init);
   else Sentry.init(options);
 
-  const follow = (config: ErrorReportsConfig) => {
+  followReportConfig((config) => {
     Sentry.setUser(config.user);
     Sentry.setContext("install", { reportId: config.reportId });
     gate.set(config.enabled);
-  };
-  void window.desktopBridge
-    .invoke<ErrorReportsConfig>("errorReports:config")
-    .then(follow)
-    .catch(() => {});
-  window.desktopBridge.on("errorReports:changed", (config) => follow(config as ErrorReportsConfig));
+  });
 }
 
 export const reactErrorHandlers = {

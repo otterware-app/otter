@@ -26,7 +26,7 @@ export function VarysSettings({ provider }: AgentSettingsProps) {
     connect,
     disconnect,
   } = useVarysConnection(provider);
-  const device = window.desktopBridge.platform === "web" ? "browser" : osNames.computer;
+  const { device } = osNames;
 
   return (
     <>

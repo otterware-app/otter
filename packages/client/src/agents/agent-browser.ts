@@ -1,6 +1,7 @@
 import type { ChatStep, ChatTurn } from "@otter/contracts/chats";
 import { host } from "../host.ts";
 import { agentApi, type ProviderKind } from "./api.ts";
+import { captureChatOwner, get, useChats } from "./chat-state.ts";
 
 /** The agent's browser tab being watched: which tab, in which of the gateway's browser profiles. */
 export type BrowserTab = { targetId: string; profile?: string };
@@ -140,12 +141,14 @@ export function checkBrowserTabSwitch(
     pendingDelayMs?: (attempts: number) => number;
   } = {},
 ): () => void {
+  const current = captureChatOwner();
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
   let pendingAttempts = 0;
 
   const check = () => {
+    if (!current()) return;
     void agentApi
       .browserView(provider, sessionId, {
         width: 320,
@@ -154,7 +157,7 @@ export function checkBrowserTabSwitch(
       })
       .then(
         (view) => {
-          if (cancelled) return;
+          if (cancelled || !current()) return;
           if (view?.pending) {
             failures = 0;
             pendingAttempts += 1;
@@ -165,7 +168,7 @@ export function checkBrowserTabSwitch(
           if (view?.targetId !== currentTargetId) onChanged();
         },
         () => {
-          if (cancelled) return;
+          if (cancelled || !current()) return;
           failures += 1;
           if (failures >= maxAttempts) return;
           timer = setTimeout(check, delayMs(failures));
@@ -397,6 +400,15 @@ export function createBrowserViewController({
     }
   };
 
+  const off = useChats.subscribe((state, previous) => {
+    if (state.owner !== previous.owner) dispose();
+  });
+  function dispose() {
+    off();
+    disposed = true;
+    epoch += 1;
+    stopWork();
+  }
   if (active) void connect();
 
   return {
@@ -415,11 +427,7 @@ export function createBrowserViewController({
       failures = 0;
       void connect();
     },
-    dispose() {
-      disposed = true;
-      epoch += 1;
-      stopWork();
-    },
+    dispose,
   };
 }
 
@@ -427,7 +435,7 @@ const pendingReleases = new Map<string, Promise<void>>();
 
 /** Canonical key for serializing browser control release/take across viewer remounts. */
 export function browserReleaseKey(provider: ProviderKind, target: BrowserTab): string {
-  return `${provider}\0${target.profile ?? ""}\0${target.targetId}`;
+  return `${get().owner?.id ?? ""}\0${provider}\0${target.profile ?? ""}\0${target.targetId}`;
 }
 
 /**
@@ -471,11 +479,12 @@ export function holdBrowser(
   onLost: (error: unknown) => void,
 ): {
   ready: Promise<unknown>;
-  send: (seq: number, events: unknown[]) => Promise<unknown>;
+  send: (seq: number, events: Record<string, unknown>[]) => Promise<unknown>;
   release: () => Promise<void>;
 } {
-  const input = (request: { take?: boolean; seq?: number; events?: unknown[] }) =>
-    agentApi.browserInput(provider, { ...tab, ...request });
+  const current = captureChatOwner();
+  const input = (request: { take?: boolean; seq?: number; events?: Record<string, unknown>[] }) =>
+    current() ? agentApi.browserInput(provider, { ...tab, ...request }) : Promise.resolve();
   let pending: Promise<unknown> | null = null;
   let released = false;
   const take = () => {
@@ -487,13 +496,14 @@ export function holdBrowser(
       },
       (error) => {
         pending = null;
-        if (!released) onLost(error);
+        if (!released && current()) onLost(error);
       },
     );
     return request;
   };
   const ready = take();
   const heartbeat = setInterval(() => {
+    if (!current()) return clearInterval(heartbeat);
     if (!pending) void take();
   }, HEARTBEAT_MS);
   return {
@@ -575,13 +585,14 @@ export function followBrowser(
     onDialog,
   }: { onEvent: (event: BrowserEvent) => void; onDialog: (dialog: PageDialog | null) => void },
 ): () => void {
+  const current = captureChatOwner();
   let stopped = false;
   let since: number | undefined;
   let run: string | undefined;
   let failures = 0;
   void (async () => {
     for (;;) {
-      if (stopped) return;
+      if (stopped || !current()) return;
       try {
         const result = await agentApi.browserEvents(provider, {
           ...tab,
@@ -589,7 +600,7 @@ export function followBrowser(
           run,
           waitMs: since === undefined ? 0 : EVENTS_WAIT_MS,
         });
-        if (stopped || !result) return;
+        if (stopped || !current() || !result) return;
         // A first answer, or the plugin started over: take its state as it is.
         if (since === undefined || result.run !== run) {
           onDialog(result.dialog);
@@ -604,7 +615,7 @@ export function followBrowser(
         failures = 0;
       } catch (error) {
         // A gateway being updated, or without the plugin's events yet: ask again, less often.
-        if (stopped) return;
+        if (stopped || !current()) return;
         failures += 1;
         const later = /update the Otter plugin/.test(String(error)) ? 60_000 : 15_000;
         await new Promise((resolve) => setTimeout(resolve, Math.min(1000 * 2 ** failures, later)));
@@ -625,6 +636,7 @@ export async function chooseBrowserFiles(
   tab: BrowserTab,
   files: { name: string; size: number; data: () => Promise<string> }[],
 ): Promise<void> {
+  const current = captureChatOwner();
   if (files.reduce((sum, f) => sum + f.size, 0) > MAX_UPLOAD_BYTES) {
     host().notice({
       tone: "error",
@@ -636,8 +648,9 @@ export async function chooseBrowserFiles(
     const encoded = await Promise.all(
       files.map(async (file) => ({ name: file.name, data: await file.data() })),
     );
-    await agentApi.browserUpload(provider, { ...tab, files: encoded });
+    if (current()) await agentApi.browserUpload(provider, { ...tab, files: encoded });
   } catch (error) {
+    if (!current()) return;
     host().notice({
       tone: "error",
       title: error instanceof Error ? error.message : "Couldn't send the files.",

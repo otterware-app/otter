@@ -22,12 +22,14 @@ export function SessionsSheet() {
   const theme = useTheme();
   const providers = useAgentProviders().data?.providers ?? [];
   const usable = providers.filter(isProviderUsable);
+  const ownerId = useChats((s) => s.owner?.id);
   const conversations = useChats((s) => s.conversations);
   const now = useNow(60_000);
   const [query, setQuery] = useState("");
   const [everywhere, setEverywhere] = useState(false);
   const sessions = useQuery({
-    queryKey: ["agent-sessions", usable.map((p) => p.id), everywhere],
+    enabled: Boolean(ownerId),
+    queryKey: ["agent-sessions", ownerId, usable.map((p) => p.id), everywhere],
     queryFn: async () =>
       Object.fromEntries(
         await Promise.all(

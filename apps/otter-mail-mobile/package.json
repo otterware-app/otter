@@ -13,6 +13,8 @@
   },
   "dependencies": {
     "@bacons/apple-targets": "5.0.0",
+    "@expo/dom-webview": "catalog:",
+    "@expo/metro-runtime": "catalog:",
     "@expo/ui": "~58.0.29",
     "@otter/client": "workspace:*",
     "@otter/contracts": "workspace:*",
@@ -21,7 +23,7 @@
     "@otter/mobile": "workspace:*",
     "@otter/shared": "workspace:*",
     "@otter/ui-native": "workspace:*",
-    "@sentry/react-native": "8.28.1",
+    "@sentry/react-native": "catalog:",
     "@shopify/flash-list": "2.3.2",
     "@tanstack/react-query": "catalog:",
     "expo": "catalog:",
@@ -44,6 +46,7 @@
     "expo-updates": "~58.0.22",
     "expo-web-browser": "~58.1.0",
     "react": "catalog:",
+    "react-dom": "catalog:",
     "react-native": "catalog:",
     "react-native-enriched-markdown": "1.2.0",
     "react-native-gesture-handler": "catalog:",
@@ -51,6 +54,7 @@
     "react-native-safe-area-context": "catalog:",
     "react-native-screens": "~4.30.1",
     "react-native-svg": "catalog:",
+    "react-native-web": "~0.21.4",
     "react-native-worklets": "catalog:"
   },
   "devDependencies": {

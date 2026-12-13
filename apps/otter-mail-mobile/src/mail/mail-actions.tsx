@@ -15,6 +15,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { showNotice } from "@otter/mobile/notices";
 import { Icon } from "@otter/ui-native/components/icon";
 import { Text } from "@otter/ui-native/components/text";
+import { useCallback } from "react";
 import { Alert } from "react-native";
 
 import { MailSheet, SheetRow } from "../frame/mail-bar.tsx";
@@ -47,8 +48,10 @@ export function useMailActions(
   const capabilities = capabilitiesOf(account);
   const from = actedFrom([label]);
   const origin = labels.find((entry) => entry.id === label);
-  const canArchive = (message: MessageSummary) =>
-    archiveFrom(rowLabels(message), origin, capabilities) !== null;
+  const canArchive = useCallback(
+    (message: MessageSummary) => archiveFrom(rowLabels(message), origin, capabilities) !== null,
+    [origin, capabilities],
+  );
 
   async function run(action: MailAction, messages: MessageSummary[]) {
     if (!account || messages.length === 0) return false;

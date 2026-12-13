@@ -1,0 +1,25 @@
+export function sendKeyOf(row: Record<string, unknown>): string | undefined {
+  const meta = row.__openclaw as
+    | { idempotencyKey?: unknown; transport?: { channel?: unknown; messageId?: unknown } }
+    | undefined;
+  // Sent through the Otter channel, it's kept under the channel's own key; the send's is its message id.
+  if (row.role === "user" && meta?.transport?.channel === "otter") {
+    const id = meta.transport.messageId;
+    return typeof id === "string" ? id : undefined;
+  }
+  const key = meta?.idempotencyKey ?? row.idempotencyKey;
+  return typeof key === "string" ? key.replace(/:user$/, "") : undefined;
+}
+
+export const TOOL_CALL_PART_TYPES = new Set(["toolCall", "tool_call", "toolUse", "tool_use"]);
+
+export const isNonEmptyString = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0;
+
+/**
+ * A message you sent. OpenClaw also writes what wakes the agent as the user's (a hook's
+ * failure, a finished command); those are the gateway's, not yours.
+ */
+export const isYours = (row: Record<string, unknown>) =>
+  row.role === "user" &&
+  (row.provenance as { kind?: unknown } | undefined)?.kind !== "internal_system";

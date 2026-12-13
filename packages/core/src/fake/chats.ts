@@ -8,11 +8,7 @@ import { chatTabId, type ChatTab, type ChatTabRef, type ChatTurn } from "@otter/
 
 import { DEMO_ACCOUNTS } from "@otter/shared/demo-mailboxes";
 
-import type {
-  ChatSessionMessage,
-  ProviderModel,
-  ProviderModelOption,
-} from "../services/agent/types.ts";
+import type { ChatSessionMessage, ProviderModel, ProviderModelOption } from "../agents/types.ts";
 
 export const DEMO_AGENTS = {
   brokk: "demo-brokk",

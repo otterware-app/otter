@@ -1,14 +1,13 @@
+import { setPlatform, type Platform } from "@otter/core/testing";
 import type { TalkEvent } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-vi.mock("../../../packages/core/src/platform.ts", () => ({
-  platform: () => ({
-    kind: "desktop",
-    appVersion: "test",
-    log: () => {},
-    onResume: () => () => {},
-  }),
-}));
+setPlatform({
+  kind: "desktop",
+  appVersion: "test",
+  log: () => {},
+  onResume: () => () => {},
+} as unknown as Platform);
 
 const { createTalks, talkReady } = await import("./openclaw-talk.ts");
 let talks = createTalks();
@@ -251,6 +250,27 @@ describe("a call with OpenClaw", () => {
       callId: "c2",
       result: { status: "cancelled", message: "Cancelled the active OpenClaw run." },
     });
+  });
+
+  it("releases the consult timeout and audio watchdog when a call ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const g = gateway((method) =>
+        method === "talk.client.toolCall" ? { runId: "pending" } : {},
+      );
+      await talks.startTalk(g, "s", () => {});
+      relay({ type: "toolCall", callId: "waiting", name: "openclaw_agent_consult", args: {} });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(vi.getTimerCount()).toBeGreaterThanOrEqual(2);
+      talks.endAllTalks();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(g.calls.mock.calls.some(([name]) => name === "talk.session.submitToolResult")).toBe(
+        false,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sends nothing back for a call the gateway cancelled", async () => {

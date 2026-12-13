@@ -1,33 +1,21 @@
+import { clientFor } from "@otter/client/bridge";
 import { track } from "@otter/client/usage";
-import { ipc, task } from "@otter/otter-web/extension-kit";
 
-export type TranslationSettings = {
-  readLanguages: string[];
-  autoTranslate: boolean;
-};
+import type { TranslationCalls, TranslationSettings } from "../shared/operations.ts";
+export type { TranslationSettings, TranslationStatus } from "../shared/operations.ts";
 
-export type TranslationStatus =
-  | "ok"
-  | "notInstalled"
-  | "needsDownload"
-  | "unsupported"
-  | "unavailable";
+const ipc = clientFor<TranslationCalls>();
 
 export const translationApi = {
-  getTranslationSettings: (): Promise<TranslationSettings> => ipc("translation:getSettings"),
+  getTranslationSettings: () => ipc("translation:getSettings"),
 
-  setTranslationSettings: (params: Partial<TranslationSettings>): Promise<TranslationSettings> =>
+  setTranslationSettings: (params: Partial<TranslationSettings>) =>
     ipc("translation:setSettings", params),
 
-  detectLanguage: (text: string): Promise<{ language: string | null; confidence: number }> =>
-    ipc("translation:detect", { text }),
+  detectLanguage: (text: string) => ipc("translation:detect", { text }),
 
-  translate: (params: {
-    segments: string[];
-    source: string;
-    target: string;
-  }): Promise<{ status: TranslationStatus; texts: string[] }> => {
+  translate: (params: { segments: string[]; source: string; target: string }) => {
     track("plugin_used", { plugin: "translation", action: "translate" });
-    return task("translation:translate", params);
+    return ipc("translation:translate", params);
   },
 };

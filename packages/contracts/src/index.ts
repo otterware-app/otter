@@ -99,6 +99,8 @@ export interface DesktopBridge {
 export const UPDATE_STATE_CHANNEL = "updates:state";
 
 export interface OtterAccountState {
+  /** Opaque local copy id, retained on expiry and discarded on explicit sign-out. */
+  accountDataId?: string;
   user: { id: string; email: string; name: string | null; picture: string | null } | null;
   realtime: "off" | "connecting" | "live";
   /** The relay's `/v1/me` flags and entitlements for the account, when it sets any. */

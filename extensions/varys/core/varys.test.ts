@@ -1,3 +1,4 @@
+import { setPlatform, type Platform } from "@otter/core/testing";
 import type {
   Answer,
   Approval,
@@ -11,15 +12,19 @@ import type {
   TranscriptItem,
   TurnEvent,
 } from "@generalpursuit/varys";
-import type { AgentContext, AgentRun, ChatEvent } from "@otter/core/extension-kit";
+import type { AgentContext, AgentRun, ChatEvent, SendTurnInput } from "@otter/core/extension-kit";
 import { errAsync, ok, okAsync, err, type ResultAsync } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { VarysSettings } from "./settings.ts";
 
-vi.mock("../../../packages/core/src/platform.ts", () => ({
-  platform: () => ({ kind: "desktop", appVersion: "test", log: () => {} }),
-}));
+const read = vi.fn<Platform["files"]["read"]>().mockResolvedValue(null);
+setPlatform({
+  kind: "desktop",
+  appVersion: "test",
+  files: { read },
+  log: () => {},
+} as unknown as Platform);
 /** A varys agent as the SDK shows it, played by the test. */
 const agent = vi.hoisted(() => ({ fake: null as unknown as ReturnType<typeof fakeVarys> }));
 vi.mock("@generalpursuit/varys", () => ({ connect: () => ok(agent.fake.varys) }));
@@ -86,7 +91,9 @@ function fakeVarys() {
         (id: string) => receipt(id)({}) as ResultAsync<unknown, { code: string; message: string }>,
       ),
       rename: vi.fn((id: string) => receipt(id)({})),
-      upload: vi.fn(() => okAsync({ attachmentId: "file-1" })),
+      upload: vi.fn((_id: string, _file: Blob, _details: { name: string; draft: boolean }) =>
+        okAsync({ attachmentId: "file-1" }),
+      ),
       read: vi.fn((id: string) =>
         views.has(id)
           ? okAsync(views.get(id)!)
@@ -279,10 +286,10 @@ beforeEach(() => {
 });
 afterEach(() => varysProvider.shutdown());
 
-function send(input: { requestId?: string; sessionId?: string } = {}, picked = settings) {
+function send(input: Partial<SendTurnInput> = {}, picked = settings) {
   const events: ChatEvent[] = [];
   const sending = varysProvider.sendTurn(
-    { requestId: "req-1", input: "Draft a friendly yes", sessionId: "t1", ...input } as never,
+    { requestId: "req-1", input: "Draft a friendly yes", sessionId: "t1", ...input },
     picked,
     (event) => events.push(event),
   );
@@ -290,6 +297,57 @@ function send(input: { requestId?: string; sessionId?: string } = {}, picked = s
 }
 
 describe("varys turns", () => {
+  it("uploads only the selected bytes and sends their receipt with the message", async () => {
+    const bytes = new Uint8Array([12, 0, 255, 1, 128, 9]).subarray(1, 5);
+    read.mockResolvedValueOnce(bytes);
+    const mime = "application/octet-stream";
+    const { sending } = send({
+      attachments: [
+        { id: "local", kind: "file", name: "notes.bin", path: "staged", mime, size: 4 },
+      ],
+    });
+    await fake.play("req-1", [{ type: "started", since: null }, { type: "done" }]);
+    await sending;
+    expect(read).toHaveBeenCalledWith("staged");
+    const { upload, send: deliver } = fake.varys.threads;
+    expect(upload).toHaveBeenCalledWith("t1", expect.any(Blob), {
+      name: "notes.bin",
+      draft: false,
+    });
+    const file = upload.mock.calls[0]![1];
+    expect(file.type).toBe(mime);
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(bytes);
+    expect(deliver).toHaveBeenCalledWith(
+      "t1",
+      expect.objectContaining({ attachments: ["file-1"] }),
+    );
+  });
+
+  it("ignores a grant lookup that comes back after shutdown", async () => {
+    const context = paired("retiring");
+    let release!: (token: string) => void;
+    const token = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    context.secrets.get = vi.fn(() => token);
+    const provider = varysAgent.create(context);
+    const connecting = provider.client(settings);
+    await vi.waitFor(() => expect(context.secrets.get).toHaveBeenCalled());
+    provider.shutdown();
+    release("retired");
+    expect(await connecting).toBeNull();
+    expect(await provider.client(settings)).toBeNull();
+  });
+
+  it("opens a new connection after changing the grant on a live provider", async () => {
+    const first = await varysProvider.client(settings);
+    agent.fake = fakeVarys();
+    varysProvider.reset(settings);
+    const next = await varysProvider.client(settings);
+    expect(next).not.toBeNull();
+    expect(next).not.toBe(first);
+  });
+
   it("sends your message with Otter's request id, and streams the turn it starts", async () => {
     const { events, sending } = send();
     await fake.play("req-1", [
@@ -471,6 +529,7 @@ describe("varys turns", () => {
     await sending;
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "error", message: "detached" });
 
+    varysProvider = varysAgent.create(paired("agent-a"));
     const resumed: ChatEvent[] = [];
     const resuming = varysProvider.resume!(
       { requestId: "req-1", sessionId: "t1" },

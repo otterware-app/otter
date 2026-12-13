@@ -11,7 +11,7 @@ import {
 } from "./folders";
 import { authenticate, assertCanWrite } from "./actor";
 import { createAuth } from "./auth";
-import { createArtifact } from "./artifacts";
+import { createArtifact } from "./artifacts/documents";
 import { signContentGrant, startContentSession } from "./content";
 import type { Env, AuthenticatedActor } from "./types";
 vi.mock("cloudflare:workers", () => ({ waitUntil: vi.fn() }));

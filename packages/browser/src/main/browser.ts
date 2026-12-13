@@ -1,3 +1,4 @@
+import { handleBrowser } from "./ipc.ts";
 import {
   BrowserWindow,
   Menu,
@@ -5,7 +6,6 @@ import {
   clipboard,
   ClipboardItem,
   dialog,
-  ipcMain,
   session,
   shell,
   webContents,
@@ -126,7 +126,7 @@ export function setupBrowser(browserHost: BrowserHost, preloadPath: string): voi
   setupAgentBrowser();
   setupDownloads(ses);
   setupHistory();
-  ipcMain.handle("browser:screenshot", async (_event, webContentsId: unknown) => {
+  handleBrowser("browser:screenshot", async (_event, webContentsId: unknown) => {
     const page = typeof webContentsId === "number" ? webContents.fromId(webContentsId) : undefined;
     if (!page || page.session !== ses) return false;
     const png = (await page.capturePage()).toPNG();

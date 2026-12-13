@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { NotificationFailure, type Connection } from "./notification-connections.ts";
 import { gmailCheck } from "./notification-providers.ts";
-import type { Env } from "./worker.ts";
+import type { Env } from "./env.ts";
 
 vi.mock("cloudflare:sockets", () => ({ connect: vi.fn() }));
 vi.mock("./notification-connections.ts", async (original) => ({

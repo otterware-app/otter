@@ -1,11 +1,11 @@
-import type {
-  ByteRange,
-  ObjectBody,
-  ObjectInfo,
-  PutBody,
-  PutOptions,
-  StorageDriver,
-  UploadedPart,
+import {
+  deleteAll,
+  type ByteRange,
+  type ObjectBody,
+  type ObjectInfo,
+  type PutBody,
+  type PutOptions,
+  type StorageDriver,
 } from "./driver";
 
 function info(object: R2Object): ObjectInfo {
@@ -41,10 +41,12 @@ export function r2Driver(bucket: R2Bucket): StorageDriver {
       const object = await bucket.head(key);
       return object ? info(object) : null;
     },
-    async delete(keys: string[]) {
+    delete(keys: string[]) {
       const unique = [...new Set(keys)];
+      const batches: string[][] = [];
       for (let index = 0; index < unique.length; index += 1000)
-        await bucket.delete(unique.slice(index, index + 1000));
+        batches.push(unique.slice(index, index + 1000));
+      return deleteAll(batches, (batch) => bucket.delete(batch));
     },
     async createMultipart(key, options) {
       return (await bucket.createMultipartUpload(key, metadata(options))).uploadId;
@@ -53,7 +55,7 @@ export function r2Driver(bucket: R2Bucket): StorageDriver {
       const part = await bucket.resumeMultipartUpload(key, uploadId).uploadPart(partNumber, body);
       return { partNumber: part.partNumber, etag: part.etag };
     },
-    async completeMultipart(key, uploadId, parts: UploadedPart[]) {
+    async completeMultipart(key, uploadId, parts) {
       await bucket.resumeMultipartUpload(key, uploadId).complete(parts);
     },
     async abortMultipart(key, uploadId) {

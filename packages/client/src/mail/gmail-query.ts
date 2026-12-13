@@ -78,11 +78,16 @@ export function getOperator(q: string, key: string): string | null {
   return op ? op.value.replace(/^"(.*)"$/, "$1") : null;
 }
 
+function removePositive(q: string, matches: (key: string, value: string) => boolean): string {
+  return q.replace(
+    OPERATOR_RE,
+    (raw, space: string, negated: string, key: string, value: string) =>
+      !negated && matches(key.toLowerCase(), value) ? space : raw,
+  );
+}
+
 export function setOperator(q: string, key: string, value: string | null): string {
-  let next = q;
-  for (const op of parseOperators(q)) {
-    if (op.key === key && !op.negated) next = next.replace(op.raw, " ");
-  }
+  const next = removePositive(q, (name) => name === key);
   return tidy(value === null || value.trim() === "" ? next : `${next} ${key}:${quote(value)}`);
 }
 
@@ -92,12 +97,7 @@ export function hasToken(q: string, token: string): boolean {
 
 export function toggleToken(q: string, token: string): string {
   if (!hasToken(q, token)) return tidy(`${q} ${token}`);
-  let next = q;
-  for (const op of parseOperators(q)) {
-    if (!op.negated && `${op.key}:${op.value}`.toLowerCase() === token)
-      next = next.replace(op.raw, " ");
-  }
-  return tidy(next);
+  return tidy(removePositive(q, (key, value) => `${key}:${value.toLowerCase()}` === token));
 }
 
 export const TIME_PRESETS = [
@@ -246,23 +246,45 @@ export function queryFromAdvanced(f: AdvancedFields): string {
   return parts.join(" ");
 }
 
-const RECENT_KEY = "search:recent";
 const RECENT_MAX = 8;
 
-export function recentSearches(): string[] {
+// A local mailbox has no user. While the owner is unknown we cannot show or record history.
+type HistoryOwner = string | null | undefined;
+
+function recentKey(owner: string | null): string {
+  return `search:recent:${JSON.stringify(owner)}`;
+}
+
+export function recentSearches(owner: HistoryOwner): string[] {
+  if (owner === undefined) return [];
   try {
-    const parsed = JSON.parse(host().storage.get(RECENT_KEY) ?? "[]") as unknown;
-    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === "string") : [];
+    const parsed: unknown = JSON.parse(host().storage.get(recentKey(owner)) ?? "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((s): s is string => typeof s === "string" && !!s.trim())
+      .slice(0, RECENT_MAX);
   } catch {
     return [];
   }
 }
 
-export function rememberSearch(q: string): void {
-  const next = [q, ...recentSearches().filter((s) => s !== q)].slice(0, RECENT_MAX);
-  host().storage.set(RECENT_KEY, JSON.stringify(next));
+function saveRecent(owner: HistoryOwner, searches: string[]) {
+  if (owner === undefined) return;
+  try {
+    host().storage.set(recentKey(owner), JSON.stringify(searches.slice(0, RECENT_MAX)));
+  } catch {
+    // A full or disabled store must not prevent a search.
+  }
 }
 
-export function forgetSearch(q: string): void {
-  host().storage.set(RECENT_KEY, JSON.stringify(recentSearches().filter((s) => s !== q)));
+export function rememberSearch(q: string, owner: HistoryOwner): void {
+  const text = q.trim();
+  if (text) saveRecent(owner, [text, ...recentSearches(owner).filter((s) => s !== text)]);
+}
+
+export function forgetSearch(q: string, owner: HistoryOwner): void {
+  saveRecent(
+    owner,
+    recentSearches(owner).filter((s) => s !== q),
+  );
 }

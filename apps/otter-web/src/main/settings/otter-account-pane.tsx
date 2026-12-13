@@ -1,31 +1,32 @@
-import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { OtterAccountState, OtterDevice } from "@otter/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowLeftIcon, LaptopIcon } from "lucide-react";
+import { useState } from "react";
 
+import { useAccounts } from "@otter/client/mail/hooks";
+import { otterApi } from "@otter/client/otter-account";
+import type { OtterAccountState, OtterDevice } from "@otter/contracts";
 import { Avatar, AvatarFallback, AvatarImage } from "@otter/ui/components/avatar";
-import { Dialog } from "@otter/ui/components/dialog";
-import { Text } from "@otter/ui/components/text";
-import { mailApi } from "@otter/client/mail/api";
-import { useAccounts, useAddAccount } from "@otter/client/mail/hooks";
-import { toast } from "@otter/ui/components/toast";
-import { otterApi, useOtterAccount } from "@otter/client/otter-account";
-import { searchableSetting } from "./settings-search";
-import { Switch } from "@otter/ui/components/switch";
-import {
-  availableExtensions,
-  setExtensionEnabled,
-  useDisabledExtensions,
-} from "../extensions/registry";
 import { Button } from "@otter/ui/components/button";
-import { cn } from "@otter/ui/lib/utils";
+import { Dialog } from "@otter/ui/components/dialog";
 import {
   SettingsGroup,
   SettingsPageContainer,
   SettingsRow,
   SettingsSection,
 } from "@otter/ui/components/settings";
+import { Switch } from "@otter/ui/components/switch";
+import { Text } from "@otter/ui/components/text";
+import { toast } from "@otter/ui/components/toast";
+import { cn } from "@otter/ui/lib/utils";
+
+import {
+  availableExtensions,
+  setExtensionEnabled,
+  useDisabledExtensions,
+} from "../extensions/registry";
+import { showSignIn, SignInControl, useOtterSignIn } from "./otter-sign-in";
+import { searchableSetting } from "./settings-catalog";
 import { timeAgo } from "./time-ago";
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -42,46 +43,6 @@ export function OtterAvatar({
       {user.picture ? <AvatarImage src={user.picture} alt={user.email} /> : null}
       <AvatarFallback>{(user.name ?? user.email)[0]?.toUpperCase()}</AvatarFallback>
     </Avatar>
-  );
-}
-
-function useOtterSignIn() {
-  const [pending, setPending] = useState<"otter" | "mailbox" | null>(null);
-  const addMailbox = useAddAccount();
-  const signIn = () => {
-    setPending("otter");
-    otterApi
-      .signIn()
-      .then(async (state) => {
-        const email = state?.user?.email.toLowerCase();
-        if (!email) return;
-        const accounts = await mailApi.listAccounts();
-        if (accounts.some((a) => a.email.toLowerCase() === email && !a.signedOut)) return;
-        setPending("mailbox");
-        await addMailbox.mutateAsync(email).catch((err: unknown) => {
-          toast.error(`Couldn't add ${email}`, { description: errorText(err) });
-        });
-      })
-      .catch((err: unknown) => {
-        toast.error("Couldn't sign in to Otter", { description: errorText(err) });
-      })
-      .finally(() => setPending(null));
-  };
-  const cancel = () =>
-    void (pending === "mailbox" ? mailApi.cancelAddAccount() : otterApi.cancelSignIn());
-  return { pending, signIn, cancel };
-}
-
-export function SignInControl() {
-  const { pending, signIn, cancel } = useOtterSignIn();
-  return pending ? (
-    <Button size="sm" onClick={cancel}>
-      Cancel sign-in
-    </Button>
-  ) : (
-    <Button size="sm" variant="primary" onClick={signIn}>
-      Sign in with Google
-    </Button>
   );
 }
 
@@ -152,12 +113,13 @@ const REALTIME_STATUS = {
   off: { text: "Not connected", dot: "bg-muted-foreground/60" },
 } as const;
 
-function DevicesSection() {
+function DevicesSection({ owner }: { owner: string }) {
+  const queryKey = ["otter:devices", owner];
   const qc = useQueryClient();
-  const devices = useQuery({ queryKey: ["otter:devices"], queryFn: otterApi.listDevices });
+  const devices = useQuery({ queryKey, queryFn: otterApi.listDevices, gcTime: 0 });
   const signOutDevice = useMutation({
     mutationFn: (device: OtterDevice) => otterApi.signOutDevice(device.token),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["otter:devices"] }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey }),
     onError: (err) => toast.error("Couldn't sign that device out", { description: errorText(err) }),
   });
 
@@ -238,7 +200,7 @@ function SignedInPane({ state }: { state: OtterAccountState }) {
       </SettingsGroup>
 
       <OtterServices realtime={state.realtime} />
-      <DevicesSection />
+      <DevicesSection owner={state.accountDataId ?? user.id} />
 
       <SettingsSection title="Delete account">
         <SettingsRow
@@ -275,7 +237,8 @@ function SignedInPane({ state }: { state: OtterAccountState }) {
 }
 
 export function OtterAccountPane() {
-  const state = useOtterAccount();
+  const signIn = useOtterSignIn();
+  const state = signIn.account;
   const navigate = useNavigate();
   return (
     <SettingsPageContainer className="space-y-8">
@@ -302,49 +265,18 @@ export function OtterAccountPane() {
           </p>
         </header>
       </div>
-      {!state ? null : state.user ? (
-        <SignedInPane state={state} />
+      {!state ? null : !showSignIn(signIn) && state.user ? (
+        <SignedInPane key={state.accountDataId ?? state.user.id} state={state} />
       ) : (
         <SettingsGroup>
           <SettingsRow
             id={searchableSetting("otter-account").id}
             title="Sign in to Otter"
             description="Your mailboxes, agents and chats on every device you use, and new mail the moment it arrives. Otter keeps your agents and chats; your mail stays between you and your mail provider."
-            control={<SignInControl />}
+            control={<SignInControl signIn={signIn} />}
           />
         </SettingsGroup>
       )}
     </SettingsPageContainer>
-  );
-}
-
-export function OtterSignInOnboardingLink() {
-  const state = useOtterAccount();
-  const { pending, signIn, cancel } = useOtterSignIn();
-  if (!state || state.user) return null;
-  return (
-    <p className="text-sm text-muted-foreground">
-      {pending ? (
-        <>
-          {pending === "mailbox"
-            ? "Adding your mailbox: finish in Google. "
-            : "Waiting for Google. "}
-          <button type="button" className="cursor-pointer underline" onClick={cancel}>
-            Cancel
-          </button>
-        </>
-      ) : (
-        <>
-          Already use Otter?{" "}
-          <button
-            type="button"
-            className="cursor-pointer font-medium text-foreground underline-offset-2 hover:underline"
-            onClick={signIn}
-          >
-            Sign in
-          </button>
-        </>
-      )}
-    </p>
   );
 }

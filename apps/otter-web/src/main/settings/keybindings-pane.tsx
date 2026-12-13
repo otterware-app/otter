@@ -1,56 +1,32 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ChevronDownIcon,
-  EllipsisIcon,
-  PlusIcon,
-  SearchIcon,
-  TriangleAlertIcon,
-  XIcon,
-} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { EllipsisIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
 import { Badge } from "@otter/ui/components/badge";
-import { Dialog } from "@otter/ui/components/dialog";
 import { Input } from "@otter/ui/components/input";
-import { Popover, PopoverPopup, PopoverTrigger } from "@otter/ui/components/popover";
-import { Text } from "@otter/ui/components/text";
-import { toast } from "@otter/ui/components/toast";
 import {
   DEFAULT_KEYBINDINGS,
-  IN_MAIL,
   KEYBINDING_COMMANDS,
-  WHEN_VARIABLES,
   commandLabel,
   labelMoveCommand,
   type KeybindingCommand,
   type KeybindingRule,
 } from "../keybindings/commands";
-import {
-  normalizeKey,
-  normalizeWhen,
-  parseShortcut,
-  parseWhen,
-  strokeFromEvent,
-  strokeHasModifier,
-  formatShortcut,
-  whenIdentifiers,
-} from "../keybindings/keys";
+import { normalizeKey, normalizeWhen, parseShortcut } from "../keybindings/keys";
 import {
   isDefaultRule,
   removeKeybinding,
-  upsertKeybinding,
+  resetKeybinding,
   useKeybindingsState,
 } from "../keybindings/store";
 import { useCommandHandlers } from "../keybindings/dispatch";
 import { useAccounts, useAllAccountLabels } from "@otter/client/mail/hooks";
-import { keybindingSearchAnchorId, searchableSetting } from "./settings-search";
+import { keybindingSearchAnchorId, searchableSetting } from "./settings-catalog";
 import { Button, IconButton } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";
-import { cn } from "@otter/ui/lib/utils";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  keyboardOnlyFocus,
 } from "@otter/ui/components/dropdown-menu";
 import {
   Select,
@@ -66,301 +42,18 @@ import {
   SettingsSearchTarget,
   SettingsSectionHeader,
 } from "@otter/ui/components/settings";
+import { KeyControl, WhenControl, WarningIcon, saveKeybinding } from "./keybinding-controls";
+import { keybindingWarning, type BindingRow } from "./keybinding-warnings";
 
-type Row = { id: string; rule: KeybindingRule; source: "Default" | "Custom" };
-
-const KNOWN_VARIABLES = new Set<string>(WHEN_VARIABLES);
-
-function conflictLabels(rows: Row[], id: string, key: string, when: string | undefined) {
-  const norm = normalizeKey(key);
-  const w = normalizeWhen(when);
-  return rows
-    .filter((r) => r.id !== id && normalizeKey(r.rule.key) === norm)
-    .filter((r) => {
-      const other = normalizeWhen(r.rule.when);
-      return !w || !other || w === other;
-    })
-    .map((r) => commandLabel(r.rule.command));
-}
-
-function unknownVariables(when: string | undefined): string[] {
-  const ast = when ? parseWhen(when) : null;
-  return ast ? [...whenIdentifiers(ast)].filter((v) => !KNOWN_VARIABLES.has(v)) : [];
-}
-
-function warningFor(rows: Row[], id: string, key: string, when: string | undefined) {
-  if (!parseShortcut(key)) return "This key can't be parsed, so the binding is ignored.";
-  if (when?.trim() && !parseWhen(when))
-    return "This condition can't be parsed, so the binding is ignored.";
-  const conflicts = conflictLabels(rows, id, key, when);
-  if (conflicts.length > 0) {
-    const shown = conflicts.slice(0, 3).join(", ");
-    return `Conflicts with ${shown}${conflicts.length > 3 ? ", and more" : ""}. The most recent matching binding wins when both conditions can apply.`;
-  }
-  const unknown = unknownVariables(when);
-  if (unknown.length > 0)
-    return `Otter does not recognize ${unknown.join(", ")}, so it's always false.`;
-  return null;
-}
-
-/* oxlint-disable react/no-array-index-key -- Shortcut strokes have fixed positions and can repeat the same key. */
-function KeyChips({ value }: { value: string }) {
-  const shortcut = parseShortcut(value);
-  if (!shortcut) return <span className="font-mono text-xs text-muted-foreground">{value}</span>;
-  return (
-    <span className="inline-flex items-center gap-1.5 text-body text-foreground/85">
-      {shortcut.map((stroke, i) => (
-        <Fragment key={i}>
-          {i > 0 ? <span className="text-xs text-faint-foreground">then</span> : null}
-          <span className="tracking-[0.12em] last:tracking-normal">{formatShortcut([stroke])}</span>
-        </Fragment>
-      ))}
-    </span>
-  );
-}
-/* oxlint-enable react/no-array-index-key */
-
-const SEQUENCE_WINDOW_MS = 1000;
-
-function KeyControl({
-  value,
-  recording,
-  onRecordingChange,
-  onChange,
+function KeybindingRow({
+  row,
+  rows,
+  searchId,
 }: {
-  value: string;
-  recording: boolean;
-  onRecordingChange: (recording: boolean) => void;
-  onChange: (key: string) => void;
+  row: BindingRow;
+  rows: BindingRow[];
+  searchId?: string;
 }) {
-  const [partial, setPartial] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (recording) inputRef.current?.focus();
-    // oxlint-disable-next-line react/set-state-in-effect -- Reset the local recording/editing session when its binding or dialog changes.
-    else setPartial(null);
-  }, [recording]);
-  useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
-
-  if (!recording) {
-    return (
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => onRecordingChange(true)}
-        aria-label="Change shortcut"
-        className="-me-2.5 rounded-pill"
-      >
-        {value ? (
-          <KeyChips value={value} />
-        ) : (
-          <span className="text-body text-muted-foreground">Record shortcut</span>
-        )}
-      </Button>
-    );
-  }
-
-  const finish = (key: string) => {
-    if (timer.current) clearTimeout(timer.current);
-    setPartial(null);
-    onChange(key);
-    onRecordingChange(false);
-  };
-
-  return (
-    <div data-keybinding-capture="" className="relative">
-      <input
-        ref={inputRef}
-        readOnly
-        value={partial ? `${partial} …` : ""}
-        placeholder="Press shortcut"
-        onBlur={() => (partial ? finish(partial) : onRecordingChange(false))}
-        onKeyDown={(e) => {
-          if (e.key === "Tab") return;
-          e.preventDefault();
-          e.stopPropagation();
-          if (e.key === "Escape" && !partial) {
-            onRecordingChange(false);
-            return;
-          }
-          const stroke = strokeFromEvent(e.nativeEvent);
-          if (!stroke) return;
-          if (partial) {
-            finish(`${partial} ${stroke}`);
-            return;
-          }
-          if (!strokeHasModifier(stroke)) {
-            setPartial(stroke);
-            timer.current = setTimeout(() => finish(stroke), SEQUENCE_WINDOW_MS);
-            return;
-          }
-          finish(stroke);
-        }}
-        className="h-7 w-40 rounded-pill border border-focus-ring/60 bg-canvas px-3 text-right font-mono text-xs text-foreground outline-none ring-[3px] ring-focus-ring/16 placeholder:font-sans placeholder:text-placeholder"
-      />
-    </div>
-  );
-}
-
-function WhenControl({ value, onChange }: { value: string; onChange: (when: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(value);
-  const draftRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- Reset the local recording/editing session when its binding or dialog changes.
-    if (open) setDraft(value);
-  }, [open, value]);
-  const valid = !draft.trim() || parseWhen(draft) !== null;
-  const unknown = valid ? unknownVariables(draft) : [];
-  const insertVariable = (name: string) =>
-    setDraft((d) => {
-      const t = d.trim();
-      if (!t) return name;
-      if (/[!(]$/.test(t)) return `${t}${name}`;
-      if (/(&&|\|\|)$/.test(t)) return `${t} ${name}`;
-      return `${t} && ${name}`;
-    });
-  const insertOperator = (op: "!" | "&&" | "||") =>
-    setDraft((d) => {
-      const t = d.trim();
-      if (op === "!") return t && !/[!(]$/.test(t) ? `${t} && !` : `${t}!`;
-      return t ? `${t} ${op} ` : t;
-    });
-  const apply = () => {
-    if (!valid) return;
-    onChange(draft.trim() ? normalizeWhen(draft) : "");
-    setOpen(false);
-  };
-
-  return (
-    <span className="flex h-6 items-center gap-1.5">
-      <span className="text-xs leading-none text-faint-foreground">When</span>
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
-          render={
-            <Button
-              variant="ghost"
-              size="xs"
-              className={cn(
-                "min-w-0 shrink px-[calc(--spacing(1.5)-1px)]",
-                !value && "text-muted-foreground",
-              )}
-            />
-          }
-        >
-          <span className="truncate font-mono">{value || "Always"}</span>
-          <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
-        </PopoverTrigger>
-        <PopoverPopup
-          align="start"
-          sideOffset={6}
-          padding="none"
-          initialFocus={draftRef}
-          finalFocus={keyboardOnlyFocus}
-          className="w-[min(30rem,calc(100vw-2rem))] rounded-2xl text-foreground before:rounded-[calc(var(--radius-2xl)-1px)]"
-        >
-          <div className="space-y-3 p-3.5">
-            <div className="flex items-center justify-between">
-              <span className="text-body text-muted-foreground">When</span>
-              <div className="flex items-center gap-1">
-                {(["!", "&&", "||"] as const).map((op) => (
-                  <Button
-                    key={op}
-                    variant="ghost-muted"
-                    size="xs"
-                    className="font-mono"
-                    onClick={() => insertOperator(op)}
-                  >
-                    {op}
-                  </Button>
-                ))}
-              </div>
-            </div>
-            <Input
-              ref={draftRef}
-              font="mono"
-              value={draft}
-              spellCheck={false}
-              placeholder="Always"
-              aria-invalid={!valid}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  apply();
-                }
-              }}
-              className={cn(
-                "px-2.5 text-xs",
-                valid
-                  ? "border-input focus-visible:border-focus-ring focus-visible:ring-focus-ring/24"
-                  : "border-destructive aria-invalid:border-destructive focus-visible:border-destructive focus-visible:ring-destructive/20",
-              )}
-            />
-            {!valid ? (
-              <p className="text-xs text-destructive-foreground">
-                Use variables with !, &&, ||, and parentheses.
-              </p>
-            ) : unknown.length > 0 ? (
-              <p className="text-xs text-warning-foreground">
-                Unknown: {unknown.join(", ")} (always false).
-              </p>
-            ) : null}
-            <div className="flex flex-wrap gap-1">
-              {WHEN_VARIABLES.map((name) => (
-                <Button
-                  key={name}
-                  variant="outline"
-                  size="xs"
-                  onClick={() => insertVariable(name)}
-                  className="border-border/70 px-1.5 font-mono text-2xs text-muted-foreground hover:text-foreground"
-                >
-                  {name}
-                </Button>
-              ))}
-            </div>
-            <div className="flex items-center justify-between pt-1">
-              <Button variant="ghost-muted" size="xs" onClick={() => setDraft("")}>
-                Always
-              </Button>
-              <div className="flex items-center gap-1.5">
-                <Button variant="ghost" size="xs" onClick={() => setOpen(false)}>
-                  Cancel
-                </Button>
-                <Button variant="primary" size="xs" disabled={!valid} onClick={apply}>
-                  Done
-                </Button>
-              </div>
-            </div>
-          </div>
-        </PopoverPopup>
-      </Popover>
-    </span>
-  );
-}
-
-function WarningIcon({ message }: { message: string | null }) {
-  if (!message) return null;
-  return (
-    <HintTooltip label={message}>
-      <span
-        tabIndex={0}
-        aria-label={message}
-        className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-warning-foreground outline-none hover:bg-warning/10 focus-visible:ring-2 focus-visible:ring-focus-ring"
-      >
-        <TriangleAlertIcon className="size-3.5" />
-      </span>
-    </HintTooltip>
-  );
-}
-
-const save = (rule: KeybindingRule, replace?: KeybindingRule) =>
-  upsertKeybinding(rule, replace).catch((error) => {
-    toast.error(`Couldn't save keybinding: ${String(error)}`);
-  });
-
-function KeybindingRow({ row, rows, searchId }: { row: Row; rows: Row[]; searchId?: string }) {
   const { rule } = row;
   const [keyDraft, setKeyDraft] = useState(rule.key);
   const [whenDraft, setWhenDraft] = useState(rule.when ?? "");
@@ -374,9 +67,12 @@ function KeybindingRow({ row, rows, searchId }: { row: Row; rows: Row[]; searchI
     normalizeKey(keyDraft) !== normalizeKey(rule.key) ||
     normalizeWhen(whenDraft) !== normalizeWhen(rule.when);
   const defaults = DEFAULT_KEYBINDINGS.filter((d) => d.command === rule.command);
-  const warning = warningFor(rows, row.id, keyDraft, whenDraft);
+  const warning = keybindingWarning(rows, row.id, keyDraft, whenDraft);
   const commit = () =>
-    void save({ command: rule.command, key: keyDraft, when: whenDraft || undefined }, rule);
+    void saveKeybinding(
+      { command: rule.command, key: keyDraft, when: whenDraft || undefined },
+      rule,
+    );
 
   return (
     <SettingsSearchTarget
@@ -414,17 +110,7 @@ function KeybindingRow({ row, rows, searchId }: { row: Row; rows: Row[]; searchI
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               {defaults.length > 0 ? (
-                <DropdownMenuItem
-                  onClick={() => {
-                    const custom = rows.filter(
-                      (r) => r.rule.command === rule.command && r.source === "Custom",
-                    );
-                    void (async () => {
-                      for (const r of custom) await removeKeybinding(r.rule);
-                      for (const d of defaults) await save(d);
-                    })();
-                  }}
-                >
+                <DropdownMenuItem onClick={() => void resetKeybinding(rule.command)}>
                   Reset to default
                 </DropdownMenuItem>
               ) : null}
@@ -484,83 +170,13 @@ function useUserLabelNames(): string[] {
   return [...names].sort((a, b) => a.localeCompare(b));
 }
 
-export function LabelShortcutDialog({
-  labelName,
-  onClose,
-}: {
-  labelName: string | null;
-  onClose: () => void;
-}) {
-  const { rules } = useKeybindingsState();
-  const command = labelName ? labelMoveCommand(labelName) : null;
-  const existing = rules.find((r) => command !== null && r.command === command) ?? null;
-  const [key, setKey] = useState("");
-  const [recording, setRecording] = useState(false);
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- Reset the local recording/editing session when its binding or dialog changes.
-    setKey(existing?.key ?? "");
-    setRecording(labelName !== null && !existing);
-  }, [labelName, existing]);
-  const rows = useMemo<Row[]>(
-    () => rules.map((rule, i) => ({ id: `${i}`, rule, source: "Custom" as const })),
-    [rules],
-  );
-  const ownId = existing ? `${rules.indexOf(existing)}` : "__new__";
-  const warning = key ? warningFor(rows, ownId, key, existing?.when ?? IN_MAIL) : null;
-  const segment = labelName?.split("/").pop() ?? "";
-
-  return (
-    <Dialog
-      open={labelName !== null}
-      onOpenChange={(o) => {
-        if (!o) onClose();
-      }}
-      title={`Shortcut for “${segment}”`}
-      confirmLabel="Save"
-      confirmDisabled={!command || parseShortcut(key) === null}
-      onConfirm={() => {
-        if (!command) return;
-        onClose();
-        void save({ command, key, when: existing?.when ?? IN_MAIL }, existing ?? undefined);
-      }}
-      destructiveAction={
-        existing
-          ? {
-              label: "Remove",
-              onClick: () => {
-                onClose();
-                void removeKeybinding(existing);
-              },
-            }
-          : undefined
-      }
-    >
-      <div className="flex items-center justify-between gap-3">
-        <Text variant="small" color="secondary">
-          Moves the open or selected conversations here: this label is added and the mailbox's label
-          and any other labels are taken off.
-        </Text>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <WarningIcon message={warning} />
-          <KeyControl
-            value={key}
-            recording={recording}
-            onRecordingChange={setRecording}
-            onChange={setKey}
-          />
-        </div>
-      </div>
-    </Dialog>
-  );
-}
-
-function NewKeybindingRow({ rows, onDone }: { rows: Row[]; onDone: () => void }) {
+function NewKeybindingRow({ rows, onDone }: { rows: BindingRow[]; onDone: () => void }) {
   const labelNames = useUserLabelNames();
   const [command, setCommand] = useState<KeybindingCommand | "">("");
   const [key, setKey] = useState("");
   const [when, setWhen] = useState("");
   const [recording, setRecording] = useState(false);
-  const warning = key ? warningFor(rows, "__new__", key, when) : null;
+  const warning = key ? keybindingWarning(rows, "__new__", key, when) : null;
   const canSave = command !== "" && parseShortcut(key) !== null;
   const commands = [...COMMAND_OPTIONS, ...labelNames.map(labelMoveCommand)].map((c) => ({
     value: c,
@@ -604,7 +220,7 @@ function NewKeybindingRow({ rows, onDone }: { rows: Row[]; onDone: () => void })
             disabled={!canSave}
             onClick={() => {
               if (command === "") return;
-              void save({ command, key, when: when || undefined }).then(onDone);
+              void saveKeybinding({ command, key, when: when || undefined }).then(onDone);
             }}
           >
             Save
@@ -619,7 +235,11 @@ function NewKeybindingRow({ rows, onDone }: { rows: Row[]; onDone: () => void })
 }
 
 export function KeybindingsPane() {
-  const { rules } = useKeybindingsState();
+  const { rules, owner } = useKeybindingsState();
+  return <KeybindingsEditor key={owner} rules={rules} />;
+}
+
+function KeybindingsEditor({ rules }: { rules: KeybindingRule[] }) {
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -629,7 +249,7 @@ export function KeybindingsPane() {
   }, [searchOpen]);
   useCommandHandlers({ "search.focus": () => setSearchOpen(true) });
 
-  const rows = useMemo<Row[]>(
+  const rows = useMemo<BindingRow[]>(
     () =>
       rules
         .map((rule, i) => ({
@@ -702,7 +322,7 @@ export function KeybindingsPane() {
     new Map(visible.toReversed().map((row) => [row.rule.command, row.id])).values(),
   );
 
-  const groups: { name: string; rows: Row[] }[] = [];
+  const groups: { name: string; rows: BindingRow[] }[] = [];
   for (const row of visible) {
     const name = splitCommandLabel(row.rule.command).group;
     const last = groups[groups.length - 1];

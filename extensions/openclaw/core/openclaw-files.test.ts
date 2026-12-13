@@ -1,11 +1,14 @@
+import { setPlatform, type Platform } from "@otter/core/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { OpenClawSettings } from "./settings.ts";
 import { testAgent } from "./test-agent.ts";
 
 const fixture = vi.hoisted(() => ({ request: vi.fn() }));
-vi.mock("../../../packages/core/src/platform.ts", () => ({
-  platform: () => ({ kind: "desktop", appVersion: "test", onResume: () => () => {} }),
-}));
+setPlatform({
+  kind: "desktop",
+  appVersion: "test",
+  onResume: () => () => {},
+} as unknown as Platform);
 vi.mock("@openclaw/gateway-client/browser", () => ({
   GatewayBrowserDeviceAuthLifecycle: class {
     buildPlan = vi.fn();

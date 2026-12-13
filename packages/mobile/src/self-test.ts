@@ -21,10 +21,9 @@ import { polyfilled } from "./polyfills.ts";
 import { keychainSecrets } from "./secrets.ts";
 import { startup } from "./start.ts";
 
-/** `gap`: known missing, and not needed by the apps yet; it shows how it stands without failing the test. */
-export type Check = { name: string; gap?: true; run(): Promise<string | void> };
+export type Check = { name: string; run(): Promise<string | void> };
 
-export type CheckResult = { name: string; ok: boolean; gap: boolean; detail: string; ms: number };
+export type CheckResult = { name: string; ok: boolean; detail: string; ms: number };
 
 function expect(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -231,11 +230,18 @@ export const runtimeChecks: Check[] = [
     },
   },
   {
-    name: "Blob from bytes (Otter Mail's postal-mime; varys's uploads, which the phone doesn't offer)",
-    gap: true,
+    name: "Binary attachment and SHA-256 (varys uploads)",
     async run() {
-      const blob = new Blob([new Uint8Array([1, 2, 3])]);
-      expect(blob.size === 3, `A ${blob.size}-byte blob.`);
+      const bytes = new Uint8Array([12, 0, 255, 1, 128, 9]).subarray(1, 5);
+      const type = "application/octet-stream";
+      const blob = new Blob([bytes], { type });
+      bytes.fill(0);
+      expect(blob.size === 4 && blob.type === type, `Got ${blob.size} bytes of ${blob.type}.`);
+      const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+      expect(
+        hex(digest) === "edc81f7e4ee358fb91e94bd9bd74079c3dcba36f40f2c8a36e7ae0567afecc8f",
+        "The attachment bytes changed.",
+      );
     },
   },
   {
@@ -409,11 +415,11 @@ export async function runChecks(
     try {
       const detail = await check.run();
       const ms = Date.now() - started;
-      onResult({ name: check.name, ok: true, gap: Boolean(check.gap), detail: detail ?? "", ms });
+      onResult({ name: check.name, ok: true, detail: detail ?? "", ms });
     } catch (err) {
       const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
       const ms = Date.now() - started;
-      onResult({ name: check.name, ok: false, gap: Boolean(check.gap), detail, ms });
+      onResult({ name: check.name, ok: false, detail, ms });
     }
   }
 }

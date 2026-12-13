@@ -1,673 +1,192 @@
-import { useQueries } from "@tanstack/react-query";
 import { track } from "@otter/client/usage";
-import { useExtensionCommands, useExtensionPaletteSearches } from "../extensions/slots";
-import {
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import {
-  MessageSquareIcon,
-  ArrowDownCircleIcon,
-  ArrowDownIcon,
-  ArrowUpIcon,
-  CheckIcon,
-  ChevronRightIcon,
-  MessageSquarePlusIcon,
-  GlobeIcon,
-  CalendarDaysIcon,
-  InboxIcon,
-  ListChecksIcon,
-  MonitorIcon,
-  MoonIcon,
-  PaletteIcon,
-  PlusIcon,
-  RotateCwIcon,
-  ScrollTextIcon,
-  SearchIcon,
-  SettingsIcon,
-  SignpostIcon,
-  SquarePenIcon,
-  SunIcon,
-  SunMoonIcon,
-} from "lucide-react";
-import { AgentIcon } from "../agent/agent-icon";
-import { AccountPicture } from "./account-picture";
-import { useDebouncedValue, useSearchMessages } from "@otter/client/mail/hooks";
-import { getAccountColor } from "@otter/client/mail/account-style";
-import { senderLabel } from "@otter/client/mail/address";
-import { changelogUrl } from "@otter/shared/changelog";
-import { openLink } from "@otter/browser/ui/store";
-import { getThemeModes } from "../theme/themePalette";
-import {
-  previewTheme,
-  setColorScheme,
-  setThemeForAppearance,
-  useAppThemes,
-  useThemeChoice,
-} from "../theme/apply-theme";
+import { SearchIcon } from "lucide-react";
 import type { MailAccount, MessageSummary } from "@otter/client/mail/types";
-import { tabDetail, tabLook, tabName, type MailboxTab } from "../mailboxes";
-import { PaneIcon } from "./top-bar";
-import type { KeybindingCommand } from "../keybindings/commands";
-import { shortcutLabelFor, useKeybindingsState } from "../keybindings/store";
-import { requestTour, startSetup } from "../onboarding/onboarding";
-import { updateNow, useUpdateState } from "../updates";
-import { requestProblemReport } from "../support/report-problem";
-import { isBlank, useChats } from "@otter/client/agents/chat-store";
-import { useEnabledAppModules } from "../modules/registry";
-
-import { features } from "../features";
-import { shortcutText } from "../keybindings/keys";
-import { MenuShortcut } from "@otter/ui/components/dropdown-menu";
-import { Kbd } from "@otter/ui/components/kbd";
 import { cn } from "@otter/ui/lib/utils";
-import type { SettingsPane } from "../app-api";
+import { paletteGroups, type Page, type PaletteItem } from "./palette/groups";
+import { useMailSearchProfile } from "@otter/client/mail/search-profile";
+import { usePickerCursor } from "../use-picker-cursor";
+import { searchOwner } from "./search/scope";
+import { useCommands, type CommandActions } from "./palette/use-commands";
+import { useAppearance, useThemePreview } from "./palette/appearance";
+import { paletteKey, paletteRows } from "./palette/navigation";
+import { PaletteResults, PaletteHints } from "./palette/results";
+import { usePaletteSearch } from "./palette/use-palette-search";
 
-const MAX_MAIL_RESULTS = 12;
-
-type CommandPaletteProps = {
+type CommandPaletteProps = CommandActions & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   accounts: MailAccount[];
-  tabs: MailboxTab[];
-  selectedAccountId: string | null;
   onOpenMessage: (message: MessageSummary) => void;
   onSearchMail: (query: string) => void;
-  onSelectAccount: (accountId: string) => void;
-  onOpenChat: (chatId: string) => void;
-  onNewChat: () => void;
-  onCompose: () => void;
-  onOpenSettings: (pane?: SettingsPane) => void;
-  onNewCustomMailbox: () => void;
-  onToggleChat: () => void;
-  onToggleBrowser: () => void;
-  /** Absent without a calendar. */
-  onToggleCalendarPanel?: () => void;
-  onToggleSidebar: () => void;
-  onSync: () => void;
 };
 
-type Page = "root" | "appearance" | "theme";
-
-type PaletteItem = {
-  id: string;
-  icon: ReactNode;
-  title: string;
-  description?: string;
-  keywords?: string;
-  trailing?: ReactNode;
-  shortcut?: string;
-  checked?: boolean;
-  submenu?: Page;
-  run?: () => void;
-};
-
-type PaletteGroup = { id: string; label: string; items: PaletteItem[] };
-
-const ICON = "size-4";
-
-const MODULE_KEYWORDS: Readonly<Partial<Record<string, string>>> = {
-  calendar: "events meetings schedule week month day",
-  browser: "web pages tabs",
-};
-
-function formatResultDate(timestamp: number): string {
-  const date = new Date(timestamp);
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return sameDay
-    ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : date.toLocaleDateString([], { month: "short", day: "numeric" });
-}
-
-const STRONG = 2;
-
-const words = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u);
-
-function matchScore(item: PaletteItem, needle: string): number {
-  if (!needle) return 1;
-  const title = item.title.toLowerCase();
-  if (title.startsWith(needle)) return 4;
-  const typed = needle.split(/\s+/);
-  const startsAWord = (list: string[]) => typed.every((t) => list.some((w) => w.startsWith(t)));
-  if (startsAWord(words(title))) return 3;
-  const rest = `${item.description ?? ""} ${item.keywords ?? ""}`;
-  if (startsAWord(words(`${title} ${rest}`))) return 2;
-  return `${title} ${rest.toLowerCase()}`.includes(needle) ? 1 : 0;
-}
-
-function Dot({ color }: { color: string }) {
+export function CommandPalette({ open, ...props }: CommandPaletteProps) {
+  const profile = useMailSearchProfile();
+  const owner = profile
+    ? searchOwner(
+        profile.scopeKey,
+        props.accounts.map((account) => account.id),
+      )
+    : undefined;
+  useEffect(() => {
+    if (open) track("command_palette_opened");
+  }, [open]);
+  if (!open) return null;
   return (
-    <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
-      <span className="size-2 rounded-full" style={{ backgroundColor: color }} />
-    </span>
+    <OpenPalette
+      key={JSON.stringify([owner, props.selectedAccountId])}
+      scopeKey={owner}
+      {...props}
+    />
   );
 }
 
-export function CommandPalette({
-  open,
+function OpenPalette({
   onOpenChange,
   accounts,
-  tabs,
-  selectedAccountId,
   onOpenMessage,
   onSearchMail,
-  onSelectAccount,
-  onOpenChat,
-  onNewChat,
-  onCompose,
-  onOpenSettings,
-  onNewCustomMailbox,
-  onToggleChat,
-  onToggleBrowser,
-  onToggleCalendarPanel,
-  onToggleSidebar,
-  onSync,
-}: CommandPaletteProps) {
+  scopeKey,
+  ...commands
+}: Omit<CommandPaletteProps, "open"> & { scopeKey?: string }) {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState<Page>("root");
-  const [highlight, setHighlight] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-  const themeChoice = useThemeChoice();
-  const themes = useAppThemes();
-  const update = useUpdateState();
-  const [scheme, setScheme] = useState<"system" | "light" | "dark">("system");
-
-  // Each opening starts fresh, set while rendering so the first frame
-  // doesn't show the page or search from last time.
-  const [shownOpen, setShownOpen] = useState(open);
-  if (open !== shownOpen) {
-    setShownOpen(open);
-    if (open) {
-      setQuery("");
-      setPage("root");
-      setHighlight(0);
-    }
-  }
-
-  useEffect(() => {
-    if (!open) return;
-    track("command_palette_opened");
-    void window.desktopBridge.nativeTheme
-      .getInfo()
-      .then((info) => setScheme(info.themeSource))
-      .catch(() => {});
-  }, [open]);
 
   useLayoutEffect(() => {
-    if (open) inputRef.current?.focus();
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Re-run this DOM/reset lifecycle when its explicit trigger changes, even when the callback reads refs.
-  }, [open, page]);
-
-  const debouncedQuery = useDebouncedValue(query.trim(), 150);
-  const searchResults = useSearchMessages(page === "root" ? debouncedQuery : "", null, open);
-  const mailResults = (searchResults.data?.pages[0]?.messages ?? []).slice(0, MAX_MAIL_RESULTS);
-
-  const close = () => onOpenChange(false);
-  const conversations = useChats((s) => s.conversations);
-
-  const { resolved: keybindings } = useKeybindingsState();
-  const extensionCommands = useExtensionCommands();
-  const extensionSearches = useExtensionPaletteSearches();
-  const extensionResults = useQueries({
-    queries: extensionSearches.map((e) => ({
-      queryKey: ["palette-search", e.id, debouncedQuery],
-      queryFn: () => e.search(debouncedQuery),
-      enabled: open && page === "root" && debouncedQuery !== "",
-      staleTime: 30_000,
-      retry: false,
-    })),
-    combine: (results) => results.map((r) => r.data),
-  });
-  const extensionGroups = useMemo(
-    (): PaletteGroup[] =>
-      extensionSearches.flatMap((e, i) => {
-        const results = (extensionResults[i] ?? []).slice(0, 8);
-        return results.length
-          ? [
-              {
-                id: `extension:${e.id}`,
-                label: e.label,
-                items: results.map(({ id, title, description, keywords, Icon, run }) => ({
-                  id,
-                  icon: <Icon className={ICON} />,
-                  title,
-                  description,
-                  keywords,
-                  run,
-                })),
-              },
-            ]
-          : [];
-      }),
-    [extensionSearches, extensionResults],
-  );
-  const modules = useEnabledAppModules();
-  const groups: PaletteGroup[] = useMemo(() => {
-    const sc = (command: KeybindingCommand) => shortcutLabelFor(keybindings, command) ?? undefined;
-    const jump = (digit: number) => sc(`mailbox.jump.${digit}` as KeybindingCommand);
-    const needle = query.trim().toLowerCase();
-    const filter = (list: PaletteGroup[]) =>
-      list
-        .map((g) => ({
-          ...g,
-          items: g.items
-            .map((item) => ({ item, score: matchScore(item, needle) }))
-            .filter((m) => m.score > 0)
-            .sort((a, b) => b.score - a.score)
-            .map((m) => m.item),
-        }))
-        .filter((g) => g.items.length > 0);
-
-    if (page === "appearance") {
-      const options = [
-        { id: "system", title: "System", icon: <MonitorIcon className={ICON} /> },
-        { id: "light", title: "Light", icon: <SunIcon className={ICON} /> },
-        { id: "dark", title: "Dark", icon: <MoonIcon className={ICON} /> },
-      ] as const;
-      return filter([
-        {
-          id: "appearance",
-          label: "Change appearance",
-          items: options.map((o) => ({
-            id: `appearance:${o.id}`,
-            icon: o.icon,
-            title: o.title,
-            checked: scheme === o.id,
-            run: () => void setColorScheme(o.id),
-          })),
-        },
-      ]);
-    }
-
-    if (page === "theme") {
-      return filter([
-        {
-          id: "theme",
-          label: "Change theme",
-          items: themes.map((t) => ({
-            id: `theme:${t.id}`,
-            icon: <PaletteIcon className={ICON} />,
-            title: t.label,
-            checked: getThemeModes(t).every((mode) => themeChoice[mode] === t.id),
-            run: () => {
-              for (const mode of getThemeModes(t)) setThemeForAppearance(mode, t.id);
-            },
-          })),
-        },
-      ]);
-    }
-
-    const actions: PaletteItem[] = [
-      ...extensionCommands.map(({ id, title, keywords, Icon, run }) => ({
-        id,
-        icon: <Icon className={ICON} />,
-        title,
-        keywords,
-        run,
-      })),
-      {
-        id: "compose",
-        icon: <SquarePenIcon className={ICON} />,
-        title: "New message",
-        shortcut: sc("compose.new"),
-        run: onCompose,
-      },
-      { id: "sync", icon: <RotateCwIcon className={ICON} />, title: "Sync now", run: onSync },
-      // Agents opens from its own commands below.
-      ...modules.flatMap(({ id, mode, space, manifest, Icon }) =>
-        space && mode !== "agent"
-          ? [
-              {
-                id: `module:${id}`,
-                icon: <Icon selected={false} className={ICON} />,
-                title: `Open ${manifest.title}`,
-                keywords: MODULE_KEYWORDS[id],
-                run: () => onSelectAccount(space),
-              },
-            ]
-          : [],
-      ),
-      {
-        id: "chat",
-        icon: <AgentIcon className={ICON} />,
-        title: "Ask the agent",
-        keywords: "chat agent assistant ai claude codex hermes openclaw varys",
-        shortcut: sc("agent.toggle"),
-        run: onToggleChat,
-      },
-      {
-        id: "new-chat",
-        icon: <MessageSquarePlusIcon className={ICON} />,
-        title: "New chat",
-        keywords: "agent workspace ai",
-        shortcut: sc("agent.newChat"),
-        run: onNewChat,
-      },
-      ...(features.browser
-        ? [
-            {
-              id: "browser",
-              icon: <GlobeIcon className={ICON} />,
-              title: "Toggle browser",
-              keywords: "web pages tabs",
-              shortcut: sc("browser.toggle"),
-              run: onToggleBrowser,
-            },
-          ]
-        : []),
-      ...(onToggleCalendarPanel
-        ? [
-            {
-              id: "calendar-panel",
-              icon: <CalendarDaysIcon className={ICON} />,
-              title: "Toggle calendar",
-              keywords: "upcoming events agenda timeline",
-              shortcut: sc("calendar.togglePanel"),
-              run: onToggleCalendarPanel,
-            },
-          ]
-        : []),
-      {
-        id: "sidebar",
-        icon: <PaneIcon side="left" open className={ICON} />,
-        title: "Toggle sidebar",
-        shortcut: sc("sidebar.toggle"),
-        run: onToggleSidebar,
-      },
-      {
-        id: "appearance",
-        icon: <SunMoonIcon className={ICON} />,
-        title: "Change appearance",
-        keywords: "dark light system mode",
-        submenu: "appearance",
-      },
-      {
-        id: "theme",
-        icon: <PaletteIcon className={ICON} />,
-        title: "Change theme",
-        keywords: "colors palette",
-        submenu: "theme",
-      },
-      {
-        id: "new-custom-mailbox",
-        icon: <PlusIcon className={ICON} />,
-        title: "New custom mailbox",
-        keywords: "combined unified inbox mailboxes",
-        run: onNewCustomMailbox,
-      },
-      {
-        id: "settings",
-        icon: <SettingsIcon className={ICON} />,
-        title: "Settings",
-        shortcut: shortcutText("mod+,"),
-        run: () => onOpenSettings(),
-      },
-      {
-        id: "report-problem",
-        icon: <MessageSquareIcon className={ICON} />,
-        title: "Send feedback",
-        keywords: "feedback feature request bug issue support diagnostics github",
-        run: requestProblemReport,
-      },
-      {
-        id: "changelog",
-        icon: <ScrollTextIcon className={ICON} />,
-        title: "Changelog",
-        keywords: "what's new release notes new version",
-        run: () => openLink(changelogUrl()),
-      },
-      ...(update && update.status !== "disabled"
-        ? [
-            {
-              id: "update",
-              icon: <ArrowDownCircleIcon className={ICON} />,
-              title:
-                update.status === "downloaded"
-                  ? `Restart to update to ${update.availableVersion}`
-                  : "Update Otter",
-              description: `Version ${update.currentVersion}`,
-              keywords: "upgrade install restart new version check for updates",
-              run: updateNow,
-            },
-          ]
-        : []),
-      {
-        id: "tour",
-        icon: <SignpostIcon className={ICON} />,
-        title: "Take the tour",
-        keywords: "help guide onboarding getting started",
-        run: requestTour,
-      },
-      {
-        id: "setup",
-        icon: <ListChecksIcon className={ICON} />,
-        title: "Run setup again",
-        keywords: "welcome onboarding getting started",
-        run: () => startSetup(),
-      },
-    ];
-
-    const mailboxes: PaletteItem[] = tabs.map((tab, i) => ({
-      id: `mailbox:${tab.id}`,
-      icon: <AccountPicture account={tabLook(tab)} className="size-4 rounded-sm text-4xs" />,
-      title: tabName(tab),
-      description: tab.custom ? tabDetail(tab) : (tab.alias?.alias.address ?? tab.account.email),
-      shortcut: jump(i + 1),
-      checked: selectedAccountId === tab.id,
-      run: () => onSelectAccount(tab.id),
-    }));
-
-    const chatItems: PaletteItem[] = conversations
-      .filter((c) => !isBlank(c))
-      .toSorted((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 12)
-      .map((chat) => ({
-        id: `chat:${chat.id}`,
-        icon: <AgentIcon className={ICON} />,
-        title: chat.title,
-        keywords: "chat agent",
-        run: () => onOpenChat(chat.id),
-      }));
-
-    const staticGroups = filter([
-      { id: "actions", label: "Actions", items: actions },
-      { id: "mailboxes", label: "Mailboxes", items: mailboxes },
-      { id: "chats", label: "Chats", items: chatItems },
-    ]);
-
-    const mail: PaletteItem[] = needle
-      ? mailResults.map((message) => {
-          const account = accounts.find((a) => a.id === message.accountId);
-          return {
-            id: `message:${message.accountId}:${message.id}`,
-            icon: account ? (
-              <Dot color={getAccountColor(account)} />
-            ) : (
-              <InboxIcon className={ICON} />
-            ),
-            title: senderLabel(message.fromName, message.fromEmail, message.accountId),
-            description: message.subject || "(no subject)",
-            trailing: formatResultDate(message.date),
-            run: () => onOpenMessage(message),
-          };
-        })
-      : [];
-
-    const mailGroup = [
-      ...(mail.length > 0 ? [{ id: "mail", label: "Mail", items: mail }] : []),
-      ...(needle ? extensionGroups : []),
-    ];
-    if (!needle) return staticGroups;
-
-    const searchGroup = {
-      id: "search",
-      label: "Search",
-      items: [
-        {
-          id: "search-mail",
-          icon: <SearchIcon className={ICON} />,
-          title: `Search mail for “${query.trim()}”`,
-          run: () => onSearchMail(query.trim()),
-        },
-      ],
+    const input = inputRef.current;
+    const previous = document.activeElement;
+    input?.focus();
+    return () => {
+      if (
+        document.activeElement === input &&
+        previous instanceof HTMLElement &&
+        previous.isConnected
+      )
+        previous.focus({ preventScroll: true });
     };
-    // Commands and mailboxes the text clearly names come first (Enter
-    // runs the best), then the search, one ↓ away, and the mail it finds.
-    // Text that reads as a search (an operator, an address, a quote) or names
-    // nothing searches first. Mail, arriving later, lands below both, so the
-    // rows above it never move.
-    const best = (g: PaletteGroup) => matchScore(g.items[0]!, needle);
-    const strong = staticGroups.filter((g) => best(g) >= STRONG).sort((a, b) => best(b) - best(a));
-    const weak = staticGroups.filter((g) => best(g) < STRONG);
-    const searchFirst = /[:@"]/.test(needle) || strong.length === 0;
-    return searchFirst
-      ? [searchGroup, ...strong, ...mailGroup, ...weak]
-      : [...strong, searchGroup, ...mailGroup, ...weak];
-  }, [
-    modules,
-    extensionCommands,
-    extensionGroups,
-    keybindings,
-    themes,
-    page,
-    query,
-    scheme,
-    themeChoice,
-    update,
+  }, []);
+  const root = useCommands(commands);
+  const appearance = useAppearance(page);
+  const text = query.trim();
+  const { results, searching } = usePaletteSearch(
+    page === "root" ? text : "",
+    scopeKey,
     accounts,
-    tabs,
-    selectedAccountId,
-    mailResults,
-    onCompose,
-    onSync,
-    onToggleChat,
-    onToggleSidebar,
-    onNewCustomMailbox,
-    onOpenSettings,
-    onSelectAccount,
-    onOpenChat,
-    onNewChat,
-    onToggleBrowser,
-    onToggleCalendarPanel,
-    conversations,
     onOpenMessage,
-    onSearchMail,
-  ]);
+  );
+  const search =
+    page === "root" && text
+      ? {
+          id: "search",
+          label: "Search",
+          items: [
+            {
+              id: "search-mail",
+              icon: <SearchIcon className="size-4" />,
+              title: `Search mail for “${text}”`,
+              run: () => onSearchMail(text),
+            },
+          ],
+        }
+      : undefined;
+  const rows = paletteRows(paletteGroups(text, appearance ?? root, search, results));
+  const flat = rows.flatMap((group) => group.items);
+  const selected =
+    page === "theme" && !query ? flat.find(({ item }) => item.checked)?.key : undefined;
+  const cursor = usePickerCursor(
+    flat.map((row) => row.key),
+    selected,
+  );
+  const active = flat[cursor.index]?.item;
+  useThemePreview(page, active);
 
-  const flat = groups.flatMap((g) => g.items);
-  const clamped = Math.min(highlight, Math.max(flat.length - 1, 0));
-
-  // A fresh list starts at its top; the theme list starts on the current
-  // theme. Set while rendering: a frame on another row would preview it.
-  const listKey = `${page}\u0000${query}`;
-  const [highlightFor, setHighlightFor] = useState(listKey);
-  if (highlightFor !== listKey) {
-    setHighlightFor(listKey);
-    setHighlight(
-      page === "theme" && query === ""
-        ? Math.max(
-            0,
-            flat.findIndex((i) => i.checked),
-          )
-        : 0,
-    );
+  function close() {
+    onOpenChange(false);
   }
-
-  const previewId =
-    open && page === "theme" ? (flat[clamped]?.id.replace(/^theme:/, "") ?? null) : null;
-  useEffect(() => {
-    if (!previewId) return;
-    previewTheme(previewId);
-    return () => previewTheme(null);
-  }, [previewId]);
-
-  useEffect(() => {
-    const el = listRef.current?.querySelector<HTMLElement>(`[data-index="${clamped}"]`);
-    el?.scrollIntoView({ block: "nearest" });
-  }, [clamped]);
-
-  const execute = (item: PaletteItem | undefined) => {
+  function show(next: Page) {
+    setPage(next);
+    setQuery("");
+    cursor.reset();
+    inputRef.current?.focus();
+  }
+  function execute(item: PaletteItem | undefined) {
     if (!item) return;
-    if (item.submenu) {
-      console.log("[CommandPalette:submenu]", { page: item.submenu });
-      setQuery("");
-      setPage(item.submenu);
-      return;
-    }
-    console.log("[CommandPalette:run]", { id: item.id });
-    // The kind of a mailbox, chat or message, never which one.
+    if (item.submenu) return show(item.submenu);
     track("command_run", { command: item.id.split(":")[0] });
     close();
     item.run?.();
-  };
-
-  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing) return;
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setHighlight((h) => (flat.length ? (Math.min(h, flat.length - 1) + 1) % flat.length : 0));
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setHighlight((h) =>
-        flat.length ? (Math.min(h, flat.length - 1) - 1 + flat.length) % flat.length : 0,
-      );
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      execute(flat[clamped]);
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      close();
-    } else if (e.key === "Backspace" && query === "" && page !== "root") {
-      e.preventDefault();
-      setPage("root");
+  }
+  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    const action = paletteKey(event.nativeEvent, page, query);
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+    switch (action) {
+      case "previous":
+        return cursor.move(-1);
+      case "next":
+        return cursor.move(1);
+      case "execute":
+        return execute(active);
+      case "close":
+        return close();
+      case "back":
+        return show("root");
+      case "keep-focus":
+        return;
     }
-  };
-
-  if (!open) return null;
-
-  const searching = page === "root" && debouncedQuery !== "" && searchResults.isLoading;
+  }
   const placeholder =
     page === "appearance"
       ? "Change appearance…"
       : page === "theme"
         ? "Change theme…"
         : "Search mail or type a command…";
-  let index = -1;
-
   return createPortal(
     <div className="no-drag fixed inset-0 z-[100]" role="presentation">
-      {/* Backdrop: clear, like Linear's; a click outside closes. */}
-      <div className="absolute inset-0" onPointerDown={close} aria-hidden />
+      <div
+        className="absolute inset-0"
+        onPointerDown={(event) => {
+          event.preventDefault();
+          close();
+        }}
+        aria-hidden
+      />
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center px-4 pt-[10vh]">
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Command palette"
+          onMouseDown={(event) => {
+            if (event.target !== inputRef.current) event.preventDefault();
+          }}
           className={cn(
             "dialog-glass pointer-events-auto relative flex max-h-105 w-full max-w-xl flex-col overflow-hidden rounded-2xl border text-foreground transition-[background-color]",
             // Clearer on the theme page, so the theme shows through it.
             page === "theme" && "[--glass-opacity:70%]",
           )}
         >
-          {/* Search field */}
           <div className="relative flex h-12 shrink-0 items-center gap-2.5 px-4">
             <SearchIcon className="size-4 shrink-0 text-icon-muted" aria-hidden />
             <input
               ref={inputRef}
+              role="combobox"
+              aria-expanded
+              aria-autocomplete="list"
+              aria-controls={cursor.id}
+              aria-activedescendant={cursor.activeId}
               autoCorrect="off"
               autoCapitalize="off"
               autoComplete="off"
               spellCheck={false}
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                cursor.reset();
+                setQuery(e.target.value);
+              }}
               onKeyDown={onKeyDown}
               placeholder={placeholder}
               aria-label="Search commands and mail"
@@ -675,102 +194,8 @@ export function CommandPalette({
             />
           </div>
 
-          {/* Results */}
-          <div
-            ref={listRef}
-            className="min-h-0 flex-1 scroll-py-1.5 overflow-y-auto border-t border-border/50 p-1.5"
-          >
-            {flat.length === 0 ? (
-              <div className="py-10 text-center text-sm text-muted-foreground">
-                {searching ? "Searching…" : "No matching commands or mail."}
-              </div>
-            ) : (
-              groups.map((group) => (
-                <div key={group.id} className="[&+&]:mt-1.5" role="group" aria-label={group.label}>
-                  <div className="px-2.5 pt-2 pb-1 text-body text-muted-foreground">
-                    {group.label}
-                  </div>
-                  {group.items.map((item) => {
-                    index += 1;
-                    const i = index;
-                    const active = i === clamped;
-                    return (
-                      <div
-                        key={item.id}
-                        role="option"
-                        aria-selected={active}
-                        data-index={i}
-                        onMouseMove={() => setHighlight(i)}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => execute(item)}
-                        className={cn(
-                          "flex min-h-8 cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm outline-none [&_svg:not([class*='text-'])]:text-muted-foreground",
-                          active && "bg-foreground/[0.07] text-foreground",
-                        )}
-                      >
-                        {item.icon}
-                        {item.description ? (
-                          <span className="flex min-w-0 flex-1 flex-col">
-                            <span className="truncate text-sm text-foreground">{item.title}</span>
-                            <span className="truncate text-xs text-muted-foreground">
-                              {item.description}
-                            </span>
-                          </span>
-                        ) : (
-                          <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-                            {item.title}
-                          </span>
-                        )}
-                        {item.checked ? (
-                          <CheckIcon className="size-3.5 shrink-0 text-foreground" />
-                        ) : null}
-                        {item.trailing ? (
-                          <span className="min-w-12 shrink-0 text-right text-xs tabular-nums text-faint-foreground">
-                            {item.trailing}
-                          </span>
-                        ) : null}
-                        {item.shortcut ? (
-                          <MenuShortcut className="shrink-0 font-medium text-secondary-label">
-                            {item.shortcut}
-                          </MenuShortcut>
-                        ) : null}
-                        {item.submenu ? (
-                          <ChevronRightIcon className="-me-0.5 ms-auto size-4 shrink-0 text-faint-foreground" />
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              ))
-            )}
-          </div>
-
-          {/* Key hints */}
-          <div className="flex shrink-0 items-center gap-3 border-t border-border/50 px-4 py-2.5 text-body text-muted-foreground">
-            <span className="flex items-center gap-1">
-              <Kbd>
-                <ArrowUpIcon className="size-3" />
-              </Kbd>
-              <Kbd>
-                <ArrowDownIcon className="size-3" />
-              </Kbd>
-              <span className="ms-1">Navigate</span>
-            </span>
-            <span className="flex items-center gap-1">
-              <Kbd>Enter</Kbd>
-              <span className="ms-1">{flat[clamped]?.submenu ? "Open" : "Select"}</span>
-            </span>
-            {page !== "root" ? (
-              <span className="flex items-center gap-1">
-                <Kbd>Backspace</Kbd>
-                <span className="ms-1">Back</span>
-              </span>
-            ) : null}
-            <span className="flex items-center gap-1">
-              <Kbd>Esc</Kbd>
-              <span className="ms-1">Close</span>
-            </span>
-          </div>
+          <PaletteResults rows={rows} cursor={cursor} searching={searching} execute={execute} />
+          <PaletteHints page={page} submenu={active?.submenu} />
         </div>
       </div>
     </div>,

@@ -1,9 +1,10 @@
+import { listen } from "@otter/client/bridge";
 import { useLatest } from "@otter/client/use-latest";
 import { useEffect } from "react";
 import { labelMoveName, type CommandHandlerKey, type KeybindingCommand } from "./commands";
 import { evaluateWhen, isModifierOnly, matchesStroke, type WhenContext } from "./keys";
 import { getKeybindings, type ResolvedKeybinding } from "./store";
-import { isOverlayOpen } from "../mail/keyboard";
+import { isOverlayOpen } from "./targets";
 
 /**
  * One window-level dispatcher resolves every keydown against the live
@@ -73,6 +74,7 @@ function onKeyDown(event: KeyboardEvent): void {
     if (Date.now() - at < SEQUENCE_TIMEOUT_MS) {
       for (let i = rules.length - 1; i >= 0; i--) {
         const r = rules[i];
+        if (!resolved.includes(r)) continue;
         if (!matchesStroke(event, r.shortcut[1]) || !evaluateWhen(r.whenAst, context)) continue;
         if (run(r.rule.command, event)) return handled();
       }
@@ -104,7 +106,7 @@ export function useKeybindingDispatcher(): void {
     getKeybindings();
     window.addEventListener("keydown", onKeyDown);
     // Menu accelerators and focused browser pages don't deliver DOM keydowns.
-    const off = window.desktopBridge.on("keybindings:keydown", (params) => {
+    const off = listen("keybindings:keydown", (params) => {
       const event = new KeyboardEvent("keydown", {
         ...(params as KeyboardEventInit),
         bubbles: true,

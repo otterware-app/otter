@@ -17,20 +17,18 @@
   <a href="https://otterware.app/mail/changelog/">Changelog</a>
 </p>
 
-Otter is made of **modules**, the areas of your work. **Plugins** bring their features, UI and
-agent tools, and connect your accounts through **connectors**. Your own **agents** work across
-all of it, with the same tools you use.
+Choose the **modules** you use in Settings. Add **connections** to the services you already
+work with, and bring your own **agents**. Try early features in **Settings → Labs**.
 
-| Layer      | Today                                                                                           |
-| ---------- | ----------------------------------------------------------------------------------------------- |
-| Agents     | Claude Code, Codex, OpenClaw, Hermes, varys, and any agent on your Mac that speaks MCP          |
-| Modules    | Mail, Calendar, Drive, Tasks; Code soon                                                         |
-| Plugins    | Sign-in codes, Calendar invitations, Translation, Todoist, Otter Drive (`extensions/`)          |
-| Connectors | Gmail, Outlook, IMAP, Google Calendar, Todoist, Otter Drive, an OpenClaw gateway, Hermes, varys |
+| Area        | In Otter                                                                                |
+| ----------- | --------------------------------------------------------------------------------------- |
+| Modules     | Mail, Calendar, Drive, Browser (desktop) and Agents                                     |
+| Connections | Gmail, Outlook, IMAP, Google Calendar, Todoist, Otter Drive, OpenClaw, Hermes and varys |
+| Agents      | Claude Code, Codex, OpenClaw, Hermes, varys and other local agents through MCP          |
 
 ## Modules
 
-**Mail**: Gmail, Outlook and IMAP from a local cache, made for the keyboard.
+**Mail** brings Gmail, Outlook and IMAP together in a local cache, with keyboard shortcuts throughout.
 
 - Several mailboxes side by side, with Gmail labels, Outlook folders and categories, and custom
   mailboxes that combine several of them (a Combined inbox, or Work from three accounts)
@@ -40,21 +38,20 @@ all of it, with the same tools you use.
 - Send later, snooze, undo send, one-click unsubscribe, sign-in codes copied in a click
 - On-device translation (Apple Translation on the Mac, Chrome's built-in translator on the web;
   nothing leaves your device)
-- A browser beside your mail on the Mac, with Chrome Web Store extensions such as 1Password
-- Keyboard shortcuts for everything, editable in Settings
+- Turn an email into a Todoist task in a keystroke, with a link back to the conversation
+- Edit keyboard shortcuts in Settings
 
-**Calendar**: every Google and Outlook calendar in one week, beside your mail. Day, week and
-month views; draw, drag and resize events; Meet, Teams, Zoom and Webex with Join; Yes, No and
-Maybe in place; teammates' calendars over yours.
+**Calendar** shows Google and Outlook calendars together by day, week or month. Draw, drag
+and resize events, see teammates' calendars alongside yours, reply to invitations and join
+Meet, Teams, Zoom and Webex calls.
 
-**Drive**: [Otter Drive](https://otterware.app/drive/), versioned documents for people and
-agents, as a module beside Mail: every drive, previews, edits, versions and sharing, and
-attachments saved straight from an email. Also a drive of its own at
-[drive.otterware.app](https://drive.otterware.app) (`apps/otter-drive-server`, with the `otterdrive` CLI in
-`apps/otter-drive-cli`).
+**Drive** keeps versioned documents for you and your agents. Save an attachment straight from
+an email, preview or edit a document, revisit previous versions and share it. [Otter Drive](https://otterware.app/drive/)
+also runs at [drive.otterware.app](https://drive.otterware.app) and has an
+[`otterdrive` CLI](apps/otter-drive-cli).
 
-**Tasks**: turn an email into a Todoist task in a keystroke, with its link back, and work
-through today's list without leaving your mail.
+**Browser** opens links beside your mail or chat on desktop. Move a page into the full
+Browser module, pin tabs and use Chrome Web Store extensions such as 1Password.
 
 ## Agents
 
@@ -66,14 +63,13 @@ Bring your own. Otter is where you see them, answer them and hand them work.
 - Otter's tools for mail, calendar and themes, asking before anything it can't undo
 - Otter's tools for any other agent on your Mac (Cursor, a terminal's Claude Code, …) over MCP,
   with a read-only, safe or full-access token
-- **Scheduled** (coming to Agents): what your agents run on a schedule lands in Otter, each run
-  in its own chat. It already works with OpenClaw through Otter's channel
-  (`extensions/openclaw/gateway`).
+- **Scheduled** shows what your agents run on a schedule. Choose when a task runs and where
+  its results go, pause it or see which runs need attention.
 
 ## Desktop app and web app
 
-Both run the same app and the same backend (`packages/core`); what a browser can't do is
-switched off in the web app.
+The desktop and web apps share a renderer and backend. Features depend on the platform and
+mail provider. See [the full feature list](docs/features.md) for Linux and iPhone support.
 Mac releases support Apple Silicon Macs (arm64).
 
 | Feature                                                       | Mac app                                     | Web app in Chrome                              | Web app in other browsers                      |
@@ -99,9 +95,10 @@ Mac releases support Apple Silicon Macs (arm64).
 
 ## Install
 
-On the iPhone, [Otter Mail](apps/otter-mail-mobile/README.md) (the iPhone app keeps that name) supports background notifications after connecting
-each mailbox in Settings. Gmail and Outlook request separate limited permissions; IMAP asks
-to store its password securely. Message content is fetched directly on the phone for previews.
+On iPhone, [Otter Agents](apps/otter-agents-mobile/README.md) brings your chats and Scheduled
+with you. [Otter Mail](apps/otter-mail-mobile/README.md) supports background notifications after
+you connect each mailbox in Settings. Gmail and Outlook request separate limited permissions.
+IMAP asks to store its password securely. The phone fetches message content directly for previews.
 
 Download the latest DMG (Mac) or .deb (Debian, Ubuntu: `sudo apt install ./Otter-*.deb`)
 from [Releases](https://github.com/otterware-app/otter/releases).
@@ -113,12 +110,14 @@ Installed apps update themselves from the same page. Or open
 ```sh
 corepack enable
 pnpm install
-pnpm dev
+pnpm dev:fake
 ```
 
-See [docs/development.md](docs/development.md) for the full setup and
-[docs/release.md](docs/release.md) for how releases are cut. Contributions are welcome;
-start with [CONTRIBUTING.md](CONTRIBUTING.md).
+With Node 24, this starts a local web app with made-up mailboxes, agents and chats. Use
+`pnpm dev:desktop:fake` for the desktop app. See [development](docs/development.md) for the
+full setup, [architecture](docs/architecture.md) for where a change belongs and
+[releases](docs/release.md) for how builds ship. Contributions are welcome.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Acknowledgements
 

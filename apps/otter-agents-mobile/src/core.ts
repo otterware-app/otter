@@ -1,12 +1,9 @@
+import { mobileExtensions } from "./extensions";
 import { flushChats } from "@otter/client/agents/chat-store";
 import { agentApi } from "@otter/client/agents/api";
 import { useTalk } from "@otter/client/agents/talk";
 import { otterApi } from "@otter/client/otter-account";
 import { startHeartbeat, startUsage, type UsageEvents } from "@otter/client/usage";
-import hermes from "@otter/extension-hermes/core";
-import openclaw from "@otter/extension-openclaw/core";
-import otterDrive from "@otter/extension-otter-drive/core";
-import varys from "@otter/extension-varys/core";
 import { watchLongTasks } from "@otter/mobile/long-tasks";
 import { native } from "@otter/mobile/native";
 import { startMobileCore } from "@otter/mobile/start";
@@ -17,7 +14,7 @@ import {
 } from "@otter/mobile/updates";
 import { phoneUsage } from "@otter/mobile/usage";
 
-import { errorReportsAvailable, followErrorReports, startErrorReports } from "./error-reports.ts";
+import { startPhoneReports, followPhoneReports } from "@otter/mobile/error-reports";
 
 /** `pnpm dev:mobile:agents:fake`: core's made-up account, agents and chats, no network. */
 export const FAKE = process.env.EXPO_PUBLIC_OTTER_DATA === "fake";
@@ -28,7 +25,8 @@ const AGENTS = __DEV__ ? process.env.EXPO_PUBLIC_OTTER_AGENTS : undefined;
 /** The self-test and the long-task watch: in development builds and builds over the fake, never in a release. */
 export const DEV_TOOLS = __DEV__ || FAKE;
 
-startErrorReports();
+const reports = startPhoneReports("agents", { fake: FAKE });
+export const errorReportsAvailable = Boolean(reports);
 
 const usage = phoneUsage("agents", { fake: FAKE });
 /** Whether this build sends anonymous usage: the choice is offered only then. */
@@ -42,7 +40,7 @@ const existing = FAKE ? undefined : native.existingAgentSettings();
 export const coreStarted = startMobileCore({
   secretsService: "dev.otterware.agents",
   modules: [],
-  extensions: [hermes, openclaw, varys, otterDrive],
+  extensions: mobileExtensions,
   existingDeviceId: existing?.deviceId,
   existingAgentOutbox: existing?.deviceId ? (user) => native.existingAgentOutbox(user) : undefined,
   initialStorage: existing?.notifications === "off" ? { "otter:notifications": "off" } : undefined,
@@ -54,7 +52,7 @@ export const coreStarted = startMobileCore({
 });
 
 void coreStarted.then(() => {
-  followErrorReports();
+  if (reports) followPhoneReports(reports);
   startUsage();
   startHeartbeat(usageSnapshot);
 });

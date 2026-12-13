@@ -6,6 +6,7 @@ export type ExtensionManifest = {
   description: string;
   category: ExtensionCategory;
   kind?: ExtensionKind;
+  order?: number;
   dataUse: string;
   platforms?: readonly AppPlatform[];
   /** Off until the user turns it on (absent: on). */
@@ -32,6 +33,9 @@ export type WorkspaceManifest = {
 
 const RESERVED_WORKSPACES = new Set([
   "all",
+  "agents",
+  "mail",
+  "browser",
   "app",
   "calendar",
   "chats",
@@ -64,7 +68,9 @@ export function extensionManifest(pkg: { otter?: unknown }): ExtensionManifest {
   const text = (v: unknown) => typeof v === "string" && v.trim().length > 0;
   if (!m || !text(m.id) || !text(m.name) || !text(m.description) || !text(m.dataUse))
     throw new Error("An extension's package.json needs otter.id, name, description and dataUse.");
-  if (typeof m.category !== "string" || !(m.category in EXTENSION_CATEGORIES))
+  if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(String(m.id)))
+    throw new Error("Extension ids must be lowercase words separated by hyphens.");
+  if (typeof m.category !== "string" || !Object.hasOwn(EXTENSION_CATEGORIES, m.category))
     throw new Error(
       `${String(m.id)}: otter.category is mail, drive, accounting, integration, connection or agent.`,
     );
@@ -72,10 +78,17 @@ export function extensionManifest(pkg: { otter?: unknown }): ExtensionManifest {
   if (
     platforms !== undefined &&
     (!Array.isArray(platforms) ||
+      platforms.length === 0 ||
+      new Set(platforms).size !== platforms.length ||
       !platforms.every((p) => (APP_PLATFORMS as readonly unknown[]).includes(p)))
   )
     throw new Error(`${String(m.id)}: otter.platforms lists ${APP_PLATFORMS.join(", ")}.`);
-  const { kind, defaultEnabled, lab, entitlement } = m;
+  const { kind, order, defaultEnabled, lab, entitlement } = m;
+  if (
+    order !== undefined &&
+    (typeof order !== "number" || !Number.isSafeInteger(order) || order < 0)
+  )
+    throw new Error("otter.order must be a non-negative integer.");
   if (kind !== undefined && !(EXTENSION_KINDS as readonly unknown[]).includes(kind))
     throw new Error(`${String(m.id)}: otter.kind is ${EXTENSION_KINDS.join(", ")}.`);
   if (defaultEnabled !== undefined && typeof defaultEnabled !== "boolean")
@@ -90,6 +103,7 @@ export function extensionManifest(pkg: { otter?: unknown }): ExtensionManifest {
     name: m.name as string,
     description: m.description as string,
     category: m.category as ExtensionCategory,
+    ...(order !== undefined ? { order } : {}),
     ...(kind !== undefined ? { kind: kind as ExtensionKind } : {}),
     dataUse: m.dataUse as string,
     ...(platforms ? { platforms: platforms as AppPlatform[] } : {}),
@@ -102,9 +116,12 @@ export function extensionManifest(pkg: { otter?: unknown }): ExtensionManifest {
 
 function readContributes(id: string, value: unknown): ExtensionContributes | undefined {
   if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("otter.contributes must be an object.");
   const workspaces = (value as { workspaces?: unknown } | null)?.workspaces;
   if (workspaces === undefined) return {};
   if (!Array.isArray(workspaces)) throw new Error(`${id}: otter.contributes.workspaces is a list.`);
+  const used = new Set<string>();
   return {
     workspaces: workspaces.map((w: Partial<WorkspaceManifest> | null) => {
       if (
@@ -117,6 +134,8 @@ function readContributes(id: string, value: unknown): ExtensionContributes | und
         throw new Error(
           `${id}: each workspace has a lowercase id (not ${[...RESERVED_WORKSPACES].join(", ")}) and a title.`,
         );
+      if (used.has(w.id)) throw new Error("Duplicate workspace " + w.id);
+      used.add(w.id);
       return { id: w.id, title: w.title };
     }),
   };

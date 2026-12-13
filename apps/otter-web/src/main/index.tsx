@@ -1,3 +1,4 @@
+import { listen } from "@otter/client/bridge";
 import "../styles.css";
 
 if (!window.desktopBridge) {
@@ -27,7 +28,7 @@ document.documentElement.toggleAttribute(
   "data-window-glass",
   window.desktopBridge.features.windowGlass,
 );
-window.desktopBridge.on("window:fullScreen", (fullScreen: unknown) => {
+listen("window:fullScreen", (fullScreen: unknown) => {
   document.documentElement.toggleAttribute("data-full-screen", fullScreen === true);
 });
 

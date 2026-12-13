@@ -8,8 +8,8 @@
  * Development, and Otter Mail for iPhone's demo mailbox: the shells import this lazily, behind
  * their dev switch (the iPhone's demo, `@otter/mobile/demo`).
  */
-import type { Platform } from "../platform.ts";
-import { SESSION_SECRET } from "../services/otter-account.ts";
+import type { Platform } from "../runtime/platform.ts";
+import { SESSION_SECRET } from "../identity/otter-account.ts";
 import { installFakeDrive } from "./drive.ts";
 import { demoGoogleAuth, installFakeGmail } from "./gmail.ts";
 import { demoMicrosoftAuth, installFakeOutlook } from "./outlook.ts";

@@ -1,11 +1,16 @@
-import type { ApprovalRequest, ChatQuestion } from "@otter/client/agents/api";
 import {
   approvalFiles,
   approvalMore,
   approvalQuestion,
   approvalShowsCode,
 } from "@otter/client/agents/approvals";
-import { answerQuestion, respondApproval, stopRun } from "@otter/client/agents/chat-store";
+import {
+  answerQuestion,
+  respondApproval,
+  stopRun,
+  useChats,
+  type ChatsState,
+} from "@otter/client/agents/chat-store";
 import { useQuestionAnswers } from "@otter/client/agents/question";
 import { Glass } from "@otter/ui-native/components/glass";
 import { Icon } from "@otter/ui-native/components/icon";
@@ -100,22 +105,23 @@ function AskCard({
 export function ApprovalCard({
   chatId,
   agent,
-  approval,
+  pending,
   count,
 }: {
   chatId: string;
   agent: string;
-  approval: ApprovalRequest;
+  pending: ChatsState["approvals"][number];
   count: number;
 }) {
   const theme = useTheme();
+  const { approval } = pending;
   const files = approvalFiles(approval);
   const more = approvalMore(approval).flatMap(({ label, decision }) =>
     decision === "stop" ? [] : [{ label, decision }],
   );
   const respond = (decision: Parameters<typeof respondApproval>[1]) => {
     haptics.tap();
-    void respondApproval(approval.id, decision);
+    void respondApproval(pending, decision);
   };
   const box = {
     padding: 10,
@@ -170,7 +176,12 @@ export function ApprovalCard({
           <Pill key={m.decision} label={m.label} onPress={() => respond(m.decision)} />
         ))}
         <Pill label="Deny" tone="danger" onPress={() => respond("deny")} />
-        <Pill label="Stop the agent" onPress={() => stopRun(chatId)} />
+        <Pill
+          label="Stop the agent"
+          onPress={() => {
+            if (useChats.getState().runs[chatId]?.requestId === pending.requestId) stopRun(chatId);
+          }}
+        />
       </View>
     </AskCard>
   );
@@ -179,16 +190,17 @@ export function ApprovalCard({
 /** One or several questions, their choices and words of your own (AskCards.swift's `QuestionCard`). */
 export function QuestionCard({
   agent,
-  question,
+  pending,
   count,
 }: {
   agent: string;
-  question: ChatQuestion;
+  pending: ChatsState["questions"][number];
   count: number;
 }) {
   const theme = useTheme();
+  const { question } = pending;
   const answer = (answers: Record<string, string[]> | null) =>
-    void answerQuestion(question.id, answers);
+    void answerQuestion(pending, answers);
   const form = useQuestionAnswers(question, answer);
   return (
     <AskCard caption={`${agent} asks`} count={count}>

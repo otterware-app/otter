@@ -1,0 +1,404 @@
+import { mailboxPrincipal, type ImapSettings } from "@otter/contracts/mail";
+import { reconfigureMailbox } from "../mail/accounts/account-store.ts";
+import { bindAccountEvents } from "../runtime/account-copy.ts";
+import { gate as makeGate } from "./gate.ts";
+import { DatabaseSync } from "node:sqlite";
+import * as Effect from "effect/Effect";
+import { afterEach, expect, it, vi } from "vite-plus/test";
+
+import { startCore, type Core } from "../runtime/core.ts";
+import { attempt } from "../runtime/effects.ts";
+import { background } from "../runtime/background.ts";
+import { platform, type Platform, type SqlDatabase } from "../runtime/platform.ts";
+import { withinBudget, writesUnderway } from "../runtime/writes.ts";
+import { getOtterUser, SESSION_SECRET } from "../identity/otter-account.ts";
+import { accountDb } from "../identity/account-sync.ts";
+import { getSettings, updateSettings } from "../preferences/settings-store.ts";
+
+const cleanup: Array<() => void | Promise<void>> = [];
+afterEach(async () => {
+  for (const release of cleanup.splice(0).toReversed()) await release();
+  vi.useRealTimers();
+});
+
+function fixture() {
+  const database = new DatabaseSync(":memory:");
+  cleanup.push(() => database.close());
+  const resume = new Set<() => void>();
+  const broadcast = vi.fn();
+  const host = {
+    database: () => database as unknown as SqlDatabase,
+    kind: "desktop",
+    google: { load: async () => {} },
+    relaySession: "bearer",
+    files: { read: async () => null, write: async () => {}, list: async () => [] },
+    secrets: { get: async () => null },
+    log: vi.fn(),
+    broadcast,
+    onResume(listener: () => void) {
+      resume.add(listener);
+      return () => resume.delete(listener);
+    },
+  } as unknown as Platform;
+  return { host, database, resume, broadcast };
+}
+
+async function own(starting: Promise<Core>) {
+  const core = await starting;
+  cleanup.push(core.shutdown);
+  return core;
+}
+
+it("releases a failed startup and prevents a second owner taking the first one's platform", async () => {
+  const first = fixture();
+  const second = fixture();
+  first.host.google.load = async () => {
+    throw new Error("Cannot open the keychain");
+  };
+  await expect(startCore(first.host)).rejects.toThrow("Cannot open the keychain");
+  expect(() => platform()).toThrow("not running");
+  const live = await own(startCore(second.host, [], { modules: [] }));
+  await expect(startCore(first.host)).rejects.toThrow("already running");
+  expect(platform()).toBe(second.host);
+  expect(live.channels()).toContain("otter:getState");
+  expect(live.channels()).not.toContain("gmail:listAccounts");
+});
+
+it("restores the account before mail adapters load local mailboxes", async () => {
+  const { host } = fixture();
+  const restored = { id: "local", email: "demo@example.test", name: "Demo" };
+  host.secrets.get = async (key) =>
+    key === SESSION_SECRET ? JSON.stringify({ token: "fixture", user: restored }) : null;
+  let owner: string | undefined;
+  host.google.load = async () => {
+    owner = getOtterUser()?.id;
+  };
+  await own(startCore(host));
+  expect(owner).toBe(restored.id);
+});
+
+it("owns its extensions, operation table, timers, subscriptions and database for exactly one lifetime", async () => {
+  vi.useFakeTimers();
+  const first = fixture();
+  const second = fixture();
+  const disposed = vi.fn();
+  const live = await own(
+    startCore(first.host, [
+      {
+        manifest: {
+          id: "example",
+          name: "Example",
+          category: "mail",
+          description: "",
+          dataUse: "",
+        },
+        operations: { "example:origin": (_params, origin) => Effect.succeed(origin) },
+        activate: () =>
+          Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              disposed();
+            }),
+          ),
+      },
+    ]),
+  );
+  expect(await live.invoke("example:origin", null, 37)).toBe(37);
+  expect(accountDb()).toBe(first.database);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(first.resume.size).toBe(1);
+  await updateSettings({ syncIntervalSeconds: 10 });
+  expect(first.broadcast).toHaveBeenCalledWith("settings:changed", expect.anything());
+  await live.shutdown();
+  await live.shutdown();
+  expect(disposed).toHaveBeenCalledOnce();
+  expect(first.resume.size).toBe(0);
+  expect(live.channels()).toEqual([]);
+  expect(vi.getTimerCount()).toBe(0);
+  const reopened = await own(startCore(second.host, [], { modules: [] }));
+  expect(accountDb()).toBe(second.database);
+  await expect(live.invoke("settings:get")).rejects.toThrow("stopped");
+  expect(reopened.channels()).not.toContain("example:origin");
+  await updateSettings({ syncIntervalSeconds: 20 });
+  expect(second.broadcast.mock.calls.filter(([name]) => name === "settings:changed")).toHaveLength(
+    1,
+  );
+});
+
+it("drains accepted writes before releasing the platform", async () => {
+  const { host } = fixture();
+  const live = await own(startCore(host, [], { modules: [] }));
+  let done!: () => void;
+  const response = new Promise<void>((resolve) => {
+    done = resolve;
+  });
+  const waiting = Effect.runPromise(
+    withinBudget(
+      attempt(() => response),
+      vi.fn(),
+    ),
+  );
+  const closing = live.shutdown();
+  await Promise.resolve();
+  expect(writesUnderway()).toBe(true);
+  expect(platform()).toBe(host);
+  done();
+  await Promise.all([closing, waiting]);
+  expect(writesUnderway()).toBe(false);
+  expect(() => platform()).toThrow("not running");
+});
+
+it("stops work launched by a completed request before releasing the host", async () => {
+  const { host } = fixture();
+  const started = makeGate();
+  const stopped = vi.fn();
+  const live = await own(
+    startCore(host, [], {
+      modules: [],
+      operations: {
+        "test:refresh": () =>
+          background(
+            "Refresh",
+            Effect.gen(function* () {
+              started.resolve();
+              yield* Effect.never;
+            }).pipe(Effect.ensuring(Effect.sync(() => stopped(platform())))),
+          ),
+      },
+    }),
+  );
+  await live.invoke("test:refresh");
+  await started.promise;
+  expect(stopped).not.toHaveBeenCalled();
+  await live.shutdown();
+  expect(stopped).toHaveBeenCalledWith(host);
+  expect(stopped).toHaveBeenCalledTimes(1);
+});
+
+it("reloads local state when the same host object opens a new backend", async () => {
+  const { host } = fixture();
+  const live = await own(startCore(host, [], { modules: [] }));
+  const original = await getSettings();
+  const value = !original.usageAnalytics;
+  await updateSettings({ usageAnalytics: value });
+  expect((await getSettings()).usageAnalytics).toBe(value);
+  await live.shutdown();
+  // The test host discards writes. A fresh read must see the defaults.
+  await own(startCore(host, [], { modules: [] }));
+  expect(await getSettings()).toEqual(original);
+});
+
+it("drains a preference commit in its original host before closing", async () => {
+  const first = fixture();
+  const second = fixture();
+  const writing = makeGate();
+  const finish = makeGate();
+  first.host.files.write = async (name) => {
+    if (name === "ui-preferences.json") {
+      writing.resolve();
+      await finish.promise;
+    }
+  };
+  const live = await own(startCore(first.host, [], { modules: [] }));
+  const saving = live.call("preferences:setUi", { key: "otter:contrast", value: "more" });
+  await writing.promise;
+  const closing = live.shutdown();
+  const release = vi.fn();
+  void closing.then(release);
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const finishedEarly = release.mock.calls.length;
+  finish.resolve();
+  await Promise.all([saving, closing]);
+  expect(finishedEarly).toBe(0);
+  expect(first.broadcast).toHaveBeenCalledWith("preferences:uiChanged", {
+    "otter:contrast": "more",
+  });
+  const next = await own(startCore(second.host, [], { modules: [] }));
+  expect(await next.invoke("preferences:getUi")).toEqual({});
+  expect(second.broadcast).not.toHaveBeenCalledWith("preferences:uiChanged", expect.anything());
+});
+
+it("validates the entire writable settings patch before applying it", async () => {
+  const { host } = fixture();
+  const live = await own(startCore(host, [], { modules: [] }));
+  const before = await live.invoke("settings:get");
+  for (const invalid of [
+    { usageAnalytics: null },
+    { autoTranslate: true },
+    { readLanguages: ["fr"] },
+    { notificationsMode: "never" },
+    { calendarMenuBarHours: 25 },
+    { syncIntervalSeconds: -1 },
+    { launchAtLogin: false, calendarReminders: 0 },
+  ]) {
+    await expect(live.invoke("settings:set", invalid)).rejects.toThrow("Invalid");
+  }
+  expect(await live.invoke("settings:get")).toEqual(before);
+  expect(
+    await live.invoke("settings:set", {
+      syncIntervalSeconds: 1000000,
+      usageAnalytics: false,
+      calendarMenuBar: undefined,
+    }),
+  ).toMatchObject({ syncIntervalSeconds: 86400, usageAnalytics: false, calendarMenuBar: true });
+});
+
+it("never rolls back a late calendar edit into a new backend", async () => {
+  const { changeEvent } = await import("../calendar/edits.ts");
+  const { getEvent, putEvent } = await import("../calendar/calendar-store.ts");
+  const first = fixture();
+  const second = fixture();
+  const live = await own(startCore(first.host));
+  const original = {
+    id: "shared-id",
+    title: "First calendar",
+    start: "2026-03-02T09:00:00Z",
+    end: "2026-03-02T10:00:00Z",
+    allDay: false,
+    status: "confirmed" as const,
+    organizer: null,
+    location: null,
+    description: null,
+    attendees: [],
+    response: null,
+    meetingLink: null,
+    htmlLink: null,
+    recurring: false,
+    seriesId: null,
+    reminders: null,
+  };
+  const account = "demo@otter.example";
+  putEvent(account, "primary", original);
+  const finish = makeGate();
+  const changing = Effect.runPromise(
+    changeEvent(
+      { accountId: account, calendarId: "primary", eventId: original.id },
+      () => null,
+      async () => {
+        await finish.promise;
+        throw new Error("Update refused");
+      },
+    ),
+  );
+  expect(getEvent(account, "primary", original.id)).toBeNull();
+  await live.shutdown();
+  await own(startCore(second.host));
+  const replacement = { ...original, title: "New calendar" };
+  putEvent(account, "primary", replacement);
+  second.broadcast.mockClear();
+  finish.resolve();
+  await expect(changing).rejects.toThrow("Update refused");
+  expect(getEvent(account, "primary", original.id)).toEqual(replacement);
+  expect(second.broadcast).not.toHaveBeenCalledWith("calendar:changed", expect.anything());
+});
+
+it("cancels the host's outstanding sign-ins exactly once on shutdown", async () => {
+  const { host } = fixture();
+  const google = vi.fn();
+  const microsoft = vi.fn();
+  host.google.cancelSignIn = google;
+  host.microsoft = { cancelSignIn: microsoft } as unknown as Platform["microsoft"];
+  const live = await own(startCore(host, [], { modules: [] }));
+  await Promise.all([live.shutdown(), live.shutdown()]);
+  expect(google).toHaveBeenCalledOnce();
+  expect(microsoft).toHaveBeenCalledOnce();
+});
+
+it("checks the originating account copy and IMAP mailbox before accepting composer writes", async () => {
+  const { host } = fixture();
+  const imap: ImapSettings = {
+    username: "Robin",
+    imap: { host: "imap.example.test", port: 993, security: "tls" },
+    smtp: { host: "smtp.example.test", port: 465, security: "tls" },
+  };
+  const id = "shared@example.test";
+  const mailbox = { id, email: id, name: "Shared", provider: "imap", imap };
+  host.files.read = async (path) =>
+    path === "accounts.json" ? new TextEncoder().encode(JSON.stringify([mailbox])) : null;
+  const live = await own(startCore(host, [], { modules: ["mail"] }));
+  bindAccountEvents("current");
+  const payload = {
+    accountId: id,
+    sessionKey: "composer",
+    owner: "current",
+    to: "demo@example.test",
+    subject: "Review",
+    body: "Test",
+    scheduledAt: Date.now() + 60_000,
+  };
+  const principal = mailboxPrincipal({ id, imap: { ...imap, username: "previous" } });
+  for (const op of ["saveDraft", "deleteDraft", "sendMessage", "scheduleMessage"]) {
+    for (const owner of [null, "previous"]) {
+      await expect(live.invoke("gmail:" + op, { ...payload, owner })).rejects.toThrow(
+        "The Otter account changed",
+      );
+    }
+    await expect(live.invoke("gmail:" + op, { ...payload, principal })).rejects.toThrow(
+      "The mailbox changed",
+    );
+    await reconfigureMailbox(id, async () => {
+      await expect(
+        live.invoke("gmail:" + op, { ...payload, principal: mailboxPrincipal(mailbox) }),
+      ).rejects.toThrow("being reconfigured");
+    });
+  }
+});
+
+it("keeps the reporting ID scoped to one installation after a backend restart", async () => {
+  for (const reportId of ["profile-one", "profile-two"]) {
+    const { host } = fixture();
+    host.files.read = async (name) =>
+      name === "error-reports.json" ? new TextEncoder().encode(JSON.stringify({ reportId })) : null;
+    const live = await own(startCore(host, [], { modules: [] }));
+    expect(await live.invoke("errorReports:config")).toMatchObject({
+      reportId,
+      user: { id: reportId },
+    });
+    await live.shutdown();
+  }
+});
+
+it("retries a failed reporting ID write and shares one successful result", async () => {
+  const { host } = fixture();
+  const writes: string[] = [];
+  host.files.write = async (name, value) => {
+    if (name !== "error-reports.json") return;
+    writes.push(String(value));
+    if (writes.length === 1) throw new Error("storage full");
+  };
+  const live = await own(startCore(host, [], { modules: [] }));
+  await expect(live.invoke("errorReports:config")).rejects.toThrow("storage full");
+  const [a, b] = await Promise.all([
+    live.invoke("errorReports:config"),
+    live.invoke("errorReports:config"),
+  ]);
+  expect(writes).toHaveLength(2);
+  expect(a).toMatchObject(JSON.parse(writes[1]!));
+  expect(b).toEqual(a);
+});
+
+it("never creates a reporting ID on a replacement host after a delayed lookup", async () => {
+  const first = fixture();
+  const second = fixture();
+  const started = makeGate();
+  const release = makeGate();
+  first.host.files.read = async (name) => {
+    if (name === "error-reports.json") {
+      started.resolve();
+      await release.promise;
+    }
+    return null;
+  };
+  const writes: string[] = [];
+  second.host.files.write = async (name) => {
+    writes.push(name);
+  };
+  const live = await own(startCore(first.host, [], { modules: [] }));
+  const request = live.invoke("errorReports:config").catch(() => undefined);
+  await started.promise;
+  await live.shutdown();
+  await own(startCore(second.host, [], { modules: [] }));
+  release.resolve();
+  await request;
+  await new Promise<void>((complete) => setImmediate(complete));
+  expect(writes).not.toContain("error-reports.json");
+});

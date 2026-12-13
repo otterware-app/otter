@@ -57,6 +57,12 @@ export function useFolders() {
     loaded: Boolean(userId) && !query.isPending,
   };
 }
+
+/** Where a folder opens: `/home?folder=…`, for anyone with access. */
+export function folderLink(folder: Pick<Folder, "id">) {
+  return `${location.origin}/home?folder=${encodeURIComponent(folder.id)}`;
+}
+
 /** Google Drive's names: your personal drive is always "My Drive". */
 export function folderLabel(folder: Pick<Folder, "kind" | "name">): string {
   return folder.kind === "personal" ? "My Drive" : folder.name;

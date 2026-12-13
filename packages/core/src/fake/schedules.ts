@@ -12,11 +12,7 @@ import type {
   TaskRun,
 } from "@otter/contracts/scheduled";
 
-import type {
-  AgentSettings,
-  ChatSessionMessage,
-  ScheduleSupport,
-} from "../services/agent/types.ts";
+import type { AgentSettings, ChatSessionMessage, ScheduleSupport } from "../agents/types.ts";
 import { DEMO_AGENTS, PLANNING_PACK_SESSION } from "./chats.ts";
 
 type Task = Omit<ScheduledTask, "provider">;
@@ -278,12 +274,9 @@ export function scriptedSchedules(agent: string): ScheduleSupport<AgentSettings>
   };
   return {
     async list(): Promise<Omit<AgentScheduledTasks, "provider">> {
-      if (agent === DEMO_AGENTS.rata)
-        throw new Error("rata didn't answer: the request timed out after 30 seconds.");
+      if (agent === DEMO_AGENTS.rata) throw new Error("The request timed out after 30 seconds.");
       return {
-        ...(agent === DEMO_AGENTS.varys
-          ? { readOnly: "varys shares its jobs with Otter but doesn't let it change them." }
-          : {}),
+        ...(agent === DEMO_AGENTS.varys ? { readOnly: "These tasks are read-only in Otter." } : {}),
         tasks: tasks.map((task) => ({ ...task, provider: agent })),
         channels: [{ id: "slack", label: "Slack", accounts: ["acme"] }],
         can: { create: true, deliverToOtter: true, webhooks: true, history: true, timeZones: true },

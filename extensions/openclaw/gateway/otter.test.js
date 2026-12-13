@@ -4,6 +4,7 @@ import {
   chatOf,
   chatTarget,
   deliver,
+  deliveryOf,
   finishedOf,
   isNewChat,
   isOwnerConfigured,
@@ -37,10 +38,17 @@ describe("the Otter channel plugin", () => {
       sessionKey: chat,
       at: 4,
     });
-    // The gateway routes a delivery to "chat:new" to a new chat's session, and sends it with that key.
     const fresh = newChatKey("rowan", "n-1");
     expect(fresh).toBe("agent:rowan:otter-mail:n-1");
-    expect(pointerOf({ sessionKey: fresh, to: "chat:new", at: 6 })).toEqual({
+    expect(
+      deliveryOf(
+        {
+          target: { sessionKey: fresh },
+          message: { role: "assistant", model: "automation-result" },
+        },
+        6,
+      ),
+    ).toEqual({
       kind: "message",
       agentId: "rowan",
       sessionKey: fresh,
@@ -209,9 +217,39 @@ describe("the Otter channel plugin", () => {
       expect(await titled(pointer, broken)).toEqual(pointer);
   });
 
+  it("waits for the receiving chat before notifying about a delivery", async () => {
+    const cfg = { channels: { otter: { relayUrl: "https://relay.test", token: "otter_ch_x" } } };
+    const fetch = vi.fn(async () => new Response(null, { status: 202 }));
+    const target = { sessionKey: "agent:rowan:otter-mail:destination" };
+    for (const to of ["chat:new", "otter:owner", chatTarget(target.sessionKey)]) {
+      await deliver({ cfg, to, sessionKey: "agent:rowan:cron:producer" }, undefined, { fetch });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    const message = { role: "assistant", model: "delivery-mirror", content: "private" };
+    expect(deliveryOf({ target, message }, 7)).toEqual({
+      kind: "message",
+      agentId: "rowan",
+      sessionKey: target.sessionKey,
+      at: 7,
+    });
+    expect(deliveryOf({ target, message: { ...message, role: "user" } })).toBeUndefined();
+    expect(deliveryOf({ target, message: { ...message, model: "regular" } })).toBeUndefined();
+    expect(deliveryOf({ sessionKey: "agent:rowan:other", message })).toBeUndefined();
+    await deliver(
+      { cfg, to: "chat:new", sessionKey: target.sessionKey },
+      { channelData: { askUser: { questionId: "q" } } },
+      { fetch },
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({
+      kind: "question",
+      questionId: "q",
+    });
+  });
+
   it("delivers even when the relay can't be told", async () => {
     const cfg = { channels: { otter: { relayUrl: "https://relay.test", token: "otter_ch_x" } } };
-    const ctx = { cfg, sessionKey: "agent:main:otter-mail:c-1", to: "chat:new" };
+    const ctx = { cfg, sessionKey: "agent:main:otter-mail:c-1", to: "chat:agent:main:main" };
     const warn = vi.fn();
     const fetch = vi.fn(async () => new Response(null, { status: 401 }));
     expect(await deliver(ctx, undefined, { warn, fetch })).toMatchObject({ channel: "otter" });

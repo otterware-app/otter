@@ -1,5 +1,7 @@
-import type { AgentAccess, AgentTokens, ConnectedAgent } from "@otter/contracts/agent-tokens";
-import { getAttachmentBytes, handle, syncAllAccounts } from "@otter/core";
+import type { AgentAccess } from "@otter/contracts/agent-tokens";
+import type { DesktopBackendCalls } from "@otter/contracts/operations";
+import { getAttachmentBytes, type Operations, syncAllAccounts } from "@otter/core";
+import { attempt } from "@otter/shared/effects";
 
 import {
   addAgent,
@@ -9,37 +11,47 @@ import {
 } from "../services/agent/connected-agents.ts";
 import { serverUrl } from "../services/agent/mcp-server.ts";
 
-export function registerBackendHandlers(): void {
-  handle("desktop:syncAll", async () => {
-    await syncAllAccounts({ force: true });
-    return { ok: true };
-  });
+export const backendOperations = {
+  "desktop:syncAll": () =>
+    attempt(async () => {
+      await syncAllAccounts({ force: true });
+      return { ok: true as const };
+    }),
 
-  handle("desktop:attachmentBytes", async (params: unknown) => {
-    const { accountId, messageId, attachmentId } = params as Record<string, string>;
-    return getAttachmentBytes(accountId, messageId, attachmentId);
-  });
+  "desktop:attachmentBytes": (params) =>
+    attempt(() => {
+      const { accountId, messageId, attachmentId } = params ?? {};
+      if (
+        typeof accountId !== "string" ||
+        typeof messageId !== "string" ||
+        typeof attachmentId !== "string"
+      )
+        throw new Error("Missing attachment details.");
+      return getAttachmentBytes(accountId, messageId, attachmentId);
+    }),
 
-  handle("mcp:listAgents", async (): Promise<AgentTokens<ConnectedAgent>> => ({
-    url: await serverUrl(),
-    tokens: await listAgents(),
-  }));
+  "mcp:listAgents": () =>
+    attempt(async () => ({
+      url: await serverUrl(),
+      tokens: await listAgents(),
+    })),
 
-  handle("mcp:addAgent", async (params: unknown) => {
-    const p = params as Record<string, unknown> | undefined;
-    const name = typeof p?.name === "string" ? p.name.trim() : "";
-    if (!name) throw new Error("Name the agent.");
-    return addAgent(name.slice(0, 80), access(p?.access));
-  });
+  "mcp:addAgent": (params) =>
+    attempt(() => {
+      const name = typeof params?.name === "string" ? params.name.trim() : "";
+      if (!name) throw new Error("Name the agent.");
+      return addAgent(name.slice(0, 80), access(params.access));
+    }),
 
-  handle("mcp:setAgentAccess", async (params: unknown) => {
-    const p = params as Record<string, unknown> | undefined;
-    await setAgentAccess(String(p?.id), access(p?.access));
-  });
+  "mcp:setAgentAccess": (params) =>
+    attempt(() => setAgentAccess(agentId(params?.id), access(params?.access))),
 
-  handle("mcp:removeAgent", async (params: unknown) => {
-    await removeAgent(String((params as Record<string, unknown> | undefined)?.id));
-  });
+  "mcp:removeAgent": (params) => attempt(() => removeAgent(agentId(params?.id))),
+} satisfies Operations<DesktopBackendCalls>;
+
+function agentId(value: unknown): string {
+  if (typeof value !== "string" || !value) throw new Error("Missing agent id.");
+  return value;
 }
 
 function access(value: unknown): AgentAccess {

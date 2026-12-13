@@ -1,7 +1,7 @@
 import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { agentPayload, newer, payload, send, sendAgent } from "./apns.ts";
-import type { Env } from "./worker.ts";
+import type { Env } from "./env.ts";
 import type { PushDevice } from "./push.ts";
 
 let env: Env;

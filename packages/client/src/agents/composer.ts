@@ -16,6 +16,7 @@ import { RUNTIME_MODES, TOOL_RUNTIME_MODES } from "./model-picker.ts";
 import {
   clampTitle,
   isCompacting,
+  useChats,
   type ChatsState,
   type Outgoing,
   type Run,
@@ -23,10 +24,11 @@ import {
 
 /** The skills an agent offers for `/`. */
 export function useSkills(agentId: AgentId, enabled: boolean) {
+  const owner = useChats((s) => s.owner);
   return useQuery<Skill[]>({
-    queryKey: ["agent-skills", agentId],
+    queryKey: ["agent-skills", owner?.id, agentId],
     queryFn: () => agentApi.skills(agentId),
-    enabled,
+    enabled: enabled && !!owner,
     staleTime: 5 * 60_000,
   });
 }

@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
 /**
  * A varys turn as Otter's chat shows it. varys streams a thread's turns as events (the SDK's
  * `threads.turn` for the turn a message of yours started, `threads.follow` for every run in a
@@ -6,14 +8,7 @@
  * questions, and how the turn ended.
  */
 
-import type {
-  Approval,
-  Following,
-  Question,
-  TranscriptItem,
-  TurnEvent,
-  Varys,
-} from "@generalpursuit/varys";
+import type { Approval, Question, TranscriptItem, TurnEvent, Varys } from "@generalpursuit/varys";
 import {
   TextStream,
   TOOL_OUTPUT_CHARS,
@@ -210,46 +205,51 @@ export function endTurn(turn: Turn, end: End): void {
   turn.emit(end);
 }
 
-const until = (turn: Turn, done: (end: End) => void) => (event: TurnEvent) => {
-  const end = onTurnEvent(turn, event);
-  if (end) done(end);
-};
-
-/** Stops following once it's done; a follow that stopped early ends the turn. */
-function closing(turn: Turn, followed: Following<unknown>, done: (end: End) => void) {
-  void followed.ended.then((result) => {
-    if (result.isOk()) return;
-    const { code } = result.error;
-    logger.info("agent", "varys turn not followed", { requestId: turn.requestId, code });
-    const message = code === "closed" ? DETACHED : failed(result.error);
-    done({ requestId: turn.requestId, type: "error", message });
-  });
-  return () => followed.close();
-}
-
-/**
- * Follows the turn a message of yours started, to its end: a run that stops to ask you waits for
- * your answer and goes on in the same turn. Ended here (the app quits), it ends `detached`, and
- * the chat picks it up again with `resume`.
- */
-export async function followTurn(turn: Turn): Promise<void> {
+// A resumed background run has no message receipt. Both subscriptions end on the same events.
+const follow = Effect.fn("Varys.follow")(function* (turn: Turn, source: "message" | "agent") {
   const { requestId, threadId, varys } = turn;
   const { following } = turn.turns;
-  const end = await new Promise<End>((resolve) => {
-    let over = false;
-    let close: (() => void) | undefined;
-    const done = (end: End) => {
-      if (over) return;
-      over = true;
-      close?.();
-      resolve(end);
-    };
-    following.set(requestId, { turn, end: done });
-    close = closing(turn, varys.threads.turn(threadId, requestId, until(turn, done)), done);
-    if (over) close();
-  });
-  following.delete(requestId);
-  endTurn(turn, end);
+  const result = yield* Deferred.make<End>();
+  const done = (end: End) => {
+    Deferred.doneUnsafe(result, Effect.succeed(end));
+  };
+  const receive = (event: TurnEvent) => {
+    if (Deferred.isDoneUnsafe(result)) return;
+    const end = onTurnEvent(turn, event);
+    if (end) done(end);
+  };
+  return yield* Effect.acquireUseRelease(
+    Effect.sync(() =>
+      source === "message"
+        ? varys.threads.turn(threadId, requestId, receive)
+        : varys.threads.follow(threadId, receive),
+    ),
+    (subscription) =>
+      Effect.gen(function* () {
+        following.set(requestId, { turn, end: done });
+        const closed = Effect.gen(function* () {
+          const stopped = yield* Effect.promise(async () => await subscription.ended);
+          if (stopped.isOk()) return { requestId, type: "error", message: DETACHED } as const;
+          const { code } = stopped.error;
+          logger.info("agent", "varys turn not followed", { requestId, code });
+          const message = code === "closed" ? DETACHED : failed(stopped.error);
+          return { requestId, type: "error", message } as const;
+        });
+        return yield* Effect.raceFirst(Deferred.await(result), closed);
+      }),
+    (subscription) =>
+      Effect.sync(() => {
+        if (following.get(requestId)?.turn === turn) following.delete(requestId);
+        subscription.close();
+      }),
+  );
+});
+
+export async function followTurn(
+  turn: Turn,
+  source: "message" | "agent" = "message",
+): Promise<void> {
+  endTurn(turn, await Effect.runPromise(follow(turn, source)));
 }
 
 /** A thread's items as a chat's messages: your messages, its replies with their tool steps. */

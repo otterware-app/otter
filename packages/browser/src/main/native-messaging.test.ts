@@ -118,6 +118,23 @@ describe("native host discovery", () => {
 });
 
 describe("native host transport", () => {
+  it("never starts a native host if its owner goes away during discovery", async () => {
+    const { directory } = await fixture();
+    const owner = new AbortController();
+    const opening = connectNativeHost(
+      [directory],
+      HOST,
+      ID,
+      () => {},
+      () => {},
+      owner.signal,
+    ).then((port) => {
+      ports.push(port);
+    });
+    owner.abort(new Error("extension unloaded"));
+    await expect(opening).rejects.toThrow("extension unloaded");
+  });
+
   it("round-trips JSON through a real subprocess with the extension origin and host's cwd", async () => {
     const { directory } = await fixture();
     let received!: (value: unknown) => void;

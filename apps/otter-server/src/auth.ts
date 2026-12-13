@@ -8,7 +8,7 @@ import { eq } from "drizzle-orm";
 import { GOOGLE_JWKS_URL, remoteKeys, verifyGoogleJwt } from "@otter/shared/google-jwt";
 import * as schema from "./schema.ts";
 import type { Db } from "./store.ts";
-import type { Env } from "./worker.ts";
+import type { Env } from "./env.ts";
 import * as push from "./push.ts";
 
 const DAY_S = 24 * 60 * 60;

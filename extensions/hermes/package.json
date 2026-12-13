@@ -19,6 +19,7 @@
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
     "@otter/ui": "workspace:*",
+    "effect": "catalog:",
     "react": "catalog:"
   },
   "devDependencies": {
@@ -42,6 +43,7 @@
   },
   "otter": {
     "id": "hermes",
+    "order": 70,
     "name": "Hermes",
     "description": "Chats with your Hermes Agent server.",
     "category": "agent",

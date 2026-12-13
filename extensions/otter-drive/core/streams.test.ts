@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform } from "@otter/core/extension-kit";
+import { setPlatform } from "@otter/core/testing";
 
 import * as drive from "./drive.ts";
 

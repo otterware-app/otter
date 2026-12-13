@@ -28,8 +28,8 @@ export const ChatFooter = memo(function ChatFooter({
   const questions = useChats((s) => s.questions);
   const asks = runRequests(run, { approvals, questions });
   const agent = useChatAgent(chatId).label;
-  const approval = asks.approvals[0]?.approval;
-  const question = asks.questions[0]?.question;
+  const approval = asks.approvals[0];
+  const question = asks.questions[0];
   const asking = Boolean(approval || question);
   const { setOpen } = use(ComposerPanelContext);
   const insets = useSafeAreaInsets();
@@ -47,17 +47,17 @@ export const ChatFooter = memo(function ChatFooter({
       <WorkingControl chatId={chatId} />
       {approval ? (
         <ApprovalCard
-          key={approval.id}
+          key={JSON.stringify([approval.requestId, approval.approval.id])}
           chatId={chatId}
           agent={agent}
-          approval={approval}
+          pending={approval}
           count={asks.approvals.length}
         />
       ) : question ? (
         <QuestionCard
-          key={question.id}
+          key={JSON.stringify([question.requestId, question.question.id])}
           agent={agent}
-          question={question}
+          pending={question}
           count={asks.questions.length}
         />
       ) : (

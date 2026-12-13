@@ -28,10 +28,11 @@ import { accountingApi, type Account, type Feed, type Workspace } from "../share
 import { HOME, entryFilter, owedText } from "../shared/filters";
 import { errorText, useCategories, useFeeds, useRefresh, useTabs } from "../shared/hooks";
 import { formatMoney } from "../shared/money";
-import { openDialog } from "./actions";
-import { EntryPanel } from "./entry";
+import { openDialog } from "./dialog-state";
+import { EntryPanel } from "./entry/entry-panel";
 import { ForecastView } from "./forecast";
-import { Ledger, centered } from "./ledger-view";
+import { Ledger, centered } from "./ledger/ledger";
+import { useAccountingAction } from "./actions";
 import { useFilters, usePlace } from "./place";
 
 export { HOME };
@@ -67,7 +68,7 @@ export function AccountingMain({
   const { workspace, overview, account, forecast, signedOut, loading, error } = usePlace(location);
   const categories = useCategories(workspace?.id).data ?? [];
   const feeds = useFeeds(workspace?.id).data ?? [];
-  const f = useFilters();
+  const f = useFilters(workspace?.id);
   const tabs = useTabs(workspace?.id).data ?? [];
   const tab = account || forecast ? undefined : tabs.find((t) => t.id === f.tab);
 
@@ -193,7 +194,7 @@ export function AccountingMain({
         )}
         {item ? (
           <EntryPanel
-            key={item}
+            key={`${workspace.id}:${item}`}
             workspace={workspace}
             id={item}
             accounts={overview.accounts}
@@ -275,27 +276,24 @@ function PlaceMenu({
   feed: Feed | undefined;
   go: WorkspaceProps["go"];
 }) {
-  const f = useFilters();
+  const f = useFilters(workspace.id);
   const refresh = useRefresh();
   const writable = workspace.role !== "viewer";
+  const perform = useAccountingAction();
   const bank = (run: () => Promise<unknown>, done: string) =>
-    run().then(
-      () => {
-        toast.success(done);
-        return refresh(workspace.id);
-      },
-      (error) => toast.error(errorText(error)),
-    );
+    perform(run, () => {
+      toast.success(done);
+      return refresh(workspace.id);
+    });
   const save = (format: "csv" | "json") =>
-    void accountingApi
-      .exportFile(workspace.id, {
-        ...(format === "csv" ? entryFilter(account?.id ?? null, f) : {}),
-        format,
-      })
-      .then(
-        (saved) => saved && toast.success("Exported"),
-        (error) => toast.error(errorText(error)),
-      );
+    void perform(
+      () =>
+        accountingApi.exportFile(workspace.id, {
+          ...(format === "csv" ? entryFilter(account?.id ?? null, f) : {}),
+          format,
+        }),
+      (saved) => saved && toast.success("Exported"),
+    );
   const owner = workspace.role === "owner";
   return (
     <DropdownMenu>

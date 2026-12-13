@@ -1,4 +1,5 @@
-import { listen } from "@otter/client/bridge";
+import { useCallback } from "react";
+import { extensionQueries } from "@otter/client/extension-queries";
 import {
   useInfiniteQuery,
   useQuery,
@@ -6,7 +7,6 @@ import {
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-import { useEffect } from "react";
 
 import {
   accountingApi,
@@ -22,18 +22,19 @@ export const errorText = (error: unknown) =>
 const KEY = "otter-accounting";
 const PAGE = 100;
 
-let following: QueryClient | null = null;
+const queries = extensionQueries({
+  key: KEY,
+  account: "otterAccounting:account",
+  changed: "otterAccounting:changed",
+  refresh: (client) => refresh(client),
+});
+
+export const useAccountingEvents = queries.useEvents;
+export const captureAccountingSession = queries.capture;
 
 /** Accounting is the Otter account's: signing out of it, or into another, starts it over. */
 export function useAccountingStatus() {
-  const qc = useQueryClient();
-  useEffect(() => {
-    if (following === qc) return;
-    following = qc;
-    listen("otterAccounting:account", () => void qc.resetQueries({ queryKey: [KEY] }));
-    // What waited here was sent: the lists have it now.
-    listen("otterAccounting:changed", () => void refresh(qc));
-  }, [qc]);
+  useAccountingEvents();
   return useQuery({ queryKey: [KEY, "status"], queryFn: accountingApi.status });
 }
 
@@ -48,7 +49,7 @@ export const refresh = (qc: QueryClient, workspace?: string) =>
 
 export function useRefresh() {
   const qc = useQueryClient();
-  return (workspace?: string) => refresh(qc, workspace);
+  return useCallback((workspace?: string) => refresh(qc, workspace), [qc]);
 }
 
 /** Shows the list as this device last saw it until Accounting answers. */
@@ -58,23 +59,16 @@ function useSaved(
   what: Kept,
   workspace?: string,
   query?: EntryQuery,
-  shape: (data: unknown) => unknown = (body) => (body as { data: unknown }).data,
 ) {
-  const qc = useQueryClient();
-  const key = JSON.stringify(queryKey);
-  const asked = JSON.stringify(query);
-  useEffect(() => {
-    const queryKey = JSON.parse(key) as QueryKey;
-    if (!enabled || qc.getQueryData(queryKey) !== undefined) return;
-    void accountingApi
-      .saved(what, workspace, asked ? (JSON.parse(asked) as EntryQuery) : undefined)
-      .then((saved) => {
-        if (saved && qc.getQueryData(queryKey) === undefined)
-          qc.setQueryData(queryKey, shape(saved.data), { updatedAt: saved.at });
-      })
-      .catch(() => {});
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- `shape` is each caller's constant.
-  }, [qc, key, enabled, what, workspace, asked]);
+  queries.useSaved(queryKey, enabled, async () => {
+    const saved = await accountingApi.saved(what, workspace, query);
+    if (!saved) return null;
+    const body = saved.data;
+    return {
+      at: saved.at,
+      data: "pagination" in body ? { pages: [body], pageParams: [null] } : body.data,
+    };
+  });
 }
 
 export function useWorkspaces(enabled: boolean) {
@@ -114,10 +108,7 @@ export function useCategories(workspace: string | undefined) {
 export function useEntries(workspace: string | undefined, filter: EntryFilter) {
   const queryKey = [KEY, "entries", workspace, filter];
   const first: EntryQuery = { ...filter, limit: PAGE };
-  useSaved(queryKey, Boolean(workspace), "entries", workspace, first, (body) => ({
-    pages: [body],
-    pageParams: [null],
-  }));
+  useSaved(queryKey, Boolean(workspace), "entries", workspace, first);
   return useInfiniteQuery({
     queryKey,
     queryFn: ({ pageParam }) =>

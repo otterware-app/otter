@@ -1,0 +1,170 @@
+import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
+import * as Sentry from "@sentry/cloudflare";
+import { attempt } from "@otter/shared/effects";
+import type { Env } from "./env.ts";
+import { log } from "./log.ts";
+import { connection, NotificationFailure, type Connection } from "./notification-connections.ts";
+import * as providers from "./notification-providers.ts";
+import { devices } from "./push.ts";
+
+type Arrival = providers.IncomingMessage &
+  Pick<Connection, "generation" | "provider"> & { sequence: string };
+type Hub = ReturnType<Env["USER_HUB"]["get"]>;
+
+export async function scheduleEarlier(storage: DurableObjectStorage, delay: number) {
+  const due = Date.now() + delay;
+  const alarm = await storage.getAlarm();
+  if (!alarm || alarm > due) await storage.setAlarm(due);
+}
+
+// A cursor never advances without the arrivals needed to resume delivery after a restart.
+function commit(storage: DurableObjectStorage, row: Connection, result: providers.CheckResult) {
+  return storage.transaction(async (tx) => {
+    let sequence = (await tx.get<number>("sequence")) ?? 0;
+    for (const message of result.messages) {
+      sequence = Math.max(sequence + 1, Date.now());
+      await tx.put(`outbox:${sequence}`, {
+        ...message,
+        sequence: String(sequence),
+        generation: row.generation,
+        provider: row.provider,
+      } satisfies Arrival);
+    }
+    await tx.put({ cursor: result.cursor, sequence });
+  });
+}
+
+const drain = Effect.fn("Notifications.drain")(function* (
+  storage: DurableObjectStorage,
+  row: Connection,
+  hub: Hub,
+) {
+  const outbox = yield* attempt(() => storage.list<Arrival>({ prefix: "outbox:" }));
+  for (const [key, message] of outbox) {
+    if (message.generation === row.generation) {
+      yield* attempt(() =>
+        hub.queueVerifiedPush(row.user_id, row.email, message.sequence, message),
+      );
+      yield* attempt(() => hub.publish({ type: "mail", email: row.email, historyId: "" }));
+    }
+    yield* attempt(() => storage.delete(key));
+  }
+});
+
+function status(env: Env, row: Connection, value: "ready" | "retry" | "reauthorize") {
+  return attempt(() =>
+    env.DB.prepare(
+      "UPDATE notification_connections SET status=?,updated_at=? WHERE user_id=? AND email=? AND generation=?",
+    )
+      .bind(value, Date.now(), row.user_id, row.email, row.generation)
+      .run(),
+  );
+}
+
+function report(error: Error, row: Connection, stage: string) {
+  const userId = row.user_id;
+  const { provider, email } = row;
+  const known = error instanceof NotificationFailure;
+  // Provider errors can contain credentials. Only the classified detail belongs in a log.
+  log(
+    "mail.check_failed",
+    {
+      provider,
+      userId,
+      email,
+      stage,
+      reason: known ? error.reason : "unexpected",
+      detail: known ? error.detail : undefined,
+      category: !known ? "unexpected" : error.reauthorize ? "authorization" : "temporary",
+    },
+    "warn",
+  );
+  if (!known)
+    Sentry.captureException(error, { tags: { provider, stage }, user: { id: userId, email } });
+}
+
+export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
+  env: Env,
+  storage: DurableObjectStorage,
+  background: boolean,
+) {
+  const identity = yield* attempt(() => storage.get<{ userId: string; email: string }>("identity"));
+  if (!identity) return;
+  const { userId, email } = identity;
+  const row = yield* attempt(() => connection(env, userId, email));
+  if (!row) {
+    yield* attempt(() => storage.deleteAll());
+    yield* attempt(() => storage.deleteAlarm());
+    return;
+  }
+  if (background && row.status === "reauthorize") return;
+  const hub = env.USER_HUB.get(env.USER_HUB.idFromName(userId));
+  const modes = yield* attempt(() => hub.notificationModes(userId));
+  const phones = yield* attempt(() => devices(env, userId, email, modes));
+  if (background && !phones.length) return;
+  const current = attempt(
+    async () => (await connection(env, userId, email))?.generation === row.generation,
+  );
+  let stage = "enqueue";
+  const cycle = Effect.gen(function* () {
+    if (background) yield* drain(storage, row, hub);
+    stage = "provider-read";
+    const cursor = yield* attempt(() => storage.get<providers.MailCursor>("cursor"));
+    const alerted = row.provider === "imap" ? [] : yield* attempt(() => hub.mailAlerts(email));
+    const result = yield* attempt((signal) => {
+      switch (row.provider) {
+        case "gmail":
+          return providers.gmailCheck(env, row, cursor, alerted);
+        case "outlook":
+          return providers.outlookCheck(env, row, cursor, alerted);
+        case "imap":
+          return providers.imapCheck(
+            env,
+            row,
+            cursor,
+            phones.some((d) => d.notification_mode === "all"),
+            background,
+            signal,
+          );
+      }
+    });
+    if (!(yield* current)) return;
+    stage = "commit";
+    if (result.messages.length)
+      log("mail.arrived", {
+        provider: row.provider,
+        userId,
+        email,
+        messages: result.messages.length,
+      });
+    yield* attempt(() => commit(storage, row, result));
+    yield* status(env, row, "ready");
+    stage = "enqueue";
+    if (result.messages.length) yield* drain(storage, row, hub);
+    if (result.cleared?.length) {
+      stage = "clear";
+      const cleared = result.cleared;
+      log("mail.cleared", { provider: row.provider, userId, email, messages: cleared.length });
+      yield* attempt(() => hub.clearMail(userId, email, cleared));
+    }
+    yield* attempt(() => storage.delete("failures"));
+  });
+  const result = yield* Effect.result(cycle);
+  if (!(yield* current)) return;
+  let delay = row.provider === "imap" ? 2000 : 300_000;
+  if (Result.isFailure(result)) {
+    const error = result.failure;
+    report(error, row, stage);
+    if (error instanceof NotificationFailure && error.reauthorize) {
+      yield* status(env, row, "reauthorize");
+      yield* attempt(() => storage.deleteAlarm());
+      return;
+    }
+    yield* status(env, row, "retry");
+    const count = ((yield* attempt(() => storage.get<number>("failures"))) ?? 0) + 1;
+    yield* attempt(() => storage.put("failures", count));
+    delay = Math.min(300_000, 10_000 * 2 ** Math.min(count, 5));
+  }
+  yield* attempt(() => scheduleEarlier(storage, delay));
+});

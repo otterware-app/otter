@@ -34,6 +34,7 @@ import { scheduleText } from "./schedules.ts";
 import type { VarysSettings } from "./settings.ts";
 import {
   endTurn,
+  followTurn,
   messagesOf,
   newTurn,
   onTurnEvent,
@@ -162,7 +163,9 @@ function followThread(d: Deliveries, w: Watching, threadId: string): Follow {
   let routine: ThreadRoutine | undefined;
   let last: string | undefined;
   const follow: Follow = { close: () => {}, inRun: false };
+  let closed = false;
   const followed = w.varys.threads.follow(threadId, (event) => {
+    if (closed || w !== d.watching) return;
     const item = itemOf(event);
     if (item && placed(item)) last = item.id;
     if (event.type === "started") {
@@ -185,6 +188,8 @@ function followThread(d: Deliveries, w: Watching, threadId: string): Follow {
     follow.close();
   });
   follow.close = () => {
+    if (closed) return;
+    closed = true;
     followed.close();
     if (w.follows.get(threadId) === follow) w.follows.delete(threadId);
   };
@@ -315,7 +320,11 @@ export function watchDeliveries(
   const { watching } = d;
   if (watching) {
     Object.assign(watching, { sessions: chats, started, read, muted });
-    for (const id of watching.updated.keys()) if (!chats.has(id)) watching.updated.delete(id);
+    for (const id of watching.updated.keys())
+      if (!chats.has(id)) {
+        watching.updated.delete(id);
+        watching.follows.get(id)?.close();
+      }
     onThreads(d, watching);
     return;
   }
@@ -388,19 +397,7 @@ export async function resumeAgentRun(
   }
   emit({ requestId, type: "transcript", messages: [] });
   const turn = newTurn(d.turns, requestId, threadId, varys, emit);
-  // Answered from the chat, its approvals and questions find it here.
-  agentRuns.set(requestId, { turn, held: [], ended: false });
-  await new Promise<void>((resolve) => {
-    const followed = varys.threads.follow(threadId, (event) => {
-      const end = onTurnEvent(turn, event);
-      if (!end) return;
-      endTurn(turn, end);
-      followed.close();
-      resolve();
-    });
-    void followed.ended.then(() => resolve());
-  });
-  agentRuns.delete(requestId);
+  await followTurn(turn, "agent");
 }
 
 /** What a delivery shows: a new chat's whole thread, or what followed an item in a chat's. */
@@ -415,9 +412,12 @@ export async function deliveredReply(varys: Varys, requestId: string) {
 }
 
 export function stopWatching(d: Deliveries): void {
-  if (!d.watching) return;
-  for (const follow of d.watching.follows.values()) follow.close();
-  for (const stop of d.watching.stop) stop();
+  const previous = d.watching;
   d.watching = null;
+  if (previous) {
+    for (const follow of previous.follows.values()) follow.close();
+    for (const stop of previous.stop) stop();
+  }
   d.agentRuns.clear();
+  d.seenRuns.clear();
 }

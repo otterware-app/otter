@@ -1,0 +1,302 @@
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDownIcon, ForwardIcon, ReplyAllIcon, ReplyIcon, XIcon } from "lucide-react";
+import { useAccounts, useMessage } from "@otter/client/mail/hooks";
+import { ComposerCard, ComposerField } from "./composer-layout";
+import { htmlToText } from "../text";
+import { parseAddressEntry, splitAddressList } from "@otter/client/mail/address";
+import {
+  computeReply,
+  computeReplyAll,
+  forwardBlock,
+  prefixSubject,
+} from "@otter/client/mail/reply";
+import { addressesOf, chosenAddress, ownAddress, replyAddress } from "@otter/client/mail/send-from";
+import { signatureFor, type AliasMailboxEntry } from "@otter/client/mail/alias-mailboxes";
+import type { MessageSummary } from "@otter/client/mail/types";
+import { Button, IconButton } from "@otter/ui/components/button";
+import { useComposer } from "./use-composer";
+import { RecipientFields } from "./recipient-fields";
+import { useComposeFields } from "./use-compose-fields";
+import { useComposeFiles } from "./use-compose-files";
+import { AttachmentChips, ComposeDropOverlay } from "./attachments";
+import { MessageFooter } from "./message-footer";
+import { DraftRemoteBanner } from "./draft-conflict";
+import { HintTooltip } from "@otter/ui/components/tooltip";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@otter/ui/components/dropdown-menu";
+
+const RichTextArea = lazy(() =>
+  import("../../editor/rich-text").then((m) => ({ default: m.RichTextArea })),
+);
+const FromPicker = lazy(() => import("./from-picker").then((m) => ({ default: m.FromPicker })));
+export type InlineMode = "reply" | "replyAll" | "forward";
+
+const INLINE_MODE_LABEL: Record<InlineMode, string> = {
+  reply: "Reply",
+  replyAll: "Reply all",
+  forward: "Forward",
+};
+
+const INLINE_MODE_ICON: Record<InlineMode, typeof ReplyIcon> = {
+  reply: ReplyIcon,
+  replyAll: ReplyAllIcon,
+  forward: ForwardIcon,
+};
+
+function ModeSwitcher({
+  mode,
+  onChange,
+}: {
+  mode: InlineMode;
+  onChange: (mode: InlineMode) => void;
+}) {
+  const Icon = INLINE_MODE_ICON[mode];
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="Reply mode"
+            className="rounded-md px-2 text-sm font-medium"
+          />
+        }
+      >
+        <Icon className="size-3.5 text-muted-foreground" />
+        {INLINE_MODE_LABEL[mode]}
+        <ChevronDownIcon className="size-3.5 text-faint-foreground" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        {(Object.keys(INLINE_MODE_LABEL) as InlineMode[]).map((m) => {
+          const ItemIcon = INLINE_MODE_ICON[m];
+          return (
+            <DropdownMenuItem key={m} icon={<ItemIcon />} onClick={() => onChange(m)}>
+              {INLINE_MODE_LABEL[m]}
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export function InlineComposer({
+  accountId,
+  alias,
+  mode,
+  onModeChange,
+  lastMessage,
+  baseSubject,
+  threadId,
+  onClose,
+}: {
+  accountId: string;
+  alias?: AliasMailboxEntry;
+  mode: InlineMode;
+  onModeChange: (mode: InlineMode) => void;
+  lastMessage: MessageSummary;
+  baseSubject: string;
+  threadId: string;
+  onClose: () => void;
+}) {
+  const form = useComposeFields();
+  const {
+    setBody,
+    pickedAddress,
+    setPickedAddress,
+    recipients: { to, cc, bcc },
+    text,
+    toRef,
+    editorRef,
+    suggest,
+  } = form;
+  const [fieldsOpen, setFieldsOpen] = useState(mode === "forward");
+  const accountsQuery = useAccounts();
+  const lastDetailQuery = useMessage(accountId, lastMessage.id);
+  const lastDetail = lastDetailQuery.data;
+
+  const account = accountsQuery.data?.find((a) => a.id === accountId);
+  const ownAddresses = useMemo(() => (account ? addressesOf(account) : []), [account]);
+  // With other addresses, the default needs the detail: the summary lacks Cc, where the address
+  // contacted may be. If the detail can't load, the summary's To is the best guess.
+  const aliasAddress = alias?.alias.address;
+  const defaultAddress = !account
+    ? undefined
+    : ownAddresses.length === 1
+      ? account.email
+      : lastDetail
+        ? replyAddress(account, lastDetail, aliasAddress)
+        : lastDetailQuery.isError || lastDetail === null || ownAddress(account, aliasAddress)
+          ? replyAddress(account, lastMessage, aliasAddress)
+          : undefined;
+  const sender =
+    account && (pickedAddress || defaultAddress)
+      ? chosenAddress(account, pickedAddress, defaultAddress ?? account.email)
+      : undefined;
+  const fromAddress = sender?.address;
+  // The default, once known, is kept like a pick: an alias removed later is flagged, not swapped.
+  useEffect(() => {
+    if (pickedAddress || !defaultAddress) return;
+    setPickedAddress(defaultAddress, "seed");
+  }, [pickedAddress, defaultAddress, setPickedAddress]);
+  const missingDetail = !lastDetail && (lastDetailQuery.isError || lastDetail === null);
+  const showFields =
+    mode === "forward" || fieldsOpen || !!bcc || !!sender?.unavailable || missingDetail;
+
+  const previousMode = useRef(mode);
+  useEffect(() => {
+    const source = lastDetail ?? lastMessage;
+    const defaults =
+      mode === "forward"
+        ? { to: "" }
+        : mode === "reply"
+          ? computeReply(source, ownAddresses)
+          : computeReplyAll(source, ownAddresses);
+    suggest(defaults, previousMode.current !== mode);
+    previousMode.current = mode;
+  }, [mode, lastMessage, lastDetail, ownAddresses, suggest]);
+
+  const attachments = useComposeFiles(
+    mode === "forward"
+      ? {
+          accountId,
+          message: lastDetail,
+          retryMessage: missingDetail
+            ? () => {
+                void lastDetailQuery.refetch();
+              }
+            : undefined,
+        }
+      : undefined,
+  );
+  useEffect(() => {
+    if (mode === "forward") toRef.current?.focus();
+    else editorRef.current?.focus();
+  }, [mode, toRef, editorRef]);
+
+  const subject =
+    mode === "forward" ? prefixSubject("Fwd", baseSubject) : prefixSubject("Re", baseSubject);
+
+  const composer = useComposer({
+    accountId,
+    fields: form,
+    sender,
+    attachments,
+    onClose,
+    origin:
+      mode === "forward"
+        ? {
+            kind: "forward",
+            subject,
+            quote: () => forwardBlock(lastDetail ?? lastMessage, htmlToText),
+          }
+        : {
+            kind: "reply",
+            subject,
+            threadId,
+            replyTo: lastMessage.id,
+            ready: !!lastDetail || (missingDetail && form.toEdited),
+            retry: missingDetail
+              ? () => {
+                  void lastDetailQuery.refetch();
+                }
+              : undefined,
+          },
+  });
+  const { draft } = composer;
+
+  const senderFirstName = (lastMessage.fromName || lastMessage.fromEmail).split(" ")[0] || "thread";
+  const placeholder =
+    mode === "reply"
+      ? `Reply to ${senderFirstName}…`
+      : mode === "replyAll"
+        ? "Reply to everyone…"
+        : "Add a note (optional)…";
+
+  const recipientSummary = [...splitAddressList(to), ...splitAddressList(cc)].map((entry) => {
+    const { name, email } = parseAddressEntry(entry);
+    return (name || email).split(" ")[0];
+  });
+  return (
+    <div
+      className="relative mx-auto w-full max-w-(--reading-width) shrink-0 px-5 pb-4 pt-1"
+      data-inline-compose=""
+      {...attachments.dropProps}
+    >
+      <ComposeDropOverlay visible={attachments.isDragging} />
+      <ComposerCard onSend={() => void composer.send()}>
+        <div className="flex min-h-10 items-center gap-1 border-b border-border/50 pl-2 pr-1.5">
+          <ModeSwitcher mode={mode} onChange={onModeChange} />
+          {!showFields ? (
+            <button
+              type="button"
+              onClick={() => setFieldsOpen(true)}
+              className="min-w-0 flex-1 cursor-pointer truncate rounded-md px-1.5 py-1 text-left text-sm text-muted-foreground outline-none hover:bg-accent-surface/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
+            >
+              {recipientSummary.length > 0 ? (
+                <>
+                  to{" "}
+                  <span className="text-foreground">{recipientSummary.slice(0, 3).join(", ")}</span>
+                  {recipientSummary.length > 3 ? ` +${recipientSummary.length - 3}` : ""}
+                </>
+              ) : (
+                "Add recipients"
+              )}
+              {ownAddresses.length > 1 && fromAddress ? <> · from {fromAddress}</> : null}
+            </button>
+          ) : (
+            <span className="flex-1" />
+          )}
+          <HintTooltip label="Close (keeps the draft)" hint="Esc">
+            <IconButton label="Close" onClick={onClose}>
+              <XIcon className="size-3.5" />
+            </IconButton>
+          </HintTooltip>
+        </div>
+        <DraftRemoteBanner
+          remote={draft.remote}
+          mine={{ to, cc, bcc, subject, body: text }}
+          onTakeTheirs={draft.takeTheirs}
+          onKeepMine={draft.keepMine}
+          onSaveAsNew={draft.saveAsNew}
+        />
+        {showFields ? (
+          <>
+            {account && fromAddress && (ownAddresses.length > 1 || sender?.unavailable) ? (
+              <ComposerField label="From">
+                <Suspense fallback={null}>
+                  <FromPicker
+                    accounts={[account]}
+                    value={account}
+                    address={fromAddress}
+                    unavailable={sender?.unavailable}
+                    onChange={(_, address) => setPickedAddress(address)}
+                  />
+                </Suspense>
+              </ComposerField>
+            ) : null}
+            <RecipientFields fields={form} />
+          </>
+        ) : null}
+        <Suspense fallback={null}>
+          <RichTextArea
+            ref={editorRef}
+            placeholder={placeholder}
+            ariaLabel={INLINE_MODE_LABEL[mode]}
+            onBodyChange={setBody}
+            minHeightClass="min-h-[120px]"
+            maxHeightClass="max-h-[45vh]"
+            signatureHTML={account ? signatureFor(account, fromAddress) : undefined}
+          />
+        </Suspense>
+        <AttachmentChips attachments={attachments.files} onRemove={attachments.remove} />
+        <MessageFooter composer={composer} attachments={attachments} accountId={accountId} />
+      </ComposerCard>
+    </div>
+  );
+}

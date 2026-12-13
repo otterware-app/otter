@@ -1,16 +1,15 @@
 import { searchableSetting } from "@otter/otter-web/extension-kit";
 import { toast } from "@otter/ui/components/toast";
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@otter/ui/components/button";
 import { Input } from "@otter/ui/components/input";
 import { todoistApi } from "./api";
-import { browseTodoist, useTodoistStatus } from "./dialogs";
+import { browseTodoist } from "./dialogs";
+import { useTodoistStatus } from "./queries";
 import { SettingsRow, SettingsSection } from "@otter/ui/components/settings";
 
 export function TodoistSettingsPane() {
   const status = useTodoistStatus();
-  const qc = useQueryClient();
   const [token, setToken] = useState("");
   const [pending, setPending] = useState(false);
   const change = async (action: () => Promise<void>) => {
@@ -18,8 +17,6 @@ export function TodoistSettingsPane() {
     try {
       await action();
       setToken("");
-      await qc.resetQueries({ queryKey: ["todoist"] });
-      await status.refetch();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {

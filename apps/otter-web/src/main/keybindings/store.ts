@@ -1,3 +1,6 @@
+import { ipc, listen } from "@otter/client/bridge";
+import { followOtterAccount } from "@otter/client/otter-account";
+import type { KeybindingsFile } from "@otter/contracts/operations";
 import { createElement, useSyncExternalStore } from "react";
 import {
   DEFAULT_KEYBINDINGS,
@@ -23,18 +26,12 @@ export type ResolvedKeybinding = {
   whenAst?: WhenNode;
 };
 
-type FileResult = {
-  rules: { key: string; command: string; when?: string }[] | null;
-};
-
 type State = {
+  owner: string | null | undefined;
   rules: KeybindingRule[];
   resolved: ResolvedKeybinding[];
   loaded: boolean;
 };
-
-const ipc = <T>(channel: string, params?: unknown) =>
-  window.desktopBridge.invoke<T>(channel, params);
 
 function resolve(rules: KeybindingRule[]): ResolvedKeybinding[] {
   const out: ResolvedKeybinding[] = [];
@@ -57,7 +54,7 @@ export function mergeWithDefaults(custom: KeybindingRule[]): KeybindingRule[] {
   return [...DEFAULT_KEYBINDINGS.filter((r) => !overridden.has(r.command)), ...custom];
 }
 
-function stateFor(file: FileResult | null): State {
+function stateFor(file: KeybindingsFile | null, owner?: string | null): State {
   const custom: KeybindingRule[] = [];
   for (const entry of file?.rules ?? []) {
     if (!isKeybindingCommand(entry.command)) continue;
@@ -66,19 +63,35 @@ function stateFor(file: FileResult | null): State {
     custom.push(rule);
   }
   const rules = mergeWithDefaults(custom);
-  return { rules, resolved: resolve(rules), loaded: file !== null };
+  return { owner, rules, resolved: resolve(rules), loaded: file !== null };
 }
 
 let state: State = stateFor(null);
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
-async function load(): Promise<void> {
+type Profile = {
+  owner: string | null | undefined;
+  user: string | undefined;
+  version: number;
+  reading?: Promise<void>;
+  writing: boolean;
+  refresh: boolean;
+};
+
+let profile: Profile | undefined;
+
+async function load(current: Profile): Promise<void> {
+  const version = ++current.version;
+  current.refresh = false;
   try {
-    state = stateFor(await ipc<FileResult>("keybindings:read"));
+    const file = await ipc("keybindings:read", { owner: current.owner });
+    if (profile !== current || current.version !== version) return;
+    state = stateFor(file, current.owner);
     emit();
   } catch (error) {
-    console.log("[Keybindings:load] failed", { error: String(error) });
+    if (profile === current && current.version === version)
+      console.warn("Couldn't load keybindings", error);
   }
 }
 
@@ -86,8 +99,25 @@ let started = false;
 function ensureStarted(): void {
   if (started || typeof window === "undefined") return;
   started = true;
-  void load();
-  window.desktopBridge.on("keybindings:updated", () => void load());
+  followOtterAccount(({ user, accountDataId }) => {
+    const owner = user ? accountDataId : null;
+    if (profile && profile.owner === owner && profile.user === user?.id) return;
+    profile = { owner, user: user?.id, version: 0, writing: false, refresh: false };
+    state = stateFor(null, owner);
+    profile.reading = load(profile);
+    emit();
+  });
+  listen("keybindings:updated", () => {
+    if (!profile) return;
+    if (profile.writing) profile.refresh = true;
+    else profile.reading = load(profile);
+  });
+}
+
+export function captureKeybindingAccount() {
+  ensureStarted();
+  const current = profile;
+  return () => current !== undefined && profile === current;
 }
 
 export function getKeybindings(): State {
@@ -110,39 +140,65 @@ const sameRule = (a: KeybindingRule, b: KeybindingRule) =>
   normalizeKey(a.key) === normalizeKey(b.key) &&
   normalizeWhen(a.when) === normalizeWhen(b.when);
 
-async function write(rules: KeybindingRule[]): Promise<void> {
-  state = { ...stateFor({ rules }), loaded: true };
+async function edit(
+  change: (rules: KeybindingRule[]) => KeybindingRule[] | undefined,
+): Promise<void> {
+  ensureStarted();
+  const current = profile;
+  if (!current) throw new Error("Keyboard shortcuts are still loading.");
+  if (!state.loaded) await current.reading;
+  if (profile !== current) return;
+  if (!state.loaded) throw new Error("Couldn’t load keyboard shortcuts.");
+  const rules = change(state.rules);
+  if (!rules) return;
+
+  const version = ++current.version;
+  const latest = () => profile === current && current.version === version;
+  current.writing = true;
+  state = stateFor({ rules }, current.owner);
   emit();
-  await ipc("keybindings:write", { rules });
+  try {
+    await ipc("keybindings:write", { rules, owner: current.owner });
+  } catch (error) {
+    if (!latest()) return;
+    current.refresh = true;
+    throw error;
+  } finally {
+    if (latest()) {
+      current.writing = false;
+      if (current.refresh) current.reading = load(current);
+    }
+  }
 }
 
-export async function upsertKeybinding(
-  rule: KeybindingRule,
-  replace?: KeybindingRule,
-): Promise<void> {
-  console.log("[Keybindings:upsert]", { command: rule.command, key: rule.key, when: rule.when });
+export function upsertKeybinding(rule: KeybindingRule, replace?: KeybindingRule): Promise<void> {
   const clean: KeybindingRule = { key: rule.key.trim(), command: rule.command };
   if (rule.when?.trim()) clean.when = rule.when.trim();
-  const kept = state.rules.filter((r) => !sameRule(r, clean) && !(replace && sameRule(r, replace)));
-  await write([...kept, clean]);
-}
-
-export async function removeKeybinding(rule: KeybindingRule): Promise<void> {
-  console.log("[Keybindings:remove]", { command: rule.command, key: rule.key });
-  await write(state.rules.filter((r) => !sameRule(r, rule)));
-}
-
-export async function renameLabelKeybindings(from: string, to: string): Promise<void> {
-  let changed = false;
-  const rules = state.rules.map((rule) => {
-    const name = labelMoveName(rule.command);
-    if (name === null || (name !== from && !name.startsWith(`${from}/`))) return rule;
-    changed = true;
-    return { ...rule, command: labelMoveCommand(to + name.slice(from.length)) };
+  return edit((rules) => {
+    const kept = rules.filter((r) => !sameRule(r, clean) && !(replace && sameRule(r, replace)));
+    return [...kept, clean];
   });
-  if (!changed) return;
-  console.log("[Keybindings:renameLabel]", { from, to });
-  await write(rules);
+}
+
+export function removeKeybinding(rule: KeybindingRule): Promise<void> {
+  return edit((rules) => rules.filter((r) => !sameRule(r, rule)));
+}
+
+export function resetKeybinding(command: KeybindingCommand): Promise<void> {
+  return edit((rules) => rules.filter((rule) => rule.command !== command));
+}
+
+export function renameLabelKeybindings(from: string, to: string): Promise<void> {
+  return edit((rules) => {
+    let changed = false;
+    const renamed = rules.map((rule) => {
+      const name = labelMoveName(rule.command);
+      if (name === null || (name !== from && !name.startsWith(`${from}/`))) return rule;
+      changed = true;
+      return { ...rule, command: labelMoveCommand(to + name.slice(from.length)) };
+    });
+    return changed ? renamed : undefined;
+  });
 }
 
 export function isDefaultRule(rule: KeybindingRule): boolean {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { host } from "../host.ts";
 import { useLatest } from "../use-latest.ts";
 import { agentApi, type AgentChannel } from "./api.ts";
+import { get, useChats } from "./chat-state.ts";
 
 const failed = (what: string, error: unknown) =>
   host().notice({
@@ -14,46 +15,63 @@ const failed = (what: string, error: unknown) =>
  * making one named `label`, and removing one. Signed out of Otter, there are none to have.
  */
 export function useAgentChannels(label: string, shows: (channel: AgentChannel) => boolean) {
+  const owner = useChats((s) => s.owner);
+  const [shownOwner, setShownOwner] = useState(owner);
   const [channels, setChannels] = useState<AgentChannel[] | null>(null);
   /** The one just made, with its token, shown only now. */
   const [made, setMade] = useState<{ token: string; relayUrl: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [signedOut, setSignedOut] = useState(false);
   const showsRef = useLatest(shows);
+  if (shownOwner !== owner) {
+    setShownOwner(owner);
+    setChannels(null);
+    setMade(null);
+    setBusy(false);
+    setSignedOut(false);
+  }
 
   const load = useCallback(
-    () =>
-      agentApi.channels().then(
-        ({ channels }) => setChannels(channels.filter((c) => showsRef.current(c))),
-        () => setSignedOut(true),
-      ),
+    async () => {
+      if (!owner || get().owner !== owner) return;
+      try {
+        const { channels } = await agentApi.channels();
+        if (get().owner === owner) setChannels(channels.filter((c) => showsRef.current(c)));
+      } catch {
+        if (get().owner === owner) setSignedOut(true);
+      }
+    },
     // oxlint-disable-next-line react/memo-dependencies -- Listed again for another agent's name.
-    [label, showsRef],
+    [label, owner, showsRef],
   );
   useEffect(() => void load(), [load]);
 
   const make = async () => {
+    if (!owner || get().owner !== owner) return;
     setBusy(true);
     try {
-      setMade(await agentApi.makeChannel(label));
+      const channel = await agentApi.makeChannel(label);
+      if (get().owner !== owner) return;
+      setMade(channel);
       await load();
     } catch (error) {
-      failed("Could not set it up", error);
+      if (get().owner === owner) failed("Could not set it up", error);
     } finally {
-      setBusy(false);
+      if (get().owner === owner) setBusy(false);
     }
   };
 
   const remove = async (id: string) => {
+    if (!owner || get().owner !== owner) return;
     try {
       await agentApi.deleteChannel(id);
       await load();
     } catch (error) {
-      failed("Could not remove it", error);
+      if (get().owner === owner) failed("Could not remove it", error);
     }
   };
 
-  return { channels, made, busy, signedOut, make, remove };
+  return { channels, made, busy, signedOut: !owner || signedOut, make, remove };
 }
 
 /** What a channel's row says of it: when its gateway last sent, if ever. */

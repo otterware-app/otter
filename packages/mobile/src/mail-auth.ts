@@ -1,37 +1,45 @@
 import {
   accountStore,
+  backendCache,
   broadcast,
   OUTLOOK_SIGNED_OUT_MESSAGE,
   SIGNED_OUT_MESSAGE,
   SignInCancelledError,
   type GoogleAuth,
-  type MailAccount,
   type MicrosoftAuth,
 } from "@otter/core";
 
 import { native, type MailOAuthProvider } from "./native.ts";
 
-function mailboxAuth(provider: MailOAuthProvider, signedOutMessage: string) {
-  const signIns = new Map<string, symbol>();
-  const forcedRefreshes = new Map<symbol, Promise<string | null>>();
+type Refresh = { current(): boolean; result: Promise<string | null> };
 
-  function refreshAccessToken(key: string, signIn: symbol) {
+function mailboxAuth(provider: MailOAuthProvider, signedOutMessage: string) {
+  const state = backendCache(() => ({
+    signIns: new Map<string, symbol>(),
+    forcedRefreshes: new Map<symbol, Refresh>(),
+  }));
+
+  function refreshAccessToken(key: string, signIn: symbol, current: () => boolean) {
+    const { forcedRefreshes } = state();
     const pending = forcedRefreshes.get(signIn);
-    if (pending) return pending;
-    const refresh = native.mailToken(provider, key, false, true).finally(() => {
-      forcedRefreshes.delete(signIn);
+    if (pending?.current()) return pending.result;
+    const result = native.mailToken(provider, key, false, true).finally(() => {
+      if (forcedRefreshes.get(signIn)?.result === result) forcedRefreshes.delete(signIn);
     });
-    forcedRefreshes.set(signIn, refresh);
-    return refresh;
+    forcedRefreshes.set(signIn, { current, result });
+    return result;
   }
 
   async function token(accountId: string, id: boolean, force = false): Promise<string> {
     const key = accountId.toLowerCase();
+    const owner = accountStore.captureMailbox(key);
+    const { signIns } = state();
     const signIn = signIns.get(key);
     if (!signIn) throw new Error(signedOutMessage);
     const value = await (force
-      ? refreshAccessToken(key, signIn)
+      ? refreshAccessToken(key, signIn, owner.current)
       : native.mailToken(provider, key, id, false));
+    owner.assertActive();
     if (signIns.get(key) !== signIn) throw new Error(signedOutMessage);
     if (value) return value;
     signIns.delete(key);
@@ -39,28 +47,75 @@ function mailboxAuth(provider: MailOAuthProvider, signedOutMessage: string) {
     throw new Error(signedOutMessage);
   }
 
+  async function addAccount(loginHint?: string) {
+    const hint = loginHint?.trim() || null;
+    const check = accountStore.captureAuthorization(hint ?? undefined);
+    const { signIns } = state();
+    const staged = native.prepareMailSignIn && native.commitMailSignIn && native.finishMailSignIn;
+    const profile = staged
+      ? await native.prepareMailSignIn!(provider, hint)
+      : await native.mailSignIn(provider, hint);
+    if (!profile) throw new SignInCancelledError();
+    const { email, name, picture } = profile;
+    const ticket =
+      "ticket" in profile && typeof profile.ticket === "string" ? profile.ticket : undefined;
+    const assertActive = () => check(email);
+    let settled = false;
+    const finish = async (keep: boolean) => {
+      if (!ticket || settled) return;
+      settled = true;
+      await native.finishMailSignIn!(ticket, keep);
+    };
+    try {
+      return await accountStore.commitAuthorization(email, assertActive, async () => {
+        try {
+          const existing = await accountStore.getAccount(email);
+          assertActive();
+          if (existing && (existing.provider ?? "gmail") !== provider) {
+            if (!ticket) await native.mailForget(provider, email);
+            throw new Error(`${email} is already added.`);
+          }
+          if (ticket) await native.commitMailSignIn!(ticket);
+          assertActive();
+          const account =
+            provider === "gmail"
+              ? await accountStore.saveGoogleProfile({ email, name, picture }, assertActive)
+              : { id: email, email, name };
+          assertActive();
+          await finish(true);
+          assertActive();
+          signIns.set(email, Symbol());
+          return account;
+        } catch (error) {
+          await finish(false);
+          throw error;
+        }
+      });
+    } finally {
+      await finish(false);
+    }
+  }
+
   return {
     async load() {
-      signIns.clear();
-      for (const email of await native.mailSignedInAddresses(provider)) {
-        signIns.set(email, Symbol());
-      }
+      const cache = state();
+      const addresses = await native.mailSignedInAddresses(provider);
+      if (state() !== cache) return;
+      for (const email of addresses) cache.signIns.set(email, Symbol());
     },
-    async addAccount(loginHint?: string) {
-      const profile = await native.mailSignIn(provider, loginHint?.trim() || null);
-      if (!profile) throw new SignInCancelledError();
-      signIns.set(profile.email, Symbol());
-      return profile;
-    },
+    addAccount,
     cancelSignIn: () => void native.cancelGoogleSignIn(),
-    isSignedIn: (accountId: string) => signIns.has(accountId.toLowerCase()),
+    isSignedIn: (accountId: string) => state().signIns.has(accountId.toLowerCase()),
     getAccessToken: (accountId: string, options?: { forceRefresh?: boolean }) =>
       token(accountId, false, options?.forceRefresh),
     getIdToken: (accountId: string) => token(accountId, true),
     async removeTokens(accountId: string) {
       const key = accountId.toLowerCase();
+      const owner = accountStore.captureMailbox(key);
+      const { signIns } = state();
       const previous = signIns.get(key);
       await native.mailForget(provider, key);
+      owner.assertActive();
       if (signIns.get(key) === previous) signIns.delete(key);
     },
   };
@@ -76,14 +131,7 @@ export function mailGoogleAuth(): GoogleAuth {
       return token;
     },
     async addAccount(loginHint) {
-      const { email, name, picture } = await auth.addAccount(loginHint);
-      const existing = await accountStore.getAccount(email);
-      if (existing?.provider && existing.provider !== "gmail") {
-        await auth.removeTokens(email);
-        throw new Error(`${email} is already added.`);
-      }
-      const account: MailAccount = { ...existing, id: email, email, name, picture };
-      await accountStore.addAccount(account);
+      const account = await auth.addAccount(loginHint);
       // MailAuth.swift asks Google only for mail, and fails a sign-in that didn't allow it.
       return { ...account, granted: ["mail"] };
     },

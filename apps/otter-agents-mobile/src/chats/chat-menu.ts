@@ -34,6 +34,15 @@ export function useChatMenu(
   chat: Conversation,
   on: { settled?: (chat: Conversation) => void; deleted?: (chat: Conversation) => void } = {},
 ): ChatMenuEntry[][] {
+  const owner = useChats((s) => s.owner);
+  const current = () => {
+    const state = useChats.getState();
+    return (
+      !!owner &&
+      state.owner === owner &&
+      state.conversations.some((c) => c.id === chat.id && c.provider === chat.provider)
+    );
+  };
   const runs = useChats((s) => s.runs);
   const approvals = useChats((s) => s.approvals);
   const questions = useChats((s) => s.questions);
@@ -98,8 +107,9 @@ export function useChatMenu(
             {
               text: "Rename",
               isPreferred: true,
-              onPress: (title?: string) =>
-                renameChatAs(chat.id, title ?? "", provider?.titles ?? false),
+              onPress: (title?: string) => {
+                if (current()) renameChatAs(chat.id, title ?? "", provider?.titles ?? false);
+              },
             },
           ],
           "plain-text",
@@ -119,8 +129,17 @@ export function useChatMenu(
       title: "Copy session ID",
       icon: "doc.on.doc",
       onPress: () => {
-        void Clipboard.setStringAsync(session);
-        host().notice({ tone: "success", title: "Session ID copied" });
+        if (!current()) return;
+        void Clipboard.setStringAsync(session)
+          .catch(() => false)
+          .then((copied) => {
+            if (current())
+              host().notice(
+                copied
+                  ? { tone: "success", title: "Session ID copied" }
+                  : { tone: "error", title: "Couldn't copy the session ID" },
+              );
+          });
       },
     });
 
@@ -143,7 +162,7 @@ export function useChatMenu(
             cancelButtonIndex: 1,
           },
           (index) => {
-            if (index !== 0) return;
+            if (index !== 0 || !current()) return;
             on.deleted?.(chat);
             deleteConversation(chat.id, chat.provider);
           },

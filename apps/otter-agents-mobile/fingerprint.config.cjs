@@ -1,5 +1,5 @@
 // @ts-check
-// What decides whether a change needs a new build or ships as an update (scripts/agents-runtime.ts).
+// What decides whether a change needs a new build or ships as an update (scripts/ios-runtime.ts).
 // Expo's fingerprint leaves out what this app puts into its native project itself: the
 // notification extension (@bacons/apple-targets), the App Intents the shortcuts plugin adds to
 // the app's target, the agents' marks the notifications plugin

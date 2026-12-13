@@ -20,6 +20,7 @@
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
     "@otter/ui": "workspace:*",
+    "effect": "catalog:",
     "lucide-react": "^0.542.0",
     "react": "catalog:"
   },
@@ -44,6 +45,7 @@
   },
   "otter": {
     "id": "openclaw",
+    "order": 80,
     "name": "OpenClaw",
     "description": "Chats with your OpenClaw gateway.",
     "category": "agent",

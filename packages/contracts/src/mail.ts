@@ -17,6 +17,21 @@ export interface ImapSettings {
   smtp: MailServer;
 }
 
+/** A password or TLS mode change keeps the same mailbox. Server names ignore case. */
+export function imapMailboxKey({ username, imap, smtp }: ImapSettings): string {
+  return JSON.stringify([
+    username,
+    imap.host.toLowerCase(),
+    imap.port,
+    smtp.host.toLowerCase(),
+    smtp.port,
+  ]);
+}
+
+export function mailboxPrincipal({ id, imap }: { id: string; imap?: ImapSettings }) {
+  return imap ? JSON.stringify([id, imapMailboxKey(imap)]) : undefined;
+}
+
 export interface MailCapabilities {
   categories: boolean;
   multipleLabels: boolean;

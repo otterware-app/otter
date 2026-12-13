@@ -1,3 +1,5 @@
+import { browserCall, onBrowser } from "./bridge";
+import type { Extension } from "../protocol.ts";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRightIcon, PuzzleIcon, SearchIcon } from "lucide-react";
@@ -5,7 +7,6 @@ import { ArrowUpRightIcon, PuzzleIcon, SearchIcon } from "lucide-react";
 import { Dialog } from "@otter/ui/components/dialog";
 import { Switch } from "@otter/ui/components/switch";
 import { Text } from "@otter/ui/components/text";
-import { ipc } from "@otter/client/bridge";
 import { toast } from "@otter/ui/components/toast";
 import { CHROME_WEB_STORE_URL, openTab, setExtensionsButton, setPinned, useBrowser } from "./store";
 import { Button } from "@otter/ui/components/button";
@@ -17,19 +18,6 @@ import {
   SettingsSection,
 } from "@otter/ui/components/settings";
 import { uiHost } from "./host";
-import { desktopBridge } from "./bridge";
-
-type Extension = {
-  id: string;
-  name: string;
-  version: string;
-  description: string;
-  icon: string | null;
-  optionsUrl: string | null;
-  enabled: boolean;
-  siteAccess: string;
-  permissions: string[];
-};
 
 const EXTENSIONS_KEY = ["browser-extensions"];
 const DEVELOPER_MODE_KEY = "gmail:browser-developer-mode";
@@ -38,11 +26,11 @@ function useExtensions() {
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: EXTENSIONS_KEY,
-    queryFn: () => ipc<Extension[]>("browser:extensions"),
+    queryFn: () => browserCall("browser:extensions"),
   });
   useEffect(
     () =>
-      desktopBridge().on("browser:extensionsChanged", () => {
+      onBrowser("browser:extensionsChanged", () => {
         void queryClient.invalidateQueries({ queryKey: EXTENSIONS_KEY });
       }),
     [queryClient],
@@ -71,7 +59,7 @@ export function ExtensionsSection() {
 
   const toggle = async (extension: Extension, enabled: boolean) => {
     try {
-      await ipc("browser:setExtensionEnabled", { id: extension.id, enabled });
+      await browserCall("browser:setExtensionEnabled", { id: extension.id, enabled });
     } catch (error) {
       toast.error(`Couldn't turn ${extension.name} ${enabled ? "on" : "off"}: ${error}`);
     }
@@ -79,7 +67,7 @@ export function ExtensionsSection() {
 
   const loadUnpacked = async () => {
     try {
-      const loaded = await ipc<Extension | null>("browser:loadUnpacked");
+      const loaded = await browserCall("browser:loadUnpacked");
       if (loaded) toast.success(`Loaded ${loaded.name}`);
     } catch (error) {
       toast.error(`Couldn't load the extension: ${error}`);
@@ -252,7 +240,7 @@ export function ExtensionsSection() {
         onConfirm={async () => {
           if (!removing) return;
           try {
-            await ipc("browser:removeExtension", removing.id);
+            await browserCall("browser:removeExtension", removing.id);
             setPinned(removing.id, false);
             setRemoving(null);
           } catch (error) {

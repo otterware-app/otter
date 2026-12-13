@@ -1,17 +1,8 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type PointerEvent,
-  type RefObject,
-} from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { AlarmClockIcon, CheckIcon, Maximize2Icon, MinusIcon } from "lucide-react";
 import { AgentAvatar } from "./agent-providers";
-import { BUTTON, drawNotch, Notch } from "./agent-corner";
+import { Notch } from "./agent-corner";
 import { ChatContextButton } from "./chat-context-panel";
-
 import type { MailChatContext } from "@otter/client/agents/chat-context";
 import { isBlank, openChatTab, useChats, watchChat } from "@otter/client/agents/chat-store";
 import { SnoozeMenu } from "./chat-shelve-actions";
@@ -20,8 +11,7 @@ import { ChatSwitcherItems } from "./chat-switcher";
 import { ChatTitle, TitleMenuButton } from "./chat-title";
 import { ChatView } from "./chat-view";
 import { features } from "../features";
-import { useThemeDesign } from "../theme/apply-theme";
-import { isOverlayOpen } from "../mail/keyboard";
+import { isOverlayOpen } from "../keybindings/targets";
 import { ShortcutText } from "../keybindings/store";
 import {
   DropdownMenu,
@@ -32,29 +22,8 @@ import { HintTooltip } from "@otter/ui/components/tooltip";
 import { IconButton } from "@otter/ui/components/button";
 import type { ChatChange } from "@otter/client/agents/api";
 import { openClawAgentId } from "@otter/client/agents/agent-providers";
-
-type Size = { width: number; height: number };
-type Axis = "width" | "height" | "both";
-const SIZE_KEY = "gmail:chat-window-size";
-
-function loadSize(): Size | null {
-  try {
-    const saved = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "null");
-    return saved && saved.width > 0 && saved.height > 0 ? saved : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The same margins as the default size's `calc(100% - …)`. */
-function fit(size: Size, area: DOMRect | undefined): Size {
-  const maxWidth = area ? area.width - 24 : Infinity;
-  const maxHeight = area ? area.height - 88 : Infinity;
-  return {
-    width: Math.round(Math.max(320, Math.min(maxWidth, size.width))),
-    height: Math.round(Math.max(280, Math.min(maxHeight, size.height))),
-  };
-}
+import { useWindowSize } from "./window/use-window-size";
+import { useWindowMotion } from "./window/use-window-motion";
 
 export function ChatWindow({
   context,
@@ -86,6 +55,7 @@ export function ChatWindow({
   closing: boolean;
 }) {
   const activeId = useChats((s) => s.activeId);
+  const ownerId = useChats((s) => s.owner?.id);
   const active = useChats((s) => s.conversations.find((c) => c.id === s.activeId));
   const blank = !active || isBlank(active);
 
@@ -97,143 +67,13 @@ export function ChatWindow({
   }, [activeId, closing]);
   const idleInputRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    requestAnimationFrame(() => inputRef.current?.focus());
+    const frame = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
   }, [inputRef]);
 
   const panelRef = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState(loadSize);
-  const commitSize = (next: Size) => {
-    setSize(next);
-    localStorage.setItem(SIZE_KEY, JSON.stringify(next));
-  };
-  // The notch round it follows its size, drawn here rather than rendered: opening and closing,
-  // it grows from the agent's button and shrinks back into it on every frame.
-  const notchRef = useRef<SVGSVGElement>(null);
-  const design = useThemeDesign();
-  const animating = useRef(false);
-  /** How open it's drawn, 0 to 1: a reversal starts from there. */
-  const progress = useRef(0);
-  useLayoutEffect(() => {
-    const panel = panelRef.current;
-    const notch = notchRef.current;
-    if (!panel || !notch) return;
-    const draw = () => {
-      // Only open and still: while it opens or closes, the animation draws it.
-      if (!animating.current && progress.current === 1)
-        drawNotch(notch, panel.offsetWidth, panel.offsetHeight, design ?? null);
-    };
-    draw();
-    const observer = new ResizeObserver(draw);
-    observer.observe(panel);
-    return () => observer.disconnect();
-  }, [design]);
-  useLayoutEffect(() => {
-    const panel = panelRef.current;
-    const notch = notchRef.current;
-    if (!panel || !notch) return;
-    const width = panel.offsetWidth;
-    const height = panel.offsetHeight;
-    const target = closing ? 0 : 1;
-    if (closing && progress.current === 0) return;
-    if (animationMs <= 0 || progress.current === target) {
-      progress.current = target;
-      panel.style.clipPath = "";
-      panel.style.opacity = "";
-      drawNotch(notch, width, height, design ?? null);
-      return;
-    }
-    const from = progress.current;
-    // From the first frame painted: mounting the chat can take a few frames itself.
-    let start = -1;
-    let raf = 0;
-    animating.current = true;
-    const frame = (now: number) => {
-      if (start < 0) start = now;
-      const t = Math.min(1, (now - start) / animationMs);
-      const eased = 1 - (1 - t) ** 3;
-      const k = from + (target - from) * eased;
-      progress.current = k;
-      const w = BUTTON + (width - BUTTON) * k;
-      const h = BUTTON + (height - BUTTON) * k;
-      panel.style.clipPath = `inset(${height - h}px 0 0 ${width - w}px round ${8 + 4 * k}px)`;
-      panel.style.opacity = String(Math.min(1, k * 2));
-      drawNotch(notch, w, h, design ?? null);
-      if (t < 1) {
-        raf = requestAnimationFrame(frame);
-        return;
-      }
-      animating.current = false;
-      if (!closing) {
-        panel.style.clipPath = "";
-        panel.style.opacity = "";
-      }
-    };
-    frame(performance.now());
-    start = -1;
-    return () => {
-      cancelAnimationFrame(raf);
-      animating.current = false;
-    };
-  }, [animationMs, closing, design]);
-
-  const resized = (axis: Axis, dx: number, dy: number) => {
-    const panel = panelRef.current!;
-    const start = panel.getBoundingClientRect();
-    return fit(
-      {
-        width: start.width + (axis === "height" ? 0 : dx),
-        height: start.height + (axis === "width" ? 0 : dy),
-      },
-      panel.offsetParent?.getBoundingClientRect(),
-    );
-  };
-
-  const startResize = (event: PointerEvent<HTMLButtonElement>, axis: Axis) => {
-    if (event.button !== 0 || !panelRef.current) return;
-    event.preventDefault();
-    const panel = panelRef.current;
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const startSize = resized(axis, 0, 0);
-    let latest = startSize;
-    const cover = document.createElement("div");
-    cover.className = "no-drag fixed inset-0 z-[200] touch-none select-none";
-    cover.style.cursor =
-      axis === "both" ? "nwse-resize" : axis === "width" ? "ew-resize" : "ns-resize";
-    document.body.append(cover);
-    const move = (next: globalThis.PointerEvent) => {
-      latest = fit(
-        {
-          width: startSize.width + (axis === "height" ? 0 : startX - next.clientX),
-          height: startSize.height + (axis === "width" ? 0 : startY - next.clientY),
-        },
-        panel.offsetParent?.getBoundingClientRect(),
-      );
-      panel.style.width = `${latest.width}px`;
-      panel.style.height = `${latest.height}px`;
-    };
-    const finish = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", finish);
-      window.removeEventListener("blur", finish);
-      cover.remove();
-      commitSize(latest);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", finish);
-    window.addEventListener("pointercancel", finish);
-    window.addEventListener("blur", finish);
-  };
-
-  const resizeWithKeys = (event: KeyboardEvent<HTMLButtonElement>, axis: Axis) => {
-    const step = event.shiftKey ? 32 : 16;
-    const dx = { ArrowLeft: step, ArrowRight: -step }[event.key] ?? 0;
-    const dy = { ArrowUp: step, ArrowDown: -step }[event.key] ?? 0;
-    if ((axis === "height" || !dx) && (axis === "width" || !dy)) return;
-    event.preventDefault();
-    commitSize(resized(axis, dx, dy));
-  };
+  const { size, startResize, resizeWithKeys } = useWindowSize(panelRef);
+  const notchRef = useWindowMotion(panelRef, closing, animationMs);
 
   const switcher = <ChatSwitcherItems onNewChat={onNewChat} onOpenAgents={onOpenAgents} />;
 
@@ -379,6 +219,7 @@ export function ChatWindow({
           </div>
           {activeId ? (
             <ChatView
+              key={JSON.stringify([ownerId, activeId])}
               compact
               chatId={activeId}
               context={context}

@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
  * has, and answers each with `otter.tools.result`. A device that stopped asking is gone.
  */
 
-/** Otter's tools, as core names them (`packages/core/src/services/agent/tools`), and the OpenClaw agent's own (`core/openclaw.ts`). */
+/** Otter's tools, as core names them (`packages/core/src/agents/tools`), and the OpenClaw agent's own (`core/openclaw.ts`). */
 export const OTTER_TOOLS = [
   "list_accounts",
   "list_labels",

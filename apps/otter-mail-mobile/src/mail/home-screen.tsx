@@ -6,6 +6,7 @@ import {
   useSyncAccountLabels,
 } from "@otter/client/mail/hooks";
 import type { MessageSummary } from "@otter/client/mail/types";
+import { mailboxPrincipal } from "@otter/contracts/mail";
 import { Button } from "@otter/ui-native/components/button";
 import { EmptyState } from "@otter/ui-native/components/empty-state";
 import { TopHeaderFade } from "@otter/ui-native/components/glass";
@@ -15,14 +16,9 @@ import { StyleSheet, View } from "react-native";
 
 import { MailBar, MailPopover, RecentsCard } from "../frame/mail-bar.tsx";
 import { mailHref, setPlace, usePlace } from "../frame/navigation.ts";
-import {
-  CustomMailboxList,
-  customFolder,
-  lookId,
-  memberOf,
-  ownFolder,
-} from "./custom-mailbox-screen.tsx";
-import { MailboxList, type HomeFrame } from "./mailbox-screen.tsx";
+import { customFolder, lookId, memberOf, ownFolder } from "./mailbox/custom-folders.ts";
+import { CustomMailboxList } from "./mailbox/custom-mailbox-list.tsx";
+import { MailboxList } from "./mailbox/mailbox-list.tsx";
 import { isCustomBox, useMailboxes, type CustomBox, type Mailbox } from "./mailboxes.ts";
 
 const empty: MessageSummary[] = [];
@@ -107,7 +103,13 @@ function Home({
   const { look } = current;
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string> | null>(null);
-  const place = `${look.id}\n${label}`;
+  const place = JSON.stringify([
+    look.id,
+    label,
+    mailbox
+      ? mailboxPrincipal(mailbox.account)
+      : box?.members.map(({ account }) => mailboxPrincipal(account)),
+  ]);
   const [shownPlace, setShownPlace] = useState(place);
   if (shownPlace !== place) {
     setShownPlace(place);
@@ -122,10 +124,6 @@ function Home({
     draftsOpen,
   );
   const writer = box ? box.members[0] && lookId(box.members[0]) : look.id;
-  const frame: HomeFrame = {
-    selected,
-    setSelected,
-  };
 
   function compose() {
     if (writer) router.push({ pathname: "/compose", params: { account: writer } });
@@ -154,7 +152,8 @@ function Home({
           mailbox={current}
           label={label}
           mailboxes={mailboxes}
-          frame={frame}
+          selected={selected}
+          setSelected={setSelected}
         />
       )}
       <TopHeaderFade />

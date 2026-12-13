@@ -1,12 +1,9 @@
-import {
-  artifactResponseSchema,
-  completeUploadResponseSchema,
-  uploadSessionResponseSchema,
-  type Artifact,
-} from "@otter/contracts/drive";
+import * as Effect from "effect/Effect";
+import { artifactResponseSchema, type Artifact } from "@otter/contracts/drive";
+import { publishDraft } from "@otter/shared/drive-upload";
+import { attempt } from "@otter/shared/effects";
 import { api } from "#/lib/api";
-
-const MULTIPART_PART_SIZE = 50 * 1024 * 1024;
+import { prepareBlob, publishBlobs } from "./publish-document-version";
 
 export interface PickedFile {
   file: File;
@@ -86,11 +83,6 @@ export function relativePaths(list: FileList): PickedFile[] {
     : files;
 }
 
-async function sha256(blob: Blob): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 /** Splits a title out of a file or folder name: `q3-report.pdf` -> `q3 report`. */
 export function titleFromName(name: string): string {
   return name
@@ -119,108 +111,53 @@ export async function uploadDocument({
   onStatus?: (status: string) => void;
 }): Promise<Artifact> {
   const entryPath = pickEntryPath(files);
-  let artifactId: string | null = null;
-  try {
-    onStatus?.("Preparing files…");
-    const manifest = await Promise.all(
-      files.map(async ({ file, path }) => ({
-        path,
-        contentType: contentTypeFor(file, path),
-        size: file.size,
-        sha256: await sha256(file),
-      })),
-    );
-    onStatus?.("Creating document…");
-    const createDocument = async (documentSlug: string) =>
-      artifactResponseSchema.parse(
-        await api<unknown>("/api/v1/artifacts", {
-          method: "POST",
-          folderId,
-          body: JSON.stringify({
-            slug: documentSlug,
-            title,
-            entryPath,
-            label: "Initial version",
-          }),
-        }),
-      ).data;
-    let created: Artifact;
-    try {
-      created = await createDocument(slug);
-    } catch (reason) {
-      const taken = reason instanceof Error && reason.message.includes("slug already exists");
-      if (!retryTakenSlug || !taken) throw reason;
-      const suffix = crypto.randomUUID().slice(0, 4);
-      created = await createDocument(`${slug.slice(0, 75)}-${suffix}`);
-    }
-    artifactId = created.id;
-    const session = uploadSessionResponseSchema.parse(
-      await api<unknown>(`/api/v1/artifacts/${encodeURIComponent(created.id)}/uploads`, {
+  const create = async (documentSlug: string) =>
+    artifactResponseSchema.parse(
+      await api<unknown>("/api/v1/artifacts", {
         method: "POST",
         folderId,
-        body: JSON.stringify({
-          label: "Initial version",
-          entryPath,
-          files: manifest,
-        }),
+        body: JSON.stringify({ slug: documentSlug, title, entryPath, label: "Initial version" }),
       }),
     ).data;
-    const byPath = new Map(files.map((item) => [item.path, item.file]));
-    const hashByPath = new Map(manifest.map((item) => [item.path, item]));
-    let done = 0;
-    for (const remote of session.files) {
-      const file = byPath.get(remote.path);
-      const meta = hashByPath.get(remote.path);
-      if (!file || !meta) throw new Error(`Unexpected file: ${remote.path}`);
-      onStatus?.(`Uploading ${++done}/${session.files.length}: ${remote.path}`);
-      const headers = {
-        "content-type": meta.contentType,
-        "x-content-sha256": meta.sha256,
-        "x-otterdrive-folder": folderId,
-      };
-      if (remote.multipart) {
-        const partSize = remote.partSize ?? MULTIPART_PART_SIZE;
-        const count = Math.ceil(file.size / partSize);
-        const parts: Array<{ partNumber: number; etag: string }> = [];
-        for (let partNumber = 1; partNumber <= count; partNumber += 1) {
-          const url = new URL(remote.uploadUrl);
-          url.searchParams.set("part", String(partNumber));
-          const result = await api<{
-            data: { partNumber: number; etag: string };
-          }>(url.toString(), {
-            method: "PUT",
-            headers,
-            body: file.slice((partNumber - 1) * partSize, partNumber * partSize),
-          });
-          parts.push(result.data);
+
+  onStatus?.("Preparing files…");
+  const prepared = await Effect.runPromise(
+    Effect.forEach(
+      files,
+      ({ file, path }) => attempt(() => prepareBlob(file, path, contentTypeFor(file, path))),
+      { concurrency: 2 },
+    ),
+  );
+  onStatus?.("Creating document…");
+  const result = await Effect.runPromise(
+    publishDraft(
+      async () => {
+        try {
+          return await create(slug);
+        } catch (reason) {
+          const taken = reason instanceof Error && reason.message.includes("slug already exists");
+          if (!retryTakenSlug || !taken) throw reason;
+          return create(`${slug.slice(0, 75)}-${crypto.randomUUID().slice(0, 4)}`);
         }
-        await api<unknown>(`${remote.uploadUrl}/complete`, {
-          method: "POST",
+      },
+      ({ id }) =>
+        publishBlobs(
+          id,
           folderId,
-          body: JSON.stringify({ parts }),
-        });
-      } else {
-        await api<void>(remote.uploadUrl, {
-          method: "PUT",
-          headers,
-          body: file,
-        });
-      }
-    }
-    onStatus?.("Publishing…");
-    return completeUploadResponseSchema.parse(
-      await api<unknown>(`/api/v1/uploads/${encodeURIComponent(session.id)}/complete`, {
-        method: "POST",
-        folderId,
-      }),
-    ).data.artifact;
-  } catch (reason) {
-    if (artifactId) {
-      await api<void>(`/api/v1/artifacts/${encodeURIComponent(artifactId)}/draft`, {
-        method: "DELETE",
-        folderId,
-      }).catch(() => undefined);
-    }
-    throw reason;
-  }
+          {
+            label: "Initial version",
+            entryPath,
+            files: prepared,
+            expectedCurrentVersion: 0,
+          },
+          onStatus,
+        ),
+      ({ id }) =>
+        api<void>(`/api/v1/artifacts/${encodeURIComponent(id)}/draft`, {
+          method: "DELETE",
+          folderId,
+        }),
+    ),
+  );
+  return result.data.artifact;
 }

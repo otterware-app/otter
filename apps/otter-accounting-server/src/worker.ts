@@ -21,6 +21,9 @@ import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { ZodError } from "zod";
 
+import * as Effect from "effect/Effect";
+import { accountsSession } from "@otter/shared/accounts-session";
+import { attempt } from "@otter/shared/effects";
 import * as directory from "./directory.ts";
 import {
   CALLBACK_PATH,
@@ -105,29 +108,18 @@ app.get("/", (c) => c.text("Otter Accounting"));
  * session made here ends with it, and within the hour either way.
  */
 app.post("/api/auth/suite-session", async (c) => {
-  const authorization = c.req.header("authorization");
-  if (!authorization?.startsWith("Bearer ")) throw error(401, "unauthorized", "Not signed in.");
-  const response = await fetch(`${c.env.OTTER_AUTH_URL}/get-session`, {
-    headers: { authorization },
-    redirect: "manual",
-    signal: AbortSignal.timeout(10_000),
-  }).catch(() => {
-    throw error(502, "unavailable", "Otter Accounts is unavailable. Try again.");
-  });
-  if (!response.ok) throw error(401, "unauthorized", "Not signed in.");
-  const identity = (await response.json()) as {
-    user?: { id?: string; email?: string; emailVerified?: boolean; name?: string };
-    session?: { expiresAt?: string };
-  } | null;
-  const until = new Date(identity?.session?.expiresAt ?? "").getTime();
-  const user = identity?.user;
-  if (!user?.id || !user.email || !user.emailVerified || !(until > Date.now()))
-    throw error(401, "unauthorized", "Not signed in.");
+  const identity = await Effect.runPromise(
+    accountsSession(c.env.OTTER_AUTH_URL, c.req.header("authorization")).pipe(
+      Effect.mapError(() => error(502, "unavailable", "Otter Accounts is unavailable. Try again.")),
+    ),
+  );
+  if (!identity) throw error(401, "unauthorized", "Not signed in.");
+  const { user } = identity;
   return c.json(
     await directory.startSession(
       c.env.DB,
       { id: user.id, email: user.email, name: user.name || user.email },
-      until,
+      identity.session.expiresAt.getTime(),
     ),
   );
 });
@@ -421,13 +413,21 @@ export default {
   fetch: app.fetch,
   /** Four times a day, as often as a bank lets its accounts be read with nobody there. */
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(
-      (async () => {
-        for (const id of await directory.workspacesWithFeeds(env.DB))
-          await ledgerOf(env, id)
-            .syncFeeds(await directory.ownerApplication(env.DB, id))
-            .catch((failure: unknown) => console.error("bank sync", id, failure));
-      })(),
-    );
+    ctx.waitUntil(Effect.runPromise(syncFeeds(env)));
   },
 } satisfies ExportedHandler<Env>;
+
+const syncFeeds = Effect.fn("Accounting.syncFeeds")(function* (env: Env) {
+  const workspaces = yield* attempt(() => directory.workspacesWithFeeds(env.DB));
+  yield* Effect.forEach(
+    workspaces,
+    (id) =>
+      Effect.gen(function* () {
+        const application = yield* attempt(() => directory.ownerApplication(env.DB, id));
+        yield* attempt(() => ledgerOf(env, id).syncFeeds(application));
+      }).pipe(
+        Effect.catch((failure) => Effect.sync(() => console.error("bank sync", id, failure))),
+      ),
+    { discard: true },
+  );
+});

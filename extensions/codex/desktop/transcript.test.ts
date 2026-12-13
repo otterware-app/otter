@@ -1,13 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ChatEvent } from "@otter/core/extension-kit";
 
 const fixture = vi.hoisted(() => ({
   codex: [] as { method: string; params: Record<string, unknown> }[],
   readAccount: vi.fn(),
 }));
-vi.mock("@otter/core/extension-kit", async () => ({
-  ...(await import("../../../packages/core/src/services/agent/steps.ts")),
-  ...(await import("../../../packages/core/src/services/agent/text-stream.ts")),
+vi.mock("@otter/core/extension-kit", async (original) => ({
+  ...(await original<typeof import("@otter/core/extension-kit")>()),
   dataUrl: vi.fn(),
 }));
 vi.mock("@otter/otter-desktop/extension-kit", () => ({
@@ -48,7 +47,10 @@ vi.mock("./codex-app-server.ts", () => ({
 const { createCodex } = await import("./codex.ts");
 const { CODEX_DEFAULTS } = await import("./settings.ts");
 const settings = CODEX_DEFAULTS;
-const codexProvider = createCodex();
+let codexProvider: ReturnType<typeof createCodex>;
+beforeEach(() => {
+  codexProvider = createCodex();
+});
 afterEach(() => codexProvider.shutdown());
 
 describe("Codex status", () => {

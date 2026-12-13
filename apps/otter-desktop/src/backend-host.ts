@@ -1,10 +1,8 @@
 import { runAgentBrowser } from "@otter/browser/main";
 import {
   app,
-  clipboard,
   dialog,
   ipcMain,
-  Notification,
   powerMonitor,
   safeStorage,
   shell,
@@ -15,6 +13,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
+import type { CoreCalls, DesktopBackendCalls } from "@otter/contracts/operations";
 import type { AppSettings, ErrorReportsConfig } from "@otter/core";
 
 import {
@@ -27,14 +26,22 @@ import {
 import { followErrorReportsConfig, reportedByBackend, sendsErrorReports } from "./error-reports.ts";
 import { broadcast } from "./ipc.ts";
 import { logger, writeLog } from "./logger.ts";
-import { openMeeting, setMenuBarEnabled, setMenuBarHours, setUpcomingEvents } from "./menu-bar.ts";
+import { setMenuBarEnabled, setMenuBarHours, setUpcomingEvents } from "./menu-bar.ts";
 import { hostOS } from "./os/index.ts";
-import { setPendingOpenMessage } from "./services/open-message-target.ts";
-import { focusMainWindow, getMainWindow } from "./windows/main-window.ts";
+import { dismissNotification, showNotification } from "./services/notifications.ts";
 
 let backend: UtilityProcess | null = null;
 let stopping = false;
-let ready: Promise<void> = Promise.resolve();
+function readiness() {
+  let signal!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    signal = resolve;
+  });
+  return { waiting, signal };
+}
+let ready = readiness();
+let serving = false;
+let restart: ReturnType<typeof setTimeout> | undefined;
 let nextInvokeId = 1;
 const invoking = new Map<
   number,
@@ -51,6 +58,8 @@ let restartDelay = RESTART_DELAY_MS;
 const send = (message: ToBackend) => backend?.postMessage(message);
 
 export function startBackend(): Promise<void> {
+  if (stopping || backend) return ready.waiting;
+  clearTimeout(restart);
   const child = utilityProcess.fork(path.join(__dirname, "backend.cjs"), [], {
     serviceName: "Otter Backend",
     env: {
@@ -65,53 +74,82 @@ export function startBackend(): Promise<void> {
     },
   });
   backend = child;
-  ready = new Promise((resolve) => {
-    child.on("message", (message: FromBackend) => {
-      if (message.type === "ready") {
-        serve(message.channels);
-        restartDelay = RESTART_DELAY_MS;
-        send({ type: "presence", active: lastPresence });
-        resolve();
-      } else {
-        receive(message);
-      }
-    });
+  child.on("message", (message: FromBackend) => {
+    if (backend !== child) return;
+    if (message.type === "ready") {
+      if (stopping) return;
+      serve(message.channels);
+      restartDelay = RESTART_DELAY_MS;
+      send({ type: "presence", active: lastPresence });
+      serving = true;
+      ready.signal();
+    } else {
+      receive(message, child);
+    }
   });
   child.on("exit", (code) => {
-    if (backend === child) backend = null;
-    for (const call of invoking.values()) call.reject(new Error("The mail backend stopped."));
-    invoking.clear();
+    if (backend !== child) return;
+    backend = null;
+    rejectInFlight();
     if (stopping) return;
-    logger.error("backend", `The mail backend exited (${code}); starting it again`);
-    setTimeout(() => void startBackend(), restartDelay);
+    // Unsent calls survive a startup failure. Accepted writes are never replayed.
+    if (serving) ready = readiness();
+    serving = false;
+    logger.error("backend", `The mail backend exited (${code}). Starting it again.`);
+    restart = setTimeout(() => void startBackend(), restartDelay);
     restartDelay = Math.min(restartDelay * 2, RESTART_DELAY_MAX_MS);
   });
-  return ready;
+  return ready.waiting;
+}
+
+function rejectInFlight() {
+  for (const call of invoking.values()) call.reject(new Error("The mail backend stopped."));
+  invoking.clear();
 }
 
 /** Settles once the backend serves its channels: the preload holds the page's invokes until then. */
-ipcMain.handle("backend:ready", () => ready);
+ipcMain.handle("backend:ready", () => ready.waiting);
 
 export function stopBackend(): void {
-  if (stopping && !backend) return;
+  if (stopping) return;
   stopping = true;
+  clearTimeout(restart);
+  ready.signal();
+  rejectInFlight();
   send({ type: "shutdown" });
-  backend = null;
 }
 
-export async function invokeBackend(channel: string, params?: unknown): Promise<unknown> {
-  await ready;
+type BackendCalls = CoreCalls & DesktopBackendCalls;
+
+export function invokeBackend<K extends keyof BackendCalls>(
+  channel: K,
+  ...args: Parameters<BackendCalls[K]>
+): Promise<ReturnType<BackendCalls[K]>> {
+  return forward(channel, args[0]) as Promise<ReturnType<BackendCalls[K]>>;
+}
+
+async function forward(channel: string, params?: unknown): Promise<unknown> {
+  await ready.waiting;
+  if (stopping || !backend || !serving) throw new Error("The mail backend stopped.");
+  const child = backend;
   const id = nextInvokeId++;
-  const result = new Promise((resolve, reject) => invoking.set(id, { resolve, reject }));
-  send({ type: "invoke", id, channel, params });
-  return result;
+  return new Promise((resolve, reject) => {
+    invoking.set(id, { resolve, reject });
+    try {
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a process has none
+      child.postMessage({ type: "invoke", id, channel, params } satisfies ToBackend);
+    } catch (error) {
+      invoking.delete(id);
+      reject(error);
+    }
+  });
 }
 
 function serve(channels: string[]): void {
   for (const channel of channels) {
-    if (forwarded.has(channel)) continue;
+    if (channel.startsWith("desktop:") || forwarded.has(channel)) continue;
     forwarded.add(channel);
-    ipcMain.handle(channel, (_event, params: unknown) => invokeBackend(channel, params));
+    ipcMain.handle(channel, (_event, params: unknown) => forward(channel, params));
   }
 }
 
@@ -167,7 +205,7 @@ void app.whenReady().then(() => {
   });
 });
 
-function receive(message: Exclude<FromBackend, { type: "ready" }>): void {
+function receive(message: Exclude<FromBackend, { type: "ready" }>, child: UtilityProcess): void {
   if (message.type === "result") {
     const call = invoking.get(message.id);
     invoking.delete(message.id);
@@ -175,10 +213,13 @@ function receive(message: Exclude<FromBackend, { type: "ready" }>): void {
     else call?.resolve(message.result);
   } else if (message.type === "request") {
     const { id, kind, params } = message;
+    const reply = (data: ToBackend) => {
+      if (backend === child) send(data);
+    };
     answer(kind, params).then(
-      (result) => send({ type: "reply", id, result }),
+      (result) => reply({ type: "reply", id, result }),
       (err: unknown) =>
-        send({ type: "reply", id, error: err instanceof Error ? err.message : String(err) }),
+        reply({ type: "reply", id, error: err instanceof Error ? err.message : String(err) }),
     );
   } else {
     carryOut(message);
@@ -244,75 +285,6 @@ async function answer(
   }
 }
 
-const MAX_AWAITING_CLICK = 50;
-type ShownNotification = { notification: Notification; id?: string; chat?: string };
-const notificationsAwaitingClick = new Set<ShownNotification>();
-
-/** The main window's page answers it, as the chat's own controls would; it runs while hidden. */
-function sendToWindow(done: { id?: string; chat?: string; action?: string; reply?: string }) {
-  getMainWindow()?.webContents.send("notification:action", done);
-}
-
-/** Agents get a sound of their own, so you can tell them from mail and the calendar without looking. */
-const AGENT_SOUND = "Glass";
-
-const postedAsAgent = new Map<string, { chat: string; actions: string[] }>();
-let answeringAgentNotifications = false;
-
-/** An agent's notification from the agent itself (its picture, Messages' layout), where the build can. */
-function postAsAgent(
-  effect: Extract<MainEffect, { kind: "notify" }> & { agent: { id: string; name: string } },
-  chat: string,
-): boolean {
-  const notifier = hostOS.agentNotifications?.();
-  if (!notifier) return false;
-  if (!answeringAgentNotifications) {
-    answeringAgentNotifications = true;
-    notifier.onResponse(({ id, chat, action, reply }) => {
-      const posted = postedAsAgent.get(id);
-      postedAsAgent.delete(id);
-      if (reply !== undefined) return sendToWindow({ id, chat, reply });
-      if (action !== undefined) return sendToWindow({ id, chat, action: posted?.actions[action] });
-      void focusMainWindow().then((win) => win.webContents.send("agent:openChat", chat));
-    });
-  }
-  const id = effect.id ?? crypto.randomUUID();
-  const actions = effect.actions ?? [];
-  postedAsAgent.set(id, { chat, actions });
-  if (postedAsAgent.size > MAX_AWAITING_CLICK)
-    postedAsAgent.delete(postedAsAgent.keys().next().value!);
-  // The addon decodes it: a picture may be WebP or SVG, which nativeImage can't read.
-  const picture = effect.icon?.startsWith("data:image/")
-    ? fetch(effect.icon)
-        .then((response) => response.arrayBuffer())
-        .then((bytes) => Buffer.from(bytes))
-        .catch(() => undefined)
-    : Promise.resolve(undefined);
-  void picture
-    .then((image) =>
-      notifier.post({
-        id,
-        chat,
-        ...(effect.agent.conversation ? { conversation: effect.agent.conversation } : {}),
-        ...(effect.body ? { body: effect.body } : {}),
-        ...(effect.silent ? { silent: true } : { sound: AGENT_SOUND }),
-        ...(actions.length > 0 ? { actions } : {}),
-        ...(effect.reply ? { reply: effect.reply } : {}),
-        sender: {
-          id: effect.agent.id,
-          name: effect.agent.name,
-          ...(image ? { image } : {}),
-          ...(effect.agent.emoji ? { emoji: effect.agent.emoji } : {}),
-          ...(effect.agent.mark ? { mark: effect.agent.mark } : {}),
-        },
-      }),
-    )
-    // Dismissed (the chat opened, the ask resolved) while macOS was still taking it.
-    .then(() => postedAsAgent.has(id) || notifier.remove([id]))
-    .catch((error: unknown) => logger.error("notify", "posting as the agent failed", error));
-  return true;
-}
-
 function carryOut(effect: MainEffect): void {
   switch (effect.kind) {
     case "broadcast":
@@ -320,89 +292,10 @@ function carryOut(effect: MainEffect): void {
         followErrorReportsConfig(effect.params as ErrorReportsConfig);
       broadcast(effect.channel, effect.params);
       return;
-    case "notify": {
-      const {
-        kind: _kind,
-        icon: _icon,
-        id,
-        category,
-        silent,
-        open,
-        chat,
-        event,
-        join,
-        code,
-        actions,
-        reply,
-        ...options
-      } = effect;
-      if (effect.agent && chat && postAsAgent({ ...effect, agent: effect.agent }, chat)) return;
-      if (!Notification.isSupported()) return;
-      const buttons = code ? ["Copy & trash"] : join ? ["Join"] : (actions ?? []);
-      if (!hostOS.notificationSubtitles && options.subtitle) {
-        options.body = options.body ? `${options.subtitle}\n${options.body}` : options.subtitle;
-        delete options.subtitle;
-      }
-      const notification = new Notification({
-        ...options,
-        groupId: category,
-        ...(category === "agent" && !silent ? { sound: AGENT_SOUND } : {}),
-        ...(silent !== undefined ? { silent } : {}),
-        ...(buttons.length > 0 && {
-          actions: buttons.map((text) => ({ type: "button" as const, text })),
-        }),
-        ...(reply && { hasReply: true, replyPlaceholder: reply }),
-      });
-      const shown: ShownNotification = { notification, id, chat };
-      notificationsAwaitingClick.add(shown);
-      if (notificationsAwaitingClick.size > MAX_AWAITING_CLICK) {
-        notificationsAwaitingClick.delete(notificationsAwaitingClick.values().next().value!);
-      }
-      notification.on("close", () => {
-        notificationsAwaitingClick.delete(shown);
-      });
-      notification.on("click", () => {
-        notificationsAwaitingClick.delete(shown);
-        if (open) setPendingOpenMessage(open);
-        void focusMainWindow().then((win) => {
-          if (open) win.webContents.send("mail:open");
-          if (chat) win.webContents.send("agent:openChat", chat);
-          if (event) win.webContents.send("calendar:openEvent", event);
-        });
-      });
-      notification.on("action", ({ actionIndex }) => {
-        notificationsAwaitingClick.delete(shown);
-        if (join) return void openMeeting(join);
-        if (!code) return sendToWindow({ id, chat, action: buttons[actionIndex] });
-        clipboard.writeText(code);
-        if (open) {
-          invokeBackend("gmail:trashMessage", open).catch((err: unknown) =>
-            logger.warn("notify", "trashing the code's mail failed", String(err)),
-          );
-        }
-      });
-      notification.on("reply", ({ reply }) => {
-        notificationsAwaitingClick.delete(shown);
-        sendToWindow({ id, chat, reply });
-      });
-      notification.show();
-      return;
-    }
-    case "dismissNotification": {
-      for (const [id, posted] of postedAsAgent) {
-        if ((effect.id && id === effect.id) || (effect.chat && posted.chat === effect.chat)) {
-          postedAsAgent.delete(id);
-          hostOS.agentNotifications?.()?.remove([id]);
-        }
-      }
-      for (const shown of notificationsAwaitingClick) {
-        if ((effect.id && shown.id === effect.id) || (effect.chat && shown.chat === effect.chat)) {
-          notificationsAwaitingClick.delete(shown);
-          shown.notification.close();
-        }
-      }
-      return;
-    }
+    case "notify":
+      return showNotification(effect, (target) => invokeBackend("gmail:trashMessage", target));
+    case "dismissNotification":
+      return dismissNotification(effect);
     case "unread":
       unreadCount = effect.count;
       showDockBadge();

@@ -1,7 +1,9 @@
 import type { ChatContextKind, ChatContextMeta } from "@otter/contracts/chats";
 
-import { clampTitle } from "./chat-store.ts";
+import { clampTitle, useChats } from "./chat-state.ts";
 import { useAccounts, useMessage } from "../mail/hooks.ts";
+import { useMailIdentity } from "../mail/identity.ts";
+import { useMailboxSelection } from "../mail/selection.ts";
 import type { MessageSummary } from "../mail/types.ts";
 
 /**
@@ -117,6 +119,19 @@ export type MailChatContext = {
   quote: QuoteContext | null;
   headline: string;
 };
+
+export function useAgentMailSelection(accountId: string | null, target: string | null) {
+  const owner = useChats((state) => state.owner);
+  const identity = useMailIdentity();
+  const accounts = useAccounts();
+  const ready =
+    !!owner &&
+    owner.userId === identity?.userId &&
+    (owner.legacy ? !identity.copy : owner.id === identity.copy);
+  const account = ready ? accounts.data?.find((a) => a.id === accountId) : undefined;
+  const selection = useMailboxSelection(target, account, owner);
+  return { ...selection, owner, identity, ready, accounts };
+}
 
 export function useMailChatContext({
   accountId,

@@ -1,9 +1,9 @@
+import { mobileExtensions } from "./extensions";
 import { mailApi } from "@otter/client/mail/api";
 import { parseCustomMailboxes } from "@otter/client/mail/custom-mailboxes";
 import { otterApi } from "@otter/client/otter-account";
 import { getSyncedPreference } from "@otter/client/preferences";
 import { bucket, startHeartbeat, startUsage, type UsageEvents } from "@otter/client/usage";
-import translation from "@otter/extension-translation/core";
 import { demo } from "@otter/mobile/demo";
 import { native } from "@otter/mobile/native";
 import { watchLongTasks } from "@otter/mobile/long-tasks";
@@ -12,7 +12,7 @@ import { installAppUpdateChecks } from "@otter/mobile/updates";
 import { phoneUsage } from "@otter/mobile/usage";
 
 import { importSwiftMailState } from "./account/migration.ts";
-import { errorReportsAvailable, followErrorReports, startErrorReports } from "./error-reports.ts";
+import { startPhoneReports, followPhoneReports } from "@otter/mobile/error-reports";
 
 export const fake = process.env.EXPO_PUBLIC_OTTER_DATA === "fake" || demo;
 const benchmarkMode = fake ? process.env.EXPO_PUBLIC_OTTER_MAIL_BENCHMARK : undefined;
@@ -21,7 +21,8 @@ export const benchmark = benchmarkMode === "1" || benchmarkMode === "auto";
 export const autoBenchmark = benchmarkMode === "auto";
 export let benchmarkAccountId: string | undefined;
 
-startErrorReports();
+const reports = startPhoneReports("mail", { fake, demo });
+export const errorReportsAvailable = Boolean(reports);
 installAppUpdateChecks();
 
 const usage = phoneUsage("mail", { fake });
@@ -34,7 +35,7 @@ const legacy = fake ? undefined : native.existingMailSettings();
 export const coreStarted = startMobileCore({
   secretsService: "dev.otterware.mail",
   modules: ["mail"],
-  extensions: [translation],
+  extensions: mobileExtensions,
   fake,
   prepare: legacy ? (platform) => importSwiftMailState(platform, legacy) : undefined,
   initialStorage: legacy?.ui,
@@ -43,7 +44,7 @@ export const coreStarted = startMobileCore({
   errorReports: errorReportsAvailable,
   usage,
 }).then(async () => {
-  followErrorReports();
+  if (reports) followPhoneReports(reports);
   startUsage();
   startHeartbeat(usageSnapshot);
   if (!benchmark) return;

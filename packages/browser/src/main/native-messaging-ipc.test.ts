@@ -165,3 +165,43 @@ it("closes a page's port when its document navigates", async () => {
   contents.emit("did-start-navigation", { isSameDocument: false, frame });
   expect(port.disconnect).toHaveBeenCalledTimes(1);
 });
+
+it("ignores callbacks to a reused native port after an extension reload", async () => {
+  const { session, invoke, extensions } = await setup();
+  const owner = worker();
+  const event = { type: "service-worker", session, serviceWorker: owner };
+  await invoke(event, ID, "connect", ["same-port", "com.otter.test"]);
+  const [, , , lateMessage, lateClose] = mocks.connect.mock.calls[0]!;
+  extensions.emit("extension-unloaded", {}, extension);
+  await invoke(event, ID, "connect", ["same-port", "com.otter.test"]);
+  lateMessage("old");
+  lateClose();
+  const [, , , currentMessage] = mocks.connect.mock.calls[1]!;
+  currentMessage("current");
+  expect(owner.send).toHaveBeenCalledExactlyOnceWith(
+    "crx:nativeEvent",
+    "same-port",
+    "message",
+    "current",
+  );
+  expect(owner.end).toHaveBeenCalledOnce();
+});
+
+it("releases every native port and task even if the first host is already gone", async () => {
+  const { session, invoke, extensions } = await setup();
+  const owner = worker();
+  const event = { type: "service-worker", session, serviceWorker: owner };
+  await invoke(event, ID, "connect", ["first", "com.otter.test"]);
+  await invoke(event, ID, "connect", ["second", "com.otter.test"]);
+  const first = await mocks.connect.mock.results[0]!.value;
+  const second = await mocks.connect.mock.results[1]!.value;
+  first.disconnect.mockImplementation(() => {
+    throw new Error("host already gone");
+  });
+  owner.end.mockImplementationOnce(() => {
+    throw new Error("worker already stopped");
+  });
+  extensions.emit("extension-unloaded", {}, extension);
+  expect(second.disconnect).toHaveBeenCalledOnce();
+  expect(owner.end).toHaveBeenCalledTimes(2);
+});

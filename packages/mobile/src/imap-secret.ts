@@ -1,0 +1,61 @@
+import { imapMailboxKey, type ImapSettings } from "@otter/contracts/mail";
+import { accountStore } from "@otter/core";
+
+import { native } from "./native.ts";
+
+const PREFIX = "imap-password:";
+
+function matches(binding: string, settings: ImapSettings) {
+  try {
+    const parsed = JSON.parse(binding) as { generation?: string; settings: ImapSettings };
+    return (
+      !!parsed.generation &&
+      imapMailboxKey(parsed.settings) === imapMailboxKey(settings) &&
+      parsed.settings.imap.security === settings.imap.security &&
+      parsed.settings.smtp.security === settings.smtp.security
+    );
+  } catch {
+    return false;
+  }
+}
+
+// The notification service has its own copy of the server settings. A fresh generation
+// binds each raw password to one endpoint while keeping the installed Keychain format.
+export function imapSecret(service: string, name: string) {
+  if (service !== "dev.otterware.mail" || !name.startsWith(PREFIX)) return;
+  const id = name.slice(PREFIX.length);
+  const marker = PREFIX + "settings:" + id;
+  const settings = accountStore.imapSettingsOf(id);
+  const current = () => settings && accountStore.imapSettingsOf(id) === settings;
+  const bind = () => {
+    if (!current()) throw new Error("The mailbox settings changed.");
+    return native.keychainSet(
+      service,
+      marker,
+      JSON.stringify({ generation: crypto.randomUUID(), settings }),
+    );
+  };
+  return {
+    async read() {
+      if (!settings) return null;
+      const before = await native.keychainGet(service, marker);
+      if (before !== null && !matches(before, settings)) return null;
+      const password = await native.keychainGet(service, name);
+      if (!password || !current() || (await native.keychainGet(service, marker)) !== before)
+        return null;
+      // A pre-upgrade grant has no marker. No interruption of a new write creates this state.
+      if (before === null) await bind();
+      return password;
+    },
+    async write(password: string) {
+      if (!current()) throw new Error("The mailbox settings changed.");
+      await native.keychainSet(service, marker, "pending");
+      await native.keychainSet(service, name, password);
+      await bind();
+    },
+    async remove() {
+      await native.keychainDelete(service, name);
+      await native.keychainDelete(service, marker);
+    },
+  };
+}

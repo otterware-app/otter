@@ -1,22 +1,72 @@
-import { setTimeout as delay } from "node:timers/promises";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/shared/effects";
 import { deviceCodeResponseSchema, deviceTokenResponseSchema } from "@otter/contracts/drive";
 import type { Command } from "commander";
 import open from "open";
 import pc from "picocolors";
-import { ApiClient } from "./client";
+import { ApiClient, ApiFailure } from "./client";
 import { clearCredentials, configPath, getProfile, updateProfile } from "./config";
 import type { GlobalOptions } from "./output";
 import { note, printJson, success } from "./output";
 
 interface LoginOptions {
   apiKey?: string;
-  noOpen?: boolean;
+  open: boolean;
   url?: string;
 }
 
 function globalOptions(command: Command): GlobalOptions {
   return command.optsWithGlobals<GlobalOptions>();
 }
+
+const expired = () => Effect.fail(new Error("The login code expired before it was approved."));
+
+export const pollDeviceToken = Effect.fn("Drive.login")(function* (
+  client: ApiClient,
+  code: { device_code: string; interval?: number | undefined },
+  expiresAt: number,
+) {
+  let interval = Math.max(1, code.interval ?? 5) * 1_000;
+  const remaining = expiresAt - (yield* Clock.currentTimeMillis);
+  if (remaining <= 0) return yield* expired();
+  const poll = Effect.gen(function* () {
+    while (true) {
+      yield* Effect.sleep(interval);
+      if ((yield* Clock.currentTimeMillis) >= expiresAt) return yield* expired();
+      const token = yield* attempt(async (signal) =>
+        deviceTokenResponseSchema.parse(
+          await client.post(
+            "/api/auth/device/token",
+            {
+              grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+              device_code: code.device_code,
+              client_id: "otterdrive-cli",
+            },
+            signal,
+          ),
+        ),
+      ).pipe(
+        Effect.catch((error) => {
+          if (!(error instanceof ApiFailure)) return Effect.fail(error);
+          switch (error.code) {
+            case "slow_down":
+              interval += 5_000;
+              return Effect.void;
+            case "authorization_pending":
+              return Effect.void;
+            case "expired_token":
+              return expired();
+            default:
+              return Effect.fail(error);
+          }
+        }),
+      );
+      if (token) return token;
+    }
+  });
+  return yield* poll.pipe(Effect.timeoutOrElse({ duration: remaining, orElse: expired }));
+});
 
 export function registerAuthCommands(program: Command): void {
   const auth = program.command("auth").description("Authenticate this machine");
@@ -30,10 +80,7 @@ export function registerAuthCommands(program: Command): void {
     .action(async (options: LoginOptions, command: Command) => {
       const globals = globalOptions(command);
       const { name, profile: storedProfile } = await getProfile(globals.profile);
-      const profile = {
-        ...storedProfile,
-        apiUrl: options.url ?? storedProfile.apiUrl,
-      };
+      const profile = { apiUrl: options.url ?? storedProfile.apiUrl };
 
       if (options.apiKey) {
         const client = new ApiClient({ ...profile, apiKey: options.apiKey });
@@ -55,6 +102,7 @@ export function registerAuthCommands(program: Command): void {
           scope: "openid profile email offline_access",
         }),
       );
+      const expiresAt = Date.now() + code.expires_in * 1_000;
       const verificationUrl = new URL(
         code.verification_uri_complete ?? code.verification_uri,
         profile.apiUrl,
@@ -62,35 +110,15 @@ export function registerAuthCommands(program: Command): void {
 
       process.stdout.write(`\nEnter ${pc.bold(pc.cyan(code.user_code))} at:\n`);
       process.stdout.write(`${verificationUrl}\n\n`);
-      if (options.noOpen !== true) await open(verificationUrl);
-
-      const expiresAt = Date.now() + code.expires_in * 1_000;
-      let interval = (code.interval ?? 5) * 1_000;
-      while (Date.now() < expiresAt) {
-        await delay(interval);
-        try {
-          const token = deviceTokenResponseSchema.parse(
-            await client.post("/api/auth/device/token", {
-              grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-              device_code: code.device_code,
-              client_id: "otterdrive-cli",
-            }),
-          );
-          await updateProfile(name, {
-            apiUrl: profile.apiUrl,
-            accessToken: token.access_token,
-            apiKey: undefined,
-          });
-          if (globals.json) printJson(token);
-          else success(`Authenticated profile ${pc.bold(name)}.`);
-          return;
-        } catch (error) {
-          const message = (error as Error).message;
-          if (message.includes("slow_down")) interval += 5_000;
-          else if (!message.includes("authorization_pending")) throw error;
-        }
-      }
-      throw new Error("The login code expired before it was approved.");
+      if (options.open) await open(verificationUrl);
+      const token = await Effect.runPromise(pollDeviceToken(client, code, expiresAt));
+      await updateProfile(name, {
+        apiUrl: profile.apiUrl,
+        accessToken: token.access_token,
+        apiKey: undefined,
+      });
+      if (globals.json) printJson(token);
+      else success(`Authenticated profile ${pc.bold(name)}.`);
     });
 
   auth

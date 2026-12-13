@@ -462,9 +462,10 @@ contents to Drafts, or return a snoozed conversation to Inbox early. A failed or
 send stays there for review; check Sent before sending again, since delivery may be uncertain.
 So does a send from the composer whose answer never came and that Otter couldn't find in
 Sent ("May have been sent — check Sent before sending again."); its draft stays, and cancelling
-restores nothing twice. On Mac and web, Send sends the composer's saved draft itself (Gmail's
-drafts.send, Outlook's draft, IMAP then deleting its versions), so no draft is left beside the
-sent mail; an Outlook scheduled send is that draft, held by Outlook.
+restores nothing twice. Gmail sends the saved draft. IMAP sends the message and clears its
+draft versions. Outlook submits a fresh copy with the recipients and attachments from the
+composer, then removes the saved draft if it is still unchanged. For scheduled sends,
+Outlook holds that outgoing copy until the chosen time.
 These are Otter actions, separate from Gmail's own scheduled and snoozed folders.
 
 ## Search
@@ -756,7 +757,8 @@ SDK (`@generalpursuit/varys`), with an app grant that works as you. An app code 
 (Settings → Sharing & access → Connect an app: Works as you, the Chat client preset) pairs each
 device on its own, so each has a grant of its own, listed in varys; disconnecting ends it there (or
 says to remove it in varys, when varys can't be reached). The token stays on the device, and
-Settings › Agents walks through the steps. The composer's model picker lists the models the owner's
+Settings › Agents walks through the steps. The desktop, web and iPhone composers upload
+attachments to varys before sending the message. The composer's model picker lists the models the owner's
 logins in varys can use (with their reasoning levels and fast mode), marked with the owner's
 default; a pick is that chat's thread's model, set when it starts and again when you pick another,
 and never changes the owner's default. A grant paired before the Chat client preset could read

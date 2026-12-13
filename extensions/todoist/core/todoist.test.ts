@@ -1,7 +1,8 @@
-import { handle, setPlatform, registeredHandlers } from "@otter/core/extension-kit";
-import type { Platform } from "@otter/core/extension-kit";
+import * as Effect from "effect/Effect";
+import { setPlatform } from "@otter/core/testing";
+import { listAccounts, type Platform } from "@otter/core/extension-kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { registerTodoistHandlers } from "./handlers.ts";
+import { operations } from "./operations.ts";
 import {
   updateTodoistTask,
   addTodoistReminder,
@@ -17,10 +18,9 @@ import {
   todoistTasks,
 } from "./todoist.ts";
 
-vi.mock("../../../packages/core/src/services/account-store.ts", () => ({
-  listAccounts: async () => [{ id: "me@example.com", email: "me@example.com" }],
-}));
-vi.mock("../../../packages/core/src/services/mail-store.ts", () => ({
+vi.mock("@otter/core/extension-kit", async (original) => ({
+  ...(await original<typeof import("@otter/core/extension-kit")>()),
+  listAccounts: vi.fn(async () => [{ id: "me@example.com", email: "me@example.com" }]),
   getMessageLabelIds: (_account: string, id: string) => (id === "message-1" ? ["INBOX"] : null),
 }));
 
@@ -213,24 +213,20 @@ describe("Todoist projects and tasks", () => {
     expect(broadcast).not.toHaveBeenCalled();
   });
 
-  it("acknowledges slow IPC requests immediately and delivers their result as a task event", async () => {
+  it("returns a slow page to the requesting caller only", async () => {
     await connect();
-    registerTodoistHandlers(handle);
     let finish!: (value: Response) => void;
     fetchMock.mockReturnValueOnce(
       new Promise((resolve) => {
         finish = resolve;
       }),
     );
-    const handler = registeredHandlers().get("todoist:tasks")!;
-    expect(await handler({ taskId: "ui-task", projectId: "work" })).toEqual({ accepted: true });
+    const handler = operations["todoist:tasks"];
+    broadcast.mockClear();
+    const page = Effect.runPromise(handler({ projectId: "work" }));
     finish(Response.json({ results: [], next_cursor: null }));
-    await vi.waitFor(() =>
-      expect(broadcast).toHaveBeenCalledWith("task:done", {
-        taskId: "ui-task",
-        result: { results: [], next_cursor: null },
-      }),
-    );
+    await expect(page).resolves.toEqual({ results: [], next_cursor: null });
+    expect(broadcast).not.toHaveBeenCalled();
   });
 });
 
@@ -330,5 +326,67 @@ describe("Todoist task management", () => {
     await todoistCollaborators("a/b");
     expect(String(fetchMock.mock.calls[0]![0])).toContain("project_id=work");
     expect(String(fetchMock.mock.calls[1]![0])).toContain("projects/a%2Fb/collaborators");
+  });
+});
+
+describe("Todoist connection changes", () => {
+  it("does not apply the second part of a task edit or publish its old result after reconnect", async () => {
+    await connect();
+    const moveRequestId = crypto.randomUUID();
+    fetchMock.mockImplementationOnce(async () => {
+      await connectTodoist("replacement");
+      return Response.json({ sync_status: { [moveRequestId]: "ok" } });
+    });
+    fetchMock.mockResolvedValueOnce(Response.json({ results: [] }));
+    await expect(
+      updateTodoistTask({
+        id: "task",
+        projectId: "elsewhere",
+        content: "private",
+        requestId,
+        moveRequestId,
+      }),
+    ).rejects.toThrow("connection changed");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith("todoist:changed", undefined);
+    expect(secrets.get("todoist-token")).toBe("replacement");
+  });
+
+  it("never sends an email link to a connection made during the mailbox lookup", async () => {
+    await connect();
+    fetchMock.mockResolvedValueOnce(Response.json({ results: [] }));
+    const original = await listAccounts();
+    vi.mocked(listAccounts).mockImplementationOnce(async () => {
+      await connectTodoist("replacement");
+      return original;
+    });
+    await expect(
+      createTodoistTask({
+        content: "personal email",
+        requestId,
+        email: { accountId: "me@example.com", messageId: "message-1" },
+      }),
+    ).rejects.toThrow("connection changed");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("GET");
+  });
+
+  it("keeps a disconnected response from contributing pages to a new project list", async () => {
+    await connect();
+    fetchMock.mockImplementationOnce(async () => {
+      await disconnectTodoist();
+      return Response.json({ results: [{ id: "old", name: "Old" }], next_cursor: "next" });
+    });
+    await expect(todoistProjects()).rejects.toThrow("connection changed");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores an earlier successful verification after disconnect", async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      await disconnectTodoist();
+      return Response.json({ results: [] });
+    });
+    await expect(connectTodoist("stale")).rejects.toThrow("connection changed");
+    expect(await todoistStatus()).toEqual({ connected: false });
   });
 });

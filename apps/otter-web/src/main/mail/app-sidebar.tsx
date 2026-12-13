@@ -2,7 +2,7 @@ import { memo, useState, type ReactNode } from "react";
 import { ChevronDownIcon, PlusIcon, SearchIcon, SettingsIcon, SquarePenIcon } from "lucide-react";
 import { useLab } from "@otter/client/flags";
 
-import { BrowserSidebar } from "../browser/browser-workspace";
+import { BrowserSidebar } from "../browser/browser-sidebar";
 import { CalendarSidebar } from "../calendar/calendar-sidebar";
 import type { WorkspaceProps } from "../extensions/types";
 import type { Workspace } from "../extensions/workspaces";
@@ -16,7 +16,7 @@ import { UsageCard } from "../usage-card";
 import { AccountPicture } from "./account-picture";
 import { CustomMailboxFolders, MailboxFolders } from "./accounts-sidebar";
 import { AddMailboxMenu } from "./add-mailbox";
-import { AgentSidebar } from "../agent/agent-sidebar";
+import { AgentSidebar } from "../agent/sidebar/agent-sidebar";
 import { useChats } from "@otter/client/agents/chat-store";
 import { useAddAccount } from "@otter/client/mail/hooks";
 import { ScheduledMailButton } from "./mail-schedule";

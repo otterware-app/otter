@@ -1,7 +1,6 @@
 import { Host, Menu, Picker, RNHostView, Text as SwiftText } from "@expo/ui/swift-ui";
 import { pickerStyle, tag } from "@expo/ui/swift-ui/modifiers";
 import { useNow } from "@otter/client/agents/chat-shelves";
-import { host } from "@otter/client/host";
 import {
   SHARED,
   driveApi,
@@ -42,50 +41,39 @@ import { useBottomBarInset } from "../frame/tab-root.tsx";
 import { toolbarMenuItems, useFolderActions, useUpload, type ActionGroups } from "./actions.tsx";
 import { DriveMark, SharedMark } from "./drive-mark.tsx";
 import { DocumentRow, FolderRow, documentHref } from "./rows.tsx";
+import { readDrive, saveDrive, useDriveOwner } from "./use-drive.ts";
 
-const DRIVE_KEY = "drive:place";
 const FILTER_ROW_HEIGHT = 44;
 const LIST_HEADER_PADDING_BOTTOM = 6;
 
-/** The drive the tab last showed (a drive's id, or Shared with me): this iPhone's. */
-function readDrive(): string {
-  try {
-    return host().storage.get(DRIVE_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function saveDrive(id: string) {
-  try {
-    host().storage.set(DRIVE_KEY, id);
-  } catch {
-    // It opens on My Drive next time.
-  }
-}
-
-/** The tab: one of your drives (My Drive, a shared drive) or Shared with me, chosen from its chip. */
 export function DriveScreen() {
-  const [drive, setDrive] = useState(readDrive);
+  const owner = useDriveOwner();
+  return <DriveHome key={owner} owner={owner} />;
+}
+
+function DriveHome({ owner }: { owner: string | null }) {
+  const [drive, setDrive] = useState(() => readDrive(owner));
   const choose = (id: string) => {
     setDrive(id);
-    saveDrive(id);
+    saveDrive(owner, id);
   };
-  return <PlaceScreen location={drive} chooseDrive={choose} />;
+  return <PlaceScreen owner={owner} location={drive} chooseDrive={choose} />;
 }
 
-/** A folder, pushed from its drive. */
 export function FolderScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  return <PlaceScreen location={id} />;
+  const owner = useDriveOwner();
+  return <PlaceScreen key={owner} owner={owner} location={id} />;
 }
 
 type Item = { kind: "folder"; folder: DriveFolder } | { kind: "document"; artifact: DriveArtifact };
 
 function PlaceScreen({
+  owner,
   location,
   chooseDrive,
 }: {
+  owner: string | null;
   location: string;
   chooseDrive?: (id: string) => void;
 }) {
@@ -96,8 +84,8 @@ function PlaceScreen({
   const listed = place.sharedWithMe ? null : (place.folder?.id ?? null);
   const { documents } = place;
   useEffect(() => {
-    if (listed && documents.length) void driveApi.prefetch(listed);
-  }, [listed, documents]);
+    if (owner && listed && documents.length) void driveApi.prefetch(listed).catch(() => {});
+  }, [owner, listed, documents]);
   const refresh = useRefresh();
   const inset = useBottomBarInset();
   const now = useNow(60_000);
@@ -117,12 +105,13 @@ function PlaceScreen({
     : place.folder
       ? folderTitle(place.folder)
       : "Drive";
-  const items: Item[] = place.error
-    ? []
-    : [
-        ...place.subfolders.map((folder) => ({ kind: "folder" as const, folder })),
-        ...place.documents.map((artifact) => ({ kind: "document" as const, artifact })),
-      ];
+  const items: Item[] =
+    !owner || place.error
+      ? []
+      : [
+          ...place.subfolders.map((folder) => ({ kind: "folder" as const, folder })),
+          ...place.documents.map((artifact) => ({ kind: "document" as const, artifact })),
+        ];
   const newFolder = folderActions.flat().find((a) => a.id === "new");
   // A drive's own menu is its members' (Settings has the rest); a folder's is all of it. New
   // folder is under +.
@@ -245,7 +234,9 @@ function PlaceScreen({
           }
           renderItem={({ item }) => {
             if (item.kind === "folder") return <FolderRow folder={item.folder} />;
-            return <DocumentRow artifact={item.artifact} folderId={folderId} now={now} />;
+            return (
+              <DocumentRow artifact={item.artifact} folderId={folderId} now={now} owner={owner} />
+            );
           }}
         />
       </View>

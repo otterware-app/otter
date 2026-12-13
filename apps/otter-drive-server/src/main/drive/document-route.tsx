@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { ChevronLeftIcon, LockIcon } from "lucide-react";
 import { IconButton } from "@/ui/button";
 import { EmptyState } from "@/ui/empty-state";
-import { useDrive } from "../home-view";
+import { useDrive } from "../drive-context";
 import { TitleBand } from "../top-bar";
 import { ContentLoading } from "./content-loading";
 import { DocumentViewer, type DocumentLocation } from "./document-viewer";

@@ -15,14 +15,7 @@ vi.mock("../backend-protocol.ts", () => ({ appInfo: () => ({ stateDir: stateDir.
 vi.mock("./credentials-store.ts", () => ({
   getCredentials: async () => ({ clientId: "client", clientSecret: "secret" }),
 }));
-vi.mock("@otter/core", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@otter/core")>()),
-  accountStore: {
-    getAccount: async () => undefined,
-    addAccount: async (account: unknown) => void saved.push(account),
-  },
-}));
-
+import { setPlatform, type Platform } from "@otter/core/testing";
 import type { DemoGmailMailbox } from "@otter/contracts/demo";
 import { GMAIL_ACCESS_MISSING_MESSAGE, GOOGLE_UNAVAILABLE_MESSAGE } from "@otter/core";
 
@@ -34,6 +27,16 @@ let grantedScope = "";
 beforeEach(async () => {
   stateDir.path = await fs.mkdtemp(path.join(os.tmpdir(), "gmail-oauth-"));
   saved.length = 0;
+  setPlatform({
+    files: {
+      read: async () => null,
+      write: async (name: string, value: string) => {
+        if (name === "accounts.json") saved.push(...JSON.parse(value));
+      },
+    },
+    broadcast: vi.fn(),
+    log: vi.fn(),
+  } as unknown as Platform);
   requestMain.mockImplementation(async (kind: string, params: { url?: string; text?: string }) => {
     if (kind === "seal") return params.text;
     if (kind === "openExternal") {
@@ -54,7 +57,8 @@ beforeEach(async () => {
     if (url === "https://www.googleapis.com/oauth2/v3/userinfo") {
       return Response.json({ email: "me@example.com", name: "Me" });
     }
-    return realFetch(input, init);
+    if (url.startsWith("http://127.0.0.1:")) return realFetch(input, init);
+    throw new Error(`Unexpected request: ${url}`);
   });
 });
 
@@ -154,4 +158,65 @@ describe("a refresh while Google's token endpoint is failing", () => {
     await expect(addDemoAccount(mailbox)).rejects.toThrow("Google sign-in expired");
     expect(calls).toBe(1);
   });
+});
+
+it("loads installed grants only for the current OAuth client", async () => {
+  const existing = {
+    accessToken: "first",
+    expiresAt: Date.now() + 3600_000,
+    refreshToken: "refresh",
+  };
+  const file = path.join(stateDir.path, "google-tokens.json");
+  await fs.writeFile(
+    file,
+    JSON.stringify({
+      version: 1,
+      accounts: {
+        "valid@example.test": JSON.stringify({ ...existing, clientId: "client" }),
+        "other@example.test": JSON.stringify({ ...existing, clientId: "another-client" }),
+      },
+    }),
+  );
+  requestMain.mockImplementation(async (kind: string, { items }: { items: string[] }) =>
+    kind === "unsealMany" ? items : undefined,
+  );
+  await googleAuth.load();
+  expect(await googleAuth.getAccessToken("valid@example.test")).toBe("first");
+  expect(googleAuth.isSignedIn("other@example.test")).toBe(false);
+  await googleAuth.removeTokens("valid@example.test");
+  expect(JSON.parse(await fs.readFile(file, "utf-8"))).toEqual({ version: 1, accounts: {} });
+});
+
+it("doesn't save an old Google profile after the backend has restarted", async () => {
+  const request = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/userinfo")) setPlatform({} as Platform);
+    return request(input, init);
+  });
+  const result = googleAuth.addDemoAccount!({
+    provider: "gmail",
+    email: "me@example.com",
+    refreshTokens: { desktop: "refresh" },
+  });
+  await expect(result).rejects.toThrow("Otter account changed");
+  expect(googleAuth.isSignedIn("me@example.com")).toBe(false);
+  expect(await fs.readdir(stateDir.path)).toEqual([]);
+  expect(saved).toEqual([]);
+});
+
+it("opens other mail when the grant file can't be read and refuses to overwrite it", async () => {
+  const file = path.join(stateDir.path, "google-tokens.json");
+  const damaged = '{"version":1,"accounts":{';
+  await fs.writeFile(file, damaged);
+  await googleAuth.load();
+  expect(googleAuth.isSignedIn("me@example.com")).toBe(false);
+  await expect(
+    googleAuth.addDemoAccount!({
+      provider: "gmail",
+      email: "me@example.com",
+      refreshTokens: { desktop: "refresh" },
+    }),
+  ).rejects.toThrow("Couldn't open stored Google sign-ins.");
+  expect(await fs.readFile(file, "utf-8")).toBe(damaged);
+  expect(saved).toHaveLength(0);
 });

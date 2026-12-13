@@ -1,110 +1,59 @@
+import type { MailAccount } from "@otter/client/mail/types";
+import { forgetDetachedCalendars } from "./calendar-store";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import type { MeetingService } from "@otter/contracts";
 import {
   keepPreviousData,
   useQuery,
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { ipc, task } from "@otter/client/bridge";
-import { track } from "@otter/client/usage";
-import { toast } from "@otter/ui/components/toast";
-import { DAY, addDays, startOfDay, stepDays, visibleDays, weekStart } from "./dates";
+import { DAY, addDays, startOfDay, calendarRange, weekStart } from "./dates";
 import { calendarPreferences } from "./preferences";
+import { ipc, listen } from "@otter/client/bridge";
+import {
+  calendarKey,
+  sameEvent,
+  withTimes,
+  type EventRef,
+  type CalendarRef,
+  type CalEvent,
+} from "./events";
 
-export type RsvpResponse = "accepted" | "declined" | "tentative";
+type Mailbox = Pick<MailAccount, "id" | "signedOut">;
 
-export type CalendarEvent = {
-  id: string;
-  title: string;
-  start: string;
-  end: string;
-  allDay: boolean;
-  location: string | null;
-  description: string | null;
-  status: "confirmed" | "tentative" | "cancelled";
-  organizer: string | null;
-  attendees: { email: string; name?: string; response: RsvpResponse | "needsAction" }[];
-  response: RsvpResponse | "needsAction" | null;
-  meetingLink: string | null;
-  htmlLink: string | null;
-  recurring: boolean;
-  seriesId: string | null;
-  /** Minutes before its start that it notifies; null: its calendar's defaults. */
-  reminders: number[] | null;
-};
-
-export type Repeat = "daily" | "weekdays" | "weekly" | "monthly" | "yearly";
-
-export type EventInput = {
-  title?: string;
-  start?: string;
-  end?: string;
-  allDay?: boolean;
-  location?: string;
-  description?: string;
-  attendees?: string[];
-  repeat?: Repeat;
-  /** Adds the calendar's online meeting; false takes Google Meet off. */
-  videoCall?: boolean;
-  /** Minutes before its start to notify, in place of the calendar's defaults. */
-  reminders?: number[];
-};
-
-export type CalendarInfo = {
-  id: string;
-  name: string;
-  color: string | null;
-  primary: boolean;
-  writable: boolean;
-  hiddenByDefault: boolean;
-  /** The mailbox's own, not someone else's shared with it or a subscription. */
-  owned: boolean;
-  /** The online meeting it can add to its events, if any. */
-  meetings: MeetingService | null;
-  /** Minutes before its events' starts that they notify, unless an event says otherwise. */
-  reminders: number[];
-  /** How many notifications an event can have (Outlook: one). */
-  reminderLimit: number;
-};
-
-export type AccountCalendars = {
-  accountId: string;
-  calendars: CalendarInfo[];
-  /** Only the primary calendar: the sign-in may not list the others yet. */
-  needsAccess?: boolean;
-  error?: "noAccess" | "failed";
-};
-
-export type CalendarRef = { accountId: string; calendarId: string; writable: boolean };
-
-export const calendarKey = (ref: { accountId: string; calendarId: string }) =>
-  `${ref.accountId}|${ref.calendarId}`;
-
-/** A person's busy blocks, as one calendar, whatever case their address was typed in. */
-export const personKey = (email: string) =>
-  calendarKey({ accountId: `person:${email.toLowerCase()}`, calendarId: "busy" });
-
-export type CalEvent = CalendarEvent & {
-  accountId: string;
-  calendarId: string;
-  startMs: number;
-  endMs: number;
-  readOnly?: boolean;
-  teammate?: string;
-};
+export function retainCalendarAccounts(qc: QueryClient, mailboxes: Mailbox[]) {
+  const active = new Set(
+    mailboxes.filter((account) => !account.signedOut).map((account) => account.id),
+  );
+  forgetDetachedCalendars(active);
+  for (const { queryKey } of qc.getQueryCache().findAll({ queryKey: ["calendar"] })) {
+    // Lists and teammate schedules name the mailboxes, ranges name their calendars.
+    const scope = queryKey[2];
+    if (
+      Array.isArray(scope) &&
+      scope.some(
+        (item: string | CalendarRef) =>
+          !active.has(typeof item === "string" ? item : item.accountId),
+      )
+    )
+      qc.removeQueries({ queryKey, exact: true });
+  }
+}
 
 /**
  * Calendars and events come from core's copy (calendar-sync.ts), which answers at once and
  * says when it changes: queries stay fresh until then.
  */
-export function useCalendarChanges() {
+export function useCalendarChanges(accounts: Mailbox[] | undefined) {
   const qc = useQueryClient();
+  useEffect(() => {
+    if (accounts) retainCalendarAccounts(qc, accounts);
+  }, [accounts, qc]);
   useEffect(
     () =>
-      window.desktopBridge.on("calendar:changed", () => {
+      listen("calendar:changed", () => {
         void qc.invalidateQueries({ queryKey: ["calendar", "lists"] });
-        void qc.invalidateQueries({ queryKey: KEY });
+        void qc.invalidateQueries({ queryKey: eventsKey });
       }),
     [qc],
   );
@@ -129,9 +78,8 @@ export function useSyncWhileShown() {
 export function useCalendarLists(accountIds: string[]) {
   return useQuery({
     queryKey: ["calendar", "lists", accountIds],
-    queryFn: () => ipc<AccountCalendars[]>("calendar:listCalendars", { accountIds }),
+    queryFn: () => ipc("calendar:listCalendars", { accountIds }),
     enabled: accountIds.length > 0,
-    placeholderData: keepPreviousData,
     staleTime: Infinity,
   });
 }
@@ -139,14 +87,15 @@ export function useCalendarLists(accountIds: string[]) {
 /** Warms calendar lists and the current week's 4-week bucket on idle so opening Calendar is instant. */
 export async function prefetchCalendar(qc: QueryClient, accountIds: string[]): Promise<void> {
   if (accountIds.length === 0) return;
+  const queryKey = ["calendar", "lists", accountIds];
   const lists = await qc
     .ensureQueryData({
-      queryKey: ["calendar", "lists", accountIds],
-      queryFn: () => ipc<AccountCalendars[]>("calendar:listCalendars", { accountIds }),
+      queryKey,
+      queryFn: () => ipc("calendar:listCalendars", { accountIds }),
       staleTime: Infinity,
     })
     .catch(() => null);
-  if (!lists) return;
+  if (!lists || qc.getQueryData(queryKey) !== lists) return;
   const prefs = calendarPreferences();
   const refs: CalendarRef[] = accountIds.flatMap((accountId) => {
     const infos = lists.find((l) => l.accountId === accountId)?.calendars ?? [];
@@ -156,42 +105,33 @@ export async function prefetchCalendar(qc: QueryClient, accountIds: string[]): P
         const key = calendarKey({ accountId, calendarId: c.id });
         return !groupHidden && (prefs.shown[key] ?? !c.hiddenByDefault);
       })
-      .map((c) => ({ accountId, calendarId: c.id, writable: c.writable }));
+      .map((c) => ({ accountId, calendarId: c.id }));
   });
   if (refs.length === 0) return;
   const today = startOfDay(new Date());
-  const firstWeekday = weekStart(prefs.weekStart);
-  const days = visibleDays("week", today, false, prefs.showWeekends, firstWeekday);
-  const buffer = 7;
-  const stripFirst = stepDays(days[0]!, -buffer, prefs.showWeekends);
-  const stripLast = stepDays(days[0]!, days.length + buffer - 1, prefs.showWeekends);
-  const from = stripFirst.getTime();
-  const to = addDays(stripLast, 1).getTime();
-  const bucketFrom = Math.floor((from - 7 * DAY) / BUCKET_MS) * BUCKET_MS;
-  const bucketTo = Math.ceil((to + 7 * DAY) / BUCKET_MS) * BUCKET_MS;
-  await qc
-    .prefetchQuery({
-      queryKey: rangeKey(refs, bucketFrom, bucketTo),
-      queryFn: () => fetchRange(refs, bucketFrom, bucketTo),
-      staleTime: fresh,
-    })
-    .catch(() => {});
+  const { from, to } = calendarRange(
+    "week",
+    today,
+    false,
+    prefs.showWeekends,
+    weekStart(prefs.weekStart),
+  );
+  await qc.prefetchQuery(gridRange(refs, from, to));
 }
 
-export type BusyBlock = { start: string; end: string; title: string | null };
-
-type TeammateSchedule = {
-  email: string;
-  accountId: string;
-  blocks: BusyBlock[] | null;
-  error?: "noAccess" | "failed";
-};
+function sameList(previous: unknown, current: string[]) {
+  return (
+    Array.isArray(previous) &&
+    previous.length === current.length &&
+    previous.every((value, i) => value === current[i])
+  );
+}
 
 export function useTeamEvents(accountIds: string[], emails: string[], from: number, to: number) {
   return useQuery({
-    queryKey: ["calendar", "team", from, to, accountIds, emails],
+    queryKey: ["calendar", "team", accountIds, emails, from, to],
     queryFn: async () => {
-      const found = await ipc<TeammateSchedule[]>("calendar:schedule", {
+      const found = await ipc("calendar:schedule", {
         accountIds,
         emails,
         from: new Date(from).toISOString(),
@@ -224,55 +164,30 @@ export function useTeamEvents(accountIds: string[], emails: string[], from: numb
       return { events, schedules: found };
     },
     enabled: accountIds.length > 0 && emails.length > 0,
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, query) =>
+      sameList(query?.queryKey[2], accountIds) && sameList(query?.queryKey[3], emails)
+        ? previous
+        : undefined,
     staleTime: 60_000,
   });
 }
 
-type Range =
-  | { accountId: string; calendarId: string; events: CalendarEvent[] }
-  | { accountId: string; calendarId: string; error: "noAccess" | "failed"; message: string };
+export const eventsKey = ["calendar", "events"] as const;
 
-/** All-day dates are local days; their end is the day after. */
-function instant(value: string, allDay: boolean): number {
-  if (allDay || /^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    const [y, m, d] = value.slice(0, 10).split("-").map(Number);
-    return new Date(y, m - 1, d).getTime();
-  }
-  return Date.parse(value);
-}
-
-export function withTimes(accountId: string, calendarId: string, event: CalendarEvent): CalEvent {
-  const startMs = instant(event.start, event.allDay);
-  const endMs = Math.max(instant(event.end, event.allDay), startMs + (event.allDay ? DAY : 0));
-  return { ...event, accountId, calendarId, startMs, endMs };
-}
-
-const sameEvent = (e: CalEvent, of: Pick<CalEvent, "accountId" | "calendarId" | "id">) =>
-  e.accountId === of.accountId && e.calendarId === of.calendarId && e.id === of.id;
-
-const KEY = ["calendar", "events"] as const;
-
-type Cached = {
+export type CachedRange = {
   events: CalEvent[];
   failed: { accountId: string; calendarId: string; error: string }[];
 };
 
-async function fetchRange(refs: CalendarRef[], from: number, to: number): Promise<Cached> {
-  const ranges = await ipc<Range[]>("calendar:listEvents", {
+async function fetchRange(refs: CalendarRef[], from: number, to: number): Promise<CachedRange> {
+  const ranges = await ipc("calendar:listEvents", {
     calendars: refs.map(({ accountId, calendarId }) => ({ accountId, calendarId })),
     from: new Date(from).toISOString(),
     to: new Date(to).toISOString(),
   });
-  const writable = new Set(refs.filter((r) => r.writable).map(calendarKey));
   return {
     events: ranges.flatMap((r) =>
-      "error" in r
-        ? []
-        : r.events.map((e) => ({
-            ...withTimes(r.accountId, r.calendarId, e),
-            ...(writable.has(calendarKey(r)) ? {} : { readOnly: true }),
-          })),
+      "error" in r ? [] : r.events.map((e) => withTimes(r.accountId, r.calendarId, e)),
     ),
     failed: ranges.flatMap((r) =>
       "error" in r ? [{ accountId: r.accountId, calendarId: r.calendarId, error: r.error }] : [],
@@ -280,29 +195,32 @@ async function fetchRange(refs: CalendarRef[], from: number, to: number): Promis
   };
 }
 
-const rangeKey = (refs: CalendarRef[], from: number, to: number) => [
-  ...KEY,
-  from,
-  to,
-  refs.map(calendarKey),
-];
+function range(refs: CalendarRef[], from: number, to: number) {
+  return {
+    queryKey: [...eventsKey, refs, from, to],
+    queryFn: () => fetchRange(refs, from, to),
+    staleTime: fresh,
+  };
+}
 
 /** Fresh until core says it changed; a range that couldn't load is asked again (focus, retry). */
-const fresh = (query: { state: { data?: Cached } }) =>
+const fresh = (query: { state: { data?: CachedRange } }) =>
   query.state.data?.failed.length ? 0 : Infinity;
 
 const BUCKET_MS = 28 * DAY;
 
-/** The calendars' events in [from, to), backed by 4-week cache buckets so week/day navigation hits memory. */
-export function useCalendarEvents(refs: CalendarRef[], from: number, to: number) {
+function gridRange(refs: CalendarRef[], from: number, to: number) {
   const bucketFrom = Math.floor((from - 7 * DAY) / BUCKET_MS) * BUCKET_MS;
   const bucketTo = Math.ceil((to + 7 * DAY) / BUCKET_MS) * BUCKET_MS;
+  return range(refs, bucketFrom, bucketTo);
+}
+
+/** The calendars' events in [from, to), backed by 4-week cache buckets so week/day navigation hits memory. */
+export function useCalendarEvents(refs: CalendarRef[], from: number, to: number) {
   const query = useQuery({
-    queryKey: rangeKey(refs, bucketFrom, bucketTo),
-    queryFn: () => fetchRange(refs, bucketFrom, bucketTo),
+    ...gridRange(refs, from, to),
     enabled: refs.length > 0,
     placeholderData: keepPreviousData,
-    staleTime: fresh,
   });
   const data = query.data
     ? {
@@ -313,26 +231,24 @@ export function useCalendarEvents(refs: CalendarRef[], from: number, to: number)
   return { ...query, data };
 }
 
-function findCachedEvent(
-  qc: QueryClient,
-  ref: Pick<CalEvent, "accountId" | "calendarId" | "id">,
-): CalEvent | null {
+function findCachedEvent(qc: QueryClient, ref: EventRef): CalEvent | null {
   // The freshest copy: a range not refetched since may hold a change that failed.
   const queries = qc
     .getQueryCache()
-    .findAll({ queryKey: KEY })
+    .findAll({ queryKey: eventsKey })
     .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt);
   for (const query of queries) {
-    const found = (query.state.data as Cached | undefined)?.events.find((e) => sameEvent(e, ref));
+    if (query.state.isInvalidated && query.state.fetchStatus === "idle") continue;
+    const found = (query.state.data as CachedRange | undefined)?.events.find((e) =>
+      sameEvent(e, ref),
+    );
     if (found) return found;
   }
   return null;
 }
 
 /** An event in any range loaded, the grid's or the drawer's (one the grid filters out, too), kept current. */
-export function useCachedEvent(
-  ref: Pick<CalEvent, "accountId" | "calendarId" | "id"> | null,
-): CalEvent | null {
+export function useCachedEvent(ref: EventRef | null): CalEvent | null {
   const qc = useQueryClient();
   const subscribe = useCallback(
     (changed: () => void) => qc.getQueryCache().subscribe(changed),
@@ -344,140 +260,9 @@ export function useCachedEvent(
 export function useUpcomingEvents(refs: CalendarRef[], from: number, days: number) {
   const to = addDays(new Date(from), days).getTime();
   return useQuery({
-    queryKey: rangeKey(refs, from, to),
-    queryFn: () => fetchRange(refs, from, to),
+    ...range(refs, from, to),
     enabled: refs.length > 0,
     // Showing or hiding a calendar (or midnight) changes the key: keep the list until the new one.
     placeholderData: keepPreviousData,
-    staleTime: fresh,
   });
 }
-
-const saving = new Map<string, Promise<CalendarEvent>>();
-
-export function useCalendarActions() {
-  const qc = useQueryClient();
-  const patchCache = (change: (events: CalEvent[]) => CalEvent[]) =>
-    qc.setQueriesData<Cached>({ queryKey: KEY }, (data) =>
-      data ? { ...data, events: change(data.events) } : data,
-    );
-  const settle = () => void qc.invalidateQueries({ queryKey: KEY });
-  const fail = (what: string) => (err: unknown) => {
-    toast.error(what, { description: err instanceof Error ? err.message : String(err) });
-    settle();
-  };
-  const replace = (of: CalEvent, next: CalEvent | null) =>
-    patchCache((events) =>
-      next
-        ? events.map((e) => (sameEvent(e, of) ? next : e))
-        : events.filter((e) => !sameEvent(e, of)),
-    );
-  const saved = (of: CalEvent, event: CalendarEvent): CalEvent => ({
-    ...withTimes(of.accountId, of.calendarId, event),
-    ...(of.readOnly ? { readOnly: true } : {}),
-  });
-  const where = (event: CalEvent) => ({
-    accountId: event.accountId,
-    calendarId: event.calendarId,
-    eventId: event.id,
-  });
-
-  return {
-    async create(
-      ref: { accountId: string; calendarId: string },
-      input: EventInput,
-      notify: boolean,
-    ): Promise<CalEvent | null> {
-      try {
-        const made = await task<CalendarEvent>("calendar:createEvent", {
-          accountId: ref.accountId,
-          calendarId: ref.calendarId,
-          input,
-          notify,
-        });
-        track("event_created");
-        const event = withTimes(ref.accountId, ref.calendarId, made);
-        patchCache((events) => [...events, event]);
-        settle();
-        return event;
-      } catch (err) {
-        fail("Couldn't create the event")(err);
-        return null;
-      }
-    },
-    update(event: CalEvent, patch: EventInput, notify: boolean): void {
-      const { videoCall, ...fields } = patch;
-      const shown = videoCall === false ? { ...fields, meetingLink: null } : fields;
-      replace(event, saved(event, { ...event, ...shown } as CalendarEvent));
-      // One event's changes go in the order made: an earlier one landing last would undo a later.
-      const key = calendarKey(event) + "|" + event.id;
-      const save = (saving.get(key) ?? Promise.resolve())
-        .catch(() => {})
-        .then(() =>
-          task<CalendarEvent>("calendar:updateEvent", { ...where(event), patch, notify }),
-        );
-      saving.set(key, save);
-      save.then(
-        (done) => {
-          if (saving.get(key) !== save) return;
-          saving.delete(key);
-          replace(event, saved(event, done));
-        },
-        (err: unknown) => {
-          if (saving.get(key) === save) saving.delete(key);
-          fail("Couldn't change the event")(err);
-        },
-      );
-    },
-    remove(event: CalEvent, notify: boolean): void {
-      replace(event, null);
-      task("calendar:deleteEvent", { ...where(event), notify }).then(
-        settle,
-        fail("Couldn't delete the event"),
-      );
-    },
-    respond(
-      event: CalEvent,
-      response: RsvpResponse,
-      { allEvents = false, comment = "" }: { allEvents?: boolean; comment?: string } = {},
-    ): void {
-      if (allEvents && event.seriesId)
-        patchCache((events) =>
-          events.map((e) =>
-            e.accountId === event.accountId && e.seriesId === event.seriesId
-              ? { ...e, response }
-              : e,
-          ),
-        );
-      else replace(event, { ...event, response });
-      task<CalendarEvent>("calendar:respondToEvent", {
-        ...where(event),
-        response,
-        allEvents,
-        comment,
-      }).then((done) => {
-        replace(event, saved(event, done));
-        // A declined invitation can leave the calendar (Outlook removes it).
-        settle();
-      }, fail("Couldn't answer the invitation"));
-    },
-  };
-}
-
-/** Times as the provider takes them: an instant, or a local day for all-day events. */
-export function eventTimes(startMs: number, endMs: number, allDay: boolean): EventInput {
-  if (!allDay)
-    return { start: new Date(startMs).toISOString(), end: new Date(endMs).toISOString() };
-  const key = (ms: number) => {
-    const d = new Date(ms);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  };
-  return {
-    start: key(startMs),
-    end: key(Math.max(endMs, addDays(new Date(startMs), 1).getTime())),
-    allDay,
-  };
-}
-
-export const hasGuests = (event: CalEvent) =>
-  event.attendees.some((a) => a.email.toLowerCase() !== event.accountId.toLowerCase());

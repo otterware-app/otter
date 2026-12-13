@@ -69,7 +69,7 @@ shortcut from the Shortcuts app.
 Release builds report to Sentry (`otter-agents-ios`, `SENTRY_DSN.agents` in
 `packages/shared/src/error-reports.ts`) as the desktop and web apps do (docs/error-reports.md):
 crashes, what core logs as an error, traces and what was touched (never a screenshot: it shows mail), from the Otter
-account (or the install's report id). `src/error-reports.ts` starts it before core;
+account (or the install's report id). `packages/mobile/src/error-reports.ts` starts it before core;
 `EXPO_PUBLIC_OTTER_ERROR_REPORTS=1` makes a development build report too. `metro.config.cjs`
 gives the bundle the SDK's `@sentry/core` for `@otter/shared` as well, so core's reports reach
 its client. The release uploads the source maps and dSYMs and makes the Sentry release
@@ -82,7 +82,9 @@ over the fake, never in a release) runs what core needs of Hermes and of the pho
 `TextDecoder`, SQLite's FTS5 and JSON1, the Keychain, files…) and, over the fake, a round trip
 through `@otter/client`: the agents, the chats, and a message to a scripted agent followed to the
 end of its reply, with how long the JavaScript thread was held meanwhile (a chat it deletes
-after). A known gap (Blob from bytes) shows without failing it.
+after). The performance sampler pauses when the app leaves the foreground. The attachment check
+builds a binary file from a byte range and verifies its SHA-256 digest. Otter Agents installs
+`expo-blob` in `src/polyfills.ts` so the varys SDK and Expo's fetch agree on the file type.
 
 ## The fake
 
@@ -96,29 +98,30 @@ read-only (varys), and an Otter account that signs out and in and lists other de
 
 ## Writing screens
 
-A screen's route file re-exports it from `src/chats/`, `src/chat/`, `src/scheduled/`,
-`src/settings/` or `src/account/`. The layouts and system links live in `src/app/`, with
-navigation and the tab bars in `src/frame/`.
+A screen's route file loads it from `src/chats/`, `src/chat/`, `src/scheduled/`, `src/drive/`,
+`src/settings/`, `src/account/` or the shared `@otter/mobile` settings screens. The layouts and
+system links live in `src/app/`, with navigation and the tab bars in `src/frame/`.
 
-| Route                                                               | File                                                                              | Shown as                   |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------------- | -------------------------- |
-| `/`                                                                 | `chats/chats-screen.tsx`                                                          | the Chats tab              |
-| `/sessions`                                                         | `chats/sessions-sheet.tsx`                                                        | sheet                      |
-| `/agents/[id]`                                                      | `chat/chat-screen.tsx`                                                            | pushed                     |
-| `/agents/[id]/file?path=`                                           | `chat/file-screen.tsx`                                                            | pushed                     |
-| `/agents/[id]/details`                                              | `chat/details-sheet.tsx`                                                          | sheet, half and full       |
-| `/agents/[id]/model`                                                | `chat/model-sheet.tsx`                                                            | sheet                      |
-| `/agents/[id]/queue`                                                | `chat/queue-sheet.tsx`                                                            | sheet, 65 % and full       |
-| `/agents/[id]/browser`                                              | `chat/browser-screen.tsx`                                                         | full-screen cover          |
-| `/new?mail=<json>`                                                  | `chat/new-from-mail.tsx`                                                          | pushed (Otter Mail's link) |
-| `/scheduled`                                                        | `scheduled/scheduled-screen.tsx`                                                  | the Scheduled tab          |
-| `/scheduled/[id]`                                                   | `scheduled/task-screen.tsx`                                                       | pushed                     |
-| `/scheduled/new`, `/scheduled/[id]/edit`                            | `scheduled/task-editor.tsx`                                                       | sheet                      |
-| `/settings`                                                         | `settings/settings-screen.tsx`                                                    | the Settings tab           |
-| `/settings/agents`, `/settings/agents/new`, `/settings/agents/[id]` | `settings/agents-screen.tsx`, `add-agent.tsx`, `agent-page.tsx`                   | pushed                     |
-| `/settings/chat`, `/settings/notifications`, `/settings/licenses`   | `settings/chat-settings.tsx`, `notifications-settings.tsx`, `licenses-screen.tsx` | pushed                     |
-| `/settings/otter`                                                   | `account/account-screen.tsx`                                                      | pushed                     |
-| `/welcome`                                                          | `account/welcome-screen.tsx`                                                      | alone, while signed out    |
+| Route                                                               | File                                                                | Shown as                   |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------- |
+| `/`                                                                 | `chats/chats-screen.tsx`                                            | the Chats tab              |
+| `/sessions`                                                         | `chats/sessions-sheet.tsx`                                          | sheet                      |
+| `/agents/[id]`                                                      | `chat/chat-screen.tsx`                                              | pushed                     |
+| `/agents/[id]/file?path=`                                           | `chat/file-screen.tsx`                                              | pushed                     |
+| `/agents/[id]/details`                                              | `chat/details-sheet.tsx`                                            | sheet, half and full       |
+| `/agents/[id]/model`                                                | `chat/model-sheet.tsx`                                              | sheet                      |
+| `/agents/[id]/queue`                                                | `chat/queue-sheet.tsx`                                              | sheet, 65 % and full       |
+| `/agents/[id]/browser`                                              | `chat/browser-screen.tsx`                                           | full-screen cover          |
+| `/new?mail=<json>`                                                  | `chat/new-from-mail.tsx`                                            | pushed (Otter Mail's link) |
+| `/scheduled`                                                        | `scheduled/scheduled-screen.tsx`                                    | the Scheduled tab          |
+| `/scheduled/[id]`                                                   | `scheduled/task-screen.tsx`                                         | pushed                     |
+| `/scheduled/new`, `/scheduled/[id]/edit`                            | `scheduled/task-editor.tsx`                                         | sheet                      |
+| `/settings`                                                         | `settings/settings-screen.tsx`                                      | the Settings tab           |
+| `/settings/agents`, `/settings/agents/new`, `/settings/agents/[id]` | `settings/agents-screen.tsx`, `add-agent.tsx`, `agent-page.tsx`     | pushed                     |
+| `/settings/chat`, `/settings/notifications`                         | `settings/chat-settings.tsx`, `settings/notifications-settings.tsx` | pushed                     |
+| `/settings/licenses`                                                | `@otter/mobile/settings/licenses`                                   | pushed                     |
+| `/settings/otter`                                                   | `@otter/mobile/settings/otter-account`                              | pushed                     |
+| `/welcome`                                                          | `account/welcome-screen.tsx`                                        | alone, while signed out    |
 
 - **Going places**: `router.push` / `router.navigate` / `<Link href>` with the typed paths above
   (`{ pathname: "/agents/[id]", params: { id } }`). `openChat(id)` and `useAsk()` (New chat) are
@@ -182,9 +185,9 @@ navigation and the tab bars in `src/frame/`.
   interactively. The footer follows the keyboard and contributes its measured height to the
   transcript's bottom padding. The attachment tray takes the height of its actions. While
   switching between the two, the footer only moves by the part of the keyboard above the tray.
-- **Logic**: everything that isn't drawing is `@otter/client` (`agentApi`, `useChats`, the
-  composer, the scheduled editor…; `tmp/parity/otter-agents-map.md` maps each screen to it). A
-  screen needing logic that isn't there asks for it rather than writing it in the app.
+- **Logic** shared with the web lives in `packages/client/src/agents/`. Start with `api.ts`
+  for `agentApi`, `chat-store.ts` for `useChats`, `composer.ts` for messages and
+  `scheduled-editor.ts` for the task editor.
 
 ## Sharing Metro
 

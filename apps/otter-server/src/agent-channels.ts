@@ -15,7 +15,7 @@ import { agentTokenHash, newAgentToken } from "@otter/contracts/agent-tokens";
 import type { AgentChannel, AgentPointer } from "@otter/contracts/relay";
 
 import { agentChannels } from "./schema.ts";
-import type { App } from "./worker.ts";
+import type { App } from "./env.ts";
 
 export const CHANNEL_TOKEN_PREFIX = "otter_ch_";
 const MAX_CHANNELS = 20;

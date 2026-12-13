@@ -1,0 +1,198 @@
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { platform, setPlatform, type Platform } from "../runtime/platform.ts";
+import {
+  clearOtterSession,
+  followMe,
+  forgetSession,
+  getOtterAccountFlags,
+  getOtterUser,
+  getSessionToken,
+  relayRequest,
+  loadOtterAccount,
+  signInWithSession,
+} from "../identity/otter-account.ts";
+import { retryPhoneSignOuts } from "../identity/phone-sign-out.ts";
+import { gate } from "./gate.ts";
+
+let database: DatabaseSync;
+const saved = new Map<string, string>();
+const user = {
+  id: "canonical-otter-id",
+  email: "account@example.com",
+  name: "Otter User",
+  picture: null,
+};
+beforeEach(async () => {
+  database = new DatabaseSync(":memory:");
+  saved.clear();
+  setPlatform({
+    database: () => database,
+    relayUrl: "https://relay.mail.test",
+    log: vi.fn(),
+    relaySession: "bearer",
+    secrets: {
+      get: async (name: string) => saved.get(name) ?? null,
+      set: async (name: string, value: string) => {
+        saved.set(name, value);
+      },
+      delete: async (name: string) => {
+        saved.delete(name);
+      },
+    },
+  } as unknown as Platform);
+  await clearOtterSession();
+});
+afterEach(() => {
+  database.close();
+  forgetSession();
+  vi.unstubAllGlobals();
+});
+
+it("validates and stores a shared account credential before publishing its identity", async () => {
+  const fetcher = vi.fn(async () => Response.json({ user }));
+  vi.stubGlobal("fetch", fetcher);
+  expect(await signInWithSession("native-suite-token")).toEqual(user);
+  expect(fetcher).toHaveBeenCalledWith(
+    "https://relay.mail.test/v1/me",
+    expect.objectContaining({ headers: { Authorization: "Bearer native-suite-token" } }),
+  );
+  expect(getOtterUser()?.id).toBe(user.id);
+  expect(JSON.parse(saved.get("otter-session")!)).toEqual({ token: "native-suite-token", user });
+  await clearOtterSession();
+  expect(getOtterUser()).toBeNull();
+  expect(saved.has("otter-session")).toBe(false);
+});
+
+it("does not adopt a credential refused by the relay", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ error: "Unauthenticated" }, { status: 401 })),
+  );
+  await expect(signInWithSession("invalid-token")).rejects.toMatchObject({ status: 401 });
+  expect(getOtterUser()).toBeNull();
+  expect(saved.size).toBe(0);
+});
+
+it("keeps the active user's identity when refreshing flags", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ user }));
+  const active = await signInWithSession("current");
+  await followMe({ user: { ...user }, pushTopic: "", flags: { lab: true } });
+  expect(getOtterUser()).toBe(active);
+  expect(getOtterAccountFlags().flags).toEqual({ lab: true });
+  await followMe({ user: { ...user, id: "other" }, pushTopic: "", flags: { lab: false } });
+  expect(getOtterUser()).toBe(active);
+  expect(JSON.parse(saved.get("otter-session")!)).toEqual({
+    token: "current",
+    user,
+    flags: { lab: true },
+  });
+});
+
+it("ignores an incomplete stored session without claiming the local copy", async () => {
+  saved.set("otter-session", JSON.stringify({ token: "incomplete" }));
+  const prepare = vi.fn(async () => {});
+  await loadOtterAccount(prepare);
+  expect(getOtterUser()).toBeNull();
+  expect(prepare).toHaveBeenCalledWith(null);
+});
+
+it("doesn't replace a newer login with a delayed credential check", async () => {
+  const finish = gate();
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        await finish.promise;
+        return Response.json({ user: { ...user, id: "previous" } });
+      })
+      .mockImplementationOnce(async () => Response.json({ user })),
+  );
+  const old = signInWithSession("old");
+  await signInWithSession("new");
+  finish.resolve();
+  await expect(old).rejects.toThrow("The Otter account changed.");
+  expect(getOtterUser()).toEqual(user);
+  expect(JSON.parse(saved.get("otter-session")!)).toEqual({ token: "new", user });
+});
+
+const PENDING = "otter-pending-sign-outs";
+
+it("keeps a pending sign-out on its original phone when the backend changes", async () => {
+  const started = gate();
+  const finish = gate();
+  const first = { ...platform(), kind: "mobile" as const };
+  setPlatform(first);
+  saved.set(PENDING, JSON.stringify(["old-session"]));
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (url: string) => {
+    requests.push(url);
+    started.resolve();
+    await finish.promise;
+    return new Response(null, { status: 204 });
+  });
+  const retry = retryPhoneSignOuts();
+  await started.promise;
+  forgetSession();
+  const remove = vi.fn(async () => {});
+  setPlatform({
+    ...first,
+    relayUrl: "https://replacement.test",
+    secrets: { ...first.secrets, delete: remove },
+  });
+  finish.resolve();
+  await retry;
+  expect(requests).toEqual(["https://relay.mail.test/v1/push/device"]);
+  expect(remove).not.toHaveBeenCalled();
+  expect(saved.get(PENDING)).toBe(JSON.stringify(["old-session"]));
+});
+
+it("removes finished retries while preserving outages and concurrent phone sign-outs", async () => {
+  setPlatform({ ...platform(), kind: "mobile" });
+  saved.set(PENDING, JSON.stringify(["ended", "busy", "active"]));
+  const revoked: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const token = new Headers(init.headers).get("Authorization")!.slice(7);
+    if (url.endsWith("/sign-out")) {
+      revoked.push(token);
+      if (token === "ended") return Response.json({}, { status: 401 });
+      if (token === "busy") return Response.json({}, { status: 503 });
+      saved.set(PENDING, JSON.stringify([...JSON.parse(saved.get(PENDING)!), "new"]));
+    }
+    return new Response(null, { status: 204 });
+  });
+  await retryPhoneSignOuts();
+  expect(revoked).toEqual(["ended", "busy", "active"]);
+  expect(JSON.parse(saved.get(PENDING)!)).toEqual(["busy", "new"]);
+});
+
+it("ignores an old 401 while preparing a new session for the same account", async () => {
+  const preparing = gate();
+  const release = gate();
+  const response = gate();
+  const expired = gate();
+  saved.set("otter-session", JSON.stringify({ token: "previous", user }));
+  await loadOtterAccount(async () => {
+    if (getSessionToken() !== "previous") return;
+    preparing.resolve();
+    await release.promise;
+  });
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user });
+    await response.promise;
+    expired.resolve();
+    return Response.json({}, { status: 401 });
+  });
+  const old = relayRequest("GET", "/old").catch((error: unknown) => error);
+  const next = signInWithSession("new");
+  await preparing.promise;
+  response.resolve();
+  await expired.promise;
+  await new Promise<void>((resume) => setImmediate(resume));
+  release.resolve();
+  await next;
+  expect(await old).toMatchObject({ status: 401 });
+  expect(getSessionToken()).toBe("new");
+  expect(JSON.parse(saved.get("otter-session")!).token).toBe("new");
+});

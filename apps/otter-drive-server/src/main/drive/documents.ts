@@ -36,7 +36,7 @@ const storageKey = (folderId: string, status: DocumentStatus) =>
 async function fetchDocuments(folderId: string, status: DocumentStatus): Promise<Artifact[]> {
   const archived = status === "archived" ? "&archived=only" : "";
   const result = await api<unknown>(`/api/v1/artifacts?limit=100${archived}`, {
-    folderId: folderId,
+    folderId,
   });
   return writeSessionCache(
     storageKey(folderId, status),
@@ -150,20 +150,30 @@ export function inView(artifact: Artifact, view: DriveView, now = Date.now()): b
   return true;
 }
 
-/** Search, kind and sort applied to a view's documents. */
-export function visibleDocuments(artifacts: Artifact[], search: DriveSearch): Artifact[] {
+export function matchesDocument(
+  artifact: Artifact,
+  kind: DocumentKind | undefined,
+  needle: string,
+) {
+  return (
+    (!kind || documentKind(artifact) === kind) &&
+    (!needle ||
+      [artifact.title, artifact.slug, artifact.description]
+        .join(" ")
+        .toLowerCase()
+        .includes(needle))
+  );
+}
+
+export function visibleDocuments(
+  artifacts: Artifact[],
+  search: DriveSearch,
+  now = Date.now(),
+): Artifact[] {
   const view: DriveView = search.view ?? "all";
   const needle = search.q?.trim().toLowerCase() ?? "";
-  const now = Date.now();
   const shown = artifacts.filter(
-    (artifact) =>
-      inView(artifact, view, now) &&
-      (!search.kind || documentKind(artifact) === search.kind) &&
-      (!needle ||
-        [artifact.title, artifact.slug, artifact.description]
-          .join(" ")
-          .toLowerCase()
-          .includes(needle)),
+    (artifact) => inView(artifact, view, now) && matchesDocument(artifact, search.kind, needle),
   );
   const sort = search.sort ?? "updated";
   return shown.sort((left, right) => {
@@ -219,11 +229,11 @@ export function useDocumentActions(folderId: string | undefined) {
         archived
           ? await api<unknown>(path, {
               method: "DELETE",
-              folderId: folderId,
+              folderId,
             })
           : await api<unknown>(`${path}/restore`, {
               method: "POST",
-              folderId: folderId,
+              folderId,
             }),
       ).data;
       update(archived ? "active" : "archived", (current) =>
@@ -250,7 +260,7 @@ export function useDocumentActions(folderId: string | undefined) {
       const result = artifactResponseSchema.parse(
         await api<unknown>(`/api/v1/artifacts/${encodeURIComponent(artifact.id)}/move`, {
           method: "POST",
-          folderId: folderId,
+          folderId,
           body: JSON.stringify({ folderId: destinationId }),
         }),
       ).data;

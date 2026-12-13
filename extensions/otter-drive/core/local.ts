@@ -1,4 +1,8 @@
+import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 import {
+  attempt,
+  backendCache,
   getOtterUser,
   platform,
   sha256Hex,
@@ -32,13 +36,33 @@ export async function savedList<T>(
   return readJson(await listPath(user, key));
 }
 
+const storage = backendCache(() => ({ lock: Semaphore.makeUnsafe(1), generation: 0 }));
+export const keeping = () => storage().generation;
+
+// Deleting an old account's cache waits for writes already handed to the filesystem.
+function write(owner: string, since: number, operation: () => Promise<void>) {
+  const host = storage();
+  return Effect.runPromise(
+    Semaphore.withPermit(
+      host.lock,
+      attempt(async () => {
+        if (host !== storage() || host.generation !== since || getOtterUser()?.id !== owner)
+          throw new Error("Sign in to Otter to use Otter Drive.");
+        await operation();
+        if (host !== storage() || host.generation !== since || getOtterUser()?.id !== owner)
+          throw new Error("Sign in to Otter to use Otter Drive.");
+      }),
+    ),
+  );
+}
+
 export function saveList(user: string, key: string, data: unknown): void {
-  void (async () => {
+  void write(user, keeping(), async () => {
     await platform().files.write(
       await listPath(user, key),
       JSON.stringify({ at: Date.now(), data }),
     );
-  })().catch(() => {});
+  }).catch(() => {});
 }
 
 /**
@@ -53,17 +77,13 @@ export async function savedDocument<T>(kept: Kept): Promise<T | null> {
   return readJson(`${DOCUMENTS}/${await keyOf(kept)}.json`);
 }
 
-/** Advanced each time what's kept is cleared: a write asked for before then is dropped. */
-let generation = 0;
-export const keeping = () => generation;
-
 export function saveDocument(kept: Kept, preview: unknown, since: number): void {
-  void (async () => {
+  void write(kept.user, since, async () => {
     const bytes = utf8Encode(JSON.stringify(preview));
     if (bytes.length > MAX_DOCUMENT) return;
-    await writeKept(kept, `${DOCUMENTS}/${await keyOf(kept)}.json`, bytes, since);
+    await platform().files.write(`${DOCUMENTS}/${await keyOf(kept)}.json`, bytes);
     await prune(DOCUMENTS);
-  })().catch(() => {});
+  }).catch(() => {});
 }
 
 /** A version's file kept whole, for the app to draw from where it is (an image, a PDF). */
@@ -87,24 +107,11 @@ export async function keepFile(
   since: number,
 ): Promise<string> {
   const path = `${FILES}/${await keyOf(kept)}.${extension}`;
-  await writeKept(kept, path, bytes, since);
-  void prune(FILES).catch(() => {});
-  return path;
-}
-
-/**
- * Signed out (or into another account) since it was asked for: it isn't kept, and what's there
- * (kept since, by a download asked for after) stays.
- */
-async function writeKept(kept: Kept, path: string, bytes: Uint8Array, since: number) {
-  const current = () => generation === since && getOtterUser()?.id === kept.user;
-  if (current()) {
+  await write(kept.user, since, async () => {
     await platform().files.write(path, bytes);
-    if (current()) return;
-    // Cleared while it was written.
-    await platform().files.remove(path);
-  }
-  throw new Error("Sign in to Otter to use Otter Drive.");
+    await prune(FILES).catch(() => {});
+  });
+  return path;
 }
 
 async function prune(dir: string) {
@@ -121,13 +128,28 @@ async function prune(dir: string) {
   }
 }
 
-export async function forgetAll(): Promise<void> {
-  generation++;
-  for (const dir of [LISTS, DOCUMENTS, FILES])
-    for (const f of await platform()
-      .files.list(dir)
-      .catch(() => []))
-      await platform()
-        .files.remove(`${dir}/${f.name}`)
-        .catch(() => {});
+export function forgetAll(): Promise<void> {
+  const host = storage();
+  host.generation++;
+  const { files } = platform();
+  return Effect.runPromise(
+    Semaphore.withPermit(
+      host.lock,
+      Effect.forEach(
+        [LISTS, DOCUMENTS, FILES],
+        (dir) =>
+          Effect.gen(function* () {
+            const entries = yield* attempt(() => files.list(dir)).pipe(
+              Effect.catch(() => Effect.succeed([])),
+            );
+            yield* Effect.forEach(
+              entries,
+              (file) => Effect.ignore(attempt(() => files.remove(`${dir}/${file.name}`))),
+              { concurrency: 4, discard: true },
+            );
+          }),
+        { discard: true },
+      ),
+    ),
+  );
 }

@@ -1,7 +1,8 @@
+import { useState } from "react";
 import { UsersIcon } from "lucide-react";
 import { cn } from "@otter/ui/lib/utils";
 
-import type { DriveFolder } from "../shared/api";
+import type { DriveFolder, DrivePerson } from "../shared/api";
 import { DRIVE } from "./glyph";
 
 const COLORS = ["#ff9500", "#34c759", "#00c7be", "#007aff", "#5856d6", "#af52de", "#ff2d55"];
@@ -64,6 +65,30 @@ export function SharedMark({ className }: { className?: string }) {
       )}
     >
       <UsersIcon className="size-3.5" />
+    </span>
+  );
+}
+
+export function Avatar({ person, className }: { person: DrivePerson; className?: string }) {
+  const [failed, setFailed] = useState(false);
+  const initial = (person.name || person.email).trim().charAt(0).toUpperCase();
+  return person.image && !failed ? (
+    <img
+      src={person.image}
+      alt=""
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={cn("size-8 shrink-0 rounded-full object-cover", className)}
+    />
+  ) : (
+    <span
+      aria-hidden
+      className={cn(
+        "flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground",
+        className,
+      )}
+    >
+      {initial}
     </span>
   );
 }

@@ -25,6 +25,7 @@
     "dev:mobile:agents:fake": "EXPO_PUBLIC_OTTER_DATA=fake pnpm --filter @otter/otter-agents-mobile ios",
     "dev:mobile:mail": "pnpm --filter @otter/otter-mail-mobile ios",
     "dev:mobile:mail:fake": "EXPO_PUBLIC_OTTER_DATA=fake pnpm --filter @otter/otter-mail-mobile ios",
+    "extensions:sync": "node scripts/extensions.ts",
     "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
     "licenses:mobile:agents": "node scripts/export-mobile-licenses.ts otter-agents-mobile",
     "licenses:mobile:mail": "node scripts/export-mobile-licenses.ts otter-mail-mobile",

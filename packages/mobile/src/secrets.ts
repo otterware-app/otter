@@ -1,6 +1,7 @@
 import type { Platform } from "@otter/core";
 
 import { native } from "./native.ts";
+import { imapSecret } from "./imap-secret.ts";
 
 const base64url = (base64: string) =>
   base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -9,6 +10,8 @@ const base64url = (base64: string) =>
 export function keychainSecrets(service: string): Platform["secrets"] {
   return {
     async get(name) {
+      const credential = imapSecret(service, name);
+      if (credential) return credential.read();
       const value = await native.keychainGet(service, name);
       const agents = service === "dev.otterware.agents";
       const mail = service === "dev.otterware.mail";
@@ -65,7 +68,8 @@ export function keychainSecrets(service: string): Platform["secrets"] {
       const scopes = await native.keychainGet(service, `${match[1]}:device-scopes`);
       return JSON.stringify({ token: value, scopes: scopes?.split(",").filter(Boolean) ?? [] });
     },
-    set: (name, value) => native.keychainSet(service, name, value),
-    delete: (name) => native.keychainDelete(service, name),
+    set: (name, value) =>
+      imapSecret(service, name)?.write(value) ?? native.keychainSet(service, name, value),
+    delete: (name) => imapSecret(service, name)?.remove() ?? native.keychainDelete(service, name),
   };
 }

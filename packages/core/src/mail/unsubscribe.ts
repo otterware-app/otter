@@ -1,0 +1,124 @@
+import { logger } from "../runtime/logger.ts";
+import { assertMailboxActive, getAccount } from "./accounts/account-store.ts";
+import { providerFor } from "./providers/index.ts";
+import { mailboxSession, mailboxState, type MailboxSession } from "./session.ts";
+import * as store from "./storage/mail-store.ts";
+import { buildMime, formatAddress } from "./outgoing.ts";
+
+export type UnsubscribeInfo = {
+  method: "oneClick" | "mailto" | "web";
+  target: string;
+};
+
+type Parsed = { https?: string; mailto?: string; oneClick: boolean };
+
+const MAX_CACHED_HEADERS = 1_000;
+const headers = mailboxState(() => new Map<string, Parsed | null>());
+
+function parse(header: string, oneClick: boolean): Parsed | null {
+  const links = [...header.matchAll(/<([^>]+)>/g)].map((m) => m[1].trim());
+  const https = links.find((l) => /^https:\/\//i.test(l));
+  const mailto = links.find((l) => /^mailto:/i.test(l));
+  return https || mailto ? { https, mailto, oneClick: oneClick && Boolean(https) } : null;
+}
+
+async function lookup(owner: MailboxSession, messageId: string): Promise<Parsed | null> {
+  const { accountId } = owner;
+  assertMailboxActive(accountId);
+  const cache = headers(owner);
+  if (cache.has(messageId)) return cache.get(messageId)!;
+  const { listUnsubscribe, oneClick } = await providerFor(accountId).getUnsubscribeHeaders(
+    accountId,
+    messageId,
+  );
+  owner.assertActive();
+  const parsed = listUnsubscribe ? parse(listUnsubscribe, oneClick) : null;
+  cache.set(messageId, parsed);
+  if (cache.size > MAX_CACHED_HEADERS) cache.delete(cache.keys().next().value!);
+  return parsed;
+}
+
+function describe(p: Parsed): UnsubscribeInfo {
+  if (p.oneClick && p.https) return { method: "oneClick", target: new URL(p.https).hostname };
+  if (p.mailto)
+    return { method: "mailto", target: p.mailto.replace(/^mailto:/i, "").split("?")[0] };
+  return { method: "web", target: new URL(p.https!).hostname };
+}
+
+export async function getUnsubscribe(
+  accountId: string,
+  messageId: string,
+): Promise<UnsubscribeInfo | null> {
+  const owner = mailboxSession(accountId);
+  const parsed = await lookup(owner, messageId);
+  owner.assertActive();
+  return parsed ? describe(parsed) : null;
+}
+
+export function unsubscribeEmail(
+  mailto: string,
+  from: string,
+): { to: string; subject: string; body: string; raw: string } {
+  const url = new URL(mailto);
+  const to = decodeURIComponent(url.pathname).trim();
+  const subject = url.searchParams.get("subject") ?? "unsubscribe";
+  const body = url.searchParams.get("body") ?? "unsubscribe";
+  if (!/^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[^\s@<>()[\]\\,;:"]+$/.test(to)) {
+    throw new Error("This message's unsubscribe address isn't one address.");
+  }
+  if (/[\r\n]/.test(subject)) throw new Error("This message's unsubscribe link is malformed.");
+  const raw = buildMime({ from, to, subject, body });
+  return { to, subject, body, raw };
+}
+
+async function sendUnsubscribeEmail(owner: MailboxSession, mailto: string): Promise<void> {
+  const { accountId } = owner;
+  const account = await getAccount(accountId);
+  owner.assertActive();
+  if (!account) throw new Error("This mailbox no longer exists.");
+  const { raw } = unsubscribeEmail(mailto, formatAddress(account.name ?? "", account.email));
+  await providerFor(accountId).sendRaw(accountId, raw);
+}
+
+export async function unsubscribe(
+  accountId: string,
+  messageId: string,
+): Promise<{ done: true } | { openUrl: string }> {
+  const owner = mailboxSession(accountId);
+  const parsed = await lookup(owner, messageId);
+  owner.assertActive();
+  if (!parsed) throw new Error("This message has no unsubscribe link.");
+  if (parsed.oneClick && parsed.https) {
+    const response = await fetch(parsed.https, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "List-Unsubscribe=One-Click",
+      signal: AbortSignal.timeout(15_000),
+    });
+    owner.assertActive();
+    if (response.ok) {
+      logger.info("unsubscribe", "one-click", { host: new URL(parsed.https).hostname });
+      remember(accountId, messageId);
+      return { done: true };
+    }
+    logger.info("unsubscribe", "one-click refused", { status: response.status });
+  }
+  if (parsed.mailto) {
+    await sendUnsubscribeEmail(owner, parsed.mailto);
+    owner.assertActive();
+    logger.info("unsubscribe", "mailto");
+    remember(accountId, messageId);
+    return { done: true };
+  }
+  return { openUrl: parsed.https! };
+}
+
+function remember(accountId: string, messageId: string): void {
+  const detail = store.getMessageDetail(accountId, messageId);
+  if (detail?.fromEmail)
+    store.setKv(`unsubscribed:${accountId}:${detail.fromEmail.toLowerCase()}`, "1");
+}
+
+export function isUnsubscribed(accountId: string, fromEmail: string): boolean {
+  return store.getKv(`unsubscribed:${accountId}:${fromEmail.toLowerCase()}`) === "1";
+}

@@ -1,191 +1,42 @@
-import { ipc, task } from "../bridge.ts";
-import { count, track, trackSetting, type ConnectFailure, type MailProvider } from "../usage.ts";
-import type { AliasMailbox, ImapSettings, ResourceKind } from "@otter/contracts";
-import type { NotificationConnection } from "@otter/contracts/relay";
-import type { AgentNotificationsMode } from "../agents/api.ts";
 import type {
-  ComposeAttachment,
+  SendResult,
+  ListMessagesParams,
+  ListMessagesResult,
+  SearchMessagesParams,
+  ListCombinedMessagesParams,
+  CombinedCounts,
+  MailSearchResult,
+  ModifyMessageParams,
+  ModifyThreadParams,
+  GetThreadOptions,
+  SendMessageParams,
+  SaveDraftParams,
+  DeleteDraftParams,
+  SaveDraftResult,
+  GetAttachmentParams,
+  GetAttachmentResult,
+  GetAttachmentDataParams,
+  PickAttachmentsResult,
+  AttachmentFileParams,
+  UpdateAccountParams,
+  SyncSettings,
+  SettingsPatch,
+  AddImapAccountParams,
+} from "@otter/contracts/mail-operations";
+export type * from "@otter/contracts/mail-operations";
+import { ipc } from "../bridge.ts";
+import { count, track, trackSetting, type ConnectFailure, type MailProvider } from "../usage.ts";
+import type { ImapSettings, ResourceKind } from "@otter/contracts";
+import type { NotificationConnection } from "@otter/contracts/relay";
+import type {
   ContactSuggestion,
+  CombinedRule,
   MailAccount,
   MailLabel,
   MessageSummary,
   MessageDetail,
   SyncStatus,
-  CombinedRule,
 } from "./types.ts";
-
-export type ListMessagesParams = {
-  accountId: string;
-  labelIds?: string[];
-  alias?: string;
-  pageToken?: string;
-  maxResults?: number;
-};
-
-export type ListMessagesResult = {
-  messages: MessageSummary[];
-  nextPageToken?: string;
-};
-
-export type SearchMessagesParams = {
-  q: string;
-  accountId?: string;
-  labelId?: string;
-  rules?: CombinedRule[];
-  unread?: boolean;
-  starred?: boolean;
-  important?: boolean;
-  hasAttachments?: boolean;
-  withinDays?: number;
-  pageToken?: string;
-  maxResults?: number;
-};
-
-export type ListCombinedMessagesParams = {
-  rules: CombinedRule[];
-  pageToken?: string;
-  maxResults?: number;
-};
-
-export type CombinedCounts = { total: number; unread: number };
-
-export type MailSearchResult = {
-  messages: MessageSummary[];
-  cursors?: Record<string, string | null>;
-  estimate: number;
-  offline?: boolean;
-  /** Mailboxes whose search failed, left out of the results. */
-  failed?: string[];
-};
-
-export type ModifyMessageParams = {
-  accountId: string;
-  messageId: string;
-  addLabelIds?: string[];
-  removeLabelIds?: string[];
-};
-
-export type ModifyThreadParams = {
-  accountId: string;
-  threadId: string;
-  addLabelIds?: string[];
-  removeLabelIds?: string[];
-  /** The folder the list it was moved from shows (`actedFrom`). */
-  from?: string;
-};
-
-export type GetThreadOptions = {
-  hydrate?: boolean;
-  fullThread?: boolean;
-  messageId?: string;
-};
-
-export type SendMessageParams = {
-  scheduledAt?: number;
-  accountId: string;
-  /** One of the mailbox's addresses (its own or `sendAs`); absent: its own. */
-  from?: string;
-  to: string;
-  cc?: string;
-  bcc?: string;
-  subject: string;
-  body: string;
-  bodyHtml?: string;
-  threadId?: string;
-  replyToMessageId?: string;
-  attachments?: ComposeAttachment[];
-  /** The composer's autosave session and draft: that draft is what's sent. */
-  sessionKey?: string;
-  draftId?: string;
-};
-
-export type SaveDraftParams = {
-  accountId: string;
-  draftId?: string;
-  /** Stable per composer: the backend serializes its saves and remembers its
-      draft id, so a timed-out first save never leads to a duplicate draft. */
-  sessionKey?: string;
-  /** The draft version this edit is based on: the backend refuses to
-      overwrite a newer one (changed elsewhere) and reports a conflict. */
-  expectMessageId?: string;
-  expectRevision?: string;
-  from?: string;
-  to: string;
-  cc?: string;
-  bcc?: string;
-  subject: string;
-  body: string;
-  bodyHtml?: string;
-  threadId?: string;
-  attachments?: ComposeAttachment[];
-};
-
-export type SaveDraftResult =
-  | { draftId: string; messageId?: string; threadId?: string; revision?: string }
-  /** Edited elsewhere since `expectMessageId`: nothing was saved. */
-  | { conflict: true; draftId: string; messageId: string; revision?: string }
-  /** Sent or deleted elsewhere: nothing was saved. */
-  | { gone: true; draftId: string };
-
-export type GetAttachmentParams = {
-  accountId: string;
-  messageId: string;
-  attachmentId: string;
-  filename: string;
-  mimeType: string;
-};
-
-export type GetAttachmentResult = { saved: boolean };
-
-export type GetAttachmentDataParams = {
-  accountId: string;
-  messageId: string;
-  attachmentId: string;
-};
-
-export type PickAttachmentsResult = { attachments: ComposeAttachment[]; error?: string };
-
-export type AttachmentFileParams = {
-  accountId: string;
-  messageId: string;
-  attachmentId: string;
-  filename: string;
-};
-
-export type UpdateAccountParams = {
-  accountId: string;
-  displayName?: string;
-  color?: string;
-  customPicture?: string;
-  /** One alias mailbox's picture; "" removes it. */
-  aliasPicture?: { address: string; picture: string };
-  signature?: string;
-  /** The IMAP mailbox's other addresses it sends from (`capabilities.sendAs === "device"`). */
-  sendAs?: string[];
-  aliasMailboxes?: AliasMailbox[];
-};
-
-export type NotificationsMode = "off" | "inbox" | "all";
-
-export type SyncSettings = {
-  syncIntervalSeconds: number;
-  notificationsMode: NotificationsMode;
-  agentNotificationsMode: AgentNotificationsMode;
-  calendarReminders: boolean;
-  calendarMenuBar: boolean;
-  calendarMenuBarHours: number;
-  launchAtLogin: boolean;
-  dockBadgeEnabled: boolean;
-  errorReports: boolean;
-  usageAnalytics: boolean | null;
-};
-
-export type AddImapAccountParams = {
-  email: string;
-  name?: string;
-  password: string;
-  imap: ImapSettings;
-};
 
 const syncing = new Set<string>();
 
@@ -282,7 +133,7 @@ export const mailApi = {
 
   removeAccount: async (accountId: string): Promise<{ ok: boolean }> => {
     const accounts = await mailApi.listAccounts().catch(() => []);
-    const removed = await ipc<{ ok: boolean }>("gmail:removeAccount", { accountId });
+    const removed = await ipc("gmail:removeAccount", { accountId });
     const account = accounts.find((a) => a.id === accountId);
     if (removed.ok && account) track("mailbox_removed", { provider: account.provider ?? "gmail" });
     return removed;
@@ -321,8 +172,7 @@ export const mailApi = {
     accountIds: string[];
     cursors?: Record<string, string | null>;
     localOnly?: boolean;
-  }): Promise<MailSearchResult> =>
-    params.localOnly ? ipc("gmail:search", params) : task("gmail:search", params),
+  }): Promise<MailSearchResult> => ipc("gmail:search", params),
 
   searchMessages: (params: SearchMessagesParams): Promise<ListMessagesResult> =>
     ipc("gmail:searchMessages", params),
@@ -405,7 +255,7 @@ export const mailApi = {
   markLabelRead: (accountId: string, labelId: string): Promise<{ count: number }> =>
     ipc("gmail:markLabelRead", { accountId, labelId }),
   emptyFolder: (accountId: string, labelId: "SPAM" | "TRASH"): Promise<{ deleted: number }> =>
-    task("gmail:emptyFolder", { accountId, labelId }),
+    ipc("gmail:emptyFolder", { accountId, labelId }),
 
   getUnsubscribe: (
     accountId: string,
@@ -421,26 +271,22 @@ export const mailApi = {
     accountId: string,
     messageId: string,
   ): Promise<{ done: true } | { openUrl: string }> =>
-    task("gmail:unsubscribe", { accountId, messageId }),
+    ipc("gmail:unsubscribe", { accountId, messageId }),
 
   listSchedules: (): Promise<import("@otter/contracts").MailSchedule[]> =>
     ipc("gmail:listSchedules"),
   cancelSchedule: (id: string): Promise<"cancelled" | "sent" | undefined> =>
-    task("gmail:cancelSchedule", { id }),
+    ipc("gmail:cancelSchedule", { id }),
   snoozeThread: async (accountId: string, threadId: string, dueAt: number): Promise<void> => {
-    await task("gmail:snoozeThread", { accountId, threadId, dueAt });
+    await ipc("gmail:snoozeThread", { accountId, threadId, dueAt });
     track("snooze");
   },
-  sendMessage: async (
-    params: SendMessageParams,
-  ): Promise<{ ok: boolean; pending?: boolean; uncertain?: boolean }> => {
+  sendMessage: async (params: SendMessageParams): Promise<SendResult> => {
     const result = await (params.scheduledAt === undefined
-      ? ipc<{ ok: boolean; pending?: boolean; uncertain?: boolean }>("gmail:sendMessage", params)
-      : task<{ ok: boolean; pending?: boolean; uncertain?: boolean }>(
-          "gmail:scheduleMessage",
-          params,
-        ));
-    if (result.ok) track(params.scheduledAt === undefined ? "message_sent" : "send_scheduled");
+      ? ipc("gmail:sendMessage", params)
+      : ipc("gmail:scheduleMessage", { ...params, scheduledAt: params.scheduledAt }));
+    if (result.status === "sent") track("message_sent");
+    if (result.status === "scheduled") track("send_scheduled");
     return result;
   },
 
@@ -458,16 +304,7 @@ export const mailApi = {
     messageId: string,
   ): Promise<MessageDetail> => ipc("gmail:loadDraftVersion", { accountId, draftId, messageId }),
 
-  deleteDraft: (accountId: string, draftId: string): Promise<{ ok: boolean }> =>
-    ipc("gmail:deleteDraft", { accountId, draftId }),
-
-  /** Deletes a composer's draft: by id when known, else whatever its session's
-      saves created (even if that id never reached the renderer). */
-  deleteSessionDraft: (
-    accountId: string,
-    sessionKey: string,
-    draftId?: string,
-  ): Promise<{ ok: boolean }> => ipc("gmail:deleteDraft", { accountId, sessionKey, draftId }),
+  deleteDraft: (params: DeleteDraftParams) => ipc("gmail:deleteDraft", params),
 
   getDraftForMessage: (
     accountId: string,
@@ -477,10 +314,10 @@ export const mailApi = {
     ipc("gmail:getDraftForMessage", { accountId, messageId, threadId }),
 
   getAttachment: (params: GetAttachmentParams): Promise<GetAttachmentResult> =>
-    task("gmail:getAttachment", params),
+    ipc("gmail:getAttachment", params),
 
   getAttachmentData: (params: GetAttachmentDataParams): Promise<{ base64: string; size: number }> =>
-    task("gmail:getAttachmentData", params),
+    ipc("gmail:getAttachmentData", params),
 
   openComposeAttachment: (params: { name: string; base64: string }): Promise<{ ok: boolean }> =>
     ipc("gmail:openComposeAttachment", params),
@@ -489,13 +326,13 @@ export const mailApi = {
     ipc("gmail:proxyImage", { url }),
 
   openAttachment: (params: AttachmentFileParams): Promise<{ ok: boolean }> =>
-    task("gmail:openAttachment", params),
+    ipc("gmail:openAttachment", params),
 
   dragAttachment: (params: AttachmentFileParams): Promise<{ ok: boolean }> =>
-    task("gmail:dragAttachment", params),
+    ipc("gmail:dragAttachment", params),
 
   pickAttachments: (existingBytes: number): Promise<PickAttachmentsResult> =>
-    task("gmail:pickAttachments", { existingBytes }),
+    ipc("gmail:pickAttachments", { existingBytes }),
 
   suggestContacts: (params: { q: string; limit?: number }): Promise<ContactSuggestion[]> =>
     ipc("gmail:suggestContacts", params),
@@ -503,7 +340,7 @@ export const mailApi = {
   syncAccount: (accountId: string): Promise<SyncStatus> => ipc("gmail:syncAccount", { accountId }),
 
   getSyncStatus: async (accountId: string): Promise<SyncStatus> => {
-    const status = await ipc<SyncStatus>("gmail:getSyncStatus", { accountId });
+    const status = await ipc("gmail:getSyncStatus", { accountId });
     // Seen finishing here: a mailbox synced before the user agreed isn't a first sync.
     if (!status.fullSyncDone) syncing.add(accountId);
     else if (syncing.delete(accountId)) track("first_sync_done");
@@ -515,7 +352,7 @@ export const mailApi = {
 
   getSyncSettings: (): Promise<SyncSettings> => ipc("settings:get"),
 
-  setSyncSettings: (params: Partial<SyncSettings>): Promise<SyncSettings> => {
+  setSyncSettings: (params: SettingsPatch): Promise<SyncSettings> => {
     for (const [key, value] of Object.entries(params)) trackSetting(key, value);
     return ipc("settings:set", params);
   },

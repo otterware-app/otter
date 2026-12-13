@@ -1,4 +1,8 @@
-import { ipc, listen } from "@otter/client/bridge";
+import type {
+  TranslationSettings,
+  TranslationCalls,
+} from "@otter/extension-translation/operations";
+import { clientFor, listen } from "@otter/client/bridge";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { requireNativeView } from "expo";
 import { getLocales } from "expo-localization";
@@ -7,7 +11,7 @@ import type { NativeSyntheticEvent, ViewProps } from "react-native";
 
 import { mailFailure } from "./mail-actions.tsx";
 
-type TranslationSettings = { readLanguages: string[]; autoTranslate: boolean };
+const ipc = clientFor<TranslationCalls>();
 /** The translated text, the text it was made from, and the two languages' names. */
 export type Translation = {
   text: string;
@@ -32,15 +36,14 @@ export const NativeMailTranslation = requireNativeView<
 export function useTranslationSettings() {
   return useQuery({
     queryKey,
-    queryFn: () => ipc<TranslationSettings>("translation:getSettings"),
+    queryFn: () => ipc("translation:getSettings"),
   });
 }
 
 export function useUpdateTranslationSettings() {
   const queries = useQueryClient();
   return useMutation({
-    mutationFn: (patch: Partial<TranslationSettings>) =>
-      ipc<TranslationSettings>("translation:setSettings", patch),
+    mutationFn: (patch: Partial<TranslationSettings>) => ipc("translation:setSettings", patch),
     onSuccess: (value) => queries.setQueryData(queryKey, value),
     onError: mailFailure,
   });

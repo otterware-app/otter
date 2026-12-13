@@ -11,25 +11,28 @@ import { readableError } from "../errors.ts";
 import { host } from "../host.ts";
 import { useAgentProviders } from "./agent-providers.ts";
 import { agentApi } from "./api.ts";
-import type { Conversation } from "./chat-store.ts";
+import { captureChatOwner, get, useChats, type Conversation } from "./chat-state.ts";
 import { agoText, dayTimeText, durationText, untilText } from "./scheduled-text.ts";
 
 export const SCHEDULED_TASKS_KEY = ["agent-scheduled"] as const;
+export const scheduledTasksKey = (owner = get().owner) =>
+  [...SCHEDULED_TASKS_KEY, owner?.id] as const;
 const IDLE_REFRESH_MS = 20_000;
 export const BUSY_REFRESH_MS = 3_000;
 
-/** Every agent's tasks; `live` keeps them current while they're on screen, asking the agents again. */
-export function useScheduledTasks(live = false) {
+/** Tabs stay mounted on iPhone. Only the visible screen polls, while badges share its cache. */
+export function useScheduledTasks(mode: "summary" | "live" | "paused" = "summary") {
+  const owner = useChats((s) => s.owner);
   return useQuery({
-    queryKey: SCHEDULED_TASKS_KEY,
+    queryKey: scheduledTasksKey(owner),
+    enabled: !!owner && mode !== "paused",
     queryFn: () => agentApi.scheduledTasks(),
-    staleTime: live ? 5_000 : 5 * 60_000,
-    refetchInterval: (query) =>
-      !live
-        ? false
-        : query.state.data?.some((agent) => agent.tasks.some((t) => t.running))
-          ? BUSY_REFRESH_MS
-          : IDLE_REFRESH_MS,
+    staleTime: mode === "summary" ? 5 * 60_000 : 5_000,
+    refetchInterval: (query) => {
+      if (mode !== "live") return false;
+      const busy = query.state.data?.some((agent) => agent.tasks.some((task) => task.running));
+      return busy ? BUSY_REFRESH_MS : IDLE_REFRESH_MS;
+    },
   });
 }
 
@@ -49,10 +52,11 @@ export const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).host : 
 
 /** What one agent's tasks can run on; none for an agent that doesn't say. */
 export function useTaskModels(provider: string, agent: string, enabled = true) {
+  const owner = useChats((s) => s.owner);
   return useQuery({
-    queryKey: ["agent-scheduled-models", provider, agent],
+    queryKey: ["agent-scheduled-models", owner?.id, provider, agent],
     queryFn: () => agentApi.scheduledModels(provider, agent),
-    enabled: enabled && Boolean(provider),
+    enabled: enabled && Boolean(owner && provider),
     staleTime: 60_000,
   });
 }
@@ -180,13 +184,21 @@ export type TaskAction = {
 /** Does something to a task, showing it done at once (`shows`) and saying so when it fails. */
 export function useTaskAction() {
   const qc = useQueryClient();
+  const owner = useChats((s) => s.owner);
+  const queryKey = scheduledTasksKey(owner);
+  const current = () => !!owner && get().owner === owner;
   return useMutation({
-    mutationFn: async ({ run }: TaskAction) => run(),
+    mutationKey: queryKey,
+    mutationFn: async ({ run }: TaskAction) => {
+      if (!current()) throw new Error("The Otter account changed.");
+      return run();
+    },
     onMutate: async ({ shows }) => {
-      if (!shows) return undefined;
-      await qc.cancelQueries({ queryKey: SCHEDULED_TASKS_KEY });
-      const before = qc.getQueryData<AgentScheduledTasks[]>(SCHEDULED_TASKS_KEY);
-      qc.setQueryData<AgentScheduledTasks[]>(SCHEDULED_TASKS_KEY, (agents) =>
+      if (!shows || !current()) return undefined;
+      await qc.cancelQueries({ queryKey });
+      if (!current()) return undefined;
+      const before = qc.getQueryData<AgentScheduledTasks[]>(queryKey);
+      qc.setQueryData<AgentScheduledTasks[]>(queryKey, (agents) =>
         agents?.map((a) => ({
           ...a,
           tasks: a.tasks.map((t) => (keyOf(t) === shows.key ? { ...t, ...shows.patch } : t)),
@@ -195,18 +207,20 @@ export function useTaskAction() {
       return { before };
     },
     onError: (error, { failed }, context) => {
-      if (context?.before) qc.setQueryData(SCHEDULED_TASKS_KEY, context.before);
+      if (!current()) return;
+      if (context?.before) qc.setQueryData(queryKey, context.before);
       host().notice({ tone: "error", title: failed, body: readableError(error) });
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: SCHEDULED_TASKS_KEY }),
+    onSettled: () => (current() ? qc.invalidateQueries({ queryKey }) : undefined),
   });
 }
 
 /** Runs it now, saying so once it's started. */
 export const runTaskNow = (task: ScheduledTask): TaskAction => ({
   run: async () => {
+    const current = captureChatOwner();
     await agentApi.runScheduledTask(task.provider, task.id);
-    host().notice({ tone: "success", title: `${task.name} is running` });
+    if (current()) host().notice({ tone: "success", title: `${task.name} is running` });
   },
   failed: "Couldn't start it",
 });
@@ -312,9 +326,11 @@ export function taskResults(conversations: Conversation[], task: ScheduledTask):
 }
 
 /** A task's past runs, latest first, kept current while it runs. */
-export function useTaskRuns(task: ScheduledTask) {
+export function useTaskRuns(task: ScheduledTask, active = true) {
+  const owner = useChats((s) => s.owner);
   return useQuery({
-    queryKey: ["agent-scheduled-runs", task.provider, task.id, task.lastRun?.at ?? 0],
+    queryKey: ["agent-scheduled-runs", owner?.id, task.provider, task.id, task.lastRun?.at ?? 0],
+    enabled: !!owner && active,
     queryFn: () => agentApi.scheduledTaskRuns(task.provider, task.id, 20),
     refetchInterval: task.running ? BUSY_REFRESH_MS : false,
   });
@@ -322,8 +338,10 @@ export function useTaskRuns(task: ScheduledTask) {
 
 /** What a run wrote. */
 export function useRunTranscript(task: ScheduledTask, run: TaskRun) {
+  const owner = useChats((s) => s.owner);
   const transcript = useQuery({
-    queryKey: ["agent-scheduled-run", task.provider, task.id, run.id],
+    queryKey: ["agent-scheduled-run", owner?.id, task.provider, task.id, run.id],
+    enabled: !!owner,
     queryFn: () => agentApi.scheduledRunTranscript(task.provider, task.id, run.id),
     staleTime: Infinity,
   });

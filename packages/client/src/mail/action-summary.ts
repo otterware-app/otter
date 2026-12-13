@@ -10,10 +10,11 @@ export function summarizeLabelChange(
   archiveFolder = false,
 ): ActionSummary {
   const s = (verb: string, suffix?: string): ActionSummary => ({ verb, suffix, noun });
+  const archive: ActionSummary = { kind: "archive", verb: "Archived", noun };
   const quoted = (id: string) => `“${labelName(id) ?? id}”`;
   const isUser = (id: string) => labelName(id) !== undefined;
 
-  if (add.includes("TRASH")) return s("Moved", " to Trash");
+  if (add.includes("TRASH")) return { ...s("Moved", " to Trash"), kind: "trash" };
   if (remove.includes("TRASH")) return s("Restored", " from Trash");
   if (add.includes("SPAM")) return s("Marked", " as junk");
   if (remove.includes("SPAM")) return s("Marked", " as not junk");
@@ -25,10 +26,10 @@ export function summarizeLabelChange(
       : s("Labeled", ` ${quoted(addedLabel)}`);
   }
   if (add.includes("INBOX")) return s("Moved", " to Inbox");
-  if (remove.includes("INBOX") || add.includes(ARCHIVE_LABEL_ID)) return s("Archived");
+  if (remove.includes("INBOX") || add.includes(ARCHIVE_LABEL_ID)) return archive;
   if (remove.includes(ARCHIVE_LABEL_ID)) return s("Moved", " to Inbox");
   const removedLabel = remove.find(isUser);
-  if (removedLabel && archiveFolder && !removedLabel.startsWith("category:")) return s("Archived");
+  if (removedLabel && archiveFolder && !removedLabel.startsWith("category:")) return archive;
   if (removedLabel) return s("Removed", ` from ${quoted(removedLabel)}`);
   if (add.includes("STARRED")) return s("Flagged");
   if (remove.includes("STARRED")) return s("Unflagged");

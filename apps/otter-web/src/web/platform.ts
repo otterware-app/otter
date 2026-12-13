@@ -6,12 +6,18 @@
  */
 
 import sqlite3InitModule from "@sqlite.org/sqlite-wasm";
-import type { AsyncContext, FileInfo, Platform, SqlDatabase, SqlValue } from "@otter/core";
+import type {
+  AsyncContext,
+  FileInfo,
+  Interactions,
+  Platform,
+  SqlDatabase,
+  SqlValue,
+} from "@otter/core";
 import { SENTRY_DSN, type LogLevel } from "@otter/shared/error-reports";
 
-import { webGoogleAuth } from "./google";
+import { webGoogleAuth, webMicrosoftAuth } from "./mail-oauth";
 import { connectMailSocket } from "./mail-socket";
-import { webMicrosoftAuth } from "./microsoft";
 import { webSecrets } from "./secrets";
 import { RELAY_URL } from "./relay";
 import type { PageEffect, PageRequests } from "./protocol";
@@ -20,8 +26,9 @@ export type Page = {
   request<K extends keyof PageRequests>(
     kind: K,
     params: PageRequests[K]["params"],
+    origin?: number,
   ): Promise<PageRequests[K]["result"]>;
-  effect(effect: PageEffect): void;
+  effect(effect: PageEffect, origin?: number): void;
   broadcast(channel: string, params?: unknown): void;
   onResume(listener: () => void): () => void;
   report(level: LogLevel, scope: string, message: string, data?: unknown): void;
@@ -133,23 +140,8 @@ export async function webPlatform(page: Page): Promise<Platform> {
     connect: (host, port, opts) => connectMailSocket(RELAY_URL, host, port, opts),
     files,
     secrets: webSecrets(files),
-    userFiles: {
-      open: async (name, bytes) => page.effect({ kind: "open", name, bytes }),
-      save: async (name, bytes) => {
-        page.effect({ kind: "download", name, bytes });
-        return true;
-      },
-      pick: () => page.request("pickFiles", undefined),
-    },
-
-    todoistSignIn: async (authorize) => {
-      try {
-        const url = await authorize(`${self.location.origin}/todoist-callback/`);
-        return await page.request("todoistSignIn", { url });
-      } finally {
-        await page.request("todoistSignIn", { close: true });
-      }
-    },
+    ...interactions(page),
+    interactions: (origin) => interactions(page, origin),
     google: webGoogleAuth({ relayUrl: RELAY_URL, page, files }),
     microsoft: webMicrosoftAuth({ relayUrl: RELAY_URL, page, files }),
     relayUrl: RELAY_URL,
@@ -164,10 +156,6 @@ export async function webPlatform(page: Page): Promise<Platform> {
     // which is fine without the offline body download.
     asyncContext: noContext,
     offlineDownloads: false,
-    translator: {
-      detect: (text) => page.request("detectLanguage", { text }),
-      translate: (texts, source, target) => page.request("translate", { texts, source, target }),
-    },
   };
   if (!__DEMO__) return platform;
   const { withFakeServices } = await import("@otter/core/fake");
@@ -175,4 +163,31 @@ export async function webPlatform(page: Page): Promise<Platform> {
   const fake = await withFakeServices(platform);
   installFakeAccounting(fake);
   return fake;
+}
+
+function interactions(page: Page, origin?: number): Interactions {
+  return {
+    userFiles: {
+      open: async (name, bytes) => page.effect({ kind: "open", name, bytes }, origin),
+      save: async (name, bytes) => {
+        page.effect({ kind: "download", name, bytes }, origin);
+        return true;
+      },
+      pick: () => page.request("pickFiles", undefined, origin),
+    },
+
+    todoistSignIn: async (authorize) => {
+      try {
+        const url = await authorize(`${self.location.origin}/todoist-callback/`);
+        return await page.request("todoistSignIn", { url }, origin);
+      } finally {
+        await page.request("todoistSignIn", { close: true }, origin);
+      }
+    },
+    translator: {
+      detect: (text) => page.request("detectLanguage", { text }, origin),
+      translate: (texts, source, target) =>
+        page.request("translate", { texts, source, target }, origin),
+    },
+  };
 }

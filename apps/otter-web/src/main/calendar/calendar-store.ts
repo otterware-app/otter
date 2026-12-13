@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import type { Repeat } from "./api";
+import type { Repeat } from "@otter/contracts/calendar";
+import type { EventRef } from "./events";
 import { startOfDay } from "./dates";
 import type { Teammate } from "./preferences";
 
@@ -28,10 +29,13 @@ export type DraftEvent = {
   endMs: number;
   allDay: boolean;
   title?: string;
+  location?: string;
+  guests?: string;
+  meetingChoice?: boolean;
   repeat?: Repeat;
 };
 
-export type Selection = { accountId: string; calendarId: string; id: string } | { draft: true };
+export type Selection = EventRef | { draft: true };
 
 type CalendarState = {
   /** The day the view is around; scrolled sideways (`free`), the week's first day shown. */
@@ -49,7 +53,7 @@ type CalendarState = {
   draft: DraftEvent | null;
   agenda: string | null;
   /** An event to open once the view has glided to it. */
-  reveal: Selection | null;
+  reveal: EventRef | null;
   setDate: (date: Date) => void;
   /** Scrolled to: the week starts on this day, not the locale's first. */
   setStart: (date: Date) => void;
@@ -60,8 +64,9 @@ type CalendarState = {
   setPicking: (picking: { teamId: string | null } | null) => void;
   select: (selection: Selection | null) => void;
   setDraft: (draft: DraftEvent | null) => void;
+  created: (draft: DraftEvent, event: EventRef) => void;
   setAgenda: (key: string | null) => void;
-  show: (event: { accountId: string; calendarId: string; id: string; startMs: number }) => void;
+  show: (event: EventRef & { startMs: number }) => void;
 };
 
 export const useCalendar = create<CalendarState>((set) => ({
@@ -75,10 +80,11 @@ export const useCalendar = create<CalendarState>((set) => ({
   draft: null,
   agenda: null,
   reveal: null,
-  setDate: (date) => set({ date: startOfDay(date), free: false, peek: null, target: null }),
+  setDate: (date) =>
+    set({ date: startOfDay(date), free: false, peek: null, target: null, reveal: null }),
   setStart: (date) => set({ date: startOfDay(date), free: true, peek: null }),
   setPeek: (peek) => set({ peek }),
-  goTo: (date) => set({ target: startOfDay(date) }),
+  goTo: (date) => set({ target: startOfDay(date), reveal: null }),
   addTeammate: (teammate) =>
     set((s) =>
       s.team.some((t) => t.email.toLowerCase() === teammate.email.toLowerCase())
@@ -90,6 +96,12 @@ export const useCalendar = create<CalendarState>((set) => ({
   select: (selection) =>
     set((s) => ({ selection, draft: selection && "draft" in selection ? s.draft : null })),
   setDraft: (draft) => set({ draft, selection: draft ? { draft: true } : null }),
+  created: (draft, { accountId, calendarId, id }) =>
+    set((state) =>
+      state.draft === draft && state.selection && "draft" in state.selection
+        ? { draft: null, selection: { accountId, calendarId, id } }
+        : state,
+    ),
   setAgenda: (agenda) => set({ agenda }),
   show: ({ accountId, calendarId, id, startMs }) =>
     set({
@@ -98,3 +110,13 @@ export const useCalendar = create<CalendarState>((set) => ({
       draft: null,
     }),
 }));
+
+export function forgetDetachedCalendars(active: ReadonlySet<string>) {
+  const { draft, selection, reveal, agenda } = useCalendar.getState();
+  const owner = selection && "accountId" in selection ? selection.accountId : draft?.accountId;
+  if (owner && !active.has(owner) && (!owner.startsWith("person:") || !active.size))
+    useCalendar.getState().select(null);
+  if (reveal && !active.has(reveal.accountId)) useCalendar.setState({ reveal: null, target: null });
+  if (agenda && ![...active].some((id) => agenda.startsWith(id + "|")))
+    useCalendar.getState().setAgenda(null);
+}

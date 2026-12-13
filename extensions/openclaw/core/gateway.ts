@@ -1,0 +1,200 @@
+import { logger, toBase64 } from "@otter/core/extension-kit";
+import { type OpenClawSettings } from "./settings.ts";
+import {
+  GatewayProtocolClient,
+  type GatewayBrowserDeviceAuthPlan,
+} from "@openclaw/gateway-client/browser";
+import { type TalkGateway } from "./openclaw-talk.ts";
+import { type GatewayAgent } from "./models.ts";
+
+export const CONNECT_TIMEOUT_MS = 8_000;
+
+/** What a request waits for unless it says otherwise; without one, a request on a dead socket waits forever. */
+export const REQUEST_TIMEOUT_MS = 30_000;
+
+export const FILE_TIMEOUT_MS = 120_000;
+
+/**
+ * What this device asks for: what OpenClaw's own apps hold. The gateway counts
+ * a chat's turns as the owner's (its `nodes` tool, its own settings) only from a
+ * device with `operator.admin`. A device paired with fewer signs in with the
+ * scopes it has, and asks for the rest separately (`allowOpenClawFullAccess`),
+ * as the gateway refuses a paired device that just asks for more.
+ */
+export const SCOPES = [
+  "operator.read",
+  "operator.write",
+  "operator.approvals",
+  "operator.questions",
+  "operator.admin",
+  "operator.pairing",
+];
+
+export const base64url = (bytes: Uint8Array) =>
+  toBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+export type Gateway = {
+  url: string;
+  client: GatewayProtocolClient<GatewayBrowserDeviceAuthPlan>;
+  scopes: string[];
+  /** What the gateway says it answers, its plugins' methods included. */
+  methods: string[];
+  capabilities: string[];
+  woke: () => void;
+};
+
+/** The Otter plugin's: Otter's tools, lent to the gateway's agents while this device is there. */
+export const TOOLS_NEXT = "otter.tools.next";
+
+export const TOOLS_POLL_MS = 25_000;
+
+/** The Otter plugin's: a message sent as the channel's owner (`extensions/openclaw/gateway`). */
+export const OTTER_SEND = "otter.chat.send";
+
+/** Who the Otter plugin sends as, which `commands.ownerAllowFrom` lists to make it the owner. */
+export const OTTER_OWNER = "otter:owner";
+
+export const holdsAll = (scopes: string[]) => SCOPES.every((scope) => scopes.includes(scope));
+
+function gatewayCode(error: unknown): string {
+  return (error as { details?: { code?: string } })?.details?.code ?? "";
+}
+
+export type Credentials = { token: string; bootstrapToken: string };
+
+type OwnerConfig = { listed: boolean; owners: unknown[]; hash: string };
+
+/**
+ * Whether Otter is the gateway's owner (`otter:owner` in `commands.ownerAllowFrom`), and its plugin
+ * may brief the agent on Otter's delivery targets (a prompt hook, which OpenClaw runs for a
+ * plugin it didn't bundle only once `hooks.allowConversationAccess` says so).
+ */
+export async function ownerConfig(g: Gateway): Promise<OwnerConfig> {
+  const { sourceConfig, hash } = await g.client.request<{
+    sourceConfig?: {
+      commands?: { ownerAllowFrom?: unknown };
+      plugins?: { entries?: { otter?: { hooks?: { allowConversationAccess?: unknown } } } };
+    };
+    hash: string;
+  }>("config.get", {});
+  const owners = sourceConfig?.commands?.ownerAllowFrom;
+  const list = Array.isArray(owners) ? owners : [];
+  const briefed = sourceConfig?.plugins?.entries?.otter?.hooks?.allowConversationAccess === true;
+  return {
+    listed: briefed && list.some((entry) => String(entry).trim() === OTTER_OWNER),
+    owners: list,
+    hash,
+  };
+}
+
+/** The gateway's agent a new chat starts on: the one chosen while it's on, else the default, else the first on. */
+export async function startingAgent(g: Gateway, settings: OpenClawSettings): Promise<string> {
+  const off = new Set(settings.disabledAgents);
+  if (settings.model && !off.has(settings.model)) return settings.model;
+  const { defaultId, agents } = await listAgents(g);
+  return [defaultId, ...agents.map((a) => a.id)].find((id) => !off.has(id)) ?? defaultId;
+}
+
+export async function listAgents(
+  g: Gateway,
+): Promise<{ defaultId: string; agents: GatewayAgent[] }> {
+  const result = await g.client.request<{ defaultId?: string; agents?: GatewayAgent[] }>(
+    "agents.list",
+    {},
+  );
+  return { defaultId: result.defaultId ?? "main", agents: result.agents ?? [] };
+}
+
+/** The gateway's profile for connections it can't tie to a person (every token or device-token client). */
+const OWNER_PROFILE_ID = "gateway-owner";
+
+/**
+ * Who the gateway takes this device for: a person's profile, or the shared
+ * profile. Not whether its turns are the owner's: that's `operator.admin`.
+ * Null when the gateway can't say (an older one).
+ */
+export async function whoAmI(g: Gateway): Promise<{ label: string } | null> {
+  try {
+    const { profile } = await g.client.request<{
+      profile: { id: string; displayName: string | null; emails: string[] };
+    }>("users.self", {});
+    if (profile.id === OWNER_PROFILE_ID)
+      return {
+        label: profile.displayName
+          ? `the gateway's shared profile (${profile.displayName})`
+          : "the gateway's shared profile",
+      };
+    return { label: profile.displayName ?? profile.emails[0] ?? profile.id };
+  } catch (error) {
+    logger.info("agent", "openclaw users.self failed", { error: String(error) });
+    return null;
+  }
+}
+
+export function connectError(error: unknown): string {
+  const code = gatewayCode(error);
+  if (code === "PAIRING_REQUIRED") return "pairing_required";
+  if (code === "CONTROL_UI_ORIGIN_NOT_ALLOWED") return "origin_not_allowed";
+  const message = error instanceof Error ? error.message : String(error);
+  if (message === "not_configured") return message;
+  return /token|unauthori[sz]ed/i.test(message) ? "unauthorized" : "unreachable";
+}
+
+export function pluginOutdated(error: unknown): never {
+  throw /unknown method/i.test(String(error))
+    ? new Error(
+        "To take control, update the Otter plugin on the OpenClaw gateway: openclaw plugins update @otterware/openclaw-otter",
+      )
+    : error;
+}
+
+/**
+ * Sends through the Otter channel when the gateway has it and lists it as an owner, so the run
+ * is a channel owner's; else `chat.send`. Neither run may change an automation another chat
+ * made: OpenClaw allows that only to channels it ships or installs from its catalog
+ * (`update_scheduled_task` does it instead). The plugin refuses (`otter_not_owner`) before
+ * anything runs, so falling back never sends twice. A steer goes the same way as its turn: the
+ * gateway refuses to steer a run with another sender's authority, and queues it as a turn of
+ * its own, without the owner's.
+ */
+export async function sendAsOwner(
+  g: Gateway,
+  send: {
+    sessionKey: string;
+    message: string;
+    idempotencyKey: string;
+    attachments?: unknown[];
+    queueMode?: "steer";
+  },
+  device: string,
+): Promise<{ runId?: string }> {
+  if (g.methods.includes(OTTER_SEND) && holdsAll(g.scopes)) {
+    try {
+      // From this device: the run's calls to Otter's tools come here first.
+      return await g.client.request<{ runId?: string }>(
+        OTTER_SEND,
+        { ...send, device },
+        {
+          timeoutMs: FILE_TIMEOUT_MS,
+        },
+      );
+    } catch (error) {
+      if (!/otter_not_owner/.test(String(error))) throw error;
+    }
+  }
+  return g.client.request<{ runId?: string }>("chat.send", send, { timeoutMs: FILE_TIMEOUT_MS });
+}
+
+export const CONNECT_PROBLEMS: Record<string, string> = {
+  not_configured: "Connect your gateway in Settings → Agents.",
+  pairing_required: "Approve this device on your gateway, in Settings → Agents.",
+  origin_not_allowed: "Your gateway doesn't accept Otter yet: see Settings → Agents.",
+  unauthorized: "Your gateway didn't accept Otter's token: reconnect in Settings → Agents.",
+  unreachable: "Can't reach your gateway.",
+};
+
+export const talkGateway = (g: Gateway): TalkGateway => ({
+  connection: g.client,
+  request: (method, params, options) => g.client.request(method, params, options),
+  detaches: g.capabilities.includes("talk-session-close-disposition"),
+});

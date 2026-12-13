@@ -1,35 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { Artifact } from "@otter/contracts/drive";
 import { documentKind, driveSearchSchema, inView, visibleDocuments } from "./documents";
-
-function artifact(overrides: Partial<Artifact> & { entryPath?: string }): Artifact {
-  const { entryPath = "index.html", ...rest } = overrides;
-  return {
-    id: rest.slug ?? "doc",
-    folderId: "org",
-    ownerUserId: null,
-    slug: "doc",
-    title: "Doc",
-    description: "",
-    createdAt: "2026-09-01T00:00:00.000Z",
-    updatedAt: "2026-09-01T00:00:00.000Z",
-    archivedAt: null,
-    currentVersion: {
-      id: "v1",
-      number: 1,
-      label: "",
-      entryPath,
-      createdAt: "2026-09-01T00:00:00.000Z",
-      createdBy: null,
-      fileCount: 1,
-      byteSize: 1,
-      contentHash: "hash",
-    },
-    versionCount: 1,
-    url: "https://example.com",
-    ...rest,
-  };
-}
+import { artifact } from "./test-fixtures";
 
 describe("drive URL state", () => {
   it("accepts shareable list controls", () => {

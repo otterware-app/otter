@@ -18,7 +18,7 @@ export function UnsubscribeLink({
   senderEmail: string;
 }) {
   const qc = useQueryClient();
-  const key = ["unsubscribe", accountId, messageId];
+  const key = ["gmail:unsubscribe", accountId, messageId];
   const query = useQuery({
     queryKey: key,
     queryFn: () => mailApi.getUnsubscribe(accountId, messageId, senderEmail),
@@ -36,9 +36,9 @@ export function UnsubscribeLink({
 
   const run = async () => {
     setWorking(true);
-    console.log("[UnsubscribeLink:run]", { method: info.method });
     try {
       const result = await mailApi.unsubscribe(accountId, messageId);
+      if (qc.getQueryData(key) !== info) return;
       if ("openUrl" in result) {
         openLink(result.openUrl);
         toast.info(`Finish unsubscribing from ${who} on their page`);

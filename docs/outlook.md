@@ -6,26 +6,31 @@ live.com ones) is a provider of its own, through Microsoft Graph, next to Gmail'
 labels, so lists, the reader, search, undo and custom mailboxes work as they do for Gmail.
 
 ```
-MailProvider               packages/core/src/providers/provider.ts
+MailProvider               packages/core/src/mail/providers/provider.ts
   ├─ gmail/
   ├─ imap/
   └─ outlook/              Microsoft Graph: folders + categories as labels, delta sync,
                            Outlook's search and calendar, a Graph subscription → relay push
 ```
 
+Paths starting with `outlook/` below are relative to `packages/core/src/mail/providers/`.
+
 ## Signing in
 
-- Microsoft's OAuth (`login.microsoftonline.com/common`, any account type), scopes in
-  `contracts/src/microsoft.ts`: Graph's `Mail.ReadWrite`, `Mail.Send`, `MailboxSettings.ReadWrite`
-  (categories), `Calendars.ReadWrite`, `User.Read`, and `offline_access` for a refresh token.
-- It's the platform's `MicrosoftAuth` (core's platform.ts), like Google's `GoogleAuth`:
-  - the desktop app signs in itself, installed-app flow with PKCE and a loopback redirect
+- Microsoft OAuth uses `login.microsoftonline.com/common` for both account types.
+  `outlookScopes` in `packages/contracts/src/microsoft.ts` requests `Mail.ReadWrite`,
+  `Mail.Send` and `MailboxSettings.ReadWrite` for Mail and `Calendars.ReadWrite` for Calendar.
+  All sign-ins request `User.Read` and `offline_access` for a refresh token.
+- `packages/core/src/runtime/platform.ts` defines `MicrosoftAuth` alongside `GoogleAuth`.
+  - The desktop app signs in itself, installed-app flow with PKCE and a loopback redirect
     (`http://localhost:<port>`), as a public client (no secret); tokens sealed with safeStorage
-    in `microsoft-tokens.json` (`apps/otter-desktop/src/services/microsoft-oauth.ts`);
-  - the web app signs in through the relay's popup (`/v1/outlook/authorize`), which exchanges the
+    in `microsoft-tokens.json` (`apps/otter-desktop/src/services/microsoft-oauth.ts`).
+  - The web app signs in through the relay's popup (`/v1/outlook/authorize`), which exchanges the
     code with its confidential client and seals the refresh token for the Otter user; the browser
     keeps the sealed token and asks `/v1/outlook/token` for access tokens
-    (`apps/otter-web/src/web/microsoft.ts`, `apps/otter-server/src/outlook.ts`).
+    (`apps/otter-web/src/web/mail-oauth.ts`). The relay registers these endpoints in
+    `apps/otter-server/src/provider-routes.ts` and handles the exchange in
+    `apps/otter-server/src/outlook.ts`.
 - Microsoft rotates refresh tokens: every refresh stores the new one (the relay answers a new
   sealed token).
 - The mailbox's address is Graph's `/me` `mail` (else `userPrincipalName`), lowercased; it's the
@@ -108,14 +113,21 @@ MailProvider               packages/core/src/providers/provider.ts
   (`/messages/{id}/$value`, parsed with postal-mime as IMAP's are). Attachment ids are indexes
   into that list.
 - Draft edits use Graph's `changeKey` separately from the immutable message ID, with revision checks
-  and the returned ETag for conditional writes, so another client's edit is detected. Cached bodies keep their revision and Bcc;
-  attachment bytes are cached by draft revision so same-named replacements do not reuse old data.
-- Sending: everything starts as a draft. A reply is made with `createReply` on the message it
-  answers (its `In-Reply-To`, else the thread's latest), so Outlook keeps it in the
-  conversation; then it gets the composer's recipients, subject and HTML body, its attachments
-  (an upload session for those over 3 MB), and `/send`. Drafts are messages in Drafts updated
-  in place, so a draft's id never changes. Ready-made MIME (unsubscribe mail, invitation replies)
-  goes through `/sendMail` as MIME.
+  and the returned ETag for conditional writes. Cached bodies keep their revision and Bcc.
+  The attachment cache is keyed by draft revision. Each file write advances the key, so
+  [draft verification](../packages/core/src/mail/providers/outlook/draft-files.ts) compares
+  the message before and after the upload and checks the attachment IDs, including the ID in
+  [the final chunk's receipt](https://learn.microsoft.com/en-us/graph/outlook-large-attachments).
+  When an ID is unavailable or in a different format, Otter compares the saved file's SHA-256
+  digest with the local bytes before accepting the new revision.
+- Send checks the saved revision and stages a fresh outgoing draft, including for scheduled
+  sends. A reply uses `createReply` on the message it answers (its `In-Reply-To`, else the
+  thread's latest) to keep the conversation together. The outgoing copy gets the composer's
+  recipients, subject, HTML and attachments (an upload session for those over 3 MB) before
+  `/send`. A concurrent edit to the saved draft therefore cannot change the recipients or
+  files being sent. After Outlook accepts the submission, Otter deletes the saved draft only
+  if its revision still matches. Ready-made MIME (unsubscribe mail, invitation replies) goes
+  through `/sendMail` as MIME.
 - Search is Outlook's (`$search`, KQL), with Gmail's common operators translated: `from:`, `to:`,
   `cc:` (`me` is the mailbox's address), `subject:`, `has:attachment`, `after:`/`before:`, `newer_than:`/`older_than:`, and `in:` a
   folder; `is:unread`, `is:starred`, `is:important` and categories are checked on each result.
@@ -125,7 +137,8 @@ MailProvider               packages/core/src/providers/provider.ts
 ## Live mail
 
 A Graph subscription on the mailbox's messages (`outlook/watch.ts`) sends every change to the
-relay: `POST /v1/outlook/watch` says where (`/push/outlook/:email`) and with what `clientState`
+relay. `POST /v1/outlook/watch` supplies the callback (`/push/outlook/:email` in
+`apps/otter-server/src/push-routes.ts`) and `clientState`
 (an HMAC of the address, checked on every notification). The relay answers Graph's validation
 handshake and publishes a `mail` event to every Otter user who linked the mailbox as Outlook;
 devices sync on it as on a Gmail push. Each signed-in device keeps its own subscription,

@@ -1,9 +1,9 @@
+import { calendarKey, eventKey, type CalEvent } from "./events";
+import { useNow } from "./use-now";
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { calendarKey, type CalEvent } from "./api";
-import { useCalendar } from "./calendar-store";
-import { DAY, sameDay, timeLabel, weekdayShort, weekNumber } from "./dates";
+import { useCalendar, type DraftEvent } from "./calendar-store";
+import { DAY, addDays, atMinute, sameDay, timeLabel, weekdayShort, weekNumber } from "./dates";
 import { eventStyle, isPending } from "./event-style";
-import { eventKey, useNow } from "./time-grid";
 import { cn } from "@otter/ui/lib/utils";
 
 const ROW_PX = 22;
@@ -15,6 +15,7 @@ export function MonthGrid({
   firstWeekday,
   showWeekNumbers,
   events,
+  draft,
   colorOf,
   defaultCalendar,
   onOpenDay,
@@ -26,6 +27,7 @@ export function MonthGrid({
   firstWeekday: number;
   showWeekNumbers: boolean;
   events: CalEvent[];
+  draft: DraftEvent | null;
   colorOf: (accountId: string) => string;
   defaultCalendar: { accountId: string; calendarId: string } | null;
   onOpenDay: (day: Date) => void;
@@ -34,7 +36,6 @@ export function MonthGrid({
   const selection = useCalendar((s) => s.selection);
   const select = useCalendar((s) => s.select);
   const setDraft = useCalendar((s) => s.setDraft);
-  const draft = useCalendar((s) => s.draft);
   const now = useNow();
   const weeks = days.length / columns;
   const selectedKey = selection && !("draft" in selection) ? eventKey(selection) : null;
@@ -81,7 +82,7 @@ export function MonthGrid({
       >
         {days.map((day, i) => {
           const start = day.getTime();
-          const end = start + DAY;
+          const end = addDays(day, 1).getTime();
           const today = sameDay(day, now);
           const outside = day.getMonth() !== month;
           const dayEvents = sorted.filter((e) => e.endMs > start && e.startMs < end);
@@ -95,8 +96,8 @@ export function MonthGrid({
                 if ((e.target as HTMLElement).closest("[data-event]") || !defaultCalendar) return;
                 setDraft({
                   ...defaultCalendar,
-                  startMs: start + 9 * 3_600_000,
-                  endMs: start + 10 * 3_600_000,
+                  startMs: atMinute(day, 9 * 60),
+                  endMs: atMinute(day, 10 * 60),
                   allDay: false,
                 });
               }}

@@ -222,6 +222,10 @@ type Pending = { event: UsageEvent; properties: UsageProperties };
 
 /** The user's choice: undefined until core says it, null until they're asked. */
 let choice: boolean | null | undefined;
+type ChoiceWrite = { observed?: boolean | null };
+let savingChoice: ChoiceWrite | undefined;
+// A failed opt-out must not be reversed by an unrelated settings snapshot.
+let localOptOut = false;
 let held: Pending[] = [];
 let sent = { day: "", count: 0 };
 let following = false;
@@ -264,9 +268,7 @@ function settingValue(value: unknown): string | boolean | undefined {
 
 /** Each counted setting's value on this device; "default" where it was never set. */
 async function settingsSnapshot(): Promise<UsageEvents["settings_snapshot"]> {
-  const core: Record<string, unknown> = await ipc<Record<string, unknown>>("settings:get").catch(
-    () => ({}),
-  );
+  const core: Record<string, unknown> = await ipc("settings:get").catch(() => ({}));
   const snapshot: Record<string, string | boolean> = {};
   for (const key of TRACKED_SETTINGS) {
     const value = Object.hasOwn(core, key) ? core[key] : host().storage.get(key);
@@ -456,21 +458,43 @@ export function startHeartbeat(collect: () => Promise<UsageEvents["app_opened"]>
 }
 
 /** Follows the choice core keeps (settings' `usageAnalytics`, synced with the Otter account). */
-export function startUsage(): void {
+export async function startUsage(): Promise<void> {
   if (following || !transport()) return;
   following = true;
-  const settings = (value: unknown) =>
-    follow((value as { usageAnalytics?: boolean | null } | null)?.usageAnalytics ?? null);
-  ipc("settings:get").then(settings, () => {});
-  listen("settings:changed", settings);
+  let changed = false;
+  listen("settings:changed", (settings) => {
+    changed = true;
+    const next = settings?.usageAnalytics ?? null;
+    if (savingChoice) savingChoice.observed = next;
+    if (next && (savingChoice || localOptOut)) return;
+    follow(next);
+  });
+  const settings = await ipc("settings:get").catch(() => undefined);
+  if (!changed && settings && choice === undefined) follow(settings.usageAnalytics ?? null);
 }
 
-/** Yes or no, from setup, the prompt or Settings: it holds from now, before core echoes it. */
+/** Stop immediately on a no. A yes permits sending only once core confirms the write. */
 export async function chooseUsage(yes: boolean, from: UsageSource): Promise<void> {
+  const write: ChoiceWrite = {};
+  savingChoice = write;
   const was = choice;
-  follow(yes);
-  if (yes && !was) track("usage_enabled", { from });
-  await ipc("settings:set", { usageAnalytics: yes });
+  try {
+    if (!yes) {
+      localOptOut = true;
+      follow(false);
+    } else if (choice === undefined) {
+      follow(null);
+    }
+    const saved = await ipc("settings:set", { usageAnalytics: yes });
+    if (savingChoice !== write) return;
+    if (saved.usageAnalytics !== yes) throw new Error("Usage choice was not saved.");
+    if (yes && write.observed !== undefined && !write.observed) return;
+    localOptOut = false;
+    follow(yes);
+    if (yes && !was) track("usage_enabled", { from });
+  } finally {
+    if (savingChoice === write) savingChoice = undefined;
+  }
 }
 
 /**

@@ -92,11 +92,10 @@ async function emitTitle(varys: Varys, threadId: string, requestId: string, emit
 export type VarysProvider = ChatProvider<VarysSettings> & {
   /** The client for this device's grant; null while it isn't paired. */
   client(settings: VarysSettings): Promise<Varys | null>;
-  /** Keeps a new grant's token, or forgets the grant (null): what the last one followed ends. */
-  grant(token: string | null): Promise<void>;
+  reset(settings: VarysSettings): void;
 };
 
-export const varysAgent: AgentType<VarysSettings> = {
+export const varysAgent = {
   kind: "varys",
   displayName: "varys",
   defaults: VARYS_DEFAULTS,
@@ -105,10 +104,11 @@ export const varysAgent: AgentType<VarysSettings> = {
   strictModels: true,
   // Each device pairs on its own, with a grant of its own.
   deviceFields: ["address", "agentId", "installation", "relayChannel"],
+  restartFields: ["address", "agentId", "installation"],
   secrets: [TOKEN],
   deviceSecrets: [TOKEN],
   create: createVarys,
-};
+} satisfies AgentType<VarysSettings>;
 
 export function createVarys(agent: AgentContext): VarysProvider {
   const connection = varysConnection(agent);
@@ -118,13 +118,19 @@ export function createVarys(agent: AgentContext): VarysProvider {
   const turnOf = (requestId: string) =>
     turns.following.get(requestId)?.turn ?? agentRunTurn(deliveries, requestId);
 
+  function detach() {
+    for (const { turn, end } of turns.following.values())
+      end({ requestId: turn.requestId, type: "error", message: DETACHED });
+    stopWatching(deliveries);
+    catalog.forget();
+  }
+
   const provider: VarysProvider = {
     client: connection.client,
 
-    async grant(token) {
-      provider.shutdown();
-      if (token) await agent.secrets.set(TOKEN, token);
-      else await agent.secrets.delete(TOKEN);
+    reset(settings) {
+      detach();
+      connection.reset(settings);
     },
 
     async settingsView(settings) {
@@ -380,14 +386,14 @@ export function createVarys(agent: AgentContext): VarysProvider {
     schedules: varysSchedules(agent.id, connection),
 
     async remove(settings) {
-      await revokeGrant(agent.id, await connection.client(settings).catch(() => null), settings);
+      const owner = getOtterUser();
+      const version = connection.version;
+      const current = () => owner === getOtterUser() && version === connection.version;
+      await revokeGrant(current, await connection.client(settings).catch(() => null), settings);
     },
 
     shutdown() {
-      for (const { turn, end } of turns.following.values())
-        end({ requestId: turn.requestId, type: "error", message: DETACHED });
-      stopWatching(deliveries);
-      catalog.forget();
+      detach();
       connection.close();
     },
   };

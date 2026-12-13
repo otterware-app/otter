@@ -1,6 +1,6 @@
 import {
   StorageError,
-  eachLimited,
+  deleteKeys,
   sizedBody,
   type ByteRange,
   type ObjectInfo,
@@ -222,7 +222,7 @@ export function azureDriver(location: AzureLocation, credentials: AzureCredentia
       return info(response);
     },
     async delete(keys) {
-      await eachLimited([...new Set(keys)], 8, async (key) => {
+      await deleteKeys(keys, async (key) => {
         const response = await send("DELETE", key, {});
         if (!response.ok && response.status !== 404) await failure(response, "delete a file");
       });

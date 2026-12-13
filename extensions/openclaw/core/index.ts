@@ -1,24 +1,19 @@
+import * as Effect from "effect/Effect";
 import {
-  agentProvider,
-  agentSettings,
+  attempt,
+  background,
+  evaluate,
+  extensionAgent,
   logger,
   platform,
   providersState,
-  refreshProvider,
-  saveAgentSettings,
   type AgentId,
   type CoreExtension,
+  type ExtensionOperations,
 } from "@otter/core/extension-kit";
-
+import type { OpenClawCalls } from "../shared/operations.ts";
 import { manifest } from "../manifest.ts";
-import type { OpenClawChange } from "./models.ts";
-import {
-  normalizeOpenClawUrl,
-  openClawAgent,
-  parseOpenClawSetupCode,
-  type OpenClawProvider,
-} from "./openclaw.ts";
-import type { OpenClawSettings } from "./settings.ts";
+import { normalizeOpenClawUrl, openClawAgent, parseOpenClawSetupCode } from "./openclaw.ts";
 
 const str = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
@@ -27,8 +22,6 @@ function agentOf(params: unknown): AgentId {
   if (!id) throw new Error("Choose an agent.");
   return id;
 }
-
-const providerOf = async (id: AgentId) => (await agentProvider(id)) as OpenClawProvider;
 
 /** A secure page (and its worker) can't open a plain `ws://` socket, except to this machine. */
 function reachable(url: string): string {
@@ -43,11 +36,10 @@ function reachable(url: string): string {
   return url;
 }
 
-async function connect(id: AgentId, input: { code: string } | { url: string; token: string }) {
-  const provider = await providerOf(id);
+function credentials(input: Parameters<OpenClawCalls["agent:connectOpenClaw"]>[0]) {
   let url: string;
   if ("code" in input) {
-    const code = parseOpenClawSetupCode(input.code);
+    const code = parseOpenClawSetupCode(str(input.code));
     if (!code)
       throw new Error("That isn't a setup code. Copy what openclaw qr --setup-code-only prints.");
     if (code.expiresAtMs && code.expiresAtMs < Date.now())
@@ -55,66 +47,71 @@ async function connect(id: AgentId, input: { code: string } | { url: string; tok
         "That setup code has expired. Make a new one with openclaw qr --setup-code-only.",
       );
     url = reachable(normalizeOpenClawUrl(code.url));
-    await provider.connect(url, { bootstrapToken: code.bootstrapToken });
-  } else {
-    url = reachable(normalizeOpenClawUrl(input.url));
-    await provider.connect(url, { token: input.token });
+    return { url, token: null, bootstrapToken: code.bootstrapToken };
   }
-  await saveAgentSettings(id, { url });
-  logger.info("agent", "openclaw connecting", {
-    url,
-    with: "code" in input ? "setup code" : "token",
-  });
-  void refreshProvider(id);
-  return providersState();
+  url = str(input.url);
+  const token = str(input.token);
+  if (!url || !token) throw new Error("Paste a setup code, or the gateway address and token.");
+  return { url: reachable(normalizeOpenClawUrl(url)), token, bootstrapToken: null };
 }
+
+const agent = Effect.fn("OpenClaw.agent")(function* (params: unknown) {
+  const id = yield* evaluate(() => agentOf(params));
+  return yield* extensionAgent(id, openClawAgent);
+});
+
+const operations = {
+  "agent:connectOpenClaw": (params) =>
+    Effect.gen(function* () {
+      const connection = yield* agent(params);
+      const { url, token, bootstrapToken } = yield* evaluate(() => credentials(params));
+      yield* connection.save(
+        { url },
+        { "device-token": null, "bootstrap-token": bootstrapToken, token },
+        () => connection.provider.reset(url),
+      );
+      logger.info("agent", "OpenClaw connecting", {
+        with: "code" in params ? "setup code" : "token",
+      });
+      yield* background("OpenClaw.refresh", attempt(connection.refresh));
+      return yield* connection.run(() => providersState(false));
+    }),
+  "agent:allowOpenClawFullAccess": (params) =>
+    Effect.gen(function* () {
+      const { provider, settings, run, refresh } = yield* agent(params);
+      yield* run(() =>
+        provider.allowFullAccess(settings, () => {
+          void refresh();
+        }),
+      );
+      return yield* run(() => providersState());
+    }),
+  "agent:openClawModels": (params) =>
+    Effect.gen(function* () {
+      const { provider, settings, run } = yield* agent(params);
+      return yield* run(() => provider.models(settings));
+    }),
+  "agent:changeOpenClaw": (params) =>
+    Effect.gen(function* () {
+      const { provider, settings, run, refresh } = yield* agent(params);
+      const change = params.change ?? {};
+      yield* run(() => provider.change(settings, str(params.gatewayAgent) || null, change));
+      if ("name" in change || "avatar" in change)
+        yield* background("OpenClaw.refresh", attempt(refresh));
+    }),
+  "agent:allowOpenClawOwner": (params) =>
+    Effect.gen(function* () {
+      const { provider, settings, run, refresh } = yield* agent(params);
+      yield* run(() => provider.allowOwner(settings));
+      yield* run(refresh);
+      return yield* run(() => providersState());
+    }),
+} satisfies ExtensionOperations<OpenClawCalls>;
 
 export default {
   manifest,
-  activate({ handle, registerAgent }) {
+  operations,
+  activate({ registerAgent }) {
     registerAgent(openClawAgent);
-    handle("agent:connectOpenClaw", async (params: unknown) => {
-      const id = agentOf(params);
-      const p = params as Record<string, unknown>;
-      const code = str(p.code);
-      if (code) return connect(id, { code });
-      const url = str(p.url);
-      const token = str(p.token);
-      if (!url || !token) throw new Error("Paste a setup code, or the gateway address and token.");
-      return connect(id, { url, token });
-    });
-    handle("agent:allowOpenClawFullAccess", async (params: unknown) => {
-      const id = agentOf(params);
-      const provider = await providerOf(id);
-      await provider.allowFullAccess((await agentSettings(id)) as OpenClawSettings, () => {
-        void refreshProvider(id);
-      });
-      return providersState();
-    });
-    handle("agent:openClawModels", async (params: unknown) => {
-      const id = agentOf(params);
-      const provider = await providerOf(id);
-      return provider.models((await agentSettings(id)) as OpenClawSettings);
-    });
-    handle("agent:changeOpenClaw", async (params: unknown) => {
-      const id = agentOf(params);
-      const p = params as { gatewayAgent?: unknown; change?: OpenClawChange };
-      const change = p.change ?? {};
-      const provider = await providerOf(id);
-      await provider.change(
-        (await agentSettings(id)) as OpenClawSettings,
-        str(p.gatewayAgent) || null,
-        change,
-      );
-      // The chat's agent picker shows each agent's name and picture.
-      if ("name" in change || "avatar" in change) void refreshProvider(id);
-    });
-    handle("agent:allowOpenClawOwner", async (params: unknown) => {
-      const id = agentOf(params);
-      const provider = await providerOf(id);
-      await provider.allowOwner((await agentSettings(id)) as OpenClawSettings);
-      await refreshProvider(id);
-      return providersState();
-    });
   },
 } satisfies CoreExtension;

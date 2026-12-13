@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { track } from "@otter/client/usage";
 import { useQuery } from "@tanstack/react-query";
-import { Popover, PopoverPopup, PopoverTrigger } from "@otter/ui/components/popover";
-import { CheckIcon } from "lucide-react";
 import { Switch } from "@otter/ui/components/switch";
 import { useAliasMailInParent } from "../mailboxes";
 import type { AliasMailbox } from "@otter/contracts";
@@ -16,74 +14,16 @@ import {
 import { mailApi } from "@otter/client/mail/api";
 import { toast } from "@otter/ui/components/toast";
 import { useAccounts, useAddAccount, useUpdateAccount } from "@otter/client/mail/hooks";
-import { RichTextArea, type RichTextRef } from "../mail/rich-text";
+import { RichTextArea, type RichTextRef } from "../editor/rich-text";
 import { capabilitiesOf, mailServerName, signInAgain } from "@otter/client/mail/capabilities";
-import {
-  ACCOUNT_COLOR_PALETTE,
-  getAccountColor,
-  getAccountDisplayName,
-} from "@otter/client/mail/account-style";
+import { getAccountColor, getAccountDisplayName } from "@otter/client/mail/account-style";
 import type { MailAccount } from "@otter/client/mail/types";
-import { searchableSetting } from "./settings-search";
+import { searchableSetting } from "./settings-catalog";
 import { MailboxPictureRow } from "./mailbox-picture";
-import { AccountAvatar } from "./accounts-pane";
-import { keyboardOnlyFocus } from "@otter/ui/components/dropdown-menu";
-import { Button, IconButton } from "@otter/ui/components/button";
-import { HintTooltip } from "@otter/ui/components/tooltip";
+import { AccountAvatar, MailboxColorPicker } from "./account-appearance";
+import { Button } from "@otter/ui/components/button";
 import { SettingsResetButton, SettingsRow, SettingsSection } from "@otter/ui/components/settings";
 import { DraftInput, Input } from "@otter/ui/components/input";
-
-export function ColorPicker({
-  color,
-  label,
-  onPick,
-}: {
-  color: string;
-  label: string;
-  onPick: (color: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <HintTooltip label="Color">
-        <PopoverTrigger render={<IconButton label={label} />}>
-          <span
-            className="size-3.5 rounded-full ring-1 ring-inset ring-black/10"
-            style={{ backgroundColor: color }}
-          />
-        </PopoverTrigger>
-      </HintTooltip>
-      <PopoverPopup
-        align="end"
-        sideOffset={6}
-        padding="none"
-        finalFocus={keyboardOnlyFocus}
-        className="rounded-xl before:rounded-[calc(var(--radius-xl)-1px)]"
-      >
-        <div className="grid grid-cols-5 gap-1.5 p-2.5">
-          {ACCOUNT_COLOR_PALETTE.map((swatch) => {
-            const picked = swatch.toLowerCase() === color.toLowerCase();
-            return (
-              <button
-                key={swatch}
-                type="button"
-                aria-label={`Use ${swatch}`}
-                onClick={() => {
-                  onPick(swatch);
-                  setOpen(false);
-                }}
-                className="flex size-6 cursor-pointer items-center justify-center rounded-full outline-none ring-offset-2 ring-offset-popover transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-focus-ring"
-                style={{ backgroundColor: swatch }}
-              >
-                {picked ? <CheckIcon className="size-3.5 text-white" strokeWidth={3} /> : null}
-              </button>
-            );
-          })}
-        </div>
-      </PopoverPopup>
-    </Popover>
-  );
-}
 
 export function editedSignature(editor: RichTextRef): string {
   const html = editor.getHTML();
@@ -187,7 +127,7 @@ export function MailboxEditor({ account }: { account: MailAccount }) {
           title="Color"
           description="Marks this mailbox's mail in custom mailboxes."
           control={
-            <ColorPicker
+            <MailboxColorPicker
               color={getAccountColor(account)}
               label={`Color for ${account.email}`}
               onPick={(swatch) =>
@@ -451,7 +391,7 @@ export function AliasMailboxEditor({
           }
           description="Its tab's, and the app's while it's open."
           control={
-            <ColorPicker
+            <MailboxColorPicker
               color={entry.color}
               label={`Color for ${alias.address}`}
               onPick={(color) => void save({ color })}

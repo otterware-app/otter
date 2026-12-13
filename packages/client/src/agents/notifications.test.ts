@@ -3,6 +3,7 @@ import {
   clearedSession,
   followTaps,
   localChat,
+  localNotificationChat,
   localSession,
   noticeShows,
   pointerChat,
@@ -44,6 +45,16 @@ describe("agents' notifications", () => {
     expect(clearedSession(push(approval))).toBeNull();
   });
 
+  it("checks the local account copy and accepts alerts from before copy ids", () => {
+    const owner = { id: "fresh", userId: "alice", legacy: false };
+    const data = { chat: "planning", userId: "alice" };
+    expect(localNotificationChat({ ...data, owner: "fresh" }, owner)).toBe("planning");
+    expect(localNotificationChat(data, owner)).toBe("planning");
+    expect(localNotificationChat({ ...data, owner: "discarded" }, owner)).toBeNull();
+    expect(localNotificationChat({ ...data, userId: "bob" }, owner)).toBeNull();
+    expect(localNotificationChat({ userId: "alice" }, owner)).toBeNull();
+  });
+
   it("find the chat, and stay quiet about the one on screen", () => {
     const chat = { id: "c", sessionId: "agent:scout:otter-mail:plan" } as Conversation;
     const pointer = pushPointer(
@@ -64,7 +75,7 @@ describe("agents' notifications", () => {
 describe("a tapped push", () => {
   afterEach(() => {
     vi.useRealTimers();
-    useChats.setState({ conversations: [] });
+    useChats.setState({ conversations: [], owner: null });
     delete (globalThis as { desktopBridge?: unknown }).desktopBridge;
   });
 
@@ -80,6 +91,27 @@ describe("a tapped push", () => {
     (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke: spy };
     return spy;
   };
+
+  it("stops a pending tap and delivery before another account can supply the same chat", async () => {
+    const invoke = bridge(async () => ({ ok: true }));
+    useChats.setState({ owner: { id: "copy-a", userId: "a", legacy: false }, ready: false });
+    const open = vi.fn();
+    const failed = vi.fn();
+    const taps = followTaps({ open, failed });
+    taps.tap("n1", () => pushedChat(pointer));
+    const local = localChat("shared");
+    const remote = pushedChat(pointer);
+    useChats.setState({
+      owner: { id: "copy-b", userId: "b", legacy: false },
+      conversations: [{ id: "shared", sessionId: pointer.sessionKey } as Conversation],
+    });
+    expect(await local).toEqual({ failure: "missing" });
+    expect(await remote).toEqual({ failure: "missing" });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    taps.stop();
+  });
 
   it("opens the chat the agent makes for a session that had none", async () => {
     const made = {

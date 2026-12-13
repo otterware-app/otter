@@ -44,8 +44,8 @@ Otter (its design tokens, in `styles.css`):
   - Access (`server/folders.ts` `folderAccess`, `server/access.ts`): a folder's role comes from
     owning or belonging to its drive, or from sharing on it or a folder above it; a document adds
     its own sharing. Documents shared on their own are addressed by id (no folder header). Write
-    checks use the document's role (`onDocument` in `server/artifacts.ts`), never the role on the
-    folder a request names. `server/sharing.ts` holds the sharing API.
+    checks use the document's role (`onDocument` in `server/artifacts/records.ts`), independent
+    of the folder a request names. `server/sharing.ts` holds the sharing API.
   - Storage (`server/storage/`): never touch `env.ARTIFACTS` directly. Read and write bytes
     through `storageFor(env, row.storage_backend_id)` (or `storageResolver` across many files);
     new uploads go to `uploadStorageId(env, folderId)`. Each file row keeps the storage it was

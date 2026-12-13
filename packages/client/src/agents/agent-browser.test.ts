@@ -5,6 +5,7 @@ import {
   browserFit,
   browserReleaseKey,
   checkBrowserTabSwitch,
+  chooseBrowserFiles,
   createBrowserViewController,
   followBrowser,
   hasLiveBrowser,
@@ -22,6 +23,7 @@ import {
   type BrowserStreamView,
   type BrowserViewerState,
 } from "./agent-browser.ts";
+import { set } from "./chat-state.ts";
 
 function frame(meta: object, jpeg: number[]): ArrayBuffer {
   const header = new TextEncoder().encode(JSON.stringify(meta));
@@ -175,8 +177,45 @@ describe("touching the live view", () => {
 });
 
 afterEach(() => {
+  set({ owner: null });
   vi.useRealTimers();
   delete (globalThis as { desktopBridge?: unknown }).desktopBridge;
+});
+
+it("drops pending file bytes, view results and input when the account changes", async () => {
+  vi.useFakeTimers();
+  set({ owner: { id: "copy-a", userId: "a", legacy: false } });
+  const invoke = vi.fn(async () => ({ targetId: "tab", url: "wss://example.test/stream" }));
+  (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+  const target = { targetId: "tab" };
+  const hold = holdBrowser("agent", target, vi.fn());
+  const pending = chooseBrowserFiles("agent", target, [
+    { name: "private", size: 1, data: async () => "AA==" },
+  ]);
+  const openStream = vi.fn(() => () => {});
+  const controller = createBrowserViewController({
+    provider: "agent",
+    sessionId: "session",
+    active: true,
+    browsing: false,
+    size: () => ({ width: 320, height: 320 }),
+    onState: vi.fn(),
+    openStream,
+  });
+  set({ owner: { id: "copy-b", userId: "b", legacy: false } });
+  await pending;
+  await hold.send(1, [{ action: "down" }]);
+  await vi.advanceTimersByTimeAsync(15_000);
+  await hold.release();
+  controller.dispose();
+  expect(openStream).not.toHaveBeenCalled();
+  expect(invoke.mock.calls).toEqual([
+    ["agent:browserInput", { owner: "copy-a", provider: "agent", targetId: "tab", take: true }],
+    [
+      "agent:browserView",
+      { owner: "copy-a", provider: "agent", sessionId: "session", width: 320, height: 320 },
+    ],
+  ]);
 });
 
 it("releases a tab after a pending take is acknowledged", async () => {

@@ -1,7 +1,7 @@
 import { AwsClient } from "aws4fetch";
 import {
   StorageError,
-  eachLimited,
+  deleteKeys,
   sizedBody,
   type ByteRange,
   type ObjectInfo,
@@ -153,7 +153,7 @@ export function s3Driver(location: S3Location, credentials: S3Credentials): Stor
     async delete(keys) {
       // One DELETE per key: DeleteObjects needs Content-MD5, and GCS's XML
       // API doesn't offer it.
-      await eachLimited([...new Set(keys)], 8, async (key) => {
+      await deleteKeys(keys, async (key) => {
         const response = await send(url(key), { method: "DELETE" });
         if (!response.ok && response.status !== 404) await failure(response, "delete a file");
       });

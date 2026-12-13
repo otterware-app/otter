@@ -1,4 +1,5 @@
-import { app, ipcMain, shell, type DownloadItem, type Session } from "electron";
+import { handleBrowser } from "./ipc.ts";
+import { app, shell, type DownloadItem, type Session } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -80,8 +81,8 @@ export function setupDownloads(ses: Session): void {
     });
   });
 
-  ipcMain.handle("browser:downloads", () => listDownloads());
-  ipcMain.handle("browser:downloadAction", (_event, params: unknown) => {
+  handleBrowser("browser:downloads", () => listDownloads());
+  handleBrowser("browser:downloadAction", (_event, params: unknown) => {
     const { id, action } = (params ?? {}) as { id?: unknown; action?: unknown };
     const entry = typeof id === "number" ? downloads.get(id) : undefined;
     if (!entry) return;
@@ -109,7 +110,7 @@ export function setupDownloads(ses: Session): void {
         break;
     }
   });
-  ipcMain.handle("browser:clearDownloads", () => {
+  handleBrowser("browser:clearDownloads", () => {
     for (const [id, { item }] of downloads) if (!item) downloads.delete(id);
     changed();
   });

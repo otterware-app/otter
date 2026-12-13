@@ -1,5 +1,6 @@
-import { features } from "@otter/otter-web/extension-kit";
-import type { MessageDetail } from "@otter/otter-web/extension-kit";
+import { listen } from "@otter/client/bridge";
+import { shareQuerySubscription } from "@otter/client/query-subscription";
+import { features, type MessageDetail } from "@otter/otter-web/extension-kit";
 import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { translationApi, type TranslationStatus } from "./api";
@@ -66,6 +67,12 @@ export type ResolvedTranslationSettings = {
 
 const SETTINGS_KEY = ["translation-settings"] as const;
 
+const followSettings = shareQuerySubscription((client) =>
+  listen("translation:settingsChanged", () => {
+    void client.invalidateQueries({ queryKey: SETTINGS_KEY });
+  }),
+);
+
 export function useTranslationSettings(): ResolvedTranslationSettings {
   const queryClient = useQueryClient();
   const query = useQuery({
@@ -74,13 +81,7 @@ export function useTranslationSettings(): ResolvedTranslationSettings {
     staleTime: Infinity,
     enabled: features.translation,
   });
-  useEffect(
-    () =>
-      window.desktopBridge.on("translation:settingsChanged", () => {
-        void queryClient.invalidateQueries({ queryKey: SETTINGS_KEY });
-      }),
-    [queryClient],
-  );
+  useEffect(() => (features.translation ? followSettings(queryClient) : undefined), [queryClient]);
   const saved = query.data?.readLanguages ?? [];
   return {
     readLanguages: saved.length > 0 ? saved : systemReadLanguages(),

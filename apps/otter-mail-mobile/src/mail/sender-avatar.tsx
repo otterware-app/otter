@@ -20,7 +20,7 @@ export function SenderAvatar({
 }) {
   const address = email.trim().toLowerCase();
   const photo = useQuery({
-    queryKey: ["mail:sender-photo", account, address],
+    queryKey: ["gmail:senderAvatar", account, address],
     queryFn: () => mailApi.getSenderAvatar(account, address),
     enabled: !fake && Boolean(account) && address.includes("@"),
     staleTime: 60 * 60_000,

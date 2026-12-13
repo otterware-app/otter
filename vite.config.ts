@@ -100,10 +100,6 @@ export default defineConfig({
         },
       },
       {
-        files: ["extensions/**/*.test.ts"],
-        rules: { "eslint/no-restricted-imports": "off" },
-      },
-      {
         // What an extension's halves share (its calls, its forms' state): a phone's half imports it too.
         files: ["extensions/*/shared/**/*.ts"],
         rules: {

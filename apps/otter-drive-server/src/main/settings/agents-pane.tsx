@@ -5,6 +5,7 @@ import { authClient } from "#/lib/auth-client";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { toast } from "@/ui/toast";
+import { copy } from "../clipboard";
 import { formatRelative } from "../drive/documents";
 import {
   CopyField,
@@ -44,28 +45,17 @@ function commands(origin: string) {
   ];
 }
 
-async function copy(value: string, message = "Copied") {
-  try {
-    await navigator.clipboard.writeText(value);
-    toast.success(message);
-  } catch {
-    toast.error("Could not copy to the clipboard");
-  }
-}
-
 export function AgentsPane() {
   const user = authClient.useSession().data?.user;
-  const folder = user;
-  const canManage = true,
-    isOwner = true;
+  const queryKey = ["api-keys", user?.id];
   const queryClient = useQueryClient();
   const [name, setName] = useState("Agent");
   const [created, setCreated] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
   const keys = useQuery({
-    enabled: Boolean(folder),
-    queryKey: ["api-keys", folder?.id],
+    enabled: Boolean(user),
+    queryKey,
     queryFn: async () => {
       const result = await authClient.apiKey.list({
         query: { configId: "user" },
@@ -77,7 +67,7 @@ export function AgentsPane() {
 
   async function create(event: React.FormEvent) {
     event.preventDefault();
-    if (!folder) return;
+    if (!user) return;
     setCreating(true);
     const result = await authClient.apiKey.create({
       configId: "user",
@@ -92,7 +82,7 @@ export function AgentsPane() {
       return;
     }
     setCreated(result.data.key);
-    void queryClient.invalidateQueries({ queryKey: ["api-keys", folder.id] });
+    void queryClient.invalidateQueries({ queryKey });
   }
 
   async function revoke(key: ApiKey) {
@@ -107,7 +97,7 @@ export function AgentsPane() {
       return;
     }
     toast.success(`Revoked ${key.name ?? "the key"}`);
-    void queryClient.invalidateQueries({ queryKey: ["api-keys", folder?.id] });
+    void queryClient.invalidateQueries({ queryKey });
   }
 
   return (
@@ -130,42 +120,40 @@ export function AgentsPane() {
         <SettingsSectionHeader
           title="Your API keys"
           description={
-            folder
-              ? `For agents acting as ${folder.name}. Existing migrated keys keep their original drive scope.`
+            user
+              ? `For agents acting as ${user.name}. Existing migrated keys keep their original drive scope.`
               : undefined
           }
         />
         <SettingsGroup>
-          {canManage ? (
-            <SettingsRow
-              title="New key"
-              description="It can read, upload and edit documents you can access."
-              control={
-                <form className="flex items-center gap-2" onSubmit={create}>
-                  <Input
-                    size="sm"
-                    aria-label="Key name"
-                    required
-                    className="w-44"
-                    value={name}
-                    onChange={(event) => setName(event.target.value)}
-                  />
-                  <Button size="sm" type="submit" disabled={creating || !name}>
-                    Create key
-                  </Button>
-                </form>
-              }
-            >
-              {created ? (
-                <>
-                  <p className="mt-3 text-[13px] text-warning-foreground">
-                    Copy it now: it won’t be shown again.
-                  </p>
-                  <CopyField value={created} onCopy={() => void copy(created, "Key copied")} />
-                </>
-              ) : null}
-            </SettingsRow>
-          ) : null}
+          <SettingsRow
+            title="New key"
+            description="It can read, upload and edit documents you can access."
+            control={
+              <form className="flex items-center gap-2" onSubmit={create}>
+                <Input
+                  size="sm"
+                  aria-label="Key name"
+                  required
+                  className="w-44"
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                />
+                <Button size="sm" type="submit" disabled={creating || !name}>
+                  Create key
+                </Button>
+              </form>
+            }
+          >
+            {created ? (
+              <>
+                <p className="mt-3 text-[13px] text-warning-foreground">
+                  Copy it now: it won’t be shown again.
+                </p>
+                <CopyField value={created} onCopy={() => void copy(created, "Key copied")} />
+              </>
+            ) : null}
+          </SettingsRow>
           {keys.isPending ? (
             <div className="px-4 py-4 text-sm text-muted-foreground">Loading…</div>
           ) : keys.error ? (
@@ -184,14 +172,12 @@ export function AgentsPane() {
                   </div>
                   <div className="truncate text-[13px] text-muted-foreground">
                     <code className="font-mono">{key.start ?? "otw_"}…</code> · created{" "}
-                    {formatRelative(String(new Date(key.createdAt).toISOString()))}
+                    {formatRelative(new Date(key.createdAt).toISOString())}
                   </div>
                 </div>
-                {isOwner ? (
-                  <Button size="sm" variant="ghost-destructive" onClick={() => void revoke(key)}>
-                    Revoke
-                  </Button>
-                ) : null}
+                <Button size="sm" variant="ghost-destructive" onClick={() => void revoke(key)}>
+                  Revoke
+                </Button>
               </div>
             ))
           ) : (

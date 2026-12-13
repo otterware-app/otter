@@ -172,12 +172,13 @@ export const uploadSessionResponseSchema = z.object({
   data: uploadSessionSchema,
 });
 
-export const multipartUploadPartResponseSchema = z.object({
-  data: z.object({
-    partNumber: z.number().int().positive(),
-    etag: z.string().min(1),
-  }),
+export const uploadPartSchema = z.object({
+  partNumber: z.number().int().positive(),
+  etag: z.string().min(1),
 });
+export type UploadPart = z.infer<typeof uploadPartSchema>;
+export const multipartUploadPartResponseSchema = z.object({ data: uploadPartSchema });
+export const completeMultipartInputSchema = z.object({ parts: z.array(uploadPartSchema).min(1) });
 
 export const completeUploadResponseSchema = z.object({
   data: z.object({

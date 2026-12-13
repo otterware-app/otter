@@ -1,6 +1,6 @@
 import { HTTPException } from "hono/http-exception";
 import type { PutPushDeviceRequest } from "@otter/contracts/relay";
-import type { Env } from "./worker.ts";
+import type { Env } from "./env.ts";
 
 export type PushDevice = PutPushDeviceRequest & {
   session_id: string;

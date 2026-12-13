@@ -1,49 +1,57 @@
+import * as Effect from "effect/Effect";
 import {
-  agentProvider,
+  attempt,
+  background,
+  evaluate,
+  extensionAgent,
   logger,
   providersState,
-  refreshProvider,
-  saveAgentSettings,
   type CoreExtension,
+  type ExtensionOperations,
 } from "@otter/core/extension-kit";
-
+import type { HermesCalls } from "../shared/operations.ts";
 import { manifest } from "../manifest.ts";
 import {
   fetchHermesModels,
   hermesAgent,
   normalizeHermesBaseUrl,
   probeHermesSessions,
-  type HermesProvider,
 } from "./hermes.ts";
 
 const str = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
+const operations = {
+  "agent:connectHermes": (params) =>
+    Effect.gen(function* () {
+      const agent = str(params?.agent);
+      const baseUrl = str(params?.baseUrl);
+      const apiKey = str(params?.apiKey);
+      if (!agent) return yield* Effect.fail(new Error("Which agent to connect is missing."));
+      if (!baseUrl || !apiKey)
+        return yield* Effect.fail(new Error("Base URL and API key are both required."));
+      const connection = yield* extensionAgent(agent, hermesAgent);
+      const base = yield* evaluate(() => normalizeHermesBaseUrl(baseUrl));
+      const [models, sessions] = yield* Effect.all(
+        [
+          connection.run(() => fetchHermesModels(base, apiKey)),
+          connection.run(() => probeHermesSessions(base, apiKey)),
+        ],
+        { concurrency: 2 },
+      );
+      yield* connection.save(
+        { baseUrl: base, agentModel: models[0] || "hermes-agent", sessions },
+        { key: apiKey },
+      );
+      logger.info("agent", "Hermes connected", { sessions });
+      yield* background("Hermes.refresh", attempt(connection.refresh));
+      return yield* connection.run(() => providersState(false));
+    }),
+} satisfies ExtensionOperations<HermesCalls>;
+
 export default {
   manifest,
-  activate({ handle, registerAgent }) {
+  operations,
+  activate({ registerAgent }) {
     registerAgent(hermesAgent);
-    handle("agent:connectHermes", async (params: unknown) => {
-      const p = params as Record<string, unknown> | undefined;
-      const agent = str(p?.agent);
-      const baseUrl = str(p?.baseUrl);
-      const apiKey = str(p?.apiKey);
-      if (!agent) throw new Error("Which agent to connect is missing.");
-      if (!baseUrl || !apiKey) throw new Error("Base URL and API key are both required.");
-      const hermes = (await agentProvider(agent)) as HermesProvider;
-      const base = normalizeHermesBaseUrl(baseUrl);
-      const [models, sessions] = await Promise.all([
-        fetchHermesModels(base, apiKey),
-        probeHermesSessions(base, apiKey),
-      ]);
-      await hermes.saveKey(apiKey);
-      await saveAgentSettings(agent, {
-        baseUrl: base,
-        agentModel: models[0] || "hermes-agent",
-        sessions,
-      });
-      logger.info("agent", "hermes connected", { agent, baseUrl: base, sessions });
-      void refreshProvider(agent);
-      return providersState();
-    });
   },
 } satisfies CoreExtension;

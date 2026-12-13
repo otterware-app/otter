@@ -1,3 +1,4 @@
+import type { BrowserEvents } from "../protocol.ts";
 import type {
   BrowserWindow,
   ContextMenuParams,
@@ -11,7 +12,10 @@ type Log = (scope: string, message: string, details?: unknown) => void;
 export type BrowserHost = {
   logger: { info: Log; warn: Log; error: Log };
   /** Sends an event to every window of the app's. */
-  broadcast(channel: string, params?: unknown): void;
+  broadcast<K extends keyof BrowserEvents>(
+    channel: K,
+    ...args: BrowserEvents[K] extends void ? [] : [BrowserEvents[K]]
+  ): void;
   /** The window extensions' tabs and popups belong to. */
   mainWindow(): BrowserWindow | null;
   modifierKey: "metaKey" | "ctrlKey";

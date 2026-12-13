@@ -10,7 +10,7 @@ import type {
 import { readableError } from "../errors.ts";
 import { host } from "../host.ts";
 import {
-  SCHEDULED_TASKS_KEY,
+  scheduledTasksKey,
   deliveryText,
   destinationOf,
   keyOf,
@@ -22,6 +22,7 @@ import {
 } from "./agent-scheduled.ts";
 import { canStartChat, enabledModels } from "./agent-providers.ts";
 import { agentApi, type ProviderKind, type ProviderSnapshot } from "./api.ts";
+import { get, useChats } from "./chat-state.ts";
 import {
   localTimeZone,
   newWhenForm,
@@ -180,10 +181,11 @@ export function useDeliveryTargets(
   channel: DeliveryChannel | undefined,
   account: string | undefined,
 ): ChannelTarget[] {
+  const owner = useChats((s) => s.owner);
   const targets = useQuery({
-    queryKey: ["agent-scheduled-targets", agent.provider, agentId, channel?.id],
+    queryKey: ["agent-scheduled-targets", owner?.id, agent.provider, agentId, channel?.id],
     queryFn: () => agentApi.scheduledTargets(agent.provider, agentId, channel!.id),
-    enabled: Boolean(channel),
+    enabled: Boolean(owner && channel),
     staleTime: 60_000,
   });
   return (targets.data ?? []).filter((t) => !account || !t.accountId || t.accountId === account);
@@ -236,6 +238,8 @@ export function useTaskEditor({
   onCreated: (key: string) => void;
 }) {
   const qc = useQueryClient();
+  const account = useChats((s) => s.owner);
+  const current = () => !!account && get().owner === account;
   const choices = taskOwners(agents, providers, subAgents);
   const [owner, setOwnerKey] = useState(() =>
     task ? ownerKey(task) : choices[0] ? ownerKey(choices[0]) : "",
@@ -267,6 +271,7 @@ export function useTaskEditor({
   const summary = kept ? scheduleText(kept) : whenProblem(when) ? null : scheduleText(schedule());
 
   const save = async () => {
+    if (!current()) throw new Error("The Otter account changed.");
     const results = routes ? resultsToOf(destination) : undefined;
     const problem =
       (!name.trim() && "Give it a name.") ||
@@ -290,14 +295,17 @@ export function useTaskEditor({
         ...(model !== (task?.model ?? "") ? { model: model || null } : {}),
         ...(task?.revision ? { revision: task.revision } : {}),
       });
-      await qc.invalidateQueries({ queryKey: SCHEDULED_TASKS_KEY });
+      if (!current()) return;
+      await qc.invalidateQueries({ queryKey: scheduledTasksKey(account) });
+      if (!current()) return;
       host().notice({ tone: "success", title: task ? "Saved" : `${name.trim()} is scheduled` });
       if (!task && saved.id) onCreated(keyOf({ provider, id: saved.id }));
     } catch (err) {
+      if (!current()) return;
       setError(readableError(err));
       throw err;
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   };
 

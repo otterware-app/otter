@@ -20,6 +20,7 @@ export function Toast({ text, icon = "checkmark.circle", action, onPress }: Toas
   return (
     <Pressable
       onPress={onPress}
+      accessible={!action}
       accessibilityRole={onPress ? "button" : "text"}
       accessibilityLiveRegion="polite"
       style={{ paddingHorizontal: 24 }}

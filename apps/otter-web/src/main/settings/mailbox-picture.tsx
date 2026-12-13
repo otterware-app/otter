@@ -5,7 +5,7 @@ import { useUpdateAccount } from "@otter/client/mail/hooks";
 import { toast } from "@otter/ui/components/toast";
 import type { MailAccount } from "@otter/client/mail/types";
 import { PictureError, mailboxPicture } from "./mailbox-picture-image";
-import { searchableSetting } from "./settings-search";
+import { searchableSetting } from "./settings-catalog";
 import { Button } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
 import { SettingsRow } from "@otter/ui/components/settings";

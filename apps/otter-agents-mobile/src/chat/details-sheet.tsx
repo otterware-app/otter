@@ -16,7 +16,7 @@ import { Text } from "@otter/ui-native/components/text";
 import { haptics } from "@otter/ui-native/haptics";
 import { useTheme } from "@otter/ui-native/theme";
 import * as Clipboard from "expo-clipboard";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useLocalSearchParams, useIsFocused } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
 import { useEffect, useState, type ReactNode } from "react";
 import { Linking, Pressable, View } from "react-native";
@@ -185,7 +185,9 @@ function TabSection({
 
 /** What the agent runs on a schedule for this chat: made in it, or posting to it. */
 function Scheduled({ sessionId }: { sessionId: string }) {
-  const tasks = chatTasks(useScheduledTasks(true).data ?? [], sessionId);
+  const focused = useIsFocused();
+  const query = useScheduledTasks(focused ? "live" : "paused");
+  const tasks = chatTasks(query.data ?? [], sessionId);
   const [now] = useState(Date.now);
   if (tasks.length === 0) return null;
   return (

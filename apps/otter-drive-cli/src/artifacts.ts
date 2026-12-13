@@ -1,17 +1,14 @@
-import { createReadStream } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
+import * as Effect from "effect/Effect";
+import { publishDraft } from "@otter/shared/drive-upload";
+import { publishFiles, pullFiles } from "./transfer";
 import {
   artifactFilesResponseSchema,
   artifactListResponseSchema,
   artifactResponseSchema,
   artifactVersionsResponseSchema,
-  completeUploadResponseSchema,
   createArtifactInputSchema,
-  uploadSessionResponseSchema,
   type Artifact,
-  type ArtifactFile,
-  type CompleteUploadResponse,
 } from "@otter/contracts/drive";
 import type { Command } from "commander";
 import open from "open";
@@ -19,7 +16,7 @@ import pc from "picocolors";
 import { ApiClient } from "./client";
 import { getProfile } from "./config";
 import { resolveFolderReference, type Folder } from "./folders";
-import { discoverFiles, resolveEntryPath, type LocalArtifactFile } from "./files";
+import { discoverFiles, resolveEntryPath } from "./files";
 import type { GlobalOptions } from "./output";
 import { note, printJson, success, table } from "./output";
 
@@ -67,100 +64,6 @@ async function clientFor(command: Command): Promise<ApiClient> {
 
 function versionQuery(version?: string): string {
   return version ? `?version=${encodeURIComponent(version)}` : "";
-}
-
-async function pooled<T>(
-  items: T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<void>,
-): Promise<void> {
-  let cursor = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-      while (cursor < items.length) {
-        const index = cursor++;
-        const item = items[index];
-        if (item) await worker(item, index);
-      }
-    }),
-  );
-}
-
-async function publishFiles(input: {
-  artifact: Artifact;
-  client: ApiClient;
-  command: Command;
-  entryPath: string;
-  expectedCurrentVersion?: number | undefined;
-  files: LocalArtifactFile[];
-  label: string;
-}): Promise<CompleteUploadResponse> {
-  const { artifact, client, command, entryPath, files, label } = input;
-  const session = uploadSessionResponseSchema.parse(
-    await client.post(`/api/v1/artifacts/${artifact.id}/uploads`, {
-      label,
-      entryPath,
-      expectedCurrentVersion: input.expectedCurrentVersion,
-      files: files.map(({ absolutePath: _absolutePath, ...file }) => file),
-    }),
-  ).data;
-  const byPath = new Map(files.map((file) => [file.path, file]));
-
-  await pooled(session.files, 4, async (remote, index) => {
-    const file = byPath.get(remote.path);
-    if (!file) throw new Error(`Server requested an unknown file: ${remote.path}`);
-    if (!globals(command).json) {
-      note(`Uploading ${index + 1}/${files.length}: ${file.path}`);
-    }
-    if (remote.multipart) {
-      if (!remote.partSize) throw new Error("Server omitted multipart part size");
-      const count = Math.ceil(file.size / remote.partSize);
-      const parts: Array<{ partNumber: number; etag: string }> = [];
-      await pooled(
-        Array.from({ length: count }, (_, partIndex) => partIndex + 1),
-        3,
-        async (partNumber) => {
-          const start = (partNumber - 1) * remote.partSize!;
-          const end = Math.min(file.size, start + remote.partSize!) - 1;
-          const uploadUrl = new URL(remote.uploadUrl);
-          uploadUrl.searchParams.set("part", String(partNumber));
-          const result = await client.request<{
-            data: { partNumber: number; etag: string };
-          }>(uploadUrl.toString(), {
-            method: "PUT",
-            headers: {
-              "content-length": String(end - start + 1),
-              "content-type": file.contentType,
-              "x-content-sha256": file.sha256,
-            },
-            body: createReadStream(file.absolutePath, { start, end }) as never,
-            duplex: "half",
-          } as RequestInit & { duplex: "half" });
-          parts[partNumber - 1] = result.data;
-          if (!globals(command).json) {
-            note(`  part ${partNumber}/${count}`);
-          }
-        },
-      );
-      await client.post(`${remote.uploadUrl}/complete`, { parts });
-      return;
-    }
-    await client.request<Response>(remote.uploadUrl, {
-      method: "PUT",
-      headers: {
-        "content-length": String(file.size),
-        "content-type": file.contentType,
-        "x-content-sha256": file.sha256,
-      },
-      body: createReadStream(file.absolutePath) as never,
-      duplex: "half",
-      raw: true,
-    } as RequestInit & { duplex: "half"; raw: true });
-  });
-
-  return completeUploadResponseSchema.parse(
-    await client.post(`/api/v1/uploads/${session.id}/complete`),
-  );
 }
 
 function displayArtifact(artifact: Artifact): void {
@@ -237,27 +140,25 @@ export function registerArtifactCommands(program: Command): void {
         entryPath,
         label: options.label,
       });
-      const created = artifactResponseSchema.parse(
-        await client.post("/api/v1/artifacts", metadata),
-      ).data;
-      try {
-        const result = await publishFiles({
-          artifact: created,
-          client,
-          command,
-          entryPath,
-          files,
-          label: metadata.label,
-          expectedCurrentVersion: 0,
-        });
-        if (globals(command).json) printJson(result);
-        else {
-          success(`Created ${pc.bold(result.data.artifact.title)}.`);
-          process.stdout.write(`${result.data.artifact.url}\n`);
-        }
-      } catch (error) {
-        await client.delete(`/api/v1/artifacts/${created.id}/draft`).catch(() => {});
-        throw error;
+      const { json } = globals(command);
+      const result = await Effect.runPromise(
+        publishDraft(
+          async () =>
+            artifactResponseSchema.parse(await client.post("/api/v1/artifacts", metadata)).data,
+          ({ id }) =>
+            publishFiles(
+              client,
+              id,
+              { entryPath, files, label: metadata.label, expectedCurrentVersion: 0 },
+              json ? undefined : note,
+            ),
+          ({ id }) => client.delete(`/api/v1/artifacts/${encodeURIComponent(id)}/draft`),
+        ),
+      );
+      if (json) printJson(result);
+      else {
+        success(`Created ${pc.bold(result.data.artifact.title)}.`);
+        process.stdout.write(`${result.data.artifact.url}\n`);
       }
     });
 
@@ -275,15 +176,19 @@ export function registerArtifactCommands(program: Command): void {
       ).data;
       const files = await discoverFiles(path);
       const entryPath = resolveEntryPath(files, options.entry);
-      const result = await publishFiles({
-        artifact,
-        client,
-        command,
-        entryPath,
-        files,
-        label: options.label,
-        expectedCurrentVersion: options.ifVersion ? Number(options.ifVersion) : undefined,
-      });
+      const result = await Effect.runPromise(
+        publishFiles(
+          client,
+          artifact.id,
+          {
+            entryPath,
+            files,
+            label: options.label,
+            expectedCurrentVersion: options.ifVersion ? Number(options.ifVersion) : undefined,
+          },
+          globals(command).json ? undefined : note,
+        ),
+      );
       if (globals(command).json) printJson(result);
       else {
         success(`Published ${pc.bold(artifact.title)} v${result.data.version.number}.`);
@@ -411,21 +316,16 @@ export function registerArtifactCommands(program: Command): void {
         await client.get(`/api/v1/artifacts/${id}/files${versionQuery(options.version)}`),
       ).data;
       const root = resolve(destination);
-      await pooled(files, 4, async (file: ArtifactFile) => {
-        const target = resolve(root, file.path);
-        if (!target.startsWith(`${root}/`) && target !== root) {
-          throw new Error(`Unsafe file path returned by server: ${file.path}`);
-        }
-        const query = new URLSearchParams({ path: file.path });
-        if (options.version) query.set("version", options.version);
-        const response = await client.request<Response>(
-          `/api/v1/artifacts/${id}/content?${query}`,
-          { raw: true },
-        );
-        await mkdir(dirname(target), { recursive: true });
-        await writeFile(target, Buffer.from(await response.arrayBuffer()));
-        if (!globals(command).json) note(`Downloaded ${file.path}`);
-      });
+      await Effect.runPromise(
+        pullFiles(
+          client,
+          id,
+          files,
+          root,
+          options.version,
+          globals(command).json ? undefined : note,
+        ),
+      );
       if (globals(command).json) printJson({ destination: root, files });
       else success(`Downloaded ${files.length} files to ${root}.`);
     });

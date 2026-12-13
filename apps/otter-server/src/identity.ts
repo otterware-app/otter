@@ -4,7 +4,7 @@ import { html, raw } from "hono/html";
 import { HTTPException } from "hono/http-exception";
 
 import { identityApps } from "./schema.ts";
-import type { App } from "./worker.ts";
+import type { App } from "./env.ts";
 
 const routes = new Hono<App>();
 

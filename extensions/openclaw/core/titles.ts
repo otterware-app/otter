@@ -1,0 +1,105 @@
+import { logger } from "@otter/core/extension-kit";
+import { type Gateway } from "./gateway.ts";
+import { runOf } from "./transcript.ts";
+
+/**
+ * The gateway titles only its own apps' chats (`dashboard:`, `ios-`, `node-`
+ * keys) with its model; ours ask the same model.
+ */
+export async function writeTitle(g: Gateway, sessionKey: string, message: string) {
+  const { title } = await g.client.request<{ title?: string | null }>(
+    "sessions.title.prepare",
+    {
+      agentId: sessionKey.split(":")[1],
+      message: message.slice(0, 1000),
+    },
+    { timeoutMs: 90_000 },
+  );
+  return title || null;
+}
+
+/** The session's label, so the gateway's screens show the title too; labels are unique there. */
+export async function keepTitle(g: Gateway, sessionKey: string, title: string): Promise<void> {
+  try {
+    await g.client.request("sessions.patch", { key: sessionKey, label: title });
+  } catch (error) {
+    logger.info("agent", "openclaw label failed", { error: String(error) });
+  }
+}
+
+export async function nameSession(
+  g: Gateway,
+  sessionKey: string,
+  message: string,
+  named: (title: string) => void,
+): Promise<void> {
+  try {
+    const title = await writeTitle(g, sessionKey, message);
+    if (!title) return;
+    named(title);
+    await keepTitle(g, sessionKey, title);
+  } catch (error) {
+    logger.info("agent", "openclaw title failed", { error: String(error) });
+  }
+}
+
+export const agentOf = (sessionKey: string) => sessionKey.split(":")[1] ?? "";
+
+/** What the gateway calls a session, for a chat it starts. */
+export function sessionTitle(row: Record<string, unknown>): string | undefined {
+  for (const field of ["displayName", "label", "derivedTitle"])
+    if (typeof row[field] === "string" && row[field]) return row[field] as string;
+  return undefined;
+}
+
+export const shortDate = (at: number) =>
+  new Date(at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+
+export type Job = { name?: string; schedule?: string } | null;
+
+export const JOB_CACHE_MS = 10 * 60 * 1000;
+
+/** An automation's schedule as the gateway keeps it, short. */
+export function scheduleText(schedule: Record<string, unknown>): string | undefined {
+  if (schedule.kind === "cron" && typeof schedule.expr === "string")
+    return typeof schedule.tz === "string" ? `${schedule.expr} (${schedule.tz})` : schedule.expr;
+  if (schedule.kind === "every" && typeof schedule.everyMs === "number") {
+    const minutes = Math.round(schedule.everyMs / 60_000);
+    return minutes >= 60 && minutes % 60 === 0
+      ? `Every ${minutes / 60}h`
+      : minutes >= 1
+        ? `Every ${minutes}m`
+        : `Every ${Math.round(schedule.everyMs / 1000)}s`;
+  }
+  if (schedule.kind === "at") return "Once";
+  return undefined;
+}
+
+/** When a delivery (`delivery:<row id>`) was written; nothing for a run. */
+export function deliveredAt(
+  rows: Record<string, unknown>[] | undefined,
+  runId: string,
+): number | undefined {
+  if (!runId.startsWith("delivery:")) return undefined;
+  const row = rows?.find((m) => runOf(m) === runId);
+  const at = Number(
+    (row?.__openclaw as { recordTimestampMs?: unknown } | undefined)?.recordTimestampMs,
+  );
+  return Number.isFinite(at) ? at : undefined;
+}
+
+/** The gateway's agents' names (an agent's identity: Rowan), by id. */
+export async function agentNames(g: Gateway): Promise<Map<string, string>> {
+  const { agents } = await g.client
+    .request<{ agents?: { id: string; name?: string; identity?: { name?: string } }[] }>(
+      "agents.list",
+      {},
+    )
+    .catch(() => ({ agents: [] }));
+  return new Map(
+    (agents ?? []).flatMap((a) => {
+      const name = a.identity?.name ?? a.name;
+      return name ? [[a.id, name] as const] : [];
+    }),
+  );
+}

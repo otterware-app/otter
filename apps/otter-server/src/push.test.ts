@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 import { agentDevices, devices, invalidate, register, remove } from "./push.ts";
-import type { Env } from "./worker.ts";
+import type { Env } from "./env.ts";
 import type { PutPushDeviceRequest } from "@otter/contracts/relay";
 
 let db: DatabaseSync;

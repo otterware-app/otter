@@ -13,6 +13,7 @@ import {
 import type { Artifact } from "@otter/contracts/drive";
 import { DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub } from "@/ui/menu";
 import { toast } from "@/ui/toast";
+import { copy } from "../clipboard";
 import { useFolderRole } from "../folder-role";
 import {
   announceSharingChanged,
@@ -40,15 +41,6 @@ export function shareDocument(artifact: Artifact, folderId?: string) {
     url: artifact.url,
     folderId,
   });
-}
-
-async function copy(value: string, message: string) {
-  try {
-    await navigator.clipboard.writeText(value);
-    toast.success(message);
-  } catch {
-    toast.error("Could not copy to the clipboard");
-  }
 }
 
 export function copyLink(artifact: Artifact) {
