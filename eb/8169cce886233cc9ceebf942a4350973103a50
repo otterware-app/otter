@@ -1,0 +1,30 @@
+extensions/otter-drive/core/local.test.ts
+  s_8080767aee1dca::t_a879a105681ebc 1,4,31,37-40,177-180,189,287,315-326,337,437,453
+  s_8080767aee1dca::t_620ff133e6cdd9 476,484
+extensions/otter-accounting/core/accounting.test.ts
+  s_8080767aee1dca::t_a879a105681ebc 1,132,139
+packages/core/src/testing.ts
+  s_8080767aee1dca::t_a879a105681ebc 5
+extensions/otter-accounting/core/local.ts
+  s_8080767aee1dca::t_33ff6bab2c3db2 17,46
+extensions/otter-drive/core/local.ts
+  s_8080767aee1dca::t_33ff6bab2c3db2 8,46,136
+extensions/otter-accounting/fake/test/fake.test.ts
+  s_8080767aee1dca::t_a879a105681ebc 5,91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "eb8169cce886233cc9ceebf942a4350973103a50",
+  "prompts": {},
+  "sessions": {
+    "s_8080767aee1dca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26f4a-01df-76e1-967d-6cb7e6829f1b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
