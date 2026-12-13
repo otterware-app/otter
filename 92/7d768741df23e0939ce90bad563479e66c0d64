@@ -1,0 +1,1214 @@
+apps/otter-web/src/main/mail/message-reader.tsx
+  s_8080767aee1dca::t_9457059aadd480 3
+  s_8080767aee1dca::t_eee1d73c4f8b63 13,88-92,192
+extensions/translation/ui/translation.ts
+  s_8080767aee1dca::t_abc696da1fcdfa 1-3,70-75
+  s_8080767aee1dca::t_0a863f205f9e9f 84
+packages/core/src/support/error-reports.ts
+  s_8080767aee1dca::t_5ffc8d49c1b40b 8-9,16,18-29,31-32,37,39,53,55,57,62-64,66
+  s_8080767aee1dca::t_47a64832995983 30,33,65
+docs/error-reports.md
+  s_8080767aee1dca::t_73b5a2297b1845 121
+  s_8080767aee1dca::t_0c6c752cd21b48 77-78
+apps/otter-mail-mobile/src/extensions.ts
+  s_8080767aee1dca::t_293fdc934b9c0d 2,5
+apps/otter-agents-mobile/src/drive/preview-state.tsx
+  s_8080767aee1dca::t_ec2476e1ca6846 1-31,37-38,48-58
+  s_8080767aee1dca::t_a87c94be9089e4 32-36,39-47
+apps/otter-agents-mobile/src/extensions.ts
+  s_8080767aee1dca::t_293fdc934b9c0d 2-5,8-13
+apps/otter-agents-mobile/src/drive/document.test.ts
+  s_8080767aee1dca::t_a87c94be9089e4 1-5,9-13,15-16,18,20,25-26,28-31,36,38-40,42-43,60-66,68,70
+  s_8080767aee1dca::t_9b84192388549e 6-8,17,19,21-24,27,32-35,37,41,44,55-59,67,69,71-76
+  s_8080767aee1dca::t_19e6aebe4ce716 51-54
+  s_8080767aee1dca::t_9be9aa8c3bcda4 14,45-50
+packages/core/src/runtime/sqlite.ts
+  s_8080767aee1dca::t_a6ef2b428f6822 1-49
+packages/core/src/agents/operations.ts
+  s_8080767aee1dca::t_1ad0b691cc1685 35
+  s_8080767aee1dca::t_6cb3ba2f6b865b 1,5,7-14,17-18,23-25,27-29,32-34,36-41
+apps/otter-agents-mobile/src/files/source-text.tsx
+  s_8080767aee1dca::t_55b72aa7ca099c 1-73
+docs/release.md
+  s_8080767aee1dca::t_a80172afbe24ee 36-42
+apps/otter-web/src/main/home/workspace-content.tsx
+  s_8080767aee1dca::t_801e2c3c5b19e6 1-17,27-34,41,53-59,82-83,93-106
+  s_8080767aee1dca::t_cab910844326ff 18-26,35-40,42-52,60-81,84-92
+apps/otter-web/src/main/calendar/use-calendar-navigation.ts
+  s_8080767aee1dca::t_e014ab2fc0b61b 6
+apps/otter-web/src/main/home/use-browser.ts
+  s_8080767aee1dca::t_cab910844326ff 145-152
+  s_8080767aee1dca::t_0859da1ca9eff5 1,35-37,81-84,87,97-98,113,115,158-159
+packages/core/src/agents/operations/browser.ts
+  s_8080767aee1dca::t_6cb3ba2f6b865b 1,3-4,6-12,14-18,21-22,25-28,32-45,47-71
+  s_8080767aee1dca::t_4e3bda5d034983 5,46
+  s_8080767aee1dca::t_4c84e4e32c57ef 2,13,19-20,23-24,29-31,72
+packages/core/src/mail/operations/mail.ts
+  s_8080767aee1dca::t_ace9d4f882bbb2 3-4,43-44,57-60
+  s_8080767aee1dca::t_48f1e8b0cc3417 7,34
+  s_8080767aee1dca::t_f16d7b244723e1 1-2,5-6,22-25,27-33,35-38,42
+  s_8080767aee1dca::t_0e7498b9141d27 26,39-41
+scripts/extensions.test.ts
+  s_8080767aee1dca::t_84d66fe5a3b047 75-78
+  s_8080767aee1dca::t_c1d18096888b07 2-4,7,42,49,57-74,79-93
+packages/core/src/test/lifecycle.test.ts
+  s_8080767aee1dca::t_c3e5712e0e9936 345-353,355-371,373-377
+  s_8080767aee1dca::t_48f1e8b0cc3417 2,338-339,341-342
+  s_8080767aee1dca::t_a52d4aa7430ccf 14,67-77
+  s_8080767aee1dca::t_8b86fce8332ed3 1,3,305-325,327-331,333-335,337,343
+  s_8080767aee1dca::t_5ffc8d49c1b40b 78,344,378-392,394-404
+  s_8080767aee1dca::t_17e0b17ff88574 79,326,332,336,340,354,372,393
+scripts/extensions.ts
+  s_8080767aee1dca::t_bb556c79da94fc 50,56,75-77,86,96
+  s_8080767aee1dca::t_f1264f300fa269 1-2,37-41,51-55,68-69,74,109
+  s_8080767aee1dca::t_84d66fe5a3b047 57-67,70-73
+packages/contracts/src/mail-operations.ts
+  s_8080767aee1dca::t_15be5efe3c9a5e 100
+  s_8080767aee1dca::t_ace9d4f882bbb2 85-86,111
+  s_8080767aee1dca::t_30bb88926b6e35 106-110,271
+  s_8080767aee1dca::t_98e63dbb51825e 79-84
+packages/core/src/mail/sync/mail-schedule.ts
+  s_8080767aee1dca::t_b42a60bde737ad 101-103,417-419
+  s_8080767aee1dca::t_4db419d1e9c198 21,146,211,285
+  s_8080767aee1dca::t_d2e58a5256c518 76,78-87,91-92,104-106
+  s_8080767aee1dca::t_789087364fc45d 9,11,73-75,93-100,108-112,114-123,125,155-156,182-183,230-231,242,257,280-284,286,297,301,304,362,404
+  s_8080767aee1dca::t_ee36a9505f29d2 3,13,30-31,36-38,40-46,77,88-90,107,356,384,415-416
+  s_8080767aee1dca::t_fd6a8ef0da32d5 113
+apps/otter-web/src/web/mail-oauth.test.ts
+  s_8080767aee1dca::t_1a9e88d56c3e1b 11,18,20-21,30,37-38,56-57,63-64,74-76,85,93,97-99,104-111,117-124,127-131,135,138,140-146,150,152-154
+  s_8080767aee1dca::t_6a3b671d40fcfa 1-10,12-17,19,22-29,31-36,39-55,58-62,65-73,77-84,86-92,94-96,100-103,112-116,125-126,132-134,136-137,139,147-149,151
+pnpm-workspace.yaml
+  s_8080767aee1dca::t_3a7abf29e33af2 17-18
+  s_8080767aee1dca::t_73b5a2297b1845 19
+apps/otter-web/src/main/agent/chat-window.tsx
+  s_8080767aee1dca::t_e014ab2fc0b61b 14
+apps/otter-web/src/web/backend.ts
+  s_8080767aee1dca::t_8258a392bee3fd 2-8,10,113-116
+  s_8080767aee1dca::t_e27902251f1740 9
+apps/otter-agents-mobile/src/scheduled/task-screen.tsx
+  s_8080767aee1dca::t_adefc6f87ec5d8 34,46-47
+packages/core/src/identity/account-replica.ts
+  s_8080767aee1dca::t_b1ea8e434893a5 128-144,146,156
+  s_8080767aee1dca::t_d858cdd43dc1b6 145
+apps/otter-desktop/src/services/microsoft-oauth.ts
+  s_8080767aee1dca::t_6a3b671d40fcfa 101,129,133,141-145,149-152,162,167,169,174-175,177-178,181
+  s_8080767aee1dca::t_ae514f8d6569d6 166
+  s_8080767aee1dca::t_fff6925c6795e2 10,19,113,153,173,176,179,182,185
+packages/client/src/mail/undo.ts
+  s_8080767aee1dca::t_edae3f8fae64a7 136-138
+  s_8080767aee1dca::t_b8a5ea6b0d332f 114-115,218-219
+  s_8080767aee1dca::t_48f1fa56c2c784 87-96
+packages/mobile/src/error-reports.ts
+  s_8080767aee1dca::t_73b5a2297b1845 1-60
+apps/otter-agents-mobile/src/drive/web-preview.tsx
+  s_8080767aee1dca::t_6a31289a3d2515 54
+  s_8080767aee1dca::t_a87c94be9089e4 14-17,29-31,44-50,57
+  s_8080767aee1dca::t_355143352aaa8f 1-13,18-28,32-43,51-53,55-56,58-86
+apps/otter-web/src/main/agent/chat-context-panel.tsx
+  s_8080767aee1dca::t_adefc6f87ec5d8 218
+packages/mobile/src/queries.test.ts
+  s_8080767aee1dca::t_b651303e84c89d 1-48
+packages/core/src/mail/providers/gmail/settings.ts
+  s_8080767aee1dca::t_7ed798ad64ebf9 1-37,46-47,54-58
+  s_8080767aee1dca::t_3531610a7de37f 38-45,48-53
+packages/client/src/mail/mailbox-cache.test.ts
+  s_8080767aee1dca::t_ec782f222f1bb6 53-54,101-103,108
+  s_8080767aee1dca::t_fc43bb8c621cfb 73-75,125-128
+  s_8080767aee1dca::t_479bbfe774f317 37-38,43-44,81-82,85,93,100,107,120,122-124,130
+  s_8080767aee1dca::t_82efd0984ce1b6 1-15,17-36,45-52,55-72,76-80,83-84,86-92,94,98-99,104-106,109-119,129,131-132,134-137
+  s_8080767aee1dca::t_1a5ca696249493 16,39-42,95-97,121,133
+packages/core/src/test/sqlite-lifetime.test.ts
+  s_8080767aee1dca::t_b42a60bde737ad 15-17,20-22,28-39,90-94,131,136-138,152-157,159-164,169-170,178-181
+  s_8080767aee1dca::t_285d0387bbf02a 1-9,11-14,18-19,23-27,40-44,46-47,50-51,53-55,57-60,62-89,122-130,132-135,139-151,158,165-168,171-177,182-186,189-196
+  s_8080767aee1dca::t_3aab1ed46885a2 10,52,56,95-121
+  s_8080767aee1dca::t_a91883c60ddf31 45,48-49,61,187-188
+packages/core/src/mail/storage/deletions.ts
+  s_8080767aee1dca::t_de4769646e8f41 7-9
+  s_8080767aee1dca::t_ea2cc412cd77f6 1,3,11-14,18-22,40,43,47,51-52
+  s_8080767aee1dca::t_436d555fb1933d 10
+packages/mobile/src/error-reports.test.ts
+  s_8080767aee1dca::t_95746971b675a7 1-56,58,60-79
+  s_8080767aee1dca::t_0a9dc82612ff50 57,59
+apps/otter-web/src/main/home/layout.test.ts
+  s_8080767aee1dca::t_cab910844326ff 22-28,30-42,45-58,61-67
+  s_8080767aee1dca::t_754b77202514d2 2,20-21,29,43-44,59-60,68
+  s_8080767aee1dca::t_6a145005758627 69
+packages/core/src/mail/providers/outlook/send.ts
+  s_8080767aee1dca::t_b45b400b3829d5 141,145,148-151,234-235,331,393-394,401
+  s_8080767aee1dca::t_ea91680272ec7c 12,26,28,143,146-147,156,336,345,361,363-368,412,416
+  s_8080767aee1dca::t_7bb87de9cf11a5 198,228
+  s_8080767aee1dca::t_c97b4ba073e7e2 353-354,407-411
+apps/otter-web/src/main/mail/compose/message.ts
+  s_8080767aee1dca::t_d3fef09280d61e 16,30
+apps/otter-mail-mobile/src/mail/draft-recovery.test.ts
+  s_8080767aee1dca::t_2c88d1d43caa61 1-9,13-14,18-22,26-28,31-38,41,47,49-52,55-57
+  s_8080767aee1dca::t_edae3f8fae64a7 10-12,15-17,23-25,29-30,39-40,42-46,48,53-54
+packages/core/src/mail/providers/gmail/messages.ts
+  s_8080767aee1dca::t_16ec8234fbeced 1-28,32-33,36-46,55-58,63-66,70-90,94,99-101
+  s_8080767aee1dca::t_3531610a7de37f 29-31,34-35,47-54,59-62,67-69,91-93,95-98
+.github/workflows/ci.yml
+  s_8080767aee1dca::t_7a83a836450dfa 77,88-89,91,93,100,116
+apps/otter-agents-mobile/app.config.ts
+  s_8080767aee1dca::t_4ee78f1452d9e4 14
+packages/core/src/mail/providers/imap/sync.ts
+  s_8080767aee1dca::t_951251c8cfe39e 89,99,149,362,412,512
+packages/core/src/identity/agent-secrets.ts
+  s_8080767aee1dca::t_b1ea8e434893a5 13-15,40,61,85-89,99,102,104-107
+apps/otter-web/src/main/error-reports.ts
+  s_8080767aee1dca::t_73b5a2297b1845 1,41,45
+apps/otter-web/src/main/home/use-routes.ts
+  s_8080767aee1dca::t_8869df862ba112 11,199-215
+  s_8080767aee1dca::t_e014ab2fc0b61b 9
+packages/client/src/otter-account.ts
+  s_8080767aee1dca::t_73b5a2297b1845 4-5,29-30
+packages/core/src/identity/outbox.ts
+  s_8080767aee1dca::t_b1ea8e434893a5 123,134,136-138,140
+  s_8080767aee1dca::t_92c47a7327d1db 135
+packages/core/src/calendar/calendar-reminders.test.ts
+  s_8080767aee1dca::t_4b54a596f8e141 46,56,284-285,372-374,383-384,386,393,396-403,408-411,415-422,443,448
+  s_8080767aee1dca::t_864fd2237eddcd 1,5-10,18,33,50,96-98,275,283,290-291,296,299-301,303-305,307,309-310,315,317,320-322,324-327,351,353-357,359-362,368,370-371,387-389,427,444,446-447
+  s_8080767aee1dca::t_242b5b9e9c58cd 17,19-21,28-32,36,76-77,272-274,276-282,292-295,297-298,302,306,308,311-314,316,318-319,323,328-350,352,358,363-367,369,423-426,445
+  s_8080767aee1dca::t_7e858de3611409 22-23,41-45,51-55,286-289,375-382,385,390-392,394-395,404-407,412-414,428-442
+  s_8080767aee1dca::t_4db2eaedd7809d 449-450
+packages/core/src/calendar/calendar-store.ts
+  s_8080767aee1dca::t_4750c6bf22fa5c 28
+  s_8080767aee1dca::t_89688db2d0d398 1-2,19,73,77
+packages/core/src/identity/account-sync.ts
+  s_8080767aee1dca::t_510d0b1e2575f5 192,227-234,236,245-249,251,302
+  s_8080767aee1dca::t_b1ea8e434893a5 138,140,217
+  s_8080767aee1dca::t_168c4777879434 17-18,252-256,259,262,303-306
+  s_8080767aee1dca::t_b084a0fc54b39c 250
+docs/architecture.md
+  s_8080767aee1dca::t_a80172afbe24ee 150
+  s_8080767aee1dca::t_68aed97046bf23 152-159
+  s_8080767aee1dca::t_434cbe240a55dc 48-52,108-127
+  s_8080767aee1dca::t_4d982521907b2b 1-10,19-38,44-47,53-107,128-149,151,160-163
+  s_8080767aee1dca::t_e32d1511ae6fcf 11-18,39-43
+apps/otter-drive-server/src/server/sharing/people.ts
+  s_8080767aee1dca::t_a840eba00b9ccf 26
+  s_8080767aee1dca::t_a01571d1759209 1-25,27-98
+extensions/varys/ui/settings.tsx
+  s_8080767aee1dca::t_abc696da1fcdfa 29
+apps/otter-web/src/main/home/pane-frame.tsx
+  s_8080767aee1dca::t_82d35b17426261 42,58-59
+  s_8080767aee1dca::t_1e42e1333649fa 118
+  s_8080767aee1dca::t_6272353808908d 11,15-20,96-98,111,114-115,144-146
+  s_8080767aee1dca::t_5768702d3edf90 3-5,69-71,80-95
+  s_8080767aee1dca::t_e7d2717e850f45 1-2,6-10,12-14,21-22,31-38,40-41,43-44,46-54,57,60,66-68,147-148
+  s_8080767aee1dca::t_cab910844326ff 23-30,39,45,55-56,61-65,72-79,99-110,112-113,116-117,119-143
+apps/otter-agents-mobile/fingerprint.config.cjs
+  s_8080767aee1dca::t_4ee78f1452d9e4 2
+apps/otter-web/src/main/keybindings/targets.ts
+  s_8080767aee1dca::t_e014ab2fc0b61b 1-19
+scripts/architecture.test.ts
+  s_8080767aee1dca::t_7570385be0f34b 18-23,50-53,63-66,68-69,99-101,215-216,256-259,266-276
+  s_8080767aee1dca::t_8c72a9051cc689 228,233-238
+  s_8080767aee1dca::t_3cdbc1a8b906ab 277-281,288,293-296
+  s_8080767aee1dca::t_eac7c6e8cde841 29-32,136-139,153-167,246-247,282-287,289-292
+  s_8080767aee1dca::t_f98725051dfb5e 3,128,168,224-227,229-232,239-242
+  s_8080767aee1dca::t_6375813ff0eec9 14-17
+  s_8080767aee1dca::t_4e008a4ac4a97b 2,4,8-13,40-41,43-49,54-62,67,70,79-98,102-110,116,120,123-126,129-130,134-135,140,150-151,170-172,174-176,178-181,184-185,187,190-192,194-212,214,217-221,243-244,249-250,254-255,260-265
+  s_8080767aee1dca::t_f7c3c84dfc15de 26-28,33-39,42,71-73,77-78
+  s_8080767aee1dca::t_ad4d63f51f9c24 111-115,117-119,121-122,127,131-133,141-149,152,169,173,177,182-183,186,188-189,213
+apps/otter-agents-mobile/src/drive/pages.test.ts
+  s_8080767aee1dca::t_a87c94be9089e4 6,8-11,23-24,36-39,41,46-49,51,53-54,56-58,60,74,84-85
+  s_8080767aee1dca::t_ff6fb5346cd017 63-71
+  s_8080767aee1dca::t_94f0cb27031ea8 1-5,7,12-22,25-35,40,42-45,50,52,55,59,61-62,72-73,75-83,86-87
+apps/otter-agents-mobile/src/chat/file-screen.tsx
+  s_8080767aee1dca::t_1a28ffeca108d8 21-23
+packages/core/src/mail/accounts/alias-mailboxes.ts
+  s_8080767aee1dca::t_59b57972556c44 110-112,122,124
+  s_8080767aee1dca::t_ebfd3338a7d982 3,5-6,63-66,73,83-88,99-100,109,125-126
+  s_8080767aee1dca::t_de4769646e8f41 95-98,113-116
+  s_8080767aee1dca::t_fc971445528e6a 117-118
+packages/ledger/src/test/ledger.test.ts
+  s_8080767aee1dca::t_5930cc82a2a489 116-143,145-157
+  s_8080767aee1dca::t_fae1dfc236c2de 115,438-475
+  s_8080767aee1dca::t_22f76491392d36 15,18,144
+  s_8080767aee1dca::t_b821921c67c424 158,476
+apps/otter-web/src/main/mail/compose/composer-layout.tsx
+  s_8080767aee1dca::t_8824b96340cf21 5,30-31
+packages/core/src/mail/operations/drafts.ts
+  s_8080767aee1dca::t_b45b400b3829d5 173
+  s_8080767aee1dca::t_30bb88926b6e35 165-172,174-175
+packages/core/src/agents/operations.test.ts
+  s_8080767aee1dca::t_0ba9cb630d7f05 1,29-31,53-55,68,72-81,154,213,260,264-273
+  s_8080767aee1dca::t_ace65a0ef5092d 20,44,151,167,226-234,247-248
+  s_8080767aee1dca::t_3909733b6751ad 2-4,6-8,10-11,56-57,64,66-67,91-93,97-98,103-104,114-117,132-136,143,148-149,160-164,169,175,178-179,188-190,201-204,217,223-225,254-255,261,274-275,290,303-304
+  s_8080767aee1dca::t_00208b06c0e2da 5,9,12-19,21-28,32-43,45-52,58-63,65,69-71,82-90,94-96,99-102,105-113,118-131,137-142,144-147,150,152-153,155,157-159,165-166,168,170-174,176-177,180-187,191-194,196-200,205-212,218-222,235-246,249-253,256-259,262-263,276-289,291-302
+  s_8080767aee1dca::t_3b07af530a6bf8 156,195
+  s_8080767aee1dca::t_6859c4af623e7f 214-216
+apps/otter-web/src/main/home/layout.ts
+  s_8080767aee1dca::t_8654b7e0eae754 30-48
+apps/otter-web/src/main/os-names.ts
+  s_8080767aee1dca::t_abc696da1fcdfa 4-5,7-8
+packages/mobile/src/mail-auth.test.ts
+  s_8080767aee1dca::t_6a3b671d40fcfa 1-3,5-12,14-15,17-21,23-28,31,38-39,41-42,45,47,53-54,60,65-67,69,74-75,78-79,81,87,89,99,102-103,111,113-114,117,120-122,125,133-134,138
+  s_8080767aee1dca::t_fa8b65d12bb087 4,13,16,22,29-30,32-37,40,43-44,46,48-52,55-59,61-64,68,70-73,76-77,80,82-86,88,90-98,100-101,104-110,112,115-116,118-119,123-124,126-132,135-137,139-142
+apps/otter-agents-mobile/src/drive/document-screen.tsx
+  s_8080767aee1dca::t_a87c94be9089e4 18-23,27-30,32,39,43-50,75-78,82-85
+  s_8080767aee1dca::t_892f197f76cf37 1,3-8,11,15-17,26,34-36,41-42,52,63-72,74,79-80
+  s_8080767aee1dca::t_8a16744bf0b730 2,55-61
+  s_8080767aee1dca::t_238f923083b940 9-10,25,33
+  s_8080767aee1dca::t_a90b55974ec886 54,81,88
+apps/otter-web/src/main/mail/compose/recipient-input.test.tsx
+  s_8080767aee1dca::t_9a97b17ccdfa19 1-24,26-29,31,33-45,47-61,63-64
+  s_8080767aee1dca::t_c3491a1c461ec4 25,30,32,46,62
+apps/otter-agents-mobile/src/chat/details-sheet.tsx
+  s_8080767aee1dca::t_adefc6f87ec5d8 19,188-190
+apps/otter-web/src/web/extensions.ts
+  s_8080767aee1dca::t_293fdc934b9c0d 2-9,13-20
+packages/core/src/identity/otter-account.ts
+  s_8080767aee1dca::t_1348aed1f735e4 5,97-101,104-115,135-136,143,160-163,174,205,222,265-266
+  s_8080767aee1dca::t_9a89e55d8e0e10 273
+packages/mobile/src/platform.ts
+  s_8080767aee1dca::t_02c8ed29be1165 11
+apps/otter-web/src/main/home/use-commands.ts
+  s_8080767aee1dca::t_cab910844326ff 7-11,18-21,33,53-64,94
+  s_8080767aee1dca::t_707c6c96a5cf78 1-6,12-17,22-32,34-52,65-93,95
+apps/otter-web/src/main/mail/unsubscribe-link.tsx
+  s_8080767aee1dca::t_eee1d73c4f8b63 21,41
+apps/otter-agents-mobile/src/drive/document-toolbar.tsx
+  s_8080767aee1dca::t_6ebfc5f9b595ae 1-2,4-5,7-48,57-93
+  s_8080767aee1dca::t_9be6eba4e4626f 3,6,49-56
+packages/core/src/mail/providers/gmail/history.ts
+  s_8080767aee1dca::t_3531610a7de37f 5-8
+  s_8080767aee1dca::t_f913a4bb1dbfe6 1-4,9-37
+packages/core/src/calendar/session.ts
+  s_8080767aee1dca::t_242b5b9e9c58cd 28,40-42,61,86
+  s_8080767aee1dca::t_4750c6bf22fa5c 39,43,87-90,93-94,98,109-114
+packages/client/src/mail/search-profile.ts
+  s_8080767aee1dca::t_fb1a7f6b57cf51 3,14
+  s_8080767aee1dca::t_ace9d4f882bbb2 2,4,23,35
+packages/core/src/mail/accounts/signatures.ts
+  s_8080767aee1dca::t_88f708d29b54c6 14-16,70,73-74,76,81-82,84,86,90,94,100,106-107,109-112,114,121-123,125-126,153,155,162,164,184,186,190,194,196-197,200,203-208,210-211,213,215,218,220,222,226
+  s_8080767aee1dca::t_11493c5d9e068d 3,5-8,26-30,32-39,41-59,62-67,69,95-96,102-103,143-146,149-150,152,168-173,176-177,179-181,183
+  s_8080767aee1dca::t_1326b4baa5b730 31,40,60-61,68,97,108,113,124,147-148,151,174-175,178,182,198-199
+apps/otter-mail-mobile/src/mail/compose/compose-model.test.ts
+  s_8080767aee1dca::t_fc43bb8c621cfb 71-72,79-83,85-92,95-97,99
+  s_8080767aee1dca::t_27fb5d7ee71a91 2,69-70,73-78,84,93-94,98,100
+  s_8080767aee1dca::t_f9d6ce089252d3 101-102
+packages/core/src/agents/operations/sessions.ts
+  s_8080767aee1dca::t_6cb3ba2f6b865b 2,4,6-11,18,20-23,28-39,41-85
+  s_8080767aee1dca::t_6859c4af623e7f 12-13,24-27
+  s_8080767aee1dca::t_4e3bda5d034983 14
+  s_8080767aee1dca::t_43ea39d2511cf4 1,3,5,15-17,19,40,86
+packages/ledger/src/rules.ts
+  s_8080767aee1dca::t_1494002b71efba 1-6,20-176
+  s_8080767aee1dca::t_5930cc82a2a489 7-19
+packages/core/src/test/gmail-drafts.test.ts
+  s_8080767aee1dca::t_3531610a7de37f 28-38,49-51,53-56
+  s_8080767aee1dca::t_1d6f1ff9f95fe1 1-27,39-48,52,57-66
+packages/core/src/mail/accounts/account-store.ts
+  s_8080767aee1dca::t_81262418417d8b 5,12-18,24,29,33,58-61,63,85-113,134-138,140-148,151-155,165,187-188,190,198,201-202,204,208-210,217,226,273,281,302,340
+  s_8080767aee1dca::t_11493c5d9e068d 284-296,299,301,310
+  s_8080767aee1dca::t_09c6d6c0b0fdb0 116
+  s_8080767aee1dca::t_951251c8cfe39e 117-119,121
+  s_8080767aee1dca::t_09f3f23ea79e21 171-186
+  s_8080767aee1dca::t_6f0704289f6dec 256-258,260-268,278
+  s_8080767aee1dca::t_9493ef0ba01716 114-115,120,122-133
+  s_8080767aee1dca::t_9ee569cb6c4e20 139,149-150,189,203,259,300
+apps/otter-web/src/main/mail/compose/use-composer.ts
+  s_8080767aee1dca::t_27fb5d7ee71a91 191
+  s_8080767aee1dca::t_ace9d4f882bbb2 130,190
+  s_8080767aee1dca::t_cb089984ad520c 2,57
+  s_8080767aee1dca::t_064392750c9b94 171-172,184
+  s_8080767aee1dca::t_8e98983675c167 95,108-114
+  s_8080767aee1dca::t_8824b96340cf21 14,56,200,207
+  s_8080767aee1dca::t_30bb88926b6e35 69,73,79,94,96-97,100
+  s_8080767aee1dca::t_9e262b0f73d796 99
+  s_8080767aee1dca::t_8c72a9051cc689 98
+  s_8080767aee1dca::t_d3fef09280d61e 71
+  s_8080767aee1dca::t_7e7cce979c160f 91
+  s_8080767aee1dca::t_fc43bb8c621cfb 165-167,203-204
+packages/core/src/mail/operations/accounts.ts
+  s_8080767aee1dca::t_11493c5d9e068d 126,129,131,135,137,176,186,189-198,200-201,218
+  s_8080767aee1dca::t_6f0704289f6dec 15-17,27,47-73,79,81,92,95,104-105,107,109,114,117,119,150-151,153-156,165,202,204,207,209-210,212,214,216,224,226,228,235-238,250,252
+  s_8080767aee1dca::t_0111f23a4c451b 14,164
+  s_8080767aee1dca::t_2ca2927d88edfd 130,136,199,203,213,225
+packages/core/src/mail/providers/outlook/messages.ts
+  s_8080767aee1dca::t_ea91680272ec7c 48
+apps/otter-mail-mobile/src/mail/compose/use-compose-draft.ts
+  s_8080767aee1dca::t_e742e2ae7b6474 8-9
+  s_8080767aee1dca::t_eee1d73c4f8b63 60,133
+packages/core/src/mail/providers/gmail/send.ts
+  s_8080767aee1dca::t_3531610a7de37f 13-18,20-22,45-52,57-60,76-79
+  s_8080767aee1dca::t_3d538ae3c3d46c 1-12,19,23-44,53-56,61-75,80-98
+packages/core/src/mail/providers/gmail/message.test.ts
+  s_8080767aee1dca::t_e7caa7307d1a35 5-6
+  s_8080767aee1dca::t_a06b61e7d4ddad 4,206-213,215-235,237-256
+  s_8080767aee1dca::t_5db85c12c0a691 214,236
+packages/core/src/mail/providers/gmail/scopes.test.ts
+  s_8080767aee1dca::t_7a90869aaa2c26 9-12
+apps/otter-web/src/main/onboarding/key-trainer.tsx
+  s_8080767aee1dca::t_e014ab2fc0b61b 7
+apps/otter-mail-mobile/src/mail/thread/message-content.tsx
+  s_8080767aee1dca::t_562ac7bc34a01c 76
+packages/core/src/mail/storage/delivery-receipts.ts
+  s_8080767aee1dca::t_7bb87de9cf11a5 67,83,86,102,110
+  s_8080767aee1dca::t_0d266249bdf584 35
+  s_8080767aee1dca::t_96ee1d3ce7b643 23-29,31,33,36,47-53,63,105
+  s_8080767aee1dca::t_c8c0c95bd09f34 30,34
+  s_8080767aee1dca::t_99f6cfbbb3fd69 32
+packages/mobile/src/native.ts
+  s_8080767aee1dca::t_b01c2ef0a86fdb 18-23
+apps/otter-web/src/web/mail-oauth.ts
+  s_8080767aee1dca::t_daafd8b66283e3 19,51,113-114,118,122,124,126-135
+  s_8080767aee1dca::t_bd8d5c36aff9dd 1-2,15,20,30,32-33,39,41,48,50,54,56-59,62,66,72-73,78,95,102,111
+  s_8080767aee1dca::t_6a3b671d40fcfa 5-7,9,18,21-29,31,42-47,49,55,60-61,63-65,67-71,74,79-80,82-86,92,96-97,109,116-117,120-121,123,125
+extensions/translation/ui/translate-banner.tsx
+  s_8080767aee1dca::t_abc696da1fcdfa 1,138
+apps/otter-web/src/main/mail/compose/recipient-input.tsx
+  s_8080767aee1dca::t_1e9d8e0c317cd8 13,40-42,44,48-55,65-66,78,83,98,110,113,115,127-128,136-139,141-142,150,219,221-222,226,229,233,252
+  s_8080767aee1dca::t_04e4e56f1b9eee 43,79,140
+packages/mobile/package.json
+  s_8080767aee1dca::t_73b5a2297b1845 21
+apps/otter-web/src/main/mail/compose/draft-conflict.tsx
+  s_8080767aee1dca::t_e742e2ae7b6474 4
+packages/core/src/mail/providers/gmail/errors.ts
+  s_8080767aee1dca::t_390c5db46c6b26 6,25,33,46,55-58,64,94
+apps/otter-web/src/main/mail/compose/inline-composer.tsx
+  s_8080767aee1dca::t_d3fef09280d61e 109,291
+packages/core/src/test/send-draft.test.ts
+  s_8080767aee1dca::t_7e84c9566d1708 17,391
+  s_8080767aee1dca::t_e94dca1ed96387 195-198
+  s_8080767aee1dca::t_f79c15bc29c72c 230,316-331,341,359-373,381-383,387
+  s_8080767aee1dca::t_68eebbcaaa17e8 395-396,399-432,434-454
+  s_8080767aee1dca::t_c97b4ba073e7e2 342-346,374-380,384-386
+  s_8080767aee1dca::t_c2cf0f54cd7724 168-172,175-193
+  s_8080767aee1dca::t_8c72a9051cc689 282-284,286-288
+  s_8080767aee1dca::t_4bc69ae7819f46 101
+  s_8080767aee1dca::t_594eeb264ae2d7 392-394,397-398,433
+  s_8080767aee1dca::t_59c3753d93f6cb 22,125-131,194,204-229
+  s_8080767aee1dca::t_9f010bd9427d57 289,291-315,332-340,347-358,388-390
+  s_8080767aee1dca::t_30bb88926b6e35 277-281,285,290
+  s_8080767aee1dca::t_8fb06613d08dfb 173-174
+  s_8080767aee1dca::t_6a0293b80d74a8 231
+apps/otter-web/src/main/mail/thread-selection.test.tsx
+  s_8080767aee1dca::t_3d009b1aa60a5d 1-32,50-59
+  s_8080767aee1dca::t_6072d35e96309a 33-49
+packages/mobile/src/long-tasks.ts
+  s_8080767aee1dca::t_02c8ed29be1165 1-2,11-35
+packages/contracts/src/mail.test.ts
+  s_8080767aee1dca::t_82efd0984ce1b6 1-33
+packages/core/src/mail/storage/mailboxes.ts
+  s_8080767aee1dca::t_5bc7f1b19d2b56 18
+packages/client/src/mail/undo.test.ts
+  s_8080767aee1dca::t_27fb5d7ee71a91 7,11-12,35-47,49-51
+  s_8080767aee1dca::t_fc43bb8c621cfb 48
+  s_8080767aee1dca::t_edae3f8fae64a7 27-30,32
+  s_8080767aee1dca::t_b8a5ea6b0d332f 26,31,33-34
+packages/ledger/src/entry-changes.ts
+  s_8080767aee1dca::t_5930cc82a2a489 7-19,28-39,72
+  s_8080767aee1dca::t_e6192303e5c0ff 1-6,20-27,40-71,73-191
+packages/core/src/test/gmail-realtime.test.ts
+  s_8080767aee1dca::t_168c4777879434 479,490
+packages/core/src/mail/operations/send.ts
+  s_8080767aee1dca::t_7bb87de9cf11a5 298,301-307
+  s_8080767aee1dca::t_b9fa58bf9cfb1c 202
+  s_8080767aee1dca::t_0d266249bdf584 254-255,261-264,273
+  s_8080767aee1dca::t_37b25edbe26807 96-97,134,153-154,157-158
+packages/client/src/mail/search-profile.test.ts
+  s_8080767aee1dca::t_ace9d4f882bbb2 6-7,24-25,27,32,36,40,44-46
+apps/otter-mail-mobile/src/mail/thread-screen.tsx
+  s_8080767aee1dca::t_caac326fca12ed 3,54
+packages/core/src/identity/start.ts
+  s_8080767aee1dca::t_510d0b1e2575f5 10,18
+  s_8080767aee1dca::t_168c4777879434 5,13,24,36
+  s_8080767aee1dca::t_8af5892908474b 9
+packages/core/src/mail/providers/gmail/sync.ts
+  s_8080767aee1dca::t_0e4dbdeffa1ece 1,5,23,37,40,57,136-139,142,150-151,171,179,187-188,190-191,194,201,230-231,243,381-382,391
+  s_8080767aee1dca::t_c5dbfc3779d116 8-10,12-15,389,393,416-417,423,459-460,478
+  s_8080767aee1dca::t_3531610a7de37f 210-222,225,227-229,413-415,456-458
+apps/otter-drive-server/src/server/sharing/shared-with-me.ts
+  s_8080767aee1dca::t_a211d734a77fb0 16-24,30-38,84,110,125
+  s_8080767aee1dca::t_456f550ff8c2ad 1-15,25-29,39-83,85-86,88-95,97-99,101-109,111-115,119-124,126-135
+  s_8080767aee1dca::t_a840eba00b9ccf 87,96,100,116-118
+apps/otter-mail-mobile/targets/notifications/VerifiedNotification.swift
+  s_8080767aee1dca::t_4dc19458a64a52 42
+apps/otter-web/src/main/agent/chat-workspace.tsx
+  s_8080767aee1dca::t_560544deafb609 101
+packages/core/src/mail/accounts/imap-passwords.ts
+  s_8080767aee1dca::t_951251c8cfe39e 14
+  s_8080767aee1dca::t_9dba2b3de8dcb5 1-3,7-13,15-17,19-20,22,26-31,33-35,43-46,50,52-55,59-82,85-87,89-90,92,112-113,124,130-134,139-140,142-150,153,156,169
+  s_8080767aee1dca::t_09c6d6c0b0fdb0 51
+  s_8080767aee1dca::t_1435e7876cbfa5 135-136
+  s_8080767aee1dca::t_c9e5b2b2754189 106-108,110-111,115,141
+  s_8080767aee1dca::t_9e81117ab6e606 93,95-99,101-105,125,128
+  s_8080767aee1dca::t_0111f23a4c451b 100
+  s_8080767aee1dca::t_4dc19458a64a52 36-40,42
+  s_8080767aee1dca::t_bff154b2ccdeec 41,88,91,94,109,114,116-123,126-127,129,137-138,151-152
+apps/otter-web/src/main/home/use-agent-mail.test.tsx
+  s_8080767aee1dca::t_fc43bb8c621cfb 17-29
+  s_8080767aee1dca::t_d29a50f993f616 12,66,98-110
+  s_8080767aee1dca::t_8c607701ed3039 111,150-153,155-164,172,176
+  s_8080767aee1dca::t_45878ca436d2db 8-11,13-14,82,154,165-171,173-175
+  s_8080767aee1dca::t_4d8cc9c9be6a0f 112
+packages/core/src/identity/realtime.ts
+  s_8080767aee1dca::t_8b86fce8332ed3 149,152,190
+packages/core/src/mail/operations/imap-accounts.ts
+  s_8080767aee1dca::t_9e81117ab6e606 4-7,9,15,18-22,108,110,115-116,118-122,145-155,157-158,160-166,177,198
+  s_8080767aee1dca::t_a71137b952ab57 123-144,156,159
+  s_8080767aee1dca::t_0111f23a4c451b 109,111-114,117,176,212
+  s_8080767aee1dca::t_c9e5b2b2754189 56,63,69,179,183-184,199-201,204,213,215,219-228,230
+  s_8080767aee1dca::t_1f2ad4f939c50e 8
+apps/otter-mail-mobile/src/mail/compose/composer.tsx
+  s_8080767aee1dca::t_caddbd38397aa6 3,48-56
+  s_8080767aee1dca::t_f98725051dfb5e 104,124
+  s_8080767aee1dca::t_282eb1e17044bb 57
+apps/otter-web/src/main/agent/workspace/mail-tab.test.tsx
+  s_8080767aee1dca::t_560544deafb609 57
+  s_8080767aee1dca::t_90853c847f55dd 36,49-50,127,131
+  s_8080767aee1dca::t_a28ffb23ea035f 1-35,51-56,58-90,121-126,128-130,132-137
+  s_8080767aee1dca::t_6072d35e96309a 37-48,91-120
+scripts/release-plan.test.ts
+  s_8080767aee1dca::t_29cf4b97aaa16e 71-98
+packages/core/src/mail/providers/gmail/writes.ts
+  s_8080767aee1dca::t_5085d7582c951f 1-31,39,44-58,63-82
+  s_8080767aee1dca::t_3531610a7de37f 32-38,40-43,59-62
+packages/client/src/mail/address.ts
+  s_8080767aee1dca::t_1e9d8e0c317cd8 4
+packages/core/src/mail/accounts/google-profile.ts
+  s_8080767aee1dca::t_88f708d29b54c6 5,12-13,15,17,26,30-31,35-50,52-55,59-64,66-67,69,71-72,75
+  s_8080767aee1dca::t_886409c3755592 14,51
+packages/ledger/src/imports.ts
+  s_8080767aee1dca::t_5930cc82a2a489 6-13
+  s_8080767aee1dca::t_cbe5864b17ee04 1-5,14-172
+packages/mobile/src/imap-secret.test.ts
+  s_8080767aee1dca::t_1435e7876cbfa5 1-34,36-45,47-73,75-101
+  s_8080767aee1dca::t_1867fc3598e6c1 35,46,74
+apps/otter-web/src/main/home/use-commands.test.tsx
+  s_8080767aee1dca::t_ef26fd8719fa7c 1-7,12,18,34,41-43,45-61
+  s_8080767aee1dca::t_cab910844326ff 8-11,13-17,19-33,35-40,44
+packages/client/src/agents/chat-context.ts
+  s_8080767aee1dca::t_2a13c4326841c1 3,5-6,123-130,133-134
+  s_8080767aee1dca::t_efbbc0f2682879 131-132
+  s_8080767aee1dca::t_4cb8309271d096 135
+packages/core/src/mail/providers/imap/filing.test.ts
+  s_8080767aee1dca::t_16870fb40a056d 6,13,37,54-57,62,65-66,73,94
+  s_8080767aee1dca::t_9ced63aab2d8cf 91-93
+  s_8080767aee1dca::t_fce3fd13e714fb 77-84,95
+  s_8080767aee1dca::t_a35228991cec5c 7,26-29,53,58-61,63-64,67-72,74-76,85-90
+  s_8080767aee1dca::t_cb62fe1029cf87 96
+packages/core/src/mail/providers/outlook/index.ts
+  s_8080767aee1dca::t_9dba2b3de8dcb5 5,26-27,29,33
+apps/otter-web/src/main/home/sidebar-peek.test.tsx
+  s_8080767aee1dca::t_db2014191a6e50 37-49
+  s_8080767aee1dca::t_9d35ae164badc3 13,22,36
+packages/core/src/mail/storage/database.ts
+  s_8080767aee1dca::t_40a1fbfdd51b39 1,6,10,225,229,232
+apps/otter-agents-mobile/src/app/_layout.tsx
+  s_8080767aee1dca::t_73b5a2297b1845 17,33
+  s_8080767aee1dca::t_adefc6f87ec5d8 4,8,30
+apps/otter-web/src/main/home/sidebar-pane.tsx
+  s_8080767aee1dca::t_cab910844326ff 15-22,30-43,46,56-69,78,83-87,93-110,112
+  s_8080767aee1dca::t_1e42e1333649fa 111
+  s_8080767aee1dca::t_432dee573c5cd4 1-14,23-29,44-45,47-55,70-77,79-82,88-92,113-119
+packages/core/src/mail/providers/gmail/history.test.ts
+  s_8080767aee1dca::t_a21945aedfdc9e 4
+packages/client/src/mail/selection.ts
+  s_8080767aee1dca::t_2a13c4326841c1 1,3,5-6,8,14-36
+  s_8080767aee1dca::t_910ed4c886fb32 2,4,7,9-13
+README.md
+  s_8080767aee1dca::t_68aed97046bf23 116
+  s_8080767aee1dca::t_33e6042b3b2735 20-21,26,31,41-42,44-46,48-51,53-54,66-67,71-72,98-101,113,117-120
+  s_8080767aee1dca::t_e32d1511ae6fcf 24-25,27
+  s_8080767aee1dca::t_1f1df8841bf557 23
+packages/core/src/test/account-sync.test.ts
+  s_8080767aee1dca::t_15be5efe3c9a5e 338-349
+packages/core/src/mail/providers/imap/folders.ts
+  s_8080767aee1dca::t_09c6d6c0b0fdb0 177
+  s_8080767aee1dca::t_951251c8cfe39e 2,179
+apps/otter-agents-mobile/src/drive/video-preview.tsx
+  s_8080767aee1dca::t_e366e264af345a 1-11,13-50,54
+  s_8080767aee1dca::t_a87c94be9089e4 12,51-53
+scripts/release-plan.ts
+  s_8080767aee1dca::t_7a83a836450dfa 36-46,48-67
+  s_8080767aee1dca::t_2a7c1a719d2a57 47
+apps/otter-mail-mobile/src/mail/draft-recovery.ts
+  s_8080767aee1dca::t_fc43bb8c621cfb 118-121
+  s_8080767aee1dca::t_e742e2ae7b6474 4
+  s_8080767aee1dca::t_caddbd38397aa6 11-12,18,87,91,116-117,122-123,125
+packages/core/src/mail/storage/thread-index.ts
+  s_8080767aee1dca::t_a9a504bc6b562b 5
+apps/otter-agents-mobile/src/drive/actions.tsx
+  s_8080767aee1dca::t_19e6aebe4ce716 14,268-276
+  s_8080767aee1dca::t_e4e458bfa7e9ad 25,120,181-183,252,363-364,366-380,382,386-405
+apps/otter-mail-mobile/src/mail/thread/html-body.tsx
+  s_8080767aee1dca::t_ab6345d5363863 6,110-117,171-172
+  s_8080767aee1dca::t_562ac7bc34a01c 169,173
+apps/otter-web/src/main/mail/compose/undo-send.ts
+  s_8080767aee1dca::t_fc43bb8c621cfb 37-39,117-124
+  s_8080767aee1dca::t_cb089984ad520c 2,7,28,33,36,40-41,50-59,61,63,71
+  s_8080767aee1dca::t_0a50826707f92e 6,15,20,35,43-49,62,64-70,73-75,77,83-84,90-92,94-96,99-116,125-129
+  s_8080767aee1dca::t_0e3441881d80f1 72
+apps/otter-desktop/src/services/microsoft-oauth.test.ts
+  s_8080767aee1dca::t_54b8789c6806a6 111-112,114-115,119-121,124
+  s_8080767aee1dca::t_9e5016b464ae37 72,79,87,92-93,99,107-108
+  s_8080767aee1dca::t_6a3b671d40fcfa 17,27-31,73-78,80-86,88-91,94-98,100-106
+  s_8080767aee1dca::t_492911a5419d33 109-110,113,116-118,122-123,125
+apps/otter-web/src/main/mail/use-list-prefetch.test.tsx
+  s_8080767aee1dca::t_fc43bb8c621cfb 16-52
+  s_8080767aee1dca::t_20b3d9250d01a0 1-15
+packages/core/src/calendar/calendar-reminders.ts
+  s_8080767aee1dca::t_242b5b9e9c58cd 6,34-35,39,44,57-61,91-94,99,101-105,109,112-114,125,128,132,144-146,186,195-196,198
+  s_8080767aee1dca::t_43e663fad5ff4d 7-9,40-43,47-48,52-54,73,95-96,108,110,116-118,122-124,127,129,138,188
+  s_8080767aee1dca::t_4b54a596f8e141 69,120-121
+  s_8080767aee1dca::t_7e858de3611409 64,100,119
+  s_8080767aee1dca::t_8c3aeddf6ccc53 55-56
+apps/otter-mail-mobile/src/mail/thread/message-files.tsx
+  s_8080767aee1dca::t_eee1d73c4f8b63 26
+packages/core/src/test/calendar.test.ts
+  s_8080767aee1dca::t_242b5b9e9c58cd 237-241,243-244,246,248-249,252,254
+  s_8080767aee1dca::t_864fd2237eddcd 236,242,245,247,250-251,253,255-257
+AGENTS.md
+  s_8080767aee1dca::t_e6e107564f76b6 16-18,22-24,28-34,36,48-50,53-58,75-76,80-98,104,109-119,122-125,128-129,148,170-171,245-247,249-265,295-296,353-354
+  s_8080767aee1dca::t_a80172afbe24ee 342
+  s_8080767aee1dca::t_4841c4f9ac940f 5-7,25-27,130-131,140-142,149-150,172-184,198,211
+  s_8080767aee1dca::t_1f1df8841bf557 59-74,77-79
+packages/core/src/test/otter-account-session.test.ts
+  s_8080767aee1dca::t_ba665aac5e715c 10-11,169-186,188-193,196-197
+  s_8080767aee1dca::t_add537be36bc3a 1,18,27,30,32,47,187,194-195
+  s_8080767aee1dca::t_168c4777879434 43
+  s_8080767aee1dca::t_4ef555eca9e4a9 198
+packages/core/src/mail/providers/gmail/decode.ts
+  s_8080767aee1dca::t_f87beae3b2c4fd 1-89
+apps/otter-web/src/web/worker-host.ts
+  s_8080767aee1dca::t_8258a392bee3fd 39-54,126-131,133
+packages/core/src/test/mail-schedule.test.ts
+  s_8080767aee1dca::t_cd9c77652fa4ff 5,17,26-28,30,345-353,359-369,393-405,407-418,422-448,452-454,457-477,480-491,516,534-549
+  s_8080767aee1dca::t_c0f01154b64118 354-358,419-421,455-456,478-479,527-529
+  s_8080767aee1dca::t_06597550584751 370-373,377-385,389-392
+  s_8080767aee1dca::t_13da0eb24b32cd 374-376,386-388
+  s_8080767aee1dca::t_fd6a8ef0da32d5 449-451,492-515
+  s_8080767aee1dca::t_8b45f1c4ccb8d8 18,29,58,69-76,103,105,107,406,517-526,530-533
+  s_8080767aee1dca::t_13339ba526a8de 550
+packages/core/src/mail/providers/provider.ts
+  s_8080767aee1dca::t_b45b400b3829d5 240-244
+  s_8080767aee1dca::t_7bb87de9cf11a5 98
+extensions/openclaw/ui/settings.tsx
+  s_8080767aee1dca::t_abc696da1fcdfa 5,43,59,67,73
+packages/mobile/ios/OtterMobileModule.swift
+  s_8080767aee1dca::t_b01c2ef0a86fdb 12,81-83,88-101
+packages/core/src/mail/visibility.ts
+  s_8080767aee1dca::t_ebfd3338a7d982 1,4,8,19-22
+apps/otter-agents-mobile/src/drive/document-preview.tsx
+  s_8080767aee1dca::t_9612779294b74f 1-17,19,24,26,32-33,69-74,78-87,95-99,101,111-117,123,125-126,153
+  s_8080767aee1dca::t_a87c94be9089e4 18,23,25,31,34-46,52-68,75-77,88-94,100,102-110,118-122,124,127-152
+  s_8080767aee1dca::t_6a31289a3d2515 20-22,27-30,47-51
+apps/otter-web/src/main/mail/undo-commands.tsx
+  s_8080767aee1dca::t_edae3f8fae64a7 40
+  s_8080767aee1dca::t_b8a5ea6b0d332f 2,5-7,20,37
+apps/otter-desktop/src/extensions.ts
+  s_8080767aee1dca::t_293fdc934b9c0d 2-11,17-26
+packages/ledger/src/accounts-and-categories.ts
+  s_8080767aee1dca::t_5930cc82a2a489 189-198
+  s_8080767aee1dca::t_a4b6b59dc1b60a 1-188,199-202
+packages/mobile/ios/MailAuth.swift
+  s_8080767aee1dca::t_b01c2ef0a86fdb 19-25,64,97-100,109-111,118-159,206-216,218-234
+  s_8080767aee1dca::t_09f3f23ea79e21 217
+  s_8080767aee1dca::t_22c007b2e174a6 235
+apps/otter-drive-server/src/server/sharing/details.ts
+  s_8080767aee1dca::t_388e2ad02f67a0 1-54,59-72,76-79,86-89,95-106,110-149,155-187,189-190
+  s_8080767aee1dca::t_a840eba00b9ccf 58
+  s_8080767aee1dca::t_a211d734a77fb0 73-75,80-85,90-94,107-109,150-154,188
+  s_8080767aee1dca::t_556ac786c8dee2 55-57
+packages/core/src/test/mail-cache-lifetime.test.ts
+  s_8080767aee1dca::t_2cab23ba86c79e 89,114,235,237-238,246,249-255,269,309-311,314-327,330-339,371-372
+  s_8080767aee1dca::t_a592c086b8ce9a 12,72,96-97,108,117,120,174-175,182-191,242-245,247,268,270,273-279,282-295,298-308,340-343,346-358,376-380,382,384
+  s_8080767aee1dca::t_de4769646e8f41 6-11,16-69,81-85,121-164,171,176-181,192-234,236,239-240,257-266,280-281,296-297,312-313,328-329,344-345,359-368,374
+  s_8080767aee1dca::t_76dbe77bf76091 1-5,13-15,70-71,73-80,86-88,90-95,98-107,109-113,115-116,118-119,165-170,172-173,241,248,256,267,271-272,369-370,373,375,381,383
+apps/otter-agents-mobile/src/drive/drive-screen.tsx
+  s_8080767aee1dca::t_8a16744bf0b730 44,49-51,54-55,58,60,65-66,72,76,87-88
+  s_8080767aee1dca::t_19e6aebe4ce716 108-114
+  s_8080767aee1dca::t_a87c94be9089e4 237-239
+apps/otter-mail-mobile/src/app/_layout.tsx
+  s_8080767aee1dca::t_73b5a2297b1845 16,32
+  s_8080767aee1dca::t_adefc6f87ec5d8 4,9,13,29,38
+third-party-licenses.config.json
+  s_8080767aee1dca::t_fdc5680fce5597 279-285
+  s_8080767aee1dca::t_38ffa02c8a0f7d 278
+apps/otter-web/src/main/agent/scheduled/navigation.ts
+  s_8080767aee1dca::t_e014ab2fc0b61b 3
+apps/otter-web/src/main/home/use-agent-mail.ts
+  s_8080767aee1dca::t_fc43bb8c621cfb 62,65-66
+  s_8080767aee1dca::t_2a13c4326841c1 2-4,6-7,28-31,63-64
+  s_8080767aee1dca::t_b0f7bd01ba5984 5
+packages/core/src/agents/scheduled.test.ts
+  s_8080767aee1dca::t_3909733b6751ad 98,177,182-184,195-196,206
+  s_8080767aee1dca::t_68e5dbdc271dd7 64,93-97,176,178-181,185-194,197-205
+  s_8080767aee1dca::t_e411724ea17677 207
+packages/core/src/mail/providers/gmail/labels.ts
+  s_8080767aee1dca::t_3531610a7de37f 25-26,44-47
+  s_8080767aee1dca::t_ead4fb7ed2959c 1-24,27-43,48-88
+apps/otter-drive-server/src/server/sharing/permissions.ts
+  s_8080767aee1dca::t_87141fc6610843 1-19,21-60
+  s_8080767aee1dca::t_a211d734a77fb0 20
+apps/otter-web/src/main/home/panes.tsx
+  s_8080767aee1dca::t_af1aed0afb66ff 12-14,63
+apps/otter-web/src/main/home/use-routes.test.tsx
+  s_8080767aee1dca::t_693aac3559c21a 1-59,61-65,67-79,81-91,93-95,97-102,104-115
+  s_8080767aee1dca::t_60896eb6beda7e 60,66,80,92,96,103
+apps/otter-mail-mobile/src/mail/thread/use-conversation.ts
+  s_8080767aee1dca::t_52063cfcf31b24 2,7,16-21,24-25,27,30,33,78
+apps/otter-web/src/main/home-view.tsx
+  s_8080767aee1dca::t_cab910844326ff 40,52,54,60,66-69,71-72,75-82,84-90,92,108-109,139,152-159,209-214
+  s_8080767aee1dca::t_9d35ae164badc3 61
+  s_8080767aee1dca::t_84b27c70d5b19d 1,3-8,11,14-26,28,30-31,33-35,42,49,55,57-58,62-65,74,93-94,102-103,105,118,121,125-126,128,132,136,142,146-148,160-176,178,181-197,204-208,224-232,235-237
+packages/core/src/mail/operations/input.test.ts
+  s_8080767aee1dca::t_d45c8f49b8f70c 24
+docs/development.md
+  s_8080767aee1dca::t_b0e021c0cff9ca 203-211,215-218,334-336,396-398,403
+  s_8080767aee1dca::t_944bac006f837e 3-6,11,55-77,188-189,222-224,228-234,237-239,305-311,332-333,337-340,346-353,357,369-371,376,382,384-390,392,404-406
+  s_8080767aee1dca::t_68aed97046bf23 312-331,341-345
+  s_8080767aee1dca::t_434cbe240a55dc 354-355,358-368,372-375,377-380,393-394
+  s_8080767aee1dca::t_8a8e2f0a7962f1 507-509
+  s_8080767aee1dca::t_e32d1511ae6fcf 17-39
+  s_8080767aee1dca::t_182e641bfb7d47 225-226
+  s_8080767aee1dca::t_1f1df8841bf557 356
+apps/otter-web/src/main/mail/compose/draft-editor.tsx
+  s_8080767aee1dca::t_8824b96340cf21 20
+  s_8080767aee1dca::t_d3fef09280d61e 46,128
+packages/core/src/mail/providers/imap/index.ts
+  s_8080767aee1dca::t_9493ef0ba01716 54-57
+  s_8080767aee1dca::t_25351dbb3b27b5 3,53
+  s_8080767aee1dca::t_1a2a31e217c6c7 51
+  s_8080767aee1dca::t_951251c8cfe39e 50,52
+  s_8080767aee1dca::t_09c6d6c0b0fdb0 64
+packages/core/src/test/oauth-tokens.test.ts
+  s_8080767aee1dca::t_912da8d4d57600 12,19,31,33,54-55,59-60,63-66,69,71-80,83-89,95-98,100,102-103,105-108,111,115-118,120,122,125-126,129,131-139,145-146,148,150-157,160,162-163,165-168,172,175-182,185-192,214,217-218,222-225,227-228,230-235
+  s_8080767aee1dca::t_6a3b671d40fcfa 1-11,13-18,20-30,32,34-53,56-58,61-62,67-68,70,81-82,90-94,99,101,104,109-110,112-114,119,121,123-124,127-128,130,140-144,147,149,158-159,161,164,169-171,173-174,183-184,193-213,215-216,219-221,226,229
+apps/otter-mail-mobile/src/mail/sender-avatar.tsx
+  s_8080767aee1dca::t_eee1d73c4f8b63 23
+packages/ledger/src/history.ts
+  s_8080767aee1dca::t_e944bec4144c93 1-3,5-8,20-25,27-61
+  s_8080767aee1dca::t_a063cfbb115f68 4,9-19,26
+packages/core/src/identity/exchange.ts
+  s_8080767aee1dca::t_b1ea8e434893a5 97-98,116
+apps/otter-mail-mobile/src/settings/settings-screen.tsx
+  s_8080767aee1dca::t_73b5a2297b1845 18
+packages/core/src/mail/providers/gmail/delivery.test.ts
+  s_8080767aee1dca::t_3531610a7de37f 108-109
+  s_8080767aee1dca::t_25fd4ea13127f7 7
+  s_8080767aee1dca::t_d73998b08e41b6 106-107,110-123
+packages/core/src/identity/outbox-secrets.ts
+  s_8080767aee1dca::t_168c4777879434 4
+packages/client/src/mail/drafts.ts
+  s_8080767aee1dca::t_9e262b0f73d796 36-46
+  s_8080767aee1dca::t_e742e2ae7b6474 1-35,47-109
+apps/otter-mail-mobile/src/mail/compose/use-compose-actions.ts
+  s_8080767aee1dca::t_caddbd38397aa6 59,107,130-131
+packages/core/src/test/agent-sync.test.ts
+  s_8080767aee1dca::t_b8b4ace73f8282 846-872,874-879,881-885,1051-1058,1065-1068,1070-1072,1074-1085
+  s_8080767aee1dca::t_168c4777879434 791,827
+  s_8080767aee1dca::t_510d0b1e2575f5 1059-1061,1064,1073
+  s_8080767aee1dca::t_1a80183a9b5c5f 771-786,788-790,793-795,797-803,805-826,828-842,844-845,1035-1042,1044-1050,1086-1090,1092-1099,1101-1111,1113-1118,1120-1125,1127-1128
+  s_8080767aee1dca::t_ff0767c5dd53d5 787,792,796,804,843,873,880,1043,1062-1063,1069,1091,1100,1112,1119,1126,1129
+packages/client/src/follow-state.test.ts
+  s_8080767aee1dca::t_296246e7042f34 1-71
+packages/core/src/calendar/calendar-sync.ts
+  s_8080767aee1dca::t_242b5b9e9c58cd 302
+packages/core/src/mail/operations/composer-draft.ts
+  s_8080767aee1dca::t_b45b400b3829d5 6,67,70,74-76,78,85
+  s_8080767aee1dca::t_0d266249bdf584 43,54
+apps/otter-web/src/main/mail/compose/undo-send.test.ts
+  s_8080767aee1dca::t_0baa2dfbd83b4b 1,5-11,17,21,29,44-45,52-53,92-93,105-106,116-117,129
+  s_8080767aee1dca::t_a9e5452ed7477e 2-4,61-65,69-76,81,83,87-91
+  s_8080767aee1dca::t_fc43bb8c621cfb 12-16,18-20,22-28,30-43,46-51,54-60,66-68,77-80,82,84-86,94-104,107-115,118-128
+extensions/hermes/ui/settings.tsx
+  s_8080767aee1dca::t_abc696da1fcdfa 5,17-19,25,51,56
+apps/otter-web/src/main/extensions/builtins.ts
+  s_8080767aee1dca::t_293fdc934b9c0d 2-12,16-26
+packages/core/src/mail/providers/gmail/drafts.ts
+  s_8080767aee1dca::t_3531610a7de37f 31-32
+  s_8080767aee1dca::t_c334b0bf0fb6a3 1,3-30,33-54,56-58,60-62
+  s_8080767aee1dca::t_e882b4754b8c8f 2,55,59
+apps/otter-drive-server/src/server/sharing/target.ts
+  s_8080767aee1dca::t_84e55058226408 1-23,29-80
+  s_8080767aee1dca::t_a211d734a77fb0 24-28
+apps/otter-drive-server/src/server/sharing/links.ts
+  s_8080767aee1dca::t_6cd51f2629b673 6-33,35-140
+  s_8080767aee1dca::t_a211d734a77fb0 1-5,34
+packages/client/src/mail/reading.ts
+  s_8080767aee1dca::t_910ed4c886fb32 1,3,32-35,37-43
+packages/core/src/test/agent-isolation.test.ts
+  s_8080767aee1dca::t_ba665aac5e715c 170-201,203-211
+  s_8080767aee1dca::t_3e1c0b41f8c989 202,212-214
+packages/core/src/mail/storage/mail-store.ts
+  s_8080767aee1dca::t_9493ef0ba01716 5,16
+  s_8080767aee1dca::t_5f7f71036e7e2b 43
+  s_8080767aee1dca::t_5345994ad2d84d 37
+apps/otter-web/src/main/home/sidebar-peek.tsx
+  s_8080767aee1dca::t_9d35ae164badc3 4,9,30-33,41
+  s_8080767aee1dca::t_cab910844326ff 23,73-79,86-88
+  s_8080767aee1dca::t_3001323c829bce 2,24,27-29,34-35,38-39,70-72,80-85,89
+  s_8080767aee1dca::t_a24d96b6940f63 90-91
+apps/otter-web/src/main/mail/compose/use-composer.test.tsx
+  s_8080767aee1dca::t_718370826067ca 322-323,327-328,333-335
+  s_8080767aee1dca::t_296764bfb2b99b 227,473,710-711,719,724-726,735-737,747,750,752-753,757
+  s_8080767aee1dca::t_f98725051dfb5e 6,86,99,427-428,436-458,460-464
+  s_8080767aee1dca::t_8c72a9051cc689 92-94,116-118,324-326,329-332,429-435,459,465-472,513-517,533-538,555-556,565,579-581,609,614-620,625-634,662-669,671-678,683,685-689,692,695-708,712-718,720-723,727-734,738-746,748-749,751,754-756
+  s_8080767aee1dca::t_30bb88926b6e35 204
+  s_8080767aee1dca::t_ace9d4f882bbb2 17,20-22
+  s_8080767aee1dca::t_434222207fb942 502-504,506-512,518-532,539-546,548-554,557-564,566-578,606-607
+  s_8080767aee1dca::t_d29a50f993f616 164,198-203,205,211-212
+  s_8080767aee1dca::t_e742e2ae7b6474 114-115,119-121,505,547
+  s_3c78e1a7d033f4::t_e9ab55ec2cb120 485-490,495-501
+  s_8080767aee1dca::t_a9e5452ed7477e 8-9,153,157-163,165-166,169-186,193-194,206-210,213-220,222,224-226
+  s_8080767aee1dca::t_7e7cce979c160f 76-81,83,88,90,106
+  s_8080767aee1dca::t_fdd5c6e024c723 65-71,73,135,582-601,603-604
+  s_8080767aee1dca::t_773917c249464e 637,639-659
+  s_8080767aee1dca::t_d3fef09280d61e 74,168,223,297,315,339,376,387,408,413
+  s_8080767aee1dca::t_a025115d0aa91c 608,610-613,621-624,635-636,660-661,670,679-682,684,690-691,693-694,709
+  s_8080767aee1dca::t_fc43bb8c621cfb 18-19,82,84-85,87,124-126,154-156,167,187-192,195-197,221,491-494
+  s_8080767aee1dca::t_799cc517da7888 228,474,602,605,638
+apps/otter-web/src/main/home/use-agent.ts
+  s_8080767aee1dca::t_eeaf11a6122022 4,73,101-102,114-115,117-123,149,153-154
+  s_8080767aee1dca::t_cab910844326ff 103-108
+apps/otter-web/src/main/mail/use-list-navigation.ts
+  s_8080767aee1dca::t_e014ab2fc0b61b 10
+packages/core/src/mail/operations/outlook-accounts.ts
+  s_8080767aee1dca::t_6f0704289f6dec 3,19-20,24,26,33-35,41,44-61,63-65,68-70,74,76
+  s_8080767aee1dca::t_ff0c39fc8eabe7 62,66
+packages/core/src/mail/providers/gmail/watch.ts
+  s_8080767aee1dca::t_7e52d18a1f1305 3-4,28,34-39,50
+apps/otter-agents-mobile/src/drive/use-drive.ts
+  s_8080767aee1dca::t_4d62c1d42bfa13 68,71-75,77-82
+  s_8080767aee1dca::t_8a16744bf0b730 16-35
+  s_8080767aee1dca::t_6a57688392b1f4 1-2,8-15,36-49,83
+  s_8080767aee1dca::t_b7beb257783153 50-55,58-67
+  s_8080767aee1dca::t_b9e734af5f2c48 56-57,69-70,76
+  s_8080767aee1dca::t_19e6aebe4ce716 3-7
+packages/core/src/agents/operations/attachments.ts
+  s_8080767aee1dca::t_d770354ba4dd57 5,7,10,23-24,39-40,43-45,70
+  s_8080767aee1dca::t_6cb3ba2f6b865b 1-4,6,8-9,11-22,25-38,41-42,46-69
+packages/core/src/mail/unsubscribe.ts
+  s_8080767aee1dca::t_6e4bf0eab4324b 15,37,78-79,99
+  s_8080767aee1dca::t_ebfd3338a7d982 2,4,16,25-29,34,36,52-54,74-75,77,87-89,98,107-108
+apps/otter-mail-mobile/src/mail/thread/thread-placeholder.tsx
+  s_8080767aee1dca::t_52063cfcf31b24 30-38
+packages/core/src/mail/storage/reading.ts
+  s_8080767aee1dca::t_f6b96ad328436c 11
+packages/ledger/src/entry-queries.ts
+  s_8080767aee1dca::t_5930cc82a2a489 12-26
+  s_8080767aee1dca::t_bf20fa90b52441 1-11,27-210
+packages/core/bench/mail-sync.test.ts
+  s_8080767aee1dca::t_4c74865bf2c66d 52,190,346-347
+packages/core/src/fake/schedules.ts
+  s_8080767aee1dca::t_fc0ef7a68194e0 279
+  s_8080767aee1dca::t_9dcdee04339322 277
+apps/otter-mail-mobile/src/mail/compose/compose-model.ts
+  s_8080767aee1dca::t_caddbd38397aa6 16,39-40
+  s_8080767aee1dca::t_fc43bb8c621cfb 41
+apps/otter-mail-mobile/README.md
+  s_8080767aee1dca::t_b981a550283e5c 86
+apps/otter-agents-mobile/src/chat/composer-extras.tsx
+  s_8080767aee1dca::t_c3e5712e0e9936 81,93,180
+apps/otter-web/src/main/home/pane-frame.test.tsx
+  s_8080767aee1dca::t_66740e4d96fe60 1-3,6-8,10,12-13,16-22,25-26,30-34,36,41-42,44-49,54-55,57-58,60-63,69-70,74-76,79-81,93-95,97-99,106-107,111-112,114,118-121,129,133,135-137,197
+  s_8080767aee1dca::t_4952831422ac94 4-5,138-139,170,173-176,181-182,185-188,190-192,194-196
+  s_8080767aee1dca::t_f953d8417a4e78 140-158
+  s_8080767aee1dca::t_cab910844326ff 9,11,14-15,23-24,27-29,35,37-40,43,50-53,56,59,64-68,71-73,77-78,82-92,96,100-105,108-110,113,115-117,122-128,130-132,134,159-169,171-172,177-180,183-184,189,193
+packages/mobile/src/app-state.ts
+  s_8080767aee1dca::t_02c8ed29be1165 1-17
+packages/mobile/src/queries.ts
+  s_8080767aee1dca::t_adefc6f87ec5d8 1-8
+apps/otter-web/src/main/home/companion-panes.tsx
+  s_8080767aee1dca::t_cab910844326ff 23-26,42-55,59,62-66,69-87,89-94,101-108,116-127,129-153
+  s_8080767aee1dca::t_f8c06c22959a01 2-12,14-22,27-41,56-58,60-61,67-68,88,95-100,109-115,128,154-155
+  s_8080767aee1dca::t_073873eff6a538 1,13
+apps/otter-agents-mobile/src/polyfills.ts
+  s_8080767aee1dca::t_b9a8b088747a38 1-5,7-8
+  s_8080767aee1dca::t_f71a4f2d7aa96a 6
+apps/otter-agents-mobile/src/drive/pages.ts
+  s_8080767aee1dca::t_a87c94be9089e4 6-13,27-31,33-35
+  s_8080767aee1dca::t_6a31289a3d2515 49
+  s_8080767aee1dca::t_5ea58f29569e3c 44-45,57
+  s_8080767aee1dca::t_7afa685ac66926 2,15,18-19,23,26,32,37,41-43,46-48,50-56,58-59
+apps/otter-agents-mobile/src/chat/composer-field.tsx
+  s_8080767aee1dca::t_c3e5712e0e9936 126
+apps/otter-web/src/main/editor/rich-text.tsx
+  s_8080767aee1dca::t_d3fef09280d61e 40-46,115,132,145,167,171,184
+apps/otter-agents-mobile/src/drive/use-drive.test.ts
+  s_8080767aee1dca::t_1b2c8207b861cf 1-2,4-5,8,25-28,30-31,33-40,42,54-64,67-72,75-76,78,80-82,84-85,87-89
+  s_8080767aee1dca::t_7b4195638b7a18 29,32,41,65-66,73-74,77,83
+  s_8080767aee1dca::t_8a16744bf0b730 3,6-7,9-24
+  s_8080767aee1dca::t_4d62c1d42bfa13 43-53
+  s_8080767aee1dca::t_1e21e149b95c51 79,86
+packages/core/src/agents/operations/notifications.ts
+  s_8080767aee1dca::t_e77d64e663ca47 1,5,8,11,70-71
+  s_8080767aee1dca::t_6cb3ba2f6b865b 2-4,6,9-10,12-50,52-61,64-66,69
+  s_8080767aee1dca::t_4e3bda5d034983 7,51,62-63,67-68
+packages/core/src/mail/accounts/oauth-tokens.ts
+  s_8080767aee1dca::t_6a3b671d40fcfa 21-28,30,33,35-36,41-49,55-60,63-65,67-87,95-104,125,138,151-157,160
+  s_8080767aee1dca::t_09f3f23ea79e21 1-7,9-13,15-17,29,31-32,34,38-40,50,53-54,61-62,66,90-94,105,109-118,120-124,126-131,133-137,139-140,142-150,158-159
+packages/client/src/follow-state.ts
+  s_8080767aee1dca::t_73b5a2297b1845 1-34
+packages/client/src/mail/api.ts
+  s_8080767aee1dca::t_30bb88926b6e35 14,307
+apps/otter-agents-mobile/README.md
+  s_8080767aee1dca::t_b981a550283e5c 72,85-87
+packages/core/src/mail/operations/draft-sessions.ts
+  s_8080767aee1dca::t_4bc69ae7819f46 13,23-24,31-36,41,45-49
+packages/core/src/mail/operations/search.ts
+  s_8080767aee1dca::t_de4769646e8f41 42-45,253-254
+  s_8080767aee1dca::t_0adfc8c9de6a31 8,18,23-26,30,33,40-41,49,158,163,211-214,247-249,263,273-274
+packages/core/src/mail/providers/imap/send.ts
+  s_8080767aee1dca::t_e882b4754b8c8f 316,322-323
+  s_8080767aee1dca::t_37b25edbe26807 18-23,161,167,170-171
+  s_8080767aee1dca::t_713f116d083bc5 281,289-292
+  s_8080767aee1dca::t_d0c69d22931146 17
+packages/core/src/mail/operations/input.ts
+  s_8080767aee1dca::t_80975df4cb6121 55
+apps/otter-web/src/main/extensions/kit.ts
+  s_8080767aee1dca::t_abc696da1fcdfa 13-14
+apps/otter-desktop/src/services/oauth-file.ts
+  s_8080767aee1dca::t_54b8789c6806a6 10-13,17,30,32,36-40,81-82,84-85,91
+  s_8080767aee1dca::t_6a3b671d40fcfa 22-23,25-27,44-45,47,49-51,53-54,60,64-68,70,72,74,76
+  s_8080767aee1dca::t_ae514f8d6569d6 3,14-15,19-20,29,31,33-35,41,43,46,77-80,83,86-90,92-93
+  s_8080767aee1dca::t_fff6925c6795e2 1-2,4-9,16,18,21,24,28,42,48,52,55-59,61-63,69,71,73,75,94-96
+packages/core/src/mail/providers/gmail/quota.ts
+  s_8080767aee1dca::t_3531610a7de37f 144-147
+  s_8080767aee1dca::t_3694f08260db98 3-4,7,97,99-100,102,112-113,129,133
+packages/client/src/mail/identity.ts
+  s_8080767aee1dca::t_331e823234f6b3 2,4-5,36-38,42-47,52-57
+  s_8080767aee1dca::t_fc43bb8c621cfb 32,48-49
+  s_8080767aee1dca::t_ace9d4f882bbb2 1,3,6-31,33-35,39-41,50-51,58-59
+packages/mobile/src/secrets.ts
+  s_8080767aee1dca::t_4dc19458a64a52 4,13-14,71-73
+apps/otter-web/src/main/mail/compose/message-footer.tsx
+  s_8080767aee1dca::t_e742e2ae7b6474 1
+  s_8080767aee1dca::t_064392750c9b94 51
+packages/core/src/test/otter-account-sign-out.test.ts
+  s_8080767aee1dca::t_add537be36bc3a 1-2,13,50-51,53,61
+apps/otter-web/src/main/mail/search-header.tsx
+  s_8080767aee1dca::t_e014ab2fc0b61b 6
+packages/core/src/mail/providers/imap/connection.test.ts
+  s_8080767aee1dca::t_25351dbb3b27b5 4-6,133-135,139-142,144,148-150,152-153
+  s_8080767aee1dca::t_09c6d6c0b0fdb0 117-121,127,131-132
+  s_8080767aee1dca::t_1a2a31e217c6c7 136-138,143,145-147,151
+  s_8080767aee1dca::t_951251c8cfe39e 41-42,122-126,128-130
+  s_8080767aee1dca::t_aa5ba1986f1947 49
+  s_8080767aee1dca::t_b2b0aea4f7e3b6 154
+apps/otter-agents-mobile/src/scheduled/scheduled-screen.tsx
+  s_8080767aee1dca::t_fc0ef7a68194e0 266-271
+  s_8080767aee1dca::t_9dcdee04339322 265,272
+  s_8080767aee1dca::t_adefc6f87ec5d8 27,40-41
+apps/otter-web/src/main/home/home-tour.tsx
+  s_8080767aee1dca::t_4a0a264f0c7e08 1,9-13,21-26,29-38,40-42,60-61
+  s_8080767aee1dca::t_cab910844326ff 2-8,14-20,27-28,39,43-59
+apps/otter-mail-mobile/src/mail/home-screen.tsx
+  s_8080767aee1dca::t_caac326fca12ed 9
+  s_8080767aee1dca::t_fc43bb8c621cfb 106-112
+apps/otter-agents-mobile/src/drive/table-preview.tsx
+  s_8080767aee1dca::t_cbb609008c4243 1-125
+packages/core/src/mail/providers/gmail/index.ts
+  s_8080767aee1dca::t_f948d3d351a6f0 22
+  s_8080767aee1dca::t_3531610a7de37f 11-18
+  s_8080767aee1dca::t_d89ba2b455a9bf 1,7-10,20-21,24,41-42,45-48,51-55,57-65,67-69,71-77,79-80
+apps/otter-web/src/main/agent/scheduled/task-list.tsx
+  s_8080767aee1dca::t_9dcdee04339322 159-160
+packages/mobile/src/imap-secret.ts
+  s_8080767aee1dca::t_4dc19458a64a52 1-10,12-15,17-34,36-43,45-58,60-61
+  s_8080767aee1dca::t_6f354c4a976a7c 11,16,35,44,59
+apps/otter-web/src/main/home/use-pane-width.ts
+  s_8080767aee1dca::t_77f7351eb2cfd3 59,71-78,82,110
+  s_8080767aee1dca::t_cab910844326ff 1-7,16,34-36
+  s_8080767aee1dca::t_9f4ff9b2a1a376 8-15,17-33,37-58,60-70,79-81,83-109,111-134
+apps/otter-drive-server/src/server/sharing.ts
+  s_8080767aee1dca::t_c562fd40ee894c 1,3-8,11-14,24,44-50,56-63
+  s_8080767aee1dca::t_a211d734a77fb0 55
+apps/otter-mail-mobile/targets/notifications/MailServer.swift
+  s_8080767aee1dca::t_4dc19458a64a52 22-41
+apps/otter-agents-mobile/package.json
+  s_8080767aee1dca::t_3a7abf29e33af2 16,18
+  s_8080767aee1dca::t_4ee78f1452d9e4 36
+  s_8080767aee1dca::t_73b5a2297b1845 32
+extensions/otter-drive/shared/hooks.ts
+  s_8080767aee1dca::t_13519a4edb951f 18-19
+apps/otter-web/src/web/platform.ts
+  s_8080767aee1dca::t_daafd8b66283e3 19
+packages/core/src/mail/providers/gmail/listing.ts
+  s_8080767aee1dca::t_0f4f73475a4fea 1-50,57-61
+  s_8080767aee1dca::t_3531610a7de37f 51-56
+packages/shared/src/mail-address.ts
+  s_8080767aee1dca::t_1e9d8e0c317cd8 6,22,27-30,34-42
+  s_8080767aee1dca::t_45f5f7008e10c9 43
+apps/otter-web/src/main/mail/compose/new-message.tsx
+  s_8080767aee1dca::t_b8a5ea6b0d332f 64,74,77,84,92
+  s_8080767aee1dca::t_fc43bb8c621cfb 89-91,93
+  s_8080767aee1dca::t_d3fef09280d61e 37,125
+  s_8080767aee1dca::t_8824b96340cf21 15
+  s_8080767aee1dca::t_edae3f8fae64a7 70-73
+  s_8080767aee1dca::t_cb089984ad520c 85-88
+apps/otter-agents-mobile/src/core.ts
+  s_8080767aee1dca::t_73b5a2297b1845 17,28-29,55
+packages/core/src/identity/account-store.ts
+  s_8080767aee1dca::t_0b6b61abfca531 1,3,5,23,26,33-34
+  s_8080767aee1dca::t_b1ea8e434893a5 18
+  s_8080767aee1dca::t_b42a60bde737ad 31-32
+apps/otter-agents-mobile/src/drive/use-document.ts
+  s_8080767aee1dca::t_267678f351bf25 1-5,7-19,21-23,25-33,35-40,51-52
+  s_8080767aee1dca::t_20c3e39774e764 6,24
+  s_8080767aee1dca::t_6a31289a3d2515 20
+  s_8080767aee1dca::t_a87c94be9089e4 34,41-50
+apps/otter-mail-mobile/src/settings/licenses.json
+  s_8080767aee1dca::t_9b2675984494f6 121,123-127,132-133,282-288,590-603,695-701,730-736,814-820,912-918
+  s_8080767aee1dca::t_09b5e2aaac62de 122
+packages/core/src/mail/sync/live-paging.ts
+  s_8080767aee1dca::t_de4769646e8f41 65,68,156
+  s_8080767aee1dca::t_2721d31d58df03 8,13,24,26,35-36,39-43,47-50,52,54,60,63-64,69,80,84,98-100,111,115,120,124,127-129,146,148,155
+apps/otter-web/src/web/backend.test.ts
+  s_8080767aee1dca::t_5e938b2f2fddd8 144-165,190
+  s_8080767aee1dca::t_d1fdd27df9969f 143,166-189
+packages/core/src/mail/providers/gmail/labels.test.ts
+  s_8080767aee1dca::t_419150bed90f7c 4
+packages/core/src/mail/providers/gmail/request.ts
+  s_8080767aee1dca::t_3531610a7de37f 7-12,16-21,49-54,61-68,83-88,164-169
+  s_8080767aee1dca::t_a23a34a44b6ffd 113-130
+  s_8080767aee1dca::t_7d8aa3cc0ea00a 4-6,15,22-41,59,71-77,79-82,89-112,131-138,140-141,143-154,156-158,160-162,170-180,182-186,188-193,195-204
+  s_8080767aee1dca::t_0e2236acaf946d 1-3,13-14,42-48,55-58,60,69-70,78,139,142,155,159,163,181,187,194
+packages/mobile/src/self-test.ts
+  s_8080767aee1dca::t_b9a8b088747a38 24,26,233,235-244,418,422
+extensions/varys/core/varys.test.ts
+  s_8080767aee1dca::t_fb234a94faa380 15,21-25,27,94-96,289,292,300-305,307-314,316-321,323-325
+  s_8080767aee1dca::t_78e9bba0d434c2 26,306,315,322
+apps/otter-drive-server/src/server/sharing.test.ts
+  s_8080767aee1dca::t_a840eba00b9ccf 678
+  s_8080767aee1dca::t_0fd5bd4875ca1b 262-289,417-477
+  s_8080767aee1dca::t_b9b6aa39c7b739 2,66,760,872,874-882,884-893,899-907,911,921-927,935,937-939
+  s_8080767aee1dca::t_556ac786c8dee2 894-898,908-910,912-920,928-934
+docs/outlook.md
+  s_8080767aee1dca::t_434cbe240a55dc 123-130
+  s_8080767aee1dca::t_182e641bfb7d47 116-122
+  s_8080767aee1dca::t_daafd8b66283e3 31
+packages/client/src/mail/mailbox-cache.ts
+  s_8080767aee1dca::t_ec782f222f1bb6 16-31,69
+  s_8080767aee1dca::t_48f1fa56c2c784 5,71
+  s_8080767aee1dca::t_fb1a7f6b57cf51 1-4,6-15,32-44,51-58,65-68,70,72,74-76
+  s_8080767aee1dca::t_fc43bb8c621cfb 45-50,59-64
+  s_8080767aee1dca::t_19b804e0d0d106 73
+apps/otter-desktop/src/services/gmail-oauth.test.ts
+  s_8080767aee1dca::t_492911a5419d33 205-206,211-212,221-222
+  s_8080767aee1dca::t_54b8789c6806a6 207-210,213-220
+  s_8080767aee1dca::t_6a3b671d40fcfa 18,31-34,37-38,60,163-182,187,190,192-200
+  s_8080767aee1dca::t_9e5016b464ae37 30,35-36,39,61,162,183-186,188-189,191,201-204
+packages/core/src/test/mail-delivery.test.ts
+  s_8080767aee1dca::t_9ced63aab2d8cf 308-310
+  s_8080767aee1dca::t_fce3fd13e714fb 305-307,311-312
+  s_8080767aee1dca::t_4db419d1e9c198 29-32
+packages/client/src/mail/labels.ts
+  s_8080767aee1dca::t_b8a5ea6b0d332f 90-94
+  s_8080767aee1dca::t_48f1fa56c2c784 12,65,71-72,86
+  s_8080767aee1dca::t_fc43bb8c621cfb 73-76,83-85
+packages/core/src/test/otter-account-signed-out.test.ts
+  s_8080767aee1dca::t_add537be36bc3a 1-95
+packages/contracts/src/mail.ts
+  s_8080767aee1dca::t_fc43bb8c621cfb 22-28
+  s_8080767aee1dca::t_98e63dbb51825e 20-21,29-34
+apps/otter-mail-mobile/src/mail/thread/message-parts.ts
+  s_8080767aee1dca::t_ab6345d5363863 3-8
+packages/core/src/agents/operations/scheduled.ts
+  s_8080767aee1dca::t_76065d44f460e8 1,3,5,8,10,15-16,26,30,32-38,51,60,62,68-73,83,90-92,135
+  s_8080767aee1dca::t_94266318bf6088 21-24
+  s_8080767aee1dca::t_6cb3ba2f6b865b 2,4,6-7,9,11-14,17-20,25,27-29,31,39-50,52-59,61,63-67,74-82,84-89,93-134
+apps/otter-agents-mobile/src/dev/self-test-screen.tsx
+  s_8080767aee1dca::t_b9a8b088747a38 25,35-36,45-46
+apps/otter-web/src/main/home/use-panels.ts
+  s_8080767aee1dca::t_cab910844326ff 55-56,86-87,89-90
+  s_8080767aee1dca::t_eebcc356b5a87f 1-54,57-85,88,91-112
+packages/core/src/test/imap-reconfigure.test.ts
+  s_8080767aee1dca::t_f7a5ce9d741945 1-28,33-92,94-95,104-113,115-119,121-141,144-146,148-162,164-185
+  s_8080767aee1dca::t_5f7f71036e7e2b 114,142-143,163
+  s_8080767aee1dca::t_02a0f0c14faf13 29-32,93,96-103,120,147
+apps/otter-desktop/src/services/gmail-oauth.ts
+  s_8080767aee1dca::t_fff6925c6795e2 19,64,129,176,219,232-233,235-236,239,242,245
+  s_8080767aee1dca::t_6a3b671d40fcfa 58-61,121,132-140,151,155,162-166,169-172,198-202,220-221,223-231,234,237-238,241
+  s_8080767aee1dca::t_54b8789c6806a6 218
+  s_8080767aee1dca::t_ae514f8d6569d6 217,222
+packages/core/src/index.ts
+  s_8080767aee1dca::t_09f3f23ea79e21 21
+apps/otter-web/src/main/mail/use-list-prefetch.ts
+  s_8080767aee1dca::t_eee1d73c4f8b63 27,39-40
+packages/mobile/src/mail-auth.ts
+  s_8080767aee1dca::t_6a3b671d40fcfa 18-19,22,27,29,35,40,53,55-57,59-67,69-70,72,74-75,78,80-83,87,89,94,103,114-115
+  s_8080767aee1dca::t_7ca34977ac7761 3,14-15,17,20,23,25-26,30,36,42,50-52,54,58,68,71,73,76-77,79,84-86,88,90-93,95-98,101-102,104,106,108,118,134
+packages/core/src/test/mailbox-authorization.test.ts
+  s_8080767aee1dca::t_dea01c8c0f3a5f 1-3,10,19-21,44,50-51,54,60,65,90,115,119,130,132-133,143-144,146-149,152-156,184,186,188-189,191-192,194-196,199,201,205-206,208-211,216-219,222,225-226,229,231-240,242-243,246-247,251-253,262-263,315-316,318,320,323-328,330-331,333,335-344,349,351-360,363,365,367-368,370-375,378,380-381,383-391,394,396-403,406,411-413,415-418,421,423,425-426,431-433,435-438,441,443,445,447,449-454,457,460,462,464,466-473
+  s_8080767aee1dca::t_9e81117ab6e606 71-72,74-75
+  s_8080767aee1dca::t_6a3b671d40fcfa 4-9,11-18,22-43,45-49,52-53,55-59,61-64,66-70,76-89,91-114,116-118,120-129,131,134-142,145,150-151,157-183,185,187,190,193,197-198,200,202-204,207,212-215,220-221,223-224,227-228,230,241,244-245,248-250,254-261,314,317,319,321-322,329,332,334,345-348,350,361-362,364,366,369,376-377,379,382,392-393,395,404-405,407-410,414,419-420,422,424,427-430,434,439-440,442,444,446,448,455-456,458-459,461,463,465
+  s_8080767aee1dca::t_cec4411602f65c 264-272,274-277,279-308,310-313
+  s_8080767aee1dca::t_4ef736298f7e83 73,273,278,309
+packages/core/src/identity/outbox-import.ts
+  s_8080767aee1dca::t_168c4777879434 1-3,5-16,18-34,48-64,66-70,73-96,98-144
+  s_8080767aee1dca::t_b1ea8e434893a5 71-72
+  s_8080767aee1dca::t_510d0b1e2575f5 17,35-47
+  s_8080767aee1dca::t_7a54b20f02ec1b 4,65,97
+apps/otter-mail-mobile/package.json
+  s_8080767aee1dca::t_73b5a2297b1845 26
+  s_8080767aee1dca::t_3a7abf29e33af2 16-17,49,57
+packages/core/src/mail/providers/gmail/request.test.ts
+  s_8080767aee1dca::t_3531610a7de37f 20,71-77,86-87,96-97,112-113,134-135,139,141,146,150-151,153,155
+  s_8080767aee1dca::t_1978b9a70f8194 121-123,130-132
+  s_8080767aee1dca::t_962cfc7a9f4728 53,57-70,78-85,88-92
+  s_8080767aee1dca::t_b0a3c6ee85ae92 1-5,9-19,21-52,54-56,93-95,98-111,114-120,133,136-138,140,142-145,147-149,152,154,156-158
+  s_8080767aee1dca::t_16870fb40a056d 6,124-129
+  s_8080767aee1dca::t_305cd352bef5b1 7-8
+packages/core/src/mail/providers/imap/connection.ts
+  s_8080767aee1dca::t_a71137b952ab57 224,229-231,239-241,243,246,248-249,262
+  s_8080767aee1dca::t_9493ef0ba01716 27,34,56,62-63,65-66,70-72,74,102,106,109,212-213,226-227,278
+  s_8080767aee1dca::t_09c6d6c0b0fdb0 42,48-50,120,130-132,251,253,257-258,356-358,372
+  s_8080767aee1dca::t_9dba2b3de8dcb5 68
+  s_8080767aee1dca::t_25351dbb3b27b5 247,250,265,268,273-274
+  s_8080767aee1dca::t_1a2a31e217c6c7 245
+  s_8080767aee1dca::t_951251c8cfe39e 51,252,254-256,368-369,371,375-376
+  s_8080767aee1dca::t_5ac9b95854dfa4 73,244
+packages/client/src/mail/use-draft-autosave.ts
+  s_8080767aee1dca::t_fc43bb8c621cfb 408-409,457-459
+  s_8080767aee1dca::t_b67d6c4449f213 144,219,224,259,341-343,345-346,349-351,354-363,366,368-376,417
+  s_8080767aee1dca::t_e742e2ae7b6474 10-12,16-20,256,258,260-266,344,428
+  s_8080767aee1dca::t_8e98983675c167 110-111,114-120,141-143,145-148,151-152,160,162-163,181-182,185-186,195-197,250,422
+  s_8080767aee1dca::t_7b32b6543e7f2d 65,91,243,252,407,418-419,433,455,461,469,476
+  s_8080767aee1dca::t_2ca4d031132224 448
+  s_8080767aee1dca::t_9e262b0f73d796 5,7-8,13-15,22,25-26,78-85,101,170,202,222,225-229,234-239,246-248,269-278,308,391,432,437-439,446,453-454,460,473,477,479,484-487
+  s_8080767aee1dca::t_75b19fe814af36 231-232,245,294,305,435-436,440-442
+  s_8080767aee1dca::t_8c72a9051cc689 23-24,102-106,112-113,220-221,240,279-284,287-293,295-304,330-331,333-339,411-412,488-490
+  s_8080767aee1dca::t_ace9d4f882bbb2 6,39,66,242,475,498
+  s_8080767aee1dca::t_8c88dc76d12c06 27,53,89,210-215,230,309-310,364-365,367
+  s_8080767aee1dca::t_95e029adb555bc 9,21
+apps/otter-web/src/main/home/mail-panes.tsx
+  s_8080767aee1dca::t_efeecd551bdf9a 1-10,12-35,37,43-81,83,99-101,112-120,125,132-136,192-193
+  s_8080767aee1dca::t_bfc35d8f79358d 11,137-142,162-164,191
+  s_8080767aee1dca::t_cab910844326ff 36,38-42,82,84-98,102-111,121-124,126-131,143-161,165-190
+apps/otter-agents-mobile/src/drive/rows.tsx
+  s_8080767aee1dca::t_51ae3fe5bbc107 185,190,231,233-236
+  s_8080767aee1dca::t_a87c94be9089e4 232
+  s_8080767aee1dca::t_19e6aebe4ce716 150-158
+  s_8080767aee1dca::t_afac1817c4e7c8 25-26,159-162,164-165,167,171-172,176,194,210
+apps/otter-web/src/main/mail/sender-avatar.tsx
+  s_8080767aee1dca::t_eee1d73c4f8b63 25
+packages/ledger/src/undo.ts
+  s_8080767aee1dca::t_a211d734a77fb0 62-65,85-87,97
+  s_8080767aee1dca::t_5930cc82a2a489 5-6,8-10,12-14,77-80
+  s_8080767aee1dca::t_a760ac4a9bdf70 1-3,15,31,33-55,71-76,81-84,88-96,98-104,106-116
+  s_8080767aee1dca::t_c238427c4184dd 4,7,11,16-30,32,56-61,66-70,105
+apps/otter-drive-server/src/server/sharing/invitations.ts
+  s_8080767aee1dca::t_a211d734a77fb0 1-5,95,121-135
+  s_8080767aee1dca::t_d16fc01400fa4c 6-29,31-58,60-94,96-120,136-137
+  s_8080767aee1dca::t_a840eba00b9ccf 30,59
+packages/client/src/agents/chat-files.ts
+  s_8080767aee1dca::t_6072d35e96309a 87-88
+  s_8080767aee1dca::t_efbbc0f2682879 60-61,81-86,89-90,93,96,100,108
+  s_8080767aee1dca::t_560544deafb609 1,5,7,66-67,69-76,79,106-107,109
+  s_8080767aee1dca::t_910ed4c886fb32 6,80
+packages/client/src/mail/use-draft-changes.ts
+  s_8080767aee1dca::t_8c72a9051cc689 24-27
+  s_8080767aee1dca::t_144e0a1d939abc 1-23,28-45
+packages/ledger/src/core.ts
+  s_8080767aee1dca::t_395a6b84b98e2c 1-9,13-16,20-26
+packages/core/src/mail/providers/outlook/draft-files.ts
+  s_8080767aee1dca::t_0a8be1ca3c82dc 132
+  s_8080767aee1dca::t_ea91680272ec7c 1,3-5,7-12,14,27-55,57-69,71-86,88,90-94,99-114,128,143,145,147
+  s_8080767aee1dca::t_55b759e14d659b 2,6,13,15-26,56,70,87,89,117-127,129-131,133-142,144,146
+  s_8080767aee1dca::t_c97b4ba073e7e2 95-98,115-116
+apps/otter-agents-mobile/src/scheduled/run-history.tsx
+  s_8080767aee1dca::t_adefc6f87ec5d8 18,32-33
+apps/otter-web/src/main/keybindings/dispatch.ts
+  s_8080767aee1dca::t_e014ab2fc0b61b 7
+packages/mobile/src/long-tasks.test.ts
+  s_8080767aee1dca::t_820815a71fe504 1-40
+apps/otter-agents-mobile/index.ts
+  s_8080767aee1dca::t_b9a8b088747a38 1
+packages/core/src/runtime/core.ts
+  s_8080767aee1dca::t_12f9aafaf1e98b 82-83,85
+apps/otter-mail-mobile/src/mail/compose-screen.tsx
+  s_8080767aee1dca::t_fc43bb8c621cfb 38-43,49-51,63-71
+  s_8080767aee1dca::t_caddbd38397aa6 4,36,44-45,53,129
+packages/core/src/agents/operations/turns.ts
+  s_8080767aee1dca::t_4e3bda5d034983 2-3,5-15,17-18,20-22,25-34,37-99
+  s_8080767aee1dca::t_17d67e8580db16 1,4,16,19,23-24,35-36,100
+scripts/export-mobile-licenses.ts
+  s_8080767aee1dca::t_8a8e2f0a7962f1 2,4,7,52-62
+apps/otter-mail-mobile/src/core.ts
+  s_8080767aee1dca::t_73b5a2297b1845 15,24-25,47
+packages/client/src/mail/accounts.ts
+  s_8080767aee1dca::t_fb1a7f6b57cf51 5-6,11-21,24
+  s_8080767aee1dca::t_9010e7a3036119 55,77,80-82,148,151,154-156
+packages/core/src/mail/storage/pending-label-writes.ts
+  s_8080767aee1dca::t_ea2cc412cd77f6 6-7,18-24,27-28,31,72-73,75,84-85,87,98,103
+  s_8080767aee1dca::t_db2a0699031cd0 46-52,58,99-102,115-116,119
+packages/client/src/mail/drafts.test.ts
+  s_8080767aee1dca::t_e742e2ae7b6474 1-146
+apps/otter-web/src/main/mail/compose/use-compose-files.ts
+  s_8080767aee1dca::t_30bb88926b6e35 29-33,46-51,53-58,101-107
+packages/core/src/mail/providers/gmail/imap-fill.ts
+  s_8080767aee1dca::t_419f8754173082 36-38,45,49,51,68
+  s_8080767aee1dca::t_af0b8bb4dc613d 14
+apps/otter-web/src/main/mail/compose/use-compose-fields.ts
+  s_8080767aee1dca::t_d3fef09280d61e 4,6,31-35,54-55,94
+  s_8080767aee1dca::t_8c72a9051cc689 8-13,85
+packages/client/src/agents/agent-scheduled.ts
+  s_8080767aee1dca::t_adefc6f87ec5d8 23-24,28,30-35,329,333
+packages/core/src/identity/linked-accounts.ts
+  s_8080767aee1dca::t_c8c0c95bd09f34 4-5,154-162,164-172,174-175,180,182,188-193,195-196,198,200,256,262,264-265,267,269,271,278,280,282,288,292,313-315,317,322,325,328
+  s_8080767aee1dca::t_6febf89e0818fd 163,173,194,263,281,316
+apps/otter-agents-mobile/src/drive/document.ts
+  s_8080767aee1dca::t_56905ba3607d38 2-22,35-48,53
+  s_8080767aee1dca::t_0c03ec1b8854d5 23-34
+  s_8080767aee1dca::t_a87c94be9089e4 1,49-52
+packages/core/src/mail/storage/search.ts
+  s_8080767aee1dca::t_81cac14f04537f 5
+docs/features.md
+  s_8080767aee1dca::t_434cbe240a55dc 465-468
+  s_8080767aee1dca::t_b981a550283e5c 760-761
+apps/otter-mail-mobile/src/mail/thread/conversation.test.ts
+  s_8080767aee1dca::t_ab6345d5363863 6-13,90
+  s_8080767aee1dca::t_52063cfcf31b24 5,73-89
+  s_8080767aee1dca::t_7c530602d725f6 91
+packages/core/src/agents/operations/input.ts
+  s_8080767aee1dca::t_4e3bda5d034983 3,7,9-12,15-18,20-21,24-32
+  s_8080767aee1dca::t_294294877d09b2 1-2,4-6,8,13-14,19,22-23
+apps/otter-agents-mobile/src/agents/builtins.ts
+  s_8080767aee1dca::t_293fdc934b9c0d 2-6,9-15
+apps/otter-web/src/main/home/use-mail-workspace.ts
+  s_8080767aee1dca::t_889d8c194b4ae1 1-3,9-15,25-53,57-58,71-73
+  s_8080767aee1dca::t_cab910844326ff 4-8,16-24,54-56,59-70
+apps/otter-mail-mobile/src/mail/thread/conversation.ts
+  s_8080767aee1dca::t_52063cfcf31b24 16-18,20-31
+  s_8080767aee1dca::t_d32f482137c88f 19
+packages/core/src/test/outlook-sync.test.ts
+  s_8080767aee1dca::t_3650fe8a91bb2a 998,1007
+  s_8080767aee1dca::t_1c1cf1c50f93e9 1005-1006,1010-1014
+apps/otter-web/src/main/agent/scheduled/scheduled-tasks.tsx
+  s_8080767aee1dca::t_adefc6f87ec5d8 37
+apps/otter-agents-mobile/src/settings/licenses.json
+  s_8080767aee1dca::t_b46c7dbf9a1ea3 230-231,429-435
+docs/expo-migration.md
+  s_8080767aee1dca::t_819b3345e31559 265-277
+pnpm-lock.yaml
+  s_8080767aee1dca::t_fe1c4c2f5ccd54 9-17,220,226,268,278-281,284,308,320,332,649-654,680,690,711,726,735,748-750,772-774,1236,1714-1716,1759,1869,1878,5349-5351,8068-8070,8075-8077,8579-8583,8948-8953,9243-9245,9270-9272,9808-9810,10449-10451,10564-10566,10790-10795,11093-11095,11297-11299,11513-11516,12673,13338,13363,13463,13469,13560,13592,13615,13698,13745,13752,13769,15370-15371,15746-15747,18671,19101-19106,19113-19116,19594,19599,19609,19614-19618,19621,19624-19625,19631,19639,19647,19651,19663,19670,19674,19680,19686,19691,19697,19703,19707,19711,19714,19716,19720-19721,19727,19732,19743,19749,19794,19803,19813,19836,19849,19859,19865,19874,19880,19884,19886-19887,19893,19899,19911,19928,19934,19937,19969,20057-20070,20422-20423,20443-20446,20990-20991,22119-22120,22193-22196,22493-22507,22918-22919,23202-23203,23422-23423
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "927d768741df23e0939ce90bad563479e66c0d64",
+  "prompts": {},
+  "sessions": {
+    "s_3c78e1a7d033f4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26fb2-2cd7-7f01-bc74-8c33a5d63922",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    },
+    "s_8080767aee1dca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26f4a-01df-76e1-967d-6cb7e6829f1b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
