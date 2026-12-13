@@ -6,7 +6,8 @@ const otter = {
   id: "accounting",
   name: "Accounting",
   description: "Books.",
-  category: "integration",
+  apiVersion: 1,
+  contributes: {},
   dataUse: "None.",
 };
 
@@ -15,10 +16,13 @@ describe("extensionManifest", () => {
     expect(extensionManifest({ otter })).toEqual(otter);
   });
 
-  it("reads kind, defaultEnabled, lab and entitlement", () => {
+  it("reads defaultEnabled, lab and entitlement", () => {
     const full = {
       ...otter,
-      kind: "module",
+      contributes: {
+        modules: [{ id: "books", title: "Books", home: "home" }],
+        commands: [{ id: "search", title: "Find" }],
+      },
       defaultEnabled: false,
       lab: "sidebar:compact-rail",
       entitlement: "accounting",
@@ -28,17 +32,32 @@ describe("extensionManifest", () => {
 
   it.each([
     { id: "../feature" },
-    { kind: "widget" },
+    ...[
+      "accounts",
+      "integrations",
+      "labs",
+      "extensions",
+      "modules",
+      "keybindings",
+      "appearance",
+      "settings",
+      "general",
+    ].map((id) => ({
+      contributes: { modules: [{ id, title: "Collision", home: "home" }] },
+    })),
+    { apiVersion: 2 },
+    { kind: "module" },
+    { contributes: { workspaces: [] } },
     { order: -1 },
     { category: "constructor" },
     { platforms: [] },
     { platforms: ["ios", "ios"] },
-    { contributes: { workspaces: [{ id: "mail", title: "Mine" }] } },
+    { contributes: { modules: [{ id: "mail", title: "Mine", home: "home" }] } },
     {
       contributes: {
-        workspaces: [
-          { id: "notes", title: "Notes" },
-          { id: "notes", title: "Other" },
+        modules: [
+          { id: "notes", title: "Notes", home: "home" },
+          { id: "notes", title: "Other", home: "home" },
         ],
       },
     },

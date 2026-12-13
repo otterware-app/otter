@@ -1,15 +1,14 @@
 import {
-  cancelToolApprovals,
   REMOTE_TOOL_INSTRUCTIONS,
   agentSettings,
-  agentTools,
   attempt,
   hostsTools,
+  platform,
   logger,
-  runAgentTool,
   type AgentTool,
   type ToolCaller,
 } from "@otter/core/extension-kit";
+import { callGatewayTool, gatewayTools } from "./installed-tools.ts";
 import * as Effect from "effect/Effect";
 import { type OpenClawSettings } from "./settings.ts";
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
@@ -86,9 +85,7 @@ export function createToolHost(
         mode: async () => ((await agentSettings(id)) as OpenClawSettings).runtimeMode,
         tools: [updateScheduledTask(sessionKey)],
         turn: () => {
-          const here = [...turns.values()].filter((t) => t.sessionKey === sessionKey);
-          const run = toolRuns.get(sessionKey);
-          const turn = here.find((t) => ownsRun(t, run)) ?? here.at(-1);
+          const turn = turnFor(sessionKey, toolRuns.get(sessionKey));
           return turn ? { requestId: turn.requestId, emit: turn.emit } : null;
         },
       };
@@ -97,8 +94,13 @@ export function createToolHost(
     return caller;
   }
 
-  /** Each chat's calls running or queued: stopping its turn stops them. */
-  const toolStops = new Map<string, Set<AbortController>>();
+  let lifetime = new AbortController();
+
+  function turnFor(sessionKey: string, runId?: string) {
+    const here = [...turns.values()].filter((turn) => turn.sessionKey === sessionKey);
+    if (runId) return here.find((turn) => ownsRun(turn, runId));
+    return here.length === 1 ? here[0] : undefined;
+  }
 
   /** The run each chat's latest call came from: its turn asks for approval and owns its pages. */
   const toolRuns = new Map<string, string | undefined>();
@@ -115,17 +117,13 @@ export function createToolHost(
    * the plugin for calls while it watches the gateway, runs each and answers.
    */
   async function lendTools(g: Gateway): Promise<void> {
-    if (!g.methods.includes(TOOLS_NEXT) || !holdsAll(g.scopes) || !hostsTools()) return;
-    const offer = agentTools({
+    if (!g.methods.includes(TOOLS_NEXT) || !holdsAll(g.scopes)) return;
+    if (!hostsTools() && platform().kind === "mobile") return;
+    const caller: ToolCaller = {
       mode: () => "approval-required",
       turn: () => null,
       tools: [updateScheduledTask("")],
-    }).map((t) => ({
-      name: t.name,
-      title: t.title,
-      description: t.description,
-      input: t.input,
-    }));
+    };
     while (await isCurrent(g)) {
       let calls: {
         callId: string;
@@ -135,13 +133,14 @@ export function createToolHost(
         runId?: string;
       }[];
       try {
+        const available = hostsTools();
         ({ calls } = await g.client.request<{ calls: typeof calls }>(
           TOOLS_NEXT,
           {
             device: toolDevice,
-            tools: offer,
+            tools: available ? gatewayTools(caller) : [],
             sessions: [...new Set([...turns.values()].map((t) => t.sessionKey))],
-            instructions: REMOTE_TOOL_INSTRUCTIONS,
+            instructions: available ? REMOTE_TOOL_INSTRUCTIONS : undefined,
             waitMs: TOOLS_POLL_MS,
           },
           { timeoutMs: TOOLS_POLL_MS + 15_000 },
@@ -189,34 +188,30 @@ export function createToolHost(
         }
       }
     };
+    // A timed-out gateway call can leave a local approval waiting after the agent moved
+    // on. Tie it to the originating turn, including the time spent acknowledging pickup.
+    const turn = turnFor(call.sessionKey, call.runId);
+    const signal = turn
+      ? AbortSignal.any([lifetime.signal, turn.toolCalls.signal])
+      : lifetime.signal;
     try {
       if (!(await reply({ taken: true })).ok || expired()) return;
-      toolRuns.set(call.sessionKey, call.runId);
-      const stop = new AbortController();
-      const stops = toolStops.get(call.sessionKey) ?? new Set();
-      toolStops.set(call.sessionKey, stops.add(stop));
-      try {
-        const caller = toolCaller(call.sessionKey);
-        await reply(await runAgentTool(caller, call.name, call.args ?? {}, stop.signal));
-      } finally {
-        stops.delete(stop);
-        if (!stops.size && toolStops.get(call.sessionKey) === stops)
-          toolStops.delete(call.sessionKey);
+      if (signal.aborted || turn !== turnFor(call.sessionKey, call.runId)) {
+        await reply({ text: "The turn ended.", isError: true });
+        return;
       }
+      toolRuns.set(call.sessionKey, call.runId);
+      const caller = toolCaller(call.sessionKey);
+      await reply(await callGatewayTool(caller, call.name, call.args ?? {}, signal));
     } catch (error) {
       logger.info("agent", "openclaw tool call failed", { tool: call.name, error: String(error) });
     }
   }
-  function cancel(sessionKey: string) {
-    for (const stop of toolStops.get(sessionKey) ?? []) stop.abort();
-    const caller = toolCallers.get(sessionKey);
-    if (caller) cancelToolApprovals(caller);
-  }
   function close() {
-    for (const key of toolCallers.keys()) cancel(key);
-    toolStops.clear();
+    lifetime.abort();
+    lifetime = new AbortController();
     toolRuns.clear();
     toolCallers.clear();
   }
-  return { device: toolDevice, lend: lendTools, cancel, close };
+  return { device: toolDevice, lend: lendTools, close };
 }

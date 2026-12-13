@@ -1,0 +1,182 @@
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { gate } from "@otter/runtime/testing";
+import { stopMailActivity } from "../../activity.ts";
+import { closeMailbox, mailboxSession } from "@otter/runtime/connections/session";
+import { DraftChanged } from "../provider.ts";
+import { createLabel } from "./labels.ts";
+import { fetchMetadataForIds, getMessage } from "./messages.ts";
+import { gmailProvider } from "./index.ts";
+import { acquireQuota, spentLastMinute } from "./quota.ts";
+
+const id = "me@example.test";
+const request = vi.fn<typeof fetch>();
+const token = vi.fn(async (_id: string, options?: { forceRefresh?: boolean }) =>
+  options?.forceRefresh ? "new" : "token",
+);
+function host(background = false) {
+  setPlatform({
+    google: { getAccessToken: token },
+    asyncContext: () => ({ get: () => (background ? "sync" : undefined) }),
+    log: vi.fn(),
+  } as unknown as Platform);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  request.mockReset().mockRejectedValue(new Error("Unexpected request"));
+  token.mockClear();
+  vi.stubGlobal("fetch", request);
+  host();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+it("aborts a background Gmail fetch without closing the connection", async () => {
+  host(true);
+  const started = gate(),
+    aborted = vi.fn();
+  const connection = mailboxSession(id);
+  request.mockImplementationOnce(async (_url, init) => {
+    started.resolve();
+    return new Promise((_resolve, reject) =>
+      init!.signal!.addEventListener("abort", () => {
+        aborted();
+        reject(init!.signal!.reason);
+      }),
+    );
+  });
+  const reading = getMessage(id, "old");
+  await started.promise;
+  const rejected = expect(reading).rejects.toThrow();
+  await stopMailActivity(id);
+  await rejected;
+  expect(aborted).toHaveBeenCalledOnce();
+  expect(connection.current()).toBe(true);
+});
+
+it("does not charge a replacement backend for an old quota waiter", async () => {
+  await acquireQuota(id, 600);
+  const old = getMessage(id, "old").catch((error: unknown) => error);
+  host();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(await old).toBeInstanceOf(Error);
+  expect(token).not.toHaveBeenCalled();
+  expect(spentLastMinute(id)).toBe(0);
+});
+
+it("stops a delayed retry before asking for the reconnected mailbox's token", async () => {
+  request.mockResolvedValueOnce(new Response("", { status: 429 }));
+  const old = getMessage(id, "old").catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(0);
+  await closeMailbox(id);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(await old).toBeInstanceOf(Error);
+  expect(token).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("closes a quota wait without making shutdown wait for a refill", async () => {
+  await acquireQuota(id, 600);
+  const result = getMessage(id, "old").catch((error: unknown) => error);
+  expect(vi.getTimerCount()).toBe(1);
+  await closeMailbox(id);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(await result).toBeInstanceOf(Error);
+  expect(token).not.toHaveBeenCalled();
+});
+
+it("aborts pending HTTP reads and releases their timer when a mailbox closes", async () => {
+  const started = gate();
+  request.mockImplementationOnce(
+    async (_input, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        started.resolve();
+      }),
+  );
+  const read = getMessage(id, "old").catch((error: unknown) => error);
+  await started.promise;
+  await closeMailbox(id);
+  expect(await read).toBeInstanceOf(Error);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("refreshes once per request and counts the second attempt against quota", async () => {
+  request
+    .mockResolvedValueOnce(new Response("", { status: 401 }))
+    .mockResolvedValueOnce(new Response("", { status: 401 }));
+  await expect(getMessage(id, "one")).rejects.toThrow("401");
+  expect(token.mock.calls.filter(([, options]) => options?.forceRefresh)).toHaveLength(1);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(spentLastMinute(id)).toBe(100);
+});
+
+it("releases the HTTP deadline before waiting to retry and prices each attempt", async () => {
+  request
+    .mockResolvedValueOnce(new Response("", { status: 429, headers: { "Retry-After": "2" } }))
+    .mockResolvedValueOnce(new Response('{"id":"one","threadId":"t"}'));
+  const opening = getMessage(id, "one");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(vi.getTimerCount()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(request).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect((await opening).id).toBe("one");
+  expect(vi.getTimerCount()).toBe(0);
+  expect(spentLastMinute(id)).toBe(100);
+});
+
+it("never retries a background create after the server may have applied it", async () => {
+  host(true);
+  request
+    .mockResolvedValueOnce(new Response("", { status: 503 }))
+    .mockResolvedValueOnce(new Response('{"id":"duplicate","name":"Travel"}'));
+  const result = createLabel(id, "Travel").catch((error: unknown) => error);
+  await vi.runAllTimersAsync();
+  expect(await result).toBeInstanceOf(Error);
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("does not issue a draft deletion when the preflight could not read its revision", async () => {
+  request.mockResolvedValueOnce(new Response("", { status: 503 }));
+  await expect(gmailProvider.deleteDraft(id, "old")).rejects.toThrow("503");
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("keeps a newer Gmail draft when the final lookup returns another message", async () => {
+  request.mockResolvedValueOnce(new Response('{"message":{"id":"newer"}}'));
+  await expect(gmailProvider.deleteDraft(id, "draft", "old")).rejects.toBeInstanceOf(DraftChanged);
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("retains requested message order through out-of-order replies and a purged message", async () => {
+  const started = gate(),
+    release = gate();
+  request.mockImplementation(async (input) => {
+    const key = new URL(String(input)).pathname.split("/").at(-1);
+    if (key === "first") await release.promise;
+    if (key === "purged") return new Response(null, { status: 404 });
+    if (key === "last") started.resolve();
+    return new Response(JSON.stringify({ id: key, threadId: key }));
+  });
+  const result = fetchMetadataForIds(id, ["first", "purged", "last"]);
+  await started.promise;
+  release.resolve();
+  expect((await result).map((row) => row.id)).toEqual(["first", "last"]);
+});
+
+it("does not empty a folder using a listing with a repeated continuation token", async () => {
+  const page = JSON.stringify({ messages: [{ id: "mail" }], nextPageToken: "same" });
+  request
+    .mockResolvedValueOnce(new Response(page))
+    .mockResolvedValueOnce(new Response(page))
+    .mockResolvedValueOnce(new Response("{}"))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  await expect(gmailProvider.emptyFolder(id, "TRASH", [])).rejects.toThrow();
+  expect(request).toHaveBeenCalledTimes(2);
+});

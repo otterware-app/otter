@@ -5,6 +5,7 @@ import {
   background,
   evaluate,
   extensionAgent,
+  gatewayConnectionProvider,
   getOtterUser,
   logger,
   onOtterAccountChange,
@@ -141,13 +142,13 @@ const operations = {
 
 export default {
   manifest,
-  operations,
-  activate: ({ registerAgent }) =>
-    Effect.gen(function* () {
-      registerAgent(varysAgent);
-      const run = yield* FiberSet.makeRuntime();
-      yield* subscribe(() =>
-        onOtterAccountChange(() => run(supervised("Varys.relay", syncRelays))),
-      );
-    }),
+  accountOperations: operations,
+  activate({ registerAgent, registerConnectionProvider }) {
+    registerAgent(varysAgent);
+    registerConnectionProvider(gatewayConnectionProvider(varysAgent));
+  },
+  start: Effect.gen(function* () {
+    const run = yield* FiberSet.makeRuntime();
+    yield* subscribe(() => onOtterAccountChange(() => run(supervised("Varys.relay", syncRelays))));
+  }),
 } satisfies CoreExtension;

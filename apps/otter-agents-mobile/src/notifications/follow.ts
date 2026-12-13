@@ -1,6 +1,6 @@
-import { useAgentProviders } from "@otter/client/agents/agent-providers";
-import { useAgentNotificationsMode } from "@otter/client/agents/agent-settings";
-import { useChats } from "@otter/client/agents/chat-store";
+import { useAgentProviders } from "@otter/extension-agents/client/agent-providers";
+import { useAgentNotificationsMode } from "@otter/extension-agents/client/agent-settings";
+import { useChats } from "@otter/extension-agents/client/chat-store";
 import {
   followTaps,
   localChat,
@@ -11,7 +11,7 @@ import {
   pushedChat,
   tapId,
   type PushFailure,
-} from "@otter/client/agents/notifications";
+} from "@otter/extension-agents/client/notifications";
 import { host } from "@otter/client/host";
 import { pushTrigger, setAgentNotificationPolicy } from "@otter/mobile/notifications";
 import {

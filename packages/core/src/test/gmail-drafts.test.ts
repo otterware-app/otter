@@ -1,11 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import * as store from "../mail/storage/mail-store.ts";
-import { findDraftIdByMessageId } from "../mail/providers/gmail/drafts.ts";
-import { mapMessageSummary } from "../mail/providers/gmail/decode.ts";
-import { syncGmail } from "../mail/providers/gmail/sync.ts";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import * as store from "@otter/extension-mail/core/storage/mail-store";
+import { findDraftIdByMessageId } from "@otter/extension-mail/core/providers/gmail/drafts";
+import { mapMessageSummary } from "@otter/extension-mail/core/providers/gmail/decode";
+import { syncGmail } from "@otter/extension-mail/core/providers/gmail/sync";
 
 const account = "me@example.test";
 let database: DatabaseSync;

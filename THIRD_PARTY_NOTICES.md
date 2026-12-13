@@ -28,13 +28,13 @@ after theirs. These files are ported or adapted from T3 Code's source:
 - Panel animations: `apps/otter-web/src/main/panel-animations.ts`,
   `apps/otter-web/src/main/settings/panel-animations-preview.tsx`
 - The iPhone apps' over-the-air updates: `packages/mobile/src/updates.ts` and its test
-- Dragging chats in `apps/otter-web/src/main/agent/sidebar/` (`drag.ts`, `chat-list.tsx`,
+- Dragging chats in `extensions/agents/ui/sidebar/` (`drag.ts`, `chat-list.tsx`,
   `motion.ts` and `pointer.ts`)
 - The list of open-source licenses: `scripts/lib/third-party-licenses.ts` and its test,
   `scripts/sync-third-party-license-notices.ts`, `packages/shared/src/third-party-licenses.ts`
 - Parts of `packages/ui/src/styles/globals.css` (contrast, borders, the settings search pulse) and
   `apps/otter-web/src/styles.css` (the top bar's fade, the shine on running
-  work) and of `apps/otter-web/src/main/agent/chat-queue.tsx`
+  work) and of `extensions/agents/ui/chat-queue.tsx`
 
 ```
 MIT License
@@ -68,7 +68,7 @@ in `packages/ui/src/components/` follow their components, on Base UI.
 ## PDF.js
 
 https://github.com/mozilla/pdf.js, Apache-2.0, Copyright Mozilla and individual contributors.
-`apps/otter-web/src/main/mail/pdf-viewer.css` is the text layer of `pdfjs-dist/web/pdf_viewer.css`,
+`extensions/mail/ui/pdf-viewer.css` is the text layer of `pdfjs-dist/web/pdf_viewer.css`,
 modified.
 
 ## Inter

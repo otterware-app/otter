@@ -1,13 +1,9 @@
-import {
-  accountStore,
-  backendCache,
-  broadcast,
-  OUTLOOK_SIGNED_OUT_MESSAGE,
-  SIGNED_OUT_MESSAGE,
-  SignInCancelledError,
-  type GoogleAuth,
-  type MicrosoftAuth,
-} from "@otter/core";
+import { backendCache } from "@otter/runtime/cache";
+import * as accountStore from "@otter/runtime/connections/account-store";
+import { broadcast } from "@otter/runtime/events";
+import { SIGNED_OUT_MESSAGE, SignInCancelledError } from "@otter/runtime/identity/google";
+import { OUTLOOK_SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/microsoft";
+import type { GoogleAuth, MicrosoftAuth } from "@otter/runtime/platform";
 
 import { native, type MailOAuthProvider } from "./native.ts";
 

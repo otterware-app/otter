@@ -38,9 +38,17 @@ export type ToPage =
 export const disconnected = "The tab that requested this action closed.";
 export const reload = "Reload all open Otter tabs before continuing this action.";
 
-// Old tabs interpret an uncertain delivery as success with the new result shape, and vice versa.
+// These calls require per-invocation popup routing or the current delivery result shape.
 export function needsCurrentPeer(channel: string) {
-  return channel === "gmail:sendMessage" || channel === "gmail:scheduleMessage";
+  return (
+    channel === "gmail:sendMessage" ||
+    channel === "gmail:scheduleMessage" ||
+    channel === "gmail:addAccount" ||
+    channel === "gmail:addOutlookAccount" ||
+    channel === "todoist:signIn" ||
+    channel === "connections:connect" ||
+    channel === "connections:reauthorize"
+  );
 }
 
 function awaitsTaskEvent(params: unknown) {

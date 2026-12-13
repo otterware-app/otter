@@ -1,5 +1,5 @@
-import { channelLastSent, useAgentChannels } from "@otter/client/agents/agent-channels";
-import { startingModel } from "@otter/client/agents/agent-providers";
+import { channelLastSent, useAgentChannels } from "@otter/extension-agents/client/agent-channels";
+import { startingModel } from "@otter/extension-agents/client/agent-providers";
 import type { AgentSettingsControls, AgentSettingsProps } from "@otter/mobile/extension-kit";
 import { Button } from "@otter/ui-native/components/button";
 import { SettingsField } from "@otter/ui-native/components/settings-field";

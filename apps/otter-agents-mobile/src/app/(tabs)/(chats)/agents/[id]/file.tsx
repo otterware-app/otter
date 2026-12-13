@@ -1,1 +1,1 @@
-export { FileScreen as default } from "../../../../../chat/file-screen.tsx";
+export { FileScreen as default } from "@otter/extension-agents/mobile/chat/file-screen";

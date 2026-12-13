@@ -37,6 +37,7 @@ export type NotificationAction = Owned & {
 };
 
 export interface Events extends ShellEvents {
+  "catalog:changed": { owner: string };
   "otter:state": OtterAccountState;
   "settings:changed": AppSettings;
   "preferences:uiChanged": Record<string, string>;

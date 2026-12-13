@@ -1,5 +1,5 @@
-import { accountStore, SignInCancelledError } from "@otter/core";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import { SignInCancelledError } from "@otter/core";
+import { accountStore, setPlatform, type Platform } from "@otter/core/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { webGoogleAuth, webMicrosoftAuth } from "./mail-oauth";

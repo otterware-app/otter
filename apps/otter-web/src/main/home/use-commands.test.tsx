@@ -8,7 +8,7 @@ import { useWindowClose } from "./use-commands";
 vi.mock("../app-api", () => ({ appApi: { closeMainWindow: vi.fn() } }));
 vi.mock("../keybindings/dispatch", () => ({}));
 vi.mock("../keybindings/commands", () => ({}));
-vi.mock("@otter/client/mail/capabilities", () => ({}));
+vi.mock("@otter/extension-mail/client/capabilities", () => ({}));
 
 afterEach(() => {
   cleanup();

@@ -1,0 +1,171 @@
+{
+  "name": "@otter/extension-mail",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Your Gmail, Outlook and IMAP mailboxes.",
+  "type": "module",
+  "exports": {
+    "./manifest": "./manifest.ts",
+    "./ui": "./ui/index.tsx",
+    "./core/*": "./core/*.ts",
+    "./client/*": "./client/*.ts",
+    "./mobile/mailto": "./mobile/mailto.ts",
+    "./mobile/mailboxes": "./mobile/mailboxes.ts",
+    "./mobile/translation": "./mobile/translation.ts",
+    "./mobile/compose-screen": "./mobile/compose-screen.tsx",
+    "./mobile/home-screen": "./mobile/home-screen.tsx",
+    "./mobile/open-screen": "./mobile/open-screen.tsx",
+    "./mobile/search-screen": "./mobile/search-screen.tsx",
+    "./mobile/thread-screen": "./mobile/thread-screen.tsx",
+    "./mobile/mail-actions": "./mobile/mail-actions.tsx",
+    "./mobile/compose-text": "./mobile/compose-text.ts",
+    "./ui/message-reader": "./ui/message-reader.tsx",
+    "./ui/text": "./ui/text.ts",
+    "./ui/undo-commands": "./ui/undo-commands.tsx",
+    "./ui/message-list": "./ui/message-list.tsx",
+    "./ui/compose/undo-send": "./ui/compose/undo-send.ts",
+    "./ui/compose/new-message": "./ui/compose/new-message.tsx",
+    "./ui/search/scope": "./ui/search/scope.ts",
+    "./ui/use-manual-sync": "./ui/use-manual-sync.ts",
+    "./ui/sync-health": "./ui/sync-health.tsx",
+    "./ui/use-list-messages": "./ui/use-list-messages.ts",
+    "./ui/account-picture": "./ui/account-picture.tsx",
+    "./ui/accounts-sidebar": "./ui/accounts-sidebar.tsx",
+    "./ui/add-mailbox": "./ui/add-mailbox.tsx",
+    "./ui/mail-schedule": "./ui/mail-schedule.tsx",
+    "./ui/pdf-viewer": "./ui/pdf-viewer.tsx",
+    "./ui/provider-mark": "./ui/provider-mark.tsx",
+    "./imap": "./core/protocols/imap/client.ts",
+    "./core": "./core/index.ts"
+  },
+  "scripts": {
+    "test": "vp test run --passWithNoTests",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p core/protocols/test && tsc --noEmit -p core/providers/imap/test && tsc --noEmit -p tsconfig.mobile.json"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.8.0",
+    "@otter/client": "workspace:*",
+    "@otter/contracts": "workspace:*",
+    "@otter/extension-browser": "workspace:*",
+    "@otter/extension-translation": "workspace:*",
+    "@otter/runtime": "workspace:*",
+    "@otter/shared": "workspace:*",
+    "@otter/ui": "workspace:*",
+    "@tanstack/react-query": "catalog:",
+    "@tanstack/react-router": "^1.131.36",
+    "effect": "catalog:",
+    "libphonenumber-js": "^1.13.15",
+    "lucide-react": "^0.542.0",
+    "pdfjs-dist": "^6.5.438",
+    "postal-mime": "^4.0.0",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@otter/mobile": "workspace:*",
+    "@otter/ui-native": "workspace:*",
+    "@shopify/flash-list": "2.3.2",
+    "@testing-library/dom": "10.4.1",
+    "@testing-library/react": "16.3.2",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "expo": "catalog:",
+    "expo-haptics": "catalog:",
+    "expo-image": "catalog:",
+    "expo-image-picker": "~58.0.10",
+    "expo-linking": "~58.0.17",
+    "expo-localization": "~58.0.5",
+    "expo-router": "~58.0.32",
+    "jsdom": "29.1.1",
+    "react-native": "catalog:",
+    "react-native-reanimated": "catalog:",
+    "react-native-safe-area-context": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "otter": {
+    "apiVersion": 1,
+    "id": "mail",
+    "name": "Mail",
+    "order": 10,
+    "description": "Your Gmail, Outlook and IMAP mailboxes.",
+    "dataUse": "Reads, stores and sends messages through the mailboxes you connect.",
+    "contributes": {
+      "modules": [
+        {
+          "id": "mail",
+          "title": "Mail",
+          "home": "INBOX",
+          "order": 10
+        }
+      ],
+      "messageCards": [
+        {
+          "id": "sign-in-codes",
+          "title": "Sign-in codes"
+        }
+      ],
+      "settings": [
+        {
+          "id": "mail",
+          "title": "Mail"
+        }
+      ],
+      "tools": [
+        {
+          "id": "list_accounts",
+          "title": "List mailboxes"
+        },
+        {
+          "id": "list_labels",
+          "title": "List labels"
+        },
+        {
+          "id": "list_threads",
+          "title": "List conversations"
+        },
+        {
+          "id": "search_mail",
+          "title": "Search mail"
+        },
+        {
+          "id": "get_thread",
+          "title": "Read a conversation"
+        },
+        {
+          "id": "get_attachment",
+          "title": "Download an attachment"
+        },
+        {
+          "id": "update_threads",
+          "title": "Update conversations"
+        },
+        {
+          "id": "trash_threads",
+          "title": "Move to Trash"
+        },
+        {
+          "id": "restore_threads",
+          "title": "Restore from Trash"
+        },
+        {
+          "id": "create_label",
+          "title": "Create a label"
+        },
+        {
+          "id": "save_draft",
+          "title": "Save a draft"
+        },
+        {
+          "id": "delete_draft",
+          "title": "Delete a draft"
+        },
+        {
+          "id": "send_email",
+          "title": "Send email"
+        }
+      ]
+    }
+  }
+}

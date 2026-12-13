@@ -77,7 +77,7 @@ export function supportError(at: string, scope: string, text: string): SupportEr
   // Only repository-shaped locations or bundled entry points, never arbitrary paths.
   const frames = [
     ...text.matchAll(
-      /\b((?:apps|packages)\/[\w./-]+\.[cm]?[jt]sx?:\d+(?::\d+)?|(?:main|backend)\.cjs:\d+(?::\d+)?)/g,
+      /\b((?:apps|packages|extensions)\/[\w./-]+\.[cm]?[jt]sx?:\d+(?::\d+)?|(?:main|backend)\.cjs:\d+(?::\d+)?)/g,
     ),
   ]
     .map((match) => match[1]!)

@@ -1,9 +1,9 @@
 import { useRef, useState, type DragEvent } from "react";
-import { AccountPicture } from "../mail/account-picture";
-import type { AliasMailboxEntry } from "@otter/client/mail/alias-mailboxes";
-import { useUpdateAccount } from "@otter/client/mail/hooks";
+import { AccountPicture } from "@otter/extension-mail/ui/account-picture";
+import type { AliasMailboxEntry } from "@otter/extension-mail/client/alias-mailboxes";
+import { useUpdateAccount } from "@otter/extension-mail/client/hooks";
 import { toast } from "@otter/ui/components/toast";
-import type { MailAccount } from "@otter/client/mail/types";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { PictureError, mailboxPicture } from "./mailbox-picture-image";
 import { searchableSetting } from "./settings-catalog";
 import { Button } from "@otter/ui/components/button";

@@ -3,15 +3,17 @@ import { useHandlers, useLatest } from "@otter/client/use-latest";
 import { track } from "@otter/client/usage";
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
 import { useMatch, useNavigate, useRouter } from "@tanstack/react-router";
-import { CALENDAR_MODES } from "../calendar/dates";
-import { SEARCH_MAILBOX } from "@otter/client/mail/gmail-query";
+import { isSpaceId } from "@otter/client/places";
+import { moduleOfSpace } from "../extensions/workspaces";
+import { SEARCH_MAILBOX } from "@otter/extension-mail/client/gmail-query";
 import type { SettingsRoute } from "../settings/settings-page";
 import { isTypingTarget } from "../keybindings/targets";
-import { loadLastLocation, saveLastLocation } from "@otter/client/mail/last-location";
-import { useMailboxSelection } from "@otter/client/mail/selection";
-import { CUSTOM_MAILBOX_FOLDERS } from "@otter/client/mail/custom-mailboxes";
+import { installedPreferences } from "../modules/installed-preferences";
+import { loadLastLocation, saveLastLocation } from "./last-location";
+import { useMailboxSelection } from "@otter/extension-mail/client/selection";
+import { CUSTOM_MAILBOX_FOLDERS } from "@otter/extension-mail/client/custom-mailboxes";
 import type { useMailboxes } from "../mailboxes";
-import { firstLabelOf, spaceOf } from "../mail/spaces";
+import { firstLabelOf, spaceOf } from "../shell/spaces";
 import { takeNewWindowClick, watchNewWindowClicks } from "../new-window-click";
 import { appApi, type MailtoTarget, type SettingsPane } from "../app-api";
 import { locationHref, nextLocation, sameLoc, type MailLoc } from "./location";
@@ -39,13 +41,26 @@ function useRouteMailLoc(): MailLoc | null {
 }
 
 function savedLoc(): MailLoc {
-  const saved = loadLastLocation();
+  const saved = loadLastLocation(installedPreferences());
   const [mailbox, label] = saved ? [saved.accountId, saved.labelId] : ["", "INBOX"];
   return { mailbox, label, messageId: null, account: null, focusId: null };
 }
 
 function placeFor(loc: MailLoc, mailboxes: ReturnType<typeof useMailboxes>): MailLoc {
   const { accounts } = mailboxes;
+  const module = isSpaceId(loc.mailbox) && moduleOfSpace(loc.mailbox);
+  if (module) {
+    const { acceptsLocation } = module.workspace ?? module.shell;
+    if (acceptsLocation && !acceptsLocation(loc.label))
+      return {
+        mailbox: loc.mailbox,
+        label: module.manifest.home,
+        messageId: null,
+        account: null,
+        focusId: null,
+      };
+    return loc.account || loc.focusId ? { ...loc, account: null, focusId: null } : loc;
+  }
   if (spaceOf(loc.mailbox, mailboxes)) {
     if (!loc.account || accounts.some((account) => account.id === loc.account)) return loc;
     return { ...loc, messageId: null, account: null, focusId: null };
@@ -146,6 +161,7 @@ function useSettings(close: () => void) {
     },
     onKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape" || event.defaultPrevented || !settingsRoute) return;
+      if (event.target instanceof Element && event.target.closest("[data-own-escape]")) return;
       if (isTypingTarget(event)) {
         (document.activeElement as HTMLElement | null)?.blur();
         return;
@@ -235,24 +251,25 @@ export function useHomeRoutes(mailboxes: ReturnType<typeof useMailboxes>, ready:
   });
 
   const selectedLabelId = mailLoc?.label ?? "INBOX";
-  const correctedLabel =
-    space?.kind === "calendar" && !CALENDAR_MODES.some((m) => m.mode === selectedLabelId)
-      ? "week"
-      : space?.kind === "custom" &&
-          selectedLabelId !== SEARCH_MAILBOX &&
-          !(CUSTOM_MAILBOX_FOLDERS as readonly string[]).includes(selectedLabelId)
-        ? "INBOX"
-        : null;
-  const replaceRoute = initialized && !overlay && (!routeLoc || !sameLoc(routeLoc, mailLoc));
+  const unknownFolder =
+    space?.kind === "custom" &&
+    selectedLabelId !== SEARCH_MAILBOX &&
+    !(CUSTOM_MAILBOX_FOLDERS as readonly string[]).includes(selectedLabelId);
+  const correction = unknownFolder ? nextLocation(mailLoc, { label: "INBOX" }) : mailLoc;
+  const replaceHref =
+    initialized && !overlay && correction && !sameLoc(correction, routeLoc)
+      ? locationHref(correction)
+      : null;
   useEffect(() => {
-    if (!initialized || overlay) return;
-    if (correctedLabel) go({ label: correctedLabel }, true);
-    else if (replaceRoute) go({}, true);
-  }, [initialized, overlay, correctedLabel, replaceRoute, go]);
+    if (replaceHref) void navigate({ href: replaceHref, replace: true });
+  }, [navigate, replaceHref]);
   useEffect(() => {
     if (!initialized || !selectedAccountId) return;
-    if (selectedLabelId === SEARCH_MAILBOX) return;
-    saveLastLocation({ accountId: selectedAccountId, labelId: selectedLabelId });
+    if (!isSpaceId(selectedAccountId) && selectedLabelId === SEARCH_MAILBOX) return;
+    saveLastLocation(
+      { accountId: selectedAccountId, labelId: selectedLabelId },
+      installedPreferences(),
+    );
   }, [initialized, selectedAccountId, selectedLabelId]);
 
   return { mailLoc, initialized, space, go, leaveSettings, settings, compose, dismissOverlay };

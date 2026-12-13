@@ -1,6 +1,7 @@
+import { settingsApi } from "@otter/client/settings";
 import { listen } from "@otter/client/bridge";
-import { mailApi } from "@otter/client/mail/api";
-import { queryKeys } from "@otter/client/mail/hooks";
+import { mailApi } from "@otter/extension-mail/client/api";
+import { queryKeys } from "@otter/extension-mail/client/hooks";
 import { useOtterAccount } from "@otter/client/otter-account";
 import { showNotice } from "@otter/mobile/notices";
 import { pushTrigger, setMailNotificationPolicy } from "@otter/mobile/notifications";
@@ -19,7 +20,7 @@ import { AppState } from "react-native";
 
 import { benchmark, fake } from "../core.ts";
 import { openNotificationInbox, openNotificationThread, setPlace } from "../frame/navigation.ts";
-import { useMailboxes } from "../mail/mailboxes.ts";
+import { useMailboxes } from "@otter/extension-mail/mobile/mailboxes";
 import { configureMailRefresh } from "./background-refresh.ts";
 import { followReadAlerts } from "./clear-read-alerts.ts";
 import { followMailDevice, pushMailboxes } from "./mail-device.ts";
@@ -65,7 +66,7 @@ export function useMailNotifications() {
   const connections = useNotificationConnections(userId);
   const settings = useQuery({
     queryKey: mailSettingsKey,
-    queryFn: mailApi.getSyncSettings,
+    queryFn: settingsApi.get,
     enabled: !benchmark,
   });
   const mode = settings.data?.notificationsMode;

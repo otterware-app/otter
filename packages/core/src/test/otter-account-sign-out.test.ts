@@ -1,13 +1,13 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
 import {
   getOtterUser,
   loadOtterAccount,
   relayRequest,
   signInWithSession,
   signOut,
-} from "../identity/otter-account.ts";
+} from "@otter/runtime/identity/otter-account";
 
 const user = { id: "phone-user", email: "phone@example.test", name: null, picture: null };
 let database: DatabaseSync;

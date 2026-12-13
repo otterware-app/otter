@@ -116,8 +116,13 @@ pnpm dev:fake
 With Node 24, this starts a local web app with made-up mailboxes, agents and chats. Use
 `pnpm dev:desktop:fake` for the desktop app. See [development](docs/development.md) for the
 full setup, [architecture](docs/architecture.md) for where a change belongs and
-[releases](docs/release.md) for how builds ship. Contributions are welcome.
-Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+[releases](docs/release.md) for how builds ship. Mail, Calendar, Browser and Agents live beside
+their views and tests in [extensions](extensions). Most features belong inside an existing
+product. For a new integration, try the [standalone example](examples/linear-extension)
+and the [author guide](docs/extension-authoring.md). See
+[installing extensions](docs/extensions.md) for permissions and available hosts.
+
+Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Acknowledgements
 

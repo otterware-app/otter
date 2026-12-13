@@ -1,0 +1,30 @@
+export {
+  APP_PLATFORMS,
+  EXTENSION_API_VERSION,
+  EXTENSION_PERMISSIONS,
+  PERMISSION_LABELS,
+  defineExtension,
+  resolveContributions,
+  type AppPlatform,
+  type CommonContributions,
+  type Contribution,
+  type ExtensionManifestBase,
+  type ExtensionManifest,
+  type ExtensionPermission,
+} from "./manifest.ts";
+
+export {
+  MAX_CATALOG_CHARS,
+  MAX_RELEASE_CHARS,
+  buildCatalog,
+  compareVersions,
+  extensionPackageSchema,
+  packExtension,
+  readCatalog,
+  readExtension,
+  sha256,
+  verifyCatalog,
+  verifyRelease,
+  type ExtensionCatalog,
+  type ExtensionRelease,
+} from "./catalog.ts";

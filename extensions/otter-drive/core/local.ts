@@ -5,6 +5,7 @@ import {
   backendCache,
   getOtterUser,
   platform,
+  runCommit,
   sha256Hex,
   utf8Decode,
   utf8Encode,
@@ -42,7 +43,7 @@ export const keeping = () => storage().generation;
 // Deleting an old account's cache waits for writes already handed to the filesystem.
 function write(owner: string, since: number, operation: () => Promise<void>) {
   const host = storage();
-  return Effect.runPromise(
+  return runCommit(
     Semaphore.withPermit(
       host.lock,
       attempt(async () => {
@@ -132,7 +133,7 @@ export function forgetAll(): Promise<void> {
   const host = storage();
   host.generation++;
   const { files } = platform();
-  return Effect.runPromise(
+  return runCommit(
     Semaphore.withPermit(
       host.lock,
       Effect.forEach(

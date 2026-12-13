@@ -18,6 +18,7 @@
     "@otter/client": "workspace:*",
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
+    "@otter/extension-agents": "workspace:*",
     "@otter/ui": "workspace:*",
     "effect": "catalog:",
     "react": "catalog:"
@@ -42,12 +43,31 @@
     }
   },
   "otter": {
+    "apiVersion": 1,
     "id": "hermes",
     "order": 70,
     "name": "Hermes",
     "description": "Chats with your Hermes Agent server.",
-    "category": "agent",
-    "kind": "agent",
-    "dataUse": "Your messages, and the mail and calendar data its tools read, go to your Hermes server."
+    "dataUse": "Your messages, and the mail and calendar data its tools read, go to your Hermes server.",
+    "contributes": {
+      "agentTypes": [
+        {
+          "id": "hermes",
+          "title": "Hermes"
+        }
+      ],
+      "connectionProviders": [
+        {
+          "id": "hermes",
+          "title": "Hermes"
+        }
+      ],
+      "settings": [
+        {
+          "id": "agents",
+          "title": "Hermes"
+        }
+      ]
+    }
   }
 }

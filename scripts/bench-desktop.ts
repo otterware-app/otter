@@ -11,11 +11,13 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 
 import { _electron as electron, type ElectronApplication, type Page } from "playwright-core";
+import { upsertMessageDetails } from "../extensions/mail/core/storage/mail-store.ts";
+import { claimPlatform } from "../packages/runtime/src/platform.ts";
 
-// @ts-expect-error: a .mjs helper without types
 import {
   desktopDir,
   electronChildEnv,
@@ -48,9 +50,9 @@ async function launch(home: string): Promise<{ app: ElectronApplication; page: P
   delete env.VITE_DEV_SERVER_URL;
   const t0 = Date.now();
   const app = await electron.launch({
-    executablePath: resolveElectronPath() as string,
-    args: [desktopDir as string, "--use-mock-keychain"],
-    cwd: desktopDir as string,
+    executablePath: resolveElectronPath(),
+    args: [desktopDir, "--use-mock-keychain"],
+    cwd: desktopDir,
     env: { ...env, OTTER_HOME: home, OTTER_DEV_DATA: "fake" },
   });
   const page = await app.firstWindow();
@@ -67,7 +69,7 @@ async function launch(home: string): Promise<{ app: ElectronApplication; page: P
  * rewrite it, measuring the fake server instead of the app; and a first sync through the API
  * runs at the Gmail quota's pace (about a message a second).
  */
-async function growMailbox(userData: string, count: number): Promise<void> {
+function growMailbox(userData: string, count: number): void {
   const file = NodePath.join(userData, "demo-gmail.json");
   const state = JSON.parse(NodeFS.readFileSync(file, "utf8"));
   const box = state.mailboxes[MAILBOX];
@@ -105,11 +107,6 @@ async function growMailbox(userData: string, count: number): Promise<void> {
     added.push(message);
   }
 
-  const { DatabaseSync } = await import("node:sqlite");
-  const database = new DatabaseSync(NodePath.join(userData, "mail-cache.db"));
-  const { setPlatform } = await import("../packages/core/src/runtime/platform.ts");
-  setPlatform({ database: () => database, broadcast: () => {}, log: () => {} } as never);
-  const store = await import("../packages/core/src/mail/storage/mail-store.ts");
   const header = (m: Record<string, any>, name: string) =>
     (m.headers as Array<{ name: string; value: string }>).find((h) => h.name.toLowerCase() === name)
       ?.value ?? "";
@@ -117,30 +114,38 @@ async function growMailbox(userData: string, count: number): Promise<void> {
     const match = /^"?([^"<]*)"?\s*<([^>]+)>$/.exec(value);
     return match ? { name: match[1]!.trim(), email: match[2]! } : { name: "", email: value };
   };
-  store.upsertMessageDetails(
-    MAILBOX,
-    added.map((m) => {
-      const from = person(header(m, "from"));
-      return {
-        id: m.id,
-        threadId: m.threadId,
-        fromName: from.name,
-        fromEmail: from.email,
-        to: header(m, "to"),
-        subject: header(m, "subject"),
-        snippet: String(m.text ?? "").slice(0, 120),
-        date: m.internalDate,
-        unread: m.labelIds.includes("UNREAD"),
-        starred: m.labelIds.includes("STARRED"),
-        labelIds: m.labelIds,
-        hasAttachments: false,
-        bodyHtml: m.html,
-        bodyText: m.text,
-        attachments: [],
-      };
-    }),
-  );
-  database.close();
+  const details = added.map((m) => {
+    const from = person(header(m, "from"));
+    return {
+      id: m.id,
+      threadId: m.threadId,
+      fromName: from.name,
+      fromEmail: from.email,
+      to: header(m, "to"),
+      subject: header(m, "subject"),
+      snippet: String(m.text ?? "").slice(0, 120),
+      date: m.internalDate,
+      unread: m.labelIds.includes("UNREAD"),
+      starred: m.labelIds.includes("STARRED"),
+      labelIds: m.labelIds,
+      hasAttachments: false,
+      bodyHtml: m.html,
+      bodyText: m.text,
+      attachments: [],
+    };
+  });
+  const database = new DatabaseSync(NodePath.join(userData, "mail-cache.db"));
+  const release = claimPlatform({
+    database: () => database,
+    broadcast: () => {},
+    log: () => {},
+  } as never);
+  try {
+    upsertMessageDetails(MAILBOX, details);
+  } finally {
+    release();
+    database.close();
+  }
 }
 
 /** Closes the app and waits for every process of it: the backend outlives the window briefly, and writes. */
@@ -176,15 +181,15 @@ async function windowShown(app: ElectronApplication): Promise<number> {
 }
 
 /** Runs `act`, then waits in the page until `ready` holds, and returns the time between. */
-async function timed<A>(
+async function timed(
   page: Page,
   act: () => Promise<unknown>,
-  ready: (arg: A) => unknown,
-  arg?: A,
+  ready: (arg: string) => unknown,
+  arg = "",
 ) {
   const start = Date.now();
   await act();
-  await page.waitForFunction(ready, arg as A, { timeout: 20_000, polling: "raf" });
+  await page.waitForFunction(ready, arg, { timeout: 20_000, polling: "raf" });
   return Date.now() - start;
 }
 
@@ -484,7 +489,7 @@ try {
   if (!kept || !NodeFS.existsSync(NodePath.join(userData, "mail-cache.db"))) {
     results.firstLaunch!.push(await measure(home, true));
     console.log("first launch", results.firstLaunch![0]);
-    await growMailbox(userData, messageCount);
+    growMailbox(userData, messageCount);
     results.grown!.push(await measure(home, false));
     if (values.loaded) {
       const { app, page } = await launch(home);

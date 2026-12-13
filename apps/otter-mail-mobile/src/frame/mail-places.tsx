@@ -3,10 +3,10 @@ import {
   getAccountContrastColor,
   getAccountDisplayName,
   getAccountPicture,
-} from "@otter/client/mail/account-style";
-import { capabilitiesOf } from "@otter/client/mail/capabilities";
-import { ALL_MAIL_LABEL_ID, folderName } from "@otter/client/mail/label-names";
-import type { MailAccount, MailLabel } from "@otter/client/mail/types";
+} from "@otter/client/account-style";
+import { capabilitiesOf } from "@otter/extension-mail/client/capabilities";
+import { ALL_MAIL_LABEL_ID, folderName } from "@otter/extension-mail/client/label-names";
+import type { MailAccount, MailLabel } from "@otter/extension-mail/client/types";
 import { Avatar } from "@otter/ui-native/components/avatar";
 import { Text } from "@otter/ui-native/components/text";
 import { View } from "react-native";

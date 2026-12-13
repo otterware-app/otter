@@ -1,12 +1,12 @@
-import { useMailSearchProfile } from "@otter/client/mail/search-profile";
+import { useMailSearchProfile } from "@otter/extension-mail/client/search-profile";
 import { useHandlers } from "@otter/client/use-latest";
 import { track } from "@otter/client/usage";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { SEARCH_MAILBOX } from "@otter/client/mail/gmail-query";
-import { searchAccounts, searchOwner } from "../mail/search/scope";
-import { modeOf } from "../mail/spaces";
+import { SEARCH_MAILBOX } from "@otter/extension-mail/client/gmail-query";
+import { searchAccounts, searchOwner } from "@otter/extension-mail/ui/search/scope";
+import { modeOf } from "../shell/spaces";
 import type { HomeRoutes } from "./use-routes";
-import type { SearchMode } from "../mail/use-list-messages";
+import type { SearchMode } from "@otter/extension-mail/ui/use-list-messages";
 
 export function useMailSearch(
   { mailLoc, go, settings, compose }: HomeRoutes,

@@ -1,5 +1,6 @@
 import type { AliasMailbox, ImapSettings } from "@otter/contracts";
-import type { MailAccount, Platform } from "@otter/core";
+import type { MailAccount } from "@otter/contracts/mail-model";
+import type { Platform } from "@otter/runtime/platform";
 import type { native } from "@otter/mobile/native";
 
 type SwiftMailbox = {
@@ -30,7 +31,7 @@ function readSaved<T>(value?: string): T | undefined {
 }
 
 export async function importSwiftMailState(
-  { files }: Platform,
+  files: Pick<Platform["files"], "read" | "write">,
   settings: ReturnType<typeof native.existingMailSettings>,
 ): Promise<void> {
   for (const [path, values] of [

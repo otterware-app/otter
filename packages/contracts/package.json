@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./settings": "./src/settings.ts",
     ".": "./src/index.ts",
     "./relay": "./src/relay.ts",
     "./agent-tokens": "./src/agent-tokens.ts",
@@ -28,13 +29,15 @@
     "./support": "./src/support.ts",
     "./operations": "./src/operations.ts",
     "./shell": "./src/shell.ts",
-    "./events": "./src/events.ts"
+    "./events": "./src/events.ts",
+    "./agent-provider": "./src/agent-provider.ts"
   },
   "scripts": {
     "test": "vp test run",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.mobile.json"
   },
   "dependencies": {
+    "@otterware/sdk": "workspace:*",
     "zod": "^4.6.5"
   },
   "devDependencies": {

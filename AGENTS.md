@@ -19,19 +19,49 @@ apps and explains how to add operations and extensions.
 
 ## Where code lives
 
-- `packages/core` runs the backend on desktop, web and iPhone. The folders under `src/` own
-  their operations, state and startup.
-  - `mail/` owns accounts, providers (Gmail, IMAP and Outlook through Microsoft Graph),
-    protocols, SQLite storage, sync and delivery. Desktop and web share token handling in
-    `mail/accounts/oauth-tokens.ts`. See [IMAP](docs/imap.md) and [Outlook](docs/outlook.md).
-    `calendar/` owns events, edits, invitations and reminders.
-  - `agents/` owns providers, chats, turns, Scheduled and tools. Tools reuse the owning
-    domain's operations or queries. Keep provider and storage access inside that domain.
-  - `identity/` owns the Otter account, linked mailboxes, sync, realtime and the durable outbox.
-    `preferences/` owns settings, UI preferences and keybindings. `support/` owns diagnostics
-    and error reporting.
-  - `runtime/core.ts` composes the backend. `runtime/platform.ts` defines the `Platform` that
-    each app supplies. `fake/` has the made-up providers, relay and agents.
+Start in `extensions/<product>`. Keep an ordinary feature, its tests and every view with
+the product that owns it. Create a package for an independent product domain, service,
+agent provider or distributable capability. An extension can add several modules, commands,
+settings, views, connection providers, agent types and tools. Adding a button, command or
+setting usually needs no new package. Read [architecture](docs/architecture.md) and
+[connections](docs/connections.md) before changing an ownership boundary.
+
+- `extensions/` contains product implementations. Use `core/` for backend operations and
+  storage, `client/` for portable calls, queries and state, `ui/` for desktop and web,
+  `mobile/` for phone screens, `shared/` for definitions used on both sides, `desktop/` and
+  `preload/` for Electron and `gateway/` for a separately released host companion.
+  - `mail/` owns reading, composing, labels, drafts, sign-in codes, storage, sync and delivery
+    through Gmail, IMAP and Microsoft Graph. Gate actions on mailbox capabilities. See
+    [IMAP](docs/imap.md) and [Outlook](docs/outlook.md).
+  - `calendar/` owns events, edits, invitations in Mail, sync and reminders. Calendar can
+    start independently of Mail and use a Calendar-only grant.
+  - `agents/` owns providers, chat state, turns, approvals, Scheduled and tool execution.
+    Each product owns its own tools. Reuse its validated operations and queries.
+    Keep provider and storage access inside the owning domain.
+  - `browser/` owns Browser tabs, settings, Chrome Web Store support, native messaging,
+    the Electron browser session and its agent tools. Use `desktop/os/` for OS differences.
+    The desktop app supplies `BrowserHost` and the renderer supplies `BrowserUIHost`.
+  - `otter-drive/` and `otter-accounting/` own their workspaces and integrations. Todoist,
+    Translation, OpenClaw, Hermes, varys, Claude and Codex have their own packages.
+- `packages/runtime` supplies the backend's `Platform`, routing, scopes, writes and storage
+  primitives. Under `src/`, `identity/` owns the Otter account, sync, realtime and the
+  durable outbox. `connections/` owns shared sign-in, tokens, linked accounts, service
+  grants and resource lifetimes. `preferences/` owns settings, UI preferences and
+  keybindings. `catalog/` verifies and stores installations per account copy.
+- `packages/core/src/core.ts` composes the backend on desktop, web and iPhone. `fake/`
+  supplies made-up services and accounts. `test/` exercises the real composition.
+- `packages/client` owns the portable bridge, host, connections, settings, preferences,
+  module visibility and routes. Keep DOM and native UI out of client code. Apps provide
+  storage, focus and notices in `apps/otter-web/src/main/client-host.ts` and
+  `packages/mobile/src/client-host.ts`.
+- `packages/extension-sdk` (`@otterware/sdk`) defines the public, versioned extension format,
+  validation, packaging and grant projection. The host renders installed contributions.
+  Until explicitly changed, support only the current external `apiVersion`. Bump it for
+  breaking changes and update the SDK, bundled manifests, examples and directory together.
+  Do not add old-format readers, compatibility adapters or deprecation windows.
+  Desktop and web installs are local to an account copy. Maintainers select the bundled
+  contributions in each iPhone app. Installing a package never changes a gateway.
+  See [authoring](docs/extension-authoring.md) and [installation](docs/extensions.md).
 - `apps/otter-desktop`: the Electron main process (`src/main.ts`: windows, menus, the Dock,
   updates), the preload and core in a utility process (`src/backend.ts`) with
   the desktop platform (`src/platform.ts`: node:sqlite, and safeStorage, dialogs and
@@ -44,7 +74,7 @@ apps and explains how to add operations and extensions.
     The rest of the app asks `hostOS` / `backendOS` and never checks `process.platform`.
   - `src/handlers/`: the desktop-only handlers (default mail app, …); `backend.ts` there holds
     the ones the backend serves.
-  - `src/browser.ts`: sets up `@otter/browser` (below) with what it asks of the app.
+  - `src/browser.ts`: sets up `@otter/extension-browser` with what it asks of the app.
   - `src/services/` handles Google and Microsoft loopback OAuth, desktop notifications,
     local agent services and the MCP server in `agent/`. Claude and Codex implement their
     providers in `extensions/{claude,codex}/desktop/`.
@@ -53,80 +83,55 @@ apps and explains how to add operations and extensions.
 - `apps/otter-web` builds one React renderer for desktop and web. `index.html` is the main
   window. `src/main/home-view.tsx` composes it from `src/main/home/`, which owns navigation,
   commands, the sidebar, mail and companion panes, their lifetimes and the tour.
-  `src/main/mail/` holds the lists, reader and composer for every provider. Gate actions on
-  mailbox capabilities. `src/main/calendar/` holds calendar views and event editing.
-  Build screens from `@otter/ui`.
+  `src/main/shell/` owns shared window controls, the command palette and panes.
+  `src/main/extensions/` resolves bundled and installed contributions. Build screens from
+  `@otter/ui` and use the domain's client calls. Window and desktop settings calls stay in
+  `src/main/app-api.ts`.
   - TanStack Router (`src/main/router.tsx`) uses the hash on desktop and real paths on the
     web, including `/mail/you@gmail.com/INBOX/<id>`, `/agents/<id>`, `/calendar/week` and
     `/settings/appearance`. Share paths through the client's `places.ts`. Older addresses
     without `/mail` or with `/chats` redirect.
-  - `src/main/browser/` hosts `@otter/browser` in the desktop Browser module and the side panel
-    for links from mail and chat. It owns the sidebar, tab strip, start screen, Settings page
-    and `browser-host.ts`.
-  - `src/main/agent/` shows chats in the small window over mail (⌘E, `chat-window.tsx`) or
-    the Agents workspace (`chat-workspace.tsx`) with tabs for what each chat used and made.
-    The client's `agents/chat-store.ts` syncs them through core.
+  - `src/main/browser-host.ts` connects Browser to the window and the side panel for links.
+    `extensions/agents/ui/` shows chats over Mail (⌘E) or in the Agents workspace.
+    `extensions/agents/client/chat-store.ts` syncs them through core.
   - In the browser shell (`src/web/`), one tab holds the Web Lock and hosts core in a Web
     Worker with SQLite on OPFS. `backend.ts` coordinates tabs. `worker-host.ts` routes requests
     and effects to the right tab. `bridge.ts` stands in for the preload. `mail-oauth.ts` adapts
     Google and Microsoft sign-in through the relay.
   - Use `src/main/os-names.ts` for Mac or computer in copy and `shortcutText("mod+k")`
     for shortcuts (⌘K, Ctrl+K).
-- `extensions/` holds a package per built-in feature, connection, module or kind of agent.
-  Each `package.json` has an `otter` manifest (`packages/contracts/src/extensions.ts`).
-  Declare its `kind`, `category` and any `contributes.workspaces`. Optional fields include
-  `order`, `platforms` (mac, linux, web, ios, all by default), `defaultEnabled`, `lab` and
-  `entitlement`.
-  - Export `./manifest` and the parts the package supplies. Desktop uses `./desktop` when
-    present, otherwise `./core`. Web and phones load compatible core contributions. The
-    renderer uses `./ui` and Otter Agents also has `./mobile` contributions. Add the package
-    to each consuming app's dependencies. Run `pnpm extensions:sync` after changing manifests,
-    entry points or app membership. Include the generated registries. Never edit them by hand.
-  - The shells pass their lists to `startCore`. Core's `runtime/extensions.ts` installs typed
-    operations and scopes each activation. Register tools and the extension's own agent during
-    `activate(context)`. An `AgentType` creates a `ChatProvider` per configured agent. Settings
-    and secrets belong to that agent's ID, which chats and scheduled tasks name.
-  - Use the public kits `@otter/core/extension-kit`, `@otter/otter-desktop/extension-kit`,
-    `@otter/otter-web/extension-kit` and `@otter/mobile/extension-kit` for their respective
-    targets. Use `@otter/client` in views or shared client code. Keep contracts, traits and
-    form logic in the extension's `shared/` folder, free of DOM and native UI.
-  - The renderer's `src/main/extensions/` owns slots, availability and workspaces.
-    A workspace supplies its own sidebar and main area at `/<id>/<location>/<item>`.
-    Settings groups contributions under Modules, Labs, Agents, Accounts, Mail, Drive and
-    Accounting. Otter Accounting needs both the `modules:accounting` Lab (dev and nightly)
-    and the user's opt-in before it appears in the rail, ⌘K or tools. Its `./fake` supplies
-    the made-up server alongside core's.
-- `packages/browser` (`@otter/browser`): the built-in browser, for any Electron app in the repo
-  (ChatGPT's in-app browser). `./main` runs in Electron's main process, set up with a
-  `BrowserHost` (the app's logger, events, main window…): its session, the Chrome Web Store,
-  Chrome's extension APIs Electron lacks (`extensions.ts`, with `./preload/extensions`, built
-  beside the app's main), native messaging, import from other browsers, its IPC handlers, and the agents' hands on it
-  (`agent.ts`: DevTools protocol, every frame, trusted input; core's `agents/tools/browser.ts` through
-  `platform.browser`);
-  `main/os/` is what differs between macOS and Linux. `./ui/*` are its screens (`<webview>`
-  tabs, toolbar, Settings sections) and their store, with `openLink`, where links from mail and
-  chat go; the app gives them a `BrowserUIHost` at startup (`./ui/host`).
-- `packages/client` (`@otter/client`) owns portable client behavior for the renderer and both
-  phones. `src/bridge.ts` holds typed calls and subscriptions. `src/mail/` owns `mailApi`,
-  TanStack Query hooks and keys, optimistic changes, sync, reply rules and draft autosave.
-  `src/agents/` owns `agentApi`, the Zustand chat store, turns, approvals, transcripts,
-  attachments, composer, models, audio, browser and Scheduled logic. `src/otter-account.ts`,
-  `preferences.ts`, `flags.ts`, `modules.ts` and `places.ts` hold account, preference,
-  availability and route logic.
-  Keep DOM and React Native out. Each app sets the client host (`src/host.ts`) for storage,
-  focus and notices at startup. See `apps/otter-web/src/main/client-host.ts` and
-  `packages/mobile/src/client-host.ts`. Window and desktop settings calls stay in the
-  renderer's `src/main/app-api.ts`.
+- Each bundled extension declares `package.json#otter` with `apiVersion`, ID, display name,
+  description, data use, `contributes` and optional platforms, order, Lab and entitlement.
+  `packages/contracts/src/extensions.ts` validates it. Declare stable IDs for contributions.
+  - Export `./manifest` and the parts the package supplies. Desktop prefers `./desktop` over
+    `./core`. Web and phones load compatible core contributions. The renderer uses `./ui`,
+    and Otter Agents also has `./mobile` contributions. Add the package to consuming apps'
+    dependencies. Run `pnpm extensions:sync` after changing manifests, entry points or app
+    membership. Include the generated registries. Never edit them by hand.
+  - The shells pass their lists to `startCore`. `packages/runtime/src/extensions.ts` installs
+    typed operations and scopes activations. Register declared tools, connection providers
+    and agent types during `activate(context)`. Put enabled-only background work in `start`.
+    An `AgentType` creates a `ChatProvider` per configured agent. Settings and secrets belong
+    to that agent's ID, which chats and scheduled tasks name.
+  - Use the kits `@otter/core/extension-kit`, `@otter/otter-desktop/extension-kit`,
+    `@otter/otter-web/extension-kit` and `@otter/mobile/extension-kit` on their respective
+    targets. Use `@otter/client` in portable view logic. Keep shared contracts, traits and
+    form logic in `shared/`, free of DOM and native UI.
+  - A module supplies its sidebar and main content. Preserve existing routes. Hiding a
+    module leaves sync and tools available. Disabling a package stops its contributions.
+    Accounting needs both the `modules:accounting` Lab (dev and nightly) and user opt-in.
+    Its `./fake` supplies the made-up server alongside core's.
 - `apps/otter-agents-mobile` (`@otter/otter-agents-mobile`): Otter Agents for iPhone on Expo (React Native),
   with chat, agent setup and Scheduled. See `docs/expo-migration.md` for the cutover checks.
   It runs core in the app's own JavaScript runtime (`index.ts`, `src/core.ts`) with agent
   and Drive extensions and no mail or calendar. Routes in `src/app/` lead to feature screens
-  in `src/chats/`, `src/chat/`, `src/scheduled/`, `src/drive/`, `src/settings/` and
-  `src/account/`. The bottom bar and tabs live in `src/frame/`. Its `ios/` is generated by `expo prebuild` and never committed. See its
+  in `extensions/agents/mobile/` and `extensions/otter-drive/mobile/`. Account, Settings,
+  the bottom bar and tabs stay in the app. Its `ios/` comes from `expo prebuild` and is
+  never committed. See its
   README.
 - `apps/otter-mail-mobile` (`@otter/otter-mail-mobile`): Otter Mail for iPhone, on Expo (React Native).
-  It runs core's mail module through `@otter/mobile` and draws from `@otter/client/mail`.
-  Keep Expo routes thin. `src/mail/` owns the mailbox, thread and compose screens, each with
+  It starts Mail through `@otter/mobile` and calls `@otter/extension-mail/client/*`.
+  Keep Expo routes thin. `extensions/mail/mobile/` owns mailbox, thread and compose, each with
   its own folder for components and hooks. The Swift notification extension
   (`targets/notifications`) fetches directly from providers. The app
   keeps the App Store record of the Swift app it replaced (`dev.otterware.mail`), and its first
@@ -174,8 +179,8 @@ apps and explains how to add operations and extensions.
   Drizzle on D1 and a Durable Object per user. Routes live beside `src/worker.ts`, including
   `mailbox-routes.ts`, `sync-routes.ts`, `push-routes.ts` and `realtime-routes.ts`.
   - Each device reads its own copy of the account's preferences, mailboxes, agents and chats.
-    See `packages/contracts/src/agent-sync.ts` and core's `identity/account-sync.ts`,
-    `identity/linked-accounts.ts` and `preferences/preferences.ts`. Agents need an Otter account.
+    See `packages/contracts/src/agent-sync.ts` and `packages/runtime/src/identity/account-sync.ts`,
+    `connections/linked-accounts.ts` and `preferences/preferences.ts`. Agents need an Otter account.
   - Realtime mail travels from Gmail through Pub/Sub and the relay to a WebSocket on each
     signed-in device. Opt-in background notifications use encrypted limited Gmail or Outlook
     grants (or an IMAP password) to verify unread arrivals and renew watches. APNs carries
@@ -218,7 +223,7 @@ apps and explains how to add operations and extensions.
   from Otterware's mark, `prod/otterware-symbol.svg`; Otter Mail for iPhone from
   `prod/otter-mail-symbol.svg`. `pnpm icons:export` regenerates them all.
   `agent/` is Otterware's agent (the Pilot): the app draws it with `AgentIcon`
-  (`apps/otter-web/src/main/agent/agent-icon.tsx`), the iPhone with its `OtterAgent` image.
+  (`apps/otter-web/src/main/shell/agent-icon.tsx`), the iPhone with its `OtterAgent` image.
 - `changelog/`: notes on Mac and web releases (`<version>.md`, images in `images/`), shown on
   otterware.app/mail/changelog (built by `apps/website` from here, up to `apps/otter-desktop`'s version) and
   on the version's GitHub Release (workflows copy it there); the app only links there. A note is
@@ -247,7 +252,7 @@ directly with Gmail, Outlook or IMAP. The Otter account links mailboxes across d
 Desktop can run without one. Web needs one to keep its sign-ins alive.
 
 - Declare calls in `@otter/contracts`. Implement a validated, typed operation in the owning
-  domain. Core binds tables in `runtime/core.ts`. Preserve existing channel names, including
+  domain. Core binds tables in `packages/core/src/core.ts`. Preserve existing channel names, including
   `gmail:` for all mail providers. A call returns its result directly.
 - Use client APIs in screens. `@otter/client/bridge` provides `ipc` (Promise), `request`
   (Effect) and `listen` (returns an unsubscribe function). Use `clientFor` for extension
@@ -317,9 +322,9 @@ One workflow, Release, ships every app: it runs every 6 hours (UTC) and on deman
 one release. The desktop app (Mac and Linux) and the web app have stable and nightly channels.
 The iPhone apps release separately, each with its own version:
 
-- Mac and Linux: the Release workflow publishes a nightly when `main` has unreleased changes for
-  them (anything but the iPhone apps, `apps/otter-drive-server`, `apps/otter-drive-cli`, `apps/website`, `apps/otter-server`, `apps/otter-accounts-server`, `apps/otter-accounting-server`,
-  `skills`, `docs`, `changelog`, `.github` and `.agents`).
+- Mac, Linux and web ship a nightly for changes to their workspace inputs. The release
+  planner follows manifests and source dependencies. Phone-only screens and independent
+  [gateway releases](docs/gateway-companions.md) stay out of app nightlies.
   A newer nightly cancels an older one still building. Run it with `gh workflow run release.yml`
   (ships whatever changed), `apps=desktop` for a desktop nightly now, or `channel=stable` to
   promote the latest published nightly commit (an optional stable version overrides its previewed
@@ -339,7 +344,7 @@ The iPhone apps release separately, each with its own version:
   minor or major version. `scripts/release-ios.ts` generates the Expo native project, archives it
   with `xcodebuild`, uploads to TestFlight, and the workflow tags `ios-vX.Y.Z`. Otter Agents
   (`apps/otter-agents-mobile`) is released the same way with `apps=agents` and `ios-agents-vX.Y.Z` tags.
-  `scripts/release-plan.ts` reads each phone's extension dependencies, including Drive for Agents.
+  `scripts/release-plan.ts` follows each phone's dependencies, including Drive for Agents.
 
 `docs/runbook.md` is the short version of shipping each part; details in `docs/release.md`.
 
@@ -351,7 +356,7 @@ Before handing work back, run and fix:
 - `pnpm lint`
 - `pnpm fmt`
 - `pnpm test`
-- `node --test scripts/architecture.test.ts scripts/extensions.test.ts`
+- `node --test scripts/architecture.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts`
 
 For UI or behavior changes, run the app and check the change in it, at a 1600x1000 viewport.
 For an iPhone app, build it (`pnpm dev:mobile:mail`, `pnpm dev:mobile:agents`) and check the

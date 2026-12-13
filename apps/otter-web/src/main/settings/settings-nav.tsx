@@ -1,6 +1,5 @@
 import { useLatest } from "@otter/client/use-latest";
 import {
-  Fragment,
   useCallback,
   useEffect,
   useRef,
@@ -11,6 +10,7 @@ import {
 import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
+  ChevronDownIcon,
   CircleHelpIcon,
   CircleUserRoundIcon,
   FlaskConicalIcon,
@@ -19,20 +19,27 @@ import {
   MailCheckIcon,
   MessageSquareIcon,
   PaletteIcon,
+  PuzzleIcon,
   ScrollTextIcon,
   SearchIcon,
   Settings2Icon,
   XIcon,
 } from "lucide-react";
 import { changelogUrl } from "@otter/shared/changelog";
-import { openLink } from "@otter/browser/ui/store";
+import { openLink } from "@otter/extension-browser/ui/store";
 import { ScrollArea } from "@otter/ui/components/scroll-area";
 import { features } from "../features";
 import { useCommandHandlers } from "../keybindings/dispatch";
-import type { SettingsSearchItem } from "./settings-catalog";
-import { searchSettings, settingsPaneLabel } from "./settings-search";
+import { COMPACT_MODULE_COUNT, groupModules } from "../modules/directory";
+import {
+  searchSettings,
+  settingsPaneLabel,
+  settingsPaneShown,
+  type SettingsResult,
+} from "./settings-search";
 import { requestProblemReport } from "../support/report-problem";
 import { settingsPaneModule, useEnabledAppModules } from "../modules/registry";
+import type { AppModule } from "../modules/types";
 import { PLACE } from "../place-menu";
 import {
   DropdownMenu,
@@ -51,6 +58,7 @@ const APP_PANE_ICONS: Readonly<Record<AppSettingsPane, ComponentType>> = {
   appearance: PaletteIcon,
   keybindings: KeyboardIcon,
   modules: LayoutGridIcon,
+  extensions: PuzzleIcon,
   labs: FlaskConicalIcon,
 };
 
@@ -69,6 +77,7 @@ const APP_PANES: readonly AppSettingsPane[] = [
   "accounts",
   "appearance",
   "keybindings",
+  "extensions",
   "labs",
 ];
 
@@ -77,6 +86,10 @@ const ROW =
 
 const ROW_IDLE =
   "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground [&>svg]:text-sidebar-muted-foreground hover:[&>svg]:text-sidebar-foreground";
+
+function revealCurrent(button: HTMLButtonElement | null) {
+  button?.scrollIntoView({ block: "nearest" });
+}
 
 export function SettingsNav({
   pane,
@@ -89,14 +102,19 @@ export function SettingsNav({
 }) {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const [activeResultIndex, setActiveResultIndex] = useState(0);
-  const modules = useEnabledAppModules();
-  const modulePanes = modules.flatMap((m) => (m.settingsPane ? [m.settingsPane] : []));
-  const sections: SettingsPane[] = [...APP_PANES, "modules", ...modulePanes];
-  // Each render: as modules come and go, their panes' settings come and go with them.
+  const [highlighted, setHighlighted] = useState<string>();
+  const [expanded, setExpanded] = useState(false);
+  const modules = useEnabledAppModules().filter((module) => module.settingsPane);
+  const { builtIn, installed } = groupModules(modules);
+  const grouped = modules.length > COMPACT_MODULE_COUNT && installed.length > 0;
+  const selected = settingsPaneShown(pane) ? pane : "general";
   const results = searchSettings(query);
   const isSearching = query.trim().length > 0;
   const hasResults = results.length > 0;
+  const activeResultIndex = Math.max(
+    0,
+    results.findIndex((result) => result.id === highlighted),
+  );
 
   useCommandHandlers({
     "search.focus": () => {
@@ -115,14 +133,14 @@ export function SettingsNav({
 
   const clearSearch = useCallback(() => {
     setQuery("");
-    setActiveResultIndex(0);
+    setHighlighted(undefined);
   }, []);
-  const openResult = (item: SettingsSearchItem) => {
-    console.log("[SettingsNav:openResult]", { id: item.id });
+  const openResult = (item: SettingsResult) => {
     clearSearch();
-    onSelect(item.pane, item.targetId ?? item.id, item.item);
+    onSelect(item.pane, item.page ? undefined : (item.targetId ?? item.id), item.item);
   };
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape" && isSearching) {
       event.preventDefault();
       clearSearch();
@@ -131,15 +149,49 @@ export function SettingsNav({
     if (results.length === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveResultIndex((index) => (index + 1) % results.length);
+      setHighlighted(results[(activeResultIndex + 1) % results.length].id);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveResultIndex((index) => (index - 1 + results.length) % results.length);
+      setHighlighted(results[(activeResultIndex - 1 + results.length) % results.length].id);
     } else if (event.key === "Enter") {
       event.preventDefault();
       const result = results[activeResultIndex];
       if (result) openResult(result);
     }
+  };
+
+  const paneButton = (section: SettingsPane, source?: string) => {
+    const active = section === selected;
+    const title = section === "modules" ? "All modules" : settingsPaneLabel(section);
+    const label = source ? `${title} · ${source}` : title;
+    return (
+      <button
+        key={section}
+        ref={active ? revealCurrent : undefined}
+        type="button"
+        onClick={() => onSelect(section)}
+        {...PLACE}
+        aria-current={active ? "page" : undefined}
+        className={cn(
+          ROW,
+          active
+            ? "bg-sidebar-row-selected text-sidebar-foreground [&>svg]:text-sidebar-foreground"
+            : ROW_IDLE,
+        )}
+      >
+        <PaneGlyph pane={section} />
+        <span className="truncate" title={source ? label : undefined}>
+          {label}
+        </span>
+      </button>
+    );
+  };
+  const moduleButton = (module: AppModule) => {
+    if (!module.settingsPane) return null;
+    const duplicate =
+      module.owner.permissions &&
+      modules.some((other) => other !== module && other.manifest.title === module.manifest.title);
+    return paneButton(module.settingsPane, duplicate ? module.owner.id : undefined);
   };
 
   return (
@@ -158,11 +210,12 @@ export function SettingsNav({
           <SearchIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
           <input
             ref={searchInputRef}
+            data-own-escape={isSearching ? "" : undefined}
             type="text"
             value={query}
             onChange={(event) => {
               setQuery(event.currentTarget.value);
-              setActiveResultIndex(0);
+              setHighlighted(undefined);
             }}
             onKeyDown={handleSearchKeyDown}
             placeholder="Search"
@@ -203,15 +256,18 @@ export function SettingsNav({
             >
               {results.map((item, index) => {
                 const active = index === activeResultIndex;
+                const caption =
+                  settingsPaneLabel(item.pane) + (item.source ? ` · ${item.source}` : "");
                 return (
                   <button
                     key={item.id}
                     id={`settings-search-result-${item.id}`}
                     type="button"
                     role="option"
+                    aria-label={`${item.title}, ${caption}`}
                     aria-selected={active}
                     tabIndex={-1}
-                    onMouseMove={() => setActiveResultIndex(index)}
+                    onMouseMove={() => setHighlighted(item.id)}
                     onClick={() => openResult(item)}
                     {...PLACE}
                     className={cn(
@@ -226,7 +282,7 @@ export function SettingsNav({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate">{item.title}</span>
                       <span className="block truncate text-xs text-sidebar-muted-foreground">
-                        {settingsPaneLabel(item.pane)}
+                        {caption}
                       </span>
                     </span>
                   </button>
@@ -242,37 +298,37 @@ export function SettingsNav({
             </p>
           )
         ) : (
-          sections.map((section) => {
-            const active = section === pane;
-            const heading =
-              section === "modules" ? (
-                <div className="mt-4 flex h-7 items-center px-(--sidebar-row-content-inset) text-xs font-medium text-sidebar-muted-foreground">
-                  Modules
-                </div>
-              ) : null;
-            return (
-              <Fragment key={section}>
-                {heading}
+          <>
+            {APP_PANES.map((pane) => paneButton(pane))}
+            <div className="mt-4 flex h-7 items-center px-(--sidebar-row-content-inset) text-xs font-medium text-sidebar-muted-foreground">
+              Modules
+            </div>
+            {paneButton("modules")}
+            {builtIn.map(moduleButton)}
+            {grouped ? (
+              <>
                 <button
                   type="button"
-                  onClick={() => onSelect(section)}
-                  {...PLACE}
-                  aria-current={active ? "page" : undefined}
-                  className={cn(
-                    ROW,
-                    active
-                      ? "bg-sidebar-row-selected text-sidebar-foreground [&>svg]:text-sidebar-foreground"
-                      : ROW_IDLE,
-                  )}
+                  className={cn(ROW, ROW_IDLE)}
+                  aria-expanded={expanded}
+                  aria-controls={expanded ? "installed-module-pages" : undefined}
+                  onClick={() => setExpanded(!expanded)}
                 >
-                  <PaneGlyph pane={section} />
-                  <span className="truncate">
-                    {section === "modules" ? "All modules" : settingsPaneLabel(section)}
-                  </span>
+                  <ChevronDownIcon className={expanded ? "rotate-180" : undefined} />
+                  <span className="truncate">Installed modules ({installed.length})</span>
                 </button>
-              </Fragment>
-            );
-          })
+                {expanded ? (
+                  <div className="flex flex-col gap-0.5" id="installed-module-pages">
+                    {installed.map(moduleButton)}
+                  </div>
+                ) : (
+                  installed.filter((module) => module.settingsPane === selected).map(moduleButton)
+                )}
+              </>
+            ) : (
+              installed.map(moduleButton)
+            )}
+          </>
         )}
       </ScrollArea>
       <div className="flex shrink-0 flex-col gap-0.5 px-(--sidebar-content-inset) pt-1 pb-(--sidebar-content-inset)">

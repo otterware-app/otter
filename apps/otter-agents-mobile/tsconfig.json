@@ -7,5 +7,10 @@
     "../../packages/mobile/src/assets.d.ts",
     ".expo/types/**/*.ts",
     "expo-env.d.ts"
-  ]
+  ],
+  "compilerOptions": {
+    "paths": {
+      "@otter/otter-agents-mobile/extension-kit/*": ["./src/*"]
+    }
+  }
 }

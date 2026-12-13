@@ -1,1 +1,1 @@
-export { TaskEditor as default } from "../../../../scheduled/task-editor.tsx";
+export { TaskEditor as default } from "@otter/extension-agents/mobile/scheduled/task-editor";

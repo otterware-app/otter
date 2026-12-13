@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
@@ -7,26 +8,31 @@ const mocks = vi.hoisted(() => ({
   broadcast: vi.fn(),
 }));
 
-vi.mock("../mail/accounts/account-store.ts", () => ({
+vi.mock("@otter/runtime/connections/account-store", () => ({
   listAccounts: async () => mocks.accounts,
+  captureMailbox: () => ({ assertActive: () => {} }),
   grantsService: (a: MailAccount, service: string) =>
     !a.services || (a.services as string[]).includes(service),
 }));
-vi.mock("../runtime/events.ts", () => ({ broadcast: mocks.broadcast }));
-vi.mock("../runtime/logger.ts", () => ({ logger: { info: () => {} } }));
-vi.mock("../mail/providers/index.ts", () => ({
-  isSignedIn: () => true,
-  capabilitiesOf: (a: MailAccount) => ({
-    calendar: a.provider !== "imap" && (!a.services || a.services.includes("calendar")),
-  }),
-  providerCapabilitiesOf: (a: MailAccount) => ({ calendar: a.provider !== "imap" }),
-  findProvider: (a: MailAccount) =>
-    a.provider === "imap" ? {} : { calendar: { listCalendars: mocks.listCalendars } },
+vi.mock("@otter/runtime/events", () => ({ broadcast: mocks.broadcast }));
+vi.mock("@otter/runtime/logger", () => ({ logger: { info: () => {} } }));
+vi.mock("@otter/runtime/connections/sign-in-state", () => ({ isSignedIn: () => true }));
+vi.mock("@otter/extension-calendar/core/providers/index", () => ({
+  calendarProvider: () => ({ listCalendars: mocks.listCalendars }),
 }));
 
-const { NoCalendarAccess } = await import("../mail/providers/provider.ts");
-const { forgetRefusals, generationOf, listConnections, noteAllowed } =
-  await import("../identity/connections.ts");
+const { NoCalendarAccess } = await import("@otter/extension-calendar/core/providers/provider");
+const { calendarResource } = await import("@otter/extension-calendar/core/resource");
+const { registerResource } = await import("@otter/runtime/connections/resources");
+const { registerConnectionProvider, registeredConnections } =
+  await import("@otter/runtime/connections/registry");
+const { accountProvider } = await import("@otter/runtime/connections/account-providers");
+const { forgetRefusals, generationOf, noteAllowed } =
+  await import("@otter/runtime/connections/access");
+registerResource("calendar", calendarResource);
+registerConnectionProvider(accountProvider("google"));
+registerConnectionProvider(accountProvider("imap"));
+const listConnections = () => Effect.runPromise(registeredConnections());
 
 const gmail: MailAccount = { id: "me@gmail.com", email: "me@gmail.com", name: "Me" };
 const icloud: MailAccount = {

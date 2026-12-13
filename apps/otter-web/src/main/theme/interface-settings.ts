@@ -1,6 +1,10 @@
 import { useSyncExternalStore } from "react";
 import { setSyncedPreference, type SyncedKey } from "@otter/client/preferences";
-import { UNREAD_STYLE_KEY, unreadStyle, type UnreadStyle } from "@otter/client/mail/unread-style";
+import {
+  UNREAD_STYLE_KEY,
+  unreadStyle,
+  type UnreadStyle,
+} from "@otter/extension-mail/client/unread-style";
 
 export type InterfaceSetting = Readonly<{
   key: SyncedKey;

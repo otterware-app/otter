@@ -1,4 +1,4 @@
-import { setupBrowser as setup } from "@otter/browser/main";
+import { setupBrowser as setup } from "@otter/extension-browser/main";
 import * as path from "node:path";
 
 import { broadcast } from "./ipc.ts";

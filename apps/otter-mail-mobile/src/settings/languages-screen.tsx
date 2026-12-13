@@ -8,7 +8,7 @@ import {
   languages,
   useTranslationSettings,
   useUpdateTranslationSettings,
-} from "../mail/translation.ts";
+} from "@otter/extension-mail/mobile/translation";
 
 export function LanguagesScreen() {
   const settings = useTranslationSettings();

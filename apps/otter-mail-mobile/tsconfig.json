@@ -1,4 +1,9 @@
 {
   "extends": ["expo/tsconfig.base", "../../tsconfig.base.json"],
-  "include": ["app.config.ts", "index.ts", "src", "../../packages/mobile/src/assets.d.ts"]
+  "include": ["app.config.ts", "index.ts", "src", "../../packages/mobile/src/assets.d.ts"],
+  "compilerOptions": {
+    "paths": {
+      "@otter/otter-mail-mobile/extension-kit/*": ["./src/*"]
+    }
+  }
 }

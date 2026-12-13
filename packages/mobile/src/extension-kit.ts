@@ -1,5 +1,8 @@
-import type { AgentTraits } from "@otter/client/agents/agent-traits";
-import type { AgentSettingsPatch, ProviderSnapshot } from "@otter/client/agents/api";
+import type {
+  AgentTraits,
+  AgentSettingsPatch,
+  ProviderSnapshot,
+} from "@otter/contracts/agent-model";
 import type { ExtensionManifest } from "@otter/contracts/extensions";
 import type { ComponentType } from "react";
 

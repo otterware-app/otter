@@ -1,5 +1,5 @@
-import { useRunMailAction } from "@otter/client/mail/hooks";
-import { onUndoableAction, takeUndo } from "@otter/client/mail/undo";
+import { useRunMailAction } from "@otter/extension-mail/client/hooks";
+import { onUndoableAction, takeUndo } from "@otter/extension-mail/client/undo";
 import { showNotice, useNotices } from "@otter/mobile/notices";
 import { Text } from "@otter/ui-native/components/text";
 import { useTheme } from "@otter/ui-native/theme";

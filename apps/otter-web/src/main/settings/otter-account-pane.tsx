@@ -3,7 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { ArrowLeftIcon, LaptopIcon } from "lucide-react";
 import { useState } from "react";
 
-import { useAccounts } from "@otter/client/mail/hooks";
+import { useAccounts } from "@otter/extension-mail/client/hooks";
 import { otterApi } from "@otter/client/otter-account";
 import type { OtterAccountState, OtterDevice } from "@otter/contracts";
 import { Avatar, AvatarFallback, AvatarImage } from "@otter/ui/components/avatar";

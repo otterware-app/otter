@@ -6,18 +6,21 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import {
   CalendarSyncExpired,
   NoCalendarAccess,
-  type MailProvider,
-} from "../mail/providers/provider.ts";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import { gate } from "./gate.ts";
-import * as store from "../calendar/calendar-store.ts";
-import { forgetCalendarAccount } from "../calendar/calendar-sync.ts";
-import { invitations } from "../calendar/invitations.ts";
-import { calendar } from "../calendar/operations.ts";
-import { calendarSession, openCalendarSync, Superseded } from "../calendar/session.ts";
-import { syncCalendar } from "../calendar/windows.ts";
+  type CalendarProvider as Provider,
+} from "@otter/extension-calendar/core/providers/provider";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { gate } from "@otter/runtime/testing";
+import * as store from "@otter/extension-calendar/core/calendar-store";
+import { forgetCalendarAccount } from "@otter/extension-calendar/core/calendar-sync";
+import { invitations } from "@otter/extension-calendar/core/invitations";
+import { calendar } from "@otter/extension-calendar/core/operations";
+import {
+  calendarSession,
+  openCalendarSync,
+  Superseded,
+} from "@otter/extension-calendar/core/session";
+import { syncCalendar } from "@otter/extension-calendar/core/windows";
 
-type Provider = NonNullable<MailProvider["calendar"]>;
 const provider = vi.hoisted(() => ({
   syncEvents: vi.fn<Provider["syncEvents"]>(),
   createEvent: vi.fn<Provider["createEvent"]>(),
@@ -26,10 +29,9 @@ const provider = vi.hoisted(() => ({
   stopWatchingEvents: vi.fn<Provider["stopWatchingEvents"]>(),
 }));
 
-vi.mock("../mail/providers/index.ts", () => ({
-  capabilitiesOf: () => ({ calendar: true }),
-  findProvider: () => ({ kind: "gmail", calendar: provider }),
-  providerFor: () => ({ kind: "gmail", calendar: provider }),
+vi.mock("@otter/extension-calendar/core/providers/index", () => ({
+  calendarProvider: () => provider,
+  providerForAccount: () => provider,
 }));
 
 const accountId = "work@example.test";

@@ -3,8 +3,8 @@ import {
   getAccountColor,
   getAccountDisplayName,
   getAccountPicture,
-} from "@otter/client/mail/account-style";
-import type { MailAccount } from "@otter/client/mail/types";
+} from "@otter/client/account-style";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { Avatar, AvatarFallback, AvatarImage } from "@otter/ui/components/avatar";
 import { IconButton } from "@otter/ui/components/button";
 import { keyboardOnlyFocus } from "@otter/ui/components/dropdown-menu";

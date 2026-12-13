@@ -1,11 +1,11 @@
 import { ArrowLeftIcon, ArrowRightIcon, CheckIcon, LoaderIcon } from "lucide-react";
 
-import { useGlobalSyncStatus } from "@otter/client/mail/hooks";
-import type { MailAccount } from "@otter/client/mail/types";
+import { useGlobalSyncStatus } from "@otter/extension-mail/client/hooks";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { Button } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
 
-import { WindowTitle } from "../mail/top-bar";
+import { WindowTitle } from "../shell/top-bar";
 import { AgentStep } from "./agent-step";
 import { DoneStep } from "./done-step";
 import { HabitsStep } from "./habits-step";

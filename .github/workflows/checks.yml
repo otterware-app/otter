@@ -20,7 +20,7 @@ on:
         type: boolean
         default: true
       core:
-        description: Run @otter/core tests (with Docker mail servers).
+        description: Run backend and Mail tests (with Docker mail servers).
         type: boolean
         default: true
       relay:
@@ -60,7 +60,7 @@ jobs:
         run: |
           vp run fmt:check
           vp run lint
-          node --test scripts/architecture.test.ts scripts/extensions.test.ts scripts/release.test.ts scripts/release-plan.test.ts scripts/ios-runtime.test.ts .github/scripts/release-source.test.cjs
+          node --test scripts/architecture.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts scripts/gateway-companions.test.ts scripts/release.test.ts scripts/release-plan.test.ts scripts/ios-runtime.test.ts .github/scripts/release-source.test.cjs
           node scripts/resolve-release-version.ts --bump patch
           node scripts/build-desktop-artifact.ts --help > /dev/null
           node scripts/dev-runner.ts dev --dry-run
@@ -112,7 +112,7 @@ jobs:
         if: env.PULL_DOCKER == 'true'
         run: |
           docker info > /dev/null
-          grep -oE '"(greenmail|dovecot)/[^"]+"' packages/core/src/mail/protocols/test/servers.ts \
+          grep -oE '"(greenmail|dovecot)/[^"]+"' extensions/mail/core/protocols/test/servers.ts \
             | tr -d '"' | xargs -P 2 -n 1 docker pull --quiet > /dev/null 2>&1 &
 
       - name: Setup
@@ -175,7 +175,7 @@ jobs:
     env:
       CACHE_NAME: test-core
       PULL_DOCKER: "true"
-      TASK_CMD: vp run --cache --filter @otter/core test --no-cache
+      TASK_CMD: vp run --cache --filter @otter/core --filter @otter/extension-mail test --no-cache
     steps: *cached_task_steps
 
   test:
@@ -188,6 +188,6 @@ jobs:
       TASK_CMD: >-
         vp run --cache --parallel --concurrency-limit 4
         --filter './apps/*' --filter './packages/*' --filter './extensions/*'
-        --filter '!@otter/otter-server' --filter '!@otter/otter-accounts-server' --filter '!@otter/core'
+        --filter '!@otter/otter-server' --filter '!@otter/otter-accounts-server' --filter '!@otter/core' --filter '!@otter/extension-mail'
         test --no-cache
     steps: *cached_task_steps

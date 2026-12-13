@@ -1,0 +1,122 @@
+import { backendCache, captureBackend } from "../cache.ts";
+import type { AccessNeed, ConnectionResource, ResourceKind } from "@otter/contracts";
+import { broadcast } from "../events.ts";
+import { logger } from "../logger.ts";
+import { resourceEnabled, resourceFor } from "./resources.ts";
+import { isSignedIn } from "./sign-in-state.ts";
+import type { MailAccount } from "@otter/contracts/mail-model";
+import { grantsService } from "./account-store.ts";
+
+type Operation = AccessNeed["operation"];
+
+const COPY: Record<Operation, Omit<AccessNeed, "operation">> = {
+  listCalendars: {
+    consequence: "Only your main calendar is showing",
+    allow: "Allow calendar access",
+  },
+  saveSignature: {
+    consequence: "Your signature is saved in Otter, not in Gmail",
+    allow: "Allow saving to Gmail",
+  },
+};
+
+const need = (operation: Operation): AccessNeed => ({ operation, ...COPY[operation] });
+
+const refused = backendCache(() => new Map<string, Set<Operation>>());
+/**
+ * By mailbox: how many times it signed in again this session. An answer to a request made
+ * before the latest sign-in is about the old one, and is dropped.
+ */
+const generations = backendCache(() => new Map<string, number>());
+const known = backendCache(() => new Map<string, number>());
+const probes = backendCache(
+  () => new Map<string, { generation: number; promise: Promise<void>; failedAt?: number }>(),
+);
+const RETRY_MS = 5 * 60_000;
+
+/** Pass it to noteRefused / noteAllowed for an answer to a request made now. */
+export function generationOf(accountId: string): number {
+  return generations().get(accountId) ?? 0;
+}
+
+function current(accountId: string, generation: number): boolean {
+  return generation === generationOf(accountId);
+}
+
+export function noteRefused(accountId: string, operation: Operation, generation: number): void {
+  if (!current(accountId, generation)) return;
+  probes().delete(accountId);
+  known().set(accountId, generation);
+  const ops = refused().get(accountId) ?? new Set<Operation>();
+  if (ops.has(operation)) return;
+  refused().set(accountId, ops.add(operation));
+  broadcast("connections:changed");
+}
+
+export function noteAllowed(accountId: string, operation: Operation, generation: number): void {
+  if (!current(accountId, generation)) return;
+  probes().delete(accountId);
+  known().set(accountId, generation);
+  if (refused().get(accountId)?.delete(operation)) broadcast("connections:changed");
+}
+
+export function forgetRefusals(accountId: string): void {
+  generations().set(accountId, generationOf(accountId) + 1);
+  probes().delete(accountId);
+  if (refused().delete(accountId)) broadcast("connections:changed");
+}
+
+/**
+ * Asks the calendar whether it may list every calendar: once per sign-in, shared by whoever
+ * asks while it runs; one that failed for another reason is retried after a while.
+ */
+function probeCalendar(account: MailAccount): Promise<void> {
+  const live = captureBackend();
+  const probeList = resourceFor("calendar")?.probe;
+  const generation = generationOf(account.id);
+  if (!probeList || known().get(account.id) === generation) return Promise.resolve();
+  const running = probes().get(account.id);
+  if (
+    running?.generation === generation &&
+    (running.failedAt === undefined || Date.now() - running.failedAt < RETRY_MS)
+  ) {
+    return running.promise;
+  }
+  const probe: { generation: number; promise: Promise<void>; failedAt?: number } = {
+    generation,
+    promise: probeList(account).then(
+      (allowed) => {
+        if (!live() || probes().get(account.id) !== probe) return;
+        (allowed ? noteAllowed : noteRefused)(account.id, "listCalendars", generation);
+      },
+      (error: unknown) => {
+        if (!live() || probes().get(account.id) !== probe) return;
+        probe.failedAt = Date.now();
+        logger.info("connections", `Couldn't check ${account.email}'s calendar: ${String(error)}`);
+      },
+    ),
+  };
+  probes().set(account.id, probe);
+  return probe.promise;
+}
+
+export function accountResources(account: MailAccount): ConnectionResource[] {
+  const offered: ResourceKind[] = account.provider === "imap" ? ["mail"] : ["mail", "calendar"];
+  return offered.map((kind) => {
+    const needs: AccessNeed[] = [];
+    if (kind === "mail" && account.signatureInGmail === false) needs.push(need("saveSignature"));
+    if (kind === "calendar" && refused().get(account.id)?.has("listCalendars"))
+      needs.push(need("listCalendars"));
+    return {
+      kind,
+      granted: grantsService(account, kind),
+      enabled: resourceEnabled(account, kind),
+      needs,
+    };
+  });
+}
+
+export async function checkCalendarAccess(account: MailAccount) {
+  if (account.provider !== "imap" && isSignedIn(account) && resourceEnabled(account, "calendar"))
+    await probeCalendar(account);
+}

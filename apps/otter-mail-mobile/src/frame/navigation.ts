@@ -1,4 +1,4 @@
-import type { MessageSummary } from "@otter/client/mail/types";
+import type { MessageSummary } from "@otter/extension-mail/client/types";
 import { useNavigationContainerRef, useRouter, type Href } from "expo-router";
 import { useEffect, useSyncExternalStore } from "react";
 

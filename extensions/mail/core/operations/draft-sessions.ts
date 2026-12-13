@@ -1,0 +1,151 @@
+import * as Effect from "effect/Effect";
+import { evaluate } from "@otter/runtime/effects";
+import {
+  mailboxSession,
+  mailboxState,
+  type MailboxSession,
+} from "@otter/runtime/connections/session";
+import { serialByKeys } from "@otter/runtime/serial";
+import { logger } from "@otter/runtime/logger";
+import { sha256Hex } from "@otter/shared/bytes";
+import { attachmentFingerprint } from "../outgoing.ts";
+import { getAccount } from "@otter/runtime/connections/account-store";
+import * as mailStore from "../storage/mail-store.ts";
+import type { ComposeAttachment, MessageSummary } from "@otter/contracts/mail-model";
+
+const drafts = mailboxState(() => ({
+  sessions: new Map<string, { id: string; revision?: string }>(),
+  saved: new Map<string, { fingerprint: string; messageId?: string; revision?: string }>(),
+  serial: serialByKeys<string>(),
+}));
+
+export type DraftSession = ReturnType<typeof draftSession>;
+
+export function draftSession(accountId: string, key?: string, requested?: string) {
+  const owner = mailboxSession(accountId);
+  const state = drafts(owner);
+  const composer = () => (key ? state.sessions.get(key) : undefined);
+  const current = () => requested ?? composer()?.id;
+  return {
+    owner,
+    key,
+    get draftId() {
+      return current();
+    },
+    get savedRevision() {
+      const id = current();
+      if (!id) return;
+      const saved = composer();
+      return saved?.id === id ? saved.revision : state.saved.get(id)?.revision;
+    },
+    saved(id: string) {
+      return state.saved.get(id);
+    },
+    remember(id: string, fingerprint: string, messageId?: string, revision?: string) {
+      if (key) state.sessions.set(key, { id, revision });
+      state.saved.set(id, { fingerprint, messageId, revision });
+    },
+    forget(id: string) {
+      const saved = composer();
+      if (key && saved?.id === id) {
+        state.sessions.delete(key);
+        if (saved.revision && saved.revision !== state.saved.get(id)?.revision) return;
+      }
+      state.saved.delete(id);
+    },
+    // An autosave can be pending in this composer or a different window on the same draft.
+    run<A, E, R>(work: Effect.Effect<A, E, R>) {
+      return Effect.suspend(() => {
+        const id = current();
+        const keys = key ? ["composer:" + key] : [];
+        if (id) keys.push("draft:" + id);
+        return state.serial(keys, Effect.andThen(evaluate(owner.assertActive), work));
+      });
+    },
+  };
+}
+
+export type DraftContent = {
+  from?: string;
+  to: string;
+  cc?: string;
+  bcc?: string;
+  subject: string;
+  body: string;
+  bodyHtml?: string;
+  attachments?: ComposeAttachment[];
+};
+
+export async function draftFingerprint(content: DraftContent): Promise<string> {
+  const attachments = content.attachments?.length
+    ? await attachmentFingerprint(content.attachments)
+    : "";
+  return sha256Hex(
+    JSON.stringify([
+      content.from ?? "",
+      content.to,
+      content.cc ?? "",
+      content.bcc ?? "",
+      content.subject,
+      content.body,
+      content.bodyHtml ?? "",
+      attachments,
+    ]),
+  );
+}
+
+/**
+ * Mirrors a saved draft into the cache from what was just saved — no Gmail
+ * read-back, so a save costs one round trip — and records its draft id so
+ * reopening it needs no Gmail lookup. With attachments only the summary is
+ * mirrored (the cache's attachment list comes from Gmail's ids).
+ */
+export async function mirrorDraft(
+  owner: MailboxSession,
+  res: { draftId: string; messageId?: string; threadId?: string; revision?: string },
+  content: DraftContent,
+): Promise<void> {
+  if (!res.messageId || !owner.current()) return;
+  const { accountId } = owner;
+  try {
+    const account = await getAccount(accountId);
+    if (!owner.current()) return;
+    const summary: MessageSummary = {
+      id: res.messageId,
+      threadId: res.threadId ?? res.messageId,
+      fromName: account?.displayName || account?.name || "",
+      fromEmail: content.from || account?.email || accountId,
+      to: content.to,
+      subject: content.subject,
+      snippet: content.body.replace(/\s+/g, " ").trim().slice(0, 200),
+      date: Date.now(),
+      unread: false,
+      starred: false,
+      labelIds: ["DRAFT"],
+      hasAttachments: (content.attachments?.length ?? 0) > 0,
+    };
+    if (summary.hasAttachments) {
+      mailStore.invalidateMessageDetail(accountId, res.messageId);
+      mailStore.upsertMessages(accountId, [summary], { counted: true });
+    } else {
+      mailStore.upsertMessageDetail(
+        accountId,
+        {
+          ...summary,
+          draftRevision: res.revision,
+          cc: content.cc,
+          bcc: content.bcc,
+          bodyHtml: content.bodyHtml ?? null,
+          bodyText: content.body,
+          attachments: [],
+        },
+        { counted: true },
+      );
+    }
+    mailStore.setDraftId(accountId, res.messageId, res.draftId);
+    if (res.threadId) mailStore.deleteOtherDraftsInThread(accountId, res.threadId, res.messageId);
+  } catch (err) {
+    if (owner.current())
+      logger.failure("mail", "Could not update the local copy of a saved draft", err);
+  }
+}

@@ -8,6 +8,9 @@
   "contracts": {
     "gatewayMethodDispatch": ["authenticated-request"],
     "tools": [
+      "ext_list_tools",
+      "ext_run_tool",
+      "list_connections",
       "list_accounts",
       "list_labels",
       "list_threads",

@@ -1,10 +1,10 @@
+import { sha256Hex } from "@otter/shared/bytes";
 import {
   interactionsFor,
   platform,
-  sha256Hex,
   type LanguageDetection,
   type TranslationResult,
-} from "@otter/core/extension-kit";
+} from "@otter/runtime/platform";
 
 const MAX_DETECTIONS = 500;
 const detections = new Map<string, LanguageDetection>();

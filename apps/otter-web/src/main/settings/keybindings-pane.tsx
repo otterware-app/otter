@@ -18,7 +18,7 @@ import {
   useKeybindingsState,
 } from "../keybindings/store";
 import { useCommandHandlers } from "../keybindings/dispatch";
-import { useAccounts, useAllAccountLabels } from "@otter/client/mail/hooks";
+import { useAccounts, useAllAccountLabels } from "@otter/extension-mail/client/hooks";
 import { keybindingSearchAnchorId, searchableSetting } from "./settings-catalog";
 import { Button, IconButton } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";

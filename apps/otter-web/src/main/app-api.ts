@@ -12,6 +12,8 @@ export {
 
 /** The app's own calls: its windows, Settings, the default mail app, saving a report. */
 export const appApi = {
+  openExternal: (url: string) => window.desktopBridge.openExternal(url),
+  region: () => window.desktopBridge.region(),
   saveSupportReport: (contents: string, filename?: "Otter diagnostics.json") =>
     ipc("support:saveReport", { contents, filename }),
 

@@ -1,10 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import type { Platform, SqlDatabase } from "../runtime/platform.ts";
+import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 
 let database: DatabaseSync;
-let store: typeof import("../mail/storage/mail-store.ts");
+let store: typeof import("@otter/extension-mail/core/storage/mail-store");
 
 const row = (id: string, threadId: string, date: number, labels: string[]): MessageSummary => ({
   id,
@@ -25,14 +25,14 @@ async function open(prepare?: (db: DatabaseSync) => void) {
   vi.resetModules();
   database = new DatabaseSync(":memory:");
   prepare?.(database);
-  const { setPlatform } = await import("../runtime/platform.ts");
+  const { setPlatform } = await import("@otter/runtime/platform");
   setPlatform({
     database: () => database as unknown as SqlDatabase,
     broadcast: () => {},
     onResume: () => () => {},
     log: () => {},
   } as unknown as Platform);
-  store = await import("../mail/storage/mail-store.ts");
+  store = await import("@otter/extension-mail/core/storage/mail-store");
 }
 
 beforeEach(async () => {

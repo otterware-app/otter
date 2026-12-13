@@ -1,32 +1,33 @@
 import type { MailAccount } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   addAccount,
   getAccount,
   removeAccount,
   updateAccount,
-} from "../mail/accounts/account-store.ts";
-import { refreshProfiles } from "../mail/accounts/google-profile.ts";
+} from "@otter/runtime/connections/account-store";
+import { refreshProfiles } from "@otter/runtime/connections/google-profile";
 import {
   getImapPassword,
   loadImapPasswords,
   setImapPassword,
-} from "../mail/accounts/imap-passwords.ts";
-import { refreshSignatures, saveSignature } from "../mail/accounts/signatures.ts";
-import { accounts, removeLocalAccount } from "../mail/operations/accounts.ts";
-import { addImapAccount, signInImap } from "../mail/operations/imap-accounts.ts";
-import { outlookAccountsOperations } from "../mail/operations/outlook-accounts.ts";
-import { closeMailbox } from "../mail/session.ts";
-import { bindAccountEvents } from "../runtime/account-copy.ts";
+} from "@otter/runtime/connections/imap-passwords";
+import { refreshSignatures, saveSignature } from "@otter/extension-mail/core/accounts/signatures";
+import { removeLocalAccount } from "@otter/runtime/connections/accounts";
+import { accounts } from "@otter/extension-mail/core/operations/accounts";
+import { addImapAccount, signInImap } from "@otter/extension-mail/core/operations/imap-accounts";
+
+import { closeMailbox } from "@otter/runtime/connections/session";
+import { bindAccountEvents } from "@otter/runtime/account-copy";
 import {
   setPlatform,
   type GoogleAuth,
   type MicrosoftAuth,
   type Platform,
-} from "../runtime/platform.ts";
-import { drainWrites, writesUnderway } from "../runtime/writes.ts";
-import { gate } from "./gate.ts";
+} from "@otter/runtime/platform";
+import { drainWrites, writesUnderway } from "@otter/runtime/writes";
+import { gate } from "@otter/runtime/testing";
 
 const actions = vi.hoisted(() => ({
   readProfile: vi.fn(),
@@ -42,9 +43,8 @@ const actions = vi.hoisted(() => ({
   connectImap: vi.fn(),
   connectSmtp: vi.fn(),
 }));
-vi.mock("../mail/providers/index.ts", () => ({
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
   findProvider: () => ({
-    readProfile: actions.readProfile,
     signatures: { get: actions.getSignature, set: actions.saveSignature },
     sendAs: actions.sendAs,
     removeAccount: actions.removeProvider,
@@ -52,32 +52,38 @@ vi.mock("../mail/providers/index.ts", () => ({
   isSignedIn: () => true,
   capabilitiesOf: () => null,
 }));
-vi.mock("../identity/linked-accounts.ts", () => ({
+vi.mock("@otter/runtime/connections/linked-accounts", () => ({
   accountAdded: actions.added,
   accountRemoved: actions.removed,
   accountEdited: actions.edited,
   recordOf: () => null,
 }));
-vi.mock("../mail/protocols/index.ts", async (original) => ({
-  ...(await original<typeof import("../mail/protocols/index.ts")>()),
+vi.mock("@otter/extension-mail/core/protocols/index", async (original) => ({
+  ...(await original<typeof import("@otter/extension-mail/core/protocols/index")>()),
   connectImap: actions.connectImap,
   connectSmtp: actions.connectSmtp,
 }));
-vi.mock("../mail/sync/mail-sync.ts", () => ({
+vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
   forgetAccount: (id: string) => closeMailbox(id),
   syncAccount: actions.sync,
 }));
-vi.mock("../mail/storage/mail-store.ts", () => ({ removeAccountData: actions.removeData }));
-vi.mock("../mail/sync/mail-schedule.ts", () => ({
+vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
+  removeAccountData: actions.removeData,
+}));
+vi.mock("@otter/extension-mail/core/sync/mail-schedule", () => ({
   removeAccountSchedules: vi.fn(),
   markMailboxSchedulesForReview: vi.fn(),
 }));
-vi.mock("../mail/providers/imap/index.ts", () => ({ resetImapConnection: vi.fn() }));
-vi.mock("../mail/sync/live-paging.ts", () => ({ forgetLiveCursors: vi.fn() }));
-vi.mock("../mail/storage/attachment-cache.ts", () => ({ pruneAttachmentCache: vi.fn() }));
-vi.mock("../mail/sync/notifier.ts", () => ({ updateDockBadge: vi.fn() }));
-vi.mock("../calendar/calendar-sync.ts", () => ({ forgetCalendarAccount: vi.fn() }));
-vi.mock("../identity/connections.ts", () => ({ forgetRefusals: vi.fn() }));
+vi.mock("@otter/extension-mail/core/providers/imap/index", () => ({
+  resetImapConnection: vi.fn(),
+}));
+vi.mock("@otter/extension-mail/core/sync/live-paging", () => ({ forgetLiveCursors: vi.fn() }));
+vi.mock("@otter/extension-mail/core/storage/attachment-cache", () => ({
+  pruneAttachmentCache: vi.fn(),
+}));
+vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: vi.fn() }));
+vi.mock("@otter/extension-calendar/core/calendar-sync", () => ({ forgetCalendarAccount: vi.fn() }));
+vi.mock("@otter/runtime/connections/access", () => ({ forgetRefusals: vi.fn() }));
 
 const id = "mail@example.test";
 const key = "imap-password:" + id;
@@ -125,7 +131,12 @@ function host() {
     secrets,
     broadcast,
     log: vi.fn(),
-    google: { addAccount: google },
+    google: {
+      addAccount: google,
+      isSignedIn: () => true,
+      removeTokens: actions.removeProvider,
+      getAccessToken: async () => "mock",
+    },
     microsoft: { available: async () => true, addAccount: microsoft },
   } as unknown as Platform);
   return { files, write, vault, secrets, broadcast, google, microsoft };
@@ -142,6 +153,8 @@ function delayed<T>(result: T) {
   return { started: started.promise, release: release.resolve, run };
 }
 
+afterEach(() => vi.unstubAllGlobals());
+
 beforeEach(() => {
   vi.resetAllMocks();
   actions.added.mockReturnValue(Effect.void);
@@ -150,6 +163,7 @@ beforeEach(() => {
   actions.connectImap.mockResolvedValue({ logout: async () => {} });
   actions.connectSmtp.mockResolvedValue({ quit: async () => {} });
   actions.readProfile.mockResolvedValue({});
+  vi.stubGlobal("fetch", async () => Response.json(await actions.readProfile()));
   actions.getSignature.mockResolvedValue("before");
   actions.sendAs.mockResolvedValue([]);
 });
@@ -167,7 +181,7 @@ describe("Mailbox authorization", () => {
       const signIn =
         provider === "gmail"
           ? Effect.runPromise(accounts.addAccount({ email: id }))
-          : Effect.runPromise(outlookAccountsOperations.addOutlookAccount({ email: id }));
+          : Effect.runPromise(accounts.addOutlookAccount({ email: id }));
       await pending.started;
       bindAccountEvents("B");
       pending.release();

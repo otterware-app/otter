@@ -1,0 +1,106 @@
+{
+  "name": "@otter/extension-calendar",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Your Google and Outlook calendars.",
+  "type": "module",
+  "exports": {
+    "./manifest": "./manifest.ts",
+    "./ui": "./ui/index.tsx",
+    "./core": "./core/index.ts",
+    "./core/*": "./core/*.ts",
+    "./shared/*": "./shared/*.ts",
+    "./ui/calendars": "./ui/calendars.ts",
+    "./ui/api": "./ui/api.ts",
+    "./ui/preferences": "./ui/preferences.ts",
+    "./ui/agenda": "./ui/agenda.tsx",
+    "./ui/calendar-store": "./ui/calendar-store.ts",
+    "./ui/dates": "./ui/dates.ts",
+    "./ui/calendar-view": "./ui/calendar-view.tsx",
+    "./ui/calendar-sidebar": "./ui/calendar-sidebar.tsx",
+    "./ui/meeting": "./ui/meeting.tsx"
+  },
+  "scripts": {
+    "test": "vp test run --passWithNoTests",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.mobile.json"
+  },
+  "dependencies": {
+    "@otter/client": "workspace:*",
+    "@otter/contracts": "workspace:*",
+    "@otter/runtime": "workspace:*",
+    "@otter/shared": "workspace:*",
+    "@otter/ui": "workspace:*",
+    "@tanstack/react-query": "catalog:",
+    "effect": "catalog:",
+    "lucide-react": "^0.542.0",
+    "react": "catalog:",
+    "zustand": "catalog:"
+  },
+  "devDependencies": {
+    "@types/react": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "otter": {
+    "apiVersion": 1,
+    "id": "calendar",
+    "name": "Calendar",
+    "order": 20,
+    "description": "Your Google and Outlook calendars.",
+    "dataUse": "Reads and updates connected calendars and handles invitations you open in Mail.",
+    "contributes": {
+      "modules": [
+        {
+          "id": "calendar",
+          "title": "Calendar",
+          "home": "week",
+          "order": 20
+        }
+      ],
+      "messageCards": [
+        {
+          "id": "calendar-invites",
+          "title": "Calendar invites"
+        }
+      ],
+      "settings": [
+        {
+          "id": "calendar",
+          "title": "Calendar"
+        }
+      ],
+      "messageBodies": [
+        {
+          "id": "calendar-invites",
+          "title": "Calendar invites"
+        }
+      ],
+      "tools": [
+        {
+          "id": "list_events",
+          "title": "List events"
+        },
+        {
+          "id": "get_event",
+          "title": "Read an event"
+        },
+        {
+          "id": "create_event",
+          "title": "Add an event"
+        },
+        {
+          "id": "update_event",
+          "title": "Change an event"
+        },
+        {
+          "id": "delete_event",
+          "title": "Delete an event"
+        },
+        {
+          "id": "respond_to_event",
+          "title": "Answer an invitation"
+        }
+      ]
+    }
+  }
+}

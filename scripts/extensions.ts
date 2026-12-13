@@ -27,22 +27,64 @@ const destinations = [
 
 export function validate(packages: Package[]) {
   const names = new Set<string>();
-  const workspaces = new Set<string>();
+  const modules = new Set<string>();
+  const slots = new Set<string>();
   for (const { name, manifest, exports } of packages) {
     if (names.has(manifest.id)) throw new Error("Duplicate extension " + manifest.id);
     names.add(manifest.id);
-    if (!manifest.kind || name !== "@otter/extension-" + manifest.id)
-      throw new Error(name + " needs a matching id and a kind.");
+    if (name !== "@otter/extension-" + manifest.id) throw new Error(name + " needs a matching id.");
     if (!exports["./manifest"]) throw new Error(name + " needs a manifest export.");
-    if (manifest.kind === "agent" && !exports["./core"]) {
-      if (!exports["./desktop"]) throw new Error(name + " needs an agent implementation.");
+    const contributions = manifest.contributes;
+    const backend =
+      contributions.agentTypes || contributions.connectionProviders || contributions.tools;
+    if (backend?.length && !exports["./core"]) {
+      if (!exports["./desktop"])
+        throw new Error(
+          name +
+            (contributions.agentTypes?.length
+              ? " needs an agent implementation."
+              : " needs a backend implementation."),
+        );
       if (runsOn(manifest, "web") || runsOn(manifest, "ios"))
         throw new Error(name + " needs a ./core implementation for web or iOS.");
     }
-    for (const { id } of manifest.contributes?.workspaces ?? []) {
-      if (!exports["./ui"]) throw new Error(name + " needs a workspace UI.");
-      if (workspaces.has(id)) throw new Error("Duplicate workspace " + id);
-      workspaces.add(id);
+    const views = [
+      "commands",
+      "messageCards",
+      "messageActions",
+      "messageBodies",
+      "search",
+      "settings",
+    ] as const;
+    if (
+      views.some((key) => contributions[key]?.length) &&
+      !exports["./ui"] &&
+      (runsOn(manifest, "mac") || runsOn(manifest, "linux") || runsOn(manifest, "web"))
+    )
+      throw new Error(name + " needs a ./ui implementation.");
+    for (const { id } of manifest.contributes.modules ?? []) {
+      if (!exports["./ui"]) throw new Error(name + " needs a module UI.");
+      if (modules.has(id)) throw new Error("Duplicate module " + id);
+      modules.add(id);
+    }
+    for (const slot of [
+      "agentTypes",
+      "connectionProviders",
+      "commands",
+      "tools",
+      "messageActions",
+      "messageCards",
+      "messageBodies",
+      "search",
+    ] as const) {
+      for (const { id } of manifest.contributes[slot] ?? []) {
+        if (slot === "tools" && id.startsWith("ext_")) throw new Error("Reserved tool name " + id);
+        if (slot === "connectionProviders" && ["google", "microsoft", "imap"].includes(id))
+          throw new Error("Reserved connection provider " + id);
+        const key = slot + ":" + id;
+        if (slots.has(key)) throw new Error("Duplicate contribution " + key);
+        slots.add(key);
+      }
     }
   }
 }

@@ -6,7 +6,7 @@ const fixture = vi.hoisted(() => ({
   error: vi.fn(),
 }));
 
-vi.mock("@otter/browser/main", () => ({ runAgentBrowser: vi.fn() }));
+vi.mock("@otter/extension-browser/main", () => ({ runAgentBrowser: vi.fn() }));
 
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");

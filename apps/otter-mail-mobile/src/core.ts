@@ -1,25 +1,32 @@
-import { mobileExtensions } from "./extensions";
-import { mailApi } from "@otter/client/mail/api";
-import { parseCustomMailboxes } from "@otter/client/mail/custom-mailboxes";
 import { otterApi } from "@otter/client/otter-account";
 import { getSyncedPreference } from "@otter/client/preferences";
+import { settingsApi } from "@otter/client/settings";
 import { bucket, startHeartbeat, startUsage, type UsageEvents } from "@otter/client/usage";
-import { demo } from "@otter/mobile/demo";
-import { native } from "@otter/mobile/native";
+import { runsOn } from "@otter/contracts/extensions";
+import { startCore } from "@otter/core";
+import { mailApi } from "@otter/extension-mail/client/api";
+import { parseCustomMailboxes } from "@otter/extension-mail/client/custom-mailboxes";
+import { startPhoneReports, followPhoneReports } from "@otter/mobile/error-reports";
 import { watchLongTasks } from "@otter/mobile/long-tasks";
-import { startMobileCore } from "@otter/mobile/start";
+import { native } from "@otter/mobile/native";
+import { createMobileHost } from "@otter/mobile/start";
 import { installAppUpdateChecks } from "@otter/mobile/updates";
 import { phoneUsage } from "@otter/mobile/usage";
 
+import { demo } from "./account/demo.ts";
 import { importSwiftMailState } from "./account/migration.ts";
-import { startPhoneReports, followPhoneReports } from "@otter/mobile/error-reports";
+import { mobileExtensions } from "./extensions";
 
 export const fake = process.env.EXPO_PUBLIC_OTTER_DATA === "fake" || demo;
 const benchmarkMode = fake ? process.env.EXPO_PUBLIC_OTTER_MAIL_BENCHMARK : undefined;
 export const benchmark = benchmarkMode === "1" || benchmarkMode === "auto";
-/** `pnpm bench:mobile:mail`: the list scrolls itself, the replay follows first sync, and the results go to a file. */
-export const autoBenchmark = benchmarkMode === "auto";
-export let benchmarkAccountId: string | undefined;
+export let benchmarkMailbox:
+  | {
+      accountId: string;
+      auto: boolean;
+      stageChanges(count: number): Promise<void>;
+    }
+  | undefined;
 
 const reports = startPhoneReports("mail", { fake, demo });
 export const errorReportsAvailable = Boolean(reports);
@@ -32,26 +39,49 @@ export const usageAvailable = usage !== undefined;
 if (benchmark) watchLongTasks(native.currentThreadCpuMs);
 const legacy = fake ? undefined : native.existingMailSettings();
 
-export const coreStarted = startMobileCore({
-  secretsService: "dev.otterware.mail",
-  modules: ["mail"],
-  extensions: mobileExtensions,
-  fake,
-  prepare: legacy ? (platform) => importSwiftMailState(platform, legacy) : undefined,
-  initialStorage: legacy?.ui,
-  relayUrl: __DEV__ ? process.env.EXPO_PUBLIC_OTTER_RELAY_URL : undefined,
-  fakeGmailMessages: benchmark ? 50_000 : undefined,
-  errorReports: errorReportsAvailable,
-  usage,
-}).then(async () => {
+async function startMail() {
+  const host = createMobileHost({
+    home: benchmark ? "fake-mail-benchmark" : fake ? "fake" : "otter",
+    secretsService: "dev.otterware.mail",
+    mail: true,
+    initialStorage: legacy?.ui,
+    relayUrl: __DEV__ ? process.env.EXPO_PUBLIC_OTTER_RELAY_URL : undefined,
+    errorReports: errorReportsAvailable,
+    usage,
+  });
+  const fixtures = fake ? await import("@otter/core/fake") : undefined;
+  const platform = fixtures
+    ? await fixtures.withFakeServices(host.platform, {
+        gmailMessages: benchmark ? 50_000 : undefined,
+      })
+    : host.platform;
+  const extensions = mobileExtensions.filter((extension) => runsOn(extension.manifest, "ios"));
+  if (legacy) await importSwiftMailState(platform.files, legacy);
+  const core = await startCore(
+    platform,
+    fixtures ? fixtures.withFakeAgents(extensions) : extensions,
+    {
+      modules: ["mail"],
+    },
+  );
+  host.connect(core.call);
   if (reports) followPhoneReports(reports);
   startUsage();
   startHeartbeat(usageSnapshot);
-  if (!benchmark) return;
+  if (!benchmark || !fixtures) return;
   // A fresh install would ask for notifications at the replay's first new mail, mid-measurement.
-  await mailApi.setSyncSettings({ notificationsMode: "off" });
-  benchmarkAccountId = (await import("@otter/core/fake")).largeGmailAccountId;
-});
+  await settingsApi.set({ notificationsMode: "off" });
+  const { largeGmailAccountId, stageLargeGmailChanges } = fixtures;
+  benchmarkMailbox = {
+    accountId: largeGmailAccountId,
+    auto: benchmarkMode === "auto",
+    async stageChanges(count) {
+      await stageLargeGmailChanges(largeGmailAccountId, count);
+    },
+  };
+}
+
+export const coreStarted = startMail();
 
 function customMailboxes(): number {
   try {

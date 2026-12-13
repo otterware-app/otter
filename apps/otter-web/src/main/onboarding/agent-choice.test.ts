@@ -1,10 +1,10 @@
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
-import type { ProvidersState, ProviderSnapshot } from "@otter/client/agents/api";
+import type { ProvidersState, ProviderSnapshot } from "@otter/extension-agents/client/api";
 import { agentChoices, type AgentChoice } from "./agent-choice";
 
 const mocks = vi.hoisted(() => ({ updateSettings: vi.fn(), add: vi.fn(), error: vi.fn() }));
-vi.mock("@otter/client/agents/api", () => ({ agentApi: mocks }));
+vi.mock("@otter/extension-agents/client/api", () => ({ agentApi: mocks }));
 vi.mock("@otter/ui/components/toast", () => ({ toast: { error: mocks.error } }));
 
 function provider(id: string, patch: Partial<ProviderSnapshot> = {}): ProviderSnapshot {

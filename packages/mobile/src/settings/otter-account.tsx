@@ -1,4 +1,4 @@
-import { agoText } from "@otter/client/agents/scheduled-text";
+import { agoText } from "@otter/client/relative-time";
 import { otterApi, useOtterAccount } from "@otter/client/otter-account";
 import type { OtterDevice } from "@otter/contracts";
 import { Avatar } from "@otter/ui-native/components/avatar";

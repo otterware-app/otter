@@ -1,4 +1,4 @@
-import { agentClientFor } from "@otter/client/agents/agent-client";
+import { agentClientFor } from "@otter/extension-agents/client/agent-client";
 import type { OpenClawChange } from "../shared/setup";
 import type { OpenClawCalls } from "./operations.ts";
 

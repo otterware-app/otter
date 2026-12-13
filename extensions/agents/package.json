@@ -1,0 +1,117 @@
+{
+  "name": "@otter/extension-agents",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chats with your agents, and what they run on a schedule.",
+  "type": "module",
+  "exports": {
+    "./manifest": "./manifest.ts",
+    "./ui/settings/agent-settings-kit": "./ui/settings/agent-settings-kit.tsx",
+    "./ui": "./ui/index.tsx",
+    "./core/*": "./core/*.ts",
+    "./client/*": "./client/*.ts",
+    "./mobile/chat/browser-screen": "./mobile/chat/browser-screen.tsx",
+    "./mobile/chat/details-sheet": "./mobile/chat/details-sheet.tsx",
+    "./mobile/chat/file-screen": "./mobile/chat/file-screen.tsx",
+    "./mobile/chat/chat-screen": "./mobile/chat/chat-screen.tsx",
+    "./mobile/chat/model-sheet": "./mobile/chat/model-sheet.tsx",
+    "./mobile/chat/queue-sheet": "./mobile/chat/queue-sheet.tsx",
+    "./mobile/chats/chats-screen": "./mobile/chats/chats-screen.tsx",
+    "./mobile/chat/new-from-mail": "./mobile/chat/new-from-mail.tsx",
+    "./mobile/chats/sessions-sheet": "./mobile/chats/sessions-sheet.tsx",
+    "./mobile/scheduled/task-editor": "./mobile/scheduled/task-editor.tsx",
+    "./mobile/scheduled/task-screen": "./mobile/scheduled/task-screen.tsx",
+    "./mobile/scheduled/scheduled-screen": "./mobile/scheduled/scheduled-screen.tsx",
+    "./mobile/chats/search-field": "./mobile/chats/search-field.tsx",
+    "./ui/chat-url": "./ui/chat-url.ts",
+    "./ui/web-presence": "./ui/web-presence.ts",
+    "./ui/pickers/runtime-modes": "./ui/pickers/runtime-modes.ts",
+    "./ui/agent-corner": "./ui/agent-corner.tsx",
+    "./ui/chat-window": "./ui/chat-window.tsx",
+    "./ui/scheduled/navigation": "./ui/scheduled/navigation.ts",
+    "./ui/chat-workspace": "./ui/chat-workspace.tsx",
+    "./ui/scheduled/scheduled-tasks": "./ui/scheduled/scheduled-tasks.tsx",
+    "./ui/sidebar/agent-sidebar": "./ui/sidebar/agent-sidebar.tsx",
+    "./ui/agent-providers": "./ui/agent-providers.tsx",
+    "./instructions": "./core/instructions.ts"
+  },
+  "scripts": {
+    "test": "vp test run --passWithNoTests",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.mobile.json"
+  },
+  "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/modifiers": "^9.0.0",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
+    "@otter/client": "workspace:*",
+    "@otter/contracts": "workspace:*",
+    "@otter/extension-browser": "workspace:*",
+    "@otter/extension-mail": "workspace:*",
+    "@otter/runtime": "workspace:*",
+    "@otter/shared": "workspace:*",
+    "@otter/ui": "workspace:*",
+    "@shadcn/react": "^0.2.0",
+    "@tanstack/react-query": "catalog:",
+    "@tanstack/react-router": "^1.131.36",
+    "effect": "catalog:",
+    "lucide-react": "^0.542.0",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "react-markdown": "^9.1.0",
+    "zustand": "catalog:"
+  },
+  "devDependencies": {
+    "@expo/ui": "~58.0.29",
+    "@otter/mobile": "workspace:*",
+    "@otter/ui-native": "workspace:*",
+    "@shopify/flash-list": "2.3.2",
+    "@testing-library/dom": "10.4.1",
+    "@testing-library/react": "16.3.2",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "expo": "catalog:",
+    "expo-camera": "~58.0.14",
+    "expo-clipboard": "~58.0.4",
+    "expo-document-picker": "~58.0.5",
+    "expo-file-system": "~58.0.14",
+    "expo-image": "catalog:",
+    "expo-image-picker": "~58.0.10",
+    "expo-linking": "~58.0.17",
+    "expo-router": "~58.0.32",
+    "expo-web-browser": "~58.1.0",
+    "jsdom": "29.1.1",
+    "react-native": "catalog:",
+    "react-native-keyboard-controller": "1.22.7",
+    "react-native-reanimated": "catalog:",
+    "react-native-safe-area-context": "catalog:",
+    "react-native-svg": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "otter": {
+    "apiVersion": 1,
+    "id": "agents",
+    "name": "Agents",
+    "order": 66,
+    "description": "Chats with your agents, and what they run on a schedule.",
+    "dataUse": "Shares the messages and files you choose with your configured agents.",
+    "contributes": {
+      "modules": [
+        {
+          "id": "agents",
+          "title": "Agents",
+          "home": "new",
+          "order": 50
+        }
+      ],
+      "settings": [
+        {
+          "id": "agents",
+          "title": "Agents"
+        }
+      ]
+    }
+  }
+}

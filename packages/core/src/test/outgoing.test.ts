@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { buildMime, completeAddresses, senderOf } from "../mail/outgoing.ts";
+import { buildMime, completeAddresses, senderOf } from "@otter/extension-mail/core/outgoing";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
 const account: MailAccount = {

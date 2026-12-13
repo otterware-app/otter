@@ -1,4 +1,4 @@
-import { useChatEvents } from "@otter/client/agents/chat-store";
+import { useChatEvents } from "@otter/extension-agents/client/chat-store";
 import { useOtterAccount } from "@otter/client/otter-account";
 import { startSyncedPreferences } from "@otter/client/preferences";
 import { phoneQueryClient } from "@otter/mobile/queries";

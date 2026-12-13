@@ -1,4 +1,4 @@
-import { SEARCH_MAILBOX } from "./mail/gmail-query.ts";
+export const SEARCH_MAILBOX = "__search__";
 
 export const CHATS_SPACE = "__chats__";
 
@@ -11,22 +11,24 @@ export const BROWSER_SPACE = "__browser__";
  * /browser/<home|tab>/<tab>, /<workspace>/<location> (/drive/…). Before Otter, mailboxes had no /mail prefix and Agents was
  * /chats: those addresses (old tabs, links, bookmarks) redirect.
  */
-const SPACE_SEGMENTS: Record<string, string> = {
-  agents: CHATS_SPACE,
-  chats: CHATS_SPACE,
-  calendar: CALENDAR_SPACE,
-  browser: BROWSER_SPACE,
-};
+const SPACE_SEGMENTS = new Map([
+  ["agents", CHATS_SPACE],
+  ["chats", CHATS_SPACE],
+  ["calendar", CALENDAR_SPACE],
+  ["browser", BROWSER_SPACE],
+]);
 export const isSpaceId = (id: string) => /^__[a-z0-9-]+__$/.test(id);
 /** An extension's workspace's space: `/drive` is `__drive__`. */
 export const workspaceSpace = (id: string) => `__${id}__`;
 /** `isWorkspace`: whether a segment names one of the extensions' workspaces. */
 export const toSpace = (segment: string, isWorkspace: (segment: string) => boolean) =>
-  SPACE_SEGMENTS[segment] ?? (isWorkspace(segment) ? workspaceSpace(segment) : segment);
+  SPACE_SEGMENTS.get(segment) ?? (isWorkspace(segment) ? workspaceSpace(segment) : segment);
 export const fromSpace = (id: string) =>
   id === CHATS_SPACE ? "agents" : (/^__([a-z0-9-]+)__$/.exec(id)?.[1] ?? id);
-export const toLabel = (segment: string) => (segment === "search" ? SEARCH_MAILBOX : segment);
-export const fromLabel = (id: string) => /^__([a-z]+)__$/.exec(id)?.[1] ?? id;
+export const toLabel = (segment: string, mailbox: string) =>
+  segment === "search" && !isSpaceId(mailbox) ? SEARCH_MAILBOX : segment;
+export const fromLabel = (id: string, mailbox: string) =>
+  isSpaceId(mailbox) ? id : (/^__([a-z]+)__$/.exec(id)?.[1] ?? id);
 
 export type MessageSearch = { account?: string; message?: string };
 
@@ -46,6 +48,6 @@ export function placeHref(
   search: MessageSearch = {},
 ): string {
   const head = isSpaceId(mailbox) ? [fromSpace(mailbox)] : ["mail", mailbox];
-  const parts = [...head, fromLabel(label), ...(messageId ? [messageId] : [])];
+  const parts = [...head, fromLabel(label, mailbox), ...(messageId ? [messageId] : [])];
   return `/${parts.map(encode).join("/")}${messageId ? searchString(search) : ""}`;
 }

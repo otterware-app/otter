@@ -38,11 +38,11 @@ let resumeListener: (() => void) | null = null;
 let presenceListener: ((active: boolean) => void) | null = null;
 let platformKind: "desktop" | "web" = "desktop";
 
-vi.mock("../identity/otter-account.ts", () => ({
+vi.mock("@otter/runtime/identity/otter-account", () => ({
   getOtterUser: () => ({ id: "user" }),
   getSessionToken: () => "token",
 }));
-vi.mock("../runtime/platform.ts", () => ({
+vi.mock("@otter/runtime/platform", () => ({
   platform: () => ({
     kind: platformKind,
     log: vi.fn(),
@@ -74,14 +74,14 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  (await import("../identity/realtime.ts")).realtime().stop();
+  (await import("@otter/runtime/identity/realtime")).realtime().stop();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 it("tells the relay the agent session a focused window shows, desktop activity, sent origin, and resolved asks", async () => {
   const { noteAgentResolved, noteAgentSent, setWatching, setWindowPresence, start, stop } = (
-    await import("../identity/realtime.ts")
+    await import("@otter/runtime/identity/realtime")
   ).realtime();
   start({ onConnected() {}, onEvent() {}, onStateChange() {}, onRefused() {} });
   const socket = FakeSocket.all.at(-1)!;
@@ -149,7 +149,7 @@ it("tells the relay the agent session a focused window shows, desktop activity, 
 });
 
 it("replaces a silent connection and ignores messages from the old socket", async () => {
-  const { start } = (await import("../identity/realtime.ts")).realtime();
+  const { start } = (await import("@otter/runtime/identity/realtime")).realtime();
   const event = vi.fn();
   start({ onConnected() {}, onEvent: event, onStateChange() {}, onRefused() {} });
   const first = FakeSocket.all.at(-1)!;
@@ -165,7 +165,9 @@ it("replaces a silent connection and ignores messages from the old socket", asyn
 });
 
 it("cancels retries and clears the previous session on sign-out", async () => {
-  const { start, setWatching, stop } = (await import("../identity/realtime.ts")).realtime();
+  const { start, setWatching, stop } = (
+    await import("@otter/runtime/identity/realtime")
+  ).realtime();
   const refused = vi.fn();
   const handlers = { onConnected() {}, onEvent() {}, onStateChange() {}, onRefused: refused };
   start(handlers);
@@ -183,7 +185,7 @@ it("cancels retries and clears the previous session on sign-out", async () => {
 });
 
 it("ignores delayed resume and presence callbacks after replacing a login", async () => {
-  const { start, stop } = (await import("../identity/realtime.ts")).realtime();
+  const { start, stop } = (await import("@otter/runtime/identity/realtime")).realtime();
   const handlers = { onConnected() {}, onEvent() {}, onStateChange() {}, onRefused() {} };
   start(handlers);
   const resumed = resumeListener!;
@@ -200,7 +202,7 @@ it("ignores delayed resume and presence callbacks after replacing a login", asyn
 });
 
 it("replaces a socket stuck before its opening handshake", async () => {
-  const { start } = (await import("../identity/realtime.ts")).realtime();
+  const { start } = (await import("@otter/runtime/identity/realtime")).realtime();
   start({ onConnected() {}, onEvent() {}, onStateChange() {}, onRefused() {} });
   const first = FakeSocket.all.at(-1)!;
   await vi.advanceTimersByTimeAsync(22_000);

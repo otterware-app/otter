@@ -3,21 +3,21 @@ import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import * as store from "../mail/storage/mail-store.ts";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import * as store from "@otter/extension-mail/core/storage/mail-store";
 import {
   forgetLiveCursors,
   pageWithLiveFill,
   reconcileUnread,
   stopPaging,
-} from "../mail/sync/live-paging.ts";
-import { gate } from "./gate.ts";
+} from "@otter/extension-mail/core/sync/live-paging";
+import { gate } from "@otter/runtime/testing";
 
 const { listIds, getSummaries } = vi.hoisted(() => ({
   listIds: vi.fn<() => Promise<{ ids: string[]; nextPageToken?: string }>>(),
   getSummaries: vi.fn<() => Promise<MessageSummary[]>>(),
 }));
-vi.mock("../mail/providers/index.ts", () => ({
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
   findProvider: () => ({ listIds, getSummaries }),
   isSignedIn: () => true,
 }));

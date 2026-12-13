@@ -1,4 +1,4 @@
-import type { Platform } from "@otter/core";
+import type { Platform } from "@otter/runtime/platform";
 import { File, Paths } from "expo-file-system";
 import { shareAsync } from "expo-sharing";
 

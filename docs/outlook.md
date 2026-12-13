@@ -6,14 +6,14 @@ live.com ones) is a provider of its own, through Microsoft Graph, next to Gmail'
 labels, so lists, the reader, search, undo and custom mailboxes work as they do for Gmail.
 
 ```
-MailProvider               packages/core/src/mail/providers/provider.ts
+MailProvider               extensions/mail/core/providers/provider.ts
   ├─ gmail/
   ├─ imap/
   └─ outlook/              Microsoft Graph: folders + categories as labels, delta sync,
-                           Outlook's search and calendar, a Graph subscription → relay push
+                           Outlook's search, a Graph subscription → relay push
 ```
 
-Paths starting with `outlook/` below are relative to `packages/core/src/mail/providers/`.
+Paths starting with `outlook/` below are relative to `extensions/mail/core/providers/`.
 
 ## Signing in
 
@@ -21,7 +21,7 @@ Paths starting with `outlook/` below are relative to `packages/core/src/mail/pro
   `outlookScopes` in `packages/contracts/src/microsoft.ts` requests `Mail.ReadWrite`,
   `Mail.Send` and `MailboxSettings.ReadWrite` for Mail and `Calendars.ReadWrite` for Calendar.
   All sign-ins request `User.Read` and `offline_access` for a refresh token.
-- `packages/core/src/runtime/platform.ts` defines `MicrosoftAuth` alongside `GoogleAuth`.
+- `packages/runtime/src/platform.ts` defines `MicrosoftAuth` alongside `GoogleAuth`.
   - The desktop app signs in itself, installed-app flow with PKCE and a loopback redirect
     (`http://localhost:<port>`), as a public client (no secret); tokens sealed with safeStorage
     in `microsoft-tokens.json` (`apps/otter-desktop/src/services/microsoft-oauth.ts`).
@@ -76,7 +76,7 @@ Paths starting with `outlook/` below are relative to `packages/core/src/mail/pro
   draft doesn't make an Inbox conversation look deleted. Discarding a draft moves it to Deleted
   Items, as Outlook's Discard does. The app's Archive
   (button, `e`, bulk) archives from any of your folders, as Outlook's does: in a folder's list it
-  takes that folder away (`packages/client/src/mail/archive.ts`). Deleting a folder label
+  takes that folder away (`extensions/mail/client/archive.ts`). Deleting a folder label
   deletes the folder (it goes to Deleted Items with its mail, as in Outlook); deleting a category
   takes it off every message. Delete forever and Empty Trash / Junk are Graph's plain `DELETE`, as
   Outlook deletes from Deleted Items: the mail leaves every folder but stays in Outlook's Recover
@@ -87,7 +87,7 @@ Paths starting with `outlook/` below are relative to `packages/core/src/mail/pro
   isn't synced, so it never shows as a draft nobody can edit. Cancelling deletes it (only that
   works); the app restores a draft from its own copy.
 - Graph allows 4 requests in flight per mailbox: requests take turns, the user's first, then
-  sync, backfill and offline downloads (`outlook/graph.ts`). Reads of many messages go in
+  sync, backfill and offline downloads (`packages/runtime/src/connections/graph.ts`). Reads of many messages go in
   `$batch`es of 20; a 429 makes background work stand down for Graph's Retry-After.
 
 ## Sync
@@ -115,7 +115,7 @@ Paths starting with `outlook/` below are relative to `packages/core/src/mail/pro
 - Draft edits use Graph's `changeKey` separately from the immutable message ID, with revision checks
   and the returned ETag for conditional writes. Cached bodies keep their revision and Bcc.
   The attachment cache is keyed by draft revision. Each file write advances the key, so
-  [draft verification](../packages/core/src/mail/providers/outlook/draft-files.ts) compares
+  [draft verification](../extensions/mail/core/providers/outlook/draft-files.ts) compares
   the message before and after the upload and checks the attachment IDs, including the ID in
   [the final chunk's receipt](https://learn.microsoft.com/en-us/graph/outlook-large-attachments).
   When an ID is unavailable or in a different format, Otter compares the saved file's SHA-256
@@ -146,7 +146,7 @@ renewed a day before it lapses (they last under three days); without one, the de
 
 ## Calendar
 
-The mailbox's default Outlook calendar (`outlook/calendar.ts`): invitations are answered in place
+The mailbox's default Outlook calendar (`extensions/calendar/core/providers/microsoft.ts`): invitations are answered in place
 (`accept`/`decline`/`tentativelyAccept`, the organizer told), found by the invitation's UID
 (`iCalUId`); the agents' calendar tools list, read, create, change and delete events. A video
 call is a Teams meeting where the account can have one.

@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@otter/contracts": "workspace:*",
-    "@otter/shared": "workspace:*",
+    "@otterware/sdk": "workspace:*",
     "@tanstack/react-query": "catalog:",
     "effect": "catalog:",
     "zustand": "catalog:"

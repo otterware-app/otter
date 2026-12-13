@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
-import { disabledAgents, useSetProvidersState } from "@otter/client/agents/agent-providers";
-import { agentApi, type AgentSettingsPatch, type ProviderSnapshot } from "@otter/client/agents/api";
+import {
+  disabledAgents,
+  useSetProvidersState,
+} from "@otter/extension-agents/client/agent-providers";
+import {
+  agentApi,
+  type AgentSettingsPatch,
+  type ProviderSnapshot,
+} from "@otter/extension-agents/client/api";
 import { host } from "@otter/client/host";
 import { openClawApi } from "./api";
 

@@ -8,7 +8,7 @@ import {
 } from "@otter/otter-web/extension-kit";
 import { Button } from "@otter/ui/components/button";
 import { Switch } from "@otter/ui/components/switch";
-import { disabledAgents } from "@otter/client/agents/agent-providers";
+import { disabledAgents } from "@otter/extension-agents/client/agent-providers";
 
 import { gatewayAgentPatch, useOpenClawConnection } from "../shared/connect";
 import { OpenClawDeliveries } from "./deliveries";

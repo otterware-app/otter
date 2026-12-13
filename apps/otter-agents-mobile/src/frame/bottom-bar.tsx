@@ -1,7 +1,10 @@
-import { useAgentProviders } from "@otter/client/agents/agent-providers";
-import { scheduledSummary, useScheduledTasks } from "@otter/client/agents/agent-scheduled";
-import { unreadChats } from "@otter/client/agents/chat-list";
-import { useChats } from "@otter/client/agents/chat-store";
+import { useAgentProviders } from "@otter/extension-agents/client/agent-providers";
+import {
+  scheduledSummary,
+  useScheduledTasks,
+} from "@otter/extension-agents/client/agent-scheduled";
+import { unreadChats } from "@otter/extension-agents/client/chat-list";
+import { useChats } from "@otter/extension-agents/client/chat-store";
 import { useReduceMotion } from "@otter/ui-native/accessibility";
 import {
   DockPill,

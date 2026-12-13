@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { useSetProvidersState } from "@otter/client/agents/agent-providers";
-import type { ProviderSnapshot } from "@otter/client/agents/api";
+import { useSetProvidersState } from "@otter/extension-agents/client/agent-providers";
+import type { ProviderSnapshot } from "@otter/extension-agents/client/api";
 import { host } from "@otter/client/host";
 import { varysApi } from "./api";
 

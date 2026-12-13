@@ -3,12 +3,13 @@ import { toast } from "@otter/ui/components/toast";
 import { useState } from "react";
 import { Button } from "@otter/ui/components/button";
 import { Input } from "@otter/ui/components/input";
-import { todoistApi } from "./api";
+import { useTodoistApi } from "./session";
 import { browseTodoist } from "./dialogs";
 import { useTodoistStatus } from "./queries";
 import { SettingsRow, SettingsSection } from "@otter/ui/components/settings";
 
 export function TodoistSettingsPane() {
+  const todoistApi = useTodoistApi();
   const status = useTodoistStatus();
   const [token, setToken] = useState("");
   const [pending, setPending] = useState(false);

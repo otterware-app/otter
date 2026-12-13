@@ -1,72 +1,206 @@
-import { useMemo, useSyncExternalStore } from "react";
-
+import { useSyncExternalStore } from "react";
 import { runsOn, type AppPlatform } from "@otter/contracts/extensions";
-import { extensionModule } from "@otter/contracts/modules";
-
-import { subscribeLabs } from "@otter/client/flags";
-import { getModuleOverrides, isModuleEnabled, setModuleEnabled } from "@otter/client/modules";
-import { onSyncedPreferenceChange } from "@otter/client/preferences";
+import {
+  extensionPreference,
+  isUnlocked,
+  resolveExtensionEnabled,
+  resolveFeatureEnabled,
+  resolveModuleVisible,
+  type ModuleResolution,
+} from "@otter/contracts/modules";
+import { moduleResolution, subscribeModulePreferences } from "@otter/client/modules";
+import {
+  installedPreferences,
+  subscribeInstalledPreferences,
+} from "../modules/installed-preferences";
+import { registerContributions, type MailContribution } from "./contributions";
+import { EXTENSIONS } from "./builtins";
 import type { AgentContribution, UiExtension } from "./types";
 
-import { EXTENSIONS } from "./builtins";
-
 export { EXTENSIONS };
+export { setExtensionEnabled, setFeatureEnabled } from "@otter/client/modules";
 
 export function appPlatform(): AppPlatform {
   const platform = window.desktopBridge.platform;
   return platform === "web" ? "web" : platform === "darwin" ? "mac" : "linux";
 }
 
-export function availableExtensions(): readonly UiExtension[] {
-  return EXTENSIONS.filter((e) => runsOn(e.manifest, appPlatform()) && (e.available?.() ?? true));
+type Catalog = ReturnType<typeof registerContributions>;
+let catalog: Catalog | undefined;
+const listeners = new Set<() => void>();
+let stop: (() => void) | undefined;
+let stale = true;
+
+function invalidate() {
+  stale = true;
+  for (const listener of listeners) listener();
 }
 
-const modules = new Map(EXTENSIONS.map(({ manifest }) => [manifest.id, extensionModule(manifest)]));
-
-export function extensionModuleId(id: string): string {
-  return modules.get(id)?.id ?? id;
+function publish(next: Catalog) {
+  catalog = next;
+  last = undefined;
+  invalidate();
 }
 
-export function extensionEnabled(id: string): boolean {
-  const manifest = modules.get(id);
-  return manifest ? isModuleEnabled(manifest) : (getModuleOverrides()[id] ?? true);
-}
-
-/** Hears any change to which modules and extensions are on: the user's choices, Labs, the account's. */
-export function subscribeModuleState(listener: () => void): () => void {
-  const offLabs = subscribeLabs(listener);
-  const offPrefs = onSyncedPreferenceChange((key) => {
-    if (key === "otter:modules" || key === "otter:extensions:disabled") listener();
-  });
+export function replaceCatalogExtensions(active: readonly UiExtension[]): () => void {
+  for (const extension of active) {
+    if (extension.modules?.some((surface) => "mode" in surface))
+      throw new Error("Installed modules must use workspace navigation");
+    if (
+      [extension, ...(extension.mailFeatures ?? [])].some(
+        (entry) => entry.useMessageBody || entry.useMessageNote || entry.useConversation,
+      )
+    )
+      throw new Error("Only bundled components can register mail hooks");
+  }
+  const next = registerContributions([...EXTENSIONS, ...active]);
+  publish(next);
   return () => {
-    offLabs();
-    offPrefs();
+    if (catalog === next) publish(registerContributions(EXTENSIONS));
   };
 }
 
-function readDisabledIds(): string {
-  return EXTENSIONS.filter((e) => !extensionEnabled(e.manifest.id))
-    .map((e) => e.manifest.id)
-    .join("\n");
+export function subscribeModuleState(listener: () => void): () => void {
+  listeners.add(listener);
+  if (!stop) {
+    stale = true;
+    const stopModules = subscribeModulePreferences(invalidate);
+    const stopInstalled = subscribeInstalledPreferences(invalidate);
+    stop = () => {
+      stopModules();
+      stopInstalled();
+    };
+  }
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) {
+      stop?.();
+      stop = undefined;
+    }
+  };
+}
+
+function resolve(
+  catalog: Catalog,
+  available: readonly UiExtension[],
+  resolution: ModuleResolution,
+  hidden: readonly string[] | undefined,
+) {
+  const { overrides } = resolution;
+  const offered = new Set(available.map((entry) => entry.manifest.id));
+  const enabled = available.filter(({ manifest }) => resolveExtensionEnabled(manifest, resolution));
+  const active = new Set(enabled.map((entry) => entry.manifest.id));
+  const disabled = new Set(
+    catalog.extensions.map(({ manifest }) => manifest.id).filter((id) => !active.has(id)),
+  );
+  const disabledFeatures = new Set<string>();
+  const mail = catalog.mail.filter(({ id, owner, optional }) => {
+    const enabled = active.has(owner) && (!optional || resolveFeatureEnabled(id, overrides));
+    if (optional && !enabled) disabledFeatures.add(id);
+    return enabled;
+  });
+
+  // An opt-in package is enabled from Modules. Explicit package switches live under Accounts.
+  const availableModules = catalog.modules.filter(
+    ({ owner }) => offered.has(owner.id) && overrides[extensionPreference(owner.id)] !== false,
+  );
+  const enabledModules = availableModules.filter(
+    ({ owner, manifest }) =>
+      active.has(owner.id) &&
+      (manifest.defaultEnabled !== false || resolveModuleVisible(manifest, resolution)),
+  );
+  const visibleModules = enabledModules.filter(({ manifest, owner }) =>
+    owner.permissions ? !hidden?.includes(manifest.id) : resolveModuleVisible(manifest, resolution),
+  );
+  return {
+    catalog,
+    hidden,
+    overrides,
+    available,
+    enabled,
+    active,
+    disabled,
+    disabledFeatures,
+    mail,
+    availableModules,
+    enabledModules,
+    visibleModules,
+  };
+}
+
+let last: ReturnType<typeof resolve> | undefined;
+
+export function extensionState() {
+  // Hooks and synchronous route lookups share a snapshot while preference changes are observed.
+  if (stop && !stale && last) return last;
+  const source = (catalog ??= registerContributions(EXTENSIONS));
+  const resolution = moduleResolution();
+  const hidden = installedPreferences()?.hidden;
+  const platform = appPlatform();
+  const available = source.extensions.filter(
+    ({ manifest, available }) =>
+      runsOn(manifest, platform) && isUnlocked(manifest, resolution) && (available?.() ?? true),
+  );
+  stale = false;
+  if (
+    last &&
+    last.catalog === source &&
+    last.hidden === hidden &&
+    last.overrides === resolution.overrides &&
+    last.available.length === available.length &&
+    last.available.every((entry, index) => available[index] === entry)
+  )
+    return last;
+  return (last = resolve(source, available, resolution, hidden));
+}
+
+export function useExtensionState() {
+  return useSyncExternalStore(subscribeModuleState, extensionState);
+}
+
+export function availableExtensions(): readonly UiExtension[] {
+  return extensionState().available;
+}
+
+export function extensionEnabled(id: string): boolean {
+  return extensionState().active.has(id);
+}
+
+export function featureEnabled(id: string): boolean {
+  return extensionState().mail.some((entry) => entry.optional && entry.id === id);
 }
 
 export function useDisabledExtensions(): ReadonlySet<string> {
-  const key = useSyncExternalStore(subscribeModuleState, readDisabledIds);
-  return useMemo(() => new Set(key ? key.split("\n") : []), [key]);
+  return useExtensionState().disabled;
 }
 
-export function setExtensionEnabled(id: string, enabled: boolean): void {
-  setModuleEnabled(extensionModuleId(id), enabled);
+export function useDisabledMailFeatures(): ReadonlySet<string> {
+  return useExtensionState().disabledFeatures;
+}
+
+export function useEnabledMailContributions(): readonly MailContribution[] {
+  return useExtensionState().mail;
 }
 
 export function useEnabledExtensions(): readonly UiExtension[] {
-  const disabled = useDisabledExtensions();
-  return useMemo(
-    () => availableExtensions().filter((e) => !e.agent && !disabled.has(e.manifest.id)),
-    [disabled],
+  return useExtensionState().enabled;
+}
+
+function provider(extensions: readonly UiExtension[], kind: string): UiExtension | undefined {
+  return extensions.find(
+    ({ manifest, agent }) =>
+      agent && manifest.contributes.agentTypes?.some((type) => type.id === kind),
   );
 }
 
+export function agentExtension(kind: string): UiExtension | undefined {
+  return provider(extensionState().enabled, kind);
+}
+
+export function useAgentExtension(kind: string): UiExtension | undefined {
+  return provider(useEnabledExtensions(), kind);
+}
+
 export function agentContribution(kind: string): AgentContribution | undefined {
-  return EXTENSIONS.find((e) => e.manifest.id === kind)?.agent;
+  return agentExtension(kind)?.agent;
 }

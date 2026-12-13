@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { useNodePlatform } from "../mail/providers/imap/test/node-platform.ts";
+import { useNodePlatform } from "@otter/extension-mail/core/providers/imap/test/node-platform";
 import type { MailAccount, MessageSummary } from "@otter/contracts/mail-model";
 import { validAliasMailboxes } from "@otter/contracts";
-import { aliasMailboxFor, parseAliasMailboxes } from "../mail/accounts/alias-mailboxes.ts";
-import * as store from "../mail/storage/mail-store.ts";
-import { firstCopy } from "../mail/sync/notifier.ts";
+import {
+  aliasMailboxFor,
+  parseAliasMailboxes,
+} from "@otter/extension-mail/core/accounts/alias-mailboxes";
+import * as store from "@otter/extension-mail/core/storage/mail-store";
+import { firstCopy } from "@otter/extension-mail/core/sync/notifier";
 
 useNodePlatform();
 

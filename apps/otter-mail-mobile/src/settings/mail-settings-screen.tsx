@@ -1,9 +1,10 @@
+import { settingsApi } from "@otter/client/settings";
 import {
   getAdvanceDirection,
   setAdvanceDirection,
   type AdvanceDirection,
-} from "@otter/client/mail/advance-direction";
-import { mailApi, type NotificationsMode } from "@otter/client/mail/api";
+} from "@otter/extension-mail/client/advance-direction";
+import type { NotificationsMode } from "@otter/contracts/settings";
 import { PickerRow } from "@otter/ui-native/components/picker-row";
 import {
   SettingsPage,
@@ -16,14 +17,14 @@ import { requestPermissionsAsync } from "expo-notifications";
 import { useRouter } from "expo-router";
 
 import { fake } from "../core.ts";
-import { mailFailure } from "../mail/mail-actions.tsx";
-import { useMailboxes } from "../mail/mailboxes.ts";
+import { mailFailure } from "@otter/extension-mail/mobile/mail-actions";
+import { useMailboxes } from "@otter/extension-mail/mobile/mailboxes";
 import {
   effectiveLanguages,
   languageName,
   useTranslationSettings,
   useUpdateTranslationSettings,
-} from "../mail/translation.ts";
+} from "@otter/extension-mail/mobile/translation";
 import { mailSettingsKey } from "../notifications/use-mail-notifications.ts";
 import { usePreference } from "./preferences.ts";
 
@@ -45,12 +46,12 @@ export function MailSettingsScreen() {
   const router = useRouter();
   const queries = useQueryClient();
   usePreference("gmail:advance-direction");
-  const settings = useQuery({ queryKey: mailSettingsKey, queryFn: mailApi.getSyncSettings });
+  const settings = useQuery({ queryKey: mailSettingsKey, queryFn: settingsApi.get });
   const translation = useTranslationSettings().data;
   const updateTranslation = useUpdateTranslationSettings();
   const read = effectiveLanguages(translation).map(languageName);
   const update = useMutation({
-    mutationFn: (mode: NotificationsMode) => mailApi.setSyncSettings({ notificationsMode: mode }),
+    mutationFn: (mode: NotificationsMode) => settingsApi.set({ notificationsMode: mode }),
     onSuccess: (data) => {
       queries.setQueryData(mailSettingsKey, data);
       if (data.notificationsMode !== "off") void requestPermissionsAsync().catch(mailFailure);

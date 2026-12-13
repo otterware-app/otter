@@ -36,12 +36,11 @@
     "vite-plus": "catalog:"
   },
   "otter": {
+    "apiVersion": 1,
     "id": "otter-accounting",
     "order": 60,
     "name": "Otter Accounting",
     "description": "Your accounts and what moved through them, in an Accounting workspace.",
-    "category": "accounting",
-    "kind": "module",
     "defaultEnabled": false,
     "lab": "modules:accounting",
     "dataUse": "Sends Otter Accounting what you import or enter: your accounts, their statements' lines and what you decide about them, kept in the workspace you choose and seen only by its members. Statements are read on this device; only their lines are sent. Your Otter Accounting sign-in, and the lists last seen, stay on this device.",
@@ -51,10 +50,66 @@
       "web"
     ],
     "contributes": {
-      "workspaces": [
+      "modules": [
+        {
+          "id": "accounting",
+          "title": "Accounting",
+          "home": "home",
+          "order": 60
+        }
+      ],
+      "messageActions": [
+        {
+          "id": "otter-accounting:send",
+          "title": "Send to Accounting"
+        }
+      ],
+      "commands": [
+        {
+          "id": "otter-accounting:add-entry",
+          "title": "Add an entry to Accounting"
+        },
+        {
+          "id": "otter-accounting:import",
+          "title": "Import a bank statement"
+        }
+      ],
+      "search": [
         {
           "id": "accounting",
           "title": "Accounting"
+        }
+      ],
+      "tools": [
+        {
+          "id": "list_ledger_accounts",
+          "title": "List ledger accounts"
+        },
+        {
+          "id": "search_ledger_entries",
+          "title": "Search ledger entries"
+        },
+        {
+          "id": "get_ledger_forecast",
+          "title": "Get ledger forecast"
+        },
+        {
+          "id": "list_receipts_to_match",
+          "title": "List receipts to match"
+        },
+        {
+          "id": "get_receipt",
+          "title": "Get receipt"
+        },
+        {
+          "id": "describe_receipt",
+          "title": "Describe receipt"
+        }
+      ],
+      "settings": [
+        {
+          "id": "accounting",
+          "title": "Otter Accounting"
         }
       ]
     }

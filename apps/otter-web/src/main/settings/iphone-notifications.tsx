@@ -1,5 +1,5 @@
-import { mailApi } from "@otter/client/mail/api";
-import type { MailAccount } from "@otter/client/mail/types";
+import { mailApi } from "@otter/extension-mail/client/api";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { useOtterAccount } from "@otter/client/otter-account";
 import { Button } from "@otter/ui/components/button";
 import { SettingsRow, SettingsSection } from "@otter/ui/components/settings";

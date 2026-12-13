@@ -1,4 +1,4 @@
-import type { Platform } from "@otter/core";
+import type { Platform } from "@otter/runtime/platform";
 import {
   dismissNotificationAsync,
   getPresentedNotificationsAsync,

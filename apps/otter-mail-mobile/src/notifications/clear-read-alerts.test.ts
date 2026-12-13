@@ -17,7 +17,7 @@ vi.mock("@otter/client/bridge", () => ({
   },
 }));
 
-vi.mock("@otter/client/mail/api", () => ({
+vi.mock("@otter/extension-mail/client/api", () => ({
   mailApi: { listAccounts, getCachedLabelIds, getMessage },
 }));
 

@@ -20,11 +20,11 @@ import {
   toSpace,
   type MessageSearch,
 } from "@otter/client/places";
-import { accountsQuery, messagesQuery } from "@otter/client/mail/hooks";
-import { loadLastLocation } from "@otter/client/mail/last-location";
-import { SEARCH_MAILBOX } from "@otter/client/mail/gmail-query";
-import { firstLabelOf } from "./mail/spaces";
-import { isWorkspaceSegment } from "./extensions/workspaces";
+import { accountsQuery, messagesQuery } from "@otter/extension-mail/client/hooks";
+import { initialLocation } from "./home/last-location";
+import { SEARCH_MAILBOX } from "@otter/extension-mail/client/gmail-query";
+import { firstLabelOf } from "./shell/spaces";
+import { isWorkspaceSegment, moduleOfSpace } from "./extensions/workspaces";
 import { APP_SETTINGS_PANES, type SettingsPane } from "./app-api";
 import { isModuleSettingsPaneOn } from "./modules/registry";
 
@@ -128,8 +128,8 @@ const labelRoute = createRoute({
   getParentRoute: () => mailRoute,
   path: "mail/$mailbox/$label",
   params: {
-    parse: ({ mailbox, label }) => ({ mailbox, label: toLabel(label) }),
-    stringify: ({ mailbox, label }) => ({ mailbox, label: fromLabel(label) }),
+    parse: ({ mailbox, label }) => ({ mailbox, label: toLabel(label, mailbox) }),
+    stringify: ({ mailbox, label }) => ({ mailbox, label: fromLabel(label, mailbox) }),
   },
   loader: ({ params, context }) => prefetchList(context.queryClient, params.mailbox, params.label),
   component: () => null,
@@ -139,10 +139,14 @@ const messageRoute = createRoute({
   getParentRoute: () => mailRoute,
   path: "mail/$mailbox/$label/$messageId",
   params: {
-    parse: ({ mailbox, label, messageId }) => ({ mailbox, label: toLabel(label), messageId }),
+    parse: ({ mailbox, label, messageId }) => ({
+      mailbox,
+      label: toLabel(label, mailbox),
+      messageId,
+    }),
     stringify: ({ mailbox, label, messageId }) => ({
       mailbox,
-      label: fromLabel(label),
+      label: fromLabel(label, mailbox),
       messageId,
     }),
   },
@@ -156,7 +160,10 @@ const toCurrentPlace = (
   { mailbox, label, messageId }: { mailbox: string; label: string; messageId?: string },
   location: { pathname: string; searchStr: string },
 ) => {
-  if (isSpaceId(mailbox) && location.pathname.split("/")[1] === fromSpace(mailbox)) return;
+  if (isSpaceId(mailbox)) {
+    if (!moduleOfSpace(mailbox)) throw redirect({ to: "/", replace: true });
+    if (location.pathname.split("/")[1] === fromSpace(mailbox)) return;
+  }
   throw redirect({
     href: placeHref(mailbox, label, messageId) + location.searchStr,
     replace: true,
@@ -171,21 +178,26 @@ const modeRoute = createRoute({
     const id = toSpace(params.space, isWorkspaceSegment);
     // No mailbox named: the app opens its first one in place of "-".
     const mail = params.space === "mail" ? placeHref("-", "INBOX") : "/";
-    throw redirect({ href: isSpaceId(id) ? placeHref(id, firstLabelOf(id)) : mail, replace: true });
+    throw redirect({
+      href: moduleOfSpace(id) ? placeHref(id, firstLabelOf(id)) : mail,
+      replace: true,
+    });
   },
 });
+
+function parseSpace(params: { space: string; label: string }) {
+  const mailbox = toSpace(params.space, isWorkspaceSegment);
+  return { ...params, mailbox, label: toLabel(params.label, mailbox) };
+}
+
+function stringifySpace({ space, label }: { space: string; label: string }) {
+  return { space, label: fromLabel(label, toSpace(space, isWorkspaceSegment)) };
+}
 
 const spaceRoute = createRoute({
   getParentRoute: () => mailRoute,
   path: "$space/$label",
-  params: {
-    parse: ({ space, label }) => ({
-      space,
-      mailbox: toSpace(space, isWorkspaceSegment),
-      label: toLabel(label),
-    }),
-    stringify: ({ space, label }) => ({ space, label: fromLabel(label) }),
-  },
+  params: { parse: parseSpace, stringify: stringifySpace },
   beforeLoad: ({ params, location }) => toCurrentPlace(params, location),
   component: () => null,
 });
@@ -194,13 +206,8 @@ const spaceItemRoute = createRoute({
   getParentRoute: () => mailRoute,
   path: "$space/$label/$messageId",
   params: {
-    parse: ({ space, label, messageId }) => ({
-      space,
-      mailbox: toSpace(space, isWorkspaceSegment),
-      label: toLabel(label),
-      messageId,
-    }),
-    stringify: ({ space, label, messageId }) => ({ space, label: fromLabel(label), messageId }),
+    parse: ({ messageId, ...space }) => ({ ...parseSpace(space), messageId }),
+    stringify: ({ messageId, ...space }) => ({ ...stringifySpace(space), messageId }),
   },
   validateSearch: validateMessageSearch,
   beforeLoad: ({ params, location }) => toCurrentPlace(params, location),
@@ -233,15 +240,17 @@ const routeTree = rootRoute.addChildren([
 
 const queryClient = new QueryClient();
 
-export function prefetchInitialMail(): void {
+export function prefetchInitialMail() {
   // Kick off initial accounts + last mailbox list in parallel before React mounts to avoid a startup IPC waterfall.
   void queryClient.prefetchQuery(accountsQuery()).catch(() => {});
-  const lastLoc = loadLastLocation();
+  const lastLoc = initialLocation();
+  if (lastLoc === "installed") return lastLoc;
   if (lastLoc?.accountId && !isSpaceId(lastLoc.accountId) && lastLoc.labelId !== SEARCH_MAILBOX) {
     void queryClient
       .prefetchInfiniteQuery(messagesQuery(lastLoc.accountId, lastLoc.labelId || "INBOX"))
       .catch(() => {});
   }
+  return lastLoc;
 }
 
 const router = createRouter({

@@ -1,9 +1,9 @@
 import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { serviceSession } from "../identity/service-session.ts";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import { gate } from "./gate.ts";
+import { serviceSession } from "@otter/runtime/identity/service-session";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { gate } from "@otter/runtime/testing";
 
 function fixture() {
   let owner: string | null = "a";

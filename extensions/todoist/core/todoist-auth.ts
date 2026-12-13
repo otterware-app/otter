@@ -1,29 +1,53 @@
 import {
   attempt,
+  activeAccountDataId,
+  accountDataId,
+  canImportLocalPreferences,
+  captureAccount,
+  runCommit,
   backendCache,
   broadcast,
   interactionsFor,
   platform,
   type Platform,
 } from "@otter/core/extension-kit";
-import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
 const AUTH = "todoist-oauth";
 const TOKEN = "todoist-token";
 type Session = { clientId: string; accessToken: string; refreshToken?: string; expiresAt: number };
 
-type Connection = { refreshing?: Promise<string>; signingIn?: boolean };
+type Connection = {
+  current(): boolean;
+  suffix: string;
+  expired: boolean;
+  refreshing?: Promise<string>;
+  signingIn?: boolean;
+};
 const backend = backendCache(() => ({
-  connection: {} as Connection,
+  connection: undefined as Connection | undefined,
   secrets: platform().secrets,
   lock: Semaphore.makeUnsafe(1),
 }));
 
-export const connection = () => backend().connection;
+export function connection(): Connection {
+  const host = backend();
+  if (!host.connection?.current()) {
+    const owner = accountDataId();
+    host.connection = {
+      current: captureAccount(),
+      // Existing device credentials belong to the original profile. After the first
+      // switch, every local copy has its own keychain namespace.
+      suffix: canImportLocalPreferences() ? "" : ":" + (owner ?? "standalone"),
+      expired: owner !== activeAccountDataId(),
+    };
+  }
+  return host.connection;
+}
 
 export function assertConnection(owner: Connection) {
-  if (owner !== connection()) throw new Error("Todoist connection changed. Please try again.");
+  if (owner.expired || !owner.current() || owner !== connection())
+    throw new Error("Todoist connection changed. Please try again.");
 }
 
 function withSecrets<T>(
@@ -31,14 +55,24 @@ function withSecrets<T>(
   run: (secrets: Platform["secrets"]) => Promise<T>,
 ) {
   const host = backend();
-  return Effect.runPromise(
+  const session = owner ?? connection();
+  const key = (name: string) => name + session.suffix;
+  const check = () => {
+    if (session.expired || !session.current() || host !== backend())
+      throw new Error("Todoist connection changed. Please try again.");
+  };
+  return runCommit(
     Semaphore.withPermit(
       host.lock,
       attempt(async () => {
         if (owner) assertConnection(owner);
-        if (host !== backend()) throw new Error("Todoist connection changed. Please try again.");
-        const result = await run(host.secrets);
-        if (host !== backend()) throw new Error("Todoist connection changed. Please try again.");
+        check();
+        const result = await run({
+          get: (name) => host.secrets.get(key(name)),
+          set: (name, value) => host.secrets.set(key(name), value),
+          delete: (name) => host.secrets.delete(key(name)),
+        });
+        check();
         return result;
       }),
     ),
@@ -54,6 +88,7 @@ function readCredential(owner: Connection) {
 
 export async function todoistStatus() {
   const owner = connection();
+  if (owner.expired) return { connected: false };
   const saved = await readCredential(owner);
   assertConnection(owner);
   return { connected: Boolean(saved) };
@@ -63,12 +98,15 @@ export async function todoistStatus() {
 // refreshes must still own the connection they started with to change credentials.
 export function replaceCredential(value: Session | string | null, owner?: Connection) {
   const host = backend();
+  const current = captureAccount();
   return withSecrets(owner, async (secrets) => {
     const replacing = typeof value === "string" ? TOKEN : AUTH;
     const retiring = replacing === TOKEN ? AUTH : TOKEN;
     const invalidate = () => {
-      host.connection = {};
-      if (host === backend()) broadcast("todoist:changed");
+      if (!current() || host !== backend()) return;
+      host.connection = undefined;
+      broadcast("todoist:changed");
+      broadcast("connections:changed");
     };
     if (value === null) {
       try {

@@ -1,0 +1,32 @@
+import * as Effect from "effect/Effect";
+import { watchExtension } from "@otter/runtime/extensions";
+import { registerResource } from "@otter/runtime/connections/resources";
+import { calendarResource } from "./resource.ts";
+import { onShutdown, supervised, subscribe } from "@otter/runtime/background";
+import { manifest } from "../manifest.ts";
+import { runs, onExtensionChange } from "@otter/runtime/modules";
+import { startCalendarReminders } from "./calendar-reminders.ts";
+import { onUiPreferencesChanged } from "@otter/runtime/preferences/preferences";
+import { followCalendarsOff, startCalendarSync, pauseCalendars } from "./calendar-sync.ts";
+import { openCalendarSync } from "./session.ts";
+import { calendar } from "./operations.ts";
+
+const start = Effect.gen(function* () {
+  yield* supervised("Calendar.start", startCalendarSync);
+  yield* supervised("Calendar.reminders", startCalendarReminders);
+});
+
+export const openCalendar = Effect.gen(function* () {
+  yield* subscribe(() => registerResource("calendar", calendarResource));
+  if (!runs("calendar")) return;
+  yield* onShutdown(openCalendarSync());
+  yield* subscribe(() =>
+    onUiPreferencesChanged((next) => followCalendarsOff(next["calendar:off"])),
+  );
+  yield* subscribe(() =>
+    onExtensionChange(manifest, (enabled) => {
+      if (!enabled) pauseCalendars();
+    }),
+  );
+  return { operations: calendar, start: Effect.asVoid(watchExtension(manifest, start)) };
+});

@@ -1,5 +1,6 @@
-import { accountStore, SignInCancelledError } from "@otter/core";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import * as accountStore from "@otter/runtime/connections/account-store";
+import { SignInCancelledError } from "@otter/runtime/identity/google";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const bridge = vi.hoisted(() => ({

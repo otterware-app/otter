@@ -2,13 +2,13 @@ import { DatabaseSync } from "node:sqlite";
 
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { Platform, SqlDatabase } from "../runtime/platform.ts";
-import { FakeStream, tagOf } from "../mail/protocols/test/fake-stream.ts";
+import type { Platform, SqlDatabase } from "@otter/runtime/platform";
+import { FakeStream, tagOf } from "@otter/extension-mail/core/protocols/test/fake-stream";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
 // Gmail's pacing spreads a first sync of more than a few messages over seconds.
-vi.mock("../mail/providers/gmail/quota.ts", async (original) => ({
-  ...(await original<typeof import("../mail/providers/gmail/quota.ts")>()),
+vi.mock("@otter/extension-mail/core/providers/gmail/quota", async (original) => ({
+  ...(await original<typeof import("@otter/extension-mail/core/providers/gmail/quota")>()),
   acquireQuota: async () => {},
 }));
 
@@ -394,13 +394,13 @@ async function until(check: () => boolean, what: string): Promise<void> {
 }
 
 async function boot(
-  seed?: (store: typeof import("../mail/storage/mail-store.ts")) => void,
+  seed?: (store: typeof import("@otter/extension-mail/core/storage/mail-store")) => void,
   opts: { imap?: boolean; database?: SqlDatabase } = {},
 ) {
-  const { setPlatform } = await import("../runtime/platform.ts");
+  const { setPlatform } = await import("@otter/runtime/platform");
   const { startCore } = await import("../index.ts");
-  const mailSync = await import("../mail/sync/mail-sync.ts");
-  const mailStore = await import("../mail/storage/mail-store.ts");
+  const mailSync = await import("@otter/extension-mail/core/sync/mail-sync");
+  const mailStore = await import("@otter/extension-mail/core/storage/mail-store");
 
   const files = new Map<string, Uint8Array>([
     ["accounts.json", new TextEncoder().encode(JSON.stringify([account]))],

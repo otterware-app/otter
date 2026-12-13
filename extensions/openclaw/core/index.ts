@@ -4,6 +4,7 @@ import {
   background,
   evaluate,
   extensionAgent,
+  gatewayConnectionProvider,
   logger,
   platform,
   providersState,
@@ -110,8 +111,9 @@ const operations = {
 
 export default {
   manifest,
-  operations,
-  activate({ registerAgent }) {
+  accountOperations: operations,
+  activate({ registerAgent, registerConnectionProvider }) {
     registerAgent(openClawAgent);
+    registerConnectionProvider(gatewayConnectionProvider(openClawAgent));
   },
 } satisfies CoreExtension;

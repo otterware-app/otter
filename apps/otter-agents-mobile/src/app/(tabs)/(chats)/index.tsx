@@ -1,1 +1,1 @@
-export { ChatsScreen as default } from "../../../chats/chats-screen.tsx";
+export { ChatsScreen as default } from "@otter/extension-agents/mobile/chats/chats-screen";

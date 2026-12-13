@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { accountStore, logger, oauthTokens } from "@otter/core";
+import { captureMailbox, logger, oauthTokens } from "@otter/core";
 
 import { appInfo } from "../backend-protocol.ts";
 import { requestMain } from "../main-link.ts";
@@ -62,7 +62,7 @@ export function oauthFile<T extends { accessToken: string; expiresAt: number }>(
       return store;
     },
     async write(store: ReadonlyMap<string, T>) {
-      const owner = accountStore.captureMailbox();
+      const owner = captureMailbox();
       const destination = file();
       const accounts: Record<string, string> = {};
       for (const [accountId, tokens] of store) {
@@ -82,7 +82,7 @@ export function oauthFile<T extends { accessToken: string; expiresAt: number }>(
     auth: {
       ...tokens.auth,
       async load() {
-        const owner = accountStore.captureMailbox();
+        const owner = captureMailbox();
         try {
           await tokens.auth.load();
         } catch {

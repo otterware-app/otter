@@ -4,7 +4,7 @@ import { Icon } from "@otter/ui-native/components/icon";
 import { Text } from "@otter/ui-native/components/text";
 import { useTheme } from "@otter/ui-native/theme";
 import { View } from "react-native";
-import { mailFailure } from "../mail/mail-actions.tsx";
+import { mailFailure } from "@otter/extension-mail/mobile/mail-actions";
 
 import { usageAvailable } from "../core.ts";
 

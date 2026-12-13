@@ -5,7 +5,8 @@
  * later, and moving core to a runtime of its own changes this file's transport alone.
  */
 import type { BridgeFeatures, DesktopBridge, ThemeSource, UpdateState } from "@otter/contracts";
-import { type Core, writesUnderway } from "@otter/core";
+import type { transport } from "@otter/runtime/ipc";
+import { writesUnderway } from "@otter/runtime/writes";
 import { getLocales } from "expo-localization";
 import { AccessibilityInfo, Appearance, Linking } from "react-native";
 
@@ -45,8 +46,10 @@ const FEATURES: BridgeFeatures = {
 
 const THEME_SOURCE_KEY = "otter:theme-source";
 
+export type MobileCall = ReturnType<typeof transport>["call"];
+
 export function installBridge(options: {
-  core: Core;
+  call: MobileCall;
   appVersion: string;
   storage: { get(key: string): string | null; set(key: string, value: string): void };
 }): void {
@@ -75,7 +78,7 @@ export function installBridge(options: {
     async invoke<T>(channel: string, params?: unknown): Promise<T> {
       calls++;
       try {
-        const reply = await options.core.call(channel, structuredClone(params));
+        const reply = await options.call(channel, structuredClone(params));
         if ("error" in reply) throw new Error(reply.error);
         return structuredClone(reply.result) as T;
       } finally {

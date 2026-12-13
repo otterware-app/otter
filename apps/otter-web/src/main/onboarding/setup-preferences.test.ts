@@ -4,8 +4,8 @@ import { DEFAULT_SETTINGS } from "@otter/contracts";
 import { setupPreferences } from "./setup-preferences";
 
 const { load, save, error } = vi.hoisted(() => ({ load: vi.fn(), save: vi.fn(), error: vi.fn() }));
-vi.mock("@otter/client/mail/api", () => ({
-  mailApi: { getSyncSettings: load, setSyncSettings: save },
+vi.mock("@otter/client/settings", () => ({
+  settingsApi: { get: load, set: save },
 }));
 vi.mock("@otter/ui/components/toast", () => ({ toast: { error } }));
 

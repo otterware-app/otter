@@ -1,6 +1,7 @@
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
+import { rendererKits } from "../../scripts/extension-aliases.ts";
 import * as NodeURL from "node:url";
 import "vite-plus/test/config";
 import { defineConfig, type Plugin } from "vite-plus";
@@ -122,12 +123,10 @@ export default defineConfig(({ command }) => ({
     ),
   },
   resolve: {
-    alias: {
-      "~": NodeURL.fileURLToPath(new URL("./src", import.meta.url)),
-      "@otter/otter-web/extension-kit": NodeURL.fileURLToPath(
-        new URL("./src/main/extensions/kit.ts", import.meta.url),
-      ),
-    },
+    alias: [
+      { find: "~", replacement: NodeURL.fileURLToPath(new URL("./src", import.meta.url)) },
+      ...rendererKits,
+    ],
     dedupe: ["react", "react-dom", "@tanstack/react-query", "@tanstack/react-router"],
   },
   worker: { format: "es" },
@@ -180,7 +179,13 @@ export default defineConfig(({ command }) => ({
                   return false;
                 }
                 if (
-                  /[\\/](packages[\\/]core|apps[\\/]otter-web[\\/](index\.html|todoist-callback|src[\\/](web[\\/]|main[\\/](index\.tsx|settings[\\/]|onboarding[\\/]|editor[\\/]|mail[\\/](compose[\\/](new-message|draft-editor)|pdf-viewer)))))/.test(
+                  /[\\/](packages[\\/](core|runtime)|extensions[\\/][^\\/]+[\\/]core)[\\/]/.test(
+                    id,
+                  ) ||
+                  /[\\/]extensions[\\/]mail[\\/]ui[\\/](compose[\\/](new-message|draft-editor)|pdf-viewer)/.test(
+                    id,
+                  ) ||
+                  /[\\/]apps[\\/]otter-web[\\/](index\.html|todoist-callback|src[\\/](web[\\/]|main[\\/](index\.tsx|settings[\\/]|onboarding[\\/]|editor[\\/])))/.test(
                     id,
                   )
                 ) {

@@ -1,0 +1,44 @@
+{
+  "name": "@otterware/sdk",
+  "version": "0.1.0",
+  "description": "Build and validate declarative extensions for Otter.",
+  "license": "MIT",
+  "bin": {
+    "otter-extension": "cli.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./host": "./src/host.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./host": {
+        "types": "./dist/host.d.ts",
+        "import": "./dist/host.js"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepack": "tsc && cp ../../examples/linear-extension/package.json dist/starter.json && cp ../../examples/linear-extension/contract.test.mjs dist/",
+    "test": "vp test run",
+    "typecheck": "tsc -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

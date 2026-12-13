@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.json",
+  "include": ["manifest.ts", "core", "client", "shared"],
+  "exclude": ["core/protocols/test", "core/providers/imap/test"]
+}

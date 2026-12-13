@@ -15,7 +15,7 @@ beforeEach(() => {
 });
 afterEach(() => database.close());
 
-vi.mock("../runtime/platform.ts", () => ({
+vi.mock("@otter/runtime/platform", () => ({
   platform: () => ({
     database: () => database,
     log,
@@ -26,7 +26,7 @@ vi.mock("../runtime/platform.ts", () => ({
   }),
 }));
 
-import { logger } from "../runtime/logger.ts";
+import { logger } from "@otter/runtime/logger";
 import {
   deleteOtterAccount,
   getOtterUser,
@@ -34,7 +34,7 @@ import {
   loadOtterAccount,
   OTTER_SIGNED_OUT_MESSAGE,
   signOutDevice,
-} from "../identity/otter-account.ts";
+} from "@otter/runtime/identity/otter-account";
 
 // The demo mailbox's relay (apps/otter-web/src/web/demo/gmail.ts): every request is a 401.
 const relay = vi.fn(

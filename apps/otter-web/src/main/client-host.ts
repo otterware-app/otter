@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { startChats, useChats } from "@otter/client/agents/chat-store";
+import { startChats, useChats } from "@otter/extension-agents/client/chat-store";
 import { setHost } from "@otter/client/host";
 import { startAccountFlags } from "@otter/client/otter-account";
 import { startHeartbeat, startUsage } from "@otter/client/usage";
@@ -13,9 +13,9 @@ import {
 import type { ThemeSource, UpdateChannel } from "@otter/contracts";
 import type { ReleaseTrack } from "@otter/contracts/flags";
 import { toast } from "@otter/ui/components/toast";
-import { startWebPresence } from "./agent/web-presence";
+import { startWebPresence } from "@otter/extension-agents/ui/web-presence";
 import { closeRemovedChatPages } from "./home/chat-pages";
-import { startBrowserUI } from "./browser/browser-host";
+import { startBrowserUI } from "./browser-host";
 import { usageSnapshot, usageTransport } from "./usage";
 
 const marks = new Map<string, string>();

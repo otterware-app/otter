@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { platform, setPlatform, type Platform } from "../runtime/platform.ts";
+import { platform, setPlatform, type Platform } from "@otter/runtime/platform";
 import {
   clearOtterSession,
   followMe,
@@ -11,9 +11,9 @@ import {
   relayRequest,
   loadOtterAccount,
   signInWithSession,
-} from "../identity/otter-account.ts";
-import { retryPhoneSignOuts } from "../identity/phone-sign-out.ts";
-import { gate } from "./gate.ts";
+} from "@otter/runtime/identity/otter-account";
+import { retryPhoneSignOuts } from "@otter/runtime/identity/phone-sign-out";
+import { gate } from "@otter/runtime/testing";
 
 let database: DatabaseSync;
 const saved = new Map<string, string>();

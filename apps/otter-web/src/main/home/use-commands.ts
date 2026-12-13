@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@otter/client/bridge";
 import { useHandlers } from "@otter/client/use-latest";
-import { ALL_MAIL_LABEL_ID, ARCHIVE_LABEL_ID } from "@otter/client/mail/label-names";
-import { capabilitiesOf } from "@otter/client/mail/capabilities";
+import { ALL_MAIL_LABEL_ID, ARCHIVE_LABEL_ID } from "@otter/extension-mail/client/label-names";
+import { capabilitiesOf } from "@otter/extension-mail/client/capabilities";
 import { appApi } from "../app-api";
 import {
   useCommandHandlers,

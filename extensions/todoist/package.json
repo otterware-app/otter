@@ -30,12 +30,37 @@
     "vite-plus": "catalog:"
   },
   "otter": {
+    "apiVersion": 1,
     "id": "todoist",
     "order": 40,
     "name": "Todoist",
     "description": "Turns email into Todoist tasks, and browses your tasks.",
-    "category": "connection",
-    "kind": "connection",
-    "dataUse": "Sends Todoist the tasks you make: their title, your notes and a link back to the email. Your Todoist sign-in stays on this device."
+    "dataUse": "Sends Todoist the tasks you make: their title, your notes and a link back to the email. Your Todoist sign-in stays on this device.",
+    "contributes": {
+      "connectionProviders": [
+        {
+          "id": "todoist",
+          "title": "Todoist"
+        }
+      ],
+      "commands": [
+        {
+          "id": "todoist",
+          "title": "Browse Todoist tasks"
+        }
+      ],
+      "messageActions": [
+        {
+          "id": "todoist:add",
+          "title": "Add to Todoist"
+        }
+      ],
+      "settings": [
+        {
+          "id": "accounts",
+          "title": "Todoist"
+        }
+      ]
+    }
   }
 }

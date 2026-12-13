@@ -1,5 +1,5 @@
 import { setPlatform, type Platform } from "@otter/core/testing";
-import type { ChatEvent } from "@otter/core/extension-kit";
+import type { ChatEvent, ToolCaller } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { OpenClawSettings } from "./settings.ts";
 import { testAgent } from "./test-agent.ts";
@@ -16,6 +16,8 @@ const ALL_SCOPES = [
 const fixture = vi.hoisted(() => ({
   request: vi.fn(),
   hello: {} as object,
+  onEvent: (_event: { event: string; payload: unknown }) => {},
+  invoke: vi.fn(),
 }));
 setPlatform({
   kind: "desktop",
@@ -23,14 +25,21 @@ setPlatform({
   log: () => {},
   onResume: () => () => {},
 } as unknown as Platform);
+vi.mock("./installed-tools.ts", () => ({
+  callGatewayTool: fixture.invoke,
+  gatewayTools: () => [],
+}));
 vi.mock("@openclaw/gateway-client/browser", () => ({
   GatewayBrowserDeviceAuthLifecycle: class {
     buildPlan = vi.fn();
     acceptHello = vi.fn();
   },
   GatewayProtocolClient: class {
-    constructor(private options: { onHello: (hello: object) => void }) {}
+    constructor(
+      private options: { onHello: (hello: object) => void; onEvent: typeof fixture.onEvent },
+    ) {}
     start() {
+      fixture.onEvent = this.options.onEvent;
       this.options.onHello(fixture.hello);
     }
     stop() {}
@@ -44,6 +53,7 @@ const owner = async () => (await openclaw.settingsView!(settings)).owner;
 function reset() {
   openclaw.shutdown();
   openclaw = createOpenClaw(testAgent());
+  fixture.invoke.mockReset();
   fixture.request.mockReset();
   // What a turn still asks after it ends.
   fixture.request.mockImplementation(async () => ({}));
@@ -91,6 +101,87 @@ const sendsWith = (method: string) =>
     ),
   );
 const methods = () => fixture.request.mock.calls.map(([method]) => method);
+
+describe("device calls at the end of a run", () => {
+  function pendingTool() {
+    let offer!: (value: unknown) => void;
+    let accept!: () => void;
+    const next = new Promise((resolve) => {
+      offer = resolve;
+    });
+    const taken = new Promise((resolve) => {
+      accept = () => resolve({ ok: true });
+    });
+    fixture.invoke.mockImplementation(
+      async (caller: ToolCaller, _name: string, _args: object, signal: AbortSignal) => {
+        expect(caller.turn()?.requestId).toBe("req-1");
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        return { text: "Stopped", isError: true };
+      },
+    );
+    let polled = false;
+    connect(["chat.send", "otter.tools.next"]);
+    answer((method, params) => {
+      if (method === "otter.tools.next") {
+        if (polled) return new Promise(() => {});
+        polled = true;
+        return next;
+      }
+      if (method === "otter.tools.result")
+        return (params as { taken?: boolean }).taken ? taken : { ok: true };
+    });
+    const events = send();
+    return {
+      async offer() {
+        await sendsWith("chat.send");
+        offer({
+          calls: [
+            { callId: "call-1", sessionKey: "s", runId: "req-1", name: "ext_run_tool", args: {} },
+          ],
+        });
+        await vi.waitFor(() => expect(methods()).toContain("otter.tools.result"));
+      },
+      accept,
+      async finish() {
+        fixture.onEvent({
+          event: "chat",
+          payload: { sessionKey: "s", runId: "req-1", state: "final" },
+        });
+        await vi.waitFor(() => expect(events.some((event) => event.type === "done")).toBe(true));
+      },
+    };
+  }
+
+  it("releases an unanswered local approval when the gateway gives up before the user answers", async () => {
+    const call = pendingTool();
+    call.accept();
+    await call.offer();
+    expect(fixture.invoke).toHaveBeenCalledOnce();
+    await call.finish();
+    await vi.waitFor(() =>
+      expect(fixture.request).toHaveBeenCalledWith(
+        "otter.tools.result",
+        expect.objectContaining({ callId: "call-1", isError: true, text: "Stopped" }),
+      ),
+    );
+  });
+
+  it("does not start a tool picked up after its turn ended", async () => {
+    const call = pendingTool();
+    await call.offer();
+    await call.finish();
+    call.accept();
+    await vi.waitFor(() =>
+      expect(fixture.request).toHaveBeenCalledWith(
+        "otter.tools.result",
+        expect.objectContaining({ callId: "call-1", isError: true, text: "The turn ended." }),
+      ),
+    );
+    expect(fixture.invoke).not.toHaveBeenCalled();
+  });
+});
 
 describe("what you send from Otter", () => {
   it("goes through the Otter channel, as its owner, when the gateway has the plugin", async () => {

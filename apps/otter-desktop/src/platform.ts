@@ -16,6 +16,7 @@ import { backendOS } from "./os/backend.ts";
 import { googleAuth } from "./services/gmail-oauth.ts";
 import { connectMailSocket } from "./services/mail-socket.ts";
 import { microsoftAuth } from "./services/microsoft-oauth.ts";
+import { privateCatalog } from "./services/private-catalog.ts";
 import { desktopSupportDiagnostics } from "./services/support-diagnostics.ts";
 
 const home = () => appInfo().stateDir;
@@ -101,6 +102,8 @@ export function desktopPlatform(): Platform {
   let database: SqlDatabase | null = null;
   return {
     kind: "desktop",
+    desktopPlatform: backendOS.platform,
+    privateCatalog,
     supportDiagnostics: desktopSupportDiagnostics,
     appVersion: appInfo().version,
     releaseTrack: appInfo().packaged ? releaseChannel(appInfo().version) : "dev",

@@ -7,13 +7,20 @@ import { DriveGlyph } from "./glyph";
 import { OtterDriveIcon } from "./icon";
 import { bodyLinks, paletteSearch } from "./search";
 import { OtterDriveSettingsPane } from "./settings";
-import { DriveMain, DriveSidebar, MINE } from "./workspace";
+import { DriveMain, DriveSidebar } from "./workspace";
 
 export default {
   manifest,
   Icon: OtterDriveIcon,
-  workspaces: [
-    { id: "drive", Icon: DriveGlyph, home: MINE, Sidebar: DriveSidebar, Main: DriveMain },
+  accountService: { item: "otter", target: "otter-services" },
+  modules: [
+    {
+      id: "drive",
+      Icon: DriveGlyph,
+      Sidebar: DriveSidebar,
+      Settings: OtterDriveSettingsPane,
+      Main: DriveMain,
+    },
   ],
   messageActions: [
     {
@@ -27,5 +34,4 @@ export default {
   Dialogs: OtterDriveDialogs,
   paletteSearch,
   bodyLinks,
-  Settings: OtterDriveSettingsPane,
 } satisfies UiExtension;

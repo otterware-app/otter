@@ -1,12 +1,5 @@
 import * as Effect from "effect/Effect";
-import {
-  attempt,
-  evaluate,
-  cachedMessage,
-  fromBase64,
-  getAttachmentData,
-  utf8Encode,
-} from "@otter/core/extension-kit";
+import { attempt, evaluate, selectMailFile, utf8Encode } from "@otter/core/extension-kit";
 import { reachable } from "./folders.ts";
 import { type LocalFile, publishFile } from "./upload.ts";
 import { safeName, emailPage } from "./names.ts";
@@ -20,22 +13,14 @@ export type PublishInput = {
 };
 
 export const publish = Effect.fn("Drive.publish")(function* (input: PublishInput) {
-  const auth = yield* attempt(() => reachable(input.folderId));
   if (!input.title.trim()) return yield* Effect.fail(new Error("Give it a title."));
-  const message = yield* evaluate(() => cachedMessage(input.accountId, input.messageId));
-  if (!message) return yield* Effect.fail(new Error("Open the email again and retry."));
+  const read = yield* evaluate(() => selectMailFile(input));
+  const auth = yield* attempt(() => reachable(input.folderId));
+  const message = yield* attempt(read);
   let file: LocalFile;
-  if (input.attachmentId) {
-    const part = message.attachments.find((a) => a.id === input.attachmentId);
-    if (!part) return yield* Effect.fail(new Error("That attachment isn't on this email."));
-    const { base64 } = yield* attempt(() =>
-      getAttachmentData(input.accountId, input.messageId, part.id),
-    );
-    file = {
-      path: safeName(part.filename) || "attachment",
-      contentType: part.mimeType || "application/octet-stream",
-      bytes: yield* evaluate(() => fromBase64(base64)),
-    };
+  if (message.attachment) {
+    const { filename, mimeType, bytes } = message.attachment;
+    file = { path: safeName(filename) || "attachment", contentType: mimeType, bytes };
   } else {
     file = {
       path: "index.html",

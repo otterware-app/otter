@@ -4,8 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { Platform, SqlDatabase } from "../runtime/platform.ts";
-import type { ErrorKind, MailProvider } from "../mail/providers/provider.ts";
+import type { Platform, SqlDatabase } from "@otter/runtime/platform";
+import type { ErrorKind, MailProvider } from "@otter/extension-mail/core/providers/provider";
 import type { MessageDetail } from "@otter/contracts/mail-model";
 
 class FakeNotFoundError extends Error {
@@ -24,7 +24,7 @@ let providerKind: MailProvider["kind"] = "gmail";
 const syncCalls: Array<{ accountId: string; opts: unknown }> = [];
 const forgotten: Array<{ accountId: string; messageId: string }> = [];
 
-vi.mock("../mail/providers/index.ts", () => ({
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
   providerFor: () => currentProvider,
   findProvider: () => currentProvider,
   isSignedIn: () => true,
@@ -32,12 +32,12 @@ vi.mock("../mail/providers/index.ts", () => ({
   signedOutMessage: () => "Signed out",
 }));
 
-vi.mock("../mail/accounts/account-store.ts", async (original) => ({
-  ...(await original<typeof import("../mail/accounts/account-store.ts")>()),
+vi.mock("@otter/runtime/connections/account-store", async (original) => ({
+  ...(await original<typeof import("@otter/runtime/connections/account-store")>()),
   providerKindOf: () => providerKind,
 }));
 
-vi.mock("../mail/sync/mail-sync.ts", () => ({
+vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
   syncAccount: (accountId: string, opts?: unknown) => {
     syncCalls.push({ accountId, opts });
   },
@@ -49,12 +49,12 @@ vi.mock("../mail/sync/mail-sync.ts", () => ({
   getSyncStatus: () => ({}),
 }));
 
-vi.mock("../mail/sync/notifier.ts", () => ({
+vi.mock("@otter/extension-mail/core/sync/notifier", () => ({
   updateDockBadge: () => {},
 }));
 
 let database: DatabaseSync;
-let mailStore: typeof import("../mail/storage/mail-store.ts");
+let mailStore: typeof import("@otter/extension-mail/core/storage/mail-store");
 let readThread: (
   params: Parameters<MailOperations["getThread"]>[0],
 ) => Promise<ReturnType<MailOperations["getThread"]>>;
@@ -90,15 +90,15 @@ beforeEach(async () => {
   forgotten.length = 0;
   providerKind = "gmail";
   database = new DatabaseSync(":memory:");
-  const { setPlatform } = await import("../runtime/platform.ts");
+  const { setPlatform } = await import("@otter/runtime/platform");
   setPlatform({
     database: () => database as unknown as SqlDatabase,
     broadcast: () => {},
     onResume: () => () => {},
     log: () => {},
   } as unknown as Platform);
-  mailStore = await import("../mail/storage/mail-store.ts");
-  const { reading } = await import("../mail/operations/reading.ts");
+  mailStore = await import("@otter/extension-mail/core/storage/mail-store");
+  const { reading } = await import("@otter/extension-mail/core/operations/reading");
   readThread = (params) => Effect.runPromise(reading.getThread(params));
   mailStore.upsertLabels("me@example.test", [
     { id: "INBOX", name: "INBOX", type: "system", total: 10, unread: 2 },

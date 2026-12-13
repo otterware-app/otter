@@ -1,4 +1,4 @@
-import { agentClientFor } from "@otter/client/agents/agent-client";
+import { agentClientFor } from "@otter/extension-agents/client/agent-client";
 
 import type { VarysCalls } from "./operations.ts";
 

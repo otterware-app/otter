@@ -289,11 +289,13 @@ export default {
   operations,
   activate: () =>
     Effect.gen(function* () {
-      yield* Effect.addFinalizer(() => Effect.sync(releaseCache));
       const run = yield* FiberSet.makeRuntime();
       yield* subscribe(() =>
         onOtterAccountChange(() => run(supervised("Drive.account", attempt(drive.accountChanged)))),
       );
-      yield* subscribe(() => onDriveChange(drive.changedElsewhere));
     }),
+  start: Effect.gen(function* () {
+    yield* Effect.addFinalizer(() => Effect.sync(releaseCache));
+    yield* subscribe(() => onDriveChange(drive.changedElsewhere));
+  }),
 } satisfies CoreExtension;

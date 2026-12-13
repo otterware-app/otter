@@ -8,7 +8,11 @@ import { chatTabId, type ChatTab, type ChatTabRef, type ChatTurn } from "@otter/
 
 import { DEMO_ACCOUNTS } from "@otter/shared/demo-mailboxes";
 
-import type { ChatSessionMessage, ProviderModel, ProviderModelOption } from "../agents/types.ts";
+import type {
+  ChatSessionMessage,
+  ProviderModel,
+  ProviderModelOption,
+} from "@otter/contracts/agent-provider";
 
 export const DEMO_AGENTS = {
   brokk: "demo-brokk",
@@ -470,10 +474,10 @@ export function seedAgents(now: number): AgentMutation[] {
             title: "Ran pnpm vitest run calendar-sync --repeat 20",
             output: "4 failed, 16 passed",
           },
-          { kind: "read", title: "Read packages/core/src/calendar/sync.test.ts", output: "" },
+          { kind: "read", title: "Read extensions/calendar/core/calendar.test.ts", output: "" },
           {
             kind: "edit",
-            title: "Edited packages/core/src/calendar/sync.test.ts",
+            title: "Edited extensions/calendar/core/calendar.test.ts",
             output: "+3 −2",
           },
           {

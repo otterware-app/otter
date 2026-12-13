@@ -1,6 +1,8 @@
+import { installMailTools } from "./mail-tools.ts";
 import * as Effect from "effect/Effect";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
+import { updateVisibility } from "@otter/extension-mail/core/visibility";
 import type { MessageDetail } from "@otter/contracts/mail-model";
 
 const state = vi.hoisted(() => ({
@@ -30,12 +32,15 @@ const detail = (id: string, patch: Partial<MessageDetail> = {}): MessageDetail =
   ...patch,
 });
 
-vi.mock("../runtime/logger.ts", () => ({ logger: { info: vi.fn() } }));
+vi.mock("@otter/runtime/logger", () => ({ logger: { info: vi.fn() } }));
 
-vi.mock("../mail/operations/mail.ts", () => ({
+vi.mock("@otter/runtime/connections/account-view", () => ({
+  accountViews: () =>
+    Effect.succeed([{ id: "home", email: "me@home.example", sendAs: ["alias@home.example"] }]),
+}));
+
+vi.mock("@otter/extension-mail/core/operations/mail", () => ({
   mail: {
-    listAccounts: () =>
-      Effect.succeed([{ id: "home", email: "me@home.example", sendAs: ["alias@home.example"] }]),
     listLabels: () => Effect.succeed([]),
     getThread: () => Effect.succeed(state.messages),
     getMessage: ({ messageId }: { messageId: string }) =>
@@ -59,11 +64,11 @@ vi.mock("../mail/operations/mail.ts", () => ({
   },
 }));
 
-vi.mock("../mail/storage/mail-store.ts", () => ({
+vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
   getThreadMessages: () => state.messages,
 }));
 
-const { runAgentTool } = await import("../agents/tools/index.ts");
+const { runAgentTool } = await import("@otter/extension-agents/core/tools/index");
 
 const caller = {
   mode: () => "full-access" as const,
@@ -76,6 +81,20 @@ beforeEach(() => {
   state.deletions = 0;
   state.status = "sent";
   state.messages = [];
+});
+
+it("keeps a turned-off mailbox out of explicitly addressed tool calls", async () => {
+  updateVisibility(JSON.stringify({ off: ["home"] }));
+  try {
+    const result = await runAgentTool(caller, "save_draft", {
+      account: "me@home.example",
+      subject: "Private",
+    });
+    expect(result).toMatchObject({ isError: true, text: expect.stringContaining("No mailbox") });
+    expect(state.saved).toEqual([]);
+  } finally {
+    updateVisibility(undefined);
+  }
 });
 
 it("replies where the sender's Reply-To asks", async () => {
@@ -155,3 +174,5 @@ it.each(["pending", "uncertain", "sent"])(
     expect(state.deletions).toBe(0);
   },
 );
+
+beforeEach(installMailTools);

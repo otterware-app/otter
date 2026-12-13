@@ -1,163 +1,248 @@
 # Architecture
 
-Otter renders from a local cache. The desktop and web apps share a React renderer, and the two
-iPhone apps have their own React Native screens. All four use the same client and start the same
-backend with a platform and a set of extensions. A mailbox belongs to a provider. The Otter
-account owns the copy of the user's settings, linked mailboxes, agents and chats that syncs
-through the relay. The desktop app can also run without an Otter account.
+Start with the product name. A change to replies goes in [Mail](../extensions/mail), a change
+to invitations goes in [Calendar](../extensions/calendar) and a change to turns goes in
+[Agents](../extensions/agents). Each owns its data, operations, views and tests. A new button,
+setting, command or tool usually needs only a change inside its owner's folder.
 
 ## Where a change belongs
 
-| Area                                   | Owns                                                                                                         |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| [contracts](../packages/contracts/src) | Portable models, operation and event types, wire schemas, module and Lab definitions                         |
-| [shared](../packages/shared/src)       | Portable code used across packages, including address rules, account sessions, Drive transfers and reporting |
-| [core](../packages/core/src)           | Domain operations, provider calls, local storage, sync and background work                                   |
-| [client](../packages/client/src)       | Typed calls, subscriptions, TanStack Query state, the Zustand chat store and logic shared by screens         |
-| [extensions](../extensions)            | Built-in capabilities with their own manifest, operations and contributions to the apps                      |
-| [apps](../apps)                        | Platform setup, screens, servers, the Drive CLI and the website                                              |
+| Working on                                                 | Start here                                                                                                                    |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Mail list, reader, drafts, delivery, labels, sign-in codes | [mail](../extensions/mail)                                                                                                    |
+| Events, invitations in Mail, meeting responses, reminders  | [calendar](../extensions/calendar)                                                                                            |
+| Chats, turns, approvals, Scheduled and tool execution      | [agents](../extensions/agents)                                                                                                |
+| Internet tabs, Chrome extensions, desktop browser tools    | [browser](../extensions/browser)                                                                                              |
+| Files, sharing and Save to Drive                           | [otter-drive](../extensions/otter-drive)                                                                                      |
+| Statements, reviews and reconciliation                     | [otter-accounting](../extensions/otter-accounting) and [ledger](../packages/ledger)                                           |
+| A service or agent integration                             | Its own folder in [extensions](../extensions), such as [todoist](../extensions/todoist) or [openclaw](../extensions/openclaw) |
+| Shared sign-in, service grants and account removal         | [connections](../packages/runtime/src/connections) and [the connection guide](connections.md)                                 |
+| Adding an installable integration                          | [SDK](../packages/extension-sdk), [example](../examples/linear-extension) and [author guide](extension-authoring.md)          |
+| Routing, the rail, settings or window layout               | [renderer shell](../apps/otter-web/src/main)                                                                                  |
+| Host startup, native integration or updates                | The app under [apps](../apps) and the [shared phone host](../packages/mobile)                                                 |
 
-Core and client can both depend on contracts and shared. Neither imports the other. Keep these
-four packages portable. Put a new OS capability on the backend's [Platform](../packages/core/src/runtime/platform.ts)
-or the client's [host](../packages/client/src/host.ts). Web components use `@otter/ui`, phone
-components use `@otter/ui-native`, and the embedded desktop browser lives in `@otter/browser`.
+Within an extension, `core/` runs in the backend. `client/` holds portable calls, queries and
+state shared by React and React Native. `ui/` serves desktop and web, `mobile/` serves the
+iPhone, and `shared/` holds definitions used on both sides. A package includes only the parts
+it needs. Electron code lives in `desktop/` or `preload/`. An adapter that runs on a separate
+agent host lives in `gateway/` and has its [own release](gateway-companions.md).
 
-In the renderer, [HomeView](../apps/otter-web/src/main/home-view.tsx) composes the window.
-[home](../apps/otter-web/src/main/home) owns routes, commands, panes and their lifetimes.
-Keep feature behavior beside its screen in `mail/`, `calendar/`, `agent/` or `browser/`.
-Use a named hook for a subscription, interaction or state transition, and a component for an
-independently meaningful part of a screen. Keep ordinary calculations in plain functions.
-Follow the surrounding kebab-case filenames. Expo route files in each phone's `src/app/`
-lead to feature screens. Put behavior needed on both platforms in the client.
+For example, find a reply's addressing rules in [client/reply.ts](../extensions/mail/client/reply.ts),
+the editor in [ui/compose](../extensions/mail/ui/compose) and the phone editor in
+[mobile/compose](../extensions/mail/mobile/compose). Put an interaction or subscription in a
+named hook, an independently meaningful part of a screen in a component, and a calculation in a
+plain function. Use kebab-case filenames and keep tests beside the code they exercise.
+
+## One package can do several things
+
+An **extension** is a unit of ownership and distribution. Create one for an independently
+maintained service, provider, product domain or capability. A **module** is a place people can
+open in the app. A **connection** is one configured instance of a service. A **resource** is
+something that connection makes available, such as a mailbox or calendar.
+
+- Mail has a module. Reading, composing and detecting sign-in codes all belong to Mail.
+- Calendar has a module and contributes invitation handling to Mail. Todoist can turn a message
+  into a task without adding a workspace. The package receiving the action owns the result.
+- One OpenClaw package can register an agent type, a connection provider and settings.
+  Adding a second gateway creates a connection. Adding another action extends the same package.
+- One package can contribute several modules. Keep its identity stable and give each module
+  its own ID, route, order and visibility. Hiding a workspace leaves sync and tools available.
+  Disabling the extension withdraws its contributions and stops its active jobs. A connection
+  controls which account the work uses. A tool still needs access and the user's approval policy.
+
+The [manifest](../packages/contracts/src/extensions.ts) in `package.json#otter` lists supported
+platforms, data use, API version and named contributions. The [module resolver](../packages/contracts/src/modules.ts)
+applies platform, Lab, entitlement, package, module and feature choices. For example, Accounting
+requires both its Lab and user opt-in. The [registry](../apps/otter-web/src/main/extensions/registry.ts)
+combines built-in and installed contributions. The shell opens modules through registered
+[workspaces](../apps/otter-web/src/main/extensions/workspaces.ts) and mounts individual
+[slots](../apps/otter-web/src/main/extensions/slots.tsx) with stable keys. Add a module by
+registering its sidebar, content, icon and optional settings beside its implementation. Use the
+existing route and search mechanisms. An ordinary new module needs no branch in the shell.
 
 ## How core runs
 
-[startCore](../packages/core/src/runtime/core.ts) builds one Effect `ManagedRuntime` per backend.
-The host layer claims the platform for its lifetime. Only one backend owns a JavaScript runtime
-at a time. Await `core.shutdown()` before replacing it or closing its storage.
+[Core](../packages/core/src/core.ts) composes the backend. [Runtime](../packages/runtime/src)
+provides the platform, Effect scopes, routing, storage primitives, credentials, Otter identity,
+connections, preferences and install manager. Product backends sit above those services. The
+[client](../packages/client/src) provides the bridge, query helpers, account state, routes and
+preferences. Backend and client share [contracts](../packages/contracts/src) and portable
+[helpers](../packages/shared/src). They communicate through typed calls and events.
 
-| Host    | Composition                                                                                                                                                                                                                                                                |
-| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Desktop | [Main](../apps/otter-desktop/src/backend-host.ts) forwards calls from the preload to a [utility process](../apps/otter-desktop/src/backend.ts). Main owns windows, OS integration and process recovery.                                                                    |
-| Web     | [One tab](../apps/otter-web/src/web/backend.ts) holds the Web Lock and hosts the [worker](../apps/otter-web/src/web/worker.ts) that owns SQLite on OPFS. [Routing](../apps/otter-web/src/web/worker-host.ts) returns pickers, downloads and replies to the initiating tab. |
-| iPhone  | [The mobile host](../packages/mobile/src/start.ts) runs core in the app's runtime. Its bridge copies messages. [Mail](../apps/otter-mail-mobile/src/core.ts) enables mail. [Agents](../apps/otter-agents-mobile/src/core.ts) starts with neither mail nor calendar.        |
+| Host    | How the app reaches the backend                                                                                                                                                                                                                                                                                  |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Desktop | [Main](../apps/otter-desktop/src/backend-host.ts) forwards calls from the preload to a [utility process](../apps/otter-desktop/src/backend.ts). Main owns windows, OS integration and process recovery.                                                                                                          |
+| Web     | [One tab](../apps/otter-web/src/web/backend.ts) holds a Web Lock and hosts a [worker](../apps/otter-web/src/web/worker.ts) with SQLite on OPFS. [Routing](../apps/otter-web/src/web/worker-host.ts) sends replies and pickers to the initiating tab.                                                             |
+| iPhone  | Each app creates a [mobile host](../packages/mobile/src/start.ts) and connects it to core in its own runtime. The bridge copies messages. [Mail](../apps/otter-mail-mobile/src/core.ts) starts Mail. [Agents](../apps/otter-agents-mobile/src/core.ts) starts the chat runtime and agent and Drive integrations. |
 
-Desktop and web start both optional backend modules. Calendar needs mail for mailbox access.
-The modules a user chooses to show in the rail are a separate setting.
+`startCore` creates one Effect `ManagedRuntime` and acquires the [host](../packages/runtime/src/host.ts).
+[Identity](../packages/runtime/src/identity/start.ts) restores the account before domains read
+saved connections. Mail and Calendar can start together or independently. A Calendar-only host
+uses `modules: ["calendar"]` and can sync directly without a mailbox grant or message tables.
+The agent runtime is available to tools and chats independently of the Agents workspace.
 
-The [identity layer](../packages/core/src/identity/start.ts) restores the account before the
-[mail layer](../packages/core/src/mail/start.ts) loads saved mailboxes. `Layer.provideMerge`
-preserves both services for the operation tables. Core activates extensions after binding
-those tables and starts background refreshes after the first cache reads get a head start.
+Core binds the operation tables and activates the host's bundled extensions. It then attaches
+account listeners and starts background refreshes after the first reads get a head start.
+A single backend owns the JavaScript runtime. Await `core.shutdown()` before replacing the
+platform or closing storage. Put new OS capabilities behind [Platform](../packages/runtime/src/platform.ts)
+or the [client host](../packages/client/src/host.ts). Views use [ui](../packages/ui) or
+[ui-native](../packages/ui-native) and their host kits.
 
-Within [core/src](../packages/core/src), put work in the domain that owns the state.
-
-- **mail** owns accounts, providers, protocols, SQLite storage, sync, drafts and delivery.
-  Keep the cache readable while sync catches up. Respect each provider's capabilities.
-- **calendar** owns calendar windows, events, edits, invitations and reminders.
-- **agents** owns providers, sessions, tools, chats, turns and Scheduled. Tools call the
-  relevant domain's operations or queries. They share the renderer's validation and write rules.
-- **identity** owns the Otter account, its local copy, linked mailboxes, realtime connection,
-  service sessions and durable outbox. **preferences** owns settings, keybindings and UI choices.
-- **support** owns diagnostics and error reporting. **runtime** assembles the domains, owns
-  routing and supplies lifecycle and storage helpers. Keep routing out of domain code.
-
-The [relay](../apps/otter-server/src) handles account sync, mailbox notifications and realtime
-delivery. [Accounts](../apps/otter-accounts-server) owns shared identity. Drive and Accounting
-have separate servers. Preserve existing user IDs, sessions, storage locations and wire names.
-See [shared identity](shared-identity.md) and [the contributor guide](../AGENTS.md) for deployment
-and data isolation rules.
+Keep data access inside the product that owns it. For example, [Mail sharing](../extensions/mail/core/sharing.ts)
+checks the mailbox and selected message. Todoist gets a link, a granted catalog action gets
+the subject, and Drive or Accounting can request the message or one specific file. A file read
+expires when the mailbox is disabled, even if the user re-enables it before the download ends.
 
 ## Adding an operation
 
-Follow `gmail:getMessage`. The `gmail:` prefix serves all mail providers.
+Follow `gmail:getMessage` from the reader to the local cache. The `gmail:` prefix serves all
+mail providers, including IMAP and Microsoft Graph.
 
-1. Define the parameter object and result in [MailOperations](../packages/contracts/src/mail-operations.ts).
-   Use the value the caller receives. [DomainOperations](../packages/contracts/src/operations.ts)
-   maps each domain to its interface and derives the typed channel names.
-2. Validate the incoming payload in the owning [operation](../packages/core/src/mail/operations/reading.ts).
-   Return an Effect and include it in the [mail table](../packages/core/src/mail/operations/mail.ts).
-   Core binds the table once. Only a new domain needs a new binding in `runtime/core.ts`.
-3. Expose a method on [mailApi](../packages/client/src/mail/api.ts). The [bridge](../packages/client/src/bridge.ts)
-   provides `ipc` for Promise callers and `request` for Effect callers. Keep query keys, invalidation
-   and optimistic updates in the client. A [tool](../packages/core/src/agents/tools/mail-reading.ts)
-   can call the same operation directly in core.
-4. For a change other views need to see, declare its payload in [Events](../packages/contracts/src/events.ts).
-   Use `broadcast` in core and `listen` in the client. Dispose the returned subscription with
-   its owner. A call returns its result directly. Events describe changes.
-5. Test the operation, malformed input, client cache behavior and any relevant race. Keep
-   desktop-only calls in the shell or desktop backend contracts and their host handlers.
+1. Declare the input and result in [MailOperations](../packages/contracts/src/mail-operations.ts).
+   [DomainOperations](../packages/contracts/src/operations.ts) derives typed channel names.
+2. Validate input and access in the [owning operation](../extensions/mail/core/operations/reading.ts).
+   Return an Effect and include it in the [Mail table](../extensions/mail/core/operations/mail.ts).
+   Core binds the table once. Keep storage and provider calls inside the owning domain.
+3. Add a method on [mailApi](../extensions/mail/client/api.ts). The [bridge](../packages/client/src/bridge.ts)
+   provides `ipc` for Promise callers, `request` for Effect callers and `clientFor` for an
+   extension contract. Keep query keys, invalidation and optimistic updates in the client.
+   [Mail tools](../extensions/mail/core/tools/reading.ts) reuse the same operations or queries.
+4. Declare events other views need in [Events](../packages/contracts/src/events.ts). Call
+   `broadcast` in the backend and `listen` in the client. Dispose the subscription with its
+   owner. Return a result directly to the caller. Test validation, permissions, lifecycle,
+   recovery and what observers see.
 
 ## Lifetimes and failures
 
-Use Effect for work that needs resource ownership, interruption, concurrency limits or recovery.
-Keep SDKs, React, TanStack Query and platform callbacks at their natural boundaries.
+Use Effect for interruption, bounded concurrency, scoped resources and recovery. Keep provider
+SDKs, React, TanStack Query, Zustand and platform callbacks at their natural boundaries.
 
-- Wrap throwing work in `evaluate` and Promise APIs in `attempt`. Pass the provided abort signal
-  when the API supports cancellation. Interrupting a waiter can leave the underlying Promise
-  running. Capture the backend, account copy or mailbox session before awaiting it. Recheck
-  ownership before publishing, writing, reverting or retrying, including after a reconnect.
-- Acquire resources with their release action. Use [scoped subscriptions and background jobs](../packages/core/src/runtime/background.ts)
+- Wrap throwing work in `evaluate` and Promise APIs in `attempt`. Pass the supplied abort signal
+  when supported. An interrupted Promise can continue. Recheck the originating backend,
+  account copy, connection, grant or activation before publishing, writing, reverting or retrying.
+- Acquire resources with a release action. Use [scoped subscriptions and background jobs](../packages/runtime/src/background.ts)
   for work that ends with the backend. A request can end before a refresh. A component can
-  unmount before a response. Keep timers, listeners and cache updates with the right owner.
-- Use `backendCache` for state that dies with a backend and `localState` for serialized device
-  snapshots published after persistence. Serialize conflicting changes by their affected keys.
-  [Accepted writes](../packages/core/src/runtime/writes.ts) can outlive a caller's deadline.
-  Track and drain them on shutdown. Lost confirmation of a send is an uncertain outcome.
-  Never blindly retry it.
+  unmount before a response. Give timers, listeners and cache entries an explicit owner.
+- Use `backendCache` for backend-local state and `localState` for serialized device snapshots
+  published after persistence. Serialize conflicting changes by their affected keys.
+  [Accepted writes](../packages/runtime/src/writes.ts) can outlive a caller's deadline. Drain
+  them before releasing storage. Lost confirmation of a send is an uncertain outcome. Preserve
+  the receipt for review and never retry it blindly.
 
 ## Account and mailbox ownership
 
 The Otter user, the device's copy of that user's data and a connected mailbox have different
 lifetimes. Choose the narrowest owner that can change the result.
 
-- Use the opaque `accountDataId` for account-specific queries, pending edits and events.
-  A 401 hides the copy while keeping its outbox for the same user's return. Explicit sign-out
-  or a change of user discards it. Keep signed-in preferences in the account copy and standalone
-  choices on the device. [Account sync](../packages/core/src/identity/account-sync.ts) groups
-  related gateway settings and credential changes for replay. Pending secret values stay in
-  the platform's secret store, referenced by the outbox.
-- A mailbox ID can outlive a login or a change of IMAP server. Use
-  [mailboxPrincipal](../packages/contracts/src/mail.ts) and
-  [useMailboxSelection](../packages/client/src/mail/selection.ts) for selections. Capture a
-  mailbox session for work that might finish after disconnect. Bind SQLite handles and prepared
-  statements to the backend with [databaseFor](../packages/core/src/runtime/sqlite.ts).
-- An open draft also has a revision. Carry it through saving, sending and discarding. On a
-  conflict, keep the user's edits available and let them decide which version to use. Check
-  both the saved draft and the outgoing submission when reconciling an uncertain send.
+- Use `accountDataId` for account-specific queries, pending edits and events. A 401 hides the
+  copy while keeping its outbox for the same user's return. Explicit sign-out or a different
+  owner discards it. Keep signed-in preferences in the account copy and standalone choices on
+  the device. [Account sync](../packages/runtime/src/identity/account-sync.ts) groups related
+  settings and credential changes for replay. Pending secret values stay in the platform's
+  secret store, referenced by the outbox.
+- Use [mailboxPrincipal](../packages/contracts/src/mail.ts) and
+  [useMailboxSelection](../extensions/mail/client/selection.ts) for selections. A mailbox ID
+  can outlive a login or a change of IMAP server. Capture a mailbox session before a request
+  that might outlive the connection. Bind SQLite statements to their backend with
+  [databaseFor](../packages/runtime/src/sqlite.ts).
+- An open draft also has a revision. Carry it through saving, sending and discarding. Preserve
+  conflicting edits until the user chooses a version. Check the draft and the outgoing
+  submission when reconciling an uncertain send.
+
+The [relay](../apps/otter-server/src) handles account sync, mailbox notifications and realtime
+delivery. [Accounts](../apps/otter-accounts-server) owns shared identity. Drive and Accounting
+have their own servers. Preserve user IDs, sessions, storage locations and wire names.
+See [shared identity](shared-identity.md) and [deployment rules](../AGENTS.md).
 
 ## Adding an extension
 
-1. Create `extensions/<id>` as `@otter/extension-<id>`. Put the [manifest](../packages/contracts/src/extensions.ts)
-   in `package.json` under `otter`, export `./manifest` and declare the entry points the package
-   supplies. Use `kind`, `platforms`, `order` and optional module, Lab or entitlement gates.
-   Declare workspace IDs and titles in `contributes.workspaces` so routing can discover them.
-2. Put portable call types in the extension's `shared/` folder. [Translation](../extensions/translation)
-   pairs `ExtensionOperations<TranslationCalls>` with `clientFor<TranslationCalls>()`. Export
-   operations on the core contribution. Register tools or the extension's own agent during
-   `activate(context)`. Attach cleanup to its scope. If activation fails, core rolls back
-   the contribution and continues with the remaining extensions.
-3. Use the public extension kits for [core](../packages/core/src/extension-kit.ts),
-   [desktop](../apps/otter-desktop/src/extension-kit.ts), [renderer](../apps/otter-web/src/main/extensions/kit.ts)
-   and [mobile](../packages/mobile/src/extension-kit.ts). Keep view code in `ui/` or `mobile/`.
-   An extension can share client logic across its views. Keep other extensions and app internals
-   behind their public boundaries.
-4. Add the package to the dependencies of each app that ships it and run `pnpm extensions:sync`.
-   [The generator](../scripts/extensions.ts) writes the six registries in manifest order. Desktop
-   prefers `./desktop` over `./core`. Web and phones load compatible core contributions.
-   The renderer and Otter Agents use separate UI registries. A phone can show a desktop
-   agent's icon even when it cannot start the agent. Include generated files with the change.
-   The [release planner](../scripts/release-plan.ts) reads the same phone dependencies.
+Choose the smallest set of contributions the work needs. Start with the
+[public SDK](../packages/extension-sdk). The [standalone example](../examples/linear-extension)
+declares a connection, commands, a message action, agent tools and a module. A reviewed
+directory, a private desktop feed and a development import all use the same release format.
 
-The generated backend lists are in [desktop](../apps/otter-desktop/src/extensions.ts),
-[web](../apps/otter-web/src/web/extensions.ts), [Otter Mail](../apps/otter-mail-mobile/src/extensions.ts)
-and [Otter Agents](../apps/otter-agents-mobile/src/extensions.ts). The UI lists are in the
-[renderer](../apps/otter-web/src/main/extensions/builtins.ts) and
-[Otter Agents](../apps/otter-agents-mobile/src/agents/builtins.ts).
+### Who decides what runs
+
+| Host                                      | Who selects the extension                                                | Where permission comes from                                                      |
+| ----------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| Desktop and web                           | The user installs from a supported catalog in Settings.                  | The signed-in account on this computer or in this browser profile grants access. |
+| Otter Mail and Otter Agents for iPhone    | Maintainers choose each app's packages at build time.                    | The user connects supported services and grants access in the app.               |
+| OpenClaw, Hermes and other external hosts | The operator installs a [companion](gateway-companions.md) on that host. | The host and the Otter user control their respective permissions.                |
+
+The platform list describes where a package can run. It never requests an install.
+The phone apps have no catalog operations. A connected agent can request a granted tool
+through a running Otter client without installing the extension on the agent's gateway.
+
+### External API policy
+
+Each build accepts exactly one external `apiVersion`. Bump it when the contract breaks.
+Update the schemas, SDK, generated references, bundled packages, examples and reviewed
+catalog together. Until we explicitly adopt a compatibility policy, remove superseded
+formats in the same change. External authors may have to rebuild immediately.
+
+The package release number identifies an immutable artifact. An update or rollback can
+choose another trusted package release only when it implements the current API. This rule
+is specific to extensions. Installed apps, account data and relay protocols have their own
+lifetimes.
+
+### Installable contributions
+
+The SDK defines inspectable data. Otter supplies the UI, storage and operations. API v1 supports
+local lists with named connections. The host checks the digest, publisher namespace, version,
+platform, grants and supported actions before projecting contributions into the registry. It
+runs no downloaded scripts. A package cannot request a raw access token, execute arbitrary
+network requests or inspect other extensions' data.
+
+- [Directory](../packages/runtime/src/catalog/directory.ts) verifies releases and decides
+  which remain trusted. [Lifecycle](../packages/runtime/src/catalog/lifecycle.ts) owns install,
+  enablement, grants, updates, rollback, revocation and removal.
+- [Operations](../packages/runtime/src/catalog/operations.ts) check the account copy and
+  revision. [Actions](../packages/runtime/src/catalog/actions.ts) validate the selected
+  connection and invocation. Mail supplies a narrow subject lookup. Agents discover only
+  the granted tools and confirm changes through their normal approval path.
+- [CatalogHost](../apps/otter-web/src/main/extensions/catalog/host.tsx) installs and disposes
+  the active view contributions. Storage and permissions stay local to the account copy.
+  Synced preferences cannot install or authorize an extension elsewhere.
+
+The renderer and agent tools share a [registration key](../packages/extension-sdk/src/host.ts)
+for the account copy, activation and named connections. Editing a list changes its revision
+while keeping open forms and tool handles valid. A grant change, update or connection change
+retires the affected registrations. The host checks access again when an approval arrives.
+
+See [authoring](extension-authoring.md) for a package you can build outside the repository,
+and [installing and managing extensions](extensions.md) for host support and permission choices.
+
+### Bundled implementations
+
+A capability needing provider credentials, native APIs, arbitrary backend operations or a
+custom React view requires review and ships with the app.
+
+1. Add `extensions/<id>` as `@otter/extension-<id>`. Export `./manifest` and the entry points
+   used on each target. Declare stable contribution IDs, titles, data use, platforms and any
+   gates. A package can supply several kinds of contribution.
+2. Use the [backend](../packages/core/src/extension-kit.ts), [desktop](../apps/otter-desktop/src/extension-kit.ts),
+   [renderer](../apps/otter-web/src/main/extensions/kit.ts) and [mobile](../packages/mobile/src/extension-kit.ts)
+   kits. Keep portable models and form logic in `shared/`. Use typed Effect operation tables
+   for calls. Guard account-bound operations with the initiating account copy.
+3. Register declared providers, agent types and tools during `activate(context)`. Attach
+   cleanup to its scope. Put enabled-only background work in `start`. The
+   [runtime](../packages/runtime/src/extensions.ts) reserves IDs, withdraws inactive
+   contributions, invalidates late callbacks and rolls back failed activations.
+4. Add the package to each consuming app's dependencies. Run `pnpm extensions:sync` and
+   include the generated files. [Generation](../scripts/extensions.ts) uses manifest order.
+   Desktop prefers `./desktop` over `./core`. Web and phones load compatible core contributions.
+   The renderer and Otter Agents use separate UI registries. A phone can show a desktop
+   agent's icon even when it cannot start the agent.
+5. Check the [desktop](../apps/otter-desktop/src/extensions.ts), [web](../apps/otter-web/src/web/extensions.ts),
+   [Mail](../apps/otter-mail-mobile/src/extensions.ts) and [Agents](../apps/otter-agents-mobile/src/extensions.ts)
+   backend lists and the [renderer](../apps/otter-web/src/main/extensions/builtins.ts) and
+   [Agents phone](../apps/otter-agents-mobile/src/agents/builtins.ts) UI lists. The
+   [release planner](../scripts/release-plan.ts) follows package dependencies and target entry points.
 
 ## Checking the boundaries
 
-Run `node --test scripts/architecture.test.ts scripts/extensions.test.ts` from the repository root.
-These checks cover portable imports, runtime cycles, kit boundaries, relative test doubles and
-registry drift. Run `pnpm typecheck`, `pnpm lint`, `pnpm fmt` and `pnpm test` as well.
-See [development](development.md) for local fixtures and [gateway checks](development.md#agent-gateways).
+Run `node --test scripts/architecture.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts`
+from the repository root. These checks cover portable imports, package cycles, kit boundaries,
+manifest consistency and registry drift. Run `pnpm typecheck`, `pnpm lint`, `pnpm fmt` and
+`pnpm test` as well. Use [local fixtures](development.md), test every affected host and follow
+the [gateway checks](development.md#agent-gateways) for gateway changes.

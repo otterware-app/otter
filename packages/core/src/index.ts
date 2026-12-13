@@ -1,33 +1,36 @@
-export { startCore, type Core, type CoreOptions } from "./runtime/core.ts";
-export { backendCache } from "./runtime/cache.ts";
-export { localState } from "./runtime/local-state.ts";
-export { broadcast } from "./runtime/events.ts";
-export type { Operations } from "./runtime/effects.ts";
-export type { CoreExtension, ExtensionContext } from "./runtime/extensions.ts";
-export { fromBase64, toBase64 } from "./runtime/bytes.ts";
+export { startCore, type Core, type CoreOptions } from "./core.ts";
+export { backendCache } from "@otter/runtime/cache";
+export { localState } from "@otter/runtime/local-state";
+export { broadcast } from "@otter/runtime/events";
+export type { Operations } from "@otter/runtime/effects";
+export type { CoreExtension, ExtensionContext } from "@otter/runtime/extensions";
+export { fromBase64, toBase64 } from "@otter/shared/bytes";
 export {
   GMAIL_ACCESS_MISSING_MESSAGE,
   GOOGLE_UNAVAILABLE_MESSAGE,
   SIGNED_OUT_MESSAGE,
   SignInCancelledError,
   SignInTimedOutError,
-} from "./identity/google.ts";
-export { GRAPH_ME_URL, OUTLOOK_SIGNED_OUT_MESSAGE, signInFromMe } from "./identity/microsoft.ts";
-export { readJson, writeJson } from "./runtime/json-file.ts";
-export { logger, UserError } from "./runtime/logger.ts";
-export type * from "./runtime/platform.ts";
-export type { CoreModule } from "./runtime/modules.ts";
-export { getCoreLabValue, isUserModuleEnabled } from "./runtime/modules.ts";
-export { oauthTokens } from "./mail/accounts/oauth-tokens.ts";
-export * as accountStore from "./mail/accounts/account-store.ts";
-export * as mailStore from "./mail/storage/mail-store.ts";
-export { writesUnderway } from "./runtime/writes.ts";
-export { ATTACHMENTS_DIR, dataUrl, readAttachment } from "./agents/attachments.ts";
+} from "@otter/runtime/identity/google";
+export {
+  GRAPH_ME_URL,
+  OUTLOOK_SIGNED_OUT_MESSAGE,
+  signInFromMe,
+} from "@otter/runtime/identity/microsoft";
+export { readJson, writeJson } from "@otter/runtime/json-file";
+export { logger, UserError } from "@otter/runtime/logger";
+export type * from "@otter/runtime/platform";
+export type { CoreModule } from "@otter/runtime/modules";
+export { getCoreLabValue } from "@otter/runtime/modules";
+export { oauthTokens } from "@otter/runtime/connections/oauth-tokens";
+export { captureAuthorization, captureMailbox } from "@otter/runtime/connections/account-store";
+export { writesUnderway } from "@otter/runtime/writes";
+export { ATTACHMENTS_DIR, dataUrl, readAttachment } from "@otter/extension-agents/core/attachments";
 export type { AgentInAppNotice } from "@otter/contracts/events";
 export type { AgentNoticeKind } from "@otter/contracts/agent-model";
-export { TOOL_OUTPUT_CHARS, claudeStep, codexStep } from "./agents/steps.ts";
-export { TextStream } from "./agents/text-stream.ts";
-export { chatFile, chatFilePath, MAX_CHAT_FILE_BYTES } from "./agents/files.ts";
+export { TOOL_OUTPUT_CHARS, claudeStep, codexStep } from "@otter/extension-agents/core/steps";
+export { TextStream } from "@otter/extension-agents/core/text-stream";
+export { chatFile, chatFilePath, MAX_CHAT_FILE_BYTES } from "@otter/extension-agents/core/files";
 export {
   OTTER_TOOLS_SERVER,
   agentTools,
@@ -36,21 +39,21 @@ export {
   type AgentTool,
   type ToolCaller,
   type ToolFiles,
-} from "./agents/tools/index.ts";
-export * from "./agents/types.ts";
-export { getAttachmentBytes } from "./mail/storage/attachment-cache.ts";
+} from "@otter/extension-agents/core/tools/index";
+export * from "@otter/contracts/agent-provider";
+export { selectedAttachmentBytes } from "@otter/extension-mail/core/sharing";
 export { addDemoAgents } from "./fake/demo-agents.ts";
 export { addDemoMailboxes } from "./fake/demo-mailboxes.ts";
-export { errorReportsConfig, type ErrorReportsConfig } from "./support/error-reports.ts";
-export { KEYBINDINGS_FILE } from "./preferences/keybindings-store.ts";
-export { turnedOffMailboxes } from "./mail/visibility.ts";
-export { syncAllAccounts } from "./mail/sync/mail-sync.ts";
+export { errorReportsConfig, type ErrorReportsConfig } from "@otter/runtime/support/error-reports";
+export { KEYBINDINGS_FILE } from "@otter/runtime/preferences/keybindings-store";
+export { turnedOffMailboxes } from "@otter/extension-mail/core/visibility";
+export { syncAllAccounts } from "@otter/extension-mail/core/sync/mail-sync";
 export {
   getSettings,
   onSettingsChanged,
   updateSettings,
   type AppSettings,
-} from "./preferences/settings-store.ts";
+} from "@otter/runtime/preferences/settings-store";
 export type * from "@otter/contracts/mail-model";
 
-export { signInWithSession, clearOtterSession } from "./identity/otter-account.ts";
+export { signInWithSession, clearOtterSession } from "@otter/runtime/identity/otter-account";

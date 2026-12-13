@@ -32,7 +32,7 @@ extension boundaries, and how to add a typed operation.
 | `pnpm bench:mobile:mail`                | Otter Mail's JavaScript thread on the simulator over 50,000 messages (see [Speed](#speed)).     |
 | `pnpm build:translator`                 | Builds the Swift translator helper.                                                             |
 | `pnpm build:addons`                     | Builds the Mac's addons: agents' notifications (see below) and the window's Liquid Glass.       |
-| `pnpm typecheck`                        | TypeScript across the workspace.                                                                |
+| `pnpm typecheck`                        | TypeScript for the Node scripts and all workspace packages.                                     |
 | `pnpm test`                             | Runs package test suites across the workspace.                                                  |
 | `pnpm lint` / `pnpm fmt`                | Oxlint and Oxfmt through Vite+.                                                                 |
 | `pnpm dist:desktop:dmg`                 | Unsigned DMG + ZIP for this Mac's architecture in `release/`.                                   |
@@ -62,14 +62,16 @@ pnpm typecheck
 pnpm lint
 pnpm fmt
 pnpm test
-node --test scripts/architecture.test.ts scripts/extensions.test.ts
+node --test scripts/architecture.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts
 ```
 
 [Architecture tests](../scripts/architecture.test.ts) check imports, runtime cycles, extension
 kits and test doubles. [Registry tests](../scripts/extensions.test.ts) compare the generated
 lists with the manifests and each app's dependencies. Run `pnpm extensions:sync` after
 [adding or changing an extension](architecture.md#adding-an-extension) and include any
-regenerated files with the change.
+regenerated files with the change. To build an installable package outside this workspace,
+follow [the author guide](extension-authoring.md). For an installation smoke test, use the
+[permissions walkthrough](extensions.md) on a disposable account in `pnpm dev:desktop:fake`.
 
 Check UI behavior at 1600×1000 in the app. For an iPhone change, build the affected app
 and check it in the simulator in light and dark. For a gateway or agent client change, use
@@ -200,7 +202,7 @@ flows" on). Its Application (client) ID is `OTTER_MICROSOFT_CLIENT_ID`, baked in
 overridable like Google's; without one the app doesn't offer Outlook. The web app signs in to
 Outlook through the relay instead.
 
-Desktop and web share [mailbox token handling](../packages/core/src/mail/accounts/oauth-tokens.ts).
+Desktop and web share [mailbox token handling](../packages/runtime/src/connections/oauth-tokens.ts).
 Desktop stores credentials through [oauth-file.ts](../apps/otter-desktop/src/services/oauth-file.ts).
 The browser's [mail-oauth.ts](../apps/otter-web/src/web/mail-oauth.ts) exchanges sealed tokens
 through the relay. On iPhone, [mail-auth.ts](../packages/mobile/src/mail-auth.ts) coordinates

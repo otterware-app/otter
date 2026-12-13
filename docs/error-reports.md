@@ -11,18 +11,18 @@ look first.
 Everything goes through `packages/shared/src/error-reports.ts`:
 
 - **Who**: the Otter account (`user.id`, `email`, `username`) when signed in, else the
-  install's report id (`packages/core/src/support/error-reports.ts`, followed through
+  install's report id (`packages/runtime/src/support/error-reports.ts`, followed through
   `errorReports:changed`); the report id is also in the `install` context. The relay sets the
   user of each signed-in request. Search Sentry for `user.email:<address>`; Send feedback
   includes the report id (`install.reportId:<id>`).
 - **Errors**: a `logger.error` line (with its Error and stack), a handler that failed
-  (`describeFailure` in `packages/core/src/support/operation-errors.ts`), uncaught exceptions,
+  (`describeFailure` in `packages/runtime/src/support/operation-errors.ts`), uncaught exceptions,
   React's error boundaries, a Durable Object's request or alarm, an agent's failed turn or
   check (tags `agent`, `phase`),
   a mailbox that hasn't synced for 6 hours of failing awake time (`sync-health`), a challenge page in
   Otter's browser still loading after 30 seconds (tags `vendor`, `kind`, `instrumented`: its
   site, address and page are never sent; the timeline stays on the device, in Browser
-  Diagnostics, `packages/browser/src/main/diagnostics.ts`). The same
+  Diagnostics, `extensions/browser/desktop/diagnostics.ts`). The same
   message is sent at most once every ten minutes per process.
 - **Breadcrumbs**, attached to the next error: our own `info`/`warn` log lines, routes,
   clicks, and the requests made.

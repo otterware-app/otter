@@ -1,5 +1,5 @@
 import { startSyncedPreferences } from "@otter/client/preferences";
-import { useExternalMailChanges, useWriteFailureToasts } from "@otter/client/mail/hooks";
+import { useExternalMailChanges, useWriteFailureToasts } from "@otter/extension-mail/client/hooks";
 import { EmptyState } from "@otter/ui-native/components/empty-state";
 import { phoneQueryClient } from "@otter/mobile/queries";
 import { Spinner } from "@otter/ui-native/components/spinner";
@@ -16,8 +16,8 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { coreStarted, errorReportsAvailable } from "../core.ts";
 import { MailNotices } from "../frame/mail-notices.tsx";
 import { useFollowNavigation } from "../frame/navigation.ts";
-import { useMailboxes } from "../mail/mailboxes.ts";
-import { useFollowTranslationSettings } from "../mail/translation.ts";
+import { useMailboxes } from "@otter/extension-mail/mobile/mailboxes";
+import { useFollowTranslationSettings } from "@otter/extension-mail/mobile/translation";
 import { useMailNotifications } from "../notifications/use-mail-notifications.ts";
 import { followColorScheme } from "@otter/mobile/settings/general";
 

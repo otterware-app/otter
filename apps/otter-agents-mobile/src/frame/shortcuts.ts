@@ -1,6 +1,6 @@
-import { providersKey } from "@otter/client/agents/agent-providers";
-import { agentApi } from "@otter/client/agents/api";
-import { newChat, useChats } from "@otter/client/agents/chat-store";
+import { providersKey } from "@otter/extension-agents/client/agent-providers";
+import { agentApi } from "@otter/extension-agents/client/api";
+import { newChat, useChats } from "@otter/extension-agents/client/chat-store";
 import { host } from "@otter/client/host";
 import { useQueryClient } from "@tanstack/react-query";
 import { requireNativeModule, type EventSubscription } from "expo";

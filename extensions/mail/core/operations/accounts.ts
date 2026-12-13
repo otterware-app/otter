@@ -1,0 +1,183 @@
+import { turnedOffMailboxes } from "../visibility.ts";
+import { captureMailActivity } from "../activity.ts";
+import { platform } from "@otter/runtime/platform";
+import { background } from "@otter/runtime/background";
+import * as Effect from "effect/Effect";
+import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import type { MailOperations } from "@otter/contracts/mail-operations";
+import { accountViews } from "@otter/runtime/connections/account-view";
+import { ALIAS_PICTURES_MAX, isMailboxPicture } from "@otter/contracts/relay";
+import { cancelSignIn, removeConnection, signIn } from "@otter/runtime/connections/accounts";
+import { broadcast } from "@otter/runtime/events";
+import {
+  assertMailboxActive,
+  captureMailbox,
+  getAccount,
+  keepsSendAsOnDevice,
+  updateAccount as storeUpdateAccount,
+} from "@otter/runtime/connections/account-store";
+import * as mailStore from "../storage/mail-store.ts";
+import * as mailSync from "../sync/mail-sync.ts";
+import { accountEdited } from "@otter/runtime/connections/linked-accounts";
+import { getSenderAvatar } from "../storage/avatar-store.ts";
+import { updateDockBadge } from "../sync/notifier.ts";
+import {
+  refreshMailProfiles,
+  refreshSignatures,
+  saveAliasMailboxes,
+  saveSendAs,
+  saveSignature,
+} from "../accounts/signatures.ts";
+import { suggestSendAs } from "../accounts/send-as-suggestions.ts";
+import {
+  asNumber,
+  asString,
+  assertMailbox,
+  assertString,
+  requiredMailbox,
+  requiredString,
+} from "./input.ts";
+
+export const accounts = {
+  listAccounts: accountViews,
+  addAccount: (p) => signIn("google", p),
+  addOutlookAccount: (p) => signIn("microsoft", p),
+  mailProviders: () =>
+    attempt(async () => ({ outlook: (await platform().microsoft?.available()) ?? false })),
+  cancelAddAccount: cancelSignIn,
+  removeAccount: (p) => removeConnection(p?.accountId).pipe(Effect.as({ ok: true })),
+
+  refreshSignatures: () =>
+    Effect.gen(function* () {
+      const owner = captureMailbox();
+      yield* background(
+        "Mail.signatures",
+        attempt(async () => {
+          if (owner.current()) await refreshSignatures();
+        }),
+      );
+      yield* background(
+        "Mail.profiles",
+        attempt(async () => {
+          if (owner.current()) await refreshMailProfiles();
+        }),
+      );
+    }),
+
+  updateAccount: (p) =>
+    Effect.gen(function* () {
+      const accountId = yield* requiredString(p?.accountId, "accountId");
+      yield* evaluate(() => assertMailboxActive(accountId));
+      const owner = captureMailbox(accountId);
+      const displayName = asString(p?.displayName);
+      const color = asString(p?.color);
+      const signature = asString(p?.signature);
+      if (signature !== undefined || Array.isArray(p?.sendAs) || Array.isArray(p?.aliasMailboxes))
+        yield* requiredMailbox(accountId);
+      // "" removes it.
+      const customPicture = asString(p?.customPicture);
+      if (customPicture && !isMailboxPicture(customPicture)) {
+        return yield* Effect.fail(new Error("That picture is too large, or isn't an image."));
+      }
+      // { address, picture }: one alias mailbox's; "" removes it.
+      const aliasPicture = p?.aliasPicture as { address?: unknown; picture?: unknown } | undefined;
+      let aliasEdit: { address: string; picture: string } | undefined;
+      if (aliasPicture) {
+        const address = (yield* requiredString(
+          aliasPicture.address,
+          "aliasPicture.address",
+        )).toLowerCase();
+        const picture = asString(aliasPicture.picture) ?? "";
+        if (picture && !isMailboxPicture(picture)) {
+          return yield* Effect.fail(new Error("That picture is too large, or isn't an image."));
+        }
+        aliasEdit = { address, picture };
+      }
+      let updated = yield* attempt(() =>
+        storeUpdateAccount(
+          accountId,
+          (current) => {
+            const patch = { displayName, color, customPicture };
+            if (!aliasEdit) return patch;
+            const { address, picture } = aliasEdit;
+            const { [address]: _, ...others } = current.aliasPictures ?? {};
+            const aliasPictures = picture ? { ...others, [address]: picture } : others;
+            if (Object.keys(aliasPictures).length > ALIAS_PICTURES_MAX)
+              throw new Error(
+                `Up to ${ALIAS_PICTURES_MAX} addresses of a mailbox can have a picture.`,
+              );
+            return { ...patch, aliasPictures };
+          },
+          owner.assertActive,
+        ),
+      );
+      if (signature !== undefined)
+        updated = yield* attempt(() => saveSignature(updated, signature, owner.assertActive));
+      const sendAs = p?.sendAs;
+      if (Array.isArray(sendAs))
+        updated = yield* attempt(() => saveSendAs(updated, sendAs, owner.assertActive));
+      if (Array.isArray(p?.aliasMailboxes)) {
+        updated = yield* attempt(() =>
+          saveAliasMailboxes(updated, p.aliasMailboxes, owner.assertActive),
+        );
+      }
+      yield* evaluate(owner.assertActive);
+      broadcast("gmail:accounts-changed");
+      const edited = Object.entries({ displayName, color, customPicture, aliasPictures: aliasEdit })
+        .filter(([, value]) => value !== undefined)
+        .map(([field]) => field as "displayName" | "color" | "customPicture" | "aliasPictures");
+      if (edited.length > 0)
+        yield* background(
+          "Identity.editMailbox",
+          attempt(async () => {
+            if (owner.current()) await accountEdited(updated, edited);
+          }),
+        );
+      yield* evaluate(owner.assertActive);
+      updateDockBadge();
+      return updated;
+    }),
+
+  suggestSendAs: (p) =>
+    Effect.gen(function* () {
+      const accountId = yield* requiredMailbox(p?.accountId);
+      const owner = captureMailActivity(accountId)!;
+      const account = yield* attempt(() => getAccount(accountId));
+      yield* evaluate(owner.assertActive);
+      if (!account || !keepsSendAsOnDevice(account)) return [];
+      return suggestSendAs(
+        [account.email, ...(account.sendAs ?? [])],
+        mailStore.getAddressEvidence(account.id),
+      );
+    }),
+
+  getSenderAvatar: (p) =>
+    Effect.gen(function* () {
+      const accountId = yield* requiredMailbox(p?.accountId);
+      const email = yield* requiredString(p?.email, "email");
+      const owner = captureMailActivity(accountId)!;
+      const dataUrl = yield* attempt(() => getSenderAvatar(accountId, email));
+      yield* evaluate(owner.assertActive);
+      return { dataUrl };
+    }),
+
+  suggestContacts: (p) =>
+    evaluate(() => {
+      const q = assertString(p?.q, "q");
+      const limit = Math.min(Math.max(asNumber(p?.limit) ?? 8, 1), 20);
+      return mailStore.suggestContacts(q, limit, [...turnedOffMailboxes()]);
+    }),
+
+  syncAccount: (p) =>
+    evaluate(() => {
+      const accountId = assertMailbox(p?.accountId);
+      mailSync.syncAccount(accountId, { force: true });
+      return mailSync.getSyncStatus(accountId);
+    }),
+
+  getSyncStatus: (p) =>
+    evaluate(() => {
+      const accountId = assertMailbox(p?.accountId);
+      return mailSync.getSyncStatus(accountId);
+    }),
+} satisfies Partial<Operations<MailOperations>>;

@@ -1,4 +1,4 @@
-import { agentFace, disabledAgents } from "@otter/client/agents/agent-providers";
+import { agentFace, disabledAgents } from "@otter/extension-agents/client/agent-providers";
 import type { AgentRowsProps } from "@otter/mobile/extension-kit";
 import { Avatar } from "@otter/ui-native/components/avatar";
 import { SettingsDivider, SettingsSwitchRow } from "@otter/ui-native/components/settings";

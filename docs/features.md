@@ -138,21 +138,24 @@ its folder. Deleting an Outlook folder moves it and its mail to Deleted Items.
 
 ## Modules, connections & Labs
 
-Sign-in codes, Calendar invites, Translation, Todoist, Otter Drive, Otter Accounting and the kinds
-of agent (Hermes,
-OpenClaw, varys, Claude, Codex) live in `extensions/` as an internal package boundary. Settings
-surfaces each by what it is rather than as "Plugins": **Settings › Modules** turns rail modules on
-or off (including opt-in modules); **Settings › Mail** holds Mail's features (Sign-in codes,
-Calendar invites, Translation) directly; **Settings › Drive** holds Drive's settings and **Settings ›
-Accounting** Accounting's; **Settings ›
-Agents** holds the agents you added and chat settings; **Settings › Accounts** holds connections
-you sign in to (Todoist) beside your mail accounts; and **Settings › Labs** holds beta and alpha
-experimental toggles and selects (filtered by release channel). Turning a module or feature off
-hides it everywhere (the choice follows the Otter account); turning an agent off stops chats on it.
+**Settings → Modules** controls workspaces in the rail. Hiding a workspace leaves its
+connections, background sync and tools available. **Settings → Mail** has sign-in codes,
+Calendar invitations and Translation. Drive and Accounting have their own settings.
+**Settings → Accounts** manages service connections. **Settings → Agents** manages agents
+and chats. **Settings → Labs** holds experiments available on the current release channel.
+
+**Settings → Extensions** separates Discover, Installed, Updates and Built in. Search by
+name, publisher or action and filter by what the extension adds. On desktop and web, sign in
+to install reviewed extensions such as Issue Lists. The two iPhone apps use integrations
+chosen by Otter maintainers for each app.
+Review its data use, choose permissions and add a local project. Installations and grants
+belong to this device and account. Turning off an extension keeps its local data.
+Removing it deletes the data. See [extensions and permissions](extensions.md).
 
 | Feature                                                                                                                                                                                             | Mac | Web                         | iPhone                                    |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- | --------------------------- | ----------------------------------------- |
-| Settings › Modules: enable/disable rail modules, with opt-in modules support                                                                                                                        | ✓   | ✓                           | —                                         |
+| Settings → Extensions with install, permissions, updates, rollback and removal                                                                                                                      | ✓   | ✓                           | —                                         |
+| Settings → Modules with rail visibility and opt-in modules                                                                                                                                          | ✓   | ✓                           | —                                         |
 | Settings › Labs: beta and alpha experimental toggles and selects                                                                                                                                    | ✓   | ✓                           | —                                         |
 | Mail features (Sign-in codes, Calendar invites, Translation) directly under Settings › Mail                                                                                                         | ✓   | ✓                           | —                                         |
 | Agents: none at first; + adds one of any kind, as many of each as you like (several Hermes servers, OpenClaw gateways, Claude or Codex setups), each with its own name, picture, connection and key | ✓   | ✓ (Hermes, OpenClaw, varys) | — (Otter Agents: Hermes, OpenClaw, varys) |
@@ -901,7 +904,7 @@ in a new browser tab as before.
 
 Extensions install through electron-chrome-web-store (MIT) and run on Electron's extension
 support, plus Otter's own layer for what Chrome has and Electron doesn't
-(`packages/browser/src/main/extensions.ts` and its preload): `chrome.action`, the rest of
+(`extensions/browser/desktop/extensions.ts` and its preload): `chrome.action`, the rest of
 `chrome.tabs`, `chrome.windows`, `contextMenus`, `notifications`, `webNavigation`, `commands`,
 `permissions`, native messaging, `debugger` (on the tab's DevTools protocol), `tabGroups`
 (kept, not drawn), `downloads` on the browser's own, and simple `privacy`. To connect 1Password to
@@ -910,7 +913,7 @@ shares the desktop app's unlock, including Touch ID. A site asks before it uses 
 the clipboard, Chrome's way (Allow while visiting, Allow this time, Never allow); clearing a
 site's data forgets its answers. Screen sharing uses macOS's own picker.
 
-Agents drive the browser as Aside's does (`packages/browser/src/main/agent.ts`, core's
+Agents drive the browser as Aside's does (`extensions/browser/desktop/agent.ts`, core's
 `tools/browser.ts`): Chrome's DevTools protocol on the tab, each frame read in its own session
 (1Password's menu in the page is a frame of its extension), and clicks and keys sent as the
 user's own input, which 1Password requires. Password fields read as `••••`; the agent picks a
@@ -923,7 +926,7 @@ its own, never another chat's.
 
 Settings › Browser › Import brings a Chromium browser's sign-ins (its cookies, decrypted with
 the key the browser keeps in the macOS keychain, or the Linux keyring) and the extensions you
-added from the Chrome Web Store (`packages/browser/src/main/browser-import.ts`). Linux offers
+added from the Chrome Web Store (`extensions/browser/desktop/browser-import.ts`). Linux offers
 Chrome, Brave and Chromium.
 
 ## Translation

@@ -1,6 +1,7 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform } from "@otter/core/testing";
+import { drainWrites, setPlatform, writesUnderway } from "@otter/core/testing";
 import { utf8Encode } from "@otter/core/extension-kit";
 
 import * as drive from "./drive.ts";
@@ -27,13 +28,16 @@ vi.mock("@otter/core/extension-kit", async (original) => ({
 const tokens = new Set<string>();
 
 const files = new Map<string, Uint8Array>();
+let writesHeld: Promise<void> | undefined;
 const broadcasts: string[] = [];
 const secrets = new Map<string, string>();
 setPlatform({
   files: {
     read: async (path: string) => files.get(path) ?? null,
-    write: async (path: string, data: Uint8Array | string) =>
-      void files.set(path, typeof data === "string" ? utf8Encode(data) : data),
+    write: async (path: string, data: Uint8Array | string) => {
+      if (writesHeld) await writesHeld;
+      files.set(path, typeof data === "string" ? utf8Encode(data) : data);
+    },
     remove: async (path: string) => void files.delete(path),
     list: async (dir: string) =>
       [...files].flatMap(([path, bytes]) =>
@@ -118,7 +122,6 @@ let foldersWanted = Promise.resolve();
 
 let listing: unknown[] = [];
 let asked: string[] = [];
-const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 beforeEach(() => {
   files.clear();
@@ -171,7 +174,10 @@ beforeEach(() => {
     return new Response(null, { status: 404 });
   });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(async () => {
+  await Effect.runPromise(drainWrites);
+  vi.unstubAllGlobals();
+});
 
 describe("what this device keeps", () => {
   it("opens a listed document with one request, and again with none", async () => {
@@ -180,7 +186,7 @@ describe("what this device keeps", () => {
     const shown = { kind: "markdown", text: "# Hello", truncated: false };
     expect(await drive.preview("a1", "f1")).toEqual(shown);
     expect(asked).toEqual(["/api/v1/artifacts/a1/content"]);
-    await settle();
+    await Effect.runPromise(drainWrites);
     asked = [];
     expect(await drive.preview("a1", "f1")).toEqual(shown);
     expect(asked).toEqual([]);
@@ -278,7 +284,7 @@ describe("what this device keeps", () => {
 
   it("keeps the lists, and leaves out a drive turned off", async () => {
     await drive.artifacts("f1");
-    await settle();
+    await Effect.runPromise(drainWrites);
     expect((await drive.saved("artifacts", "f1"))?.data).toMatchObject([{ id: "a1" }]);
     expect((await drive.saved("folders"))?.data).toMatchObject([{ id: "f1" }]);
     await drive.setDriveHidden("f1", true);
@@ -306,8 +312,18 @@ describe("what this device keeps", () => {
   });
 
   it("shows the lists kept before the relay or Drive answers", async () => {
-    await drive.artifacts("f1");
-    await settle();
+    let release!: () => void;
+    writesHeld = new Promise((resolve) => (release = resolve));
+    try {
+      expect(await drive.artifacts("f1")).toMatchObject([{ id: "a1" }]);
+      expect(files.size).toBe(0);
+      expect(writesUnderway()).toBe(true);
+    } finally {
+      release();
+      writesHeld = undefined;
+    }
+    await Effect.runPromise(drainWrites);
+    expect(writesUnderway()).toBe(false);
     secrets.delete("otter-drive");
     exchanged = [];
     asked = [];
@@ -318,7 +334,7 @@ describe("what this device keeps", () => {
   it("forgets it all on signing out of Otter", async () => {
     await drive.artifacts("f1");
     await drive.preview("a1", "f1");
-    await settle();
+    await Effect.runPromise(drainWrites);
     user = null;
     await drive.accountChanged();
     expect(files.size).toBe(0);
@@ -418,7 +434,7 @@ describe("opening a document in place", () => {
     await drive.artifacts("f1");
     await drive.preview("a2", "f1", 3);
     local.saveList(user!, "folders", []);
-    await settle();
+    await Effect.runPromise(drainWrites);
     secrets.delete("otter-drive");
     exchanged = [];
     expect(await drive.preview("a2", "f1", 3)).toMatchObject({ kind: "frame" });
@@ -434,7 +450,7 @@ describe("opening a document in place", () => {
     answer();
     contentAnswers = null;
     await expect(opening).rejects.toThrow("Sign in to Otter");
-    await settle();
+    await Effect.runPromise(drainWrites);
     expect([...files.keys()].filter((path) => path.startsWith("otter-drive/documents/"))).toEqual(
       [],
     );
@@ -457,7 +473,7 @@ describe("opening a document in place", () => {
   it("keeps nothing a download finished after signing out and back in", async () => {
     await drive.artifacts("f1");
     const { answer, held } = holdContent();
-    const opening = drive.preview("a2", "f1", 3);
+    const rejected = expect(drive.preview("a2", "f1", 3)).rejects.toThrow("Sign in to Otter");
     await held;
     const signedIn = user;
     user = null;
@@ -465,7 +481,7 @@ describe("opening a document in place", () => {
     user = signedIn;
     answer();
     contentAnswers = null;
-    await expect(opening).rejects.toThrow("Sign in to Otter");
+    await rejected;
     expect([...files.keys()].filter((path) => path.startsWith("otter-drive/files/"))).toEqual([]);
   });
 

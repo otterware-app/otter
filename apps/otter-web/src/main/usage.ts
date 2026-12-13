@@ -1,6 +1,6 @@
 import type { PostHog } from "posthog-js";
-import { agentApi } from "@otter/client/agents/api";
-import { mailApi } from "@otter/client/mail/api";
+import { agentApi } from "@otter/extension-agents/client/api";
+import { mailApi } from "@otter/extension-mail/client/api";
 import { otterApi } from "@otter/client/otter-account";
 import {
   anonymousEvent,
@@ -13,8 +13,8 @@ import {
 } from "@otter/client/usage";
 import { releaseChannel } from "@otter/shared/release-channel";
 
-import { availableExtensions, extensionEnabled } from "./extensions/registry";
-import { getSidebarLayout } from "./mail/sidebar-layout";
+import { EXTENSIONS, extensionEnabled, featureEnabled } from "./extensions/registry";
+import { getSidebarLayout } from "./shell/sidebar-layout";
 import { getCustomMailboxes } from "./mailboxes";
 import { getMailLayout } from "./theme/interface-settings";
 
@@ -106,8 +106,13 @@ export async function usageSnapshot(): Promise<UsageEvents["app_opened"]> {
     agent_kinds: agents?.providers.map((p) => p.kind) ?? [],
     mail_layout: getMailLayout(),
     sidebar_mode: getSidebarLayout().mailboxes,
-    plugins: availableExtensions()
-      .filter((e) => !e.agent && extensionEnabled(e.manifest.id))
-      .map((e) => e.manifest.id),
+    plugins: EXTENSIONS.flatMap(
+      ({ manifest, mailFeatures, commands, messageActions, paletteSearch, connection }) => {
+        if (!extensionEnabled(manifest.id)) return [];
+        const ids = mailFeatures?.filter(({ id }) => featureEnabled(id)).map(({ id }) => id) ?? [];
+        if (commands || messageActions || paletteSearch || connection) ids.push(manifest.id);
+        return ids;
+      },
+    ),
   };
 }

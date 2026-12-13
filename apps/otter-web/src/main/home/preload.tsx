@@ -1,12 +1,12 @@
 import { lazy, useEffect, useMemo, type ComponentProps, type ComponentType } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { calendarAccounts } from "../calendar/calendars";
-import { useCalendarPreferences } from "../calendar/preferences";
-import { isBlank, loadChat, useChats } from "@otter/client/agents/chat-store";
-import { messagesQuery } from "@otter/client/mail/hooks";
-import { prefetchCalendar } from "../calendar/api";
-import type { MailAccount } from "@otter/client/mail/types";
-import { ALL_MAIL_LABEL_ID } from "@otter/client/mail/label-names";
+import { calendarAccounts } from "@otter/extension-calendar/ui/calendars";
+import { useCalendarPreferences } from "@otter/extension-calendar/ui/preferences";
+import { isBlank, loadChat, useChats } from "@otter/extension-agents/client/chat-store";
+import { messagesQuery } from "@otter/extension-mail/client/hooks";
+import { prefetchCalendar } from "@otter/extension-calendar/ui/api";
+import type { MailAccount } from "@otter/extension-mail/client/types";
+import { ALL_MAIL_LABEL_ID } from "@otter/extension-mail/client/label-names";
 
 function preloadable<T extends ComponentType<any>>(loader: () => Promise<{ default: T }>) {
   let resolved: T | null = null;
@@ -32,7 +32,9 @@ function preloadable<T extends ComponentType<any>>(loader: () => Promise<{ defau
 }
 
 export const NewMessageView = preloadable(() =>
-  import("../mail/compose/new-message").then((m) => ({ default: m.NewMessageView })),
+  import("@otter/extension-mail/ui/compose/new-message").then((m) => ({
+    default: m.NewMessageView,
+  })),
 );
 export const SettingsPage = preloadable(() =>
   import("../settings/settings-page").then((m) => ({ default: m.SettingsPage })),

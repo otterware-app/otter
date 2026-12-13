@@ -6,10 +6,10 @@
  * runs with no Google, Microsoft or Otter account, no agent and no network. Their state is a file in the app's own files, so it changes as the app
  * works.
  * Development, and Otter Mail for iPhone's demo mailbox: the shells import this lazily, behind
- * their dev switch (the iPhone's demo, `@otter/mobile/demo`).
+ * their dev switch (the iPhone's demo, `apps/otter-mail-mobile/src/account/demo.ts`).
  */
-import type { Platform } from "../runtime/platform.ts";
-import { SESSION_SECRET } from "../identity/otter-account.ts";
+import type { Platform } from "@otter/runtime/platform";
+import { SESSION_SECRET } from "@otter/runtime/identity/otter-account";
 import { installFakeDrive } from "./drive.ts";
 import { demoGoogleAuth, installFakeGmail } from "./gmail.ts";
 import { demoMicrosoftAuth, installFakeOutlook } from "./outlook.ts";

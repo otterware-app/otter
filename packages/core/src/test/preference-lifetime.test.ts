@@ -3,18 +3,18 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { keybindings, preferences, settingsApi } from "../preferences/operations.ts";
+import { keybindings, preferences, settingsApi } from "@otter/runtime/preferences/operations";
 import {
   followPreferences,
   getUiPreferences,
   onUiPreferencesChanged,
   selectPreferences,
-} from "../preferences/preferences.ts";
-import { onSettingsChanged } from "../preferences/settings-store.ts";
-import { openPreferences } from "../preferences/start.ts";
-import { bindAccountEvents } from "../runtime/account-copy.ts";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import { gate } from "./gate.ts";
+} from "@otter/runtime/preferences/preferences";
+import { onSettingsChanged } from "@otter/runtime/preferences/settings-store";
+import { openPreferences } from "@otter/runtime/preferences/start";
+import { bindAccountEvents } from "@otter/runtime/account-copy";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { gate } from "@otter/runtime/testing";
 
 const account = vi.hoisted(() => ({
   user: { id: "a" } as { id: string } | null,
@@ -25,11 +25,11 @@ const account = vi.hoisted(() => ({
     for (const { name, value } of changes) account.prefs.set("pref/" + name, value);
   }),
 }));
-vi.mock("../identity/otter-account.ts", () => ({
+vi.mock("@otter/runtime/identity/otter-account", () => ({
   getOtterUser: () => account.user,
   onOtterAccountChange: () => () => {},
 }));
-vi.mock("../identity/account-sync.ts", () => ({
+vi.mock("@otter/runtime/identity/account-sync", () => ({
   canImportLocalPreferences: () => account.canImport,
   syncAccountData: account.sync,
   mutate: account.mutate,
@@ -39,8 +39,8 @@ vi.mock("../identity/account-sync.ts", () => ({
       key.startsWith(prefix),
     ),
 }));
-vi.mock("../runtime/modules.ts", () => ({ runs: () => false, followUiPreferences: vi.fn() }));
-vi.mock("../mail/sync/mail-sync.ts", () => ({ followMailboxArrangement: vi.fn() }));
+vi.mock("@otter/runtime/modules", () => ({ runs: () => false, followUiPreferences: vi.fn() }));
+vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({ followMailboxArrangement: vi.fn() }));
 
 function fixture() {
   const files = new Map<string, string>();

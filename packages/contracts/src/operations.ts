@@ -1,10 +1,13 @@
+import type { CatalogOperations } from "@otterware/sdk/host";
+import type { ConnectionOperations } from "./connections.ts";
+export type { ConnectionOperations };
 import type { ShellCalls } from "./shell.ts";
 import type { SupportOperations, ErrorReportOperations } from "./support.ts";
 import type { AgentOperations, ChatOperations } from "./agent-operations.ts";
 import type { MailOperations, AttachmentFileParams } from "./mail-operations.ts";
 import type { CalendarOperations } from "./calendar.ts";
 import type { AppSettings, SettingsPatch } from "./settings.ts";
-import type { ConnectionSummary, OtterAccountState, OtterDevice } from "./index.ts";
+import type { OtterAccountState, OtterDevice } from "./index.ts";
 import type { PutPushDeviceRequest, NotificationConnection } from "./relay.ts";
 import type { AgentAccess, AgentTokens, ConnectedAgent } from "./agent-tokens.ts";
 
@@ -95,9 +98,6 @@ export interface KeybindingOperations {
   read(params?: { owner?: string | null }): KeybindingsFile;
   write(params: { rules: KeybindingRule[]; owner?: string | null }): KeybindingsFile;
 }
-export interface ConnectionOperations {
-  list(): ConnectionSummary[];
-}
 
 export interface ConnectedAgentOperations {
   listAgents(): AgentTokens<ConnectedAgent>;
@@ -107,6 +107,7 @@ export interface ConnectedAgentOperations {
 }
 
 export type DomainOperations = {
+  catalog: CatalogOperations;
   support: SupportOperations;
   errorReports: ErrorReportOperations;
   gmail: MailOperations;

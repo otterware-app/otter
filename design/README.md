@@ -43,39 +43,39 @@ draws it (`Button / outline`, `SidebarRow / selected`, `Chip / folder`); variant
 component's props. A design change lands in both: the file and the component's file below. A
 new component starts in `@otter/ui` when more than one screen will use it, else in the app.
 
-| In `otter.pen`                                                                                      | In code                                                                                      |
-| --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Button / outline, primary, secondary · IconButton                                                   | `packages/ui/src/components/button.tsx`                                                      |
-| Avatar / xs, sm, md, lg × square, round                                                             | `packages/ui/src/components/avatar.tsx`                                                      |
-| Badge                                                                                               | `packages/ui/src/components/badge.tsx`                                                       |
-| Chip / folder, recipient, file                                                                      | `packages/ui/src/components/chip.tsx`                                                        |
-| Kbd                                                                                                 | `packages/ui/src/components/kbd.tsx`                                                         |
-| Switch / on, off                                                                                    | `packages/ui/src/components/switch.tsx`                                                      |
-| ToggleGroup / segmented                                                                             | `packages/ui/src/components/toggle-group.tsx`                                                |
-| Alert / warning                                                                                     | `packages/ui/src/components/alert.tsx`                                                       |
-| EmptyState                                                                                          | `packages/ui/src/components/empty-state.tsx`                                                 |
-| Command / commands, people, prompt · CommandItem                                                    | `packages/ui/src/components/command.tsx`, `apps/otter-web/src/main/mail/command-palette.tsx` |
-| SidebarRow / default, selected · SidebarSection · SidebarRail / mail, calendar, agent               | `packages/ui/src/components/sidebar.tsx`                                                     |
-| Popover / event · Guest Row                                                                         | `packages/ui/src/components/popover.tsx`, `apps/otter-web/src/main/calendar/event-panel.tsx` |
-| Message / read, unread, selected · Group Header · Date Divider · List Header · Message List         | `apps/otter-web/src/main/mail/message-list.tsx`                                              |
-| Mail Sidebar · Sidebar Footer                                                                       | `apps/otter-web/src/main/mail/app-sidebar.tsx`                                               |
-| Reading Toolbar · Sender Header · Email Frame · Attachment Chip · File Row                          | `apps/otter-web/src/main/mail/message-reader.tsx`                                            |
-| Details Card · Attachments Card · Person Row                                                        | `apps/otter-web/src/main/mail/conversation-summary.tsx`                                      |
-| Recipient Field · Reply Composer                                                                    | `apps/otter-web/src/main/mail/compose/` (`recipient-input.tsx`, `inline-composer.tsx`)       |
-| Invite Card                                                                                         | `extensions/calendar-invites/ui/invite-card.tsx`                                             |
-| Upcoming Event · Day Group · Upcoming Panel · Panel Header                                          | `apps/otter-web/src/main/calendar/agenda.tsx`                                                |
-| Calendar Sidebar · Mini Calendar · Calendar List Item                                               | `apps/otter-web/src/main/calendar/calendar-sidebar.tsx`                                      |
-| Week Grid · Calendar Event · Day Header                                                             | `apps/otter-web/src/main/calendar/time-grid.tsx`                                             |
-| Calendar Toolbar                                                                                    | `apps/otter-web/src/main/calendar/calendar-view.tsx`                                         |
-| Chat Panel · Chat Header                                                                            | `apps/otter-web/src/main/agent/chat-window.tsx`                                              |
-| Chat Composer · Chat Send Button                                                                    | `apps/otter-web/src/main/agent/composer/chat-composer.tsx`                                   |
-| User Message · Agent Message · Work Summary · Work Log · Tool Step · Message Meta · Message Actions | `apps/otter-web/src/main/agent/transcript/chat-transcript.tsx`                               |
-| Agent Sidebar · Thread Item                                                                         | `apps/otter-web/src/main/agent/sidebar/agent-sidebar.tsx`                                    |
-| Agents Tab                                                                                          | `apps/otter-web/src/main/agent/agent-corner.tsx`                                             |
-| Agent Avatar                                                                                        | `apps/otter-web/src/main/agent/agent-icon.tsx`                                               |
-| Browser Tab · File Viewer                                                                           | `apps/otter-web/src/main/agent/` (`chat-workspace.tsx`, `browser/agent-browser.tsx`)         |
-| Task Group Header · Task Row · Detail Field · History Run · Tasks Toolbar                           | `apps/otter-web/src/main/agent/scheduled/scheduled-tasks.tsx`                                |
-| App Shell · Calendar Shell · Agent Shell · Window Controls                                          | `apps/otter-web/src/main/root-view.tsx`, `home-view.tsx`                                     |
+| In `otter.pen`                                                                                      | In code                                                                                       |
+| --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Button / outline, primary, secondary · IconButton                                                   | `packages/ui/src/components/button.tsx`                                                       |
+| Avatar / xs, sm, md, lg × square, round                                                             | `packages/ui/src/components/avatar.tsx`                                                       |
+| Badge                                                                                               | `packages/ui/src/components/badge.tsx`                                                        |
+| Chip / folder, recipient, file                                                                      | `packages/ui/src/components/chip.tsx`                                                         |
+| Kbd                                                                                                 | `packages/ui/src/components/kbd.tsx`                                                          |
+| Switch / on, off                                                                                    | `packages/ui/src/components/switch.tsx`                                                       |
+| ToggleGroup / segmented                                                                             | `packages/ui/src/components/toggle-group.tsx`                                                 |
+| Alert / warning                                                                                     | `packages/ui/src/components/alert.tsx`                                                        |
+| EmptyState                                                                                          | `packages/ui/src/components/empty-state.tsx`                                                  |
+| Command / commands, people, prompt · CommandItem                                                    | `packages/ui/src/components/command.tsx`, `apps/otter-web/src/main/shell/command-palette.tsx` |
+| SidebarRow / default, selected · SidebarSection · SidebarRail / mail, calendar, agent               | `packages/ui/src/components/sidebar.tsx`                                                      |
+| Popover / event · Guest Row                                                                         | `packages/ui/src/components/popover.tsx`, `extensions/calendar/ui/event-panel.tsx`            |
+| Message / read, unread, selected · Group Header · Date Divider · List Header · Message List         | `extensions/mail/ui/message-list.tsx`                                                         |
+| Mail Sidebar · Sidebar Footer                                                                       | `apps/otter-web/src/main/shell/app-sidebar.tsx`                                               |
+| Reading Toolbar · Sender Header · Email Frame · Attachment Chip · File Row                          | `extensions/mail/ui/message-reader.tsx`                                                       |
+| Details Card · Attachments Card · Person Row                                                        | `extensions/mail/ui/conversation-summary.tsx`                                                 |
+| Recipient Field · Reply Composer                                                                    | `extensions/mail/ui/compose/` (`recipient-input.tsx`, `inline-composer.tsx`)                  |
+| Invite Card                                                                                         | `extensions/calendar/ui/invites/invite-card.tsx`                                              |
+| Upcoming Event · Day Group · Upcoming Panel · Panel Header                                          | `extensions/calendar/ui/agenda.tsx`                                                           |
+| Calendar Sidebar · Mini Calendar · Calendar List Item                                               | `extensions/calendar/ui/calendar-sidebar.tsx`                                                 |
+| Week Grid · Calendar Event · Day Header                                                             | `extensions/calendar/ui/time-grid.tsx`                                                        |
+| Calendar Toolbar                                                                                    | `extensions/calendar/ui/calendar-view.tsx`                                                    |
+| Chat Panel · Chat Header                                                                            | `extensions/agents/ui/chat-window.tsx`                                                        |
+| Chat Composer · Chat Send Button                                                                    | `extensions/agents/ui/composer/chat-composer.tsx`                                             |
+| User Message · Agent Message · Work Summary · Work Log · Tool Step · Message Meta · Message Actions | `extensions/agents/ui/transcript/chat-transcript.tsx`                                         |
+| Agent Sidebar · Thread Item                                                                         | `extensions/agents/ui/sidebar/agent-sidebar.tsx`                                              |
+| Agents Tab                                                                                          | `extensions/agents/ui/agent-corner.tsx`                                                       |
+| Agent Avatar                                                                                        | `apps/otter-web/src/main/shell/agent-icon.tsx`                                                |
+| Browser Tab · File Viewer                                                                           | `extensions/agents/ui/` (`chat-workspace.tsx`, `browser/agent-browser.tsx`)                   |
+| Task Group Header · Task Row · Detail Field · History Run · Tasks Toolbar                           | `extensions/agents/ui/scheduled/scheduled-tasks.tsx`                                          |
+| App Shell · Calendar Shell · Agent Shell · Window Controls                                          | `apps/otter-web/src/main/root-view.tsx`, `home-view.tsx`                                      |
 
 ## Editing the file
 

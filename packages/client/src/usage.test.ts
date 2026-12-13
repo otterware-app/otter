@@ -338,47 +338,6 @@ it("gives ranges between edges", async () => {
   ]);
 });
 
-it("says why adding a mailbox didn't finish, never the error's text", async () => {
-  await load();
-  const { mailApi } = await import("./mail/api.ts");
-  invoke.mockImplementation((channel: string, params?: { email?: string }) =>
-    channel === "gmail:addAccount" && !params?.email
-      ? Promise.resolve(null)
-      : channel === "gmail:addImapAccount"
-        ? Promise.reject(new Error("you@example.com: AUTHENTICATIONFAILED Invalid credentials"))
-        : channel === "gmail:addOutlookAccount"
-          ? Promise.reject(new Error("Something odd at imap.example.com"))
-          : Promise.reject(new Error("Google sign-in failed: access_denied")),
-  );
-  await mailApi.addAccount();
-  await expect(
-    mailApi.addImapAccount({ email: "you@example.com", password: "x", imap: {} as never }),
-  ).rejects.toThrow();
-  await expect(mailApi.addOutlookAccount()).rejects.toThrow();
-  await expect(mailApi.addAccount("you@example.com")).rejects.toThrow();
-
-  expect(send.mock.calls.map(([, event, p]) => [event, p.provider, p.reason])).toEqual([
-    ["mailbox_connect_failed", "gmail", "cancelled"],
-    ["mailbox_connect_failed", "imap", "auth"],
-    ["mailbox_connect_failed", "outlook", "other"],
-    ["mailbox_connect_failed", "gmail", "cancelled"],
-  ]);
-});
-
-it("counts an archive, not a move or Junk", async () => {
-  await load();
-  const { mailApi } = await import("./mail/api.ts");
-  invoke.mockResolvedValue({ ok: true });
-  const thread = { accountId: "a", threadId: "t" };
-  await mailApi.modifyThread({ ...thread, removeLabelIds: ["INBOX"] });
-  await mailApi.modifyThread({ ...thread, addLabelIds: ["SPAM"], removeLabelIds: ["INBOX"] });
-  await mailApi.modifyThread({ ...thread, addLabelIds: ["Label_7"], removeLabelIds: ["INBOX"] });
-  await mailApi.modifyMessage({ accountId: "a", messageId: "m", addLabelIds: ["STARRED"] });
-  expect(JSON.parse(storage.get("otter:usage-day") ?? "")).toMatchObject({
-    counts: { archived: 1, labelled: 1, starred: 1 },
-  });
-});
-
 it("keeps a more recent opt-out when the initial settings reply arrives late", async () => {
   const { track } = await load("pending");
   listeners.get("settings:changed")!({ usageAnalytics: false });

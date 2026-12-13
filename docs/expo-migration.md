@@ -11,20 +11,20 @@ phase 0. iPhone only: there is no Android app, and nothing here is shaped for on
 ## Current source locations
 
 - `apps/otter-mail-mobile/src/core.ts` starts the mail module. `apps/otter-agents-mobile/src/core.ts`
-  starts the shared account, agents and chats without mail. Both call `startMobileCore` in
+  starts the shared account, agents and chats without mail. Each passes the host from `createMobileHost` to `startCore`. Find the host in
   `packages/mobile/src/start.ts`. The phone platform and bridge live beside it in
   `platform.ts` and `bridge.ts`.
 - `pnpm extensions:sync` generates each app's `src/extensions.ts` from its dependencies and
-  the extensions' manifests and package exports. Otter Mail includes Translation. Otter Agents
+  the extensions' manifests and package exports. Otter Mail includes Mail and Translation. Otter Agents
   includes Drive, Hermes, OpenClaw and varys. The separate UI list in
   `apps/otter-agents-mobile/src/agents/builtins.ts` includes the Claude and Codex marks for
   chats from a desktop.
-- `packages/core/src/identity/account-sync.ts` synchronizes account data.
-  `packages/client/src/agents/` owns shared chat state, shelves and runs. The iPhone screens
-  live in `apps/otter-agents-mobile/src/chat/` and `apps/otter-agents-mobile/src/chats/`.
-  `packages/client/src/mail/` holds shared mail calls and hooks. HTML rendering lives in
-  `apps/otter-mail-mobile/src/mail/thread/html-body.tsx` on iPhone and
-  `apps/otter-web/src/main/mail/message-body.tsx` on desktop and web.
+- `packages/runtime/src/identity/account-sync.ts` synchronizes account data.
+  `extensions/agents/client/` owns shared chat state, shelves and runs. The iPhone screens
+  live in `extensions/agents/mobile/chat/` and `extensions/agents/mobile/chats/`.
+  `extensions/mail/client/` holds shared mail calls and hooks. HTML rendering lives in
+  `extensions/mail/mobile/thread/html-body.tsx` on iPhone and
+  `extensions/mail/ui/message-body.tsx` on desktop and web.
 
 ## Where we are
 
@@ -164,13 +164,13 @@ About half of the Swift was a second implementation of code that already existed
   `identity/account-sync.ts`, `applyMutation` in `packages/contracts/src/agent-sync.ts` and
   `@otter/client`'s `agents/chat-store.ts`, each with a "change both together" rule.
 - `VerificationCode.swift`, `Scrubber.swift`, `ScheduleText.swift`, `ChatShelves.swift` and
-  `MailContext.swift` were ports of files in `packages/shared` and `apps/otter-web/src/main/agent`.
+  `MailContext.swift` were ports of files in `packages/shared` and `extensions/agents/ui`.
 
 The iPhone column of `docs/features.md` was mostly a list of what the port hadn't caught up
 on: invitations, sender photos, snooze, send later, undo send, label editing, views, themes.
 
 Core was built for this. It has no `node:` imports, no DOM and no `Buffer`; everything that
-differs by host goes through `Platform` (`packages/core/src/runtime/platform.ts`), and it already runs
+differs by host goes through `Platform` (`packages/runtime/src/platform.ts`), and it already runs
 in two hosts (an Electron utility process, a Web Worker). The renderer reaches it only through
 `window.desktopBridge`. A phone is a third host.
 
@@ -246,7 +246,7 @@ Small, and each one is also right for the other hosts:
   the Gmail-over-IMAP backfill and `"web"` picks the web sign-in return; the phone is neither.
 - `startCore` takes which modules to start. Otter Agents has no mail, and today it starts mail
   sync, calendar sync and reminders unconditionally.
-- `packages/core/src/identity/realtime.ts` passes the bearer header in the second argument
+- `packages/runtime/src/identity/realtime.ts` passes the bearer header in the second argument
   of Node's `WebSocket` constructor and in the third argument on React Native.
 - Relative imports ending in `.js` that name `.ts` files (123 files in core, 4 in contracts, 50
   in extensions) become `.ts`, which the base tsconfig already allows and 40 core files
@@ -259,7 +259,7 @@ Small, and each one is also right for the other hosts:
 ### What Hermes lacks
 
 Checked on the simulator (iOS 27, React Native 0.88.1, Expo SDK 58) by the self-test
-(`packages/mobile/src/self-test.ts`, at `/self-test` in Otter Agents' development builds), which
+(`apps/otter-agents-mobile/src/dev/agent-checks.ts` and `packages/mobile/src/self-test.ts`, at `/self-test` in Otter Agents' development builds), which
 also runs core's fake end to end through the bridge; CI is to run it on the simulator.
 
 | Needed                                                     | Used by                                                    | SDK 58                                                                     | What we do                                                                                                                          |
@@ -436,7 +436,7 @@ so the gate is there to find out early.
 First, because it needs the least of the host (no raw sockets, no mail store, no HTML mail, an
 extension that fetches nothing) and has the most duplicated logic.
 
-1. The agent logic out of `apps/otter-web/src/main/agent` into `@otter/client`: `chat-store.ts`
+1. The agent logic out of `extensions/agents/ui` into `extensions/agents/client`: `chat-store.ts`
    behind adapters for storage, presence, toasts, links and the notification picture (today it
    imports `react-dom`); `chat-shelves`, `chat-runs`, `scheduled-text`, `chat-context`. The web
    app imports them from there; nothing changes for it.

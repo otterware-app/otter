@@ -20,6 +20,7 @@
     "@otter/client": "workspace:*",
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
+    "@otter/extension-agents": "workspace:*",
     "@otter/extension-claude": "workspace:*",
     "@otter/extension-codex": "workspace:*",
     "@otter/extension-hermes": "workspace:*",
@@ -27,7 +28,6 @@
     "@otter/extension-otter-drive": "workspace:*",
     "@otter/extension-varys": "workspace:*",
     "@otter/mobile": "workspace:*",
-    "@otter/shared": "workspace:*",
     "@otter/ui-native": "workspace:*",
     "@sentry/react-native": "catalog:",
     "@shopify/flash-list": "2.3.2",
@@ -68,7 +68,8 @@
   },
   "devDependencies": {
     "@types/react": "catalog:",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
   },
   "enriched-markdown": {
     "enableCodeHighlight": false,

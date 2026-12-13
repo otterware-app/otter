@@ -7,7 +7,7 @@ import {
 } from "@otter/contracts";
 import type { DemoOutlookMailbox } from "@otter/contracts/demo";
 import {
-  accountStore,
+  captureAuthorization,
   GRAPH_ME_URL,
   SignInCancelledError,
   SignInTimedOutError,
@@ -98,7 +98,7 @@ function toStored(
 const { authorize, cancelSignIn } = loopbackSignIn("Microsoft", AUTHORIZE_URL);
 
 async function addAccount(loginHint?: string, services?: ResourceKind[]): Promise<MicrosoftSignIn> {
-  const check = accountStore.captureAuthorization(loginHint);
+  const check = captureAuthorization(loginHint);
   const scope = outlookScopes(services).join(" ");
   let tokens: StoredTokens;
   let granted: ResourceKind[] | undefined;
@@ -130,7 +130,7 @@ async function addAccount(loginHint?: string, services?: ResourceKind[]): Promis
 }
 
 async function addDemoAccount(mailbox: DemoOutlookMailbox): Promise<MicrosoftSignIn> {
-  const check = accountStore.captureAuthorization(mailbox.email);
+  const check = captureAuthorization(mailbox.email);
   const refreshToken = mailbox.refreshTokens.desktop;
   if (!refreshToken) {
     throw new Error(

@@ -1,25 +1,18 @@
+import type { ExtensionManifest } from "@otter/contracts/extensions";
 import type { ModuleManifest } from "@otter/contracts/modules";
-import type { ComponentType } from "react";
+import type { ShellContribution, WorkspaceContribution } from "../extensions/types";
+import type { AppMode } from "../shell/spaces";
 
-import type { Workspace } from "../extensions/workspaces";
-import type { AppMode } from "../mail/spaces";
+export type Workspace = WorkspaceContribution & ModuleManifest & { extensionId: string };
 
-/** A module in the rail (Mail, Calendar, Drive, Browser, Agents, an extension's workspace). */
 export type AppModule = {
   id: string;
+  owner: ExtensionManifest;
   manifest: ModuleManifest;
-  /** Its place in the rail: what the rail's saved order and `modeOf` name it. */
+  /** The saved rail order uses modes, including "agent" for the Agents module. */
   mode: AppMode;
-  /** The space it opens, at `/<id>/<home>`; Mail's are the mailboxes. */
   space?: string;
-  /** Solid when selected, contoured when not. */
-  Icon: ComponentType<{ selected?: boolean; className?: string }>;
-  /** Whether this app has what it needs (`features`), beyond the manifest's `platforms`. */
-  available?: () => boolean;
-  /** Its page in Settings, at `/settings/<settingsPane>`. */
+  Icon: WorkspaceContribution["Icon"];
   settingsPane?: string;
-  /** That page's settings, for a module the app has no pane of its own for (an extension's). */
-  Settings?: ComponentType;
-  /** An extension's workspace: its sidebar and main area. */
-  workspace?: Workspace;
-};
+  Settings?: WorkspaceContribution["Settings"];
+} & ({ shell: ShellContribution; workspace?: never } | { workspace: Workspace; shell?: never });

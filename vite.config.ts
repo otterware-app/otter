@@ -1,7 +1,9 @@
 import "vite-plus/test/config";
+import { testKits } from "./scripts/extension-aliases.ts";
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
+  resolve: { alias: testKits },
   test: {
     environment: "node",
     exclude: ["**/node_modules/**", "**/dist/**", "**/dist-electron/**", "**/.build/**"],
@@ -87,6 +89,8 @@ export default defineConfig({
                     "**/packages/**",
                     "@otter/otter-web/*",
                     "!@otter/otter-web/extension-kit",
+                    "!@otter/otter-web/extension-kit/*",
+                    "!@otter/otter-web/extension-kit/**",
                     "@otter/otter-desktop/*",
                     "!@otter/otter-desktop/extension-kit",
                   ],
@@ -136,7 +140,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["packages/client/**/*.{ts,tsx}"],
+        files: ["packages/client/**/*.{ts,tsx}", "extensions/*/client/**/*.{ts,tsx}"],
         rules: {
           "eslint/no-restricted-globals": [
             "error",

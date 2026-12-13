@@ -1,4 +1,4 @@
-import { gate as makeGate } from "./gate.ts";
+import { gate as makeGate } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -58,7 +58,7 @@ class RelayError extends Error {
 let beforeListing: (() => Promise<void>) | undefined;
 const account = { user: { id: "u1" } as { id: string } | null };
 
-vi.mock("../identity/otter-account.ts", () => ({
+vi.mock("@otter/runtime/identity/otter-account", () => ({
   RelayError,
   OTTER_SIGNED_OUT_MESSAGE: "Signed out",
   getOtterUser: () => account.user,
@@ -75,15 +75,15 @@ vi.mock("../identity/otter-account.ts", () => ({
     return null;
   },
 }));
-vi.mock("../runtime/modules.ts", () => ({ runs: () => true, followUiPreferences: () => {} }));
-vi.mock("../mail/visibility.ts", () => ({ turnedOffMailboxes: () => new Set() }));
-vi.mock("../mail/sync/mail-sync.ts", () => ({
+vi.mock("@otter/runtime/modules", () => ({ runs: () => true, followUiPreferences: () => {} }));
+vi.mock("@otter/extension-mail/core/visibility", () => ({ turnedOffMailboxes: () => new Set() }));
+vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
   followMailboxArrangement: () => {},
 }));
 /** Who's signed in, by device. */
 const signedIn = new Map<string, Set<string>>();
 let current = "";
-vi.mock("../mail/providers/index.ts", () => ({
+vi.mock("@otter/runtime/connections/sign-in-state", () => ({
   isSignedIn: (a: MailAccount | string) =>
     signedIn.get(current)?.has(typeof a === "string" ? a : a.id) ?? false,
 }));
@@ -95,9 +95,9 @@ async function device(name: string) {
   signedIn.set(name, new Set());
   const database = new DatabaseSync(":memory:");
   const files = new Map<string, string>();
-  const { setPlatform } = await import("../runtime/platform.ts");
+  const { setPlatform } = await import("@otter/runtime/platform");
   const kv = new Map<string, string>();
-  vi.doMock("../mail/storage/mail-store.ts", () => ({
+  vi.doMock("@otter/extension-mail/core/storage/mail-store", () => ({
     getKv: (key: string) => kv.get(key) ?? null,
     setKv: (key: string, value: string) => void kv.set(key, value),
     addressList: () => [],
@@ -116,11 +116,11 @@ async function device(name: string) {
     secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
     google: { getIdToken: async () => "google-id-token" },
   } as never);
-  const sync = await import("../identity/account-sync.ts");
-  const preferences = await import("../preferences/preferences.ts");
-  const settings = await import("../preferences/settings-store.ts");
-  const accounts = await import("../mail/accounts/account-store.ts");
-  const mailboxes = await import("../identity/linked-accounts.ts");
+  const sync = await import("@otter/runtime/identity/account-sync");
+  const preferences = await import("@otter/runtime/preferences/preferences");
+  const settings = await import("@otter/runtime/preferences/settings-store");
+  const accounts = await import("@otter/runtime/connections/account-store");
+  const mailboxes = await import("@otter/runtime/connections/linked-accounts");
   const remove = (id: string) => accounts.removeAccount(id);
   sync.onArrived("mailbox", () => void Effect.runPromise(mailboxes.followMailboxes(remove)));
   const on = async <T>(work: () => Promise<T>): Promise<T> => {

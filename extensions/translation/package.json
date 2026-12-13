@@ -17,7 +17,8 @@
   "dependencies": {
     "@otter/client": "workspace:*",
     "@otter/contracts": "workspace:*",
-    "@otter/core": "workspace:*",
+    "@otter/runtime": "workspace:*",
+    "@otter/shared": "workspace:*",
     "@otter/ui": "workspace:*",
     "@tanstack/react-query": "^5.87.4",
     "effect": "catalog:",
@@ -30,17 +31,30 @@
     "vite-plus": "catalog:"
   },
   "otter": {
+    "apiVersion": 1,
     "id": "translation",
     "order": 30,
     "name": "Translation",
     "description": "Translates mail in languages you don't read, on this device.",
-    "category": "mail",
-    "kind": "feature",
     "dataUse": "Translates on this device. Nothing is sent anywhere.",
     "platforms": [
       "mac",
       "web",
       "ios"
-    ]
+    ],
+    "contributes": {
+      "messageBodies": [
+        {
+          "id": "translation",
+          "title": "Translation"
+        }
+      ],
+      "settings": [
+        {
+          "id": "mail",
+          "title": "Translation"
+        }
+      ]
+    }
   }
 }

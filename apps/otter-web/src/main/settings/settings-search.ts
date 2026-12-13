@@ -1,16 +1,22 @@
 import { isLabVisible } from "@otter/client/flags";
-import type { ExtensionCategory } from "@otter/contracts/extensions";
 import { LAB_FLAGS, type FlagDefinition } from "@otter/contracts/flags";
 import type { AppSettingsPane, SettingsPane } from "../app-api";
 import { errorReportsAvailable } from "../error-reports";
 import { features } from "../features";
 import { usageAvailable } from "../usage";
-import { appPlatform, availableExtensions } from "../extensions/registry";
+import {
+  appPlatform,
+  availableExtensions,
+  extensionEnabled,
+  featureEnabled,
+} from "../extensions/registry";
 import {
   availableAppModules,
   isModuleSettingsPaneOn,
   settingsPaneModule,
 } from "../modules/registry";
+import { moduleTerms } from "../modules/directory";
+import { normalizeSearchText } from "../search-text";
 import {
   labSearchAnchorId,
   moduleSearchAnchorId,
@@ -31,8 +37,11 @@ const APP_PANE_LABELS: Readonly<Record<AppSettingsPane, string>> = {
   appearance: "Appearance",
   keybindings: "Keybindings",
   modules: "Modules",
+  extensions: "Extensions",
   labs: "Labs",
 };
+
+export type SettingsResult = SettingsSearchItem & { page?: boolean; source?: string };
 
 const isAppPane = (pane: SettingsPane): pane is AppSettingsPane =>
   Object.hasOwn(APP_PANE_LABELS, pane);
@@ -49,20 +58,6 @@ export function settingsPaneShown(pane: SettingsPane): boolean {
   return isAppPane(pane) || isModuleSettingsPaneOn(pane);
 }
 
-/** Where an extension's settings are found, by its category. */
-const CATEGORY_PANE: Readonly<Record<ExtensionCategory, SettingsPane>> = {
-  agent: "agents",
-  integration: "accounts",
-  connection: "accounts",
-  mail: "mail",
-  drive: "drive",
-  accounting: "accounting",
-};
-
-function normalizeSearchText(value: string): string {
-  return value.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
-}
-
 function labSearchItems(): SettingsSearchItem[] {
   return LAB_FLAGS.filter((flag) => {
     const { platforms } = flag as FlagDefinition;
@@ -75,37 +70,62 @@ function labSearchItems(): SettingsSearchItem[] {
   }));
 }
 
-function moduleSearchItems(): SettingsSearchItem[] {
-  return availableAppModules().map(({ id, manifest }) => ({
-    id: moduleSearchAnchorId(id),
-    title: manifest.title,
+function moduleSearchItems(): SettingsResult[] {
+  return availableAppModules().map((module) => ({
+    id: moduleSearchAnchorId(module.id),
+    title: module.manifest.title,
     pane: "modules",
-    searchTerms: [manifest.description, "module sidebar rail"],
+    source: module.owner.permissions ? module.owner.id : undefined,
+    searchTerms: [...moduleTerms(module), "module sidebar rail"],
   }));
 }
 
-function extensionSearchItems(): SettingsSearchItem[] {
-  return availableExtensions()
-    .filter(({ manifest }) => !SEARCH_ITEMS_BY_ID.has(manifest.id))
-    .map(({ manifest }) => ({
-      id: `extension-${manifest.id}`,
-      title: manifest.name,
-      pane: CATEGORY_PANE[manifest.category],
-      // An agent's page is each agent's you add, not its kind's.
-      ...(manifest.category === "agent" ? {} : { item: manifest.id }),
-      searchTerms: [`${manifest.description} extension`],
-    }));
+function extensionSearchItems(): SettingsResult[] {
+  return availableExtensions().flatMap(({ manifest, mailFeatures = [] }) => {
+    const existing = SEARCH_ITEMS_BY_ID.get(manifest.id);
+    const enabled = extensionEnabled(manifest.id);
+    const settings =
+      manifest.contributes.settings ??
+      (manifest.permissions ? [{ id: "extensions", title: manifest.name }] : []);
+    const items: SettingsResult[] = settings
+      .filter(
+        ({ id }) =>
+          (enabled || id === "accounts") &&
+          id !== existing?.pane &&
+          !(id === "mail" && mailFeatures.some((feature) => feature.id === manifest.id)),
+      )
+      .map(({ id: pane, title }) => ({
+        id: settings.length === 1 ? `extension-${manifest.id}` : `extension-${manifest.id}-${pane}`,
+        title,
+        pane,
+        page: true,
+        source: manifest.permissions ? manifest.id : undefined,
+        ...(pane === "accounts" || pane === "extensions" ? { item: manifest.id } : {}),
+        searchTerms: [manifest.id, manifest.name, `${manifest.description} extension`],
+      }));
+    if (mailFeatures.length && enabled) {
+      for (const { id, name, description, keywords } of mailFeatures) {
+        items.push({
+          id,
+          title: name,
+          pane: "mail",
+          searchTerms: [description, keywords ?? "", "mail features"],
+        });
+      }
+    }
+    return items;
+  });
 }
 
 export function searchSettings(
   query: string,
   items?: ReadonlyArray<SettingsSearchItem>,
-): ReadonlyArray<SettingsSearchItem> {
+): ReadonlyArray<SettingsResult> {
   const normalizedQuery = normalizeSearchText(query);
   if (normalizedQuery.length === 0) return [];
   const queryTokens = normalizedQuery.split(" ");
 
-  const candidates: readonly SettingsSearchItem[] = items ?? [
+  const candidates: readonly SettingsResult[] = items ?? [
     ...SETTINGS_SEARCH_ITEMS,
     ...moduleSearchItems(),
     ...labSearchItems(),
@@ -115,6 +135,7 @@ export function searchSettings(
     .flatMap((item, index) => {
       if (item.available === false || (item.requires && !availableFeatures[item.requires]))
         return [];
+      if (item.mailFeature && !featureEnabled(item.mailFeature)) return [];
       if (!settingsPaneShown(item.pane)) return [];
       const title = normalizeSearchText(item.title);
       const fields = [

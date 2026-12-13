@@ -1,5 +1,5 @@
 import { Command, searchableSetting } from "@otter/otter-web/extension-kit";
-import { channelLastSent, useAgentChannels } from "@otter/client/agents/agent-channels";
+import { channelLastSent, useAgentChannels } from "@otter/extension-agents/client/agent-channels";
 import { Button } from "@otter/ui/components/button";
 
 import { deliveryCommands } from "../shared/connect";

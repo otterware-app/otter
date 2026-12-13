@@ -2,7 +2,7 @@ import {
   AGENT_NOTIFICATIONS_OPTIONS,
   phoneNotificationsDescription,
   useAgentNotificationsMode,
-} from "@otter/client/agents/agent-settings";
+} from "@otter/extension-agents/client/agent-settings";
 import {
   SettingsPage,
   SettingsSection,

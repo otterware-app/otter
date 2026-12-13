@@ -1,15 +1,15 @@
 import * as Effect from "effect/Effect";
 import { parseDemoMailboxes, type DemoMailbox } from "@otter/contracts/demo";
 
-import { broadcast } from "../runtime/events.ts";
-import { logger } from "../runtime/logger.ts";
-import { platform } from "../runtime/platform.ts";
-import { addImapAccount } from "../mail/operations/imap-accounts.ts";
-import { saveOutlookAccount } from "../mail/operations/outlook-accounts.ts";
-import * as accountStore from "../mail/accounts/account-store.ts";
-import { accountAdded } from "../identity/linked-accounts.ts";
-import * as mailSync from "../mail/sync/mail-sync.ts";
-import { refreshSignatures } from "../mail/accounts/signatures.ts";
+import { broadcast } from "@otter/runtime/events";
+import { logger } from "@otter/runtime/logger";
+import { platform } from "@otter/runtime/platform";
+import { addImapAccount } from "@otter/extension-mail/core/operations/imap-accounts";
+import { saveOutlookAccount } from "@otter/runtime/connections/accounts";
+import * as accountStore from "@otter/runtime/connections/account-store";
+import { accountAdded } from "@otter/runtime/connections/linked-accounts";
+import * as mailSync from "@otter/extension-mail/core/sync/mail-sync";
+import { refreshSignatures } from "@otter/extension-mail/core/accounts/signatures";
 
 async function addDemoMailbox(mailbox: DemoMailbox): Promise<void> {
   if (mailbox.provider === "imap") {

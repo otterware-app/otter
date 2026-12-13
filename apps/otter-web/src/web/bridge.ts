@@ -1,4 +1,3 @@
-import { prepareTodoistPopup, closeTodoistPopup, authorizeTodoistPopup } from "./todoist-auth";
 /**
  * `window.desktopBridge` in a browser: the same API the desktop's preload
  * gives the renderer, backed by the mail backend (backend.ts: a Web Worker
@@ -11,18 +10,14 @@ import { prepareTodoistPopup, closeTodoistPopup, authorizeTodoistPopup } from ".
  * invokes the channel, and the backend's request picks up what they return.
  */
 
-import type { MeResponse, OutlookSignInResult } from "@otter/contracts/relay";
+import type { MeResponse } from "@otter/contracts/relay";
 import type { DesktopBridge, NativeThemeInfo, ThemeSource } from "@otter/contracts";
 
-import { connectBackend, type StartedAction } from "./backend";
+import { connectBackend } from "./backend";
+import { cancelSignIn, prepareSignIn, redirectedConnection } from "./connection-sign-in";
 import { detectLanguage, hasBuiltInTranslator, translate } from "./translator";
 import { webUpdates } from "./updates";
-import {
-  SIGN_IN_CANCELLED,
-  type GoogleSignInResult,
-  type PageEffect,
-  type PageRequests,
-} from "./protocol";
+import { SIGN_IN_CANCELLED, type PageEffect, type PageRequests } from "./protocol";
 import { RELAY_URL } from "./relay";
 
 const THEME_SOURCE_KEY = "otter:theme-source";
@@ -59,75 +54,6 @@ function pickFiles(): Promise<PageRequests["pickFiles"]["result"]> {
 }
 
 const ADD_OWN_MAILBOX = "otter:addOwnMailbox";
-
-let signInPopup: Window | null = null;
-
-type SignInResults = { gmail: GoogleSignInResult; outlook: OutlookSignInResult };
-type SignInProvider = keyof SignInResults;
-const PROVIDER_NAMES: Record<SignInProvider, string> = { gmail: "Google", outlook: "Microsoft" };
-
-type SignInMessage = { result?: SignInResults[SignInProvider]; error?: string };
-
-let returnedSignIn: (SignInMessage & { provider: SignInProvider }) | null = (() => {
-  const match = /^#(gmail|outlook)-sign-in=(.+)$/.exec(location.hash);
-  if (!match) return null;
-  history.replaceState(null, "", location.pathname + location.search);
-  try {
-    const message = JSON.parse(decodeURIComponent(match[2]!)) as SignInMessage;
-    return { ...message, provider: match[1] as SignInProvider };
-  } catch {
-    return null;
-  }
-})();
-
-function signIn<P extends SignInProvider>(
-  provider: P,
-  loginHint?: string,
-  services?: readonly string[],
-): Promise<SignInResults[P]> {
-  const failed = `${PROVIDER_NAMES[provider]} sign-in failed.`;
-  const returned = returnedSignIn?.provider === provider ? returnedSignIn : null;
-  if (returned) returnedSignIn = null;
-  if (returned?.result) return Promise.resolve(returned.result as SignInResults[P]);
-  if (returned) return Promise.reject(new Error(returned.error ?? failed));
-
-  const url = new URL(`${RELAY_URL}/v1/${provider}/authorize`);
-  if (loginHint) url.searchParams.set("login_hint", loginHint);
-  if (services?.length) url.searchParams.set("services", services.join(","));
-  signInPopup?.close();
-  const popup = window.open(url, `otter-${provider}-sign-in`, "popup,width=520,height=680");
-  if (!popup) {
-    location.assign(url);
-    return new Promise(() => {});
-  }
-  signInPopup = popup;
-  return new Promise((resolve, reject) => {
-    const done = () => {
-      window.removeEventListener("message", onMessage);
-      clearInterval(closedCheck);
-      if (signInPopup === popup) signInPopup = null;
-    };
-    const onMessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; result?: SignInResults[P]; error?: string };
-      if (
-        event.origin !== new URL(RELAY_URL).origin ||
-        data?.type !== `otter:${provider}-sign-in`
-      ) {
-        return;
-      }
-      done();
-      if (data.result) resolve(data.result);
-      else reject(new Error(data.error ?? failed));
-    };
-    const closedCheck = setInterval(() => {
-      if (!popup || popup.closed) {
-        done();
-        reject(new Error(SIGN_IN_CANCELLED));
-      }
-    }, 500);
-    window.addEventListener("message", onMessage);
-  });
-}
 
 function saveBytes(name: string, bytes: Uint8Array, open: boolean): void {
   const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
@@ -204,14 +130,8 @@ function applyEffect(effect: PageEffect): void {
 const backend = connectBackend({
   onEvent: emit,
   async onRequest(kind, params) {
-    if (kind === "todoistSignIn") {
-      const p = params as PageRequests["todoistSignIn"]["params"];
-      if (p.close) {
-        closeTodoistPopup();
-        return "" as never;
-      }
-      return authorizeTodoistPopup(p.url!) as never;
-    }
+    if (kind === "todoistSignIn" && (params as PageRequests["todoistSignIn"]["params"]).close)
+      return "" as never;
     if (kind === "detectLanguage") {
       return detectLanguage((params as PageRequests["detectLanguage"]["params"]).text) as never;
     }
@@ -219,13 +139,8 @@ const backend = connectBackend({
       const { texts, source, target } = params as PageRequests["translate"]["params"];
       return translate(texts, source, target) as never;
     }
-    const { loginHint, services } =
-      (params as { loginHint?: string; services?: string[] } | undefined) ?? {};
-    const action =
-      kind === "pickFiles"
-        ? pickFiles()
-        : signIn(kind === "outlookSignIn" ? "outlook" : "gmail", loginHint, services);
-    return action as never;
+    if (kind === "pickFiles") return pickFiles() as never;
+    throw new Error(SIGN_IN_CANCELLED);
   },
   onEffect: applyEffect,
   onFailed: (error) => console.error("The mail backend failed to start:", error),
@@ -262,22 +177,23 @@ async function invoke<T>(channel: string, params?: unknown): Promise<T> {
   const local = pageChannels[channel];
   if (local) return (await local(params)) as T;
 
-  let started: StartedAction | undefined;
-  if (channel === "todoist:signIn") prepareTodoistPopup();
+  const preparation = __DEMO__ ? undefined : prepareSignIn(channel, params);
+  let started = preparation?.action;
   if (
     channel === "gmail:pickAttachments" ||
     channel === "otterDrive:uploadPicked" ||
     channel === "otterDrive:uploadVersion"
   )
     started = { kind: "pickFiles", result: pickFiles() };
-  const { email, services } = (params as { email?: string; services?: string[] } | undefined) ?? {};
-  if (channel === "gmail:addAccount" && !__DEMO__) {
-    started = { kind: "googleSignIn", result: signIn("gmail", email, services) };
+  if (channel === "gmail:cancelAddAccount") cancelSignIn();
+  if (
+    channel === "connections:cancelSignIn" &&
+    params &&
+    typeof params === "object" &&
+    "owner" in params
+  ) {
+    if (params.owner === null || typeof params.owner === "string") cancelSignIn(params.owner);
   }
-  if (channel === "gmail:addOutlookAccount" && !__DEMO__) {
-    started = { kind: "outlookSignIn", result: signIn("outlook", email, services) };
-  }
-  if (channel === "gmail:cancelAddAccount") signInPopup?.close();
 
   if (channel === "otter:signIn") {
     const result = await backend.invoke<{ redirectTo?: string } | null>(channel, {
@@ -301,9 +217,8 @@ async function invoke<T>(channel: string, params?: unknown): Promise<T> {
   let result: T;
   try {
     result = await backend.invoke<T>(channel, params, started);
-  } catch (error) {
-    if (channel === "todoist:signIn") closeTodoistPopup();
-    throw error;
+  } finally {
+    preparation?.close();
   }
   if (channel === "otter:signOut" || channel === "otter:deleteAccount") location.assign("/");
   return result;
@@ -387,17 +302,18 @@ if ("Notification" in window && Notification.permission === "default") {
   });
 }
 
-async function addOwnMailbox(email: string): Promise<void> {
-  const accounts = await invoke<{ email: string; signedOut?: boolean }[]>("gmail:listAccounts");
+async function addOwnMailbox(email: string, owner: string | null): Promise<void> {
+  const accounts = await invoke<{ email: string; signedOut?: boolean }[]>("connections:accounts");
   if (accounts.some((a) => a.email.toLowerCase() === email && !a.signedOut)) return;
   const me = await fetch(`${RELAY_URL}/v1/me`, { credentials: "include" })
     .then((r) => (r.ok ? (r.json() as Promise<MeResponse>) : null))
     .catch(() => null);
   // Before Otter Accounts named sign-in methods, every account was a Google one.
   const methods = me?.user.signInMethods ?? ["google"];
-  if (methods.includes("google")) void invoke("gmail:addAccount", { email });
+  if (methods.includes("google"))
+    void invoke("connections:connect", { provider: "google", owner, email });
   else if (methods.includes("microsoft") && me?.outlook) {
-    void invoke("gmail:addOutlookAccount", { email });
+    void invoke("connections:connect", { provider: "microsoft", owner, email });
   }
 }
 
@@ -407,15 +323,17 @@ async function addOwnMailbox(email: string): Promise<void> {
  */
 export async function requireOtterAccount(): Promise<void> {
   if (__DEMO__) return;
-  const state = await invoke<{ user: { email: string } | null }>("otter:getState");
+  const state = await invoke<{ user: { email: string } | null; accountDataId?: string }>(
+    "otter:getState",
+  );
   if (!state.user) await invoke("otter:signIn");
-  if (returnedSignIn?.result) {
-    const channel =
-      returnedSignIn.provider === "outlook" ? "gmail:addOutlookAccount" : "gmail:addAccount";
-    void invoke(channel, { email: returnedSignIn.result.email });
+  const owner = state.accountDataId ?? null;
+  const redirected = redirectedConnection(owner);
+  if (redirected && state.user) {
+    void invoke("connections:connect", redirected);
   } else if (state.user && sessionStorage.getItem(ADD_OWN_MAILBOX)) {
     sessionStorage.removeItem(ADD_OWN_MAILBOX);
-    void addOwnMailbox(state.user.email.toLowerCase());
+    void addOwnMailbox(state.user.email.toLowerCase(), owner);
   }
   webBridge.on("otter:state", (next) => {
     if (!(next as { user: unknown }).user) location.assign("/");

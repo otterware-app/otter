@@ -1,15 +1,40 @@
 import type { ExtensionManifest } from "@otter/contracts/extensions";
-import type { ComponentType, ReactNode } from "react";
+import type { ComponentType, ReactNode, RefObject } from "react";
+import type { SettingsPane } from "../app-api";
+import type { CloseTabs } from "../home/use-commands";
+import type { HomeBrowser } from "../home/use-browser";
+import type { MailWorkspace } from "../home/use-mail-workspace";
+import type { MailboxTab } from "../mailboxes";
+import type { AppMode, ShellSpace } from "../shell/spaces";
+import type { MailboxOption } from "../shell/top-bar";
 
-import type { MessageDetail, MessageSummary } from "@otter/client/mail/types";
+import type { MessageDetail, MessageSummary } from "@otter/extension-mail/client/types";
 import type {
   AgentSettingsPatch,
   ProviderSnapshot,
   ProvidersState,
-} from "@otter/client/agents/api";
-import type { AgentTraits } from "@otter/client/agents/agent-traits";
+} from "@otter/extension-agents/client/api";
+import type { AgentTraits } from "@otter/contracts/agent-model";
 
-export type UiExtension = {
+export type MailSlots = {
+  messageCards?: readonly ComponentType<MessageCardProps>[];
+  useMessageBody?: (input: MessageBodyInput) => MessageBodyOutput;
+  useMessageNote?: (input: MessageNoteInput) => MessageNoteOutput;
+  /** Links in a body it answers in place instead of opening (an invite's Yes / No / Maybe). */
+  bodyLinks?: BodyLinks;
+  useConversation?: (input: ConversationInput) => ConversationOutput;
+  messageActions?: readonly MessageAction[];
+};
+
+export type MailFeature = MailSlots & {
+  id: string;
+  name: string;
+  description: string;
+  keywords?: string;
+  Settings?: ComponentType;
+};
+
+export type UiExtension = MailSlots & {
   manifest: ExtensionManifest;
   Icon?: ComponentType<{ className?: string }>;
   /**
@@ -18,35 +43,70 @@ export type UiExtension = {
    */
   available?: () => boolean;
   agent?: AgentContribution;
-  messageCards?: readonly ComponentType<MessageCardProps>[];
-  useMessageBody?: (input: MessageBodyInput) => MessageBodyOutput;
-  useMessageNote?: (input: MessageNoteInput) => MessageNoteOutput;
-  /** Links in a body it answers in place instead of opening (an invite's Yes / No / Maybe). */
-  bodyLinks?: BodyLinks;
-  useConversation?: (input: ConversationInput) => ConversationOutput;
-  messageActions?: readonly MessageAction[];
+  mailFeatures?: readonly MailFeature[];
   commands?: readonly PaletteCommand[];
   /** What ⌘K finds of its own for the text typed (Drive's documents), under `label`. */
   paletteSearch?: PaletteSearch;
   Dialogs?: ComponentType;
-  Settings?: ComponentType;
   connection?: ConnectionContribution;
-  workspaces?: readonly WorkspaceContribution[];
+  accountService?: { item: string; target: string };
+  modules?: readonly (WorkspaceContribution | ShellContribution)[];
 };
 
-/**
- * A workspace beside Mail, Calendar and Agent (VS Code's view container): a
- * mode at the sidebar's foot that swaps the sidebar and the main area, at
- * `/<id>/<location>/<item>`. The location and item are its own (a folder, a
- * document); the app keeps them in the address, its tabs and history.
- */
-export type WorkspaceContribution = {
+export type ModuleSettingsProps = {
+  item?: string;
+  onSelect: (item?: string) => void;
+};
+
+type ModuleSurface = {
   id: string;
-  /** Its mark in the rail and tabs: solid when selected, contoured when not. */
   Icon: ComponentType<{ selected?: boolean; className?: string }>;
-  home: string;
+  Settings?: ComponentType<ModuleSettingsProps>;
+  acceptsLocation?: (location: string) => boolean;
+};
+
+export type WorkspaceContribution = ModuleSurface & {
   Sidebar: ComponentType<WorkspaceProps>;
   Main: ComponentType<WorkspaceMainProps>;
+};
+
+/** Bundled surfaces with direct access to shell navigation and window controls. */
+export type ShellContribution = ModuleSurface & {
+  mode: Exclude<AppMode, `workspace:${string}`>;
+  space?: ShellSpace;
+  open?: (actions: ShellNavigation) => void;
+  Appearance?: ComponentType;
+  Sidebar: ComponentType<ShellSidebarProps>;
+  Main?: ComponentType<ShellMainProps>;
+};
+
+export type ShellNavigation = {
+  resumeMail: () => void;
+  resumeChats: () => void;
+  go: (to?: Partial<WorkspaceLocation>) => void;
+};
+
+export type ShellSidebarProps = WorkspaceProps & {
+  tabs: MailboxTab[];
+  spaceId: string | null;
+  options: MailboxOption[];
+  mailbox: string | null;
+  composing: boolean;
+  searching: boolean;
+  onGo: (spaceId: string, labelId?: string) => void;
+  onMoveMailbox: (id: string, target: string, after: boolean) => void;
+  onSelectChat: (chatId: string) => void;
+  onNewChat: () => void;
+  onCompose: () => void;
+  onSearch: () => void;
+  onOpenSettings: (pane?: SettingsPane, item?: string) => void;
+};
+
+export type ShellMainProps = WorkspaceMainProps & {
+  closeTabs: CloseTabs;
+  chatInputRef: RefObject<HTMLTextAreaElement | null>;
+  browser: HomeBrowser;
+  onNavigate: MailWorkspace["links"]["openChatChange"];
 };
 
 export type WorkspaceLocation = { location: string; item: string | null };
@@ -63,8 +123,7 @@ export type WorkspaceMainProps = WorkspaceProps & {
 
 export type ConnectionContribution = {
   provides: string;
-  /** Whether it's connected on this device: a query the list runs (share its key to stay in step). */
-  status: { queryKey: readonly unknown[]; queryFn: () => Promise<{ connected: boolean }> };
+  Settings: ComponentType;
 };
 
 export type MessageTarget = { accountId: string; messageId: string; subject: string };
@@ -136,6 +195,7 @@ export type MessageAction = {
 
 export type PaletteSearch = {
   label: string;
+  local?: boolean;
   search(query: string): Promise<PaletteResult[]>;
 };
 export type PaletteResult = PaletteCommand & { description?: string };

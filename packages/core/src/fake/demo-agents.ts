@@ -1,10 +1,10 @@
 import { demoAgents } from "@otter/contracts/demo";
 
 import type { Core } from "../index.ts";
-import { logger } from "../runtime/logger.ts";
-import { syncAccountData } from "../identity/account-sync.ts";
-import { addAgent } from "../agents/providers.ts";
-import { getProviderSettings } from "../agents/settings.ts";
+import { logger } from "@otter/runtime/logger";
+import { syncAccountData } from "@otter/runtime/identity/account-sync";
+import { addAgent } from "@otter/extension-agents/core/providers";
+import { getProviderSettings } from "@otter/extension-agents/core/settings";
 
 /**
  * Connects the demo run's local gateways, as their settings forms would: to the agent of each

@@ -5,7 +5,7 @@ import { useTheme } from "@otter/ui-native/theme";
 import { Stack, router } from "expo-router";
 
 import { DEV_TOOLS, usageAvailable } from "../core.ts";
-import { DriveSettingsRow } from "../drive/drive-settings.tsx";
+import { DriveSettingsRow } from "@otter/extension-otter-drive/mobile/drive-settings";
 
 export function SettingsScreen() {
   const theme = useTheme();

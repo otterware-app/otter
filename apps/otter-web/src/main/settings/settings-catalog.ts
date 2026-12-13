@@ -17,6 +17,7 @@ export interface SettingsSearchItem {
    */
   readonly secondary?: boolean;
   readonly available?: boolean;
+  readonly mailFeature?: string;
   readonly requires?: keyof BridgeFeatures | "errorReports" | "usage";
 }
 
@@ -46,6 +47,12 @@ const KEYBINDING_SEARCH_ITEMS = KEYBINDING_COMMANDS.toSorted((left, right) =>
 }));
 
 export const SETTINGS_SEARCH_ITEMS = [
+  {
+    id: "extensions",
+    title: "Extensions",
+    pane: "extensions",
+    searchTerms: ["catalog marketplace install installed uninstall permissions updates"],
+  },
   {
     id: "todoist",
     title: "Todoist",
@@ -149,36 +156,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["next previous message select auto advance"],
   },
   {
-    id: "sign-in-codes",
-    title: "Sign-in codes",
-    pane: "mail",
-    searchTerms: ["otp verification 2fa two factor one time password code copy mail features"],
-  },
-  {
-    id: "calendar-invites",
-    title: "Calendar invites",
-    pane: "mail",
-    searchTerms: ["rsvp ics invitation accept decline tentative meeting mail features"],
-  },
-  {
-    id: "translation",
-    title: "Translation",
-    pane: "mail",
-    requires: "translation",
-    searchTerms: ["translate language foreign on device mail features"],
-  },
-  {
     id: "read-languages",
     title: "Languages I read",
     pane: "mail",
-    requires: "translation",
+    mailFeature: "translation",
     searchTerms: ["translation translate language foreign"],
   },
   {
     id: "auto-translate",
     title: "Translate automatically",
     pane: "mail",
-    requires: "translation",
+    mailFeature: "translation",
     searchTerms: ["translation language foreign auto"],
   },
   {
@@ -568,14 +556,14 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "browser-extensions-button",
-    title: "Extensions button",
+    title: "Chrome extensions button",
     pane: "browser",
     requires: "browser",
     searchTerms: ["toolbar puzzle pin extensions menu"],
   },
   {
     id: "browser-extensions",
-    title: "Extensions",
+    title: "Chrome extensions",
     pane: "browser",
     requires: "browser",
     searchTerms: [

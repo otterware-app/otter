@@ -6,22 +6,22 @@ with SMTP for other mailboxes. Each provider implements the same mail operations
 ## Layers
 
 ```
-@otter/client/mail/api      labels, threads, capabilities
+@otter/extension-mail/client/api       labels, threads, capabilities
   │ gmail:* channels
-core mail operations        packages/core/src/mail/operations/ → providerFor(account)
+Mail operations             extensions/mail/core/operations/ → providerFor(account)
   │
-MailProvider                packages/core/src/mail/providers/provider.ts
+MailProvider                extensions/mail/core/providers/provider.ts
   ├─ gmail/                 Gmail API, quota, history sync, users.watch → relay push
   ├─ outlook/               Microsoft Graph, delta sync, subscriptions → relay push
   └─ imap/                  folders ↔ labels, flags, UID/modseq sync, IDLE
         │
-      protocols             packages/core/src/mail/protocols/{imap,smtp}: plain TypeScript clients
+      protocols             extensions/mail/core/protocols/{imap,smtp}: plain TypeScript clients
         │                   over a ByteStream (no Node APIs: they run in the browser too)
       platform.connect()    desktop: node:tls sockets
                             web: WebSocket to the relay's /v1/tunnel, TLS done in the worker
 ```
 
-Core paths below are relative to `packages/core/src/`.
+Mail backend paths below are relative to `extensions/mail/core/`.
 
 - `packages/contracts/src/mail.ts` defines `MailProviderKind`, `ImapSettings`,
   `MailCapabilities` (and each provider's). The UI gates on capabilities, the way it gates
@@ -29,11 +29,11 @@ Core paths below are relative to `packages/core/src/`.
 - `MailAccount` in `packages/contracts/src/mail-model.ts` carries `provider` (absent = Gmail)
   and `imap` settings. Its id is the mailbox address.
 - The IMAP password lives in `platform.secrets` under `imap-password:<accountId>`
-  (`mail/accounts/imap-passwords.ts`) and never syncs. A mailbox linked on another device arrives
+  (`packages/runtime/src/connections/imap-passwords.ts`) and never syncs. A mailbox linked on another device arrives
   with its settings and shows as signed out until the password is entered (`gmail:signInImap`).
   A password the server refuses is set aside (signed out, no retries) until it's entered again;
   so is one whose mailbox the relay lists with other hosts (the device keeps its own settings).
-- Adding one (`mail/operations/imap-accounts.ts`): `gmail:discoverImap` finds the servers (known
+- Adding one (`operations/imap-accounts.ts`): `gmail:discoverImap` finds the servers (known
   providers, Mozilla's ISPDB, the domain's autoconfig file on the Mac only, as its host rarely
   allows CORS, then the MX records over DNS-over-HTTPS); `gmail:addImapAccount` logs in to both
   servers before saving anything.
@@ -41,10 +41,10 @@ Core paths below are relative to `packages/core/src/`.
 - Other addresses a mailbox sends from (iCloud+ custom domains, aliases) are `sendAs` on the
   account (`capabilities.sendAs = "device"`): entered in Settings, synced by address like
   signatures. Sending uses one as the From header and the SMTP envelope sender
-  (`senderOf`, `mail/outgoing.ts`); the server must accept it. Gmail's come from its
+  (`senderOf`, `outgoing.ts`); the server must accept it. Gmail's come from its
   "Send mail as" settings (`"server"`).
   Settings suggests ones the mailbox's mail shows it uses (`gmail:suggestSendAs`,
-  `mail/accounts/send-as-suggestions.ts`): any its Sent mail is from, and any at a domain of its own
+  `accounts/send-as-suggestions.ts`): any its Sent mail is from, and any at a domain of its own
   (not a public one like icloud.com) that inbox mail came to more than once.
 - iCloud has its own choice in Add account: the same IMAP mailbox, with iCloud's servers and the
   steps to make an app-specific password. Apple has no mail API or OAuth for other apps.
@@ -58,7 +58,7 @@ Core paths below are relative to `packages/core/src/`.
   every 25 minutes; reconnect with backoff; `onResume` restarts it. Servers without IDLE fall
   back to the sync timer.
 - `identity/session.ts` renews Gmail and Outlook subscriptions through `provider.watchViaRelay`.
-  `mail/sync/mail-sync.ts` owns each IMAP `provider.watch(accountId, onChange)` and drops late
+  `sync/mail-sync.ts` owns each IMAP `provider.watch(accountId, onChange)` and drops late
   callbacks after the mailbox session ends.
 
 ## IMAP on the Gmail-shaped cache
@@ -76,7 +76,7 @@ Core paths below are relative to `packages/core/src/`.
   when there's none, and trash moves to Trash. Taking ARCHIVE away puts mail back in the inbox.
   Archived mail lands in ARCHIVE in the cache at once (contracts' `landLabelChange`). The app's
   Archive archives from any of your folders, as Apple Mail's does: in a folder's list it takes
-  that folder away (`packages/client/src/mail/archive.ts`).
+  that folder away (`extensions/mail/client/archive.ts`).
 - Gmail's IMAP (X-GM-EXT-1) archives into `[Gmail]/All Mail` (`\All`), which only takes the
   message out of the inbox; a folder named Archive there is just a label. Moving mail back out
   of All Mail is a COPY (taking it out of All Mail would delete it). Of All Mail, only archived
@@ -117,8 +117,8 @@ mail in … too** switch (under the Send from addresses) is off. IMAP only for n
 - Data: `account.aliasMailboxes` (contracts' `AliasMailbox`: address, name, color, signature),
   synced in the parent's mailbox record with its `sendAs` (contracts' `MailboxRecord`,
   `identity/linked-accounts.ts`). Each address must be one the parent sends from and
-  not a mailbox added of its own (`mail/accounts/alias-mailboxes.ts`, `saveAliasMailboxes` in
-  `mail/accounts/signatures.ts`); taking an address out of Send from takes its mailbox away. Its id
+  not a mailbox added of its own (`accounts/alias-mailboxes.ts`, `saveAliasMailboxes` in
+  `accounts/signatures.ts`); taking an address out of Send from takes its mailbox away. Its id
   (route, `mail:mailboxes`, a notification's `open.mailbox`) is its address lower-cased. Its
   default name is the address's local part, capitalized (me@ → "Me"); its default color comes
   from the id, as an account's does. A picture chosen for it is the parent's `aliasPictures[id]`,
@@ -131,14 +131,14 @@ mail in … too** switch (under the Send from addresses) is off. IMAP only for n
 - The parent without their mail: the `mail:alias-mail-apart` UI preference lists the parents
   (addresses, lower-cased) whose switch is off, and core follows it (`followAliasMailApart`). Their
   tab then lists what none of their alias mailboxes that are turned on has (`RestScope`,
-  `mail/storage/scope.ts`; a turned-off one's mail stays, or it would be nowhere), and its folder
-  counts subtract theirs (`withoutAliasMail` in `mail/storage/mailboxes.ts`). The folder may
+  `storage/scope.ts`; a turned-off one's mail stays, or it would be nowhere), and its folder
+  counts subtract theirs (`withoutAliasMail` in `storage/mailboxes.ts`). The folder may
   include mail still being cached. Searching the parent still finds all of its mail.
-- Which mail is its own (`aliasWhere`, `mail/storage/scope.ts`). Each copy keeps every
+- Which mail is its own (`aliasWhere`, `storage/scope.ts`). Each copy keeps every
   address it was delivered to: the topmost `Original-Recipient` (`rfc822;` stripped; iCloud
   stamps it on every delivered copy), `Delivered-To` and `X-Original-To` (Postfix with virtual
   aliases: the mailbox's own address, and the alias it came to), lower-cased, in
-  `messages.deliveredTo` (`deliveryAddressesOf`, `mail/providers/imap/messages.ts`). The To and Cc
+  `messages.deliveredTo` (`deliveryAddressesOf`, `providers/imap/messages.ts`). The To and Cc
   addresses are kept in `messages.recipients`. Both are `<a@x><b@y>`, so an address matches
   exactly (`xme@` isn't `me@`). Inbox and Junk: a copy delivered to any of the parent's other
   addresses (its Send from list) is for the alias mailboxes named there only; one delivered to
@@ -151,14 +151,14 @@ mail in … too** switch (under the Send from addresses) is off. IMAP only for n
   copy; anywhere both are listed (the parent), the conversation counts and shows the message once
   (`getThreadForReading`), and reading, flagging or trashing it changes every copy (`getCopies`).
 - Mail cached before the delivery headers were fetched is read once in the backfill lane: just
-  those headers, by UID, a page at a time (`backfillDeliveredTo`, `mail/providers/imap/sync.ts`).
+  those headers, by UID, a page at a time (`backfillDeliveredTo`, `providers/imap/sync.ts`).
 - Actions act on the parent's mail (routes are `/mail/<alias>/<label>[/<message>?account=<parent>]`).
   Search started in an alias mailbox searches its mail. New mail written there starts From its
   address, and replies there go from it; elsewhere a reply goes from whichever address the mail
   was sent to. The signature follows From: the alias mailbox's own, else the parent's.
 - Notifications are named after the first alias mailbox in To, then Cc, then the addresses it
   was delivered to, and open in it; copies notify once (by Message-ID, for a quarter of an hour), and the
-  badge counts them once (`mail/sync/notifier.ts`).
+  badge counts them once (`sync/notifier.ts`).
 
 ## The web app's tunnel
 

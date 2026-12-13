@@ -1,1 +1,1 @@
-export { NewFromMail as default } from "../../../chat/new-from-mail.tsx";
+export { NewFromMail as default } from "@otter/extension-agents/mobile/chat/new-from-mail";

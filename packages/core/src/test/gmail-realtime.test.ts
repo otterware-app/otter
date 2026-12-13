@@ -11,7 +11,7 @@ import type { RelayAccount, RelayEvent } from "@otter/contracts/relay";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { CoreOptions } from "../index.ts";
-import type { Platform, SqlDatabase } from "../runtime/platform.ts";
+import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
 const GMAIL = "gmail.googleapis.com";
@@ -180,11 +180,11 @@ async function boot({
   ...options
 }: { kind?: Platform["kind"] } & CoreOptions = {}) {
   vi.resetModules();
-  const { setPlatform } = await import("../runtime/platform.ts");
+  const { setPlatform } = await import("@otter/runtime/platform");
   const { startCore } = await import("../index.ts");
-  const mailSync = await import("../mail/sync/mail-sync.ts");
-  const mailStore = await import("../mail/storage/mail-store.ts");
-  const { imapProvider } = await import("../mail/providers/imap/index.ts");
+  const mailSync = await import("@otter/extension-mail/core/sync/mail-sync");
+  const mailStore = await import("@otter/extension-mail/core/storage/mail-store");
+  const { imapProvider } = await import("@otter/extension-mail/core/providers/imap/index");
 
   imapProvider.sync = async (accountId) => {
     imapSyncs.push(accountId);
@@ -192,7 +192,7 @@ async function boot({
   imapProvider.watch = (accountId, onChange) => {
     imapWatch = { accountId, onChange, stopped: false };
     const watch = imapWatch;
-    return () => {
+    return async () => {
       watch.stopped = true;
     };
   };
@@ -307,7 +307,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  const { realtime } = await import("../identity/realtime.ts");
+  const { realtime } = await import("@otter/runtime/identity/realtime");
   realtime().stop();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -456,7 +456,7 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
       () => broadcasts.filter((b) => b.channel === "gmail:accounts-changed").length > changed,
       "accounts-changed",
     );
-    const { getAccount } = await import("../mail/accounts/account-store.ts");
+    const { getAccount } = await import("@otter/runtime/connections/account-store");
     expect(await getAccount("new@gmail.test")).toMatchObject({ name: "New" });
   });
 
@@ -476,7 +476,7 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
       existingDeviceId: "previous-device",
       existingAgentOutbox,
     });
-    const { deviceId, syncAccountData } = await import("../identity/account-sync.ts");
+    const { deviceId, syncAccountData } = await import("@otter/runtime/identity/account-sync");
     await syncAccountData();
     expect(existingAgentOutbox).toHaveBeenCalledWith("u1");
     expect(deviceId()).toBe("previous-device");
@@ -493,7 +493,7 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
 
   it("loads the phone's agents before the event stream opens", async () => {
     await boot({ kind: "mobile", modules: [] });
-    const { entry } = await import("../identity/account-sync.ts");
+    const { entry } = await import("@otter/runtime/identity/account-sync");
     await until(() => Boolean(entry(agentKey("gateway"))), "the agent pulled over HTTP");
     expect(socket().readyState).toBe(FakeSocket.CONNECTING);
   });
@@ -523,7 +523,18 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
     expect(channels.filter((c) => /^(gmail|imap|outlook|calendar):/.test(c))).toEqual([]);
   });
 
-  it("refuses the calendar without mail", async () => {
-    await expect(boot({ modules: ["calendar"] })).rejects.toThrow(/needs the mail module/);
+  it("follows linked Google calendars without starting mail push or IMAP", async () => {
+    const { backend } = await boot({ modules: ["calendar"] });
+    expect(backend.channels()).toContain("calendar:sync");
+    expect(backend.channels()).not.toContain("gmail:listAccounts");
+    await until(() => FakeSocket.all.length > 0, "the event stream");
+    socket().open();
+    await until(() => relayCalls("GET /v1/accounts").length > 0, "the linked calendars");
+    socket().event({ type: "mail", email: "live@gmail.test", historyId: "101" });
+    socket().event({ type: "calendar", email: "live@gmail.test" });
+    await until(() => calls.some((c) => c.path.includes("/calendar/v3/")), "calendar sync");
+    expect(calls.filter((c) => c.host === GMAIL)).toEqual([]);
+    expect(imapWatch).toBeNull();
+    expect(imapSyncs).toEqual([]);
   });
 });

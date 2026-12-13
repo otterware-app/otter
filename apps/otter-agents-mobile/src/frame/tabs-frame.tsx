@@ -1,4 +1,4 @@
-import { isBlank, useChats } from "@otter/client/agents/chat-store";
+import { isBlank, useChats } from "@otter/extension-agents/client/chat-store";
 import { GlassPopover } from "@otter/ui-native/components/glass-popover";
 import { Toast } from "@otter/ui-native/components/toast";
 import { usePathname } from "expo-router";

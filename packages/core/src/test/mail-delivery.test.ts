@@ -3,17 +3,20 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { closeMailbox, closeMailboxes } from "../mail/session.ts";
-import { drafts } from "../mail/operations/drafts.ts";
-import { delivery } from "../mail/operations/send.ts";
-import { draftSession, draftFingerprint } from "../mail/operations/draft-sessions.ts";
-import { SendUncertain, type MailProvider } from "../mail/providers/provider.ts";
-import { getDb } from "../mail/storage/database.ts";
-import { removeAccountData } from "../mail/storage/mail-store.ts";
-import { cancelSchedule, listSchedules } from "../mail/sync/mail-schedule.ts";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import { drainWrites } from "../runtime/writes.ts";
-import { gate } from "./gate.ts";
+import { closeMailbox, closeMailboxes } from "@otter/runtime/connections/session";
+import { drafts } from "@otter/extension-mail/core/operations/drafts";
+import { delivery } from "@otter/extension-mail/core/operations/send";
+import {
+  draftSession,
+  draftFingerprint,
+} from "@otter/extension-mail/core/operations/draft-sessions";
+import { SendUncertain, type MailProvider } from "@otter/extension-mail/core/providers/provider";
+import { getDb } from "@otter/extension-mail/core/storage/database";
+import { removeAccountData } from "@otter/extension-mail/core/storage/mail-store";
+import { cancelSchedule, listSchedules } from "@otter/extension-mail/core/sync/mail-schedule";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { drainWrites } from "@otter/runtime/writes";
+import { gate } from "@otter/runtime/testing";
 
 const provider = {
   send: vi.fn<MailProvider["send"]>(),
@@ -25,12 +28,13 @@ const provider = {
   cancelScheduledSend: vi.fn<NonNullable<MailProvider["cancelScheduledSend"]>>(),
   errorKind: () => null,
 };
-vi.mock("../mail/providers/index.ts", () => ({ providerFor: () => provider }));
-vi.mock("../mail/accounts/account-store.ts", () => ({
+vi.mock("@otter/extension-mail/core/providers/index", () => ({ providerFor: () => provider }));
+vi.mock("@otter/runtime/connections/account-store", () => ({
+  grantsService: () => true,
   getAccount: async () => ({ id: "me" }),
   assertMailboxActive: () => {},
 }));
-vi.mock("../mail/sync/notifier.ts", () => ({ updateDockBadge: () => {} }));
+vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: () => {} }));
 
 const params = {
   accountId: "me",

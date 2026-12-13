@@ -91,7 +91,7 @@ and update Drive's issuer. Existing Mail sessions remain valid through the priva
 Remove stale authentication rows from Mail after verification; do not remove its user profiles.
 Do not roll back to the old identity database after the new service has accepted writes.
 
-For standalone local Mail development and tests, `scripts/local-config.ts` removes the service
+For standalone local Mail development and tests, `apps/otter-server/scripts/local-config.ts` removes the service
 binding and selects the local identity implementation. Production always uses Accounts.
 
 ## Original Mail/Drive identity migration

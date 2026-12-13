@@ -1,5 +1,5 @@
 import { closeModals } from "../frame/navigation.ts";
-import { composeHref } from "../mail/mailto.ts";
+import { composeHref } from "@otter/extension-mail/mobile/mailto";
 
 /**
  * A mailto: link from another app opens a new message, from the first mailbox. A link to a

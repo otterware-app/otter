@@ -1,7 +1,7 @@
 import { listen } from "@otter/client/bridge";
 import { useEffect, useRef, useState } from "react";
 import type { UpdateState, UpdateChannel } from "@otter/contracts";
-import { openLink } from "@otter/browser/ui/store";
+import { openLink } from "@otter/extension-browser/ui/store";
 
 import {
   ArrowDownIcon,

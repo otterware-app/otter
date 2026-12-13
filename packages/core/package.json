@@ -2,28 +2,30 @@
   "name": "@otter/core",
   "version": "0.1.0",
   "private": true,
-  "description": "Otter’s portable domain services and Effect runtime for desktop, web and iPhone.",
+  "description": "Composition of Otter’s portable backend, platform and product extensions.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./agent-instructions": "./src/agents/instructions.ts",
-    "./imap": "./src/mail/protocols/imap/client.ts",
     "./extension-kit": "./src/extension-kit.ts",
     "./fake": "./src/fake/index.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {
     "test": "vp test run --passWithNoTests",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.mobile.json && tsc --noEmit -p bench && tsc --noEmit -p src/mail/protocols/test && tsc --noEmit -p src/mail/providers/imap/test && tsc --noEmit -p src/test"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.mobile.json && tsc --noEmit -p bench && tsc --noEmit -p src/test"
   },
   "dependencies": {
     "@otter/contracts": "workspace:*",
+    "@otter/extension-agents": "workspace:*",
+    "@otter/extension-calendar": "workspace:*",
+    "@otter/extension-mail": "workspace:*",
+    "@otter/runtime": "workspace:*",
     "@otter/shared": "workspace:*",
-    "better-auth": "^1.7.6",
-    "effect": "catalog:",
-    "postal-mime": "^4.0.0"
+    "@otterware/sdk": "workspace:*",
+    "effect": "catalog:"
   },
   "devDependencies": {
+    "@otter/extension-browser": "workspace:*",
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:"

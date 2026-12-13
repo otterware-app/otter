@@ -1,10 +1,10 @@
+import { settingsApi } from "@otter/client/settings";
 import { listen } from "@otter/client/bridge";
 import { useLatest } from "@otter/client/use-latest";
 import { DEFAULT_SETTINGS } from "@otter/contracts";
 import { useEffect, useState } from "react";
 import { Switch } from "@otter/ui/components/switch";
 import { toast } from "@otter/ui/components/toast";
-import { mailApi } from "@otter/client/mail/api";
 import { UpdatesSection } from "../updates";
 import { searchableSetting } from "./settings-catalog";
 import { features } from "../features";
@@ -29,9 +29,8 @@ export function GeneralPane() {
   const usage = useUsageChoice();
 
   const loadSyncSettings = async () => {
-    console.log("[Settings:loadSyncSettings]");
     try {
-      const settings = await mailApi.getSyncSettings();
+      const settings = await settingsApi.get();
       setLaunchAtLogin(settings.launchAtLogin);
       setErrorReports(settings.errorReports);
     } catch (error) {
@@ -49,7 +48,7 @@ export function GeneralPane() {
     setLaunchAtLogin(checked);
     console.log("[Settings:setLaunchAtLogin]", { checked });
     try {
-      await mailApi.setSyncSettings({ launchAtLogin: checked });
+      await settingsApi.set({ launchAtLogin: checked });
     } catch (error) {
       toast.error(`Failed to save launch-at-login setting: ${error}`);
       void loadSyncSettings();
@@ -59,7 +58,7 @@ export function GeneralPane() {
   const handleErrorReportsChange = async (checked: boolean) => {
     setErrorReports(checked);
     try {
-      await mailApi.setSyncSettings({ errorReports: checked });
+      await settingsApi.set({ errorReports: checked });
     } catch (error) {
       toast.error(`Failed to change error reports: ${error}`);
       void loadSyncSettings();

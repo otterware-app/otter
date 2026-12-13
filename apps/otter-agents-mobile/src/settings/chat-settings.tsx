@@ -1,20 +1,20 @@
-import { useAgentProviders } from "@otter/client/agents/agent-providers";
+import { useAgentProviders } from "@otter/extension-agents/client/agent-providers";
 import {
   AUTO_SETTLE_DEFAULT_DAYS,
   AUTO_SETTLE_MAX_DAYS,
   setAutoSettleDays,
   useAutoSettleDays,
-} from "@otter/client/agents/auto-settle";
+} from "@otter/extension-agents/client/auto-settle";
 import {
   autoSettleDaysOf,
   FOLLOW_UP_BEHAVIORS,
   useUpdateAgents,
-} from "@otter/client/agents/agent-settings";
+} from "@otter/extension-agents/client/agent-settings";
 import {
   setFollowUpBehavior,
   useFollowUpBehavior,
   type FollowUpBehavior,
-} from "@otter/client/agents/chat-queue";
+} from "@otter/extension-agents/client/chat-queue";
 import {
   SettingsCell,
   SettingsPage,

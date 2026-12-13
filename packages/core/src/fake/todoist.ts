@@ -1,5 +1,5 @@
 import type { TodoistTask, TodoistReminder } from "@otter/contracts/todoist";
-import type { Platform } from "../runtime/platform.ts";
+import type { Platform } from "@otter/runtime/platform";
 
 const FILE = "demo-todoist.json";
 const projects = [

@@ -164,14 +164,17 @@ it.each(["gmail:search", "gmail:scheduleMessage"])(
   },
 );
 
-it.each(["gmail:sendMessage", "gmail:scheduleMessage"])(
-  "keeps %s off an older host that cannot check draft ownership or report uncertainty",
-  async (channel) => {
-    const { host, guest } = olderHost();
-    await expect(guest.invoke(channel, {})).rejects.toThrow("Reload all open Otter tabs");
-    expect(host.received.some((m) => m.type === "invoke")).toBe(false);
-  },
-);
+it.each([
+  "gmail:sendMessage",
+  "gmail:scheduleMessage",
+  "connections:connect",
+  "connections:reauthorize",
+  "todoist:signIn",
+])("keeps %s off a host with incompatible delivery or sign-in routing", async (channel) => {
+  const { host, guest } = olderHost();
+  await expect(guest.invoke(channel, {})).rejects.toThrow("Reload all open Otter tabs");
+  expect(host.received.some((m) => m.type === "invoke")).toBe(false);
+});
 
 it("rejects an older tab's direct send before submitting it with an incompatible result format", () => {
   open();
@@ -377,6 +380,54 @@ it("routes interleaved file requests and downloads to the exact invocation", asy
   expect(second.onEffect).toHaveBeenCalledOnce();
 });
 
+it("binds validated consent to the invocation that prepared the popup", async () => {
+  const host = open();
+  const second = open();
+  const worker = workers[0]!;
+  worker.send({ type: "ready" });
+  const signIn = (caller: typeof host, email: string) =>
+    caller.invoke(
+      "connections:reauthorize",
+      { provider: "google", id: email, services: ["calendar"] },
+      {
+        kind: "googleSignIn",
+        result: async ({ loginHint, services }) => ({
+          email: loginHint ?? "",
+          name: email,
+          picture: null,
+          sealed: "fixture",
+          accessToken: "fixture",
+          expiresIn: 100,
+          granted: services,
+        }),
+      },
+    );
+  const first = signIn(host, "first");
+  const other = signIn(second, "second");
+  for (const [origin, email] of [
+    [2, "second"],
+    [1, "first"],
+  ] as const) {
+    worker.send({
+      type: "request",
+      origin,
+      id: 10 + origin,
+      kind: "googleSignIn",
+      params: { loginHint: email, services: ["mail", "calendar"] },
+    });
+    await Promise.resolve();
+    expect(worker.log.at(-1)).toMatchObject({
+      type: "reply",
+      id: 10 + origin,
+      result: { email, name: email, granted: ["mail", "calendar"] },
+    });
+    worker.send({ type: "result", id: origin, result: email });
+  }
+  await expect(Promise.all([first, other])).resolves.toEqual(["first", "second"]);
+  expect(host.onRequest).not.toHaveBeenCalled();
+  expect(second.onRequest).not.toHaveBeenCalled();
+});
+
 it("releases the worker's outstanding page requests if the requesting tab closes", async () => {
   const host = open();
   const guest = open();
@@ -486,6 +537,27 @@ it("restarts a lost worker for a lone tab without replaying writes or retrying f
 
 const persisted = (type: "pagehide" | "pageshow") =>
   Object.assign(new Event(type), { persisted: true });
+
+it("refreshes local extensions after a frozen tab returns to the same account", async () => {
+  const host = open();
+  const guest = open();
+  const worker = workers[0]!;
+  worker.send({ type: "ready" });
+  guest.frame.dispatchEvent(persisted("pagehide"));
+  const state = { user: { id: "alice" }, accountDataId: "copy-a" };
+  worker.send({ type: "event", channel: "catalog:changed", params: { owner: "copy-a" } });
+  expect(guest.onEvent).not.toHaveBeenCalled();
+  guest.frame.dispatchEvent(persisted("pageshow"));
+  expect(worker.log.at(-1)).toMatchObject({ type: "invoke", channel: "otter:getState" });
+  worker.send({ type: "result", id: 1, result: state });
+  await Promise.resolve();
+  expect(guest.onEvent.mock.calls).toEqual([
+    ["otter:state", state],
+    ["catalog:changed", { owner: "copy-a" }],
+  ]);
+  host.close();
+  guest.close();
+});
 
 it("releases the lock before freezing and reconnects on restoration from the back/forward cache", async () => {
   const host = open();

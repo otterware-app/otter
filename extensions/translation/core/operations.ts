@@ -1,12 +1,12 @@
 import * as Effect from "effect/Effect";
+import { attempt } from "@otter/runtime/effects";
+import { broadcast } from "@otter/runtime/events";
 import {
-  attempt,
-  broadcast,
   getSettings,
   type AppSettings,
-  type ExtensionOperations,
   updateSettings,
-} from "@otter/core/extension-kit";
+} from "@otter/runtime/preferences/settings-store";
+import type { ExtensionOperations } from "@otter/runtime/extensions";
 import type { TranslationCalls } from "../shared/operations.ts";
 import { detectLanguage, translateSegments } from "./translation.ts";
 

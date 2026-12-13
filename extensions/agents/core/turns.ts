@@ -1,0 +1,230 @@
+import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
+import { getOtterUser, onOtterAccountChange } from "@otter/runtime/identity/otter-account";
+import { supervised, subscribe } from "@otter/runtime/background";
+import { attempt } from "@otter/runtime/effects";
+import { measure } from "@otter/shared/error-reports";
+import { broadcast } from "@otter/runtime/events";
+import { logger, UserError } from "@otter/runtime/logger";
+import { answerToolApproval } from "./tools/index.ts";
+import {
+  type AgentId,
+  type ApprovalDecision,
+  type ChatEvent,
+  type Emit,
+  type ResumeTurnInput,
+  type SendTurnInput,
+} from "@otter/contracts/agent-provider";
+import { agentOf } from "./providers.ts";
+
+function emit(event: ChatEvent): void {
+  broadcast("agent:chatEvent", event);
+}
+
+/** How a turn ends that's the user's doing, or theirs to fix in Settings: not a failure of ours. */
+const USERS_TO_SETTLE = new Set([
+  "cancelled",
+  "refused",
+  "provider_disabled",
+  "not_configured",
+  "not_installed",
+  "unauthorized",
+  "pairing_required",
+  "origin_not_allowed",
+]);
+
+const OFFLINE = new Set(["unreachable", "detached"]);
+
+const KNOWN_TURN_CODES = new Set([
+  ...USERS_TO_SETTLE,
+  ...OFFLINE,
+  "timeout",
+  "session_not_found",
+  "not_received",
+  "agent_error",
+]);
+
+function turnErrorCode(error: string): string {
+  const raw = /^[a-z][a-z0-9_]*(?=$|: )/.exec(error)?.[0];
+  if (!raw) return "agent_error";
+  if (KNOWN_TURN_CODES.has(raw) || /^http_[1-5]\d\d$/.test(raw)) return raw;
+  return "agent_error";
+}
+
+/** Reports a turn's error by its allowlisted code alone: text after it (`agent_error: …`) can name the user's files. */
+function reportTurnError(kind: string, error: string): void {
+  const code = turnErrorCode(error);
+  if (USERS_TO_SETTLE.has(code)) return logger.info("agent", "turn ended", { kind, code });
+  const message = OFFLINE.has(code)
+    ? "Couldn't connect to an agent for a turn"
+    : code === "timeout"
+      ? "An agent's turn timed out"
+      : "An agent's turn failed";
+  logger.failure("agent", message, new Error(code), { agent: kind, phase: "turn" });
+}
+
+function turnCrash(error: unknown): Error {
+  const copy = new Error("turn_crashed");
+  if (error instanceof Error && error.stack) {
+    const header = error.message ? `${error.name}: ${error.message}` : error.name;
+    const rest = error.stack.startsWith(header) ? error.stack.slice(header.length) : null;
+    copy.stack =
+      rest !== null && (rest === "" || rest.startsWith("\n"))
+        ? `Error: turn_crashed${rest}`
+        : "Error: turn_crashed";
+  }
+  return copy;
+}
+
+export const makeTurns = Effect.gen(function* () {
+  const fibers = yield* FiberSet.make();
+  const launch = yield* FiberSet.runtime(fibers)();
+  let user = getOtterUser()?.id;
+  yield* subscribe(() =>
+    onOtterAccountChange(() => {
+      const next = getOtterUser()?.id;
+      if (next === user) return;
+      user = next;
+      for (const fiber of fibers) fiber.interruptUnsafe();
+    }),
+  );
+
+  // A resumed turn may already be followed. In that case the provider returns without an event.
+  function runTurn(
+    kind: string,
+    requestId: string,
+    run: (emit: Emit) => Promise<void>,
+    crashed: string,
+    endsWhenSettled = false,
+  ): void {
+    const account = getOtterUser()?.id;
+    launch(
+      supervised(
+        "Agents.turn",
+        attempt((signal) =>
+          measure(
+            `${kind} turn`,
+            "agent.turn",
+            () =>
+              new Promise<void>((end) => {
+                let open = true;
+                const close = () => {
+                  signal.removeEventListener("abort", close);
+                  open = false;
+                  end();
+                };
+                signal.addEventListener("abort", close, { once: true });
+                Promise.resolve()
+                  .then(() =>
+                    signal.aborted
+                      ? undefined
+                      : run((event) => {
+                          if (signal.aborted || getOtterUser()?.id !== account) return;
+                          emit(event);
+                          if (!open || event.requestId !== requestId) return;
+                          if (event.type === "error") reportTurnError(kind, event.message);
+                          if (event.type === "done" || event.type === "error") close();
+                        }),
+                  )
+                  .then(
+                    () => {
+                      if (endsWhenSettled && open) close();
+                    },
+                    (error: unknown) => {
+                      if (!open || signal.aborted) return;
+                      if (error instanceof UserError) {
+                        if (error.reported !== undefined) {
+                          logger.failure("agent", "An agent's turn failed", error, {
+                            agent: kind,
+                            phase: "turn",
+                          });
+                        } else {
+                          reportTurnError(kind, "refused");
+                        }
+                        emit({ requestId, type: "error", message: `refused: ${error.message}` });
+                      } else {
+                        logger.failure("agent", "An agent's turn crashed", turnCrash(error), {
+                          agent: kind,
+                          phase: "turn",
+                        });
+                        emit({ requestId, type: "error", message: crashed });
+                      }
+                      close();
+                    },
+                  );
+              }),
+            { agent: kind },
+          ),
+        ),
+      ),
+    );
+  }
+
+  async function sendTurn(id: AgentId, turn: SendTurnInput): Promise<void> {
+    const { provider, settings, entry } = await agentOf(id);
+    logger.info("agent", "send", {
+      kind: entry.kind,
+      id,
+      requestId: turn.requestId,
+      chars: turn.input.length,
+      session: turn.sessionId ? "existing" : "new",
+      skill: turn.skill?.name,
+    });
+    if (!settings.enabled) {
+      emit({
+        requestId: turn.requestId,
+        type: "error",
+        message: "provider_disabled",
+      });
+      return;
+    }
+    runTurn(
+      entry.kind,
+      turn.requestId,
+      (send) => provider.sendTurn(turn, settings, send),
+      "unreachable",
+    );
+  }
+
+  async function resumeTurn(id: AgentId, turn: ResumeTurnInput): Promise<boolean> {
+    const { provider, settings, entry } = await agentOf(id);
+    const resume = provider.resume?.bind(provider);
+    if (!resume || !settings.enabled) return false;
+    logger.info("agent", "resume", { id, requestId: turn.requestId });
+    runTurn(entry.kind, turn.requestId, (send) => resume(turn, settings, send), "detached", true);
+    return true;
+  }
+
+  return { sendTurn, resumeTurn };
+});
+
+export async function answerQuestion(
+  id: AgentId,
+  requestId: string,
+  questionId: string,
+  answers: Record<string, string[]> | null,
+): Promise<void> {
+  logger.info("agent", "question", { id, requestId, skipped: answers === null });
+  await (await agentOf(id)).provider.answerQuestion?.(requestId, questionId, answers);
+}
+
+export async function respondApproval(
+  id: AgentId,
+  requestId: string,
+  approvalId: string,
+  decision: ApprovalDecision,
+): Promise<void> {
+  logger.info("agent", "approval", { id, requestId, decision });
+  if (answerToolApproval(approvalId, decision, requestId)) return;
+  await (await agentOf(id)).provider.respondApproval(requestId, approvalId, decision);
+}
+
+export async function steerTurn(id: AgentId, requestId: string, input: string): Promise<boolean> {
+  const accepted = await (await agentOf(id)).provider.steer(requestId, input);
+  logger.info("agent", "steer", { id, requestId, accepted });
+  return accepted;
+}
+
+export async function cancelTurn(id: AgentId, requestId: string): Promise<void> {
+  (await agentOf(id)).provider.cancel(requestId);
+}

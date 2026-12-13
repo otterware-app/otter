@@ -1,17 +1,19 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import { closeMailbox } from "../mail/session.ts";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { closeMailbox } from "@otter/runtime/connections/session";
 import {
   getAttachmentBytes,
   hasCachedAttachment,
   pruneAttachmentCache,
-} from "../mail/storage/attachment-cache.ts";
-import { removeAccountData } from "../mail/storage/mail-store.ts";
-import { gate } from "./gate.ts";
+} from "@otter/extension-mail/core/storage/attachment-cache";
+import { removeAccountData } from "@otter/extension-mail/core/storage/mail-store";
+import { gate } from "@otter/runtime/testing";
 
 const fetchAttachment = vi.hoisted(() => vi.fn<() => Promise<Uint8Array>>());
-vi.mock("../mail/providers/index.ts", () => ({ providerFor: () => ({ fetchAttachment }) }));
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
+  providerFor: () => ({ fetchAttachment }),
+}));
 
 const account = "one@example.test";
 const other = "two@example.test";

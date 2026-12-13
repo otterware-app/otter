@@ -1,0 +1,3 @@
+dist/
+*.otter.json
+private-*.json

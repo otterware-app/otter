@@ -1,4 +1,4 @@
-import { mailApi } from "@otter/client/mail/api";
+import { mailApi } from "@otter/extension-mail/client/api";
 import { otterApi } from "@otter/client/otter-account";
 import { syncAllAccounts, turnedOffMailboxes } from "@otter/core";
 import {

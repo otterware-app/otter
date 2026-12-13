@@ -14,6 +14,7 @@ import {
   localState,
   platform,
   readJson,
+  runCommit,
   sha256Hex,
 } from "@otter/core/extension-kit";
 
@@ -42,7 +43,7 @@ export async function savedList<T>(
 // Finish accepted writes before clearing the old account's lists.
 function updateLists(item?: { user: string; key: string; data: unknown }) {
   const host = cache();
-  return Effect.runPromise(
+  return runCommit(
     Semaphore.withPermit(
       host.lock,
       attempt(async () => {

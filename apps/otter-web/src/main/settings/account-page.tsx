@@ -1,14 +1,13 @@
-import type { AliasMailboxEntry } from "@otter/client/mail/alias-mailboxes";
-import { mailApi } from "@otter/client/mail/api";
+import type { AliasMailboxEntry } from "@otter/extension-mail/client/alias-mailboxes";
+import { mailApi } from "@otter/extension-mail/client/api";
 import {
   grantsService,
   mailServerName,
-  signInAgain,
-  signInProvider,
   signsInWithPassword,
-} from "@otter/client/mail/capabilities";
-import { useAddAccount, useRemoveAccount, useSyncStatus } from "@otter/client/mail/hooks";
-import type { MailAccount } from "@otter/client/mail/types";
+} from "@otter/extension-mail/client/capabilities";
+import { useConnectionSignIn, useDisconnectAccount } from "@otter/client/connections";
+import { useSyncStatus } from "@otter/extension-mail/client/hooks";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { Button } from "@otter/ui/components/button";
 import { Dialog } from "@otter/ui/components/dialog";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "@otter/ui/components/settings";
@@ -18,12 +17,12 @@ import { cn } from "@otter/ui/lib/utils";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowLeftIcon, RotateCwIcon } from "lucide-react";
 import { useState } from "react";
-import { ImapPasswordForm } from "../mail/add-mailbox";
-import { ProviderMark } from "../mail/provider-mark";
-import { StatusText, accountStatus, needsSignIn } from "../mail/sync-health";
+import { ImapPasswordForm } from "@otter/extension-mail/ui/add-mailbox";
+import { ProviderMark } from "@otter/extension-mail/ui/provider-mark";
+import { StatusText, accountStatus, needsSignIn } from "@otter/extension-mail/ui/sync-health";
 import { AccountAvatar, SignInState } from "./account-appearance";
-import { useAccountServices } from "./account-service-access";
-import { AccountServices } from "./account-services";
+import { useAccountServices, useOfferedServices } from "./account-service-access";
+import { AccountServices, CancelSignIn } from "./account-services";
 import { IPhoneNotifications } from "./iphone-notifications";
 import { AliasMailboxEditor, MailboxEditor } from "./mailbox-settings";
 import { searchableSetting } from "./settings-catalog";
@@ -51,6 +50,8 @@ function BackToAccounts({ to = "Accounts", item }: { to?: string; item?: string 
 
 export function AliasPage({ entry }: { entry: AliasMailboxEntry }) {
   const navigate = useNavigate();
+  const enabled = useAccountServices(entry.parent);
+  if (!enabled.mail) return <AccountPage account={entry.parent} />;
   return (
     <SettingsPageContainer className="space-y-8">
       <div className="px-[17px]">
@@ -71,20 +72,14 @@ export function AliasPage({ entry }: { entry: AliasMailboxEntry }) {
 }
 
 function SignInAgainButton({ account, label }: { account: MailAccount; label: string }) {
-  const signIn = useAddAccount(signInProvider(account));
-  if (signIn.isPending) {
-    return (
-      <Button size="sm" onClick={() => void mailApi.cancelAddAccount()}>
-        Cancel sign-in
-      </Button>
-    );
-  }
+  const signIn = useConnectionSignIn();
+  if (signIn.isPending) return <CancelSignIn cancel={signIn.cancel} />;
   return (
     <Button
       size="sm"
       variant="primary"
       onClick={() =>
-        void signIn.mutateAsync(signInAgain(account)).catch((err: unknown) => {
+        void signIn.mutateAsync({ account }).catch((err: unknown) => {
           toast.error(`Couldn't sign in to ${account.email}`, {
             description: err instanceof Error ? err.message : String(err),
           });
@@ -98,11 +93,13 @@ function SignInAgainButton({ account, label }: { account: MailAccount; label: st
 
 export function AccountPage({ account }: { account: MailAccount }) {
   const enabled = useAccountServices(account);
-  const removeAccount = useRemoveAccount();
+  const offered = useOfferedServices();
+  const removeAccount = useDisconnectAccount();
   const navigate = useNavigate();
-  const sync = useSyncStatus(account.id) ?? undefined;
+  const sync = useSyncStatus(enabled.mail ? account.id : null) ?? undefined;
   const status = accountStatus(account, sync);
   const requiresSignIn = needsSignIn(account, sync);
+  const canSignIn = signsInWithPassword(account) ? offered.includes("mail") : offered.length > 0;
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const syncNow = () => {
@@ -140,7 +137,7 @@ export function AccountPage({ account }: { account: MailAccount }) {
             enabled.mail ? <StatusText status={status} /> : <SignInState account={account} />
           }
           control={
-            requiresSignIn && signsInWithPassword(account) ? (
+            !canSignIn ? null : requiresSignIn && signsInWithPassword(account) ? (
               <ImapPasswordForm account={account} />
             ) : requiresSignIn ? (
               <SignInAgainButton account={account} label="Sign in" />
@@ -165,11 +162,9 @@ export function AccountPage({ account }: { account: MailAccount }) {
       </SettingsSection>
 
       <AccountServices account={account} enabled={enabled} />
-      {grantsService(account, "mail") ? (
-        <>
-          <MailboxEditor account={account} />
-          <IPhoneNotifications account={account} />
-        </>
+      {enabled.mail ? <MailboxEditor account={account} /> : null}
+      {offered.includes("mail") && grantsService(account, "mail") ? (
+        <IPhoneNotifications account={account} />
       ) : null}
 
       <SettingsSection title="Remove">
@@ -191,11 +186,17 @@ export function AccountPage({ account }: { account: MailAccount }) {
         confirmLabel={removeAccount.isPending ? "Removing…" : "Remove account"}
         confirmVariant="primary"
         onConfirm={() => {
-          console.log("[Settings:removeAccount]", { accountId: account.id });
-          void removeAccount.mutateAsync(account.id).then(() => {
-            setConfirmRemove(false);
-            void navigate({ to: "/settings/$pane", params: { pane: "accounts" } });
-          });
+          if (removeAccount.isPending) return;
+          void removeAccount.mutateAsync(account).then(
+            () => {
+              setConfirmRemove(false);
+              void navigate({ to: "/settings/$pane", params: { pane: "accounts" } });
+            },
+            (error: unknown) =>
+              toast.error(`Couldn't remove ${account.email}`, {
+                description: error instanceof Error ? error.message : String(error),
+              }),
+          );
         }}
       >
         <Text variant="small">

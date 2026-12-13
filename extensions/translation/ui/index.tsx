@@ -75,7 +75,15 @@ export default {
   manifest,
   Icon: LanguagesIcon,
   available: () => features.translation,
-  useMessageBody,
-  useConversation,
-  Settings: TranslationSection,
+  mailFeatures: [
+    {
+      id: manifest.id,
+      name: manifest.name,
+      keywords: "translate language foreign on device",
+      description: manifest.description,
+      useMessageBody,
+      useConversation,
+      Settings: TranslationSection,
+    },
+  ],
 } satisfies UiExtension;

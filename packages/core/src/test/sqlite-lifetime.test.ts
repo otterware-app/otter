@@ -2,26 +2,27 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import type { MessageSummary } from "@otter/contracts/mail-model";
-import { accountDb, setState, state, transaction } from "../identity/account-store.ts";
-import { inTransaction } from "../mail/storage/database.ts";
-import * as store from "../mail/storage/mail-store.ts";
-import { listSchedules, processSchedules } from "../mail/sync/mail-schedule.ts";
-import { claimPlatform, type Platform } from "../runtime/platform.ts";
-import { stmt } from "../runtime/sqlite.ts";
-import { gate } from "./gate.ts";
+import { accountDb, setState, state, transaction } from "@otter/runtime/identity/account-store";
+import { inTransaction } from "@otter/extension-mail/core/storage/database";
+import * as store from "@otter/extension-mail/core/storage/mail-store";
+import { listSchedules, processSchedules } from "@otter/extension-mail/core/sync/mail-schedule";
+import { claimPlatform, type Platform } from "@otter/runtime/platform";
+import { stmt } from "@otter/runtime/sqlite";
+import { gate } from "@otter/runtime/testing";
 
 const { getAccount } = vi.hoisted(() => ({ getAccount: vi.fn() }));
-vi.mock("../mail/accounts/account-store.ts", () => ({
+vi.mock("@otter/runtime/connections/account-store", () => ({
+  grantsService: () => true,
   getAccount,
   imapSettingsOf: () => undefined,
   assertMailboxActive: () => {},
 }));
-vi.mock("../mail/providers/index.ts", () => ({
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
   providerFor: () => {
     throw new Error("Unexpected provider call");
   },
 }));
-vi.mock("../mail/sync/notifier.ts", () => ({ updateDockBadge: () => {} }));
+vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: () => {} }));
 
 const id = "me@example.test";
 const message: MessageSummary = {

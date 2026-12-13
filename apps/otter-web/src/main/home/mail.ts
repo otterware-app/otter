@@ -1,21 +1,28 @@
 import { useLatest } from "@otter/client/use-latest";
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { setDraftOpener } from "../mail/compose/undo-send";
-import { SEARCH_MAILBOX } from "@otter/client/mail/gmail-query";
-import { useAccountSync } from "@otter/client/mail/hooks";
-import { getAccountColor, getAccountContrastColor } from "@otter/client/mail/account-style";
-import { mailApi } from "@otter/client/mail/api";
-import type { MailAccount, MessageSummary } from "@otter/client/mail/types";
-import { customFolderRules, customMailboxLook } from "@otter/client/mail/custom-mailboxes";
-import { ALL_MAIL_LABEL_ID, ARCHIVE_LABEL_ID, folderName } from "@otter/client/mail/label-names";
+import { setDraftOpener } from "@otter/extension-mail/ui/compose/undo-send";
+import { SEARCH_MAILBOX } from "@otter/extension-mail/client/gmail-query";
+import { useAccountSync } from "@otter/extension-mail/client/hooks";
+import { getAccountColor, getAccountContrastColor } from "@otter/client/account-style";
+import { mailApi } from "@otter/extension-mail/client/api";
+import type { MailAccount, MessageSummary } from "@otter/extension-mail/client/types";
+import {
+  customFolderRules,
+  customMailboxLook,
+} from "@otter/extension-mail/client/custom-mailboxes";
+import {
+  ALL_MAIL_LABEL_ID,
+  ARCHIVE_LABEL_ID,
+  folderName,
+} from "@otter/extension-mail/client/label-names";
 import { GMAIL_CAPABILITIES } from "@otter/contracts";
-import { capabilitiesOf } from "@otter/client/mail/capabilities";
+import { capabilitiesOf } from "@otter/extension-mail/client/capabilities";
 import { useMonochromeTheme } from "../theme/apply-theme";
 import type { useMailboxes } from "../mailboxes";
-import { modeOf, firstLabelOf, type Space, spansMailboxes as spanning } from "../mail/spaces";
-import { openLink } from "@otter/browser/ui/store";
-import { type ChatChange } from "@otter/client/agents/api";
+import { modeOf, firstLabelOf, type Space, spansMailboxes as spanning } from "../shell/spaces";
+import { openLink } from "@otter/extension-browser/ui/store";
+import { type ChatChange } from "@otter/extension-agents/client/api";
 import { appApi } from "../app-api";
 import { type HomeRoutes, useWindowRequest } from "./use-routes";
 
