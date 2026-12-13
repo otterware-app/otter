@@ -399,7 +399,10 @@ it("drops a draft if the new snapshot belongs to another account", async () => {
 it("keeps a startup edit when the account event confirms the same owner", async () => {
   const first = deferred<Record<string, string>>();
   storage.set("otter:preferences-owner", "a");
-  invoke.mockReturnValueOnce(first.promise).mockResolvedValueOnce(owned("a"));
+  invoke
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce(owned("a"))
+    .mockResolvedValueOnce(undefined);
   const prefs = await load();
   const loading = prefs.loadSyncedPreferences();
   prefs.setSyncedPreference("otter:theme:dark", "ocean");

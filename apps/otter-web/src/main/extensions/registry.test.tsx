@@ -10,6 +10,7 @@ import { placeHref, toSpace } from "@otter/client/places";
 import { manifest as accounting } from "@otter/extension-otter-accounting/manifest";
 import { manifest as drive } from "@otter/extension-otter-drive/manifest";
 import type { ExtensionManifest } from "@otter/contracts/extensions";
+import { defineExtension } from "@otterware/sdk";
 import { moduleCatalog } from "../modules/catalog";
 import {
   isModuleSettingsPaneOn,
@@ -18,6 +19,9 @@ import {
   useEnabledAppModules,
   useVisibleAppModules,
 } from "../modules/registry";
+import { ModulesPane } from "../settings/modules-pane";
+import { catalogSurfaces } from "./catalog/surfaces";
+import { ConnectionExtensionPage } from "./connection-settings";
 import {
   agentContribution,
   extensionEnabled,
@@ -37,6 +41,7 @@ import { isWorkspaceSegment, useOpenWorkspace, workspaceOf } from "./workspaces"
 
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
+vi.mock("../os-names", () => ({ osNames: { computer: "computer" } }));
 const bundled = vi.hoisted(() => [] as UiExtension[]);
 vi.mock("./builtins", () => ({ EXTENSIONS: bundled }));
 
@@ -182,9 +187,7 @@ it("updates every mounted surface on install, replacement and removal without st
   expect(navigate).toHaveBeenCalledOnce();
 });
 
-it("projects installed modules, settings and connected actions into the live shell", async () => {
-  const { defineExtension } = await import("@otterware/sdk");
-  const { catalogSurfaces } = await import("./catalog/surfaces");
+it("projects installed modules, settings and connected actions into the live shell", () => {
   const manifest = defineExtension({
     apiVersion: 1,
     id: "example-2.studio",
@@ -525,8 +528,7 @@ it("requires a real destination for every advertised pane in a mixed package", (
   ).toThrow("Reserved module route");
 });
 
-it("keeps an Accounts switch usable while its module, actions and agent are turned off", async () => {
-  const { ConnectionExtensionPage } = await import("./connection-settings");
+it("keeps an Accounts switch usable while its module, actions and agent are turned off", () => {
   const mixed: ExtensionManifest = {
     ...sample,
     id: "studio-tools",
@@ -560,9 +562,8 @@ it("keeps an Accounts switch usable while its module, actions and agent are turn
   expect(result.current.active).toHaveLength(2);
 });
 
-it("lets users hide a workspace and keep visiting its settings while retaining a rail destination", async () => {
+it("lets users hide a workspace and keep visiting its settings while retaining a rail destination", () => {
   replaceCatalogExtensions([ui(drive), ui(sample)]);
-  const { ModulesPane } = await import("../settings/modules-pane");
   render(
     <TooltipProvider>
       <ModulesPane />
