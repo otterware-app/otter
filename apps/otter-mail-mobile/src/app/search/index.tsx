@@ -1,1 +1,1 @@
-export { SearchScreen as default } from "../../mail/search-screen.tsx";
+export { SearchScreen as default } from "@otter/extension-mail/mobile/search-screen";

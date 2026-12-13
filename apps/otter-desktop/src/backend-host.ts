@@ -1,4 +1,4 @@
-import { runAgentBrowser } from "@otter/browser/main";
+import { runAgentBrowser } from "@otter/extension-browser/main";
 import {
   app,
   dialog,

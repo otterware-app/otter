@@ -3,13 +3,18 @@ import type { MessageDetail } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { reading } from "../mail/operations/reading.ts";
-import type { MailProvider } from "../mail/providers/provider.ts";
-import { getAttachmentBytes } from "../mail/storage/attachment-cache.ts";
-import * as store from "../mail/storage/mail-store.ts";
-import { forgetAccount, getSyncStatus, openMailSync, syncAccount } from "../mail/sync/mail-sync.ts";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import { gate } from "./gate.ts";
+import { reading } from "@otter/extension-mail/core/operations/reading";
+import type { MailProvider } from "@otter/extension-mail/core/providers/provider";
+import { getAttachmentBytes } from "@otter/extension-mail/core/storage/attachment-cache";
+import * as store from "@otter/extension-mail/core/storage/mail-store";
+import {
+  forgetAccount,
+  getSyncStatus,
+  openMailSync,
+  syncAccount,
+} from "@otter/extension-mail/core/sync/mail-sync";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { gate } from "@otter/runtime/testing";
 
 const accountId = "me@example.test";
 const detail: MessageDetail = {
@@ -41,7 +46,7 @@ const provider = {
   errorKind: (err) => (err instanceof Error && err.message === "gone" ? "notFound" : null),
 } satisfies Partial<MailProvider>;
 
-vi.mock("../mail/providers/index.ts", () => ({
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
   providerFor: () => provider,
   findProvider: () => provider,
   isSignedIn: () => true,

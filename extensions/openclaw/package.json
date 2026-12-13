@@ -19,6 +19,7 @@
     "@otter/client": "workspace:*",
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
+    "@otter/extension-agents": "workspace:*",
     "@otter/ui": "workspace:*",
     "effect": "catalog:",
     "lucide-react": "^0.542.0",
@@ -44,12 +45,31 @@
     }
   },
   "otter": {
+    "apiVersion": 1,
     "id": "openclaw",
     "order": 80,
     "name": "OpenClaw",
     "description": "Chats with your OpenClaw gateway.",
-    "category": "agent",
-    "kind": "agent",
-    "dataUse": "Your messages, and the mail and calendar data its tools read, go to your OpenClaw gateway."
+    "dataUse": "Your messages, and the mail and calendar data its tools read, go to your OpenClaw gateway.",
+    "contributes": {
+      "agentTypes": [
+        {
+          "id": "openclaw",
+          "title": "OpenClaw"
+        }
+      ],
+      "connectionProviders": [
+        {
+          "id": "openclaw",
+          "title": "OpenClaw"
+        }
+      ],
+      "settings": [
+        {
+          "id": "agents",
+          "title": "OpenClaw"
+        }
+      ]
+    }
   }
 }

@@ -2,16 +2,16 @@ import {
   ACCOUNT_COLOR_PALETTE,
   getAccountColor,
   getAccountDisplayName,
-} from "@otter/client/mail/account-style";
-import { signatureFor, withAliasMailbox } from "@otter/client/mail/alias-mailboxes";
-import { mailServerName, signInAgain } from "@otter/client/mail/capabilities";
+} from "@otter/client/account-style";
+import { signatureFor, withAliasMailbox } from "@otter/extension-mail/client/alias-mailboxes";
+import { mailServerName, signInAgain } from "@otter/extension-mail/client/capabilities";
 import {
   useAddAccount,
   useRemoveAccount,
   useSignInImap,
   useUpdateAccount,
-} from "@otter/client/mail/hooks";
-import type { MailAccount } from "@otter/client/mail/types";
+} from "@otter/extension-mail/client/hooks";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { Button } from "@otter/ui-native/components/button";
 import { EmptyState } from "@otter/ui-native/components/empty-state";
 import { SettingsField } from "@otter/ui-native/components/settings-field";
@@ -28,9 +28,9 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 import { Alert, Pressable, TextInput, View } from "react-native";
 
-import { htmlToPlain, plainToHtml } from "../mail/compose-text.ts";
-import { mailFailure } from "../mail/mail-actions.tsx";
-import { useMailboxes, type Mailbox } from "../mail/mailboxes.ts";
+import { htmlToPlain, plainToHtml } from "@otter/extension-mail/mobile/compose-text";
+import { mailFailure } from "@otter/extension-mail/mobile/mail-actions";
+import { useMailboxes, type Mailbox } from "@otter/extension-mail/mobile/mailboxes";
 import { MailboxNotifications } from "../notifications/mailbox-notifications.tsx";
 import { setMailboxArrangement, useMailboxArrangement } from "./preferences.ts";
 import { ProviderMark } from "./provider-mark.tsx";

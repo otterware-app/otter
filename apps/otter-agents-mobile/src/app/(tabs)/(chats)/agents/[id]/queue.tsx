@@ -1,1 +1,1 @@
-export { QueueSheet as default } from "../../../../../chat/queue-sheet.tsx";
+export { QueueSheet as default } from "@otter/extension-agents/mobile/chat/queue-sheet";

@@ -11,9 +11,9 @@
  * changed since. `demoMicrosoftAuth` signs the mailbox in.
  */
 
-import * as accountStore from "../mail/accounts/account-store.ts";
-import { fromBase64, toBase64 } from "../runtime/bytes.ts";
-import type { MicrosoftAuth, Platform } from "../runtime/platform.ts";
+import * as accountStore from "@otter/runtime/connections/account-store";
+import { fromBase64, toBase64 } from "@otter/shared/bytes";
+import type { MicrosoftAuth, Platform } from "@otter/runtime/platform";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
 import {

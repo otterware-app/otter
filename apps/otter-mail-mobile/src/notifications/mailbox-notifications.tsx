@@ -1,12 +1,12 @@
-import { mailApi } from "@otter/client/mail/api";
-import type { MailAccount } from "@otter/client/mail/types";
+import { mailApi } from "@otter/extension-mail/client/api";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { useOtterAccount } from "@otter/client/otter-account";
 import { SettingsButton, SettingsSection } from "@otter/ui-native/components/settings";
 import { useMutation } from "@tanstack/react-query";
 import { openAuthSessionAsync } from "expo-web-browser";
 import { Alert } from "react-native";
 
-import { mailFailure } from "../mail/mail-actions.tsx";
+import { mailFailure } from "@otter/extension-mail/mobile/mail-actions";
 import { useNotificationConnections } from "./use-mail-notifications.ts";
 
 const setupStatus = {

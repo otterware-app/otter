@@ -409,6 +409,7 @@ function SidebarRailButton({
 /** The window's left rail (ChatGPT's): the modules, one above another, and what `footer` puts at its foot. */
 function SidebarRail({
   items,
+  children,
   selectedId,
   onSelect,
   onMove,
@@ -418,6 +419,7 @@ function SidebarRail({
   className,
 }: {
   items: readonly SidebarRailItem[];
+  children?: ReactNode;
   selectedId: string | null;
   onSelect: (id: string) => void;
   /** Given, the items drag into order: `id` goes before or after `target`. */
@@ -440,7 +442,10 @@ function SidebarRail({
       aria-label="Modules"
       className={cn("flex min-h-0 flex-col items-center gap-1", className)}
     >
-      <div data-tour={tour} className="flex flex-col items-center gap-1">
+      <div
+        data-tour={tour}
+        className="flex min-h-0 flex-col items-center gap-1 overflow-y-auto [scrollbar-width:none]"
+      >
         {items.map(({ id, label, icon, hint, dot }) => {
           const dropHere = drop?.id === id ? drop : null;
           return (
@@ -497,6 +502,7 @@ function SidebarRail({
             />
           );
         })}
+        {children}
       </div>
       {footer ? <div className="mt-auto flex flex-col items-center gap-1">{footer}</div> : null}
     </nav>

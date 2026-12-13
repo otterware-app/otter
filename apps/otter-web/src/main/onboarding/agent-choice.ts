@@ -1,5 +1,5 @@
-import { isProviderUsable } from "@otter/client/agents/agent-providers";
-import { agentApi, type ProvidersState } from "@otter/client/agents/api";
+import { isProviderUsable } from "@otter/extension-agents/client/agent-providers";
+import { agentApi, type ProvidersState } from "@otter/extension-agents/client/api";
 import { toast } from "@otter/ui/components/toast";
 
 export type AgentChoice = {

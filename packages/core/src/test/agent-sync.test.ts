@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
-import { gate } from "./gate.ts";
+import { gate } from "@otter/runtime/testing";
 import { onTestFinished, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   AGENT_SYNC_BATCH,
@@ -68,7 +68,7 @@ class RelayError extends Error {
 
 const account = { user: { id: "u1", email: "me@example.com" } as { id: string } | null };
 
-vi.mock("../identity/otter-account.ts", () => ({
+vi.mock("@otter/runtime/identity/otter-account", () => ({
   RelayError,
   OTTER_SIGNED_OUT_MESSAGE: "Signed out",
   getOtterUser: () => account.user,
@@ -105,7 +105,7 @@ const openclaw = {
   deviceSecrets: ["device-key"],
 };
 const claude = { ...hermes, kind: "claude", secrets: [], deviceFields: ["binaryPath"] };
-vi.mock("../runtime/extensions.ts", () => ({
+vi.mock("@otter/runtime/extensions", () => ({
   registeredAgents: () =>
     new Map<string, unknown>([
       ["hermes", hermes],
@@ -117,7 +117,7 @@ vi.mock("../runtime/extensions.ts", () => ({
 /** A device of the account: its own database, secrets and files, and its own copy of core. */
 async function device(files = new Map<string, string>(), database = new DatabaseSync(":memory:")) {
   vi.resetModules();
-  const { setPlatform } = await import("../runtime/platform.ts");
+  const { setPlatform } = await import("@otter/runtime/platform");
   const secrets = new Map<string, string>();
   const broadcasts: [string, unknown][] = [];
   setPlatform({
@@ -137,8 +137,8 @@ async function device(files = new Map<string, string>(), database = new Database
       delete: async (name: string) => void secrets.delete(name),
     },
   } as never);
-  const chats = await import("../agents/chats.ts");
-  const sync = await import("../identity/account-sync.ts");
+  const chats = await import("@otter/extension-agents/core/chats");
+  const sync = await import("@otter/runtime/identity/account-sync");
   await sync.selectAccountData(account.user?.id ?? null);
   onTestFinished(() => database.close());
   onTestFinished(chats.followChats());
@@ -150,8 +150,8 @@ async function device(files = new Map<string, string>(), database = new Database
     sync,
     owner: sync.accountDataId()!,
     chats,
-    settings: await import("../agents/settings.ts"),
-    local: await import("../agents/local-import.ts"),
+    settings: await import("@otter/extension-agents/core/settings"),
+    local: await import("@otter/extension-agents/core/local-import"),
   };
 }
 
@@ -212,7 +212,7 @@ beforeEach(() => {
 describe("agent sync", () => {
   it("replays an unacknowledged chat once without undoing newer work or reviving deleted turns", async () => {
     const mac = await device();
-    const { chatsApi } = await import("../agents/chat-operations.ts");
+    const { chatsApi } = await import("@otter/extension-agents/core/chat-operations");
     const original = chat("interrupted");
     const partial: ChatTurn = { id: "a-1", role: "assistant", text: "On it" };
     const { turns, ...row } = original;
@@ -300,7 +300,7 @@ describe("agent sync", () => {
 
   it("rejects delayed chat operations from another copy before SQLite or sync can see them", async () => {
     const mac = await device();
-    const { chatsApi } = await import("../agents/chat-operations.ts");
+    const { chatsApi } = await import("@otter/extension-agents/core/chat-operations");
     const { turns, ...row } = chat("shared-id", { title: "Only A" });
     const changes = { chat: row, turnIds: ["u-1"], turns, removed: [], settled: true };
     const owner = mac.owner;
@@ -808,7 +808,7 @@ describe("agent sync", () => {
     "resumes a Swift queue interrupted on credential %d before sending newer edits",
     async (failAt) => {
       const phone = await device();
-      const { secrets } = (await import("../runtime/platform.ts")).platform();
+      const { secrets } = (await import("@otter/runtime/platform")).platform();
       const write = secrets.set;
       let count = 0;
       let locked = true;
@@ -849,7 +849,7 @@ describe("agent sync", () => {
     mac.database
       .prepare("INSERT INTO agent_outbox (id, mutation) VALUES (?,?)")
       .run(53, JSON.stringify(mutation));
-    const { secrets } = (await import("../runtime/platform.ts")).platform();
+    const { secrets } = (await import("@otter/runtime/platform")).platform();
     const write = secrets.set;
     secrets.set = async () => {
       throw new Error("locked");

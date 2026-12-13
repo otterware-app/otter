@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { useAgentProviders } from "@otter/client/agents/agent-providers";
-import { useAccounts } from "@otter/client/mail/hooks";
+import { useAgentProviders } from "@otter/extension-agents/client/agent-providers";
+import { useAccounts } from "@otter/extension-mail/client/hooks";
 import { track } from "@otter/client/usage";
 
 import { usageAvailable } from "../usage";

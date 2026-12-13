@@ -1,6 +1,6 @@
 import { IMAP_CAPABILITIES } from "@otter/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import type { MailAccount } from "@otter/client/mail/types";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { arrangeMailboxes, moveMailbox } from "./mailboxes";
 
 const cloud: MailAccount = {

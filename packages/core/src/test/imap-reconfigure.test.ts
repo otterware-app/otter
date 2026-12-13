@@ -4,35 +4,38 @@ import type { MessageDetail } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
 import { beforeEach, afterEach, expect, it, vi } from "vite-plus/test";
 
-import { addAccount, assertMailboxActive } from "../mail/accounts/account-store.ts";
-import { getImapPassword, setImapPassword } from "../mail/accounts/imap-passwords.ts";
-import { addImapAccount } from "../mail/operations/imap-accounts.ts";
-import { accessFor, noteSignInFailure } from "../mail/providers/imap/connection.ts";
-import { MailProtocolError } from "../mail/protocols/index.ts";
-import { mailboxSession } from "../mail/session.ts";
-import { getAttachmentBytes, hasCachedAttachment } from "../mail/storage/attachment-cache.ts";
-import { claimDelivery } from "../mail/storage/delivery-receipts.ts";
-import * as store from "../mail/storage/mail-store.ts";
-import { listSchedules } from "../mail/sync/mail-schedule.ts";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import { gate } from "./gate.ts";
+import { addAccount, assertMailboxActive } from "@otter/runtime/connections/account-store";
+import { getImapPassword, setImapPassword } from "@otter/runtime/connections/imap-passwords";
+import { addImapAccount } from "@otter/extension-mail/core/operations/imap-accounts";
+import { accessFor, noteSignInFailure } from "@otter/extension-mail/core/providers/imap/connection";
+import { MailProtocolError } from "@otter/extension-mail/core/protocols/index";
+import { mailboxSession } from "@otter/runtime/connections/session";
+import {
+  getAttachmentBytes,
+  hasCachedAttachment,
+} from "@otter/extension-mail/core/storage/attachment-cache";
+import { claimDelivery } from "@otter/extension-mail/core/storage/delivery-receipts";
+import * as store from "@otter/extension-mail/core/storage/mail-store";
+import { listSchedules } from "@otter/extension-mail/core/sync/mail-schedule";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { gate } from "@otter/runtime/testing";
 
 const fetchAttachment = vi.hoisted(() => vi.fn<() => Promise<Uint8Array>>());
-vi.mock("../mail/providers/index.ts", () => ({
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
   capabilitiesOf: () => null,
   providerFor: () => ({ fetchAttachment }),
 }));
-vi.mock("../identity/linked-accounts.ts", () => ({
+vi.mock("@otter/runtime/connections/linked-accounts", () => ({
   accountAdded: () => Effect.void,
   recordOf: () => null,
 }));
-vi.mock("../mail/protocols/index.ts", async (original) => ({
-  ...(await original<typeof import("../mail/protocols/index.ts")>()),
+vi.mock("@otter/extension-mail/core/protocols/index", async (original) => ({
+  ...(await original<typeof import("@otter/extension-mail/core/protocols/index")>()),
   connectImap: async () => ({ logout: async () => {} }),
   connectSmtp: async () => ({ quit: async () => {} }),
 }));
-vi.mock("../mail/sync/mail-sync.ts", async (original) => ({
-  ...(await original<typeof import("../mail/sync/mail-sync.ts")>()),
+vi.mock("@otter/extension-mail/core/sync/mail-sync", async (original) => ({
+  ...(await original<typeof import("@otter/extension-mail/core/sync/mail-sync")>()),
   syncAccount: vi.fn(),
 }));
 

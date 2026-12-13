@@ -12,7 +12,7 @@ const fixture = vi.hoisted(() => ({
   open: vi.fn(),
 }));
 vi.mock("cloudflare:sockets", () => ({ connect: vi.fn() }));
-vi.mock("@otter/core/imap", () => ({ connectImap: fixture.open }));
+vi.mock("@otter/extension-mail/imap", () => ({ connectImap: fixture.open }));
 vi.mock("./notification-connections.ts", async (original) => ({
   ...(await original<typeof import("./notification-connections.ts")>()),
   credential: async () => ({ provider: "imap", settings: fixture.settings, password: "test" }),

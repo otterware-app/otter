@@ -36,6 +36,7 @@ export type Turn = {
   resynced: boolean;
   sessionApprovals: boolean;
   descendants: Map<string, Promise<boolean>>;
+  toolCalls: AbortController;
   finish: (event: ChatEvent) => void;
 };
 
@@ -71,6 +72,7 @@ export function newTurn(requestId: string, sessionKey: string, gateway: Gateway,
     resynced: false,
     sessionApprovals: false,
     descendants: new Map(),
+    toolCalls: new AbortController(),
     finish: () => {},
   };
 }

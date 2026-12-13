@@ -2,7 +2,7 @@ import type { ResourceKind } from "@otter/contracts";
 import type { DemoGmailMailbox, DemoOutlookMailbox } from "@otter/contracts/demo";
 import type { MeResponse, OutlookSignInResult, OutlookTokenResponse } from "@otter/contracts/relay";
 import {
-  accountStore,
+  captureAuthorization,
   backendCache,
   oauthTokens,
   SignInCancelledError,
@@ -77,7 +77,7 @@ function webMailOAuth(provider: "gmail" | "outlook", { relayUrl, page, files }: 
   return {
     ...store.auth,
     async addAccount(loginHint?: string, services?: ResourceKind[], origin?: number) {
-      const check = accountStore.captureAuthorization(loginHint);
+      const check = captureAuthorization(loginHint);
       const result = await page
         .request(
           provider === "gmail" ? "googleSignIn" : "outlookSignIn",
@@ -94,7 +94,7 @@ function webMailOAuth(provider: "gmail" | "outlook", { relayUrl, page, files }: 
 
     // The local relay seals the demo mailbox's saved sign-in, as the popup would.
     async addDemoAccount(mailbox: DemoGmailMailbox | DemoOutlookMailbox) {
-      const check = accountStore.captureAuthorization(mailbox.email);
+      const check = captureAuthorization(mailbox.email);
       const refreshToken = mailbox.refreshTokens.web;
       if (!refreshToken) {
         throw new Error(`${mailbox.email} has no web sign-in yet: run \`pnpm dev:demo --login\`.`);

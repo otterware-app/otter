@@ -1,23 +1,164 @@
 import { describe, expect, it } from "vite-plus/test";
+import type { ExtensionManifest } from "./extensions.ts";
 
 import {
-  BUILTIN_MODULE_MANIFESTS,
+  extensionModules,
+  changeModuleVisibility,
+  resolveExtensionEnabled,
+  resolveFeatureEnabled,
   type ModuleManifest,
   type ModuleResolution,
   parseModuleOverrides,
-  resolveModuleEnabled,
+  resolveModuleVisible,
 } from "./modules.ts";
 
-describe("BUILTIN_MODULE_MANIFESTS", () => {
-  it("lists each built-in module once, on by default", () => {
-    expect(BUILTIN_MODULE_MANIFESTS.map((m) => m.id)).toEqual([
-      "mail",
-      "calendar",
-      "drive",
-      "browser",
-      "agents",
+const input: ModuleResolution = {
+  overrides: {},
+  labs: () => false,
+  entitlements: new Set(),
+  track: "stable",
+};
+const manifest: ExtensionManifest = {
+  id: "sample",
+  name: "Sample",
+  apiVersion: 1,
+  description: "Description",
+  dataUse: "Local",
+  contributes: {
+    modules: [
+      { id: "board", title: "Board", home: "today", order: 20 },
+      { id: "notes", title: "Notes", description: "Read notes", home: "all", order: 10 },
+    ],
+    tools: [{ id: "list", title: "List" }],
+  },
+};
+
+describe("module and package choices", () => {
+  it("inherits package availability and keeps each module's route, order and description", () => {
+    const modules = extensionModules({
+      ...manifest,
+      platforms: ["linux"],
+      entitlement: "plan",
+      lab: "modules:accounting",
+    });
+    expect(modules).toMatchObject([
+      {
+        id: "board",
+        home: "today",
+        order: 20,
+        description: "Description",
+        platforms: ["linux"],
+        entitlement: "plan",
+        lab: "modules:accounting",
+      },
+      {
+        id: "notes",
+        home: "all",
+        order: 10,
+        description: "Read notes",
+        platforms: ["linux"],
+        entitlement: "plan",
+        lab: "modules:accounting",
+      },
     ]);
-    for (const m of BUILTIN_MODULE_MANIFESTS) expect(m.defaultEnabled).toBe(true);
+  });
+
+  it("keeps actions active after hiding every module, even with a matching package id", () => {
+    const overridden = { ...input, overrides: { notes: false, board: false } };
+    const pkg = { ...manifest, id: "notes" };
+    expect(extensionModules(pkg).every((module) => !resolveModuleVisible(module, overridden))).toBe(
+      true,
+    );
+    expect(resolveExtensionEnabled(pkg, overridden)).toBe(true);
+    expect(
+      resolveExtensionEnabled(pkg, { ...input, overrides: { "extension:notes": false } }),
+    ).toBe(false);
+  });
+
+  it("requires the Lab, entitlement and user opt-in together before optional tools can run", () => {
+    const pkg: ExtensionManifest = {
+      ...manifest,
+      id: "otter-accounting",
+      lab: "modules:accounting",
+      entitlement: "paid",
+      defaultEnabled: false,
+      contributes: { modules: [{ id: "accounting", title: "Accounting", home: "home" }] },
+    };
+    const unlocked = { ...input, labs: () => true, entitlements: new Set(["paid"]) };
+    const selected = { ...unlocked, overrides: { accounting: true } };
+    expect(resolveExtensionEnabled(pkg, unlocked)).toBe(false);
+    expect(
+      resolveExtensionEnabled(pkg, {
+        ...unlocked,
+        overrides: { "extension:otter-accounting": true },
+      }),
+    ).toBe(false);
+    expect(resolveExtensionEnabled(pkg, { ...selected, labs: () => false })).toBe(false);
+    expect(resolveExtensionEnabled(pkg, { ...selected, entitlements: new Set() })).toBe(false);
+    expect(resolveExtensionEnabled(pkg, selected)).toBe(true);
+    expect(
+      resolveExtensionEnabled(pkg, {
+        ...selected,
+        overrides: { accounting: true, "extension:otter-accounting": false },
+      }),
+    ).toBe(false);
+  });
+
+  it("enables an opt-in package only while at least one of its modules is on", () => {
+    const pkg = { ...manifest, defaultEnabled: false };
+    expect(resolveExtensionEnabled(pkg, input)).toBe(false);
+    expect(
+      resolveExtensionEnabled(pkg, { ...input, overrides: { board: false, notes: true } }),
+    ).toBe(true);
+    expect(
+      resolveExtensionEnabled(pkg, { ...input, overrides: { board: false, notes: false } }),
+    ).toBe(false);
+  });
+
+  it("preserves old Drive disablement, then separates visibility from Save to Drive", () => {
+    const drive = { ...manifest, id: "otter-drive" };
+    for (const old of [parseModuleOverrides(null, '["otter-drive"]'), { drive: false }]) {
+      expect(resolveExtensionEnabled(drive, { ...input, overrides: old })).toBe(false);
+      const shown = changeModuleVisibility(old, "drive", true);
+      expect(resolveExtensionEnabled(drive, { ...input, overrides: shown })).toBe(true);
+      const hidden = changeModuleVisibility(shown, "drive", false);
+      expect(hidden.drive).toBe(false);
+      expect(resolveExtensionEnabled(drive, { ...input, overrides: hidden })).toBe(true);
+      expect(
+        resolveExtensionEnabled(drive, {
+          ...input,
+          overrides: changeModuleVisibility({ "extension:otter-drive": false }, "drive", true),
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it("keeps previous connector and per-feature choices without disabling the owning packages", () => {
+    const old = parseModuleOverrides(
+      null,
+      '["todoist","sign-in-codes","calendar-invites","translation"]',
+    );
+    expect(
+      resolveExtensionEnabled({ ...manifest, id: "todoist" }, { ...input, overrides: old }),
+    ).toBe(false);
+    for (const id of ["sign-in-codes", "calendar-invites", "translation"]) {
+      expect(resolveFeatureEnabled(id, old)).toBe(false);
+      expect(resolveFeatureEnabled(id, { ...old, [`feature:${id}`]: true })).toBe(true);
+    }
+    expect(resolveFeatureEnabled("calendar", { calendar: false })).toBe(true);
+    expect(resolveFeatureEnabled("drive", { drive: false, "feature:drive": false })).toBe(false);
+    for (const id of ["mail", "calendar", "translation"])
+      expect(resolveExtensionEnabled({ ...manifest, id }, { ...input, overrides: old })).toBe(true);
+  });
+
+  it("never treats inherited properties as choices", () => {
+    expect(
+      resolveModuleVisible(
+        { id: "constructor", title: "Safe", description: "", home: "home", defaultEnabled: false },
+        input,
+      ),
+    ).toBe(false);
+    expect(resolveFeatureEnabled("constructor", {})).toBe(true);
   });
 });
 
@@ -50,24 +191,18 @@ describe("parseModuleOverrides", () => {
   });
 });
 
-describe("resolveModuleEnabled", () => {
+describe("resolveModuleVisible", () => {
   const mail: ModuleManifest = { id: "mail", title: "Mail", description: "", home: "INBOX" };
-  const input: ModuleResolution = {
-    overrides: {},
-    labs: () => false,
-    entitlements: new Set(),
-    track: "stable",
-  };
 
   it("is the manifest's default without a choice", () => {
-    expect(resolveModuleEnabled(mail, input)).toBe(true);
-    expect(resolveModuleEnabled({ ...mail, defaultEnabled: false }, input)).toBe(false);
+    expect(resolveModuleVisible(mail, input)).toBe(true);
+    expect(resolveModuleVisible({ ...mail, defaultEnabled: false }, input)).toBe(false);
   });
 
   it("is the user's choice", () => {
-    expect(resolveModuleEnabled(mail, { ...input, overrides: { mail: false } })).toBe(false);
+    expect(resolveModuleVisible(mail, { ...input, overrides: { mail: false } })).toBe(false);
     expect(
-      resolveModuleEnabled(
+      resolveModuleVisible(
         { ...mail, defaultEnabled: false },
         { ...input, overrides: { mail: true } },
       ),
@@ -76,7 +211,7 @@ describe("resolveModuleEnabled", () => {
 
   it("can't be turned off when it isn't toggleable", () => {
     expect(
-      resolveModuleEnabled(
+      resolveModuleVisible(
         { ...mail, toggleable: false },
         { ...input, overrides: { mail: false } },
       ),
@@ -85,18 +220,18 @@ describe("resolveModuleEnabled", () => {
 
   it("needs its lab on", () => {
     const gated: ModuleManifest = { ...mail, lab: "sidebar:compact-rail", toggleable: false };
-    expect(resolveModuleEnabled(gated, input)).toBe(false);
-    expect(resolveModuleEnabled(gated, { ...input, labs: () => true })).toBe(true);
+    expect(resolveModuleVisible(gated, input)).toBe(false);
+    expect(resolveModuleVisible(gated, { ...input, labs: () => true })).toBe(true);
   });
 
   it("needs its entitlement, whatever else says", () => {
     const paid: ModuleManifest = { ...mail, entitlement: "accounting", toggleable: false };
-    expect(resolveModuleEnabled(paid, { ...input, labs: () => true })).toBe(false);
-    expect(resolveModuleEnabled(paid, { ...input, entitlements: new Set(["accounting"]) })).toBe(
+    expect(resolveModuleVisible(paid, { ...input, labs: () => true })).toBe(false);
+    expect(resolveModuleVisible(paid, { ...input, entitlements: new Set(["accounting"]) })).toBe(
       true,
     );
     expect(
-      resolveModuleEnabled(
+      resolveModuleVisible(
         { ...paid, toggleable: true },
         { ...input, entitlements: new Set(["accounting"]), overrides: { mail: false } },
       ),

@@ -1,12 +1,5 @@
 import type { RefObject } from "react";
-import { BrowserMain } from "../browser/browser-workspace";
-import { CalendarView } from "../calendar/calendar-view";
-import type { CalendarMode } from "../calendar/dates";
-import { ChatWorkspace } from "../agent/chat-workspace";
-import { SCHEDULED_TASKS } from "../agent/scheduled/navigation";
-import { ScheduledTasksView } from "../agent/scheduled/scheduled-tasks";
-import { NEW_CHAT } from "../mail/spaces";
-import { TitlebarInset, TitleTrailing } from "../mail/top-bar";
+import { TitlebarInset, TitleTrailing } from "../shell/top-bar";
 import { NewMessageView, SettingsPage } from "./preload";
 import type { HomeBrowser } from "./use-browser";
 import type { HomeModules } from "./use-modules";
@@ -36,7 +29,6 @@ export function WorkspaceContent({
     settings: { settingsRoute, openSettings },
     compose: { composeOpen, closeCompose, mailtoSeq, mailtoPrefill },
     mailLoc,
-    go,
   } = routes;
   if (settingsRoute) return <SettingsPage route={settingsRoute} onNavigate={openSettings} />;
   if (composeOpen && mail.composeAccountId)
@@ -51,56 +43,24 @@ export function WorkspaceContent({
       />
     );
 
-  const { workspace, workspaceItem, isBrowserModule, isCalendar, isChats, goInWorkspace } = modules;
-  const location = mail.selectedLabelId;
-  const titles = {
+  const { active, goInWorkspace } = modules;
+  const props = {
+    location: mail.selectedLabelId,
+    item: mailLoc?.messageId ?? null,
+    go: goInWorkspace,
     titleLeading: panels.sidebarOpen ? null : <TitlebarInset />,
     titleTrailing: <TitleTrailing showPanelToggle={panels.showPanelToggle} />,
   };
-  if (workspace)
-    return (
-      <workspace.Main location={location} item={workspaceItem} go={goInWorkspace} {...titles} />
-    );
-  if (isBrowserModule)
-    return (
-      <BrowserMain
-        location={location}
-        item={mailLoc?.messageId ?? null}
-        go={goInWorkspace}
-        closeTabRef={closeTabs.browserModule}
-        {...titles}
-      />
-    );
-  if (isCalendar)
-    return (
-      <CalendarView
-        mode={location as CalendarMode}
-        onMode={(mode) => go({ label: mode }, true)}
-        {...titles}
-      />
-    );
-  if (!isChats || location === NEW_CHAT) return null;
-  const selectChat = (id: string) => go({ label: id }, true);
-  if (location === SCHEDULED_TASKS)
-    return (
-      <ScheduledTasksView
-        taskKey={mailLoc?.messageId ?? null}
-        onOpenTask={(key) => go({ messageId: key })}
-        onSelectChat={selectChat}
-        {...titles}
-      />
-    );
+  if (active?.workspace) return <active.workspace.Main key={active.id} {...props} />;
+  const Main = active?.shell?.Main;
+  if (!Main) return null;
   return (
-    <ChatWorkspace
-      chatId={location}
-      inputRef={chatInputRef}
-      closeTabRef={closeTabs.workspace}
-      panelRef={browser.chatPanelRef}
-      onPanelOpen={browser.setChatPanelOpen}
+    <Main
+      {...props}
+      browser={browser}
+      closeTabs={closeTabs}
+      chatInputRef={chatInputRef}
       onNavigate={mail.links.openChatChange}
-      onSelectChat={selectChat}
-      onOpenTask={(key) => go({ label: SCHEDULED_TASKS, messageId: key })}
-      {...titles}
     />
   );
 }

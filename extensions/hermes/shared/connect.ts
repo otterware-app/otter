@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { useSetProvidersState } from "@otter/client/agents/agent-providers";
-import type { ProviderSnapshot } from "@otter/client/agents/api";
+import { useSetProvidersState } from "@otter/extension-agents/client/agent-providers";
+import type { ProviderSnapshot } from "@otter/extension-agents/client/api";
 import { host } from "@otter/client/host";
 import { hermesApi } from "./api";
 
@@ -53,7 +53,7 @@ export function useConnectHermes(provider: ProviderSnapshot) {
 
 /** Its plugin, which makes Otter one of Hermes's platforms. */
 export const PLUGIN_INSTALL =
-  "hermes plugins install otterware-app/otter/extensions/hermes/gateway --enable --yes-deps";
+  "hermes plugins install otterware-app/otter/extensions/hermes/gateway --enable";
 
 /** What to run where Hermes runs, once a channel is made for it. */
 export const deliveryCommands = (made: { token: string; relayUrl: string }) => [

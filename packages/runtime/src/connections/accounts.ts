@@ -1,0 +1,183 @@
+import * as Effect from "effect/Effect";
+import {
+  ACCOUNT_SERVICES,
+  parseServices,
+  GMAIL_CAPABILITIES,
+  OUTLOOK_CAPABILITIES,
+  type ConnectionOptions,
+  type ResourceKind,
+} from "@otter/contracts";
+import type { MailAccount } from "@otter/contracts/mail-model";
+import { SignInCancelledError } from "../identity/google.ts";
+import { background } from "../background.ts";
+import { attempt, evaluate, RequestOrigin } from "../effects.ts";
+import { broadcast } from "../events.ts";
+import { platform, type MicrosoftSignIn } from "../platform.ts";
+import { runs } from "../modules.ts";
+import * as store from "./account-store.ts";
+import { forgetRefusals } from "./access.ts";
+import { forgetGraph } from "./graph.ts";
+import { deleteImapPassword } from "./imap-passwords.ts";
+import { accountAdded, accountRemoved, recordOf } from "./linked-accounts.ts";
+import { removeResourceData, resourceEnabled, resourceFor } from "./resources.ts";
+import { mailboxSession, closeMailbox } from "./session.ts";
+import { forgetSyncHealth } from "./sync-health.ts";
+
+function changed() {
+  broadcast("gmail:accounts-changed");
+  broadcast("connections:changed");
+}
+
+const signedIn = Effect.fn("Connections.signedIn")(function* (
+  account: MailAccount,
+  assertActive: () => void,
+) {
+  yield* evaluate(assertActive);
+  forgetRefusals(account.id);
+  // Retire only the resource that lost its grant. Others can share the same sign-in.
+  for (const kind of ACCOUNT_SERVICES)
+    if (!store.grantsService(account, kind)) resourceFor(kind)?.onGrantLost?.(account.id);
+  const owner = store.captureMailbox(account.id);
+  yield* background("Identity.addMailbox", accountAdded(account));
+  for (const kind of ACCOUNT_SERVICES) {
+    yield* evaluate(owner.assertActive);
+    const resource = resourceFor(kind);
+    if (resource && resourceEnabled(account, kind))
+      yield* resource.onSignIn(account, owner.assertActive);
+  }
+  yield* evaluate(owner.assertActive);
+  changed();
+  return account;
+});
+
+export const saveOutlookAccount = Effect.fn("Connections.saveMicrosoft")(function* (
+  signIn: MicrosoftSignIn,
+  services?: ResourceKind[],
+  assertActive = store.captureMailbox(signIn.email).assertActive,
+) {
+  const saved = yield* attempt(() =>
+    store.commitAuthorization(signIn.email, assertActive, async () => {
+      const existing = await store.getAccount(signIn.email);
+      assertActive();
+      if (existing && existing.provider !== "outlook") {
+        await platform().microsoft?.removeTokens(signIn.email);
+        throw new Error(`${signIn.email} is already added.`);
+      }
+      const account = store.grantedAccount(
+        {
+          ...existing,
+          id: signIn.email,
+          email: signIn.email,
+          name: existing?.name && existing.name !== existing.email ? existing.name : signIn.name,
+          provider: "outlook",
+          signature: existing?.signature ?? recordOf(signIn.email)?.signature,
+        },
+        services,
+        signIn.granted,
+      );
+      await store.addAccount(account, assertActive);
+      return account;
+    }),
+  );
+  return yield* signedIn({ ...saved, capabilities: OUTLOOK_CAPABILITIES }, assertActive);
+});
+
+export const signIn = Effect.fn("Connections.signIn")(
+  function* (provider: "google" | "microsoft", options?: ConnectionOptions) {
+    const email = typeof options?.email === "string" ? options.email : undefined;
+    const check = store.captureAuthorization(email);
+    const origin = yield* RequestOrigin;
+    const available = ACCOUNT_SERVICES.filter(
+      (kind) => resourceFor(kind)?.available() ?? runs(kind),
+    );
+    if (!available.length)
+      return yield* Effect.fail(new Error("Enable Mail or Calendar before signing in."));
+    const chosen = parseServices(options?.services);
+    const unavailable = chosen?.filter((kind) => !available.includes(kind));
+    if (unavailable?.length) {
+      const existing = email && (yield* attempt(() => store.getAccount(email.toLowerCase())));
+      if (!existing || unavailable.some((kind) => !store.grantsService(existing, kind)))
+        return yield* Effect.fail(new Error("Choose a service available on this device."));
+    }
+    const requested = chosen ?? (available.length === 1 ? available : undefined);
+    const services = yield* attempt(() => store.servicesToAsk(email, requested));
+    yield* evaluate(() => check());
+    if (provider === "microsoft") {
+      const auth = platform().microsoft;
+      if (!auth || !(yield* attempt(() => auth.available())))
+        return yield* Effect.fail(new Error("This app can't sign in to Outlook."));
+      yield* evaluate(() => check());
+      const result = yield* attempt(() => auth.addAccount(email, services, origin));
+      const assertActive = () => check(result.email);
+      yield* evaluate(assertActive);
+      return yield* saveOutlookAccount(result, services, assertActive);
+    }
+    const result = yield* attempt(() => platform().google.addAccount(email, services, origin));
+    const assertActive = () => check(result.id);
+    yield* evaluate(assertActive);
+    const saved = yield* attempt(() =>
+      store.setGrantedServices(result.id, services, result.granted, assertActive),
+    );
+    return yield* signedIn(
+      { ...saved, capabilities: result.capabilities ?? GMAIL_CAPABILITIES },
+      assertActive,
+    );
+  },
+  Effect.catch((error) =>
+    error instanceof SignInCancelledError ? Effect.succeed(null) : Effect.fail(error),
+  ),
+);
+
+export function removeLocalAccount(accountId: string, check?: () => void) {
+  const owner = store.captureMailbox();
+  const previous = mailboxSession(accountId);
+  const assertActive = () => {
+    owner.assertActive();
+    check?.();
+  };
+  return store.commitAuthorization(accountId, assertActive, async () => {
+    previous.assertActive();
+    const kind = store.providerKindOf(accountId);
+    forgetRefusals(accountId);
+    forgetSyncHealth(accountId);
+    for (const service of ACCOUNT_SERVICES) {
+      await resourceFor(service)?.stop(accountId);
+      assertActive();
+    }
+    await closeMailbox(accountId);
+    assertActive();
+    if (kind === "imap") await deleteImapPassword(accountId);
+    else if (kind === "outlook") {
+      forgetGraph(accountId);
+      await platform().microsoft?.removeTokens(accountId);
+    } else await platform().google.removeTokens(accountId);
+    assertActive();
+    for (const service of ACCOUNT_SERVICES) {
+      assertActive();
+      await removeResourceData(service, accountId);
+    }
+    assertActive();
+    await store.removeAccount(accountId, assertActive);
+  });
+}
+
+export const removeConnection = Effect.fn("Connections.remove")(function* (accountId: string) {
+  if (typeof accountId !== "string" || !accountId)
+    return yield* Effect.fail(new Error("accountId is required."));
+  const owner = store.captureMailbox();
+  const mailbox = mailboxSession(accountId);
+  const account = yield* attempt(() => store.getAccount(accountId));
+  yield* evaluate(owner.assertActive);
+  yield* evaluate(mailbox.assertActive);
+  if (!account) return;
+  yield* attempt(() => removeLocalAccount(accountId, owner.assertActive));
+  yield* evaluate(owner.assertActive);
+  yield* background("Identity.removeMailbox", accountRemoved(account.email));
+  changed();
+});
+
+export const cancelSignIn = () =>
+  evaluate(() => {
+    platform().google.cancelSignIn();
+    platform().microsoft?.cancelSignIn();
+  });

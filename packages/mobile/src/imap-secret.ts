@@ -1,5 +1,5 @@
 import { imapMailboxKey, type ImapSettings } from "@otter/contracts/mail";
-import { accountStore } from "@otter/core";
+import * as accountStore from "@otter/runtime/connections/account-store";
 
 import { native } from "./native.ts";
 

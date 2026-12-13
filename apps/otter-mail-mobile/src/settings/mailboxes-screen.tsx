@@ -1,5 +1,5 @@
-import { getAccountDisplayName } from "@otter/client/mail/account-style";
-import { memberName } from "@otter/client/mail/custom-mailboxes";
+import { getAccountDisplayName } from "@otter/client/account-style";
+import { memberName } from "@otter/extension-mail/client/custom-mailboxes";
 import {
   SettingsPage,
   SettingsRow,
@@ -9,7 +9,7 @@ import {
 import { useRouter } from "expo-router";
 
 import { MailboxAvatar } from "../frame/mail-places.tsx";
-import { useMailboxes } from "../mail/mailboxes.ts";
+import { useMailboxes } from "@otter/extension-mail/mobile/mailboxes";
 import { setMailboxArrangement, useMailboxArrangement } from "./preferences.ts";
 import { ProviderMark } from "./provider-mark.tsx";
 

@@ -1,5 +1,5 @@
-import { useAgentProviders } from "@otter/client/agents/agent-providers";
-import { agentStatus, useUpdateAgents } from "@otter/client/agents/agent-settings";
+import { useAgentProviders } from "@otter/extension-agents/client/agent-providers";
+import { agentStatus, useUpdateAgents } from "@otter/extension-agents/client/agent-settings";
 import { SettingsRow, SettingsSection } from "@otter/ui-native/components/settings";
 import { router } from "expo-router";
 import { View } from "react-native";

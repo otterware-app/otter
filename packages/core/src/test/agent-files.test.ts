@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { chatFile, chatFilePath } from "../agents/files.ts";
+import { chatFile, chatFilePath } from "@otter/extension-agents/core/files";
 
 describe("a file an agent links", () => {
   it("is read at its path, without its line", () => {

@@ -34,23 +34,31 @@ const item = (id: string) => ({
     id,
     description: id,
     name: id,
-    category: "integration" as const,
-    kind: "module" as const,
+    apiVersion: 1 as const,
     dataUse: "None",
-    contributes: { workspaces: [{ id: "books", title: "Books" }] },
+    contributes: { modules: [{ id: "books", title: "Books", home: "home" }] },
   },
   exports: { "./manifest": "./manifest.ts", "./ui": "./ui.ts" },
 });
 
 test("colliding ids and missing implementations fail at build time", () => {
-  assert.throws(() => validate([item("a"), item("b")]), /Duplicate workspace/);
+  assert.throws(() => validate([item("a"), item("b")]), /Duplicate module/);
   assert.throws(() => validate([item("a"), item("a")]), /Duplicate extension/);
   assert.throws(
     () => validate([{ ...item("a"), exports: { "./manifest": "./manifest.ts" } }]),
-    /workspace UI/,
+    /module UI/,
   );
   assert.throws(
-    () => validate([{ ...item("a"), manifest: { ...item("a").manifest, kind: "agent" } }]),
+    () =>
+      validate([
+        {
+          ...item("a"),
+          manifest: {
+            ...item("a").manifest,
+            contributes: { agentTypes: [{ id: "a", title: "A" }] },
+          },
+        },
+      ]),
     /agent implementation/,
   );
 });
@@ -69,7 +77,10 @@ test("valid ids always have distinct bindings, including keywords and registry i
 
 test("an agent needs a portable implementation on the web and iOS", () => {
   const pkg = item("assistant");
-  const manifest = { ...pkg.manifest, kind: "agent" as const, category: "agent" as const };
+  const manifest = {
+    ...pkg.manifest,
+    contributes: { agentTypes: [{ id: "assistant", title: "Assistant" }] },
+  };
   const exports = { ...pkg.exports, "./desktop": "./desktop.ts" };
   for (const platforms of [undefined, ["web"], ["linux", "ios"]] as const) {
     assert.throws(
@@ -89,5 +100,49 @@ test("export targets stay inside the extension and must be files", (t) => {
   validateExports(directory, { "./core": "./core.ts" });
   for (const file of ["./", "./missing.ts", "core.ts", "../", "./outside.ts", "./../file.ts"]) {
     assert.throws(() => validateExports(directory, { "./core": file }), /\.\/core/);
+  }
+});
+
+test("every surface needs an implementation on the correct host", () => {
+  const pkg = item("addition");
+  const declaration = [{ id: "example", title: "Example" }];
+  for (const contributions of [{ tools: declaration }, { connectionProviders: declaration }]) {
+    const manifest = { ...pkg.manifest, contributes: contributions };
+    assert.throws(() => validate([{ ...pkg, manifest }]), /backend implementation/);
+    const desktop = { ...pkg.exports, "./desktop": "./desktop.ts" };
+    assert.throws(() => validate([{ ...pkg, manifest, exports: desktop }]), /\.\/core/);
+    validate([
+      { ...pkg, manifest: { ...manifest, platforms: ["linux", "mac"] }, exports: desktop },
+    ]);
+  }
+  for (const contributes of [
+    { search: declaration },
+    { messageCards: declaration },
+    { commands: declaration },
+    { settings: declaration },
+  ]) {
+    const manifest = { ...pkg.manifest, contributes };
+    const exports = { "./manifest": "./manifest.ts", "./core": "./core.ts" };
+    assert.throws(() => validate([{ ...pkg, manifest, exports }]), /\.\/ui/);
+  }
+});
+
+test("app providers and the installed-tool namespace cannot be claimed by a bundle", () => {
+  const pkg = item("addition");
+  for (const contributes of [
+    { connectionProviders: [{ id: "google", title: "This is another service" }] },
+    { tools: [{ id: "ext_reserved", title: "Reserved" }] },
+  ]) {
+    assert.throws(
+      () =>
+        validate([
+          {
+            ...pkg,
+            manifest: { ...pkg.manifest, contributes },
+            exports: { ...pkg.exports, "./core": "./core.ts" },
+          },
+        ]),
+      /Reserved/,
+    );
   }
 });

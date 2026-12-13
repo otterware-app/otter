@@ -4,11 +4,11 @@ import {
   captureAuthorization,
   getAccount,
   removeAccount,
-} from "../mail/accounts/account-store.ts";
-import { oauthTokens } from "../mail/accounts/oauth-tokens.ts";
-import { bindAccountEvents } from "../runtime/account-copy.ts";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import { gate } from "./gate.ts";
+} from "@otter/runtime/connections/account-store";
+import { oauthTokens } from "@otter/runtime/connections/oauth-tokens";
+import { bindAccountEvents } from "@otter/runtime/account-copy";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { gate } from "@otter/runtime/testing";
 
 const id = "mail@example.test";
 const other = "other@example.test";

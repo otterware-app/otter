@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import type { Lane, Opened } from "../mail/providers/provider.ts";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import type { Lane, Opened } from "@otter/extension-mail/core/providers/provider";
 import type { MessageDetail } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
-import { openMessage as readMessage } from "../mail/open-message.ts";
+import { openMessage as readMessage } from "@otter/extension-mail/core/open-message";
 
 const openMessage = (...args: Parameters<typeof readMessage>) =>
   Effect.runPromise(readMessage(...args));
@@ -24,12 +24,12 @@ const provider = {
 const cached = new Map<string, MessageDetail>();
 const logged: unknown[] = [];
 
-vi.mock("../mail/providers/index.ts", () => ({ providerFor: () => provider }));
-vi.mock("../mail/storage/mail-store.ts", () => ({
+vi.mock("@otter/extension-mail/core/providers/index", () => ({ providerFor: () => provider }));
+vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
   getMessageDetail: (_accountId: string, id: string) => cached.get(id) ?? null,
   upsertMessageDetail: (_accountId: string, detail: MessageDetail) => cached.set(detail.id, detail),
 }));
-vi.mock("../mail/sync/mail-sync.ts", () => ({ forgetMessage }));
+vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({ forgetMessage }));
 
 const ME = "me@gmail.test";
 const detail = (id: string) => ({ id, bodyText: "Hi" }) as MessageDetail;

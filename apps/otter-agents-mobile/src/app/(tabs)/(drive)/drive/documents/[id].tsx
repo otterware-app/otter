@@ -1,1 +1,1 @@
-export { DocumentScreen as default } from "../../../../../drive/document-screen.tsx";
+export { DocumentScreen as default } from "@otter/extension-otter-drive/mobile/document-screen";

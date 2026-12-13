@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "@otter/ui/lib/utils";
-import type { FullView } from "../browser/browser-tab-strip";
+import type { FullView } from "@otter/extension-browser/ui/browser-tab-strip";
 import { usePanelPresence } from "../panel-animations";
 import { PaneResizer } from "./panes";
 import type { HomePanels } from "./use-panels";

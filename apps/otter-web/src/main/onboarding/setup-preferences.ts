@@ -1,7 +1,8 @@
+import { settingsApi } from "@otter/client/settings";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { listen } from "@otter/client/bridge";
-import { mailApi, type SettingsPatch, type SyncSettings } from "@otter/client/mail/api";
+import type { SettingsPatch, SyncSettings } from "@otter/contracts/settings";
 import { toast } from "@otter/ui/components/toast";
 
 type Change = Pick<SettingsPatch, "notificationsMode" | "launchAtLogin">;
@@ -19,7 +20,7 @@ export function setupPreferences(render: (settings: SyncSettings) => void) {
   }
   async function load() {
     try {
-      const saved = await mailApi.getSyncSettings();
+      const saved = await settingsApi.get();
       if (active && !committed) {
         committed = saved;
         publish();
@@ -43,7 +44,7 @@ export function setupPreferences(render: (settings: SyncSettings) => void) {
     pending.push(write);
     publish();
     try {
-      const saved = await mailApi.setSyncSettings(patch);
+      const saved = await settingsApi.set(patch);
       const index = pending.indexOf(write);
       if (!active || index < 0) return;
       // Core serializes these writes. A later receipt already includes the

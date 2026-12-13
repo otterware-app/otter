@@ -2,9 +2,9 @@ import type { UiExtension } from "@otter/otter-web/extension-kit";
 import { CheckIcon, ListPlusIcon } from "lucide-react";
 
 import { manifest } from "../manifest";
-import { todoistStatus } from "./queries";
 import { TodoistDialogs, addEmailToTodoist, browseTodoist } from "./dialogs";
 import { TodoistSettingsPane } from "./settings";
+import { TodoistSession } from "./session";
 import { TodoistIcon } from "./icon";
 
 export default {
@@ -29,10 +29,17 @@ export default {
       run: browseTodoist,
     },
   ],
-  Dialogs: TodoistDialogs,
-  Settings: TodoistSettingsPane,
+  Dialogs: () => (
+    <TodoistSession>
+      <TodoistDialogs />
+    </TodoistSession>
+  ),
   connection: {
     provides: "Tasks",
-    status: todoistStatus,
+    Settings: () => (
+      <TodoistSession>
+        <TodoistSettingsPane />
+      </TodoistSession>
+    ),
   },
 } satisfies UiExtension;

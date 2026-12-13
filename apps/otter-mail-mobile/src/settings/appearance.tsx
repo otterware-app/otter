@@ -1,4 +1,8 @@
-import { UNREAD_STYLE_KEY, UNREAD_STYLES, unreadStyle } from "@otter/client/mail/unread-style";
+import {
+  UNREAD_STYLE_KEY,
+  UNREAD_STYLES,
+  unreadStyle,
+} from "@otter/extension-mail/client/unread-style";
 import { setSyncedPreference } from "@otter/client/preferences";
 import { PickerRow } from "@otter/ui-native/components/picker-row";
 import { SettingsSwitchRow } from "@otter/ui-native/components/settings";

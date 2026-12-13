@@ -19,6 +19,7 @@
     "@otter/client": "workspace:*",
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
+    "@otter/extension-agents": "workspace:*",
     "@otter/ui": "workspace:*",
     "effect": "catalog:",
     "neverthrow": "8.2.0",
@@ -44,12 +45,31 @@
     }
   },
   "otter": {
+    "apiVersion": 1,
     "id": "varys",
     "order": 90,
     "name": "varys",
     "description": "Chats with your varys agent.",
-    "category": "agent",
-    "kind": "agent",
-    "dataUse": "Your messages, and the mail you ask about, go to your varys agent."
+    "dataUse": "Your messages, and the mail you ask about, go to your varys agent.",
+    "contributes": {
+      "agentTypes": [
+        {
+          "id": "varys",
+          "title": "varys"
+        }
+      ],
+      "connectionProviders": [
+        {
+          "id": "varys",
+          "title": "varys"
+        }
+      ],
+      "settings": [
+        {
+          "id": "agents",
+          "title": "varys"
+        }
+      ]
+    }
   }
 }

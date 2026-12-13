@@ -1,7 +1,6 @@
-import { allWorkspaces } from "./workspaces";
+import { useEnabledAppModules } from "../modules/registry";
 
-/** A workspace's own glyph (Drive's), as an outline: where it names the module. */
 export function WorkspaceIcon({ id, className }: { id: string; className?: string }) {
-  const Icon = allWorkspaces().find((w) => w.id === id)?.Icon;
+  const Icon = useEnabledAppModules().find((module) => module.id === id)?.Icon;
   return Icon ? <Icon className={className} selected={false} /> : null;
 }

@@ -1,9 +1,9 @@
 import { fakeTodoist } from "./todoist.ts";
 
-import * as accountStore from "../mail/accounts/account-store.ts";
-import { fromBase64, toBase64, toBase64Url } from "../runtime/bytes.ts";
-import { yieldThread } from "../runtime/pool.ts";
-import type { GoogleAuth, Platform } from "../runtime/platform.ts";
+import * as accountStore from "@otter/runtime/connections/account-store";
+import { fromBase64, toBase64, toBase64Url } from "@otter/shared/bytes";
+import { yieldThread } from "@otter/runtime/pool";
+import type { GoogleAuth, Platform } from "@otter/runtime/platform";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
 import { DEMO_ACCOUNTS, type SeedAccount } from "@otter/shared/demo-mailboxes";

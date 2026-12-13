@@ -1,1 +1,1 @@
-export { ScheduledScreen as default } from "../../../../scheduled/scheduled-screen.tsx";
+export { ScheduledScreen as default } from "@otter/extension-agents/mobile/scheduled/scheduled-screen";

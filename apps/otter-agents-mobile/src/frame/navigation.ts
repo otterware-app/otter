@@ -1,5 +1,5 @@
-import { useAgentProviders } from "@otter/client/agents/agent-providers";
-import { newChat } from "@otter/client/agents/chat-store";
+import { useAgentProviders } from "@otter/extension-agents/client/agent-providers";
+import { newChat } from "@otter/extension-agents/client/chat-store";
 import { haptics } from "@otter/ui-native/haptics";
 import { router, useNavigationContainerRef } from "expo-router";
 import { useEffect } from "react";

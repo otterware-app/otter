@@ -1,4 +1,4 @@
-import type { ProviderSnapshot } from "@otter/client/agents/api";
+import type { ProviderSnapshot } from "@otter/extension-agents/client/api";
 import { describe, expect, it } from "vite-plus/test";
 import { gatewayAgentPatch } from "./connect";
 

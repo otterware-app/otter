@@ -2,33 +2,33 @@ import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { MessageSummary } from "@otter/contracts/mail-model";
-import type { Platform, SqlDatabase } from "../runtime/platform.ts";
+import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 
 const providers = vi.hoisted(() => new Map<string, { search?: () => Promise<unknown> }>());
-vi.mock("../mail/providers/index.ts", () => ({
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
   providerFor: (id: string) => providers.get(id) ?? {},
 }));
-vi.mock("../mail/accounts/alias-mailboxes.ts", () => ({
+vi.mock("@otter/extension-mail/core/accounts/alias-mailboxes", () => ({
   resolveMailbox: async (accountId: string) => ({ accountId }),
 }));
 
 let db: DatabaseSync;
-let store: typeof import("../mail/storage/mail-store.ts");
-let search: typeof import("../mail/operations/search.ts").searchOperations.search;
+let store: typeof import("@otter/extension-mail/core/storage/mail-store");
+let search: typeof import("@otter/extension-mail/core/operations/search").searchOperations.search;
 const id = "me@example.test";
 
 beforeEach(async () => {
   vi.resetModules();
   providers.clear();
   db = new DatabaseSync(":memory:");
-  const { setPlatform } = await import("../runtime/platform.ts");
+  const { setPlatform } = await import("@otter/runtime/platform");
   setPlatform({
     database: () => db as unknown as SqlDatabase,
     broadcast: () => {},
     log: () => {},
   } as unknown as Platform);
-  store = await import("../mail/storage/mail-store.ts");
-  search = (await import("../mail/operations/search.ts")).searchOperations.search;
+  store = await import("@otter/extension-mail/core/storage/mail-store");
+  search = (await import("@otter/extension-mail/core/operations/search")).searchOperations.search;
 });
 
 afterEach(() => db.close());

@@ -1,5 +1,5 @@
-import { aliasMailboxesOf } from "@otter/client/mail/alias-mailboxes";
-import type { MailAccount } from "@otter/client/mail/types";
+import { aliasMailboxesOf } from "@otter/extension-mail/client/alias-mailboxes";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 
 export type PushMailTarget = {
   userId: string;

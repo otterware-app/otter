@@ -1,19 +1,20 @@
 import { mailboxPrincipal, type ImapSettings } from "@otter/contracts/mail";
-import { reconfigureMailbox } from "../mail/accounts/account-store.ts";
-import { bindAccountEvents } from "../runtime/account-copy.ts";
-import { gate as makeGate } from "./gate.ts";
+import type { MailAccount } from "@otter/contracts/mail-model";
+import { reconfigureMailbox } from "@otter/runtime/connections/account-store";
+import { bindAccountEvents } from "@otter/runtime/account-copy";
+import { gate as makeGate } from "@otter/runtime/testing";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import { startCore, type Core } from "../runtime/core.ts";
-import { attempt } from "../runtime/effects.ts";
-import { background } from "../runtime/background.ts";
-import { platform, type Platform, type SqlDatabase } from "../runtime/platform.ts";
-import { withinBudget, writesUnderway } from "../runtime/writes.ts";
-import { getOtterUser, SESSION_SECRET } from "../identity/otter-account.ts";
-import { accountDb } from "../identity/account-sync.ts";
-import { getSettings, updateSettings } from "../preferences/settings-store.ts";
+import { startCore, type Core } from "../core.ts";
+import { attempt } from "@otter/runtime/effects";
+import { background } from "@otter/runtime/background";
+import { platform, type Platform, type SqlDatabase } from "@otter/runtime/platform";
+import { withinBudget, writesUnderway } from "@otter/runtime/writes";
+import { getOtterUser, SESSION_SECRET } from "@otter/runtime/identity/otter-account";
+import { accountDb } from "@otter/runtime/identity/account-sync";
+import { getSettings, updateSettings } from "@otter/runtime/preferences/settings-store";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -88,7 +89,8 @@ it("owns its extensions, operation table, timers, subscriptions and database for
         manifest: {
           id: "example",
           name: "Example",
-          category: "mail",
+          apiVersion: 1,
+          contributes: {},
           description: "",
           dataUse: "",
         },
@@ -243,11 +245,23 @@ it("validates the entire writable settings patch before applying it", async () =
 });
 
 it("never rolls back a late calendar edit into a new backend", async () => {
-  const { changeEvent } = await import("../calendar/edits.ts");
-  const { getEvent, putEvent } = await import("../calendar/calendar-store.ts");
+  const { changeEvent } = await import("@otter/extension-calendar/core/edits");
+  const { getEvent, putEvent } = await import("@otter/extension-calendar/core/calendar-store");
+  const account = "demo@otter.example";
+  const calendar: MailAccount = {
+    id: account,
+    email: account,
+    name: "Demo",
+    services: ["calendar"],
+  };
   const first = fixture();
   const second = fixture();
-  const live = await own(startCore(first.host));
+  for (const { host } of [first, second]) {
+    host.files.read = async (path) =>
+      path === "accounts.json" ? new TextEncoder().encode(JSON.stringify([calendar])) : null;
+    host.google.isSignedIn = (id) => id === account;
+  }
+  const live = await own(startCore(first.host, [], { modules: ["calendar"] }));
   const original = {
     id: "shared-id",
     title: "First calendar",
@@ -266,7 +280,6 @@ it("never rolls back a late calendar edit into a new backend", async () => {
     seriesId: null,
     reminders: null,
   };
-  const account = "demo@otter.example";
   putEvent(account, "primary", original);
   const finish = makeGate();
   const changing = Effect.runPromise(
@@ -281,7 +294,7 @@ it("never rolls back a late calendar edit into a new backend", async () => {
   );
   expect(getEvent(account, "primary", original.id)).toBeNull();
   await live.shutdown();
-  await own(startCore(second.host));
+  await own(startCore(second.host, [], { modules: ["calendar"] }));
   const replacement = { ...original, title: "New calendar" };
   putEvent(account, "primary", replacement);
   second.broadcast.mockClear();

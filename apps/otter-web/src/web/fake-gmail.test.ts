@@ -39,7 +39,8 @@ async function boot() {
   vi.resetModules();
   vi.stubGlobal("fetch", async () => new Response("{}", { status: 401 }));
   const fake = await import("@otter/core/fake");
-  const core = await import("@otter/core");
+  const { startCore } = await import("@otter/core");
+  const { mailStore } = await import("@otter/core/testing");
   const sqlite = "node:sqlite";
   const { DatabaseSync } = (await import(/* @vite-ignore */ sqlite)) as {
     DatabaseSync: new (path: string) => SqlDatabase;
@@ -84,19 +85,19 @@ async function boot() {
   });
   vi.spyOn(console, "log").mockImplementation(() => {});
   const { webExtensions } = await import("./extensions");
-  const backend = await core.startCore(platform, webExtensions);
+  const backend = await startCore(platform, webExtensions);
   shutdown = backend.shutdown;
   const invoke = <T>(channel: string, params?: unknown) =>
     backend.invoke(channel, params) as Promise<T>;
   const gmail = (path: string, init: RequestInit = {}) =>
     fetch(`${GMAIL}${path}`, { ...init, headers: { Authorization: `Bearer demo:${EMAIL}` } });
-  return { core, invoke, gmail };
+  return { mailStore, invoke, gmail };
 }
 
 describe("core's Gmail provider on the made-up mailbox", { timeout: 20_000 }, () => {
   it("a write to a message deleted elsewhere drops it instead of failing", async () => {
-    const { core, invoke, gmail } = await boot();
-    const inbox = () => core.mailStore.getMessageIdsForLabel(EMAIL, "INBOX");
+    const { mailStore, invoke, gmail } = await boot();
+    const inbox = () => mailStore.getMessageIdsForLabel(EMAIL, "INBOX");
     await until(() => inbox().length > 0, "initial mailbox");
     const gone = inbox()[0]!;
     expect((await gmail(`/messages/${gone}`, { method: "DELETE" })).status).toBe(204);
@@ -118,8 +119,8 @@ describe("core's Gmail provider on the made-up mailbox", { timeout: 20_000 }, ()
   });
 
   it("marks every unread message in a label read, on Gmail too", async () => {
-    const { core, invoke, gmail } = await boot();
-    const unread = () => core.mailStore.getUnreadIdsForLabel(EMAIL, "INBOX");
+    const { mailStore, invoke, gmail } = await boot();
+    const unread = () => mailStore.getUnreadIdsForLabel(EMAIL, "INBOX");
     await until(() => unread().length > 0, "unread mail");
     const ids = unread();
 

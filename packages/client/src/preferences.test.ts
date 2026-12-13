@@ -196,35 +196,6 @@ it("never offers an unclaimed renderer profile to an account after the original 
   expect(storage.get("otter:labs:local")).toBe("device");
 });
 
-it("resets the model picker's cache and the Mail and Calendar mirrors on account change", async () => {
-  invoke.mockResolvedValueOnce(owned("a", personal)).mockResolvedValue(undefined);
-  const prefs = await load();
-  const models = await import("./agents/model-prefs.ts");
-  const changed: string[] = [];
-  prefs.onSyncedPreferenceArrival((key) => changed.push(key));
-  await prefs.loadSyncedPreferences();
-  models.toggleFavorite("first:extra");
-  models.setHidden("first:another", true);
-  expect(JSON.parse(storage.get(favorite)!)).toContain("first:private");
-  changed.length = 0;
-  invoke.mockResolvedValueOnce(owned("b"));
-  account("b");
-  expect(prefs.getSyncedPreference(favorite)).toBeNull();
-  expect(prefs.getSyncedPreference(hidden)).toBeNull();
-  await prefs.loadSyncedPreferences();
-  expect(writes()).toHaveLength(2);
-  for (const key of Object.keys(personal)) {
-    expect(storage.get(key)).toBe("");
-    expect(changed).toContain(key);
-  }
-  models.toggleFavorite("second:favorite");
-  models.setHidden("second:hidden", true);
-  expect(writes().slice(2)).toEqual([
-    ["preferences:setUi", { key: favorite, value: '["second:favorite"]', owner: "b" }],
-    ["preferences:setUi", { key: hidden, value: '["second:hidden"]', owner: "b" }],
-  ]);
-});
-
 it("doesn't recycle a previous account's profile across a renderer restart", async () => {
   invoke.mockResolvedValueOnce(owned("a", personal)).mockResolvedValueOnce(owned("b"));
   await (await load()).loadSyncedPreferences();

@@ -1,0 +1,84 @@
+{
+  "name": "@fieldwork/issue-lists",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "validate": "otter-extension validate",
+    "build": "otter-extension build",
+    "test": "node --test contract.test.mjs",
+    "test:catalog": "otter-extension build && node private-catalog.mjs && node --test verify.test.mjs"
+  },
+  "dependencies": {
+    "@otterware/sdk": "0.1.0"
+  },
+  "otter": {
+    "apiVersion": 1,
+    "id": "fieldwork.issues",
+    "name": "Issue Lists",
+    "description": "Collect issues from emails, organize them by project and check off finished work.",
+    "dataUse": "Stores issues on this device. Saving an email copies only its subject after you confirm. With your permission, agents can see project names and search or add issues.",
+    "platforms": [
+      "mac",
+      "linux",
+      "web"
+    ],
+    "permissions": [
+      "storage.local",
+      "mail.readSelectedSubject",
+      "agent.read",
+      "agent.write"
+    ],
+    "contributes": {
+      "connectionProviders": [
+        {
+          "id": "project",
+          "title": "Project"
+        }
+      ],
+      "commands": [
+        {
+          "id": "new-issue",
+          "title": "Create an issue",
+          "action": "create"
+        },
+        {
+          "id": "search",
+          "title": "Find issues",
+          "action": "list"
+        }
+      ],
+      "messageActions": [
+        {
+          "id": "save-issue",
+          "title": "Create issue from email",
+          "action": "create"
+        }
+      ],
+      "tools": [
+        {
+          "id": "find-issues",
+          "title": "Find issues",
+          "action": "list"
+        },
+        {
+          "id": "create-issue",
+          "title": "Create issue",
+          "action": "create"
+        }
+      ],
+      "modules": [
+        {
+          "id": "issues",
+          "title": "Issues"
+        }
+      ],
+      "settings": [
+        {
+          "id": "projects",
+          "title": "Projects"
+        }
+      ]
+    }
+  }
+}

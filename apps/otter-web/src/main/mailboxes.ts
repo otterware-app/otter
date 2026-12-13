@@ -3,18 +3,18 @@ import {
   aliasMailboxesOf,
   aliasMailboxLook,
   type AliasMailboxEntry,
-} from "@otter/client/mail/alias-mailboxes";
-import { getAccountDisplayName } from "@otter/client/mail/account-style";
+} from "@otter/extension-mail/client/alias-mailboxes";
+import { getAccountDisplayName } from "@otter/client/account-style";
 import {
   customMailboxLook,
   customMailboxMembers,
   type CustomMember,
   parseCustomMailboxes,
   type CustomMailbox,
-} from "@otter/client/mail/custom-mailboxes";
-import { grantsService } from "@otter/client/mail/capabilities";
-import { useAccounts } from "@otter/client/mail/hooks";
-import type { MailAccount } from "@otter/client/mail/types";
+} from "@otter/extension-mail/client/custom-mailboxes";
+import { grantsService } from "@otter/extension-mail/client/capabilities";
+import { useAccounts } from "@otter/extension-mail/client/hooks";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { setSyncedPreference, type SyncedKey } from "@otter/client/preferences";
 
 /**

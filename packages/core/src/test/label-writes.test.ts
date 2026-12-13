@@ -2,31 +2,34 @@ import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { gate } from "./gate.ts";
-import { attempt } from "../runtime/effects.ts";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import { settleLabelWrite } from "../mail/operations/label-writes.ts";
-import { closeMailbox, closeMailboxes } from "../mail/session.ts";
-import { changes } from "../mail/operations/changes.ts";
+import { gate } from "@otter/runtime/testing";
+import { attempt } from "@otter/runtime/effects";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { settleLabelWrite } from "@otter/extension-mail/core/operations/label-writes";
+import { closeMailbox, closeMailboxes } from "@otter/runtime/connections/session";
+import { changes } from "@otter/extension-mail/core/operations/changes";
 import {
   getMessageLabelIds,
   upsertMessages,
   applyLabelChanges,
   removeAccountData,
-} from "../mail/storage/mail-store.ts";
+} from "@otter/extension-mail/core/storage/mail-store";
 import {
   forgetPendingLabels,
   hasPendingLabelWrites,
-} from "../mail/storage/pending-label-writes.ts";
+} from "@otter/extension-mail/core/storage/pending-label-writes";
 
 const provider = vi.hoisted(() => ({ trashMessage: vi.fn(), getSummaries: vi.fn() }));
-vi.mock("../mail/providers/index.ts", () => ({
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
   capabilitiesOf: () => ({}),
   providerFor: () => provider,
 }));
-vi.mock("../mail/sync/notifier.ts", () => ({ updateDockBadge: vi.fn() }));
-vi.mock("../mail/accounts/account-store.ts", () => ({ providerKindOf: () => "gmail" }));
-vi.mock("../runtime/logger.ts", () => ({ logger: { failure: vi.fn() } }));
+vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: vi.fn() }));
+vi.mock("@otter/runtime/connections/account-store", () => ({
+  grantsService: () => true,
+  providerKindOf: () => "gmail",
+}));
+vi.mock("@otter/runtime/logger", () => ({ logger: { failure: vi.fn() } }));
 
 let db: DatabaseSync;
 beforeEach(() => {

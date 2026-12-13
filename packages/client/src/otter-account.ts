@@ -25,9 +25,13 @@ function applyAccountFlags(state: OtterAccountState): void {
   );
 }
 
-export function followOtterAccount(update: (state: OtterAccountState) => void): () => void {
+export function followOtterAccount(
+  update: (state: OtterAccountState) => void,
+  onError?: (error: unknown) => void,
+): () => void {
   return followState(OTTER_ACCOUNT_STATE_CHANNEL, otterApi.getState, update, (error) => {
-    console.warn("Couldn't read the Otter account", error);
+    if (onError) onError(error);
+    else console.warn("Couldn't read the Otter account", error);
   });
 }
 

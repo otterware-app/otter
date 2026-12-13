@@ -1,1 +1,1 @@
-export { DriveSettingsScreen as default } from "../../drive/drive-settings.tsx";
+export { DriveSettingsScreen as default } from "@otter/extension-otter-drive/mobile/drive-settings";

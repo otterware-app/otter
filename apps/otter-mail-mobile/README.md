@@ -1,7 +1,13 @@
 # Otter Mail for iPhone
 
-The Expo app uses the same mail store, sync and query hooks as the Mac and web apps. Its fake
-mailboxes cover folders, scrolling and pagination, conversations, search, composing and
+[The app entry point](index.ts) loads the phone's polyfills. In [src/core.ts](src/core.ts),
+`createMobileHost` supplies the iPhone platform, then the app imports any Swift settings, starts
+core with Mail enabled and connects the bridge. [Expo routes](src/app/) load mailbox, thread
+and composer screens from [extensions/mail/mobile/](../../extensions/mail/mobile/). Those
+screens share [query hooks](../../extensions/mail/client/) and
+[the mail store and sync](../../extensions/mail/core/) with the Mac and web apps.
+
+The fake mailboxes cover folders, scrolling and pagination, conversations, search, composing and
 replying. What is still unverified on a phone is in the
 [migration plan](../../docs/expo-migration.md#where-we-are).
 
@@ -9,10 +15,10 @@ replying. What is still unverified on a phone is in the
 pnpm dev:mobile:mail:fake
 ```
 
-Development and TestFlight builds also offer the same made-up mail on the welcome screen, as
-**Try the demo mailbox** (`@otter/mobile/demo`): a flag read before core starts, which opens
-core's fake in its own home and Keychain service and reloads the app. Settings → Account →
-**Sign in with Google** leaves it. The demo never sends error reports.
+Development and TestFlight builds also offer **Try the demo mailbox** on the welcome screen.
+The [demo switch](src/account/demo.ts) reloads the app with its own data directory and Keychain
+service. Choose Settings → Account → **Sign in with Google** to leave the demo.
+The demo never sends error reports.
 
 The app runs under `dev.otterware.mail.dev`, with Metro on port 8099. Expo prebuild generates
 `ios/` from `app.config.ts`.

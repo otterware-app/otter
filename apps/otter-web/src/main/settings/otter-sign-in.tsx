@@ -1,8 +1,8 @@
 import { useLayoutEffect, useState } from "react";
 
 import { readableError } from "@otter/client/errors";
-import { mailApi } from "@otter/client/mail/api";
-import { useAddAccount } from "@otter/client/mail/hooks";
+import { mailApi } from "@otter/extension-mail/client/api";
+import { useAddAccount } from "@otter/extension-mail/client/hooks";
 import { otterApi, useOtterAccount } from "@otter/client/otter-account";
 import type { OtterAccountState } from "@otter/contracts";
 import { Button } from "@otter/ui/components/button";

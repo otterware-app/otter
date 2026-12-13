@@ -1,13 +1,18 @@
-import { getAccountDisplayName } from "@otter/client/mail/account-style";
-import { capabilitiesOf } from "@otter/client/mail/capabilities";
+import { getAccountDisplayName } from "@otter/client/account-style";
+import { capabilitiesOf } from "@otter/extension-mail/client/capabilities";
 import {
   CUSTOM_MAILBOX_FOLDERS,
   customFolderRules,
   memberName,
-} from "@otter/client/mail/custom-mailboxes";
-import { syncLabel, useCombinedCounts, useLabels, useSyncStatus } from "@otter/client/mail/hooks";
-import { ALL_MAIL_LABEL_ID, folderName } from "@otter/client/mail/label-names";
-import type { MailAccount, MailLabel, MessageSummary } from "@otter/client/mail/types";
+} from "@otter/extension-mail/client/custom-mailboxes";
+import {
+  syncLabel,
+  useCombinedCounts,
+  useLabels,
+  useSyncStatus,
+} from "@otter/extension-mail/client/hooks";
+import { ALL_MAIL_LABEL_ID, folderName } from "@otter/extension-mail/client/label-names";
+import type { MailAccount, MailLabel, MessageSummary } from "@otter/extension-mail/client/types";
 import {
   DockPill,
   FLOATING_BAR_TUCKED_HEIGHT,
@@ -25,7 +30,7 @@ import type { ReactNode } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { isCustomBox, type CustomBox, type Mailbox } from "../mail/mailboxes.ts";
+import { isCustomBox, type CustomBox, type Mailbox } from "@otter/extension-mail/mobile/mailboxes";
 import { MailboxAvatar, mailPlaces, placeIcon } from "./mail-places.tsx";
 
 export function MailButton({

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 const secrets = new Map<string, string>();
 const database = new DatabaseSync(":memory:");
 let user: { id: string } | null = { id: "u1" };
-vi.mock("../runtime/platform.ts", () => ({
+vi.mock("@otter/runtime/platform", () => ({
   platform: () => ({
     database: () => database,
     secrets: {
@@ -16,14 +16,14 @@ vi.mock("../runtime/platform.ts", () => ({
     },
   }),
 }));
-vi.mock("../identity/otter-account.ts", () => ({
+vi.mock("@otter/runtime/identity/otter-account", () => ({
   RelayError: Error,
   getOtterUser: () => user,
   onOtterAccountChange: () => {},
   relayRequest: () => new Promise(() => {}),
 }));
-vi.mock("../runtime/events.ts", () => ({ broadcast: vi.fn() }));
-vi.mock("../runtime/logger.ts", () => ({ logger: { info: vi.fn(), failure: vi.fn() } }));
+vi.mock("@otter/runtime/events", () => ({ broadcast: vi.fn() }));
+vi.mock("@otter/runtime/logger", () => ({ logger: { info: vi.fn(), failure: vi.fn() } }));
 
 const made: {
   id: string;
@@ -67,7 +67,7 @@ const claude = {
 };
 /** A device that can't run Claude (the web, a phone). */
 let withoutClaude = false;
-vi.mock("../runtime/extensions.ts", () => ({
+vi.mock("@otter/runtime/extensions", () => ({
   registeredAgents: () =>
     new Map<string, unknown>(
       withoutClaude
@@ -79,10 +79,10 @@ vi.mock("../runtime/extensions.ts", () => ({
     ),
 }));
 
-const service = await import("../agents/providers.ts");
-const { agentDelivered } = await import("../agents/sessions.ts");
-const { getProviderSettings } = await import("../agents/settings.ts");
-const { accountDb } = await import("../identity/account-sync.ts");
+const service = await import("@otter/extension-agents/core/providers");
+const { agentDelivered } = await import("@otter/extension-agents/core/sessions");
+const { getProviderSettings } = await import("@otter/extension-agents/core/settings");
+const { accountDb } = await import("@otter/runtime/identity/account-sync");
 
 afterEach(() => service.shutdownProviders());
 
@@ -210,7 +210,7 @@ describe("following the account", () => {
     const cc = (await service.addAgent("claude")).id;
     await service.updateProviderSettings({ [cc]: { model: "opus", binaryPath: "/opt/claude" } });
 
-    const { entries } = await import("../identity/account-sync.ts");
+    const { entries } = await import("@otter/runtime/identity/account-sync");
     expect(entries("agent/").map(({ value }) => value)).toMatchObject([
       { id: cc, kind: "claude", settings: { model: "opus" } },
     ]);
@@ -225,7 +225,11 @@ describe("following the account", () => {
 
   it("sends a key as the account's, and the agent's removal with it", async () => {
     const brokk = (await service.addAgent("hermes")).id;
-    await (await import("../agents/settings.ts")).agentSecrets(brokk).set("key", "sk-brokk");
+    await (
+      await import("@otter/extension-agents/core/settings")
+    )
+      .agentSecrets(brokk)
+      .set("key", "sk-brokk");
     expect(secrets.get(`agent:${brokk}:key`)).toBe("sk-brokk");
     const queued = () =>
       database
@@ -258,7 +262,7 @@ describe("provider lifetimes", () => {
     const check = service.refreshProvider(id);
     await Effect.runPromise(Deferred.await(started));
     service.shutdownProviders();
-    const { broadcast } = await import("../runtime/events.ts");
+    const { broadcast } = await import("@otter/runtime/events");
     vi.mocked(broadcast).mockClear();
     Deferred.doneUnsafe(finish, Effect.succeed(await ready()));
     await check;

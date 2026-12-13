@@ -36,13 +36,21 @@ jobs:
       translator: ${{ steps.filter.outputs.translator }}
       hermes: ${{ steps.filter.outputs.hermes }}
       package: ${{ steps.filter.outputs.package }}
-      ios: ${{ steps.filter.outputs.ios }}
+      ios: ${{ github.event_name == 'workflow_dispatch' && inputs.ios }}
     steps:
-      - name: Filter changed paths
-        id: filter
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+
+      - name: List changed paths
         uses: actions/github-script@v8
-        env:
-          MANUAL_IOS: ${{ inputs.ios }}
         with:
           script: |
             const isManual = context.eventName !== 'pull_request';
@@ -71,67 +79,14 @@ jobs:
               }
             }
 
-            const match = (re) => runAll || files.some((f) => re.test(f));
-            const docsOnly = /^(docs\/|changelog\/|\.agents\/)|(^|\/)README\.md$/;
-            const nonWebDesktopOnly =
-              /^(apps\/(otter-(mail|agents)-mobile|otter-drive-(server|cli)|otter-accounts-server|otter-accounting-server|otter-server|website)\/|packages\/(mobile|ui-native)\/|extensions\/[^/]+\/mobile\/|extensions\/hermes\/gateway\/|native\/|skills\/|docs\/|changelog\/|\.agents\/)|(^|\/)README\.md$/;
-            const rootConfigs =
-              /^(package\.json$|pnpm-(lock\.yaml|workspace\.yaml)$|patches\/|tsconfig.*\.json$|vite\.config\.|\.github\/(actions\/setup\/|workflows\/(ci|checks)\.yml$))/;
-
-            const codeChanged = runAll || files.some((f) => !docsOnly.test(f));
-            const buildChanged = runAll || files.some((f) => !nonWebDesktopOnly.test(f));
-            const coreChanged = match(/^(packages\/(core|contracts|shared)\/)/) || match(rootConfigs);
-            const relayChanged =
-              match(/^(apps\/otter-server\/|packages\/(core|contracts|shared)\/)/) || match(rootConfigs);
-            const accountsChanged =
-              match(/^(apps\/otter-accounts-server\/|packages\/(contracts|shared)\/)/) || match(rootConfigs);
-            const accountingChanged =
-              match(/^(apps\/otter-accounting-server\/|packages\/(contracts|ledger|shared)\/)/) || match(rootConfigs);
-            const driveChanged =
-              match(/^(apps\/otter-drive-server\/|packages\/(contracts|shared)\/)/) || match(rootConfigs);
-            const driveCliChanged =
-              match(/^(apps\/otter-drive-cli\/|packages\/(contracts|shared)\/)/) || match(rootConfigs);
-            // The site's changelog page reads changelog/ and the desktop app's released version.
-            const websiteChanged =
-              match(/^(apps\/website\/|packages\/shared\/|changelog\/|apps\/otter-desktop\/package\.json$)/) ||
-              match(rootConfigs);
-            const mobileLicensesChanged =
-              match(
-                /^(apps\/otter-(mail|agents)-mobile\/|packages\/(core|client|contracts|mobile|shared|ui-native)\/|extensions\/[^/]+\/((core|mobile|shared)\/|manifest\.ts$)|third-party-licenses|scripts\/(export-mobile-licenses|lib\/third-party-licenses)\.ts$|(.+\/)?package\.json$)/,
-              ) || match(rootConfigs);
-            const translatorChanged = match(
-              /^(native\/translator\/|\.github\/actions\/select-xcode\/|\.github\/workflows\/ci\.yml$)/,
+            require('node:fs').writeFileSync(
+              process.env.RUNNER_TEMP + '/otter-ci-files.json',
+              JSON.stringify(runAll ? null : files),
             );
-            const hermesChanged = match(/^(extensions\/hermes\/gateway\/|\.github\/workflows\/ci\.yml$)/);
-            const packageChanged = match(
-              /^(scripts\/(build-desktop-artifact|build-translator|build-addon|notarize-mac|upload-sourcemaps)\.ts$|native\/|apps\/otter-desktop\/(package\.json$|resources\/)|\.github\/actions\/(select-xcode|setup)\/|\.github\/workflows\/ci\.yml$)/,
-            );
-            const iosRequested = isManual && process.env.MANUAL_IOS === 'true';
-            const builds = [
-              [buildChanged, '@otter/otter-desktop', '@otter/otter-web'],
-              [driveChanged, '@otter/otter-drive-server'],
-              [driveCliChanged, 'otterdrive'],
-              [websiteChanged, '@otter/website'],
-              [accountsChanged, '@otter/otter-accounts-server'],
-              [accountingChanged, '@otter/otter-accounting-server'],
-            ].flatMap(([changed, ...names]) => (changed ? names : []));
 
-            const outputs = {
-              code: codeChanged,
-              build_filters: builds.map((name) => `--filter ${name}`).join(' '),
-              core: coreChanged,
-              relay: relayChanged,
-              accounts: accountsChanged,
-              mobile_licenses: mobileLicensesChanged,
-              translator: translatorChanged,
-              hermes: hermesChanged,
-              package: packageChanged,
-              ios: iosRequested,
-            };
-            for (const [k, v] of Object.entries(outputs)) {
-              core.info(`${k}=${v}`);
-              core.setOutput(k, String(v));
-            }
+      - name: Choose checks and builds
+        id: filter
+        run: node scripts/release-plan.ts --ci-files "$RUNNER_TEMP/otter-ci-files.json" --github-output
 
   checks:
     name: Checks

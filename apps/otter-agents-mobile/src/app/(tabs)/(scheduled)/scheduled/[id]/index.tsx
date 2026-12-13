@@ -1,1 +1,1 @@
-export { TaskScreen as default } from "../../../../../scheduled/task-screen.tsx";
+export { TaskScreen as default } from "@otter/extension-agents/mobile/scheduled/task-screen";

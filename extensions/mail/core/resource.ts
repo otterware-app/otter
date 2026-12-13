@@ -1,0 +1,116 @@
+import * as Effect from "effect/Effect";
+import { resourceEnabled, type AccountResource } from "@otter/runtime/connections/resources";
+import { captureMailbox, listAccounts } from "@otter/runtime/connections/account-store";
+import { isSignedIn } from "@otter/runtime/connections/sign-in-state";
+import { linkedAccountIds } from "@otter/runtime/connections/linked-accounts";
+import { realtime } from "@otter/runtime/identity/realtime";
+import { logger } from "@otter/runtime/logger";
+import { hasTable } from "@otter/runtime/sqlite";
+import { background } from "@otter/runtime/background";
+import { attempt } from "@otter/runtime/effects";
+import { refreshMailProfiles, refreshSignatures } from "./accounts/signatures.ts";
+import { findProvider } from "./providers/index.ts";
+import { cachedMessage, cachedThread, fetchMessage } from "./queries.ts";
+import {
+  getAttachmentData,
+  hasCachedAttachment,
+  pruneAttachmentCache,
+} from "./storage/attachment-cache.ts";
+import { removeAccountData } from "./storage/mail-store.ts";
+import { removeAccountSchedules } from "./sync/mail-schedule.ts";
+import {
+  forgetAccount,
+  pauseMailbox,
+  setPushedAccounts,
+  syncAccount,
+  syncAllAccounts,
+} from "./sync/mail-sync.ts";
+import { updateDockBadge } from "./sync/notifier.ts";
+import { mailAvailable, mailEnabled } from "./visibility.ts";
+import { mailActivity } from "./activity.ts";
+
+const refreshPush = Effect.fn("Mail.watch")(function* (pushTopic: string) {
+  if (!mailAvailable()) return;
+  const owner = captureMailbox();
+  const linked = linkedAccountIds();
+  const accounts = yield* attempt(listAccounts);
+  if (!owner.current()) return;
+  const pushed = yield* Effect.forEach(
+    accounts,
+    (account) =>
+      Effect.gen(function* () {
+        const watch = findProvider(account)?.watchViaRelay;
+        if (
+          !owner.current() ||
+          !watch ||
+          !linked.has(account.email.toLowerCase()) ||
+          !isSignedIn(account) ||
+          !resourceEnabled(account, "mail")
+        )
+          return;
+        const session = mailActivity(account.id);
+        const active = yield* Effect.result(attempt(() => watch(account.id, pushTopic)));
+        if (!session.current()) return;
+        if (active._tag === "Failure")
+          logger.failure("otter-account", "Couldn't watch mailbox", active.failure);
+        else if (active.success) return session;
+      }),
+    { concurrency: 4 },
+  );
+  if (owner.current() && realtime().state === "live")
+    setPushedAccounts(pushed.flatMap((session) => (session?.current() ? [session.accountId] : [])));
+});
+
+export const mailResource: AccountResource = {
+  available: mailAvailable,
+  invitations: {
+    cachedMessage,
+    cachedThread,
+    fetchMessage,
+    getAttachmentData,
+    hasCachedAttachment,
+  },
+  enabled: mailEnabled,
+  async onPush(email) {
+    if (!mailAvailable()) return;
+    if (!email) return syncAllAccounts({ force: true, trigger: "push" });
+    const owner = captureMailbox();
+    const accounts = await listAccounts();
+    if (!owner.current()) return;
+    const account = accounts.find((a) => a.email.toLowerCase() === email.toLowerCase());
+    if (account && resourceEnabled(account, "mail"))
+      syncAccount(account.id, { force: true, trigger: "push" });
+  },
+  onRelayRefresh: refreshPush,
+  onRelayOffline: () => setPushedAccounts([]),
+  onSignIn: (account, check) =>
+    Effect.gen(function* () {
+      syncAccount(account.id, { force: true });
+      if (account.provider === "outlook")
+        yield* background(
+          "Mail.profiles",
+          attempt(() => refreshMailProfiles(check)),
+        );
+      else
+        yield* background(
+          "Mail.signatures",
+          attempt(() => refreshSignatures(check)),
+        );
+    }),
+  onGrantLost: pauseMailbox,
+  async stop(id) {
+    const provider = findProvider(id);
+    removeAccountSchedules(id);
+    await forgetAccount(id);
+    await provider?.removeAccount?.(id);
+  },
+  async removeData(id, running) {
+    if (!running) {
+      if (hasTable("mail_schedule")) removeAccountSchedules(id, false);
+      if (!hasTable("messages")) return;
+    }
+    removeAccountData(id);
+    if (running) updateDockBadge();
+    await pruneAttachmentCache();
+  },
+};

@@ -4,9 +4,7 @@ import {
   attempt,
   backendCache,
   broadcast,
-  cachedMessage,
-  fromBase64,
-  getAttachmentData,
+  selectMailFile,
   getOtterUser,
   platform,
   relayRequest,
@@ -272,10 +270,13 @@ export async function proofFromMessage(
   from: { accountId: string; messageId: string; attachmentId?: string },
   entryId?: string,
 ): Promise<ApiChanged<Proof>> {
-  const message = cachedMessage(from.accountId, from.messageId);
-  if (!message) throw new Error("Open the email again and retry.");
+  const host = state();
+  const user = getOtterUser()?.id;
+  const read = selectMailFile(from);
+  const message = await read();
+  if (!user || user !== getOtterUser()?.id || host !== state()) throw new Error(SIGN_IN);
   const origin = { accountId: from.accountId, messageId: from.messageId, subject: message.subject };
-  if (!from.attachmentId)
+  if (!message.attachment)
     return addProof(
       workspace,
       {
@@ -295,19 +296,10 @@ export async function proofFromMessage(
       },
       { entryId, source: "mail", origin },
     );
-  const part = message.attachments.find((a) => a.id === from.attachmentId);
-  if (!part) throw new Error("That attachment isn't on this email.");
-  const host = state();
-  const user = getOtterUser()?.id;
-  const { base64 } = await getAttachmentData(from.accountId, from.messageId, part.id);
-  if (!user || user !== getOtterUser()?.id || host !== state()) throw new Error(SIGN_IN);
+  const { filename, mimeType, bytes } = message.attachment;
   return addProof(
     workspace,
-    {
-      name: part.filename || "attachment",
-      type: part.mimeType || "application/octet-stream",
-      bytes: fromBase64(base64),
-    },
+    { name: filename, type: mimeType, bytes },
     { entryId, source: "mail", origin },
   );
 }

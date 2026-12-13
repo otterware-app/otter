@@ -1,4 +1,4 @@
-import { broadcast, listAccounts, getMessageLabelIds } from "@otter/core/extension-kit";
+import { broadcast, selectedMessageLink } from "@otter/core/extension-kit";
 import {
   todoistTaskInput,
   todoistTaskUpdate,
@@ -150,14 +150,8 @@ export async function createTodoistTask(input: unknown): Promise<void> {
   const p = todoistTaskInput.parse(input);
   let description = p.description;
   if (p.email) {
-    const account = (await listAccounts()).find((a) => a.id === p.email!.accountId);
+    const link = await selectedMessageLink(p.email);
     assertConnection(owner);
-    const message = account && getMessageLabelIds(account.id, p.email.messageId);
-    if (!account || !message)
-      throw new Error("This email is no longer available. Reopen it and try again.");
-    // The address every app version can open: mail.otterware.app redirects to Otter's, and the
-    // web app sends this older path to /mail/….
-    const link = `https://mail.otterware.app/${encodeURIComponent(account.id)}/INBOX/${encodeURIComponent(p.email.messageId)}`;
     description = `${description}${description ? "\n\n" : ""}[Open conversation in Otter](${link})`;
   }
   await command(owner, "item_add", p.requestId, {

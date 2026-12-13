@@ -1,5 +1,5 @@
-import { mailApi } from "@otter/client/mail/api";
-import { useAddImapAccount } from "@otter/client/mail/hooks";
+import { mailApi } from "@otter/extension-mail/client/api";
+import { useAddImapAccount } from "@otter/extension-mail/client/hooks";
 import type { MailServer } from "@otter/contracts/mail";
 import { SettingsField } from "@otter/ui-native/components/settings-field";
 import {

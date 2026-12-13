@@ -12,8 +12,8 @@ import {
   type Folder as ContractFolder,
   type ShareRole,
 } from "@otter/contracts/drive";
-import { fromBase64, toBase64, utf8Decode, utf8Encode } from "../runtime/bytes.ts";
-import type { Platform } from "../runtime/platform.ts";
+import { fromBase64, toBase64, utf8Decode, utf8Encode } from "@otter/shared/bytes";
+import type { Platform } from "@otter/runtime/platform";
 import { DEMO_USER, DRIVE_TOKEN } from "./relay.ts";
 
 const FILE = "demo-drive.json";

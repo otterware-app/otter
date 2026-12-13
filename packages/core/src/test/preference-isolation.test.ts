@@ -11,8 +11,8 @@ import {
   openAccountSync,
   selectAccountData,
   syncAccountData,
-} from "../identity/account-sync.ts";
-import { RelayError } from "../identity/errors.ts";
+} from "@otter/runtime/identity/account-sync";
+import { RelayError } from "@otter/runtime/identity/errors";
 import {
   forgetSession,
   loadOtterAccount,
@@ -20,22 +20,23 @@ import {
   SESSION_SECRET,
   signInWithSession,
   signOut,
-} from "../identity/otter-account.ts";
-import { keybindings, preferences, settingsApi } from "../preferences/operations.ts";
+} from "@otter/runtime/identity/otter-account";
+import { keybindings, preferences, settingsApi } from "@otter/runtime/preferences/operations";
 import {
   followPreferences,
   getUiPreferences,
   onUiPreferencesChanged,
-} from "../preferences/preferences.ts";
-import { openPreferences } from "../preferences/start.ts";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import { followMailboxArrangement } from "../mail/sync/mail-sync.ts";
-import { followAliasMailApart } from "../mail/accounts/alias-mailboxes.ts";
+} from "@otter/runtime/preferences/preferences";
+import { openPreferences } from "@otter/runtime/preferences/start";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { followMailPreferences } from "@otter/extension-mail/core/preferences";
+import { followMailboxArrangement } from "@otter/extension-mail/core/sync/mail-sync";
+import { followAliasMailApart } from "@otter/extension-mail/core/accounts/alias-mailboxes";
 
 const user = (id: string) => ({ id, email: id + "@example.test", name: null, picture: null });
 const sent: AgentSyncRequest[] = [];
 
-vi.mock("../identity/relay-transport.ts", () => ({
+vi.mock("@otter/runtime/identity/relay-transport", () => ({
   async request(_method: string, route: string, opts: { token: string; body: AgentSyncRequest }) {
     if (route === "/v1/me") return { user: user(opts.token) };
     if (route === "/v1/agent-sync") {
@@ -50,8 +51,10 @@ vi.mock("../identity/relay-transport.ts", () => ({
     throw new RelayError(401, "Session expired");
   },
 }));
-vi.mock("../mail/sync/mail-sync.ts", () => ({ followMailboxArrangement: vi.fn() }));
-vi.mock("../mail/accounts/alias-mailboxes.ts", () => ({ followAliasMailApart: vi.fn() }));
+vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({ followMailboxArrangement: vi.fn() }));
+vi.mock("@otter/extension-mail/core/accounts/alias-mailboxes", () => ({
+  followAliasMailApart: vi.fn(),
+}));
 
 const favorite = "assistant:favorite-models";
 const hidden = "assistant:hidden-models";
@@ -131,9 +134,11 @@ async function fixture(installed = false) {
     await close?.();
     setPlatform({ ...host } as unknown as Platform);
     const stop = openAccountSync();
+    const stopMail = followMailPreferences();
     const scope = Scope.makeUnsafe();
     close = async () => {
       await Effect.runPromise(Scope.close(scope, Exit.void));
+      stopMail();
       await stop();
       forgetSession();
     };

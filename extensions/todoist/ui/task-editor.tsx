@@ -5,7 +5,7 @@ import { Dialog } from "@otter/ui/components/dialog";
 import { Field } from "@otter/ui/components/field";
 import { Input } from "@otter/ui/components/input";
 import { Textarea } from "@otter/ui/components/textarea";
-import { todoistApi } from "./api";
+import { useTodoistApi } from "./session";
 import { useTodoistProjects, useTodoistStatus } from "./queries";
 import { useTaskActions } from "./task-actions";
 import { Choice, ConnectTodoist } from "./task-fields";
@@ -39,6 +39,7 @@ export function TaskEditor({
   onOpenSettings: () => void;
   onSaved: () => void;
 }) {
+  const todoistApi = useTodoistApi();
   const status = useTodoistStatus();
   const connected = status.data?.connected === true;
   const [fields, setFields] = useState(() => taskFields(target));
@@ -153,15 +154,16 @@ function ProjectFields({
   editing: boolean;
   connected: boolean;
 }) {
+  const todoistApi = useTodoistApi();
   const { project, section, assignee } = fields;
   const projects = useTodoistProjects(connected);
   const sections = useQuery({
-    queryKey: ["todoist", "sections", project],
+    queryKey: ["todoist", "sections", project, todoistApi.owner],
     queryFn: () => todoistApi.todoistSections(project),
     enabled: connected && !!project,
   });
   const collaborators = useQuery({
-    queryKey: ["todoist", "collaborators", project],
+    queryKey: ["todoist", "collaborators", project, todoistApi.owner],
     queryFn: () => todoistApi.todoistCollaborators(project),
     enabled: connected && !!project,
   });
@@ -226,8 +228,9 @@ function Labels({
   enabled: boolean;
   setLabels: (labels: string) => void;
 }) {
+  const todoistApi = useTodoistApi();
   const labelOptions = useQuery({
-    queryKey: ["todoist", "labels"],
+    queryKey: ["todoist", "labels", todoistApi.owner],
     queryFn: todoistApi.todoistLabels,
     enabled,
   });

@@ -191,7 +191,9 @@ export function turnMethods(
     const finished = Deferred.makeUnsafe<void>();
     const active = () => !Deferred.isDoneUnsafe(finished);
     turn.finish = (event) => {
-      if (Deferred.doneUnsafe(finished, Effect.void)) emit(event);
+      if (!Deferred.doneUnsafe(finished, Effect.void)) return;
+      turn.toolCalls.abort();
+      emit(event);
     };
     turns.set(requestId, turn);
 
@@ -661,7 +663,7 @@ export function turnMethods(
     cancel(requestId) {
       const turn = turns.get(requestId);
       if (!turn) return;
-      tools.cancel(turn.sessionKey);
+      turn.toolCalls.abort();
       // Waiting on a yield, no run is going to report it stopped, or continue it.
       const waiting = turn.yielded;
       if (waiting) continuing.delete(turn.sessionKey);

@@ -9,17 +9,17 @@ import { AccountingGlyph, OtterAccountingIcon } from "./glyph";
 import { commands, paletteSearch } from "./search";
 import { OtterAccountingSettingsPane } from "./settings";
 import { AccountingSidebar } from "./sidebar";
-import { AccountingMain, HOME } from "./workspace";
+import { AccountingMain } from "./workspace";
 
 export default {
   manifest,
   Icon: OtterAccountingIcon,
-  workspaces: [
+  modules: [
     {
       id: "accounting",
       Icon: AccountingGlyph,
-      home: HOME,
       Sidebar: AccountingSidebar,
+      Settings: OtterAccountingSettingsPane,
       Main: AccountingMain,
     },
   ],
@@ -35,5 +35,4 @@ export default {
   commands,
   Dialogs: OtterAccountingDialogs,
   paletteSearch,
-  Settings: OtterAccountingSettingsPane,
 } satisfies UiExtension;

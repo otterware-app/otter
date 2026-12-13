@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { Platform, SqlDatabase } from "../runtime/platform.ts";
+import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
 const account: MailAccount = {
@@ -406,11 +406,11 @@ async function until(check: () => boolean, what: string): Promise<void> {
 }
 
 async function boot() {
-  const { setPlatform } = await import("../runtime/platform.ts");
+  const { setPlatform } = await import("@otter/runtime/platform");
   const { startCore } = await import("../index.ts");
-  const mailSync = await import("../mail/sync/mail-sync.ts");
-  const mailStore = await import("../mail/storage/mail-store.ts");
-  const { providerFor } = await import("../mail/providers/index.ts");
+  const mailSync = await import("@otter/extension-mail/core/sync/mail-sync");
+  const mailStore = await import("@otter/extension-mail/core/storage/mail-store");
+  const { providerFor } = await import("@otter/extension-mail/core/providers/index");
 
   const files = new Map<string, Uint8Array>([
     ["accounts.json", new TextEncoder().encode(JSON.stringify([account]))],

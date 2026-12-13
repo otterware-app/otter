@@ -9,7 +9,7 @@
  * gateway was removed. Files open by what they are (files.ts); sessions not yet chats are in
  * sessions.ts.
  */
-import type { CoreExtension } from "../runtime/extensions.ts";
+import type { CoreExtension } from "@otter/runtime/extensions";
 import type {
   AgentSettings,
   ApprovalDecision,
@@ -17,7 +17,7 @@ import type {
   Emit,
   SendTurnInput,
   ToolStep,
-} from "../agents/types.ts";
+} from "@otter/contracts/agent-provider";
 import { DEMO_AGENTS, DEMO_MODELS, gatewaySession } from "./chats.ts";
 import { readFakeFile } from "./files.ts";
 import { fakeSession, fakeSessions } from "./sessions.ts";

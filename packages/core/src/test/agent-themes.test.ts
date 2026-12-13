@@ -3,14 +3,14 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const ui = vi.hoisted(() => ({ values: {} as Record<string, string> }));
 
-vi.mock("../preferences/preferences.ts", () => ({
+vi.mock("@otter/runtime/preferences/preferences", () => ({
   getUiPreferences: async () => ({ ...ui.values }),
   setUiPreference: async (key: string, value: string) => {
     ui.values[key] = value;
   },
 }));
 
-const { themeTools } = await import("../agents/tools/themes.ts");
+const { themeTools } = await import("@otter/extension-agents/core/tools/themes");
 
 const confirmed: string[] = [];
 const ctx = {

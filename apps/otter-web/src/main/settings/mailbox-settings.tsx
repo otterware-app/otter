@@ -10,14 +10,18 @@ import {
   aliasMailboxesOf,
   withAliasMailbox,
   type AliasMailboxEntry,
-} from "@otter/client/mail/alias-mailboxes";
-import { mailApi } from "@otter/client/mail/api";
+} from "@otter/extension-mail/client/alias-mailboxes";
+import { mailApi } from "@otter/extension-mail/client/api";
 import { toast } from "@otter/ui/components/toast";
-import { useAccounts, useAddAccount, useUpdateAccount } from "@otter/client/mail/hooks";
+import { useAccounts, useAddAccount, useUpdateAccount } from "@otter/extension-mail/client/hooks";
 import { RichTextArea, type RichTextRef } from "../editor/rich-text";
-import { capabilitiesOf, mailServerName, signInAgain } from "@otter/client/mail/capabilities";
-import { getAccountColor, getAccountDisplayName } from "@otter/client/mail/account-style";
-import type { MailAccount } from "@otter/client/mail/types";
+import {
+  capabilitiesOf,
+  mailServerName,
+  signInAgain,
+} from "@otter/extension-mail/client/capabilities";
+import { getAccountColor, getAccountDisplayName } from "@otter/client/account-style";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { searchableSetting } from "./settings-catalog";
 import { MailboxPictureRow } from "./mailbox-picture";
 import { AccountAvatar, MailboxColorPicker } from "./account-appearance";

@@ -1,5 +1,5 @@
 import { listen } from "@otter/client/bridge";
-import { mailApi } from "@otter/client/mail/api";
+import { mailApi } from "@otter/extension-mail/client/api";
 import { pushTrigger } from "@otter/mobile/notifications";
 import {
   dismissNotificationAsync,

@@ -21,8 +21,7 @@ import {
   type InterfaceSetting,
 } from "../theme/interface-settings";
 import { FontSizeRow, ReadingWidthRow, SettingSlider, useColorScheme } from "./appearance-controls";
-import { CalendarLookSection } from "./calendar-pane";
-import { MessageListSettings } from "./message-list-settings";
+import { useEnabledAppModules } from "../modules/registry";
 import { PanelAnimationsPreview } from "./panel-animations-preview";
 import { searchableSetting } from "./settings-catalog";
 import { SchemeCard } from "./theme/theme-cards";
@@ -71,6 +70,7 @@ function PercentSettingRow({
 }
 
 export function AppearancePane() {
+  const modules = useEnabledAppModules();
   const choice = useThemeChoice();
   const design = useThemeDesign();
   const [scheme, setScheme] = useColorScheme();
@@ -165,8 +165,7 @@ export function AppearancePane() {
         />
       </SettingsSection>
 
-      <MessageListSettings />
-      <CalendarLookSection />
+      {modules.map(({ id, shell }) => (shell?.Appearance ? <shell.Appearance key={id} /> : null))}
     </SettingsPageContainer>
   );
 }

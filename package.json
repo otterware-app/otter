@@ -31,7 +31,7 @@
     "licenses:mobile:mail": "node scripts/export-mobile-licenses.ts otter-mail-mobile",
     "release:ios": "node scripts/release-ios.ts",
     "release:ios:agents": "node scripts/release-ios.ts --app agents",
-    "typecheck": "vp run -r --parallel --concurrency-limit 4 typecheck",
+    "typecheck": "tsc -p scripts && vp run --filter '!@otter/monorepo' --parallel --concurrency-limit 4 typecheck",
     "lint": "vp lint --report-unused-disable-directives",
     "test": "vp run -r --parallel --concurrency-limit 4 test",
     "fmt": "vp fmt",

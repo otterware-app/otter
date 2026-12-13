@@ -1,7 +1,8 @@
-import { gate } from "./gate.ts";
+import { installMailTools } from "./mail-tools.ts";
+import { gate } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { ChatEvent } from "../agents/types.ts";
+import type { ChatEvent } from "@otter/contracts/agent-provider";
 
 const state = vi.hoisted(() => ({
   wait: null as Promise<void> | null,
@@ -11,11 +12,14 @@ const state = vi.hoisted(() => ({
   refreshed: false,
 }));
 
-vi.mock("../runtime/logger.ts", () => ({ logger: { info: vi.fn() } }));
+vi.mock("@otter/runtime/logger", () => ({ logger: { info: vi.fn() } }));
 
-vi.mock("../mail/operations/mail.ts", () => ({
+vi.mock("@otter/runtime/connections/account-view", () => ({
+  accountViews: () => Effect.succeed([{ id: "home", email: "me@home.example" }]),
+}));
+
+vi.mock("@otter/extension-mail/core/operations/mail", () => ({
   mail: {
-    listAccounts: () => Effect.succeed([{ id: "home", email: "me@home.example" }]),
     listLabels: () => Effect.succeed([{ id: "label-1", name: "Receipts" }]),
     saveDraft: () =>
       Effect.promise(async () => {
@@ -34,13 +38,14 @@ vi.mock("../mail/operations/mail.ts", () => ({
   },
 }));
 
-vi.mock("../mail/storage/mail-store.ts", () => ({
+vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
   getThreadMessages: (_accountId: string, threadId: string) => [
     { subject: state.refreshed ? "" : `Subject ${threadId}` },
   ],
 }));
 
-const { runAgentTool, answerToolApproval } = await import("../agents/tools/index.ts");
+const { runAgentTool, answerToolApproval } =
+  await import("@otter/extension-agents/core/tools/index");
 
 beforeEach(() => {
   state.wait = null;
@@ -206,3 +211,5 @@ describe("agent changes", () => {
     expect(emit.mock.calls[0][0].requestId).toBe("first");
   });
 });
+
+beforeEach(installMailTools);

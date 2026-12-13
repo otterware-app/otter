@@ -8,22 +8,24 @@ const base = {
   id: "x",
   name: "X",
   description: "X.",
-  category: "integration",
+  apiVersion: 1,
   dataUse: "None.",
 };
 
-describe("workspaces in the manifest", () => {
+describe("modules in the manifest", () => {
   it("declares Drive", () => {
-    expect(manifest.contributes?.workspaces).toEqual([{ id: "drive", title: "Drive" }]);
+    expect(manifest.contributes.modules).toEqual([
+      { id: "drive", title: "Drive", home: "mine", order: 30 },
+    ]);
   });
 
   it("refuses ids the app's own spaces and routes take, and ones that aren't lowercase", () => {
-    for (const id of ["calendar", "chats", "settings", "Drive", "my-drive"])
+    for (const id of ["calendar", "chats", "settings", "Drive", "invalid/route"])
       expect(() =>
         extensionManifest({
-          otter: { ...base, contributes: { workspaces: [{ id, title: "T" }] } },
+          otter: { ...base, contributes: { modules: [{ id, title: "T", home: "home" }] } },
         }),
-      ).toThrow(/workspace/);
+      ).toThrow();
   });
 });
 

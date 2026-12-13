@@ -1,19 +1,7 @@
-/**
- * The slots the app's screens draw extensions in (types.ts): the message
- * header, cards and body, the reader's toolbar and menus, the list's menu,
- * ⌘K, and the dialogs. Each draws the extensions that are on; the hooks run
- * for every extension that has them, on or off, so their order never changes.
- */
-
 import { Fragment, useMemo, type ReactNode } from "react";
 
-import type { MessageDetail, MessageSummary } from "@otter/client/mail/types";
-import {
-  EXTENSIONS,
-  availableExtensions,
-  useDisabledExtensions,
-  useEnabledExtensions,
-} from "./registry";
+import type { MessageDetail, MessageSummary } from "@otter/extension-mail/client/types";
+import { useExtensionState, useEnabledMailContributions, useEnabledExtensions } from "./registry";
 import type {
   ConversationInput,
   MessageCardProps,
@@ -21,39 +9,33 @@ import type {
   MessageTarget,
   PaletteCommand,
   PaletteSearch,
-  UiExtension,
+  ConversationOutput,
 } from "./types";
 import { ContextMenuItem } from "@otter/ui/components/context-menu";
 import { DropdownMenuItem } from "@otter/ui/components/dropdown-menu";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { IconButton } from "@otter/ui/components/button";
 
-function useIsOn(): (id: string) => boolean {
-  const disabled = useDisabledExtensions();
-  const available = new Set(availableExtensions().map((e) => e.manifest.id));
-  return (id) => available.has(id) && !disabled.has(id);
-}
-
-const withBody = EXTENSIONS.filter((e) => e.useMessageBody);
-const withNote = EXTENSIONS.filter((e) => e.useMessageNote);
-const withConversation = EXTENSIONS.filter((e) => e.useConversation);
-
 export function ExtensionMessageCards(props: MessageCardProps) {
-  return useEnabledExtensions().flatMap(({ manifest, messageCards = [] }) =>
-    messageCards.map((Card) => <Card key={`${manifest.id}:${Card.name}`} {...props} />),
+  return useEnabledMailContributions().flatMap(({ id, slots }) =>
+    (slots.messageCards ?? []).map((Card) => <Card key={`${id}:${Card.name}`} {...props} />),
   );
 }
 
 export function useExtensionMessageBody(accountId: string, detail: MessageDetail | undefined) {
-  const isOn = useIsOn();
+  const { catalog, mail } = useExtensionState();
   let bodyHtml = detail?.bodyHtml ?? null;
   let bodyText = detail?.bodyText ?? null;
   const banners: ReactNode[] = [];
   const hiddenAttachmentIds = new Set<string>();
-  for (const { manifest, useMessageBody } of withBody) {
-    // oxlint-disable-next-line react/hooks -- `withBody` is fixed when the module loads: the same hooks, in the same order, every render.
-    const out = useMessageBody!({ accountId, detail, enabled: isOn(manifest.id) });
-    if (out.banner) banners.push(<Fragment key={manifest.id}>{out.banner}</Fragment>);
+  for (const entry of catalog.mail) {
+    const { useMessageBody } = entry.slots;
+    if (!useMessageBody) continue;
+    const enabled = mail.includes(entry);
+    // oxlint-disable-next-line react/hooks -- Bundled hooks run in fixed order even when disabled.
+    const out = useMessageBody({ accountId, detail, enabled });
+    if (!enabled) continue;
+    if (out.banner) banners.push(<Fragment key={entry.id}>{out.banner}</Fragment>);
     if (out.bodyHtml !== undefined) bodyHtml = out.bodyHtml;
     if (out.bodyText !== undefined) bodyText = out.bodyText;
     for (const id of out.hiddenAttachmentIds ?? []) hiddenAttachmentIds.add(id);
@@ -66,12 +48,16 @@ export function useExtensionMessageNote(
   summary: MessageSummary,
   detail: MessageDetail | undefined,
 ): { note: MessageNote | undefined; pending: boolean } {
-  const isOn = useIsOn();
+  const { catalog, mail } = useExtensionState();
   let note: MessageNote | undefined;
   let pending = false;
-  for (const { manifest, useMessageNote } of withNote) {
-    // oxlint-disable-next-line react/hooks -- `withNote` is fixed when the module loads: the same hooks, in the same order, every render.
-    const out = useMessageNote!({ accountId, summary, detail, enabled: isOn(manifest.id) });
+  for (const entry of catalog.mail) {
+    const { useMessageNote } = entry.slots;
+    if (!useMessageNote) continue;
+    const enabled = mail.includes(entry);
+    // oxlint-disable-next-line react/hooks -- Bundled hooks run in fixed order even when disabled.
+    const out = useMessageNote({ accountId, summary, detail, enabled });
+    if (!enabled) continue;
     note ??= out.note;
     pending ||= out.pending === true;
   }
@@ -88,13 +74,13 @@ export function useExtensionBodyLinks(
   messageId: string,
   detail: MessageDetail | undefined,
 ): BodyLinkHandler[] {
-  const enabled = useEnabledExtensions();
+  const enabled = useEnabledMailContributions();
   if (!detail) return [];
-  return enabled.flatMap(({ manifest, bodyLinks }) =>
+  return enabled.flatMap(({ id, slots: { bodyLinks } }) =>
     bodyLinks?.applies(detail)
       ? [
           {
-            id: manifest.id,
+            id,
             answer: bodyLinks.answer,
             open: (answer: string) => bodyLinks.open(messageId, answer),
           },
@@ -104,12 +90,16 @@ export function useExtensionBodyLinks(
 }
 
 export function useExtensionConversation(input: Omit<ConversationInput, "enabled">) {
-  const isOn = useIsOn();
-  const outputs: ({ id: string } & ReturnType<NonNullable<UiExtension["useConversation"]>>)[] = [];
-  for (const { manifest, useConversation } of withConversation) {
-    // oxlint-disable-next-line react/hooks -- `withConversation` is fixed when the module loads: the same hooks, in the same order, every render.
-    const output = useConversation!({ ...input, enabled: isOn(manifest.id) });
-    outputs.push({ id: manifest.id, ...output });
+  const { catalog, mail } = useExtensionState();
+  const outputs: ({ id: string } & ConversationOutput)[] = [];
+  for (const entry of catalog.mail) {
+    const { useConversation } = entry.slots;
+    if (!useConversation) continue;
+    const enabled = mail.includes(entry);
+    // oxlint-disable-next-line react/hooks -- Bundled hooks run in fixed order even when disabled.
+    const output = useConversation({ ...input, enabled });
+    // Keep wrappers mounted when a feature is toggled so the reader retains its draft and scroll.
+    outputs.push({ id: entry.id, wrap: output.wrap, menuItems: enabled ? output.menuItems : null });
   }
   return {
     wrap: (children: ReactNode) =>
@@ -121,7 +111,7 @@ export function useExtensionConversation(input: Omit<ConversationInput, "enabled
 }
 
 function useMessageActions() {
-  return useEnabledExtensions().flatMap((e) => e.messageActions ?? []);
+  return useEnabledMailContributions().flatMap(({ slots }) => slots.messageActions ?? []);
 }
 
 export function ExtensionToolbarActions({ target }: { target: MessageTarget }) {

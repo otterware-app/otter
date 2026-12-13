@@ -1,12 +1,17 @@
-import { setPlatform } from "@otter/core/testing";
-import { platform, type Platform } from "@otter/core/extension-kit";
+import { bindAccountEvents, setPlatform } from "@otter/core/testing";
+import { canImportLocalPreferences, platform, type Platform } from "@otter/core/extension-kit";
 import { beforeEach, afterEach, it, expect, vi } from "vite-plus/test";
 import {
   signInTodoist,
+  todoistStatus,
   todoistAccessToken,
   replaceCredential,
   connection,
 } from "./todoist-auth.ts";
+vi.mock("@otter/core/extension-kit", async (original) => ({
+  ...(await original<typeof import("@otter/core/extension-kit")>()),
+  canImportLocalPreferences: vi.fn(() => true),
+}));
 const secrets = new Map<string, string>();
 const fetchMock = vi.fn<typeof fetch>();
 let callbackState: "valid" | "wrong" | "denied" = "valid";
@@ -14,6 +19,7 @@ let authorization: URL;
 const redirect = "https://mail.otterware.app/todoist-callback/";
 beforeEach(() => {
   secrets.clear();
+  vi.mocked(canImportLocalPreferences).mockReturnValue(true);
   fetchMock.mockReset();
   callbackState = "valid";
   vi.stubGlobal("fetch", fetchMock);
@@ -192,4 +198,41 @@ it("releases the old sign-in lock on disconnect and ignores consent from the ear
   await expect(old).rejects.toThrow("connection changed");
   expect(await todoistAccessToken()).toBe("access");
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it("retains the original credential on expiry and keeps it out of another account", async () => {
+  bindAccountEvents("first");
+  secrets.set("todoist-token", "installed");
+  expect(await todoistAccessToken()).toBe("installed");
+  bindAccountEvents("first", false);
+  expect(await todoistStatus()).toEqual({ connected: false });
+  await expect(todoistAccessToken()).rejects.toThrow("connection changed");
+  bindAccountEvents("first");
+  expect(await todoistAccessToken()).toBe("installed");
+
+  vi.mocked(canImportLocalPreferences).mockReturnValue(false);
+  bindAccountEvents("second");
+  expect(await todoistAccessToken()).toBeNull();
+  await replaceCredential("new");
+  expect(await todoistAccessToken()).toBe("new");
+  bindAccountEvents();
+  expect(await todoistAccessToken()).toBeNull();
+  bindAccountEvents("second");
+  expect(await todoistAccessToken()).toBe("new");
+  await replaceCredential(null);
+  expect(await todoistAccessToken()).toBeNull();
+});
+
+it("drops a pending token exchange at an account switch", async () => {
+  bindAccountEvents("first");
+  fetchMock.mockResolvedValueOnce(Response.json({ client_id: "tdd_public" }));
+  fetchMock.mockImplementationOnce(async () => {
+    vi.mocked(canImportLocalPreferences).mockReturnValue(false);
+    bindAccountEvents("second");
+    await replaceCredential("another");
+    return Response.json({ access_token: "stale", refresh_token: "stale" });
+  });
+  await expect(signInTodoist()).rejects.toThrow("connection changed");
+  expect(await todoistAccessToken()).toBe("another");
+  expect([...secrets.values()].some((value) => value.includes("stale"))).toBe(false);
 });

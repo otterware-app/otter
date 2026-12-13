@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, renderHook } from "@testing-library/react";
+import { cleanup, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import type { MailAccount } from "@otter/client/mail/types";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { useHomeRoutes } from "./use-routes";
 
 const route = vi.hoisted(() => ({
   mailbox: "shared",
+  label: "INBOX",
   messageId: "message" as string | null,
   settings: false,
   navigate: vi.fn(),
@@ -18,16 +19,28 @@ vi.mock("@tanstack/react-router", () => ({
       return from === "/mail/settings/$pane"
         ? { params: { pane: "accounts" }, search: {} }
         : undefined;
-    const path = "/mail/mail/$mailbox/$label";
+    const path = route.mailbox.startsWith("__")
+      ? "/mail/$space/$label"
+      : "/mail/mail/$mailbox/$label";
     if (from !== (route.messageId ? path + "/$messageId" : path)) return;
     return {
-      params: { mailbox: route.mailbox, label: "INBOX", messageId: route.messageId },
+      params: { mailbox: route.mailbox, label: route.label, messageId: route.messageId },
       search: { message: "focused" },
     };
   },
 }));
 vi.mock("@otter/client/bridge", () => ({ listen: () => () => {} }));
-vi.mock("../extensions/workspaces", () => ({ workspaceOf: () => null }));
+vi.mock("../extensions/workspaces", () => ({
+  moduleOfSpace: (id: string) =>
+    id === "__studio__"
+      ? {
+          id: "studio",
+          mode: "workspace:studio",
+          manifest: { home: "today" },
+          workspace: { acceptsLocation: (label: string) => ["today", "search"].includes(label) },
+        }
+      : undefined,
+}));
 vi.mock("../app-api", () => ({
   appApi: { getSettingsTarget: async () => null, takePendingMailto: async () => null },
 }));
@@ -68,7 +81,12 @@ function useLocation(username?: string) {
 }
 afterEach(() => {
   cleanup();
-  Object.assign(route, { settings: false, mailbox: "shared", messageId: "message" });
+  Object.assign(route, {
+    settings: false,
+    mailbox: "shared",
+    label: "INBOX",
+    messageId: "message",
+  });
   route.navigate.mockClear();
 });
 
@@ -112,4 +130,43 @@ it("returns from Settings to the list if the mailbox was replaced behind it", ()
   expect(route.navigate).not.toHaveBeenCalled();
   result.current.leaveSettings();
   expect(route.navigate).toHaveBeenLastCalledWith({ href: "/mail/shared/INBOX" });
+});
+
+it("keeps focus while a Settings search handles Escape, then lets the empty field blur", () => {
+  route.settings = true;
+  renderHook(useLocation, { initialProps: "first" });
+  const search = document.body.appendChild(document.createElement("input"));
+  try {
+    search.focus();
+    search.setAttribute("data-own-escape", "");
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(document.activeElement).toBe(search);
+    search.removeAttribute("data-own-escape");
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(document.activeElement).not.toBe(search);
+    expect(route.navigate).not.toHaveBeenCalled();
+  } finally {
+    search.remove();
+  }
+});
+
+it("lets each workspace validate its own deep links and clear stale mail metadata", () => {
+  route.mailbox = "__studio__";
+  route.label = "search";
+  const { result, rerender } = renderHook(useLocation, { initialProps: "first" });
+  expect(result.current.mailLoc).toEqual({
+    mailbox: "__studio__",
+    label: "search",
+    messageId: "message",
+    account: null,
+    focusId: null,
+  });
+  expect(route.navigate).toHaveBeenLastCalledWith({
+    href: "/studio/search/message",
+    replace: true,
+  });
+  route.label = "removed";
+  rerender("first");
+  expect(result.current.mailLoc).toMatchObject({ label: "today", messageId: null });
+  expect(route.navigate).toHaveBeenLastCalledWith({ href: "/studio/today", replace: true });
 });

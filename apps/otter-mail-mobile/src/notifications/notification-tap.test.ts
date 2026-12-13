@@ -1,5 +1,5 @@
 import { IMAP_CAPABILITIES } from "@otter/contracts";
-import type { MailAccount } from "@otter/client/mail/types";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { planInboxNavigation, planThreadNavigation } from "../frame/navigation-plan.ts";

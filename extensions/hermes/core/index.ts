@@ -4,6 +4,7 @@ import {
   background,
   evaluate,
   extensionAgent,
+  gatewayConnectionProvider,
   logger,
   providersState,
   type CoreExtension,
@@ -50,8 +51,9 @@ const operations = {
 
 export default {
   manifest,
-  operations,
-  activate({ registerAgent }) {
+  accountOperations: operations,
+  activate({ registerAgent, registerConnectionProvider }) {
     registerAgent(hermesAgent);
+    registerConnectionProvider(gatewayConnectionProvider(hermesAgent));
   },
 } satisfies CoreExtension;

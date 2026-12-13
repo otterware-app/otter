@@ -5,10 +5,10 @@ import {
   useGlobalSyncStatus,
   useWriteFailureToasts,
   useExternalMailChanges,
-} from "@otter/client/mail/hooks";
+} from "@otter/extension-mail/client/hooks";
 import type { useMailboxes } from "../mailboxes";
-import { useManualSync } from "../mail/use-manual-sync";
-import { useSignInAlerts } from "../mail/sync-health";
+import { useManualSync } from "@otter/extension-mail/ui/use-manual-sync";
+import { useSignInAlerts } from "@otter/extension-mail/ui/sync-health";
 import { useMailLinks, useMailView } from "./mail";
 import type { HomeRoutes } from "./use-routes";
 import { useMailSearch } from "./use-search";

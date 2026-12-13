@@ -11,8 +11,8 @@ the user picks. Everyone with access to that drive can see it.
 Otter Drive is a built-in extension: the `extensions/otter-drive` package
 (`@otter/extension-otter-drive`).
 
-- `package.json` declares a module with category `drive` and the `drive` workspace in
-  `otter.contributes.workspaces`. It runs on desktop, web and Otter Agents for iPhone.
+- `package.json` declares the `drive` module, Mail actions, search and settings in
+  `otter.contributes`. It runs on desktop, web and Otter Agents for iPhone.
   Drive's API answers otter.otterware.app and the dev server on port 5833 cross-origin
   with a bearer token, never cookies. A worktree's dev server on
   another port isn't allowed: run it with `PORT=5833` to try Drive. On localhost, previews from
@@ -20,7 +20,7 @@ Otter Drive is a built-in extension: the `extensions/otter-drive` package
   same-site with otter.otterware.app only (its content cookie and resource policy). Lists,
   text, tables, sharing, settings and editing work.
 - `core/index.ts` exports the `otterDrive:*` operations typed by `shared/operations.ts`.
-  Activation scopes account and Drive change listeners to the backend. `core/drive.ts`
+  Activation scopes account cleanup to the backend. The enabled package listens for Drive changes. `core/drive.ts`
   re-exports the operations' implementations from the following files in `core/`.
   - `account.ts` uses `serviceSession` from `@otter/core/extension-kit` to obtain and renew
     Drive's token through the relay. The platform's secrets hold the token and the ids of
@@ -83,7 +83,7 @@ Run `pnpm extensions:sync` to regenerate the backend lists in
 `packages/shared/src/accounts-session.ts`. The app needs no OAuth secret.
 
 Otter Agents for iPhone loads Drive through `apps/otter-agents-mobile/src/core.ts` and draws it
-from `shared/` in its Drive tab (`src/drive/`, routes in `src/app/(tabs)/(drive)/`) and
+from `extensions/otter-drive/mobile/` in its Drive tab (routes in `src/app/(tabs)/(drive)/`) and
 Settings page (`settings/drive`). `Platform.files.uri` locates saved files. Images and PDFs (up to
 50 MB) are downloaded once per version and kept (`otter-drive/files`, 500 MB at most), by account
 and folder: reopened while that drive is on, they show with nothing asked of Drive. Pages and sites load in a web view on Drive's content host,
@@ -96,7 +96,7 @@ kept ahead (`otterDrive:prefetch`), so they open at once, offline too.
 Every app keeps up with changes made elsewhere (another device, someone sharing, an agent
 publishing): after a write, Drive tells the relay which Otter accounts can see what changed
 (`/push/drive` in `apps/otter-server/src/push-routes.ts`, signed with Drive's key). The relay
-sends `drive` to their devices. `onDriveChange` in `packages/core/src/identity/otter-account.ts`
+sends `drive` to their devices. `onDriveChange` in `packages/runtime/src/identity/otter-account.ts`
 also fires when the relay connects. The extension invalidates its cache and tells the screens
 to refresh through `otterDrive:changed`.
 

@@ -6,18 +6,25 @@ import {
   type QueryClient,
   type InfiniteData,
 } from "@tanstack/react-query";
-import { todoistApi } from "./api";
+import { useTodoistApi } from "./session";
 import type { taskScope } from "./task-model";
 
-export const todoistStatus = { queryKey: ["todoist", "status"], queryFn: todoistApi.todoistStatus };
+const todoistStatus = { queryKey: ["todoist", "status"] };
 const taskList = { queryKey: ["todoist", "tasks"] };
 export function useTodoistStatus() {
-  return useQuery(todoistStatus);
+  const todoistApi = useTodoistApi();
+  return useQuery({
+    queryKey: [...todoistStatus.queryKey, todoistApi.owner],
+    queryFn: todoistApi.todoistStatus,
+    gcTime: 0,
+    retry: false,
+  });
 }
 
 export function useTodoistProjects(enabled: boolean) {
+  const todoistApi = useTodoistApi();
   return useQuery({
-    queryKey: ["todoist", "projects"],
+    queryKey: ["todoist", "projects", todoistApi.owner],
     queryFn: todoistApi.todoistProjects,
     enabled,
     retry: false,
@@ -25,8 +32,9 @@ export function useTodoistProjects(enabled: boolean) {
 }
 
 export function useTasks(scope: ReturnType<typeof taskScope>) {
+  const todoistApi = useTodoistApi();
   return useInfiniteQuery({
-    queryKey: [...taskList.queryKey, scope],
+    queryKey: [...taskList.queryKey, scope, todoistApi.owner],
     queryFn: ({ pageParam }) => todoistApi.todoistTasks(scope?.project, pageParam, scope?.filter),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.next_cursor ?? undefined,

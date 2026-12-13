@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { attempt } from "@otter/shared/effects";
 import * as Deferred from "effect/Deferred";
 import { connect } from "cloudflare:sockets";
-import { connectImap, type ImapClient } from "@otter/core/imap";
+import { connectImap, type ImapClient } from "@otter/extension-mail/imap";
 import {
   credential,
   sameSettings,

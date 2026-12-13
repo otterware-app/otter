@@ -1,4 +1,4 @@
-import { followTaps } from "@otter/client/agents/notifications";
+import { followTaps } from "@otter/extension-agents/client/notifications";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 type Route = { name: string; params?: object; state?: Nav };
@@ -48,10 +48,12 @@ const router = vi.hoisted(() => ({ navigate: vi.fn(), replace: vi.fn() }));
 vi.mock("expo-router", () => ({ router, useNavigationContainerRef: () => nav }));
 vi.mock("react", () => ({ useEffect: (effect: () => void) => effect() }));
 vi.mock("@otter/ui-native/haptics", () => ({ haptics: { tap: () => {} } }));
-vi.mock("@otter/client/agents/agent-providers", () => ({ useAgentProviders: () => ({}) }));
+vi.mock("@otter/extension-agents/client/agent-providers", () => ({
+  useAgentProviders: () => ({}),
+}));
 type ChatListener = (next: { owner: string }, previous: { owner: string }) => void;
 const listeners = vi.hoisted(() => new Set<ChatListener>());
-vi.mock("@otter/client/agents/chat-store", () => ({
+vi.mock("@otter/extension-agents/client/chat-store", () => ({
   newChat: () => "new",
   useChats: {
     subscribe(listener: ChatListener) {

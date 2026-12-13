@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { useChats } from "@otter/client/agents/chat-store";
-import type { MessageSummary } from "@otter/client/mail/types";
+import { useChats } from "@otter/extension-agents/client/chat-store";
+import type { MessageSummary } from "@otter/extension-mail/client/types";
 import { useAgentMail } from "./use-agent-mail";
 
 const profile = vi.hoisted(() => ({
@@ -11,9 +11,11 @@ const profile = vi.hoisted(() => ({
   copy: "first" as string | undefined,
   username: undefined as string | undefined,
 }));
-vi.mock("@otter/client/mail/identity", () => ({ useMailIdentity: () => profile }));
-vi.mock("@otter/client/mail/search-profile", () => ({ useMailSearchProfile: () => profile }));
-vi.mock("@otter/client/mail/hooks", () => ({
+vi.mock("@otter/extension-mail/client/identity", () => ({ useMailIdentity: () => profile }));
+vi.mock("@otter/extension-mail/client/search-profile", () => ({
+  useMailSearchProfile: () => profile,
+}));
+vi.mock("@otter/extension-mail/client/hooks", () => ({
   useAccounts: () => ({
     data: [
       {

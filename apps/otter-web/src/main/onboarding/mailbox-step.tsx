@@ -1,15 +1,15 @@
 import { CheckIcon, CloudIcon, LoaderIcon, ServerIcon } from "lucide-react";
 import { useState } from "react";
 
-import { getAccountDisplayName } from "@otter/client/mail/account-style";
-import { syncLabel, useAccountSync, useMailProviders } from "@otter/client/mail/hooks";
-import type { MailAccount } from "@otter/client/mail/types";
+import { getAccountDisplayName } from "@otter/client/account-style";
+import { syncLabel, useAccountSync, useMailProviders } from "@otter/extension-mail/client/hooks";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { SettingsGroup } from "@otter/ui/components/settings";
 import { cn } from "@otter/ui/lib/utils";
 
-import { AccountPicture } from "../mail/account-picture";
-import { ImapAccountDialog, type ImapService } from "../mail/add-mailbox";
-import { GmailMark, MicrosoftMark } from "../mail/provider-mark";
+import { AccountPicture } from "@otter/extension-mail/ui/account-picture";
+import { ImapAccountDialog, type ImapService } from "@otter/extension-mail/ui/add-mailbox";
+import { GmailMark, MicrosoftMark } from "@otter/extension-mail/ui/provider-mark";
 import { useOtterSignIn } from "../settings/otter-sign-in";
 import { SignInLink } from "./sign-in-link";
 import { StepHeader, SectionTitle, ChoiceCard } from "./step-controls";

@@ -1,1 +1,1 @@
-export { ModelSheet as default } from "../../../../../chat/model-sheet.tsx";
+export { ModelSheet as default } from "@otter/extension-agents/mobile/chat/model-sheet";

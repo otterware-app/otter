@@ -1,10 +1,5 @@
-/** Core's Platform on the iPhone, in the app's JavaScript runtime. */
-import {
-  SignInCancelledError,
-  type AsyncContext,
-  type GoogleAuth,
-  type Platform,
-} from "@otter/core";
+import { SignInCancelledError } from "@otter/runtime/identity/google";
+import type { AsyncContext, GoogleAuth, Platform } from "@otter/runtime/platform";
 import { reportLog } from "@otter/shared/error-reports";
 import Constants from "expo-constants";
 

@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "otter.otterware.app: the web app.",
+  "type": "module",
   "scripts": {
     "build": "node scripts/build.ts",
     "deploy": "node scripts/build.ts && wrangler deploy",
@@ -16,6 +17,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260901.0",
     "typescript": "catalog:",
+    "vite-plus": "catalog:",
     "wrangler": "^4.141.0"
   }
 }

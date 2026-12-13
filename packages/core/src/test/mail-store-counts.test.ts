@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import type { Platform, SqlDatabase } from "../runtime/platform.ts";
+import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import type { MailLabel, MessageSummary } from "@otter/contracts/mail-model";
 
 const LABELS = [
@@ -16,7 +16,7 @@ const LABELS = [
 ];
 
 let database: DatabaseSync;
-let store: typeof import("../mail/storage/mail-store.ts");
+let store: typeof import("@otter/extension-mail/core/storage/mail-store");
 
 /** mulberry32: the same changes on every run. */
 function random(seed: number) {
@@ -46,14 +46,14 @@ const row = (id: string, labelIds: string[]): MessageSummary => ({
 beforeEach(async () => {
   vi.resetModules();
   database = new DatabaseSync(":memory:");
-  const { setPlatform } = await import("../runtime/platform.ts");
+  const { setPlatform } = await import("@otter/runtime/platform");
   setPlatform({
     database: () => database as unknown as SqlDatabase,
     broadcast: () => {},
     onResume: () => () => {},
     log: () => {},
   } as unknown as Platform);
-  store = await import("../mail/storage/mail-store.ts");
+  store = await import("@otter/extension-mail/core/storage/mail-store");
 });
 afterEach(() => database.close());
 
@@ -89,7 +89,7 @@ it("keeps every label's counts exact through many mixed changes", () => {
   for (let step = 0; step < 600; step++) {
     const kind = pick(["history", "label", "delete", "upsert", "rename"]);
     if (kind === "history") {
-      const ops: import("../mail/storage/mail-store.ts").HistoryOp[] = Array.from(
+      const ops: import("@otter/extension-mail/core/storage/mail-store").HistoryOp[] = Array.from(
         { length: 1 + Math.floor(rand() * 6) },
         () => {
           const id = pick(ids);
@@ -137,7 +137,8 @@ it("moves the server's counts by what changes here, while the mailbox is still f
 });
 
 it("keeps an optimistic label change while applying older Gmail history", async () => {
-  const { trackLabelWrite } = await import("../mail/storage/pending-label-writes.ts");
+  const { trackLabelWrite } =
+    await import("@otter/extension-mail/core/storage/pending-label-writes");
   store.upsertLabels("me", [{ id: "INBOX", name: "INBOX", type: "system", total: 0, unread: 0 }]);
   store.upsertMessages("me", [row("a", ["INBOX", "UNREAD"])], { counted: true });
   const archive = trackLabelWrite("me", ["a"], [], ["INBOX"]);

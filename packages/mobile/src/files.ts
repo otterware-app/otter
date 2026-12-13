@@ -1,4 +1,4 @@
-import type { FileInfo, Platform } from "@otter/core";
+import type { FileInfo, Platform } from "@otter/runtime/platform";
 import { Directory, File, Paths } from "expo-file-system";
 
 /** Core's files, at paths relative to `root` in the app's documents. */

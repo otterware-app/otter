@@ -12,7 +12,11 @@ import type {
   TaskRun,
 } from "@otter/contracts/scheduled";
 
-import type { AgentSettings, ChatSessionMessage, ScheduleSupport } from "../agents/types.ts";
+import type {
+  AgentSettings,
+  ChatSessionMessage,
+  ScheduleSupport,
+} from "@otter/contracts/agent-provider";
 import { DEMO_AGENTS, PLANNING_PACK_SESSION } from "./chats.ts";
 
 type Task = Omit<ScheduledTask, "provider">;

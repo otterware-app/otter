@@ -14,7 +14,7 @@ import { setMenuBarEnabled, setMenuBarHours } from "./menu-bar.ts";
 import { hostOS } from "./os/index.ts";
 import type { AppMenuItems } from "./os/types.ts";
 import { configureAppPaths, nameApp } from "./paths.ts";
-import { focusedBrowserPage } from "@otter/browser/main";
+import { focusedBrowserPage } from "@otter/extension-browser/main";
 import { setupBrowser } from "./browser.ts";
 import { embedDriveContent } from "./services/drive-content.ts";
 import { parseMailtoUrl, setPendingMailto } from "./services/mailto-target.ts";

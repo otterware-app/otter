@@ -1,5 +1,5 @@
-import { closeChatPages, useBrowser } from "@otter/browser/ui/store";
-import type { ChatsState } from "@otter/client/agents/chat-store";
+import { closeChatPages, useBrowser } from "@otter/extension-browser/ui/store";
+import type { ChatsState } from "@otter/extension-agents/client/chat-store";
 
 type ChatPages = Pick<ChatsState, "owner"> & { conversations: { id: string }[] };
 

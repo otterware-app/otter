@@ -1,0 +1,173 @@
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const logger = vi.hoisted(() => ({ info: vi.fn(), failure: vi.fn() }));
+vi.mock("./logger.ts", () => ({ logger }));
+vi.mock("./connections/account-store.ts", () => {
+  const accounts: Record<string, { provider: string; host?: string }> = {
+    "me@gmail.com": { provider: "gmail" },
+    "me@icloud.com": { provider: "imap", host: "imap.mail.me.com" },
+    "me@smith-family.com": { provider: "imap", host: "mail.smith-family.com" },
+  };
+  return {
+    isAccountId: (id: string) => id in accounts,
+    providerKindOf: (id: string) => accounts[id]?.provider ?? "gmail",
+    imapHostOf: (id: string) => accounts[id]?.host ?? null,
+  };
+});
+
+import { SignInCancelledError, SignInTimedOutError } from "./identity/google.ts";
+import * as Effect from "effect/Effect";
+import { bindAccountEvents } from "./account-copy.ts";
+import { evaluate } from "./effects.ts";
+import { createRouter, transport } from "./ipc.ts";
+
+const router = createRouter();
+const handle = (channel: string, handler: () => never) =>
+  router.contribute(channel, () => evaluate(handler));
+const { call: callHandler } = transport(router, Effect.runPromise);
+import { MailProtocolError, NeedsPassword } from "./connections/protocol-errors.ts";
+
+describe("a handler that fails", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("reports a real failure", async () => {
+    handle("test:broken", () => {
+      throw new Error("Google OAuth authorization failed: invalid_grant");
+    });
+    expect(await callHandler("test:broken", undefined)).toEqual({
+      error: "Google OAuth authorization failed: invalid_grant",
+    });
+    expect(logger.failure).toHaveBeenCalledOnce();
+  });
+
+  it("says what kind of mailbox it failed in, never which server a custom domain uses", async () => {
+    handle("test:mailbox", () => {
+      throw new Error("Only your own folders can be renamed.");
+    });
+    const tagsFor = async (params: unknown) => {
+      logger.failure.mockClear();
+      await callHandler("test:mailbox", params);
+      return logger.failure.mock.calls[0]![3];
+    };
+    expect(await tagsFor({ accountId: "me@gmail.com" })).toEqual({ provider: "gmail" });
+    expect(await tagsFor({ accountId: "me@icloud.com" })).toEqual({
+      provider: "imap",
+      server: "imap.mail.me.com",
+    });
+    expect(await tagsFor({ accountId: "me@smith-family.com" })).toEqual({
+      provider: "imap",
+      server: "other",
+    });
+    expect(await tagsFor({ accountId: "someone@else.com" })).toBeUndefined();
+    expect(await tagsFor(undefined)).toBeUndefined();
+  });
+
+  it("doesn't report a sign-in the user left or cancelled, and keeps its message", async () => {
+    handle("test:timedOut", () => {
+      throw new SignInTimedOutError("Google sign-in timed out. Try adding the account again.");
+    });
+    handle("test:cancelled", () => {
+      throw new SignInCancelledError();
+    });
+    expect(await callHandler("test:timedOut", undefined)).toEqual({
+      error: "Google sign-in timed out. Try adding the account again.",
+    });
+    expect(await callHandler("test:cancelled", undefined)).toEqual({
+      error: "Sign-in was cancelled.",
+    });
+    expect(logger.failure).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledOnce();
+  });
+
+  // OTTER-MAIL-DESKTOP-X and -Y: the mailbox asks for its password, and adding one says why.
+  it("doesn't report an IMAP password that's missing or refused, and keeps its message", async () => {
+    handle("test:noPassword", () => {
+      throw new NeedsPassword("me@icloud.com");
+    });
+    handle("test:refused", () => {
+      throw new Error(
+        "imap.mail.me.com didn't accept the password for me. It needs an app password.",
+        {
+          cause: new MailProtocolError("AUTHENTICATE failed: Authentication failed.", "auth"),
+        },
+      );
+    });
+    expect(await callHandler("test:noPassword", undefined)).toEqual({
+      error: "Enter the password for me@icloud.com to sync it.",
+    });
+    expect(await callHandler("test:refused", undefined)).toEqual({
+      error: "imap.mail.me.com didn't accept the password for me. It needs an app password.",
+    });
+    expect(logger.failure).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledTimes(2);
+  });
+
+  it("still reports an IMAP server that fails for its own reasons", async () => {
+    handle("test:unwell", () => {
+      throw new Error("imap.example.com (port 993): LOGIN failed", {
+        cause: new MailProtocolError("LOGIN failed: [UNAVAILABLE] Try later", "server"),
+      });
+    });
+    await callHandler("test:unwell", undefined);
+    expect(logger.failure).toHaveBeenCalledOnce();
+  });
+});
+
+it("checks an agent request's active copy without forwarding the owner to a provider", async () => {
+  const router = createRouter();
+  const run = vi.fn((params: unknown) => Effect.succeed(params));
+  router.contribute("fixture:connect", run, true);
+  router.bind("agent", { cancel: () => Effect.succeed({ ok: true }) });
+  const { call } = transport(router, Effect.runPromise);
+  bindAccountEvents("first");
+  const payload = { provider: "same", requestId: "ask", owner: "first" };
+  await expect(call("fixture:connect", payload)).resolves.toEqual({
+    result: { provider: "same", requestId: "ask" },
+  });
+  bindAccountEvents("first", false);
+  await expect(call("fixture:connect", payload)).resolves.toEqual({
+    error: "The Otter account changed.",
+  });
+  bindAccountEvents("second");
+  await expect(call("agent:cancel", payload)).resolves.toEqual({
+    error: "The Otter account changed.",
+  });
+  expect(run).toHaveBeenCalledOnce();
+  bindAccountEvents();
+});
+
+it("only accepts standalone requests when there is no active or retained copy", async () => {
+  const router = createRouter();
+  const run = vi.fn((params: unknown) => Effect.succeed(params));
+  router.contribute("fixture:add", run, true);
+  const { call } = transport(router, Effect.runPromise);
+  const request = () => call("fixture:add", { owner: null, title: "Test" });
+  bindAccountEvents();
+  await expect(request()).resolves.toEqual({ result: { title: "Test" } });
+  for (const active of [true, false]) {
+    bindAccountEvents("first", active);
+    await expect(request()).resolves.toEqual({ error: "The Otter account changed." });
+  }
+  expect(run).toHaveBeenCalledOnce();
+  bindAccountEvents();
+});
+
+it("discards a late reply even if the owner reconnects to the same copy", async () => {
+  const router = createRouter();
+  bindAccountEvents("first");
+  router.contribute(
+    "fixture:connect",
+    () =>
+      Effect.sync(() => {
+        bindAccountEvents("first", false);
+        bindAccountEvents("first");
+        return "stale";
+      }),
+    true,
+  );
+  const { call } = transport(router, Effect.runPromise);
+  await expect(call("fixture:connect", { owner: "first" })).resolves.toEqual({
+    error: "The Otter account changed.",
+  });
+  bindAccountEvents();
+});

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { Button } from "@otter/ui/components/button";
 
-import { AgentIcon } from "../agent/agent-icon";
+import { AgentIcon } from "../shell/agent-icon";
 import otterIconUrl from "../assets/otter-icon.png";
 import { shortcutText } from "../keybindings/keys";
 import { useOtterSignIn } from "../settings/otter-sign-in";

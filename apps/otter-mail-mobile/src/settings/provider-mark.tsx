@@ -1,5 +1,5 @@
-import { isICloud } from "@otter/client/mail/capabilities";
-import type { MailAccount } from "@otter/client/mail/types";
+import { isICloud } from "@otter/extension-mail/client/capabilities";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { Icon } from "@otter/ui-native/components/icon";
 import Svg, { Path, Rect } from "react-native-svg";
 

@@ -1,4 +1,8 @@
-import { agentApi, type ProviderSnapshot, type ProvidersState } from "@otter/client/agents/api";
+import {
+  agentApi,
+  type ProviderSnapshot,
+  type ProvidersState,
+} from "@otter/extension-agents/client/api";
 import { listen } from "@otter/client/bridge";
 
 import { notificationsNative, type NotificationFace } from "./native.ts";

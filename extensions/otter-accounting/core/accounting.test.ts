@@ -1,6 +1,8 @@
 import { setPlatform, type Platform } from "@otter/core/testing";
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { amendEntry, exportFile, openProof, proofFromMessage, saved } from "./accounting.ts";
+import extension from "./index.ts";
 import { saveList, forgetLists } from "./local.ts";
 
 let user = "first";
@@ -15,10 +17,12 @@ const userFiles = { open: vi.fn(), save: vi.fn(), pick: vi.fn() };
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   getOtterUser: () => ({ id: user }),
-  cachedMessage: () => ({ subject: "Receipt", attachments: [{ id: "file" }] }),
-  getAttachmentData: async () => {
+  selectMailFile: () => async () => {
     user = "other";
-    return { base64: "T0s=" };
+    return {
+      subject: "Receipt",
+      attachment: { filename: "file", mimeType: "text/plain", bytes: new Uint8Array([79, 75]) },
+    };
   },
 }));
 
@@ -35,6 +39,21 @@ beforeEach(() => {
   } as unknown as Platform);
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it("rejects an empty attachment ID instead of saving the entire message as proof", async () => {
+  const save = extension.operations["otterAccounting:proofFromMessage"];
+  await expect(
+    Effect.runPromise(
+      save({
+        workspace: "workspace",
+        accountId: "account",
+        messageId: "message",
+        attachmentId: "",
+      }),
+    ),
+  ).rejects.toThrow("Invalid Otter Accounting request");
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 it("does not submit a proof fetched for another user's mail", async () => {
   await expect(

@@ -10,7 +10,7 @@ vi.mock("@otter/client/bridge", () => ({
     return () => listeners.delete(name);
   },
 }));
-vi.mock("./api", () => ({ todoistApi: { todoistStatus: vi.fn() } }));
+vi.mock("./session", () => ({ useTodoistApi: vi.fn() }));
 
 const task: TodoistTask = {
   id: "one",

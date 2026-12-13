@@ -2,8 +2,8 @@ import { listen } from "@otter/client/bridge";
 import { useHandlers, useLatest } from "@otter/client/use-latest";
 import { CHATS_SPACE } from "@otter/client/places";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { SCHEDULED_TASKS } from "../agent/scheduled/navigation";
-import { settleChat } from "@otter/client/agents/chat-actions";
+import { SCHEDULED_TASKS } from "@otter/extension-agents/ui/scheduled/navigation";
+import { settleChat } from "@otter/extension-agents/client/chat-actions";
 import {
   isBlank,
   newChat,
@@ -11,11 +11,11 @@ import {
   showChat,
   useChatEvents,
   useChats,
-} from "@otter/client/agents/chat-store";
-import { useChatProvider } from "@otter/client/agents/agent-providers";
+} from "@otter/extension-agents/client/chat-store";
+import { useChatProvider } from "@otter/extension-agents/client/agent-providers";
 import { useCommandHandlers, useKeybindingContext } from "../keybindings/dispatch";
 import { features } from "../features";
-import { NEW_CHAT } from "../mail/spaces";
+import { NEW_CHAT } from "../shell/spaces";
 import type { HomeRoutes } from "./use-routes";
 
 /** Settled or snoozed: the small window opens on a new chat instead. */

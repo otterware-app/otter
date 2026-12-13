@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { gate } from "./gate.ts";
-import type { Platform, SqlDatabase } from "../runtime/platform.ts";
+import { gate } from "@otter/runtime/testing";
+import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import type { ImapSettings } from "@otter/contracts/mail";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 
@@ -19,19 +19,20 @@ const mocks = vi.hoisted(() => ({
   broadcast: vi.fn(),
 }));
 const held = vi.hoisted(() => ({ scheduleSend: vi.fn(), cancelScheduledSend: vi.fn() }));
-vi.mock("../mail/providers/index.ts", () => ({
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
   providerFor: (accountId: string) => (accountId === "outlook" ? { ...mocks, ...held } : mocks),
   capabilitiesOf: () => mocks.capabilities,
 }));
-vi.mock("../mail/accounts/account-store.ts", () => ({
+vi.mock("@otter/runtime/connections/account-store", () => ({
+  grantsService: () => true,
   getAccount: mocks.getAccount,
   imapSettingsOf: mocks.imapSettingsOf,
   assertMailboxActive: mocks.assertMailboxActive,
 }));
-vi.mock("../mail/sync/notifier.ts", () => ({ updateDockBadge: () => {} }));
+vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: () => {} }));
 let database: DatabaseSync;
-let schedule: typeof import("../mail/sync/mail-schedule.ts");
-let store: typeof import("../mail/storage/mail-store.ts");
+let schedule: typeof import("@otter/extension-mail/core/sync/mail-schedule");
+let store: typeof import("@otter/extension-mail/core/storage/mail-store");
 const mail = {
   to: "you@example.com",
   subject: "Later",
@@ -57,15 +58,15 @@ const row = (id: string, labels: string[]): MessageSummary => ({
 
 async function loadScheduler() {
   vi.resetModules();
-  const { setPlatform } = await import("../runtime/platform.ts");
+  const { setPlatform } = await import("@otter/runtime/platform");
   setPlatform({
     database: () => database as unknown as SqlDatabase,
     broadcast: mocks.broadcast,
     onResume: () => () => {},
     log: () => {},
   } as unknown as Platform);
-  schedule = await import("../mail/sync/mail-schedule.ts");
-  store = await import("../mail/storage/mail-store.ts");
+  schedule = await import("@otter/extension-mail/core/sync/mail-schedule");
+  store = await import("@otter/extension-mail/core/storage/mail-store");
 }
 
 beforeEach(async () => {
@@ -334,7 +335,7 @@ describe("persistent mail scheduling", () => {
 });
 
 async function reconnect(accountId: string) {
-  const { closeMailbox, mailboxSession } = await import("../mail/session.ts");
+  const { closeMailbox, mailboxSession } = await import("@otter/runtime/connections/session");
   schedule.removeAccountSchedules(accountId);
   await closeMailbox(accountId);
   store.removeAccountData(accountId);
@@ -358,7 +359,7 @@ describe("replacing an IMAP mailbox at the same address", () => {
       .all();
 
   async function replace(previous = first, next = second) {
-    const { closeMailbox, mailboxSession } = await import("../mail/session.ts");
+    const { closeMailbox, mailboxSession } = await import("@otter/runtime/connections/session");
     const closing = closeMailbox("me");
     schedule.markMailboxSchedulesForReview("me", previous);
     store.removeAccountData("me", { keepDeliveries: true });
@@ -534,7 +535,7 @@ describe("replacing an IMAP mailbox at the same address", () => {
   });
 
   it("cannot cross a mailbox change during the claim notification", async () => {
-    const { closeMailbox } = await import("../mail/session.ts");
+    const { closeMailbox } = await import("@otter/runtime/connections/session");
     await schedule.scheduleSend("me", mail, Date.now() + 1);
     mocks.broadcast.mockImplementationOnce(() => {
       void closeMailbox("me");

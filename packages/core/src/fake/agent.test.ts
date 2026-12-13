@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import type { ChatEvent } from "../agents/types.ts";
+import type { ChatEvent } from "@otter/contracts/agent-provider";
 import { scriptedAgent } from "./agent.ts";
 import { DEMO_AGENTS, STUDIO_SESSIONS } from "./chats.ts";
 

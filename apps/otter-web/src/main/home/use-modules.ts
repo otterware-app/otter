@@ -1,18 +1,17 @@
 import { listen } from "@otter/client/bridge";
 import { useLatest } from "@otter/client/use-latest";
 import { countSpace } from "@otter/client/usage";
-import { workspaceOf } from "../extensions/workspaces";
-import { BROWSER_SPACE, CALENDAR_SPACE, workspaceSpace } from "@otter/client/places";
+import { EXTENSIONS } from "../extensions/registry";
+import { openModule } from "../modules/navigation";
+import type { AppModule } from "../modules/types";
 import { useEnabledAppModules } from "../modules/registry";
 import type { WorkspaceLocation } from "../extensions/types";
 import { useEffect, useRef } from "react";
-import { loadModeOrder, orderModes } from "../mail/app-sidebar";
-import { CALENDAR_MODES } from "../calendar/dates";
-import { useCalendar } from "../calendar/calendar-store";
+import { useRailModules } from "../modules/rail";
+import { useCalendar } from "@otter/extension-calendar/ui/calendar-store";
 import { useCommandHandlers } from "../keybindings/dispatch";
 import { MODE_JUMP_COMMANDS } from "../keybindings/commands";
-import { modeOf, type AppMode, firstLabelOf } from "../mail/spaces";
-import { useBrowser } from "@otter/browser/ui/store";
+import { modeOf, type AppMode, firstLabelOf } from "../shell/spaces";
 import { type MailLoc } from "./location";
 import type { HomeRoutes } from "./use-routes";
 
@@ -45,46 +44,43 @@ export function useHomeModules(
     settings: { settingsRoute },
   } = routes;
   const selectedLabelId = mailLoc?.label ?? "INBOX";
-  const workspaceItem = space?.kind === "workspace" ? (mailLoc?.messageId ?? null) : null;
   const isChats = space?.kind === "chats";
   const isCalendar = space?.kind === "calendar";
-  const workspace = space?.kind === "workspace" ? workspaceOf(space.id) : undefined;
   const isBrowserModule = space?.kind === "browser";
   const enabledModules = useEnabledAppModules();
+  const visibleModules = useRailModules();
+  const mode: AppMode = composeOpen ? "mail" : modeOf(space?.id ?? null);
+  const active = enabledModules.find((entry) => entry.mode === mode);
+  const workspace = active?.workspace;
   const browserModuleOn = enabledModules.some((m) => m.id === "browser");
-  const ownsMain = isChats || isCalendar || isBrowserModule || workspace !== undefined;
+  const ownsMain = !!(active?.shell?.Main || workspace);
+  // Only bundled identifiers belong in usage counts. Installed package names can be private.
   const spaceUsed = settingsRoute
     ? "settings"
-    : isChats
-      ? "agents"
-      : isCalendar
-        ? "calendar"
-        : isBrowserModule
-          ? "browser"
-          : (workspace?.id ?? "mail");
+    : !active
+      ? "mail"
+      : EXTENSIONS.some((entry) => entry.manifest === active.owner)
+        ? active.id
+        : "extension";
   useEffect(() => countSpace(spaceUsed), [spaceUsed]);
-  const openBrowserModule = () => {
-    const { activeId } = useBrowser.getState();
-    go({
-      mailbox: BROWSER_SPACE,
-      label: activeId ? "tab" : firstLabelOf(BROWSER_SPACE),
-      messageId: activeId,
-      account: null,
-      focusId: null,
-    });
-  };
-  const lastCalendarMode = useRef<string>("week");
-  const lastInWorkspace = useRef(new Map<string, WorkspaceLocation>());
+  const previous = useRef(
+    new Map<string, { owner: AppModule["owner"]; place: WorkspaceLocation }>(),
+  );
   useEffect(() => {
-    if (isCalendar && CALENDAR_MODES.some((m) => m.mode === selectedLabelId))
-      lastCalendarMode.current = selectedLabelId;
-    if (workspace)
-      lastInWorkspace.current.set(workspace.id, {
-        location: selectedLabelId,
-        item: workspaceItem,
-      });
-  });
-  const goInWorkspace = (to: Partial<WorkspaceLocation>, replace = false) =>
+    for (const [id, { owner }] of previous.current) {
+      if (!enabledModules.some((entry) => entry.id === id && entry.owner === owner))
+        previous.current.delete(id);
+    }
+    if (!active?.space || active.shell?.open || mailLoc?.mailbox !== active.space) return;
+    previous.current.set(active.id, {
+      owner: active.owner,
+      place: { location: mailLoc.label, item: active.workspace ? mailLoc.messageId : null },
+    });
+  }, [enabledModules, active, mailLoc]);
+  const activeRef = useLatest(active);
+  const goInWorkspace = (to: Partial<WorkspaceLocation>, replace = false) => {
+    if (!active || active.owner !== activeRef.current?.owner || active.id !== activeRef.current.id)
+      return;
     go(
       {
         label: to.location ?? selectedLabelId,
@@ -94,39 +90,24 @@ export function useHomeModules(
       },
       replace,
     );
-  const mode: AppMode = composeOpen ? "mail" : modeOf(space?.id ?? null);
+  };
   const switchMode = (next: AppMode) => {
     closePeek();
     if (next === mode && !settingsRoute) return;
-    if (next === "mail") {
-      if (composeOpen || (settingsRoute && mode === "mail")) leaveSettings();
-      else leaveWorkspace();
-    } else if (next === "calendar") {
-      go({
-        mailbox: CALENDAR_SPACE,
-        label: lastCalendarMode.current,
-        messageId: null,
-        account: null,
-        focusId: null,
-      });
-    } else if (next === "browser") {
-      openBrowserModule();
-    } else if (next.startsWith("workspace:")) {
-      const id = next.slice("workspace:".length);
-      const last = lastInWorkspace.current.get(id);
-      go({
-        mailbox: workspaceSpace(id),
-        label: last?.location ?? firstLabelOf(workspaceSpace(id)),
-        messageId: last?.item ?? null,
-        account: null,
-        focusId: null,
-      });
-    } else {
-      showChats();
-    }
+    const target = enabledModules.find((entry) => entry.mode === next);
+    if (!target) return;
+    openModule(target, previous.current.get(target.id)?.place, {
+      resumeMail: () => {
+        if (composeOpen || (settingsRoute && mode === "mail")) leaveSettings();
+        else leaveWorkspace();
+      },
+      resumeChats: showChats,
+      openSpace: (mailbox, label, messageId) =>
+        go({ mailbox, label, messageId, account: null, focusId: null }),
+    });
   };
   const jumpToMode = (index: number) => {
-    const target = orderModes(enabledModules, loadModeOrder())[index];
+    const target = visibleModules[index];
     if (!target) return false;
     switchMode(target.mode);
   };
@@ -136,13 +117,9 @@ export function useHomeModules(
   );
   // The module shown, turned off (in Settings, on another device): the rail's first one opens.
   const shownModuleOff =
-    initialized &&
-    !settingsRoute &&
-    !composeOpen &&
-    enabledModules.length > 0 &&
-    !enabledModules.some((m) => m.mode === mode);
+    initialized && !settingsRoute && !composeOpen && visibleModules.length > 0 && !active;
   const leaveModuleOff = useLatest(() => {
-    const first = orderModes(enabledModules, loadModeOrder())[0];
+    const first = visibleModules[0];
     if (first) switchMode(first.mode);
   });
   useEffect(() => {
@@ -163,17 +140,17 @@ export function useHomeModules(
   );
 
   return {
+    active,
     mode,
     switchMode,
     goInWorkspace,
-    openBrowserModule,
+    openBrowserModule: () => switchMode("browser"),
     browserModuleOn,
     ownsMain,
     workspace,
     isCalendar,
     isChats,
     isBrowserModule,
-    workspaceItem,
   };
 }
 

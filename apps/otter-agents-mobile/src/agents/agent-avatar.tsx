@@ -1,4 +1,4 @@
-import { useAgentProviders } from "@otter/client/agents/agent-providers";
+import { useAgentProviders } from "@otter/extension-agents/client/agent-providers";
 import { AgentMark } from "@otter/ui-native/components/agent-mark";
 import { Avatar } from "@otter/ui-native/components/avatar";
 import { useTheme } from "@otter/ui-native/theme";

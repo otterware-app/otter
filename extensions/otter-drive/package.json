@@ -8,7 +8,11 @@
     "./manifest": "./manifest.ts",
     "./core": "./core/index.ts",
     "./shared/*": "./shared/*.ts",
-    "./ui": "./ui/index.tsx"
+    "./ui": "./ui/index.tsx",
+    "./mobile/document-screen": "./mobile/document-screen.tsx",
+    "./mobile/drive-screen": "./mobile/drive-screen.tsx",
+    "./mobile/share-sheet": "./mobile/share-sheet.tsx",
+    "./mobile/drive-settings": "./mobile/drive-settings.tsx"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -19,6 +23,7 @@
     "@otter/client": "workspace:*",
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
+    "@otter/extension-agents": "workspace:*",
     "@otter/shared": "workspace:*",
     "@otter/ui": "workspace:*",
     "@tanstack/react-query": "^5.87.4",
@@ -29,23 +34,55 @@
     "react": "catalog:"
   },
   "devDependencies": {
+    "@expo/dom-webview": "catalog:",
+    "@expo/ui": "~58.0.29",
+    "@otter/ui-native": "workspace:*",
+    "@shopify/flash-list": "2.3.2",
     "@types/react": "catalog:",
+    "expo": "catalog:",
+    "expo-clipboard": "~58.0.4",
+    "expo-image": "catalog:",
+    "expo-image-picker": "~58.0.10",
+    "expo-router": "~58.0.32",
+    "expo-video": "~58.0.14",
+    "expo-web-browser": "~58.1.0",
+    "react-native": "catalog:",
+    "react-native-safe-area-context": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:"
   },
   "otter": {
+    "apiVersion": 1,
     "id": "otter-drive",
     "order": 50,
     "name": "Otter Drive",
     "description": "Your drives' documents in a Drive workspace, and attachments saved from mail.",
-    "category": "drive",
-    "kind": "module",
     "dataUse": "Sends Otter Drive only what you upload or choose to save: the attachment or the email, with the title you give it, into the drive you pick. Everyone with access to that drive can see it. Your Otter Drive sign-in, and which drives are on, stay on this device.",
     "contributes": {
-      "workspaces": [
+      "modules": [
+        {
+          "id": "drive",
+          "title": "Drive",
+          "home": "mine",
+          "order": 30
+        }
+      ],
+      "messageActions": [
+        {
+          "id": "otter-drive:save",
+          "title": "Save to Otter Drive"
+        }
+      ],
+      "search": [
         {
           "id": "drive",
           "title": "Drive"
+        }
+      ],
+      "settings": [
+        {
+          "id": "drive",
+          "title": "Otter Drive"
         }
       ]
     }

@@ -1,4 +1,5 @@
-import { fromBase64, toBase64, type ByteStream, type Platform } from "@otter/core";
+import { fromBase64, toBase64 } from "@otter/shared/bytes";
+import type { ByteStream, Platform } from "@otter/runtime/platform";
 
 import { native } from "./native.ts";
 

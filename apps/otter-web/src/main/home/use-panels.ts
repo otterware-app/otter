@@ -2,7 +2,7 @@ import { useEffect, useState, type ComponentProps } from "react";
 import { useHandlers } from "@otter/client/use-latest";
 import { track } from "@otter/client/usage";
 import { features } from "../features";
-import type { PanelControls } from "../mail/top-bar";
+import type { PanelControls } from "../shell/top-bar";
 import { usePanelAnimationSettings } from "../panel-animations";
 import { mailPaneLayout } from "./layout";
 import { useHomePanes } from "./panes";

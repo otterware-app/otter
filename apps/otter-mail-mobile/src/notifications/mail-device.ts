@@ -1,6 +1,6 @@
 import { ipc } from "@otter/client/bridge";
-import { getAccountDisplayName } from "@otter/client/mail/account-style";
-import type { NotificationsMode } from "@otter/client/mail/api";
+import { getAccountDisplayName } from "@otter/client/account-style";
+import type { NotificationsMode } from "@otter/extension-mail/client/api";
 import type { PutPushDeviceRequest, NotificationConnection } from "@otter/contracts/relay";
 import { native } from "@otter/mobile/native";
 import { setMailPushAccounts } from "@otter/mobile/notifications";
@@ -13,7 +13,7 @@ import {
 } from "expo-notifications";
 import { AppState } from "react-native";
 
-import type { Mailbox } from "../mail/mailboxes.ts";
+import type { Mailbox } from "@otter/extension-mail/mobile/mailboxes";
 
 export function pushMailboxes(mailboxes: Mailbox[], connections: NotificationConnection[]) {
   const ready = new Set(

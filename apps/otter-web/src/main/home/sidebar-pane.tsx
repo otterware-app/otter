@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import { useHandlers } from "@otter/client/use-latest";
-import { AppSidebar } from "../mail/app-sidebar";
-import { SidebarTitle } from "../mail/top-bar";
+import { AppSidebar } from "../shell/app-sidebar";
+import { SidebarTitle } from "../shell/top-bar";
 import { usePanelPresence } from "../panel-animations";
 import { SettingsNav } from "./preload";
 import { PaneFrame } from "./pane-frame";
@@ -37,7 +37,7 @@ export function SidebarPane({
     leaveSettings,
     go,
   } = routes;
-  const { workspace, workspaceItem, isBrowserModule, goInWorkspace, mode } = modules;
+  const { active, goInWorkspace, mode } = modules;
   const { mailboxes, selectedLabelId, commands } = mail;
   const { selectChat, search } = useHandlers({
     selectChat: (id: string) => go({ label: id }, true),
@@ -53,20 +53,9 @@ export function SidebarPane({
       mode={mode}
       spaceId={mail.effectiveSpaceId}
       labelId={selectedLabelId}
-      workspace={
-        workspace
-          ? { workspace, location: selectedLabelId, item: workspaceItem, go: goInWorkspace }
-          : null
-      }
-      browser={
-        isBrowserModule
-          ? {
-              location: selectedLabelId,
-              item: routes.mailLoc?.messageId ?? null,
-              go: goInWorkspace,
-            }
-          : null
-      }
+      active={active}
+      item={routes.mailLoc?.messageId ?? null}
+      go={goInWorkspace}
       composing={routes.compose.composeOpen}
       searching={!!mail.search}
       onGo={commands.goToSpace}

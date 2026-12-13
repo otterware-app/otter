@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { ensureChatPage, newTab, useBrowser } from "@otter/browser/ui/store";
+import { ensureChatPage, newTab, useBrowser } from "@otter/extension-browser/ui/store";
 import { closeRemovedChatPages } from "./chat-pages";
 
 const owner = { id: "copy", userId: "one", legacy: false };

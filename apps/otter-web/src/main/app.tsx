@@ -5,13 +5,17 @@ import { prefetchInitialMail, router, queryClient } from "./router";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@otter/ui/components/tooltip";
 import { ToastProvider } from "@otter/ui/components/toast";
+import { CatalogHost } from "./extensions/catalog/host";
 import { ReportProblemDialog } from "./support/report-problem";
 import { reactErrorHandlers, startErrorReports } from "./error-reports";
 
 declare const __APP_DISPLAY_NAME__: string | undefined;
 
 export function mountApp(): void {
-  prefetchInitialMail();
+  const last = prefetchInitialMail();
+  const path = router.history.location.pathname;
+  const waitForRoute =
+    /^\/(?:settings\/)?ext-/.test(path) || (path === "/" && last === "installed");
   startErrorReports(router);
   document.title = __APP_DISPLAY_NAME__ || document.title;
 
@@ -26,7 +30,9 @@ export function mountApp(): void {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <ToastProvider>
-            <RouterProvider router={router} />
+            <CatalogHost waitForRoute={waitForRoute}>
+              <RouterProvider router={router} />
+            </CatalogHost>
             <ReportProblemDialog />
           </ToastProvider>
         </TooltipProvider>

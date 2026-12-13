@@ -1,13 +1,13 @@
+import type { QuoteContext } from "@otter/contracts/mail-model";
 import { useCallback, useState } from "react";
 import {
   useAgentMailSelection,
   useMailChatContext,
-  type QuoteContext,
-} from "@otter/client/agents/chat-context";
-import type { ChatsState } from "@otter/client/agents/chat-store";
-import { useMailSearchProfile } from "@otter/client/mail/search-profile";
-import type { MessageSummary } from "@otter/client/mail/types";
-import { searchOwner } from "../mail/search/scope";
+} from "@otter/extension-agents/client/chat-context";
+import type { ChatsState } from "@otter/extension-agents/client/chat-store";
+import { useMailSearchProfile } from "@otter/extension-mail/client/search-profile";
+import type { MessageSummary } from "@otter/extension-mail/client/types";
+import { searchOwner } from "@otter/extension-mail/ui/search/scope";
 
 type Scope = { owner: ChatsState["owner"]; mailboxes: string };
 type Draft = { scope: Scope; rows: MessageSummary[]; quote: QuoteContext | null };

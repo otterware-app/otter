@@ -1,0 +1,26 @@
+{
+  "name": "@otter/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Backend platform, scoped resources, identity, connections, settings and extension host shared by the Otter apps.",
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts",
+    "./catalog/directory.json": "./src/catalog/directory.json"
+  },
+  "scripts": {
+    "test": "vp test run",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.mobile.json"
+  },
+  "dependencies": {
+    "@otter/contracts": "workspace:*",
+    "@otter/shared": "workspace:*",
+    "@otterware/sdk": "workspace:*",
+    "better-auth": "^1.7.6",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

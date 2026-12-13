@@ -26,8 +26,8 @@ import type {
   RelayUser,
 } from "@otter/contracts/relay";
 
-import { platform, type Platform } from "../runtime/platform.ts";
-import * as accountStore from "../mail/accounts/account-store.ts";
+import { platform, type Platform } from "@otter/runtime/platform";
+import * as accountStore from "@otter/runtime/connections/account-store";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import { seedAgents } from "./chats.ts";
 

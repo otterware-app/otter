@@ -1,7 +1,7 @@
-import { mailApi } from "@otter/client/mail/api";
-import { useAddAccount, useMailProviders } from "@otter/client/mail/hooks";
+import { mailApi } from "@otter/extension-mail/client/api";
+import { useAddAccount, useMailProviders } from "@otter/extension-mail/client/hooks";
 import { otterApi, useOtterAccount } from "@otter/client/otter-account";
-import { setDemo } from "@otter/mobile/demo";
+import { setDemo } from "./demo.ts";
 import { native } from "@otter/mobile/native";
 import { Glass } from "@otter/ui-native/components/glass";
 import { Icon } from "@otter/ui-native/components/icon";

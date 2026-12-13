@@ -6,9 +6,16 @@ on:
     paths:
       - apps/otter-server/**
       - packages/contracts/**
-      - packages/core/**
+      - packages/runtime/**
+      - packages/extension-sdk/**
+      - extensions/mail/package.json
+      - extensions/mail/core/protocols/**
       - packages/shared/**
+      - package.json
       - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - patches/**
+      - tsconfig.base.json
   workflow_dispatch:
 
 permissions:

@@ -5,7 +5,6 @@ import {
   evaluate,
   fromBase64,
   interactionsFor,
-  isUserExtensionEnabled,
   onOtterAccountChange,
   platform,
   subscribe,
@@ -119,10 +118,12 @@ const operations = {
         typeof value === "string" && value.length > 0 && value.length <= 2000 ? value : undefined;
       const accountId = text(p?.accountId);
       const messageId = text(p?.messageId);
-      if (!accountId || !messageId) throw new Error("Invalid Otter Accounting request.");
+      const attachmentId = text(p?.attachmentId);
+      if (!accountId || !messageId || (p.attachmentId !== undefined && !attachmentId))
+        throw new Error("Invalid Otter Accounting request.");
       return accounting.proofFromMessage(
         workspace(p),
-        { accountId, messageId, attachmentId: text(p?.attachmentId) },
+        { accountId, messageId, attachmentId },
         p?.entryId === undefined ? undefined : ref(p.entryId),
       );
     }),
@@ -202,11 +203,12 @@ export default {
           run(supervised("Accounting.account", attempt(accounting.accountChanged))),
         ),
       );
-      const flush = () => {
-        if (isUserExtensionEnabled(manifest)) run(supervised("Accounting.flush", accounting.flush));
-      };
-      yield* subscribe(() => accounting.onOnline(flush));
-      yield* subscribe(() => platform().onResume(flush));
-      flush();
     }),
+  start: Effect.gen(function* () {
+    const run = yield* FiberSet.makeRuntime();
+    const flush = () => run(supervised("Accounting.flush", accounting.flush));
+    yield* subscribe(() => accounting.onOnline(flush));
+    yield* subscribe(() => platform().onResume(flush));
+    flush();
+  }),
 } satisfies CoreExtension;

@@ -6,7 +6,7 @@ import {
 } from "@otter/contracts";
 import type { DemoGmailMailbox } from "@otter/contracts/demo";
 import {
-  accountStore,
+  captureAuthorization,
   GMAIL_ACCESS_MISSING_MESSAGE,
   GOOGLE_UNAVAILABLE_MESSAGE,
   SignInCancelledError,
@@ -118,7 +118,7 @@ function authorizeInBrowser(opts: {
 }
 
 async function addAccount(loginHint?: string, services?: ResourceKind[]): Promise<GoogleSignIn> {
-  const check = accountStore.captureAuthorization(loginHint);
+  const check = captureAuthorization(loginHint);
   let tokens: StoredTokens;
   try {
     const { code, redirectUri, verifier } = await authorizeInBrowser({
@@ -152,7 +152,7 @@ async function addAccount(loginHint?: string, services?: ResourceKind[]): Promis
 }
 
 async function addDemoAccount(mailbox: DemoGmailMailbox): Promise<MailAccount> {
-  const check = accountStore.captureAuthorization(mailbox.email);
+  const check = captureAuthorization(mailbox.email);
   const refreshToken = mailbox.refreshTokens.desktop;
   if (!refreshToken) {
     throw new Error(

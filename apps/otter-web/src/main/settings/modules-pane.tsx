@@ -1,7 +1,9 @@
+import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { setModuleEnabled, useModuleEnabled } from "@otter/client/modules";
+import { setModuleVisible } from "../modules/installed-preferences";
 import { Badge } from "@otter/ui/components/badge";
 import { IconButton } from "@otter/ui/components/button";
+import { DirectorySearch } from "./directory-search";
 import {
   SettingsGroup,
   SettingsPageContainer,
@@ -9,138 +11,152 @@ import {
   SettingsSection,
 } from "@otter/ui/components/settings";
 import { Switch } from "@otter/ui/components/switch";
-import { toast } from "@otter/ui/components/toast";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
 import { ChevronRightIcon } from "lucide-react";
 
-import { useAvailableAppModules, useEnabledAppModules } from "../modules/registry";
+import { useExtensionState } from "../extensions/registry";
 import type { AppModule } from "../modules/types";
 import { moduleSearchAnchorId } from "./settings-catalog";
+import { COMPACT_MODULE_COUNT, filterModules, groupModules } from "../modules/directory";
 
-export function ModulesPane() {
-  const modules = useAvailableAppModules();
-  const enabledCount = useEnabledAppModules().length;
-  const coreModules = modules.filter((mod) => mod.manifest.defaultEnabled !== false);
-  const optionalModules = modules.filter((mod) => mod.manifest.defaultEnabled === false);
+export function ModulesPane({ target }: { target?: string }) {
+  const { availableModules, enabledModules, visibleModules } = useExtensionState();
+  const [search, setSearch] = useState({ query: "", target });
+  const setQuery = (query: string) => setSearch({ query, target });
+  const searchable = availableModules.length > COMPACT_MODULE_COUNT;
+  const { query } = search;
+  if (query && (search.target !== target || !searchable)) setQuery("");
+  const matches = filterModules(availableModules, query);
+  const { builtIn, installed } = groupModules(matches);
+  const standard = builtIn.filter((module) => module.manifest.defaultEnabled !== false);
+  const optional = builtIn.filter((module) => module.manifest.defaultEnabled === false);
+  const grouped = standard.length !== availableModules.length;
 
-  const handleToggle = (id: string, on: boolean) => {
-    if (!on && enabledCount <= 1) {
-      toast.info("Keep at least one module on");
-      return;
-    }
-    setModuleEnabled(id, on);
-  };
-
+  const row = (module: AppModule) => (
+    <ModuleRow
+      key={module.id}
+      module={module}
+      visible={visibleModules.includes(module)}
+      active={enabledModules.includes(module)}
+      last={visibleModules.length === 1 && visibleModules[0] === module}
+    />
+  );
   return (
     <SettingsPageContainer
       title="Modules"
-      description="Choose which modules show in the sidebar. Turning a module off hides it across your devices without deleting your data."
+      description="Choose which modules appear in the sidebar. Hiding a module keeps its connections, background work and tools active."
+      className={searchable ? "space-y-6" : undefined}
     >
-      {optionalModules.length > 0 ? (
-        <>
-          <SettingsSection title="Core modules">
-            {coreModules.map((mod) => (
-              <ModuleRow
-                key={mod.id}
-                module={mod}
-                enabledCount={enabledCount}
-                onToggle={handleToggle}
-              />
-            ))}
-          </SettingsSection>
-          <SettingsSection title="Optional modules">
-            {optionalModules.map((mod) => (
-              <ModuleRow
-                key={mod.id}
-                module={mod}
-                enabledCount={enabledCount}
-                onToggle={handleToggle}
-              />
-            ))}
-          </SettingsSection>
-        </>
-      ) : (
-        <SettingsGroup>
-          {modules.map((mod) => (
-            <ModuleRow
-              key={mod.id}
-              module={mod}
-              enabledCount={enabledCount}
-              onToggle={handleToggle}
-            />
-          ))}
-        </SettingsGroup>
-      )}
+      {searchable ? (
+        <DirectorySearch
+          label="Search modules"
+          placeholder="Search modules or extensions"
+          query={query}
+          onChange={setQuery}
+        />
+      ) : null}
+      {!matches.length ? (
+        <p role="status" className="text-center text-sm text-muted-foreground">
+          No matching modules
+        </p>
+      ) : null}
+      {standard.length ? (
+        grouped ? (
+          <SettingsSection title="Sidebar">{standard.map(row)}</SettingsSection>
+        ) : (
+          <SettingsGroup>{standard.map(row)}</SettingsGroup>
+        )
+      ) : null}
+      {optional.length ? (
+        <SettingsSection
+          title="Optional modules"
+          description="Turn on an optional module to add it to the sidebar and open its pages."
+        >
+          {optional.map(row)}
+        </SettingsSection>
+      ) : null}
+      {installed.length ? (
+        <SettingsSection title="From installed extensions">{installed.map(row)}</SettingsSection>
+      ) : null}
     </SettingsPageContainer>
   );
 }
 
 function ModuleRow({
-  module: { manifest, Icon, settingsPane },
-  enabledCount,
-  onToggle,
+  module: { manifest, owner, Icon, settingsPane },
+  visible,
+  active,
+  last,
 }: {
   module: AppModule;
-  enabledCount: number;
-  onToggle: (id: string, on: boolean) => void;
+  visible: boolean;
+  active: boolean;
+  last: boolean;
 }) {
   const navigate = useNavigate();
-  const enabled = useModuleEnabled(manifest);
-  const isLastEnabled = enabled && enabledCount <= 1;
-
+  const installed = !!owner.permissions;
+  const sourceId = installed ? `settings-module-source-${manifest.id}` : undefined;
+  const manage = installed ? `Manage ${owner.name}` : `${manifest.title} settings`;
+  const [off, on] = manifest.defaultEnabled === false ? ["Turn off", "Turn on"] : ["Hide", "Show"];
+  const label = `${visible ? off : on} ${manifest.title}` + (installed ? ` (${owner.id})` : "");
   return (
     <SettingsSearchTarget
       id={moduleSearchAnchorId(manifest.id)}
       data-slot="settings-row"
       className="flex items-center justify-between gap-4 px-4 py-3 outline-none"
     >
-      <div className={cn("flex min-w-0 flex-1 items-center gap-3", !enabled && "opacity-60")}>
+      <div className={cn("flex min-w-0 flex-1 items-center gap-3", !visible && "opacity-60")}>
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-foreground/[0.06] text-foreground">
           <Icon selected={false} className="size-[18px]" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <h3 className="text-sm font-normal text-foreground">{manifest.title}</h3>
+            <h3 className="text-sm font-normal text-foreground wrap-anywhere">{manifest.title}</h3>
             {manifest.defaultEnabled === false ? (
               <Badge variant="outline" size="sm">
                 Optional
               </Badge>
             ) : null}
           </div>
-          <p className="mt-0.5 text-body leading-[18px] text-muted-foreground">
-            {manifest.description}
+          <p
+            id={sourceId}
+            className="mt-0.5 text-body leading-[18px] text-muted-foreground wrap-anywhere"
+          >
+            {installed
+              ? manifest.title === owner.name
+                ? owner.id
+                : `${owner.name} · ${owner.id}`
+              : manifest.description}
           </p>
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-2">
-        {enabled && settingsPane ? (
-          <HintTooltip label={`${manifest.title} settings`}>
+        {active && (settingsPane || installed) ? (
+          <HintTooltip label={manage}>
             <IconButton
-              label={`${manifest.title} settings`}
+              label={manage}
+              aria-describedby={sourceId}
               onClick={() =>
-                void navigate({ to: "/settings/$pane", params: { pane: settingsPane } })
+                void (settingsPane
+                  ? navigate({ to: "/settings/$pane", params: { pane: settingsPane } })
+                  : navigate({
+                      to: "/settings/$pane/$item",
+                      params: { pane: "extensions", item: owner.id },
+                    }))
               }
             >
               <ChevronRightIcon className="size-4" />
             </IconButton>
           </HintTooltip>
         ) : null}
-        <HintTooltip
-          label={
-            isLastEnabled
-              ? "Keep at least one module on"
-              : enabled
-                ? `Turn off ${manifest.title}`
-                : `Turn on ${manifest.title}`
-          }
-        >
+        <HintTooltip label={last ? "Keep at least one module visible" : label}>
           <span className="flex">
             <Switch
-              checked={enabled}
-              disabled={isLastEnabled || manifest.toggleable === false}
-              onCheckedChange={(on) => onToggle(manifest.id, on)}
-              aria-label={`${enabled ? "Turn off" : "Turn on"} ${manifest.title}`}
+              checked={visible}
+              disabled={last || manifest.toggleable === false}
+              onCheckedChange={(on) => setModuleVisible(manifest.id, on)}
+              aria-label={label}
             />
           </span>
         </HintTooltip>

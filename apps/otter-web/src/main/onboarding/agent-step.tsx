@@ -5,9 +5,9 @@ import {
   isProviderUsable,
   useAgentProviders,
   useSetProvidersState,
-} from "@otter/client/agents/agent-providers";
-import type { ProvidersState } from "@otter/client/agents/api";
-import { useChats } from "@otter/client/agents/chat-store";
+} from "@otter/extension-agents/client/agent-providers";
+import type { ProvidersState } from "@otter/extension-agents/client/api";
+import { useChats } from "@otter/extension-agents/client/chat-store";
 import { useHandlers } from "@otter/client/use-latest";
 import { Button } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
@@ -17,7 +17,7 @@ import {
   AgentFace,
   ProviderIcon,
   providerSummary,
-} from "../agent/agent-providers";
+} from "@otter/extension-agents/ui/agent-providers";
 import { agentContribution } from "../extensions/registry";
 import { showSignIn, SignInControl, useOtterSignIn } from "../settings/otter-sign-in";
 import { agentChoices, type AgentChoice } from "./agent-choice";

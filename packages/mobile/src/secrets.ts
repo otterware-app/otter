@@ -1,4 +1,4 @@
-import type { Platform } from "@otter/core";
+import type { Platform } from "@otter/runtime/platform";
 
 import { native } from "./native.ts";
 import { imapSecret } from "./imap-secret.ts";

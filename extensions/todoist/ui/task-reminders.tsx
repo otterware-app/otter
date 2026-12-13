@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button, IconButton } from "@otter/ui/components/button";
 import { Input } from "@otter/ui/components/input";
-import { todoistApi } from "./api";
+import { useTodoistApi } from "./session";
 import type { useTaskActions } from "./task-actions";
 
 export function TaskReminders({
@@ -14,8 +14,9 @@ export function TaskReminders({
   taskId: string;
   actions: ReturnType<typeof useTaskActions>;
 }) {
+  const todoistApi = useTodoistApi();
   const reminders = useQuery({
-    queryKey: ["todoist", "reminders", taskId],
+    queryKey: ["todoist", "reminders", taskId, todoistApi.owner],
     queryFn: () => todoistApi.todoistReminders(taskId),
     retry: false,
   });

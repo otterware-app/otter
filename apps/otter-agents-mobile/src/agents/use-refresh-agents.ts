@@ -1,4 +1,4 @@
-import { agentApi } from "@otter/client/agents/api";
+import { agentApi } from "@otter/extension-agents/client/api";
 import { host } from "@otter/client/host";
 import { useRef, useState } from "react";
 

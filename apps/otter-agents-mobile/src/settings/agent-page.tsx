@@ -1,6 +1,13 @@
-import { providerVersionLabel, useAgentProviders } from "@otter/client/agents/agent-providers";
-import { agentStatus, useRemoveAgent, useUpdateAgents } from "@otter/client/agents/agent-settings";
-import { agentApi, type ProviderSnapshot } from "@otter/client/agents/api";
+import {
+  providerVersionLabel,
+  useAgentProviders,
+} from "@otter/extension-agents/client/agent-providers";
+import {
+  agentStatus,
+  useRemoveAgent,
+  useUpdateAgents,
+} from "@otter/extension-agents/client/agent-settings";
+import { agentApi, type ProviderSnapshot } from "@otter/extension-agents/client/api";
 import { MAILBOX_PICTURE_MAX_LENGTH } from "@otter/contracts/relay";
 import type { AgentSettingsControls } from "@otter/mobile/extension-kit";
 import { native } from "@otter/mobile/native";

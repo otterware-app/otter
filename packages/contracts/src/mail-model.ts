@@ -142,3 +142,12 @@ export interface CombinedRule {
   noneOf: string[];
   alias?: string;
 }
+
+export type QuoteContext = {
+  text: string;
+  account: string;
+  accountId: string;
+  threadId: string;
+  subject: string;
+  messageId: string;
+};

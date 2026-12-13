@@ -53,7 +53,7 @@ export default defineConfig({
       entry: ["src/main.ts"],
       clean: true,
       copy: {
-        from: "../../packages/browser/node_modules/electron-chrome-web-store/dist/chrome-web-store.preload.js",
+        from: "../../extensions/browser/node_modules/electron-chrome-web-store/dist/chrome-web-store.preload.js",
       },
     },
     {
@@ -70,7 +70,7 @@ export default defineConfig({
     },
     {
       ...shared,
-      entry: { "extensions-preload": "../../packages/browser/src/preload/extensions.ts" },
+      entry: { "extensions-preload": "@otter/extension-browser/preload/extensions" },
       clean: false,
       outputOptions: { codeSplitting: false },
     },

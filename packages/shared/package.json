@@ -23,7 +23,8 @@
     "./verification-code": "./src/verification-code.ts",
     "./error-reports": "./src/error-reports.ts",
     "./third-party-licenses": "./src/third-party-licenses.ts",
-    "./google-jwt": "./src/google-jwt.ts"
+    "./google-jwt": "./src/google-jwt.ts",
+    "./bytes": "./src/bytes.ts"
   },
   "scripts": {
     "test": "vp test run",

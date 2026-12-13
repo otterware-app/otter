@@ -1,3 +1,4 @@
+import type { OtterAccountState } from "@otter/contracts";
 import type { PageEffect, PageRequests } from "./protocol";
 import {
   ALL_TABS,
@@ -21,7 +22,12 @@ export type PageHandlers = {
 
 /** The browser must start these actions while the click still counts as a user gesture. */
 export type StartedAction = {
-  [K in keyof PageRequests]: { kind: K; result: Promise<PageRequests[K]["result"]> };
+  [K in keyof PageRequests]: {
+    kind: K;
+    result:
+      | Promise<PageRequests[K]["result"]>
+      | ((params: PageRequests[K]["params"]) => Promise<PageRequests[K]["result"]>);
+  };
 }[keyof PageRequests];
 
 type Pending = {
@@ -51,9 +57,13 @@ export function connectBackend(page: PageHandlers) {
     connection = restored;
     restored.resume();
     // A sign-out while this page was frozen stops the account's resume listener.
-    void restored.invoke("otter:getState").then(
+    void restored.invoke<OtterAccountState>("otter:getState").then(
       (state) => {
-        if (!signal.aborted && connection === restored) page.onEvent("otter:state", state);
+        if (signal.aborted || connection !== restored) return;
+        page.onEvent("otter:state", state);
+        // A frozen tab misses installation changes even when the owner stays signed in.
+        if (state.user && state.accountDataId)
+          page.onEvent("catalog:changed", { owner: state.accountDataId });
       },
       () => {},
     );
@@ -110,10 +120,7 @@ function connectTab(page: PageHandlers) {
   function dispatch(id: number, call: Pending) {
     if (host === null) return;
     // Older hosts cannot bind a popup or file selection to a specific invocation.
-    if (
-      !routed &&
-      (call.started || call.channel === "todoist:signIn" || needsCurrentPeer(call.channel))
-    ) {
+    if (!routed && (call.started || needsCurrentPeer(call.channel))) {
       pending.delete(id);
       call.reject(new Error(reload));
       return;
@@ -143,7 +150,9 @@ function connectTab(page: PageHandlers) {
       if (call?.started?.kind === kind) {
         const { result } = call.started;
         call.started = undefined;
-        reply({ result: await result });
+        reply({
+          result: await (typeof result === "function" ? result(message.params as never) : result),
+        });
       } else {
         reply({ result: await page.onRequest(kind, message.params as never) });
       }
@@ -280,8 +289,8 @@ function connectTab(page: PageHandlers) {
 
   return {
     invoke<T>(channelName: string, params?: unknown, started?: StartedAction): Promise<T> {
-      // A popup can finish before the worker requests its result.
-      void started?.result.catch(() => {});
+      // A user action can finish before the worker requests its result.
+      if (started && typeof started.result !== "function") void started.result.catch(() => {});
       if (failure) return Promise.reject(failure);
       const id = nextId++;
       return new Promise<T>((resolve, reject) => {

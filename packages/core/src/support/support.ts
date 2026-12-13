@@ -1,12 +1,12 @@
 import { supportError, type SupportDiagnostics } from "@otter/shared/support";
-import { platform } from "../runtime/platform.ts";
-import { isSignedIn } from "../mail/providers/index.ts";
-import { listAccounts } from "../mail/accounts/account-store.ts";
-import { turnedOffMailboxes } from "../mail/visibility.ts";
-import { getSyncStatus } from "../mail/sync/mail-sync.ts";
-import { errorReportsConfig } from "./error-reports.ts";
-import { getSettings } from "../preferences/settings-store.ts";
-import { recentSupportErrors } from "./support-errors.ts";
+import { platform } from "@otter/runtime/platform";
+import { isSignedIn } from "@otter/extension-mail/core/providers/index";
+import { listAccounts } from "@otter/runtime/connections/account-store";
+import { turnedOffMailboxes } from "@otter/extension-mail/core/visibility";
+import { getSyncStatus } from "@otter/extension-mail/core/sync/mail-sync";
+import { errorReportsConfig } from "@otter/runtime/support/error-reports";
+import { getSettings } from "@otter/runtime/preferences/settings-store";
+import { recentSupportErrors } from "@otter/runtime/support/support-errors";
 
 export async function collectSupportDiagnostics(): Promise<SupportDiagnostics> {
   const unavailable: string[] = [];

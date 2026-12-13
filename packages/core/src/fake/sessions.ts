@@ -2,7 +2,7 @@
  * Sessions on the made-up agents that aren't Otter chats yet ("On your agents"): opening one reads
  * it and makes it a chat. brokk, as Hermes does, lists only Otter's own unless asked for every one.
  */
-import type { ChatSession, ChatSessionMessage } from "../agents/types.ts";
+import type { ChatSession, ChatSessionMessage } from "@otter/contracts/agent-provider";
 import { DEMO_AGENTS, STUDIO_SESSIONS, gatewaySession } from "./chats.ts";
 
 const HOUR = 3_600_000;

@@ -6,10 +6,5 @@
   "compilerOptions": {
     "lib": ["ES2023", "WebWorker", "WebWorker.Iterable"]
   },
-  "exclude": [
-    "src/mail/protocols/test",
-    "src/mail/providers/imap/test",
-    "src/test",
-    "src/**/*.test.ts"
-  ]
+  "exclude": ["src/test", "src/**/*.test.ts"]
 }

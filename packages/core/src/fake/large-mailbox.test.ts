@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { DEMO_ACCOUNTS } from "@otter/shared/demo-mailboxes";
-import type { Platform } from "../runtime/platform.ts";
+import type { Platform } from "@otter/runtime/platform";
 import { installFakeGmail } from "./gmail.ts";
 import { generatedBody, generatedOpening, largeMailbox } from "./large-mailbox.ts";
 

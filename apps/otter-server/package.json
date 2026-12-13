@@ -17,7 +17,7 @@
     "@better-auth/oauth-provider": "1.7.6",
     "@hono/zod-validator": "^0.9.1",
     "@otter/contracts": "workspace:*",
-    "@otter/core": "workspace:*",
+    "@otter/extension-mail": "workspace:*",
     "@otter/shared": "workspace:*",
     "@sentry/cloudflare": "11.8.0",
     "better-auth": "^1.7.6",

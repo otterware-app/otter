@@ -5,23 +5,26 @@ import { DEMO_OUTLOOK_ACCOUNT } from "@otter/shared/demo-mailboxes";
 import type { SendMessageParams } from "@otter/contracts/mail-operations";
 
 import { demoMicrosoftAuth, installFakeOutlook } from "../fake/outlook.ts";
-import { listAccounts } from "../mail/accounts/account-store.ts";
-import { drafts } from "../mail/operations/drafts.ts";
-import { delivery } from "../mail/operations/send.ts";
-import { graph } from "../mail/providers/outlook/graph.ts";
-import { messagePath, type ApiMessage } from "../mail/providers/outlook/messages.ts";
-import { outlookProvider } from "../mail/providers/outlook/index.ts";
-import { gmailProvider } from "../mail/providers/gmail/index.ts";
-import { imapProvider } from "../mail/providers/imap/index.ts";
-import { SendUncertain } from "../mail/providers/provider.ts";
-import { toBase64 } from "../runtime/bytes.ts";
-import { closeMailboxes } from "../mail/session.ts";
-import { listSchedules } from "../mail/sync/mail-schedule.ts";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import { drainWrites } from "../runtime/writes.ts";
-import { gate } from "./gate.ts";
+import { listAccounts } from "@otter/runtime/connections/account-store";
+import { drafts } from "@otter/extension-mail/core/operations/drafts";
+import { delivery } from "@otter/extension-mail/core/operations/send";
+import { graph } from "@otter/runtime/connections/graph";
+import {
+  messagePath,
+  type ApiMessage,
+} from "@otter/extension-mail/core/providers/outlook/messages";
+import { outlookProvider } from "@otter/extension-mail/core/providers/outlook/index";
+import { gmailProvider } from "@otter/extension-mail/core/providers/gmail/index";
+import { imapProvider } from "@otter/extension-mail/core/providers/imap/index";
+import { SendUncertain } from "@otter/extension-mail/core/providers/provider";
+import { toBase64 } from "@otter/shared/bytes";
+import { closeMailboxes } from "@otter/runtime/connections/session";
+import { listSchedules } from "@otter/extension-mail/core/sync/mail-schedule";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { drainWrites } from "@otter/runtime/writes";
+import { gate } from "@otter/runtime/testing";
 
-vi.mock("../mail/sync/notifier.ts", () => ({ updateDockBadge: () => {} }));
+vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: () => {} }));
 
 const accountId = DEMO_OUTLOOK_ACCOUNT.email;
 const account = { id: accountId, email: accountId, name: "Me", provider: "outlook" };

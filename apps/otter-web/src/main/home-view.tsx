@@ -1,20 +1,20 @@
 import { Suspense, lazy, type CSSProperties } from "react";
-import { PageHost } from "@otter/browser/ui/page-host";
-import { closePageRef } from "@otter/browser/ui/store";
-import { useAccounts } from "@otter/client/mail/hooks";
-import type { MailAccount } from "@otter/client/mail/types";
+import { PageHost } from "@otter/extension-browser/ui/page-host";
+import { closePageRef } from "@otter/extension-browser/ui/store";
+import { useAccounts } from "@otter/extension-mail/client/hooks";
+import type { MailAccount } from "@otter/extension-mail/client/types";
 import { cn } from "@otter/ui/lib/utils";
-import { BrowserTabStrip } from "./browser/browser-tab-strip";
-import { useCalendarChanges } from "./calendar/api";
-import { calendarAccounts } from "./calendar/calendars";
-import { useCalendarPreferences } from "./calendar/preferences";
+import { BrowserTabStrip } from "@otter/extension-browser/ui/browser-tab-strip";
+import { useCalendarChanges } from "@otter/extension-calendar/ui/api";
+import { calendarAccounts } from "@otter/extension-calendar/ui/calendars";
+import { useCalendarPreferences } from "@otter/extension-calendar/ui/preferences";
 import { ExtensionDialogs } from "./extensions/slots";
 import { features } from "./features";
 import { HistorySwipeNavigation } from "./history-swipe";
-import { ModuleRail } from "./mail/app-sidebar";
-import { CommandPalette } from "./mail/command-palette";
-import { PanelControls, SidebarControl } from "./mail/top-bar";
-import { UndoCommands } from "./mail/undo-commands";
+import { ModuleRail } from "./shell/app-sidebar";
+import { CommandPalette } from "./shell/command-palette";
+import { PanelControls, SidebarControl } from "./shell/top-bar";
+import { UndoCommands } from "@otter/extension-mail/ui/undo-commands";
 import { useMailboxes } from "./mailboxes";
 import { useSetupStage } from "./onboarding/onboarding";
 import { PlaceMenu } from "./place-menu";
@@ -125,7 +125,7 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
                 if (browser.browserFull) browser.showHome();
                 modules.switchMode(next);
               }}
-              onOpenSettings={() => openSettings()}
+              onOpenSettings={(pane) => openSettings({ pane })}
             />
           </div>
           <div className="relative isolate flex min-w-0 flex-1 pb-(--workspace-frame-inset) pl-1">

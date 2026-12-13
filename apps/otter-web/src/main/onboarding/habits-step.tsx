@@ -14,8 +14,8 @@ import {
   getAdvanceDirection,
   setAdvanceDirection,
   type AdvanceDirection,
-} from "@otter/client/mail/advance-direction";
-import type { NotificationsMode } from "@otter/client/mail/api";
+} from "@otter/extension-mail/client/advance-direction";
+import type { NotificationsMode } from "@otter/extension-mail/client/api";
 import { Button } from "@otter/ui/components/button";
 import { SettingsGroup, SettingsRow } from "@otter/ui/components/settings";
 import { Switch } from "@otter/ui/components/switch";

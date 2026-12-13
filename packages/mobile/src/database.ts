@@ -1,4 +1,4 @@
-import type { SqlDatabase, SqlValue } from "@otter/core";
+import type { SqlDatabase, SqlValue } from "@otter/runtime/platform";
 import {
   openDatabaseAsync,
   openDatabaseSync,

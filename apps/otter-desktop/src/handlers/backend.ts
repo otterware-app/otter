@@ -1,6 +1,6 @@
 import type { AgentAccess } from "@otter/contracts/agent-tokens";
 import type { DesktopBackendCalls } from "@otter/contracts/operations";
-import { getAttachmentBytes, type Operations, syncAllAccounts } from "@otter/core";
+import { type Operations, selectedAttachmentBytes, syncAllAccounts } from "@otter/core";
 import { attempt } from "@otter/shared/effects";
 
 import {
@@ -27,7 +27,7 @@ export const backendOperations = {
         typeof attachmentId !== "string"
       )
         throw new Error("Missing attachment details.");
-      return getAttachmentBytes(accountId, messageId, attachmentId);
+      return selectedAttachmentBytes({ accountId, messageId, attachmentId });
     }),
 
   "mcp:listAgents": () =>

@@ -1,4 +1,4 @@
-import { useChats } from "@otter/client/agents/chat-store";
+import { useChats } from "@otter/extension-agents/client/chat-store";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useRef } from "react";
 

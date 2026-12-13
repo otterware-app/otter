@@ -2,8 +2,9 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { AgentSyncRequest } from "@otter/contracts/agent-sync";
 
-import type { AgentContext, ChatProvider } from "../agents/types.ts";
-import { importLocalAgentData } from "../agents/local-import.ts";
+import { gatewayConnectionProvider } from "@otter/extension-agents/core/connections";
+import type { AgentContext, ChatProvider } from "@otter/contracts/agent-provider";
+import { importLocalAgentData } from "@otter/extension-agents/core/local-import";
 import { scriptedAgent } from "../fake/agent.ts";
 import {
   accountDataId,
@@ -12,7 +13,7 @@ import {
   syncAccountData,
   readAgentSecret,
   writeDeviceSecret,
-} from "../identity/account-sync.ts";
+} from "@otter/runtime/identity/account-sync";
 import {
   cancelSignIn,
   getOtterUser,
@@ -20,12 +21,13 @@ import {
   relayRequest,
   SESSION_SECRET,
   signInWithSession,
-} from "../identity/otter-account.ts";
-import { startCore, type Core } from "../runtime/core.ts";
-import type { CoreExtension } from "../runtime/extensions.ts";
-import type { Platform } from "../runtime/platform.ts";
-import { gate } from "./gate.ts";
-import { makeAgentChannel } from "../agents/channels.ts";
+} from "@otter/runtime/identity/otter-account";
+import { startCore, type Core } from "../core.ts";
+import type { CoreExtension } from "@otter/runtime/extensions";
+import type { Platform } from "@otter/runtime/platform";
+import { followUiPreferences } from "@otter/runtime/modules";
+import { gate } from "@otter/runtime/testing";
+import { makeAgentChannel } from "@otter/extension-agents/core/channels";
 
 const user = (id: string) => ({ id, email: `${id}@example.test`, name: null, picture: null });
 const session = (id: string) => JSON.stringify({ token: id, user: user(id) });
@@ -101,8 +103,21 @@ async function fixture(beforeSignOut?: () => Promise<void>) {
     shutdown: vi.fn(),
   }));
   const extension: CoreExtension = {
-    manifest: { id: "fixture", name: "Fixture", category: "agent", description: "", dataUse: "" },
-    activate: ({ registerAgent }) =>
+    manifest: {
+      id: "fixture",
+      name: "Fixture",
+      apiVersion: 1,
+      contributes: {
+        agentTypes: [{ id: "fixture", title: "Fixture" }],
+        connectionProviders: [{ id: "fixture", title: "Fixture" }],
+      },
+      description: "",
+      dataUse: "",
+    },
+    activate: ({ registerAgent, registerConnectionProvider }) => {
+      registerConnectionProvider(
+        gatewayConnectionProvider({ kind: "fixture", displayName: "Fixture" }),
+      );
       registerAgent({
         kind: "fixture",
         displayName: "Fixture",
@@ -111,7 +126,8 @@ async function fixture(beforeSignOut?: () => Promise<void>) {
         secrets: ["key", "pairing"],
         deviceSecrets: ["pairing"],
         create,
-      }),
+      });
+    },
   };
   const open = async () => {
     const core = await startCore(host, [extension], { modules: [] });
@@ -142,6 +158,37 @@ async function expectEmpty(core: Core) {
     others: [],
   });
 }
+
+it("lists each configured gateway without opening a new provider or reading its secret", async () => {
+  const { core, host, create } = await fixture();
+  await mutate([{ op: "agent.set", id: "second", name: "Second", kind: "fixture", addedAt: 2 }]);
+  const owner = accountDataId();
+  const started = create.mock.calls.length;
+  const getSecret = vi.spyOn(host.secrets, "get");
+  const rows = await core.invoke("connections:list", { owner });
+  expect(rows).toMatchObject([
+    {
+      id: "fixture:first",
+      source: "agent",
+      provider: "fixture",
+      label: "Private agent",
+      resources: [{ kind: "agent", enabled: true }],
+    },
+    {
+      id: "fixture:second",
+      source: "agent",
+      provider: "fixture",
+      label: "Second",
+      resources: [{ kind: "agent", enabled: true }],
+    },
+  ]);
+  expect(JSON.stringify(rows)).not.toContain("private");
+  expect(getSecret).not.toHaveBeenCalled();
+  expect(create).toHaveBeenCalledTimes(started);
+  await core.invoke("otter:signOut");
+  await expect(core.invoke("connections:list", { owner })).rejects.toThrow("Otter account changed");
+  expect(await core.invoke("connections:list")).toEqual([]);
+});
 
 it("isolates an expired account before the next account's realtime connection opens", async () => {
   const { core, create, broadcast, secrets, exchanges, queued } = await fixture();
@@ -677,4 +724,26 @@ it("a late keychain read cannot return the key from before a credential rotation
   finish.resolve();
   expect(await old).toBe("");
   expect(await readAgentSecret(key, () => true)).toBe("new");
+});
+
+it("stops a disabled provider immediately and keeps its settings for a fresh activation", async () => {
+  const { core, create } = await fixture();
+  const first = create.mock.results[0]!.value;
+  followUiPreferences({ "otter:modules": JSON.stringify({ agents: false }) });
+  expect(first.shutdown).not.toHaveBeenCalled();
+  followUiPreferences({ "otter:modules": JSON.stringify({ "extension:fixture": false }) });
+  expect(first.shutdown).toHaveBeenCalledOnce();
+  expect(await core.invoke("agent:providers")).toMatchObject({
+    providers: [],
+    selected: null,
+    others: [{ id: "first" }],
+  });
+  const calls = create.mock.calls.length;
+  expect(await core.invoke("connections:list")).toEqual([]);
+  expect(create).toHaveBeenCalledTimes(calls);
+  followUiPreferences({});
+  expect(await core.invoke("agent:providers")).toMatchObject({ selected: "first" });
+  expect(create).toHaveBeenCalledTimes(calls + 1);
+  expect(create.mock.results.at(-1)?.value).not.toBe(first);
+  expect(await core.invoke("chats:get", { id: "old" })).toMatchObject({ title: "Private" });
 });

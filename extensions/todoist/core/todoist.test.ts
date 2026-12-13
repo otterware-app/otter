@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import { setPlatform } from "@otter/core/testing";
-import { listAccounts, type Platform } from "@otter/core/extension-kit";
+import { selectedMessageLink, type Platform } from "@otter/core/extension-kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { operations } from "./operations.ts";
 import {
@@ -20,8 +20,11 @@ import {
 
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
-  listAccounts: vi.fn(async () => [{ id: "me@example.com", email: "me@example.com" }]),
-  getMessageLabelIds: (_account: string, id: string) => (id === "message-1" ? ["INBOX"] : null),
+  canImportLocalPreferences: () => true,
+  selectedMessageLink: vi.fn(async ({ messageId }: { messageId: string }) => {
+    if (messageId !== "message-1") throw new Error("This email is no longer available.");
+    return "https://mail.otterware.app/me%40example.com/INBOX/message-1";
+  }),
 }));
 
 const secrets = new Map<string, string>();
@@ -348,17 +351,19 @@ describe("Todoist connection changes", () => {
       }),
     ).rejects.toThrow("connection changed");
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(broadcast).toHaveBeenCalledExactlyOnceWith("todoist:changed", undefined);
+    expect(broadcast.mock.calls.map(([channel]) => channel)).toEqual([
+      "todoist:changed",
+      "connections:changed",
+    ]);
     expect(secrets.get("todoist-token")).toBe("replacement");
   });
 
   it("never sends an email link to a connection made during the mailbox lookup", async () => {
     await connect();
     fetchMock.mockResolvedValueOnce(Response.json({ results: [] }));
-    const original = await listAccounts();
-    vi.mocked(listAccounts).mockImplementationOnce(async () => {
+    vi.mocked(selectedMessageLink).mockImplementationOnce(async () => {
       await connectTodoist("replacement");
-      return original;
+      return "https://mail.otterware.app/me%40example.com/INBOX/message-1";
     });
     await expect(
       createTodoistTask({

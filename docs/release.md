@@ -30,16 +30,12 @@ writes its choice to the run's summary; the other apps' jobs are skipped.
 - **Scheduled (every 6 hours) and manual runs** (Actions → Release → Run workflow, or
   `gh workflow run release.yml`) ship each app that `main` has changed since that app's last
   release or OTA update (its newest release or `ios-update-*` / `ios-agents-update-*` tag; the releases' own
-  version-bump commits don't count). When nothing changed, the run is a ~10s no-op. The Mac,
-  Linux and web app is built from the whole repository, less what only another part ships:
-  `apps/otter-mail-mobile`, `apps/otter-agents-mobile`, `apps/otter-drive-server`, `apps/otter-drive-cli`, `apps/website`,
-  `packages/mobile`, `packages/ui-native`, `apps/otter-server`, `apps/otter-accounts-server`,
-  `apps/otter-accounting-server`, `skills`, `docs`, `changelog`, `.github`, `.agents` and each
-  extension's `mobile/` folder. Each iPhone app ships on changes to its own directory, the
-  shared packages it bundles, patches, workspace dependencies or iOS release scripts.
-  [The planner](../scripts/release-plan.ts) reads the extension dependencies in each app's
-  `package.json` and tracks their manifests, package files and `core/`, `mobile/` and `shared/`
-  code. That includes Translation for Otter Mail and Drive and the agent extensions for Otter Agents.
+  version-bump commits don't count). When nothing changed, the run is a ~10s no-op. [The planner](../scripts/release-plan.ts)
+  follows workspace dependencies from the desktop, web and phone entry points. The desktop
+  and web build skips phone-only views. Each iPhone app tracks its own screens, the client,
+  backend and shared sources it bundles, and common build inputs. An extension's `gateway/`
+  tree has [separate compatibility checks and releases](gateway-companions.md). A change
+  confined to that tree schedules no Otter app release.
   A `README.md` counts for no app.
 - Merging to `main` no longer triggers a release per merge, so merging several branches in a row
   batches cleanly into the next scheduled release or a single manual run.

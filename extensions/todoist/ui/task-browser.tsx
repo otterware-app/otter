@@ -6,7 +6,7 @@ import { CheckIcon, ExternalLinkIcon, RefreshCwIcon, PencilIcon } from "lucide-r
 import { Button, IconButton } from "@otter/ui/components/button";
 import { Dialog } from "@otter/ui/components/dialog";
 import { Input } from "@otter/ui/components/input";
-import { todoistApi } from "./api";
+import { useTodoistApi } from "./session";
 import { useTodoistStatus, useTodoistProjects, useTasks } from "./queries";
 import { useTaskActions } from "./task-actions";
 import { Choice, ConnectTodoist } from "./task-fields";
@@ -25,6 +25,7 @@ export function TaskBrowser({
   onCreate: () => void;
   onEdit: (task: TodoistTask) => void;
 }) {
+  const todoistApi = useTodoistApi();
   const status = useTodoistStatus();
   const connected = status.data?.connected === true;
   const projects = useTodoistProjects(connected);

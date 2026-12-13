@@ -12,8 +12,8 @@ const mocks = vi.hoisted(() => ({
   error: vi.fn(),
 }));
 vi.mock("@otter/client/otter-account", () => ({ otterApi: mocks }));
-vi.mock("@otter/client/mail/api", () => ({ mailApi: mocks }));
-vi.mock("@otter/client/mail/hooks", () => ({ useAddAccount: vi.fn() }));
+vi.mock("@otter/extension-mail/client/api", () => ({ mailApi: mocks }));
+vi.mock("@otter/extension-mail/client/hooks", () => ({ useAddAccount: vi.fn() }));
 vi.mock("@otter/ui/components/button", () => ({ Button: vi.fn() }));
 vi.mock("@otter/ui/components/toast", () => ({ toast: { error: mocks.error } }));
 

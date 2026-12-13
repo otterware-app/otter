@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "WebWorker", "WebWorker.Iterable"]
+  },
+  "exclude": ["core/protocols/test", "core/providers/imap/test", "**/*.test.ts"]
+}

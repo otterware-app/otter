@@ -1,7 +1,7 @@
 import { useHandlers } from "@otter/client/use-latest";
 import { countSpace, track } from "@otter/client/usage";
 import { useEffect, useRef, useState } from "react";
-import { type ChatPanelControl } from "../agent/chat-workspace";
+import { type ChatPanelControl } from "@otter/extension-agents/ui/chat-workspace";
 import { useCommandHandlers } from "../keybindings/dispatch";
 import { features } from "../features";
 import {
@@ -10,7 +10,7 @@ import {
   selectTab,
   useBrowser,
   useBrowserEvents,
-} from "@otter/browser/ui/store";
+} from "@otter/extension-browser/ui/store";
 import { useShallow } from "zustand/react/shallow";
 import type { HomeRoutes } from "./use-routes";
 import type { HomeModules } from "./use-modules";

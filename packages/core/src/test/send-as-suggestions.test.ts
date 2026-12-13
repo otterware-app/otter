@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { suggestSendAs } from "../mail/accounts/send-as-suggestions.ts";
+import { suggestSendAs } from "@otter/extension-mail/core/accounts/send-as-suggestions";
 
 const counts = (entries: Record<string, number>) => new Map(Object.entries(entries));
 

@@ -1,8 +1,6 @@
-import { mailApi } from "@otter/client/mail/api";
-import { signInName, signInProvider } from "@otter/client/mail/capabilities";
-import { useAddAccount } from "@otter/client/mail/hooks";
-import type { MailAccount } from "@otter/client/mail/types";
-import { ACCOUNT_SERVICES, type ResourceKind } from "@otter/contracts";
+import { signInName } from "@otter/extension-mail/client/capabilities";
+import type { MailAccount } from "@otter/contracts/mail-model";
+import { isAccountConnection, type ResourceKind } from "@otter/contracts";
 import { Button } from "@otter/ui/components/button";
 import { Dialog } from "@otter/ui/components/dialog";
 import { SettingsGroup, SettingsRow, SettingsSection } from "@otter/ui/components/settings";
@@ -10,13 +8,15 @@ import { Switch } from "@otter/ui/components/switch";
 import { toast } from "@otter/ui/components/toast";
 import { PlusIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { AddMailboxMenu } from "../mail/add-mailbox";
-import { AllowAccessButton, useConnections } from "../mail/allow-access";
-import { CalendarOutlineIcon, MailOutlineIcon } from "../mail/app-icons";
+import { AddMailboxMenu } from "@otter/extension-mail/ui/add-mailbox";
+import { useConnections, useConnectionSignIn } from "@otter/client/connections";
+import { AllowAccessButton } from "./allow-access";
+import { CalendarOutlineIcon, MailOutlineIcon } from "../shell/app-icons";
 import {
   applyChosenServices,
   requestAccountService,
   setAccountService,
+  useOfferedServices,
 } from "./account-service-access";
 import { searchableSetting } from "./settings-catalog";
 
@@ -33,9 +33,26 @@ export const SERVICE_DETAILS = {
   },
 };
 
-type SignInProvider = "gmail" | "outlook";
+type SignInProvider = "google" | "microsoft";
 
-const PROVIDER_NAMES: Record<SignInProvider, string> = { gmail: "Google", outlook: "Microsoft" };
+const PROVIDER_NAMES: Record<SignInProvider, string> = { google: "Google", microsoft: "Microsoft" };
+
+export function CancelSignIn({ cancel }: { cancel: () => Promise<void> }) {
+  return (
+    <Button
+      size="sm"
+      onClick={() =>
+        void cancel().catch((error: unknown) =>
+          toast.error("Couldn't cancel sign-in", {
+            description: error instanceof Error ? error.message : String(error),
+          }),
+        )
+      }
+    >
+      Cancel sign-in
+    </Button>
+  );
+}
 
 /**
  * Adds an account from a menu of kinds. Google and Microsoft first ask what it's for, as macOS's
@@ -46,26 +63,19 @@ export function AddAccountButton({
   onAdded,
 }: {
   services: ReactNode;
-  onAdded: (account: MailAccount) => void;
+  onAdded: (account: Pick<MailAccount, "id">) => void;
 }) {
-  const google = useAddAccount("gmail");
-  const microsoft = useAddAccount("outlook");
+  const mutation = useConnectionSignIn();
+  const offered = useOfferedServices();
   const [choosing, setChoosing] = useState<SignInProvider | null>(null);
-  if (google.isPending || microsoft.isPending) {
-    return (
-      <Button size="sm" onClick={() => void mailApi.cancelAddAccount()}>
-        Cancel sign-in
-      </Button>
-    );
-  }
+  if (mutation.isPending) return <CancelSignIn cancel={mutation.cancel} />;
   const signIn = (provider: SignInProvider, chosen: ResourceKind[]) => {
     setChoosing(null);
-    const mutation = provider === "outlook" ? microsoft : google;
-    void mutation.mutateAsync({ services: chosen }).then(
-      (account) => {
-        if (!account) return;
-        applyChosenServices(account, chosen);
-        onAdded(account);
+    void mutation.mutateAsync({ provider, services: chosen }).then(
+      (connection) => {
+        if (!connection) return;
+        applyChosenServices({ id: connection.id, email: connection.label }, chosen, offered);
+        onAdded(connection);
       },
       (err: unknown) =>
         toast.error("Couldn't add the account", {
@@ -76,8 +86,8 @@ export function AddAccountButton({
   return (
     <>
       <AddMailboxMenu
-        onGmail={() => setChoosing("gmail")}
-        onOutlook={() => setChoosing("outlook")}
+        onGmail={() => setChoosing("google")}
+        onOutlook={() => setChoosing("microsoft")}
         onAdded={onAdded}
         align="end"
         services={services}
@@ -89,6 +99,7 @@ export function AddAccountButton({
       </AddMailboxMenu>
       {choosing ? (
         <ChooseServices
+          offered={offered}
           provider={choosing}
           onCancel={() => setChoosing(null)}
           onContinue={(chosen) => signIn(choosing, chosen)}
@@ -100,10 +111,12 @@ export function AddAccountButton({
 
 /** Before signing in to Google or Microsoft: what the account is for. */
 function ChooseServices({
+  offered,
   provider,
   onCancel,
   onContinue,
 }: {
+  offered: ResourceKind[];
   provider: SignInProvider;
   onCancel: () => void;
   onContinue: (services: ResourceKind[]) => void;
@@ -112,7 +125,7 @@ function ChooseServices({
     mail: true,
     calendar: true,
   });
-  const services = ACCOUNT_SERVICES.filter((kind) => chosen[kind]);
+  const services = offered.filter((kind) => chosen[kind]);
   return (
     <Dialog
       open
@@ -126,7 +139,7 @@ function ChooseServices({
       onConfirm={() => onContinue(services)}
     >
       <SettingsGroup>
-        {ACCOUNT_SERVICES.map((kind) => {
+        {offered.map((kind) => {
           const { Icon, label, description } = SERVICE_DETAILS[kind];
           return (
             <label
@@ -161,9 +174,13 @@ export function AccountServices({
   account: MailAccount;
   enabled: Record<ResourceKind, boolean>;
 }) {
-  const connection = useConnections().data?.find((c) => c.id === account.id);
-  const signIn = useAddAccount(signInProvider(account));
-  if (!connection) return null;
+  const connection = useConnections()
+    .data?.filter(isAccountConnection)
+    .find((c) => c.id === account.id);
+  const offered = useOfferedServices();
+  const signIn = useConnectionSignIn();
+  const visible = connection?.resources.filter(({ kind }) => offered.includes(kind));
+  if (!connection || !visible?.length) return null;
   const allow = (kind: ResourceKind) => {
     void requestAccountService(account, kind, connection.resources, signIn.mutateAsync).catch(
       (err: unknown) =>
@@ -179,7 +196,7 @@ export function AccountServices({
       {...searchableSetting("account-services")}
       description={`What Otter uses from ${account.email}, on every device.`}
     >
-      {connection.resources.map((resource) => {
+      {visible.map((resource) => {
         const { label, description } = SERVICE_DETAILS[resource.kind];
         const on = enabled[resource.kind];
         const needs = asks && on ? resource.needs : [];

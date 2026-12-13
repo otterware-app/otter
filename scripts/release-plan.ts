@@ -16,68 +16,169 @@ const NAMES: Record<App, string> = {
   agents: "Otter Agents for iPhone",
 };
 
-const NOT_DESKTOP = [
-  "apps/otter-agents-mobile/",
-  "apps/otter-mail-mobile/",
-  "apps/otter-drive-server/",
-  "apps/otter-drive-cli/",
-  "apps/otter-accounts-server/",
-  "apps/otter-accounting-server/",
-  "apps/otter-server/",
-  "apps/website/",
-  "packages/mobile/",
-  "packages/ui-native/",
+// Both the release planner and CI run before installation. Read workspace links without
+// loading any extension code. A nested gateway package belongs to its own host.
+type Workspace = {
+  name: string;
+  root: string;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  exports?: Record<string, unknown>;
+};
+
+const packages = new Map<string, Workspace>();
+for (const file of NodeFS.globSync(
+  ["apps/*/package.json", "packages/*/package.json", "extensions/*/package.json"],
+  { cwd: repoRoot },
+)) {
+  const pkg: Workspace = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"));
+  packages.set(pkg.name, { ...pkg, root: NodePath.dirname(file) + "/" });
+}
+
+type Scope = "all" | "phone" | "relay";
+function inputs(roots: string[], scope: Scope = "all") {
+  const paths = new Set<string>();
+  const visited = new Set<string>();
+  function visit(name: string, part: "bundle" | "core" | "client" = "bundle") {
+    const pkg = packages.get(name);
+    if (!pkg) throw new Error("Missing workspace dependency " + name);
+    const key = name + ":" + part;
+    if (visited.has(key)) return;
+    visited.add(key);
+    const root = roots.includes(name);
+    const extension = pkg.root.startsWith("extensions/");
+    if (scope === "relay" && extension) return;
+    if (scope === "phone" && name === "@otter/ui") return;
+    if (scope === "phone" && extension) {
+      if (
+        part === "client" &&
+        !Object.keys(pkg.exports ?? {}).some(
+          (entry) => entry.startsWith("./client/") || entry === "./client",
+        )
+      )
+        return;
+      const parts = part === "bundle" ? ["core/", "client/", "mobile/"] : [part + "/"];
+      for (const path of [...parts, "shared/", "manifest.ts", "package.json"])
+        paths.add(pkg.root + path);
+    } else paths.add(pkg.root);
+    // A build root may bundle workspace devDependencies, e.g. the standalone Drive CLI.
+    const deps = { ...pkg.dependencies, ...(root ? pkg.devDependencies : {}) };
+    for (const [dep, version] of Object.entries(deps)) {
+      if (!version.startsWith("workspace:")) continue;
+      if (scope !== "phone" || root || !packages.get(dep)?.root.startsWith("extensions/")) {
+        visit(dep);
+        continue;
+      }
+      // The backend bundles domain services, even when a phone never opens their screens.
+      if (!extension) visit(dep, "core");
+      // A module may consume another extension's client without shipping its mobile screens.
+      else if (part !== "core") visit(dep, "client");
+    }
+  }
+  for (const name of roots) visit(name);
+  return [...paths];
+}
+
+const DESKTOP = inputs(["@otter/otter-desktop", "@otter/otter-web", "@otter/otter-web-server"]);
+const PHONES = {
+  iphone: inputs(["@otter/otter-mail-mobile"], "phone"),
+  agents: inputs(["@otter/otter-agents-mobile"], "phone"),
+};
+const PHONE_BUILD = [
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "patches/",
+  "scripts/ios-runtime.ts",
+  "scripts/release-ios.ts",
+];
+const RELEASE_EXCLUDES = [
   "skills/",
   "docs/",
+  "examples/",
   "changelog/",
   ".github/",
   ".agents/",
+  "scripts/gateway-companions.test.ts",
+  "scripts/agents-server.ts",
+  "scripts/agents-server/",
 ];
-// The release job runs before pnpm install. Read the same package dependencies
-// the registry generator uses, without loading the extensions or their SDKs.
-function mobileInputs(app: string) {
-  const directory = `apps/${app}/`;
-  const manifest = NodeFS.readFileSync(NodePath.join(repoRoot, directory, "package.json"), "utf8");
-  const dependencies = Object.keys(JSON.parse(manifest).dependencies);
-  const prefix = "@otter/extension-";
-  const extensions = dependencies.flatMap((name) => {
-    if (!name.startsWith(prefix)) return [];
-    const base = `extensions/${name.slice(prefix.length)}/`;
-    return ["core/", "mobile/", "shared/", "manifest.ts", "package.json"].map(
-      (part) => base + part,
-    );
-  });
-  return [
-    directory,
-    "packages/client/",
-    "packages/contracts/",
-    "packages/core/",
-    "packages/mobile/",
-    "packages/shared/",
-    "packages/ui-native/",
-    ...extensions,
-    "pnpm-lock.yaml",
-    "pnpm-workspace.yaml",
-    "patches/",
-    "scripts/ios-runtime.ts",
-    "scripts/release-ios.ts",
-  ];
-}
-const IPHONE = mobileInputs("otter-mail-mobile");
-const AGENTS = mobileInputs("otter-agents-mobile");
-
+const GATEWAY = /^extensions\/[^/]+\/gateway\//;
+const README = /(^|\/)README\.md$/;
 const within = (file: string, paths: readonly string[]) =>
   paths.some((path) => (path.endsWith("/") ? file.startsWith(path) : file === path));
 
-const MOBILE_HALF = /^extensions\/[^/]+\/mobile\//;
-
-const README = /(^|\/)README\.md$/;
-
 export function ships(app: App, files: readonly string[]): boolean {
-  const built = files.filter((file) => !README.test(file));
-  if (app === "desktop")
-    return built.some((file) => !within(file, NOT_DESKTOP) && !MOBILE_HALF.test(file));
-  return built.some((file) => within(file, app === "iphone" ? IPHONE : AGENTS));
+  return files.some((file) => {
+    if (README.test(file) || GATEWAY.test(file) || within(file, RELEASE_EXCLUDES)) return false;
+    if (app !== "desktop") return within(file, PHONES[app]) || within(file, PHONE_BUILD);
+    if (/^extensions\/[^/]+\/mobile\//.test(file)) return false;
+    return !/^(?:apps|packages|extensions)\//.test(file) || within(file, DESKTOP);
+  });
+}
+
+// The relay imports the Mail package's IMAP entry point and its shared protocol helpers.
+// The source-map workflow's path filters are checked against this set in release-plan.test.ts.
+export const RELAY_INPUTS = [
+  ...inputs(["@otter/otter-server", "@otter/runtime"], "relay"),
+  "extensions/mail/package.json",
+  "extensions/mail/core/protocols/",
+  "package.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "patches/",
+  "tsconfig.base.json",
+];
+
+export function ciPlan(files: readonly string[] | null) {
+  const match = (pattern: RegExp) => files === null || files.some((file) => pattern.test(file));
+  const rootConfig = match(
+    /^(?:package\.json$|pnpm-(lock|workspace)\.yaml$|patches\/|tsconfig.*\.json$|vite\.config\.|scripts\/release-plan\.ts$|\.github\/(?:actions\/setup\/|workflows\/(?:ci|checks)\.yml$))/,
+  );
+  const source = files?.filter((file) => !GATEWAY.test(file) && !README.test(file)) ?? [];
+  const changed = (paths: string[]) => rootConfig || source.some((file) => within(file, paths));
+  const accounts = "@otter/otter-accounts-server";
+  const builds: string[] = [];
+  const desktop = source.filter((file) => !file.startsWith("native/"));
+  if (rootConfig || ships("desktop", desktop))
+    builds.push("@otter/otter-desktop", "@otter/otter-web");
+  for (const name of [
+    "@otter/otter-drive-server",
+    "otterdrive",
+    accounts,
+    "@otter/otter-accounting-server",
+  ]) {
+    if (changed(inputs([name]))) builds.push(name);
+  }
+  // The changelog site reads the desktop version to decide which entries to show.
+  if (changed([...inputs(["@otter/website"]), "changelog/", "apps/otter-desktop/package.json"]))
+    builds.push("@otter/website");
+  return {
+    code:
+      files === null ||
+      files.some((f) => !README.test(f) && !/^(docs\/|changelog\/|\.agents\/)/.test(f)),
+    build_filters: builds.map((name) => "--filter " + name).join(" "),
+    core: changed(inputs(["@otter/core", "@otter/extension-mail"])),
+    relay: changed(RELAY_INPUTS),
+    accounts: changed(inputs([accounts])),
+    mobile_licenses:
+      rootConfig ||
+      ships("iphone", source) ||
+      ships("agents", source) ||
+      match(
+        /^(third-party-licenses|scripts\/(export-mobile-licenses|lib\/third-party-licenses)\.ts$)/,
+      ),
+    translator: match(
+      /^(native\/translator\/|\.github\/actions\/select-xcode\/|\.github\/workflows\/ci\.yml$)/,
+    ),
+    hermes:
+      rootConfig ||
+      match(
+        /^(extensions\/hermes\/|extensions\/agents\/(?:client|core|shared)\/|packages\/contracts\/|scripts\/gateway-companions\.test\.ts$)/,
+      ),
+    package: match(
+      /^(scripts\/(build-desktop-artifact|build-translator|build-addon|notarize-mac|upload-sourcemaps)\.ts$|native\/|apps\/otter-desktop\/(package\.json$|resources\/)|\.github\/actions\/(select-xcode|setup)\/|\.github\/workflows\/ci\.yml$)/,
+    ),
+  };
 }
 
 export interface Request {
@@ -156,8 +257,19 @@ function main(): void {
       apps: { type: "string", default: "auto" },
       version: { type: "string", default: "" },
       "github-output": { type: "boolean", default: false },
+      "ci-files": { type: "string" },
     },
   });
+  if (values["ci-files"]) {
+    const files = JSON.parse(NodeFS.readFileSync(values["ci-files"], "utf8"));
+    const outputs = Object.entries(ciPlan(files))
+      .map(([key, value]) => key + "=" + value)
+      .join("\n");
+    console.log(outputs);
+    if (values["github-output"] && process.env.GITHUB_OUTPUT)
+      NodeFS.appendFileSync(process.env.GITHUB_OUTPUT, outputs + "\n");
+    return;
+  }
   if (values.channel !== "nightly" && values.channel !== "stable") {
     throw new Error(`Unknown release channel: ${values.channel}`);
   }

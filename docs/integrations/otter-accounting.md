@@ -30,14 +30,14 @@ workspace the user is in, seen only by that workspace's members.
   Otter Accounts through `packages/shared/src/accounts-session.ts`, as Drive does.
 - `extensions/otter-accounting` (`@otter/extension-otter-accounting`), a built-in extension, on
   Mac, Linux and web:
-  - `package.json`: its manifest (`otter`): category `accounting`, kind `module`, contributing
-    the `accounting` workspace. It is a Lab and opt-in: `lab: "modules:accounting"`
+  - `package.json` lists the `accounting` module, Mail actions, commands, search, settings
+    and tools under `otter.contributes`. Two choices control availability through `lab: "modules:accounting"`
     (`LAB_FLAGS` in contracts' `flags.ts`) and `defaultEnabled: false`, so it is on once the
     user turns on the Lab and then the module in Settings → Modules. The flag's `visibility` is
     `nightly`: not stable, while deleting an Otter account doesn't delete its workspaces.
   - `core/index.ts` exports the `otterAccounting:*` operations typed by `shared/operations.ts`.
-    Activation registers the agent tools and scopes account, connection and resume listeners
-    to the backend. `core/accounting.ts` uses `serviceSession` from `@otter/core/extension-kit`
+    Activation registers the agent tools and scopes account cleanup to the backend.
+    Enabled installations listen for connection and resume events. `core/accounting.ts` uses `serviceSession` from `@otter/core/extension-kit`
     to share session exchanges and store credentials in the platform's secrets. `exportFile`
     saves through `userFiles.save` in the originating window. `addEntry` queues an entry when
     Accounting is unreachable and retries it with the same idempotency key. `core/local.ts`
@@ -62,18 +62,14 @@ workspace the user is in, seen only by that workspace's members.
 
 ## What the platform gained for it
 
-- `packages/contracts/src/extensions.ts` defines the `accounting` category, which
-  `apps/otter-web/src/main/settings/settings-search.ts` maps to Settings → Accounting. The
-  manifest and workspace supply the rail module and its row in Settings → Modules through
-  `apps/otter-web/src/main/modules/registry.ts`. The renderer reads the UI contribution from
-  the generated `apps/otter-web/src/main/extensions/builtins.ts`.
-- `ExtensionContext.registerTools`: an extension adds tools every agent gets beside Otter's own
-  while the user has the extension on (its module, lab and entitlement: core's
-  `isUserExtensionEnabled` in `runtime/modules.ts`). `packages/core/src/runtime/extensions.ts`
-  registers them through `packages/core/src/agents/tools/contributed.ts` for the backend's
-  lifetime. They reach the agents the app runs
-  (Claude, Codex, through its MCP server). A gateway's agent (OpenClaw) is lent only the tools
-  its gateway plugin declares, which don't include these yet.
+- The module in `extensions/otter-accounting/package.json` declares its home and order.
+  Its UI supplies the sidebar, workspace and Settings page. The renderer loads the package
+  through `apps/otter-web/src/main/extensions/builtins.ts`. Settings search derives the
+  module's entry from the same registration.
+- The backend uses `ExtensionContext.registerTools` during activation. The registry in
+  `packages/runtime/src/tools.ts` exposes those tools to the local agents through MCP
+  when the Lab, entitlement and opt-in checks pass. The OpenClaw companion supports its
+  declared tool list, which currently excludes Accounting's bundled tools.
 
 ## Removing it
 
@@ -84,5 +80,4 @@ dependencies and run `pnpm extensions:sync` to regenerate the desktop, web and U
 Remove the `installFakeAccounting` calls in `apps/otter-web/src/web/platform.ts` and
 `apps/otter-desktop/src/backend.ts`, the relay's `/v1/accounting/session` and `ACCOUNTING_ORIGIN`,
 and the fake route in `packages/core/src/fake/relay.ts`. Remove the `modules:accounting` flag
-in `LAB_FLAGS`, the `accounting` extension category and its entry in `settings-search.ts`,
-this page and its section in `docs/features.md`.
+in `LAB_FLAGS`, this page and its section in `docs/features.md`.

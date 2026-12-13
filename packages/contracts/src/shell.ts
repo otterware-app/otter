@@ -8,6 +8,7 @@ export const APP_SETTINGS_PANES = [
   "appearance",
   "keybindings",
   "modules",
+  "extensions",
   "labs",
 ] as const;
 export type AppSettingsPane = (typeof APP_SETTINGS_PANES)[number];

@@ -1,5 +1,5 @@
-import { accountStore } from "@otter/core";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import * as accountStore from "@otter/runtime/connections/account-store";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 const keychain = vi.hoisted(() => new Map<string, string>());

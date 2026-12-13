@@ -227,7 +227,7 @@ private struct PageKeyboard: UIViewRepresentable {
 
 /**
  * The agent's pointer, gliding to where it moved or clicked (a pulse for a click), and an outline
- * on the field it types in (apps/otter-web/src/main/agent/browser/overlay.tsx). Drawn over the
+ * on the field it types in (extensions/agents/ui/browser/overlay.tsx). Drawn over the
  * stream, never into the page.
  */
 private struct AgentCursor: View {

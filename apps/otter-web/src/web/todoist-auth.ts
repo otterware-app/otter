@@ -1,18 +1,12 @@
-let popup: Window | null = null;
-export function prepareTodoistPopup(): void {
-  popup?.close();
-  popup = window.open("about:blank", "otter-todoist-sign-in", "popup,width=600,height=760");
+export function prepareTodoistPopup() {
+  const popup = window.open("about:blank", "_blank", "popup,width=600,height=760");
   if (!popup) throw new Error("Allow popups for Otter, then connect Todoist again.");
   popup.document.title = "Connecting Todoist…";
   popup.document.body.textContent = "Opening Todoist sign-in…";
+  return popup;
 }
-export function closeTodoistPopup(): void {
-  popup?.close();
-  popup = null;
-}
-export function authorizeTodoistPopup(url: string): Promise<string> {
-  const target = popup;
-  if (!target || target.closed)
+export function authorizeTodoistPopup(target: Window, url: string): Promise<string> {
+  if (target.closed)
     return Promise.reject(new Error("Todoist sign-in was cancelled. Try connecting again."));
   const auth = new URL(url);
   if (auth.origin !== "https://app.todoist.com" || auth.pathname !== "/oauth/authorize")
@@ -22,7 +16,7 @@ export function authorizeTodoistPopup(url: string): Promise<string> {
       window.removeEventListener("message", onMessage);
       clearInterval(closed);
       clearTimeout(timeout);
-      closeTodoistPopup();
+      target.close();
     };
     const onMessage = (event: MessageEvent) => {
       if (

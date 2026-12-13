@@ -1,8 +1,15 @@
-import { isProviderUsable, useAgentProviders } from "@otter/client/agents/agent-providers";
-import { canCreateTasks, keyOf, useScheduledTasks } from "@otter/client/agents/agent-scheduled";
-import { chatsWaitingOnYou, draftPreview } from "@otter/client/agents/chat-list";
-import { hasDraft, isBlank, useChats } from "@otter/client/agents/chat-store";
-import { useUpdateAgents } from "@otter/client/agents/agent-settings";
+import {
+  isProviderUsable,
+  useAgentProviders,
+} from "@otter/extension-agents/client/agent-providers";
+import {
+  canCreateTasks,
+  keyOf,
+  useScheduledTasks,
+} from "@otter/extension-agents/client/agent-scheduled";
+import { chatsWaitingOnYou, draftPreview } from "@otter/extension-agents/client/chat-list";
+import { hasDraft, isBlank, useChats } from "@otter/extension-agents/client/chat-store";
+import { useUpdateAgents } from "@otter/extension-agents/client/agent-settings";
 import { BadgeDot } from "@otter/ui-native/components/badge";
 import { GlassCard, GlassCardRow } from "@otter/ui-native/components/glass-popover";
 import { Icon, type IconName } from "@otter/ui-native/components/icon";

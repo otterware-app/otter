@@ -1,4 +1,4 @@
-import type { AgentTraits } from "@otter/client/agents/agent-traits";
+import type { AgentTraits } from "@otter/contracts/agent-model";
 
 export const traits = {
   missing: { headline: "Not connected" },

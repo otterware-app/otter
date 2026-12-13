@@ -6,21 +6,21 @@ const fixtures = vi.hoisted(() => ({
   environment: vi.fn(),
   sync: vi.fn(),
 }));
-vi.mock("../runtime/platform.ts", () => ({
+vi.mock("@otter/runtime/platform", () => ({
   platform: () => ({ kind: "web", appVersion: "0.5.13", supportDiagnostics: fixtures.environment }),
 }));
-vi.mock("../mail/accounts/account-store.ts", () => ({ listAccounts: fixtures.accounts }));
-vi.mock("../preferences/settings-store.ts", () => ({ getSettings: fixtures.settings }));
-vi.mock("../mail/visibility.ts", () => ({
+vi.mock("@otter/runtime/connections/account-store", () => ({ listAccounts: fixtures.accounts }));
+vi.mock("@otter/runtime/preferences/settings-store", () => ({ getSettings: fixtures.settings }));
+vi.mock("@otter/extension-mail/core/visibility", () => ({
   turnedOffMailboxes: () => new Set(["private-imap-id"]),
 }));
-vi.mock("../mail/sync/mail-sync.ts", () => ({
+vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
   getSyncStatus: fixtures.sync,
 }));
-vi.mock("../mail/providers/index.ts", () => ({ isSignedIn: () => true }));
+vi.mock("@otter/extension-mail/core/providers/index", () => ({ isSignedIn: () => true }));
 
 const { collectSupportDiagnostics } = await import("./support.ts");
-const { recordSupportError } = await import("./support-errors.ts");
+const { recordSupportError } = await import("@otter/runtime/support/support-errors");
 
 beforeEach(() => {
   fixtures.accounts.mockResolvedValue([

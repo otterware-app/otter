@@ -1,7 +1,7 @@
+import { settingsApi } from "@otter/client/settings";
 import { ipc } from "@otter/client/bridge";
-import { getAccountDisplayName } from "@otter/client/mail/account-style";
-import { mailApi } from "@otter/client/mail/api";
-import { demo, setDemo } from "@otter/mobile/demo";
+import { getAccountDisplayName } from "@otter/client/account-style";
+import { demo, setDemo } from "../account/demo.ts";
 import { SettingsIndex } from "@otter/mobile/settings/settings-index";
 import {
   SettingsFooterText,
@@ -17,8 +17,8 @@ import { View } from "react-native";
 import otterMark from "../account/otter-mark.png";
 import { errorReportsAvailable, usageAvailable } from "../core.ts";
 import { MailboxAvatar } from "../frame/mail-places.tsx";
-import { mailFailure } from "../mail/mail-actions.tsx";
-import { useMailboxes } from "../mail/mailboxes.ts";
+import { mailFailure } from "@otter/extension-mail/mobile/mail-actions";
+import { useMailboxes } from "@otter/extension-mail/mobile/mailboxes";
 import { mailSettingsKey } from "../notifications/use-mail-notifications.ts";
 import { useMailAppearanceRows } from "./appearance.tsx";
 import { ProviderMark } from "./provider-mark.tsx";
@@ -106,14 +106,14 @@ function DemoHeader() {
 
 function useErrorReports() {
   const queries = useQueryClient();
-  const settings = useQuery({ queryKey: mailSettingsKey, queryFn: mailApi.getSyncSettings });
+  const settings = useQuery({ queryKey: mailSettingsKey, queryFn: settingsApi.get });
   const config = useQuery({
     queryKey: ["errorReports:config"],
     queryFn: () => ipc("errorReports:config"),
     enabled: errorReportsAvailable,
   });
   const update = useMutation({
-    mutationFn: (errorReports: boolean) => mailApi.setSyncSettings({ errorReports }),
+    mutationFn: (errorReports: boolean) => settingsApi.set({ errorReports }),
     onSuccess: (data) => queries.setQueryData(mailSettingsKey, data),
     onError: mailFailure,
   });

@@ -1,1 +1,1 @@
-export { HomeScreen as default } from "../mail/home-screen.tsx";
+export { HomeScreen as default } from "@otter/extension-mail/mobile/home-screen";

@@ -8,22 +8,34 @@ import {
   followAliasMailApart,
   resolveMailbox,
   restScope,
-} from "../mail/accounts/alias-mailboxes.ts";
-import { searchMail } from "../mail/operations/search.ts";
-import { closeMailbox, closeMailboxes } from "../mail/session.ts";
-import { forgetDeletions, recordDeleted, wasMessageDeleted } from "../mail/storage/deletions.ts";
-import * as store from "../mail/storage/mail-store.ts";
+} from "@otter/extension-mail/core/accounts/alias-mailboxes";
+import { searchMail } from "@otter/extension-mail/core/operations/search";
+import { closeMailbox, closeMailboxes } from "@otter/runtime/connections/session";
+import {
+  forgetDeletions,
+  recordDeleted,
+  wasMessageDeleted,
+} from "@otter/extension-mail/core/storage/deletions";
+import * as store from "@otter/extension-mail/core/storage/mail-store";
 import {
   forgetPendingLabels,
   hasPendingLabelWrites,
   trackLabelWrite,
   withPendingLabelIds,
-} from "../mail/storage/pending-label-writes.ts";
-import { pageWithLiveFill, reconcileUnread, stopPaging } from "../mail/sync/live-paging.ts";
-import { getUnsubscribe, isUnsubscribed, unsubscribe } from "../mail/unsubscribe.ts";
-import { turnedOffMailboxes, updateVisibility } from "../mail/visibility.ts";
-import { setPlatform, type Platform } from "../runtime/platform.ts";
-import { gate } from "./gate.ts";
+} from "@otter/extension-mail/core/storage/pending-label-writes";
+import {
+  pageWithLiveFill,
+  reconcileUnread,
+  stopPaging,
+} from "@otter/extension-mail/core/sync/live-paging";
+import {
+  getUnsubscribe,
+  isUnsubscribed,
+  unsubscribe,
+} from "@otter/extension-mail/core/unsubscribe";
+import { turnedOffMailboxes, updateVisibility } from "@otter/extension-mail/core/visibility";
+import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { gate } from "@otter/runtime/testing";
 
 const id = "me@example.test";
 const alias = "work@example.test";
@@ -62,13 +74,14 @@ const { getAccount, listAccounts, headers, sendRaw, listIds, getSummaries, searc
     search: vi.fn(),
   }),
 );
-vi.mock("../mail/accounts/account-store.ts", () => ({
+vi.mock("@otter/runtime/connections/account-store", () => ({
+  grantsService: () => true,
   getAccount,
   listAccounts,
   maillessAccounts: () => [],
   assertMailboxActive: () => {},
 }));
-vi.mock("../mail/providers/index.ts", () => ({
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
   providerFor: () => ({ getUnsubscribeHeaders: headers, sendRaw, getSummaries, search }),
   findProvider: () => ({ listIds, getSummaries }),
   isSignedIn: () => true,

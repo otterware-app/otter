@@ -1,9 +1,12 @@
 # Otter Agents for iPhone (Expo)
 
-Otter Agents runs core in the
-app (`@otter/mobile`'s `startMobileCore`, started from `index.ts` before the screens), the frame
-(four tabs: Chats, Scheduled, Drive and Settings, each its own stack, under the ask bar and tab row of `src/frame/`), the components
-at `/gallery` and a development self-test at `/self-test`.
+[The app entry point](index.ts) loads the phone's polyfills before the screens. In
+[src/core.ts](src/core.ts), `createMobileHost` supplies the iPhone platform, then the app starts
+core with its extensions, connects the bridge and starts the chat store. Mail and Calendar stay off.
+
+The four tabs (Chats, Scheduled, Drive and Settings) each have a stack under the ask bar and
+tab row in [src/frame/](src/frame/). The component gallery lives at `/gallery` and the
+development self-test at `/self-test`.
 
 ## Running
 
@@ -77,12 +80,12 @@ its client. The release uploads the source maps and dSYMs and makes the Sentry r
 
 ## The self-test
 
-`/self-test` (open `dev.otterware.agents.dev://self-test`; in development builds and any build
-over the fake, never in a release) runs what core needs of Hermes and of the phone (Web Crypto, streams,
-`TextDecoder`, SQLite's FTS5 and JSON1, the Keychain, files…) and, over the fake, a round trip
-through `@otter/client`: the agents, the chats, and a message to a scripted agent followed to the
-end of its reply, with how long the JavaScript thread was held meanwhile (a chat it deletes
-after). The performance sampler pauses when the app leaves the foreground. The attachment check
+In a development build, open `dev.otterware.agents.dev://self-test`. The
+[shared runtime checks](../../packages/mobile/src/self-test.ts) exercise Web Crypto, streams,
+`TextDecoder`, SQLite, the Keychain and files. In fake mode, the
+[agent checks](src/dev/agent-checks.ts) also load agents and chats, send a message to a scripted
+agent, measure time on the JavaScript thread during the response and delete the test chat.
+The performance sampler pauses when the app leaves the foreground. The attachment check
 builds a binary file from a byte range and verifies its SHA-256 digest. Otter Agents installs
 `expo-blob` in `src/polyfills.ts` so the varys SDK and Expo's fetch agree on the file type.
 
@@ -98,9 +101,12 @@ read-only (varys), and an Otter account that signs out and in and lists other de
 
 ## Writing screens
 
-A screen's route file loads it from `src/chats/`, `src/chat/`, `src/scheduled/`, `src/drive/`,
-`src/settings/`, `src/account/` or the shared `@otter/mobile` settings screens. The layouts and
-system links live in `src/app/`, with navigation and the tab bars in `src/frame/`.
+[Expo routes](src/app/) choose screens and layouts. In the table, `chats/`, `chat/` and
+`scheduled/` are relative to [extensions/agents/mobile/](../../extensions/agents/mobile/).
+The Drive tab and Drive settings load from
+[extensions/otter-drive/mobile/](../../extensions/otter-drive/mobile/). Other settings and
+account pages live in the app's `src/` or use the shared `@otter/mobile` screens.
+Navigation and the tab bars live in [src/frame/](src/frame/).
 
 | Route                                                               | File                                                                | Shown as                   |
 | ------------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------- |
@@ -185,7 +191,7 @@ system links live in `src/app/`, with navigation and the tab bars in `src/frame/
   interactively. The footer follows the keyboard and contributes its measured height to the
   transcript's bottom padding. The attachment tray takes the height of its actions. While
   switching between the two, the footer only moves by the part of the keyboard above the tray.
-- **Logic** shared with the web lives in `packages/client/src/agents/`. Start with `api.ts`
+- **Logic** shared with the web lives in [extensions/agents/client/](../../extensions/agents/client/). Start with `api.ts`
   for `agentApi`, `chat-store.ts` for `useChats`, `composer.ts` for messages and
   `scheduled-editor.ts` for the task editor.
 

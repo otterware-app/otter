@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { grantedServices } from "./connections.ts";
+import { grantsService, grantedServices } from "./connections.ts";
 import { gmailScopes } from "./google.ts";
 
 const google = (...names: string[]) =>
   names.map((name) => `https://www.googleapis.com/auth/${name}`).join(" ");
+
+it("distinguishes older sign-ins, explicit refusals and providers with no calendar", () => {
+  expect(grantsService({}, "calendar")).toBe(true);
+  expect(grantsService({ services: [] }, "calendar")).toBe(false);
+  expect(grantsService({ provider: "imap" }, "mail")).toBe(true);
+  expect(grantsService({ provider: "imap" }, "calendar")).toBe(false);
+  expect(grantsService({ provider: "outlook", services: ["calendar"] }, "mail")).toBe(false);
+});
 
 describe("grantedServices", () => {
   it("counts every calendar scope Otter asks for today", () => {
