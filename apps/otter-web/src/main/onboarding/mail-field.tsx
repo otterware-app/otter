@@ -22,7 +22,7 @@ const PACE = [1800, 2200, 1600, 2000, 2400, 1700, 2100, 1500, 2300, 1900];
 const ROWS = Array.from({ length: 80 }, (_, i) => {
   let period = "";
   for (let j = 0; j < 8; j++) period += LINES[(i * 5 + j * 7) % LINES.length] + "          ";
-  return period + period;
+  return { id: i, text: period + period };
 });
 
 const MASK = [
@@ -45,13 +45,13 @@ export function MailField() {
       style={MASK_STYLE}
     >
       <div className="whitespace-pre text-body leading-[1.65rem] text-foreground opacity-[0.055] dark:opacity-[0.06]">
-        {ROWS.map((text, i) => (
+        {ROWS.map(({ id, text }) => (
           <div
-            key={text}
+            key={id}
             className="w-max motion-safe:animate-[mail-field-slide_1s_linear_infinite]"
             style={{
-              animationDuration: `${PACE[i % PACE.length]}s`,
-              animationDirection: i % 2 ? "reverse" : undefined,
+              animationDuration: `${PACE[id % PACE.length]}s`,
+              animationDirection: id % 2 ? "reverse" : undefined,
             }}
           >
             {text}
