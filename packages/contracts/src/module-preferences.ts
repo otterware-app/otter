@@ -21,12 +21,11 @@ function storedChoices(raw: string | null | undefined, disabled?: string | null)
   if (value && typeof value === "object" && !Array.isArray(value)) return Object.entries(value);
   const list = parse(disabled);
   if (!Array.isArray(list) || !list.every((id) => typeof id === "string")) return [];
-  return list.map((id): [string, boolean] => [id, false]);
+  return list.map((id): [string, boolean] => [id === "otter-drive" ? "drive" : id, false]);
 }
 
 const drive = extensionPreference("otter-drive");
 const renamed = {
-  "otter-drive": "drive",
   todoist: extensionPreference("todoist"),
   "sign-in-codes": featurePreference("sign-in-codes"),
   "calendar-invites": featurePreference("calendar-invites"),
@@ -51,7 +50,8 @@ export function parseModuleOverrides(
   // Accounting requires an explicit module opt-in, even when its package was enabled.
   if (choices["otter-accounting"] === false) choices.accounting ??= false;
   delete choices["otter-accounting"];
-  if (choices.drive === false) choices[drive] ??= false;
+  if ((choices.drive ?? choices["otter-drive"]) === false) choices[drive] ??= false;
+  delete choices["otter-drive"];
   return choices;
 }
 

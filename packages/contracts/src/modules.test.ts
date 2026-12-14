@@ -188,7 +188,6 @@ describe("parseModuleOverrides", () => {
   it("prefers current keys and drops the old names on the next write", () => {
     const old = JSON.stringify({
       "otter-drive": false,
-      drive: false,
       "extension:otter-drive": true,
       todoist: false,
       "extension:todoist": true,
@@ -200,7 +199,6 @@ describe("parseModuleOverrides", () => {
     });
     const normalized = parseModuleOverrides(old);
     expect(normalized).toEqual({
-      drive: false,
       "extension:otter-drive": true,
       "extension:todoist": true,
       "feature:sign-in-codes": true,
