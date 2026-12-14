@@ -29,6 +29,11 @@
   --reading-width: none;
 }
 
+/* The tab strip already reserves the window controls' row. */
+[data-under-tabs] {
+  --workspace-card-top: 0px;
+}
+
 html[data-window-controls="right"] {
   --workspace-window-controls-width: calc(
     100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)
@@ -42,7 +47,9 @@ html[data-window-controls="left"][data-full-screen] {
 html[data-window-controls="none"] {
   --workspace-topbar-height: 52px;
   --workspace-controls-left: calc(
-    (var(--workspace-rail-width) - var(--workspace-titlebar-control-size)) / 2
+    (var(--workspace-rail-width) + var(--workspace-frame-inset) + var(--sidebar-content-inset) -
+        var(--workspace-titlebar-control-size)) /
+      2
   );
 }
 

@@ -7534,20 +7534,55 @@
                   "reusable": true,
                   "width": 204,
                   "gap": "$space-5",
-                  "padding": "$space-2",
+                  "padding": [
+                    0,
+                    "$space-2",
+                    "$space-2",
+                    "$space-2"
+                  ],
                   "alignItems": "center",
                   "children": [
                     {
-                      "type": "icon",
-                      "id": "bnwiW",
-                      "name": "Refresh",
-                      "width": 16,
-                      "height": 16,
-                      "icon": "refresh-cw",
-                      "library": "lucide",
-                      "fill": "$muted-foreground"
+                      "type": "frame",
+                      "id": "synBt",
+                      "name": "Sync",
+                      "height": 40,
+                      "fill": "$sidebar-row-hover",
+                      "cornerRadius": "$radius-pill",
+                      "stroke": "$overlay-edge",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "padding": [
+                        0,
+                        "$space-3"
+                      ],
+                      "alignItems": "center",
+                      "gap": "$space-1.5",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "bnwiW",
+                          "name": "Refresh",
+                          "width": 20,
+                          "height": 20,
+                          "icon": "refresh-cw",
+                          "library": "lucide",
+                          "fill": "$muted-foreground"
+                        },
+                        {
+                          "type": "text",
+                          "id": "synTx",
+                          "name": "Label",
+                          "content": "Sync",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "500",
+                          "fill": "$sidebar-foreground"
+                        }
+                      ]
                     }
-                  ]
+                  ],
+                  "justifyContent": "end"
                 }
               ]
             }
@@ -13255,7 +13290,8 @@
                       "type": "ref",
                       "ref": "v3myyD",
                       "name": "Footer",
-                      "width": "fill_container"
+                      "width": "fill_container",
+                      "enabled": false
                     }
                   ]
                 }
@@ -14820,20 +14856,18 @@
                       "width": 52,
                       "height": 480,
                       "padding": [
-                        0,
+                        "$space-0.5",
                         0,
                         "$space-2",
-                        0
+                        "$space-3"
                       ],
                       "children": [
                         {
                           "type": "frame",
                           "id": "y5Dqz",
                           "name": "Modules",
-                          "width": "fill_container",
-                          "height": "fill_container",
                           "layout": "vertical",
-                          "gap": "$space-1",
+                          "gap": "$space-0.5",
                           "alignItems": "center",
                           "children": [
                             {
@@ -14843,7 +14877,7 @@
                               "width": 36,
                               "height": 36,
                               "fill": "$sidebar-row-active",
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -14865,7 +14899,7 @@
                               "name": "calendar",
                               "width": 36,
                               "height": 36,
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -14887,7 +14921,7 @@
                               "name": "folder",
                               "width": 36,
                               "height": 36,
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -14909,7 +14943,7 @@
                               "name": "send",
                               "width": 36,
                               "height": 36,
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -14924,21 +14958,41 @@
                                   "fill": "$sidebar-muted-foreground"
                                 }
                               ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "GkOm7",
-                              "name": "Spacer",
-                              "width": 1,
-                              "height": "fill_container"
-                            },
+                            }
+                          ],
+                          "fill": "$sidebar-row-hover",
+                          "cornerRadius": "$radius-pill",
+                          "stroke": "$overlay-edge",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": "$space-0.5"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "GkOm7",
+                          "name": "Spacer",
+                          "width": 1,
+                          "height": "fill_container"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "svoKWe",
+                          "name": "Settings button",
+                          "fill": "$sidebar-row-hover",
+                          "cornerRadius": "$radius-pill",
+                          "stroke": "$overlay-edge",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": "$space-0.5",
+                          "alignItems": "center",
+                          "children": [
                             {
                               "type": "frame",
                               "id": "L8zma9",
                               "name": "settings",
                               "width": 36,
                               "height": 36,
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -14955,16 +15009,10 @@
                               ]
                             }
                           ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "xj2gw",
-                          "name": "Line",
-                          "width": 1,
-                          "height": "fill_container",
-                          "fill": "$sidebar-line"
                         }
-                      ]
+                      ],
+                      "layout": "vertical",
+                      "alignItems": "center"
                     },
                     {
                       "type": "frame",
@@ -14976,20 +15024,18 @@
                       "width": 52,
                       "height": 480,
                       "padding": [
-                        0,
+                        "$space-0.5",
                         0,
                         "$space-2",
-                        0
+                        "$space-3"
                       ],
                       "children": [
                         {
                           "type": "frame",
                           "id": "GOmxM",
                           "name": "Modules",
-                          "width": "fill_container",
-                          "height": "fill_container",
                           "layout": "vertical",
-                          "gap": "$space-1",
+                          "gap": "$space-0.5",
                           "alignItems": "center",
                           "children": [
                             {
@@ -14998,7 +15044,7 @@
                               "name": "mail",
                               "width": 36,
                               "height": 36,
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -15021,7 +15067,7 @@
                               "width": 36,
                               "height": 36,
                               "fill": "$sidebar-row-active",
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -15043,7 +15089,7 @@
                               "name": "folder",
                               "width": 36,
                               "height": 36,
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -15065,7 +15111,7 @@
                               "name": "send",
                               "width": 36,
                               "height": 36,
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -15080,21 +15126,41 @@
                                   "fill": "$sidebar-muted-foreground"
                                 }
                               ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "o5JMsM",
-                              "name": "Spacer",
-                              "width": 1,
-                              "height": "fill_container"
-                            },
+                            }
+                          ],
+                          "fill": "$sidebar-row-hover",
+                          "cornerRadius": "$radius-pill",
+                          "stroke": "$overlay-edge",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": "$space-0.5"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "o5JMsM",
+                          "name": "Spacer",
+                          "width": 1,
+                          "height": "fill_container"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "sPeXtF",
+                          "name": "Settings button",
+                          "fill": "$sidebar-row-hover",
+                          "cornerRadius": "$radius-pill",
+                          "stroke": "$overlay-edge",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": "$space-0.5",
+                          "alignItems": "center",
+                          "children": [
                             {
                               "type": "frame",
                               "id": "pmFYL",
                               "name": "settings",
                               "width": 36,
                               "height": 36,
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -15111,16 +15177,10 @@
                               ]
                             }
                           ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "PSch5",
-                          "name": "Line",
-                          "width": 1,
-                          "height": "fill_container",
-                          "fill": "$sidebar-line"
                         }
-                      ]
+                      ],
+                      "layout": "vertical",
+                      "alignItems": "center"
                     },
                     {
                       "type": "frame",
@@ -15132,20 +15192,18 @@
                       "width": 52,
                       "height": 480,
                       "padding": [
-                        0,
+                        "$space-0.5",
                         0,
                         "$space-2",
-                        0
+                        "$space-3"
                       ],
                       "children": [
                         {
                           "type": "frame",
                           "id": "A0mPY",
                           "name": "Modules",
-                          "width": "fill_container",
-                          "height": "fill_container",
                           "layout": "vertical",
-                          "gap": "$space-1",
+                          "gap": "$space-0.5",
                           "alignItems": "center",
                           "children": [
                             {
@@ -15154,7 +15212,7 @@
                               "name": "mail",
                               "width": 36,
                               "height": 36,
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -15176,7 +15234,7 @@
                               "name": "calendar",
                               "width": 36,
                               "height": 36,
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -15198,7 +15256,7 @@
                               "name": "folder",
                               "width": 36,
                               "height": 36,
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -15221,7 +15279,7 @@
                               "width": 36,
                               "height": 36,
                               "fill": "$sidebar-row-active",
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -15236,21 +15294,41 @@
                                   "fill": "$sidebar-foreground"
                                 }
                               ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "qVBNc",
-                              "name": "Spacer",
-                              "width": 1,
-                              "height": "fill_container"
-                            },
+                            }
+                          ],
+                          "fill": "$sidebar-row-hover",
+                          "cornerRadius": "$radius-pill",
+                          "stroke": "$overlay-edge",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": "$space-0.5"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "qVBNc",
+                          "name": "Spacer",
+                          "width": 1,
+                          "height": "fill_container"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "sj8xFw",
+                          "name": "Settings button",
+                          "fill": "$sidebar-row-hover",
+                          "cornerRadius": "$radius-pill",
+                          "stroke": "$overlay-edge",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": "$space-0.5",
+                          "alignItems": "center",
+                          "children": [
                             {
                               "type": "frame",
                               "id": "LgVrm",
                               "name": "settings",
                               "width": 36,
                               "height": 36,
-                              "cornerRadius": "$radius-xl",
+                              "cornerRadius": "$radius-pill",
                               "justifyContent": "center",
                               "alignItems": "center",
                               "children": [
@@ -15267,16 +15345,10 @@
                               ]
                             }
                           ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "qf9ZQ",
-                          "name": "Line",
-                          "width": 1,
-                          "height": "fill_container",
-                          "fill": "$sidebar-line"
                         }
-                      ]
+                      ],
+                      "layout": "vertical",
+                      "alignItems": "center"
                     }
                   ]
                 }

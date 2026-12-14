@@ -1,6 +1,6 @@
 import { TimePicker } from "../mail-schedule";
 import { useCapabilities } from "../../client/capabilities.ts";
-import type { ReactNode } from "react";
+import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import { PaperclipIcon, Trash2Icon } from "lucide-react";
 import { isOverlayOpen } from "@otter/otter-web/extension-kit/keybindings/targets";
 import { matchesCommand } from "@otter/otter-web/extension-kit/keybindings/dispatch";
@@ -9,6 +9,31 @@ import { HintTooltip } from "@otter/ui/components/tooltip";
 import { Button, IconButton } from "@otter/ui/components/button";
 import { Textarea } from "@otter/ui/components/textarea";
 import { cn } from "@otter/ui/lib/utils";
+
+// Keep the full thread behind the overlay, with enough scroll range to reveal its last line.
+function reserveComposerSpace(node: HTMLDivElement | null) {
+  const frame = node?.parentElement;
+  if (!node || !frame) return;
+  const measure = () => frame.style.setProperty("--composer-height", `${node.offsetHeight}px`);
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(node);
+  return () => {
+    observer.disconnect();
+    frame.style.removeProperty("--composer-height");
+  };
+}
+
+export function ThreadComposer(props: ComponentPropsWithoutRef<"div">) {
+  return (
+    <div
+      ref={reserveComposerSpace}
+      data-inline-compose=""
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-10 mx-auto flex max-h-[65%] max-w-(--reading-width) flex-col px-[clamp(0.75rem,5%,2rem)] pb-4 pt-1"
+      {...props}
+    />
+  );
+}
 
 export function ComposerCard({
   onSend,
@@ -25,7 +50,8 @@ export function ComposerCard({
     <div
       className={cn(
         "flex min-w-0 flex-col",
-        variant === "card" && "dropdown-glass rounded-3xl shadow-overlay",
+        variant === "card" &&
+          "pointer-events-auto dropdown-glass overflow-y-auto rounded-3xl shadow-overlay *:shrink-0",
         className,
       )}
       onKeyDown={(e) => {

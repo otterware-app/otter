@@ -68,7 +68,7 @@ export function SidebarPane({
     />
   );
   return (
-    <>
+    <div className="flex min-w-(--sidebar-content-inset) shrink-0">
       {peeking ? (
         <SidebarPeekCard width={pane.width} onHover={peek.hover}>
           {sidebar}
@@ -93,16 +93,16 @@ export function SidebarPane({
             ) : (
               <>
                 {/* The traffic lights and the pinned toggle sit over its band. */}
-                <div className="h-(--workspace-topbar-height) shrink-0 web:h-1" />
+                <div className="h-(--workspace-card-top) shrink-0 web:h-1" />
                 {sidebar}
               </>
             )}
             {/* Electron doesn't clip drag regions to a scroller. A later region wins over scrolled rows. */}
-            <div className="drag-region absolute inset-x-0 top-0 h-(--workspace-topbar-height) web:hidden" />
+            <div className="drag-region absolute inset-x-0 top-0 h-(--workspace-card-top) web:hidden" />
           </PaneFrame>
           {sidebarOpen ? <PaneResizer pane={pane} /> : null}
         </>
       )}
-    </>
+    </div>
   );
 }

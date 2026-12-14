@@ -382,12 +382,10 @@ function SidebarRailButton({
         type="button"
         aria-label={label}
         aria-current={selected ? "page" : undefined}
+        data-active={selected || undefined}
         {...props}
         className={cn(
-          "no-drag relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-focus-ring active:bg-sidebar-row-active [&_svg]:size-5",
-          selected
-            ? "bg-row-highlight text-sidebar-foreground"
-            : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+          "no-drag relative grid size-9 shrink-0 cursor-pointer place-items-center outline-none focus-visible:ring-2 focus-visible:ring-focus-ring [&_svg]:size-5",
           className,
         )}
       >
@@ -444,7 +442,7 @@ function SidebarRail({
     >
       <div
         data-tour={tour}
-        className="flex min-h-0 flex-col items-center gap-1 overflow-y-auto [scrollbar-width:none]"
+        className="toolbar-group min-h-0 shrink! flex-col overflow-y-auto [scrollbar-width:none]"
       >
         {items.map(({ id, label, icon, hint, dot }) => {
           const dropHere = drop?.id === id ? drop : null;

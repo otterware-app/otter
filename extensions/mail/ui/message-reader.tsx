@@ -463,7 +463,10 @@ function ConversationReader({
           <ScrollArea
             ref={threadScrollRef}
             className="flex-1"
-            viewportClassName={cn("pb-3", summaryShown && "pr-[18rem]")}
+            viewportClassName={cn(
+              "pb-[calc(var(--composer-height,0px)+0.75rem)] scroll-pb-(--composer-height)",
+              summaryShown && "pr-[18rem]",
+            )}
             onMouseUp={onParentMouseUp}
           >
             <div ref={threadContentRef} className="mx-auto w-full max-w-(--reading-width)">
@@ -499,7 +502,7 @@ function ConversationReader({
 
           {/* Pinned in the reader's top-right corner, still while the conversation scrolls. */}
           {summaryShown ? (
-            <aside className="absolute right-4 top-5 z-10 max-h-[calc(100%-2.5rem)] overflow-y-auto border-l border-border/70">
+            <aside className="absolute right-4 top-5 z-10 max-h-[calc(100%-2.5rem-var(--composer-height,0px))] overflow-y-auto border-l border-border/70">
               {summary}
             </aside>
           ) : null}

@@ -55,8 +55,10 @@ function AppSidebarView({ accounts, mode, active, labelId, ...props }: SidebarPr
       <SignInCards accountIds={healthIds} />
       <UsageCard />
       {mode === "mail" ? (
-        <div className="flex shrink-0 items-center gap-0.5 px-(--sidebar-content-inset) pb-(--sidebar-content-inset)">
-          <SyncButton accountIds={healthIds} />
+        <div className="mb-(--sidebar-content-inset) flex h-10 shrink-0 items-center justify-end px-(--sidebar-content-inset)">
+          <div className="toolbar-group empty:hidden">
+            <SyncButton accountIds={healthIds} />
+          </div>
         </div>
       ) : null}
     </div>
@@ -95,8 +97,8 @@ export function ModuleRail({
     <SidebarRail
       tour="modes"
       className={cn(
-        "relative flex-1 pb-(--sidebar-content-inset) after:pointer-events-none after:absolute after:top-0 after:right-0 after:bottom-(--sidebar-content-inset) after:w-px after:bg-sidebar-line",
-        compact && "gap-0.5 [&_button]:size-8 [&_button]:rounded-lg [&>div]:gap-0.5",
+        "flex-1 pl-[calc(var(--workspace-frame-inset)+var(--sidebar-content-inset))]",
+        compact ? "pt-1 pb-2.5 [&_button]:size-8" : "pt-0.5 pb-(--sidebar-content-inset)",
       )}
       itemProps={PLACE}
       selectedId={settingsOpen ? null : mode}
@@ -112,14 +114,16 @@ export function ModuleRail({
       footer={
         <>
           <UpdateButton />
-          <SidebarRailButton
-            label="Settings"
-            hint={shortcutText("mod+,")}
-            icon={<SettingsIcon />}
-            selected={settingsOpen}
-            onClick={() => onOpenSettings()}
-            {...PLACE}
-          />
+          <div className="toolbar-group">
+            <SidebarRailButton
+              label="Settings"
+              hint={shortcutText("mod+,")}
+              icon={<SettingsIcon />}
+              selected={settingsOpen}
+              onClick={() => onOpenSettings()}
+              {...PLACE}
+            />
+          </div>
         </>
       }
     >

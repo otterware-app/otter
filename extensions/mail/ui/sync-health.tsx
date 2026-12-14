@@ -12,7 +12,7 @@ import { signInAgain, signInProvider, signsInWithPassword } from "../client/capa
 import { syncStatusPollMs, useAddAccount } from "../client/hooks.ts";
 import { toast, type ToastId } from "@otter/ui/components/toast";
 import type { MailAccount, SyncStatus } from "../client/types.ts";
-import { Button, IconButton } from "@otter/ui/components/button";
+import { Button } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
 
@@ -274,23 +274,26 @@ export function SyncButton({ accountIds }: { accountIds: string[] }) {
   const busy = syncing || shown.tone === "active";
   return (
     <HintTooltip label={shown.text}>
-      <IconButton
-        label="Sync now"
+      <Button
+        variant="ghost-muted"
+        size="sm"
+        aria-label="Sync now"
         disabled={busy}
         onClick={() => {
           setSyncing(true);
           for (const a of accounts) void mailApi.syncAccount(a.id).catch(() => {});
         }}
-        className="relative disabled:cursor-default"
+        className="relative h-9 gap-1.5 px-3 disabled:cursor-default"
       >
-        <RotateCwIcon className={cn("size-4", busy && "animate-spin")} />
+        <RotateCwIcon className={cn("size-5", busy && "animate-spin")} />
+        Sync
         {shown.tone === "error" ? (
           <span
             aria-hidden
             className="absolute top-1 right-1 size-1.5 rounded-full bg-destructive"
           />
         ) : null}
-      </IconButton>
+      </Button>
     </HintTooltip>
   );
 }

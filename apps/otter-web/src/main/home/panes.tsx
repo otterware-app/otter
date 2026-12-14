@@ -117,7 +117,8 @@ export function useHomePanes({ sidebarOpen, panel, browserVisible, ownsMain }: O
   const list = useStoredWidth("list", onDrag);
   const sidebarFits =
     !panel || panelRoom(windowWidth, { sidebar: sidebar.width }) >= paneLimits[panel].min;
-  const left = sidebarOpen && sidebarFits ? sidebar.width : 0;
+  // The rail keeps the sidebar's leading inset when its rows disappear.
+  const left = sidebarOpen && sidebarFits ? sidebar.width : 8;
   const room = panelRoom(windowWidth, { sidebar: left });
   const panels = {
     agent: useStoredWidth("agent", onDrag, room),
