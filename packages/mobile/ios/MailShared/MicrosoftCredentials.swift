@@ -6,15 +6,17 @@ nonisolated enum MicrosoftCredentials {
     static let scopes = ["openid", "email", "profile", "offline_access", "https://graph.microsoft.com/User.Read", "https://graph.microsoft.com/Mail.ReadWrite", "https://graph.microsoft.com/Mail.Send", "https://graph.microsoft.com/MailboxSettings.ReadWrite", "https://graph.microsoft.com/Calendars.ReadWrite"]
     struct Tokens: Codable, Sendable { var accessToken: String; var idToken: String?; var expiresAt: Date }
     struct Response: Decodable {
-        var access_token: String?; var expires_in: Double?; var refresh_token: String?; var id_token: String?; var error: String?
+        var access_token: String?; var expires_in: Double?; var refresh_token: String?; var id_token: String?; var error: String?; var scope: String?
         var tokens: Tokens { .init(accessToken: access_token ?? "", idToken: id_token, expiresAt: .now.addingTimeInterval((expires_in ?? 3600) - 60)) }
     }
     enum Failure: Error { case revoked, unavailable }
     static func refreshKey(_ email: String) -> String { "microsoft-refresh-token:\(email.lowercased())" }
+    static func scopeKey(_ email: String) -> String { "microsoft-scopes:\(email.lowercased())" }
     private static func accessKey(_ email: String) -> String { "microsoft-access-token:\(email.lowercased())" }
 
-    static func save(_ email: String, refreshToken: String, tokens: Tokens) throws {
+    static func save(_ email: String, refreshToken: String, tokens: Tokens, scope: String) throws {
         try MailCredentialStore.write(accessKey(email), nil)
+        try MailCredentialStore.write(scopeKey(email), scope)
         try MailCredentialStore.write(refreshKey(email), refreshToken)
         try cache(email, tokens: tokens)
     }
@@ -25,8 +27,9 @@ nonisolated enum MicrosoftCredentials {
         return try await MailCredentialStore.locked("microsoft-oauth:" + email) {
             guard let saved = try MailCredentialStore.read(refreshKey(email)) else { throw Failure.revoked }
             if !force, let tokens = cached(email), tokens.expiresAt > .now, !requireID || tokens.idToken != nil { return tokens }
+            let scope = try MailCredentialStore.read(scopeKey(email)) ?? scopes.joined(separator: " ")
             let response: Response
-            do { response = try await request(["grant_type": "refresh_token", "refresh_token": saved]) }
+            do { response = try await request(["grant_type": "refresh_token", "refresh_token": saved], scope: scope) }
             catch Failure.revoked {
                 if try MailCredentialStore.read(refreshKey(email)) == saved { try forget(email) }
                 throw Failure.revoked
@@ -41,6 +44,7 @@ nonisolated enum MicrosoftCredentials {
     }
     static func forget(_ email: String) throws {
         try MailCredentialStore.write(refreshKey(email), nil)
+        try MailCredentialStore.write(scopeKey(email), nil)
         try MailCredentialStore.write(accessKey(email), nil)
     }
 
@@ -53,10 +57,10 @@ nonisolated enum MicrosoftCredentials {
         return try? JSONDecoder().decode(Tokens.self, from: Data(value.utf8))
     }
 
-    static func request(_ params: [String: String]) async throws -> Response {
+    static func request(_ params: [String: String], scope: String) async throws -> Response {
         let (data, status) = try await MailCredentialStore.request(
             URL(string: "\(authority)/token")!,
-            form: params.merging(["client_id": clientID, "scope": scopes.joined(separator: " ")]) { value, _ in value }
+            form: params.merging(["client_id": clientID, "scope": scope]) { value, _ in value }
         )
         let response = try JSONDecoder().decode(Response.self, from: data)
         if ["invalid_grant", "interaction_required", "consent_required", "login_required"].contains(response.error ?? "") {

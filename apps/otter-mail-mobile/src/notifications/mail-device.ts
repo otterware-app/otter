@@ -23,7 +23,7 @@ export function pushMailboxes(mailboxes: Mailbox[], connections: NotificationCon
   );
   const shown = mailboxes.filter(({ enabled, account }) => enabled && !account.signedOut);
   const base = shown.filter(
-    ({ account, alias }) => !alias && ready.has(account.email.toLowerCase()),
+    ({ account, alias }) => !alias && !account.sharedVia && ready.has(account.email.toLowerCase()),
   );
   return {
     accountIds: base.map(({ account }) => account.id),

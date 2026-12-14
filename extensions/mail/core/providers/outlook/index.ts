@@ -1,8 +1,8 @@
 import { OUTLOOK_CAPABILITIES } from "@otter/contracts";
 
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/microsoft";
-import { platform } from "@otter/runtime/platform";
-import { captureMailbox } from "@otter/runtime/connections/account-store";
+import { isSignedIn } from "@otter/runtime/connections/sign-in-state";
+import { captureMailbox, sharedMailbox } from "@otter/runtime/connections/account-store";
 import * as mailStore from "../../storage/mail-store.ts";
 import type { MailProvider } from "../provider.ts";
 
@@ -20,11 +20,11 @@ export const outlookProvider: MailProvider = {
   kind: "outlook",
   capabilities: OUTLOOK_CAPABILITIES,
 
-  isSignedIn: (accountId) => platform().microsoft?.isSignedIn(accountId) ?? false,
+  isSignedIn,
   signedOutMessage: OUTLOOK_SIGNED_OUT_MESSAGE,
   async removeAccount(accountId) {
     const owner = captureMailbox(accountId);
-    await endSubscription(accountId);
+    if (!sharedMailbox(accountId)) await endSubscription(accountId);
     owner.assertActive();
     forgetOutlookSync(accountId);
     forgetFolders(accountId);

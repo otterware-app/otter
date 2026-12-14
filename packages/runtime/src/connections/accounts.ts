@@ -37,6 +37,11 @@ const signedIn = Effect.fn("Connections.signedIn")(function* (
   // Retire only the resource that lost its grant. Others can share the same sign-in.
   for (const kind of ACCOUNT_SERVICES)
     if (!store.grantsService(account, kind)) resourceFor(kind)?.onGrantLost?.(account.id);
+  for (const mailbox of store.sharedWith(account.id)) {
+    const mail = resourceFor("mail");
+    if (mail && resourceEnabled(mailbox, "mail")) yield* mail.onSignIn(mailbox, assertActive);
+    else mail?.onGrantLost?.(mailbox.id);
+  }
   const owner = store.captureMailbox(account.id);
   yield* background("Identity.addMailbox", accountAdded(account));
   for (const kind of ACCOUNT_SERVICES) {
@@ -59,7 +64,7 @@ export const saveOutlookAccount = Effect.fn("Connections.saveMicrosoft")(functio
     store.commitAuthorization(signIn.email, assertActive, async () => {
       const existing = await store.getAccount(signIn.email);
       assertActive();
-      if (existing && existing.provider !== "outlook") {
+      if (existing && (existing.provider !== "outlook" || existing.sharedVia)) {
         await platform().microsoft?.removeTokens(signIn.email);
         throw new Error(`${signIn.email} is already added.`);
       }
@@ -70,6 +75,7 @@ export const saveOutlookAccount = Effect.fn("Connections.saveMicrosoft")(functio
           email: signIn.email,
           name: existing?.name && existing.name !== existing.email ? existing.name : signIn.name,
           provider: "outlook",
+          sharedMail: signIn.sharedMail,
           signature: existing?.signature ?? recordOf(signIn.email)?.signature,
         },
         services,
@@ -107,7 +113,15 @@ export const signIn = Effect.fn("Connections.signIn")(
       if (!auth || !(yield* attempt(() => auth.available())))
         return yield* Effect.fail(new Error("This app can't sign in to Outlook."));
       yield* evaluate(() => check());
-      const result = yield* attempt(() => auth.addAccount(email, services, origin));
+      const existing = email ? yield* attempt(() => store.getAccount(email.toLowerCase())) : null;
+      if (existing?.sharedVia)
+        return yield* Effect.fail(new Error("Sign in with the account that shared this mailbox."));
+      const sharedMail =
+        existing?.sharedMail === "directory"
+          ? "directory"
+          : (options?.sharedMail ?? existing?.sharedMail);
+      yield* evaluate(() => check());
+      const result = yield* attempt(() => auth.addAccount(email, services, origin, sharedMail));
       const assertActive = () => check(result.email);
       yield* evaluate(assertActive);
       return yield* saveOutlookAccount(result, services, assertActive);
@@ -137,6 +151,10 @@ export function removeLocalAccount(accountId: string, check?: () => void) {
   };
   return store.commitAuthorization(accountId, assertActive, async () => {
     previous.assertActive();
+    for (const mailbox of store.sharedWith(accountId)) {
+      await removeLocalAccount(mailbox.id, assertActive);
+      assertActive();
+    }
     const kind = store.providerKindOf(accountId);
     forgetRefusals(accountId);
     forgetSyncHealth(accountId);
@@ -149,7 +167,7 @@ export function removeLocalAccount(accountId: string, check?: () => void) {
     if (kind === "imap") await deleteImapPassword(accountId);
     else if (kind === "outlook") {
       forgetGraph(accountId);
-      await platform().microsoft?.removeTokens(accountId);
+      if (!store.sharedMailbox(accountId)) await platform().microsoft?.removeTokens(accountId);
     } else await platform().google.removeTokens(accountId);
     assertActive();
     for (const service of ACCOUNT_SERVICES) {
@@ -172,7 +190,8 @@ export const removeConnection = Effect.fn("Connections.remove")(function* (accou
   if (!account) return;
   yield* attempt(() => removeLocalAccount(accountId, owner.assertActive));
   yield* evaluate(owner.assertActive);
-  yield* background("Identity.removeMailbox", accountRemoved(account.email));
+  if (!account.sharedVia)
+    yield* background("Identity.removeMailbox", accountRemoved(account.email));
   changed();
 });
 

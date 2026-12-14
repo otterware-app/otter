@@ -330,12 +330,39 @@ export class ImapClient {
     await this.command(["NOOP"]);
   }
 
-  async list(): Promise<ImapFolder[]> {
+  get supportsNamespaces() {
+    return this.has("NAMESPACE") || this.has("IMAP4REV2");
+  }
+
+  async sharedFolders(): Promise<ImapFolder[]> {
+    if (!this.supportsNamespaces) return [];
+    const { untagged } = await this.command(["NAMESPACE"]);
+    const namespaces = untagged.find((r) => r.type === "NAMESPACE")?.args ?? [];
+    const prefixes = new Set(
+      namespaces
+        .slice(1, 3)
+        .flatMap(tokenList)
+        .flatMap((entry) => {
+          const prefix = tokenText(tokenList(entry)[0]);
+          return prefix ? [this.decodePath(prefix)] : [];
+        }),
+    );
+    const folders = new Map<string, ImapFolder>();
+    for (const prefix of prefixes) {
+      for (const folder of await this.list(prefix + "*")) {
+        if (folder.selectable && folder.path.startsWith(prefix) && folder.path !== "INBOX")
+          folders.set(folder.path, folder);
+      }
+    }
+    return [...folders.values()];
+  }
+
+  async list(pattern = "*"): Promise<ImapFolder[]> {
     const extended = this.has("SPECIAL-USE") && this.has("LIST-EXTENDED");
     const { untagged } = await this.command([
       "LIST",
       '""',
-      '"*"',
+      this.mailboxName(pattern),
       ...(extended ? ["RETURN (SPECIAL-USE)"] : []),
     ]);
     return untagged

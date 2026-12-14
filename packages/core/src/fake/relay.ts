@@ -240,7 +240,7 @@ export async function answerRelay(url: URL, method: string, rawBody: unknown): P
     } satisfies AccountingSessionResponse);
   }
   if (route === "GET /v1/accounts") {
-    const accounts = (await accountStore.listAccounts()).map(relayAccount);
+    const accounts = (await accountStore.listSignIns()).map(relayAccount);
     return json({ accounts } satisfies ListAccountsResponse);
   }
   if (url.pathname.startsWith("/v1/accounts/") && (method === "PUT" || method === "DELETE")) {

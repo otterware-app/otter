@@ -1,3 +1,4 @@
+import type { SharedMailAccess } from "./microsoft.ts";
 import type { MailAccount } from "./mail-model.ts";
 
 export type ResourceKind = "mail" | "calendar";
@@ -92,6 +93,7 @@ export type ConnectionRef = {
 };
 
 export type ConnectionOptions = {
+  sharedMail?: SharedMailAccess;
   email?: string;
   services?: ResourceKind[];
 };
@@ -104,7 +106,7 @@ export interface ConnectionOperations {
   check(params: ConnectionRef): ConnectionSummary | null;
   connect(params: Omit<ConnectionRef, "id"> & ConnectionOptions): ConnectionSummary | null;
   reauthorize(
-    params: ConnectionRef & Pick<ConnectionOptions, "services">,
+    params: ConnectionRef & Pick<ConnectionOptions, "services" | "sharedMail">,
   ): ConnectionSummary | null;
   disconnect(params: ConnectionRef): void;
 }

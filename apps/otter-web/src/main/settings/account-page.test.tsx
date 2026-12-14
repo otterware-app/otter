@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { OUTLOOK_CAPABILITIES } from "@otter/contracts";
 import { cleanup, render } from "@testing-library/react";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import { afterEach, expect, it, vi } from "vite-plus/test";
@@ -26,7 +27,10 @@ vi.mock("@otter/extension-calendar/ui/preferences", () => ({
 }));
 vi.mock("../mailboxes", () => ({ useMailboxArrangement: () => ({ off: services.off }) }));
 vi.mock("@otter/extension-mail/client/api", () => ({ mailApi: {} }));
-vi.mock("@otter/extension-mail/client/hooks", () => ({ useSyncStatus: () => null }));
+vi.mock("@otter/extension-mail/client/hooks", () => ({
+  useSyncStatus: () => null,
+  useAccounts: () => ({ data: [] }),
+}));
 vi.mock("@otter/extension-mail/ui/add-mailbox", () => ({
   ImapPasswordForm: () => "IMAP password",
 }));
@@ -97,4 +101,33 @@ it("keeps Calendar sign-in available without Mail and hides the IMAP password ac
   services.offered = ["mail"];
   view.rerender(<AccountPage account={{ ...signedOut, provider: "imap", imap }} />);
   expect(view.getByText("IMAP password")).toBeTruthy();
+});
+
+it("offers sharing on a signed-in Microsoft connection and keeps shared mailboxes under that sign-in", () => {
+  const parent = { ...account, provider: "outlook" as const, capabilities: OUTLOOK_CAPABILITIES };
+  const view = render(<AccountPage account={parent} />);
+  expect(view.getByText("Add shared mailbox")).toBeTruthy();
+  view.rerender(<AccountPage account={{ ...parent, signedOut: true }} />);
+  expect(view.queryByText("Add shared mailbox")).toBeNull();
+  view.rerender(
+    <AccountPage
+      account={{
+        ...parent,
+        id: "team@example.test",
+        email: "team@example.test",
+        sharedVia: account.email,
+        services: ["mail"],
+        capabilities: {
+          ...OUTLOOK_CAPABILITIES,
+          sharing: undefined,
+          relayPush: false,
+          calendar: false,
+        },
+      }}
+    />,
+  );
+  expect(view.getByText("Shared through one@example.test on this device.")).toBeTruthy();
+  expect(view.queryByText("iPhone notifications")).toBeNull();
+  expect(view.queryByText("Add shared mailbox")).toBeNull();
+  expect(view.queryByText("Calendar")).toBeNull();
 });

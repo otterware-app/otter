@@ -15,6 +15,21 @@ MailProvider               extensions/mail/core/providers/provider.ts
 
 Paths starting with `outlook/` below are relative to `extensions/mail/core/providers/`.
 
+## Shared mailboxes
+
+Open the Microsoft 365 account in Settings → Accounts on desktop or web, or directly in
+Settings on iPhone. Choose **Add shared mailbox**. Enter an address or choose **Find mailboxes**.
+Shared mail asks for
+`Mail.ReadWrite.Shared` and `Mail.Send.Shared`. Discovery also asks for `User.ReadBasic.All`.
+It checks Inbox access for up to 20 directory entries at a time. This can include delegated
+personal mailboxes. Hidden entries and aliases may require entering the sign-in address.
+Exchange checks Send As and Send on Behalf separately when a message is sent.
+
+The mailbox uses the original sign-in for Graph requests to `/users/{id}`. Its mail, drafts
+and settings are separate on this device. It syncs by polling, without a Graph subscription
+or calendar. On iPhone it has no separate push registration. Removing a shared mailbox
+keeps the original sign-in. Removing the connection removes its local shared mailboxes too.
+
 ## Signing in
 
 - Microsoft OAuth uses `login.microsoftonline.com/common` for both account types.
@@ -156,7 +171,8 @@ call is a Teams meeting where the account can have one.
 Otter Mail for iPhone uses the same Outlook provider as the desktop and web apps.
 
 - Sign-in uses PKCE in a browser sheet, returning to `msauth.<bundle id>://auth`.
-  Refresh tokens stay in the iPhone's Keychain.
+  Refresh tokens and requested scopes stay in the iPhone's Keychain. Both the app and its
+  notification extension use those scopes when refreshing the original sign-in.
 - The app lists cached conversation summaries as it syncs, follows Graph deltas, and
   fetches bodies and attachments as needed.
 

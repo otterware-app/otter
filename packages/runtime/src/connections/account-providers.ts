@@ -31,7 +31,8 @@ const definitions = {
 
 export function accountProvider(id: keyof typeof definitions): ConnectionProvider {
   const { kind, title } = definitions[id];
-  const matches = (account: MailAccount) => (account.provider ?? "gmail") === kind;
+  const matches = (account: MailAccount) =>
+    !account.sharedVia && (account.provider ?? "gmail") === kind;
   const selected = Effect.gen(function* () {
     const owner = captureMailbox();
     const accounts = yield* attempt(listAccounts);

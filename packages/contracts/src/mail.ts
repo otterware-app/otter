@@ -28,11 +28,21 @@ export function imapMailboxKey({ username, imap, smtp }: ImapSettings): string {
   ]);
 }
 
-export function mailboxPrincipal({ id, imap }: { id: string; imap?: ImapSettings }) {
+export function mailboxPrincipal({
+  id,
+  imap,
+  sharedVia,
+}: {
+  id: string;
+  imap?: ImapSettings;
+  sharedVia?: string;
+}) {
+  if (sharedVia) return JSON.stringify([id, sharedVia]);
   return imap ? JSON.stringify([id, imapMailboxKey(imap)]) : undefined;
 }
 
 export interface MailCapabilities {
+  sharing?: "mailboxes" | "folders";
   categories: boolean;
   multipleLabels: boolean;
   foldersAndCategories?: boolean;
@@ -106,6 +116,7 @@ export const GMAIL_CAPABILITIES: MailCapabilities = {
  * move mail; signatures stay on the device (Graph doesn't expose Outlook's).
  */
 export const OUTLOOK_CAPABILITIES: MailCapabilities = {
+  sharing: "mailboxes",
   foldersAndCategories: true,
   archiveFolder: true,
   categories: false,

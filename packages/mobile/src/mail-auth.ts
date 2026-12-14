@@ -1,3 +1,9 @@
+import {
+  assertSharedMailGranted,
+  outlookScopes,
+  type ResourceKind,
+  type SharedMailAccess,
+} from "@otter/contracts";
 import { backendCache } from "@otter/runtime/cache";
 import * as accountStore from "@otter/runtime/connections/account-store";
 import { broadcast } from "@otter/runtime/events";
@@ -43,13 +49,19 @@ function mailboxAuth(provider: MailOAuthProvider, signedOutMessage: string) {
     throw new Error(signedOutMessage);
   }
 
-  async function addAccount(loginHint?: string) {
+  async function addAccount(
+    loginHint?: string,
+    services?: ResourceKind[],
+    sharedMail?: SharedMailAccess,
+  ) {
     const hint = loginHint?.trim() || null;
     const check = accountStore.captureAuthorization(hint ?? undefined);
     const { signIns } = state();
     const staged = native.prepareMailSignIn && native.commitMailSignIn && native.finishMailSignIn;
+    if (sharedMail && !staged) throw new Error("Update Otter Mail to add shared mailboxes.");
+    const scopes = provider === "outlook" ? outlookScopes(services, sharedMail) : null;
     const profile = staged
-      ? await native.prepareMailSignIn!(provider, hint)
+      ? await native.prepareMailSignIn!(provider, hint, scopes)
       : await native.mailSignIn(provider, hint);
     if (!profile) throw new SignInCancelledError();
     const { email, name, picture } = profile;
@@ -63,11 +75,12 @@ function mailboxAuth(provider: MailOAuthProvider, signedOutMessage: string) {
       await native.finishMailSignIn!(ticket, keep);
     };
     try {
+      assertSharedMailGranted(sharedMail, profile.scope);
       return await accountStore.commitAuthorization(email, assertActive, async () => {
         try {
           const existing = await accountStore.getAccount(email);
           assertActive();
-          if (existing && (existing.provider ?? "gmail") !== provider) {
+          if (existing && (existing.sharedVia || (existing.provider ?? "gmail") !== provider)) {
             if (!ticket) await native.mailForget(provider, email);
             throw new Error(`${email} is already added.`);
           }
@@ -135,8 +148,13 @@ export function mailGoogleAuth(): GoogleAuth {
 }
 
 export function mailMicrosoftAuth(): MicrosoftAuth {
+  const auth = mailboxAuth("outlook", OUTLOOK_SIGNED_OUT_MESSAGE);
   return {
-    ...mailboxAuth("outlook", OUTLOOK_SIGNED_OUT_MESSAGE),
+    ...auth,
+    async addAccount(loginHint, services, _origin, sharedMail) {
+      const account = await auth.addAccount(loginHint, services, sharedMail);
+      return { ...account, sharedMail };
+    },
     available: async () => true,
   };
 }

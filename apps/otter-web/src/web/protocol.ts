@@ -1,6 +1,6 @@
 import type { LogLevel, ReportTags, SerializedError } from "@otter/shared/error-reports";
 import type { OutlookSignInResult } from "@otter/contracts/relay";
-import type { ResourceKind } from "@otter/contracts";
+import type { ResourceKind, SharedMailAccess } from "@otter/contracts";
 import type {
   LanguageDetection,
   NotificationMatch,
@@ -29,7 +29,11 @@ export type PageRequests = {
     result: GoogleSignInResult;
   };
   outlookSignIn: {
-    params: { loginHint?: string; services?: ResourceKind[] };
+    params: {
+      loginHint?: string;
+      services?: ResourceKind[];
+      sharedMail?: SharedMailAccess;
+    };
     result: OutlookSignInResult;
   };
   detectLanguage: { params: { text: string }; result: LanguageDetection };

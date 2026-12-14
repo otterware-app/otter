@@ -4,7 +4,12 @@ import * as Effect from "effect/Effect";
 import { activeAccountDataId, AccountChanged } from "@otter/runtime/account-copy";
 import { evaluate, type Operations } from "@otter/runtime/effects";
 import { UserError } from "@otter/runtime/logger";
-import { assertMailboxActive, imapSettingsOf } from "@otter/runtime/connections/account-store";
+import {
+  assertMailboxActive,
+  imapSettingsOf,
+  sharedMailbox,
+} from "@otter/runtime/connections/account-store";
+import { sharedMailboxes } from "./shared-mailboxes.ts";
 import { accounts } from "./accounts.ts";
 import { labels } from "./labels.ts";
 import { inbox } from "./inbox.ts";
@@ -33,7 +38,12 @@ function composerWrite<P extends ComposerRequest, A>(
         if (id) assertMailboxActive(id);
         if (
           params?.principal !== undefined &&
-          params.principal !== mailboxPrincipal({ id, imap: imapSettingsOf(id) })
+          params.principal !==
+            mailboxPrincipal({
+              id,
+              imap: imapSettingsOf(id),
+              sharedVia: sharedMailbox(id)?.sharedVia,
+            })
         )
           throw new UserError("The mailbox changed. Reconnect the original mailbox to continue.");
       });
@@ -43,6 +53,7 @@ function composerWrite<P extends ComposerRequest, A>(
 
 export const mail: Operations<MailOperations> = {
   ...accounts,
+  ...sharedMailboxes,
   ...labels,
   ...inbox,
   ...reading,

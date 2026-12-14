@@ -33,6 +33,7 @@ import { mailFailure } from "@otter/extension-mail/mobile/mail-actions";
 import { useMailboxes, type Mailbox } from "@otter/extension-mail/mobile/mailboxes";
 import { MailboxNotifications } from "../notifications/mailbox-notifications.tsx";
 import { setMailboxArrangement, useMailboxArrangement } from "./preferences.ts";
+import { SharedFolders } from "./shared-mailboxes.tsx";
 import { ProviderMark } from "./provider-mark.tsx";
 
 export function MailboxSettingsScreen() {
@@ -46,6 +47,9 @@ export function MailboxSettingsScreen() {
 function MailboxSettings({ mailbox, mailboxes }: { mailbox: Mailbox; mailboxes: Mailbox[] }) {
   const { account, look, alias } = mailbox;
   const theme = useTheme();
+  const router = useRouter();
+  const shared = mailboxes.filter((item) => !item.alias && item.account.sharedVia === account.id);
+  const parent = account.sharedVia;
   const updates = useUpdateAccount();
   const arrangement = useMailboxArrangement();
   const [name, setName] = useState(getAccountDisplayName(look));
@@ -96,20 +100,63 @@ function MailboxSettings({ mailbox, mailboxes }: { mailbox: Mailbox; mailboxes: 
   return (
     <SettingsPage keyboardShouldPersistTaps="handled">
       <Stack.Screen options={{ title: getAccountDisplayName(look) }} />
-      <SettingsSection>
+      <SettingsSection
+        footer={
+          parent ? "Turn off to hide this mailbox and pause sync on all your devices." : undefined
+        }
+      >
         <SettingsRow
           icon={<ProviderMark account={account} />}
           title={mailServerName(account)}
           value={look.email}
         />
-        {alias ? <ShowSwitch mailbox={mailbox} locked={locked} /> : null}
+        {parent && (
+          <SettingsRow
+            title="Sign-in"
+            value={parent}
+            onPress={() =>
+              router.push({ pathname: "/settings/mailbox", params: { account: parent } })
+            }
+          />
+        )}
+        {alias || parent ? <ShowSwitch mailbox={mailbox} locked={locked} /> : null}
       </SettingsSection>
-      {alias ? null : (
+      {alias || parent ? null : (
         <>
           <SignInSection account={account} />
           <SettingsSection title="Services" footer="Off, its mail isn't synced on any device.">
             <ShowSwitch mailbox={mailbox} locked={locked} title="Mail" icon="envelope" />
           </SettingsSection>
+          {!account.signedOut && account.capabilities?.sharing === "mailboxes" && (
+            <SettingsSection
+              title="Shared mailboxes"
+              footer="Shared mailboxes use this sign-in on this iPhone."
+            >
+              {shared.map(({ account: child }) => (
+                <SettingsRow
+                  key={child.id}
+                  title={child.email}
+                  onPress={() =>
+                    router.push({ pathname: "/settings/mailbox", params: { account: child.id } })
+                  }
+                />
+              ))}
+              <SettingsRow
+                title="Add shared mailbox"
+                icon="plus"
+                onPress={() =>
+                  router.push({
+                    pathname: "/settings/shared-mailbox",
+                    params: { account: account.id },
+                  })
+                }
+              />
+            </SettingsSection>
+          )}
+          {!account.signedOut &&
+            (account.capabilities?.sharing === "folders" || !!account.sharedFolders?.length) && (
+              <SharedFolders account={account} />
+            )}
           <MailboxNotifications account={account} />
         </>
       )}
@@ -165,7 +212,7 @@ function MailboxSettings({ mailbox, mailboxes }: { mailbox: Mailbox; mailboxes: 
           Saved
         </Text>
       )}
-      {alias ? null : <RemoveSection account={account} />}
+      {alias ? null : <RemoveSection account={account} hasShared={shared.length > 0} />}
     </SettingsPage>
   );
 }
@@ -260,28 +307,39 @@ function SignInSection({ account }: { account: MailAccount }) {
   );
 }
 
-function RemoveSection({ account }: { account: MailAccount }) {
+function RemoveSection({ account, hasShared }: { account: MailAccount; hasShared: boolean }) {
+  const title = account.sharedVia ? "Remove shared mailbox" : "Remove account";
+  const footer = account.sharedVia
+    ? `Removes this mailbox from this iPhone. You’ll stay signed in to ${account.sharedVia}.`
+    : "Removes it from Otter on all your devices. Your mail stays with your provider.";
   const router = useRouter();
   const remove = useRemoveAccount();
   return (
-    <SettingsSection footer="Removes it from Otter on all your devices. Your mail stays with your provider.">
+    <SettingsSection footer={footer}>
       <SettingsButton
-        title="Remove account"
+        title={title}
         destructive
         disabled={remove.isPending}
         onPress={() =>
-          Alert.alert("Remove account?", account.email, [
-            { text: "Cancel", style: "cancel" },
-            {
-              text: "Remove",
-              style: "destructive",
-              onPress: () =>
-                remove.mutate(account.id, {
-                  onSuccess: () => router.back(),
-                  onError: (error) => Alert.alert("Couldn't remove the account", errorText(error)),
-                }),
-            },
-          ])
+          Alert.alert(
+            `${title}?`,
+            hasShared
+              ? `Removing ${account.email} also removes its shared mailboxes from this iPhone.`
+              : account.email,
+            [
+              { text: "Cancel", style: "cancel" },
+              {
+                text: "Remove",
+                style: "destructive",
+                onPress: () =>
+                  remove.mutate(account.id, {
+                    onSuccess: () => router.back(),
+                    onError: (error) =>
+                      Alert.alert("Couldn't remove the account", errorText(error)),
+                  }),
+              },
+            ],
+          )
         }
       />
     </SettingsSection>

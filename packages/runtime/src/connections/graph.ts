@@ -16,6 +16,7 @@ import { backendCache } from "../cache.ts";
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "../identity/microsoft.ts";
 import { platform } from "../platform.ts";
 import { raceAbort, requestTimeout, sleepAbortable, throwIfAborted } from "../pool.ts";
+import { sharedMailbox } from "./account-store.ts";
 import { mailboxSession } from "./session.ts";
 import type { ErrorKind, Lane, Opened } from "./requests.ts";
 
@@ -194,6 +195,16 @@ export type GraphInit = {
   lane?: Lane;
 };
 
+function mailboxPath(accountId: string, path: string) {
+  const mailbox = sharedMailbox(accountId);
+  if (!mailbox) return path;
+  const root = "/users/" + encodeURIComponent(mailbox.graphUserId ?? mailbox.email);
+  return path.replace(
+    /^(https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta))?\/me(?=\/|\?|$)/,
+    (_, base = "") => base + root,
+  );
+}
+
 const IMMUTABLE_IDS = 'IdType="ImmutableId"';
 
 export const preferHeader = (prefer: string[] = []) => [IMMUTABLE_IDS, ...prefer].join(", ");
@@ -208,6 +219,7 @@ async function request<T>(
   attempt: { tokenRefreshed?: boolean; transient?: number } = {},
 ): Promise<T> {
   const { opened } = init;
+  const login = sharedMailbox(accountId)?.sharedVia ?? accountId;
   const signal = opened?.signal ?? init.signal;
   const owner = mailboxSession(accountId);
   const check = () => {
@@ -226,7 +238,7 @@ async function request<T>(
       opened?.mark("queued");
       const auth = platform().microsoft;
       if (!auth) throw new Error("This app can't sign in to Outlook.");
-      const token = await raceAbort(auth.getAccessToken(accountId), signal);
+      const token = await raceAbort(auth.getAccessToken(login), signal);
       opened?.mark("signedIn");
       check();
       const body =
@@ -236,7 +248,8 @@ async function request<T>(
             ? init.body
             : JSON.stringify(init.body);
       timeout = requestTimeout(REQUEST_TIMEOUT_MS, signal);
-      response = await fetch(path.startsWith("https://") ? path : `${GRAPH}${path}`, {
+      const target = mailboxPath(accountId, path);
+      response = await fetch(target.startsWith("https://") ? target : `${GRAPH}${target}`, {
         method: init.method ?? "GET",
         body,
         headers: {
@@ -283,7 +296,7 @@ async function request<T>(
     if (response.status === 401 && !attempt.tokenRefreshed) {
       const auth = platform().microsoft;
       if (auth) {
-        await raceAbort(auth.getAccessToken(accountId, { forceRefresh: true }), signal);
+        await raceAbort(auth.getAccessToken(login, { forceRefresh: true }), signal);
       }
       check();
       return request(accountId, path, init, read, retry, { ...attempt, tokenRefreshed: true });
@@ -400,7 +413,7 @@ export async function graphBatch(
           requests: pending.map(({ index, request }) => ({
             id: String(index),
             method: request.method,
-            url: request.url,
+            url: mailboxPath(accountId, request.url),
             headers: {
               Prefer: preferHeader(),
               ...(request.body !== undefined ? { "Content-Type": "application/json" } : {}),

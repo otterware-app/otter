@@ -28,7 +28,8 @@ export function SignedOutMailbox({ account }: { account: MailAccount }) {
     <div className="flex h-full flex-col items-center justify-center gap-1 px-8 text-center">
       <span className="text-sm font-medium text-foreground">Not signed in on this device</span>
       <span className="text-sm text-muted-foreground">
-        Sign in to {account.email} with {signInName(account)} to see its mail here.
+        Sign in to {account.sharedVia ?? account.email} with {signInName(account)} to see its mail
+        here.
       </span>
       <div className="pt-3">
         {signIn.isPending ? (
@@ -41,7 +42,7 @@ export function SignedOutMailbox({ account }: { account: MailAccount }) {
             variant="primary"
             onClick={() =>
               void signIn.mutateAsync(signInAgain(account)).catch((err: unknown) => {
-                toast.error(`Couldn't sign in to ${account.email}`, {
+                toast.error(`Couldn't sign in to ${account.sharedVia ?? account.email}`, {
                   description: err instanceof Error ? err.message : String(err),
                 });
               })

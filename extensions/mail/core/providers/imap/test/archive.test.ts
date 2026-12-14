@@ -65,9 +65,12 @@ class PretendServer {
     switch (verb) {
       case "LIST":
         return [
-          ...[...this.boxes].map(
-            ([path, b]) => `* LIST (\\HasNoChildren${b.flags ? ` ${b.flags}` : ""}) "/" "${path}"`,
-          ),
+          ...[...this.boxes]
+            .filter(([path]) => !path.startsWith("#shared/") || args[2] === path)
+            .map(
+              ([path, b]) =>
+                `* LIST (\\HasNoChildren${b.flags ? ` ${b.flags}` : ""}) "/" "${path}"`,
+            ),
           `${tag} OK done`,
           "",
         ].join("\r\n");
@@ -162,6 +165,22 @@ afterEach(async () => {
     await provider.removeAccount(account.id);
     await accounts.removeAccount(account.id);
   }
+});
+
+it("syncs a selected shared folder outside the personal listing without changing the Sent folder", async () => {
+  const path = "#shared/Team/Sent";
+  server = new PretendServer("IMAP4rev1 NAMESPACE", {
+    INBOX: "",
+    Sent: "\\Sent",
+    [path]: "\\Sent",
+  });
+  const { accountId } = await mailbox("Sent");
+  const ids = async () => (await provider.listLabels(accountId)).map((label) => label.id);
+  expect(await ids()).not.toContain(path);
+  await accounts.editAccount(accountId, (account) => ({ ...account, sharedFolders: [path] }));
+  expect(await ids()).toEqual(expect.arrayContaining(["SENT", path]));
+  await accounts.editAccount(accountId, (account) => ({ ...account, sharedFolders: [] }));
+  expect(await ids()).not.toContain(path);
 });
 
 describe("Archiving over IMAP", () => {

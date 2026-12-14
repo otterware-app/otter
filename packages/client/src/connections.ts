@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { OtterAccountState, ResourceKind } from "@otter/contracts";
+import type { OtterAccountState, ResourceKind, SharedMailAccess } from "@otter/contracts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import { ipc, listen } from "./bridge.ts";
 import { useOtterAccount } from "./otter-account.ts";
@@ -78,7 +78,11 @@ const providerOf = (account: Account) =>
 
 type SignIn =
   | { provider: "google" | "microsoft"; services: ResourceKind[] }
-  | { account: Account; services?: ResourceKind[] };
+  | {
+      account: Account;
+      services?: ResourceKind[];
+      sharedMail?: SharedMailAccess;
+    };
 
 function useConnectionMutation<Input, Result>(
   run: (input: Input, owner: string | null) => Promise<Result>,
@@ -119,6 +123,7 @@ export function useConnectionSignIn() {
     return ipc("connections:reauthorize", {
       provider: providerOf(account),
       id: account.id,
+      ...(params.sharedMail && { sharedMail: params.sharedMail }),
       services: services?.length ? services : undefined,
       owner,
     });

@@ -1,8 +1,14 @@
+import { getAccount } from "@otter/runtime/connections/account-store";
 import { backendCache } from "@otter/runtime/cache";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import { ARCHIVE_LABEL_ID } from "@otter/contracts";
 
-import type { ImapClient, ImapFolder, SpecialUse } from "../../protocols/index.ts";
+import {
+  ImapError,
+  type ImapClient,
+  type ImapFolder,
+  type SpecialUse,
+} from "../../protocols/index.ts";
 
 export type Role = "INBOX" | "SENT" | "DRAFT" | "TRASH" | "SPAM" | "ARCHIVE";
 
@@ -175,7 +181,20 @@ export async function foldersOf(accountId: string, client: ImapClient): Promise<
 
 export async function listFolders(accountId: string, client: ImapClient): Promise<Folders> {
   const owner = mailboxSession(accountId);
-  const folders = new Folders(await client.list(), client.has("X-GM-EXT-1"));
+  const selected = (await getAccount(accountId))?.sharedFolders ?? [];
+  owner.assertActive();
+  const list = await client.list();
+  for (const path of selected) {
+    if (list.some((f) => f.path === path)) continue;
+    owner.assertActive();
+    try {
+      const folder = (await client.list(path)).find((f) => f.path === path);
+      if (folder) list.push({ ...folder, specialUse: null });
+    } catch (error) {
+      if (!(error instanceof ImapError && error.status === "NO")) throw error;
+    }
+  }
+  const folders = new Folders(list, client.has("X-GM-EXT-1"));
   owner.assertActive();
   folderCache().set(accountId, folders);
   return folders;

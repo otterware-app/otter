@@ -3,7 +3,7 @@ import { logger } from "../logger.ts";
 import { platform } from "../platform.ts";
 import { isSignedIn } from "./sign-in-state.ts";
 import { readProfile as microsoftProfile } from "./microsoft-profile.ts";
-import { captureMailbox, editAccount, listAccounts } from "./account-store.ts";
+import { captureMailbox, editAccount, listSignIns } from "./account-store.ts";
 import { accountEdited } from "./linked-accounts.ts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
@@ -63,7 +63,7 @@ export async function refreshProfiles(
 ): Promise<void> {
   check?.();
   const owner = captureMailbox();
-  const accounts = await listAccounts();
+  const accounts = await listSignIns();
   if (!owner.current()) return;
   const targets = accounts.map((account) => ({ account, mailbox: capture(account.id) }));
   let changed = false;

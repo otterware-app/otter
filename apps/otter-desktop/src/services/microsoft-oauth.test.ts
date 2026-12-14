@@ -70,6 +70,28 @@ it("asks Microsoft only for the services chosen, at sign-in and on every refresh
   expect(tokenScopes).toHaveLength(2);
 });
 
+it("adds shared scopes only on request, and keeps address-only access through refresh", async () => {
+  const id = "me@contoso.test";
+  await microsoftAuth.addAccount(id, ["mail"]);
+  expect(authorized).not.toContain(".Shared");
+  expect(authorized).not.toContain("User.ReadBasic.All");
+  await microsoftAuth.addAccount(id, ["mail"], undefined, "address");
+  await microsoftAuth.getAccessToken(id, { forceRefresh: true });
+  for (const scope of [authorized, ...tokenScopes.slice(1)]) {
+    expect(scope).toContain("Mail.ReadWrite.Shared");
+    expect(scope).toContain("Mail.Send.Shared");
+    expect(scope).not.toContain("User.ReadBasic.All");
+  }
+});
+
+it("doesn’t save a different account chosen during shared mailbox consent", async () => {
+  await expect(
+    microsoftAuth.addAccount("other@contoso.test", ["mail"], undefined, "directory"),
+  ).rejects.toThrow("Choose other@contoso.test");
+  expect(microsoftAuth.isSignedIn("me@contoso.test")).toBe(false);
+  expect(await fs.readdir(stateDir.path)).toEqual([]);
+});
+
 it("keeps a rotated Microsoft grant in the installed sealed format", async () => {
   const mailbox = {
     provider: "outlook" as const,

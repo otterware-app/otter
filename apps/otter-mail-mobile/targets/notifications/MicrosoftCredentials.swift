@@ -11,6 +11,7 @@ nonisolated enum MicrosoftCredentials {
     }
     enum Failure: Error { case revoked, unavailable }
     static func refreshKey(_ email: String) -> String { "microsoft-refresh-token:\(email.lowercased())" }
+    static func scopeKey(_ email: String) -> String { "microsoft-scopes:\(email.lowercased())" }
     private static func accessKey(_ email: String) -> String { "microsoft-access-token:\(email.lowercased())" }
 
     static func save(_ email: String, refreshToken: String) async throws {
@@ -24,8 +25,9 @@ nonisolated enum MicrosoftCredentials {
         try await PushState.locked("microsoft-oauth:" + email) {
             guard let saved = Keychain.get(refreshKey(email)) else { throw Failure.revoked }
             if !force, let cached = Keychain.get(accessKey(email)), let data = cached.data(using: .utf8), let tokens = try? JSONDecoder().decode(Tokens.self, from: data), tokens.expiresAt > .now { return tokens }
+            let scope = Keychain.get(scopeKey(email)) ?? scopes.joined(separator: " ")
             let response: Response
-            do { response = try await request(["grant_type": "refresh_token", "refresh_token": saved]) }
+            do { response = try await request(["grant_type": "refresh_token", "refresh_token": saved], scope: scope) }
             catch Failure.revoked { if Keychain.get(refreshKey(email)) == saved { forget(email) }; throw Failure.revoked }
             try Task.checkCancellation()
             guard Keychain.get(refreshKey(email)) == saved else { throw Failure.revoked }
@@ -35,13 +37,13 @@ nonisolated enum MicrosoftCredentials {
             return tokens
         }
     }
-    static func forget(_ email: String) { Keychain.set(refreshKey(email), nil); Keychain.set(accessKey(email), nil) }
-    static func request(_ params: [String: String]) async throws -> Response {
+    static func forget(_ email: String) { Keychain.set(refreshKey(email), nil); Keychain.set(scopeKey(email), nil); Keychain.set(accessKey(email), nil) }
+    static func request(_ params: [String: String], scope: String) async throws -> Response {
         var request = URLRequest(url: URL(string: "\(authority)/token")!)
         request.httpMethod = "POST"
         request.timeoutInterval = 8
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = GoogleCredentials.form(params.merging(["client_id": clientID, "scope": scopes.joined(separator: " ")]) { value, _ in value })
+        request.httpBody = GoogleCredentials.form(params.merging(["client_id": clientID, "scope": scope]) { value, _ in value })
         let (data, http) = try await URLSession.shared.dataRetrying(for: request)
         let response = try JSONDecoder().decode(Response.self, from: data)
         if ["invalid_grant", "interaction_required", "consent_required", "login_required"].contains(response.error ?? "") { throw Failure.revoked }

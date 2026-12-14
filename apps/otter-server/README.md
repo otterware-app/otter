@@ -190,7 +190,10 @@ accounts in any organizational directory and personal Microsoft accounts (`commo
     for them.
   - **API permissions:** Microsoft Graph, delegated, as `OUTLOOK_SCOPES`: `openid`, `email`,
     `profile`, `offline_access`, `User.Read`, `Mail.ReadWrite`, `Mail.Send`,
-    `MailboxSettings.ReadWrite`, `Calendars.ReadWrite`. `Calendars.Read.Shared` is configured
+    `MailboxSettings.ReadWrite`, `Calendars.ReadWrite`. Add delegated `Mail.ReadWrite.Shared`
+    and `Mail.Send.Shared` for shared mailboxes and `User.ReadBasic.All` for directory discovery.
+    Otter asks for these only when the user chooses the corresponding action.
+    `Calendars.Read.Shared` is configured
     there too but no app asks for it (calendars shared with an Outlook mailbox are listed, not
     read: docs/features.md); remove it from the registration.
   - **Token configuration:** add the optional claim `xms_edov` to the ID token. A work account's

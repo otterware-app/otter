@@ -1,3 +1,4 @@
+import type { SharedMailAccess } from "./microsoft.ts";
 import type {
   AliasMailbox,
   ImapSettings,
@@ -14,6 +15,11 @@ export interface MailAccount {
   /** Absent in accounts stored before IMAP: Gmail. */
   provider?: MailProviderKind;
   imap?: ImapSettings;
+  /** Device-local Microsoft consent and the connection used by a shared mailbox. */
+  sharedMail?: SharedMailAccess;
+  sharedVia?: string;
+  graphUserId?: string;
+  sharedFolders?: string[];
   /** What the mailbox can do; set by gmail:listAccounts, never stored. */
   capabilities?: MailCapabilities;
   picture?: string;
