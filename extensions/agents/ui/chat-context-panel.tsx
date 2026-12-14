@@ -111,7 +111,7 @@ export function ChatDetailsDock(props: DetailsProps) {
   return (
     <aside
       aria-label="Chat details"
-      className="dropdown-glass min-h-0 overflow-y-auto rounded-lg p-4 text-popover-foreground shadow-overlay"
+      className="dropdown-glass min-h-0 overflow-y-auto rounded-2xl p-4 text-popover-foreground shadow-overlay"
     >
       <ChatDetails {...props} />
     </aside>

@@ -1,6 +1,6 @@
 import { useLayoutEffect } from "react";
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronRightIcon } from "lucide-react";
-import { MenuShortcut } from "@otter/ui/components/dropdown-menu";
+import { MenuShortcut, menuRowClassName } from "@otter/ui/components/dropdown-menu";
 import { Kbd } from "@otter/ui/components/kbd";
 import { cn } from "@otter/ui/lib/utils";
 import type { usePickerCursor } from "../../use-picker-cursor";
@@ -28,7 +28,7 @@ export function PaletteResults({
       role="listbox"
       aria-label="Commands and results"
       aria-busy={searching}
-      className="min-h-0 flex-1 scroll-py-1.5 overflow-y-auto border-t border-border/50 p-1.5"
+      className="min-h-0 flex-1 scroll-py-1.5 overflow-y-auto border-t border-border/50 p-(--menu-inset)"
     >
       {rows.length === 0 ? (
         <div className="py-10 text-center text-sm text-muted-foreground">
@@ -47,13 +47,11 @@ export function PaletteResults({
                   id={cursor.optionId(index)}
                   role="option"
                   aria-selected={active}
+                  data-highlighted={active || undefined}
                   data-index={index}
                   onMouseMove={() => cursor.hover(index)}
                   onClick={() => execute(item)}
-                  className={cn(
-                    "flex min-h-8 cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm outline-none [&_svg:not([class*='text-'])]:text-muted-foreground",
-                    active && "bg-foreground/[0.07] text-foreground",
-                  )}
+                  className={cn(menuRowClassName, "py-1.5 text-sm")}
                 >
                   {item.icon}
                   {item.description ? (

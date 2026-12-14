@@ -92,7 +92,7 @@ export function FilterMenu({
         )}
         <DropdownMenuSeparator />
         <DropdownMenuSub label="To" icon={<UserIcon className="size-3.5 text-muted-foreground" />}>
-          <div className="w-60 p-1.5">
+          <div className="w-60">
             <ContactField operator="to" query={query} onChange={onChange} />
           </div>
         </DropdownMenuSub>

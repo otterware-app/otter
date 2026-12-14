@@ -14,7 +14,8 @@ import {
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
 import { cn } from "@otter/ui/lib/utils";
-import { useAgentProviders } from "../client/agent-providers.ts";
+import { AgentAvatar } from "./agent-providers";
+import { openClawAgentId, useAgentProviders } from "../client/agent-providers.ts";
 
 /** A chat's title in a header: double-click to rename, right-click to rename or regenerate it.
  *  With a `menu`, a click opens it instead, and double-click doesn't rename. */
@@ -31,9 +32,11 @@ export function ChatTitle({
   const titles = Boolean(providers.find((p) => p.id === chat.provider)?.titles);
   const [renaming, setRenaming] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
+  const avatar = <AgentAvatar id={chat.provider} agent={openClawAgentId(chat.sessionId)} />;
   if (renaming)
     return (
-      <span className={cn("no-drag flex min-w-0 flex-1", className)}>
+      <span className={cn("no-drag flex min-w-0 flex-1 items-center gap-1.5", className)}>
+        {avatar}
         <TitleInput
           title={chat.title}
           onDone={(title) => {
@@ -52,7 +55,10 @@ export function ChatTitle({
               render={
                 <DropdownMenuTrigger
                   render={
-                    <TitleMenuButton className={cn(regenerating && "opacity-55", className)} />
+                    <TitleMenuButton
+                      avatar={avatar}
+                      className={cn(regenerating && "opacity-55", className)}
+                    />
                   }
                 />
               }
@@ -72,12 +78,13 @@ export function ChatTitle({
               />
             }
             className={cn(
-              "no-drag min-w-0 cursor-default truncate",
+              "no-drag flex min-w-0 cursor-default items-center gap-1.5",
               regenerating && "opacity-55",
               className,
             )}
           >
-            {chat.title}
+            {avatar}
+            <span className="truncate">{chat.title}</span>
           </ContextMenuTrigger>
         )}
         <ContextMenuContent>
@@ -100,16 +107,22 @@ export function ChatTitle({
 }
 
 /** A header's title that opens a menu. */
-export function TitleMenuButton({ className, children, ...props }: ComponentProps<"button">) {
+export function TitleMenuButton({
+  avatar,
+  className,
+  children,
+  ...props
+}: ComponentProps<"button"> & { avatar?: ReactNode }) {
   return (
     <button
       type="button"
       {...props}
       className={cn(
-        "no-drag -mx-1.5 flex h-7 min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-focus-ring data-popup-open:bg-foreground/[0.06]",
+        "no-drag -ms-2 flex h-8 min-w-0 cursor-pointer items-center gap-1.5 rounded-pill px-2 outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-focus-ring data-popup-open:bg-foreground/[0.06]",
         className,
       )}
     >
+      {avatar ?? <AgentAvatar />}
       <span className="min-w-0 truncate">{children}</span>
       <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
     </button>

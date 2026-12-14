@@ -9,7 +9,7 @@
   color-scheme: light;
   --radius: 0.5rem;
   --glass-blur: 12px;
-  --glass-opacity: 80%;
+  --glass-opacity: 90%;
   --glass-saturation: 1.6;
   /* Liquid Glass's edge, lit from above, and a floating control's lift off the page. */
   --glass-rim: inset 0 1px 0 0 rgb(255 255 255 / 80%), inset 0 0 0 1px rgb(255 255 255 / 35%);
@@ -150,10 +150,10 @@
   --shadow-overlay: 0 18px 44px -18px rgb(0 0 0 / 80%);
 }
 
-/* Glass opacity's range (40–100%) is the frame's 0–100%: solid at the top, as the
-   overlays are. Full screen has nothing behind the window to show. */
+/* Match the glass setting from 80% up. Below it, taper the
+   frame to clear at the slider minimum (40%). Full screen stays solid. */
 html[data-window-glass]:not([data-full-screen]) {
-  --frame-opacity: calc((var(--glass-opacity) - 40%) * 5 / 3);
+  --frame-opacity: min(var(--glass-opacity), (var(--glass-opacity) - 40%) * 2);
 }
 
 [data-app-sidebar] {

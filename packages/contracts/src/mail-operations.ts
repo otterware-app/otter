@@ -194,6 +194,8 @@ type ThreadRef = AccountRef & { threadId: string };
 type MessageRef = AccountRef & { messageId: string };
 export type LabelWrite = { ok: true; pending?: boolean };
 
+export type SenderAvatarResult = { dataUrl: string | null; isLogo?: boolean };
+
 export interface MailOperations {
   listAccounts(): MailAccount[];
   addAccount(params?: { email?: string; services?: ResourceKind[] }): MailAccount | null;
@@ -282,5 +284,5 @@ export interface MailOperations {
   suggestContacts(params: { q: string; limit?: number }): ContactSuggestion[];
   syncAccount(params: AccountRef): SyncStatus;
   getSyncStatus(params: AccountRef): SyncStatus;
-  getSenderAvatar(params: { accountId: string; email: string }): { dataUrl: string | null };
+  getSenderAvatar(params: { accountId: string; email: string }): SenderAvatarResult;
 }

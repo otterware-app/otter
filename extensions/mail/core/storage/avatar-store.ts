@@ -1,3 +1,4 @@
+import type { SenderAvatarResult } from "@otter/contracts/mail-operations";
 import { backendCache } from "@otter/runtime/cache";
 /**
  * Sender avatars. Gmail exposes no sender photos, so this resolves them from
@@ -23,9 +24,9 @@ const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 6_000;
 
-type CacheEntry = { dataUrl: string | null; fetchedAt: number };
+type CacheEntry = SenderAvatarResult & { fetchedAt: number };
 
-const inFlight = backendCache(() => new Map<string, Promise<string | null>>());
+const inFlight = backendCache(() => new Map<string, Promise<SenderAvatarResult>>());
 
 // v2: bumped when the source cascade changes so stale misses re-resolve.
 function cacheKey(email: string): string {
@@ -117,33 +118,33 @@ async function fromDomainLogo(email: string): Promise<string | null> {
   return null;
 }
 
-async function resolveAvatar(accountId: string, email: string): Promise<string | null> {
-  const sources: (() => Promise<string | null>)[] = [
+async function resolveAvatar(accountId: string, email: string): Promise<SenderAvatarResult> {
+  const sources = [
     ...(findProvider(accountId)?.kind === "gmail" ? [() => fromPeopleApi(accountId, email)] : []),
     () => fromGravatar(email),
-    () => fromDomainLogo(email),
   ];
   for (const source of sources) {
-    try {
-      const dataUrl = await source();
-      if (dataUrl) return dataUrl;
-    } catch {
-      // network hiccup or missing scope — fall through to the next source
-    }
+    const dataUrl = await source().catch(() => null);
+    if (dataUrl) return { dataUrl, isLogo: false };
   }
-  return null;
+  const logo = await fromDomainLogo(email).catch(() => null);
+  return logo ? { dataUrl: logo, isLogo: true } : { dataUrl: null };
 }
 
-export async function getSenderAvatar(accountId: string, email: string): Promise<string | null> {
+export async function getSenderAvatar(
+  accountId: string,
+  email: string,
+): Promise<SenderAvatarResult> {
   const normalized = email.trim().toLowerCase();
-  if (!normalized.includes("@")) return null;
+  if (!normalized.includes("@")) return { dataUrl: null };
 
   const cached = getKv(cacheKey(normalized));
   if (cached) {
     try {
       const entry = JSON.parse(cached) as CacheEntry;
       const ttl = entry.dataUrl ? HIT_TTL_MS : MISS_TTL_MS;
-      if (Date.now() - entry.fetchedAt < ttl) return entry.dataUrl;
+      if (Date.now() - entry.fetchedAt < ttl && (!entry.dataUrl || entry.isLogo !== undefined))
+        return { dataUrl: entry.dataUrl, isLogo: entry.isLogo };
     } catch {
       // corrupt entry — refetch
     }
@@ -153,14 +154,14 @@ export async function getSenderAvatar(accountId: string, email: string): Promise
   if (pending) return pending;
 
   const promise = (async () => {
-    const dataUrl = await resolveAvatar(accountId, normalized);
-    const entry: CacheEntry = { dataUrl, fetchedAt: Date.now() };
+    const avatar = await resolveAvatar(accountId, normalized);
+    const entry: CacheEntry = { ...avatar, fetchedAt: Date.now() };
     setKv(cacheKey(normalized), JSON.stringify(entry));
     logger.debug("avatar-store", "resolved sender avatar", {
       email: normalized,
-      hit: dataUrl != null,
+      hit: avatar.dataUrl != null,
     });
-    return dataUrl;
+    return avatar;
   })().finally(() => {
     inFlight().delete(normalized);
   });

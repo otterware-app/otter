@@ -1,5 +1,6 @@
 import type {
   SendResult,
+  SenderAvatarResult,
   ListMessagesParams,
   ListMessagesResult,
   SearchMessagesParams,
@@ -345,6 +346,6 @@ export const mailApi = {
     return status;
   },
 
-  getSenderAvatar: (accountId: string, email: string): Promise<{ dataUrl: string | null }> =>
+  getSenderAvatar: (accountId: string, email: string): Promise<SenderAvatarResult> =>
     ipc("gmail:getSenderAvatar", { accountId, email }),
 };

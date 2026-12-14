@@ -35,7 +35,7 @@ are an override of the same names in its `src/phone.ts`.
   13 (the body), `text-sm` 14, `text-md` 15, `text-base` 16, `text-lg` 18, `text-xl` 20,
   `text-2xl` 24 (page titles), `text-3xl` 30. No `text-[13px]`.
 - **Radius on the scale.** `rounded-sm` 4, `rounded-md` 6, `rounded-lg` 8 (controls),
-  `rounded-xl` 12 (menus, cards), `rounded-2xl` 16 (dialogs), `rounded-full` (circles: avatars,
+  `rounded-xl` 12 (menu rows, cards), `rounded-2xl` 16 (dialogs), `rounded-3xl` 20 (menus with `--menu-inset` padding), `rounded-full` (circles: avatars,
   dots), `rounded-pill` (a control shaped as a pill: a pill button, a search field, a chip).
   The values are Otter's; a theme's design sets its own (Margin: 2–8, pills 3).
 - **Themes set every token.** A theme is colors and, through its design, any other token: the

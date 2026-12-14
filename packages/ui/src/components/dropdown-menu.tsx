@@ -9,10 +9,10 @@ import { cn } from "../lib/utils";
 const keyboardOnlyFocus = (closeType: string) => closeType === "keyboard";
 
 const POPUP =
-  "dropdown-glass z-[130] max-h-(--available-height) min-w-44 origin-(--transform-origin) overflow-y-auto rounded-xl p-1.5 text-foreground shadow-overlay outline-none transition-[opacity,scale] duration-100 data-ending-style:scale-98 data-ending-style:opacity-0 data-instant:duration-0 data-starting-style:scale-98 data-starting-style:opacity-0";
+  "dropdown-glass z-[130] max-h-(--available-height) min-w-44 origin-(--transform-origin) overflow-y-auto rounded-3xl p-(--menu-inset) text-foreground shadow-overlay outline-none transition-[opacity,scale] duration-150 ease-drawer motion-reduce:transition-none data-ending-style:duration-100 data-ending-style:scale-98 data-ending-style:opacity-0 data-instant:duration-0 data-starting-style:scale-95 data-starting-style:opacity-0";
 
 const ROW =
-  "relative flex min-h-8 cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-1 text-sm outline-none data-disabled:pointer-events-none data-disabled:opacity-64 data-highlighted:bg-foreground/[0.07] data-highlighted:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground";
+  "relative flex min-h-8 cursor-pointer select-none items-center gap-2.5 rounded-xl px-2.5 py-1 text-body outline-none data-disabled:pointer-events-none data-disabled:opacity-64 data-highlighted:bg-primary/15 margin:data-highlighted:bg-accent-surface [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground";
 
 const DESTRUCTIVE =
   "text-destructive-foreground [&_svg:not([class*='text-'])]:text-destructive-foreground";
@@ -160,7 +160,7 @@ function DropdownMenuSeparator({ className }: ClassName) {
   return (
     <MenuPrimitive.Separator
       data-slot="dropdown-menu-separator"
-      className={cn("mx-2.5 my-1 h-px bg-border/70", className)}
+      className={cn("mx-3 my-1 h-px bg-foreground/10", className)}
     />
   );
 }
@@ -203,7 +203,11 @@ function DropdownMenuSub({
       ) : (
         <MenuPrimitive.SubmenuTrigger
           data-slot="dropdown-menu-sub-trigger"
-          className={cn(ROW, inset && "ps-8", "data-popup-open:bg-foreground/[0.07]")}
+          className={cn(
+            ROW,
+            inset && "ps-8",
+            "data-popup-open:bg-primary/15 margin:data-popup-open:bg-accent-surface",
+          )}
         >
           {icon}
           <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -215,7 +219,7 @@ function DropdownMenuSub({
         <MenuPrimitive.Positioner
           className="z-[130] outline-none"
           sideOffset={4}
-          alignOffset={-6}
+          alignOffset={-8}
           collisionPadding={8}
         >
           <MenuPrimitive.Popup data-slot="dropdown-menu-sub-content" className={POPUP}>
@@ -241,5 +245,6 @@ export {
   DropdownMenuTrigger,
   MenuShortcut,
   POPUP as menuPopupClassName,
+  ROW as menuRowClassName,
   keyboardOnlyFocus,
 };

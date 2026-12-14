@@ -60,7 +60,7 @@ function ModeSwitcher({
             variant="ghost"
             size="sm"
             aria-label="Reply mode"
-            className="rounded-md px-2 text-sm font-medium"
+            className="rounded-pill bg-foreground/5 px-3 text-body font-medium hover:bg-foreground/10 data-popup-open:bg-primary/15"
           />
         }
       >
@@ -227,13 +227,13 @@ export function InlineComposer({
     >
       <ComposeDropOverlay visible={attachments.isDragging} />
       <ComposerCard onSend={() => void composer.send()}>
-        <div className="flex min-h-10 items-center gap-1 border-b border-border/50 pl-2 pr-1.5">
+        <div className="flex min-h-11 items-center gap-1 px-3 pt-1.5">
           <ModeSwitcher mode={mode} onChange={onModeChange} />
           {!showFields ? (
             <button
               type="button"
               onClick={() => setFieldsOpen(true)}
-              className="min-w-0 flex-1 cursor-pointer truncate rounded-md px-1.5 py-1 text-left text-sm text-muted-foreground outline-none hover:bg-accent-surface/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
+              className="min-w-0 flex-1 cursor-pointer truncate rounded-pill px-2 py-1 text-left text-body text-muted-foreground outline-none hover:bg-accent-surface/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
               {recipientSummary.length > 0 ? (
                 <>
@@ -250,7 +250,7 @@ export function InlineComposer({
             <span className="flex-1" />
           )}
           <HintTooltip label="Close (keeps the draft)" hint="Esc">
-            <IconButton label="Close" onClick={onClose}>
+            <IconButton label="Close" className="rounded-pill" onClick={onClose}>
               <XIcon className="size-3.5" />
             </IconButton>
           </HintTooltip>
@@ -282,6 +282,7 @@ export function InlineComposer({
         ) : null}
         <Suspense fallback={null}>
           <RichTextArea
+            toolbarTarget={composer.toolbarTarget}
             ref={editorRef}
             placeholder={placeholder}
             ariaLabel={INLINE_MODE_LABEL[mode]}

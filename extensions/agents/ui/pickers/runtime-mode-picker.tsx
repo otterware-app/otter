@@ -5,7 +5,8 @@ import { ShortcutText } from "@otter/otter-web/extension-kit/keybindings/store";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
 import { HintTooltip } from "@otter/ui/components/tooltip";
@@ -31,7 +32,7 @@ export function RuntimeModePicker({
   const Icon = RUNTIME_MODE_ICONS[current.value];
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
-      <HintTooltip label={current.description} hint={<ShortcutText command="composer.mode" />}>
+      <HintTooltip label="Access mode" hint={<ShortcutText command="composer.mode" />}>
         <DropdownMenuTrigger
           render={
             <button
@@ -46,30 +47,31 @@ export function RuntimeModePicker({
           <ComposerControlChevron />
         </DropdownMenuTrigger>
       </HintTooltip>
-      <DropdownMenuContent align="start" side="bottom" finalFocus={closeFocus(returnFocus)}>
-        {modes.map((option) => {
-          const OptionIcon = RUNTIME_MODE_ICONS[option.value];
-          return (
-            <DropdownMenuItem
-              key={option.value}
-              onClick={() => onChange(option.value)}
-              className={cn(
-                "min-w-64",
-                option.value === value && "bg-foreground/[0.08] text-foreground",
-              )}
-            >
-              <div className="grid min-w-0 flex-1 gap-0.5">
-                <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                  <OptionIcon className="size-3.5 shrink-0 text-muted-foreground" />
+      <DropdownMenuContent
+        align="start"
+        side="top"
+        sideOffset={6}
+        finalFocus={closeFocus(returnFocus)}
+      >
+        <DropdownMenuRadioGroup
+          value={current.value}
+          onValueChange={(next) => {
+            const selected = modes.find((option) => option.value === next);
+            if (selected) onChange(selected.value);
+          }}
+        >
+          {modes.map((option) => {
+            const OptionIcon = RUNTIME_MODE_ICONS[option.value];
+            return (
+              <DropdownMenuRadioItem key={option.value} value={option.value}>
+                <span className="flex items-center gap-2">
+                  <OptionIcon aria-hidden className="size-4" />
                   {option.label}
                 </span>
-                <span className="text-xs leading-4 text-muted-foreground">
-                  {option.description}
-                </span>
-              </div>
-            </DropdownMenuItem>
-          );
-        })}
+              </DropdownMenuRadioItem>
+            );
+          })}
+        </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );

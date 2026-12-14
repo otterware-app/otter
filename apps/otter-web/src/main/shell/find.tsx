@@ -174,7 +174,7 @@ export function FindBar({
   return (
     <div
       data-own-escape=""
-      className="dropdown-glass flex items-center gap-1 rounded-lg py-1 pr-1 pl-3 shadow-overlay"
+      className="dropdown-glass flex items-center gap-1 rounded-2xl py-1 pr-1 pl-3 shadow-overlay"
     >
       <input
         key={focusKey}

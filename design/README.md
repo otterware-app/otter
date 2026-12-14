@@ -56,10 +56,11 @@ new component starts in `@otter/ui` when more than one screen will use it, else 
 | EmptyState                                                                                          | `packages/ui/src/components/empty-state.tsx`                                                  |
 | Command / commands, people, prompt · CommandItem                                                    | `packages/ui/src/components/command.tsx`, `apps/otter-web/src/main/shell/command-palette.tsx` |
 | SidebarRow / default, selected · SidebarSection · SidebarRail / mail, calendar, agent               | `packages/ui/src/components/sidebar.tsx`                                                      |
+| ContextMenu · DropdownMenu · Select                                                                 | `packages/ui/src/components/` (`context-menu.tsx`, `dropdown-menu.tsx`, `select.tsx`)         |
 | Popover / event · Guest Row                                                                         | `packages/ui/src/components/popover.tsx`, `extensions/calendar/ui/event-panel.tsx`            |
 | Message / read, unread, selected · Group Header · Date Divider · List Header · Message List         | `extensions/mail/ui/message-list.tsx`                                                         |
 | Mail Sidebar · Sidebar Footer                                                                       | `apps/otter-web/src/main/shell/app-sidebar.tsx`                                               |
-| Reading Toolbar · Sender Header · Email Frame · Attachment Chip · File Row                          | `extensions/mail/ui/message-reader.tsx`                                                       |
+| Reading Toolbar · Sender Header · Email Frame · Attachment Chip · File Row                          | `extensions/mail/ui/message-reader.tsx`, `extensions/mail/ui/conversation-rows.tsx`           |
 | Details Card · Attachments Card · Person Row                                                        | `extensions/mail/ui/conversation-summary.tsx`                                                 |
 | Recipient Field · Reply Composer                                                                    | `extensions/mail/ui/compose/` (`recipient-input.tsx`, `inline-composer.tsx`)                  |
 | Invite Card                                                                                         | `extensions/calendar/ui/invites/invite-card.tsx`                                              |

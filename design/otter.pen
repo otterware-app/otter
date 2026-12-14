@@ -8295,7 +8295,7 @@
                   "name": "Sender Header",
                   "reusable": true,
                   "width": "fill_container",
-                  "gap": "$space-2.5",
+                  "gap": "$space-3",
                   "alignItems": "center",
                   "children": [
                     {
@@ -8303,9 +8303,9 @@
                       "type": "ref",
                       "ref": "V7plr",
                       "name": "Avatar",
-                      "width": 28,
-                      "height": 28,
-                      "cornerRadius": 6,
+                      "width": 36,
+                      "height": 36,
+                      "cornerRadius": "$radius-lg",
                       "variant": {
                         "size": "lg",
                         "shape": "square"
@@ -8330,17 +8330,17 @@
                           "fill": "$foreground",
                           "content": "Google Cloud Billing Anomaly Alerts",
                           "fontFamily": "$font-sans",
-                          "fontSize": "$text-body",
-                          "fontWeight": "500"
+                          "fontSize": "$text-md",
+                          "fontWeight": "600"
                         },
                         {
                           "type": "text",
                           "id": "hfXrG",
                           "name": "Recipients",
-                          "fill": "$faint-foreground",
+                          "fill": "$muted-foreground",
                           "content": "to Robin Otter",
                           "fontFamily": "$font-sans",
-                          "fontSize": "$text-xs",
+                          "fontSize": "$text-body",
                           "fontWeight": "normal"
                         }
                       ]
@@ -8356,11 +8356,34 @@
                       "type": "text",
                       "id": "b8l4b",
                       "name": "Time",
-                      "fill": "$faint-foreground",
+                      "fill": "$muted-foreground",
                       "content": "12:32 PM",
                       "fontFamily": "$font-sans",
                       "fontSize": "$text-xs",
                       "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "eywr5",
+                      "name": "Collapse message",
+                      "width": 20,
+                      "height": 20,
+                      "fill": "$accent-surface",
+                      "cornerRadius": "$radius-full",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "rIgqA",
+                          "name": "Chevron",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "chevron-down",
+                          "library": "lucide",
+                          "fill": "$muted-foreground"
+                        }
+                      ]
                     }
                   ]
                 }
@@ -9269,7 +9292,7 @@
                   "clip": true,
                   "width": "fill_container",
                   "fill": "$canvas",
-                  "cornerRadius": "$radius-xl",
+                  "cornerRadius": "$radius-2xl",
                   "stroke": "$border",
                   "strokeWidth": 1,
                   "layout": "vertical",
@@ -9366,160 +9389,6 @@
                     },
                     {
                       "type": "frame",
-                      "id": "SZY42",
-                      "name": "Format toolbar",
-                      "width": "fill_container",
-                      "gap": "$space-3.5",
-                      "padding": [
-                        "$space-1.5",
-                        "$space-3.5"
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "ERXOF",
-                          "name": "undo-2",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "undo-2",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "UbAGT",
-                          "name": "redo-2",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "redo-2",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "n0UYV0",
-                          "name": "type",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "type",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "vaCL9",
-                          "name": "bold",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "bold",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "nZz6Q",
-                          "name": "italic",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "italic",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "hwTYo",
-                          "name": "underline",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "underline",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "wEYm0",
-                          "name": "baseline",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "baseline",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "MFnkU",
-                          "name": "link",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "link",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "nVzQ4",
-                          "name": "list",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "list",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "pWmdR",
-                          "name": "list-ordered",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "list-ordered",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "TrOTd",
-                          "name": "indent-decrease",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "list-indent-decrease",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "yxdwr",
-                          "name": "indent-increase",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "list-indent-increase",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "utlmy",
-                          "name": "quote",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "quote",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        },
-                        {
-                          "type": "icon",
-                          "id": "dgpCJ",
-                          "name": "remove-formatting",
-                          "width": 13,
-                          "height": 13,
-                          "icon": "remove-formatting",
-                          "library": "lucide",
-                          "fill": "$faint-foreground"
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
                       "id": "mFIvG",
                       "name": "Files",
                       "width": "fill_container",
@@ -9543,7 +9412,7 @@
                       "id": "ZOgvO",
                       "name": "Footer",
                       "width": "fill_container",
-                      "gap": "$space-0.5",
+                      "gap": 6,
                       "padding": [
                         "$space-2",
                         "$space-2.5",
@@ -9553,11 +9422,165 @@
                       "alignItems": "center",
                       "children": [
                         {
+                          "type": "frame",
+                          "id": "SZY42",
+                          "name": "Format toolbar",
+                          "fill": "$popover",
+                          "cornerRadius": "$radius-pill",
+                          "stroke": "$overlay-edge",
+                          "strokeWidth": 1,
+                          "gap": "$space-3.5",
+                          "padding": 8,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "ERXOF",
+                              "name": "undo-2",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "undo-2",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "UbAGT",
+                              "name": "redo-2",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "redo-2",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "n0UYV0",
+                              "name": "type",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "type",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "vaCL9",
+                              "name": "bold",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "bold",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "nZz6Q",
+                              "name": "italic",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "italic",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "hwTYo",
+                              "name": "underline",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "underline",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "wEYm0",
+                              "name": "baseline",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "baseline",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "MFnkU",
+                              "name": "link",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "link",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "nVzQ4",
+                              "name": "list",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "list",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "pWmdR",
+                              "name": "list-ordered",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "list-ordered",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "TrOTd",
+                              "name": "indent-decrease",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "list-indent-decrease",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "yxdwr",
+                              "name": "indent-increase",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "list-indent-increase",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "utlmy",
+                              "name": "quote",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "quote",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "dgpCJ",
+                              "name": "remove-formatting",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "remove-formatting",
+                              "library": "lucide",
+                              "fill": "$faint-foreground"
+                            }
+                          ]
+                        },
+                        {
                           "id": "h7C2nt",
                           "type": "ref",
                           "ref": "uiNKH",
                           "name": "Attach",
-                          "cornerRadius": "$radius-lg",
+                          "cornerRadius": "$radius-pill",
                           "descendants": {
                             "Evauh": {
                               "icon": "paperclip",
@@ -9571,7 +9594,7 @@
                           "type": "ref",
                           "ref": "uiNKH",
                           "name": "Discard",
-                          "cornerRadius": "$radius-lg",
+                          "cornerRadius": "$radius-pill",
                           "descendants": {
                             "Evauh": {
                               "icon": "trash-2",
@@ -9592,7 +9615,7 @@
                           "type": "ref",
                           "ref": "uiNKH",
                           "name": "Schedule",
-                          "cornerRadius": "$radius-lg",
+                          "cornerRadius": "$radius-pill",
                           "descendants": {
                             "Evauh": {
                               "icon": "clock-3",
@@ -9620,7 +9643,7 @@
                                 "kind": "primary"
                               },
                               "name": "Send",
-                              "cornerRadius": "$radius-lg"
+                              "cornerRadius": "$radius-pill"
                             }
                           ]
                         }
@@ -10159,14 +10182,24 @@
                   "reusable": true,
                   "width": 440,
                   "layout": "vertical",
+                  "gap": 6,
                   "padding": 12,
                   "children": [
                     {
                       "type": "frame",
                       "id": "agCo1",
                       "name": "Footer",
-                      "width": "fill_container",
+                      "fill": "$popover",
+                      "cornerRadius": "$radius-pill",
+                      "stroke": "$overlay-edge",
+                      "strokeWidth": 1,
                       "gap": "$space-1",
+                      "padding": [
+                        2,
+                        10,
+                        2,
+                        2
+                      ],
                       "alignItems": "center",
                       "children": [
                         {
@@ -10174,7 +10207,7 @@
                           "id": "agCo2",
                           "name": "Agent picker",
                           "height": 28,
-                          "cornerRadius": "$radius-md",
+                          "cornerRadius": "$radius-pill",
                           "gap": 7,
                           "padding": [
                             0,
@@ -10218,10 +10251,9 @@
                       "name": "Card",
                       "width": "fill_container",
                       "fill": "$chat-composer-surface",
-                      "cornerRadius": "$radius-pill",
+                      "cornerRadius": "$radius-3xl",
                       "stroke": "$border",
                       "strokeWidth": 1,
-                      "layout": "horizontal",
                       "gap": 4,
                       "padding": [
                         6,
@@ -10229,18 +10261,19 @@
                         6,
                         14
                       ],
+                      "alignItems": "center",
                       "children": [
                         {
                           "type": "text",
                           "id": "agCo7",
                           "name": "Placeholder",
                           "fill": "$faint-foreground",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
                           "content": "Ask anything",
                           "fontFamily": "$font-sans",
                           "fontSize": "$text-body",
-                          "fontWeight": "normal",
-                          "textGrowth": "fixed-width",
-                          "width": "fill_container"
+                          "fontWeight": "normal"
                         },
                         {
                           "id": "agCo8",
@@ -10272,11 +10305,9 @@
                           "ref": "ijnIT",
                           "name": "Send"
                         }
-                      ],
-                      "alignItems": "center"
+                      ]
                     }
-                  ],
-                  "gap": 4
+                  ]
                 }
               ]
             }
@@ -17593,7 +17624,7 @@
                   "clip": true,
                   "width": 400,
                   "fill": "$popover",
-                  "cornerRadius": "$radius-xl",
+                  "cornerRadius": "$radius-2xl",
                   "stroke": "$overlay-edge",
                   "strokeWidth": 1,
                   "effect": {
@@ -18371,7 +18402,7 @@
                       },
                       "width": 520,
                       "height": 36,
-                      "cornerRadius": "$radius-lg",
+                      "cornerRadius": "$radius-xl",
                       "gap": "$space-2.5",
                       "padding": [
                         0,
@@ -18440,8 +18471,27 @@
                       },
                       "width": 520,
                       "height": 36,
-                      "fill": "$accent-surface",
-                      "cornerRadius": "$radius-lg",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "opacity": 0.15,
+                        "rotation": 0,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "$primary",
+                            "position": 0
+                          },
+                          {
+                            "color": "$primary",
+                            "position": 1
+                          }
+                        ]
+                      },
+                      "cornerRadius": "$radius-xl",
                       "gap": "$space-2.5",
                       "padding": [
                         0,
@@ -18561,7 +18611,7 @@
                       "clip": true,
                       "width": 560,
                       "fill": "$popover",
-                      "cornerRadius": "$radius-xl",
+                      "cornerRadius": "$radius-3xl",
                       "stroke": "$overlay-edge",
                       "strokeWidth": 1,
                       "effect": {
@@ -18621,8 +18671,7 @@
                           "name": "Results",
                           "width": "fill_container",
                           "layout": "vertical",
-                          "gap": "$space-0.5",
-                          "padding": "$space-1.5",
+                          "padding": 7,
                           "children": [
                             {
                               "type": "frame",
@@ -18974,7 +19023,7 @@
                       "clip": true,
                       "width": 560,
                       "fill": "$popover",
-                      "cornerRadius": "$radius-xl",
+                      "cornerRadius": "$radius-3xl",
                       "stroke": "$overlay-edge",
                       "strokeWidth": 1,
                       "effect": {
@@ -19034,8 +19083,7 @@
                           "name": "Results",
                           "width": "fill_container",
                           "layout": "vertical",
-                          "gap": "$space-0.5",
-                          "padding": "$space-1.5",
+                          "padding": 7,
                           "children": [
                             {
                               "id": "CRWLH",
@@ -19328,7 +19376,7 @@
                       "clip": true,
                       "width": 560,
                       "fill": "$popover",
-                      "cornerRadius": "$radius-xl",
+                      "cornerRadius": "$radius-3xl",
                       "stroke": "$overlay-edge",
                       "strokeWidth": 1,
                       "effect": {
@@ -19491,6 +19539,651 @@
                               ]
                             }
                           ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "oDCuS",
+          "name": "Menus",
+          "gap": 40,
+          "padding": [
+            0,
+            0,
+            20,
+            0
+          ],
+          "children": [
+            {
+              "type": "frame",
+              "id": "G8TImq",
+              "name": "ContextMenu example",
+              "layout": "vertical",
+              "gap": "$space-3",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "IeX1S",
+                  "name": "Label",
+                  "fill": "$muted-foreground",
+                  "content": "ContextMenu",
+                  "fontFamily": "$font-sans",
+                  "fontSize": "$text-xs",
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "lG3wT",
+                  "name": "ContextMenu",
+                  "reusable": true,
+                  "width": 206,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "opacity": 0.9179999999999999,
+                    "rotation": 0,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$popover",
+                        "position": 0
+                      },
+                      {
+                        "color": "$popover",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "cornerRadius": "$radius-3xl",
+                  "stroke": "$overlay-edge",
+                  "strokeWidth": 1,
+                  "effect": [
+                    {
+                      "type": "background_blur",
+                      "radius": 21
+                    },
+                    {
+                      "type": "shadow",
+                      "shadowType": "outer",
+                      "color": "$pen-shadow",
+                      "offset": {
+                        "x": 0,
+                        "y": 8
+                      },
+                      "blur": 18
+                    }
+                  ],
+                  "layout": "vertical",
+                  "padding": 7,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "IXNnZ",
+                      "name": "ContextMenuItem / default",
+                      "width": "fill_container",
+                      "height": 32,
+                      "cornerRadius": "$radius-xl",
+                      "gap": "$space-2.5",
+                      "padding": [
+                        0,
+                        "$space-2.5"
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "IT3Vg",
+                          "name": "Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "app-window",
+                          "library": "lucide",
+                          "fill": "$muted-foreground"
+                        },
+                        {
+                          "type": "text",
+                          "id": "n9Ph7e",
+                          "name": "Label",
+                          "fill": "$foreground",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Open in New Window",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "lNY4V",
+                      "name": "ContextMenuItem / highlighted",
+                      "width": "fill_container",
+                      "height": 32,
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "opacity": 0.15,
+                        "rotation": 0,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "$primary",
+                            "position": 0
+                          },
+                          {
+                            "color": "$primary",
+                            "position": 1
+                          }
+                        ]
+                      },
+                      "cornerRadius": "$radius-xl",
+                      "gap": "$space-2.5",
+                      "padding": [
+                        0,
+                        "$space-2.5"
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "p3mWjq",
+                          "name": "Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "mail-open",
+                          "library": "lucide",
+                          "fill": "$muted-foreground"
+                        },
+                        {
+                          "type": "text",
+                          "id": "CtgFV",
+                          "name": "Label",
+                          "fill": "$foreground",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Mark All as Read",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "r1IF0D",
+                      "name": "Separator",
+                      "width": "fill_container",
+                      "padding": [
+                        "$space-1",
+                        "$space-3"
+                      ],
+                      "children": [
+                        {
+                          "type": "rectangle",
+                          "id": "yOciR",
+                          "name": "Line",
+                          "opacity": 0.1,
+                          "fill": "$foreground",
+                          "width": "fill_container",
+                          "height": 1
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "mLsav",
+                      "name": "ContextMenuItem / default",
+                      "width": "fill_container",
+                      "height": 32,
+                      "cornerRadius": "$radius-xl",
+                      "gap": "$space-2.5",
+                      "padding": [
+                        0,
+                        "$space-2.5"
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "X17ve",
+                          "name": "Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "sliders-horizontal",
+                          "library": "lucide",
+                          "fill": "$muted-foreground"
+                        },
+                        {
+                          "type": "text",
+                          "id": "I2zGv2",
+                          "name": "Label",
+                          "fill": "$foreground",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Customize Sidebar…",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "bNrKL",
+              "name": "DropdownMenu example",
+              "layout": "vertical",
+              "gap": "$space-3",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "L7BGiQ",
+                  "name": "Label",
+                  "fill": "$muted-foreground",
+                  "content": "DropdownMenu",
+                  "fontFamily": "$font-sans",
+                  "fontSize": "$text-xs",
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "bSB1Z",
+                  "name": "DropdownMenu",
+                  "reusable": true,
+                  "width": 206,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "opacity": 0.9179999999999999,
+                    "rotation": 0,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$popover",
+                        "position": 0
+                      },
+                      {
+                        "color": "$popover",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "cornerRadius": "$radius-3xl",
+                  "stroke": "$overlay-edge",
+                  "strokeWidth": 1,
+                  "effect": [
+                    {
+                      "type": "background_blur",
+                      "radius": 21
+                    },
+                    {
+                      "type": "shadow",
+                      "shadowType": "outer",
+                      "color": "$pen-shadow",
+                      "offset": {
+                        "x": 0,
+                        "y": 8
+                      },
+                      "blur": 18
+                    }
+                  ],
+                  "layout": "vertical",
+                  "padding": 7,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "WZDMc",
+                      "name": "DropdownMenuItem / default",
+                      "width": "fill_container",
+                      "height": 32,
+                      "cornerRadius": "$radius-xl",
+                      "gap": "$space-2.5",
+                      "padding": [
+                        0,
+                        "$space-2.5"
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "vKvh4",
+                          "name": "Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "mail",
+                          "library": "lucide",
+                          "fill": "$muted-foreground"
+                        },
+                        {
+                          "type": "text",
+                          "id": "qFyQk",
+                          "name": "Label",
+                          "fill": "$foreground",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Mark as unread",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "cFEpe",
+                      "name": "DropdownMenuItem / highlighted",
+                      "width": "fill_container",
+                      "height": 32,
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "opacity": 0.15,
+                        "rotation": 0,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "$primary",
+                            "position": 0
+                          },
+                          {
+                            "color": "$primary",
+                            "position": 1
+                          }
+                        ]
+                      },
+                      "cornerRadius": "$radius-xl",
+                      "gap": "$space-2.5",
+                      "padding": [
+                        0,
+                        "$space-2.5"
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "HN7Lg",
+                          "name": "Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "flag",
+                          "library": "lucide",
+                          "fill": "$muted-foreground"
+                        },
+                        {
+                          "type": "text",
+                          "id": "E0vtIU",
+                          "name": "Label",
+                          "fill": "$foreground",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Flag",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "LtyPB",
+                      "name": "Separator",
+                      "width": "fill_container",
+                      "padding": [
+                        "$space-1",
+                        "$space-3"
+                      ],
+                      "children": [
+                        {
+                          "type": "rectangle",
+                          "id": "sKmV7",
+                          "name": "Line",
+                          "opacity": 0.1,
+                          "fill": "$foreground",
+                          "width": "fill_container",
+                          "height": 1
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Gi7r6",
+                      "name": "DropdownMenuItem / destructive",
+                      "width": "fill_container",
+                      "height": 32,
+                      "cornerRadius": "$radius-xl",
+                      "gap": "$space-2.5",
+                      "padding": [
+                        0,
+                        "$space-2.5"
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "vEoIj",
+                          "name": "Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "trash-2",
+                          "library": "lucide",
+                          "fill": "$destructive-foreground"
+                        },
+                        {
+                          "type": "text",
+                          "id": "FFF0L",
+                          "name": "Label",
+                          "fill": "$destructive-foreground",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Move to Trash",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "IMRJG",
+              "name": "Select example",
+              "layout": "vertical",
+              "gap": "$space-3",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "t0qJuC",
+                  "name": "Label",
+                  "fill": "$muted-foreground",
+                  "content": "Select",
+                  "fontFamily": "$font-sans",
+                  "fontSize": "$text-xs",
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "Se9Yc",
+                  "name": "Select",
+                  "reusable": true,
+                  "width": 206,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "opacity": 0.9179999999999999,
+                    "rotation": 0,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$popover",
+                        "position": 0
+                      },
+                      {
+                        "color": "$popover",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "cornerRadius": "$radius-3xl",
+                  "stroke": "$overlay-edge",
+                  "strokeWidth": 1,
+                  "effect": [
+                    {
+                      "type": "background_blur",
+                      "radius": 21
+                    },
+                    {
+                      "type": "shadow",
+                      "shadowType": "outer",
+                      "color": "$pen-shadow",
+                      "offset": {
+                        "x": 0,
+                        "y": 8
+                      },
+                      "blur": 18
+                    }
+                  ],
+                  "layout": "vertical",
+                  "padding": 7,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "fAcnV",
+                      "name": "SelectItem / default",
+                      "width": "fill_container",
+                      "height": 32,
+                      "cornerRadius": "$radius-xl",
+                      "gap": "$space-2.5",
+                      "padding": [
+                        0,
+                        "$space-2.5"
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "vSlBK",
+                          "name": "Label",
+                          "fill": "$foreground",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "System",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "icon",
+                          "id": "Y7b264",
+                          "name": "Selected",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "check",
+                          "library": "lucide",
+                          "fill": "$foreground"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "GwDgo",
+                      "name": "SelectItem / highlighted",
+                      "width": "fill_container",
+                      "height": 32,
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "opacity": 0.15,
+                        "rotation": 0,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "$primary",
+                            "position": 0
+                          },
+                          {
+                            "color": "$primary",
+                            "position": 1
+                          }
+                        ]
+                      },
+                      "cornerRadius": "$radius-xl",
+                      "gap": "$space-2.5",
+                      "padding": [
+                        0,
+                        "$space-2.5"
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "c0ThgB",
+                          "name": "Label",
+                          "fill": "$foreground",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Light",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "g7nxA5",
+                      "name": "SelectItem / default",
+                      "width": "fill_container",
+                      "height": 32,
+                      "cornerRadius": "$radius-xl",
+                      "gap": "$space-2.5",
+                      "padding": [
+                        0,
+                        "$space-2.5"
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "ua5eh",
+                          "name": "Label",
+                          "fill": "$foreground",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Dark",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "normal"
                         }
                       ]
                     }

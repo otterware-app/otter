@@ -160,7 +160,7 @@ export function PeopleInput({
           id={listId}
           role="listbox"
           aria-label="Suggestions"
-          className="dropdown-glass absolute inset-x-0 top-[calc(100%+4px)] z-10 rounded-xl p-1.5 shadow-overlay"
+          className="dropdown-glass absolute inset-x-0 top-[calc(100%+4px)] z-10 rounded-3xl p-(--menu-inset) shadow-overlay"
         >
           {suggestions.map((person, i) => (
             <li
@@ -172,8 +172,8 @@ export function PeopleInput({
               onMouseMove={() => setHighlight(i)}
               onClick={() => add([person.email])}
               className={cn(
-                "flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5",
-                i === active && "bg-accent-surface",
+                "flex cursor-pointer items-center gap-2.5 rounded-xl px-2 py-1.5",
+                i === active && "bg-primary/15 margin:bg-accent-surface",
               )}
             >
               <Avatar person={person} className="size-6 text-3xs" />

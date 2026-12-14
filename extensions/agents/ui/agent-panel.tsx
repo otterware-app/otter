@@ -1,6 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { ArrowRightIcon } from "lucide-react";
-import { AgentAvatar } from "./agent-providers";
 import { ChatContextButton } from "./chat-context-panel";
 import type { MailChatContext } from "../client/chat-context.ts";
 import { isBlank, openChatTab, useChats, watchChat } from "../client/chat-store.ts";
@@ -18,7 +17,6 @@ import {
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { Button } from "@otter/ui/components/button";
 import type { ChatChange } from "../client/api.ts";
-import { openClawAgentId } from "../client/agent-providers.ts";
 
 export function AgentPanel({
   context,
@@ -85,11 +83,6 @@ export function AgentPanel({
       className="flex h-full min-w-0 flex-col overflow-hidden rounded-xl"
     >
       <div className="relative flex h-13 shrink-0 items-center gap-1.5 ps-4 pe-2">
-        {active && !blank ? (
-          <AgentAvatar id={active.provider} agent={openClawAgentId(active.sessionId)} />
-        ) : (
-          <AgentAvatar />
-        )}
         {active && !blank ? (
           <ChatTitle
             chat={active}

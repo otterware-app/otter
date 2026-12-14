@@ -140,7 +140,7 @@ export function AddressBar({
       {suggestions.length > 0 ? (
         <div
           role="listbox"
-          className="dropdown-glass absolute top-full right-0 left-0 z-30 mt-1 flex flex-col rounded-xl p-1 shadow-overlay"
+          className="dropdown-glass absolute top-full right-0 left-0 z-30 mt-1 flex flex-col rounded-3xl p-(--menu-inset) shadow-overlay"
         >
           {suggestions.map((s, i) => (
             <button
@@ -154,8 +154,8 @@ export function AddressBar({
                 go(s.url);
               }}
               className={cn(
-                "flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-accent-surface",
-                i === highlight && "bg-accent-surface",
+                "flex min-w-0 items-center gap-2 rounded-xl px-2 py-1.5 text-left hover:bg-primary/15 margin:hover:bg-accent-surface",
+                i === highlight && "bg-primary/15 margin:bg-accent-surface",
               )}
             >
               <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />

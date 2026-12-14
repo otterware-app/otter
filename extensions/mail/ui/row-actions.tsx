@@ -1,8 +1,15 @@
 import { ExtensionContextMenuActions } from "@otter/otter-web/extension-kit/extensions/slots";
 import { inNewWindow } from "@otter/otter-web/extension-kit/new-window-click";
+import { AgentIcon } from "@otter/otter-web/extension-kit/shell/agent-icon";
 import type React from "react";
 import {
+  AppWindowIcon,
   ArchiveIcon,
+  ArchiveXIcon,
+  FolderIcon,
+  ShieldCheckIcon,
+  SquareDashedIcon,
+  TagIcon,
   ClockIcon,
   FlagIcon,
   MailIcon,
@@ -99,7 +106,7 @@ export function RowHoverActions({
   onSnooze: () => void;
 }) {
   return (
-    <div className="message-list-hover-actions surface-glass invisible absolute right-3 bottom-2 z-[2] flex items-center gap-0.5 rounded-pill p-0.5 group-hover/row:visible [&_[data-slot=button]]:rounded-pill">
+    <div className="message-list-hover-actions surface-glass invisible absolute right-3 bottom-2 z-[2] flex items-center gap-0.5 rounded-pill p-0.5 group-hover/row:visible [&_button]:rounded-pill [&_button:hover]:bg-sidebar-row-active">
       {a.trashed || a.junk ? null : (
         <HintTooltip
           label={a.archiveSource ? "Archive" : "Move to inbox"}
@@ -173,52 +180,71 @@ export function RowMenu({
   const folderChoices = useLabelChoices({ ...choice, folders: true, from: a.from });
   return (
     <>
-      <ContextMenuItem onClick={() => inNewWindow(onOpen)}>Open in New Window</ContextMenuItem>
-      <ContextMenuItem onClick={onSelectAll}>Select all</ContextMenuItem>
+      <ContextMenuItem icon={<AppWindowIcon />} onClick={() => inNewWindow(onOpen)}>
+        Open in New Window
+      </ContextMenuItem>
+      <ContextMenuItem icon={<SquareDashedIcon />} onClick={onSelectAll}>
+        Select all
+      </ContextMenuItem>
       <ContextMenuSeparator />
-      <ContextMenuItem onClick={a.toggleRead}>
+      <ContextMenuItem icon={a.unread ? <MailOpenIcon /> : <MailIcon />} onClick={a.toggleRead}>
         {a.unread ? "Mark as read" : "Mark as unread"}
       </ContextMenuItem>
-      <ContextMenuItem onClick={() => a.toggleStar()}>
+      <ContextMenuItem icon={<FlagIcon />} onClick={() => a.toggleStar()}>
         {a.flagged ? "Unflag" : "Flag"}
       </ContextMenuItem>
       <ContextMenuSeparator />
-      <ContextMenuItem onClick={onChatAgent}>Open in agent chat</ContextMenuItem>
+      <ContextMenuItem icon={<AgentIcon />} onClick={onChatAgent}>
+        Open in agent chat
+      </ContextMenuItem>
       <ExtensionContextMenuActions
         target={{ accountId: a.ownerAccountId, messageId: message.id, subject: message.subject }}
       />
       <ContextMenuSeparator />
-      <ContextMenuSub label={labelChoices.title}>
+      <ContextMenuSub
+        icon={labelChoices.folders ? <FolderIcon /> : <TagIcon />}
+        label={labelChoices.title}
+      >
         {renderLabelChoices(labelChoices, CONTEXT_MENU_KIT)}
       </ContextMenuSub>
       {labelChoices.alsoFolders ? (
-        <ContextMenuSub label={folderChoices.title}>
+        <ContextMenuSub icon={<FolderIcon />} label={folderChoices.title}>
           {renderLabelChoices(folderChoices, CONTEXT_MENU_KIT)}
         </ContextMenuSub>
       ) : null}
       <ContextMenuSeparator />
       {a.trashed || a.junk ? null : (
-        <ContextMenuItem onClick={() => a.archive()}>
+        <ContextMenuItem
+          icon={a.archiveSource ? <ArchiveIcon /> : <InboxIcon />}
+          onClick={() => a.archive()}
+        >
           {a.archiveSource ? "Archive" : "Move to inbox"}
         </ContextMenuItem>
       )}
       {a.inInbox && !a.trashed && !a.junk && (
-        <ContextMenuItem onClick={onSnooze}>Snooze…</ContextMenuItem>
+        <ContextMenuItem icon={<ClockIcon />} onClick={onSnooze}>
+          Snooze…
+        </ContextMenuItem>
       )}
       {a.trashed ? null : (
-        <ContextMenuItem onClick={a.toggleJunk}>
+        <ContextMenuItem
+          icon={a.junk ? <ShieldCheckIcon /> : <ArchiveXIcon />}
+          onClick={a.toggleJunk}
+        >
           {a.junk ? "Not junk" : "Move to junk"}
         </ContextMenuItem>
       )}
       {a.trashed ? (
-        <ContextMenuItem onClick={() => a.trash()}>Restore from trash</ContextMenuItem>
+        <ContextMenuItem icon={<RotateCcwIcon />} onClick={() => a.trash()}>
+          Restore from trash
+        </ContextMenuItem>
       ) : (
-        <ContextMenuItem variant="destructive" onClick={() => a.trash()}>
+        <ContextMenuItem icon={<Trash2Icon />} variant="destructive" onClick={() => a.trash()}>
           {a.trashLabel}
         </ContextMenuItem>
       )}
       {a.trashed || a.junk ? (
-        <ContextMenuItem variant="destructive" onClick={onDeleteForever}>
+        <ContextMenuItem icon={<Trash2Icon />} variant="destructive" onClick={onDeleteForever}>
           Delete forever…
         </ContextMenuItem>
       ) : null}

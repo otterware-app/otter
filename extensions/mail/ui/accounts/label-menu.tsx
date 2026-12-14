@@ -1,3 +1,11 @@
+import {
+  AppWindowIcon,
+  KeyboardIcon,
+  MailOpenIcon,
+  PaletteIcon,
+  PencilIcon,
+  Trash2Icon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { inNewWindow } from "@otter/otter-web/extension-kit/new-window-click";
 import type { MailLabel } from "../../client/types.ts";
@@ -25,27 +33,40 @@ export function LabelMenu({
     <ContextMenu>
       <ContextMenuTrigger>{children}</ContextMenuTrigger>
       <ContextMenuContent>
-        <ContextMenuItem onClick={() => inNewWindow(() => select(label.id))}>
+        <ContextMenuItem
+          icon={<AppWindowIcon />}
+          onClick={() => inNewWindow(() => select(label.id))}
+        >
           Open in New Window
         </ContextMenuItem>
-        <ContextMenuItem onClick={() => markRead(label.id)}>Mark All as Read</ContextMenuItem>
+        <ContextMenuItem icon={<MailOpenIcon />} onClick={() => markRead(label.id)}>
+          Mark All as Read
+        </ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem onClick={() => edit({ kind: "rename", label, value: label.name })}>
+        <ContextMenuItem
+          icon={<PencilIcon />}
+          onClick={() => edit({ kind: "rename", label, value: label.name })}
+        >
           Rename…
         </ContextMenuItem>
         {capabilities.labelColors && !label.id.startsWith("folder:") ? (
-          <ContextMenuItem onClick={() => edit({ kind: "color", label })}>
+          <ContextMenuItem icon={<PaletteIcon />} onClick={() => edit({ kind: "color", label })}>
             Change color…
           </ContextMenuItem>
         ) : null}
         <ContextMenuItem
+          icon={<KeyboardIcon />}
           accelerator={shortcut(label.name) ?? undefined}
           onClick={() => edit({ kind: "shortcut", label })}
         >
           Keyboard shortcut…
         </ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem variant="destructive" onClick={() => edit({ kind: "delete", label })}>
+        <ContextMenuItem
+          icon={<Trash2Icon />}
+          variant="destructive"
+          onClick={() => edit({ kind: "delete", label })}
+        >
           Delete {labelNoun(capabilities, label).toLowerCase()}
         </ContextMenuItem>
       </ContextMenuContent>

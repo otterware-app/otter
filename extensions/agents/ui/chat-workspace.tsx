@@ -27,14 +27,12 @@ import { readDetailsDocked, saveDetailsDocked } from "../client/chat-details.ts"
 import { DomFind } from "@otter/otter-web/extension-kit/shell/find";
 import { ChatTitle } from "./chat-title";
 import { ChatView } from "./chat-view";
-import { AgentAvatar } from "./agent-providers";
 import {
   usePanelAnimationSettings,
   usePanelPresence,
 } from "@otter/otter-web/extension-kit/panel-animations";
 import { cn } from "@otter/ui/lib/utils";
 import type { ChatChange } from "../client/api.ts";
-import { openClawAgentId } from "../client/agent-providers.ts";
 import { useChatWidth } from "./workspace/use-chat-width";
 import { useWorkspaceTabs } from "./workspace/use-workspace-tabs";
 import { TabContent } from "./workspace/tab-content";
@@ -208,7 +206,6 @@ export function ChatWorkspace({
             <span className="flex-1" />
           ) : (
             <>
-              <AgentAvatar id={convo.provider} agent={openClawAgentId(convo.sessionId)} />
               <ChatTitle
                 chat={convo}
                 className="text-sm font-medium text-foreground font-reading"

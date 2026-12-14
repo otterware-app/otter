@@ -20,6 +20,7 @@ import {
   shortcutLabelFor,
   useKeybindingsState,
 } from "@otter/otter-web/extension-kit/keybindings/store";
+import { menuRowClassName } from "@otter/ui/components/dropdown-menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "@otter/ui/components/popover";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { Kbd } from "@otter/ui/components/kbd";
@@ -57,8 +58,8 @@ function AgentRow({
       onMouseMove={onHover}
       onClick={disabled ? undefined : onPick}
       className={cn(
-        "group relative flex h-11 w-full min-w-0 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-sm outline-none",
-        highlighted && "bg-foreground/[0.06]",
+        menuRowClassName,
+        "group h-11 w-full min-w-0 shrink-0 px-2",
         disabled && "cursor-default",
       )}
     >
@@ -126,7 +127,7 @@ function AgentPickerContent({
       className="flex max-h-96 w-screen max-w-80 flex-col overflow-hidden"
       data-agent-picker-content
     >
-      <div className="min-w-0 shrink-0 border-b border-foreground/10 px-3 py-2">
+      <div className="min-w-0 shrink-0 mx-(--menu-inset) mt-(--menu-inset) rounded-xl bg-foreground/5 px-3 py-1">
         <div className="relative">
           <SearchIcon
             aria-hidden
@@ -143,12 +144,12 @@ function AgentPickerContent({
               cursor.reset();
               setQuery(e.target.value);
             }}
-            placeholder="Search agents..."
+            placeholder="Search agents…"
             autoCorrect="off"
             autoCapitalize="off"
             spellCheck={false}
             aria-label="Search agents"
-            className="h-7 w-full bg-transparent ps-6 font-sans text-sm leading-7 text-foreground outline-none placeholder:text-muted-foreground"
+            className="h-7 w-full bg-transparent ps-6 font-sans text-body leading-7 text-foreground outline-none placeholder:text-muted-foreground"
             onKeyDown={(e) => {
               const native = e.nativeEvent;
               if (native.isComposing) return;
@@ -187,7 +188,7 @@ function AgentPickerContent({
         id={cursor.id}
         role="listbox"
         aria-label="Agents"
-        className="relative min-h-0 flex-1 overflow-y-auto overscroll-y-contain p-1.5"
+        className="relative min-h-0 flex-1 overflow-y-auto overscroll-y-contain p-(--menu-inset)"
       >
         {items.map((item, index) => (
           <AgentRow
@@ -217,8 +218,8 @@ function AgentPickerContent({
           onMouseMove={() => cursor.hover(items.length)}
           onClick={onAdd}
           className={cn(
-            "flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-sm text-muted-foreground outline-none",
-            highlight === items.length && "bg-foreground/[0.06] text-foreground",
+            menuRowClassName,
+            "h-9 w-full px-2 text-muted-foreground data-highlighted:text-foreground",
           )}
         >
           <span className="flex size-7 shrink-0 items-center justify-center">

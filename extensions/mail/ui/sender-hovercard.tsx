@@ -1,5 +1,5 @@
-import { useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { useState, type ReactNode } from "react";
+import { Popover, PopoverTrigger, PopoverPopup } from "@otter/ui/components/popover";
 import { toast } from "@otter/ui/components/toast";
 import { CopyIcon, SearchIcon, SquarePenIcon } from "lucide-react";
 import { AgentIcon } from "@otter/otter-web/extension-kit/shell/agent-icon";
@@ -12,6 +12,7 @@ export function SenderHoverCard({
   onCompose,
   onSearch,
   onAsk,
+  details,
   children,
 }: {
   name: string;
@@ -20,31 +21,10 @@ export function SenderHoverCard({
   onCompose?: (email: string) => void;
   onSearch?: (email: string) => void;
   onAsk?: (email: string, name: string) => void;
+  details?: ReactNode;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState({ x: 0, y: 0 });
-  const triggerRef = useRef<HTMLSpanElement>(null);
-  const showTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearTimers = () => {
-    if (showTimer.current) clearTimeout(showTimer.current);
-    if (hideTimer.current) clearTimeout(hideTimer.current);
-  };
-  const show = () => {
-    if (hideTimer.current) clearTimeout(hideTimer.current);
-    showTimer.current = setTimeout(() => {
-      const r = triggerRef.current?.getBoundingClientRect();
-      if (r) setPos({ x: r.left, y: r.bottom + 6 });
-      setOpen(true);
-    }, 350);
-  };
-  const hide = () => {
-    if (showTimer.current) clearTimeout(showTimer.current);
-    hideTimer.current = setTimeout(() => setOpen(false), 160);
-  };
-
+  const [open, setOpen] = useState<"hover" | "pinned" | null>(null);
   const displayName = name || email;
 
   const copyEmail = () => {
@@ -52,76 +32,83 @@ export function SenderHoverCard({
       () => toast.success("Email copied"),
       () => toast.error("Couldn't copy"),
     );
-    setOpen(false);
+    setOpen(null);
   };
 
   return (
-    <>
-      <span
-        ref={triggerRef}
-        onMouseEnter={show}
-        onMouseLeave={hide}
-        className="inline-flex cursor-default"
+    <Popover
+      open={open !== null}
+      onOpenChange={(next, event) => {
+        if (open === "hover" && event.reason === "trigger-press") {
+          setOpen("pinned");
+        } else {
+          setOpen(next ? (event.reason === "trigger-hover" ? "hover" : "pinned") : null);
+        }
+      }}
+    >
+      <PopoverTrigger
+        openOnHover={open !== "pinned"}
+        closeDelay={150}
+        aria-label={
+          details ? `Message details for ${displayName}` : `Contact details for ${displayName}`
+        }
+        className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-md align-bottom text-left outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring"
       >
         {children}
-      </span>
-      {open
-        ? createPortal(
-            <div
-              style={{ left: pos.x, top: pos.y }}
-              onMouseEnter={clearTimers}
-              onMouseLeave={hide}
-              className="dropdown-glass fixed z-50 w-72 rounded-2xl p-3 shadow-overlay"
-            >
-              <div className="flex items-center gap-2.5">
-                <SenderAvatar name={name} email={email} accountId={accountId} />
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-medium text-foreground">{displayName}</div>
-                  <div className="truncate text-body text-muted-foreground">{email}</div>
-                </div>
-              </div>
-              <div className="-mx-1 mt-3 flex flex-col gap-0.5">
-                {onCompose ? (
-                  <SenderAction
-                    icon={<SquarePenIcon className="size-4" />}
-                    label="New message"
-                    onClick={() => {
-                      onCompose(email);
-                      setOpen(false);
-                    }}
-                  />
-                ) : null}
-                {onSearch ? (
-                  <SenderAction
-                    icon={<SearchIcon className="size-4" />}
-                    label="Find emails"
-                    onClick={() => {
-                      onSearch(email);
-                      setOpen(false);
-                    }}
-                  />
-                ) : null}
-                {onAsk ? (
-                  <SenderAction
-                    icon={<AgentIcon className="size-4" />}
-                    label="Ask the agent about them"
-                    onClick={() => {
-                      onAsk(email, displayName);
-                      setOpen(false);
-                    }}
-                  />
-                ) : null}
-                <SenderAction
-                  icon={<CopyIcon className="size-4" />}
-                  label="Copy address"
-                  onClick={copyEmail}
-                />
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
-    </>
+      </PopoverTrigger>
+      <PopoverPopup
+        aria-label={details ? "Message details" : "Contact details"}
+        align="start"
+        width="md"
+        padding="compact"
+      >
+        <div className="flex items-center gap-2.5">
+          <SenderAvatar name={name} email={email} accountId={accountId} />
+          <div className="min-w-0">
+            <div className="truncate text-sm font-medium text-foreground">{displayName}</div>
+            <div className="truncate text-body text-muted-foreground">{email}</div>
+          </div>
+        </div>
+        {details}
+        <div className="-mx-1 mt-3 flex flex-col gap-0.5">
+          {onCompose ? (
+            <SenderAction
+              icon={<SquarePenIcon className="size-4" />}
+              label="New message"
+              onClick={() => {
+                onCompose(email);
+                setOpen(null);
+              }}
+            />
+          ) : null}
+          {onSearch ? (
+            <SenderAction
+              icon={<SearchIcon className="size-4" />}
+              label="Find emails"
+              onClick={() => {
+                onSearch(email);
+                setOpen(null);
+              }}
+            />
+          ) : null}
+          {onAsk ? (
+            <SenderAction
+              icon={<AgentIcon className="size-4" />}
+              label="Ask the agent about them"
+              onClick={() => {
+                onAsk(email, displayName);
+                setOpen(null);
+              }}
+            />
+          ) : null}
+          <SenderAction
+            icon={<CopyIcon className="size-4" />}
+            label="Copy address"
+            onClick={copyEmail}
+          />
+        </div>
+      </PopoverPopup>
+    </Popover>
   );
 }
 
@@ -138,7 +125,7 @@ function SenderAction({
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm text-foreground hover:bg-accent-surface"
+      className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left text-body text-foreground hover:bg-primary/15 margin:hover:bg-accent-surface"
     >
       <span className="shrink-0 text-muted-foreground">{icon}</span>
       {label}

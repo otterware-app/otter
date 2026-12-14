@@ -70,7 +70,7 @@ export function CcBccToggles({
   onShowCc: () => void;
   onShowBcc: () => void;
 }) {
-  const toggle = "text-sm text-faint-foreground";
+  const toggle = "rounded-pill bg-foreground/5 px-2.5 text-body text-muted-foreground";
   return (
     <>
       {!showCc ? (
@@ -119,6 +119,7 @@ export function SubjectInput({
 }
 
 export function ComposerFooter({
+  toolbarRef,
   onAttach,
   attachDisabled,
   onDiscard,
@@ -131,6 +132,7 @@ export function ComposerFooter({
   onSchedule,
   className,
 }: {
+  toolbarRef: React.Ref<HTMLDivElement>;
   onAttach: () => void;
   attachDisabled?: boolean;
   onDiscard: () => void;
@@ -145,49 +147,56 @@ export function ComposerFooter({
 }) {
   const capabilities = useCapabilities(accountId);
   return (
-    <div className={cn("flex items-center gap-1 px-3 py-2.5", className)}>
-      <HintTooltip label="Attach files">
-        <IconButton label="Attach files" size="icon" disabled={attachDisabled} onClick={onAttach}>
-          <PaperclipIcon className="size-4" />
-        </IconButton>
-      </HintTooltip>
-      <HintTooltip label="Discard draft">
-        <IconButton
-          label="Discard draft"
-          size="icon"
-          onClick={onDiscard}
-          disabled={discardDisabled}
-          className="hover:text-destructive-foreground"
-        >
-          <Trash2Icon className="size-4" />
-        </IconButton>
-      </HintTooltip>
-      {status ? (
-        <span
-          className={cn(
-            "min-w-0 truncate pl-2 text-sm",
-            statusTone === "error" ? "text-destructive-foreground" : "text-faint-foreground",
-          )}
-        >
-          {status}
-        </span>
-      ) : null}
-      <span className="flex-1" />
-      <TimePicker
-        title="Schedule send"
-        onServer={capabilities.serverScheduledSend}
-        disabled={!canSend}
-        onChoose={onSchedule}
-      />
-      <Button
-        variant="primary"
-        onClick={onSend}
-        disabled={!canSend}
-        className="gap-2 rounded-pill px-4 font-medium disabled:opacity-30 data-disabled:opacity-30"
-      >
-        Send
-        <ShortcutText command="composer.send" className="text-body font-normal opacity-60" />
-      </Button>
+    <div className={cn("@container shrink-0 px-3 pb-3 pt-2", className)}>
+      <div className="flex flex-wrap items-center gap-2">
+        <div ref={toolbarRef} className="min-w-0 basis-full empty:hidden @min-[43rem]:basis-auto" />
+        <div className="surface-glass flex shrink-0 items-center gap-0.5 rounded-pill p-0.5 [&_button]:rounded-pill [&_button:hover]:bg-sidebar-row-active">
+          <HintTooltip label="Attach files">
+            <IconButton label="Attach files" disabled={attachDisabled} onClick={onAttach}>
+              <PaperclipIcon className="size-4" />
+            </IconButton>
+          </HintTooltip>
+          <HintTooltip label="Discard draft">
+            <IconButton
+              label="Discard draft"
+              onClick={onDiscard}
+              disabled={discardDisabled}
+              className="hover:text-destructive-foreground"
+            >
+              <Trash2Icon className="size-4" />
+            </IconButton>
+          </HintTooltip>
+        </div>
+        {status ? (
+          <span
+            className={cn(
+              "min-w-0 text-xs",
+              statusTone === "error"
+                ? "order-last basis-full wrap-anywhere text-destructive-foreground"
+                : "flex-1 truncate text-faint-foreground",
+            )}
+          >
+            {status}
+          </span>
+        ) : null}
+        <div className="ms-auto flex shrink-0 items-center gap-2 [&_button]:rounded-pill">
+          <TimePicker
+            title="Schedule send"
+            onServer={capabilities.serverScheduledSend}
+            disabled={!canSend}
+            onChoose={onSchedule}
+          />
+          <Button
+            variant="primary"
+            onClick={onSend}
+            disabled={!canSend}
+            className="gap-2 rounded-pill px-4 font-medium disabled:opacity-45 data-disabled:opacity-45"
+          >
+            Send
+            <ShortcutText command="composer.send" className="text-body font-normal opacity-60" />
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -212,7 +221,7 @@ export function ComposeDocument({
           {attachments}
         </div>
       </div>
-      <div className="shrink-0 border-t border-border/40">
+      <div className="shrink-0">
         <div className="mx-auto w-full max-w-3xl px-2">{footer}</div>
       </div>
     </div>

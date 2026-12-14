@@ -39,7 +39,7 @@ export function ImportantMarker({ muted }: { muted?: boolean }) {
 
 export function InboxChip({ selected, onRemove }: { selected?: boolean; onRemove?: () => void }) {
   return (
-    <Chip className="justify-center" variant={selected ? "selected" : "outline"}>
+    <Chip className="justify-center" variant={selected ? "selected" : "active"}>
       <InboxIcon />
       Inbox
       {onRemove ? <ChipRemove reveal label="Archive" onRemove={onRemove} /> : null}

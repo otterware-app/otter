@@ -164,7 +164,7 @@ function OpenPalette({
             if (event.target !== inputRef.current) event.preventDefault();
           }}
           className={cn(
-            "dialog-glass pointer-events-auto relative flex max-h-105 w-full max-w-xl flex-col overflow-hidden rounded-2xl border text-foreground transition-[background-color]",
+            "dialog-glass pointer-events-auto relative flex max-h-105 w-full max-w-xl flex-col overflow-hidden rounded-3xl border text-foreground transition-[background-color]",
             // Clearer on the theme page, so the theme shows through it.
             page === "theme" && "[--glass-opacity:70%]",
           )}

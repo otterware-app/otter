@@ -93,12 +93,12 @@ export function SidebarPane({
             ) : (
               <>
                 {/* The traffic lights and the pinned toggle sit over its band. */}
-                <div className="h-(--workspace-topbar-height) shrink-0" />
+                <div className="h-(--workspace-topbar-height) shrink-0 web:h-1" />
                 {sidebar}
               </>
             )}
             {/* Electron doesn't clip drag regions to a scroller. A later region wins over scrolled rows. */}
-            <div className="drag-region absolute inset-x-0 top-0 h-(--workspace-topbar-height)" />
+            <div className="drag-region absolute inset-x-0 top-0 h-(--workspace-topbar-height) web:hidden" />
           </PaneFrame>
           {sidebarOpen ? <PaneResizer pane={pane} /> : null}
         </>

@@ -3,6 +3,7 @@ import { type KeyboardEvent, Fragment, useMemo, useRef, useState } from "react";
 import { CheckIcon, SearchIcon, StarIcon } from "lucide-react";
 import { modelKey, toggleFavorite, useModelPrefs } from "../../client/model-prefs.ts";
 import { modelLabel, pickerModels } from "../../client/model-picker.ts";
+import { menuRowClassName } from "@otter/ui/components/dropdown-menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "@otter/ui/components/popover";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
@@ -93,7 +94,7 @@ export function ModelPicker({
       >
         <div className="flex max-h-86.5 w-screen max-w-72 flex-col overflow-hidden">
           {searchable ? (
-            <div className="min-w-0 shrink-0 border-b border-foreground/10 px-3 py-2">
+            <div className="min-w-0 shrink-0 mx-(--menu-inset) mt-(--menu-inset) rounded-xl bg-foreground/5 px-3 py-1">
               <div className="relative">
                 <SearchIcon
                   aria-hidden
@@ -110,10 +111,10 @@ export function ModelPicker({
                     setQuery(e.target.value);
                     cursor.reset();
                   }}
-                  placeholder="Search models..."
+                  placeholder="Search models…"
                   spellCheck={false}
                   aria-label="Search models"
-                  className="h-7 w-full bg-transparent ps-6 font-sans text-sm leading-7 text-foreground outline-none placeholder:text-muted-foreground"
+                  className="h-7 w-full bg-transparent ps-6 font-sans text-body leading-7 text-foreground outline-none placeholder:text-muted-foreground"
                   onKeyDown={navigate}
                 />
               </div>
@@ -129,7 +130,7 @@ export function ModelPicker({
             }}
             role="listbox"
             aria-label="Models"
-            className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain p-1.5"
+            className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain p-(--menu-inset)"
           >
             {models.map((m, index) => {
               const favorite = favorites.includes(key(m.slug));
@@ -149,10 +150,7 @@ export function ModelPicker({
                     data-highlighted={index === highlight || undefined}
                     onMouseMove={() => cursor.hover(index)}
                     onClick={() => pick(m)}
-                    className={cn(
-                      "group relative flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm outline-none",
-                      index === highlight && "bg-foreground/[0.06]",
-                    )}
+                    className={cn(menuRowClassName, "group h-8 w-full min-w-0 gap-2 px-2")}
                   >
                     <span className="min-w-0 flex-1 truncate text-foreground">
                       {modelLabel(m.name)}

@@ -20,6 +20,8 @@
 @custom-variant margin (&:is([data-design="margin"] *));
 
 :root {
+  /* Outer curve minus the row's curve and the 1px rim keeps both centers aligned. */
+  --menu-inset: calc(var(--radius-3xl) - var(--radius-xl) - 1px);
   /* Interface settings' contrast (apps/otter-web/src/main/theme/interface-settings.ts). */
   --appearance-contrast-base: 100%;
   --appearance-contrast-boost: 0%;
@@ -322,8 +324,8 @@
     var(--popover) 18%,
     color-mix(in srgb, var(--popover) var(--glass-opacity), transparent)
   );
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 1.75)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(calc(var(--glass-blur) * 1.75)) saturate(var(--glass-saturation));
   border: 1px solid var(--overlay-edge);
   --tw-inset-shadow: var(--glass-rim);
   box-shadow: var(--tw-inset-shadow), var(--tw-shadow, 0 0 #0000);

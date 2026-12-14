@@ -77,7 +77,7 @@ export function SkillPicker({ picker }: { picker: ReturnType<typeof useSkillPick
     pick: pickSkill,
   } = picker;
   return (
-    <div className="dropdown-glass absolute inset-x-0 bottom-full z-20 mb-1 max-h-64 overflow-y-auto rounded-xl p-1.5 shadow-overlay">
+    <div className="dropdown-glass absolute inset-x-0 bottom-full z-20 mb-1 max-h-64 overflow-y-auto rounded-3xl p-(--menu-inset) shadow-overlay">
       <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">Skills</div>
       {slashSkills.map((s, i) => (
         <button
@@ -90,8 +90,8 @@ export function SkillPicker({ picker }: { picker: ReturnType<typeof useSkillPick
           }}
           onMouseEnter={() => setSlashIndex(i)}
           className={cn(
-            "flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left",
-            i === slashIndex && "bg-accent-surface",
+            "flex w-full flex-col items-start rounded-xl px-2.5 py-1.5 text-left",
+            i === slashIndex && "bg-primary/15 margin:bg-accent-surface",
           )}
         >
           <span className="text-sm font-medium text-foreground">/{s.name}</span>

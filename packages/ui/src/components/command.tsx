@@ -2,6 +2,7 @@ import { Autocomplete } from "@base-ui/react/autocomplete";
 import { SearchIcon } from "lucide-react";
 import type * as React from "react";
 
+import { menuRowClassName } from "./dropdown-menu";
 import { cn } from "../lib/utils";
 
 type ClassName = { className?: string };
@@ -62,7 +63,7 @@ function CommandList({
     <Autocomplete.List
       data-slot="command-list"
       className={cn(
-        "max-h-90 scroll-py-1.5 overflow-y-auto overflow-x-hidden p-1.5 empty:hidden",
+        "max-h-90 scroll-py-1.5 overflow-y-auto overflow-x-hidden p-(--menu-inset) empty:hidden",
         className,
       )}
       {...props}
@@ -101,10 +102,7 @@ function CommandItem({
   return (
     <Autocomplete.Item
       data-slot="command-item"
-      className={cn(
-        "flex min-h-8 cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm outline-none data-disabled:pointer-events-none data-disabled:opacity-64 data-highlighted:bg-foreground/[0.07] data-highlighted:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
-        className,
-      )}
+      className={cn(menuRowClassName, "py-1.5", className)}
       {...props}
     />
   );

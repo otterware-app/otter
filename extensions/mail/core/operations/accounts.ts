@@ -156,9 +156,9 @@ export const accounts = {
       const accountId = yield* requiredMailbox(p?.accountId);
       const email = yield* requiredString(p?.email, "email");
       const owner = captureMailActivity(accountId)!;
-      const dataUrl = yield* attempt(() => getSenderAvatar(accountId, email));
+      const avatar = yield* attempt(() => getSenderAvatar(accountId, email));
       yield* evaluate(owner.assertActive);
-      return { dataUrl };
+      return avatar;
     }),
 
   suggestContacts: (p) =>

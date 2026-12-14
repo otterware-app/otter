@@ -3,7 +3,7 @@ import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import type * as React from "react";
 
 import { cn } from "../lib/utils";
-import { keyboardOnlyFocus } from "./dropdown-menu";
+import { keyboardOnlyFocus, menuPopupClassName, menuRowClassName } from "./dropdown-menu";
 
 type ClassName = { className?: string };
 
@@ -84,13 +84,10 @@ function SelectContent({
         <SelectPrimitive.Popup
           data-slot="select-content"
           finalFocus={keyboardOnlyFocus}
-          className={cn(
-            "dropdown-glass max-h-(--available-height) min-w-(--anchor-width) origin-(--transform-origin) overflow-y-auto rounded-xl text-foreground shadow-overlay outline-none transition-[opacity,scale] duration-100 data-ending-style:scale-98 data-ending-style:opacity-0 data-starting-style:scale-98 data-starting-style:opacity-0",
-            className,
-          )}
+          className={cn(menuPopupClassName, "min-w-(--anchor-width) p-0", className)}
           {...props}
         >
-          <SelectPrimitive.List className="p-1.5">{children}</SelectPrimitive.List>
+          <SelectPrimitive.List className="p-(--menu-inset)">{children}</SelectPrimitive.List>
         </SelectPrimitive.Popup>
       </SelectPrimitive.Positioner>
     </SelectPrimitive.Portal>
@@ -105,10 +102,7 @@ function SelectItem({
   return (
     <SelectPrimitive.Item
       data-slot="select-item"
-      className={cn(
-        "relative flex min-h-8 cursor-pointer select-none items-center gap-2 rounded-lg py-1 pe-8 ps-2.5 text-sm outline-none data-disabled:pointer-events-none data-disabled:opacity-64 data-highlighted:bg-foreground/[0.07]",
-        className,
-      )}
+      className={cn(menuRowClassName, "gap-2 pe-8", className)}
       {...props}
     >
       <SelectPrimitive.ItemText className="min-w-0 flex-1 truncate">
@@ -142,7 +136,7 @@ function SelectSeparator({ className }: ClassName) {
   return (
     <SelectPrimitive.Separator
       data-slot="select-separator"
-      className={cn("mx-2.5 my-1 h-px bg-border/70", className)}
+      className={cn("mx-3 my-1 h-px bg-foreground/10", className)}
     />
   );
 }
