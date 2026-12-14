@@ -94,7 +94,7 @@ export function CompanionPane({
   return (
     <>
       {visible && !full ? (
-        <PaneResizer key={pane.name} onPointerDown={pane.start} joined={kind === "browser"} />
+        <PaneResizer key={pane.name} pane={pane} joined={kind === "browser"} />
       ) : null}
       <PaneFrame kind={kind} pane={pane} visible={visible} full={!!full} hidden={full?.homeShown}>
         {children}
@@ -118,7 +118,7 @@ export function MailFrame({
   list: ReactNode;
   children: ReactNode;
 }) {
-  const { paneRef: listPaneRef, width: listWidth, start: listStart } = pane;
+  const { paneRef: listPaneRef, width: listWidth } = pane;
   const { listMounted, listVisible, joined, showMain } = layout;
   return (
     <div data-main-pane="" className="relative flex min-h-0 min-w-0 flex-1">
@@ -138,7 +138,7 @@ export function MailFrame({
           >
             {list}
           </div>
-          {joined ? <PaneResizer onPointerDown={listStart} joined /> : null}
+          {joined ? <PaneResizer pane={pane} joined /> : null}
         </>
       ) : null}
       <div

@@ -158,7 +158,20 @@ export function BrowserTabStrip({
   };
 
   return (
-    <div className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 px-3">
+    <div
+      className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 px-3"
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        const target = event.target;
+        if (!(target instanceof HTMLElement) || target.role !== "tab") return;
+        event.preventDefault();
+        const tabs = Array.from(
+          event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'),
+        ).filter((tab) => tab.offsetWidth);
+        const step = event.key === "ArrowRight" ? 1 : -1;
+        tabs.at((tabs.indexOf(target) + step) % tabs.length)?.focus();
+      }}
+    >
       {full ? (
         <>
           {full.leading}

@@ -266,7 +266,12 @@ export function useListNavigation(
     "list.extendSelectionDown": (event) => move(event, 1, true),
     "list.extendSelectionUp": (event) => move(event, -1, true),
     "list.open": listKey((event) => {
-      if (event.key === "Enter" && event.target instanceof HTMLButtonElement) return false;
+      if (
+        event.key === "Enter" &&
+        event.target instanceof HTMLButtonElement &&
+        !event.target.matches("[data-message-row], .message-list-thread-row")
+      )
+        return false;
       if (!selectedRow) return false;
       openMessage(selectedRow, focusedMessage ?? undefined);
     }),

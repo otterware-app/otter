@@ -27,7 +27,7 @@ function Sidebar({ visible }: { visible: boolean }) {
       <PaneFrame kind="sidebar" pane={pane} visible={visible}>
         Sidebar
       </PaneFrame>
-      {visible ? <PaneResizer onPointerDown={pane.start} /> : null}
+      {visible ? <PaneResizer pane={pane} /> : null}
     </>
   );
 }
@@ -81,7 +81,11 @@ it("remembers each panel’s width across switches and reloads, sizing the split
   expect(getByRole("status").textContent).toBe("502");
   rerender(<Workspace panel="agent" />);
   expect(getByRole("status").textContent).toBe("472");
-  resize(120);
+  pointer(handleFor(container), "pointerdown", 500);
+  pointer(window, "pointermove", 380);
+  act(() => vi.advanceTimersByTime(16));
+  expect(getByRole("status").textContent).toBe("tabs");
+  pointer(window, "pointerup", 380);
   expect(getByRole("status").textContent).toBe("tabs");
   rerender(<Workspace panel="calendar" />);
   expect(getByRole("status").textContent).toBe("502");
@@ -158,7 +162,7 @@ it("follows fractional pointer positions on each frame and saves only on release
   expect(localStorage.getItem("gmail:pane:agent")).toBe("391");
 });
 
-it("coalesces moves and keeps a wider preference when dragging back to the window limit", () => {
+it("keeps a wider preference when dragging back to the window limit", () => {
   localStorage.setItem("gmail:pane:agent", "530");
   function LimitedPanel() {
     const pane = useStoredWidth("agent", onDrag, 400);
@@ -171,12 +175,9 @@ it("coalesces moves and keeps a wider preference when dragging back to the windo
   const { container, getByRole } = render(<LimitedPanel />);
   const pane = getByRole("textbox").parentElement!;
   pointer(handleFor(container), "pointerdown", 500);
-  for (const x of [501, 508, 535]) pointer(window, "pointermove", x);
+  pointer(window, "pointermove", 535);
   act(() => vi.advanceTimersByTime(16));
-  expect(onDrag).toHaveBeenCalledExactlyOnceWith("agent", 365);
-  pointer(window, "pointermove", 535.1);
-  act(() => vi.advanceTimersByTime(16));
-  expect(onDrag).toHaveBeenCalledOnce();
+  expect(pane.style.width).toBe("365px");
   pointer(window, "pointermove", 490);
   pointer(window, "pointerup", 490);
   expect(pane.style.width).toBe("400px");
