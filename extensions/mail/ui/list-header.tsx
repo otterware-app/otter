@@ -1,3 +1,4 @@
+import { SearchField } from "@otter/ui/components/search-field";
 import type { MessageDay } from "../client/rows.ts";
 import type { ReactNode } from "react";
 import {
@@ -5,9 +6,7 @@ import {
   ArrowUpRightIcon,
   FlagIcon,
   ListFilterIcon,
-  SearchIcon,
   StarIcon,
-  XIcon,
   PaperclipIcon,
 } from "lucide-react";
 import { SearchHeader } from "./search-header";
@@ -167,70 +166,53 @@ export function ListHeader({
       {/* Slim in-place view filter bar — 100% local, never leaves the current view. */}
       {!search && filterOpen ? (
         <div className="flex shrink-0 flex-col gap-workspace border-b border-border/50 px-3 pb-2.5 pt-1">
-          <div className="flex h-8 items-center gap-2 search-field px-3">
-            <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <input
-              ref={filterInputRef}
-              autoCorrect="off"
-              autoCapitalize="off"
-              spellCheck={false}
-              autoComplete="off"
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "ArrowDown") {
-                  e.preventDefault();
+          <SearchField
+            ref={filterInputRef}
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            autoComplete="off"
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                filterInputRef.current?.blur();
+                focusFirstVisible();
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                if ((e.metaKey || e.ctrlKey) && trimmedFilterText) {
+                  onGlobalSearch?.(trimmedFilterText);
+                } else if (trimmedFilterText && empty) {
+                  onGlobalSearch?.(trimmedFilterText);
+                } else {
                   filterInputRef.current?.blur();
                   focusFirstVisible();
-                } else if (e.key === "Enter") {
-                  e.preventDefault();
-                  if ((e.metaKey || e.ctrlKey) && trimmedFilterText) {
-                    onGlobalSearch?.(trimmedFilterText);
-                  } else if (trimmedFilterText && empty) {
-                    onGlobalSearch?.(trimmedFilterText);
-                  } else {
-                    filterInputRef.current?.blur();
-                    focusFirstVisible();
-                  }
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (filterText || filterStarred || filterAttachments) {
-                    setFilterText("");
-                    setFilterStarred(false);
-                    setFilterAttachments(false);
-                  } else {
-                    closeViewFilter();
-                  }
                 }
-              }}
-              placeholder={`Filter ${listName || "this list"}…`}
-              aria-label={`Filter ${listName || "this list"}`}
-              className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
-            />
-            {filterText ? (
-              <button
-                type="button"
-                aria-label="Clear filter text"
-                onClick={() => {
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (filterText || filterStarred || filterAttachments) {
                   setFilterText("");
-                  filterInputRef.current?.focus();
-                }}
-                className="shrink-0 text-faint-foreground hover:text-foreground"
-              >
-                <XIcon className="size-3.5" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                aria-label="Close filter"
-                onClick={closeViewFilter}
-                className="shrink-0 text-faint-foreground hover:text-foreground"
-              >
-                <XIcon className="size-3.5" />
-              </button>
-            )}
-          </div>
+                  setFilterStarred(false);
+                  setFilterAttachments(false);
+                } else {
+                  closeViewFilter();
+                }
+              }
+            }}
+            placeholder={`Filter ${listName || "this list"}…`}
+            aria-label={`Filter ${listName || "this list"}`}
+            clearLabel={filterText ? "Clear filter text" : "Close filter"}
+            onClear={
+              filterText
+                ? () => {
+                    setFilterText("");
+                    filterInputRef.current?.focus();
+                  }
+                : closeViewFilter
+            }
+          />
           <div className="flex items-center gap-workspace">
             <button
               type="button"

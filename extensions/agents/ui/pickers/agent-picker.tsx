@@ -1,6 +1,7 @@
+import { SearchField } from "@otter/ui/components/search-field";
 import { showHighlighted, usePickerCursor } from "@otter/otter-web/extension-kit/use-picker-cursor";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { CheckIcon, PlusIcon, SearchIcon } from "lucide-react";
+import { CheckIcon, PlusIcon } from "lucide-react";
 import { AgentFace, kindName } from "../agent-providers";
 import { agentContribution } from "@otter/otter-web/extension-kit/extensions/registry";
 import {
@@ -127,63 +128,55 @@ function AgentPickerContent({
       className="flex max-h-96 w-screen max-w-80 flex-col overflow-hidden"
       data-agent-picker-content
     >
-      <div className="min-w-0 shrink-0 mx-(--menu-inset) mt-(--menu-inset) rounded-xl bg-foreground/5 px-3 py-1">
-        <div className="relative">
-          <SearchIcon
-            aria-hidden
-            className="pointer-events-none absolute left-0 top-1.5 size-4 shrink-0 text-muted-foreground"
-          />
-          <input
-            ref={searchRef}
-            value={query}
-            role="combobox"
-            aria-expanded
-            aria-controls={cursor.id}
-            aria-activedescendant={cursor.activeId}
-            onChange={(e) => {
-              cursor.reset();
-              setQuery(e.target.value);
-            }}
-            placeholder="Search agents…"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            aria-label="Search agents"
-            className="h-7 w-full bg-transparent ps-6 font-sans text-body leading-7 text-foreground outline-none placeholder:text-muted-foreground"
-            onKeyDown={(e) => {
-              const native = e.nativeEvent;
-              if (native.isComposing) return;
-              const jump = AGENT_PICKER_JUMP_COMMANDS.findIndex((c) => matchesCommand(native, c));
-              if (jump >= 0 && jump < items.length) {
-                e.preventDefault();
-                e.stopPropagation();
-                pick(jump);
-                return;
-              }
-              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                e.preventDefault();
-                const delta = e.key === "ArrowDown" ? 1 : -1;
-                e.stopPropagation();
-                cursor.move(delta);
-                return;
-              }
-              if (e.key === "Enter") {
-                e.preventDefault();
-                e.stopPropagation();
-                pick(highlight);
-                return;
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                onClose();
-                return;
-              }
-              e.stopPropagation();
-            }}
-          />
-        </div>
-      </div>
+      <SearchField
+        size="menu"
+        ref={searchRef}
+        value={query}
+        role="combobox"
+        aria-expanded
+        aria-controls={cursor.id}
+        aria-activedescendant={cursor.activeId}
+        onChange={(e) => {
+          cursor.reset();
+          setQuery(e.target.value);
+        }}
+        placeholder="Search agents…"
+        autoCorrect="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        aria-label="Search agents"
+        onKeyDown={(e) => {
+          const native = e.nativeEvent;
+          if (native.isComposing) return;
+          const jump = AGENT_PICKER_JUMP_COMMANDS.findIndex((c) => matchesCommand(native, c));
+          if (jump >= 0 && jump < items.length) {
+            e.preventDefault();
+            e.stopPropagation();
+            pick(jump);
+            return;
+          }
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            const delta = e.key === "ArrowDown" ? 1 : -1;
+            e.stopPropagation();
+            cursor.move(delta);
+            return;
+          }
+          if (e.key === "Enter") {
+            e.preventDefault();
+            e.stopPropagation();
+            pick(highlight);
+            return;
+          }
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            onClose();
+            return;
+          }
+          e.stopPropagation();
+        }}
+      />
       <div
         id={cursor.id}
         role="listbox"

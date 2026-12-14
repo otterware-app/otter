@@ -1,5 +1,5 @@
+import { SearchField } from "@otter/ui/components/search-field";
 import { useRef, useState, type KeyboardEvent } from "react";
-import { SearchIcon, XIcon } from "lucide-react";
 import {
   findTokenRanges,
   messageTokens,
@@ -83,37 +83,30 @@ export function ChatSearchInput({ search }: { search: Search }) {
 
   const { query, searching, results, active, onSearchKeyDown, clearSearch } = search;
   return (
-    <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-(--sidebar-row-content-inset) text-sidebar-muted-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-focus-ring focus-within:ring-inset hover:bg-sidebar-row-hover hover:text-sidebar-foreground">
-      <SearchIcon aria-hidden className="size-4 shrink-0" />
-      <input
-        ref={searchRef}
-        type="search"
-        value={query}
-        placeholder="Search"
-        aria-label="Search chats"
-        role="combobox"
-        aria-autocomplete="list"
-        aria-expanded={searching && results.length > 0}
-        aria-controls={searching && results.length > 0 ? "agent-search-results" : undefined}
-        aria-activedescendant={searching && results[active] ? resultId(active) : undefined}
-        onChange={(event) => search.changeQuery(event.target.value)}
-        onKeyDown={onSearchKeyDown}
-        className="min-w-0 flex-1 bg-transparent text-sm text-sidebar-foreground outline-none placeholder:text-sidebar-muted-foreground [&::-webkit-search-cancel-button]:hidden"
-      />
-      {searching ? (
-        <button
-          type="button"
-          aria-label="Clear search"
-          onClick={() => {
-            clearSearch();
-            searchRef.current?.focus();
-          }}
-          className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
-        >
-          <XIcon className="size-3" />
-        </button>
-      ) : null}
-    </div>
+    <SearchField
+      sidebar
+      className="flex-1"
+      ref={searchRef}
+      type="search"
+      value={query}
+      placeholder="Search"
+      aria-label="Search chats"
+      role="combobox"
+      aria-autocomplete="list"
+      aria-expanded={searching && results.length > 0}
+      aria-controls={searching && results.length > 0 ? "agent-search-results" : undefined}
+      aria-activedescendant={searching && results[active] ? resultId(active) : undefined}
+      onChange={(event) => search.changeQuery(event.target.value)}
+      onKeyDown={onSearchKeyDown}
+      onClear={
+        searching
+          ? () => {
+              clearSearch();
+              searchRef.current?.focus();
+            }
+          : undefined
+      }
+    />
   );
 }
 

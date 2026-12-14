@@ -1,6 +1,6 @@
 import { openLink } from "@otter/otter-web/extension-kit";
 import { Dialog } from "@otter/ui/components/dialog";
-import { Input } from "@otter/ui/components/input";
+import { SearchField } from "@otter/ui/components/search-field";
 import {
   Select,
   SelectContent,
@@ -160,12 +160,11 @@ function BankListDialog({
               ))}
             </SelectContent>
           </Select>
-          <Input
+          <SearchField
             autoFocus
             value={query}
             placeholder="Search banks"
             aria-label="Search banks"
-            className="search-field"
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>

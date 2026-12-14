@@ -3,12 +3,19 @@ import type * as React from "react";
 import { cn } from "../lib/utils";
 
 /** A key, or a shortcut written out (⌘K). */
-function Kbd({ className, ...props }: React.ComponentProps<"kbd">) {
+function Kbd({
+  className,
+  variant = "key",
+  ...props
+}: React.ComponentProps<"kbd"> & { variant?: "key" | "inline" }) {
   return (
     <kbd
       data-slot="kbd"
       className={cn(
-        "pointer-events-none inline-flex h-5 min-w-5 select-none items-center justify-center gap-1 rounded-md bg-muted px-1 font-sans text-xs text-muted-foreground",
+        "pointer-events-none inline-flex select-none items-center justify-center gap-1 font-sans text-xs text-muted-foreground",
+        variant === "inline"
+          ? "shrink-0 font-medium tabular-nums whitespace-nowrap empty:hidden"
+          : "h-5 min-w-5 rounded-md bg-muted px-1",
         className,
       )}
       {...props}

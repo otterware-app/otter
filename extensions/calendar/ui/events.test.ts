@@ -273,10 +273,9 @@ describe("calendar grid", () => {
     const friday = addDays(monday, -3);
     const span = event({ startMs: friday.getTime(), endMs: addDays(monday, 1).getTime() });
     const weekend = event({ startMs: addDays(friday, 1).getTime(), endMs: monday.getTime() });
-    expect(allDayLanes([friday, monday], [weekend, span])).toEqual({
-      count: 1,
-      bars: [{ event: span, from: 0, to: 2, lane: 0 }],
-    });
+    expect(allDayLanes([friday, monday], [weekend, span])).toEqual([
+      { event: span, from: 0, to: 2, lane: 0 },
+    ]);
   });
 
   it("lays out overlapping columns and gives an adjacent event its full width", () => {

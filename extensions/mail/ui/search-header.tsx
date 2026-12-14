@@ -1,5 +1,6 @@
+import { SearchField } from "@otter/ui/components/search-field";
 import { useEffect, type ReactNode, type RefObject } from "react";
-import { ArrowLeftIcon, SearchIcon, XIcon } from "lucide-react";
+import { ArrowLeftIcon } from "lucide-react";
 import type { MailAccount } from "../client/types.ts";
 import { getAccountDisplayName } from "@otter/client/account-style";
 import { rememberSearch } from "../client/gmail-query.ts";
@@ -80,56 +81,44 @@ export function SearchHeader({
             <ArrowLeftIcon className="size-4" />
           </IconButton>
         </HintTooltip>
-        <div className="no-drag relative flex h-8 min-w-0 flex-1 items-center gap-2 rounded-pill bg-accent-surface px-3 transition-colors focus-within:bg-secondary">
-          <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
-          <input
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            ref={focusRef}
-            value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
-            onKeyDown={(event) => {
-              const action = searchKey(event.nativeEvent, query);
-              if (!action) return;
-              event.preventDefault();
-              event.stopPropagation();
-              switch (action) {
-                case "results":
-                  focusRef.current?.blur();
-                  onArrowDown?.();
-                  break;
-                case "commit": {
-                  const text = query.trim();
-                  rememberSearch(text, profile?.userId);
-                  onCommit(text);
-                  focusRef.current?.blur();
-                  break;
-                }
-                case "clear":
-                  clear();
-                  break;
-                case "exit":
-                  onExit();
-                  break;
+        <SearchField
+          className="no-drag flex-1"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          ref={focusRef}
+          value={query}
+          onChange={(e) => onQueryChange(e.target.value)}
+          onKeyDown={(event) => {
+            const action = searchKey(event.nativeEvent, query);
+            if (!action) return;
+            event.preventDefault();
+            event.stopPropagation();
+            switch (action) {
+              case "results":
+                focusRef.current?.blur();
+                onArrowDown?.();
+                break;
+              case "commit": {
+                const text = query.trim();
+                rememberSearch(text, profile?.userId);
+                onCommit(text);
+                focusRef.current?.blur();
+                break;
               }
-            }}
-            placeholder="Search all mail"
-            aria-label="Search all mail"
-            autoComplete="off"
-            className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
-          />
-          {query ? (
-            <button
-              type="button"
-              aria-label="Clear search"
-              onClick={clear}
-              className="shrink-0 text-faint-foreground hover:text-foreground"
-            >
-              <XIcon className="size-3.5" />
-            </button>
-          ) : null}
-        </div>
+              case "clear":
+                clear();
+                break;
+              case "exit":
+                onExit();
+                break;
+            }
+          }}
+          placeholder="Search all mail"
+          aria-label="Search all mail"
+          autoComplete="off"
+          onClear={query ? clear : undefined}
+        />
         {headerTrailing}
       </div>
 

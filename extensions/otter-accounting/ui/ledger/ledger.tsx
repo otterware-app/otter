@@ -89,7 +89,7 @@ export function Ledger({
   return (
     <div className="@container/ledger flex min-h-0 min-w-0 flex-1 flex-col">
       {selected.size ? (
-        <div className="flex h-[calc(--spacing(7)+--spacing(2.5))] shrink-0 items-start gap-2 px-4">
+        <div className="flex shrink-0 flex-wrap items-center gap-workspace px-4 py-(--workspace-gap)">
           <span className="flex h-7 items-center text-sm font-medium text-foreground">
             {selected.size} selected
           </span>
@@ -120,7 +120,7 @@ export function Ledger({
         <div
           className={cn(
             COLUMNS,
-            "sticky top-0 z-10 h-8 border-y border-border/60 bg-background px-4 text-xs text-muted-foreground",
+            "sticky top-0 z-10 h-8 border-y border-border/60 scroll-header px-4 text-xs text-muted-foreground",
           )}
         >
           <span>

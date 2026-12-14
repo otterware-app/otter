@@ -10,10 +10,6 @@ export function blockPosition(dayStart: number, startMs: number, endMs: number, 
   return { top: (top * HOUR_PX) / 60, height: Math.max(((bottom - top) * HOUR_PX) / 60, minimum) };
 }
 
-/**
- * Where they overlap, Notion Calendar's way: each cluster's events take a column,
- * a later one laid over the one before, so each keeps more than its share.
- */
 export function layoutDay(events: CalEvent[]): Map<CalEvent, { col: number; cols: number }> {
   const sorted = [...events].sort((a, b) => a.startMs - b.startMs || b.endMs - a.endMs);
   const placed = new Map<CalEvent, { col: number; cols: number }>();
@@ -43,7 +39,7 @@ export function allDayLanes(days: Date[], events: CalEvent[]) {
   const first = days[0].getTime();
   const last = addDays(days[days.length - 1], 1).getTime();
   const lanes: number[] = [];
-  const bars = events
+  return events
     .filter((e) => e.endMs > first && e.startMs < last)
     .sort((a, b) => a.startMs - b.startMs || b.endMs - a.endMs)
     .flatMap((event) => {
@@ -57,6 +53,4 @@ export function allDayLanes(days: Date[], events: CalEvent[]) {
       else lanes[lane] = to;
       return [{ event, from, to, lane }];
     });
-
-  return { bars, count: lanes.length };
 }

@@ -139,7 +139,6 @@ function MessageListView(props: MessageListProps) {
       </div>
     ) : null;
   const { listName, moveContextLabelId, resolveLabel, archiveSourceOf, viewLabelIdsFor } = labels;
-  const { multipleLabels } = labels.listCapabilities;
   const { viewFiltering, trimmedFilterText, clearViewFilterValues, unreadOnly } = filter;
   const { setCommittedQuery } = searchStatus;
   const inInboxContext = !search && labelId === "INBOX";
@@ -250,7 +249,7 @@ function MessageListView(props: MessageListProps) {
         className="flex-1 rounded-xl"
         contentClassName={filteredMessages.length === 0 ? "h-full" : undefined}
         viewportClassName={[
-          "message-list-scroll pt-[9px]",
+          "message-list-scroll scroll-edges pt-[9px]",
           // Clear of the selection's toolbar too, while there is one.
           checkedCount > 0 ? "pb-16" : "pb-3",
         ].join(" ")}
@@ -292,7 +291,7 @@ function MessageListView(props: MessageListProps) {
         ) : search && filteredMessages.length === 0 ? (
           <EmptyState
             className="h-full px-8"
-            media={<SearchXIcon className="size-10 stroke-[1.25] text-muted-foreground" />}
+            icon={SearchXIcon}
             title={remoteSearch.isError ? "Search failed" : "No messages matched your search"}
             description={
               remoteSearch.isError
@@ -303,7 +302,7 @@ function MessageListView(props: MessageListProps) {
         ) : viewFiltering && filteredMessages.length === 0 ? (
           <EmptyState
             className="h-full px-6"
-            media={<SearchXIcon className="size-10 stroke-[1.25] text-muted-foreground" />}
+            icon={SearchXIcon}
             title={`No matches in ${listName || "this list"}`}
             description="Only messages in this view are shown while filtering."
             actions={
@@ -326,15 +325,8 @@ function MessageListView(props: MessageListProps) {
         ) : filteredMessages.length === 0 ? (
           <EmptyState
             className="h-full px-6"
-            media={<InboxIcon className="size-10 stroke-[1.25] text-muted-foreground" />}
+            icon={InboxIcon}
             title={unreadOnly ? "No unread messages" : "No messages"}
-            description={
-              unreadOnly
-                ? "Everything here has been read."
-                : multipleLabels
-                  ? "This label is empty."
-                  : "This folder is empty."
-            }
           />
         ) : (
           <div ref={listInnerRef} style={{ paddingTop, paddingBottom }}>

@@ -14,7 +14,7 @@ export function UsageCard() {
       toast.error(`Could not save: ${String(error)}`),
     );
   return (
-    <div className="mx-(--sidebar-content-inset) mb-1 rounded-xl border border-border/60 bg-card px-3 py-2.5 in-data-window-glass:glass-platter">
+    <div className="rounded-xl border border-border/60 bg-card px-3 py-2.5 in-data-window-glass:glass-platter">
       <div className="flex items-center gap-2">
         <ChartColumnIcon className="size-3.5 shrink-0 text-muted-foreground" />
         <p className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
@@ -24,7 +24,7 @@ export function UsageCard() {
       <p className="mt-1 text-xs leading-4 text-muted-foreground">
         Share anonymous usage, never your mail.
       </p>
-      <div className="mt-2 grid grid-cols-2 gap-1.5">
+      <div className="mt-2 grid grid-cols-2 gap-workspace">
         <Button size="xs" onClick={() => choose(true)}>
           Share
         </Button>

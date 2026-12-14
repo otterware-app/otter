@@ -1,8 +1,9 @@
+import { SearchField } from "@otter/ui/components/search-field";
 import { browserCall, onBrowser } from "./bridge";
 import type { Extension } from "../protocol.ts";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRightIcon, PuzzleIcon, SearchIcon } from "lucide-react";
+import { ArrowUpRightIcon, PuzzleIcon } from "lucide-react";
 
 import { Dialog } from "@otter/ui/components/dialog";
 import { Switch } from "@otter/ui/components/switch";
@@ -107,16 +108,14 @@ export function ExtensionsSection() {
 
       <div className="mt-4 space-y-4 px-[1px]">
         <div className="flex items-center gap-2">
-          <div className="search-field flex h-9 min-w-0 flex-1 items-center gap-2 px-3.5">
-            <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search Chrome extensions"
-              aria-label="Search Chrome extensions"
-              className="h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-            />
-          </div>
+          <SearchField
+            className="flex-1"
+            size="lg"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search Chrome extensions"
+            aria-label="Search Chrome extensions"
+          />
           {developerMode ? (
             <Button className={PILL} onClick={() => void loadUnpacked()}>
               Load unpacked

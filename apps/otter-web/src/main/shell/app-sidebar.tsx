@@ -52,15 +52,17 @@ function AppSidebarView({ accounts, mode, active, labelId, ...props }: SidebarPr
       ) : Sidebar ? (
         <Sidebar {...props} location={labelId} options={options} mailbox={mailbox} />
       ) : null}
-      <SignInCards accountIds={healthIds} />
-      <UsageCard />
-      {mode === "mail" ? (
-        <div className="mb-(--sidebar-content-inset) flex h-(--workspace-rail-size) shrink-0 items-center justify-end px-(--sidebar-content-inset)">
-          <div className="toolbar-group h-full empty:hidden">
-            <SyncButton accountIds={healthIds} />
+      <div className="mx-(--sidebar-content-inset) mb-(--workspace-gap) flex shrink-0 flex-col gap-workspace empty:hidden">
+        <SignInCards accountIds={healthIds} />
+        <UsageCard />
+        {mode === "mail" ? (
+          <div className="flex h-(--workspace-rail-size) items-center justify-end">
+            <div className="toolbar-group h-full empty:hidden">
+              <SyncButton accountIds={healthIds} />
+            </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </div>
     </div>
   );
 }

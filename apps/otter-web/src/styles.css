@@ -9,12 +9,14 @@
 @custom-variant web (&:where([data-window-controls="none"] *));
 
 :root {
-  --workspace-topbar-height: 42px;
+  --workspace-topbar-height: calc(
+    var(--workspace-titlebar-control-size) + 2 *
+      (var(--workspace-gap) + var(--workspace-titlebar-inset))
+  );
   --workspace-controls-left: 82px;
-  --workspace-controls-right: 1rem;
+  --workspace-controls-right: calc(var(--workspace-window-controls-width) + var(--workspace-gap));
   --workspace-window-controls-width: 0px;
   --workspace-agent-width: 5rem;
-  --workspace-titlebar-control-size: 1.75rem;
   --workspace-history-controls-width: calc(
     2 * (var(--workspace-titlebar-control-size) + var(--workspace-gap))
   );
@@ -43,14 +45,10 @@ html[data-window-controls="right"] {
   --workspace-window-controls-width: calc(
     100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)
   );
-  --workspace-controls-right: calc(var(--workspace-window-controls-width) + var(--workspace-gap));
   --workspace-controls-left: 1rem;
 }
 html[data-window-controls="left"][data-full-screen] {
   --workspace-controls-left: 1rem;
-}
-html[data-window-controls="none"] {
-  --workspace-topbar-height: 52px;
 }
 html[data-window-controls="none"] [data-sidebar-open] {
   --workspace-controls-left: calc(
@@ -357,25 +355,6 @@ html[data-theme-switching] *::after {
   mask-size:
     100% calc(var(--workspace-titlebar-scroll-fade-height) + 1px),
     100% calc(100% - var(--workspace-titlebar-scroll-fade-height));
-}
-
-/* A scroller whose rows fade out at both ends instead of being cut off by
-   what sits above and below it; its pt-3/pb-8 let the end rows scroll clear. */
-@utility scroll-fade-y {
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    black 0.75rem,
-    black calc(100% - 2rem),
-    transparent
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    black 0.75rem,
-    black calc(100% - 2rem),
-    transparent
-  );
 }
 
 @property --scroll-fade-start {

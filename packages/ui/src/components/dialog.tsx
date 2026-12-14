@@ -289,7 +289,7 @@ function DialogBackdrop({
     <DialogPrimitive.Backdrop
       data-slot="dialog-backdrop"
       className={cn(
-        "dialog-backdrop fixed inset-0 z-[100] transition-opacity duration-160 ease-out [-webkit-app-region:no-drag] data-ending-style:opacity-0 data-ending-style:duration-120 data-ending-style:ease-in data-starting-style:opacity-0",
+        "dialog-backdrop fixed inset-0 z-[100] motion-reduce:transition-none transition-opacity duration-overlay ease-drawer [-webkit-app-region:no-drag] data-ending-style:opacity-0 data-ending-style:duration-dismiss data-ending-style:ease-in data-starting-style:opacity-0",
         className,
       )}
       {...props}
@@ -316,7 +316,7 @@ function DialogContent({
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
-          "dialog-glass fixed top-1/2 left-1/2 z-[100] flex max-h-[85vh] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border text-popover-foreground outline-none transition-[opacity,scale] duration-180 ease-drawer [-webkit-app-region:no-drag] data-ending-style:scale-98 data-ending-style:opacity-0 data-ending-style:duration-120 data-ending-style:ease-in data-starting-style:scale-97 data-starting-style:opacity-0",
+          "dialog-glass fixed top-1/2 left-1/2 z-[100] flex max-h-[85vh] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-3xl border text-popover-foreground outline-none motion-reduce:transition-none transition-[opacity,scale] duration-overlay ease-drawer [-webkit-app-region:no-drag] data-ending-style:scale-99 data-ending-style:opacity-0 data-ending-style:duration-dismiss data-ending-style:ease-in data-starting-style:scale-98 data-starting-style:opacity-0",
           SIZE_CLASS[size],
           className,
         )}
@@ -326,7 +326,7 @@ function DialogContent({
         {showCloseButton ? (
           <DialogPrimitive.Close
             aria-label="Close"
-            className="absolute end-3 top-3 inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-muted-foreground outline-none hover:bg-accent-surface hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
+            className="absolute end-3 top-3 inline-flex size-7 cursor-pointer items-center justify-center rounded-pill text-muted-foreground outline-none hover:bg-row-highlight hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
           >
             <XIcon className="size-4" />
           </DialogPrimitive.Close>

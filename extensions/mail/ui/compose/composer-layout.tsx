@@ -50,8 +50,7 @@ export function ComposerCard({
     <div
       className={cn(
         "flex min-w-0 flex-col",
-        variant === "card" &&
-          "pointer-events-auto dropdown-glass overflow-y-auto rounded-3xl shadow-overlay *:shrink-0",
+        variant === "card" && "composer-glass pointer-events-auto overflow-y-auto *:shrink-0",
         className,
       )}
       onKeyDown={(e) => {

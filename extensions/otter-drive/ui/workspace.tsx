@@ -1,9 +1,9 @@
 import type { WorkspaceMainProps, WorkspaceProps } from "@otter/otter-web/extension-kit";
 import { Button } from "@otter/ui/components/button";
-import { Input } from "@otter/ui/components/input";
+import { SearchField } from "@otter/ui/components/search-field";
 import { SidebarAction, SidebarBody, SidebarSwitcher } from "@otter/ui/components/sidebar";
 import { useNavigate } from "@tanstack/react-router";
-import { ChevronLeftIcon, FolderPlusIcon, SearchIcon, UploadIcon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, FolderPlusIcon, SearchIcon, UploadIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { SHARED, driveLabel } from "../shared/api";
@@ -84,31 +84,22 @@ export function DriveSidebar({ location, item, go }: WorkspaceProps) {
           ]}
         />
         {searching ? (
-          <div className="relative">
-            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-sidebar-muted-foreground" />
-            <Input
-              ref={searchRef}
-              value={filters.query}
-              placeholder="Search documents"
-              aria-label="Search documents"
-              size="sm"
-              className="search-field pr-7 pl-8 text-body"
-              onChange={(e) => setFilters({ query: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.key !== "Escape") return;
-                e.preventDefault();
-                closeSearch();
-              }}
-            />
-            <button
-              type="button"
-              aria-label="Close search"
-              className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-pill text-sidebar-muted-foreground hover:bg-row-highlight hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
-              onClick={closeSearch}
-            >
-              <XIcon className="size-3.5" />
-            </button>
-          </div>
+          <SearchField
+            sidebar
+            ref={searchRef}
+            value={filters.query}
+            placeholder="Search documents"
+            aria-label="Search documents"
+            size="sm"
+            onChange={(e) => setFilters({ query: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              e.preventDefault();
+              closeSearch();
+            }}
+            clearLabel="Close search"
+            onClear={closeSearch}
+          />
         ) : null}
         <ListFilters filters={filters} sharedWithMe={place.sharedWithMe} />
       </div>

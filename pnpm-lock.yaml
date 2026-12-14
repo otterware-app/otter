@@ -436,6 +436,9 @@ importers:
       '@otter/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@otter/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       '@otterware/sdk':
         specifier: workspace:*
         version: link:../../packages/extension-sdk

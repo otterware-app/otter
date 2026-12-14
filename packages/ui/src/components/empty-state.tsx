@@ -23,13 +23,13 @@ function EmptyState({
     <div
       data-slot="empty-state"
       className={cn(
-        "flex min-w-0 flex-col items-center justify-center gap-3 p-6 text-center text-balance",
+        "flex min-w-0 flex-col items-center justify-center gap-2 p-6 text-center text-balance",
         className,
       )}
       {...props}
     >
       {media ? <div className="flex items-center justify-center">{media}</div> : null}
-      {Icon ? <Icon className="size-7 text-icon-muted" strokeWidth={1.5} aria-hidden /> : null}
+      {Icon ? <Icon className="size-8 text-icon-muted" strokeWidth={1.25} aria-hidden /> : null}
       {title || description ? (
         <div className="flex max-w-xs flex-col items-center gap-1">
           {title ? (

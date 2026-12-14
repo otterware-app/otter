@@ -31,7 +31,7 @@ export type Action =
   | { id: string; label: string; Icon: Icon; items: Action[] }
   | { id: string; separator: true };
 
-const separator = (id: string): Action => ({ id, separator: true });
+const separator = (id: string): Action => ({ id: `separator-${id}`, separator: true });
 
 export function useDriveAction() {
   const refresh = useRefresh();

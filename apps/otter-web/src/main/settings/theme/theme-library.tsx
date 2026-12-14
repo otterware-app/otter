@@ -151,7 +151,7 @@ export function ThemeLibrary() {
             <SettingsResetButton label="themes" onClick={() => setThemeChoice(DEFAULT_THEME_ID)} />
           ) : null}
           <Button
-            size="xs"
+            size="sm"
             variant="outline"
             onClick={() =>
               openThemeEditor({
@@ -165,7 +165,7 @@ export function ThemeLibrary() {
             <PaintbrushIcon />
             Create theme
           </Button>
-          <Button size="xs" variant="outline" onClick={() => setIsImportOpen(true)}>
+          <Button size="sm" variant="outline" onClick={() => setIsImportOpen(true)}>
             <PlusIcon />
             Add theme
           </Button>

@@ -82,10 +82,10 @@ function FolderRow({ folder, onOpen }: { folder: DriveFolder; onOpen: () => void
           <button
             type="button"
             onClick={onOpen}
-            className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-focus-ring"
+            className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-focus-ring active:bg-row-highlight data-popup-open:bg-row-highlight"
           >
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-sidebar-border">
-              <FolderIcon className="size-4 text-sidebar-muted-foreground" />
+            <span className="flex size-8 shrink-0 items-center justify-center">
+              <FolderIcon className="size-5 fill-current/10 text-sidebar-muted-foreground" />
             </span>
             <span className="min-w-0 flex-1 truncate text-body font-medium text-sidebar-foreground">
               {folder.name}
@@ -127,11 +127,11 @@ function DocumentRow({
         {...warm}
         aria-current={selected ? "page" : undefined}
         className={cn(
-          "flex w-full items-start gap-2.5 rounded-xl px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
-          selected ? "bg-sidebar-row-selected" : "hover:bg-sidebar-row-hover",
+          "flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring active:bg-row-highlight data-popup-open:bg-row-highlight",
+          selected ? "bg-row-highlight" : "hover:bg-sidebar-row-hover",
         )}
       >
-        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-sidebar-border bg-background">
+        <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-sidebar-line bg-card shadow-xs margin:shadow-none">
           <DocumentThumbnail artifact={artifact} />
         </span>
         <span className="flex min-w-0 flex-1 flex-col leading-snug">

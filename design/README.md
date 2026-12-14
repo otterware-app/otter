@@ -49,8 +49,9 @@ new component starts in `@otter/ui` when more than one screen will use it, else 
 | Avatar / xs, sm, md, lg × square, round                                                             | `packages/ui/src/components/avatar.tsx`                                                       |
 | Badge                                                                                               | `packages/ui/src/components/badge.tsx`                                                        |
 | Chip / folder, recipient, file, filter                                                              | `packages/ui/src/components/chip.tsx`                                                         |
-| search-field / default, focused                                                                     | `packages/ui/src/styles/globals.css`                                                          |
-| Kbd                                                                                                 | `packages/ui/src/components/kbd.tsx`                                                          |
+| SearchField / default, focused                                                                      | `packages/ui/src/components/search-field.tsx`                                                 |
+| Tooltip · Dialog                                                                                    | `packages/ui/src/components/tooltip.tsx`, `dialog.tsx`                                        |
+| Kbd / key, inline                                                                                   | `packages/ui/src/components/kbd.tsx`                                                          |
 | Switch / on, off                                                                                    | `packages/ui/src/components/switch.tsx`                                                       |
 | ToggleGroup / segmented · RSVP                                                                      | `packages/ui/src/components/toggle-group.tsx`, `extensions/calendar/ui/rsvp.tsx`              |
 | TitleBar                                                                                            | `packages/ui/src/components/title-bar.tsx`                                                    |

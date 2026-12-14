@@ -168,7 +168,7 @@ export function MonthGrid({
                         : ({ "--event-color": colorOf(calendarKey(event)) } as CSSProperties)
                     }
                     className={cn(
-                      "flex h-5 shrink-0 cursor-default items-center gap-1.5 overflow-hidden rounded-sm border border-transparent px-1 text-left text-2xs",
+                      "flex h-5 shrink-0 cursor-default items-center gap-1 overflow-hidden rounded-md border border-transparent px-1 text-left text-2xs",
                       solid && isPending(event) && !selected && "border-dashed",
                       !solid && !selected && "hover:bg-accent-surface",
                       outside && !selected && "opacity-60",
@@ -185,19 +185,24 @@ export function MonthGrid({
                         selected && "bg-current",
                       )}
                     />
+                    <span
+                      className={cn(
+                        "truncate font-medium @min-[6rem]:text-xs",
+                        !selected && "text-foreground",
+                      )}
+                    >
+                      {event.title}
+                    </span>
                     {time ? (
                       <span
                         className={cn(
-                          "shrink-0 tabular-nums @max-[8rem]:sr-only",
+                          "ml-auto shrink-0 tabular-nums @max-[8rem]:sr-only",
                           selected ? "opacity-80" : "text-muted-foreground",
                         )}
                       >
                         {time}
                       </span>
                     ) : null}
-                    <span className={cn("truncate font-medium", !selected && "text-foreground")}>
-                      {event.title}
-                    </span>
                   </button>
                 );
               })}
@@ -206,7 +211,7 @@ export function MonthGrid({
                   data-event=""
                   data-event-key="draft"
                   style={eventStyle(colorOf(calendarKey(draft)), { response: null }, true)}
-                  className="flex h-5 shrink-0 items-center rounded-sm border px-1.5 text-2xs font-medium"
+                  className="flex h-5 shrink-0 items-center rounded-md border px-1.5 text-2xs font-medium @min-[6rem]:text-xs"
                 >
                   <span className="truncate">{draft.title?.trim() || "New event"}</span>
                 </div>

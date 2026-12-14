@@ -93,10 +93,10 @@ export function SettingsGroup({
       data-slot={variant === "grouped" ? "settings-group" : undefined}
       className={cn(
         "relative overflow-visible text-foreground",
-        variant === "grouped" ? "rounded-xl border border-border/60 bg-card" : "space-y-1",
+        variant === "grouped" ? "rounded-2xl border border-border/60 bg-card" : "space-y-1",
         variant === "grouped" && divided && "[&>*+*]:border-t [&>*+*]:border-border/40",
         variant === "grouped" &&
-          "[&>*:first-child]:rounded-t-[calc(var(--radius-xl)-1px)] [&>*:last-child]:rounded-b-[calc(var(--radius-xl)-1px)]",
+          "[&>*:first-child]:rounded-t-[calc(var(--radius-2xl)-1px)] [&>*:last-child]:rounded-b-[calc(var(--radius-2xl)-1px)]",
         className,
       )}
     />
@@ -119,7 +119,7 @@ export function SettingsSectionHeader({
   return (
     <div
       className={cn(
-        "flex min-h-7 items-center justify-between gap-4 px-[17px]",
+        "flex min-h-7 flex-wrap items-center justify-between gap-workspace px-[17px]",
         muted ? "mb-1" : "mb-3",
       )}
     >
@@ -138,7 +138,11 @@ export function SettingsSectionHeader({
           <p className="mt-0.5 text-body leading-[18px] text-muted-foreground">{description}</p>
         ) : null}
       </div>
-      {action ? <div className="flex shrink-0 items-center gap-workspace">{action}</div> : null}
+      {action ? (
+        <div className="flex flex-wrap items-center gap-workspace [&>[data-slot=button]]:rounded-pill">
+          {action}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -205,7 +209,7 @@ export function SettingsRow({
       data-slot="settings-row"
       className={cn("@container/settings-row px-4", children ? "pt-2.5 pb-1" : "py-2.5", className)}
     >
-      <div className="flex min-h-9 flex-col gap-3 @min-[30rem]/settings-row:flex-row @min-[30rem]/settings-row:items-center @min-[30rem]/settings-row:gap-8">
+      <div className="flex min-h-9 flex-col gap-workspace @min-[30rem]/settings-row:flex-row @min-[30rem]/settings-row:items-center @min-[30rem]/settings-row:gap-8">
         <div className="min-w-0 flex-1">
           <div className="flex min-h-5 items-center gap-1.5">
             <h3 className="text-sm font-normal text-foreground">{title}</h3>
@@ -225,7 +229,7 @@ export function SettingsRow({
         {control ? (
           <div
             data-slot="settings-row-control"
-            className="flex min-w-0 shrink-0 items-center gap-workspace @min-[30rem]/settings-row:justify-end"
+            className="flex min-w-0 shrink-0 items-center gap-workspace [&>[data-slot=button]]:rounded-pill @min-[30rem]/settings-row:justify-end"
           >
             {control}
           </div>
@@ -310,7 +314,7 @@ export function SettingsPageContainer({
 }) {
   const headerRef = useSettingsSearchTarget<HTMLElement>(searchId);
   return (
-    <ScrollArea className="flex-1" data-settings-page-scroll="">
+    <ScrollArea className="flex-1" viewportClassName="scroll-edges" data-settings-page-scroll="">
       <div
         {...props}
         className={cn("mx-auto w-full max-w-[47rem] space-y-10 px-6 pb-20 pt-14", className)}
@@ -339,7 +343,9 @@ export function SettingsPageContainer({
               ) : null}
             </div>
             {action ? (
-              <div className="flex shrink-0 items-center gap-workspace">{action}</div>
+              <div className="flex flex-wrap items-center gap-workspace [&>[data-slot=button]]:rounded-pill">
+                {action}
+              </div>
             ) : null}
           </header>
         ) : null}

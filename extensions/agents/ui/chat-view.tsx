@@ -187,7 +187,7 @@ export function ChatView({
               className="h-full"
               viewportClassName={
                 compact
-                  ? "px-1 pb-2 pt-2"
+                  ? "scroll-edges px-1 pb-2 pt-2"
                   : "topbar-scroll-fade px-3 pb-3 pt-(--workspace-titlebar-scroll-fade-height)"
               }
               render={<MessageScroller.Viewport />}
