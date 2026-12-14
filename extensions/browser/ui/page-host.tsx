@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, type CSSProperties } from "react";
+import { memo, useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
@@ -7,7 +7,14 @@ import { useBrowser, type BrowserTab } from "./store";
 import { cn } from "@otter/ui/lib/utils";
 
 type Rect = { top: number; left: number; width: number; height: number };
-type Surface = { rect: Rect; clip: string | undefined; visible: boolean; className?: string };
+type Surface = {
+  rect: Rect;
+  clip: string | undefined;
+  visible: boolean;
+  toolbar?: HTMLDivElement | null;
+  toolbarWidth?: number;
+  className?: string;
+};
 
 const useSurfaces = create<Record<string, Surface>>(() => ({}));
 
@@ -40,6 +47,8 @@ function present(tabId: string, surface: Surface, hideTabId?: string | null) {
   const sameNext =
     current?.visible === surface.visible &&
     current.className === surface.className &&
+    current.toolbar === surface.toolbar &&
+    current.toolbarWidth === surface.toolbarWidth &&
     current.clip === surface.clip &&
     sameRect(current.rect, surface.rect);
   const needsHide = Boolean(hideCurrent && hideCurrent.visible);
@@ -47,7 +56,7 @@ function present(tabId: string, surface: Surface, hideTabId?: string | null) {
   const patch: Record<string, Surface> = {};
   if (!sameNext) patch[tabId] = surface;
   if (needsHide && hideTabId && hideCurrent) {
-    patch[hideTabId] = { ...hideCurrent, visible: false };
+    patch[hideTabId] = { ...hideCurrent, visible: false, toolbar: null };
   }
   useSurfaces.setState(patch);
 }
@@ -56,7 +65,15 @@ function present(tabId: string, surface: Surface, hideTabId?: string | null) {
  * Where a panel shows a page. The page itself is drawn by PageHost, laid over this; a webview
  * taken out of the document (a panel closing, a chat or mode left) loads its page over again.
  */
-export function PageSlot({ tabId, className }: { tabId: string; className?: string }) {
+export function PageSlot({
+  tabId,
+  className,
+  toolbarRef,
+}: {
+  tabId: string;
+  className?: string;
+  toolbarRef?: RefObject<HTMLDivElement | null>;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const tabIdRef = useRef(tabId);
   const classNameRef = useRef(className);
@@ -83,6 +100,8 @@ export function PageSlot({ tabId, className }: { tabId: string; className?: stri
           rect: { top, left, width, height },
           clip,
           visible: width > 0 && height > 0,
+          toolbar: toolbarRef?.current,
+          toolbarWidth: toolbarRef?.current?.clientWidth,
           className: classNameRef.current,
         },
         hidePrev,
@@ -95,6 +114,7 @@ export function PageSlot({ tabId, className }: { tabId: string; className?: stri
     // Measure after layout, before paint. Waiting another frame leaves the guest
     // behind the divider. Fixed guests don't affect layout and mustn't feed back.
     const observer = new ResizeObserver(() => measure());
+    if (toolbarRef?.current) observer.observe(toolbarRef.current);
     const observeAround = () => {
       for (let node: Element | null = el; node; node = node.parentElement) {
         observer.observe(node);
@@ -122,9 +142,9 @@ export function PageSlot({ tabId, className }: { tabId: string; className?: stri
       measureRef.current = null;
       const last = tabIdRef.current;
       const current = useSurfaces.getState()[last];
-      if (current) useSurfaces.setState({ [last]: { ...current, visible: false } });
+      if (current) useSurfaces.setState({ [last]: { ...current, visible: false, toolbar: null } });
     };
-  }, []);
+  }, [toolbarRef]);
 
   useLayoutEffect(() => {
     const prev = prevTabIdRef.current;
@@ -168,7 +188,13 @@ function HostedPage({ tab, compact }: { tab: BrowserTab; compact: boolean }) {
           : { ...surface.rect, ...OFFSCREEN }
       }
     >
-      <BrowserPage tab={tab} active={surface.visible} compact={compact} />
+      <BrowserPage
+        tab={tab}
+        active={surface.visible}
+        compact={compact}
+        toolbar={surface.toolbar}
+        toolbarWidth={surface.toolbarWidth}
+      />
     </div>
   );
 }

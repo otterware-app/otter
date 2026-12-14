@@ -33,7 +33,7 @@ import {
   type BookmarkItem,
 } from "./bookmarks";
 import { TabDropZone } from "./sidebar-drag";
-import { BrowserTabIcon } from "./browser-view";
+import { BrowserTabIcon } from "./browser-tab-icon";
 import { navigateTab, openTab, useBrowser, type BrowserTab } from "./store";
 
 export function newBookmark(tab?: BrowserTab): Bookmark {
@@ -161,28 +161,23 @@ export function BookmarkEditor({ item, onClose }: { item: BookmarkItem; onClose:
   );
 }
 
-export function BookmarkButton({ tab }: { tab: BrowserTab }) {
+export function usePageBookmark(tab: BrowserTab) {
   const url = bookmarkUrl(tab.url);
   const existing = useBookmarks((items) =>
     items.find((item) => item.kind === "page" && item.url === url),
   );
   const [editing, setEditing] = useState<BookmarkItem | null>(null);
-  if (!url) return null;
-  const label = existing ? "Edit bookmark" : "Bookmark this page";
-  return (
-    <>
-      <HintTooltip label={label} side="bottom">
-        <IconButton
-          label={label}
-          active={Boolean(existing)}
-          onClick={() => setEditing(existing ?? newBookmark(tab))}
-        >
-          <BookmarkIcon className={cn("size-4", existing && "fill-current")} />
-        </IconButton>
-      </HintTooltip>
-      {editing ? <BookmarkEditor item={editing} onClose={() => setEditing(null)} /> : null}
-    </>
-  );
+  return {
+    action: url
+      ? {
+          label: existing ? "Edit bookmark" : "Bookmark this page",
+          active: Boolean(existing),
+          icon: <BookmarkIcon className={cn("size-4", existing && "fill-current")} />,
+          onClick: () => setEditing(existing ?? newBookmark(tab)),
+        }
+      : null,
+    editor: editing ? <BookmarkEditor item={editing} onClose={() => setEditing(null)} /> : null,
+  };
 }
 
 export function Bookmarks({ active, show }: { active?: BrowserTab; show: (id: string) => void }) {

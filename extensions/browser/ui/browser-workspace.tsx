@@ -1,19 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
-import { PinIcon, PinOffIcon } from "lucide-react";
-import { BrowserTabIcon } from "./browser-view";
-import { PageSlot } from "./page-host";
-import { selectTab, togglePinTab, useBrowser } from "./store";
 import { useLatest } from "@otter/client/use-latest";
-import { IconButton } from "@otter/ui/components/button";
-import { HintTooltip } from "@otter/ui/components/tooltip";
+import { TitleBar } from "@otter/ui/components/title-bar";
 
 import type {
   WorkspaceMainProps,
   WorkspaceProps,
 } from "@otter/otter-web/extension-kit/extensions/types";
-import { BookmarkButton } from "./bookmark-controls";
 import { BrowserStart } from "./browser-start";
-import { closeActiveBrowserTab, tabTitle } from "./tab-actions";
+import { PageSlot } from "./page-host";
+import { selectTab, useBrowser } from "./store";
+import { closeActiveBrowserTab } from "./tab-actions";
 
 function useBrowserRoute({ location, item, go }: WorkspaceProps) {
   const tabs = useBrowser((s) => s.tabs);
@@ -51,6 +47,7 @@ export function BrowserMain({
   /** Where ⌘W asks the module to close its tab. */
   closeTabRef?: MutableRefObject<(() => boolean) | null>;
 }) {
+  const toolbar = useRef<HTMLDivElement>(null);
   const activeTab = useBrowserRoute({ location, item, go });
   useLayoutEffect(() => {
     if (!closeTabRef) return;
@@ -65,40 +62,17 @@ export function BrowserMain({
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-      <div
-        data-toolbar=""
-        className="drag-region mr-(--workspace-window-controls-width) flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4"
-      >
-        {titleLeading}
+      <TitleBar leading={titleLeading} trailing={titleTrailing}>
         {page ? (
-          <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
-            <BrowserTabIcon tab={page} />
+          <div ref={toolbar} className="min-w-0 flex-1" />
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+            {blank ? "New tab" : "Browser"}
           </span>
-        ) : null}
-        <span className="min-w-0 truncate text-sm font-medium text-foreground">
-          {page ? tabTitle(page) : blank ? "New tab" : "Browser"}
-        </span>
-        {page ? (
-          <div className="no-drag toolbar-group empty:hidden">
-            <BookmarkButton tab={page} />
-            {!page.chatId ? (
-              <HintTooltip label={page.pinned ? "Unpin tab" : "Pin tab"} side="bottom">
-                <IconButton
-                  label={page.pinned ? "Unpin tab" : "Pin tab"}
-                  active={page.pinned}
-                  onClick={() => togglePinTab(page.id)}
-                >
-                  {page.pinned ? <PinOffIcon /> : <PinIcon />}
-                </IconButton>
-              </HintTooltip>
-            ) : null}
-          </div>
-        ) : null}
-        <span className="min-w-0 flex-1" />
-        {titleTrailing}
-      </div>
+        )}
+      </TitleBar>
       {page ? (
-        <PageSlot tabId={page.id} className="rounded-xl" />
+        <PageSlot tabId={page.id} toolbarRef={toolbar} className="rounded-xl" />
       ) : (
         <BrowserStart key={blank?.id ?? "none"} blank={blank} go={go} />
       )}

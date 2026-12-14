@@ -7,7 +7,7 @@ import type { WorkspaceProps } from "@otter/otter-web/extension-kit/extensions/t
 import { AddressBar } from "./address-bar";
 import { BookmarkEditor, newBookmark } from "./bookmark-controls";
 import { BrowserModuleIcon } from "./browser-module-icon";
-import { BrowserTabIcon } from "./browser-view";
+import { BrowserTabIcon } from "./browser-tab-icon";
 import { uiHost } from "./host";
 import { HistoryDialog } from "./page-tools";
 import {
@@ -31,9 +31,6 @@ export function BrowserStart({
   const home = useLab("browser:new-tab-home");
   const pinned = pinnedBrowserTabs(useBrowser((s) => s.tabs));
   const [dialog, setDialog] = useState<"history" | ReturnType<typeof newBookmark> | null>(null);
-  const focusRequest = useBrowser((s) =>
-    blank && s.addressFocus?.tabId === blank.id ? s.addressFocus.seq : 0,
-  );
   const open = (url: string) => {
     if (blank) navigateTab(blank.id, url);
     go({ location: "tab", item: blank?.id ?? openTab(url) });
@@ -50,7 +47,7 @@ export function BrowserStart({
         {home === "pinned" ? (
           <BrowserModuleIcon selected={false} className="mb-7 size-12 text-muted-foreground/40" />
         ) : null}
-        <AddressBar start url="" focusRequest={focusRequest} onNavigate={open} />
+        <AddressBar start url="" tabId={blank?.id} onNavigate={open} />
         {home === "pinned" ? (
           <>
             {pinned.length ? (
