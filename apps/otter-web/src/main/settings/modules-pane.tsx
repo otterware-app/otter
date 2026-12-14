@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { setModuleVisible } from "../modules/installed-preferences";
 import { Badge } from "@otter/ui/components/badge";
-import { IconButton } from "@otter/ui/components/button";
+import { Button, IconButton } from "@otter/ui/components/button";
 import { DirectorySearch } from "./directory-search";
 import {
   SettingsGroup,
@@ -13,7 +13,7 @@ import {
 import { Switch } from "@otter/ui/components/switch";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
-import { ChevronRightIcon } from "lucide-react";
+import { ChevronRightIcon, PuzzleIcon } from "lucide-react";
 
 import { useExtensionState } from "../extensions/registry";
 import type { AppModule } from "../modules/types";
@@ -21,6 +21,7 @@ import { moduleSearchAnchorId } from "./settings-catalog";
 import { COMPACT_MODULE_COUNT, filterModules, groupModules } from "../modules/directory";
 
 export function ModulesPane({ target }: { target?: string }) {
+  const navigate = useNavigate();
   const { availableModules, enabledModules, visibleModules } = useExtensionState();
   const [search, setSearch] = useState({ query: "", target });
   const setQuery = (query: string) => setSearch({ query, target });
@@ -46,6 +47,16 @@ export function ModulesPane({ target }: { target?: string }) {
     <SettingsPageContainer
       title="Modules"
       description="Choose which modules appear in the sidebar. Hiding a module keeps its connections, background work and tools active."
+      action={
+        <Button
+          variant="secondary"
+          className="rounded-pill"
+          onClick={() => void navigate({ to: "/settings/$pane", params: { pane: "extensions" } })}
+        >
+          <PuzzleIcon />
+          Browse all extensions
+        </Button>
+      }
       className={searchable ? "space-y-6" : undefined}
     >
       {searchable ? (

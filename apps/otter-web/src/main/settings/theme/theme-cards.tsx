@@ -3,7 +3,8 @@ import {
   type ThemeColors,
   type ThemeDefinition,
 } from "@otter/shared/themes";
-import { CheckIcon } from "lucide-react";
+import { CheckIcon, MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
+import { Toggle, ToggleGroup } from "@otter/ui/components/toggle-group";
 import { cn } from "@otter/ui/lib/utils";
 import type { CSSProperties, ReactNode } from "react";
 import type { ColorScheme } from "../appearance-controls";
@@ -58,6 +59,12 @@ function MiniWindow({ colors }: { colors: ThemeColors }) {
   );
 }
 
+const SCHEMES = [
+  ["system", "System", MonitorIcon],
+  ["light", "Light", SunIcon],
+  ["dark", "Dark", MoonIcon],
+] as const;
+
 export function SchemePicker({
   theme,
   scheme,
@@ -73,21 +80,38 @@ export function SchemePicker({
   const dark = getThemeColorsForAppearance(theme, "dark");
   if (!light || !dark) {
     return (
-      <p className={cn("text-sm text-muted-foreground", compact && "px-4")}>
+      <p className="wrap-anywhere text-sm text-muted-foreground @min-[30rem]/settings-row:max-w-64">
         {theme.label} only supports {theme.appearance} mode.
       </p>
     );
   }
+  if (compact) {
+    return (
+      <ToggleGroup aria-label="Color scheme" value={[scheme]} className="grid w-full grid-cols-3">
+        {SCHEMES.map(([mode, label, Icon]) => (
+          <Toggle
+            key={mode}
+            value={mode}
+            onClick={() => onSelect(mode)}
+            className="h-7 gap-1.5 px-2 text-body sm:text-body"
+          >
+            <Icon aria-hidden className="hidden size-3.5 @min-[30rem]/settings-row:block" />
+            {label}
+          </Toggle>
+        ))}
+      </ToggleGroup>
+    );
+  }
   return (
-    <div className={cn("grid grid-cols-3", compact ? "gap-2" : "gap-3")}>
-      {(["system", "light", "dark"] as const).map((mode) => (
+    <div className="grid grid-cols-3 gap-workspace">
+      {SCHEMES.map(([mode, label]) => (
         <SchemeCard
           key={mode}
           scheme={mode}
           selected={scheme === mode}
           light={light}
           dark={dark}
-          compact={compact}
+          label={label}
           onSelect={() => onSelect(mode)}
         />
       ))}
@@ -101,16 +125,15 @@ function SchemeCard({
   light,
   dark,
   onSelect,
-  compact = false,
+  label,
 }: {
   scheme: ColorScheme;
   selected: boolean;
   light: ThemeColors;
   dark: ThemeColors;
   onSelect: () => void;
-  compact?: boolean;
+  label: string;
 }) {
-  const label = scheme === "system" ? "System" : scheme === "light" ? "Light" : "Dark";
   return (
     <button
       type="button"
@@ -118,18 +141,12 @@ function SchemeCard({
       onClick={onSelect}
       className={cn(
         "flex cursor-pointer flex-col items-center gap-2 rounded-2xl border p-2 pb-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
-        compact && "items-stretch gap-1.5 p-1.5 pb-2",
         selected
           ? "border-foreground/20 bg-row-highlight text-foreground"
           : "border-border/60 bg-card text-muted-foreground hover:border-input hover:text-foreground",
       )}
     >
-      <span
-        className={cn(
-          "relative block w-full overflow-hidden rounded-lg border border-border/60",
-          compact ? "h-16" : "aspect-[16/10]",
-        )}
-      >
+      <span className="relative block aspect-[16/10] w-full overflow-hidden rounded-lg border border-border/60">
         {scheme === "system" ? (
           <>
             <span className="absolute inset-0">
@@ -143,13 +160,7 @@ function SchemeCard({
           <MiniWindow colors={scheme === "light" ? light : dark} />
         )}
       </span>
-      <span
-        className={cn(
-          "flex items-center justify-center gap-1.5",
-          compact && "min-h-6 justify-start px-2.5",
-          selected && !compact && "font-medium",
-        )}
-      >
+      <span className={cn("flex items-center justify-center gap-1.5", selected && "font-medium")}>
         {label}
         {selected ? <CheckIcon aria-hidden className="size-3.5" /> : null}
       </span>

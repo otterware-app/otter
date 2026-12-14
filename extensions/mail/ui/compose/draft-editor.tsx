@@ -18,7 +18,7 @@ import { IconButton } from "@otter/ui/components/button";
 import { XIcon } from "lucide-react";
 import { FromPicker } from "./from-picker";
 import { useComposer } from "./use-composer";
-import { ComposerField, ComposerCard, ComposeDocument } from "./composer-layout";
+import { ComposerField, ComposerCard, ComposeDocument, ThreadComposer } from "./composer-layout";
 import { RichTextArea } from "@otter/otter-web/extension-kit/editor/rich-text";
 import { textToHtml } from "@otter/otter-web/extension-kit/editor/text-to-html";
 
@@ -145,7 +145,7 @@ export function DraftEditor({
       <ComposeDropOverlay visible={attachments.isDragging} />
       <div
         data-toolbar=""
-        className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4"
+        className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4"
       >
         {titleLeading}
         <div className="min-w-0 flex-1 truncate text-sm text-muted-foreground">Draft</div>
@@ -161,14 +161,17 @@ export function DraftEditor({
 
       {inThread ? (
         <>
-          <div ref={conversationRef} className="te-scroll min-h-0 flex-1 overflow-y-auto pb-2">
+          <div
+            ref={conversationRef}
+            className="te-scroll min-h-0 flex-1 overflow-y-auto pb-[calc(var(--composer-height,0px)+0.5rem)] scroll-pb-(--composer-height)"
+          >
             <ConversationRows
               rows={conversation}
               accountId={accountId}
               onDownload={handleDownloadAttachment}
             />
           </div>
-          <div className="shrink-0 px-5 pb-4 pt-1" data-inline-compose="">
+          <ThreadComposer>
             <ComposerCard onSend={() => void composer.send()}>
               {banner}
               {fields}
@@ -176,7 +179,7 @@ export function DraftEditor({
               {attachmentChips}
               {footer}
             </ComposerCard>
-          </div>
+          </ThreadComposer>
         </>
       ) : (
         <ComposerCard

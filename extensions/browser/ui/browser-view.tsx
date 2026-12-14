@@ -124,7 +124,8 @@ export const BrowserPage = memo(function BrowserPage({
     <div
       className={cn(
         "flex shrink-0 items-center",
-        toolbar ? "gap-2" : "h-10 gap-1 border-b border-border/70 px-2",
+        compact ? "gap-1" : "gap-workspace",
+        !toolbar && "h-10 border-b border-border/70 px-2",
       )}
       onKeyDown={(e) => {
         if (!view || pageId === null || !uiHost().isFindKey(e.nativeEvent)) return;

@@ -12,8 +12,6 @@ import { AllDayRow, TimedEvent, DraftBlock, NowLine } from "./grid/event-blocks"
 import { GUTTER_PX, useGridScroll } from "./grid/use-grid-scroll";
 import { useGridGestures } from "./grid/use-grid-gestures";
 
-const GUTTER = "w-14";
-
 export function TimeGrid({
   days,
   visible,
@@ -49,6 +47,7 @@ export function TimeGrid({
     useGridGestures(days, events, defaultCalendar, actions);
   const draft = creating ?? savedDraft;
   const now = useNow();
+  const nowY = (minutesOfDay(now) / 60) * HOUR_PX;
 
   const timed = events.filter((e) => !e.allDay && e.endMs - e.startMs < DAY);
   const allDay = events.filter((e) => e.allDay || e.endMs - e.startMs >= DAY);
@@ -82,12 +81,10 @@ export function TimeGrid({
         {/* Day names and the all-day row stay on top; the corner, on both. */}
         <div className="sticky top-0 z-30 flex border-b border-border/60 bg-canvas">
           <div
-            className={cn(
-              GUTTER,
-              "sticky left-0 z-10 flex shrink-0 items-end justify-end bg-canvas pb-1.5 pr-2",
-            )}
+            className="sticky left-0 z-10 flex shrink-0 items-end justify-end bg-canvas pb-1.5 pr-2"
+            style={{ width: GUTTER_PX }}
           >
-            <span className="text-3xs text-faint-foreground">{CACHED_ZONE_LABEL}</span>
+            <span className="truncate text-3xs text-faint-foreground">{CACHED_ZONE_LABEL}</span>
           </div>
           <div className="flex flex-col" style={{ width: stripWidth }}>
             <div className="flex">
@@ -100,10 +97,13 @@ export function TimeGrid({
                     onClick={() => onOpenDay(day)}
                     aria-current={today ? "date" : undefined}
                     style={{ width: colW }}
-                    className="group/day flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 text-body outline-none"
+                    className="group/day @container flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 text-body outline-none"
                   >
                     <span
-                      className={today ? "font-medium text-foreground" : "text-muted-foreground"}
+                      className={cn(
+                        "@max-[4rem]:sr-only",
+                        today ? "font-medium text-foreground" : "text-muted-foreground",
+                      )}
                     >
                       {weekdayShort(day)}
                     </span>
@@ -135,20 +135,25 @@ export function TimeGrid({
 
         <div className="relative flex" style={{ height: 24 * HOUR_PX }}>
           {/* Hours: the label sits on its line; the column stays as days slide under. */}
-          <div className={cn(GUTTER, "sticky left-0 z-20 shrink-0 select-none bg-canvas")}>
-            {Array.from({ length: 23 }, (_, i) => i + 1).map((hour) => (
-              <span
-                key={hour}
-                className="absolute right-2 -translate-y-1/2 text-3xs tabular-nums text-faint-foreground"
-                style={{ top: hour * HOUR_PX }}
-              >
-                {hourLabel(hour)}
-              </span>
-            ))}
+          <div
+            className="sticky left-0 z-20 shrink-0 select-none bg-canvas"
+            style={{ width: GUTTER_PX }}
+          >
+            {Array.from({ length: 23 }, (_, i) => i + 1).map((hour) =>
+              todayIndex >= 0 && Math.abs(hour * HOUR_PX - nowY) < 16 ? null : (
+                <span
+                  key={hour}
+                  className="absolute right-2 -translate-y-1/2 text-3xs whitespace-nowrap tabular-nums text-faint-foreground"
+                  style={{ top: hour * HOUR_PX }}
+                >
+                  {hourLabel(hour)}
+                </span>
+              ),
+            )}
             {todayIndex >= 0 ? (
               <span
-                className="absolute right-1 z-10 -translate-y-1/2 rounded-sm bg-calendar-today px-1 py-px text-3xs font-medium tabular-nums text-white"
-                style={{ top: (minutesOfDay(now) / 60) * HOUR_PX }}
+                className="absolute right-0.5 z-10 -translate-y-1/2 rounded-sm bg-calendar-today px-0.5 py-px text-3xs font-medium whitespace-nowrap tabular-nums text-white"
+                style={{ top: nowY }}
               >
                 {timeLabel(now)}
               </span>
@@ -170,7 +175,7 @@ export function TimeGrid({
               {Array.from({ length: 24 }, (_, hour) => (
                 <div
                   key={hour}
-                  className="absolute inset-x-0 border-t border-border/50"
+                  className="absolute inset-x-0 border-t border-border/40"
                   style={{ top: hour * HOUR_PX }}
                 />
               ))}
@@ -186,7 +191,7 @@ export function TimeGrid({
                   key={dayStart}
                   style={{ width: colW }}
                   className={cn(
-                    "relative shrink-0 border-l border-border/50",
+                    "relative shrink-0 border-l border-border/40",
                     weekend && "bg-foreground/[0.015]",
                   )}
                 >

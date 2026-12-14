@@ -3,7 +3,7 @@ import { useLatest } from "@otter/client/use-latest";
 import { sameDay } from "../dates";
 import { HOUR_PX } from "./layout";
 
-export const GUTTER_PX = 56;
+export const GUTTER_PX = 64;
 const GLIDE_MS = 200;
 
 export function useGridScroll(

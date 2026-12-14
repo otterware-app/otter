@@ -35,6 +35,7 @@ are an override of the same names in its `src/phone.ts`.
   `control-pressed` for active controls and `toolbar-group` for grouped window controls.
   These live together in `globals.css`. Reserve the primary color for actions and signals
   such as Send and unread indicators.
+- **Space workspace surfaces consistently.** Edit `WORKSPACE_GAP` in `src/lib/workspace.ts` (8 CSS pixels) to adjust the shell, sidebar, pane gutters and control rows together. Use `gap-workspace` between groups and `var(--workspace-gap)` for matching insets. Keep joined panes flush and the 2 px inset inside glass groups. Run `pnpm design:tokens` after changing the value.
 - **Share workspace controls.** Use `TitleBar` for the draggable header with leading navigation
   and trailing actions. Use `filterChip(active)` from `components/chip` on filter buttons and
   menu triggers. Apply `search-field` to the input or its wrapper when it includes other controls.

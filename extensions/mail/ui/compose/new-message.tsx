@@ -72,7 +72,7 @@ export function NewMessageView({
       {...(changed ? {} : attachments.dropProps)}
     >
       <ComposeDropOverlay visible={!changed && attachments.isDragging} />
-      <div className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4">
+      <div className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4">
         <div className="min-w-0 flex-1 truncate text-sm text-muted-foreground">New message</div>
         <HintTooltip label={changed ? "Close" : "Close (keeps the draft)"} hint="Esc" side="bottom">
           <IconButton label="Close" onClick={onClose}>

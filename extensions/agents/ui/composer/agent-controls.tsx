@@ -1,29 +1,26 @@
 import { agentContribution } from "@otter/otter-web/extension-kit/extensions/registry";
-import { AgentPicker } from "../pickers/agent-picker";
+import type { ReactNode } from "react";
 import { ModelPicker } from "../pickers/model-picker";
 import { RuntimeModePicker } from "../pickers/runtime-mode-picker";
 import { TraitsPicker } from "../pickers/traits-picker";
-import { agentPick, composerControls } from "../../client/composer.ts";
-import { type Conversation } from "../../client/chat-store.ts";
+import { composerControls } from "../../client/composer.ts";
 import { cn } from "@otter/ui/lib/utils";
-import type { AgentSettingsPatch, AgentId } from "../../client/api.ts";
-import { openClawAgentId, type ChatProvider } from "../../client/agent-providers.ts";
+import type { AgentSettingsPatch } from "../../client/api.ts";
+import type { ChatProvider } from "../../client/agent-providers.ts";
 
 export function AgentControls({
   chat,
-  convo,
+  agentPicker,
   focusComposer,
   updateSettings,
 }: {
   chat: ChatProvider;
-  convo?: Conversation;
+  agentPicker: ReactNode;
   focusComposer: () => void;
   updateSettings: (patch: AgentSettingsPatch) => void;
 }) {
   const { provider } = chat;
   const agentId = chat.id ?? "";
-  const pickAgent = (id: AgentId, gatewayAgent: string | null) =>
-    updateSettings(agentPick(id, gatewayAgent));
 
   const { runtimeMode, runtimeModes, pickModels, traitOptions, traitValues } = composerControls(
     provider,
@@ -32,14 +29,7 @@ export function AgentControls({
   return (
     <>
       <div className="flex min-w-0 shrink items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <AgentPicker
-          providers={chat.state?.providers ?? []}
-          active={provider}
-          agent={convo && convo.turns.length > 0 ? openClawAgentId(convo.sessionId) : null}
-          locked={Boolean(convo && convo.turns.length > 0)}
-          onPick={pickAgent}
-          returnFocus={focusComposer}
-        />
+        {agentPicker}
         {runtimeMode ? (
           <RuntimeModePicker
             returnFocus={focusComposer}

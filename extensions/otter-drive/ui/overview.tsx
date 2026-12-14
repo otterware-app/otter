@@ -7,7 +7,8 @@ import {
 } from "@otter/ui/components/dropdown-menu";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { MoreHorizontalIcon, UploadIcon, UsersIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
+import { Spinner } from "@otter/ui/components/spinner";
 
 import { SHARED, type DriveArtifact, type DriveFolder } from "../shared/api";
 import { KINDS, filtering, folderTitle, kindOf, when, type Filters } from "../shared/documents";
@@ -42,34 +43,43 @@ export function Overview({
   const filtered = filtering(filters);
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" {...drop.handlers}>
+    <div
+      className="relative @container/drive flex min-h-0 min-w-0 flex-1 flex-col"
+      {...drop.handlers}
+    >
       <TitleBar leading={titleLeading} trailing={titleTrailing}>
         {place.sharedWithMe ? (
-          <SharedMark />
+          <SharedMark className="@max-[24rem]/drive:hidden" />
         ) : place.drive ? (
-          <DriveMark folder={place.drive} />
+          <DriveMark folder={place.drive} className="@max-[24rem]/drive:hidden" />
         ) : null}
         <Crumbs place={place} title={title} go={go} />
-        {place.folder ? <FolderMenu folder={place.folder} go={go} /> : null}
         {place.loading ? null : (
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {place.documents.length}
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums @max-[24rem]/drive:hidden">
+            · {place.documents.length}
           </span>
         )}
         <span className="min-w-0 flex-1" />
-        <SortMenu sort={filters.sort} />
-        {place.writable ? (
-          <Button
-            size="sm"
-            variant="primary"
-            className="no-drag rounded-pill"
-            disabled={upload.busy}
-            onClick={upload.pick}
-          >
-            <UploadIcon />
-            {upload.busy ? "Uploading…" : "Upload"}
-          </Button>
-        ) : null}
+        <div className="no-drag toolbar-group">
+          <SortMenu sort={filters.sort} />
+          {place.writable ? (
+            <HintTooltip label="Upload">
+              <Button
+                size="sm"
+                variant="ghost"
+                className="@max-[28rem]/drive:size-7 @max-[28rem]/drive:px-0"
+                disabled={upload.busy}
+                onClick={upload.pick}
+              >
+                {upload.busy ? <Spinner aria-hidden /> : <UploadIcon />}
+                <span className="@max-[28rem]/drive:sr-only">
+                  {upload.busy ? "Uploading…" : "Upload"}
+                </span>
+              </Button>
+            </HintTooltip>
+          ) : null}
+          {place.folder ? <FolderMenu folder={place.folder} go={go} /> : null}
+        </div>
       </TitleBar>
       <div key={where} className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-3">
         {place.error ? (
@@ -139,6 +149,8 @@ function DocumentCard({
   folderId: string | undefined;
   onOpen: () => void;
 }) {
+  const labelId = useId();
+  const previewId = useId();
   const kind = kindOf(artifact);
   const KindIcon = KIND_ICONS[kind];
   const warm = useWarmPreview(artifact);
@@ -147,14 +159,18 @@ function DocumentCard({
       <button
         type="button"
         onClick={onOpen}
+        aria-labelledby={labelId}
+        aria-describedby={previewId}
         {...warm}
         className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border/70 bg-card p-1 text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-focus-ring"
       >
-        <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-muted/50">
+        <div id={previewId} className="relative aspect-[4/3] overflow-hidden rounded-xl bg-muted">
           <DocumentThumbnail artifact={artifact} card />
         </div>
-        <div className="flex min-w-0 flex-col gap-0.5 px-2 pt-2.5 pb-1.5">
-          <span className="truncate text-body font-medium text-foreground">{artifact.title}</span>
+        <div id={labelId} className="flex min-w-0 flex-col gap-0.5 px-2 pt-2.5 pb-1.5">
+          <span className="line-clamp-2 wrap-anywhere text-body font-medium text-foreground">
+            {artifact.title}
+          </span>
           <span className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
             {artifact.shared ? (
               <UsersIcon className="size-3 shrink-0" />
@@ -211,9 +227,7 @@ function FolderMenu({ folder, go }: { folder: DriveFolder; go: WorkspaceProps["g
   return (
     <DropdownMenu>
       <HintTooltip label="Folder actions">
-        <DropdownMenuTrigger
-          render={<IconButton label="Folder actions" className="no-drag rounded-pill" />}
-        >
+        <DropdownMenuTrigger render={<IconButton label="Folder actions" />}>
           <MoreHorizontalIcon />
         </DropdownMenuTrigger>
       </HintTooltip>

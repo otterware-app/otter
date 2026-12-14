@@ -16,8 +16,7 @@
   --glass-control-shadow: 0 0 0 0.5px rgb(0 0 0 / 12%), 0 6px 18px -6px rgb(0 0 0 / 22%);
   --frame-opacity: 100%;
   /* The sidebar's insets: its content from its edges, a row's text from the row's. */
-  --sidebar-content-inset: 0.5rem;
-  --sidebar-control-gap: 0.5rem;
+  --sidebar-content-inset: var(--workspace-gap);
   --sidebar-row-content-inset: 0.625rem;
   --sidebar-heading-inset: var(--sidebar-row-content-inset);
 

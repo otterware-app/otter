@@ -167,8 +167,7 @@
   --text-md: 0.9375rem;
   --text-md--line-height: calc(1.375 / 0.9375);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-  --shadow-composer: 0 12px 28px -18px rgb(0 0 0 / 40%);
-  --shadow-composer-dark: 0 14px 32px -18px rgb(0 0 0 / 75%);
+  --shadow-composer: 0 8px 20px -12px rgb(0 0 0 / 22%);
   --animate-skeleton: skeleton 2.4s infinite;
   --animate-status-pulse: status-pulse 2s infinite;
   --animate-calendar-in: calendar-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -284,8 +283,18 @@
     @apply rounded-pill border-transparent bg-sidebar-row-hover focus-within:bg-row-highlight;
   }
 }
+@utility composer-tools {
+  @apply flex items-center rounded-pill p-0.5 in-data-inline-compose:bg-foreground/5 not-in-data-inline-compose:surface-glass;
+
+  & button {
+    @apply rounded-pill hover:bg-row-highlight;
+  }
+}
+@utility gap-workspace {
+  gap: var(--workspace-gap);
+}
 @utility toolbar-group {
-  @apply flex shrink-0 items-center gap-0.5 rounded-pill p-0.5 in-data-window-glass:glass-platter not-in-data-window-glass:surface-glass;
+  @apply flex shrink-0 items-center gap-0.5 rounded-pill p-0.5 glass-platter;
 
   & button {
     @apply rounded-pill text-foreground/80 hover:bg-row-highlight hover:text-foreground;

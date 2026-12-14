@@ -1,6 +1,8 @@
+import { useLab } from "@otter/client/flags";
 import { useEffect, useState, type ComponentProps } from "react";
 import { useHandlers } from "@otter/client/use-latest";
 import { track } from "@otter/client/usage";
+import { INTERFACE_FONT_SIZE, useInterfaceSetting } from "../theme/interface-settings";
 import { features } from "../features";
 import type { PanelControls } from "../shell/top-bar";
 import { usePanelAnimationSettings } from "../panel-animations";
@@ -70,7 +72,10 @@ export function useHomePanels({
     () => localStorage.getItem("gmail:settings-sidebar-open") !== "0",
   );
   const panelVisible = visible !== null;
+  const compactRail = useLab("sidebar:compact-rail");
+  const fontSize = useInterfaceSetting(INTERFACE_FONT_SIZE);
   const panes = useHomePanes({
+    rail: (compactRail ? 2.25 : 2.5) * fontSize,
     sidebarOpen: settingsRoute ? settingsSidebarOpen : mailSidebarOpen,
     panel: visible,
     browserVisible: display.browserVisible && !display.browserFull,
@@ -124,6 +129,7 @@ export function useHomePanels({
     panes,
     content,
     animation,
+    compactRail,
     sidebarOpen,
     toggleSidebar,
     showMailSidebar,

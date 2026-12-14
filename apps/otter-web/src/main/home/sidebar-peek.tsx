@@ -56,7 +56,7 @@ export function SidebarPeekCard({
       onMouseEnter={() => onHover(true)}
       onMouseLeave={() => onHover(false)}
       style={{ width: `calc(${width}px - 2 * var(--peek-gap))` }}
-      className="sidebar-glass not-in-data-window-glass:bg-sidebar-surface absolute bottom-(--peek-gap) left-(--peek-gap) top-[calc(var(--workspace-topbar-height)+var(--peek-gap))] z-40 overflow-hidden rounded-[calc(var(--radius-xl)-var(--peek-gap))] text-sidebar-foreground transition-opacity duration-150 ease-out [--peek-gap:0.25rem] starting:opacity-0"
+      className="sidebar-glass not-in-data-window-glass:bg-sidebar-surface absolute bottom-(--peek-gap) left-(--peek-gap) top-[calc(var(--workspace-card-top)+var(--peek-gap))] z-40 overflow-hidden rounded-[calc(var(--radius-xl)-var(--peek-gap))] text-sidebar-foreground transition-opacity duration-150 ease-out [--peek-gap:calc(var(--workspace-gap)/2)] starting:opacity-0"
     >
       <div
         style={{ width }}
@@ -84,7 +84,9 @@ export function SidebarPeekEdge({
       onMouseLeave={() => onHover(false)}
       onDragEnter={() => onHover(true)}
       className={
-        rail ? "no-drag absolute inset-y-0 left-0 z-30 w-1" : "absolute inset-y-0 -left-1 z-30 w-3"
+        rail
+          ? "no-drag absolute inset-y-0 left-0 z-30 w-1"
+          : "absolute inset-y-0 left-0 z-30 w-(--workspace-gap)"
       }
     />
   );

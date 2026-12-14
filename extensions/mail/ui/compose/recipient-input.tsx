@@ -1,6 +1,7 @@
 import { withOccurrenceKeys } from "../../client/list-keys.ts";
 import {
   forwardRef,
+  useEffect,
   useRef,
   useState,
   type ClipboardEvent,
@@ -24,6 +25,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@otter/ui/components/context-menu";
+import { Popover, PopoverPopup } from "@otter/ui/components/popover";
 import { chipVariants } from "@otter/ui/components/chip";
 
 export const RecipientInput = forwardRef<
@@ -63,6 +65,16 @@ export const RecipientInput = forwardRef<
     .slice(0, 6);
 
   const open = focused && !dismissed && !!query && query === token.trim() && suggestions.length > 0;
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!open || !input) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) setDismissed(true);
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [open]);
+
   const active = activeIdx < suggestions.length ? activeIdx : 0;
 
   const accept = (index: number) => {
@@ -236,35 +248,50 @@ export const RecipientInput = forwardRef<
         spellCheck={false}
         className="h-6 min-w-24 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
       />
-      {open ? (
-        <div className="dropdown-glass absolute left-0 top-full z-50 mt-1.5 max-h-64 w-full min-w-64 overflow-y-auto rounded-3xl p-(--menu-inset) shadow-overlay">
-          {suggestions.map((suggestion, i) => (
-            <button
-              key={suggestion.email}
-              type="button"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                accept(i);
-              }}
-              onMouseEnter={() => setActiveIdx(i)}
-              className={cn(
-                "flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left",
-                i === active && "bg-row-highlight",
-              )}
-            >
-              <SenderAvatar name={suggestion.name} email={suggestion.email} size="sm" />
-              <span className="flex min-w-0 flex-col">
-                <span className="truncate text-sm font-medium text-foreground">
-                  {suggestion.name || suggestion.email}
+      <Popover open={open}>
+        <PopoverPopup
+          anchor={inputRef}
+          align="start"
+          padding="none"
+          initialFocus={false}
+          finalFocus={false}
+          role="listbox"
+          aria-label="Suggested contacts"
+          className="w-(--anchor-width) min-w-64"
+        >
+          <div className="p-(--menu-inset)">
+            {suggestions.map((suggestion, i) => (
+              <button
+                key={suggestion.email}
+                type="button"
+                role="option"
+                aria-selected={i === active}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  accept(i);
+                }}
+                onMouseEnter={() => setActiveIdx(i)}
+                className={cn(
+                  "flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left",
+                  i === active && "bg-row-highlight",
+                )}
+              >
+                <SenderAvatar name={suggestion.name} email={suggestion.email} size="sm" />
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate text-sm font-medium text-foreground">
+                    {suggestion.name || suggestion.email}
+                  </span>
+                  {suggestion.name ? (
+                    <span className="truncate text-xs text-muted-foreground">
+                      {suggestion.email}
+                    </span>
+                  ) : null}
                 </span>
-                {suggestion.name ? (
-                  <span className="truncate text-xs text-muted-foreground">{suggestion.email}</span>
-                ) : null}
-              </span>
-            </button>
-          ))}
-        </div>
-      ) : null}
+              </button>
+            ))}
+          </div>
+        </PopoverPopup>
+      </Popover>
     </span>
   );
 });

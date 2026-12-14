@@ -15,34 +15,47 @@
   --workspace-window-controls-width: 0px;
   --workspace-agent-width: 5rem;
   --workspace-titlebar-control-size: 1.75rem;
-  --workspace-titlebar-control-gap: 0.5rem;
-  --workspace-history-controls-width: calc(2 * (var(--workspace-titlebar-control-size) + 0.25rem));
-  --workspace-titlebar-content-left: calc(
-    var(--workspace-controls-left) + var(--workspace-titlebar-control-size) +
-      var(--workspace-titlebar-control-gap)
+  --workspace-history-controls-width: calc(
+    2 * (var(--workspace-titlebar-control-size) + var(--workspace-gap))
   );
   --workspace-card-top: var(--workspace-topbar-height);
-  --workspace-frame-inset: 0.25rem;
-  /* The modules' rail, left of the frame. */
-  --workspace-rail-width: 52px;
   --workspace-titlebar-scroll-fade-height: 1.5rem;
   --reading-width: none;
+}
+
+:root,
+[data-sidebar-open] {
+  --workspace-titlebar-content-left: calc(
+    var(--workspace-controls-left) + var(--workspace-titlebar-control-size) + var(--workspace-gap)
+  );
+}
+
+[data-sidebar-open] {
+  --workspace-rail-width: calc(var(--workspace-rail-size) + var(--workspace-gap));
+}
+
+/* The tab strip already reserves the window controls' row. */
+[data-under-tabs] {
+  --workspace-card-top: 0px;
 }
 
 html[data-window-controls="right"] {
   --workspace-window-controls-width: calc(
     100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)
   );
-  --workspace-controls-right: calc(var(--workspace-window-controls-width) + 0.5rem);
-  --workspace-controls-left: calc(var(--workspace-frame-inset) + 0.75rem);
+  --workspace-controls-right: calc(var(--workspace-window-controls-width) + var(--workspace-gap));
+  --workspace-controls-left: 1rem;
 }
 html[data-window-controls="left"][data-full-screen] {
-  --workspace-controls-left: calc(var(--workspace-frame-inset) + 0.75rem);
+  --workspace-controls-left: 1rem;
 }
 html[data-window-controls="none"] {
   --workspace-topbar-height: 52px;
+}
+html[data-window-controls="none"] [data-sidebar-open] {
   --workspace-controls-left: calc(
-    (var(--workspace-rail-width) - var(--workspace-titlebar-control-size)) / 2
+    (var(--workspace-rail-width) + var(--workspace-gap) - var(--workspace-titlebar-control-size)) /
+      2
   );
 }
 
@@ -431,6 +444,7 @@ html[data-theme-switching] *::after {
 
 @layer components {
   .settings-slider {
+    accent-color: var(--muted-foreground);
     --settings-slider-progress: 0%;
     --settings-slider-fill-offset: 0.5rem;
     --settings-slider-fill-position: calc(
@@ -447,7 +461,7 @@ html[data-theme-switching] *::after {
     border-radius: 9999px;
     background: linear-gradient(
       to right,
-      var(--primary) 0 var(--settings-slider-fill-position),
+      var(--muted-foreground) 0 var(--settings-slider-fill-position),
       color-mix(in srgb, var(--muted-foreground) 22%, transparent)
         var(--settings-slider-fill-position) 100%
     );
@@ -459,7 +473,7 @@ html[data-theme-switching] *::after {
     width: 1rem;
     height: 1rem;
     margin-top: -0.3125rem;
-    border: 2px solid var(--primary);
+    border: 1px solid var(--muted-foreground);
     border-radius: 9999px;
     background: var(--canvas);
     box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 12%, transparent);

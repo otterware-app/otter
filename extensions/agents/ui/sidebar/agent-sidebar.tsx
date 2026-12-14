@@ -65,7 +65,7 @@ export function AgentSidebar({
           selected={chatId === SCHEDULED_TASKS}
           onSelect={() => onSelect(SCHEDULED_TASKS)}
         />
-        <div className="flex items-center gap-1 px-(--sidebar-content-inset) pt-3 pb-1">
+        <div className="flex items-center gap-1 px-(--sidebar-content-inset) pt-(--workspace-gap) pb-1">
           <ChatSearchInput search={search} />
           <AgentFilter
             agents={agents}

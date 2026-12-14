@@ -81,11 +81,19 @@ export function DocumentThumbnail({
     );
   }
   const KindIcon = KIND_ICONS[kindOf(artifact)];
-  return card ? (
-    <div className="flex size-full items-center justify-center">
-      <KindIcon className="size-8 text-faint-foreground" />
+  if (!card) return <KindIcon className="size-4 text-sidebar-muted-foreground" />;
+  const filename = artifact.current?.entryPath.split("/").pop();
+  return (
+    <div className="flex size-full flex-col items-center justify-center gap-2 p-4">
+      <KindIcon aria-hidden className="size-8 shrink-0 text-muted-foreground" />
+      {filename ? (
+        <span className="max-w-full truncate text-xs font-medium text-foreground">{filename}</span>
+      ) : null}
+      {artifact.description ? (
+        <span className="line-clamp-3 text-center text-xs text-pretty wrap-anywhere text-muted-foreground">
+          {artifact.description}
+        </span>
+      ) : null}
     </div>
-  ) : (
-    <KindIcon className="size-4 text-sidebar-muted-foreground" />
   );
 }

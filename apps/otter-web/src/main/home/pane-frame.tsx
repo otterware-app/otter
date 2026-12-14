@@ -6,7 +6,7 @@ import { PaneResizer } from "./panes";
 import type { HomePanels } from "./use-panels";
 
 const PANE = "min-h-0 overflow-hidden";
-const CARD = `${PANE} relative pr-1 before:pointer-events-none before:absolute before:left-0 before:right-1 before:bottom-0 before:top-(--workspace-card-top) before:-z-10 before:rounded-xl after:pointer-events-none after:absolute after:left-0 after:right-1 after:bottom-0 after:top-(--workspace-card-top) after:z-30 after:rounded-xl after:border after:border-(--panel-edge) dark:after:border-[0.5px]`;
+const CARD = `${PANE} relative pr-(--workspace-gap) before:pointer-events-none before:absolute before:left-0 before:right-(--workspace-gap) before:bottom-0 before:top-(--workspace-card-top) before:-z-10 before:rounded-xl after:pointer-events-none after:absolute after:left-0 after:right-(--workspace-gap) after:bottom-0 after:top-(--workspace-card-top) after:z-30 after:rounded-xl after:border after:border-(--panel-edge) dark:after:border-[0.5px]`;
 const PANE_SIDEBAR = `${PANE} relative text-sidebar-foreground`;
 const PANE_CARD = `${CARD} before:bg-canvas`;
 const PANE_FRAME =
@@ -43,9 +43,9 @@ export function PaneFrame({
       style={{ width: full ? undefined : visible ? width : 0 }}
       className={cn(
         PANE_FRAME,
-        sidebar && "-mb-(--workspace-frame-inset)",
+        sidebar && "-mb-(--workspace-gap)",
         kind === "panel" && "justify-end",
-        full && "min-w-0 flex-1",
+        full && "ml-(--workspace-gap) min-w-0 flex-1",
         hidden && "hidden",
         visible && "[[data-panel-animations=true]_&]:starting:w-0!",
         !visible && "pointer-events-none",

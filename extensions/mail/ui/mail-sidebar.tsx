@@ -68,7 +68,7 @@ export function MailSidebar({
         <ScheduledMailButton />
       </div>
       {options.length > 0 && !all ? (
-        <div className="flex shrink-0 flex-col px-(--sidebar-content-inset) pt-3">
+        <div className="flex shrink-0 flex-col px-(--sidebar-content-inset) pt-(--workspace-gap)">
           <MailboxSwitcher
             options={options}
             tabs={tabs}

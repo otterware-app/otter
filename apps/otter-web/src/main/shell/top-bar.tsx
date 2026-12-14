@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { AgentButton } from "@otter/extension-agents/ui/agent-button";
 import { useRouter } from "@tanstack/react-router";
 import { useSyncExternalStore } from "react";
-import { CalendarDaysIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
+import { CalendarDaysIcon, ChevronLeftIcon, ChevronRightIcon, HistoryIcon } from "lucide-react";
 import { useQueries } from "@tanstack/react-query";
 import { customFolderRules } from "@otter/extension-mail/client/custom-mailboxes";
 import { mailApi } from "@otter/extension-mail/client/api";
@@ -17,11 +17,17 @@ import type { KeybindingCommand } from "../keybindings/commands";
 import { ShortcutText, shortcutLabelFor, useKeybindingsState } from "../keybindings/store";
 import { features } from "../features";
 import { canStepHistory } from "../history-steps";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from "@otter/ui/components/dropdown-menu";
 import { IconButton } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
 
-export function HistoryControls() {
+function HistoryControls({ compact }: { compact: boolean }) {
   const { history } = useRouter();
   const where = useSyncExternalStore(
     history.subscribe,
@@ -29,8 +35,37 @@ export function HistoryControls() {
       `${canStepHistory(history, "back") ? "back" : ""} ${canStepHistory(history, "forward") ? "forward" : ""}`,
   );
   if (!features.historyButtons) return null;
+  if (compact) {
+    return (
+      <DropdownMenu>
+        <HintTooltip label="Otter history" side="bottom">
+          <DropdownMenuTrigger
+            render={<IconButton label="Otter history" className="no-drag pointer-events-auto" />}
+          >
+            <HistoryIcon className="size-4" />
+          </DropdownMenuTrigger>
+        </HintTooltip>
+        <DropdownMenuContent>
+          <DropdownMenuItem
+            icon={<ChevronLeftIcon />}
+            disabled={!where.includes("back")}
+            onClick={() => history.back()}
+          >
+            Back in Otter
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            icon={<ChevronRightIcon />}
+            disabled={!where.includes("forward")}
+            onClick={() => history.forward()}
+          >
+            Forward in Otter
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
   return (
-    <div className="flex items-center gap-1">
+    <div className="flex items-center gap-workspace">
       <HintTooltip label="Back">
         <IconButton
           label="Back"
@@ -97,39 +132,44 @@ export function PaneIcon({
 export function SidebarControl({
   sidebarOpen,
   historyAtSidebarEdge,
+  compactHistory,
   onToggleSidebar,
   onHover,
 }: {
   sidebarOpen: boolean;
   /** Not in full view, whose tabs fill the title bar. */
   historyAtSidebarEdge: boolean;
+  compactHistory: boolean;
   onToggleSidebar: () => void;
   onHover?: (inside: boolean) => void;
 }) {
   return (
-    <div className="pointer-events-none fixed left-(--workspace-controls-left) top-0 z-40 flex h-(--workspace-topbar-height) items-center gap-1">
-      <HintTooltip
-        label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-        hint={<ShortcutText command="sidebar.toggle" />}
-      >
-        <IconButton
-          label="Toggle sidebar"
-          className="no-drag pointer-events-auto"
-          onClick={onToggleSidebar}
-          onMouseEnter={onHover ? () => onHover(true) : undefined}
-          onMouseLeave={onHover ? () => onHover(false) : undefined}
+    <div className="pointer-events-none fixed left-(--workspace-controls-left) top-0 z-40 flex h-(--workspace-topbar-height) items-center gap-workspace">
+      <div className={compactHistory ? "toolbar-group" : "contents"}>
+        <HintTooltip
+          label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+          hint={<ShortcutText command="sidebar.toggle" />}
         >
-          <PaneIcon side="left" open={sidebarOpen} className="size-4" />
-        </IconButton>
-      </HintTooltip>
-      {/* At the open sidebar's right edge (ChatGPT's), else after the toggle. */}
-      <div
-        className={cn(
-          historyAtSidebarEdge &&
-            "fixed top-0 left-[calc(var(--workspace-rail-width)+var(--workspace-frame-inset)+var(--workspace-sidebar-width)-var(--workspace-history-controls-width)-0.5rem)] flex h-(--workspace-topbar-height) items-center",
-        )}
-      >
-        <HistoryControls />
+          <IconButton
+            label="Toggle sidebar"
+            className="no-drag pointer-events-auto"
+            onClick={onToggleSidebar}
+            onMouseEnter={onHover ? () => onHover(true) : undefined}
+            onMouseLeave={onHover ? () => onHover(false) : undefined}
+          >
+            <PaneIcon side="left" open={sidebarOpen} className="size-4" />
+          </IconButton>
+        </HintTooltip>
+        {/* At the open sidebar's right edge (ChatGPT's), else after the toggle. */}
+        <div
+          className={cn(
+            !compactHistory &&
+              historyAtSidebarEdge &&
+              "fixed top-0 left-[calc(var(--workspace-rail-width)+var(--workspace-sidebar-width)-var(--workspace-history-controls-width)-var(--workspace-gap))] flex h-(--workspace-topbar-height) items-center",
+          )}
+        >
+          <HistoryControls compact={compactHistory} />
+        </div>
       </div>
     </div>
   );
@@ -149,7 +189,7 @@ export function PanelControls({
   chatPanel?: PanelToggle;
 }) {
   return (
-    <div className="pointer-events-none fixed right-(--workspace-controls-right) top-0 z-40 flex h-(--workspace-topbar-height) items-center gap-1">
+    <div className="pointer-events-none fixed right-(--workspace-controls-right) top-0 z-40 flex h-(--workspace-topbar-height) items-center gap-workspace">
       {calendar || agent ? (
         <div className="toolbar-group">
           {calendar ? (
@@ -196,7 +236,7 @@ export function PanelControlSlot() {
   return (
     <span
       aria-hidden
-      className="w-[calc(var(--workspace-panel-controls,1)*(var(--workspace-titlebar-control-size)+0.25rem)-0.25rem+var(--workspace-panel-extra,0px)+var(--workspace-window-controls-width))] shrink-0"
+      className="w-[calc(var(--workspace-panel-controls,1)*(var(--workspace-titlebar-control-size)+0.125rem)+0.125rem+var(--workspace-panel-extra,0px)+var(--workspace-window-controls-width))] shrink-0"
     />
   );
 }
@@ -208,8 +248,8 @@ export function TitlebarInset() {
       className={cn(
         "shrink-0 [[data-under-tabs]_&]:hidden",
         features.historyButtons
-          ? "w-[max(0px,calc(var(--workspace-titlebar-content-left)+var(--workspace-history-controls-width)-1rem-var(--workspace-rail-width)-var(--workspace-frame-inset)))]"
-          : "w-[max(0px,calc(var(--workspace-titlebar-content-left)-1rem-var(--workspace-rail-width)-var(--workspace-frame-inset)))]",
+          ? "w-[max(0px,calc(var(--workspace-titlebar-content-left)+var(--workspace-history-controls-width)-1rem-var(--workspace-rail-width)))]"
+          : "w-[max(0px,calc(var(--workspace-titlebar-content-left)-1rem-var(--workspace-rail-width)))]",
       )}
     />
   );
@@ -302,7 +342,7 @@ export function TitleControls({
   return (
     <div
       data-toolbar=""
-      className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-3 px-4"
+      className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4"
     >
       {leading}
       {syncing ? (

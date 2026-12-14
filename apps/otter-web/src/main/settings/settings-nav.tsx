@@ -203,7 +203,7 @@ export function SettingsNav({
           heading centers in its place, after the sidebar toggle. */}
       <ScrollArea
         className="flex-1"
-        viewportClassName="scroll-fade-y px-(--sidebar-content-inset) pb-8 pt-3 web:pt-[calc(var(--workspace-topbar-height)/2-1rem)]"
+        viewportClassName="scroll-fade-y px-(--sidebar-content-inset) pb-8 pt-(--workspace-gap) web:pt-[calc(var(--workspace-topbar-height)/2-1rem)]"
         contentClassName="flex flex-col gap-0.5"
       >
         <h2 className="mb-1 flex h-8 items-center pe-(--sidebar-row-content-inset) ps-(--sidebar-heading-inset) text-base font-semibold text-sidebar-foreground">

@@ -86,7 +86,7 @@ export function AccountingMain({
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       <TitleBar leading={titleLeading} trailing={titleTrailing}>
-        <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
+        <div className="flex min-w-0 flex-1 items-baseline gap-workspace">
           <h1 className="truncate text-sm font-medium text-foreground">
             {forecast ? "Forecast" : tab ? tab.name : account ? account.name : workspace.name}
           </h1>

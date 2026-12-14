@@ -179,7 +179,7 @@ export function DocumentView({
           </Button>
         ) : null}
         {editing ? (
-          <div className="no-drag flex items-center gap-1.5">
+          <div className="no-drag flex items-center gap-workspace">
             <Button
               size="sm"
               disabled={saving}

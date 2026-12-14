@@ -1,6 +1,6 @@
 import { TimePicker } from "../mail-schedule";
 import { useCapabilities } from "../../client/capabilities.ts";
-import type { ReactNode } from "react";
+import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import { PaperclipIcon, Trash2Icon } from "lucide-react";
 import { isOverlayOpen } from "@otter/otter-web/extension-kit/keybindings/targets";
 import { matchesCommand } from "@otter/otter-web/extension-kit/keybindings/dispatch";
@@ -10,7 +10,30 @@ import { Button, IconButton } from "@otter/ui/components/button";
 import { Textarea } from "@otter/ui/components/textarea";
 import { cn } from "@otter/ui/lib/utils";
 
-import { COMPOSER_SURFACE } from "@otter/otter-web/extension-kit/editor/composer-surface";
+// Keep the full thread behind the overlay, with enough scroll range to reveal its last line.
+function reserveComposerSpace(node: HTMLDivElement | null) {
+  const frame = node?.parentElement;
+  if (!node || !frame) return;
+  const measure = () => frame.style.setProperty("--composer-height", `${node.offsetHeight}px`);
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(node);
+  return () => {
+    observer.disconnect();
+    frame.style.removeProperty("--composer-height");
+  };
+}
+
+export function ThreadComposer(props: ComponentPropsWithoutRef<"div">) {
+  return (
+    <div
+      ref={reserveComposerSpace}
+      data-inline-compose=""
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-10 mx-auto flex max-h-[65%] max-w-(--reading-width) flex-col px-[clamp(0.75rem,5%,2rem)] pb-4 pt-1"
+      {...props}
+    />
+  );
+}
 
 export function ComposerCard({
   onSend,
@@ -25,7 +48,12 @@ export function ComposerCard({
 }) {
   return (
     <div
-      className={cn("flex min-w-0 flex-col", variant === "card" && COMPOSER_SURFACE, className)}
+      className={cn(
+        "flex min-w-0 flex-col",
+        variant === "card" &&
+          "pointer-events-auto dropdown-glass overflow-y-auto rounded-3xl shadow-overlay *:shrink-0",
+        className,
+      )}
       onKeyDown={(e) => {
         if (e.defaultPrevented || e.nativeEvent.isComposing) return;
         if (matchesCommand(e.nativeEvent, "composer.send") && !isOverlayOpen()) {
@@ -148,9 +176,9 @@ export function ComposerFooter({
   const capabilities = useCapabilities(accountId);
   return (
     <div className={cn("@container shrink-0 px-3 pb-3 pt-2", className)}>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-workspace">
         <div ref={toolbarRef} className="min-w-0 basis-full empty:hidden @min-[43rem]:basis-auto" />
-        <div className="surface-glass flex shrink-0 items-center gap-0.5 rounded-pill p-0.5 [&_button]:rounded-pill [&_button:hover]:bg-row-highlight">
+        <div className="composer-tools shrink-0 gap-0.5">
           <HintTooltip label="Attach files">
             <IconButton label="Attach files" disabled={attachDisabled} onClick={onAttach}>
               <PaperclipIcon className="size-4" />
@@ -179,7 +207,7 @@ export function ComposerFooter({
             {status}
           </span>
         ) : null}
-        <div className="ms-auto flex shrink-0 items-center gap-2 [&_button]:rounded-pill">
+        <div className="ms-auto flex shrink-0 items-center gap-workspace [&_button]:rounded-pill">
           <TimePicker
             title="Schedule send"
             onServer={capabilities.serverScheduledSend}

@@ -100,8 +100,9 @@ function scrollHitIntoView(hit: MatchHit, viewport: HTMLElement | null) {
   const topInViewport = hit.iframe
     ? hit.iframe.getBoundingClientRect().top + rect.top - viewportRect.top
     : rect.top - viewportRect.top;
-  const targetScrollTop =
-    viewport.scrollTop + topInViewport - viewport.clientHeight / 2 + rect.height / 2;
+  const covered = parseFloat(getComputedStyle(viewport).scrollPaddingBottom) || 0;
+  const visibleHeight = Math.max(0, viewport.clientHeight - covered);
+  const targetScrollTop = viewport.scrollTop + topInViewport - visibleHeight / 2 + rect.height / 2;
   viewport.scrollTo({ top: Math.max(0, targetScrollTop), behavior: "smooth" });
 }
 

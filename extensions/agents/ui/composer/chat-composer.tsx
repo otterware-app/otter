@@ -5,6 +5,7 @@ import { COMPOSER_SURFACE } from "@otter/otter-web/extension-kit/editor/composer
 import type { MailChatContext } from "../../client/chat-context.ts";
 import { removeCitation, type Citation } from "../../client/chat-cite.ts";
 import {
+  agentPick,
   alternateOf,
   canSteer as canSteerRun,
   composeOutgoing,
@@ -41,8 +42,9 @@ import { Textarea } from "@otter/ui/components/textarea";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
 import type { AgentSettingsPatch } from "../../client/api.ts";
-import { type ChatProvider } from "../../client/agent-providers.ts";
+import { openClawAgentId, type ChatProvider } from "../../client/agent-providers.ts";
 import { composerShortcut } from "./shortcuts";
+import { AgentPicker } from "../pickers/agent-picker";
 import { AgentControls } from "./agent-controls";
 import { SkillPicker, useSkillPicker } from "./skill-picker";
 import { SendButton } from "./send-button";
@@ -63,6 +65,7 @@ export function ChatComposer({
   onSent,
   updateSettings,
   compact = false,
+  centered = false,
 }: {
   chatId: string;
   convo: Conversation | undefined;
@@ -75,6 +78,7 @@ export function ChatComposer({
   onSent: () => void;
   updateSettings: (patch: AgentSettingsPatch) => void;
   compact?: boolean;
+  centered?: boolean;
 }) {
   const { provider, name: providerName, usable } = chat;
   const agentId = chat.id ?? "";
@@ -179,10 +183,22 @@ export function ChatComposer({
 
   const focusComposer = () => inputRef.current?.focus();
 
+  const started = convo && convo.turns.length > 0;
+  const agentPicker = (
+    <AgentPicker
+      providers={chat.state?.providers ?? []}
+      active={provider}
+      agent={started ? openClawAgentId(convo.sessionId) : null}
+      locked={Boolean(started)}
+      featured={centered}
+      onPick={(id, gatewayAgent) => updateSettings(agentPick(id, gatewayAgent))}
+      returnFocus={focusComposer}
+    />
+  );
   const controls = (
     <AgentControls
       chat={chat}
-      convo={convo}
+      agentPicker={centered ? null : agentPicker}
       focusComposer={focusComposer}
       updateSettings={updateSettings}
     />
@@ -192,6 +208,9 @@ export function ChatComposer({
 
   return (
     <div className="relative shrink-0 px-3 pt-1 pb-3">
+      {centered && !pending && !call ? (
+        <div className="mb-5 flex justify-center">{agentPicker}</div>
+      ) : null}
       <div className="relative mx-auto w-full max-w-3xl">
         {picker.open ? <SkillPicker picker={picker} /> : null}
         {pending ? (
@@ -207,7 +226,7 @@ export function ChatComposer({
         ) : (
           <>
             {compact ? (
-              <div className="surface-glass mb-2 flex w-fit min-w-0 max-w-full items-center gap-1 rounded-pill p-0.5">
+              <div className="surface-glass mb-(--workspace-gap) flex w-fit min-w-0 max-w-full items-center gap-1 rounded-pill p-0.5">
                 {controls}
               </div>
             ) : null}
@@ -304,7 +323,7 @@ export function ChatComposer({
                 />
                 <div
                   className={cn(
-                    "flex min-w-0 items-center gap-1",
+                    "flex min-w-0 items-center gap-workspace",
                     compact ? "shrink-0" : "px-3 pb-3",
                   )}
                 >

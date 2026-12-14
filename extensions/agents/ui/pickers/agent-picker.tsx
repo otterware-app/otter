@@ -241,6 +241,7 @@ export function AgentPicker({
   active,
   agent = null,
   locked,
+  featured = false,
   onPick,
   returnFocus,
   className,
@@ -250,6 +251,7 @@ export function AgentPicker({
   /** The gateway's agent a started chat is bound to (OpenClaw). */
   agent?: string | null;
   locked: boolean;
+  featured?: boolean;
   onPick: (id: AgentId, agent: string | null) => void;
   returnFocus?: () => void;
   className?: string;
@@ -266,8 +268,12 @@ export function AgentPicker({
     key: activeKey,
   } = pickedAgent(active, agent, Boolean(active && agentContribution(active.kind)?.subAgents));
   const face = (
-    <span className="flex min-w-0 flex-1 items-center gap-1.5">
-      <AgentFace provider={active} agent={slug} className="size-4" />
+    <span className={cn("flex min-w-0 flex-1 items-center", featured ? "gap-3" : "gap-1.5")}>
+      <AgentFace
+        provider={active}
+        agent={slug}
+        className={featured ? "size-9 text-3xl" : "size-4"}
+      />
       <span className="min-w-0 flex-1 truncate">{label}</span>
     </span>
   );
@@ -299,7 +305,10 @@ export function AgentPicker({
               data-chat-agent-picker
               className={cn(
                 COMPOSER_CONTROL,
-                "min-w-0 max-w-48 shrink justify-between text-foreground/90 sm:max-w-56",
+                "min-w-0 shrink justify-between",
+                featured
+                  ? "h-12 max-w-lg gap-2 ps-1.5 pe-4 text-2xl font-medium tracking-tight text-foreground"
+                  : "max-w-48 text-foreground/90 sm:max-w-56",
                 className,
               )}
             />
@@ -310,8 +319,8 @@ export function AgentPicker({
         </PopoverTrigger>
       </HintTooltip>
       <PopoverPopup
-        side="top"
-        align="start"
+        side={featured ? "bottom" : "top"}
+        align={featured ? "center" : "start"}
         sideOffset={6}
         padding="none"
         finalFocus={closeFocus(returnFocus)}

@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDownIcon, ForwardIcon, ReplyAllIcon, ReplyIcon, XIcon } from "lucide-react";
 import { useAccounts, useMessage } from "../../client/hooks.ts";
-import { ComposerCard, ComposerField } from "./composer-layout";
+import { ComposerCard, ComposerField, ThreadComposer } from "./composer-layout";
 import { htmlToText } from "../text";
 import { parseAddressEntry, splitAddressList } from "../../client/address.ts";
 import { computeReply, computeReplyAll, forwardBlock, prefixSubject } from "../../client/reply.ts";
@@ -220,14 +220,10 @@ export function InlineComposer({
     return (name || email).split(" ")[0];
   });
   return (
-    <div
-      className="relative mx-auto w-full max-w-(--reading-width) shrink-0 px-5 pb-4 pt-1"
-      data-inline-compose=""
-      {...attachments.dropProps}
-    >
+    <ThreadComposer {...attachments.dropProps}>
       <ComposeDropOverlay visible={attachments.isDragging} />
       <ComposerCard onSend={() => void composer.send()}>
-        <div className="flex min-h-11 items-center gap-1 px-3 pt-1.5">
+        <div className="flex min-h-11 items-center gap-workspace px-3 pt-1.5">
           <ModeSwitcher mode={mode} onChange={onModeChange} />
           {!showFields ? (
             <button
@@ -295,6 +291,6 @@ export function InlineComposer({
         <AttachmentChips attachments={attachments.files} onRemove={attachments.remove} />
         <MessageFooter composer={composer} attachments={attachments} accountId={accountId} />
       </ComposerCard>
-    </div>
+    </ThreadComposer>
   );
 }

@@ -75,7 +75,7 @@ function ReaderShell({
       {leading || trailing ? (
         <div
           data-toolbar=""
-          className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 px-4"
+          className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4"
         >
           {leading}
           <span className="min-w-0 flex-1" />
@@ -320,10 +320,10 @@ function ConversationReader({
       <div ref={readerRef} className="relative flex h-full min-h-0 min-w-0 flex-col">
         <div
           data-toolbar=""
-          className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4"
+          className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4"
         >
           {titleLeading}
-          <div className="-mx-2 flex h-full min-w-0 flex-1 items-center gap-2 overflow-x-auto px-2 [scrollbar-width:none]">
+          <div className="-mx-2 flex h-full min-w-0 flex-1 items-center gap-workspace overflow-x-auto px-2 [scrollbar-width:none]">
             <ReaderToolbar
               actions={actions}
               compact={compactActions}
@@ -463,7 +463,10 @@ function ConversationReader({
           <ScrollArea
             ref={threadScrollRef}
             className="flex-1"
-            viewportClassName={cn("pb-3", summaryShown && "pr-[18rem]")}
+            viewportClassName={cn(
+              "pb-[calc(var(--composer-height,0px)+0.75rem)] scroll-pb-(--composer-height)",
+              summaryShown && "pr-[18rem]",
+            )}
             onMouseUp={onParentMouseUp}
           >
             <div ref={threadContentRef} className="mx-auto w-full max-w-(--reading-width)">
@@ -499,7 +502,7 @@ function ConversationReader({
 
           {/* Pinned in the reader's top-right corner, still while the conversation scrolls. */}
           {summaryShown ? (
-            <aside className="absolute right-4 top-5 z-10 max-h-[calc(100%-2.5rem)] overflow-y-auto border-l border-border/70">
+            <aside className="absolute right-4 top-5 z-10 max-h-[calc(100%-2.5rem-var(--composer-height,0px))] overflow-y-auto border-l border-border/70">
               {summary}
             </aside>
           ) : null}

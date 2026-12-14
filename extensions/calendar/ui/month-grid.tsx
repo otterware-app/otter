@@ -102,9 +102,9 @@ export function MonthGrid({
                 });
               }}
               className={cn(
-                "flex min-h-0 min-w-0 flex-col gap-px overflow-hidden px-1 pb-1",
-                i % columns !== 0 && "border-l border-border/50",
-                i >= columns && "border-t border-border/50",
+                "@container flex min-h-0 min-w-0 flex-col gap-px overflow-hidden px-1 pb-1",
+                i % columns !== 0 && "border-l border-border/40",
+                i >= columns && "border-t border-border/40",
                 (day.getDay() === 0 || day.getDay() === 6) && "bg-foreground/[0.015]",
               )}
             >
@@ -147,12 +147,14 @@ export function MonthGrid({
                 const key = eventKey(event);
                 const selected = key === selectedKey;
                 const solid = event.allDay || event.endMs - event.startMs >= DAY;
+                const time = solid ? null : timeLabel(new Date(event.startMs));
                 return (
                   <button
                     key={key}
                     type="button"
                     data-event=""
                     data-event-key={key}
+                    title={time ? `${event.title} · ${time}` : event.title}
                     onClick={() =>
                       select({
                         accountId: event.accountId,
@@ -183,16 +185,16 @@ export function MonthGrid({
                         selected && "bg-current",
                       )}
                     />
-                    {solid ? null : (
+                    {time ? (
                       <span
                         className={cn(
-                          "shrink-0 tabular-nums",
+                          "shrink-0 tabular-nums @max-[8rem]:sr-only",
                           selected ? "opacity-80" : "text-muted-foreground",
                         )}
                       >
-                        {timeLabel(new Date(event.startMs))}
+                        {time}
                       </span>
-                    )}
+                    ) : null}
                     <span className={cn("truncate font-medium", !selected && "text-foreground")}>
                       {event.title}
                     </span>

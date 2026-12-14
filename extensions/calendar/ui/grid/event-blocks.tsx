@@ -28,10 +28,12 @@ export function TimedEvent({
   const short = height < 36;
   const width = col === cols - 1 ? 1 - col / cols : Math.min(1 - col / cols, 1.5 / cols);
   const declined = event.response === "declined";
+  const range = rangeLabel(event.startMs, event.endMs);
   return (
     <div
       data-event=""
       data-event-key={eventKey(event)}
+      title={`${event.title} · ${range}`}
       onPointerDown={(e) => onPointerDown(e, event, false)}
       style={{
         ...eventStyle(color, event, selected),
@@ -56,14 +58,16 @@ export function TimedEvent({
       ) : null}
       <div
         className={cn(
-          "flex min-w-0 flex-1 px-1.5",
-          short ? "items-center gap-1.5" : "flex-col pt-[3px]",
+          "@container flex min-w-0 flex-1 px-1",
+          col < cols - 1 && !selected && !dragging && "max-w-2/3",
+          short ? "items-center gap-1.5" : "flex-col pt-[2px]",
         )}
       >
         <span
           className={cn(
             "min-w-0 font-medium",
-            short ? "truncate" : "line-clamp-2",
+            short ? "truncate" : "line-clamp-2 shrink-0 wrap-anywhere",
+            !short && height < 48 && "@min-[4rem]:line-clamp-1",
             declined && "line-through",
             !selected && "text-foreground",
           )}
@@ -73,12 +77,16 @@ export function TimedEvent({
         <span
           className={cn(
             "shrink-0 truncate tabular-nums",
+            short ? "@max-[7rem]:sr-only" : "@max-[4rem]:sr-only",
             selected
               ? "opacity-80"
               : "text-[color-mix(in_srgb,var(--event-color)_75%,var(--color-foreground))]",
           )}
         >
-          {short ? timeLabel(new Date(event.startMs)) : rangeLabel(event.startMs, event.endMs)}
+          <span className={short ? undefined : "@min-[7rem]:hidden"}>
+            {timeLabel(new Date(event.startMs))}
+          </span>
+          {!short ? <span className="@max-[7rem]:hidden">{range}</span> : null}
         </span>
       </div>
       {/* The bottom edge stretches it (where it can be changed). */}
@@ -176,6 +184,7 @@ export function AllDayRow({
             type="button"
             data-event=""
             data-event-key={key}
+            title={event.title}
             onClick={() => onSelect(event)}
             style={{
               ...eventStyle(colorOf(calendarKey(event)), event, selected),

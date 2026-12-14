@@ -122,7 +122,7 @@ export function ListHeader({
       {/* Header */}
       <div
         className={cn(
-          "drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 px-4",
+          "drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4",
           search && "hidden",
         )}
       >
@@ -130,7 +130,7 @@ export function ListHeader({
         <div className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {/* Where you are (the sidebar may be hidden), then how much. */}
           {listName ? (
-            <span className="me-2 text-md font-semibold text-foreground font-reading margin:font-medium">
+            <span className="me-(--workspace-gap) text-md font-semibold text-foreground font-reading margin:font-medium">
               {listName}
             </span>
           ) : null}
@@ -166,7 +166,7 @@ export function ListHeader({
 
       {/* Slim in-place view filter bar — 100% local, never leaves the current view. */}
       {!search && filterOpen ? (
-        <div className="flex shrink-0 flex-col gap-2 border-b border-border/50 px-3 pb-2.5 pt-1">
+        <div className="flex shrink-0 flex-col gap-workspace border-b border-border/50 px-3 pb-2.5 pt-1">
           <div className="flex h-8 items-center gap-2 search-field px-3">
             <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
             <input
@@ -231,7 +231,7 @@ export function ListHeader({
               </button>
             )}
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-workspace">
             <button
               type="button"
               onClick={() => setMailboxMode(unreadOnly ? "all" : "unread")}

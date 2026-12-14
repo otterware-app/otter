@@ -37,9 +37,7 @@ import { useThemeEditorStore } from "./theme-editor-store";
 function ThemeGrid({ children }: { children: ReactNode }) {
   return (
     <div className="@container">
-      <div className="grid grid-cols-2 gap-2 @min-[28rem]:grid-cols-3 @min-[40rem]:grid-cols-4">
-        {children}
-      </div>
+      <div className="grid grid-cols-2 gap-workspace @min-[28rem]:grid-cols-3">{children}</div>
     </div>
   );
 }
