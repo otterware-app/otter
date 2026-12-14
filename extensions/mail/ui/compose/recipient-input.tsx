@@ -249,7 +249,7 @@ export const RecipientInput = forwardRef<
               onMouseEnter={() => setActiveIdx(i)}
               className={cn(
                 "flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left",
-                i === active && "bg-primary/15 margin:bg-accent-surface",
+                i === active && "bg-row-highlight",
               )}
             >
               <SenderAvatar name={suggestion.name} email={suggestion.email} size="sm" />

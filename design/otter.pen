@@ -7620,7 +7620,7 @@
                         "state": "selected"
                       },
                       "width": 356,
-                      "fill": "$accent-surface",
+                      "fill": "$sidebar-row-active",
                       "cornerRadius": "$radius-lg",
                       "layout": "vertical",
                       "gap": "$space-1",
@@ -18471,26 +18471,7 @@
                       },
                       "width": 520,
                       "height": 36,
-                      "fill": {
-                        "type": "gradient",
-                        "gradientType": "linear",
-                        "enabled": true,
-                        "opacity": 0.15,
-                        "rotation": 0,
-                        "size": {
-                          "height": 1
-                        },
-                        "colors": [
-                          {
-                            "color": "$primary",
-                            "position": 0
-                          },
-                          {
-                            "color": "$primary",
-                            "position": 1
-                          }
-                        ]
-                      },
+                      "fill": "$sidebar-row-active",
                       "cornerRadius": "$radius-xl",
                       "gap": "$space-2.5",
                       "padding": [
@@ -19669,26 +19650,7 @@
                       "name": "ContextMenuItem / highlighted",
                       "width": "fill_container",
                       "height": 32,
-                      "fill": {
-                        "type": "gradient",
-                        "gradientType": "linear",
-                        "enabled": true,
-                        "opacity": 0.15,
-                        "rotation": 0,
-                        "size": {
-                          "height": 1
-                        },
-                        "colors": [
-                          {
-                            "color": "$primary",
-                            "position": 0
-                          },
-                          {
-                            "color": "$primary",
-                            "position": 1
-                          }
-                        ]
-                      },
+                      "fill": "$sidebar-row-active",
                       "cornerRadius": "$radius-xl",
                       "gap": "$space-2.5",
                       "padding": [
@@ -19893,26 +19855,7 @@
                       "name": "DropdownMenuItem / highlighted",
                       "width": "fill_container",
                       "height": 32,
-                      "fill": {
-                        "type": "gradient",
-                        "gradientType": "linear",
-                        "enabled": true,
-                        "opacity": 0.15,
-                        "rotation": 0,
-                        "size": {
-                          "height": 1
-                        },
-                        "colors": [
-                          {
-                            "color": "$primary",
-                            "position": 0
-                          },
-                          {
-                            "color": "$primary",
-                            "position": 1
-                          }
-                        ]
-                      },
+                      "fill": "$sidebar-row-active",
                       "cornerRadius": "$radius-xl",
                       "gap": "$space-2.5",
                       "padding": [
@@ -20117,26 +20060,7 @@
                       "name": "SelectItem / highlighted",
                       "width": "fill_container",
                       "height": 32,
-                      "fill": {
-                        "type": "gradient",
-                        "gradientType": "linear",
-                        "enabled": true,
-                        "opacity": 0.15,
-                        "rotation": 0,
-                        "size": {
-                          "height": 1
-                        },
-                        "colors": [
-                          {
-                            "color": "$primary",
-                            "position": 0
-                          },
-                          {
-                            "color": "$primary",
-                            "position": 1
-                          }
-                        ]
-                      },
+                      "fill": "$sidebar-row-active",
                       "cornerRadius": "$radius-xl",
                       "gap": "$space-2.5",
                       "padding": [

@@ -118,7 +118,7 @@ export function TitleMenuButton({
       type="button"
       {...props}
       className={cn(
-        "no-drag -ms-2 flex h-8 min-w-0 cursor-pointer items-center gap-1.5 rounded-pill px-2 outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-focus-ring data-popup-open:bg-foreground/[0.06]",
+        "no-drag -ms-2 flex h-8 min-w-0 cursor-pointer items-center gap-1.5 rounded-pill px-2 outline-none hover:bg-row-highlight focus-visible:ring-2 focus-visible:ring-focus-ring data-popup-open:control-pressed",
         className,
       )}
     >

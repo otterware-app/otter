@@ -91,7 +91,7 @@ export function SkillPicker({ picker }: { picker: ReturnType<typeof useSkillPick
           onMouseEnter={() => setSlashIndex(i)}
           className={cn(
             "flex w-full flex-col items-start rounded-xl px-2.5 py-1.5 text-left",
-            i === slashIndex && "bg-primary/15 margin:bg-accent-surface",
+            i === slashIndex && "bg-row-highlight",
           )}
         >
           <span className="text-sm font-medium text-foreground">/{s.name}</span>

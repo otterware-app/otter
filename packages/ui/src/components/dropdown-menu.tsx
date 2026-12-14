@@ -12,7 +12,7 @@ const POPUP =
   "dropdown-glass z-[130] max-h-(--available-height) min-w-44 origin-(--transform-origin) overflow-y-auto rounded-3xl p-(--menu-inset) text-foreground shadow-overlay outline-none transition-[opacity,scale] duration-150 ease-drawer motion-reduce:transition-none data-ending-style:duration-100 data-ending-style:scale-98 data-ending-style:opacity-0 data-instant:duration-0 data-starting-style:scale-95 data-starting-style:opacity-0";
 
 const ROW =
-  "relative flex min-h-8 cursor-pointer select-none items-center gap-2.5 rounded-xl px-2.5 py-1 text-body outline-none data-disabled:pointer-events-none data-disabled:opacity-64 data-highlighted:bg-primary/15 margin:data-highlighted:bg-accent-surface [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground";
+  "relative flex min-h-8 cursor-pointer select-none items-center gap-2.5 rounded-xl px-2.5 py-1 text-body outline-none data-disabled:pointer-events-none data-disabled:opacity-64 data-highlighted:bg-row-highlight [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground";
 
 const DESTRUCTIVE =
   "text-destructive-foreground [&_svg:not([class*='text-'])]:text-destructive-foreground";
@@ -203,11 +203,7 @@ function DropdownMenuSub({
       ) : (
         <MenuPrimitive.SubmenuTrigger
           data-slot="dropdown-menu-sub-trigger"
-          className={cn(
-            ROW,
-            inset && "ps-8",
-            "data-popup-open:bg-primary/15 margin:data-popup-open:bg-accent-surface",
-          )}
+          className={cn(ROW, inset && "ps-8", "data-popup-open:bg-row-highlight")}
         >
           {icon}
           <span className="min-w-0 flex-1 truncate">{label}</span>

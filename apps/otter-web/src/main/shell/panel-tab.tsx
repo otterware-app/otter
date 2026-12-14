@@ -52,7 +52,7 @@ export function PanelTab({
       className={cn(
         "group/tab relative flex h-7 min-w-32 max-w-44 shrink touch-none cursor-pointer select-none items-center rounded-lg pr-1 text-body has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-focus-ring",
         selected || dragging
-          ? "bg-sidebar-row-active text-foreground"
+          ? "bg-row-highlight text-foreground"
           : "text-muted-foreground hover:bg-sidebar-row-hover hover:text-foreground",
         dragging &&
           "z-10 cursor-grabbing bg-canvas shadow-sm ring-1 ring-border margin:shadow-none",

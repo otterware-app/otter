@@ -52,7 +52,7 @@ export function TaskRow({
       aria-current={selected ? "true" : undefined}
       className={cn(
         "flex min-w-0 cursor-pointer flex-col gap-0.5 rounded-lg px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring",
-        selected ? "bg-sidebar-row-active" : "hover:bg-sidebar-row-hover",
+        selected ? "bg-row-highlight" : "hover:bg-sidebar-row-hover",
       )}
     >
       <span className="flex min-w-0 items-center gap-2 text-body">
