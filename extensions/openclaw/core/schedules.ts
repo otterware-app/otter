@@ -11,6 +11,7 @@ import type {
   TaskSchedule,
 } from "@otter/contracts/scheduled";
 
+import { CONNECT_PROBLEMS } from "./gateway.ts";
 import { gatewayModels } from "./models.ts";
 
 /** The gateway as the scheduler sees it: what it answers, what this device may do, its agents. */
@@ -315,6 +316,8 @@ export function cronError(error: unknown): Error {
   if (code === "CRON_JOB_NOT_FOUND" || message.startsWith("Automation not found"))
     return new Error("That task is gone from the gateway.");
   if (code === "CRON_JOB_CHANGED") return new Error(CHANGED);
+  // The connection was dropped under the request (it went quiet, or the device slept).
+  if (message === "gateway client stopped") return new Error(CONNECT_PROBLEMS.unreachable);
   if (/not a known channel: otter/.test(message))
     return new Error(
       "The gateway can't send to Otter yet: set up Messages from your agents in Settings → Agents.",

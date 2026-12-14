@@ -960,4 +960,10 @@ describe("cronError", () => {
     ).toMatch(/Messages from your agents/);
     expect(cronError(gatewayError("invalid cron.add params: bad expr")).message).toBe("bad expr");
   });
+
+  it("says a request cut off by a dropped connection is the gateway out of reach", () => {
+    expect(cronError(new Error("gateway client stopped")).message).toBe(
+      "Can't reach your gateway.",
+    );
+  });
 });
