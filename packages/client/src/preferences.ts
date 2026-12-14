@@ -1,4 +1,4 @@
-import { UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
+import { OLD_THEME_KEYS, previousTheme, UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
 import { ipc, listen } from "./bridge.ts";
 import { trackSetting } from "./usage.ts";
 import { host } from "./host.ts";
@@ -135,6 +135,11 @@ function selectStorage(owner: string | null, canImport: boolean): void {
   const previous = storage.get(OWNER_KEY);
   const verified = current.owner !== undefined;
   current.owner = owner;
+  if ((previous ? previous === owner : canImport) && !storage.get("otter:theme")) {
+    const theme = previousTheme((name) => storage.get(name));
+    if (theme) storage.set("otter:theme", theme);
+  }
+  for (const key of OLD_THEME_KEYS) if (storage.get(key)) storage.set(key, "");
   if (previous !== (owner ?? "")) {
     // Mail and Calendar also read the bare keys directly. Clear the previous
     // account's mirror before marking it as belonging to the next one.

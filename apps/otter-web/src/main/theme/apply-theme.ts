@@ -1,10 +1,8 @@
 import type { ThemeSource } from "@otter/contracts";
 import { setSyncedPreference } from "@otter/client/preferences";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import {
   APP_THEMES,
-  OTTER_DARK_THEME_COLORS,
-  OTTER_LIGHT_THEME_COLORS,
   OTTER_THEME,
   getThemeColorsForAppearance,
   type ThemeAppearance,
@@ -16,12 +14,7 @@ import {
 import { getCustomThemes, subscribeToCustomThemes } from "./custom-themes";
 
 export const DEFAULT_THEME_ID = OTTER_THEME.id;
-export const INITIAL_THEME_ID = DEFAULT_THEME_ID;
-
-const STORAGE_KEY: Record<ThemeAppearance, "otter:theme:light" | "otter:theme:dark"> = {
-  light: "otter:theme:light",
-  dark: "otter:theme:dark",
-};
+const STORAGE_KEY = "otter:theme";
 const CHANGE_EVENT = "otter:theme-change";
 
 function findTheme(id: string): ThemeDefinition | undefined {
@@ -33,19 +26,12 @@ export function useAppThemes(): ReadonlyArray<ThemeDefinition> {
   return [...APP_THEMES, ...custom];
 }
 
-export type ThemeChoice = Record<ThemeAppearance, string>;
-
-export function getThemeChoice(): ThemeChoice {
-  const read = (mode: ThemeAppearance) => {
-    const id = localStorage.getItem(STORAGE_KEY[mode]);
-    return id && findTheme(id) ? id : INITIAL_THEME_ID;
-  };
-  return { light: read("light"), dark: read("dark") };
+export function selectedTheme(): ThemeDefinition {
+  return findTheme(localStorage.getItem(STORAGE_KEY) ?? DEFAULT_THEME_ID) ?? OTTER_THEME;
 }
 
-export function setThemeForAppearance(mode: ThemeAppearance, themeId: string): void {
-  console.log("[AppTheme:set]", { mode, themeId });
-  setSyncedPreference(STORAGE_KEY[mode], themeId);
+export function setThemeChoice(themeId: string): void {
+  setSyncedPreference(STORAGE_KEY, themeId);
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
@@ -58,14 +44,6 @@ export async function setColorScheme(scheme: ThemeSource): Promise<void> {
   setSyncedPreference("otter:theme-source", scheme);
   await window.desktopBridge.nativeTheme.setThemeSource(scheme);
   window.dispatchEvent(new Event(CHANGE_EVENT));
-}
-
-export function themeColors(themeId: string, mode: ThemeAppearance): ThemeColors {
-  const theme = findTheme(themeId) ?? OTTER_THEME;
-  return (
-    getThemeColorsForAppearance(theme, mode) ??
-    (mode === "dark" ? OTTER_DARK_THEME_COLORS : OTTER_LIGHT_THEME_COLORS)
-  );
 }
 
 /**
@@ -160,7 +138,9 @@ export function refreshTheme(): void {
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
-const isCustom = (id: string) => !APP_THEMES.some((t) => t.id === id);
+function currentTheme(): ThemeDefinition {
+  return (previewId && findTheme(previewId)) || selectedTheme();
+}
 
 export function previewTheme(themeId: string | null): void {
   if (previewId === themeId) return;
@@ -183,12 +163,15 @@ function withoutTransitions(root: HTMLElement): void {
 }
 
 export function applyAppTheme(): void {
-  const mode = draft?.appearance ?? appearance();
-  const themeId = draft ? "__preview" : (previewId ?? getThemeChoice()[mode]);
-  const colors = draft?.colors ?? themeColors(themeId, mode);
-  const exact = draft !== null || isCustom(themeId) || (findTheme(themeId)?.exact ?? false);
-
-  const design = draft ? undefined : findTheme(themeId)?.design;
+  const theme = currentTheme();
+  const themeId = draft ? "__preview" : theme.id;
+  const requested = appearance();
+  const palette = getThemeColorsForAppearance(theme, requested);
+  // A single-palette import keeps its own colors and matching dark-mode styles.
+  const mode = draft?.appearance ?? (palette ? requested : theme.appearance);
+  const colors = draft?.colors ?? palette ?? theme.colors;
+  const exact = draft !== null || !APP_THEMES.includes(theme) || (theme.exact ?? false);
+  const design = draft ? undefined : theme.design;
 
   const root = document.documentElement;
   withoutTransitions(root);
@@ -211,80 +194,50 @@ export function applyAppTheme(): void {
   document.head.appendChild(style);
 }
 
+function subscribeToTheme(update: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === STORAGE_KEY || event.key === "otter:theme-source") update();
+  };
+  window.addEventListener(CHANGE_EVENT, update);
+  window.addEventListener("storage", onStorage);
+  const unsubscribe = subscribeToCustomThemes(update);
+  return () => {
+    window.removeEventListener(CHANGE_EVENT, update);
+    window.removeEventListener("storage", onStorage);
+    unsubscribe();
+  };
+}
+
 export function startAppTheme(): () => void {
   applyAppTheme();
   const mq = window.matchMedia("(prefers-color-scheme: dark)");
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY.light || e.key === STORAGE_KEY.dark) applyAppTheme();
-  };
   mq.addEventListener("change", applyAppTheme);
-  window.addEventListener(CHANGE_EVENT, applyAppTheme);
-  window.addEventListener("storage", onStorage);
-  const unsubscribe = subscribeToCustomThemes(applyAppTheme);
+  const unsubscribe = subscribeToTheme(applyAppTheme);
   return () => {
     mq.removeEventListener("change", applyAppTheme);
-    window.removeEventListener(CHANGE_EVENT, applyAppTheme);
-    window.removeEventListener("storage", onStorage);
     unsubscribe();
   };
 }
 
 function isMonochrome(): boolean {
   if (draft) return true;
-  const id = previewId ?? getThemeChoice()[appearance()];
-  return isCustom(id) || (findTheme(id)?.monochrome ?? false);
+  const theme = currentTheme();
+  return !APP_THEMES.includes(theme) || (theme.monochrome ?? false);
 }
 
 export function useMonochromeTheme(): boolean {
-  const [monochrome, setMonochrome] = useState(isMonochrome);
-  useEffect(() => {
-    const update = () => setMonochrome(isMonochrome());
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    mq.addEventListener("change", update);
-    window.addEventListener(CHANGE_EVENT, update);
-    window.addEventListener("storage", update);
-    return () => {
-      mq.removeEventListener("change", update);
-      window.removeEventListener(CHANGE_EVENT, update);
-      window.removeEventListener("storage", update);
-    };
-  }, []);
-  return monochrome;
+  return useSyncExternalStore(subscribeToTheme, isMonochrome);
 }
 
 function currentDesign(): ThemeDesign | undefined {
   if (draft) return undefined;
-  return findTheme(previewId ?? getThemeChoice()[appearance()])?.design;
+  return currentTheme().design;
 }
 
-/** The design of the theme on screen, for what reads it outside CSS. */
 export function useThemeDesign(): ThemeDesign | undefined {
-  const [design, setDesign] = useState(currentDesign);
-  useEffect(() => {
-    const update = () => setDesign(currentDesign());
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    mq.addEventListener("change", update);
-    window.addEventListener(CHANGE_EVENT, update);
-    window.addEventListener("storage", update);
-    return () => {
-      mq.removeEventListener("change", update);
-      window.removeEventListener(CHANGE_EVENT, update);
-      window.removeEventListener("storage", update);
-    };
-  }, []);
-  return design;
+  return useSyncExternalStore(subscribeToTheme, currentDesign);
 }
 
-export function useThemeChoice(): ThemeChoice {
-  const [choice, setChoice] = useState(getThemeChoice);
-  useEffect(() => {
-    const update = () => setChoice(getThemeChoice());
-    window.addEventListener(CHANGE_EVENT, update);
-    window.addEventListener("storage", update);
-    return () => {
-      window.removeEventListener(CHANGE_EVENT, update);
-      window.removeEventListener("storage", update);
-    };
-  }, []);
-  return choice;
+export function useSelectedTheme(): ThemeDefinition {
+  return useSyncExternalStore(subscribeToTheme, selectedTheme);
 }

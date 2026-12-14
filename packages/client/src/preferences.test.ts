@@ -56,13 +56,13 @@ it("waits for saved appearance before returning startup and reuses that snapshot
   });
   await Promise.resolve();
   expect(ready).toBe(false);
-  resolve({ "otter:theme-source": "dark", "otter:theme:dark": "grove" });
+  resolve({ "otter:theme-source": "dark", "otter:theme": "grove" });
   await loading;
   expect(storage.get("otter:theme-source")).toBe("dark");
-  expect(storage.get("otter:theme:dark")).toBe("grove");
+  expect(storage.get("otter:theme")).toBe("grove");
   expect(arrived).toEqual([
     ["otter:theme-source", "dark"],
-    ["otter:theme:dark", "grove"],
+    ["otter:theme", "grove"],
   ]);
   startSyncedPreferences();
   expect(invoke).toHaveBeenCalledExactlyOnceWith("preferences:getUi", { initialize: true });
@@ -72,10 +72,10 @@ it("does not overwrite a choice made while the initial snapshot is loading", asy
   const resolve = saved();
   const { loadSyncedPreferences, setSyncedPreference } = await load();
   const loading = loadSyncedPreferences();
-  setSyncedPreference("otter:theme:dark", "ocean");
-  resolve({ "otter:theme:dark": "grove" });
+  setSyncedPreference("otter:theme", "ocean");
+  resolve({ "otter:theme": "grove" });
   await loading;
-  expect(storage.get("otter:theme:dark")).toBe("ocean");
+  expect(storage.get("otter:theme")).toBe("ocean");
 });
 
 it("tells listeners of a choice made here, in another window or on another device", async () => {
@@ -119,6 +119,7 @@ const personal = {
   "calendar:off": '["a@example.test"]',
   "calendar:meetings-by-default": '["a@example.test"]',
   "otter:themes:v1": '[{"label":"Private"}]',
+  "otter:theme": "private",
 };
 const account = (owner?: string, signedIn = !!owner) =>
   events.get("otter:state")!({ user: signedIn ? { id: owner } : null, accountDataId: owner });
@@ -155,6 +156,29 @@ it("adopts an installed renderer's choices only as missing values for its origin
   ]);
   expect(prefs.getSyncedPreference("otter:contrast")).toBe("90");
   expect(storage.get("otter:labs:local")).toBe("device");
+});
+
+it("imports a renderer-only theme once and never gives it to a different owner", async () => {
+  storage.set("otter:theme:light", "grove");
+  storage.set("otter:theme:dark", "ocean");
+  storage.set("otter:theme-source", "dark");
+  invoke
+    .mockResolvedValueOnce(owned("a", { "otter:theme-source": "dark" }))
+    .mockResolvedValue(undefined);
+  const prefs = await load();
+  await prefs.loadSyncedPreferences();
+  expect(writes()).toEqual([
+    ["preferences:setUi", { key: "otter:theme", value: "ocean", owner: "a", missing: true }],
+  ]);
+  expect(storage.get("otter:theme:light")).toBe("");
+  expect(storage.get("otter:theme:dark")).toBe("");
+  storage.set("otter:theme:dark", "old-account");
+  storage.delete("otter:theme");
+  invoke.mockResolvedValueOnce(owned("b"));
+  const fresh = await load();
+  await fresh.loadSyncedPreferences();
+  expect(fresh.getSyncedPreference("otter:theme")).toBeNull();
+  expect(writes()).toHaveLength(1);
 });
 
 it("keeps a saved choice arriving while a missing-only import is pending", async () => {
@@ -265,12 +289,12 @@ it("keeps the first browser render waiting for the current account's palette", a
   const starting = prefs.loadSyncedPreferences(true).then(ready);
   account("b");
   expect(invoke).toHaveBeenLastCalledWith("preferences:getUi", { initialize: true });
-  old.resolve(owned("a", { "otter:theme:dark": "grove" }));
+  old.resolve(owned("a", { "otter:theme": "grove" }));
   await new Promise<void>((done) => setTimeout(done, 0));
   expect(ready).not.toHaveBeenCalled();
-  active.resolve(owned("b", { "otter:theme:dark": "ocean" }));
+  active.resolve(owned("b", { "otter:theme": "ocean" }));
   await starting;
-  expect(prefs.getSyncedPreference("otter:theme:dark")).toBe("ocean");
+  expect(prefs.getSyncedPreference("otter:theme")).toBe("ocean");
 });
 
 it("restores the same account after expiry and ignores a late signed-out snapshot", async () => {
@@ -360,7 +384,7 @@ it("keeps local and other-window edits over a late snapshot on a returning accou
   invoke.mockReturnValueOnce(prior.promise).mockResolvedValue(undefined);
   const prefs = await load();
   const pending = prefs.loadSyncedPreferences();
-  prefs.setSyncedPreference("otter:theme:dark", "ocean");
+  prefs.setSyncedPreference("otter:theme", "ocean");
   storage.set("otter:contrast", "115");
   prefs.syncedPreferenceChanged("otter:contrast");
   expect(writes()).toEqual([]);
@@ -368,14 +392,14 @@ it("keeps local and other-window edits over a late snapshot on a returning accou
     owned("b", {
       [fields.canImport]: "false",
       "otter:contrast": "75",
-      "otter:theme:dark": "grove",
+      "otter:theme": "grove",
     }),
   );
   await pending;
   expect(prefs.getSyncedPreference("otter:contrast")).toBe("115");
-  expect(prefs.getSyncedPreference("otter:theme:dark")).toBe("ocean");
+  expect(prefs.getSyncedPreference("otter:theme")).toBe("ocean");
   expect(writes()).toEqual([
-    ["preferences:setUi", { owner: "b", key: "otter:theme:dark", value: "ocean" }],
+    ["preferences:setUi", { owner: "b", key: "otter:theme", value: "ocean" }],
   ]);
 });
 
@@ -405,12 +429,12 @@ it("keeps a startup edit when the account event confirms the same owner", async 
     .mockResolvedValueOnce(undefined);
   const prefs = await load();
   const loading = prefs.loadSyncedPreferences();
-  prefs.setSyncedPreference("otter:theme:dark", "ocean");
+  prefs.setSyncedPreference("otter:theme", "ocean");
   account("a");
-  first.resolve(owned("a", { "otter:theme:dark": "grove" }));
+  first.resolve(owned("a", { "otter:theme": "grove" }));
   await loading;
-  expect(prefs.getSyncedPreference("otter:theme:dark")).toBe("ocean");
+  expect(prefs.getSyncedPreference("otter:theme")).toBe("ocean");
   expect(writes()).toEqual([
-    ["preferences:setUi", { owner: "a", key: "otter:theme:dark", value: "ocean" }],
+    ["preferences:setUi", { owner: "a", key: "otter:theme", value: "ocean" }],
   ]);
 });

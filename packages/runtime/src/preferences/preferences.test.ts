@@ -51,20 +51,49 @@ it("waits for a new browser's account appearance before returning it", async () 
   await Promise.resolve();
   expect(ready).toBe(false);
   store.set("pref/otter:theme-source", "dark");
-  store.set("pref/otter:theme:dark", "grove");
+  store.set("pref/otter:theme", "grove");
   synced();
-  expect(await loading).toEqual({ "otter:theme-source": "dark", "otter:theme:dark": "grove" });
+  expect(await loading).toEqual({ "otter:theme-source": "dark", "otter:theme": "grove" });
 });
 
 it("uses cached appearance without waiting for the network", async () => {
-  files.set("ui-preferences.json", { "otter:theme:dark": "ocean" });
-  expect(await getUiPreferences(true)).toEqual({ "otter:theme:dark": "ocean" });
+  files.set("ui-preferences.json", { "otter:theme": "ocean" });
+  expect(await getUiPreferences(true)).toEqual({ "otter:theme": "ocean" });
   expect(sync).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["system", "grove", "ocean", "grove"],
+  ["system", "otter", "dusk", "dusk"],
+  ["light", "otter", "dusk", "otter"],
+  ["dark", "grove", "ocean", "ocean"],
+  ["light", undefined, "ocean", "ocean"],
+  ["dark", "grove", undefined, "grove"],
+])(
+  "folds a previous %s appearance into a single device theme",
+  async (source, light, dark, theme) => {
+    files.set("ui-preferences.json", {
+      "otter:theme-source": source,
+      "otter:theme:light": light,
+      "otter:theme:dark": dark,
+    });
+    expect(await getUiPreferences()).toEqual({
+      "otter:theme-source": source,
+      "otter:theme": theme,
+    });
+  },
+);
+
+it("rejects per-appearance writes", async () => {
+  await expect(setUiPreference("otter:theme:light", "grove")).rejects.toThrow(
+    "Invalid UI preference",
+  );
+  expect(mutate).not.toHaveBeenCalled();
+});
+
 it("sends only what changed, one preference at a time", async () => {
-  files.set("ui-preferences.json", { "otter:theme:dark": "ocean" });
-  store.set("pref/otter:theme:dark", "ocean");
+  files.set("ui-preferences.json", { "otter:theme": "ocean" });
+  store.set("pref/otter:theme", "ocean");
   await setUiPreference("otter:contrast", "more");
   expect(mutate).toHaveBeenLastCalledWith([
     { op: "pref.set", name: "otter:contrast", value: "more" },

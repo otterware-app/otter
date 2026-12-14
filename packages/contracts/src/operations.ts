@@ -46,10 +46,9 @@ export const UI_PREFERENCE_FIELDS = {
   canImport: "$canImport",
   keys: [
     "otter:theme-source",
-    // Before the picks: apply() goes in order, so a theme made elsewhere exists here before it's worn.
+    // Load custom themes before applying the selection.
     "otter:themes:v1",
-    "otter:theme:light",
-    "otter:theme:dark",
+    "otter:theme",
     "otter:contrast",
     "otter:glass-opacity",
     "otter:interface-font-size",
@@ -89,6 +88,17 @@ export const UI_PREFERENCE_FIELDS = {
     "browser:solve-captchas",
   ],
 } as const;
+
+export const OLD_THEME_KEYS = ["otter:theme:light", "otter:theme:dark"] as const;
+
+/** System keeps a custom choice over the stock theme, then prefers light. */
+export function previousTheme(get: (name: string) => unknown): string | undefined {
+  const [light, dark] = OLD_THEME_KEYS.map(get);
+  const source = get("otter:theme-source");
+  const preferDark = source === "dark" || (source !== "light" && light === "otter");
+  const first = preferDark ? dark : light;
+  return [first, light, dark].find((id): id is string => typeof id === "string" && !!id);
+}
 
 export interface PreferenceOperations {
   getUi(params?: { initialize?: boolean }): Partial<Record<string, string>>;

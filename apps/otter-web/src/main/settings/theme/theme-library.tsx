@@ -22,12 +22,11 @@ import {
 import { useState, type ReactNode } from "react";
 import {
   appearance,
-  INITIAL_THEME_ID,
-  setThemeForAppearance,
+  DEFAULT_THEME_ID,
+  setThemeChoice,
   useAppThemes,
-  useThemeChoice,
+  useSelectedTheme,
 } from "../../theme/apply-theme";
-import { getThemeModes } from "../../theme/theme-palette";
 import { removeCustomTheme } from "../../theme/custom-themes";
 import { serializeThemeFile } from "../../theme/theme-files";
 import { searchableSetting } from "../settings-catalog";
@@ -64,15 +63,11 @@ function downloadThemeFile(filename: string, contents: string): void {
 }
 
 export function ThemeLibrary() {
-  const choice = useThemeChoice();
+  const choice = useSelectedTheme().id;
   const themes = useAppThemes();
   const openThemeEditor = useThemeEditorStore((store) => store.openThemeEditor);
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [removing, setRemoving] = useState<ThemeDefinition | null>(null);
-
-  const wear = (theme: ThemeDefinition) => {
-    for (const mode of getThemeModes(theme)) setThemeForAppearance(mode, theme.id);
-  };
 
   const duplicate = (theme: ThemeDefinition) =>
     openThemeEditor({
@@ -86,10 +81,8 @@ export function ThemeLibrary() {
     <ThemeCard
       key={theme.id}
       theme={theme}
-      pickedModes={(["light", "dark"] as const).filter((m) => choice[m] === theme.id)}
-      onPick={(modes) => {
-        for (const mode of modes) setThemeForAppearance(mode, theme.id);
-      }}
+      selected={choice === theme.id}
+      onPick={() => setThemeChoice(theme.id)}
       actions={
         custom ? (
           <DropdownMenu>
@@ -156,14 +149,8 @@ export function ThemeLibrary() {
       variant="plain"
       headerAction={
         <div className="flex items-center gap-2">
-          {choice.light !== INITIAL_THEME_ID || choice.dark !== INITIAL_THEME_ID ? (
-            <SettingsResetButton
-              label="themes"
-              onClick={() => {
-                setThemeForAppearance("light", INITIAL_THEME_ID);
-                setThemeForAppearance("dark", INITIAL_THEME_ID);
-              }}
-            />
+          {choice !== DEFAULT_THEME_ID ? (
+            <SettingsResetButton label="themes" onClick={() => setThemeChoice(DEFAULT_THEME_ID)} />
           ) : null}
           <Button
             size="xs"
@@ -171,7 +158,7 @@ export function ThemeLibrary() {
             onClick={() =>
               openThemeEditor({
                 editingThemeId: null,
-                seedThemeId: choice[appearance()],
+                seedThemeId: choice,
                 seedName: null,
                 initialAppearance: appearance(),
               })
@@ -202,12 +189,8 @@ export function ThemeLibrary() {
         open={isImportOpen}
         onOpenChange={setIsImportOpen}
         onImported={(imported) => {
-          wear(imported);
-          const modes = getThemeModes(imported);
-          toast.success(`${imported.label} added`, {
-            description:
-              modes.length === 1 ? `It’s now your ${modes[0]} theme.` : "It’s now active.",
-          });
+          setThemeChoice(imported.id);
+          toast.success(`${imported.label} added`, { description: "It’s now active." });
           return true;
         }}
         onImportedMany={(imported, { updated }) => {
@@ -231,11 +214,9 @@ export function ThemeLibrary() {
         confirmVariant="destructive"
         onConfirm={() => {
           if (!removing) return;
-          for (const mode of ["light", "dark"] as const) {
-            if (choice[mode] === removing.id) setThemeForAppearance(mode, INITIAL_THEME_ID);
-          }
           try {
             removeCustomTheme(removing.id);
+            if (choice === removing.id) setThemeChoice(DEFAULT_THEME_ID);
           } catch {
             toast.error("Couldn’t remove theme", { description: "Try again." });
           }
