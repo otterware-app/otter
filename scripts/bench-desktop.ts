@@ -5,8 +5,8 @@
  *
  *   node scripts/bench-desktop.ts [--runs 5] [--messages 5000] [--json out.json] [--loaded]
  *
- * --loaded measures it with everything open, as a day's use leaves it: the browser panel with
- * three tabs (real sites: it needs the network), the calendar panel and the chat window.
+ * --loaded measures it with everything open, as a day's use leaves it: the browser split with
+ * three tabs (real sites require network access) and the agent panel.
  */
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -236,9 +236,9 @@ async function measure(home: string, interact: boolean): Promise<Sample> {
     const panels = await page.evaluate(() => ({
       upcoming: [...document.querySelectorAll("span")].some((s) => s.textContent === "Upcoming"),
       browser: localStorage.getItem("gmail:browser-open") === "1",
-      chat: localStorage.getItem("gmail:chat-window-open") === "1",
+      chat: localStorage.getItem("gmail:right-panel") === "agent",
     }));
-    sample.chatWindowOpen = panels.chat ? 1 : 0;
+    sample.agentPanelOpen = panels.chat ? 1 : 0;
     if (panels.chat) {
       await page.locator("[data-message-id]:not([data-message-row])").first().waitFor();
     }
@@ -457,8 +457,8 @@ async function measure(home: string, interact: boolean): Promise<Sample> {
 }
 
 /**
- * The browser panel with three tabs, the calendar panel and the chat window on a chat, for the
- * next launch. Escape (leaving a message, a search) closes the chat window, so each run ends
+ * The browser split with three tabs and the agent panel on a chat, for the
+ * next launch. Escape (leaving a message, a search) closes the agent panel, so each run ends
  * with this again.
  */
 async function openEverything(page: Page): Promise<void> {
@@ -473,8 +473,7 @@ async function openEverything(page: Page): Promise<void> {
     ].map((url, i) => ({ id: `bench-${i}`, url, title: "", favicon: null }));
     localStorage.setItem("gmail:browser-tabs", JSON.stringify({ tabs, activeId: "bench-0" }));
     localStorage.setItem("gmail:browser-open", "1");
-    localStorage.setItem("gmail:calendar-panel-open", "1");
-    localStorage.setItem("gmail:chat-window-open", "1");
+    localStorage.setItem("gmail:right-panel", "agent");
     location.hash = `#/mail/${mailbox}/INBOX`;
   }, MAILBOX);
   await page.locator("[data-message-row]").first().waitFor();

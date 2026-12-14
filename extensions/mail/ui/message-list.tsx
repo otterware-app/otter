@@ -252,9 +252,7 @@ function MessageListView(props: MessageListProps) {
         viewportClassName={[
           "message-list-scroll pt-[9px]",
           // Clear of the selection's toolbar too, while there is one.
-          checkedCount > 0
-            ? "pb-[calc(var(--agent-corner-clearance,0px)+4rem)]"
-            : "pb-agent-corner",
+          checkedCount > 0 ? "pb-16" : "pb-3",
         ].join(" ")}
       >
         {signedOutAccount && !isCombined && !search && filteredMessages.length === 0 ? (

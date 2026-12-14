@@ -253,22 +253,14 @@ export function ChatView({
               onCite={(text, range) => citing.cite(text, range)}
             />
             {citing.editor}
-            {/* An empty chat shows its headline in the middle of the column. */}
-            {hero && !centered ? (
+            {hero && !centered && !compact ? (
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-4 px-6">
-                {compact ? null : (
-                  <MailIcon
-                    aria-hidden
-                    strokeWidth={1.25}
-                    className="size-10 text-muted-foreground"
-                  />
-                )}
-                <h1
-                  className={cn(
-                    "w-full max-w-3xl text-balance text-center font-normal tracking-tight text-foreground",
-                    compact ? "text-lg" : "text-2xl",
-                  )}
-                >
+                <MailIcon
+                  aria-hidden
+                  strokeWidth={1.25}
+                  className="size-10 text-muted-foreground"
+                />
+                <h1 className="w-full max-w-3xl text-balance text-center text-2xl font-normal tracking-tight text-foreground">
                   {context.headline}
                 </h1>
               </div>

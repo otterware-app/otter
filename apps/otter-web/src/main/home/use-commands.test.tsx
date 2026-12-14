@@ -16,7 +16,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("routes ⌘W once through live tab owners, then the agent window and finally the main window", () => {
+it("routes ⌘W once through live tab owners, then the agent panel and finally the main window", () => {
   const listeners = new Set<() => void>();
   vi.stubGlobal("desktopBridge", {
     on: (channel: string, fn: () => void) => {
@@ -27,7 +27,7 @@ it("routes ⌘W once through live tab owners, then the agent window and finally 
   });
   const closeChat = vi.fn();
   const { result, rerender, unmount } = renderHook(
-    (chatWindowShown: boolean) => useWindowClose({ chatWindowShown, closeChat }),
+    (agentPanelShown: boolean) => useWindowClose({ agentPanelShown, closeChat }),
     { initialProps: true, wrapper: StrictMode },
   );
   const request = () => listeners.forEach((fn) => fn());

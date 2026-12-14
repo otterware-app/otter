@@ -16,16 +16,16 @@ import type { HomePanels } from "./use-panels";
 import type { HomeRoutes } from "./use-routes";
 
 export function useWindowClose({
-  chatWindowShown,
+  agentPanelShown,
   closeChat,
-}: Pick<HomeAgent, "chatWindowShown" | "closeChat">) {
+}: Pick<HomeAgent, "agentPanelShown" | "closeChat">) {
   const browser = useRef<(() => boolean) | null>(null);
   const browserModule = useRef<(() => boolean) | null>(null);
   const workspace = useRef<(() => boolean) | null>(null);
   const { closeWindow } = useHandlers({
     closeWindow() {
       if (browserModule.current?.() || browser.current?.() || workspace.current?.()) return;
-      if (chatWindowShown) closeChat();
+      if (agentPanelShown) closeChat();
       else void appApi.closeMainWindow();
     },
   });

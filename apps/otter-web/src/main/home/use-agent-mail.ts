@@ -16,12 +16,12 @@ export function useAgentMail({
   accountIds,
   readerAccount,
   selectedMessageId,
-  chatWindowOpen,
+  agentPanelOpen,
 }: {
   accountIds: string[];
   readerAccount: string | null;
   selectedMessageId: string | null;
-  chatWindowOpen: boolean;
+  agentPanelOpen: boolean;
 }) {
   const profile = useMailSearchProfile();
   const mailboxes = searchOwner(profile?.scopeKey, accountIds);
@@ -37,7 +37,7 @@ export function useAgentMail({
   const { scope } = draft;
   const current = scope.owner === owner && scope.mailboxes === mailboxes;
   if (!current) setDraft({ scope: { owner, mailboxes }, rows: [], quote: null });
-  else if (!chatWindowOpen && draft.quote) setDraft({ ...draft, quote: null });
+  else if (!agentPanelOpen && draft.quote) setDraft({ ...draft, quote: null });
 
   const onSelectionChange = useCallback(
     (rows: MessageSummary[]) => {
@@ -48,10 +48,10 @@ export function useAgentMail({
   );
   const onQuote = useCallback(
     (quote: QuoteContext) => {
-      if (!ready || !chatWindowOpen) return;
+      if (!ready || !agentPanelOpen) return;
       setDraft((d) => (d.scope === scope ? { ...d, quote } : d));
     },
-    [scope, ready, chatWindowOpen],
+    [scope, ready, agentPanelOpen],
   );
   const clearQuote = useCallback(() => {
     setDraft((d) => (d.scope === scope && d.quote ? { ...d, quote: null } : d));
@@ -71,7 +71,7 @@ export function useAgentMail({
       ? draft.rows.filter((row) => row.accountId && accountIds.includes(row.accountId))
       : [],
     quote:
-      attach && chatWindowOpen && draft.quote && accountIds.includes(draft.quote.accountId)
+      attach && agentPanelOpen && draft.quote && accountIds.includes(draft.quote.accountId)
         ? draft.quote
         : null,
   });

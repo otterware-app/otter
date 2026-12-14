@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { CompanionPane, MailFrame, PaneFrame } from "./pane-frame";
 import { mailPaneLayout } from "./layout";
-import { PaneResizer } from "./panes";
+import { PaneResizer, useHomePanes } from "./panes";
 import { useStoredWidth } from "./use-pane-width";
 
 vi.mock("../theme/interface-settings", () => ({ useMailLayout: () => "auto" }));
@@ -11,10 +11,10 @@ vi.mock("../theme/interface-settings", () => ({ useMailLayout: () => "auto" }));
 const animation = { active: true, durationMs: 150 };
 const onDrag = vi.fn();
 
-function Calendar({ visible }: { visible: boolean }) {
-  const pane = useStoredWidth("calendar", onDrag);
+function Panel({ visible }: { visible: boolean }) {
+  const pane = useStoredWidth("agent", onDrag);
   return (
-    <CompanionPane kind="calendar" pane={pane} animation={animation} visible={visible}>
+    <CompanionPane kind="panel" pane={pane} animation={animation} visible={visible}>
       <input defaultValue="initial" />
     </CompanionPane>
   );
@@ -27,7 +27,7 @@ function Sidebar({ visible }: { visible: boolean }) {
       <PaneFrame kind="sidebar" pane={pane} visible={visible}>
         Sidebar
       </PaneFrame>
-      {visible ? <PaneResizer onPointerDown={pane.start} /> : null}
+      {visible ? <PaneResizer pane={pane} /> : null}
     </>
   );
 }
@@ -61,36 +61,141 @@ function handleFor(container: HTMLElement) {
   return handle;
 }
 
+it("remembers each panel’s width across switches and reloads, sizing the split to the visible one", () => {
+  vi.stubGlobal("innerWidth", 1600);
+  function Workspace({ panel }: { panel: "calendar" | "agent" }) {
+    const panes = useHomePanes({ sidebarOpen: true, panel, browserVisible: true, ownsMain: false });
+    return (
+      <CompanionPane kind="panel" pane={panes[panel]} animation={animation} visible>
+        <output>{panes.canSplit ? panes.browser.width : "tabs"}</output>
+      </CompanionPane>
+    );
+  }
+  const { container, rerender, unmount, getByRole } = render(<Workspace panel="calendar" />);
+  const resize = (change: number) => {
+    pointer(handleFor(container), "pointerdown", 500);
+    pointer(window, "pointermove", 500 - change);
+    pointer(window, "pointerup", 500 - change);
+  };
+  resize(40);
+  expect(getByRole("status").textContent).toBe("502");
+  rerender(<Workspace panel="agent" />);
+  expect(getByRole("status").textContent).toBe("472");
+  pointer(handleFor(container), "pointerdown", 500);
+  pointer(window, "pointermove", 380);
+  act(() => vi.advanceTimersByTime(16));
+  expect(getByRole("status").textContent).toBe("tabs");
+  pointer(window, "pointerup", 380);
+  expect(getByRole("status").textContent).toBe("tabs");
+  rerender(<Workspace panel="calendar" />);
+  expect(getByRole("status").textContent).toBe("502");
+  expect(localStorage.getItem("gmail:pane:calendar")).toBe("300");
+  expect(localStorage.getItem("gmail:pane:agent")).toBe("480");
+  unmount();
+  const restored = render(<Workspace panel="agent" />);
+  expect(restored.getByRole("status").parentElement?.style.width).toBe("480px");
+  restored.rerender(<Workspace panel="calendar" />);
+  expect(restored.getByRole("status").parentElement?.style.width).toBe("300px");
+});
+
+it("returns to the same split after a narrow window without saving temporary widths", () => {
+  const size = (width: number) => {
+    vi.stubGlobal("innerWidth", width);
+    fireEvent(window, new Event("resize"));
+  };
+  size(1600);
+  const { result } = renderHook(() =>
+    useHomePanes({
+      sidebarOpen: true,
+      panel: "agent",
+      browserVisible: true,
+      ownsMain: false,
+    }),
+  );
+  expect(result.current.canSplit).toBe(true);
+  expect(result.current.browser.width).toBe(472);
+  size(1120);
+  expect(result.current.canSplit).toBe(false);
+  expect(result.current.sidebarFits).toBe(true);
+  size(800);
+  expect(result.current.sidebarFits).toBe(false);
+  size(1600);
+  expect(result.current.sidebarFits).toBe(true);
+  expect(result.current.canSplit).toBe(true);
+  expect(result.current.browser.width).toBe(472);
+  expect(localStorage.getItem("gmail:pane:browser")).toBeNull();
+});
+
 it("makes a closing panel inert immediately and keeps its input through a reversed transition", () => {
-  const { container, rerender, getByRole, queryByRole } = render(<Calendar visible />);
+  const { container, rerender, getByRole, queryByRole } = render(<Panel visible />);
   const input = getByRole("textbox") as HTMLInputElement;
   fireEvent.change(input, { target: { value: "still editing" } });
-  rerender(<Calendar visible={false} />);
+  rerender(<Panel visible={false} />);
   expect(input.closest("[inert]")).toBeTruthy();
   expect(container.querySelector(".cursor-col-resize")).toBeNull();
   act(() => vi.advanceTimersByTime(75));
-  rerender(<Calendar visible />);
+  rerender(<Panel visible />);
   act(() => vi.advanceTimersByTime(150));
   expect(getByRole("textbox")).toBe(input);
   expect(input.value).toBe("still editing");
   expect(input.closest("[inert]")).toBeNull();
-  rerender(<Calendar visible={false} />);
+  rerender(<Panel visible={false} />);
   act(() => vi.advanceTimersByTime(150));
   expect(queryByRole("textbox")).toBeNull();
 });
 
+it("follows fractional pointer positions on each frame and saves only on release", () => {
+  localStorage.setItem("gmail:pane:agent", "360.174529");
+  const { container, getByRole } = render(<Panel visible />);
+  const handle = handleFor(container);
+  const pane = getByRole("textbox").parentElement!;
+  pointer(handle, "pointerdown", 500);
+  for (const x of [498.83203125, 490.66796875, 469.1484375]) {
+    pointer(window, "pointermove", x);
+    act(() => vi.advanceTimersByTime(16));
+    const width = `${Math.round(860 - x)}px`;
+    expect(pane.style.width).toBe(width);
+    expect(pane.parentElement?.style.width).toBe(width);
+  }
+  expect(localStorage.getItem("gmail:pane:agent")).toBe("360.174529");
+  pointer(window, "pointerup", 469.1484375);
+  expect(localStorage.getItem("gmail:pane:agent")).toBe("391");
+});
+
+it("keeps a wider preference when dragging back to the window limit", () => {
+  localStorage.setItem("gmail:pane:agent", "530");
+  function LimitedPanel() {
+    const pane = useStoredWidth("agent", onDrag, 400);
+    return (
+      <CompanionPane kind="panel" pane={pane} animation={animation} visible>
+        <input />
+      </CompanionPane>
+    );
+  }
+  const { container, getByRole } = render(<LimitedPanel />);
+  const pane = getByRole("textbox").parentElement!;
+  pointer(handleFor(container), "pointerdown", 500);
+  pointer(window, "pointermove", 535);
+  act(() => vi.advanceTimersByTime(16));
+  expect(pane.style.width).toBe("365px");
+  pointer(window, "pointermove", 490);
+  pointer(window, "pointerup", 490);
+  expect(pane.style.width).toBe("400px");
+  expect(localStorage.getItem("gmail:pane:agent")).toBe("530");
+});
+
 it("commits the final clamped width on outside release, ignoring other pointers", () => {
-  const { container } = render(<Calendar visible />);
+  const { container } = render(<Panel visible />);
   const handle = handleFor(container);
   pointer(handle, "pointerdown", 500);
   pointer(window, "pointermove", 450);
   pointer(window, "pointerup", 300, 2);
   act(() => vi.advanceTimersByTime(16));
-  expect(onDrag).toHaveBeenLastCalledWith("calendar", 310);
+  expect(onDrag).toHaveBeenLastCalledWith("agent", 410);
   pointer(window, "pointermove", 1);
   pointer(window, "pointerup", 1);
-  expect(onDrag).toHaveBeenLastCalledWith("calendar", null);
-  expect(localStorage.getItem("gmail:pane:calendar")).toBe("480");
+  expect(onDrag).toHaveBeenLastCalledWith("agent", null);
+  expect(localStorage.getItem("gmail:pane:agent")).toBe("640");
   expect(handle.releasePointerCapture).toHaveBeenCalledOnce();
   expect(document.body.querySelector(":scope > .cursor-col-resize")).toBeNull();
   act(() => vi.advanceTimersByTime(0));
@@ -120,7 +225,7 @@ it("cannot resize a just-hidden sidebar or leave the drag layer over the app", (
 });
 
 it("cleans up an interrupted resize on unmount and skips a pointer that already ended", () => {
-  const { container, unmount } = render(<Calendar visible />);
+  const { container, unmount } = render(<Panel visible />);
   const handle = handleFor(container);
   handle.setPointerCapture = () => {
     throw new Error("pointer already released");

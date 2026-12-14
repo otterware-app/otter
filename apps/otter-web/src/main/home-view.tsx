@@ -18,7 +18,7 @@ import { UndoCommands } from "@otter/extension-mail/ui/undo-commands";
 import { useMailboxes } from "./mailboxes";
 import { useSetupStage } from "./onboarding/onboarding";
 import { PlaceMenu } from "./place-menu";
-import { AgentWindow, CompanionPanes, fullBrowserView } from "./home/companion-panes";
+import { RightPanel, BrowserSplit, fullBrowserView } from "./home/companion-panes";
 import { HomeTour } from "./home/home-tour";
 import { MailPanes } from "./home/mail-panes";
 import { useHomePreload } from "./home/preload";
@@ -26,11 +26,10 @@ import { SidebarPane } from "./home/sidebar-pane";
 import { SidebarPeekEdge, useSidebarPeek } from "./home/sidebar-peek";
 import { useHomeAgent } from "./home/use-agent";
 import { useAgentMail } from "./home/use-agent-mail";
-import { useHomeBrowser } from "./home/use-browser";
 import { useHomeCommands } from "./home/use-commands";
 import { useMailWorkspace } from "./home/use-mail-workspace";
 import { useHomeModules, useReturnToMail } from "./home/use-modules";
-import { useHomePanels } from "./home/use-panels";
+import { useHomePanels, useRightPanel } from "./home/use-panels";
 import { useHomeRoutes } from "./home/use-routes";
 import { WorkspaceContent } from "./home/workspace-content";
 
@@ -61,27 +60,27 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
   const peek = useSidebarPeek(!settingsRoute);
   const mail = useMailWorkspace(routes, mailboxes, peek.close);
   const leaveWorkspace = useReturnToMail(routes, accounts[0]?.id ?? null);
-  const agent = useHomeAgent(routes, leaveWorkspace);
+  const rightPanel = useRightPanel(routes, hasCalendars, leaveWorkspace);
+  const agent = useHomeAgent(routes, leaveWorkspace, rightPanel);
   const agentMail = useAgentMail({
     accountIds: mail.accountIds,
     selectedMessageId: mail.selectedMessageId,
     readerAccount: mail.readerAccount,
-    chatWindowOpen: agent.chatWindowOpen,
+    agentPanelOpen: agent.agentPanelOpen,
   });
   const modules = useHomeModules(routes, peek.close, leaveWorkspace, () =>
     agent.openWorkspace(agent.activeChatId),
   );
-  const browser = useHomeBrowser(routes, modules, agent.agentChat);
   const panels = useHomePanels({
     routes,
     modules,
     mail,
-    browser,
-    hasCalendars,
-    leaveWorkspace,
+    agentChat: agent.agentChat,
+    rightPanel,
+    toggleChat: agent.toggleChat,
     closePeek: peek.close,
   });
-  const { animation, sidebarOpen, panelCount, controls } = panels;
+  const { browser, animation, sidebarOpen, panelCount, controls } = panels;
   const { closeTabs, paletteOpen, setPaletteOpen } = useHomeCommands({
     routes,
     agent,
@@ -102,11 +101,14 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
         data-panel-animations={animation.active ? "true" : "false"}
         data-mail-layout={modules.ownsMain ? "split" : panels.panes.mailLayout}
         data-sidebar-open={sidebarOpen}
-        data-right-panels={panels.rightPanels}
+        data-panel-toggle={panels.showPanelToggle}
         style={
           {
             "--panel-animation-duration": `${animation.durationMs}ms`,
             "--workspace-panel-controls": panelCount,
+            "--workspace-panel-extra": controls.agent
+              ? "calc(var(--workspace-agent-width) - var(--workspace-titlebar-control-size))"
+              : "0px",
           } as CSSProperties
         }
       >
@@ -122,7 +124,7 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
               accounts={accounts}
               settingsOpen={settingsRoute !== null}
               onMode={(next) => {
-                if (browser.browserFull) browser.showHome();
+                if (browser.browserVisible) browser.showHome();
                 modules.switchMode(next);
               }}
               onOpenSettings={(pane) => openSettings({ pane })}
@@ -130,25 +132,26 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
           </div>
           <div className="relative isolate flex min-w-0 flex-1 pb-(--workspace-frame-inset) pl-1">
             {/* Keep hosted pages in the frame's stacking context, under resize handles and the agent. */}
-            {features.browser ? <PageHost /> : null}
-            <div
-              data-mail-workspace=""
-              inert={hideWorkspace}
-              className={cn(
-                "relative flex min-h-0 min-w-0 flex-1 flex-col",
-                hideWorkspace && "hidden",
-              )}
-            >
-              {full?.homeShown ? (
+            {features.browser ? <PageHost compact={browser.browserVisible} /> : null}
+            <div className={cn("relative flex min-w-0 flex-1", full && "flex-col")}>
+              {full ? (
                 <BrowserTabStrip
                   full={full}
+                  onOpenInBrowser={
+                    modules.browserModuleOn ? browser.openInBrowserModule : undefined
+                  }
                   onClose={(id) => closePageRef.current(id)}
                   onFullView={browser.setFullView}
-                  controlSlot={!panels.calendarPanelVisible}
+                  controlSlot={!panels.panel}
                   agentChat={agent.agentChat}
                 />
               ) : null}
-              <div className="relative flex min-h-0 min-w-0 flex-1">
+              <div
+                data-mail-workspace=""
+                data-under-tabs={full?.homeShown ? "" : undefined}
+                inert={hideWorkspace}
+                className={cn("relative flex min-h-0 min-w-0 flex-1", hideWorkspace && "hidden")}
+              >
                 <SidebarPane
                   panels={panels}
                   peek={peek}
@@ -177,23 +180,22 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
                   />
                 </MailPanes>
               </div>
+              <BrowserSplit
+                modules={modules}
+                browser={browser}
+                panels={panels}
+                full={full}
+                agentChat={agent.agentChat}
+                closeTabRef={closeTabs.browser}
+              />
             </div>
-            <CompanionPanes
-              routes={routes}
-              modules={modules}
-              browser={browser}
-              panels={panels}
-              full={full}
-              agentChat={agent.agentChat}
-              closeTabRef={closeTabs.browser}
-            />
-            <AgentWindow
+            <RightPanel
               routes={routes}
               modules={modules}
               agent={agent}
               agentMail={agentMail}
               openChatChange={mail.links.openChatChange}
-              animation={animation}
+              panels={panels}
             />
           </div>
         </div>

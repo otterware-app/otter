@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { PageSlot } from "./page-host";
-import { panelTabs, selectTab, useBrowser } from "./store";
+import { selectTab, useBrowser } from "./store";
 import { useHandlers } from "@otter/client/use-latest";
 import { BrowserTabStrip, type AgentChat, type FullView } from "./browser-tab-strip";
 import { closePanelTab, registerPanelClose } from "./tab-actions";
@@ -35,10 +35,13 @@ export function BrowserPanel({
   const recent = useRef<string[]>([]);
   useLayoutEffect(() => {
     if (!visible) return;
-    if (activeId && !open.includes(activeId)) {
-      // The chat that owns this page is no longer in the panel.
-      const mine = panelTabs(useBrowser.getState().tabs).map((tab) => tab.id);
-      selectTab(recent.current.find((id) => mine.includes(id)) ?? mine.at(-1) ?? null);
+    const pages = open.filter((id) => id !== HOME);
+    if (!pages.length) {
+      onClosePanel();
+      return;
+    }
+    if (!activeId || !pages.includes(activeId)) {
+      selectTab(recent.current.find((id) => pages.includes(id)) ?? pages.at(-1)!);
       return;
     }
     const shown = homeShown ? HOME : activeId;
@@ -46,11 +49,11 @@ export function BrowserPanel({
       ...(shown ? [shown] : []),
       ...recent.current.filter((id) => id !== shown && open.includes(id)),
     ];
-  }, [visible, activeId, open, homeShown]);
+  }, [visible, activeId, open, homeShown, onClosePanel]);
 
   const { close } = useHandlers({
     close(id: string) {
-      if (visible) closePanelTab(id, chatId, recent.current, onClosePanel);
+      if (visible) closePanelTab(id, chatId, recent.current);
     },
   });
   useLayoutEffect(() => {
@@ -61,18 +64,20 @@ export function BrowserPanel({
 
   return (
     <div ref={panelRef} className="relative flex h-full min-w-0 flex-col">
-      <BrowserTabStrip
-        full={full}
-        onClose={close}
-        onFullView={onFullView}
-        controlSlot={controlSlot}
-        visible={visible}
-        agentChat={agentChat}
-        onOpenInBrowser={onOpenInBrowser}
-      />
+      {!full ? (
+        <BrowserTabStrip
+          full={null}
+          onClose={close}
+          onFullView={onFullView}
+          controlSlot={controlSlot}
+          visible={visible}
+          agentChat={agentChat}
+          onOpenInBrowser={onOpenInBrowser}
+        />
+      ) : null}
       {switching ? <TabSwitcher switching={switching} onPick={pick} home={full?.home} /> : null}
       {activeId ? (
-        <PageSlot tabId={activeId} className="rounded-xl" />
+        <PageSlot tabId={activeId} className={full ? "rounded-xl" : "rounded-r-xl"} />
       ) : (
         <div className="min-h-0 flex-1" />
       )}

@@ -6855,26 +6855,16 @@
                   "id": "ZAh9L",
                   "name": "Panel Header",
                   "reusable": true,
-                  "width": 252,
-                  "gap": "$space-3.5",
+                  "width": 260,
+                  "gap": 4,
                   "padding": [
                     0,
-                    22,
+                    12,
                     0,
-                    "$space-3.5"
+                    0
                   ],
                   "alignItems": "center",
                   "children": [
-                    {
-                      "type": "text",
-                      "id": "mhwzg",
-                      "name": "Title",
-                      "fill": "$foreground",
-                      "content": "Upcoming",
-                      "fontFamily": "$font-reading",
-                      "fontSize": "$text-sm",
-                      "fontWeight": "500"
-                    },
                     {
                       "type": "frame",
                       "id": "P88Mp",
@@ -6883,24 +6873,36 @@
                       "height": 1
                     },
                     {
-                      "type": "icon",
-                      "id": "Mat77",
-                      "name": "Action 1",
-                      "width": 15,
-                      "height": 15,
-                      "icon": "globe",
-                      "library": "lucide",
-                      "fill": "$muted-foreground"
+                      "type": "frame",
+                      "id": "calBtn",
+                      "name": "Calendar",
+                      "height": 28,
+                      "fill": "$sidebar-row-hover",
+                      "cornerRadius": "$radius-pill",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "alignItems": "center",
+                      "justifyContent": "center",
+                      "gap": 6,
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "IjoXI",
+                          "name": "Action 2",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "calendar",
+                          "library": "lucide",
+                          "fill": "$muted-foreground"
+                        }
+                      ],
+                      "width": 28
                     },
                     {
-                      "type": "icon",
-                      "id": "IjoXI",
-                      "name": "Action 2",
-                      "width": 15,
-                      "height": 15,
-                      "icon": "calendar",
-                      "library": "lucide",
-                      "fill": "$muted-foreground"
+                      "type": "ref",
+                      "id": "agBttn",
+                      "ref": "LD0Ah",
+                      "name": "Agent Button"
                     }
                   ]
                 }
@@ -6909,7 +6911,7 @@
             {
               "type": "frame",
               "id": "VAdzD",
-              "name": "Agents Tab",
+              "name": "Agent Button",
               "layout": "vertical",
               "gap": 12,
               "children": [
@@ -6918,7 +6920,7 @@
                   "id": "v5tTu",
                   "name": "Label",
                   "fill": "$faint-foreground",
-                  "content": "Agents Tab",
+                  "content": "Agent Button",
                   "fontFamily": "$font-sans",
                   "fontSize": 12,
                   "fontWeight": "500"
@@ -6933,148 +6935,43 @@
                   "layout": "none",
                   "children": [
                     {
-                      "type": "rectangle",
-                      "cornerRadius": 8,
-                      "id": "pln5L",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Panel",
-                      "fill": "$canvas",
-                      "width": 100,
-                      "height": 56,
-                      "stroke": "$border",
-                      "strokeWidth": 1,
-                      "strokeAlignment": "inner"
-                    },
-                    {
                       "type": "frame",
                       "id": "LD0Ah",
-                      "x": 56,
-                      "y": 20,
-                      "name": "Agents Tab",
-                      "reusable": true,
-                      "width": 44,
-                      "height": 36,
-                      "layout": "none",
+                      "name": "Agent Button",
+                      "height": 28,
+                      "fill": "$sidebar-row-hover",
+                      "cornerRadius": "$radius-pill",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "alignItems": "center",
+                      "justifyContent": "center",
+                      "gap": 6,
                       "children": [
                         {
-                          "type": "frame",
-                          "id": "hylcf",
-                          "x": 7,
-                          "y": 7,
-                          "name": "Tab",
-                          "fill": "$sidebar-surface",
-                          "cornerRadius": [
-                            8,
-                            0,
-                            0,
-                            0
-                          ],
-                          "stroke": "$border",
-                          "strokeWidth": {
-                            "top": 1,
-                            "left": 1
-                          },
-                          "strokeAlignment": "inner",
-                          "gap": "$space-1.5",
-                          "padding": [
-                            "$space-2",
-                            "$space-3"
-                          ],
-                          "alignItems": "center",
-                          "children": [
-                            {
-                              "type": "frame",
-                              "id": "wALSI",
-                              "name": "Icon wrap",
-                              "gap": "$space-1.5",
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "icon",
-                                  "id": "diNgf",
-                                  "name": "send",
-                                  "width": 13,
-                                  "height": 13,
-                                  "icon": "send",
-                                  "library": "lucide",
-                                  "fill": "$muted-foreground"
-                                }
-                              ]
-                            }
-                          ]
+                          "type": "icon",
+                          "id": "diNgf",
+                          "name": "send",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "send",
+                          "library": "lucide",
+                          "fill": "$muted-foreground"
                         },
                         {
-                          "type": "frame",
-                          "id": "qWU45",
-                          "x": 36,
-                          "y": 0,
-                          "name": "Corner top",
-                          "width": 8,
-                          "height": 8,
-                          "fill": "$sidebar-surface",
-                          "layout": "none",
-                          "children": [
-                            {
-                              "type": "frame",
-                              "id": "hA5CL",
-                              "x": 0,
-                              "y": 0,
-                              "name": "Corner",
-                              "width": 8,
-                              "height": 8,
-                              "fill": "$canvas",
-                              "cornerRadius": [
-                                0,
-                                0,
-                                8,
-                                0
-                              ],
-                              "stroke": "$border",
-                              "strokeWidth": {
-                                "right": 1,
-                                "bottom": 1
-                              },
-                              "strokeAlignment": "inner"
-                            }
-                          ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "c4gTmC",
-                          "x": 0,
-                          "y": 28,
-                          "name": "Corner left",
-                          "width": 8,
-                          "height": 8,
-                          "fill": "$sidebar-surface",
-                          "layout": "none",
-                          "children": [
-                            {
-                              "type": "frame",
-                              "id": "m2yDta",
-                              "x": 0,
-                              "y": 0,
-                              "name": "Corner",
-                              "width": 8,
-                              "height": 8,
-                              "fill": "$canvas",
-                              "cornerRadius": [
-                                0,
-                                0,
-                                8,
-                                0
-                              ],
-                              "stroke": "$border",
-                              "strokeWidth": {
-                                "right": 1,
-                                "bottom": 1
-                              },
-                              "strokeAlignment": "inner"
-                            }
-                          ]
+                          "type": "text",
+                          "id": "agText",
+                          "name": "Label",
+                          "fill": "$muted-foreground",
+                          "content": "Agent",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "500"
                         }
-                      ]
+                      ],
+                      "width": 80,
+                      "x": 14,
+                      "y": 18,
+                      "reusable": true
                     }
                   ]
                 }
@@ -10075,52 +9972,24 @@
                           }
                         },
                         {
-                          "id": "iKT1K",
-                          "type": "ref",
-                          "ref": "uiNKH",
-                          "name": "Minimize",
-                          "cornerRadius": "$radius-lg",
-                          "descendants": {
-                            "Evauh": {
-                              "icon": "minus"
-                            }
-                          }
+                          "type": "text",
+                          "id": "agOpen",
+                          "name": "Open in Agents",
+                          "fill": "$muted-foreground",
+                          "content": "Open in Agents",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-xs",
+                          "fontWeight": "normal"
                         },
                         {
-                          "id": "K4YrJP",
-                          "type": "ref",
-                          "ref": "uiNKH",
-                          "name": "Expand",
-                          "cornerRadius": "$radius-lg",
-                          "descendants": {
-                            "Evauh": {
-                              "icon": "maximize-2"
-                            }
-                          }
-                        },
-                        {
-                          "id": "EVpEA",
-                          "type": "ref",
-                          "ref": "uiNKH",
-                          "name": "Schedule",
-                          "cornerRadius": "$radius-lg",
-                          "descendants": {
-                            "Evauh": {
-                              "icon": "alarm-clock"
-                            }
-                          }
-                        },
-                        {
-                          "id": "S1raqh",
-                          "type": "ref",
-                          "ref": "uiNKH",
-                          "name": "Done",
-                          "cornerRadius": "$radius-lg",
-                          "descendants": {
-                            "Evauh": {
-                              "icon": "check"
-                            }
-                          }
+                          "type": "icon",
+                          "id": "agArr",
+                          "name": "Arrow",
+                          "width": 15,
+                          "height": 15,
+                          "icon": "arrow-right",
+                          "library": "lucide",
+                          "fill": "$muted-foreground"
                         }
                       ]
                     }
@@ -10131,7 +10000,7 @@
             {
               "type": "frame",
               "id": "xPly2",
-              "name": "Chat Composer",
+              "name": "Chat Composer · Panel Composer",
               "layout": "vertical",
               "gap": 12,
               "children": [
@@ -10140,7 +10009,7 @@
                   "id": "v4taNY",
                   "name": "Label",
                   "fill": "$faint-foreground",
-                  "content": "Chat Composer",
+                  "content": "Chat Composer · Panel Composer",
                   "fontFamily": "$font-sans",
                   "fontSize": 12,
                   "fontWeight": "500"
@@ -10282,6 +10151,132 @@
                       ]
                     }
                   ]
+                },
+                {
+                  "type": "frame",
+                  "id": "agCo0",
+                  "name": "Panel Composer",
+                  "reusable": true,
+                  "width": 440,
+                  "layout": "vertical",
+                  "padding": 12,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "agCo1",
+                      "name": "Footer",
+                      "width": "fill_container",
+                      "gap": "$space-1",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "agCo2",
+                          "name": "Agent picker",
+                          "height": 28,
+                          "cornerRadius": "$radius-md",
+                          "gap": 7,
+                          "padding": [
+                            0,
+                            "$space-1.5"
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "id": "agCo3",
+                              "type": "ref",
+                              "ref": "xov7K",
+                              "name": "Agent Avatar"
+                            },
+                            {
+                              "type": "text",
+                              "id": "agCo4",
+                              "name": "Agent name",
+                              "fill": "$muted-foreground",
+                              "content": "Scout",
+                              "fontFamily": "$font-sans",
+                              "fontSize": "$text-body",
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "agCo5",
+                          "name": "Approvals",
+                          "fill": "$muted-foreground",
+                          "content": "Supervised",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "agCo6",
+                      "name": "Card",
+                      "width": "fill_container",
+                      "fill": "$chat-composer-surface",
+                      "cornerRadius": "$radius-pill",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "layout": "horizontal",
+                      "gap": 4,
+                      "padding": [
+                        6,
+                        6,
+                        6,
+                        14
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "agCo7",
+                          "name": "Placeholder",
+                          "fill": "$faint-foreground",
+                          "content": "Ask anything",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-body",
+                          "fontWeight": "normal",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container"
+                        },
+                        {
+                          "id": "agCo8",
+                          "type": "ref",
+                          "ref": "uiNKH",
+                          "name": "Add",
+                          "cornerRadius": "$radius-lg",
+                          "descendants": {
+                            "Evauh": {
+                              "icon": "plus"
+                            }
+                          }
+                        },
+                        {
+                          "id": "agCo9",
+                          "type": "ref",
+                          "ref": "uiNKH",
+                          "name": "Voice",
+                          "cornerRadius": "$radius-lg",
+                          "descendants": {
+                            "Evauh": {
+                              "icon": "audio-lines"
+                            }
+                          }
+                        },
+                        {
+                          "id": "agCo10",
+                          "type": "ref",
+                          "ref": "ijnIT",
+                          "name": "Send"
+                        }
+                      ],
+                      "alignItems": "center"
+                    }
+                  ],
+                  "gap": 4
                 }
               ]
             }
@@ -10339,19 +10334,11 @@
                       },
                       "clip": true,
                       "width": 440,
-                      "height": 640,
-                      "fill": "$sidebar-surface",
-                      "cornerRadius": [
-                        8,
-                        0,
-                        0,
-                        0
-                      ],
+                      "height": 780,
+                      "fill": "$card",
+                      "cornerRadius": "$radius-xl",
                       "stroke": "$border",
-                      "strokeWidth": {
-                        "top": 1,
-                        "left": 1
-                      },
+                      "strokeWidth": 1,
                       "layout": "vertical",
                       "children": [
                         {
@@ -10363,12 +10350,6 @@
                           "descendants": {
                             "r1vBEd": {
                               "enabled": false
-                            },
-                            "EVpEA": {
-                              "enabled": false
-                            },
-                            "S1raqh": {
-                              "enabled": false
                             }
                           }
                         },
@@ -10379,27 +10360,14 @@
                           "width": "fill_container",
                           "height": "fill_container",
                           "justifyContent": "center",
-                          "alignItems": "center",
-                          "children": [
-                            {
-                              "id": "y9jws",
-                              "type": "ref",
-                              "ref": "m8lpyZ",
-                              "name": "Empty State"
-                            }
-                          ]
+                          "alignItems": "center"
                         },
                         {
                           "id": "VBN3p",
                           "type": "ref",
-                          "ref": "R7BRk",
+                          "ref": "agCo0",
                           "name": "Composer",
-                          "width": "fill_container",
-                          "descendants": {
-                            "v7u29": {
-                              "enabled": false
-                            }
-                          }
+                          "width": "fill_container"
                         }
                       ]
                     },
@@ -10412,19 +10380,11 @@
                       },
                       "clip": true,
                       "width": 440,
-                      "height": 640,
-                      "fill": "$sidebar-surface",
-                      "cornerRadius": [
-                        8,
-                        0,
-                        0,
-                        0
-                      ],
+                      "height": 780,
+                      "fill": "$card",
+                      "cornerRadius": "$radius-xl",
                       "stroke": "$border",
-                      "strokeWidth": {
-                        "top": 1,
-                        "left": 1
-                      },
+                      "strokeWidth": 1,
                       "layout": "vertical",
                       "children": [
                         {
@@ -10435,10 +10395,7 @@
                           "width": "fill_container",
                           "descendants": {
                             "fdoJM": {
-                              "content": "Stop Sentry error emails"
-                            },
-                            "Segl0": {
-                              "enabled": false
+                              "content": "Sentry alerts"
                             }
                           }
                         },
@@ -10528,7 +10485,7 @@
                         {
                           "id": "che03",
                           "type": "ref",
-                          "ref": "R7BRk",
+                          "ref": "agCo0",
                           "name": "Composer",
                           "width": "fill_container"
                         }
@@ -12093,10 +12050,10 @@
                   "name": "Upcoming Panel",
                   "reusable": true,
                   "clip": true,
-                  "width": 244,
+                  "width": 256,
                   "height": 1028,
                   "fill": "$canvas",
-                  "cornerRadius": "$radius-lg",
+                  "cornerRadius": "$radius-xl",
                   "stroke": "$border",
                   "strokeWidth": 1,
                   "strokeAlignment": "inner",
@@ -12104,6 +12061,16 @@
                   "gap": "$space-4",
                   "padding": "$space-3.5",
                   "children": [
+                    {
+                      "type": "text",
+                      "id": "mhwzg",
+                      "name": "Title",
+                      "fill": "$foreground",
+                      "content": "Upcoming",
+                      "fontFamily": "$font-reading",
+                      "fontSize": "$text-sm",
+                      "fontWeight": "500"
+                    },
                     {
                       "id": "lk6of",
                       "type": "ref",
@@ -19596,7 +19563,7 @@
                   "id": "MT5zq",
                   "name": "Label",
                   "fill": "$faint-foreground",
-                  "content": "App Shell · mail — slots: Toolbar, Reading pane · toggles: Agents Tab, Chat dock",
+                  "content": "App Shell · mail — slots: Toolbar, Reading pane · toggles: Agent Button, Chat dock",
                   "fontFamily": "$font-sans",
                   "fontSize": "$text-sm",
                   "fontWeight": "500"
@@ -19762,105 +19729,22 @@
                           "name": "Upcoming",
                           "height": "fill_container",
                           "cornerRadius": "$radius-xl"
-                        }
-                      ]
-                    },
-                    {
-                      "id": "v0S7hk",
-                      "type": "ref",
-                      "ref": "LD0Ah",
-                      "name": "Agents Tab",
-                      "layoutPosition": "absolute",
-                      "x": 1868,
-                      "y": 1036
-                    },
-                    {
-                      "type": "frame",
-                      "id": "IdPRw",
-                      "layoutPosition": "absolute",
-                      "x": 1465,
-                      "y": 425,
-                      "name": "Chat dock",
-                      "enabled": false,
-                      "width": 447,
-                      "height": 647,
-                      "layout": "none",
-                      "children": [
-                        {
-                          "id": "eJ27l",
-                          "type": "ref",
-                          "ref": "QqsSI",
-                          "name": "Chat Panel",
-                          "x": 7,
-                          "y": 7
                         },
                         {
                           "type": "frame",
-                          "id": "g3Wl3",
-                          "x": 439,
-                          "y": 0,
-                          "name": "Corner top",
-                          "width": 8,
-                          "height": 8,
-                          "fill": "$sidebar-surface",
-                          "layout": "none",
+                          "id": "IdPRw",
+                          "name": "Agent panel",
+                          "enabled": false,
+                          "width": 356,
+                          "height": "fill_container",
                           "children": [
                             {
-                              "type": "frame",
-                              "id": "S20QBl",
-                              "x": 0,
-                              "y": 0,
-                              "name": "Corner",
-                              "width": 8,
-                              "height": 8,
-                              "fill": "$canvas",
-                              "cornerRadius": [
-                                0,
-                                0,
-                                8,
-                                0
-                              ],
-                              "stroke": "$border",
-                              "strokeWidth": {
-                                "right": 1,
-                                "bottom": 1
-                              },
-                              "strokeAlignment": "inner"
-                            }
-                          ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "wC64r",
-                          "x": 0,
-                          "y": 639,
-                          "name": "Corner left",
-                          "width": 8,
-                          "height": 8,
-                          "fill": "$sidebar-surface",
-                          "layout": "none",
-                          "children": [
-                            {
-                              "type": "frame",
-                              "id": "NLTC8",
-                              "x": 0,
-                              "y": 0,
-                              "name": "Corner",
-                              "width": 8,
-                              "height": 8,
-                              "fill": "$canvas",
-                              "cornerRadius": [
-                                0,
-                                0,
-                                8,
-                                0
-                              ],
-                              "stroke": "$border",
-                              "strokeWidth": {
-                                "right": 1,
-                                "bottom": 1
-                              },
-                              "strokeAlignment": "inner"
+                              "id": "eJ27l",
+                              "type": "ref",
+                              "ref": "QqsSI",
+                              "name": "Chat Panel",
+                              "width": "fill_container",
+                              "height": "fill_container"
                             }
                           ]
                         }
@@ -19882,7 +19766,7 @@
                   "id": "yz8YW",
                   "name": "Label",
                   "fill": "$faint-foreground",
-                  "content": "Calendar Shell — slots: Week Grid day columns, Overlay · toggles: Agents Tab, Chat dock",
+                  "content": "Calendar Shell — slots: Week Grid day columns, Overlay · toggles: Agent Button, Chat dock",
                   "fontFamily": "$font-sans",
                   "fontSize": "$text-sm",
                   "fontWeight": "500"
@@ -19923,8 +19807,7 @@
                           "id": "Dt3Y2",
                           "type": "ref",
                           "ref": "ZAh9L",
-                          "name": "Panel Header",
-                          "width": 252
+                          "name": "Panel Header"
                         }
                       ]
                     },
@@ -19975,105 +19858,22 @@
                           "name": "Upcoming",
                           "height": "fill_container",
                           "cornerRadius": "$radius-xl"
-                        }
-                      ]
-                    },
-                    {
-                      "id": "P2EFZ",
-                      "type": "ref",
-                      "ref": "LD0Ah",
-                      "name": "Agents Tab",
-                      "layoutPosition": "absolute",
-                      "x": 1868,
-                      "y": 1036
-                    },
-                    {
-                      "type": "frame",
-                      "id": "uBrhw",
-                      "layoutPosition": "absolute",
-                      "x": 1465,
-                      "y": 425,
-                      "name": "Chat dock",
-                      "enabled": false,
-                      "width": 447,
-                      "height": 647,
-                      "layout": "none",
-                      "children": [
-                        {
-                          "id": "VZRJa",
-                          "type": "ref",
-                          "ref": "QqsSI",
-                          "name": "Chat Panel",
-                          "x": 7,
-                          "y": 7
                         },
                         {
                           "type": "frame",
-                          "id": "D3EZD",
-                          "x": 439,
-                          "y": 0,
-                          "name": "Corner top",
-                          "width": 8,
-                          "height": 8,
-                          "fill": "$sidebar-surface",
-                          "layout": "none",
+                          "id": "uBrhw",
+                          "name": "Agent panel",
+                          "enabled": false,
+                          "width": 356,
+                          "height": "fill_container",
                           "children": [
                             {
-                              "type": "frame",
-                              "id": "wKH4Z",
-                              "x": 0,
-                              "y": 0,
-                              "name": "Corner",
-                              "width": 8,
-                              "height": 8,
-                              "fill": "$canvas",
-                              "cornerRadius": [
-                                0,
-                                0,
-                                8,
-                                0
-                              ],
-                              "stroke": "$border",
-                              "strokeWidth": {
-                                "right": 1,
-                                "bottom": 1
-                              },
-                              "strokeAlignment": "inner"
-                            }
-                          ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "HMigQ",
-                          "x": 0,
-                          "y": 639,
-                          "name": "Corner left",
-                          "width": 8,
-                          "height": 8,
-                          "fill": "$sidebar-surface",
-                          "layout": "none",
-                          "children": [
-                            {
-                              "type": "frame",
-                              "id": "Mjc0v",
-                              "x": 0,
-                              "y": 0,
-                              "name": "Corner",
-                              "width": 8,
-                              "height": 8,
-                              "fill": "$canvas",
-                              "cornerRadius": [
-                                0,
-                                0,
-                                8,
-                                0
-                              ],
-                              "stroke": "$border",
-                              "strokeWidth": {
-                                "right": 1,
-                                "bottom": 1
-                              },
-                              "strokeAlignment": "inner"
+                              "id": "VZRJa",
+                              "type": "ref",
+                              "ref": "QqsSI",
+                              "name": "Chat Panel",
+                              "width": "fill_container",
+                              "height": "fill_container"
                             }
                           ]
                         }
@@ -21307,9 +21107,9 @@
                       },
                       "clip": true,
                       "width": 150,
-                      "height": 30,
-                      "fill": "$accent-surface",
-                      "cornerRadius": "$radius-md",
+                      "height": 28,
+                      "fill": "$sidebar-row-active",
+                      "cornerRadius": "$radius-lg",
                       "gap": "$space-1.5",
                       "padding": [
                         0,
@@ -21321,11 +21121,11 @@
                           "type": "icon",
                           "id": "e3xEzd",
                           "name": "Icon",
-                          "width": 13,
-                          "height": 13,
+                          "width": 14,
+                          "height": 14,
                           "icon": "file",
                           "library": "lucide",
-                          "fill": "$faint-foreground"
+                          "fill": "$foreground"
                         },
                         {
                           "type": "text",
@@ -21337,18 +21137,18 @@
                           "height": 16,
                           "content": "offsite-pla…",
                           "fontFamily": "$font-sans",
-                          "fontSize": "$text-xs",
+                          "fontSize": "$text-body",
                           "fontWeight": "normal"
                         },
                         {
                           "type": "icon",
                           "id": "QuDHi",
                           "name": "Close",
-                          "width": 12,
-                          "height": 12,
+                          "width": 14,
+                          "height": 14,
                           "icon": "x",
                           "library": "lucide",
-                          "fill": "$faint-foreground"
+                          "fill": "$muted-foreground"
                         }
                       ]
                     },
@@ -21361,8 +21161,8 @@
                       },
                       "clip": true,
                       "width": 150,
-                      "height": 30,
-                      "cornerRadius": "$radius-md",
+                      "height": 28,
+                      "cornerRadius": "$radius-lg",
                       "gap": "$space-1.5",
                       "padding": [
                         0,
@@ -21374,11 +21174,11 @@
                           "type": "icon",
                           "id": "O7GQDu",
                           "name": "Icon",
-                          "width": 13,
-                          "height": 13,
+                          "width": 14,
+                          "height": 14,
                           "icon": "globe",
                           "library": "lucide",
-                          "fill": "$faint-foreground"
+                          "fill": "$muted-foreground"
                         },
                         {
                           "type": "text",
@@ -21390,7 +21190,7 @@
                           "height": 16,
                           "content": "Venue option…",
                           "fontFamily": "$font-sans",
-                          "fontSize": "$text-xs",
+                          "fontSize": "$text-body",
                           "fontWeight": "normal"
                         },
                         {
@@ -21400,11 +21200,11 @@
                           "y": 0,
                           "name": "Close",
                           "enabled": false,
-                          "width": 12,
-                          "height": 12,
+                          "width": 14,
+                          "height": 14,
                           "icon": "x",
                           "library": "lucide",
-                          "fill": "$faint-foreground"
+                          "fill": "$muted-foreground"
                         }
                       ]
                     }
@@ -23358,9 +23158,6 @@
                   "width": "fill_container",
                   "height": 32
                 },
-                "v0S7hk": {
-                  "enabled": false
-                },
                 "IdPRw": {
                   "enabled": true
                 },
@@ -23368,6 +23165,15 @@
                   "variant": {
                     "state": "conversation"
                   }
+                },
+                "a3q3O": {
+                  "enabled": false
+                },
+                "wG1RO/agBttn": {
+                  "fill": "$accent-surface"
+                },
+                "wG1RO": {
+                  "width": 360
                 }
               }
             },
@@ -23389,11 +23195,17 @@
                   "width": "fill_container",
                   "height": 32
                 },
-                "v0S7hk": {
-                  "enabled": false
-                },
                 "IdPRw": {
                   "enabled": true
+                },
+                "a3q3O": {
+                  "enabled": false
+                },
+                "wG1RO/agBttn": {
+                  "fill": "$accent-surface"
+                },
+                "wG1RO": {
+                  "width": 360
                 }
               }
             }
@@ -28688,9 +28500,6 @@
                       "width": "fill_container",
                       "height": 32
                     },
-                    "v0S7hk": {
-                      "enabled": false
-                    },
                     "IdPRw": {
                       "enabled": true
                     },
@@ -28698,6 +28507,15 @@
                       "variant": {
                         "state": "conversation"
                       }
+                    },
+                    "a3q3O": {
+                      "enabled": false
+                    },
+                    "wG1RO/agBttn": {
+                      "fill": "$accent-surface"
+                    },
+                    "wG1RO": {
+                      "width": 360
                     }
                   }
                 },
@@ -28720,11 +28538,17 @@
                       "width": "fill_container",
                       "height": 32
                     },
-                    "v0S7hk": {
-                      "enabled": false
-                    },
                     "IdPRw": {
                       "enabled": true
+                    },
+                    "a3q3O": {
+                      "enabled": false
+                    },
+                    "wG1RO/agBttn": {
+                      "fill": "$accent-surface"
+                    },
+                    "wG1RO": {
+                      "width": 360
                     }
                   }
                 }

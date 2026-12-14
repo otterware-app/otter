@@ -15,46 +15,82 @@ import { useShallow } from "zustand/react/shallow";
 import type { HomeRoutes } from "./use-routes";
 import type { HomeModules } from "./use-modules";
 
-export function useHomeBrowser(
-  { settings: { settingsRoute, dismissSettings } }: HomeRoutes,
-  { isChats, isBrowserModule, openBrowserModule, goInWorkspace }: HomeModules,
-  agentChat: { chatId: string } | null,
+export function useBrowserDisplay(
+  { settings: { settingsRoute } }: HomeRoutes,
+  { isChats, isBrowserModule }: HomeModules,
 ) {
-  useBrowserEvents();
-  const chatPanelRef = useRef<ChatPanelControl | null>(null);
-  const [chatPanelOpen, setChatPanelOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(
     () => features.browser && localStorage.getItem("gmail:browser-open") === "1",
   );
   const [browserFull, setBrowserFull] = useState(
     () => localStorage.getItem("gmail:browser-full") === "1",
   );
-  // The Browser module shows the pages itself: the panel beside steps aside, its tabs kept.
   const browserVisible = browserOpen && !settingsRoute && !isChats && !isBrowserModule;
+  return { browserVisible, browserFull, setBrowserOpen, setBrowserFull };
+}
+
+function useSplitActivity(split: boolean, showHome: () => void, showPage: () => void) {
+  // When the split folds into tabs, keep the last side used.
+  useEffect(() => {
+    if (!split) return;
+    const remember = (event: Event) => {
+      const target = event.target === window ? document.activeElement : event.target;
+      if (!(target instanceof Element) || target.closest('[role="separator"]')) return;
+      if (target.closest("[data-browser-page], [data-page-clip]")) showPage();
+      else if (target.closest("[data-mail-workspace]")) showHome();
+    };
+    const controller = new AbortController();
+    const options = { capture: true, passive: true, signal: controller.signal };
+    document.addEventListener("pointerdown", remember, options);
+    document.addEventListener("focusin", remember, options);
+    document.addEventListener("wheel", remember, options);
+    // Clicks inside a message iframe or an Electron guest don't bubble out.
+    window.addEventListener("blur", remember, { signal: controller.signal });
+    return () => controller.abort();
+  }, [split, showHome, showPage]);
+}
+
+export function useHomeBrowser(
+  { settings: { dismissSettings } }: HomeRoutes,
+  { isChats, isBrowserModule, openBrowserModule, goInWorkspace }: HomeModules,
+  agentChat: { chatId: string } | null,
+  display: ReturnType<typeof useBrowserDisplay>,
+  canSplit: boolean,
+) {
+  useBrowserEvents();
+  const chatPanelRef = useRef<ChatPanelControl | null>(null);
+  const [chatPanelOpen, setChatPanelOpen] = useState(false);
+  const { browserVisible, browserFull, setBrowserOpen, setBrowserFull } = display;
   useEffect(() => {
     if (!browserVisible) return;
     track("browser_opened");
     countSpace("browser", true);
   }, [browserVisible]);
-  const fullView = browserFull && browserVisible;
-  // In full view the mode (Mail…) is a tab beside the pages: shown alone, as they are.
-  // Shown until a page is revealed (a link opened): as of which reveal, then.
+  const fullView = browserVisible && (browserFull || !canSplit);
   const revealed = useBrowser((s) => s.revealed);
-  const [homeAt, setHomeAt] = useState<number | null>(null);
+  const [homeAt, setHomeAt] = useState<number | null>(canSplit && !browserFull ? revealed : null);
   const homeShown = fullView && homeAt === revealed;
+  const { showHome, showPage } = useHandlers({
+    showHome: () => setHomeAt(revealed),
+    showPage: () => setHomeAt(null),
+  });
+  useSplitActivity(browserVisible && !fullView, showHome, showPage);
   const openBrowser = () => {
     localStorage.setItem("gmail:browser-open", "1");
     setBrowserOpen(true);
+    if (!canSplit || browserFull) showPage();
+    else if (!browserVisible || homeAt !== null) showHome();
   };
   const setFullView = (full: boolean) => {
     localStorage.setItem("gmail:browser-full", full ? "1" : "0");
     setBrowserFull(full);
-    setHomeAt(null);
+    if (full) showPage();
   };
   const closeBrowser = () => {
     localStorage.setItem("gmail:browser-open", "0");
     setBrowserOpen(false);
     setFullView(false);
+    showPage();
   };
   const toggleBrowser = () => {
     if (!features.browser || isBrowserModule) return false;
@@ -77,7 +113,7 @@ export function useHomeBrowser(
     }
     openBrowser();
   };
-  // Entering the Browser module leaves the panel's full view: the module is the full view.
+  // Browser already has its own full view.
   const { leaveFullView, reveal } = useHandlers({
     leaveFullView: () => setFullView(false),
     reveal: openBrowser,
@@ -86,7 +122,7 @@ export function useHomeBrowser(
   useEffect(() => {
     if (browserModuleOverFull) leaveFullView();
   }, [browserModuleOverFull, leaveFullView]);
-  // The panel's pages move to the module, open on the tab shown.
+  // Keep the selected page when moving the split into Browser.
   const openInBrowserModule = () => {
     closeBrowser();
     openBrowserModule();
@@ -96,7 +132,7 @@ export function useHomeBrowser(
     dismissSettings();
     reveal();
   }, [revealed, dismissSettings, reveal]);
-  // A page its agent opens while you're in the mail: the browser opens on it, as ChatGPT's does.
+  // Reveal new pages from the active chat.
   const agentPages = useBrowser(
     useShallow((s) =>
       agentChat
@@ -104,20 +140,22 @@ export function useHomeBrowser(
         : [],
     ),
   );
-  const seenAgentPages = useRef<string[]>([]);
+  const chatId = agentChat?.chatId;
+  const seen = useRef({ chatId, agentPages });
   useEffect(() => {
-    const fresh = agentPages.filter((id) => !seenAgentPages.current.includes(id));
-    seenAgentPages.current = agentPages;
-    const page = fresh.at(-1);
+    const previous = seen.current;
+    seen.current = { chatId, agentPages };
+    if (previous.chatId !== chatId) return;
+    const page = agentPages.findLast((id) => !previous.agentPages.includes(id));
     if (!page) return;
     reveal();
     selectTab(page);
-  }, [agentPages, reveal]);
+  }, [agentPages, chatId, reveal]);
 
   useCommandHandlers({
     "browser.toggle": () => toggleBrowser(),
     "browser.fullView": () => {
-      if (!features.browser || isChats || isBrowserModule) return false;
+      if (!features.browser || isChats || isBrowserModule || !canSplit) return false;
       if (!browserVisible) toggleBrowser();
       setFullView(!fullView);
     },
@@ -135,16 +173,14 @@ export function useHomeBrowser(
       newTab();
     },
   });
-  const showHome = () => setHomeAt(revealed);
-  const showPage = () => setHomeAt(null);
   return {
     browserVisible,
-    browserFull,
+    canSplit,
     fullView,
     homeShown,
+    showHome,
+    showPage,
     ...useHandlers({
-      showHome,
-      showPage,
       setFullView,
       toggleBrowser,
       closeBrowser,

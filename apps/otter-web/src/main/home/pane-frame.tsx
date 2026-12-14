@@ -10,10 +10,8 @@ const CARD = `${PANE} relative pr-1 before:pointer-events-none before:absolute b
 const PANE_SIDEBAR = `${PANE} relative text-sidebar-foreground`;
 const PANE_CARD = `${CARD} before:bg-canvas`;
 const PANE_FRAME =
-  "flex min-h-0 shrink-0 overflow-hidden [[data-panel-animations=true]_&]:transition-[width] [[data-panel-animations=true]_&]:[transition-duration:var(--panel-animation-duration)] [[data-panel-animations=true]_&]:ease-out";
+  "flex min-h-0 shrink-0 overflow-hidden [[data-panel-animations=true]_&]:transition-[width] [[data-window-resizing]_&]:transition-none! [[data-panel-animations=true]_&]:[transition-duration:var(--panel-animation-duration)] [[data-panel-animations=true]_&]:ease-out";
 
-// The list and the reader side by side are one panel (Linear's): the list's edge is the
-// line between them. The browser stays a card of its own.
 const JOINED_LIST = "pr-0 before:right-0 after:right-0 before:rounded-r-none after:rounded-r-none";
 const JOINED_MAIN =
   "before:rounded-l-none after:rounded-l-none after:border-l-0 dark:after:border-l-0";
@@ -28,7 +26,7 @@ export function PaneFrame({
   hidden = false,
   children,
 }: {
-  kind: "sidebar" | "browser" | "calendar";
+  kind: "sidebar" | "browser" | "panel";
   pane: Pane;
   visible: boolean;
   full?: boolean;
@@ -46,8 +44,7 @@ export function PaneFrame({
       className={cn(
         PANE_FRAME,
         sidebar && "-mb-(--workspace-frame-inset)",
-        // Slide from the edge so the calendar title never passes under the toggles.
-        kind === "calendar" && "justify-end",
+        kind === "panel" && "justify-end",
         full && "min-w-0 flex-1",
         hidden && "hidden",
         visible && "[[data-panel-animations=true]_&]:starting:w-0!",
@@ -60,9 +57,17 @@ export function PaneFrame({
         data-app-sidebar={sidebar ? "" : undefined}
         className={cn(
           sidebar ? `${PANE_SIDEBAR} drag-region flex flex-col` : PANE_CARD,
+          kind === "browser" && (full ? "before:top-0 after:top-0" : JOINED_MAIN),
+          kind === "panel" && "pt-(--workspace-card-top) before:bg-card",
           "shrink-0",
         )}
       >
+        {kind === "panel" ? (
+          <div
+            aria-hidden
+            className="drag-region absolute inset-x-0 top-0 h-(--workspace-card-top)"
+          />
+        ) : null}
         {children}
       </div>
     </div>
@@ -77,7 +82,7 @@ export function CompanionPane({
   full,
   children,
 }: {
-  kind: "browser" | "calendar";
+  kind: "browser" | "panel";
   visible: boolean;
   pane: HomePanels["panes"]["browser"];
   animation: HomePanels["animation"];
@@ -88,7 +93,9 @@ export function CompanionPane({
   if (!present) return null;
   return (
     <>
-      {visible && !full ? <PaneResizer onPointerDown={pane.start} /> : null}
+      {visible && !full ? (
+        <PaneResizer key={pane.name} pane={pane} joined={kind === "browser"} />
+      ) : null}
       <PaneFrame kind={kind} pane={pane} visible={visible} full={!!full} hidden={full?.homeShown}>
         {children}
       </PaneFrame>
@@ -100,16 +107,18 @@ export function MailFrame({
   pane,
   layout,
   fullInbox,
+  split = false,
   list,
   children,
 }: {
   pane: Pane;
   layout: HomePanels["content"];
   fullInbox: boolean;
+  split?: boolean;
   list: ReactNode;
   children: ReactNode;
 }) {
-  const { paneRef: listPaneRef, width: listWidth, start: listStart } = pane;
+  const { paneRef: listPaneRef, width: listWidth } = pane;
   const { listMounted, listVisible, joined, showMain } = layout;
   return (
     <div data-main-pane="" className="relative flex min-h-0 min-w-0 flex-1">
@@ -121,7 +130,7 @@ export function MailFrame({
             style={{ width: fullInbox ? undefined : listWidth }}
             className={cn(
               fullInbox ? `${PANE_CARD} min-w-0 flex-1` : `${PANE_CARD} shrink-0`,
-              joined && JOINED_LIST,
+              (joined || split) && JOINED_LIST,
               !listVisible && "invisible absolute inset-0",
             )}
             inert={!listVisible}
@@ -129,13 +138,14 @@ export function MailFrame({
           >
             {list}
           </div>
-          {joined ? <PaneResizer onPointerDown={listStart} joined /> : null}
+          {joined ? <PaneResizer pane={pane} joined /> : null}
         </>
       ) : null}
       <div
         className={cn(
           `${PANE_CARD} min-w-0 flex-1 flex-col`,
           joined && JOINED_MAIN,
+          split && JOINED_LIST,
           showMain ? "flex" : "hidden",
         )}
         inert={!showMain}

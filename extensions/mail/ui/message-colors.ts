@@ -1,8 +1,16 @@
+const responsiveTables = `
+@supports (width: min(100%, attr(width px))) {
+  :where(table[role="presentation"][width]:not([width*="%"])) {
+    width: min(100%, attr(width px));
+  }
+}`;
+
 // The frame is sized to its content, so a template's `html { height: 100% }` (sizing the content
 // to the frame) would keep the frame from ever shrinking.
 const messageBodyPrelude = (fontSize: number) => `<style>
 :root { color-scheme: light; }
 html:root { height: auto !important; }
+${responsiveTables}
 body {
   margin: 10px;
   background: #ffffff;
@@ -21,6 +29,7 @@ blockquote { border-left: 3px solid #d6d6d6; padding-left: 12px; margin: 4px 0; 
 const messageBodyPreludeDark = (fontSize: number) => `<style>
 :root { color-scheme: dark; }
 html:root { height: auto !important; }
+${responsiveTables}
 html, body { background: transparent; }
 body {
   margin: 0;

@@ -64,9 +64,7 @@ describe("browser close handlers", () => {
     expect(closeActiveBrowserTab()).toBe(true);
     expect(closeActiveBrowserTab()).toBe(false);
     expect(useBrowser.getState()).toMatchObject({ activeId: null, tabs: [{ id, pinned: true }] });
-    const close = vi.fn();
-    closePanelTab(id, undefined, [], close);
-    expect(close).toHaveBeenCalledOnce();
+    closePanelTab(id, undefined, []);
     expect(useBrowser.getState().tabs).toHaveLength(0);
   });
 
@@ -75,13 +73,11 @@ describe("browser close handlers", () => {
     newTab();
     const last = newTab();
     ensureChatPage("other", "x", "", "");
-    const close = vi.fn();
-    closePanelTab("other|x", "shown", [], close);
-    closePanelTab(last, "shown", ["other|x", one], close);
+    closePanelTab("other|x", "shown", []);
+    closePanelTab(last, "shown", ["other|x", one]);
     expect(useBrowser.getState().activeId).toBe(one);
     expect(useBrowser.getState().tabs.some((tab) => tab.id === "other|x")).toBe(true);
     expect(closeChatTab).not.toHaveBeenCalled();
-    expect(close).not.toHaveBeenCalled();
   });
 
   it("never selects a page removed by an onStop callback", () => {
@@ -89,7 +85,7 @@ describe("browser close handlers", () => {
     const two = newTab();
     const last = newTab();
     setTabWaiting(last, { text: "Working", onStop: () => closeTab(one) });
-    closePanelTab(last, undefined, [one], vi.fn());
+    closePanelTab(last, undefined, [one]);
     expect(useBrowser.getState().activeId).toBe(two);
   });
 
@@ -97,7 +93,7 @@ describe("browser close handlers", () => {
     const one = newTab();
     const last = newTab();
     setTabWaiting(last, { text: "Working", onStop: () => newTab() });
-    closePanelTab(last, undefined, [one], vi.fn());
+    closePanelTab(last, undefined, [one]);
     expect(useBrowser.getState().activeId).toBe(useBrowser.getState().tabs[1].id);
   });
 });

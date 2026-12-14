@@ -100,7 +100,7 @@ export function SidebarPane({
             {/* Electron doesn't clip drag regions to a scroller. A later region wins over scrolled rows. */}
             <div className="drag-region absolute inset-x-0 top-0 h-(--workspace-topbar-height)" />
           </PaneFrame>
-          {sidebarOpen ? <PaneResizer onPointerDown={pane.start} /> : null}
+          {sidebarOpen ? <PaneResizer pane={pane} /> : null}
         </>
       )}
     </>

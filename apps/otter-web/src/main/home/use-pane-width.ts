@@ -1,8 +1,8 @@
 import {
-  useCallback,
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useLatest } from "@otter/client/use-latest";
@@ -12,17 +12,19 @@ type DragPane = (pane: Pane, width: number | null) => void;
 
 type Drag = { handle: Element; cleanup: () => void; finish: () => void };
 
-export function useStoredWidth(name: Pane, onDrag: DragPane, room?: number) {
+export function useStoredWidth(name: Pane, onDrag: DragPane, room?: number, preferred?: number) {
   const { min, max, initial } = paneLimits[name];
   const key = `gmail:pane:${name}`;
-  const dir = name === "browser" || name === "calendar" ? -1 : 1;
+  const dir = name === "sidebar" || name === "list" ? 1 : -1;
   const cssVar = name === "sidebar" ? "--workspace-sidebar-width" : undefined;
   const cap = Math.max(min, Math.min(max, room ?? max));
   const [width, setWidth] = useState(() => {
     const saved = Number(localStorage.getItem(key));
-    return Number.isFinite(saved) && saved >= min && saved <= max ? saved : initial;
+    return Number.isFinite(saved) && saved >= min && saved <= max ? Math.round(saved) : null;
   });
-  const shown = Math.min(width, cap);
+  const widthFor = (limit: number, fallback: number) =>
+    Math.max(min, Math.min(max, limit, width ?? fallback));
+  const shown = widthFor(cap, preferred ?? initial);
   const widthRef = useLatest(shown);
   const paneRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -40,9 +42,22 @@ export function useStoredWidth(name: Pane, onDrag: DragPane, room?: number) {
   useLayoutEffect(() => {
     // Removing the handle can drop pointer capture without delivering lostpointercapture to it.
     const drag = dragRef.current;
-    if (drag && (!drag.handle.isConnected || drag.handle.closest("[inert]"))) drag.finish();
+    if (drag && !drag.handle.isConnected) drag.finish();
   });
 
+  const save = (next: number) => {
+    widthRef.current = next;
+    setWidth(next);
+    localStorage.setItem(key, String(next));
+  };
+  const resizeWithKeys = (event: KeyboardEvent) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const step = event.shiftKey ? 32 : 16;
+    const dx = event.key === "ArrowLeft" ? -step : step;
+    const next = Math.min(cap, Math.max(min, shown + dir * dx));
+    if (next !== shown) save(next);
+  };
   const start = (e: ReactPointerEvent) => {
     if (e.button !== 0) return;
     dragRef.current?.finish();
@@ -70,17 +85,18 @@ export function useStoredWidth(name: Pane, onDrag: DragPane, room?: number) {
     document.body.append(cover);
     const paint = () => {
       const width = `${latest}px`;
+      if (width === painted) return false;
       // React may already have collapsed the frame or expanded the pane to full width.
       if (pane?.style.width === painted) pane.style.width = width;
       if (frame?.style.width === painted) frame.style.width = width;
       if (cssVar) document.documentElement.style.setProperty(cssVar, width);
       painted = width;
+      return true;
     };
     const apply = () => {
       raf = 0;
       if (finished) return;
-      paint();
-      onDrag(name, latest);
+      if (paint()) onDrag(name, latest);
     };
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
@@ -88,7 +104,8 @@ export function useStoredWidth(name: Pane, onDrag: DragPane, room?: number) {
         finish();
         return;
       }
-      latest = Math.min(cap, Math.max(min, startW + dir * (ev.clientX - startX)));
+      // Fractional pointer positions can serialize differently in CSS and break the next paint.
+      latest = Math.min(cap, Math.max(min, Math.round(startW + dir * (ev.clientX - startX))));
       if (!raf) raf = requestAnimationFrame(apply);
     };
     const cleanup = () => {
@@ -109,10 +126,8 @@ export function useStoredWidth(name: Pane, onDrag: DragPane, room?: number) {
       if (finished) return;
       paint();
       cleanup();
-      widthRef.current = latest;
-      setWidth(latest);
       onDrag(name, null);
-      localStorage.setItem(key, String(latest));
+      if (latest !== startW) save(latest);
     };
     const up = (ev: PointerEvent) => {
       if (ev.pointerId === pointerId) finish();
@@ -125,10 +140,5 @@ export function useStoredWidth(name: Pane, onDrag: DragPane, room?: number) {
     handle.addEventListener("lostpointercapture", finish);
   };
 
-  const widen = useCallback(
-    (to: number) => setWidth((w) => Math.max(w, Math.min(max, Math.max(min, to)))),
-    [min, max],
-  );
-
-  return { width: shown, start, widen, paneRef, frameRef };
+  return { name, width: shown, widthFor, min, cap, start, resizeWithKeys, paneRef, frameRef };
 }

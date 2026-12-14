@@ -455,7 +455,7 @@ export function routeLinks(handler: ((url: string) => void) | null): void {
 }
 
 /**
- * A link from mail or chat: a tab in the browser panel (Mac), or in the AI
+ * A link from mail or chat: a tab beside the current view on desktop, or in the AI
  * workspace the chat's own, unless Settings › Browser says otherwise.
  * ⌘-click (`flip`) opens it the other way. Answers the panel's tab it opened
  * in, or null when it went elsewhere.

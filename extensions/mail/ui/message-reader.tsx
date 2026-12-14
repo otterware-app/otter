@@ -499,7 +499,7 @@ function ConversationReader({
           <ScrollArea
             ref={threadScrollRef}
             className="flex-1"
-            viewportClassName={cn("pb-agent-corner", summaryShown && "pr-[18rem]")}
+            viewportClassName={cn("pb-3", summaryShown && "pr-[18rem]")}
             onMouseUp={onParentMouseUp}
           >
             <div ref={threadContentRef} className="mx-auto w-full max-w-(--reading-width)">

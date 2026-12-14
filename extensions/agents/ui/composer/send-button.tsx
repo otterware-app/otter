@@ -8,6 +8,7 @@ import {
 } from "../../client/composer.ts";
 import { stopRun, useChats } from "../../client/chat-store.ts";
 import { modKeyName, shortcutText } from "@otter/otter-web/extension-kit/keybindings/keys";
+import { cn } from "@otter/ui/lib/utils";
 import { Button } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import type { FollowUpBehavior } from "../../client/chat-queue.ts";
@@ -86,7 +87,11 @@ export function SendButton({
         onClick={(e) => send(e.metaKey || e.ctrlKey)}
         disabled={!hasDraft}
         aria-label={submitLabel}
-        className="isolate overflow-hidden rounded-pill shadow-xs transition-transform duration-150 enabled:shadow-primary/24 enabled:inset-shadow-2xs enabled:inset-shadow-white/16 hover:scale-105 hover:bg-primary/90 active:shadow-none active:inset-shadow-black/8 disabled:opacity-30 disabled:shadow-none margin:inset-shadow-none margin:shadow-none"
+        className={cn(
+          "isolate overflow-hidden rounded-pill shadow-xs transition-transform duration-150 enabled:shadow-primary/24 enabled:inset-shadow-2xs enabled:inset-shadow-white/16 hover:scale-105 hover:bg-primary/90 active:shadow-none active:inset-shadow-black/8 disabled:opacity-30 disabled:shadow-none margin:inset-shadow-none margin:shadow-none",
+          compact &&
+            "disabled:bg-foreground/10 disabled:text-muted-foreground disabled:opacity-100 data-disabled:opacity-100",
+        )}
       >
         {editing ? (
           <CheckIcon className="size-4" aria-hidden />

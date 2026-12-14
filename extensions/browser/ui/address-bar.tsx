@@ -26,11 +26,13 @@ import { browserCall } from "./bridge";
 import { useSuggestions } from "./page-tools";
 
 export function AddressBar({
+  compact,
   url,
   focusRequest,
   onNavigate,
   onSiteDataCleared,
 }: {
+  compact: boolean;
   url: string;
   focusRequest: number;
   onNavigate: (url: string) => void;
@@ -55,7 +57,14 @@ export function AddressBar({
     inputRef.current?.blur();
   };
   return (
-    <div className="group/address relative mx-auto flex h-8 min-w-0 max-w-[56rem] flex-1 items-center rounded-pill bg-foreground/[0.06] focus-within:bg-foreground/[0.09] hover:bg-foreground/[0.09]">
+    <div
+      className={cn(
+        "group/address relative flex h-8 min-w-0 flex-1 items-center focus-within:bg-foreground/[0.09] hover:bg-foreground/[0.06]",
+        compact
+          ? "rounded-lg"
+          : "mx-auto max-w-[56rem] rounded-pill bg-foreground/[0.06] hover:bg-foreground/[0.09]",
+      )}
+    >
       <input
         ref={inputRef}
         aria-label="Address"
@@ -96,6 +105,9 @@ export function AddressBar({
         className={cn(
           "h-full min-w-0 flex-1 bg-transparent px-9 text-sm text-foreground outline-none placeholder:text-muted-foreground",
           editing ? "text-left" : "text-center",
+          compact && "truncate pr-2 text-left text-body",
+          compact && (editing || !url) && "px-2",
+          compact && !editing && "text-muted-foreground",
         )}
       />
       {suggestions.length > 0 ? (
@@ -132,16 +144,18 @@ export function AddressBar({
       ) : null}
       {origin && origin !== "null" && !editing ? (
         <>
-          <SiteInfo url={url} origin={origin} onCleared={onSiteDataCleared} />
-          <HintTooltip label="Open in default browser" side="bottom">
-            <IconButton
-              label="Open in default browser"
-              className="absolute right-0.5 rounded-pill opacity-0 group-hover/address:opacity-100 focus-visible:opacity-100"
-              onClick={() => void appApi.openExternal(url).catch(() => {})}
-            >
-              <ArrowUpRightIcon className="size-4" />
-            </IconButton>
-          </HintTooltip>
+          <SiteInfo compact={compact} url={url} origin={origin} onCleared={onSiteDataCleared} />
+          {!compact ? (
+            <HintTooltip label="Open in default browser" side="bottom">
+              <IconButton
+                label="Open in default browser"
+                className="absolute right-0.5 rounded-pill opacity-0 group-hover/address:opacity-100 focus-visible:opacity-100"
+                onClick={() => void appApi.openExternal(url).catch(() => {})}
+              >
+                <ArrowUpRightIcon className="size-4" />
+              </IconButton>
+            </HintTooltip>
+          ) : null}
         </>
       ) : null}
     </div>
@@ -149,10 +163,12 @@ export function AddressBar({
 }
 
 function SiteInfo({
+  compact,
   url,
   origin,
   onCleared,
 }: {
+  compact: boolean;
   url: string;
   origin: string;
   onCleared: () => void;
@@ -174,7 +190,11 @@ function SiteInfo({
           render={
             <IconButton
               label="View site information"
-              className="absolute left-0.5 rounded-pill opacity-0 group-hover/address:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100"
+              className={cn(
+                "absolute left-0.5 rounded-pill",
+                !compact &&
+                  "opacity-0 group-hover/address:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100",
+              )}
             />
           }
         >

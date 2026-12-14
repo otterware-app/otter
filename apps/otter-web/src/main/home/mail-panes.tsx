@@ -22,7 +22,7 @@ const LIST_LEADING = (
   </span>
 );
 const LIST_TRAILING = (
-  <span className="hidden [[data-mail-layout=full][data-right-panels=none]_&]:contents">
+  <span className="hidden [[data-mail-layout=full][data-panel-toggle=true]_&]:contents">
     <PanelControlSlot />
   </span>
 );
@@ -137,6 +137,7 @@ export function MailPanes({
     <MailFrame
       pane={list}
       layout={panels.content}
+      split={panels.split}
       fullInbox={fullInbox}
       list={
         <MessageList

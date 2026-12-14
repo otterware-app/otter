@@ -61,7 +61,7 @@ const current = {
   accountIds: ["box"],
   readerAccount: "box",
   selectedMessageId: "message",
-  chatWindowOpen: true,
+  agentPanelOpen: true,
 };
 
 beforeEach(() => {
@@ -121,7 +121,7 @@ it("keeps context through ordinary rerenders, but clears it on expiry and same-c
   });
   rerender({ ...current, accountIds: ["box"] });
   expect(result.current.context.quote).toEqual(quote);
-  rerender({ ...current, chatWindowOpen: false });
+  rerender({ ...current, agentPanelOpen: false });
   expect(result.current.context.attached?.name).toBe("Selected");
   rerender(current);
   expect(result.current.context.quote).toBeNull();

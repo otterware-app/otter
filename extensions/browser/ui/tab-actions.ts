@@ -70,17 +70,11 @@ export function closeActiveBrowserTab(): boolean {
   return true;
 }
 
-export function closePanelTab(
-  id: string,
-  chatId: string | undefined,
-  recent: string[],
-  onClosePanel: () => void,
-) {
+export function closePanelTab(id: string, chatId: string | undefined, recent: string[]) {
   const { tabs, activeId, revealed } = useBrowser.getState();
   const tab = tabs.find((t) => t.id === id);
   if (!tab || (tab.chatId && tab.chatId !== chatId)) return;
   const ids = stripIds(tabs, chatId);
-  if (ids.length === 1) onClosePanel();
   const next = mostRecentTab(ids, id, recent);
   if (tab.chatId) closeAgentTab(tab);
   else closeTab(id);
