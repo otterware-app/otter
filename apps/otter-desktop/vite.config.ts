@@ -1,23 +1,9 @@
 import "vite-plus/test/config";
-import * as NodeFS from "node:fs";
 import * as NodeURL from "node:url";
 import { defineConfig } from "vite-plus";
 
+import { buildEnv } from "./build-env.ts";
 import pkg from "./package.json" with { type: "json" };
-
-function buildEnv(key: string): string {
-  const fromEnv = process.env[key]?.trim();
-  if (fromEnv) return fromEnv;
-  for (const file of ["../../.env.local", "../../.env"]) {
-    const url = new URL(file, import.meta.url);
-    if (!NodeFS.existsSync(url)) continue;
-    for (const line of NodeFS.readFileSync(url, "utf8").split(/\r?\n/)) {
-      const match = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
-      if (match?.[1] === key) return match[2]!.replace(/^(['"])(.*)\1$/, "$2");
-    }
-  }
-  return "";
-}
 
 const isExternal = (id: string) => id === "electron" || id.startsWith("electron/");
 
