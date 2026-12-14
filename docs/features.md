@@ -939,7 +939,8 @@ which chat a turn is for): pages an agent opens are its chat's and keep running 
 `browser_take` moves one of the user's tabs, live, into the chat. A chat sees the user's tabs and
 its own, never another chat's. The Browser sidebar groups agent pages by chat. The Agent pages
 section sits above regular tabs and starts collapsed, as do the chats inside it. Settling a chat manually or after the configured quiet period
-closes its local pages once the chat is no longer being viewed or running. Reopening the chat
+closes its local pages once the chat is no longer being viewed or running. A page visible in Browser
+stays open until you switch away. Reopening the chat
 can restore them from its saved tabs. Pages taken back by the user stay open.
 
 Settings › Browser › Import brings a Chromium browser's sign-ins (its cookies, decrypted with

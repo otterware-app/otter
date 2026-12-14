@@ -75,3 +75,18 @@ it("waits for ongoing work and a viewed chat to be released", () => {
   cleanChatPages(settled, watched, now, 7);
   expect(chatPages()).toEqual([undefined]);
 });
+
+it("keeps the visible Browser page until the user switches away after auto-settle", () => {
+  ensureChatPage("shared", "other", "", "");
+  const later = now + 8 * day;
+  const visible = chatPageId("shared", "tab");
+  cleanChatPages(ready, ready, later, 7, (id) => id === visible);
+  expect(
+    useBrowser
+      .getState()
+      .tabs.filter((t) => t.chatId)
+      .map((t) => t.id),
+  ).toEqual([visible]);
+  cleanChatPages(ready, ready, later, 7);
+  expect(chatPages()).toEqual([undefined]);
+});

@@ -43,23 +43,41 @@ function read(): BookmarkItem[] {
 
 export const useBookmarks = create<BookmarkItem[]>(read);
 
-function write(items: BookmarkItem[]) {
-  localStorage.setItem(key, JSON.stringify(items));
-  useBookmarks.setState(items, true);
+export function watchBookmarks() {
+  const refresh = (event: StorageEvent) => {
+    if (event.key === key || event.key === null) useBookmarks.setState(read(), true);
+  };
+  window.addEventListener("storage", refresh);
+  useBookmarks.setState(read(), true);
+  return () => window.removeEventListener("storage", refresh);
+}
+
+function edit(change: (items: BookmarkItem[]) => BookmarkItem[]) {
+  return navigator.locks.request(key, () => {
+    const items = change(read());
+    localStorage.setItem(key, JSON.stringify(items));
+    useBookmarks.setState(items, true);
+  });
 }
 
 export function saveBookmark(item: BookmarkItem) {
-  const items = useBookmarks.getState();
-  const next =
-    item.kind === "folder" ? item : { ...item, title: item.title.trim() || hostOf(item.url) };
-  const index = items.findIndex((other) => other.id === item.id);
-  write(index < 0 ? [...items, next] : items.with(index, next));
+  return edit((items) => {
+    const folderId =
+      item.kind === "page" && items.some((f) => f.kind === "folder" && f.id === item.folderId)
+        ? item.folderId
+        : undefined;
+    const next =
+      item.kind === "folder"
+        ? item
+        : { ...item, folderId, title: item.title.trim() || hostOf(item.url) };
+    const index = items.findIndex((other) => other.id === item.id);
+    return index < 0 ? [...items, next] : items.with(index, next);
+  });
 }
 
 export function removeBookmark(id: string) {
-  write(
-    useBookmarks
-      .getState()
+  return edit((items) =>
+    items
       .filter((item) => item.id !== id)
       .map((item) =>
         item.kind === "page" && item.folderId === id ? { ...item, folderId: undefined } : item,

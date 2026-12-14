@@ -17,7 +17,7 @@ import { BrowserTabIcon } from "./browser-view";
 import { pinTab, unpinTab, reorderGroupTabs, useBrowser, type BrowserTab } from "./store";
 import { tabTitle } from "./tab-actions";
 
-function dropBookmark(tab: BrowserTab, folderId?: string) {
+async function dropBookmark(tab: BrowserTab, folderId?: string) {
   const url = bookmarkUrl(tab.url);
   if (!url) return;
   const items = useBookmarks.getState();
@@ -30,7 +30,7 @@ function dropBookmark(tab: BrowserTab, folderId?: string) {
     return;
   }
   try {
-    saveBookmark({
+    await saveBookmark({
       kind: "page",
       id: crypto.randomUUID(),
       title: tabTitle(tab),
@@ -50,8 +50,8 @@ function dropTab({ active, over }: DragEndEvent) {
   const tab = tabs.find((t) => t.id === active.id);
   if (!tab || tab.chatId) return;
   const id = String(over.id);
-  if (id === "bookmarks") return dropBookmark(tab);
-  if (id.startsWith("folder:")) return dropBookmark(tab, id.slice(7));
+  if (id === "bookmarks") return void dropBookmark(tab);
+  if (id.startsWith("folder:")) return void dropBookmark(tab, id.slice(7));
   if (id === "pins") return pinTab(tab.id);
   if (id === "tabs") return unpinTab(tab.id);
   const target = tabs.find((t) => t.id === id);

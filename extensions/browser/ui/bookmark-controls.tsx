@@ -54,12 +54,12 @@ export function BookmarkEditor({ item, onClose }: { item: BookmarkItem; onClose:
   const [error, setError] = useState("");
   const url = bookmarkUrl(address);
   const folders = items.filter((entry) => entry.kind === "folder");
-  const save = (remove = false) => {
+  const save = async (remove = false) => {
     try {
-      if (remove) removeBookmark(item.id);
-      else if (item.kind === "folder") saveBookmark({ ...item, title: title.trim() });
+      if (remove) await removeBookmark(item.id);
+      else if (item.kind === "folder") await saveBookmark({ ...item, title: title.trim() });
       else if (url)
-        saveBookmark({
+        await saveBookmark({
           ...item,
           title,
           url,
