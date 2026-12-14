@@ -57,7 +57,7 @@ export function PaneFrame({
         data-app-sidebar={sidebar ? "" : undefined}
         className={cn(
           sidebar ? `${PANE_SIDEBAR} drag-region flex flex-col` : PANE_CARD,
-          kind === "browser" && !full && JOINED_MAIN,
+          kind === "browser" && (full ? "before:top-0 after:top-0" : JOINED_MAIN),
           kind === "panel" && "pt-(--workspace-card-top) before:bg-card",
           "shrink-0",
         )}

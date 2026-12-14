@@ -30,13 +30,12 @@ export function useBrowserDisplay(
 }
 
 function useSplitActivity(split: boolean, showHome: () => void, showPage: () => void) {
-  // When the split folds into tabs, keep the last side used. Panel toggles and
-  // resize handles sit outside both sides and shouldn't change that choice.
+  // When the split folds into tabs, keep the last side used.
   useEffect(() => {
     if (!split) return;
     const remember = (event: Event) => {
       const target = event.target === window ? document.activeElement : event.target;
-      if (!(target instanceof Element)) return;
+      if (!(target instanceof Element) || target.closest('[role="separator"]')) return;
       if (target.closest("[data-browser-page], [data-page-clip]")) showPage();
       else if (target.closest("[data-mail-workspace]")) showHome();
     };

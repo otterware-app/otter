@@ -42,7 +42,7 @@ export function useStoredWidth(name: Pane, onDrag: DragPane, room?: number, pref
   useLayoutEffect(() => {
     // Removing the handle can drop pointer capture without delivering lostpointercapture to it.
     const drag = dragRef.current;
-    if (drag && (!drag.handle.isConnected || drag.handle.closest("[inert]"))) drag.finish();
+    if (drag && !drag.handle.isConnected) drag.finish();
   });
 
   const save = (next: number) => {

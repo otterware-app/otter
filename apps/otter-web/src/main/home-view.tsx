@@ -133,59 +133,52 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
           <div className="relative isolate flex min-w-0 flex-1 pb-(--workspace-frame-inset) pl-1">
             {/* Keep hosted pages in the frame's stacking context, under resize handles and the agent. */}
             {features.browser ? <PageHost compact={browser.browserVisible} /> : null}
-            <div className="relative flex min-w-0 flex-1">
+            <div className={cn("relative flex min-w-0 flex-1", full && "flex-col")}>
+              {full ? (
+                <BrowserTabStrip
+                  full={full}
+                  onOpenInBrowser={
+                    modules.browserModuleOn ? browser.openInBrowserModule : undefined
+                  }
+                  onClose={(id) => closePageRef.current(id)}
+                  onFullView={browser.setFullView}
+                  controlSlot={!panels.panel}
+                  agentChat={agent.agentChat}
+                />
+              ) : null}
               <div
                 data-mail-workspace=""
+                data-under-tabs={full?.homeShown ? "" : undefined}
                 inert={hideWorkspace}
-                className={cn(
-                  "relative flex min-h-0 min-w-0 flex-1 flex-col",
-                  hideWorkspace && "hidden",
-                )}
+                className={cn("relative flex min-h-0 min-w-0 flex-1", hideWorkspace && "hidden")}
               >
-                {full?.homeShown ? (
-                  <BrowserTabStrip
-                    full={full}
-                    onOpenInBrowser={
-                      modules.browserModuleOn ? browser.openInBrowserModule : undefined
-                    }
-                    onClose={(id) => closePageRef.current(id)}
-                    onFullView={browser.setFullView}
-                    controlSlot={!panels.panel}
-                    agentChat={agent.agentChat}
-                  />
-                ) : null}
-                <div
-                  data-under-tabs={full?.homeShown ? "" : undefined}
-                  className="relative flex min-h-0 min-w-0 flex-1"
+                <SidebarPane
+                  panels={panels}
+                  peek={peek}
+                  routes={routes}
+                  modules={modules}
+                  mail={mail}
+                  onNewChat={agent.startNewChat}
+                />
+                <MailPanes
+                  panels={panels}
+                  routes={routes}
+                  mail={mail}
+                  agentMail={agentMail}
+                  onOpenChat={agent.openChat}
+                  ownsMain={modules.ownsMain}
+                  hasAccounts={!!available?.length}
                 >
-                  <SidebarPane
-                    panels={panels}
-                    peek={peek}
+                  <WorkspaceContent
                     routes={routes}
+                    mail={mail}
+                    panels={panels}
                     modules={modules}
-                    mail={mail}
-                    onNewChat={agent.startNewChat}
+                    browser={browser}
+                    closeTabs={closeTabs}
+                    chatInputRef={agent.chatInputRef}
                   />
-                  <MailPanes
-                    panels={panels}
-                    routes={routes}
-                    mail={mail}
-                    agentMail={agentMail}
-                    onOpenChat={agent.openChat}
-                    ownsMain={modules.ownsMain}
-                    hasAccounts={!!available?.length}
-                  >
-                    <WorkspaceContent
-                      routes={routes}
-                      mail={mail}
-                      panels={panels}
-                      modules={modules}
-                      browser={browser}
-                      closeTabs={closeTabs}
-                      chatInputRef={agent.chatInputRef}
-                    />
-                  </MailPanes>
-                </div>
+                </MailPanes>
               </div>
               <BrowserSplit
                 modules={modules}

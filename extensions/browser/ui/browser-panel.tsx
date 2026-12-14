@@ -64,15 +64,17 @@ export function BrowserPanel({
 
   return (
     <div ref={panelRef} className="relative flex h-full min-w-0 flex-col">
-      <BrowserTabStrip
-        full={full}
-        onClose={close}
-        onFullView={onFullView}
-        controlSlot={controlSlot}
-        visible={visible}
-        agentChat={agentChat}
-        onOpenInBrowser={onOpenInBrowser}
-      />
+      {!full ? (
+        <BrowserTabStrip
+          full={null}
+          onClose={close}
+          onFullView={onFullView}
+          controlSlot={controlSlot}
+          visible={visible}
+          agentChat={agentChat}
+          onOpenInBrowser={onOpenInBrowser}
+        />
+      ) : null}
       {switching ? <TabSwitcher switching={switching} onPick={pick} home={full?.home} /> : null}
       {activeId ? (
         <PageSlot tabId={activeId} className={full ? "rounded-xl" : "rounded-r-xl"} />

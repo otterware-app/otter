@@ -37,9 +37,12 @@ function browserAt(canSplit: boolean) {
 }
 
 it("keeps the active side when a panel or window resize folds the split into tabs", () => {
-  const { getByText, getByLabelText } = render(
+  const { getByText, getByLabelText, getByRole } = render(
     <>
-      <div data-mail-workspace="">Message</div>
+      <div data-mail-workspace="">
+        Message
+        <div role="separator" />
+      </div>
       <div data-browser-page="">
         <input aria-label="Address" />
       </div>
@@ -63,6 +66,7 @@ it("keeps the active side when a panel or window resize folds the split into tab
   expect(result.current.homeShown).toBe(true);
   rerender({ room: true, agent: false });
   fireEvent.focusIn(getByLabelText("Address"));
+  fireEvent.pointerDown(getByRole("separator"));
   rerender({ room: false, agent: false });
   expect(result.current.homeShown).toBe(false);
   rerender({ room: true, agent: false });
