@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowUpRightIcon, ChevronRightIcon, SearchIcon } from "lucide-react";
+import { ArrowUpRightIcon, ChevronRightIcon } from "lucide-react";
 import {
   decodeThirdPartyLicenses,
   filterThirdPartyLicenses,
@@ -15,7 +15,7 @@ import {
   DialogTitle,
 } from "@otter/ui/components/dialog";
 import { openLink } from "@otter/extension-browser/ui/store";
-import { Input } from "@otter/ui/components/input";
+import { SearchField } from "@otter/ui/components/search-field";
 import { Button } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
 
@@ -76,19 +76,15 @@ function OpenSourceLicenses({ onRetry }: { onRetry: () => void }) {
             Otter is built on other people's work. Their licenses, as they ship them.
           </DialogDescription>
         </div>
-        <div className="relative">
-          <SearchIcon className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            autoFocus
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={
-              Array.isArray(entries) ? `Search ${String(entries.length)} licenses` : "Search"
-            }
-            aria-label="Search licenses"
-            className="search-field ps-8"
-          />
-        </div>
+        <SearchField
+          autoFocus
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder={
+            Array.isArray(entries) ? `Search ${String(entries.length)} licenses` : "Search"
+          }
+          aria-label="Search licenses"
+        />
       </DialogHeader>
       <div className="min-h-0 flex-1 overflow-y-auto py-1.5">
         {entries === null ? (

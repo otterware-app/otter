@@ -248,7 +248,7 @@ export const RecipientInput = forwardRef<
         spellCheck={false}
         className="h-6 min-w-24 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
       />
-      <Popover open={open}>
+      <Popover open={open} modal={false}>
         <PopoverPopup
           anchor={inputRef}
           align="start"

@@ -1,3 +1,4 @@
+import { TOPBAR_HEIGHT } from "@otter/ui/lib/workspace";
 import { app } from "electron";
 
 import type { HostOS } from "../types.ts";
@@ -7,7 +8,6 @@ import { listMailApps, setDefaultMailApp } from "./mail-apps.ts";
 import { menuBar } from "./menu-bar.ts";
 import { macTerminals } from "./terminals.ts";
 
-const TOPBAR_HEIGHT = 42;
 const WINDOW_BUTTON_RADIUS = 7;
 
 export const macOS: HostOS = {

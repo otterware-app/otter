@@ -47,7 +47,7 @@ function SidebarBody({
     <ScrollArea
       className="flex-1"
       viewportClassName={cn(
-        "scroll-fade-y px-(--sidebar-content-inset) pt-(--workspace-gap)",
+        "scroll-edges px-(--sidebar-content-inset) pt-(--workspace-gap)",
         flushBottom ? "pb-2" : "pb-8",
       )}
       contentClassName={contentClassName}
@@ -428,6 +428,7 @@ function SidebarRail({
   tour?: string;
   className?: string;
 }) {
+  const selectedIndex = items.findIndex((item) => item.id === selectedId);
   const [dragged, setDragged] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null);
   const endDrag = () => {
@@ -442,8 +443,20 @@ function SidebarRail({
     >
       <div
         data-tour={tour}
-        className="toolbar-group min-h-0 shrink! flex-col overflow-y-auto [scrollbar-width:none]"
+        className="toolbar-group relative min-h-0 shrink! flex-col overflow-y-auto [scrollbar-width:none]"
       >
+        {selectedIndex >= 0 ? (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute inset-x-(--control-inset) top-(--control-inset) aspect-square transition-transform duration-overlay ease-drawer motion-reduce:transition-none"
+            style={{ translate: `0 calc(${selectedIndex} * (100% + var(--control-inset)))` }}
+          >
+            <span
+              key={selectedId}
+              className="control-pressed block size-full rounded-pill motion-safe:animate-rail-settle"
+            />
+          </span>
+        ) : null}
         {items.map(({ id, label, icon, hint, dot }) => {
           const dropHere = drop?.id === id ? drop : null;
           return (
@@ -465,6 +478,7 @@ function SidebarRail({
                   ) : null}
                 </>
               }
+              data-slot="rail-module"
               selected={id === selectedId}
               dot={dot}
               onClick={() => onSelect(id)}

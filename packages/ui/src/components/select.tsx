@@ -3,7 +3,12 @@ import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import type * as React from "react";
 
 import { cn } from "../lib/utils";
-import { keyboardOnlyFocus, menuPopupClassName, menuRowClassName } from "./dropdown-menu";
+import {
+  keyboardOnlyFocus,
+  menuPopupClassName,
+  menuRowClassName,
+  menuSeparatorClassName,
+} from "./dropdown-menu";
 
 type ClassName = { className?: string };
 
@@ -25,7 +30,7 @@ function SelectTrigger({
       className={cn(
         "relative inline-flex cursor-pointer select-none items-center justify-between rounded-lg border text-left text-foreground outline-none focus-visible:border-focus-ring/60 focus-visible:ring-[3px] focus-visible:ring-focus-ring/16 data-disabled:pointer-events-none data-disabled:opacity-64",
         variant === "pill"
-          ? "h-7 max-w-64 gap-1.5 border-border bg-transparent ps-2.5 pe-2 text-body hover:bg-accent-surface"
+          ? "h-7 max-w-64 gap-1.5 rounded-pill border-transparent bg-foreground/5 ps-2.5 pe-2 text-body hover:bg-accent-surface"
           : "h-8 min-w-36 gap-2 border-border/70 bg-surface-raised/60 px-[calc(--spacing(2.75)-1px)] text-sm hover:bg-surface-raised",
         className,
       )}
@@ -72,7 +77,7 @@ function SelectContent({
     "side" | "align" | "sideOffset" | "alignItemWithTrigger"
   >) {
   return (
-    <SelectPrimitive.Portal>
+    <SelectPrimitive.Portal className="popup-layer">
       <SelectPrimitive.Positioner
         className="z-[130] outline-none"
         side={side}
@@ -136,7 +141,7 @@ function SelectSeparator({ className }: ClassName) {
   return (
     <SelectPrimitive.Separator
       data-slot="select-separator"
-      className={cn("mx-3 my-1 h-px bg-foreground/10", className)}
+      className={cn(menuSeparatorClassName, className)}
     />
   );
 }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EllipsisIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
 import { Badge } from "@otter/ui/components/badge";
-import { Input } from "@otter/ui/components/input";
+import { SearchField } from "@otter/ui/components/search-field";
 import {
   DEFAULT_KEYBINDINGS,
   KEYBINDING_COMMANDS,
@@ -278,26 +278,24 @@ function KeybindingsEditor({ rules }: { rules: KeybindingRule[] }) {
   const header = (
     <div className="flex items-center gap-1.5">
       {searchOpen ? (
-        <div className="relative w-52">
-          <SearchIcon className="pointer-events-none absolute start-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            ref={searchRef}
-            size="sm"
-            value={query}
-            placeholder="Search keybindings"
-            onChange={(e) => setQuery(e.target.value)}
-            onBlur={() => !query && setSearchOpen(false)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                setQuery("");
-                setSearchOpen(false);
-              }
-            }}
-            className="ps-7 pe-2 text-body"
-          />
-        </div>
+        <SearchField
+          className="w-52"
+          aria-label="Search keybindings"
+          ref={searchRef}
+          size="sm"
+          value={query}
+          placeholder="Search keybindings"
+          onChange={(e) => setQuery(e.target.value)}
+          onBlur={() => !query && setSearchOpen(false)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setQuery("");
+              setSearchOpen(false);
+            }
+          }}
+        />
       ) : (
         <>
           <span className="text-xs text-muted-foreground">

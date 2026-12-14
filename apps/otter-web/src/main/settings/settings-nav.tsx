@@ -1,3 +1,4 @@
+import { SearchField } from "@otter/ui/components/search-field";
 import { sidebarRowClassName } from "@otter/ui/components/sidebar";
 import { useLatest } from "@otter/client/use-latest";
 import {
@@ -22,9 +23,7 @@ import {
   PaletteIcon,
   PuzzleIcon,
   ScrollTextIcon,
-  SearchIcon,
   Settings2Icon,
-  XIcon,
 } from "lucide-react";
 import { changelogUrl } from "@otter/shared/changelog";
 import { openLink } from "@otter/extension-browser/ui/store";
@@ -203,52 +202,47 @@ export function SettingsNav({
           heading centers in its place, after the sidebar toggle. */}
       <ScrollArea
         className="flex-1"
-        viewportClassName="scroll-fade-y px-(--sidebar-content-inset) pb-8 pt-(--workspace-gap) web:pt-[calc(var(--workspace-topbar-height)/2-1rem)]"
+        viewportClassName="scroll-edges px-(--sidebar-content-inset) pb-8 pt-(--workspace-gap) web:pt-[calc(var(--workspace-topbar-height)/2-1rem)]"
         contentClassName="flex flex-col gap-0.5"
       >
         <h2 className="mb-1 flex h-8 items-center pe-(--sidebar-row-content-inset) ps-(--sidebar-heading-inset) text-base font-semibold text-sidebar-foreground">
           Settings
         </h2>
-        <div className="mb-2 flex h-9 shrink-0 items-center gap-2 search-field ps-3 pe-2.5">
-          <SearchIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
-          <input
-            ref={searchInputRef}
-            data-own-escape={isSearching ? "" : undefined}
-            type="text"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.currentTarget.value);
-              setHighlighted(undefined);
-            }}
-            onKeyDown={handleSearchKeyDown}
-            placeholder="Search"
-            spellCheck={false}
-            aria-label="Search settings"
-            role="combobox"
-            aria-autocomplete="list"
-            aria-expanded={isSearching && hasResults}
-            aria-controls={isSearching && hasResults ? "settings-search-results" : undefined}
-            aria-activedescendant={
-              isSearching && results[activeResultIndex]
-                ? `settings-search-result-${results[activeResultIndex].id}`
-                : undefined
-            }
-            className="h-full min-w-0 flex-1 bg-transparent text-sm text-sidebar-foreground outline-none placeholder:text-sidebar-muted-foreground"
-          />
-          {isSearching ? (
-            <button
-              type="button"
-              aria-label="Clear settings search"
-              onClick={() => {
-                clearSearch();
-                searchInputRef.current?.focus();
-              }}
-              className="flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full bg-sidebar-muted-foreground text-canvas outline-none hover:bg-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
-            >
-              <XIcon className="size-2.5" strokeWidth={3} />
-            </button>
-          ) : null}
-        </div>
+        <SearchField
+          sidebar
+          size="lg"
+          className="mb-2 shrink-0"
+          ref={searchInputRef}
+          data-own-escape={isSearching ? "" : undefined}
+          type="text"
+          value={query}
+          onChange={(event) => {
+            setQuery(event.currentTarget.value);
+            setHighlighted(undefined);
+          }}
+          onKeyDown={handleSearchKeyDown}
+          placeholder="Search"
+          spellCheck={false}
+          aria-label="Search settings"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={isSearching && hasResults}
+          aria-controls={isSearching && hasResults ? "settings-search-results" : undefined}
+          aria-activedescendant={
+            isSearching && results[activeResultIndex]
+              ? `settings-search-result-${results[activeResultIndex].id}`
+              : undefined
+          }
+          clearLabel="Clear settings search"
+          onClear={
+            isSearching
+              ? () => {
+                  clearSearch();
+                  searchInputRef.current?.focus();
+                }
+              : undefined
+          }
+        />
         {isSearching ? (
           hasResults ? (
             <div

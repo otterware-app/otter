@@ -2,10 +2,11 @@ import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
 import * as React from "react";
 
 import { cn } from "../lib/utils";
+import { Kbd } from "./kbd";
 
 /** At the app's root: one tooltip after another opens at once, as on macOS. */
 function TooltipProvider({
-  delay = 500,
+  delay = 400,
   timeout = 300,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
@@ -32,7 +33,7 @@ function TooltipPopup({
   align?: TooltipPrimitive.Positioner.Props["align"];
   side?: TooltipPrimitive.Positioner.Props["side"];
   sideOffset?: TooltipPrimitive.Positioner.Props["sideOffset"];
-  variant?: "default" | "glass" | "code";
+  variant?: "default" | "code";
   anchor?: TooltipPrimitive.Positioner.Props["anchor"];
 }) {
   return (
@@ -40,7 +41,7 @@ function TooltipPopup({
       <TooltipPrimitive.Positioner
         align={align}
         anchor={anchor}
-        className="pointer-events-none z-[140] h-(--positioner-height) w-(--positioner-width) max-w-(--available-width) transition-[top,left,right,bottom,transform] data-instant:transition-none"
+        className="pointer-events-none z-[140] h-(--positioner-height) w-(--positioner-width) max-w-(--available-width) motion-reduce:transition-none transition-[top,left,right,bottom,transform] duration-feedback ease-drawer data-instant:transition-none"
         collisionPadding={6}
         data-slot="tooltip-positioner"
         side={side}
@@ -48,10 +49,7 @@ function TooltipPopup({
       >
         <TooltipPrimitive.Popup
           className={cn(
-            "relative flex h-(--popup-height,auto) w-(--popup-width,auto) origin-(--transform-origin) text-balance rounded-lg text-popover-foreground text-xs transition-[width,height,scale,opacity] duration-120 data-ending-style:scale-98 data-ending-style:opacity-0 data-instant:duration-0 data-starting-style:scale-98 data-starting-style:opacity-0",
-            variant === "glass"
-              ? "dropdown-glass shadow-xl shadow-black/25 margin:shadow-none"
-              : "dropdown-glass shadow-lg/10 margin:shadow-none",
+            "relative flex h-(--popup-height,auto) w-(--popup-width,auto) origin-(--transform-origin) text-balance rounded-xl text-popover-foreground text-xs dropdown-glass shadow-(--glass-control-shadow) margin:shadow-none motion-reduce:transition-none transition-[width,height,scale,opacity] duration-feedback ease-drawer data-ending-style:opacity-0 data-ending-style:duration-dismiss data-ending-style:ease-in data-instant:transition-none data-starting-style:scale-98 data-starting-style:opacity-0",
             variant === "code"
               ? "max-w-120 wrap-anywhere text-left font-mono text-2xs leading-relaxed"
               : "max-w-80 wrap-anywhere whitespace-normal leading-snug",
@@ -61,7 +59,7 @@ function TooltipPopup({
           {...props}
         >
           <TooltipPrimitive.Viewport
-            className="relative size-full overflow-clip px-(--viewport-inline-padding) py-1 [--viewport-inline-padding:--spacing(2)] data-instant:transition-none **:data-current:data-ending-style:opacity-0 **:data-current:data-starting-style:opacity-0 **:data-previous:data-ending-style:opacity-0 **:data-previous:data-starting-style:opacity-0 **:data-current:w-[calc(var(--popup-width)-2*var(--viewport-inline-padding)-2px)] **:data-previous:w-[calc(var(--popup-width)-2*var(--viewport-inline-padding)-2px)] **:data-previous:truncate **:data-current:opacity-100 **:data-previous:opacity-100 **:data-current:transition-opacity **:data-previous:transition-opacity"
+            className="relative size-full overflow-clip px-(--viewport-inline-padding) py-1.5 [--viewport-inline-padding:--spacing(2.5)] data-instant:transition-none **:data-current:data-ending-style:opacity-0 **:data-current:data-starting-style:opacity-0 **:data-previous:data-ending-style:opacity-0 **:data-previous:data-starting-style:opacity-0 **:data-current:w-[calc(var(--popup-width)-2*var(--viewport-inline-padding)-2px)] **:data-previous:w-[calc(var(--popup-width)-2*var(--viewport-inline-padding)-2px)] **:data-previous:truncate **:data-current:opacity-100 **:data-previous:opacity-100 motion-safe:**:data-current:transition-opacity motion-safe:**:data-previous:transition-opacity"
             data-slot="tooltip-viewport"
           >
             {children}
@@ -93,9 +91,9 @@ function HintTooltip({
     <Tooltip disabled={disabled} disableHoverablePopup>
       <TooltipTrigger render={children} />
       <TooltipPopup side={side}>
-        <span className="flex items-center gap-1.5 whitespace-nowrap">
+        <span className="flex items-center gap-2">
           <span>{label}</span>
-          {hint ? <span className="text-muted-foreground empty:hidden">{hint}</span> : null}
+          {hint ? <Kbd variant="inline">{hint}</Kbd> : null}
         </span>
       </TooltipPopup>
     </Tooltip>

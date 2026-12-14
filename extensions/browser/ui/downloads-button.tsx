@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DownloadIcon, FileIcon, FolderIcon, XIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button, IconButton } from "@otter/ui/components/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "@otter/ui/components/popover";
@@ -28,12 +28,16 @@ export function DownloadsButton() {
     queryKey: DOWNLOADS_KEY,
     queryFn: () => browserCall("browser:downloads"),
   });
-  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
+  const [{ open, preview }, setBubble] = useState({ open: false, preview: false });
   useEffect(() => {
     const offChanged = onBrowser("browser:downloadsChanged", () => {
       void queryClient.invalidateQueries({ queryKey: DOWNLOADS_KEY });
     });
-    const offStarted = onBrowser("browser:downloadStarted", () => setOpen(true));
+    const offStarted = onBrowser("browser:downloadStarted", () =>
+      setBubble((current) => (current.open ? current : { open: true, preview: true })),
+    );
     return () => {
       offChanged();
       offStarted();
@@ -43,9 +47,21 @@ export function DownloadsButton() {
   if (list.length === 0) return null;
   const busy = list.some((d) => d.state === "progressing");
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      modal={!preview}
+      onOpenChange={(next, event) => {
+        if (open && preview && event.reason === "trigger-press") {
+          setBubble({ open: true, preview: false });
+          popup.current?.focus({ preventScroll: true });
+        } else {
+          setBubble({ open: next, preview: !next && preview });
+        }
+      }}
+    >
       <HintTooltip label="Downloads" side="bottom">
         <PopoverTrigger
+          ref={trigger}
           render={
             <IconButton
               label="Downloads"
@@ -56,7 +72,14 @@ export function DownloadsButton() {
           <DownloadIcon className={cn("size-4", busy && "text-primary")} />
         </PopoverTrigger>
       </HintTooltip>
-      <PopoverPopup align="end" width="md" padding="none">
+      <PopoverPopup
+        ref={popup}
+        align="end"
+        width="md"
+        padding="none"
+        initialFocus={preview ? false : undefined}
+        finalFocus={preview ? false : trigger}
+      >
         <div className="p-(--menu-inset)">
           <div className="flex items-center justify-between px-2.5 pb-1">
             <Text variant="strong">Downloads</Text>

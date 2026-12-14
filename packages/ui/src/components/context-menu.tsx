@@ -40,7 +40,7 @@ function ContextMenuContent({
   ...props
 }: Omit<ContextMenuPrimitive.Popup.Props, "className"> & { className?: string }) {
   return (
-    <ContextMenuPrimitive.Portal>
+    <ContextMenuPrimitive.Portal className="popup-layer">
       <ContextMenuPrimitive.Positioner className="z-[130] outline-none" collisionPadding={8}>
         <ContextMenuPrimitive.Popup
           data-slot="context-menu-content"

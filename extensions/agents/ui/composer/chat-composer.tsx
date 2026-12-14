@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { agentContribution } from "@otter/otter-web/extension-kit/extensions/registry";
 import { PlusIcon, QuoteIcon } from "lucide-react";
-import { COMPOSER_SURFACE } from "@otter/otter-web/extension-kit/editor/composer-surface";
 import type { MailChatContext } from "../../client/chat-context.ts";
 import { removeCitation, type Citation } from "../../client/chat-cite.ts";
 import {
@@ -230,14 +229,7 @@ export function ChatComposer({
                 {controls}
               </div>
             ) : null}
-            <div
-              className={cn(
-                "relative",
-                compact
-                  ? "surface-glass rounded-3xl focus-within:outline-1 focus-within:outline-input"
-                  : COMPOSER_SURFACE,
-              )}
-            >
+            <div className="composer-glass relative focus-within:border-input">
               <ComposerAttachments items={files.items} onRemove={files.remove} compact={compact}>
                 {/* The mail this message is about; click to leave it out. */}
                 {attached ? (

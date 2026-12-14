@@ -3,7 +3,7 @@ import { useExtensionConversation } from "@otter/otter-web/extension-kit/extensi
 import { Suspense, lazy, memo, useMemo, useRef, useState, type ReactNode } from "react";
 import { findCachedThreadId } from "./list-cache";
 import { useQueryClient } from "@tanstack/react-query";
-import { Popover } from "@base-ui/react/popover";
+import { Popover, PopoverTrigger, PopoverPopup } from "@otter/ui/components/popover";
 import { Dialog } from "@otter/ui/components/dialog";
 import { EmptyState } from "@otter/ui/components/empty-state";
 import { ScrollArea } from "@otter/ui/components/scroll-area";
@@ -125,12 +125,7 @@ function Reader(props: MessageReaderProps) {
   if (!messageId) {
     return (
       <ReaderShell>
-        <EmptyState
-          className="flex-1"
-          media={<MailIcon className="size-10 stroke-[1.25] text-muted-foreground" />}
-          title="Select a conversation"
-          description="Choose a message from the list to read it here."
-        />
+        <EmptyState className="flex-1" icon={MailIcon} title="Select a conversation" />
       </ReaderShell>
     );
   }
@@ -348,28 +343,23 @@ function ConversationReader({
                 </IconButton>
               </HintTooltip>
             ) : (
-              <Popover.Root open={summaryOpen} onOpenChange={setSummaryOpen}>
+              <Popover open={summaryOpen} onOpenChange={setSummaryOpen}>
                 <HintTooltip label="Summary" side="bottom">
-                  <Popover.Trigger
+                  <PopoverTrigger
                     render={<IconButton label="Toggle summary" active={summaryOpen} />}
                   >
                     <ListTodoIcon className="size-4" />
-                  </Popover.Trigger>
+                  </PopoverTrigger>
                 </HintTooltip>
-                <Popover.Portal>
-                  <Popover.Positioner
-                    side="bottom"
-                    align="end"
-                    sideOffset={6}
-                    collisionPadding={8}
-                    className="z-[130]"
-                  >
-                    <Popover.Popup className="dropdown-glass max-h-(--available-height) overflow-y-auto rounded-2xl shadow-overlay outline-none">
-                      {summary}
-                    </Popover.Popup>
-                  </Popover.Positioner>
-                </Popover.Portal>
-              </Popover.Root>
+                <PopoverPopup
+                  align="end"
+                  sideOffset={6}
+                  padding="none"
+                  aria-label="Conversation summary"
+                >
+                  {summary}
+                </PopoverPopup>
+              </Popover>
             )}
           </div>
           {titleTrailing}
@@ -464,7 +454,7 @@ function ConversationReader({
             ref={threadScrollRef}
             className="flex-1"
             viewportClassName={cn(
-              "pb-[calc(var(--composer-height,0px)+0.75rem)] scroll-pb-(--composer-height)",
+              "scroll-edges pb-[calc(var(--composer-height,0px)+0.75rem)] scroll-pb-(--composer-height)",
               summaryShown && "pr-[18rem]",
             )}
             onMouseUp={onParentMouseUp}

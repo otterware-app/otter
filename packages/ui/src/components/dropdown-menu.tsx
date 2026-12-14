@@ -3,13 +3,22 @@ import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import type * as React from "react";
 
 import { cn } from "../lib/utils";
+import { Kbd } from "./kbd";
 
 /** Focus goes back to the trigger only after keyboard use: WebKit paints a
  *  restored focus as keyboard focus (a ring) even after a click. */
 const keyboardOnlyFocus = (closeType: string) => closeType === "keyboard";
 
-const POPUP =
-  "dropdown-glass z-[130] max-h-(--available-height) min-w-44 origin-(--transform-origin) overflow-y-auto rounded-3xl p-(--menu-inset) text-foreground shadow-overlay outline-none transition-[opacity,scale] duration-150 ease-drawer motion-reduce:transition-none data-ending-style:duration-100 data-ending-style:scale-98 data-ending-style:opacity-0 data-instant:duration-0 data-starting-style:scale-95 data-starting-style:opacity-0";
+const POPUP_BASE =
+  "dropdown-glass z-[130] max-h-(--available-height) min-w-44 origin-(--transform-origin) overflow-y-auto rounded-3xl p-(--menu-inset) text-foreground shadow-overlay outline-none transition-[opacity,scale] ease-drawer motion-reduce:transition-none data-instant:transition-none data-ending-style:duration-dismiss data-ending-style:ease-in data-ending-style:opacity-0 data-starting-style:opacity-0";
+
+const POPUP = cn(
+  POPUP_BASE,
+  "duration-overlay data-starting-style:scale-97 data-ending-style:scale-99",
+);
+const SUBMENU = cn(POPUP_BASE, "duration-feedback data-starting-style:scale-x-97");
+
+const SEPARATOR = "mx-2.5 my-1 h-px shrink-0 bg-border/80";
 
 const ROW =
   "relative flex min-h-8 cursor-pointer select-none items-center gap-2.5 rounded-xl px-2.5 py-1 text-body outline-none data-disabled:pointer-events-none data-disabled:opacity-64 data-highlighted:bg-row-highlight [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground";
@@ -21,10 +30,7 @@ type ClassName = { className?: string };
 /** Base UI items act on `onClick` (with `closeOnClick`); a DOM `onSelect` would never fire. */
 type NoSelect = { onSelect?: never };
 
-/** Menus are non-modal: the page keeps scrolling and an outside click still lands. */
-function DropdownMenu(props: MenuPrimitive.Root.Props) {
-  return <MenuPrimitive.Root modal={false} {...props} />;
-}
+const DropdownMenu = MenuPrimitive.Root;
 
 function DropdownMenuTrigger(props: MenuPrimitive.Trigger.Props) {
   return <MenuPrimitive.Trigger data-slot="dropdown-menu-trigger" {...props} />;
@@ -47,7 +53,7 @@ function DropdownMenuContent({
   ...props
 }: Omit<MenuPrimitive.Popup.Props, "className"> & ClassName & PositionProps) {
   return (
-    <MenuPrimitive.Portal>
+    <MenuPrimitive.Portal className="popup-layer">
       <MenuPrimitive.Positioner
         className="z-[130] outline-none"
         side={side}
@@ -98,9 +104,10 @@ function DropdownMenuItem({
 
 function MenuShortcut({ className, ...props }: React.ComponentProps<"kbd">) {
   return (
-    <kbd
+    <Kbd
+      variant="inline"
       data-slot="dropdown-menu-shortcut"
-      className={cn("ms-auto font-sans text-xs tracking-widest text-muted-foreground", className)}
+      className={cn("ms-auto", className)}
       {...props}
     />
   );
@@ -160,7 +167,7 @@ function DropdownMenuSeparator({ className }: ClassName) {
   return (
     <MenuPrimitive.Separator
       data-slot="dropdown-menu-separator"
-      className={cn("mx-3 my-1 h-px bg-foreground/10", className)}
+      className={cn(SEPARATOR, className)}
     />
   );
 }
@@ -211,14 +218,14 @@ function DropdownMenuSub({
           <ChevronRightIcon className="ms-auto size-3.5 text-muted-foreground" />
         </MenuPrimitive.SubmenuTrigger>
       )}
-      <MenuPrimitive.Portal>
+      <MenuPrimitive.Portal className="popup-layer">
         <MenuPrimitive.Positioner
           className="z-[130] outline-none"
           sideOffset={4}
           alignOffset={-8}
           collisionPadding={8}
         >
-          <MenuPrimitive.Popup data-slot="dropdown-menu-sub-content" className={POPUP}>
+          <MenuPrimitive.Popup data-slot="dropdown-menu-sub-content" className={SUBMENU}>
             {children}
           </MenuPrimitive.Popup>
         </MenuPrimitive.Positioner>
@@ -242,5 +249,6 @@ export {
   MenuShortcut,
   POPUP as menuPopupClassName,
   ROW as menuRowClassName,
+  SEPARATOR as menuSeparatorClassName,
   keyboardOnlyFocus,
 };

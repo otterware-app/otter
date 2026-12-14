@@ -166,8 +166,17 @@
   --text-body--line-height: calc(1.125 / 0.8125);
   --text-md: 0.9375rem;
   --text-md--line-height: calc(1.375 / 0.9375);
+  --transition-duration-feedback: 120ms;
+  --transition-duration-overlay: 140ms;
+  --transition-duration-dismiss: 100ms;
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --shadow-composer: 0 8px 20px -12px rgb(0 0 0 / 22%);
+  --animate-rail-settle: rail-settle 140ms ease-out;
+  @keyframes rail-settle {
+    40% {
+      scale: 0.97 1.06;
+    }
+  }
   --animate-skeleton: skeleton 2.4s infinite;
   --animate-status-pulse: status-pulse 2s infinite;
   --animate-calendar-in: calendar-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -278,10 +287,32 @@
   @apply bg-foreground/12 text-foreground dark:inset-ring dark:inset-ring-overlay-edge margin:bg-accent-surface margin:inset-ring-0;
 }
 @utility search-field {
-  &,
-  &[data-slot="input"] {
-    @apply rounded-pill border-transparent bg-sidebar-row-hover focus-within:bg-row-highlight;
+  @apply rounded-pill border-transparent bg-sidebar-row-hover focus-within:bg-row-highlight;
+}
+/* Keep Base UI's transparent backdrop above the app, including a parent dialog. */
+@utility popup-layer {
+  @apply relative z-[130];
+}
+@utility composer-glass {
+  @apply rounded-3xl dropdown-glass shadow-overlay;
+}
+
+/* The viewport reports the distance to each end. Keep the first and last rows crisp at rest. */
+@utility scroll-edges {
+  @media (forced-colors: none) and (prefers-contrast: no-preference) {
+    mask-image: linear-gradient(
+      to bottom,
+      rgb(0 0 0 / 30%),
+      black min(0.75rem, var(--scroll-area-overflow-y-start, 0px)),
+      black calc(100% - min(0.75rem, var(--scroll-area-overflow-y-end, 0px))),
+      rgb(0 0 0 / 30%)
+    );
   }
+}
+@utility scroll-header {
+  background: color-mix(in srgb, var(--canvas) max(88%, var(--glass-opacity)), transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
 }
 @utility composer-tools {
   @apply flex items-center rounded-pill p-0.5 in-data-inline-compose:bg-foreground/5 not-in-data-inline-compose:surface-glass;
@@ -293,8 +324,13 @@
 @utility gap-workspace {
   gap: var(--workspace-gap);
 }
+@layer base {
+  :root {
+    --control-inset: --spacing(0.5);
+  }
+}
 @utility toolbar-group {
-  @apply flex shrink-0 items-center gap-0.5 rounded-pill p-0.5 glass-platter;
+  @apply flex shrink-0 items-center gap-(--control-inset) rounded-pill p-(--control-inset) glass-platter;
 
   & button {
     @apply rounded-pill text-foreground/80 hover:bg-row-highlight hover:text-foreground;
@@ -302,6 +338,10 @@
 
   & button:is(:active, [aria-pressed="true"], [data-active], [data-popup-open]) {
     @apply control-pressed;
+  }
+
+  & button[data-slot="rail-module"][aria-current] {
+    @apply bg-transparent text-foreground inset-ring-0;
   }
 }
 
@@ -379,7 +419,10 @@
   box-shadow: var(--tw-inset-shadow, 0 0 #0000), var(--tw-shadow);
 }
 @utility dialog-backdrop {
-  background: color-mix(in srgb, var(--canvas) 60%, transparent);
+  background: rgb(0 0 0 / 14%);
+  @variant dark {
+    background: rgb(0 0 0 / 36%);
+  }
   -webkit-backdrop-filter: blur(var(--backdrop-blur));
   backdrop-filter: blur(var(--backdrop-blur));
 }

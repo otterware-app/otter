@@ -211,7 +211,7 @@ export function SignInCards({ accountIds }: { accountIds: string[] }) {
   const signedOut = accounts.filter((a, i) => needsSignIn(a, statuses[i]));
   if (signedOut.length === 0) return null;
   return (
-    <div className="mx-(--sidebar-content-inset) mb-1 flex flex-col gap-2">
+    <div className="flex flex-col gap-workspace">
       {signedOut.map((account) => (
         <div
           key={account.id}

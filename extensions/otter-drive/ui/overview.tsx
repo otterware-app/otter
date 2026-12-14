@@ -81,7 +81,7 @@ export function Overview({
           {place.folder ? <FolderMenu folder={place.folder} go={go} /> : null}
         </div>
       </TitleBar>
-      <div key={where} className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-3">
+      <div key={where} className="min-h-0 flex-1 overflow-y-auto p-(--workspace-gap)">
         {place.error ? (
           <EmptyState
             className="h-full min-h-64"
@@ -91,7 +91,10 @@ export function Overview({
         ) : place.loading ? (
           <Grid>
             {["a", "b", "c", "d", "e", "f", "g", "h"].map((k) => (
-              <div key={k} className="aspect-[4/3] animate-pulse rounded-2xl bg-muted/60" />
+              <div
+                key={k}
+                className="m-(--workspace-gap) aspect-[4/3] rounded-xl bg-muted/60 motion-safe:animate-pulse"
+              />
             ))}
           </Grid>
         ) : place.documents.length === 0 ? (
@@ -136,7 +139,9 @@ export function Overview({
 
 function Grid({ children }: { children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] gap-4">{children}</div>
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-workspace">
+      {children}
+    </div>
   );
 }
 
@@ -162,16 +167,19 @@ function DocumentCard({
         aria-labelledby={labelId}
         aria-describedby={previewId}
         {...warm}
-        className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border/70 bg-card p-1 text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-focus-ring"
+        className="group/file flex min-w-0 flex-col items-center gap-workspace rounded-3xl p-(--workspace-gap) text-center outline-none hover:bg-sidebar-row-hover focus-visible:bg-row-highlight focus-visible:ring-2 focus-visible:ring-focus-ring active:bg-row-highlight data-popup-open:bg-row-highlight"
       >
-        <div id={previewId} className="relative aspect-[4/3] overflow-hidden rounded-xl bg-muted">
+        <div
+          id={previewId}
+          className="relative aspect-[4/3] w-full overflow-hidden rounded-xl border border-border/70 bg-muted shadow-xs margin:shadow-none motion-safe:transition-transform duration-feedback ease-drawer motion-safe:group-hover/file:-translate-y-0.5 motion-safe:group-focus-visible/file:-translate-y-0.5 motion-safe:group-active/file:scale-[0.98]"
+        >
           <DocumentThumbnail artifact={artifact} card />
         </div>
-        <div id={labelId} className="flex min-w-0 flex-col gap-0.5 px-2 pt-2.5 pb-1.5">
+        <div id={labelId} className="flex w-full flex-col items-center gap-0.5">
           <span className="line-clamp-2 wrap-anywhere text-body font-medium text-foreground">
             {artifact.title}
           </span>
-          <span className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+          <span className="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
             {artifact.shared ? (
               <UsersIcon className="size-3 shrink-0" />
             ) : (

@@ -6521,25 +6521,18 @@
                   "reusable": true,
                   "width": 300,
                   "layout": "vertical",
-                  "gap": "$space-1.5",
+                  "gap": "$space-2",
                   "alignItems": "center",
                   "children": [
                     {
                       "type": "icon",
                       "id": "eWJ06",
                       "name": "Icon",
-                      "width": 20,
-                      "height": 20,
+                      "width": 32,
+                      "height": 32,
                       "icon": "send",
                       "library": "lucide",
-                      "fill": "$muted-foreground"
-                    },
-                    {
-                      "type": "frame",
-                      "id": "DeT5j",
-                      "name": "Spacer",
-                      "width": 1,
-                      "height": 6
+                      "fill": "$icon-muted"
                     },
                     {
                       "type": "text",
@@ -6548,7 +6541,7 @@
                       "fill": "$foreground",
                       "content": "Sign in to chat with your agents",
                       "fontFamily": "$font-reading",
-                      "fontSize": "$text-sm",
+                      "fontSize": "$text-md",
                       "fontWeight": "500"
                     },
                     {
@@ -6730,7 +6723,7 @@
                   "id": "cNa7I",
                   "name": "Label",
                   "fill": "$faint-foreground",
-                  "content": "search-field",
+                  "content": "SearchField",
                   "fontFamily": "$font-sans",
                   "fontSize": "$text-xs",
                   "fontWeight": "500"
@@ -6738,7 +6731,7 @@
                 {
                   "type": "variants",
                   "id": "O1yy7U",
-                  "name": "search-field",
+                  "name": "SearchField",
                   "reusable": {
                     "state": [
                       "default",
@@ -6758,18 +6751,20 @@
                     {
                       "type": "frame",
                       "id": "FwSdM",
-                      "name": "search-field / default",
+                      "name": "SearchField / default",
                       "reusable": {
                         "state": "default"
                       },
                       "width": 206,
-                      "height": 28,
+                      "height": 32,
                       "fill": "$sidebar-row-hover",
                       "cornerRadius": "$radius-pill",
                       "gap": "$space-2",
                       "padding": [
                         0,
-                        "$space-2.5"
+                        "$space-1",
+                        0,
+                        "$space-3"
                       ],
                       "alignItems": "center",
                       "children": [
@@ -6777,8 +6772,8 @@
                           "type": "icon",
                           "id": "rEh8T",
                           "name": "Search",
-                          "width": 14,
-                          "height": 14,
+                          "width": 16,
+                          "height": 16,
                           "icon": "search",
                           "library": "lucide",
                           "fill": "$muted-foreground"
@@ -6787,12 +6782,12 @@
                           "type": "text",
                           "id": "G5jOZ",
                           "name": "Query",
-                          "fill": "$placeholder",
+                          "fill": "$muted-foreground",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
                           "content": "Search documents",
                           "fontFamily": "$font-sans",
-                          "fontSize": "$text-body",
+                          "fontSize": "$text-sm",
                           "fontWeight": "normal"
                         },
                         {
@@ -6813,18 +6808,20 @@
                     {
                       "type": "frame",
                       "id": "o9UOui",
-                      "name": "search-field / focused",
+                      "name": "SearchField / focused",
                       "reusable": {
                         "state": "focused"
                       },
                       "width": 206,
-                      "height": 28,
+                      "height": 32,
                       "fill": "$sidebar-row-active",
                       "cornerRadius": "$radius-pill",
                       "gap": "$space-2",
                       "padding": [
                         0,
-                        "$space-2.5"
+                        "$space-1",
+                        0,
+                        "$space-3"
                       ],
                       "alignItems": "center",
                       "children": [
@@ -6832,8 +6829,8 @@
                           "type": "icon",
                           "id": "Ih0Wa",
                           "name": "Search",
-                          "width": 14,
-                          "height": 14,
+                          "width": 16,
+                          "height": 16,
                           "icon": "search",
                           "library": "lucide",
                           "fill": "$muted-foreground"
@@ -6847,7 +6844,7 @@
                           "width": "fill_container",
                           "content": "Quarterly",
                           "fontFamily": "$font-sans",
-                          "fontSize": "$text-body",
+                          "fontSize": "$text-sm",
                           "fontWeight": "normal"
                         },
                         {
@@ -7533,12 +7530,12 @@
                   "name": "Sidebar Footer",
                   "reusable": true,
                   "width": 204,
-                  "gap": "$space-5",
+                  "gap": "$workspace-gap",
                   "padding": [
                     0,
-                    "$space-2",
-                    "$space-2",
-                    "$space-2"
+                    "$workspace-gap",
+                    "$workspace-gap",
+                    "$workspace-gap"
                   ],
                   "alignItems": "center",
                   "children": [
@@ -8303,9 +8300,11 @@
               "name": "TitleBar",
               "reusable": true,
               "width": "fill_container",
-              "height": 42,
+              "height": 48,
               "gap": "$workspace-gap",
               "padding": [
+                0,
+                "$workspace-gap",
                 0,
                 "$space-4"
               ],
@@ -9739,7 +9738,26 @@
                   "reusable": true,
                   "clip": true,
                   "width": "fill_container",
-                  "fill": "$popover",
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "opacity": 0.9179999999999999,
+                    "rotation": 0,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$popover",
+                        "position": 0
+                      },
+                      {
+                        "color": "$popover",
+                        "position": 1
+                      }
+                    ]
+                  },
                   "cornerRadius": "$radius-3xl",
                   "stroke": "$overlay-edge",
                   "strokeWidth": 1,
@@ -10096,16 +10114,22 @@
                       ]
                     }
                   ],
-                  "effect": {
-                    "type": "shadow",
-                    "shadowType": "outer",
-                    "color": "$pen-shadow",
-                    "offset": {
-                      "x": 0,
-                      "y": 10
+                  "effect": [
+                    {
+                      "type": "background_blur",
+                      "radius": 21
                     },
-                    "blur": 18
-                  }
+                    {
+                      "type": "shadow",
+                      "shadowType": "outer",
+                      "color": "$pen-shadow",
+                      "offset": {
+                        "x": 0,
+                        "y": 8
+                      },
+                      "blur": 18
+                    }
+                  ]
                 }
               ]
             }
@@ -10507,9 +10531,28 @@
                       "id": "o0Zmz",
                       "name": "Card",
                       "width": "fill_container",
-                      "fill": "$chat-composer-surface",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "opacity": 0.9179999999999999,
+                        "rotation": 0,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "$popover",
+                            "position": 0
+                          },
+                          {
+                            "color": "$popover",
+                            "position": 1
+                          }
+                        ]
+                      },
                       "cornerRadius": "$radius-3xl",
-                      "stroke": "$chat-composer-outline",
+                      "stroke": "$overlay-edge",
                       "strokeWidth": 1,
                       "layout": "vertical",
                       "gap": "$space-2.5",
@@ -10628,16 +10671,22 @@
                           ]
                         }
                       ],
-                      "effect": {
-                        "type": "shadow",
-                        "shadowType": "outer",
-                        "color": "$pen-composer-shadow",
-                        "offset": {
-                          "x": 0,
-                          "y": 8
+                      "effect": [
+                        {
+                          "type": "background_blur",
+                          "radius": 21
                         },
-                        "blur": 10
-                      }
+                        {
+                          "type": "shadow",
+                          "shadowType": "outer",
+                          "color": "$pen-shadow",
+                          "offset": {
+                            "x": 0,
+                            "y": 8
+                          },
+                          "blur": 18
+                        }
+                      ]
                     }
                   ]
                 },
@@ -10716,9 +10765,28 @@
                       "id": "agCo6",
                       "name": "Card",
                       "width": "fill_container",
-                      "fill": "$chat-composer-surface",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "opacity": 0.9179999999999999,
+                        "rotation": 0,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "$popover",
+                            "position": 0
+                          },
+                          {
+                            "color": "$popover",
+                            "position": 1
+                          }
+                        ]
+                      },
                       "cornerRadius": "$radius-3xl",
-                      "stroke": "$border",
+                      "stroke": "$overlay-edge",
                       "strokeWidth": 1,
                       "gap": 4,
                       "padding": [
@@ -10770,6 +10838,22 @@
                           "type": "ref",
                           "ref": "ijnIT",
                           "name": "Send"
+                        }
+                      ],
+                      "effect": [
+                        {
+                          "type": "background_blur",
+                          "radius": 21
+                        },
+                        {
+                          "type": "shadow",
+                          "shadowType": "outer",
+                          "color": "$pen-shadow",
+                          "offset": {
+                            "x": 0,
+                            "y": 8
+                          },
+                          "blur": 18
                         }
                       ]
                     }
@@ -17347,15 +17431,15 @@
                       "width": 184,
                       "height": 20,
                       "fill": "$pen-event-blue",
-                      "cornerRadius": "$radius-sm",
+                      "cornerRadius": "$radius-md",
                       "stroke": "$primary",
                       "strokeWidth": {
                         "left": 3
                       },
                       "gap": "$space-1.5",
                       "padding": [
-                        0,
-                        "$space-2"
+                        "$space-0.5",
+                        "$space-1.5"
                       ],
                       "alignItems": "center",
                       "children": [
@@ -17366,7 +17450,7 @@
                           "fill": "$foreground",
                           "content": "Design review",
                           "fontFamily": "$font-sans",
-                          "fontSize": "$text-2xs",
+                          "fontSize": "$text-xs",
                           "fontWeight": "500"
                         },
                         {
@@ -17392,7 +17476,7 @@
                       "clip": true,
                       "width": 184,
                       "height": 20,
-                      "cornerRadius": "$radius-sm",
+                      "cornerRadius": "$radius-md",
                       "stroke": "$primary",
                       "strokeWidth": 1,
                       "strokeDash": [
@@ -17401,8 +17485,8 @@
                       ],
                       "gap": "$space-1.5",
                       "padding": [
-                        0,
-                        "$space-2"
+                        "$space-0.5",
+                        "$space-1.5"
                       ],
                       "alignItems": "center",
                       "children": [
@@ -17413,7 +17497,7 @@
                           "fill": "$foreground",
                           "content": "Design review",
                           "fontFamily": "$font-sans",
-                          "fontSize": "$text-2xs",
+                          "fontSize": "$text-xs",
                           "fontWeight": "500"
                         },
                         {
@@ -17440,11 +17524,11 @@
                       "width": 184,
                       "height": 20,
                       "fill": "$primary",
-                      "cornerRadius": "$radius-sm",
+                      "cornerRadius": "$radius-md",
                       "gap": "$space-1.5",
                       "padding": [
-                        0,
-                        "$space-2"
+                        "$space-0.5",
+                        "$space-1.5"
                       ],
                       "alignItems": "center",
                       "children": [
@@ -17455,7 +17539,7 @@
                           "fill": "$primary-foreground",
                           "content": "Design review",
                           "fontFamily": "$font-sans",
-                          "fontSize": "$text-2xs",
+                          "fontSize": "$text-xs",
                           "fontWeight": "500"
                         },
                         {
@@ -17482,7 +17566,7 @@
                       "width": 184,
                       "height": 40,
                       "fill": "$pen-event-blue",
-                      "cornerRadius": "$radius-sm",
+                      "cornerRadius": "$radius-md",
                       "stroke": "$primary",
                       "strokeWidth": {
                         "left": 3
@@ -17491,7 +17575,7 @@
                       "gap": 1,
                       "padding": [
                         "$space-0.5",
-                        "$space-1"
+                        "$space-1.5"
                       ],
                       "children": [
                         {
@@ -17501,7 +17585,7 @@
                           "fill": "$foreground",
                           "content": "Optimization Weekly",
                           "fontFamily": "$font-sans",
-                          "fontSize": "$text-2xs",
+                          "fontSize": "$text-xs",
                           "fontWeight": "500"
                         },
                         {
@@ -17527,7 +17611,7 @@
                       "clip": true,
                       "width": 184,
                       "height": 40,
-                      "cornerRadius": "$radius-sm",
+                      "cornerRadius": "$radius-md",
                       "stroke": "$primary",
                       "strokeWidth": 1,
                       "strokeDash": [
@@ -17538,7 +17622,7 @@
                       "gap": 1,
                       "padding": [
                         "$space-0.5",
-                        "$space-1"
+                        "$space-1.5"
                       ],
                       "children": [
                         {
@@ -17548,7 +17632,7 @@
                           "fill": "$foreground",
                           "content": "Optimization Weekly",
                           "fontFamily": "$font-sans",
-                          "fontSize": "$text-2xs",
+                          "fontSize": "$text-xs",
                           "fontWeight": "500"
                         },
                         {
@@ -17575,12 +17659,12 @@
                       "width": 184,
                       "height": 40,
                       "fill": "$primary",
-                      "cornerRadius": "$radius-sm",
+                      "cornerRadius": "$radius-md",
                       "layout": "vertical",
                       "gap": 1,
                       "padding": [
                         "$space-0.5",
-                        "$space-1"
+                        "$space-1.5"
                       ],
                       "children": [
                         {
@@ -17590,7 +17674,7 @@
                           "fill": "$primary-foreground",
                           "content": "Optimization Weekly",
                           "fontFamily": "$font-sans",
-                          "fontSize": "$text-2xs",
+                          "fontSize": "$text-xs",
                           "fontWeight": "500"
                         },
                         {
@@ -17777,7 +17861,7 @@
                   "name": "Calendar Toolbar",
                   "reusable": true,
                   "width": "fill_container",
-                  "height": 42,
+                  "height": 48,
                   "gap": "$workspace-gap",
                   "padding": [
                     0,
@@ -18196,9 +18280,9 @@
                       "name": "ToggleGroup / segmented",
                       "reusable": true,
                       "width": 272,
-                      "height": 32,
-                      "fill": "$accent-surface",
-                      "cornerRadius": "$radius-lg",
+                      "height": 28,
+                      "fill": "$sidebar-row-hover",
+                      "cornerRadius": "$radius-pill",
                       "gap": "$space-0.5",
                       "padding": "$space-0.5",
                       "alignItems": "center",
@@ -18210,7 +18294,7 @@
                           "width": "fill_container",
                           "height": "fill_container",
                           "fill": "$canvas",
-                          "cornerRadius": "$radius-md",
+                          "cornerRadius": "$radius-pill",
                           "effect": {
                             "type": "shadow",
                             "shadowType": "outer",
@@ -18242,7 +18326,7 @@
                               "fill": "$foreground",
                               "content": "Yes",
                               "fontFamily": "$font-sans",
-                              "fontSize": "$text-body",
+                              "fontSize": "$text-xs",
                               "fontWeight": "500"
                             }
                           ]
@@ -18253,7 +18337,7 @@
                           "name": "No",
                           "width": "fill_container",
                           "height": "fill_container",
-                          "cornerRadius": "$radius-md",
+                          "cornerRadius": "$radius-pill",
                           "justifyContent": "center",
                           "alignItems": "center",
                           "children": [
@@ -18264,7 +18348,7 @@
                               "fill": "$muted-foreground",
                               "content": "No",
                               "fontFamily": "$font-sans",
-                              "fontSize": "$text-body",
+                              "fontSize": "$text-xs",
                               "fontWeight": "500"
                             }
                           ]
@@ -18275,7 +18359,7 @@
                           "name": "Maybe",
                           "width": "fill_container",
                           "height": "fill_container",
-                          "cornerRadius": "$radius-md",
+                          "cornerRadius": "$radius-pill",
                           "justifyContent": "center",
                           "alignItems": "center",
                           "children": [
@@ -18286,7 +18370,7 @@
                               "fill": "$muted-foreground",
                               "content": "Maybe",
                               "fontFamily": "$font-sans",
-                              "fontSize": "$text-body",
+                              "fontSize": "$text-xs",
                               "fontWeight": "500"
                             }
                           ]
@@ -19028,11 +19112,11 @@
                   "name": "Kbd",
                   "reusable": true,
                   "height": 20,
-                  "fill": "$accent-surface",
-                  "cornerRadius": "$radius-sm",
+                  "fill": "$muted",
+                  "cornerRadius": "$radius-md",
                   "padding": [
                     0,
-                    5
+                    "$space-1"
                   ],
                   "justifyContent": "center",
                   "alignItems": "center",
@@ -19044,10 +19128,28 @@
                       "fill": "$muted-foreground",
                       "content": "esc",
                       "fontFamily": "$font-sans",
-                      "fontSize": "$text-2xs",
+                      "fontSize": "$text-xs",
                       "fontWeight": "normal"
                     }
                   ]
+                },
+                {
+                  "type": "frame",
+                  "id": "kbdIn",
+                  "name": "Kbd / inline",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "kbTxt",
+                      "name": "⌘N",
+                      "fill": "$muted-foreground",
+                      "content": "⌘N",
+                      "fontFamily": "$font-sans",
+                      "fontSize": "$text-xs",
+                      "fontWeight": "500"
+                    }
+                  ],
+                  "reusable": true
                 }
               ]
             },
@@ -20386,7 +20488,7 @@
                       "width": "fill_container",
                       "padding": [
                         "$space-1",
-                        "$space-3"
+                        "$space-2.5"
                       ],
                       "children": [
                         {
@@ -20591,7 +20693,7 @@
                       "width": "fill_container",
                       "padding": [
                         "$space-1",
-                        "$space-3"
+                        "$space-2.5"
                       ],
                       "children": [
                         {
@@ -20812,6 +20914,256 @@
               ]
             }
           ]
+        },
+        {
+          "type": "frame",
+          "id": "ovSrf",
+          "name": "Overlay surfaces",
+          "children": [
+            {
+              "type": "frame",
+              "id": "ovSp0",
+              "name": "Tooltip",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "ovLb0",
+                  "name": "Label",
+                  "fill": "$faint-foreground",
+                  "content": "Tooltip",
+                  "fontFamily": "$font-sans",
+                  "fontSize": 12,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "frame",
+                  "id": "ttKey",
+                  "name": "Tooltip",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "ttLbl",
+                      "name": "New message",
+                      "fill": "$foreground",
+                      "content": "New message",
+                      "fontFamily": "$font-sans",
+                      "fontSize": "$text-xs",
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "ref",
+                      "id": "ttCmd",
+                      "ref": "kbdIn"
+                    }
+                  ],
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "opacity": 0.9179999999999999,
+                    "rotation": 0,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$popover",
+                        "position": 0
+                      },
+                      {
+                        "color": "$popover",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "stroke": "$overlay-edge",
+                  "effect": [
+                    {
+                      "type": "background_blur",
+                      "radius": 21
+                    },
+                    {
+                      "type": "shadow",
+                      "shadowType": "outer",
+                      "color": "$pen-shadow",
+                      "offset": {
+                        "x": 0,
+                        "y": 8
+                      },
+                      "blur": 18
+                    }
+                  ],
+                  "reusable": true,
+                  "gap": "$space-2",
+                  "alignItems": "center",
+                  "cornerRadius": "$radius-xl",
+                  "padding": [
+                    "$space-1.5",
+                    "$space-2.5"
+                  ]
+                }
+              ],
+              "layout": "vertical",
+              "gap": "$space-3"
+            },
+            {
+              "type": "frame",
+              "id": "ovSp1",
+              "name": "Dialog",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "ovLb1",
+                  "name": "Label",
+                  "fill": "$faint-foreground",
+                  "content": "Dialog",
+                  "fontFamily": "$font-sans",
+                  "fontSize": 12,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "frame",
+                  "id": "dlgWk",
+                  "name": "Dialog",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "dlgTi",
+                      "name": "New folder",
+                      "fill": "$foreground",
+                      "content": "New folder",
+                      "fontFamily": "$font-sans",
+                      "fontSize": "$text-md",
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "dlgNa",
+                      "name": "Name",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "dlgTe",
+                          "name": "Research",
+                          "fill": "$foreground",
+                          "content": "Research",
+                          "fontFamily": "$font-sans",
+                          "fontSize": "$text-sm",
+                          "fontWeight": "normal"
+                        }
+                      ],
+                      "width": "fill_container",
+                      "cornerRadius": "$radius-lg",
+                      "fill": "$sidebar-row-hover",
+                      "padding": "$space-2.5"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "dlgBt",
+                      "name": "Actions",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "dlgB0",
+                          "name": "Cancel",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "dlgK0",
+                              "name": "Cancel",
+                              "fill": "$foreground",
+                              "content": "Cancel",
+                              "fontFamily": "$font-sans",
+                              "fontSize": "$text-body",
+                              "fontWeight": "normal"
+                            }
+                          ],
+                          "cornerRadius": "$radius-pill",
+                          "fill": "$sidebar-row-hover",
+                          "padding": [
+                            "$space-1.5",
+                            "$space-3"
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "dlgB1",
+                          "name": "Create",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "dlgK1",
+                              "name": "Create",
+                              "fill": "$primary-foreground",
+                              "content": "Create",
+                              "fontFamily": "$font-sans",
+                              "fontSize": "$text-body",
+                              "fontWeight": "normal"
+                            }
+                          ],
+                          "cornerRadius": "$radius-pill",
+                          "fill": "$primary",
+                          "padding": [
+                            "$space-1.5",
+                            "$space-3"
+                          ]
+                        }
+                      ],
+                      "justifyContent": "end",
+                      "width": "fill_container",
+                      "gap": "$space-2"
+                    }
+                  ],
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "opacity": 0.9179999999999999,
+                    "rotation": 0,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$popover",
+                        "position": 0
+                      },
+                      {
+                        "color": "$popover",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "stroke": "$overlay-edge",
+                  "effect": [
+                    {
+                      "type": "background_blur",
+                      "radius": 21
+                    },
+                    {
+                      "type": "shadow",
+                      "shadowType": "outer",
+                      "color": "$pen-shadow",
+                      "offset": {
+                        "x": 0,
+                        "y": 8
+                      },
+                      "blur": 18
+                    }
+                  ],
+                  "reusable": true,
+                  "width": 340,
+                  "layout": "vertical",
+                  "gap": "$space-4",
+                  "padding": "$space-5",
+                  "cornerRadius": "$radius-3xl"
+                }
+              ],
+              "layout": "vertical",
+              "gap": "$space-3"
+            }
+          ],
+          "gap": "$space-8"
         }
       ]
     },

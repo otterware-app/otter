@@ -22,7 +22,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { hostOf } from "@otter/client/web-address";
 import { Button, IconButton } from "@otter/ui/components/button";
 import { Dialog } from "@otter/ui/components/dialog";
-import { Input } from "@otter/ui/components/input";
+import { SearchField } from "@otter/ui/components/search-field";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -251,13 +251,12 @@ export function HistoryDialog({ onClose }: { onClose: () => void }) {
       }}
     >
       <div className="flex flex-col gap-2">
-        <Input
+        <SearchField
           autoFocus
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search history"
           aria-label="Search history"
-          className="search-field px-3"
         />
         <div className="flex max-h-[60vh] flex-col overflow-y-auto">
           {visits.length === 0 ? (

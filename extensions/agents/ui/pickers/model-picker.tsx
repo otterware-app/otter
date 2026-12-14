@@ -1,6 +1,7 @@
+import { SearchField } from "@otter/ui/components/search-field";
 import { showHighlighted, usePickerCursor } from "@otter/otter-web/extension-kit/use-picker-cursor";
 import { type KeyboardEvent, Fragment, useMemo, useRef, useState } from "react";
-import { CheckIcon, SearchIcon, StarIcon } from "lucide-react";
+import { CheckIcon, StarIcon } from "lucide-react";
 import { modelKey, toggleFavorite, useModelPrefs } from "../../client/model-prefs.ts";
 import { modelLabel, pickerModels } from "../../client/model-picker.ts";
 import { menuRowClassName } from "@otter/ui/components/dropdown-menu";
@@ -94,31 +95,23 @@ export function ModelPicker({
       >
         <div className="flex max-h-86.5 w-screen max-w-72 flex-col overflow-hidden">
           {searchable ? (
-            <div className="min-w-0 shrink-0 mx-(--menu-inset) mt-(--menu-inset) rounded-xl bg-foreground/5 px-3 py-1">
-              <div className="relative">
-                <SearchIcon
-                  aria-hidden
-                  className="pointer-events-none absolute left-0 top-1.5 size-4 shrink-0 text-muted-foreground"
-                />
-                <input
-                  ref={searchRef}
-                  role="combobox"
-                  aria-expanded
-                  aria-controls={cursor.id}
-                  aria-activedescendant={cursor.activeId}
-                  value={query}
-                  onChange={(e) => {
-                    setQuery(e.target.value);
-                    cursor.reset();
-                  }}
-                  placeholder="Search models…"
-                  spellCheck={false}
-                  aria-label="Search models"
-                  className="h-7 w-full bg-transparent ps-6 font-sans text-body leading-7 text-foreground outline-none placeholder:text-muted-foreground"
-                  onKeyDown={navigate}
-                />
-              </div>
-            </div>
+            <SearchField
+              size="menu"
+              ref={searchRef}
+              role="combobox"
+              aria-expanded
+              aria-controls={cursor.id}
+              aria-activedescendant={cursor.activeId}
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                cursor.reset();
+              }}
+              placeholder="Search models…"
+              spellCheck={false}
+              aria-label="Search models"
+              onKeyDown={navigate}
+            />
           ) : null}
           <div
             ref={listRef}

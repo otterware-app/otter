@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { AgentButton } from "@otter/extension-agents/ui/agent-button";
 import { useRouter } from "@tanstack/react-router";
 import { useSyncExternalStore } from "react";
-import { CalendarDaysIcon, ChevronLeftIcon, ChevronRightIcon, HistoryIcon } from "lucide-react";
+import { CalendarDaysIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { useQueries } from "@tanstack/react-query";
 import { customFolderRules } from "@otter/extension-mail/client/custom-mailboxes";
 import { mailApi } from "@otter/extension-mail/client/api";
@@ -17,17 +17,13 @@ import type { KeybindingCommand } from "../keybindings/commands";
 import { ShortcutText, shortcutLabelFor, useKeybindingsState } from "../keybindings/store";
 import { features } from "../features";
 import { canStepHistory } from "../history-steps";
-import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuContent,
-  DropdownMenuItem,
-} from "@otter/ui/components/dropdown-menu";
 import { IconButton } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
 
-function HistoryControls({ compact }: { compact: boolean }) {
+const TITLEBAR_BUTTON = "no-drag pointer-events-auto size-(--workspace-titlebar-control-size)";
+
+function HistoryControls() {
   const { history } = useRouter();
   const where = useSyncExternalStore(
     history.subscribe,
@@ -35,41 +31,12 @@ function HistoryControls({ compact }: { compact: boolean }) {
       `${canStepHistory(history, "back") ? "back" : ""} ${canStepHistory(history, "forward") ? "forward" : ""}`,
   );
   if (!features.historyButtons) return null;
-  if (compact) {
-    return (
-      <DropdownMenu>
-        <HintTooltip label="Otter history" side="bottom">
-          <DropdownMenuTrigger
-            render={<IconButton label="Otter history" className="no-drag pointer-events-auto" />}
-          >
-            <HistoryIcon className="size-4" />
-          </DropdownMenuTrigger>
-        </HintTooltip>
-        <DropdownMenuContent>
-          <DropdownMenuItem
-            icon={<ChevronLeftIcon />}
-            disabled={!where.includes("back")}
-            onClick={() => history.back()}
-          >
-            Back in Otter
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            icon={<ChevronRightIcon />}
-            disabled={!where.includes("forward")}
-            onClick={() => history.forward()}
-          >
-            Forward in Otter
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    );
-  }
   return (
     <div className="flex items-center gap-workspace">
       <HintTooltip label="Back">
         <IconButton
           label="Back"
-          className="no-drag pointer-events-auto"
+          className={TITLEBAR_BUTTON}
           disabled={!where.includes("back")}
           onClick={() => history.back()}
         >
@@ -79,7 +46,7 @@ function HistoryControls({ compact }: { compact: boolean }) {
       <HintTooltip label="Forward">
         <IconButton
           label="Forward"
-          className="no-drag pointer-events-auto"
+          className={TITLEBAR_BUTTON}
           disabled={!where.includes("forward")}
           onClick={() => history.forward()}
         >
@@ -132,52 +99,45 @@ export function PaneIcon({
 export function SidebarControl({
   sidebarOpen,
   historyAtSidebarEdge,
-  compactHistory,
   onToggleSidebar,
   onHover,
 }: {
   sidebarOpen: boolean;
   /** Not in full view, whose tabs fill the title bar. */
   historyAtSidebarEdge: boolean;
-  compactHistory: boolean;
   onToggleSidebar: () => void;
   onHover?: (inside: boolean) => void;
 }) {
   return (
     <div className="pointer-events-none fixed left-(--workspace-controls-left) top-0 z-40 flex h-(--workspace-topbar-height) items-center gap-workspace">
-      <div className={compactHistory ? "toolbar-group" : "contents"}>
-        <HintTooltip
-          label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-          hint={<ShortcutText command="sidebar.toggle" />}
+      <HintTooltip
+        label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+        hint={<ShortcutText command="sidebar.toggle" />}
+      >
+        <IconButton
+          label="Toggle sidebar"
+          className={TITLEBAR_BUTTON}
+          onClick={onToggleSidebar}
+          onMouseEnter={onHover ? () => onHover(true) : undefined}
+          onMouseLeave={onHover ? () => onHover(false) : undefined}
         >
-          <IconButton
-            label="Toggle sidebar"
-            className="no-drag pointer-events-auto"
-            onClick={onToggleSidebar}
-            onMouseEnter={onHover ? () => onHover(true) : undefined}
-            onMouseLeave={onHover ? () => onHover(false) : undefined}
-          >
-            <PaneIcon side="left" open={sidebarOpen} className="size-4" />
-          </IconButton>
-        </HintTooltip>
-        {/* At the open sidebar's right edge (ChatGPT's), else after the toggle. */}
-        <div
-          className={cn(
-            !compactHistory &&
-              historyAtSidebarEdge &&
-              "fixed top-0 left-[calc(var(--workspace-rail-width)+var(--workspace-sidebar-width)-var(--workspace-history-controls-width)-var(--workspace-gap))] flex h-(--workspace-topbar-height) items-center",
-          )}
-        >
-          <HistoryControls compact={compactHistory} />
-        </div>
+          <PaneIcon side="left" open={sidebarOpen} className="size-4" />
+        </IconButton>
+      </HintTooltip>
+      {/* At the open sidebar's right edge (ChatGPT's), else after the toggle. */}
+      <div
+        className={cn(
+          historyAtSidebarEdge &&
+            "fixed top-0 left-[calc(var(--workspace-rail-width)+var(--workspace-sidebar-width)-var(--workspace-history-controls-width)-var(--workspace-gap))] flex h-(--workspace-topbar-height) items-center",
+        )}
+      >
+        <HistoryControls />
       </div>
     </div>
   );
 }
 
 export type PanelToggle = { open: boolean; onToggle: () => void };
-
-const PANEL_TOGGLE = "no-drag pointer-events-auto";
 
 export function PanelControls({
   calendar,
@@ -191,7 +151,7 @@ export function PanelControls({
   return (
     <div className="pointer-events-none fixed right-(--workspace-controls-right) top-0 z-40 flex h-(--workspace-topbar-height) items-center gap-workspace">
       {calendar || agent ? (
-        <div className="toolbar-group">
+        <div className="toolbar-group [--control-inset:var(--workspace-titlebar-inset)]">
           {calendar ? (
             <HintTooltip
               label={calendar.open ? "Hide calendar" : "Show calendar"}
@@ -202,14 +162,19 @@ export function PanelControls({
                 label="Toggle calendar"
                 active={calendar.open}
                 aria-pressed={calendar.open}
-                className={PANEL_TOGGLE}
+                className={TITLEBAR_BUTTON}
                 onClick={calendar.onToggle}
               >
                 <CalendarDaysIcon className="size-4" />
               </IconButton>
             </HintTooltip>
           ) : null}
-          {agent ? <AgentButton {...agent} className={PANEL_TOGGLE} /> : null}
+          {agent ? (
+            <AgentButton
+              {...agent}
+              className="no-drag pointer-events-auto h-(--workspace-titlebar-control-size)"
+            />
+          ) : null}
         </div>
       ) : null}
       {chatPanel ? (
@@ -218,11 +183,7 @@ export function PanelControls({
           hint={<ShortcutText command="browser.toggle" />}
           side="bottom"
         >
-          <IconButton
-            label="Toggle panel"
-            className="no-drag pointer-events-auto"
-            onClick={chatPanel.onToggle}
-          >
+          <IconButton label="Toggle panel" className={TITLEBAR_BUTTON} onClick={chatPanel.onToggle}>
             <PaneIcon side="right" open={chatPanel.open} className="size-4" />
           </IconButton>
         </HintTooltip>
@@ -236,7 +197,7 @@ export function PanelControlSlot() {
   return (
     <span
       aria-hidden
-      className="w-[calc(var(--workspace-panel-controls,1)*(var(--workspace-titlebar-control-size)+0.125rem)+0.125rem+var(--workspace-panel-extra,0px)+var(--workspace-window-controls-width))] shrink-0"
+      className="w-[calc(var(--workspace-panel-controls,1)*(var(--workspace-titlebar-control-size)+var(--workspace-titlebar-inset))+var(--workspace-titlebar-inset)+var(--workspace-panel-extra,0px)+var(--workspace-window-controls-width))] shrink-0"
     />
   );
 }

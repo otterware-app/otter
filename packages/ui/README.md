@@ -38,7 +38,10 @@ are an override of the same names in its `src/phone.ts`.
 - **Space workspace surfaces consistently.** Edit `WORKSPACE_GAP` in `src/lib/workspace.ts` (8 CSS pixels) to adjust the shell, sidebar, pane gutters and control rows together. Use `gap-workspace` between groups and `var(--workspace-gap)` for matching insets. Keep joined panes flush and the 2 px inset inside glass groups. Run `pnpm design:tokens` after changing the value.
 - **Share workspace controls.** Use `TitleBar` for the draggable header with leading navigation
   and trailing actions. Use `filterChip(active)` from `components/chip` on filter buttons and
-  menu triggers. Apply `search-field` to the input or its wrapper when it includes other controls.
+  menu triggers. Use `SearchField` for text search, with `size="menu"` inside a picker. The Browser address bar keeps its own input and shares the `search-field` material.
+- **Dismiss first.** Menus, selects and click-open popovers own the first outside press. Keep their backdrop in the popup layer. Passive tooltips and hover previews leave the page interactive. Use `modal={false}` for suggestions that need typing and scrolling in the underlying editor.
+- **Keep motion short.** Use `duration-feedback` (120 ms) for small controls, `duration-overlay` (140 ms) for opening surfaces and `duration-dismiss` (100 ms) for closing. Respect reduced motion. A workspace rail uses one moving highlight beneath stationary buttons.
+- **Separate content and controls.** Use `scroll-edges` on a ScrollArea viewport for edges that soften only when there is more to scroll to. Use `scroll-header` on sticky column headings and `composer-glass` on a floating editor.
 - **Type on the scale.** `text-4xs` 9, `text-3xs` 10, `text-2xs` 11, `text-xs` 12, `text-body`
   13 (the body), `text-sm` 14, `text-md` 15, `text-base` 16, `text-lg` 18, `text-xl` 20,
   `text-2xl` 24 (page titles), `text-3xl` 30. No `text-[13px]`.

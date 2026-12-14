@@ -79,7 +79,7 @@ export function TimeGrid({
         style={{ width: GUTTER_PX + stripWidth, visibility: colW ? undefined : "hidden" }}
       >
         {/* Day names and the all-day row stay on top; the corner, on both. */}
-        <div className="sticky top-0 z-30 flex border-b border-border/60 bg-canvas">
+        <div className="scroll-header sticky top-0 z-30 flex border-b border-border/60">
           <div
             className="sticky left-0 z-10 flex shrink-0 items-end justify-end bg-canvas pb-1.5 pr-2"
             style={{ width: GUTTER_PX }}
@@ -140,7 +140,7 @@ export function TimeGrid({
             style={{ width: GUTTER_PX }}
           >
             {Array.from({ length: 23 }, (_, i) => i + 1).map((hour) =>
-              todayIndex >= 0 && Math.abs(hour * HOUR_PX - nowY) < 16 ? null : (
+              todayIndex >= 0 && Math.abs(hour * HOUR_PX - nowY) < 20 ? null : (
                 <span
                   key={hour}
                   className="absolute right-2 -translate-y-1/2 text-3xs whitespace-nowrap tabular-nums text-faint-foreground"
@@ -152,8 +152,8 @@ export function TimeGrid({
             )}
             {todayIndex >= 0 ? (
               <span
-                className="absolute right-0.5 z-10 -translate-y-1/2 rounded-sm bg-calendar-today px-0.5 py-px text-3xs font-medium whitespace-nowrap tabular-nums text-white"
-                style={{ top: nowY }}
+                className="absolute right-0.5 z-10 -translate-y-1/2 rounded-pill bg-calendar-today px-1 py-px text-3xs font-medium whitespace-nowrap tabular-nums text-white"
+                style={{ top: `clamp(0.625rem, ${nowY}px, 100% - 0.625rem)` }}
               >
                 {timeLabel(now)}
               </span>
@@ -162,7 +162,7 @@ export function TimeGrid({
 
           <div
             ref={columnsRef}
-            className="relative flex shrink-0 select-none"
+            className="relative isolate flex shrink-0 select-none"
             style={{ width: stripWidth }}
             onPointerDown={onColumnsDown}
             onPointerMove={onMove}

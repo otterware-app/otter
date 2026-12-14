@@ -1,5 +1,6 @@
+import { SearchField } from "@otter/ui/components/search-field";
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronUpIcon, XIcon } from "lucide-react";
 import { IconButton } from "@otter/ui/components/button";
 
 const FIND_HIGHLIGHT = "otter-find";
@@ -223,31 +224,29 @@ export function ThreadFindBar({
       data-otter-find-bar=""
       className="flex shrink-0 items-center justify-end border-b border-border/50 px-4 py-1.5"
     >
-      <div className="flex w-72 max-w-full items-center gap-1.5 rounded-pill bg-accent-surface px-3 py-1 transition-colors focus-within:bg-secondary">
-        <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
-        <input
-          ref={inputRef}
-          type="text"
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          autoComplete="off"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              e.stopPropagation();
-              onClose();
-            } else if (e.key === "Enter") {
-              e.preventDefault();
-              jump(e.shiftKey ? -1 : 1);
-            }
-          }}
-          placeholder="Find in conversation"
-          aria-label="Find in conversation"
-          className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
-        />
+      <SearchField
+        className="w-72 max-w-full"
+        ref={inputRef}
+        type="text"
+        autoCorrect="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        autoComplete="off"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            onClose();
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            jump(e.shiftKey ? -1 : 1);
+          }
+        }}
+        placeholder="Find in conversation"
+        aria-label="Find in conversation"
+      >
         {query.trim() ? (
           <span className="shrink-0 tabular-nums text-xs text-muted-foreground">
             {matchCount === 0 ? "0 / 0" : `${activeIndex + 1} / ${matchCount}`}
@@ -272,7 +271,7 @@ export function ThreadFindBar({
         <IconButton label="Close find" onClick={onClose} className="size-6 shrink-0">
           <XIcon className="size-3.5" />
         </IconButton>
-      </div>
+      </SearchField>
     </div>
   );
 }

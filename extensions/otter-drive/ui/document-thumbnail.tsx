@@ -9,7 +9,6 @@ import {
   PackageIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentType } from "react";
-import { cn } from "@otter/ui/lib/utils";
 
 import { driveApi, type DriveArtifact } from "../shared/api";
 import { kindOf, previewQuery, type Kind } from "../shared/documents";
@@ -72,11 +71,7 @@ export function DocumentThumbnail({
         alt=""
         loading="lazy"
         onError={() => setRefused(url)}
-        className={cn(
-          "size-full object-cover object-top",
-          card &&
-            "motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:scale-[1.02]",
-        )}
+        className="size-full object-cover object-top"
       />
     );
   }

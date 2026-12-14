@@ -1,3 +1,4 @@
+import { TOPBAR_HEIGHT } from "@otter/ui/lib/workspace";
 import { app, Menu, nativeTheme, safeStorage, Tray } from "electron";
 
 import { logger } from "../../logger.ts";
@@ -6,8 +7,6 @@ import type { HostOS } from "../types.ts";
 import { HIDDEN_FLAG, setAutostart } from "./autostart.ts";
 import { listMailApps, setDefaultMailApp } from "./mail-apps.ts";
 import { linuxTerminals } from "./terminals.ts";
-
-const TOPBAR_HEIGHT = 42;
 
 const background = () => (nativeTheme.shouldUseDarkColors ? "#09090a" : "#ededf0");
 const symbolColor = () => (nativeTheme.shouldUseDarkColors ? "#d4d4d4" : "#525252");
