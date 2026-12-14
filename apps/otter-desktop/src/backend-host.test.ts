@@ -2,8 +2,15 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const fixture = vi.hoisted(() => ({
   app: null as unknown as import("node:events").EventEmitter,
-  children: [] as Array<import("node:events").EventEmitter & { postMessage: () => void }>,
+  children: [] as Array<
+    import("node:events").EventEmitter & { postMessage: (message: unknown) => void }
+  >,
   error: vi.fn(),
+  warn: vi.fn(),
+  safeStorage: {
+    isEncryptionAvailable: vi.fn(() => true),
+    encryptString: vi.fn((text: string) => Buffer.from(`sealed:${text}`)),
+  },
 }));
 
 vi.mock("@otter/extension-browser/main", () => ({ runAgentBrowser: vi.fn() }));
@@ -24,7 +31,7 @@ vi.mock("electron", async () => {
     nativeImage: {},
     Notification: {},
     powerMonitor: { on: vi.fn(), getSystemIdleTime: () => 0 },
-    safeStorage: {},
+    safeStorage: fixture.safeStorage,
     shell: {},
     utilityProcess: {
       fork: () => {
@@ -42,7 +49,7 @@ vi.mock("./error-reports.ts", () => ({
 }));
 vi.mock("./ipc.ts", () => ({ broadcast: vi.fn() }));
 vi.mock("./logger.ts", () => ({
-  logger: { error: fixture.error, warn: vi.fn() },
+  logger: { error: fixture.error, warn: fixture.warn },
   writeLog: vi.fn(),
 }));
 vi.mock("./os/index.ts", () => ({ hostOS: {} }));
@@ -55,6 +62,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   fixture.children.length = 0;
   fixture.error.mockClear();
+  fixture.warn.mockClear();
+  fixture.safeStorage.isEncryptionAvailable.mockClear().mockReturnValue(true);
+  fixture.safeStorage.encryptString.mockClear();
 });
 
 async function start() {
@@ -95,6 +105,18 @@ describe("the mail backend's exit", () => {
     const child = await start();
     child.emit("exit", 9);
     expect(fixture.error).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1_000);
+    expect(fixture.children).toHaveLength(2);
+  });
+
+  it("restarts without reporting a backend terminated from outside the app", async () => {
+    const child = await start();
+    child.emit("exit", 15);
+    expect(fixture.error).not.toHaveBeenCalled();
+    expect(fixture.warn).toHaveBeenCalledWith(
+      "backend",
+      expect.stringContaining("terminated (15)"),
+    );
     vi.advanceTimersByTime(1_000);
     expect(fixture.children).toHaveLength(2);
   });
@@ -155,5 +177,44 @@ describe("the mail backend's exit", () => {
     expect(fixture.error).not.toHaveBeenCalled();
     vi.advanceTimersByTime(60_000);
     expect(fixture.children).toHaveLength(1);
+  });
+});
+
+describe("sealing a secret for the backend", () => {
+  async function seal(child: Awaited<ReturnType<typeof start>>) {
+    child.emit("message", { type: "request", id: 7, kind: "seal", params: { text: "token" } });
+    await vi.waitFor(() =>
+      expect(child.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "reply" })),
+    );
+    return vi.mocked(child.postMessage).mock.calls.at(-1)?.[0];
+  }
+
+  it("encrypts with the keychain's key", async () => {
+    const child = await start();
+    expect(await seal(child)).toEqual({
+      type: "reply",
+      id: 7,
+      result: Buffer.from("sealed:token").toString("base64"),
+    });
+  });
+
+  it("refuses, saying why, without encrypting when the keychain is unavailable", async () => {
+    const { SECRETS_UNAVAILABLE } = await import("./backend-protocol.ts");
+    fixture.safeStorage.isEncryptionAvailable.mockReturnValue(false);
+    const child = await start();
+    expect(await seal(child)).toEqual({ type: "reply", id: 7, error: SECRETS_UNAVAILABLE });
+    expect(fixture.safeStorage.encryptString).not.toHaveBeenCalled();
+  });
+
+  it("passes on any other encryption failure as it is", async () => {
+    fixture.safeStorage.encryptString.mockImplementationOnce(() => {
+      throw new Error("Error while encrypting the text provided to safeStorage.encryptString.");
+    });
+    const child = await start();
+    expect(await seal(child)).toEqual({
+      type: "reply",
+      id: 7,
+      error: "Error while encrypting the text provided to safeStorage.encryptString.",
+    });
   });
 });

@@ -3,6 +3,9 @@ import type { AppSettings, NotificationMatch, NotificationSpec, PickedFile } fro
 
 import type { Level } from "./logger.ts";
 
+export const SECRETS_UNAVAILABLE =
+  "Otter can't use your keychain, so it didn't save this sign-in. Quit and reopen Otter, and allow it to use the keychain when asked.";
+
 export type MainRequests = {
   /** safeStorage: `text` encrypted with the Keychain's key, as base64. */
   seal: { params: { text: string }; result: string };

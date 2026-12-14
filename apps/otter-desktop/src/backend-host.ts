@@ -11,6 +11,7 @@ import {
 } from "electron";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
+import { constants } from "node:os";
 import * as path from "node:path";
 
 import type { CoreCalls, DesktopBackendCalls } from "@otter/contracts/operations";
@@ -21,6 +22,7 @@ import {
   type FromBackend,
   type MainEffect,
   type MainRequests,
+  SECRETS_UNAVAILABLE,
   type ToBackend,
 } from "./backend-protocol.ts";
 import { followErrorReportsConfig, reportedByBackend, sendsErrorReports } from "./error-reports.ts";
@@ -95,7 +97,10 @@ export function startBackend(): Promise<void> {
     // Unsent calls survive a startup failure. Accepted writes are never replayed.
     if (serving) ready = readiness();
     serving = false;
-    logger.error("backend", `The mail backend exited (${code}). Starting it again.`);
+    // During logout the OS can terminate the backend before Electron sees before-quit.
+    if (code === constants.signals.SIGTERM)
+      logger.warn("backend", `The mail backend was terminated (${code}). Starting it again.`);
+    else logger.error("backend", `The mail backend exited (${code}). Starting it again.`);
     restart = setTimeout(() => void startBackend(), restartDelay);
     restartDelay = Math.min(restartDelay * 2, RESTART_DELAY_MAX_MS);
   });
@@ -233,6 +238,8 @@ async function answer(
   switch (kind) {
     case "seal": {
       const { text } = params as MainRequests["seal"]["params"];
+      // The Keychain refused or couldn't be reached (a denied prompt, a locked keychain).
+      if (!safeStorage.isEncryptionAvailable()) throw new Error(SECRETS_UNAVAILABLE);
       return safeStorage.encryptString(text).toString("base64");
     }
     case "unseal": {
