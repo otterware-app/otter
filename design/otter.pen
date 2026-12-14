@@ -7810,11 +7810,11 @@
                               "type": "text",
                               "id": "pH92Y",
                               "name": "Sender",
-                              "fill": "$foreground",
+                              "fill": "$muted-foreground",
                               "content": "Priya Natarajan",
                               "fontFamily": "$font-sans",
                               "fontSize": "$text-xs",
-                              "fontWeight": "600"
+                              "fontWeight": "normal"
                             },
                             {
                               "type": "frame",
@@ -7827,11 +7827,11 @@
                               "type": "text",
                               "id": "m8YbGn",
                               "name": "Time",
-                              "fill": "$muted-foreground",
+                              "fill": "$faint-foreground",
                               "content": "09:24 AM",
                               "fontFamily": "$font-sans",
                               "fontSize": "$text-xs",
-                              "fontWeight": "500"
+                              "fontWeight": "normal"
                             }
                           ]
                         },
@@ -9704,9 +9704,9 @@
                   "reusable": true,
                   "clip": true,
                   "width": "fill_container",
-                  "fill": "$chat-composer-surface",
+                  "fill": "$popover",
                   "cornerRadius": "$radius-3xl",
-                  "stroke": "$chat-composer-outline",
+                  "stroke": "$overlay-edge",
                   "strokeWidth": 1,
                   "layout": "vertical",
                   "children": [
@@ -9838,10 +9838,8 @@
                           "type": "frame",
                           "id": "SZY42",
                           "name": "Format toolbar",
-                          "fill": "$popover",
+                          "fill": "$accent-surface",
                           "cornerRadius": "$radius-pill",
-                          "stroke": "$overlay-edge",
-                          "strokeWidth": 1,
                           "gap": "$space-3.5",
                           "padding": 8,
                           "alignItems": "center",
@@ -10066,12 +10064,12 @@
                   "effect": {
                     "type": "shadow",
                     "shadowType": "outer",
-                    "color": "$pen-composer-shadow",
+                    "color": "$pen-shadow",
                     "offset": {
                       "x": 0,
-                      "y": 8
+                      "y": 10
                     },
-                    "blur": 10
+                    "blur": 18
                   }
                 }
               ]
@@ -14877,7 +14875,7 @@
                                   "name": "Icon",
                                   "width": 20,
                                   "height": 20,
-                                  "icon": "calendar-days",
+                                  "icon": "calendar",
                                   "library": "lucide",
                                   "fill": "$sidebar-muted-foreground"
                                 }
@@ -15033,7 +15031,7 @@
                                   "name": "Icon",
                                   "width": 20,
                                   "height": 20,
-                                  "icon": "calendar-days",
+                                  "icon": "calendar",
                                   "library": "lucide",
                                   "fill": "$sidebar-foreground"
                                 }
@@ -15188,7 +15186,7 @@
                                   "name": "Icon",
                                   "width": 20,
                                   "height": 20,
-                                  "icon": "calendar-days",
+                                  "icon": "calendar",
                                   "library": "lucide",
                                   "fill": "$sidebar-muted-foreground"
                                 }

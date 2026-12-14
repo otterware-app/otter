@@ -275,12 +275,19 @@
   background-color: var(--sidebar-row-active);
 }
 @utility control-pressed {
-  @apply bg-foreground/12 text-foreground margin:bg-accent-surface;
+  @apply bg-foreground/12 text-foreground dark:inset-ring dark:inset-ring-overlay-edge margin:bg-accent-surface margin:inset-ring-0;
 }
 @utility search-field {
   &,
   &[data-slot="input"] {
     @apply rounded-pill border-transparent bg-sidebar-row-hover focus-within:bg-row-highlight;
+  }
+}
+@utility composer-tools {
+  @apply flex items-center rounded-pill p-0.5 in-data-inline-compose:bg-foreground/5 not-in-data-inline-compose:surface-glass;
+
+  & button {
+    @apply rounded-pill hover:bg-row-highlight;
   }
 }
 @utility toolbar-group {

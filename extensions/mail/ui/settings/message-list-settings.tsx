@@ -14,7 +14,6 @@ import { Switch } from "@otter/ui/components/switch";
 import { cn } from "@otter/ui/lib/utils";
 import {
   DEFAULT_MAIL_LAYOUT,
-  DEFAULT_UNREAD_STYLE,
   FULL_WIDTH_ROWS,
   GROUP_MESSAGES_BY_DAY,
   MAIL_LAYOUTS,
@@ -23,10 +22,10 @@ import {
   setUnreadStyle,
   useInterfaceToggle,
   useMailLayout,
-  useUnreadStyleOverride,
+  useUnreadStyle,
   type MailLayout,
 } from "@otter/otter-web/extension-kit/theme/interface-settings";
-import { UNREAD_STYLES, type UnreadStyle } from "../../client/unread-style";
+import { DEFAULT_UNREAD_STYLE, UNREAD_STYLES, type UnreadStyle } from "../../client/unread-style";
 import { searchableSetting } from "@otter/otter-web/extension-kit/settings/settings-catalog";
 
 const ROW_STYLES = { cards: "Cards", full: "Full width" } as const;
@@ -41,8 +40,7 @@ const options = (entries: Record<string, string | { label: string }>) =>
 export function MessageListSettings() {
   const layout = useMailLayout();
   const fullWidthRows = useInterfaceToggle(FULL_WIDTH_ROWS);
-  const override = useUnreadStyleOverride();
-  const unreadStyle = override ?? DEFAULT_UNREAD_STYLE;
+  const unreadStyle = useUnreadStyle();
   const groupByDay = useInterfaceToggle(GROUP_MESSAGES_BY_DAY);
   return (
     <SettingsSection title="Mail" description="The preview shows your mail as you set it here.">
@@ -98,8 +96,11 @@ export function MessageListSettings() {
         {...searchableSetting("unread-style")}
         description={UNREAD_STYLES[unreadStyle].description}
         resetAction={
-          override ? (
-            <SettingsResetButton label="unread mail" onClick={() => setUnreadStyle(null)} />
+          unreadStyle !== DEFAULT_UNREAD_STYLE ? (
+            <SettingsResetButton
+              label="unread mail"
+              onClick={() => setUnreadStyle(DEFAULT_UNREAD_STYLE)}
+            />
           ) : null
         }
         control={
@@ -246,7 +247,7 @@ function PreviewRow({
   style: UnreadStyle;
 }) {
   const darkRead = style === "color" || style === "shade";
-  const dot = style === "dot" || style === "color";
+  const blueTime = style === "dot" || style === "color";
   const sender = unread
     ? "h-1.5 bg-foreground/70"
     : cn("h-1", darkRead ? "bg-foreground/35" : "bg-muted-foreground/35");
@@ -257,7 +258,7 @@ function PreviewRow({
     "w-4 shrink-0 rounded-full",
     !unread
       ? "h-1 bg-muted-foreground/30"
-      : style === "color"
+      : blueTime
         ? "h-1.5 bg-primary/80"
         : "h-1.5 bg-foreground/55",
   );
@@ -270,7 +271,7 @@ function PreviewRow({
         open ? "bg-row-highlight" : !unread && style === "shade" && "bg-accent-surface",
       )}
     >
-      {unread && !open && dot ? (
+      {unread && !open && blueTime ? (
         <span className="absolute top-2.5 left-2 size-1.5 rounded-full bg-primary" />
       ) : null}
       {unread && style === "bar" ? (

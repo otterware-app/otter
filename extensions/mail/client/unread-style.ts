@@ -6,8 +6,11 @@ export const UNREAD_STYLES = {
   shade: { label: "Shade read", description: "Unread mail in bold, read mail on gray." },
 } as const;
 export type UnreadStyle = keyof typeof UNREAD_STYLES;
+export const DEFAULT_UNREAD_STYLE: UnreadStyle = "bar";
 export const UNREAD_STYLE_KEY = "otter:unread-style";
 
-export function unreadStyle(value: string | null, fallback: UnreadStyle = "bar"): UnreadStyle {
-  return value !== null && Object.hasOwn(UNREAD_STYLES, value) ? (value as UnreadStyle) : fallback;
+export function unreadStyle(value: string | null): UnreadStyle {
+  return value !== null && Object.hasOwn(UNREAD_STYLES, value)
+    ? (value as UnreadStyle)
+    : DEFAULT_UNREAD_STYLE;
 }

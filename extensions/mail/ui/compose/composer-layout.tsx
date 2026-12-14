@@ -10,8 +10,6 @@ import { Button, IconButton } from "@otter/ui/components/button";
 import { Textarea } from "@otter/ui/components/textarea";
 import { cn } from "@otter/ui/lib/utils";
 
-import { COMPOSER_SURFACE } from "@otter/otter-web/extension-kit/editor/composer-surface";
-
 export function ComposerCard({
   onSend,
   variant = "card",
@@ -25,7 +23,11 @@ export function ComposerCard({
 }) {
   return (
     <div
-      className={cn("flex min-w-0 flex-col", variant === "card" && COMPOSER_SURFACE, className)}
+      className={cn(
+        "flex min-w-0 flex-col",
+        variant === "card" && "dropdown-glass rounded-3xl shadow-overlay",
+        className,
+      )}
       onKeyDown={(e) => {
         if (e.defaultPrevented || e.nativeEvent.isComposing) return;
         if (matchesCommand(e.nativeEvent, "composer.send") && !isOverlayOpen()) {
@@ -150,7 +152,7 @@ export function ComposerFooter({
     <div className={cn("@container shrink-0 px-3 pb-3 pt-2", className)}>
       <div className="flex flex-wrap items-center gap-2">
         <div ref={toolbarRef} className="min-w-0 basis-full empty:hidden @min-[43rem]:basis-auto" />
-        <div className="surface-glass flex shrink-0 items-center gap-0.5 rounded-pill p-0.5 [&_button]:rounded-pill [&_button:hover]:bg-row-highlight">
+        <div className="composer-tools shrink-0 gap-0.5">
           <HintTooltip label="Attach files">
             <IconButton label="Attach files" disabled={attachDisabled} onClick={onAttach}>
               <PaperclipIcon className="size-4" />

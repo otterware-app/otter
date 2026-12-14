@@ -122,7 +122,7 @@ function FormattingTools({
       className={cn(
         "flex w-fit items-center gap-px overflow-x-auto p-0.5",
         target
-          ? "surface-glass max-w-full rounded-pill [&_button]:rounded-pill [&_button:hover]:bg-row-highlight"
+          ? "composer-tools max-w-full"
           : "mx-3 mb-1 max-w-[calc(100%-1.5rem)] rounded-xl bg-accent-surface/50",
       )}
     >
