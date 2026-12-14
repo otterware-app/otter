@@ -49,12 +49,11 @@ export function DownloadsButton() {
           render={
             <IconButton
               label="Downloads"
-              size="icon"
-              className={cn("rounded-pill data-popup-open:control-pressed", busy && "text-primary")}
+              className="rounded-pill data-popup-open:control-pressed"
             />
           }
         >
-          <DownloadIcon className="size-4" />
+          <DownloadIcon className={cn("size-4", busy && "text-primary")} />
         </PopoverTrigger>
       </HintTooltip>
       <PopoverPopup align="end" width="md" padding="none">

@@ -2,7 +2,7 @@ import { browserCall } from "./bridge";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-import { BrowserTabIcon } from "./browser-view";
+import { BrowserTabIcon } from "./browser-tab-icon";
 import { useBrowser } from "./store";
 import { cn } from "@otter/ui/lib/utils";
 import { tabTitle } from "./tab-actions";

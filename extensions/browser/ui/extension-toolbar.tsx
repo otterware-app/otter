@@ -87,15 +87,18 @@ function ActionIcon({ action, className }: { action: ExtensionAction; className?
   );
 }
 
-export function ExtensionToolbar() {
+export function ExtensionToolbar({ maxPinned }: { maxPinned?: number }) {
   const actions = useExtensionActions();
   const pinned = useBrowser((s) => s.pinned);
   const showButton = useBrowser((s) => s.extensionsButton);
   const menuButton = useRef<HTMLButtonElement>(null);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
-  const onToolbar = pinned
+  const pinnedActions = pinned
     .map((id) => actions.find((action) => action.id === id))
     .filter((action): action is ExtensionAction => action !== undefined);
+
+  const onToolbar = pinnedActions.slice(0, maxPinned);
+  const overflow = pinnedActions.length > onToolbar.length;
 
   useEffect(
     () =>
@@ -106,7 +109,7 @@ export function ExtensionToolbar() {
     [],
   );
 
-  if (onToolbar.length === 0 && (!showButton || actions.length === 0)) return null;
+  if (pinnedActions.length === 0 && (!showButton || actions.length === 0)) return null;
   return (
     <div className="toolbar-group">
       {onToolbar.map((action) => (
@@ -123,7 +126,7 @@ export function ExtensionToolbar() {
           </IconButton>
         </HintTooltip>
       ))}
-      {showButton && actions.length > 0 ? (
+      {(showButton || overflow) && actions.length > 0 ? (
         <DropdownMenu>
           <HintTooltip label="Chrome extensions" side="bottom">
             <DropdownMenuTrigger render={<IconButton ref={menuButton} label="Chrome extensions" />}>
@@ -208,12 +211,14 @@ export function ExtensionToolbar() {
                 <ArrowUpRightIcon className="size-4 text-muted-foreground" />
               </span>
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => setExtensionsButton(false)}>
-              <span className="flex items-center justify-between gap-2">
-                Hide from toolbar
-                <EyeOffIcon className="size-4 text-muted-foreground" />
-              </span>
-            </DropdownMenuItem>
+            {showButton && !overflow ? (
+              <DropdownMenuItem onClick={() => setExtensionsButton(false)}>
+                <span className="flex items-center justify-between gap-2">
+                  Hide from toolbar
+                  <EyeOffIcon className="size-4 text-muted-foreground" />
+                </span>
+              </DropdownMenuItem>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}

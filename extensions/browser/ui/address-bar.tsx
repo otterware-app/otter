@@ -26,31 +26,31 @@ import { cn } from "@otter/ui/lib/utils";
 
 import { browserCall } from "./bridge";
 import { useSuggestions } from "./page-tools";
+import { useBrowser } from "./store";
 
 export function AddressBar({
   compact = false,
   start = false,
   url,
-  focusRequest,
+  tabId,
   onNavigate,
   onSiteDataCleared,
 }: {
   compact?: boolean;
   url: string;
-  focusRequest: number;
+  tabId: string | undefined;
   onNavigate: (url: string) => void;
   onSiteDataCleared?: () => void;
   start?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<string | null>(null);
-  // A request made while the page was hidden waits until it shows, and is answered once.
-  const answered = useRef(0);
+  const focusRequested = useBrowser((s) => s.addressFocus === tabId);
   useEffect(() => {
-    if (!focusRequest || focusRequest === answered.current) return;
-    answered.current = focusRequest;
+    if (!focusRequested) return;
     inputRef.current?.focus();
-  }, [focusRequest]);
+    useBrowser.setState({ addressFocus: null });
+  }, [focusRequested]);
   const [focused, setFocused] = useState(false);
   const editing = focused || (start && draft !== null);
   const origin = URL.parse(url)?.origin;

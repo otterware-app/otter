@@ -7,7 +7,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { RotateCcwIcon, XIcon } from "lucide-react";
-import { BrowserTabIcon } from "./browser-view";
+import { BrowserTabIcon } from "./browser-tab-icon";
 import { resetPinnedTab, type BrowserTab } from "./store";
 import { IconButton } from "@otter/ui/components/button";
 import {

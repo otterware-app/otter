@@ -48,7 +48,7 @@ type BrowserState = {
   tabs: BrowserTab[];
   activeId: string | null;
   revealed: number;
-  addressFocus: { tabId: string; seq: number } | null;
+  addressFocus: string | null;
   openLinksIn: OpenLinksIn;
   pinned: string[];
   extensionsButton: boolean;
@@ -315,7 +315,7 @@ export function focusAddress(): void {
   }
   set((s) => ({
     revealed: s.revealed + 1,
-    addressFocus: { tabId, seq: (s.addressFocus?.seq ?? 0) + 1 },
+    addressFocus: tabId,
   }));
 }
 

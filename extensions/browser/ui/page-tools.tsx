@@ -17,7 +17,7 @@ import {
   SettingsIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { hostOf } from "@otter/client/web-address";
 import { Button, IconButton } from "@otter/ui/components/button";
@@ -84,6 +84,7 @@ function ZoomRow({ getView }: { getView: () => PageView }) {
 
 /** The page's ⋯ menu, ChatGPT's browser's: the page, then the browser's own places. */
 export function PageMenu({
+  children,
   compact,
   url,
   getView,
@@ -91,6 +92,7 @@ export function PageMenu({
   onHistory,
   onDiagnostics,
 }: {
+  children?: ReactNode;
   compact: boolean;
   url: string;
   getView: (() => PageView) | null;
@@ -107,8 +109,22 @@ export function PageMenu({
           render={
             <IconButton
               label="More"
-              size="icon"
               className="rounded-pill data-popup-open:control-pressed"
+              onKeyDown={(event) => {
+                if (
+                  compact ||
+                  !view ||
+                  event.key !== "Tab" ||
+                  event.shiftKey ||
+                  event.ctrlKey ||
+                  event.altKey ||
+                  event.metaKey ||
+                  event.currentTarget.getAttribute("aria-expanded") === "true"
+                )
+                  return;
+                event.preventDefault();
+                view.focus();
+              }}
             />
           }
         >
@@ -116,6 +132,7 @@ export function PageMenu({
         </DropdownMenuTrigger>
       </HintTooltip>
       <DropdownMenuContent align="end" className="w-64">
+        {children}
         {view ? (
           <>
             {compact ? (

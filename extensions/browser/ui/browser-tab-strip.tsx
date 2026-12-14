@@ -13,7 +13,7 @@ import {
   PlusIcon,
   XIcon,
 } from "lucide-react";
-import { BrowserTabIcon } from "./browser-view";
+import { BrowserTabIcon } from "./browser-tab-icon";
 import {
   giveToChat,
   newTab,

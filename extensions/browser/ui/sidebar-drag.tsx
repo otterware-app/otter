@@ -13,7 +13,7 @@ import { arrayMove } from "@dnd-kit/sortable";
 import { toast } from "@otter/ui/components/toast";
 import { cn } from "@otter/ui/lib/utils";
 import { bookmarkUrl, saveBookmark, useBookmarks } from "./bookmarks";
-import { BrowserTabIcon } from "./browser-view";
+import { BrowserTabIcon } from "./browser-tab-icon";
 import { pinTab, unpinTab, reorderGroupTabs, useBrowser, type BrowserTab } from "./store";
 import { tabTitle } from "./tab-actions";
 
