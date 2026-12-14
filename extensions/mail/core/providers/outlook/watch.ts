@@ -13,7 +13,7 @@ import { mailActivity, requestSignal } from "../../activity.ts";
 import { logger } from "@otter/runtime/logger";
 import * as mailStore from "../../storage/mail-store.ts";
 import { relayRequest } from "@otter/runtime/identity/otter-account";
-import { graph, isNotFound } from "@otter/runtime/connections/graph";
+import { graph, isNotFound, isUnresolvedNotificationUrl } from "@otter/runtime/connections/graph";
 
 const LIFETIME_MS = 70 * 60 * 60_000;
 const RENEW_BEFORE_MS = 24 * 60 * 60_000;
@@ -82,7 +82,12 @@ export async function renewSubscription(accountId: string): Promise<boolean> {
     return true;
   } catch (err) {
     if (!owner.current()) return false;
-    logger.failure("outlook-watch", `Couldn't watch ${accountId}`, err);
+    if (isUnresolvedNotificationUrl(err))
+      logger.warn("outlook-watch", "Outlook couldn't reach the relay; polling", {
+        accountId,
+        error: String(err),
+      });
+    else logger.failure("outlook-watch", `Couldn't watch ${accountId}`, err);
     return false;
   }
 }

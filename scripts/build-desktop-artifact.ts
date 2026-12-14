@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { parseArgs } from "node:util";
 
+import { buildEnv as appEnv } from "../apps/otter-desktop/build-env.ts";
 import { ADDONS, addonPath, buildAddon } from "./build-addon.ts";
 import { buildTranslator, findTranslatorBinary, repoRoot } from "./build-translator.ts";
 import { SENTRY_PROJECTS, uploadSourcemaps } from "./upload-sourcemaps.ts";
@@ -438,6 +439,15 @@ async function main(): Promise<void> {
   const mac = options.platform === "mac";
   if (mac && process.platform !== "darwin") fail("macOS artifacts must be built on macOS.");
   if (!mac && process.platform !== "linux") fail("Linux artifacts must be built on Linux.");
+  if (
+    !options.skipBuild &&
+    (!appEnv("OTTER_GOOGLE_CLIENT_ID") || !appEnv("OTTER_GOOGLE_CLIENT_SECRET"))
+  ) {
+    fail(
+      "Set OTTER_GOOGLE_CLIENT_ID and OTTER_GOOGLE_CLIENT_SECRET (the environment or .env.local; " +
+        "see .env.example): without them the app can't sign in to Google.",
+    );
+  }
 
   const electronVersion = readJson<{ version: string }>(
     NodePath.join(desktopDir, "node_modules", "electron", "package.json"),

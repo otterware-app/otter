@@ -5,7 +5,7 @@ import {
   GOOGLE_UNAVAILABLE_MESSAGE,
 } from "@otter/runtime/identity/google";
 import { logger } from "@otter/runtime/logger";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { platform, setPlatform, type Platform } from "@otter/runtime/platform";
 import { describeError, errorKind, GmailApiError } from "./errors.ts";
 import { listLabelNames } from "./labels.ts";
 import { getUnsubscribeHeaders } from "./messages.ts";
@@ -87,6 +87,30 @@ describe("Google's token endpoint failing on its side", () => {
   it("is logged as a warning, not an error to report", () => {
     logger.failure("handlers", "gmail:labels failed", err);
     expect(logged).toEqual([{ level: "warn", message: "gmail:labels failed" }]);
+  });
+});
+
+describe("an iPhone token refresh", () => {
+  const failRefresh = (message: string) =>
+    setPlatform({
+      ...platform(),
+      google: { getAccessToken: () => Promise.reject(new Error(message)) },
+    } as unknown as Platform);
+
+  // What packages/mobile/ios/MailAuth.swift throws when the iPhone wakes offline.
+  it.each([
+    "Couldn't reach Google to refresh the sign-in: network error -1001.",
+    "Timed out waiting for another Google request. Check the network and try again.",
+  ])("waits for the connection: %s", async (message) => {
+    failRefresh(message);
+    const err = await listLabelNames("me@example.com").catch((e: unknown) => e);
+    expect(errorKind(err)).toBe("network");
+  });
+
+  it("reports any other failure", async () => {
+    failRefresh("Couldn't refresh the Google sign-in. Try again.");
+    const err = await listLabelNames("me@example.com").catch((e: unknown) => e);
+    expect(errorKind(err)).toBeNull();
   });
 });
 

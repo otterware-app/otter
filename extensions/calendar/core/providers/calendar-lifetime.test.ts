@@ -18,6 +18,7 @@ const target = { notificationUrl: "https://relay.example.test/calendar", token: 
 const range = { from: "2026-10-01", to: "2026-10-08", token: null };
 const token = vi.fn(async () => "token");
 const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}));
+const log = vi.fn();
 
 function delayed(body: unknown, status = 200) {
   const started = gate(),
@@ -46,12 +47,13 @@ beforeEach(() => {
   kv.clear();
   token.mockClear();
   fetcher.mockClear();
+  log.mockClear();
   vi.stubGlobal("fetch", fetcher);
   setPlatform({
     google: { getAccessToken: token },
     microsoft: { getAccessToken: token },
     asyncContext: () => ({ get: () => undefined }),
-    log: vi.fn(),
+    log,
   } as unknown as Platform);
 });
 afterEach(async () => {
@@ -272,4 +274,33 @@ it("doesn't replace a refused Outlook renewal once the watch is superseded", asy
   expect(fetcher).toHaveBeenCalledOnce();
   expect(fetcher.mock.calls[0][1]?.method).toBe("PATCH");
   expect(kv.get(key)).toBe("replacement");
+});
+
+describe("an Outlook calendar subscription Graph can't validate", () => {
+  const key = "outlookCalendarSubscription:" + accountId;
+  const refused = (message: string) =>
+    fetcher.mockResolvedValueOnce(
+      Response.json({ error: { code: "InvalidRequest", message } }, { status: 400 }),
+    );
+  const levels = () => log.mock.calls.map(([level]) => level);
+
+  it("polls when Microsoft can't resolve the relay, and subscribes on the next sync", async () => {
+    refused("Failed to resolve domain relay.otterware.app: No such host is known");
+    expect(await outlook.watchEvents(accountId, ["a"], target)).toBe(false);
+    expect(kv.get(key)).toBeUndefined();
+    expect(levels()).toEqual(["warn"]);
+
+    fetcher.mockResolvedValueOnce(Response.json(created("live")));
+    expect(await outlook.watchEvents(accountId, ["a"], target)).toBe(true);
+    expect(kv.get(key)).toContain('"live"');
+    expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "POST"]);
+  });
+
+  it("still reports any other refusal", async () => {
+    refused(
+      "Subscription validation request failed. Response must exactly match validationToken query parameter.",
+    );
+    expect(await outlook.watchEvents(accountId, ["a"], target)).toBe(false);
+    expect(levels()).toEqual(["error"]);
+  });
 });

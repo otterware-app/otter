@@ -104,11 +104,12 @@ apt checks the update's SHA-512 from the feed.
 ## Google OAuth client
 
 Release builds need the Google OAuth client, or the app can't sign in (the workflow fails early
-without it). Under Settings → Secrets and variables → Actions:
+without it, and so does `pnpm dist:desktop:*`, which also reads it from `.env.local`). Under
+Settings → Secrets and variables → Actions:
 
 - Variable `OTTER_GOOGLE_CLIENT_ID`: the "Desktop app" client ID from the `otterware`
   project.
-- Secret `OTTER_GOOGLE_CLIENT_SECRET`: its client secret.
+- Secret `OTTER_MAIL_GOOGLE_CLIENT_SECRET`, passed to the build as `OTTER_GOOGLE_CLIENT_SECRET`.
 
 ## Signing and notarization
 

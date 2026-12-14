@@ -406,6 +406,30 @@ describe("an OpenClaw turn whose connection drops", () => {
     });
   });
 
+  it("says a run the gateway can't start without its provider's sign-in is theirs to set up", async () => {
+    gateway();
+    const { events, ended } = send();
+    await flush();
+    const fail = (errorMessage: string) =>
+      fixture.onEvent({
+        event: "chat",
+        payload: { sessionKey: "s", runId: "req-1", state: "error", errorMessage },
+      });
+    fail('Auth profile "openai:setup-1" is not configured for openai.');
+    await ended;
+    expect(events.at(-1)).toEqual({
+      requestId: "req-1",
+      type: "error",
+      message: 'refused: Auth profile "openai:setup-1" is not configured for openai.',
+    });
+
+    const next = send();
+    await flush();
+    fail("Provider returned 500");
+    await next.ended;
+    expect(next.events.at(-1)).toMatchObject({ message: "agent_error: Provider returned 500" });
+  });
+
   it("doesn't send files too large for the gateway", async () => {
     gateway();
     const { events, ended } = send("x".repeat(24 * 1024 * 1024));

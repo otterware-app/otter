@@ -49,6 +49,7 @@ const { CODEX_DEFAULTS } = await import("./settings.ts");
 const settings = CODEX_DEFAULTS;
 let codexProvider: ReturnType<typeof createCodex>;
 beforeEach(() => {
+  fixture.readAccount.mockReset();
   codexProvider = createCodex();
 });
 afterEach(() => codexProvider.shutdown());
@@ -65,6 +66,47 @@ describe("Codex status", () => {
     });
     expect(fixture.readAccount).toHaveBeenCalledTimes(2);
     expect(fixture.readAccount.mock.calls[0][0]).toBe(fixture.readAccount.mock.calls[1][0]);
+  });
+
+  it("is a warning, not an error, when the workspace routing lookup fails again", async () => {
+    fixture.readAccount.mockRejectedValue(new Error("workspace routing discovery failed"));
+
+    await expect(codexProvider.checkStatus(settings)).resolves.toMatchObject({
+      installed: true,
+      status: "warning",
+      auth: { status: "unknown" },
+      message: expect.stringMatching(/couldn't reach ChatGPT/),
+    });
+    expect(fixture.readAccount).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks to log in again when Codex's refresh token was revoked", async () => {
+    fixture.readAccount.mockRejectedValue(
+      new Error(
+        "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+      ),
+    );
+
+    await expect(codexProvider.checkStatus(settings)).resolves.toMatchObject({
+      status: "error",
+      auth: { status: "unauthenticated" },
+      message: expect.stringMatching(/codex login/),
+    });
+  });
+
+  it.each([
+    "workspace routing discovery unauthorized (401)",
+    "Your access token could not be refreshed because the service was unavailable.",
+  ])("reports a different probe failure (%s)", async (reason) => {
+    fixture.readAccount.mockRejectedValue(new Error(reason));
+
+    await expect(codexProvider.checkStatus(settings)).resolves.toMatchObject({
+      installed: true,
+      status: "error",
+      auth: { status: "unknown" },
+      message: `Codex app-server probe failed: ${reason}`,
+    });
+    expect(fixture.readAccount).toHaveBeenCalledTimes(1);
   });
 });
 

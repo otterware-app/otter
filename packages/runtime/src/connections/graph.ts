@@ -71,6 +71,13 @@ export const isNotFound = (err: unknown): boolean =>
   err instanceof GraphError && (err.status === 404 || err.code === "ErrorItemNotFound");
 
 /**
+ * Graph couldn't look up a subscription's notification address to validate it: DNS on
+ * Microsoft's side. The device polls and subscribes again on its next sync.
+ */
+export const isUnresolvedNotificationUrl = (err: unknown): boolean =>
+  err instanceof GraphError && err.status === 400 && /failed to resolve domain/i.test(err.message);
+
+/**
  * Outlook refusing this sign-in one thing (a folder it may not read), not
  * refusing the sign-in: a 403 that isn't a challenge to sign in again.
  */

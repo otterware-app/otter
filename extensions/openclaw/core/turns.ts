@@ -38,6 +38,11 @@ import type { createWatcher } from "./watch.ts";
 /** The gateway closes every chat on the connection when a frame is over 25 MB. */
 const MAX_MESSAGE_BYTES = 24 * 1024 * 1024;
 const QUIET_MS = 60_000;
+/**
+ * The gateway has no sign-in for its model's provider (OpenClaw's own wording, with no
+ * `errorKind`): set up on the gateway, not a failure here.
+ */
+const UNSET_PROVIDER = /^Auth profile ".*" is not configured for \S+\.$/;
 export function turnMethods(
   { connection, activity, turns, listeners, closeListeners }: Session,
   calls: ReturnType<typeof createTalks>,
@@ -472,13 +477,15 @@ export function turnMethods(
         case "aborted":
           turn.finish({ requestId, type: "error", message: "cancelled" });
           break;
-        case "error":
+        case "error": {
+          const reason = String(p.errorMessage ?? "The run failed.");
           turn.finish({
             requestId,
             type: "error",
-            message: `agent_error: ${String(p.errorMessage ?? "The run failed.")}`,
+            message: `${UNSET_PROVIDER.test(reason) ? "refused" : "agent_error"}: ${reason}`,
           });
           break;
+        }
       }
     };
     // Until it has started, `start` deals with a dropped socket itself (a send it may have to repeat).

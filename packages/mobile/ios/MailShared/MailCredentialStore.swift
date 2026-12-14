@@ -14,6 +14,10 @@ nonisolated enum MailCredentialStore {
         var errorDescription: String? { "Couldn't access the mail credentials on this iPhone (\(status))." }
     }
 
+    struct LockTimeout: LocalizedError {
+        var errorDescription: String? { "Timed out waiting for another request on this iPhone." }
+    }
+
     static func get(_ name: String) -> String? {
         try? read(name)
     }
@@ -90,7 +94,8 @@ nonisolated enum MailCredentialStore {
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path)
         let deadline = ContinuousClock.now + .seconds(20)
         while let failure = hold.tryLock() {
-            guard failure == EWOULDBLOCK, ContinuousClock.now < deadline else { throw CocoaError(.fileLocking) }
+            guard failure == EWOULDBLOCK else { throw CocoaError(.fileLocking) }
+            guard ContinuousClock.now < deadline else { throw LockTimeout() }
             try await Task.sleep(for: .milliseconds(25))
         }
         try Task.checkCancellation()

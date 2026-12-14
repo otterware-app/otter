@@ -46,6 +46,13 @@ export const codexAgent: AgentType<CodexSettings> = {
   create: createCodex,
 };
 
+/**
+ * Codex's own lookup of the ChatGPT workspace failed (not a 401 or a timeout, which it words
+ * apart): seen while the computer was offline.
+ */
+const routingFailed = (error: unknown) =>
+  error instanceof Error && error.message === "workspace routing discovery failed";
+
 /** One Codex agent: its own app-servers, as it may run another binary or account (`homePath`). */
 export function createCodex(): ChatProvider<CodexSettings> {
   const activity = agentActivity();
@@ -75,14 +82,24 @@ export function createCodex(): ChatProvider<CodexSettings> {
                   } | null;
                   requiresOpenaiAuth: boolean;
                 }>("account/read", {}, PROBE_TIMEOUT_MS);
-              const account = await readAccount().catch((error: unknown) => {
-                if (
-                  error instanceof Error &&
-                  error.message === "workspace routing discovery failed"
-                )
-                  return readAccount();
-                throw error;
-              });
+              let account: Awaited<ReturnType<typeof readAccount>>;
+              try {
+                account = await readAccount().catch((error: unknown) => {
+                  if (routingFailed(error)) return readAccount();
+                  throw error;
+                });
+              } catch (error) {
+                if (!routingFailed(error)) throw error;
+                return {
+                  ...base,
+                  installed: true,
+                  version: server.version,
+                  status: "warning" as const,
+                  auth: { status: "unknown" as const },
+                  message:
+                    "Codex couldn't reach ChatGPT to check your account. Check your connection.",
+                };
+              }
               const version = server.version;
               if (!account.account && account.requiresOpenaiAuth) {
                 return {
@@ -131,6 +148,19 @@ export function createCodex(): ChatProvider<CodexSettings> {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const missing = error instanceof CodexSpawnError;
+        if (
+          message.startsWith(
+            "Your access token could not be refreshed because your refresh token was revoked.",
+          )
+        )
+          return {
+            ...base,
+            installed: true,
+            version: null,
+            status: "error",
+            auth: { status: "unauthenticated" },
+            message: "Codex CLI is not authenticated. Run `codex login` and try again.",
+          };
         return {
           ...base,
           installed: !missing,

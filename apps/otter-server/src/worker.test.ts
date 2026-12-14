@@ -3439,10 +3439,9 @@ describe.concurrent("iPhone push registration and lifecycle", () => {
         added: [{ id: "def123", historyId: "200", labels: ["UNREAD", "INBOX"] }],
       });
       await push({ emailAddress: offEmail, historyId: "10" });
-      await call("PUT", "/v1/preferences", off.token, {
-        preferences: { settings: { notificationsMode: "off" } },
-      });
-      await new Promise((resolve) => setTimeout(resolve, 6000));
+      await setPreference(off.token, "settings:notificationsMode", "off");
+      // Without Off this arrives in about 7 seconds: the mailbox's 2s check, then 5s of coalescing.
+      await new Promise((resolve) => setTimeout(resolve, 12_000));
       expect(notifications.filter((n) => n.token === offToken)).toHaveLength(0);
     },
   );

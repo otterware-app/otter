@@ -29,6 +29,7 @@ import {
   GraphError,
   graph,
   isNotFound,
+  isUnresolvedNotificationUrl,
   type GraphInit,
   type Page,
 } from "@otter/runtime/connections/graph";
@@ -507,7 +508,12 @@ export async function watchEvents(
   } catch (err) {
     if (created) await endSubscription(owner, created);
     check();
-    logger.failure("calendar-watch", `Couldn't watch ${accountId}'s calendar`, err);
+    if (isUnresolvedNotificationUrl(err))
+      logger.warn("calendar-watch", "Outlook couldn't reach the relay; polling the calendar", {
+        accountId,
+        error: String(err),
+      });
+    else logger.failure("calendar-watch", `Couldn't watch ${accountId}'s calendar`, err);
     return false;
   }
   if (current && created && current.id !== created) await endSubscription(owner, current.id, check);
