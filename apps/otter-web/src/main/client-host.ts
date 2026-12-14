@@ -96,11 +96,9 @@ export async function startClient(): Promise<void> {
   startAccountFlags();
   startUsage();
   startHeartbeat(usageSnapshot);
-  // The browser's first render wears the account's palette.
-  if (window.desktopBridge.platform === "web")
-    await loadSyncedPreferences(true).catch((err) =>
-      console.warn("Couldn't load UI preferences", err),
-    );
+  await loadSyncedPreferences(window.desktopBridge.platform === "web").catch((err) =>
+    console.warn("Couldn't load UI preferences", err),
+  );
   startChats();
   // Load extension registry icon lookup asynchronously so client-host stays off the initial chunk graph.
   setTimeout(() => {

@@ -79,21 +79,30 @@ it("turns a module off and back, synced in otter:modules", async () => {
   expect(getModuleOverrides()).toBe(read);
   resetModuleVisible("drive");
   expect(isModuleVisible(drive)).toBe(true);
-  expect(storage.get("otter:modules")).toBe("{}");
+  expect(JSON.parse(storage.get("otter:modules")!)).toEqual({ "extension:otter-drive": true });
 });
 
 it("keeps Drive off for someone who turned its extension off, until they choose again", async () => {
   storage.set("otter:extensions:disabled", '["otter-drive"]');
-  const { isModuleVisible, resetModuleVisible, setModuleVisible } = await load();
+  const {
+    isModuleVisible,
+    resetModuleVisible,
+    setModuleVisible,
+    getModuleOverrides,
+    setExtensionEnabled,
+  } = await load();
   expect(isModuleVisible(drive)).toBe(false);
   setModuleVisible("mail", true);
   expect(JSON.parse(storage.get("otter:modules")!)).toEqual({
-    "otter-drive": false,
+    "extension:otter-drive": false,
     drive: false,
     mail: true,
   });
   resetModuleVisible("drive");
   expect(isModuleVisible(drive)).toBe(true);
+  expect(getModuleOverrides()["extension:otter-drive"]).toBe(false);
+  setExtensionEnabled("otter-drive", true);
+  expect(getModuleOverrides()["extension:otter-drive"]).toBe(true);
 });
 
 it("gates a module on its lab and entitlement", async () => {
