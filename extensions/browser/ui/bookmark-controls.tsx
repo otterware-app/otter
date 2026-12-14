@@ -24,6 +24,7 @@ import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
 import { hostOf } from "@otter/client/web-address";
 import {
+  BookmarkRemoved,
   bookmarkUrl,
   removeBookmark,
   saveBookmark,
@@ -47,7 +48,8 @@ export function newBookmark(tab?: BrowserTab): Bookmark {
 
 export function BookmarkEditor({ item, onClose }: { item: BookmarkItem; onClose: () => void }) {
   const items = useBookmarks();
-  const editing = items.some((other) => other.id === item.id);
+  const [editing] = useState(() => items.some((other) => other.id === item.id));
+  const mode = editing ? "edit" : "add";
   const [title, setTitle] = useState(item.title);
   const [address, setAddress] = useState(item.kind === "page" ? item.url : "");
   const [folder, setFolder] = useState(item.kind === "page" ? (item.folderId ?? "") : "");
@@ -57,18 +59,25 @@ export function BookmarkEditor({ item, onClose }: { item: BookmarkItem; onClose:
   const save = async (remove = false) => {
     try {
       if (remove) await removeBookmark(item.id);
-      else if (item.kind === "folder") await saveBookmark({ ...item, title: title.trim() });
+      else if (item.kind === "folder") await saveBookmark({ ...item, title: title.trim() }, mode);
       else if (url)
-        await saveBookmark({
-          ...item,
-          title,
-          url,
-          folderId: folder || undefined,
-          favicon: hostOf(item.url) === hostOf(url) ? item.favicon : undefined,
-        });
+        await saveBookmark(
+          {
+            ...item,
+            title,
+            url,
+            folderId: folder || undefined,
+            favicon: hostOf(item.url) === hostOf(url) ? item.favicon : undefined,
+          },
+          mode,
+        );
       onClose();
     } catch (cause) {
-      setError("Couldn’t save your bookmarks on this device.");
+      setError(
+        cause instanceof BookmarkRemoved
+          ? `This ${item.kind === "folder" ? "folder" : "bookmark"} was removed in another window.`
+          : "Couldn’t save your bookmarks on this device.",
+      );
       throw cause;
     }
   };

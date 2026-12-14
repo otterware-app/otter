@@ -53,14 +53,16 @@ export function watchBookmarks() {
 }
 
 function edit(change: (items: BookmarkItem[]) => BookmarkItem[]) {
-  return navigator.locks.request(key, () => {
+  return navigator.locks.request(key, async () => {
     const items = change(read());
     localStorage.setItem(key, JSON.stringify(items));
     useBookmarks.setState(items, true);
   });
 }
 
-export function saveBookmark(item: BookmarkItem) {
+export class BookmarkRemoved extends Error {}
+
+export function saveBookmark(item: BookmarkItem, mode: "add" | "edit" = "add") {
   return edit((items) => {
     const folderId =
       item.kind === "page" && items.some((f) => f.kind === "folder" && f.id === item.folderId)
@@ -71,6 +73,7 @@ export function saveBookmark(item: BookmarkItem) {
         ? item
         : { ...item, folderId, title: item.title.trim() || hostOf(item.url) };
     const index = items.findIndex((other) => other.id === item.id);
+    if (mode === "edit" && index < 0) throw new BookmarkRemoved();
     return index < 0 ? [...items, next] : items.with(index, next);
   });
 }

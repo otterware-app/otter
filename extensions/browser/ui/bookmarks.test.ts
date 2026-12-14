@@ -22,6 +22,9 @@ it("preserves another window's changes when both edit their own copy of the list
   await second.saveBookmark(b);
   expect(second.useBookmarks.getState()).toEqual([a, b]);
   await first.removeBookmark(a.id);
+  await expect(second.saveBookmark({ ...a, title: "Work" }, "edit")).rejects.toThrow(
+    second.BookmarkRemoved,
+  );
   expect(first.useBookmarks.getState()).toEqual([b]);
 });
 
