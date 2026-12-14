@@ -44,6 +44,9 @@ nonisolated enum MailAuth: String {
         } catch let error as URLError {
             // Core waits for the connection on an error that says "network".
             throw OAuthSignIn.Failure.message("Couldn't reach \(provider) to refresh the sign-in: network error \(error.code.rawValue).")
+        } catch is MailCredentialStore.LockTimeout {
+            // Requests queue behind one refresh, which can outlast the wait when it retries a slow network.
+            throw OAuthSignIn.Failure.message("Timed out waiting for another \(provider) request. Check the network and try again.")
         } catch {
             throw OAuthSignIn.Failure.message("Couldn't refresh the \(provider) sign-in. Try again.")
         }
