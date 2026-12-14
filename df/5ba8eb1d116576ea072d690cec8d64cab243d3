@@ -1,0 +1,170 @@
+extensions/mail/client/shared-mailboxes.ts
+  s_ec0fd8d0dc4593::t_92debe1d44b615 1-91
+apps/otter-mail-mobile/src/notifications/mail-device.ts
+  s_ec0fd8d0dc4593::t_f76d2c3a1769b2 26
+packages/runtime/src/support/operation-errors.ts
+  s_ec0fd8d0dc4593::t_56e175db786547 6,14
+apps/otter-mail-mobile/src/settings/settings-screen.tsx
+  s_ec0fd8d0dc4593::t_ae602e16ea794f 22,45-46
+packages/mobile/ios/MailShared/MicrosoftCredentials.swift
+  s_ec0fd8d0dc4593::t_ac73cbdb6a56a7 9,14,17,19,30,32,47,60,63
+packages/runtime/src/ipc.test.ts
+  s_ec0fd8d0dc4593::t_56e175db786547 19,66-72
+  s_ec0fd8d0dc4593::t_8eb19f3e4a2622 73-74
+apps/otter-mail-mobile/src/settings/mailboxes-screen.tsx
+  s_ec0fd8d0dc4593::t_ae602e16ea794f 12,16-30,37-38
+extensions/mail/mobile/mailbox/mailbox-header.tsx
+  s_ec0fd8d0dc4593::t_f76d2c3a1769b2 126-127,129
+  s_ec0fd8d0dc4593::t_0bd54b9642be39 128
+apps/otter-web/src/main/settings/shared-mailboxes.test.tsx
+  s_ec0fd8d0dc4593::t_fdf36ec32fdb21 76-88
+  s_ec0fd8d0dc4593::t_a4245a6a1480f0 1-75,89-91
+apps/otter-mail-mobile/src/app/settings/shared-mailbox.tsx
+  s_ec0fd8d0dc4593::t_f76d2c3a1769b2 1
+apps/otter-web/src/main/settings/shared-mailboxes.tsx
+  s_ec0fd8d0dc4593::t_92debe1d44b615 1-66,68-89,91-100,102-182
+  s_ec0fd8d0dc4593::t_b173d15697b07a 67,90,101
+apps/otter-mail-mobile/targets/notifications/MicrosoftCredentials.swift
+  s_ec0fd8d0dc4593::t_ac73cbdb6a56a7 14,28,30,40-41,46
+packages/mobile/ios/OtterMobileModule.swift
+  s_ec0fd8d0dc4593::t_ac73cbdb6a56a7 88,90
+packages/mobile/src/native.ts
+  s_ec0fd8d0dc4593::t_ac73cbdb6a56a7 5,21
+apps/otter-mail-mobile/src/settings/mailbox-settings-screen.tsx
+  s_ec0fd8d0dc4593::t_a330ef2118c7f6 103-107,115
+  s_ec0fd8d0dc4593::t_f76d2c3a1769b2 36,50-52,113-114,116-122,124,130-149,151-156,158,215,310-314,318,320,324-329
+  s_ec0fd8d0dc4593::t_d8397af782b031 150,157,159,330-342
+apps/otter-mail-mobile/src/settings/shared-mailboxes.tsx
+  s_ec0fd8d0dc4593::t_f76d2c3a1769b2 1-35,37-58,60-62,64-130
+  s_ec0fd8d0dc4593::t_5fb590954101ee 36,59,63
+docs/outlook.md
+  s_ec0fd8d0dc4593::t_ae602e16ea794f 21-32,174-175
+  s_ec0fd8d0dc4593::t_41f252db0f8303 18-20
+apps/otter-mail-mobile/src/app/settings/_layout.tsx
+  s_ec0fd8d0dc4593::t_f76d2c3a1769b2 14
+packages/mobile/src/mail-auth.ts
+  s_ec0fd8d0dc4593::t_ac73cbdb6a56a7 1-4,6,52-54,56,61-62,64,78,83,151,153-157
+  s_ec0fd8d0dc4593::t_48c02e7f83a1eb 5,55
+packages/mobile/ios/MailAuth.swift
+  s_ec0fd8d0dc4593::t_ac73cbdb6a56a7 67,84,105-106,114-115,117,133,137,139,150,157,162,164
+apps/otter-mail-mobile/src/notifications/mail-device.test.ts
+  s_ec0fd8d0dc4593::t_41460d41eb87f5 1-26
+docs/features.md
+  s_ec0fd8d0dc4593::t_ca941d1dbec9df 69-70
+docs/imap.md
+  s_ec0fd8d0dc4593::t_bba293aec4d995 6-13
+packages/mobile/src/mail-auth.test.ts
+  s_ec0fd8d0dc4593::t_1534411937c540 1,47-51,149-195
+apps/otter-desktop/src/services/microsoft-oauth.test.ts
+  s_ec0fd8d0dc4593::t_73e632445ba21a 73-94
+apps/otter-desktop/src/services/microsoft-oauth.ts
+  s_ec0fd8d0dc4593::t_7fb2b63721281f 5,8,102-107,109,131-132,137-141,164,175-176
+apps/otter-server/README.md
+  s_ec0fd8d0dc4593::t_5f7233a23003c5 193-196
+apps/otter-server/src/outlook.ts
+  s_ec0fd8d0dc4593::t_95ad1204edf93f 7,11,31-33,39,42,53,64,66-70,86,95,117,119,131,137,139-140,163,182-183,199,202,207,214
+apps/otter-server/src/provider-routes.ts
+  s_ec0fd8d0dc4593::t_99a01a6a079448 92,103,106
+apps/otter-server/src/worker.test.ts
+  s_ec0fd8d0dc4593::t_c7e4e390c2d5dd 2411-2441
+apps/otter-web/src/main/settings/account-page.test.tsx
+  s_ec0fd8d0dc4593::t_d56935c8540494 2,30-33,105-133
+apps/otter-web/src/main/settings/account-page.tsx
+  s_ec0fd8d0dc4593::t_67f2f19ec903b6 28,103-105,118,130-132,137,145-147,154,171-177,179,199-205,209-213,227-232
+apps/otter-web/src/main/settings/accounts-pane.tsx
+  s_ec0fd8d0dc4593::t_b84a301330d43f 266-268
+apps/otter-web/src/web/connection-sign-in.ts
+  s_ec0fd8d0dc4593::t_3d81c3cb82bd84 32,41
+apps/otter-web/src/web/mail-oauth.ts
+  s_ec0fd8d0dc4593::t_d70128cf86257b 1,74-78,83-88,93,101-102
+apps/otter-web/src/web/protocol.ts
+  s_ec0fd8d0dc4593::t_70e3614267dc92 3,32-36
+extensions/mail/client/api.ts
+  s_ec0fd8d0dc4593::t_ac27ecee2de7a5 115-117,119-122
+extensions/mail/client/capabilities.ts
+  s_ec0fd8d0dc4593::t_95a8760887531a 24-25
+extensions/mail/core/operations/mail.ts
+  s_ec0fd8d0dc4593::t_883f63b65caac7 7-12,41-46,56
+extensions/mail/core/operations/shared-mailboxes.ts
+  s_ec0fd8d0dc4593::t_81e0a3b273c6bb 1-195
+extensions/mail/core/protocols/imap/client.test.ts
+  s_ec0fd8d0dc4593::t_ed48ce3c3b4980 66-86
+extensions/mail/core/protocols/imap/client.ts
+  s_ec0fd8d0dc4593::t_1be24138cb6039 333-360,365
+extensions/mail/core/providers/imap/connection.test.ts
+  s_ec0fd8d0dc4593::t_5f376fe9a31ef1 34
+extensions/mail/core/providers/imap/connection.ts
+  s_ec0fd8d0dc4593::t_dcf3980a19d3bc 33,117
+extensions/mail/core/providers/imap/folders.ts
+  s_ec0fd8d0dc4593::t_ec4e0b508b2873 1,6-11,184-197
+extensions/mail/core/providers/imap/test/archive.test.ts
+  s_ec0fd8d0dc4593::t_b4ea37c38e9dd5 68-73,170-185
+extensions/mail/core/providers/outlook/index.ts
+  s_ec0fd8d0dc4593::t_ebbf611c98623e 4-5,23,27
+extensions/mail/core/providers/outlook/send.ts
+  s_ec0fd8d0dc4593::t_c51810043f9f97 14,47-50,52,107,118-121,137-140,337
+extensions/mail/core/resource.ts
+  s_ec0fd8d0dc4593::t_22c79029a1c767 46,90
+extensions/mail/ui/signed-out-mailbox.tsx
+  s_ec0fd8d0dc4593::t_9f79a7c0d85914 31-32,45
+packages/client/src/connections.ts
+  s_ec0fd8d0dc4593::t_5818c2e000427e 3,81-85,126
+packages/contracts/src/connections.ts
+  s_ec0fd8d0dc4593::t_f5999d585c0718 1,96,109
+packages/contracts/src/mail-model.ts
+  s_ec0fd8d0dc4593::t_889b486f34c41f 1,18-22
+packages/contracts/src/mail-operations.ts
+  s_ec0fd8d0dc4593::t_b3575e2574f8e3 201-207
+packages/contracts/src/mail.ts
+  s_ec0fd8d0dc4593::t_272df62b612794 31-40,45,119
+packages/contracts/src/microsoft.ts
+  s_ec0fd8d0dc4593::t_b962c352355308 3-22,35-41
+packages/contracts/src/relay.ts
+  s_ec0fd8d0dc4593::t_c623dac66a85ef 11,83
+packages/core/src/fake/outlook.ts
+  s_ec0fd8d0dc4593::t_890ecc0a56a492 1552-1556,1561-1590,1762,1765
+packages/core/src/fake/relay.ts
+  s_ec0fd8d0dc4593::t_34f80148ddec09 243
+packages/core/src/test/connection-lifecycle.test.ts
+  s_ec0fd8d0dc4593::t_9516924ced3408 79
+packages/core/src/test/shared-mailboxes.test.ts
+  s_ec0fd8d0dc4593::t_91560f145dae51 1-109
+packages/runtime/src/connections/account-providers.ts
+  s_ec0fd8d0dc4593::t_b66b31f412cba1 34-35
+packages/runtime/src/connections/account-store.ts
+  s_ec0fd8d0dc4593::t_5f600d9bc992c1 26-29,34,38,44-47,52,187-189,212-213
+packages/runtime/src/connections/account-view.ts
+  s_ec0fd8d0dc4593::t_76315465285a97 9-10,19,28-36,42-56,66-70,84
+packages/runtime/src/connections/accounts.ts
+  s_ec0fd8d0dc4593::t_3c0c6664f78583 40-44,67,78,116-124,154-157,170,193-194
+packages/runtime/src/connections/google-profile.ts
+  s_ec0fd8d0dc4593::t_2cd3381094499a 6,66
+packages/runtime/src/connections/graph.ts
+  s_ec0fd8d0dc4593::t_63ee36fdc1c9ba 19,198-207,222,241,251-252,299,416
+packages/runtime/src/connections/imap-passwords.ts
+  s_ec0fd8d0dc4593::t_0a39d10648b34d 1,123-128
+packages/runtime/src/connections/linked-accounts.ts
+  s_ec0fd8d0dc4593::t_af17e9fbfc073d 214,237,271,280
+packages/runtime/src/connections/registry.ts
+  s_ec0fd8d0dc4593::t_5e18c5fddcf2c0 191-196
+packages/runtime/src/connections/sign-in-state.ts
+  s_ec0fd8d0dc4593::t_cc177b302d4fa9 3,10-11
+packages/runtime/src/platform.ts
+  s_ec0fd8d0dc4593::t_5a9c289ecc61b5 4,44-49,66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "df5ba8eb1d116576ea072d690cec8d64cab243d3",
+  "prompts": {},
+  "sessions": {
+    "s_ec0fd8d0dc4593": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a275c9-8ac4-7051-9a9e-939b84de56d4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
