@@ -1,3 +1,4 @@
+import { outlookScopes } from "@otter/contracts";
 import * as accountStore from "@otter/runtime/connections/account-store";
 import { SignInCancelledError } from "@otter/runtime/identity/google";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
@@ -43,7 +44,11 @@ describe.each(["gmail", "outlook"])("iPhone %s", (provider) => {
     const result = await auth.addAccount(" " + email + " ");
     expect(result).toMatchObject(profile);
     expect(result).not.toHaveProperty("ticket");
-    expect(bridge.prepareMailSignIn).toHaveBeenCalledWith(provider, email);
+    expect(bridge.prepareMailSignIn).toHaveBeenCalledWith(
+      provider,
+      email,
+      provider === "gmail" ? null : outlookScopes(),
+    );
     expect(bridge.commitMailSignIn).toHaveBeenCalledWith("opaque");
     expect(bridge.finishMailSignIn).toHaveBeenCalledExactlyOnceWith("opaque", true);
     expect(bridge.mailSignIn).not.toHaveBeenCalled();
@@ -140,4 +145,51 @@ it("restores the previous iPhone Google grant if metadata cannot be saved", asyn
   expect(bridge.mailForget).not.toHaveBeenCalled();
   expect(auth.isSignedIn(email)).toBe(true);
   expect(await accountStore.getAccount(email)).toBeNull();
+});
+
+it.each(["address", "directory"] as const)(
+  "stages Microsoft %s access only when requested",
+  async (access) => {
+    const auth = mailMicrosoftAuth();
+    const scopes = outlookScopes(["mail"], access);
+    bridge.prepareMailSignIn.mockResolvedValueOnce({ ...staged, scope: scopes.join(" ") });
+    await expect(auth.addAccount(email, ["mail"], undefined, access)).resolves.toMatchObject({
+      email,
+      sharedMail: access,
+    });
+    expect(bridge.prepareMailSignIn).toHaveBeenCalledExactlyOnceWith("outlook", email, scopes);
+    expect(scopes.some((scope) => scope.endsWith("User.ReadBasic.All"))).toBe(
+      access === "directory",
+    );
+    expect(scopes.some((scope) => scope.endsWith("Mail.ReadWrite.Shared"))).toBe(true);
+    expect(scopes.some((scope) => scope.endsWith("Calendars.ReadWrite"))).toBe(false);
+    expect(bridge.finishMailSignIn).toHaveBeenCalledExactlyOnceWith("opaque", true);
+  },
+);
+
+it("discards incomplete Microsoft consent without replacing the existing sign-in", async () => {
+  const auth = mailMicrosoftAuth();
+  await auth.load();
+  bridge.prepareMailSignIn.mockResolvedValueOnce({
+    ...staged,
+    scope: "Mail.ReadWrite.Shared Mail.Send.Shared",
+  });
+  await expect(auth.addAccount(email, ["mail"], undefined, "directory")).rejects.toThrow(
+    "directory access",
+  );
+  expect(bridge.commitMailSignIn).not.toHaveBeenCalled();
+  expect(bridge.finishMailSignIn).toHaveBeenCalledExactlyOnceWith("opaque", false);
+  expect(auth.isSignedIn(email)).toBe(true);
+});
+
+it("never commits an independent sign-in for a shared address", async () => {
+  await accountStore.addAccount({
+    ...profile,
+    provider: "outlook",
+    id: email,
+    sharedVia: "owner@example.test",
+  });
+  await expect(mailMicrosoftAuth().addAccount()).rejects.toThrow("already added");
+  expect(bridge.commitMailSignIn).not.toHaveBeenCalled();
+  expect(bridge.finishMailSignIn).toHaveBeenCalledExactlyOnceWith("opaque", false);
 });

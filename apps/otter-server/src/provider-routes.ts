@@ -89,6 +89,7 @@ providerRoutes.get("/outlook/authorize", async (c) => {
       c.var.session.user.id,
       c.req.query("login_hint"),
       parseServices(c.req.query("services")),
+      outlook.parseSharedMail(c.req.query("sharedMail")),
     ),
   );
 });
@@ -99,10 +100,10 @@ providerRoutes.get("/outlook/callback", async (c) => {
     if (error === "access_denied")
       return outlook.popupResponse(c.env, { error: GMAIL_SIGN_IN_CANCELLED });
     if (error || !code || !state) throw new Error(error ?? "missing code");
-    const { userId, services } = await outlook.readState(c.env, state);
+    const { userId, services, sharedMail } = await outlook.readState(c.env, state);
     if (userId !== c.var.session.user.id) throw new Error("signed in as someone else");
     return outlook.popupResponse(c.env, {
-      result: await outlook.completeSignIn(c.env, userId, code, services),
+      result: await outlook.completeSignIn(c.env, userId, code, services, sharedMail),
     });
   } catch (err) {
     console.warn("Outlook sign-in failed", String(err));

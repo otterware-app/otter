@@ -31,6 +31,7 @@ vi.mock("../../protocols/index.ts", async (actual) => ({
     }
     const client = {
       isOpen: true,
+      supportsNamespaces: false,
       enable: async () => {},
       logout: async () => client.close(),
       close: () => void (client.isOpen = false),

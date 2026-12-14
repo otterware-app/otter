@@ -2,7 +2,7 @@ import type { AppSettings } from "@otter/contracts";
 import { requireNativeModule } from "expo";
 
 export type MailOAuthProvider = "gmail" | "outlook";
-type MailSignIn = { email: string; name: string; picture?: string };
+type MailSignIn = { email: string; name: string; picture?: string; scope?: string };
 /** An image pasted into the app or made from one it was handed, in its temporary folder (ios/ChatImages.swift). */
 export type PastedImage = { uri: string; name: string; type: string; size: number };
 
@@ -18,6 +18,7 @@ export const native = requireNativeModule<{
   prepareMailSignIn?(
     provider: MailOAuthProvider,
     loginHint: string | null,
+    microsoftScopes: string[] | null,
   ): Promise<(MailSignIn & { ticket: string }) | null>;
   commitMailSignIn?(ticket: string): Promise<void>;
   finishMailSignIn?(ticket: string, keep: boolean): Promise<void>;

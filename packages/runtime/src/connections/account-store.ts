@@ -23,22 +23,33 @@ import type { MailAccount } from "@otter/contracts/mail-model";
 /** Each account's provider (and IMAP server) as last read or written, for lookups by id that can't wait. */
 const providerKinds = backendCache(() => new Map<string, MailProviderKind>());
 const imapSettings = backendCache(() => new Map<string, ImapSettings>());
+const sharedMailboxes = backendCache(() => new Map<string, MailAccount>());
+export const sharedMailbox = (id: string) => sharedMailboxes().get(id);
+export const sharedWith = (id: string) =>
+  [...sharedMailboxes().values()].filter((a) => a.sharedVia === id);
 const grantedServices = backendCache(() => new Map<string, ResourceKind[]>());
 
 function rememberProviders(accounts: MailAccount[]) {
   providerKinds().clear();
+  sharedMailboxes().clear();
   imapSettings().clear();
   grantedServices().clear();
   for (const account of accounts) {
+    if (account.sharedVia) sharedMailboxes().set(account.id, account);
     providerKinds().set(account.id, account.provider ?? "gmail");
     if (account.imap) imapSettings().set(account.id, account.imap);
     if (account.services) grantedServices().set(account.id, account.services);
     else grantedServices().delete(account.id);
   }
+  for (const { id, sharedVia } of sharedMailboxes().values()) {
+    if (!accounts.some((a) => a.id === sharedVia && a.sharedMail && hasGrant(a, "mail")))
+      grantedServices().set(id, []);
+  }
 }
 
 /** Whether the account's sign-in was granted `service` (accounts that never chose: every one). */
 export function grantsService(account: MailAccount | string, service: ResourceKind): boolean {
+  if (typeof account !== "string" && account.sharedVia) return grantsService(account.id, service);
   return hasGrant(
     typeof account === "string"
       ? { provider: providerKindOf(account), services: grantedServices().get(account) }
@@ -173,6 +184,9 @@ function change<T>(edit: (accounts: MailAccount[]) => T, assertActive: () => voi
 
 export const listAccounts = () => Effect.runPromise(accountsFile.read);
 
+export const listSignIns = async () =>
+  (await listAccounts()).filter((account) => !account.sharedVia);
+
 export type OAuthProfile = Pick<MailAccount, "email" | "name" | "picture">;
 
 export async function saveGoogleProfile(profile: OAuthProfile, assertActive: () => void) {
@@ -195,6 +209,8 @@ export async function addAccount(
 ): Promise<void> {
   await change((accounts) => {
     const exists = accounts.findIndex((a) => a.id === account.id);
+    if (exists >= 0 && (account.sharedVia || accounts[exists].sharedVia))
+      throw new Error(`${account.email} is already added.`);
     if (exists >= 0) {
       accounts[exists] = account;
     } else {

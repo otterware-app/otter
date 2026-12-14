@@ -8,6 +8,7 @@ export interface RelayUser {
   signInMethods?: SignInMethod[];
 }
 
+import type { SharedMailAccess } from "./microsoft.ts";
 import type { ResourceKind } from "./connections.ts";
 import type { ImapSettings, MailProviderKind } from "./mail.ts";
 
@@ -79,6 +80,7 @@ export interface AccountingSessionResponse {
 
 /** Microsoft rotates refresh tokens; replace the saved sealed token with each response's sealed value. */
 export interface OutlookSignInResult {
+  sharedMail?: SharedMailAccess;
   email: string;
   name: string;
   sealed: string;

@@ -85,9 +85,9 @@ public class OtterMobileModule: Module {
         return nil
       }
     }
-    AsyncFunction("prepareMailSignIn") { (provider: String, loginHint: String?) async throws -> [String: String]? in
+    AsyncFunction("prepareMailSignIn") { (provider: String, loginHint: String?, microsoftScopes: [String]?) async throws -> [String: String]? in
       do {
-        let grant = try await Self.mailAuth(provider).signIn(browser: Self.signIn, loginHint: loginHint)
+        let grant = try await Self.mailAuth(provider).signIn(browser: Self.signIn, loginHint: loginHint, microsoftScopes: microsoftScopes)
         return await Self.mailSignIns.prepare(grant)
       } catch OAuthSignIn.Failure.cancelled {
         return nil

@@ -30,6 +30,7 @@ import {
   captureMailbox,
   getAccount,
 } from "@otter/runtime/connections/account-store";
+import { noteSharedFolders } from "@otter/runtime/connections/account-view";
 import { getImapPassword, setAsideImapPassword } from "@otter/runtime/connections/imap-passwords";
 import { SyncCancelled, type Lane, type Opened } from "../provider.ts";
 import { NeedsPassword } from "@otter/runtime/connections/protocol-errors";
@@ -113,6 +114,7 @@ export async function openImap(accountId: string, signal?: AbortSignal): Promise
     await raceAbort(client.enable(["CONDSTORE", "QRESYNC"], signal), signal, () => client?.close());
     throwIfAborted(signal);
     if (!access.current()) throw new SyncCancelled(accountId);
+    noteSharedFolders(accountId, client.supportsNamespaces);
     return client;
   } catch (err) {
     client?.close();

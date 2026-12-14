@@ -1,4 +1,4 @@
-import type { ResourceKind } from "@otter/contracts";
+import type { ResourceKind, SharedMailAccess } from "@otter/contracts";
 import type { DemoGmailMailbox, DemoOutlookMailbox } from "@otter/contracts/demo";
 import type { MeResponse, OutlookSignInResult, OutlookTokenResponse } from "@otter/contracts/relay";
 import {
@@ -71,17 +71,26 @@ function webMailOAuth(provider: "gmail" | "outlook", { relayUrl, page, files }: 
       },
       check,
     );
-    return { ...account, granted: result.granted };
+    return {
+      ...account,
+      granted: result.granted,
+      ...("sharedMail" in result && { sharedMail: result.sharedMail }),
+    };
   }
 
   return {
     ...store.auth,
-    async addAccount(loginHint?: string, services?: ResourceKind[], origin?: number) {
+    async addAccount(
+      loginHint?: string,
+      services?: ResourceKind[],
+      origin?: number,
+      sharedMail?: SharedMailAccess,
+    ) {
       const check = captureAuthorization(loginHint);
       const result = await page
         .request(
           provider === "gmail" ? "googleSignIn" : "outlookSignIn",
-          { loginHint, services },
+          { loginHint, services, ...(sharedMail && { sharedMail }) },
           origin,
         )
         .catch((err: unknown) => {
@@ -89,6 +98,8 @@ function webMailOAuth(provider: "gmail" | "outlook", { relayUrl, page, files }: 
             ? new SignInCancelledError()
             : err;
         });
+      if (sharedMail && loginHint && result.email !== loginHint.toLowerCase())
+        throw new Error(`Choose ${loginHint} when signing in.`);
       return keep(result, check);
     },
 

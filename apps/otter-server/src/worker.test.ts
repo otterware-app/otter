@@ -2408,6 +2408,37 @@ describe("web app's Outlook", () => {
     }
   });
 
+  it.each(["address", "directory"])(
+    "retains opt-in %s access across Outlook refreshes",
+    async (sharedMail) => {
+      const owner = await signIn(`outlook-${sharedMail}@example.com`);
+      const response = await fetch(
+        `${base}/v1/outlook/authorize?services=mail&sharedMail=${sharedMail}`,
+        {
+          headers: { authorization: `Bearer ${owner.token}` },
+          redirect: "manual",
+        },
+      );
+      const url = new URL(response.headers.get("location")!);
+      microsoftScopes.length = 0;
+      const { result } = await popupMessage(
+        await callback(
+          owner.token,
+          `code=mcode:mail%40contoso.test&state=${url.searchParams.get("state")}`,
+        ),
+      );
+      expect(result?.sharedMail).toBe(sharedMail);
+      await call("POST", "/v1/outlook/token", owner.token, { sealed: result!.sealed });
+      expect(microsoftScopes).toHaveLength(2);
+      for (const scope of [url.searchParams.get("scope")!, ...microsoftScopes]) {
+        expect(scope).toContain("Mail.ReadWrite.Shared");
+        expect(scope).toContain("Mail.Send.Shared");
+        expect(scope.includes("User.ReadBasic.All")).toBe(sharedMail === "directory");
+        expect(scope).not.toContain("Calendars.");
+      }
+    },
+  );
+
   it("says when Microsoft revoked the sign-in", async () => {
     const owner = await signIn("outlook-revoker@example.com");
     const state = await authorize(owner.token);

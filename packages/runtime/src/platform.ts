@@ -1,7 +1,7 @@
 import { forgetBackendCaches } from "./cache.ts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import type { DemoGmailMailbox, DemoOutlookMailbox } from "@otter/contracts/demo";
-import type { ResourceKind, UpcomingEvent } from "@otter/contracts";
+import type { ResourceKind, SharedMailAccess, UpcomingEvent } from "@otter/contracts";
 import type { ReleaseTrack } from "@otter/contracts/flags";
 import type { SupportError } from "@otter/shared/support";
 
@@ -41,7 +41,12 @@ export interface GoogleAuth {
   removeTokens(accountId: string): Promise<void>;
 }
 
-export type MicrosoftSignIn = { email: string; name: string; granted?: ResourceKind[] };
+export type MicrosoftSignIn = {
+  sharedMail?: SharedMailAccess;
+  email: string;
+  name: string;
+  granted?: ResourceKind[];
+};
 
 /**
  * Outlook sign-in and tokens, per mailbox (keyed by its lowercased address):
@@ -58,6 +63,7 @@ export interface MicrosoftAuth {
     loginHint?: string,
     services?: ResourceKind[],
     origin?: number,
+    sharedMail?: SharedMailAccess,
   ): Promise<MicrosoftSignIn>;
   addDemoAccount?(mailbox: DemoOutlookMailbox): Promise<MicrosoftSignIn>;
   cancelSignIn(): void;

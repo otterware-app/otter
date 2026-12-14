@@ -2,8 +2,10 @@ import {
   MICROSOFT_AUTHORITY,
   OUTLOOK_SCOPES,
   grantedServices,
+  assertSharedMailGranted,
   outlookScopes,
   type ResourceKind,
+  type SharedMailAccess,
 } from "@otter/contracts";
 import type { DemoOutlookMailbox } from "@otter/contracts/demo";
 import {
@@ -97,9 +99,14 @@ function toStored(
 
 const { authorize, cancelSignIn } = loopbackSignIn("Microsoft", AUTHORIZE_URL);
 
-async function addAccount(loginHint?: string, services?: ResourceKind[]): Promise<MicrosoftSignIn> {
+async function addAccount(
+  loginHint?: string,
+  services?: ResourceKind[],
+  _origin?: number,
+  sharedMail?: SharedMailAccess,
+): Promise<MicrosoftSignIn> {
   const check = captureAuthorization(loginHint);
-  const scope = outlookScopes(services).join(" ");
+  const scope = outlookScopes(services, sharedMail).join(" ");
   let tokens: StoredTokens;
   let granted: ResourceKind[] | undefined;
   try {
@@ -121,12 +128,17 @@ async function addAccount(loginHint?: string, services?: ResourceKind[]): Promis
       scope,
     );
     granted = grantedServices(response.scope);
-    tokens = toStored(response, undefined, services ? scope : undefined);
+    assertSharedMailGranted(sharedMail, response.scope);
+    tokens = toStored(response, undefined, scope);
   } catch (err) {
     if (err instanceof SignInCancelledError || err instanceof SignInTimedOutError) throw err;
     throw new Error(`Microsoft sign-in failed: ${String(err)}`, { cause: err });
   }
-  return { ...(await keepSignIn(tokens, check)), granted };
+  return {
+    ...(await keepSignIn(tokens, check, sharedMail ? loginHint : undefined)),
+    granted,
+    sharedMail,
+  };
 }
 
 async function addDemoAccount(mailbox: DemoOutlookMailbox): Promise<MicrosoftSignIn> {
@@ -149,6 +161,7 @@ async function addDemoAccount(mailbox: DemoOutlookMailbox): Promise<MicrosoftSig
 async function keepSignIn(
   tokens: StoredTokens,
   check: (id?: string) => void,
+  expectedEmail?: string,
 ): Promise<MicrosoftSignIn> {
   check();
   const response = await fetch(GRAPH_ME_URL, {
@@ -159,6 +172,8 @@ async function keepSignIn(
   }
   const signIn = signInFromMe((await response.json()) as Parameters<typeof signInFromMe>[0]);
 
+  if (expectedEmail && signIn.email !== expectedEmail.toLowerCase())
+    throw new Error(`Choose ${expectedEmail} when signing in.`);
   await store.save(signIn, tokens, check);
   return signIn;
 }

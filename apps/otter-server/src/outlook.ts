@@ -4,9 +4,11 @@ import type { OutlookSignInResult, OutlookTokenResponse } from "@otter/contracts
 import {
   MICROSOFT_AUTHORITY,
   grantedServices,
+  assertSharedMailGranted,
   outlookScopes,
   parseServices,
   type ResourceKind,
+  type SharedMailAccess,
 } from "@otter/contracts";
 import { base64url, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 
@@ -26,14 +28,18 @@ export const configured = (env: Env) =>
 const key = (env: Env, purpose: "state" | "seal" | "push") =>
   derivedKey(env.BETTER_AUTH_SECRET, `otter-mail outlook ${purpose}`);
 
+export const parseSharedMail = (value: unknown) =>
+  value === "address" || value === "directory" ? value : undefined;
+
 export async function authorizeUrl(
   env: Env,
   userId: string,
   loginHint?: string,
   services?: ResourceKind[],
+  sharedMail?: SharedMailAccess,
 ): Promise<string> {
   // The code's exchange must ask for the same scopes, and every refresh after it.
-  const state = await new SignJWT(services ? { services } : {})
+  const state = await new SignJWT({ services, sharedMail })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(userId)
     .setExpirationTime("10m")
@@ -44,7 +50,7 @@ export async function authorizeUrl(
     redirect_uri: callbackUrl(env),
     response_type: "code",
     response_mode: "query",
-    scope: outlookScopes(services).join(" "),
+    scope: outlookScopes(services, sharedMail).join(" "),
     prompt: "select_account",
     state,
     ...(loginHint ? { login_hint: loginHint } : {}),
@@ -55,9 +61,13 @@ export async function authorizeUrl(
 export async function readState(
   env: Env,
   state: string,
-): Promise<{ userId: string; services?: ResourceKind[] }> {
+): Promise<{ userId: string; services?: ResourceKind[]; sharedMail?: SharedMailAccess }> {
   const { payload } = await jwtVerify(state, await key(env, "state"), { algorithms: ["HS256"] });
-  return { userId: payload.sub!, services: parseServices(payload.services) };
+  return {
+    userId: payload.sub!,
+    services: parseServices(payload.services),
+    sharedMail: parseSharedMail(payload.sharedMail),
+  };
 }
 
 type MicrosoftTokens = {
@@ -73,6 +83,7 @@ async function tokenRequest(
   env: Env,
   params: Record<string, string>,
   services?: ResourceKind[],
+  sharedMail?: SharedMailAccess,
 ): Promise<MicrosoftTokens> {
   if (!configured(env)) throw new MicrosoftTokenError("missing_client_secret");
   const response = await fetch(tokenUrl(env), {
@@ -81,7 +92,7 @@ async function tokenRequest(
     body: new URLSearchParams({
       client_id: env.MICROSOFT_CLIENT_ID!,
       client_secret: env.MICROSOFT_CLIENT_SECRET!,
-      scope: outlookScopes(services).join(" "),
+      scope: outlookScopes(services, sharedMail).join(" "),
       ...params,
     }),
   });
@@ -103,8 +114,9 @@ async function seal(
   email: string,
   refreshToken: string,
   services?: ResourceKind[],
+  sharedMail?: SharedMailAccess,
 ) {
-  return new EncryptJWT({ email, refreshToken, ...(services ? { services } : {}) })
+  return new EncryptJWT({ email, refreshToken, services, sharedMail })
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setSubject(userId)
     .setIssuedAt()
@@ -116,13 +128,16 @@ export async function completeSignIn(
   userId: string,
   code: string,
   services?: ResourceKind[],
+  sharedMail?: SharedMailAccess,
 ): Promise<OutlookSignInResult> {
   const tokens = await tokenRequest(
     env,
     { grant_type: "authorization_code", code, redirect_uri: callbackUrl(env) },
     services,
+    sharedMail,
   );
-  return sealSignIn(env, userId, tokens, services);
+  assertSharedMailGranted(sharedMail, tokens.scope);
+  return sealSignIn(env, userId, tokens, services, sharedMail);
 }
 
 export async function demoSignIn(
@@ -145,6 +160,7 @@ async function sealSignIn(
   userId: string,
   tokens: { access_token: string; expires_in: number; refresh_token?: string; scope?: string },
   services?: ResourceKind[],
+  sharedMail?: SharedMailAccess,
 ): Promise<OutlookSignInResult> {
   if (!tokens.refresh_token) {
     throw new MicrosoftTokenError("Microsoft did not return a refresh token.");
@@ -163,7 +179,8 @@ async function sealSignIn(
   return {
     email,
     name: me.displayName?.trim() || email,
-    sealed: await seal(env, userId, email, tokens.refresh_token, services),
+    sealed: await seal(env, userId, email, tokens.refresh_token, services, sharedMail),
+    sharedMail,
     accessToken: tokens.access_token,
     expiresIn: tokens.expires_in,
     granted: grantedServices(tokens.scope),
@@ -179,19 +196,22 @@ export async function refresh(
     email: string;
     refreshToken: string;
     services?: ResourceKind[];
+    sharedMail?: SharedMailAccess;
   }>(sealed, await key(env, "seal"), { subject: userId });
   const services = parseServices(payload.services);
+  const sharedMail = parseSharedMail(payload.sharedMail);
   const tokens = await tokenRequest(
     env,
     { grant_type: "refresh_token", refresh_token: payload.refreshToken },
     services,
+    sharedMail,
   );
   return {
     accessToken: tokens.access_token,
     expiresIn: tokens.expires_in,
     idToken: tokens.id_token ?? null,
     sealed: tokens.refresh_token
-      ? await seal(env, userId, payload.email, tokens.refresh_token, services)
+      ? await seal(env, userId, payload.email, tokens.refresh_token, services, sharedMail)
       : sealed,
   };
 }

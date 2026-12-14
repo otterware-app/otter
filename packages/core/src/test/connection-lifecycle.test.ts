@@ -76,7 +76,7 @@ describe("connection ownership", () => {
         { granted: true, enabled: true },
       ],
     });
-    expect(microsoft).toHaveBeenCalledWith(work.email, undefined, undefined);
+    expect(microsoft).toHaveBeenCalledWith(work.email, undefined, undefined, undefined);
     await vi.waitFor(() =>
       expect(network.some((path) => path.endsWith("/calendarView/delta"))).toBe(true),
     );

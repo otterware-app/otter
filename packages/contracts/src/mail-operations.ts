@@ -198,6 +198,13 @@ export type SenderAvatarResult = { dataUrl: string | null; isLogo?: boolean };
 
 export interface MailOperations {
   listAccounts(): MailAccount[];
+  listSharedFolders(params: AccountRef): { path: string; included: boolean }[];
+  setSharedFolder(params: AccountRef & { path: string; enabled: boolean }): void;
+  listSharedMailboxes(params: AccountRef & { pageToken?: string }): {
+    mailboxes: { email: string; name: string; userId: string }[];
+    pageToken?: string;
+  };
+  addSharedMailbox(params: AccountRef & { email: string; userId?: string }): MailAccount;
   addAccount(params?: { email?: string; services?: ResourceKind[] }): MailAccount | null;
   refreshSignatures(): void;
   cancelAddAccount(): void;

@@ -3,6 +3,14 @@
 Otter uses the Gmail API for Gmail, Microsoft Graph for [Outlook](outlook.md), and IMAP
 with SMTP for other mailboxes. Each provider implements the same mail operations.
 
+## Shared folders
+
+Open the IMAP account in Settings → Accounts on desktop or web, or directly in Settings
+on iPhone. Choose **Find folders** when the server advertises shared folders.
+Otter uses IMAP NAMESPACE and LIST to find selectable folders in shared and other-user
+namespaces. Folders already in the normal listing sync automatically. Extra folders added
+on this device appear under the existing mailbox. Sending still uses its SMTP account.
+
 ## Layers
 
 ```

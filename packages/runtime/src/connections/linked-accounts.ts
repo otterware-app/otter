@@ -211,6 +211,7 @@ export function accountEdited(
   account: MailAccount,
   fields: (keyof MailboxFields)[],
 ): Promise<void> {
+  if (account.sharedVia) return Promise.resolve();
   const all = shared(account);
   return mutate([
     {
@@ -233,7 +234,7 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
   );
   if (getOtterUser() !== owner) return;
   const linked = new Set(accounts.map((account) => key(account.email)));
-  const local = yield* attempt(accountStore.listAccounts);
+  const local = yield* attempt(accountStore.listSignIns);
   for (const account of local) {
     if (getOtterUser() !== owner) return;
     const email = key(account.email);
@@ -267,7 +268,7 @@ export function followMailboxes(
     following(),
     Effect.gen(function* () {
       if (!owner.current() || !(runs("mail") || runs("calendar"))) return;
-      const accounts = yield* attempt(accountStore.listAccounts);
+      const accounts = yield* attempt(accountStore.listSignIns);
       if (!owner.current()) return;
       const here = new Set(accounts.map((account) => key(account.email)));
       let changed = false;
@@ -276,6 +277,7 @@ export function followMailboxes(
         .sort((a, b) => a.addedAt - b.addedAt);
       for (const record of records) {
         if (!owner.current()) return;
+        if (accountStore.sharedMailbox(key(record.email))) continue;
         if (here.has(key(record.email)) || (record.provider === "imap" && !record.imap)) continue;
         yield* attempt(() =>
           accountStore.addAccount(accountFromRecord(record), owner.assertActive),

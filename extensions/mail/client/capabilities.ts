@@ -21,8 +21,8 @@ export { grantsService } from "@otter/contracts";
 
 /** Signing in again asks for what the sign-in has, so it never adds or drops a service. */
 export const signInAgain = (account: MailAccount) => ({
-  email: account.email,
-  services: account.services,
+  email: account.sharedVia ?? account.email,
+  services: account.sharedVia ? undefined : account.services,
 });
 
 export function signsInWithPassword(account: MailAccount): boolean {

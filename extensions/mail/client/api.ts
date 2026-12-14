@@ -112,7 +112,14 @@ export const mailApi = {
     ipc("otter:connectNotifications", { accountId }),
   disconnectNotifications: (accountId: string): Promise<void> =>
     ipc("otter:disconnectNotifications", { accountId }),
+  listSharedFolders: (accountId: string) => ipc("gmail:listSharedFolders", { accountId }),
+  setSharedFolder: (accountId: string, path: string, enabled: boolean) =>
+    ipc("gmail:setSharedFolder", { accountId, path, enabled }),
   listAccounts: (): Promise<MailAccount[]> => ipc("gmail:listAccounts"),
+  listSharedMailboxes: (accountId: string, pageToken?: string) =>
+    ipc("gmail:listSharedMailboxes", { accountId, pageToken }),
+  addSharedMailbox: (accountId: string, email: string, userId?: string) =>
+    ipc("gmail:addSharedMailbox", { accountId, email, userId }),
 
   /** `services`: what to ask Google for (absent: every service, or what the account has). */
   addAccount: (email?: string, services?: ResourceKind[]): Promise<MailAccount | null> =>

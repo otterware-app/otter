@@ -16,6 +16,7 @@ vi.mock("./connections/account-store.ts", () => {
 });
 
 import { SignInCancelledError, SignInTimedOutError } from "./identity/google.ts";
+import { SyncCancelled } from "./connections/requests.ts";
 import * as Effect from "effect/Effect";
 import { bindAccountEvents } from "./account-copy.ts";
 import { evaluate } from "./effects.ts";
@@ -60,6 +61,15 @@ describe("a handler that fails", () => {
     });
     expect(await tagsFor({ accountId: "someone@else.com" })).toBeUndefined();
     expect(await tagsFor(undefined)).toBeUndefined();
+  });
+
+  it("returns a cancelled read without reporting a failure when a mailbox is removed", async () => {
+    const cancellation = new SyncCancelled("team@contoso.example");
+    handle("test:removed", () => {
+      throw cancellation;
+    });
+    expect(await callHandler("test:removed", undefined)).toEqual({ error: cancellation.message });
+    expect(logger.failure).not.toHaveBeenCalled();
   });
 
   it("doesn't report a sign-in the user left or cancelled, and keeps its message", async () => {

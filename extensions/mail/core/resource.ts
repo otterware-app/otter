@@ -43,6 +43,7 @@ const refreshPush = Effect.fn("Mail.watch")(function* (pushTopic: string) {
         if (
           !owner.current() ||
           !watch ||
+          account.sharedVia ||
           !linked.has(account.email.toLowerCase()) ||
           !isSignedIn(account) ||
           !resourceEnabled(account, "mail")
@@ -86,6 +87,7 @@ export const mailResource: AccountResource = {
   onSignIn: (account, check) =>
     Effect.gen(function* () {
       syncAccount(account.id, { force: true });
+      if (account.sharedVia) return;
       if (account.provider === "outlook")
         yield* background(
           "Mail.profiles",

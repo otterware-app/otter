@@ -11,6 +11,7 @@
 
 import { toBase64, utf8Encode } from "@otter/shared/bytes";
 import { logger, UserError } from "@otter/runtime/logger";
+import { sharedMailbox } from "@otter/runtime/connections/account-store";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import * as store from "../../storage/mail-store.ts";
 import { attachmentFingerprint, splitAddressList } from "../../outgoing.ts";
@@ -43,8 +44,12 @@ function recipients(list: string | undefined): Recipient[] {
 const escapeHtml = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-function fields(mail: Omit<OutgoingMail, "inReplyTo" | "references" | "attachments">) {
+function fields(
+  accountId: string,
+  mail: Omit<OutgoingMail, "inReplyTo" | "references" | "attachments">,
+) {
   return {
+    ...(sharedMailbox(accountId) && { from: { emailAddress: { address: accountId } } }),
     subject: mail.subject,
     body: mail.bodyHtml
       ? { contentType: "html", content: mail.bodyHtml }
@@ -99,7 +104,7 @@ async function createDraft(
       try {
         return await graph<ApiMessage>(accountId, messagePath(draft.id), {
           method: "PATCH",
-          body: fields(mail),
+          body: fields(accountId, mail),
         });
       } catch (err) {
         if (owner.current()) await discard(accountId, draft.id);
@@ -110,7 +115,10 @@ async function createDraft(
     }
   }
   owner.assertActive();
-  return graph<ApiMessage>(accountId, "/me/messages", { method: "POST", body: fields(mail) });
+  return graph<ApiMessage>(accountId, "/me/messages", {
+    method: "POST",
+    body: fields(accountId, mail),
+  });
 }
 
 async function discard(accountId: string, id: string): Promise<void> {
@@ -126,6 +134,10 @@ async function submit(accountId: string, id: string): Promise<void> {
       onUncertain: (cause) => new SendUncertain({ cause }),
     });
   } catch (err) {
+    if (err instanceof GraphError && err.status === 403 && sharedMailbox(accountId))
+      throw new UserError(
+        `Exchange refused to send from ${accountId}. Ask your administrator for Send As or Send on Behalf permission.`,
+      );
     if (!(err instanceof SendUncertain) || !owner.current()) throw err;
     const message = await graph<ApiMessage>(
       accountId,
@@ -322,7 +334,7 @@ export async function saveDraft(
       if (live) {
         saved = await graph<ApiMessage>(accountId, messagePath(draft.draftId), {
           method: "PATCH",
-          body: fields(draft),
+          body: fields(accountId, draft),
           ...(draft.expectRevision && current["@odata.etag"]
             ? { headers: { "If-Match": current["@odata.etag"] } }
             : {}),

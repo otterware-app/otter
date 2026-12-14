@@ -25,6 +25,7 @@ import { useAccountServices, useOfferedServices } from "./account-service-access
 import { AccountServices, CancelSignIn } from "./account-services";
 import { IPhoneNotifications } from "./iphone-notifications";
 import { AliasMailboxEditor, MailboxEditor } from "./mailbox-settings";
+import { SharedFolders, SharedMailboxes } from "./shared-mailboxes";
 import { searchableSetting } from "./settings-catalog";
 
 function BackToAccounts({ to = "Accounts", item }: { to?: string; item?: string }) {
@@ -99,7 +100,9 @@ export function AccountPage({ account }: { account: MailAccount }) {
   const sync = useSyncStatus(enabled.mail ? account.id : null) ?? undefined;
   const status = accountStatus(account, sync);
   const requiresSignIn = needsSignIn(account, sync);
-  const canSignIn = signsInWithPassword(account) ? offered.includes("mail") : offered.length > 0;
+  const canSignIn =
+    !account.sharedVia &&
+    (signsInWithPassword(account) ? offered.includes("mail") : offered.length > 0);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const syncNow = () => {
@@ -112,7 +115,7 @@ export function AccountPage({ account }: { account: MailAccount }) {
   return (
     <SettingsPageContainer className="space-y-8">
       <div className="space-y-5 px-[17px]">
-        <BackToAccounts />
+        <BackToAccounts item={account.sharedVia} to={account.sharedVia} />
         <header className="flex items-center gap-4">
           <AccountAvatar account={account} size="lg" />
           <div className="min-w-0 flex-1">
@@ -124,12 +127,14 @@ export function AccountPage({ account }: { account: MailAccount }) {
               <span className="truncate">{account.email}</span>
             </h1>
             <p className="mt-0.5 text-sm text-muted-foreground">
-              Your {mailServerName(account)} sign-in, and what Otter uses from it.
+              {account.sharedVia
+                ? `Shared through ${account.sharedVia} on this device.`
+                : `Your ${mailServerName(account)} sign-in, and what Otter uses from it.`}
             </p>
           </div>
         </header>
       </div>
-      <SettingsSection title="Sign-in">
+      <SettingsSection title={account.sharedVia ? "Shared mailbox" : "Sign-in"}>
         <SettingsRow
           id={searchableSetting("mailbox-status").id}
           title="Status"
@@ -137,14 +142,16 @@ export function AccountPage({ account }: { account: MailAccount }) {
             enabled.mail ? <StatusText status={status} /> : <SignInState account={account} />
           }
           control={
-            !canSignIn ? null : requiresSignIn && signsInWithPassword(account) ? (
+            !canSignIn && !account.sharedVia ? null : account.sharedVia && requiresSignIn ? (
+              <BackToAccounts item={account.sharedVia} to="Manage sign-in" />
+            ) : requiresSignIn && signsInWithPassword(account) ? (
               <ImapPasswordForm account={account} />
             ) : requiresSignIn ? (
               <SignInAgainButton account={account} label="Sign in" />
             ) : (
               <div className="flex items-center gap-2">
                 {/* Failing for another reason: signing in again is still worth a try. */}
-                {sync?.error && !signsInWithPassword(account) ? (
+                {sync?.error && canSignIn && !signsInWithPassword(account) ? (
                   <SignInAgainButton account={account} label="Sign in again" />
                 ) : null}
                 {enabled.mail ? (
@@ -161,9 +168,15 @@ export function AccountPage({ account }: { account: MailAccount }) {
         />
       </SettingsSection>
 
-      <AccountServices account={account} enabled={enabled} />
+      {!account.sharedVia && <AccountServices account={account} enabled={enabled} />}
+      {enabled.mail && account.capabilities?.sharing === "mailboxes" && !requiresSignIn && (
+        <SharedMailboxes account={account} />
+      )}
+      {enabled.mail &&
+        (account.capabilities?.sharing === "folders" || !!account.sharedFolders?.length) &&
+        !requiresSignIn && <SharedFolders account={account} />}
       {enabled.mail ? <MailboxEditor account={account} /> : null}
-      {offered.includes("mail") && grantsService(account, "mail") ? (
+      {!account.sharedVia && offered.includes("mail") && grantsService(account, "mail") ? (
         <IPhoneNotifications account={account} />
       ) : null}
 
@@ -183,11 +196,21 @@ export function AccountPage({ account }: { account: MailAccount }) {
         open={confirmRemove}
         onOpenChange={setConfirmRemove}
         title={`Remove ${account.email}?`}
-        confirmLabel={removeAccount.isPending ? "Removing…" : "Remove account"}
+        confirmLabel={
+          removeAccount.isPending
+            ? "Removing…"
+            : account.sharedVia
+              ? "Remove mailbox"
+              : "Remove account"
+        }
         confirmVariant="primary"
         onConfirm={() => {
           if (removeAccount.isPending) return;
-          void removeAccount.mutateAsync(account).then(
+          void (
+            account.sharedVia
+              ? mailApi.removeAccount(account.id)
+              : removeAccount.mutateAsync(account)
+          ).then(
             () => {
               setConfirmRemove(false);
               void navigate({ to: "/settings/$pane", params: { pane: "accounts" } });
@@ -201,7 +224,12 @@ export function AccountPage({ account }: { account: MailAccount }) {
       >
         <Text variant="small">
           Otter stops syncing {account.email} and deletes its local copy. Nothing is deleted from{" "}
-          {mailServerName(account)}. You can add the account again any time.
+          {mailServerName(account)}.{" "}
+          {account.sharedVia
+            ? `You’ll stay signed in to ${account.sharedVia}.`
+            : account.provider === "outlook"
+              ? "This also removes shared mailboxes added through this account on this device."
+              : "You can add the account again any time."}
         </Text>
       </Dialog>
     </SettingsPageContainer>

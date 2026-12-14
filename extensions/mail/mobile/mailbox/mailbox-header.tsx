@@ -123,7 +123,10 @@ export function FolderHeader({
         <Pressable
           onPress={() =>
             router.push(
-              { pathname: "/settings/mailbox", params: { account: account.id } },
+              {
+                pathname: "/settings/mailbox",
+                params: { account: account.sharedVia ?? account.id },
+              },
               { withAnchor: true },
             )
           }

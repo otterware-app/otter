@@ -263,6 +263,9 @@ function AccountRow({
           ) : (
             <SignInState account={account} />
           )}
+          {account.sharedVia && (
+            <span className="truncate">· Shared through {account.sharedVia}</span>
+          )}
           {needsPermission ? (
             <>
               <span aria-hidden>·</span>

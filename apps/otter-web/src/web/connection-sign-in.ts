@@ -29,7 +29,7 @@ let returnedSignIn: (SignInMessage & { provider: SignInProvider }) | null = (() 
 function signIn<P extends SignInProvider>(
   provider: P,
   ticket: Ticket,
-  { loginHint, services }: PageRequests["googleSignIn"]["params"],
+  { loginHint, services, sharedMail }: PageRequests["outlookSignIn"]["params"],
 ): Promise<SignInResults[P]> {
   const { popup, returned } = ticket;
   if (ticket !== active || popup?.closed) return Promise.reject(new Error(SIGN_IN_CANCELLED));
@@ -38,6 +38,7 @@ function signIn<P extends SignInProvider>(
   if (returned) return Promise.reject(new Error(returned.error ?? failed));
 
   const url = new URL(`${RELAY_URL}/v1/${provider}/authorize`);
+  if (provider === "outlook" && sharedMail) url.searchParams.set("sharedMail", sharedMail);
   if (loginHint) url.searchParams.set("login_hint", loginHint);
   if (services?.length) url.searchParams.set("services", services.join(","));
   if (!popup) {

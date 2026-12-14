@@ -64,7 +64,7 @@ nonisolated enum MailAuth: String {
     }
 
     @MainActor
-    func signIn(browser: OAuthSignIn, loginHint: String?) async throws -> Grant {
+    func signIn(browser: OAuthSignIn, loginHint: String?, microsoftScopes: [String]? = nil) async throws -> Grant {
         let request: OAuthSignIn.Request
         switch self {
         case .gmail:
@@ -81,7 +81,7 @@ nonisolated enum MailAuth: String {
             let scheme = "msauth.\(Bundle.main.bundleIdentifier ?? "dev.otterware.mail")"
             request = .init(provider: provider, endpoint: URL(string: "\(MicrosoftCredentials.authority)/authorize")!,
                             clientID: MicrosoftCredentials.clientID, scheme: scheme, redirect: "\(scheme)://auth",
-                            scopes: MicrosoftCredentials.scopes, options: options)
+                            scopes: microsoftScopes ?? MicrosoftCredentials.scopes, options: options)
         }
         return try await browser.perform(request) { form in
             switch self {
@@ -102,7 +102,8 @@ nonisolated enum MailAuth: String {
                     try GoogleCredentials.save(email, credential: credential, tokens: response.tokens)
                 }
             case .outlook:
-                let response = try await exchange { try await MicrosoftCredentials.request(form) }
+                let scope = request.scopes.joined(separator: " ")
+                let response = try await exchange { try await MicrosoftCredentials.request(form, scope: scope) }
                 let refresh = try refreshToken(response.refresh_token)
                 let profile: OutlookProfile = try await profile(
                     "https://graph.microsoft.com/v1.0/me?$select=mail,userPrincipalName,displayName",
@@ -110,9 +111,10 @@ nonisolated enum MailAuth: String {
                 )
                 let email = try address([profile.mail, profile.userPrincipalName].compactMap { $0 }.first { $0.contains("@") }, hint: loginHint)
                 let name = profile.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let signedIn = ["email": email, "name": name.flatMap { $0.isEmpty ? nil : $0 } ?? email]
+                var signedIn = ["email": email, "name": name.flatMap { $0.isEmpty ? nil : $0 } ?? email]
+                signedIn["scope"] = response.scope
                 return Grant(auth: self, email: email, profile: signedIn) {
-                    try MicrosoftCredentials.save(email, refreshToken: refresh, tokens: response.tokens)
+                    try MicrosoftCredentials.save(email, refreshToken: refresh, tokens: response.tokens, scope: scope)
                 }
             }
         }
@@ -128,12 +130,13 @@ nonisolated enum MailAuth: String {
             let key = auth.refreshKey(email)
             return try await MailCredentialStore.locked(auth.lockPrefix + email) {
                 let previous = try MailCredentialStore.read(key)
+                let previousScope = auth == .outlook ? try MailCredentialStore.read(MicrosoftCredentials.scopeKey(email)) : nil
                 do {
                     try save()
                     let saved = try MailCredentialStore.read(key)
-                    return Receipt(auth: auth, email: email, previous: previous, saved: saved)
+                    return Receipt(auth: auth, email: email, previous: previous, previousScope: previousScope, saved: saved)
                 } catch {
-                    try auth.restore(email, previous)
+                    try auth.restore(email, previous, previousScope)
                     throw error
                 }
             }
@@ -144,19 +147,21 @@ nonisolated enum MailAuth: String {
         let auth: MailAuth
         let email: String
         let previous: String?
+        let previousScope: String?
         let saved: String?
 
         func undo() async throws {
             try await MailCredentialStore.locked(auth.lockPrefix + email) {
                 // A notification or a replacement sign-in may already have rotated this grant.
                 guard try MailCredentialStore.read(auth.refreshKey(email)) == saved else { return }
-                try auth.restore(email, previous)
+                try auth.restore(email, previous, previousScope)
             }
         }
     }
 
-    private func restore(_ email: String, _ previous: String?) throws {
+    private func restore(_ email: String, _ previous: String?, _ previousScope: String?) throws {
         try clear(email)
+        if self == .outlook { try MailCredentialStore.write(MicrosoftCredentials.scopeKey(email), previousScope) }
         try MailCredentialStore.write(refreshKey(email), previous)
     }
 

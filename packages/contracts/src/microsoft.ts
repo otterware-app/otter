@@ -1,7 +1,25 @@
 import { ACCOUNT_SERVICES, type ResourceKind } from "./connections.ts";
 
-/** What a Microsoft sign-in asks for: who it is and a refresh token, then each chosen service's scopes. */
-export function outlookScopes(services: readonly ResourceKind[] = ACCOUNT_SERVICES): string[] {
+export type SharedMailAccess = "address" | "directory";
+
+export function assertSharedMailGranted(
+  requested: SharedMailAccess | undefined,
+  scope: string | undefined,
+) {
+  if (!requested || !scope) return;
+  const scopes = new Set(
+    scope.split(" ").map((s) => s.replace("https://graph.microsoft.com/", "")),
+  );
+  if (!scopes.has("Mail.ReadWrite.Shared") || !scopes.has("Mail.Send.Shared"))
+    throw new Error("Microsoft didn’t grant shared mail access.");
+  if (requested === "directory" && !scopes.has("User.ReadBasic.All"))
+    throw new Error("Microsoft didn’t grant directory access. You can still enter an address.");
+}
+
+export function outlookScopes(
+  services: readonly ResourceKind[] = ACCOUNT_SERVICES,
+  sharedMail?: SharedMailAccess,
+): string[] {
   return [
     "openid",
     "email",
@@ -14,6 +32,13 @@ export function outlookScopes(services: readonly ResourceKind[] = ACCOUNT_SERVIC
           "https://graph.microsoft.com/Mail.ReadWrite",
           "https://graph.microsoft.com/Mail.Send",
           "https://graph.microsoft.com/MailboxSettings.ReadWrite",
+          ...(sharedMail
+            ? [
+                "https://graph.microsoft.com/Mail.ReadWrite.Shared",
+                "https://graph.microsoft.com/Mail.Send.Shared",
+              ]
+            : []),
+          ...(sharedMail === "directory" ? ["https://graph.microsoft.com/User.ReadBasic.All"] : []),
         ]
       : []),
     ...(services.includes("calendar") ? ["https://graph.microsoft.com/Calendars.ReadWrite"] : []),

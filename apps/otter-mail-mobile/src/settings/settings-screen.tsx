@@ -1,6 +1,5 @@
 import { settingsApi } from "@otter/client/settings";
 import { ipc } from "@otter/client/bridge";
-import { getAccountDisplayName } from "@otter/client/account-style";
 import { demo, setDemo } from "../account/demo.ts";
 import { SettingsIndex } from "@otter/mobile/settings/settings-index";
 import {
@@ -16,12 +15,11 @@ import { View } from "react-native";
 
 import otterMark from "../account/otter-mark.png";
 import { errorReportsAvailable, usageAvailable } from "../core.ts";
-import { MailboxAvatar } from "../frame/mail-places.tsx";
 import { mailFailure } from "@otter/extension-mail/mobile/mail-actions";
 import { useMailboxes } from "@otter/extension-mail/mobile/mailboxes";
 import { mailSettingsKey } from "../notifications/use-mail-notifications.ts";
 import { useMailAppearanceRows } from "./appearance.tsx";
-import { ProviderMark } from "./provider-mark.tsx";
+import { MailboxSettingsRow } from "./mailboxes-screen.tsx";
 
 export function SettingsScreen() {
   const { mailboxes } = useMailboxes();
@@ -44,17 +42,8 @@ export function SettingsScreen() {
         accounts={[
           ...mailboxes
             .filter(({ alias }) => !alias)
-            .map(({ look, account, enabled }) => (
-              <SettingsRow
-                key={look.id}
-                icon={<MailboxAvatar mailbox={look} size={22} />}
-                mark={<ProviderMark account={account} size={14} />}
-                title={getAccountDisplayName(look)}
-                value={account.signedOut ? "Signed out" : enabled ? undefined : "Mail off"}
-                onPress={() =>
-                  router.push({ pathname: "/settings/mailbox", params: { account: look.id } })
-                }
-              />
+            .map((mailbox) => (
+              <MailboxSettingsRow key={mailbox.look.id} mailbox={mailbox} off="Mail off" />
             )),
           demo ? (
             <SettingsRow

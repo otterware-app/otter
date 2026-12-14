@@ -63,6 +63,27 @@ describe("ImapClient against a pretend server", () => {
     });
   });
 
+  it("lists selectable shared and other-user folders outside the personal namespace", async () => {
+    const stream = new FakeStream("* PREAUTH [CAPABILITY IMAP4rev1 NAMESPACE] hi\r\n", (text) => {
+      const result = text.includes("NAMESPACE")
+        ? '* NAMESPACE (("" "/")) (("Users/" "/")) (("#shared/" "/"))'
+        : text.includes("Users/")
+          ? '* LIST () "/" "Users/Ann/INBOX"'
+          : '* LIST (\\Noselect) "/" "#shared/Team"\r\n* LIST () "/" "#shared/Team/Bills"';
+      return result + "\r\n" + tagOf(text) + " OK done\r\n";
+    });
+    const client = await connectImap(options(stream, { security: "tls" }));
+    expect((await client.sharedFolders()).map((f) => f.path)).toEqual([
+      "Users/Ann/INBOX",
+      "#shared/Team/Bills",
+    ]);
+    expect(stream.written).toEqual([
+      "A1 NAMESPACE\r\n",
+      'A2 LIST "" "Users/*"\r\n',
+      'A3 LIST "" "#shared/*"\r\n',
+    ]);
+  });
+
   it("lists folders with their special use, names decoded", async () => {
     const stream = new FakeStream(
       "* PREAUTH [CAPABILITY IMAP4rev1 SPECIAL-USE LIST-EXTENDED] hi\r\n",

@@ -1,4 +1,4 @@
-import type { ImapSettings } from "@otter/contracts";
+import { imapMailboxKey, type ImapSettings } from "@otter/contracts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import { backendCache, captureBackend } from "../cache.ts";
 import { broadcast } from "../events.ts";
@@ -120,6 +120,12 @@ export async function saveImapLogin(
     email: requested.email,
     name: requested.name,
     imap: requested.imap,
+    sharedFolders:
+      previous?.imap &&
+      requested.imap &&
+      imapMailboxKey(previous.imap) === imapMailboxKey(requested.imap)
+        ? previous.sharedFolders
+        : undefined,
   };
   const { secrets } = platform();
   const cache = passwords();

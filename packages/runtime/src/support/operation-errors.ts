@@ -3,6 +3,7 @@ import { AccountChanged } from "../account-copy.ts";
 import { SignInCancelledError, SignInTimedOutError } from "../identity/google.ts";
 import { logger } from "../logger.ts";
 import { isSignInFailure } from "../connections/protocol-errors.ts";
+import { SyncCancelled } from "../connections/requests.ts";
 import { imapHostOf, isAccountId, providerKindOf } from "../connections/account-store.ts";
 import { knownImapServer } from "../connections/imap-discovery.ts";
 
@@ -10,7 +11,7 @@ export function describeFailure(channel: string, params: unknown, err: unknown):
   const message = err instanceof Error ? err.message : String(err);
   if (err instanceof AccountChanged || err instanceof SignInTimedOutError || needsSignIn(err))
     logger.info("handlers", `${channel}: ${message}`);
-  else if (!(err instanceof SignInCancelledError))
+  else if (!(err instanceof SignInCancelledError || err instanceof SyncCancelled))
     logger.failure("handlers", `${channel} failed`, err, reportTags(params));
   return { error: message };
 }

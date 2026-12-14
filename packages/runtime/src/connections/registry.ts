@@ -188,6 +188,12 @@ function resolve(request: Request, action: Action) {
     id = request.id.slice(prefix.length);
   }
   const options: ConnectionOptions = {};
+  if (
+    action === "reauthorize" &&
+    provider.id === "microsoft" &&
+    (request.sharedMail === "address" || request.sharedMail === "directory")
+  )
+    options.sharedMail = request.sharedMail;
   if (action === "connect" && request.email !== undefined) {
     if (typeof request.email !== "string" || !request.email.trim())
       throw new Error("Enter an email address.");

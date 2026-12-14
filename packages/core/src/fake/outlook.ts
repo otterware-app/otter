@@ -1549,10 +1549,45 @@ function subscriptions(box: Mailbox, req: Req, id: string | undefined): Answer {
   return ok({ id, ...fields(req) });
 }
 
+const shared = [
+  { id: "team", mail: "team@contoso.example", displayName: "Team" },
+  { id: "billing", mail: "billing@contoso.example", displayName: "Billing" },
+];
+
 function route(box: Mailbox, req: Req): Answer {
   const [root, collection, ...rest] = req.path;
   if (root === "$batch" && req.method === "POST") return batch(box, req);
   if (root === "subscriptions") return subscriptions(box, req, collection);
+  if (root === "users") {
+    if (!collection)
+      return ok({ value: [...shared, { id: "private", mail: "private@contoso.example" }] });
+    const user = shared.find((u) => u.id === collection || u.mail === collection);
+    if (!user) return graphError(403, "ErrorAccessDenied", "Access denied.");
+    if (!rest.length) return ok(user);
+    if (user.id === "billing" && rest.at(-1) === "send")
+      return graphError(403, "ErrorSendAsDenied", "Cannot send as Billing.");
+    const mailbox = (state.mailboxes[user.mail] ??= seedMailbox(
+      {
+        ...DEMO_OUTLOOK_ACCOUNT,
+        email: user.mail,
+        name: user.displayName,
+        events: () => [],
+        messages: () => [
+          {
+            folder: "inbox",
+            conversation: "welcome",
+            subject: `Welcome to the ${user.displayName} mailbox`,
+            from: { name: "Contoso IT", email: "it@contoso.example" },
+            hoursAgo: 1,
+            unread: true,
+            text: "Everyone with access can read and organize messages here.",
+          },
+        ],
+      },
+      state.seededAt,
+    ));
+    return route(mailbox, { ...req, path: ["me", ...rest] });
+  }
   if (root !== "me") return badRequest(`Resource not found for the segment '${root}'.`);
   switch (collection) {
     case undefined:
@@ -1724,10 +1759,10 @@ export function demoMicrosoftAuth(): MicrosoftAuth {
         await accountStore.addAccount(demoAccount(seed));
       }
     },
-    async addAccount() {
+    async addAccount(_hint, _services, _origin, sharedMail) {
       if (!state.signedIn.includes(seed.email)) state.signedIn.push(seed.email);
       save();
-      return { email: seed.email, name: seed.name };
+      return { email: seed.email, name: seed.name, sharedMail };
     },
     cancelSignIn() {},
     isSignedIn: (accountId) => state.signedIn.includes(accountId),
