@@ -115,6 +115,15 @@ environment for `pnpm dev:mobile:mail`, `pnpm dev:mobile:agents`). A local relay
    links to the issue, and the issue resolves when a release holding that commit is made; an
    event from a later version reopens it as a regression.
 
+   Keep unrelated short IDs out of a commit or PR containing a `Fixes` line. Sentry can
+   associate later IDs with that fix too. Use issue URLs to discuss reports that need
+   more evidence. Check each issue's activity after release to confirm what changed.
+
+   Relay events use `otter-mail-relay@<Cloudflare version ID>`. The Relay source maps
+   workflow uploads symbols without attaching commits to that release. For a Relay fix,
+   verify the affected Worker's deployment and the original failure path before resolving
+   the issue manually in Sentry.
+
    Sentry resolves an issue only through a release in the issue's own project, so the iPhone has
    its own: the last step of the Release workflow's iPhone job (`scripts/sentry-release-ios.ts`)
    runs once App Store Connect has the build, and creates `otter-mail-ios@<version>+<build>` in
