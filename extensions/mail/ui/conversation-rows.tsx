@@ -32,6 +32,7 @@ type ConversationRowsProps = {
   accountId: string;
   rows: MessageSummary[];
   selectedId?: string;
+  showDates?: boolean;
   mailboxLabels?: MailboxLabels;
   onTrash?: (row: MessageSummary) => void;
   onDownload: DownloadAttachment;
@@ -40,7 +41,13 @@ type ConversationRowsProps = {
   onSearchSender?: (email: string) => void;
 };
 
-export function ConversationRows({ rows, selectedId, onTrash, ...props }: ConversationRowsProps) {
+export function ConversationRows({
+  rows,
+  selectedId,
+  showDates = true,
+  onTrash,
+  ...props
+}: ConversationRowsProps) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() =>
     initiallyExpanded(rows, selectedId),
   );
@@ -57,7 +64,9 @@ export function ConversationRows({ rows, selectedId, onTrash, ...props }: Conver
   };
   return conversationSegments(rows, expanded, reading).map((segment) => {
     if (segment.kind === "day")
-      return <DayDivider key={"d-" + segment.timestamp} timestamp={segment.timestamp} />;
+      return showDates ? (
+        <DayDivider key={"d-" + segment.timestamp} timestamp={segment.timestamp} />
+      ) : null;
     if (segment.kind === "open") {
       const row = segment.message;
       return (

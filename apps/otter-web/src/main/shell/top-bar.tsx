@@ -137,8 +137,7 @@ export function SidebarControl({
 
 export type PanelToggle = { open: boolean; onToggle: () => void };
 
-const PANEL_TOGGLE =
-  "no-drag pointer-events-auto rounded-pill border-border/70 bg-sidebar-row-hover hover:bg-sidebar-row-selected aria-pressed:border-input aria-pressed:bg-sidebar-row-active aria-pressed:text-foreground";
+const PANEL_TOGGLE = "no-drag pointer-events-auto";
 
 export function PanelControls({
   calendar,
@@ -151,24 +150,28 @@ export function PanelControls({
 }) {
   return (
     <div className="pointer-events-none fixed right-(--workspace-controls-right) top-0 z-40 flex h-(--workspace-topbar-height) items-center gap-1">
-      {calendar ? (
-        <HintTooltip
-          label={calendar.open ? "Hide calendar" : "Show calendar"}
-          hint={<ShortcutText command="calendar.togglePanel" />}
-          side="bottom"
-        >
-          <IconButton
-            label="Toggle calendar"
-            active={calendar.open}
-            aria-pressed={calendar.open}
-            className={PANEL_TOGGLE}
-            onClick={calendar.onToggle}
-          >
-            <CalendarDaysIcon className="size-4" />
-          </IconButton>
-        </HintTooltip>
+      {calendar || agent ? (
+        <div className="toolbar-group">
+          {calendar ? (
+            <HintTooltip
+              label={calendar.open ? "Hide calendar" : "Show calendar"}
+              hint={<ShortcutText command="calendar.togglePanel" />}
+              side="bottom"
+            >
+              <IconButton
+                label="Toggle calendar"
+                active={calendar.open}
+                aria-pressed={calendar.open}
+                className={PANEL_TOGGLE}
+                onClick={calendar.onToggle}
+              >
+                <CalendarDaysIcon className="size-4" />
+              </IconButton>
+            </HintTooltip>
+          ) : null}
+          {agent ? <AgentButton {...agent} className={PANEL_TOGGLE} /> : null}
+        </div>
       ) : null}
-      {agent ? <AgentButton {...agent} className={PANEL_TOGGLE} /> : null}
       {chatPanel ? (
         <HintTooltip
           label={chatPanel.open ? "Hide panel" : "Show panel"}

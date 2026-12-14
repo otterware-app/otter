@@ -52,7 +52,6 @@ export function useReaderActions({
   const isJunk = message.labelIds.includes("SPAM");
 
   return {
-    labels,
     messageLabels,
     capabilities,
     view,

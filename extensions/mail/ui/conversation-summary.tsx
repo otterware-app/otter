@@ -13,7 +13,6 @@ import { isModClick } from "@otter/otter-web/extension-kit/keybindings/keys";
 import { IconButton } from "@otter/ui/components/button";
 import { toast } from "@otter/ui/components/toast";
 import { HintTooltip } from "@otter/ui/components/tooltip";
-import { cn } from "@otter/ui/lib/utils";
 
 type OpenFile = (messageId: string, attachment: MessageDetail["attachments"][number]) => void;
 
@@ -24,7 +23,6 @@ export function ConversationSummary({
   onComposeTo,
   onSearchSender,
   onOpenFile,
-  className,
 }: {
   accountId: string;
   threadId: string;
@@ -32,7 +30,6 @@ export function ConversationSummary({
   onComposeTo?: (email: string) => void;
   onSearchSender?: (email: string) => void;
   onOpenFile: OpenFile;
-  className?: string;
 }) {
   const qc = useQueryClient();
   const account = useAccounts().data?.find((a) => a.id === accountId);
@@ -59,9 +56,7 @@ export function ConversationSummary({
   const openLabel = account ? `Open in ${mailServerName(account)}` : null;
 
   return (
-    <div
-      className={cn("dropdown-glass w-64 rounded-2xl text-foreground shadow-overlay", className)}
-    >
+    <div className="w-64 text-foreground">
       {/* Where it lives, and how long it's run. */}
       <div className="flex items-start gap-2 px-4 pb-3 pt-3.5">
         <div className="min-w-0 flex-1">

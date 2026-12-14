@@ -127,42 +127,43 @@ export function ListHeader({
         )}
       >
         {headerLeading}
-        <div className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
+        <div className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {/* Where you are (the sidebar may be hidden), then how much. */}
           {listName ? (
-            <>
-              <span className="font-medium text-foreground font-reading">{listName}</span>
-              {" · "}
-            </>
+            <span className="me-2 text-md font-semibold text-foreground font-reading margin:font-medium">
+              {listName}
+            </span>
           ) : null}
           {formatMailboxSummary(mailboxTotal, mailboxUnread)}
         </div>
-        <HintTooltip
-          label={filterOpen ? "Hide filter" : `Filter ${listName || "this list"}`}
-          hint={<ShortcutText command="list.filter" />}
-        >
-          <IconButton
+        <div className="toolbar-group">
+          <HintTooltip
             label={filterOpen ? "Hide filter" : `Filter ${listName || "this list"}`}
-            aria-pressed={filterOpen || viewFiltering}
-            onClick={() => (filterOpen ? closeViewFilter() : openViewFilter())}
+            hint={<ShortcutText command="list.filter" />}
           >
-            <ListFilterIcon
-              className={cn("size-4", (filterOpen || viewFiltering) && "text-primary")}
-            />
-          </IconButton>
-        </HintTooltip>
-        <HintTooltip label={unreadOnly ? "Show all messages" : "Show unread only"}>
-          <IconButton
-            label={unreadOnly ? "Show all messages" : "Show unread only"}
-            aria-pressed={unreadOnly}
-            onClick={() => setMailboxMode(unreadOnly ? "all" : "unread")}
-          >
-            <UnreadFilterIcon
-              on={unreadOnly}
-              className={cn("size-4", unreadOnly && "text-primary")}
-            />
-          </IconButton>
-        </HintTooltip>
+            <IconButton
+              label={filterOpen ? "Hide filter" : `Filter ${listName || "this list"}`}
+              aria-pressed={filterOpen || viewFiltering}
+              onClick={() => (filterOpen ? closeViewFilter() : openViewFilter())}
+            >
+              <ListFilterIcon
+                className={cn("size-4", (filterOpen || viewFiltering) && "text-primary")}
+              />
+            </IconButton>
+          </HintTooltip>
+          <HintTooltip label={unreadOnly ? "Show all messages" : "Show unread only"}>
+            <IconButton
+              label={unreadOnly ? "Show all messages" : "Show unread only"}
+              aria-pressed={unreadOnly}
+              onClick={() => setMailboxMode(unreadOnly ? "all" : "unread")}
+            >
+              <UnreadFilterIcon
+                on={unreadOnly}
+                className={cn("size-4", unreadOnly && "text-primary")}
+              />
+            </IconButton>
+          </HintTooltip>
+        </div>
         {headerTrailing}
       </div>
 

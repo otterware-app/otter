@@ -84,7 +84,7 @@ export function AgentPanel({
       }}
       className="flex h-full min-w-0 flex-col overflow-hidden rounded-xl"
     >
-      <div className="relative flex h-11 shrink-0 items-center gap-1.5 border-b border-border/60 ps-3.5 pe-2">
+      <div className="relative flex h-13 shrink-0 items-center gap-1.5 ps-4 pe-2">
         {active && !blank ? (
           <AgentAvatar id={active.provider} agent={openClawAgentId(active.sessionId)} />
         ) : (
@@ -93,7 +93,7 @@ export function AgentPanel({
         {active && !blank ? (
           <ChatTitle
             chat={active}
-            className="text-sm font-medium text-foreground font-reading"
+            className="text-md font-semibold text-foreground font-reading margin:font-medium"
             menu={switcher}
           />
         ) : (
@@ -101,7 +101,7 @@ export function AgentPanel({
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
-                  <TitleMenuButton className="text-sm font-medium text-foreground font-reading" />
+                  <TitleMenuButton className="text-md font-semibold text-foreground font-reading margin:font-medium" />
                 }
               >
                 New chat

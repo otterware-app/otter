@@ -13,7 +13,7 @@ import { useAccounts, useMessage, useThread } from "../client/hooks.ts";
 import { principalFor } from "../client/mailbox-cache.ts";
 import { CategoryChip, InboxChip, LabelChip, isCategoryLabelId } from "./label-chip";
 import { ConversationSummary } from "./conversation-summary";
-import { formatFullDate } from "../client/format.ts";
+import { dayKey, formatDayLabel, formatFullDate } from "../client/format.ts";
 import { useCommandHandlers } from "@otter/otter-web/extension-kit/keybindings/dispatch";
 import { ThreadFindBar } from "./thread-find";
 import { type AliasMailboxEntry } from "../client/alias-mailboxes.ts";
@@ -234,6 +234,7 @@ function ConversationReader({
     lastRow,
     labelIds: conversationLabelIds,
   } = view;
+  const sameDay = dayKey(rows[0].date) === dayKey(rows[rows.length - 1].date);
   const actions = useReaderActions({
     accountId,
     message,
@@ -252,15 +253,7 @@ function ConversationReader({
   } = actions;
   const handleDownloadAttachment = useDownloadAttachment(accountId);
 
-  const {
-    compactActions,
-    titleInBand,
-    summaryFits,
-    readerRef,
-    leadingRef,
-    actionsRef,
-    titleMeasureRef,
-  } = useReaderLayout(JSON.stringify([subject, conversationLabelIds, single]), actions.labels);
+  const { compactActions, summaryFits, readerRef } = useReaderLayout();
   const [summaryPinned, setSummaryPinned] = useState(
     () => localStorage.getItem("gmail:summary-pinned") !== "0",
   );
@@ -322,61 +315,15 @@ function ConversationReader({
     />
   );
 
-  // In the title band it's sized like the list's title beside it; above the messages, a heading.
-  const renderTitle = (inBand: boolean) => (
-    <>
-      <h1
-        className={cn(
-          "no-drag select-text font-semibold text-foreground [overflow-wrap:anywhere] font-reading margin:font-medium",
-          // A serif sits high in its line box: trimmed to cap height and baseline, it centers.
-          "margin:[text-box:trim-both_cap_alphabetic]",
-          inBand ? "text-md leading-5" : "text-xl leading-7 tracking-[-0.01em]",
-        )}
-        title={isThread ? `${rows.length} messages` : formatFullDate(message.date)}
-      >
-        {subject || "(no subject)"}
-      </h1>
-      {conversationLabelIds.includes("INBOX") ||
-      (categories && conversationLabelIds.some(isCategoryLabelId)) ||
-      messageLabels.length > 0 ? (
-        <span className="flex flex-wrap items-center gap-1">
-          {conversationLabelIds.includes("INBOX") ? (
-            <InboxChip onRemove={actions.removeInbox} />
-          ) : null}
-          {(categories ? conversationLabelIds.filter(isCategoryLabelId) : []).map((id) => (
-            <CategoryChip key={id} id={id} onRemove={() => removeLabel(id)} />
-          ))}
-          {messageLabels.map((label) => (
-            <LabelChip
-              key={label.id}
-              label={label}
-              onRemove={multipleLabels ? () => removeLabel(label.id) : undefined}
-            />
-          ))}
-        </span>
-      ) : null}
-    </>
-  );
-
   return conversation.wrap(
     <>
       <div ref={readerRef} className="relative flex h-full min-h-0 min-w-0 flex-col">
-        {/* The title band: the subject and its labels when they fit, the
-            everyday actions, a "more" menu, then the window's panel toggle. */}
         <div
           data-toolbar=""
-          className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 px-4"
+          className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4"
         >
-          {titleLeading ? (
-            <span ref={leadingRef} className="flex shrink-0 items-center gap-1">
-              {titleLeading}
-            </span>
-          ) : null}
-          <div className="flex min-w-0 flex-1 items-center gap-2 pl-2 pr-3">
-            {titleInBand ? renderTitle(true) : null}
-          </div>
-
-          <span ref={actionsRef} className="flex shrink-0 items-center gap-1">
+          {titleLeading}
+          <div className="-mx-2 flex h-full min-w-0 flex-1 items-center gap-2 overflow-x-auto px-2 [scrollbar-width:none]">
             <ReaderToolbar
               actions={actions}
               compact={compactActions}
@@ -385,6 +332,8 @@ function ConversationReader({
               menuItems={conversation.menuItems}
               onDelete={() => setConfirmDeleteOpen(true)}
             />
+          </div>
+          <div className="toolbar-group">
             {summaryFits ? (
               <HintTooltip label={summaryPinned ? "Hide summary" : "Show summary"} side="bottom">
                 <IconButton
@@ -415,29 +364,18 @@ function ConversationReader({
                     collisionPadding={8}
                     className="z-[130]"
                   >
-                    <Popover.Popup className="outline-none">{summary}</Popover.Popup>
+                    <Popover.Popup className="dropdown-glass max-h-(--available-height) overflow-y-auto rounded-2xl shadow-overlay outline-none">
+                      {summary}
+                    </Popover.Popup>
                   </Popover.Positioner>
                 </Popover.Portal>
               </Popover.Root>
             )}
-
-            {titleTrailing ? (
-              <span className="ml-1 flex items-center gap-1">{titleTrailing}</span>
-            ) : null}
-          </span>
+          </div>
+          {titleTrailing}
         </div>
 
         <div className="relative flex min-h-0 flex-1 flex-col">
-          {/* The subject on one line, unseen: how much room it needs in the band. */}
-          <div
-            ref={titleMeasureRef}
-            aria-hidden
-            inert
-            className="pointer-events-none invisible absolute left-0 top-0 flex w-max items-center gap-2 whitespace-nowrap"
-          >
-            {renderTitle(true)}
-          </div>
-
           <ThreadFindBar
             key={`${accountId}:${messageId ?? ""}`}
             open={findOpen}
@@ -446,14 +384,40 @@ function ConversationReader({
             viewportRef={threadScrollRef}
           />
 
-          {/* Beside the pinned summary, as the messages are (the viewport's pr-[18rem]). */}
-          {titleInBand ? null : (
-            <div className={cn("shrink-0", summaryShown && "pr-[18rem]")}>
-              <div className="mx-auto flex w-full max-w-(--reading-width) flex-wrap items-center gap-x-2 gap-y-1 px-6 pb-2 pt-1 margin:pt-5 margin:pb-3">
-                {renderTitle(false)}
-              </div>
+          <div className={cn("max-h-[30%] shrink-0 overflow-y-auto", summaryShown && "pr-[18rem]")}>
+            <div className="mx-auto flex w-full max-w-(--reading-width) flex-wrap items-center gap-x-2 gap-y-1 px-6 pt-5 pb-2">
+              <h1
+                className="select-text text-xl font-semibold leading-7 tracking-tight text-foreground [overflow-wrap:anywhere] font-reading margin:font-medium margin:[text-box:trim-both_cap_alphabetic]"
+                title={isThread ? `${rows.length} messages` : formatFullDate(message.date)}
+              >
+                {subject || "(no subject)"}
+              </h1>
+              {conversationLabelIds.includes("INBOX") ||
+              (categories && conversationLabelIds.some(isCategoryLabelId)) ||
+              messageLabels.length > 0 ? (
+                <span className="flex flex-wrap items-center gap-1">
+                  {conversationLabelIds.includes("INBOX") ? (
+                    <InboxChip onRemove={actions.removeInbox} />
+                  ) : null}
+                  {(categories ? conversationLabelIds.filter(isCategoryLabelId) : []).map((id) => (
+                    <CategoryChip key={id} id={id} onRemove={() => removeLabel(id)} />
+                  ))}
+                  {messageLabels.map((label) => (
+                    <LabelChip
+                      key={label.id}
+                      label={label}
+                      onRemove={multipleLabels ? () => removeLabel(label.id) : undefined}
+                    />
+                  ))}
+                </span>
+              ) : null}
+              {sameDay ? (
+                <span className="ms-auto text-xs text-muted-foreground">
+                  {formatDayLabel(rows[0].date)}
+                </span>
+              ) : null}
             </div>
-          )}
+          </div>
 
           {single && threadMessages.length > 1 ? (
             <div className={cn("shrink-0", summaryShown && "pr-[18rem]")}>
@@ -507,6 +471,7 @@ function ConversationReader({
                 key={threadMessages.length > 0 ? "thread" : "message"}
                 rows={rows}
                 selectedId={messageId}
+                showDates={!sameDay}
                 accountId={accountId}
                 mailboxLabels={mailboxLabels}
                 onTrash={actions.trashRow}
@@ -533,7 +498,11 @@ function ConversationReader({
           </ScrollArea>
 
           {/* Pinned in the reader's top-right corner, still while the conversation scrolls. */}
-          {summaryShown ? <aside className="absolute right-4 top-3 z-10">{summary}</aside> : null}
+          {summaryShown ? (
+            <aside className="absolute right-4 top-5 z-10 max-h-[calc(100%-2.5rem)] overflow-y-auto border-l border-border/70">
+              {summary}
+            </aside>
+          ) : null}
         </div>
 
         {/* In-thread composer, hidden until replying/forwarding */}

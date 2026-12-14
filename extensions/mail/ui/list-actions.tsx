@@ -257,7 +257,7 @@ export function SelectionToolbar({
   if (!count) return null;
   return (
     <div className="absolute inset-x-0 bottom-3 z-10 flex justify-center px-3">
-      <div className="dropdown-glass flex items-center gap-0.5 rounded-xl px-2 py-1 shadow-overlay">
+      <div className="surface-glass flex items-center gap-0.5 rounded-pill px-2 py-1 [&_button]:rounded-pill">
         <span className="pl-1 text-sm font-medium tabular-nums text-foreground">{count}</span>
         <span className="pr-1 text-sm text-muted-foreground">selected</span>
         {selectAll ? (
