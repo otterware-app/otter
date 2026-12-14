@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -20,7 +21,13 @@ import { reports, support } from "./support/operations.ts";
 import { BackendScope } from "@otter/runtime/background";
 import { activateExtensions, watchExtension, type CoreExtension } from "@otter/runtime/extensions";
 import { Host, hostLayer } from "@otter/runtime/host";
-import { createRouter, transport, type OperationTable, type Router } from "@otter/runtime/ipc";
+import {
+  BackendStopped,
+  createRouter,
+  transport,
+  type OperationTable,
+  type Router,
+} from "@otter/runtime/ipc";
 import type { CoreModule } from "@otter/runtime/modules";
 import type { Platform } from "@otter/runtime/platform";
 import { drainWrites } from "@otter/runtime/writes";
@@ -112,15 +119,20 @@ export async function startCore(
   const runtime = ManagedRuntime.make(layer);
   try {
     const { router, scope } = await runtime.runPromise(Backend);
-    const remote = transport(router, (operation) =>
-      runtime.runPromise(Effect.provideService(operation, BackendScope, scope)),
-    );
     let closed = false;
-    const stopped = "Otter's backend has stopped.";
+    const remote = transport(router, async (operation) => {
+      const exit = await runtime.runPromiseExit(
+        Effect.provideService(operation, BackendScope, scope),
+      );
+      if (exit._tag === "Success") return exit.value;
+      if (closed && Cause.hasInterruptsOnly(exit.cause)) throw new BackendStopped();
+      throw Cause.squash(exit.cause);
+    });
     return {
       channels: () => (closed ? [] : router.channels()),
-      invoke: (...args) => (closed ? Promise.reject(new Error(stopped)) : remote.invoke(...args)),
-      call: (...args) => (closed ? Promise.resolve({ error: stopped }) : remote.call(...args)),
+      invoke: (...args) => (closed ? Promise.reject(new BackendStopped()) : remote.invoke(...args)),
+      call: (...args) =>
+        closed ? Promise.resolve({ error: new BackendStopped().message }) : remote.call(...args),
       shutdown: () => {
         closed = true;
         return runtime.dispose();
