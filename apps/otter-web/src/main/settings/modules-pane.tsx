@@ -107,7 +107,7 @@ function ModuleRow({
       className="flex items-center justify-between gap-4 px-4 py-3 outline-none"
     >
       <div className={cn("flex min-w-0 flex-1 items-center gap-3", !visible && "opacity-60")}>
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-foreground/[0.06] text-foreground">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent-surface text-foreground">
           <Icon selected={false} className="size-[18px]" />
         </span>
         <div className="min-w-0 flex-1">
@@ -136,6 +136,7 @@ function ModuleRow({
           <HintTooltip label={manage}>
             <IconButton
               label={manage}
+              className="rounded-pill"
               aria-describedby={sourceId}
               onClick={() =>
                 void (settingsPane

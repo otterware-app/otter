@@ -82,7 +82,7 @@ function FolderRow({ folder, onOpen }: { folder: DriveFolder; onOpen: () => void
           <button
             type="button"
             onClick={onOpen}
-            className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-sidebar-row-hover"
+            className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-focus-ring"
           >
             <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-sidebar-border">
               <FolderIcon className="size-4 text-sidebar-muted-foreground" />
@@ -127,7 +127,7 @@ function DocumentRow({
         {...warm}
         aria-current={selected ? "page" : undefined}
         className={cn(
-          "flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+          "flex w-full items-start gap-2.5 rounded-xl px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
           selected ? "bg-sidebar-row-selected" : "hover:bg-sidebar-row-hover",
         )}
       >

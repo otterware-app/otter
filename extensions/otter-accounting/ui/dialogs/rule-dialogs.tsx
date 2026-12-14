@@ -98,7 +98,7 @@ export function RuleDialog({ workspace, entry }: { workspace: Workspace; entry: 
                 : `Matches ${found.matches === 1 ? "an entry" : `${found.matches.toLocaleString()} entries`} in the ledger, ${found.uncategorized.toLocaleString()} without a category.`}
             </span>
             {found.sample.length ? (
-              <div className="max-h-44 overflow-y-auto rounded-lg border border-border/60">
+              <div className="max-h-44 overflow-y-auto rounded-xl border border-border/60">
                 {found.sample.map((e) => (
                   <div
                     key={e.id}

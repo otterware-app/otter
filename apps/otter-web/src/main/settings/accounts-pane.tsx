@@ -156,11 +156,11 @@ function AccountLink({
   return (
     <div
       data-slot="settings-row"
-      className="relative flex min-h-[60px] items-center gap-3 px-4 py-2.5 hover:bg-foreground/[0.03]"
+      className="relative flex min-h-[60px] items-center gap-3 px-4 py-2.5 hover:bg-sidebar-row-hover active:bg-row-highlight"
     >
       <button
         type="button"
-        className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring"
+        className="absolute inset-0 cursor-pointer rounded-[inherit] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring"
         onClick={onOpen}
         aria-label={label}
       />
@@ -181,7 +181,7 @@ function OtterAccountRow({ onOpen }: { onOpen: () => void }) {
       {user ? (
         <OtterAvatar user={user} className="size-8" />
       ) : (
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/[0.06]">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent-surface">
           <CircleUserRoundIcon className="size-4 text-muted-foreground" />
         </span>
       )}

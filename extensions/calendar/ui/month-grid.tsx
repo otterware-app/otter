@@ -119,7 +119,7 @@ export function MonthGrid({
                     type="button"
                     onClick={() => onOpenWeek(day)}
                     aria-label={`Week ${weekNumber(day, firstWeekday)}`}
-                    className="flex h-5 shrink-0 cursor-pointer items-center rounded-sm px-1 text-2xs font-medium tabular-nums text-faint-foreground outline-none hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
+                    className="flex h-5 shrink-0 cursor-pointer items-center rounded-sm px-1 text-2xs font-medium tabular-nums text-faint-foreground outline-none hover:bg-accent-surface hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
                   >
                     W{weekNumber(day, firstWeekday)}
                   </button>
@@ -127,8 +127,10 @@ export function MonthGrid({
                 <button
                   type="button"
                   onClick={() => onOpenDay(day)}
+                  aria-current={today ? "date" : undefined}
                   className={cn(
-                    "flex h-5 min-w-5 cursor-pointer items-center justify-center rounded-sm px-1 text-xs tabular-nums outline-none",
+                    "flex h-5 min-w-5 cursor-pointer items-center justify-center rounded-pill px-1 text-xs tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+                    !today && "hover:bg-accent-surface",
                     today
                       ? "bg-calendar-today font-medium text-white"
                       : outside
@@ -166,7 +168,7 @@ export function MonthGrid({
                     className={cn(
                       "flex h-5 shrink-0 cursor-default items-center gap-1.5 overflow-hidden rounded-sm border border-transparent px-1 text-left text-2xs",
                       solid && isPending(event) && !selected && "border-dashed",
-                      !solid && !selected && "hover:bg-foreground/[0.05]",
+                      !solid && !selected && "hover:bg-accent-surface",
                       outside && !selected && "opacity-60",
                       event.response === "declined" && "line-through opacity-50",
                     )}
@@ -211,7 +213,7 @@ export function MonthGrid({
                 <button
                   type="button"
                   onClick={() => onOpenDay(day)}
-                  className="h-5 shrink-0 cursor-pointer rounded-sm px-1 text-left text-2xs text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground"
+                  className="h-5 shrink-0 cursor-pointer rounded-sm px-1 text-left text-2xs text-muted-foreground hover:bg-accent-surface hover:text-foreground"
                 >
                   {dayEvents.length - shown.length} more
                 </button>

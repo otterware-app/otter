@@ -91,7 +91,7 @@ export function SidebarDrag({ children }: { children: ReactNode }) {
       {children}
       <DragOverlay dropAnimation={null} className="pointer-events-none">
         {dragging ? (
-          <div className="relative top-11 left-3 flex h-full items-center justify-center gap-2 rounded-lg border border-border bg-popover px-2 text-sm text-popover-foreground shadow-overlay">
+          <div className="dropdown-glass relative top-11 left-3 flex h-full items-center justify-center gap-2 rounded-xl px-2 text-body text-popover-foreground shadow-overlay">
             <BrowserTabIcon tab={dragging} />
             {!dragging.pinned ? (
               <span className="min-w-0 flex-1 truncate">{tabTitle(dragging)}</span>
@@ -119,10 +119,13 @@ export function TabDropZone({
   return (
     <div
       ref={setNodeRef}
-      className={cn(className, canDrop && isOver && "rounded-lg bg-primary/10 ring-1 ring-primary")}
+      className={cn(
+        className,
+        canDrop && isOver && "rounded-xl bg-sidebar-row-hover ring-1 ring-inset ring-primary/70",
+      )}
     >
       {id === "pins" && !children && canDrop ? (
-        <div className="flex h-10 items-center justify-center rounded-lg border border-dashed border-foreground/30 text-xs text-muted-foreground">
+        <div className="flex h-10 items-center justify-center rounded-xl border border-dashed border-foreground/30 text-xs text-muted-foreground">
           Drop to pin
         </div>
       ) : (

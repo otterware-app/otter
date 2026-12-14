@@ -107,7 +107,7 @@ export function ExtensionsSection() {
 
       <div className="mt-4 space-y-4 px-[1px]">
         <div className="flex items-center gap-2">
-          <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-pill bg-foreground/[0.05] px-3.5 focus-within:bg-foreground/[0.08]">
+          <div className="search-field flex h-9 min-w-0 flex-1 items-center gap-2 px-3.5">
             <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
             <input
               value={query}
@@ -209,7 +209,8 @@ export function ExtensionsSection() {
               <div className="mt-4 flex items-center gap-2">
                 <Button
                   size="sm"
-                  className={cn(PILL, details === extension.id && "bg-accent-surface")}
+                  aria-expanded={details === extension.id}
+                  className={cn(PILL, "aria-expanded:control-pressed")}
                   onClick={() => setDetails(details === extension.id ? null : extension.id)}
                 >
                   Details

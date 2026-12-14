@@ -44,8 +44,11 @@ export function Row({
 
 export const Divider = () => <div className="my-1.5 h-px bg-border/60" />;
 
+export const EVENT_ACTION =
+  "-mx-1.5 min-w-0 justify-start rounded-md px-1.5 text-body data-popup-open:control-pressed";
+
 export const FIELD =
-  "w-full min-w-0 rounded-md bg-transparent px-1.5 -mx-1.5 py-0.5 text-body text-foreground outline-none placeholder:text-placeholder hover:bg-foreground/[0.04] focus:bg-foreground/[0.06]";
+  "w-full min-w-0 rounded-md bg-transparent px-1.5 -mx-1.5 py-0.5 text-body text-foreground outline-none placeholder:text-placeholder hover:bg-accent-surface focus:bg-row-highlight";
 
 export function CommitInput({
   value,

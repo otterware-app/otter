@@ -9,13 +9,14 @@ import { useCalendarPreferences } from "../preferences";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
 import { Button } from "@otter/ui/components/button";
 import type { CalendarActions } from "../actions";
-import { Header, Divider, Row, FIELD } from "./fields";
+import { Header, Divider, Row, EVENT_ACTION, FIELD } from "./fields";
 import { TimeRows } from "./time-rows";
 import { calendarLabel } from "./labels";
 
@@ -85,7 +86,7 @@ export function NewEvent({
           placeholder="Event title"
           onChange={(e) => onChange({ ...draft, title: e.target.value })}
           onKeyDown={enter}
-          className="h-9 w-full rounded-lg bg-foreground/[0.05] px-3 text-sm font-medium text-foreground outline-none placeholder:font-normal placeholder:text-placeholder focus:bg-foreground/[0.07]"
+          className="h-9 w-full rounded-lg bg-accent-surface px-3 text-sm font-medium text-foreground outline-none placeholder:font-normal placeholder:text-placeholder focus:bg-row-highlight"
         />
       </div>
       <Divider />
@@ -125,7 +126,11 @@ export function NewEvent({
       <Divider />
       <Row icon={<CalendarIcon />}>
         <DropdownMenu>
-          <DropdownMenuTrigger className="-mx-1.5 flex h-6 max-w-full cursor-pointer items-center gap-2 rounded-md px-1.5 text-body outline-none hover:bg-foreground/[0.04]">
+          <DropdownMenuTrigger
+            render={
+              <Button variant="ghost" size="xs" className={`${EVENT_ACTION} max-w-full gap-2`} />
+            }
+          >
             <span
               className="size-3 shrink-0 rounded-sm"
               style={{ background: colorOf(calendarKey(draft)) }}
@@ -133,31 +138,43 @@ export function NewEvent({
             <span className="truncate">{calendarLabel(target) ?? draft.accountId}</span>
           </DropdownMenuTrigger>
           <DropdownMenuContent>
-            {/* By mailbox, as in the sidebar. */}
-            {[...new Set(calendars.map((c) => c.account.id))].map((accountId) => {
-              const group = calendars.filter((c) => c.account.id === accountId);
-              return (
-                <div key={accountId}>
-                  <DropdownMenuLabel>{getAccountDisplayName(group[0]!.account)}</DropdownMenuLabel>
-                  {group.map((c) => (
-                    <DropdownMenuItem
-                      key={c.key}
-                      icon={
-                        <span
-                          className="size-3 rounded-sm"
-                          style={{ background: colorOf(c.key) }}
-                        />
-                      }
-                      onClick={() =>
-                        onChange({ ...draft, accountId: c.account.id, calendarId: c.info.id })
-                      }
-                    >
-                      {c.info.primary ? getAccountDisplayName(c.account) : c.info.name}
-                    </DropdownMenuItem>
-                  ))}
-                </div>
-              );
-            })}
+            <DropdownMenuRadioGroup
+              value={calendarKey(draft)}
+              onValueChange={(key) => {
+                const calendar = calendars.find((c) => c.key === key);
+                if (calendar) {
+                  onChange({
+                    ...draft,
+                    accountId: calendar.account.id,
+                    calendarId: calendar.info.id,
+                  });
+                }
+              }}
+            >
+              {[...new Set(calendars.map((c) => c.account.id))].map((accountId) => {
+                const group = calendars.filter((c) => c.account.id === accountId);
+                return (
+                  <div key={accountId}>
+                    <DropdownMenuLabel>
+                      {getAccountDisplayName(group[0]!.account)}
+                    </DropdownMenuLabel>
+                    {group.map((c) => (
+                      <DropdownMenuRadioItem key={c.key} value={c.key}>
+                        <span className="flex items-center gap-2">
+                          <span
+                            className="size-3 shrink-0 rounded-sm"
+                            style={{ background: colorOf(c.key) }}
+                          />
+                          <span className="truncate">
+                            {c.info.primary ? getAccountDisplayName(c.account) : c.info.name}
+                          </span>
+                        </span>
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </div>
+                );
+              })}
+            </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
       </Row>

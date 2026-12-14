@@ -85,10 +85,10 @@ export function EntryRow({
         COLUMNS,
         "group absolute inset-x-0 cursor-pointer border-b border-border/40 px-4 text-sm",
         open
-          ? "bg-foreground/[0.06]"
+          ? "bg-row-highlight"
           : selected
-            ? "bg-foreground/[0.04]"
-            : "hover:bg-foreground/[0.03]",
+            ? "bg-accent-surface hover:bg-row-highlight"
+            : "hover:bg-accent-surface",
       )}
       style={{ top, height: ROW_HEIGHT }}
     >
@@ -135,7 +135,7 @@ export function EntryRow({
             <button
               type="button"
               className={cn(
-                "-ml-1.5 max-w-full truncate rounded-md px-1.5 py-0.5 text-left text-body outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-focus-ring",
+                "-ml-1.5 max-w-full truncate cursor-pointer rounded-lg px-1.5 py-0.5 text-left text-body outline-none hover:bg-row-highlight data-popup-open:control-pressed focus-visible:ring-2 focus-visible:ring-focus-ring",
                 category ? "text-foreground" : "text-faint-foreground",
               )}
             >

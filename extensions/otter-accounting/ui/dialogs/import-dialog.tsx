@@ -175,8 +175,8 @@ export function ImportDialog({
             void open(e.dataTransfer.files[0]);
           }}
           className={cn(
-            "flex h-44 w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border text-sm text-muted-foreground outline-none hover:bg-foreground/[0.03] focus-visible:ring-2 focus-visible:ring-focus-ring",
-            over && "border-focus-ring bg-foreground/[0.04]",
+            "flex h-44 w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border text-sm text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+            over ? "border-focus-ring bg-row-highlight" : "hover:bg-accent-surface",
           )}
         >
           <FileSpreadsheetIcon className="size-6" />
@@ -199,7 +199,7 @@ function LinesPreview({
   if (!lines.length) return null;
   const shown = lines.slice(0, 6);
   return (
-    <div className="overflow-hidden rounded-lg border border-border/60">
+    <div className="overflow-hidden rounded-xl border border-border/60">
       {shown.map((line, i) => {
         const duplicate = statuses?.[i] === "duplicate";
         return (

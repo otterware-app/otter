@@ -46,7 +46,7 @@ export function TimedEvent({
         isPending(event) && !selected && "border-dashed",
         declined && !selected && "opacity-55",
         dragging
-          ? "shadow-[0_8px_24px_-8px_rgb(0_0_0/45%)] margin:shadow-none margin:ring-1 margin:ring-overlay-edge"
+          ? "shadow-overlay margin:ring-1 margin:ring-overlay-edge"
           : "transition-[top,height,left,width] duration-150 ease-out",
         !dragging && cols > 1 && "shadow-[0_0_0_1px_var(--canvas)]",
       )}
@@ -118,7 +118,7 @@ export function DraftBlock({
         height,
         background: `color-mix(in srgb, ${color} 16%, transparent)`,
       }}
-      className="absolute inset-x-0 z-20 flex flex-col overflow-hidden px-1.5 pt-[3px] text-2xs leading-[14px] transition-[top,height] duration-100 ease-out"
+      className="absolute left-0.5 right-[3px] z-20 flex flex-col overflow-hidden rounded-sm px-1.5 pt-[3px] text-2xs leading-[14px] transition-[top,height] duration-100 ease-out"
     >
       {title?.trim() ? <span className="truncate font-medium text-foreground">{title}</span> : null}
       {label ? (

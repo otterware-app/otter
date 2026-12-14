@@ -7,7 +7,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
-import { IconButton } from "@otter/ui/components/button";
+import { EVENT_ACTION } from "./event/fields";
+import { Button, IconButton } from "@otter/ui/components/button";
 import { timeLabel } from "./dates";
 
 const TIMED = [0, 5, 10, 15, 30, 60, 120, 1440];
@@ -68,7 +69,9 @@ export function RemindersRow({
         ))}
         {single || current.length < calendar.reminderLimit ? (
           <DropdownMenu>
-            <DropdownMenuTrigger className="-mx-1.5 flex h-6 min-w-0 cursor-pointer items-center rounded-md px-1.5 text-left text-body text-muted-foreground outline-none hover:bg-foreground/[0.04] hover:text-foreground focus-visible:bg-foreground/[0.04]">
+            <DropdownMenuTrigger
+              render={<Button size="xs" variant="ghost-muted" className={EVENT_ACTION} />}
+            >
               {single && current.length > 0 ? "Change notification" : "Add notification"}
             </DropdownMenuTrigger>
             <DropdownMenuContent>

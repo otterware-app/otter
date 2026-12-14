@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { AllowAccessButton } from "@otter/otter-web/extension-kit/settings/allow-access";
 import { getAccountDisplayName } from "@otter/client/account-style";
 import type { MailAccount } from "@otter/contracts/mail-model";
@@ -17,9 +17,11 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
+import { TitleBar } from "@otter/ui/components/title-bar";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { Button, IconButton } from "@otter/ui/components/button";
 
@@ -44,11 +46,7 @@ export function CalendarToolbar({
   const modeLabel = CALENDAR_MODES.find((m) => m.mode === mode)!.label;
   const goToday = () => useCalendar.getState().goTo(new Date());
   return (
-    <div
-      data-toolbar=""
-      className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-3 px-4"
-    >
-      {titleLeading}
+    <TitleBar leading={titleLeading} trailing={titleTrailing}>
       <CalendarTitle range={range} />
       {failed.length ? (
         <span className="min-w-0 truncate text-xs text-muted-foreground">
@@ -57,31 +55,27 @@ export function CalendarToolbar({
       ) : null}
       {needsAccess.length ? <AllowCalendarAccess accounts={needsAccess} /> : null}
       <span className="min-w-0 flex-1" />
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={<Button variant="ghost" size="sm" className="no-drag gap-1 px-2" />}
-        >
-          {modeLabel}
-          <ChevronDownIcon className="size-3.5 text-muted-foreground" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-36">
-          {CALENDAR_MODES.map((m) => (
-            <DropdownMenuItem
-              key={m.mode}
-              icon={m.mode === mode ? <CheckIcon /> : <span className="size-4" />}
-              onClick={() => onMode(m.mode)}
-            >
-              {m.label}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <HintTooltip label="Today">
-        <Button size="sm" className="no-drag" onClick={goToday}>
+      <div className="no-drag toolbar-group">
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<Button variant="ghost" size="sm" className="gap-1" />}>
+            {modeLabel}
+            <ChevronDownIcon className="size-3.5 text-muted-foreground" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-36">
+            <DropdownMenuRadioGroup value={mode} onValueChange={onMode}>
+              {CALENDAR_MODES.map((m) => (
+                <DropdownMenuRadioItem key={m.mode} value={m.mode}>
+                  {m.label}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      <div className="no-drag toolbar-group">
+        <Button size="sm" variant="ghost" onClick={goToday}>
           Today
         </Button>
-      </HintTooltip>
-      <div className="no-drag flex items-center">
         <HintTooltip label="Previous" hint="←">
           <IconButton label="Previous" onClick={() => go(-1)}>
             <ChevronLeftIcon />
@@ -93,8 +87,7 @@ export function CalendarToolbar({
           </IconButton>
         </HintTooltip>
       </div>
-      {titleTrailing}
-    </div>
+    </TitleBar>
   );
 }
 
@@ -113,7 +106,7 @@ function CalendarTitle({ range }: { range: CalendarRange }) {
         ? weekNumber(stepDays(first, visibleCount - 1, weekends), firstWeekday)
         : from;
     return (
-      <span className="rounded-sm bg-foreground/[0.06] px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted-foreground">
+      <span className="rounded-pill bg-accent-surface px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted-foreground">
         {from === to ? `W${from}` : `W${from}–W${to}`}
       </span>
     );

@@ -179,7 +179,7 @@ export function ForecastView({
             <div key={r.id} className={cn(row, r.off && "opacity-60")}>
               <button
                 type="button"
-                className="flex min-w-0 flex-1 flex-col rounded-sm text-left leading-tight outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                className="-my-1 -ml-2 flex min-w-0 flex-1 cursor-pointer flex-col rounded-lg px-2 py-1 text-left leading-tight outline-none hover:bg-accent-surface focus-visible:ring-2 focus-visible:ring-focus-ring"
                 onClick={() => onOpen(r.lastEntryId)}
               >
                 <span className="truncate font-medium text-foreground">{titleOf(r)}</span>

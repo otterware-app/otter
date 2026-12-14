@@ -5,6 +5,7 @@ import {
   SidebarSection,
   SidebarSectionAction,
   SidebarSwitcher,
+  sidebarRowClassName,
 } from "@otter/ui/components/sidebar";
 import { cn } from "@otter/ui/lib/utils";
 import {
@@ -321,7 +322,8 @@ function PlaceRow({
       onClick={onClick}
       aria-current={selected ? "page" : undefined}
       className={cn(
-        "flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-focus-ring [&>svg]:size-3.5 [&>svg]:shrink-0",
+        sidebarRowClassName,
+        "h-auto min-h-7 px-(--sidebar-row-content-inset) [&>svg]:mx-px [&>svg]:size-3.5 [&>svg]:shrink-0",
         selected
           ? "bg-sidebar-row-selected text-sidebar-foreground"
           : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",

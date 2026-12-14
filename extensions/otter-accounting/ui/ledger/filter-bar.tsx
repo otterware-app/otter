@@ -1,17 +1,17 @@
-import { IconButton } from "@otter/ui/components/button";
-import { chipVariants } from "@otter/ui/components/chip";
+import { Button, IconButton } from "@otter/ui/components/button";
+import { filterChip } from "@otter/ui/components/chip";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
 import { Input } from "@otter/ui/components/input";
 import { HintTooltip } from "@otter/ui/components/tooltip";
-import { cn } from "@otter/ui/lib/utils";
-import { ArrowUpDownIcon, CheckIcon, ChevronDownIcon, SearchIcon } from "lucide-react";
+import { ArrowUpDownIcon, ChevronDownIcon, SearchIcon } from "lucide-react";
 import type { Category } from "../../shared/api";
 import {
   NO_FILTERS,
@@ -25,19 +25,6 @@ import {
 import { CategoryPicker } from "../category-picker";
 import { setFilters, useFilters } from "../place";
 
-const chip = (on: boolean) =>
-  cn(
-    chipVariants({ size: "sm" }),
-    "cursor-pointer gap-1 text-xs font-medium",
-    on
-      ? "border-transparent bg-foreground/[0.08] text-foreground"
-      : "border-border text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground",
-  );
-
-function Tick({ on }: { on: boolean }) {
-  return <span className="flex w-4">{on ? <CheckIcon className="size-4" /> : null}</span>;
-}
-
 export function FilterBar({
   workspace,
   categories,
@@ -46,6 +33,7 @@ export function FilterBar({
   categories: Category[];
 }) {
   const f = useFilters(workspace);
+  const uncategorized = f.category === "none";
   const update = (patch: Partial<Filters>) => setFilters(workspace, patch);
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-1.5 px-4 pb-2.5">
@@ -56,25 +44,27 @@ export function FilterBar({
           value={f.q}
           placeholder="Search merchants, references, notes"
           aria-label="Search entries"
-          className="pl-8"
+          className="search-field pl-8"
           onChange={(e) => update({ q: e.target.value })}
         />
       </div>
       <DropdownMenu>
-        <DropdownMenuTrigger className={chip(f.period !== "all")}>
+        <DropdownMenuTrigger className={filterChip(f.period !== "all")}>
           {PERIODS[f.period]}
           <ChevronDownIcon />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-44">
-          {(Object.keys(PERIODS) as Period[]).map((p) => (
-            <DropdownMenuItem
-              key={p}
-              icon={<Tick on={f.period === p} />}
-              onClick={() => update({ period: p })}
-            >
-              {PERIODS[p]}
-            </DropdownMenuItem>
-          ))}
+          <DropdownMenuRadioGroup
+            aria-label="Period"
+            value={f.period}
+            onValueChange={(period: Period) => update({ period })}
+          >
+            {Object.entries(PERIODS).map(([period, label]) => (
+              <DropdownMenuRadioItem key={period} value={period}>
+                {label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
       <CategoryPicker
@@ -83,25 +73,23 @@ export function FilterBar({
         none="Any category"
         onPick={(id) => update({ category: id })}
       >
-        <button type="button" className={chip(f.category !== null)}>
-          {f.category === "none"
-            ? "Uncategorized"
-            : (categoryLabel(categories, f.category) ?? "Category")}
+        <button type="button" className={filterChip(f.category !== null && !uncategorized)}>
+          <span className="truncate">{categoryLabel(categories, f.category) ?? "Category"}</span>
           <ChevronDownIcon />
         </button>
       </CategoryPicker>
       <button
         type="button"
-        aria-pressed={f.category === "none"}
-        className={chip(f.category === "none")}
-        onClick={() => update({ category: f.category === "none" ? null : "none" })}
+        aria-pressed={uncategorized}
+        className={filterChip(uncategorized)}
+        onClick={() => update({ category: uncategorized ? null : "none" })}
       >
         Uncategorized
       </button>
       <button
         type="button"
         aria-pressed={f.direction === "in"}
-        className={chip(f.direction === "in")}
+        className={filterChip(f.direction === "in")}
         onClick={() => update({ direction: f.direction === "in" ? null : "in" })}
       >
         Money in
@@ -109,7 +97,7 @@ export function FilterBar({
       <button
         type="button"
         aria-pressed={f.direction === "out"}
-        className={chip(f.direction === "out")}
+        className={filterChip(f.direction === "out")}
         onClick={() => update({ direction: f.direction === "out" ? null : "out" })}
       >
         Money out
@@ -117,39 +105,46 @@ export function FilterBar({
       <button
         type="button"
         aria-pressed={f.unproven}
-        className={chip(f.unproven)}
+        className={filterChip(f.unproven)}
         onClick={() => update({ unproven: !f.unproven })}
       >
         No proof
       </button>
       {filtered(f) ? (
-        <button
-          type="button"
-          className="px-1.5 text-xs text-muted-foreground hover:text-foreground"
+        <Button
+          size="xs"
+          variant="ghost-muted"
+          className="rounded-pill"
           onClick={() => update({ ...NO_FILTERS, sort: f.sort })}
         >
           Clear
-        </button>
+        </Button>
       ) : null}
       <span className="flex-1" />
       <DropdownMenu>
         <HintTooltip label="Sort">
-          <DropdownMenuTrigger render={<IconButton label="Sort" />}>
+          <DropdownMenuTrigger
+            render={
+              <IconButton label="Sort" className="rounded-pill data-popup-open:control-pressed" />
+            }
+          >
             <ArrowUpDownIcon />
           </DropdownMenuTrigger>
         </HintTooltip>
         <DropdownMenuContent align="end" className="min-w-44">
           <DropdownMenuLabel>Sort by</DropdownMenuLabel>
           <DropdownMenuSeparator />
-          {(Object.keys(SORTS) as Filters["sort"][]).map((s) => (
-            <DropdownMenuItem
-              key={s}
-              icon={<Tick on={f.sort === s} />}
-              onClick={() => update({ sort: s })}
-            >
-              {SORTS[s]}
-            </DropdownMenuItem>
-          ))}
+          <DropdownMenuRadioGroup
+            aria-label="Sort by"
+            value={f.sort}
+            onValueChange={(sort: Filters["sort"]) => update({ sort })}
+          >
+            {Object.entries(SORTS).map(([sort, label]) => (
+              <DropdownMenuRadioItem key={sort} value={sort}>
+                {label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

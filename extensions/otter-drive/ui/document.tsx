@@ -38,7 +38,8 @@ import { when } from "../shared/documents";
 import { errorText } from "../shared/hooks";
 import { DocumentPreview } from "./document-preview";
 import { useDocument } from "./use-document";
-import { Empty, TitleBar } from "./workspace-ui";
+import { EmptyState } from "@otter/ui/components/empty-state";
+import { TitleBar } from "@otter/ui/components/title-bar";
 
 export function DocumentView({
   id,
@@ -104,7 +105,7 @@ export function DocumentView({
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <TitleBar leading={titleLeading} trailing={titleTrailing}>
         <HintTooltip label="Back to documents" hint="Esc">
-          <IconButton label="Back to documents" className="no-drag" onClick={back}>
+          <IconButton label="Back to documents" className="no-drag rounded-pill" onClick={back}>
             <ArrowLeftIcon />
           </IconButton>
         </HintTooltip>
@@ -132,7 +133,7 @@ export function DocumentView({
               title={canEdit ? "Rename" : undefined}
               disabled={!canEdit}
               onClick={() => artifact && setRenaming(artifact.title)}
-              className="no-drag min-w-0 truncate rounded px-1 text-left text-sm font-medium text-foreground enabled:hover:bg-accent-surface"
+              className="no-drag min-w-0 truncate rounded-lg px-2 py-1 text-left text-sm font-medium text-foreground enabled:hover:bg-accent-surface"
             >
               {artifact?.title ?? "Loading…"}
             </button>
@@ -155,7 +156,11 @@ export function DocumentView({
               if (v !== null) setVersion(Number(v) === artifact.current?.number ? null : Number(v));
             }}
           >
-            <SelectTrigger aria-label="Version" className="no-drag h-7 w-auto gap-1 text-body">
+            <SelectTrigger
+              aria-label="Version"
+              variant="pill"
+              className="no-drag h-7 w-auto gap-1 text-body"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -196,7 +201,7 @@ export function DocumentView({
             {startEdit ? (
               <Button
                 size="sm"
-                className="no-drag"
+                className="no-drag rounded-pill"
                 onClick={() =>
                   artifact.current &&
                   setEditing({
@@ -220,10 +225,11 @@ export function DocumentView({
       </TitleBar>
       <div className="flex min-h-0 flex-1 flex-col p-1">
         {error ? (
-          <Empty
+          <EmptyState
+            className="h-full min-h-64"
             title="Couldn't open this document"
-            detail={errorText(error)}
-            action={<Button onClick={back}>Back to documents</Button>}
+            description={errorText(error)}
+            actions={<Button onClick={back}>Back to documents</Button>}
           />
         ) : !shown ? (
           <div className="flex-1 animate-pulse rounded-lg bg-muted/50" />
@@ -278,8 +284,8 @@ function DocumentButtons({
 }) {
   const actions = useDocumentActions(artifact, { folderId, version, onGone });
   return (
-    <div className="no-drag flex items-center gap-0.5">
-      <Button size="sm" className="me-1" onClick={() => shareDocument(artifact, folderId)}>
+    <div className="no-drag toolbar-group">
+      <Button size="sm" variant="ghost" onClick={() => shareDocument(artifact, folderId)}>
         <UserPlusIcon />
         Share
       </Button>

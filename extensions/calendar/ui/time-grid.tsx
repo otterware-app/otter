@@ -98,8 +98,9 @@ export function TimeGrid({
                     key={day.getTime()}
                     type="button"
                     onClick={() => onOpenDay(day)}
+                    aria-current={today ? "date" : undefined}
                     style={{ width: colW }}
-                    className="flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 text-body outline-none"
+                    className="group/day flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 text-body outline-none"
                   >
                     <span
                       className={today ? "font-medium text-foreground" : "text-muted-foreground"}
@@ -108,10 +109,10 @@ export function TimeGrid({
                     </span>
                     <span
                       className={cn(
-                        "flex h-5 min-w-5 items-center justify-center rounded-sm px-1 tabular-nums",
+                        "flex h-5 min-w-5 items-center justify-center rounded-pill px-1 tabular-nums group-focus-visible/day:ring-2 group-focus-visible/day:ring-focus-ring",
                         today
                           ? "bg-calendar-today font-medium text-white"
-                          : "text-muted-foreground",
+                          : "text-muted-foreground group-hover/day:bg-accent-surface group-hover/day:text-foreground",
                       )}
                     >
                       {day.getDate()}

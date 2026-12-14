@@ -7,7 +7,6 @@ import type { MailAccount } from "@otter/extension-mail/client/types";
 import { PictureError, mailboxPicture } from "./mailbox-picture-image";
 import { searchableSetting } from "./settings-catalog";
 import { Button } from "@otter/ui/components/button";
-import { cn } from "@otter/ui/lib/utils";
 import { SettingsRow } from "@otter/ui/components/settings";
 
 const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
@@ -59,7 +58,7 @@ export function MailboxPictureRow({
     <SettingsRow
       {...searchableSetting("mailbox-picture")}
       description={`Shown in the sidebar and wherever this mailbox appears, instead of its ${account.picture ? "profile picture" : "initial"}. Only used in Otter.`}
-      className={cn("transition-colors", dropping && "bg-accent-surface")}
+      className={dropping ? "bg-row-highlight" : undefined}
       onDragOver={(event) => {
         if (!hasFiles(event)) return;
         event.preventDefault();

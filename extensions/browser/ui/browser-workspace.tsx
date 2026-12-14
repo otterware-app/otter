@@ -62,7 +62,6 @@ export function BrowserMain({
 
   const blank = activeTab && !activeTab.url ? activeTab : null;
   const page = activeTab && activeTab.url ? activeTab : null;
-  const canPin = page !== null && !page.chatId;
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
@@ -79,18 +78,21 @@ export function BrowserMain({
         <span className="min-w-0 truncate text-sm font-medium text-foreground">
           {page ? tabTitle(page) : blank ? "New tab" : "Browser"}
         </span>
-        {page ? <BookmarkButton tab={page} /> : null}
-        {canPin ? (
-          <HintTooltip label={page.pinned ? "Unpin tab" : "Pin tab"} side="bottom">
-            <IconButton
-              label={page.pinned ? "Unpin tab" : "Pin tab"}
-              size="icon"
-              className="no-drag shrink-0"
-              onClick={() => togglePinTab(page.id)}
-            >
-              {page.pinned ? <PinOffIcon className="size-4" /> : <PinIcon className="size-4" />}
-            </IconButton>
-          </HintTooltip>
+        {page ? (
+          <div className="no-drag toolbar-group empty:hidden">
+            <BookmarkButton tab={page} />
+            {!page.chatId ? (
+              <HintTooltip label={page.pinned ? "Unpin tab" : "Pin tab"} side="bottom">
+                <IconButton
+                  label={page.pinned ? "Unpin tab" : "Pin tab"}
+                  active={page.pinned}
+                  onClick={() => togglePinTab(page.id)}
+                >
+                  {page.pinned ? <PinOffIcon /> : <PinIcon />}
+                </IconButton>
+              </HintTooltip>
+            ) : null}
+          </div>
         ) : null}
         <span className="min-w-0 flex-1" />
         {titleTrailing}

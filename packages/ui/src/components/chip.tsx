@@ -15,6 +15,7 @@ const chipVariants = cva(
         outline: "border-border bg-transparent text-muted-foreground",
         selected: "border-foreground/20 bg-transparent text-muted-foreground",
         active: "border-transparent bg-accent-surface text-foreground",
+        filter: "border-transparent control-pressed",
         filled: "border-border/40 bg-accent-surface/60 text-foreground",
         destructive: "border-destructive/50 bg-destructive/10 text-destructive-foreground",
       },
@@ -29,6 +30,14 @@ const chipVariants = cva(
     },
   },
 );
+
+export function filterChip(active: boolean) {
+  return cn(
+    chipVariants({ size: "sm", variant: active ? "filter" : "outline" }),
+    "cursor-pointer gap-1 text-xs font-medium data-popup-open:control-pressed focus-visible:ring-inset",
+    !active && "border-border/60 hover:bg-sidebar-row-hover hover:text-foreground",
+  );
+}
 
 /** A small rounded token: a label, a recipient, a filter, a file. `render` makes it a button. */
 function Chip({

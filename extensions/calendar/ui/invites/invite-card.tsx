@@ -18,6 +18,7 @@ import {
 import { Button, IconButton } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
+import { Rsvp } from "../rsvp";
 import { invitesApi, type CalendarInvite, type RsvpResponse } from "./api";
 
 export const inviteKey = (accountId: string, messageId: string) => [
@@ -61,12 +62,6 @@ export function formatWhen(invite: When): string | null {
     ? `${day(start)}, ${time(start)} – ${time(end)}`
     : `${day(start)}, ${time(start)} – ${day(end)}, ${time(end)}`;
 }
-
-const CHOICES: { value: RsvpResponse; label: string }[] = [
-  { value: "accepted", label: "Yes" },
-  { value: "declined", label: "No" },
-  { value: "tentative", label: "Maybe" },
-];
 
 const DONE: Record<RsvpResponse, string> = {
   accepted: "You're going",
@@ -208,30 +203,13 @@ export function InviteCard({
           <span className="text-sm text-muted-foreground">
             {answered ? DONE[answered] : "Going?"}
           </span>
-          <div className="inline-flex overflow-hidden rounded-pill border border-border/60">
-            {CHOICES.map((choice, i) => {
-              const active = invite.response === choice.value;
-              return (
-                <button
-                  key={choice.value}
-                  type="button"
-                  disabled={respond.isPending}
-                  aria-pressed={active}
-                  onClick={() => !active && respond.mutate(choice.value)}
-                  className={cn(
-                    "inline-flex h-7 cursor-pointer items-center gap-1 px-3 text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring disabled:opacity-60",
-                    i > 0 && "border-l border-border/60",
-                    active
-                      ? "bg-primary text-primary-foreground"
-                      : "text-foreground hover:bg-accent-surface",
-                  )}
-                >
-                  {active ? <CheckIcon className="size-3" /> : null}
-                  {choice.label}
-                </button>
-              );
-            })}
-          </div>
+          <Rsvp
+            value={invite.response}
+            disabled={respond.isPending}
+            onChange={(response) => {
+              if (response !== invite.response) respond.mutate(response);
+            }}
+          />
         </div>
       ) : invite.added ? (
         <div className="flex items-center gap-1.5 pl-13 text-sm text-muted-foreground">

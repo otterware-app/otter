@@ -18,7 +18,8 @@ import { DocumentThumbnail, KIND_ICONS, useWarmPreview } from "./document-thumbn
 import { DriveMark, SharedMark } from "./drive-mark";
 import { SortMenu } from "./list-filters";
 import { useDropUpload, useUpload } from "./use-upload";
-import { Empty, TitleBar } from "./workspace-ui";
+import { EmptyState } from "@otter/ui/components/empty-state";
+import { TitleBar } from "@otter/ui/components/title-bar";
 
 export function Overview({
   go,
@@ -61,7 +62,7 @@ export function Overview({
           <Button
             size="sm"
             variant="primary"
-            className="no-drag"
+            className="no-drag rounded-pill"
             disabled={upload.busy}
             onClick={upload.pick}
           >
@@ -72,15 +73,20 @@ export function Overview({
       </TitleBar>
       <div key={where} className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-3">
         {place.error ? (
-          <Empty title="Couldn't load your documents" detail={errorText(place.error)} />
+          <EmptyState
+            className="h-full min-h-64"
+            title="Couldn't load your documents"
+            description={errorText(place.error)}
+          />
         ) : place.loading ? (
           <Grid>
             {["a", "b", "c", "d", "e", "f", "g", "h"].map((k) => (
-              <div key={k} className="aspect-[4/3] animate-pulse rounded-xl bg-muted/60" />
+              <div key={k} className="aspect-[4/3] animate-pulse rounded-2xl bg-muted/60" />
             ))}
           </Grid>
         ) : place.documents.length === 0 ? (
-          <Empty
+          <EmptyState
+            className="h-full min-h-64"
             title={
               filtered
                 ? "No documents match"
@@ -88,7 +94,7 @@ export function Overview({
                   ? "Nothing archived"
                   : "No documents yet"
             }
-            detail={
+            description={
               filtered
                 ? "Try another filter."
                 : place.writable
@@ -142,12 +148,12 @@ function DocumentCard({
         type="button"
         onClick={onOpen}
         {...warm}
-        className="group flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card text-left outline-none transition-shadow hover:shadow-md focus-visible:ring-2 focus-visible:ring-focus-ring"
+        className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border/70 bg-card p-1 text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-focus-ring"
       >
-        <div className="relative aspect-[4/3] overflow-hidden border-b border-border bg-muted/50">
+        <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-muted/50">
           <DocumentThumbnail artifact={artifact} card />
         </div>
-        <div className="flex min-w-0 flex-col gap-0.5 px-3 py-2.5">
+        <div className="flex min-w-0 flex-col gap-0.5 px-2 pt-2.5 pb-1.5">
           <span className="truncate text-body font-medium text-foreground">{artifact.title}</span>
           <span className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
             {artifact.shared ? (
@@ -187,7 +193,7 @@ function Crumbs({ place, title, go }: { place: Place; title: string; go: Workspa
               <button
                 type="button"
                 onClick={() => go({ location: f.id })}
-                className="truncate rounded px-1 text-muted-foreground hover:bg-accent-surface hover:text-foreground"
+                className="truncate rounded-lg px-2 py-1 text-muted-foreground hover:bg-accent-surface hover:text-foreground"
               >
                 {folderTitle(f)}
               </button>
@@ -205,7 +211,9 @@ function FolderMenu({ folder, go }: { folder: DriveFolder; go: WorkspaceProps["g
   return (
     <DropdownMenu>
       <HintTooltip label="Folder actions">
-        <DropdownMenuTrigger render={<IconButton label="Folder actions" className="no-drag" />}>
+        <DropdownMenuTrigger
+          render={<IconButton label="Folder actions" className="no-drag rounded-pill" />}
+        >
           <MoreHorizontalIcon />
         </DropdownMenuTrigger>
       </HintTooltip>

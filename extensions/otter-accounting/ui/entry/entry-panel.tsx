@@ -58,7 +58,7 @@ export function EntryPanel({
       <div className="flex h-[calc(--spacing(7)+--spacing(2.5))] shrink-0 items-start justify-between px-4">
         <span className="flex h-7 items-center text-sm font-medium text-foreground">Entry</span>
         <HintTooltip label="Close">
-          <IconButton label="Close" onClick={onClose}>
+          <IconButton label="Close" className="rounded-pill" onClick={onClose}>
             <XIcon />
           </IconButton>
         </HintTooltip>
@@ -273,13 +273,14 @@ function RuleLine({
     rules.find((r) => words.includes(r.match.text.toLowerCase()));
   if (rule)
     return (
-      <button
-        type="button"
-        className="self-start text-left text-xs text-muted-foreground hover:text-foreground"
+      <Button
+        size="xs"
+        variant="ghost-muted"
+        className="h-auto max-w-full self-start py-1 text-left whitespace-normal"
         onClick={() => openDialog({ type: "rules", workspace })}
       >
         {rule.id === entry.ruleId ? "Decided by" : "Covered by"} your rule for “{rule.match.text}”
-      </button>
+      </Button>
     );
   if (!writable || !entry.categoryId || entry.splits.length) return null;
   return (

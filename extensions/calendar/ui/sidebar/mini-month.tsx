@@ -97,7 +97,7 @@ export function MiniMonth({ mode }: { mode: CalendarMode }) {
                   onClick={() => goTo(d)}
                   title={`Week ${week}`}
                   aria-label={`Week ${week}`}
-                  className="my-px mr-0.5 flex h-[26px] cursor-pointer items-center justify-center rounded-md text-3xs tabular-nums text-sidebar-muted-foreground/55 outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  className="my-px mr-0.5 flex h-[26px] cursor-pointer items-center justify-center rounded-pill text-3xs tabular-nums text-sidebar-muted-foreground/55 outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
                 >
                   {week}
                 </button>
@@ -106,19 +106,20 @@ export function MiniMonth({ mode }: { mode: CalendarMode }) {
                 className={cn(
                   "my-px flex h-[26px] items-center justify-center",
                   viewed && "bg-sidebar-row-selected",
-                  opens && "rounded-l-md",
-                  closes && "rounded-r-md",
+                  opens && "rounded-l-pill",
+                  closes && "rounded-r-pill",
                 )}
               >
                 <button
                   type="button"
                   onClick={() => goTo(d)}
+                  aria-current={isToday ? "date" : undefined}
                   className={cn(
-                    "flex h-[26px] w-full max-w-[26px] cursor-pointer items-center justify-center rounded-md text-2xs tabular-nums outline-none",
+                    "flex h-[26px] w-full max-w-[26px] cursor-pointer items-center justify-center rounded-pill text-2xs tabular-nums outline-none",
                     isToday
                       ? "bg-calendar-today font-medium text-white"
                       : viewed
-                        ? "text-sidebar-foreground"
+                        ? "text-sidebar-foreground hover:bg-sidebar-row-hover"
                         : outside
                           ? "text-sidebar-muted-foreground/50 hover:bg-sidebar-row-hover"
                           : "text-sidebar-foreground hover:bg-sidebar-row-hover",
@@ -149,7 +150,7 @@ function MonthStep({
       label={label}
       size="icon-xs"
       onClick={onClick}
-      className="rounded-md hover:bg-sidebar-row-hover"
+      className="rounded-pill hover:bg-sidebar-row-hover"
     >
       {children}
     </IconButton>

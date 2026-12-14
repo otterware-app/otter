@@ -8,7 +8,7 @@ import { useMailSearchProfile } from "../../client/search-profile.ts";
 import { messagesQuery } from "../../client/hooks.ts";
 import { activeMailboxes } from "./filters";
 import { frequentSenders } from "./people";
-import { chipClass } from "./styles";
+import { filterChip } from "@otter/ui/components/chip";
 
 function RecentSearches({ owner, onPick }: { owner: string | null; onPick: (q: string) => void }) {
   const [recent, setRecent] = useState<string[]>(() => recentSearches(owner).slice(0, 6));
@@ -132,7 +132,7 @@ export function SearchEmptyState({
               key={f.token}
               type="button"
               onClick={() => pick(f.token)}
-              className={chipClass(false)}
+              className={filterChip(false)}
             >
               {f.icon}
               {f.label}

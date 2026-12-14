@@ -35,6 +35,9 @@ are an override of the same names in its `src/phone.ts`.
   `control-pressed` for active controls and `toolbar-group` for grouped window controls.
   These live together in `globals.css`. Reserve the primary color for actions and signals
   such as Send and unread indicators.
+- **Share workspace controls.** Use `TitleBar` for the draggable header with leading navigation
+  and trailing actions. Use `filterChip(active)` from `components/chip` on filter buttons and
+  menu triggers. Apply `search-field` to the input or its wrapper when it includes other controls.
 - **Type on the scale.** `text-4xs` 9, `text-3xs` 10, `text-2xs` 11, `text-xs` 12, `text-body`
   13 (the body), `text-sm` 14, `text-md` 15, `text-base` 16, `text-lg` 18, `text-xl` 20,
   `text-2xl` 24 (page titles), `text-3xl` 30. No `text-[13px]`.

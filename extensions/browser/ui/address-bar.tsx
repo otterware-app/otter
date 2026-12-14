@@ -64,13 +64,8 @@ export function AddressBar({
   return (
     <div
       className={cn(
-        "group/address relative flex min-w-0 items-center focus-within:bg-foreground/[0.09]",
-        compact
-          ? "h-8 flex-1 rounded-lg hover:bg-foreground/[0.06]"
-          : "mx-auto bg-foreground/[0.06] hover:bg-foreground/[0.09]",
-        start &&
-          "h-14 w-full gap-3 rounded-2xl border border-border pr-2.5 pl-5 shadow-sm focus-within:border-foreground/25",
-        !start && !compact && "h-8 max-w-[56rem] flex-1 rounded-pill",
+        "group/address search-field relative mx-auto flex min-w-0 items-center",
+        start ? "h-14 w-full gap-3 pr-3 pl-5" : "h-8 max-w-[56rem] flex-1 hover:bg-row-highlight",
       )}
     >
       {start ? <SearchIcon className="size-5 shrink-0 text-muted-foreground" /> : null}
@@ -127,7 +122,7 @@ export function AddressBar({
       {start ? (
         <IconButton
           label="Go"
-          className="size-8 rounded-xl bg-foreground text-background hover:bg-foreground/80 disabled:bg-foreground/10 disabled:text-foreground"
+          className="size-8 rounded-pill bg-foreground text-background hover:bg-foreground/80 disabled:bg-foreground/10 disabled:text-foreground"
           disabled={!draft?.trim()}
           onClick={() => {
             const next = addressToUrl(draft ?? "");
@@ -154,12 +149,12 @@ export function AddressBar({
                 go(s.url);
               }}
               className={cn(
-                "flex min-w-0 items-center gap-2 rounded-xl px-2 py-1.5 text-left hover:bg-row-highlight",
-                i === highlight && "bg-row-highlight",
+                "flex min-h-8 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-1 text-left",
+                i === highlight ? "bg-row-highlight" : "hover:bg-accent-surface",
               )}
             >
               <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 truncate text-sm text-foreground">
+              <span className="min-w-0 truncate text-body text-foreground">
                 {s.title || hostOf(s.url)}
               </span>
               <span className="min-w-0 shrink truncate text-xs text-muted-foreground">
@@ -218,7 +213,7 @@ function SiteInfo({
             <IconButton
               label="View site information"
               className={cn(
-                "absolute left-0.5 rounded-pill",
+                "absolute left-0.5 rounded-pill data-popup-open:control-pressed",
                 !compact &&
                   "opacity-0 group-hover/address:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100",
               )}

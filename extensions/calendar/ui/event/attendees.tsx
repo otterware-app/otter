@@ -1,5 +1,5 @@
 import type { CalEvent } from "../events";
-import type { RsvpResponse } from "@otter/contracts/calendar";
+import { Input } from "@otter/ui/components/input";
 import { useState } from "react";
 import { Dialog } from "@otter/ui/components/dialog";
 import { UsersIcon } from "lucide-react";
@@ -59,39 +59,6 @@ export function Attendees({ event }: { event: CalEvent }) {
   );
 }
 
-export function Rsvp({
-  value,
-  onChange,
-}: {
-  value: RsvpResponse | "needsAction";
-  onChange: (r: RsvpResponse) => void;
-}) {
-  const options: [RsvpResponse, string][] = [
-    ["accepted", "Yes"],
-    ["declined", "No"],
-    ["tentative", "Maybe"],
-  ];
-  return (
-    <div className="mx-4 mb-2 mt-1 flex rounded-lg bg-foreground/[0.05] p-0.5">
-      {options.map(([response, label]) => (
-        <button
-          key={response}
-          type="button"
-          onClick={() => onChange(response)}
-          className={cn(
-            "h-7 flex-1 cursor-pointer rounded-md text-body outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
-            value === response
-              ? "bg-canvas font-medium text-foreground shadow-[0_1px_2px_rgb(0_0_0/12%)] dark:bg-foreground/[0.12] margin:shadow-none"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 export function SeriesResponseDialog({
   open,
   onClose,
@@ -142,12 +109,12 @@ export function SeriesResponseDialog({
           </label>
         ))}
       </div>
-      <input
+      <Input
         value={note}
         placeholder="Leave a note (optional)"
         aria-label="Note for the organizer"
         onChange={(e) => setNote(e.target.value)}
-        className="h-9 w-full rounded-lg border border-border/70 bg-transparent px-3 text-body outline-none placeholder:text-placeholder focus-visible:border-focus-ring/60"
+        className="h-9 text-body"
       />
     </Dialog>
   );
