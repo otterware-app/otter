@@ -138,7 +138,7 @@ export function SettingsSectionHeader({
           <p className="mt-0.5 text-body leading-[18px] text-muted-foreground">{description}</p>
         ) : null}
       </div>
-      {action ? <div className="flex shrink-0 items-center gap-2">{action}</div> : null}
+      {action ? <div className="flex shrink-0 items-center gap-workspace">{action}</div> : null}
     </div>
   );
 }
@@ -225,7 +225,7 @@ export function SettingsRow({
         {control ? (
           <div
             data-slot="settings-row-control"
-            className="flex min-w-0 shrink-0 items-center gap-2 @min-[30rem]/settings-row:justify-end"
+            className="flex min-w-0 shrink-0 items-center gap-workspace @min-[30rem]/settings-row:justify-end"
           >
             {control}
           </div>
@@ -320,9 +320,9 @@ export function SettingsPageContainer({
             id={searchId}
             ref={headerRef}
             tabIndex={searchId ? -1 : undefined}
-            className="flex items-end justify-between gap-4 px-[17px] outline-none"
+            className="flex flex-wrap items-end justify-between gap-workspace px-[17px] outline-none"
           >
-            <div className="min-w-0">
+            <div className={cn("min-w-0", description && "flex-[1_1_22rem]")}>
               <h1
                 data-slot="settings-page-title"
                 className="text-2xl font-medium leading-8 tracking-[-0.01em] text-foreground"
@@ -338,7 +338,9 @@ export function SettingsPageContainer({
                 </p>
               ) : null}
             </div>
-            {action ? <div className="flex shrink-0 items-center gap-2">{action}</div> : null}
+            {action ? (
+              <div className="flex shrink-0 items-center gap-workspace">{action}</div>
+            ) : null}
           </header>
         ) : null}
         {children}

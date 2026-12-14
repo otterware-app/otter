@@ -1,11 +1,11 @@
 import { memo, useState } from "react";
-import { SettingsIcon } from "lucide-react";
-import { useLab } from "@otter/client/flags";
+import { LayoutGridIcon, SettingsIcon } from "lucide-react";
 import { useChats } from "@otter/extension-agents/client/chat-store";
 import type { MailAccount } from "@otter/extension-mail/client/types";
 import { SignInCards, SyncButton } from "@otter/extension-mail/ui/sync-health";
 import { SidebarRail, SidebarRailButton } from "@otter/ui/components/sidebar";
 import { cn } from "@otter/ui/lib/utils";
+import type { SettingsPane } from "../app-api";
 import type { ShellSidebarProps } from "../extensions/types";
 import { MODE_JUMP_COMMANDS } from "../keybindings/commands";
 import { shortcutText } from "../keybindings/keys";
@@ -55,8 +55,8 @@ function AppSidebarView({ accounts, mode, active, labelId, ...props }: SidebarPr
       <SignInCards accountIds={healthIds} />
       <UsageCard />
       {mode === "mail" ? (
-        <div className="mb-(--sidebar-content-inset) flex h-10 shrink-0 items-center justify-end px-(--sidebar-content-inset)">
-          <div className="toolbar-group empty:hidden">
+        <div className="mb-(--sidebar-content-inset) flex h-(--workspace-rail-size) shrink-0 items-center justify-end px-(--sidebar-content-inset)">
+          <div className="toolbar-group h-full empty:hidden">
             <SyncButton accountIds={healthIds} />
           </div>
         </div>
@@ -67,15 +67,17 @@ function AppSidebarView({ accounts, mode, active, labelId, ...props }: SidebarPr
 
 /** The modules down the window's left edge, with an update and Settings at its foot. */
 export function ModuleRail({
+  compact,
   mode,
   accounts,
-  settingsOpen,
+  settingsPane,
   onMode,
   onOpenSettings,
 }: {
+  compact: boolean;
   mode: AppMode;
   accounts: MailAccount[];
-  settingsOpen: boolean;
+  settingsPane?: SettingsPane;
   onMode: (mode: AppMode) => void;
   onOpenSettings: (pane?: "modules") => void;
 }) {
@@ -88,7 +90,6 @@ export function ModuleRail({
   const dots: Partial<Record<AppMode, boolean | "attention">> = { mail: unread, agent: agentDot };
   const modules = useRailModules();
   const { buttons, more } = railLayout(modules, mode);
-  const compact = useLab("sidebar:compact-rail");
   const shortcut = (module: AppModule) => {
     const command = MODE_JUMP_COMMANDS[modules.indexOf(module)];
     return command ? <ShortcutText command={command} /> : undefined;
@@ -97,17 +98,17 @@ export function ModuleRail({
     <SidebarRail
       tour="modes"
       className={cn(
-        "flex-1 pl-[calc(var(--workspace-frame-inset)+var(--sidebar-content-inset))]",
-        compact ? "pt-1 pb-2.5 [&_button]:size-8" : "pt-0.5 pb-(--sidebar-content-inset)",
+        "flex-1 pl-(--workspace-gap) pb-(--workspace-gap)",
+        compact ? "pt-1 [&_button]:size-8" : "pt-0.5",
       )}
       itemProps={PLACE}
-      selectedId={settingsOpen ? null : mode}
+      selectedId={settingsPane ? null : mode}
       onSelect={(id) => onMode(id as AppMode)}
       onMove={(id, target, after) => moveRailModule(modules, id, target, after)}
       items={buttons.map((m) => ({
         id: m.mode,
         label: m.manifest.title,
-        icon: <ModuleMark module={m} selected={!settingsOpen && m.mode === mode} />,
+        icon: <ModuleMark module={m} selected={!settingsPane && m.mode === mode} />,
         hint: shortcut(m),
         dot: dots[m.mode] ?? false,
       }))}
@@ -116,10 +117,19 @@ export function ModuleRail({
           <UpdateButton />
           <div className="toolbar-group">
             <SidebarRailButton
+              label="Modules"
+              icon={<LayoutGridIcon />}
+              selected={settingsPane === "modules"}
+              onClick={() => onOpenSettings("modules")}
+              {...PLACE}
+            />
+          </div>
+          <div className="toolbar-group">
+            <SidebarRailButton
               label="Settings"
               hint={shortcutText("mod+,")}
               icon={<SettingsIcon />}
-              selected={settingsOpen}
+              selected={!!settingsPane && settingsPane !== "modules"}
               onClick={() => onOpenSettings()}
               {...PLACE}
             />
@@ -131,7 +141,7 @@ export function ModuleRail({
         <MoreModules
           modules={modules}
           more={more}
-          active={settingsOpen ? null : mode}
+          active={settingsPane ? null : mode}
           shortcut={shortcut}
           dots={dots}
           onSelect={onMode}

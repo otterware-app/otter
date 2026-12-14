@@ -226,7 +226,7 @@ export function ChatComposer({
         ) : (
           <>
             {compact ? (
-              <div className="surface-glass mb-2 flex w-fit min-w-0 max-w-full items-center gap-1 rounded-pill p-0.5">
+              <div className="surface-glass mb-(--workspace-gap) flex w-fit min-w-0 max-w-full items-center gap-1 rounded-pill p-0.5">
                 {controls}
               </div>
             ) : null}
@@ -323,7 +323,7 @@ export function ChatComposer({
                 />
                 <div
                   className={cn(
-                    "flex min-w-0 items-center gap-1",
+                    "flex min-w-0 items-center gap-workspace",
                     compact ? "shrink-0" : "px-3 pb-3",
                   )}
                 >

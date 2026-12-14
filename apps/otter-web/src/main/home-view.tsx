@@ -109,6 +109,7 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
         data-panel-toggle={panels.showPanelToggle}
         style={
           {
+            "--workspace-rail-size": `${panels.panes.rail}px`,
             "--panel-animation-duration": `${animation.durationMs}ms`,
             "--workspace-panel-controls": panelCount,
             "--workspace-history-controls-width": compactHistory
@@ -128,9 +129,10 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
             {canPeek ? <SidebarPeekEdge onHover={peek.hover} rail /> : null}
             <div className="h-(--workspace-topbar-height) shrink-0" />
             <ModuleRail
+              compact={panels.compactRail}
               mode={modules.mode}
               accounts={accounts}
-              settingsOpen={settingsRoute !== null}
+              settingsPane={settingsRoute?.pane}
               onMode={(next) => {
                 if (browser.browserVisible) browser.showHome();
                 modules.switchMode(next);
@@ -138,7 +140,7 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
               onOpenSettings={(pane) => openSettings({ pane })}
             />
           </div>
-          <div className="relative isolate flex min-w-0 flex-1 pb-(--workspace-frame-inset) pl-1">
+          <div className="relative isolate flex min-w-0 flex-1 pb-(--workspace-gap)">
             {/* Keep hosted pages in the frame's stacking context, under resize handles and the agent. */}
             {features.browser ? <PageHost compact={browser.browserVisible} /> : null}
             <div className={cn("relative flex min-w-0 flex-1", full && "flex-col")}>
@@ -207,16 +209,15 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
             />
           </div>
         </div>
+        <SidebarControl
+          sidebarOpen={sidebarOpen}
+          compactHistory={compactHistory}
+          historyAtSidebarEdge={sidebarOpen && !browser.fullView}
+          onToggleSidebar={panels.toggleSidebar}
+          onHover={canPeek ? peek.hover : undefined}
+        />
+        {panelCount ? <PanelControls {...controls} /> : null}
       </div>
-
-      <SidebarControl
-        sidebarOpen={sidebarOpen}
-        compactHistory={compactHistory}
-        historyAtSidebarEdge={sidebarOpen && !browser.fullView}
-        onToggleSidebar={panels.toggleSidebar}
-        onHover={canPeek ? peek.hover : undefined}
-      />
-      {panelCount ? <PanelControls {...controls} /> : null}
       <HomeTour
         ready={ready}
         routes={routes}

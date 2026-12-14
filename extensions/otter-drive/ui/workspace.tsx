@@ -70,7 +70,7 @@ export function DriveSidebar({ location, item, go }: WorkspaceProps) {
           />
         ) : null}
       </div>
-      <div className="flex shrink-0 flex-col gap-2.5 px-(--sidebar-content-inset) pt-3">
+      <div className="flex shrink-0 flex-col gap-workspace px-(--sidebar-content-inset) pt-(--workspace-gap)">
         <SidebarSwitcher
           selectedId={place.sharedWithMe ? SHARED : (place.drive?.id ?? null)}
           onSelect={(id) => go({ location: id })}

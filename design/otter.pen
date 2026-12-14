@@ -7051,7 +7051,7 @@
                   "name": "List Header",
                   "reusable": true,
                   "width": 356,
-                  "gap": "$space-2.5",
+                  "gap": "$workspace-gap",
                   "padding": [
                     0,
                     "$space-3.5"
@@ -8304,7 +8304,7 @@
               "reusable": true,
               "width": "fill_container",
               "height": 42,
-              "gap": "$space-2",
+              "gap": "$workspace-gap",
               "padding": [
                 0,
                 "$space-4"
@@ -8472,7 +8472,7 @@
                   "reusable": true,
                   "width": "fill_container",
                   "height": 32,
-                  "gap": "$space-2",
+                  "gap": "$workspace-gap",
                   "padding": [
                     0,
                     "$space-1",
@@ -10389,7 +10389,7 @@
                   "strokeWidth": {
                     "bottom": 1
                   },
-                  "gap": "$space-2",
+                  "gap": "$workspace-gap",
                   "padding": [
                     0,
                     "$space-2",
@@ -10648,7 +10648,7 @@
                   "reusable": true,
                   "width": 440,
                   "layout": "vertical",
-                  "gap": 6,
+                  "gap": "$workspace-gap",
                   "padding": 12,
                   "children": [
                     {
@@ -14853,13 +14853,13 @@
                       "reusable": {
                         "app": "mail"
                       },
-                      "width": 52,
+                      "width": 48,
                       "height": 480,
                       "padding": [
                         "$space-0.5",
                         0,
-                        "$space-2",
-                        "$space-3"
+                        "$workspace-gap",
+                        "$workspace-gap"
                       ],
                       "children": [
                         {
@@ -14976,6 +14976,42 @@
                         },
                         {
                           "type": "frame",
+                          "id": "mbvoKWe",
+                          "name": "Modules button",
+                          "fill": "$sidebar-row-hover",
+                          "cornerRadius": "$radius-pill",
+                          "stroke": "$overlay-edge",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": "$space-0.5",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "ibvoKWe",
+                              "name": "modules",
+                              "width": 36,
+                              "height": 36,
+                              "cornerRadius": "$radius-pill",
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "igvoKWe",
+                                  "name": "Icon",
+                                  "width": 20,
+                                  "height": 20,
+                                  "icon": "layout-grid",
+                                  "library": "lucide",
+                                  "fill": "$sidebar-muted-foreground"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
                           "id": "svoKWe",
                           "name": "Settings button",
                           "fill": "$sidebar-row-hover",
@@ -15012,7 +15048,8 @@
                         }
                       ],
                       "layout": "vertical",
-                      "alignItems": "center"
+                      "alignItems": "center",
+                      "gap": "$workspace-gap"
                     },
                     {
                       "type": "frame",
@@ -15021,13 +15058,13 @@
                       "reusable": {
                         "app": "calendar"
                       },
-                      "width": 52,
+                      "width": 48,
                       "height": 480,
                       "padding": [
                         "$space-0.5",
                         0,
-                        "$space-2",
-                        "$space-3"
+                        "$workspace-gap",
+                        "$workspace-gap"
                       ],
                       "children": [
                         {
@@ -15144,6 +15181,42 @@
                         },
                         {
                           "type": "frame",
+                          "id": "mbPeXtF",
+                          "name": "Modules button",
+                          "fill": "$sidebar-row-hover",
+                          "cornerRadius": "$radius-pill",
+                          "stroke": "$overlay-edge",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": "$space-0.5",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "ibPeXtF",
+                              "name": "modules",
+                              "width": 36,
+                              "height": 36,
+                              "cornerRadius": "$radius-pill",
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "igPeXtF",
+                                  "name": "Icon",
+                                  "width": 20,
+                                  "height": 20,
+                                  "icon": "layout-grid",
+                                  "library": "lucide",
+                                  "fill": "$sidebar-muted-foreground"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
                           "id": "sPeXtF",
                           "name": "Settings button",
                           "fill": "$sidebar-row-hover",
@@ -15180,7 +15253,8 @@
                         }
                       ],
                       "layout": "vertical",
-                      "alignItems": "center"
+                      "alignItems": "center",
+                      "gap": "$workspace-gap"
                     },
                     {
                       "type": "frame",
@@ -15189,13 +15263,13 @@
                       "reusable": {
                         "app": "agent"
                       },
-                      "width": 52,
+                      "width": 48,
                       "height": 480,
                       "padding": [
                         "$space-0.5",
                         0,
-                        "$space-2",
-                        "$space-3"
+                        "$workspace-gap",
+                        "$workspace-gap"
                       ],
                       "children": [
                         {
@@ -15312,6 +15386,42 @@
                         },
                         {
                           "type": "frame",
+                          "id": "mbj8xFw",
+                          "name": "Modules button",
+                          "fill": "$sidebar-row-hover",
+                          "cornerRadius": "$radius-pill",
+                          "stroke": "$overlay-edge",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": "$space-0.5",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "ibj8xFw",
+                              "name": "modules",
+                              "width": 36,
+                              "height": 36,
+                              "cornerRadius": "$radius-pill",
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "igj8xFw",
+                                  "name": "Icon",
+                                  "width": 20,
+                                  "height": 20,
+                                  "icon": "layout-grid",
+                                  "library": "lucide",
+                                  "fill": "$sidebar-muted-foreground"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
                           "id": "sj8xFw",
                           "name": "Settings button",
                           "fill": "$sidebar-row-hover",
@@ -15348,7 +15458,8 @@
                         }
                       ],
                       "layout": "vertical",
-                      "alignItems": "center"
+                      "alignItems": "center",
+                      "gap": "$workspace-gap"
                     }
                   ]
                 }
@@ -17667,7 +17778,7 @@
                   "reusable": true,
                   "width": "fill_container",
                   "height": 42,
-                  "gap": "$space-2",
+                  "gap": "$workspace-gap",
                   "padding": [
                     0,
                     "$space-4"
@@ -23608,7 +23719,7 @@
                   "reusable": true,
                   "width": "fill_container",
                   "height": 32,
-                  "gap": "$space-2",
+                  "gap": "$workspace-gap",
                   "padding": [
                     0,
                     "$space-1",
@@ -35610,6 +35721,10 @@
           }
         }
       ]
+    },
+    "workspace-gap": {
+      "type": "number",
+      "value": 8
     }
   },
   "fileToken": "8eb0d7c0-66ba-4d93-b27e-3ececd7eba9f"

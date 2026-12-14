@@ -103,7 +103,7 @@ export function SchemePicker({
     );
   }
   return (
-    <div className="grid grid-cols-3 gap-3">
+    <div className="grid grid-cols-3 gap-workspace">
       {SCHEMES.map(([mode, label]) => (
         <SchemeCard
           key={mode}

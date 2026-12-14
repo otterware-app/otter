@@ -42,7 +42,7 @@ export function ListFilters({
   sharedWithMe: boolean;
 }) {
   return (
-    <div className="no-drag @container/filters flex flex-wrap gap-1.5">
+    <div className="no-drag @container/filters flex flex-wrap gap-workspace">
       <DropdownMenu>
         <DropdownMenuTrigger className={filterChip(filters.kind !== null)}>
           {filters.kind ? KINDS[filters.kind].label : "Type"}

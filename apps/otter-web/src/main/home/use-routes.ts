@@ -141,7 +141,7 @@ function useSettings(close: () => void) {
   const settingsRoute = useRouteSettings();
   const lastPaneRef = useRef<SettingsPane>("general");
   useLayoutEffect(() => {
-    if (settingsRoute) lastPaneRef.current = settingsRoute.pane;
+    if (settingsRoute && settingsRoute.pane !== "modules") lastPaneRef.current = settingsRoute.pane;
   });
 
   const { openSettings, dismissSettings, onKeyDown } = useHandlers({

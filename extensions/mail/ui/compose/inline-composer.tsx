@@ -223,7 +223,7 @@ export function InlineComposer({
     <ThreadComposer {...attachments.dropProps}>
       <ComposeDropOverlay visible={attachments.isDragging} />
       <ComposerCard onSend={() => void composer.send()}>
-        <div className="flex min-h-11 items-center gap-1 px-3 pt-1.5">
+        <div className="flex min-h-11 items-center gap-workspace px-3 pt-1.5">
           <ModeSwitcher mode={mode} onChange={onModeChange} />
           {!showFields ? (
             <button

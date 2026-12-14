@@ -176,7 +176,7 @@ export function ComposerFooter({
   const capabilities = useCapabilities(accountId);
   return (
     <div className={cn("@container shrink-0 px-3 pb-3 pt-2", className)}>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-workspace">
         <div ref={toolbarRef} className="min-w-0 basis-full empty:hidden @min-[43rem]:basis-auto" />
         <div className="composer-tools shrink-0 gap-0.5">
           <HintTooltip label="Attach files">
@@ -207,7 +207,7 @@ export function ComposerFooter({
             {status}
           </span>
         ) : null}
-        <div className="ms-auto flex shrink-0 items-center gap-2 [&_button]:rounded-pill">
+        <div className="ms-auto flex shrink-0 items-center gap-workspace [&_button]:rounded-pill">
           <TimePicker
             title="Schedule send"
             onServer={capabilities.serverScheduledSend}

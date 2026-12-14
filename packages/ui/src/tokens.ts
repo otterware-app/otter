@@ -1,3 +1,4 @@
+import { WORKSPACE_GAP } from "./lib/workspace.ts";
 import { converter, formatHex, formatHex8, parse, toGamut, type Color } from "culori";
 
 /**
@@ -233,6 +234,7 @@ export function penVariables(tokensCss: string, globalsCss: string): PenVariable
     variables[`text-${name}`] = { type: "number", value: rem * 16 };
   }
 
+  variables["workspace-gap"] = { type: "number", value: WORKSPACE_GAP };
   for (const step of SPACING_STEPS) {
     variables[`space-${step}`] = { type: "number", value: step * 4 };
   }

@@ -145,7 +145,7 @@ export function DraftEditor({
       <ComposeDropOverlay visible={attachments.isDragging} />
       <div
         data-toolbar=""
-        className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4"
+        className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4"
       >
         {titleLeading}
         <div className="min-w-0 flex-1 truncate text-sm text-muted-foreground">Draft</div>

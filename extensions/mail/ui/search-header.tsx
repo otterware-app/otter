@@ -73,7 +73,7 @@ export function SearchHeader({
   }, [escape]);
   return (
     <div className="relative shrink-0">
-      <div className="drag-region flex h-(--workspace-topbar-height) items-center gap-1.5 px-3">
+      <div className="drag-region flex h-(--workspace-topbar-height) items-center gap-workspace px-3">
         {headerLeading}
         <HintTooltip label="Back to mail" hint="Esc">
           <IconButton label="Back to mail" onClick={onExit} className="no-drag shrink-0">

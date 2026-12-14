@@ -197,7 +197,7 @@ export function ChatWorkspace({
           ref={barRef}
           data-toolbar=""
           className={cn(
-            "drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4",
+            "drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4",
             blank ? "absolute inset-x-0 top-0 z-10" : "relative order-first",
           )}
         >

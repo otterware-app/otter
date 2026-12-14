@@ -98,7 +98,7 @@ export function AccountingSidebar({ location, go }: WorkspaceProps) {
           />
         </div>
       ) : null}
-      <div className="flex shrink-0 flex-col px-(--sidebar-content-inset) pt-3">
+      <div className="flex shrink-0 flex-col px-(--sidebar-content-inset) pt-(--workspace-gap)">
         <SidebarSwitcher
           selectedId={workspace.id}
           onSelect={(id) => {

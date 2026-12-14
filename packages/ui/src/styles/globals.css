@@ -290,6 +290,9 @@
     @apply rounded-pill hover:bg-row-highlight;
   }
 }
+@utility gap-workspace {
+  gap: var(--workspace-gap);
+}
 @utility toolbar-group {
   @apply flex shrink-0 items-center gap-0.5 rounded-pill p-0.5 glass-platter;
 

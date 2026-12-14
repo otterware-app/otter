@@ -1,5 +1,8 @@
 import { listen } from "@otter/client/bridge";
+import { WORKSPACE_GAP } from "@otter/ui/lib/workspace";
 import "../styles.css";
+
+document.documentElement.style.setProperty("--workspace-gap", `${WORKSPACE_GAP}px`);
 
 if (!window.desktopBridge) {
   const { webBridge, requireOtterAccount } = await import("../web/bridge");

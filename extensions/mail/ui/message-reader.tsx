@@ -75,7 +75,7 @@ function ReaderShell({
       {leading || trailing ? (
         <div
           data-toolbar=""
-          className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 px-4"
+          className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4"
         >
           {leading}
           <span className="min-w-0 flex-1" />
@@ -320,10 +320,10 @@ function ConversationReader({
       <div ref={readerRef} className="relative flex h-full min-h-0 min-w-0 flex-col">
         <div
           data-toolbar=""
-          className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4"
+          className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4"
         >
           {titleLeading}
-          <div className="-mx-2 flex h-full min-w-0 flex-1 items-center gap-2 overflow-x-auto px-2 [scrollbar-width:none]">
+          <div className="-mx-2 flex h-full min-w-0 flex-1 items-center gap-workspace overflow-x-auto px-2 [scrollbar-width:none]">
             <ReaderToolbar
               actions={actions}
               compact={compactActions}

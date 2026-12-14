@@ -1,10 +1,9 @@
+import { WORKSPACE_GAP } from "@otter/ui/lib/workspace";
 import type { MailLayout } from "../theme/interface-settings";
 const READER_MIN_WIDTH = 360;
 // Auto layout: below this, the reader beside the list is too narrow to read in.
 const AUTO_SPLIT_READER_WIDTH = 560;
-const FRAME_INSET = 4;
-/** `--workspace-rail-width`. */
-const RAIL_WIDTH = 52;
+export const RAIL_SIZE = 40;
 export const paneLimits = {
   sidebar: { initial: 240, min: 180, max: 400 },
   list: { initial: 380, min: 280, max: 640 },
@@ -15,13 +14,13 @@ export const paneLimits = {
 
 export type Panel = "agent" | "calendar";
 export type Pane = keyof typeof paneLimits;
-type Widths = Partial<Record<Pane, number>>;
+type Widths = Partial<Record<Pane | "rail", number>>;
 
 function remaining(
   width: number,
-  { sidebar = 0, list = 0, agent = 0, calendar = 0, browser = 0 }: Widths,
+  { rail = RAIL_SIZE, sidebar = 0, list = 0, agent = 0, calendar = 0, browser = 0 }: Widths,
 ) {
-  return width - RAIL_WIDTH - FRAME_INSET - sidebar - list - agent - calendar - browser;
+  return width - rail - 2 * WORKSPACE_GAP - sidebar - list - agent - calendar - browser;
 }
 
 export function canSplitBrowser(width: number, occupied: Widths) {

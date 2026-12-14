@@ -105,7 +105,8 @@ export function ScheduledTasksView({
       />
     );
 
-  const toolbar = "drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4";
+  const toolbar =
+    "drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4";
   return (
     <div ref={measure} className="flex min-h-0 min-w-0 flex-1">
       {split ? (

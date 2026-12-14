@@ -47,7 +47,7 @@ function SidebarBody({
     <ScrollArea
       className="flex-1"
       viewportClassName={cn(
-        "scroll-fade-y px-(--sidebar-content-inset) pt-3",
+        "scroll-fade-y px-(--sidebar-content-inset) pt-(--workspace-gap)",
         flushBottom ? "pb-2" : "pb-8",
       )}
       contentClassName={contentClassName}
@@ -438,7 +438,7 @@ function SidebarRail({
     <nav
       data-slot="sidebar-rail"
       aria-label="Modules"
-      className={cn("flex min-h-0 flex-col items-center gap-1", className)}
+      className={cn("flex min-h-0 flex-col items-center gap-workspace", className)}
     >
       <div
         data-tour={tour}
@@ -502,7 +502,9 @@ function SidebarRail({
         })}
         {children}
       </div>
-      {footer ? <div className="mt-auto flex flex-col items-center gap-1">{footer}</div> : null}
+      {footer ? (
+        <div className="mt-auto flex flex-col items-center gap-workspace">{footer}</div>
+      ) : null}
     </nav>
   );
 }

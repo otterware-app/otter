@@ -65,7 +65,7 @@ function HistoryControls({ compact }: { compact: boolean }) {
     );
   }
   return (
-    <div className="flex items-center gap-1">
+    <div className="flex items-center gap-workspace">
       <HintTooltip label="Back">
         <IconButton
           label="Back"
@@ -144,7 +144,7 @@ export function SidebarControl({
   onHover?: (inside: boolean) => void;
 }) {
   return (
-    <div className="pointer-events-none fixed left-(--workspace-controls-left) top-0 z-40 flex h-(--workspace-topbar-height) items-center gap-1">
+    <div className="pointer-events-none fixed left-(--workspace-controls-left) top-0 z-40 flex h-(--workspace-topbar-height) items-center gap-workspace">
       <div className={compactHistory ? "toolbar-group" : "contents"}>
         <HintTooltip
           label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
@@ -165,7 +165,7 @@ export function SidebarControl({
           className={cn(
             !compactHistory &&
               historyAtSidebarEdge &&
-              "fixed top-0 left-[calc(var(--workspace-rail-width)+var(--workspace-frame-inset)+var(--workspace-sidebar-width)-var(--workspace-history-controls-width)-0.5rem)] flex h-(--workspace-topbar-height) items-center",
+              "fixed top-0 left-[calc(var(--workspace-rail-width)+var(--workspace-sidebar-width)-var(--workspace-history-controls-width)-var(--workspace-gap))] flex h-(--workspace-topbar-height) items-center",
           )}
         >
           <HistoryControls compact={compactHistory} />
@@ -189,7 +189,7 @@ export function PanelControls({
   chatPanel?: PanelToggle;
 }) {
   return (
-    <div className="pointer-events-none fixed right-(--workspace-controls-right) top-0 z-40 flex h-(--workspace-topbar-height) items-center gap-1">
+    <div className="pointer-events-none fixed right-(--workspace-controls-right) top-0 z-40 flex h-(--workspace-topbar-height) items-center gap-workspace">
       {calendar || agent ? (
         <div className="toolbar-group">
           {calendar ? (
@@ -236,7 +236,7 @@ export function PanelControlSlot() {
   return (
     <span
       aria-hidden
-      className="w-[calc(var(--workspace-panel-controls,1)*(var(--workspace-titlebar-control-size)+0.25rem)-0.25rem+var(--workspace-panel-extra,0px)+var(--workspace-window-controls-width))] shrink-0"
+      className="w-[calc(var(--workspace-panel-controls,1)*(var(--workspace-titlebar-control-size)+0.125rem)+0.125rem+var(--workspace-panel-extra,0px)+var(--workspace-window-controls-width))] shrink-0"
     />
   );
 }
@@ -248,8 +248,8 @@ export function TitlebarInset() {
       className={cn(
         "shrink-0 [[data-under-tabs]_&]:hidden",
         features.historyButtons
-          ? "w-[max(0px,calc(var(--workspace-titlebar-content-left)+var(--workspace-history-controls-width)-1rem-var(--workspace-rail-width)-var(--workspace-frame-inset)))]"
-          : "w-[max(0px,calc(var(--workspace-titlebar-content-left)-1rem-var(--workspace-rail-width)-var(--workspace-frame-inset)))]",
+          ? "w-[max(0px,calc(var(--workspace-titlebar-content-left)+var(--workspace-history-controls-width)-1rem-var(--workspace-rail-width)))]"
+          : "w-[max(0px,calc(var(--workspace-titlebar-content-left)-1rem-var(--workspace-rail-width)))]",
       )}
     />
   );
@@ -342,7 +342,7 @@ export function TitleControls({
   return (
     <div
       data-toolbar=""
-      className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-3 px-4"
+      className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4"
     >
       {leading}
       {syncing ? (

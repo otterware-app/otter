@@ -159,7 +159,7 @@ export function BrowserTabStrip({
 
   return (
     <div
-      className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 px-3"
+      className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-3"
       onKeyDown={(event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         const target = event.target;

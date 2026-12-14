@@ -39,7 +39,7 @@ export function TabStrip({
   } = usePanelTabDrag((order) => reorderChatTabs(chatId, order));
 
   return (
-    <div className="drag-region order-first flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 px-3">
+    <div className="drag-region order-first flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-3">
       <div
         role="tablist"
         ref={stripRef}

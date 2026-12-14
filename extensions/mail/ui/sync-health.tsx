@@ -283,7 +283,7 @@ export function SyncButton({ accountIds }: { accountIds: string[] }) {
           setSyncing(true);
           for (const a of accounts) void mailApi.syncAccount(a.id).catch(() => {});
         }}
-        className="relative h-9 gap-1.5 px-3 disabled:cursor-default"
+        className="relative h-full gap-1.5 px-3 disabled:cursor-default"
       >
         <RotateCwIcon className={cn("size-5", busy && "animate-spin")} />
         Sync
