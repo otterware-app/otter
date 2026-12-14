@@ -187,7 +187,7 @@ export const ListRow = memo(function ListRow({
               <span className="relative flex shrink-0">
                 {unread && !selected && look.marker === "dot" ? (
                   <span
-                    className="absolute -left-3.5 top-1/2 size-2 -translate-y-1/2 rounded-full bg-primary"
+                    className="absolute -left-3.5 top-1/2 size-1.5 -translate-y-1/2 rounded-full bg-primary"
                     aria-hidden
                   />
                 ) : null}
@@ -366,7 +366,7 @@ const UNREAD_LOOKS: Record<
     marker: "dot",
     sender: "font-semibold text-foreground",
     subject: "font-semibold text-foreground",
-    time: "font-medium text-primary",
+    time: "font-medium text-muted-foreground",
     readSender: "text-muted-foreground",
     readSubject: "text-foreground/70",
   },
@@ -439,7 +439,7 @@ export function ThreadMessageRow({
         <span className="relative flex min-w-0 items-center gap-1.5">
           {message.unread && !selected && look.marker === "dot" ? (
             <span
-              className="absolute -left-3.5 top-1/2 size-2 -translate-y-1/2 rounded-full bg-primary"
+              className="absolute -left-3.5 top-1/2 size-1.5 -translate-y-1/2 rounded-full bg-primary"
               aria-hidden
             />
           ) : null}

@@ -135,26 +135,26 @@ function DocumentRow({
           <DocumentThumbnail artifact={artifact} />
         </span>
         <span className="flex min-w-0 flex-1 flex-col leading-snug">
-          <span className="flex items-baseline gap-2">
-            <span className="min-w-0 flex-1 truncate text-body font-medium text-sidebar-foreground">
-              {artifact.title}
-            </span>
-            <span className="shrink-0 text-2xs text-sidebar-muted-foreground tabular-nums">
-              {when(artifact.updatedAt)}
-            </span>
+          <span className="line-clamp-2 wrap-anywhere text-body font-medium text-sidebar-foreground">
+            {artifact.title}
           </span>
           {subtitle ? (
             <span className="truncate text-xs text-sidebar-muted-foreground">{subtitle}</span>
           ) : null}
-          <span className="flex items-center gap-1 truncate text-2xs text-sidebar-muted-foreground/80">
-            {artifact.shared ? <UsersIcon className="size-3 shrink-0" /> : null}
+          <span className="truncate text-2xs text-sidebar-muted-foreground/80">
+            {artifact.shared ? (
+              <>
+                <UsersIcon className="mr-1 inline size-3" />
+                <span className="sr-only">Shared </span>
+              </>
+            ) : null}
             {[
-              kind.one,
-              artifact.shared ? "Shared" : null,
+              artifact.archived ? "Archived" : null,
+              when(artifact.updatedAt),
               artifact.versionCount > 1
                 ? `v${artifact.current?.number ?? artifact.versionCount}`
                 : null,
-              artifact.archived ? "Archived" : null,
+              kind.one,
             ]
               .filter(Boolean)
               .join(" · ")}

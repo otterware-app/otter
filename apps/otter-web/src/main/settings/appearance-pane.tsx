@@ -1,4 +1,5 @@
 import {
+  SettingsGroup,
   SettingsPageContainer,
   SettingsResetButton,
   SettingsRow,
@@ -81,17 +82,20 @@ export function AppearancePane() {
   return (
     <SettingsPageContainer title="Appearance">
       <div className="space-y-6">
-        <SettingsSection
-          {...searchableSetting("color-scheme")}
-          variant="plain"
-          headerAction={
-            scheme !== "system" && !singleAppearanceOf(theme) ? (
-              <SettingsResetButton label="color scheme" onClick={() => void setScheme("system")} />
-            ) : null
-          }
-        >
-          <SchemePicker theme={theme} scheme={scheme} onSelect={setScheme} compact />
-        </SettingsSection>
+        <SettingsGroup>
+          <SettingsRow
+            {...searchableSetting("color-scheme")}
+            resetAction={
+              scheme !== "system" && !singleAppearanceOf(theme) ? (
+                <SettingsResetButton
+                  label="color scheme"
+                  onClick={() => void setScheme("system")}
+                />
+              ) : null
+            }
+            control={<SchemePicker theme={theme} scheme={scheme} onSelect={setScheme} compact />}
+          />
+        </SettingsGroup>
 
         <ThemeLibrary />
       </div>

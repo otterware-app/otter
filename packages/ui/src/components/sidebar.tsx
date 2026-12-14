@@ -384,9 +384,9 @@ function SidebarRailButton({
         aria-current={selected ? "page" : undefined}
         {...props}
         className={cn(
-          "no-drag relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-focus-ring active:bg-sidebar-row-active [&_svg]:size-[1.125rem]",
+          "no-drag relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-focus-ring active:bg-sidebar-row-active [&_svg]:size-5",
           selected
-            ? "bg-sidebar-row-selected text-sidebar-foreground"
+            ? "bg-row-highlight text-sidebar-foreground"
             : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
           className,
         )}

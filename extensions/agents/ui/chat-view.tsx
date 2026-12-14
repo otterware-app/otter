@@ -163,6 +163,7 @@ export function ChatView({
       onSent={citing.close}
       updateSettings={updateSettings}
       compact={compact}
+      centered={centered && hero}
     />
   );
 
@@ -176,7 +177,12 @@ export function ChatView({
         <ChatSetup chat={chat} />
       ) : (
         <MessageScroller.Provider autoScroll defaultScrollPosition="end">
-          <MessageScroller.Root className="relative min-h-0 flex-1">
+          <MessageScroller.Root
+            className={cn(
+              "relative flex-1",
+              centered && hero ? "min-h-(--workspace-topbar-height)" : "min-h-0",
+            )}
+          >
             <ScrollArea
               className="h-full"
               viewportClassName={
@@ -272,7 +278,7 @@ export function ChatView({
               key={chatId}
               aria-hidden
               className={cn(
-                "shrink-0 transition-[height] duration-500 ease-[cubic-bezier(0.2,0.8,0.2,1)]",
+                "transition-[height] duration-500 ease-[cubic-bezier(0.2,0.8,0.2,1)]",
                 centered && hero ? "h-[42%]" : "h-0",
               )}
             />

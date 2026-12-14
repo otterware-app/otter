@@ -104,12 +104,10 @@ export function setMailLayout(layout: MailLayout): void {
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
-export function getUnreadStyle(): UnreadStyle {
-  return unreadStyle(localStorage.getItem(UNREAD_STYLE_KEY));
-}
+export const DEFAULT_UNREAD_STYLE: UnreadStyle = "dot";
 
-export function setUnreadStyle(style: UnreadStyle): void {
-  setSyncedPreference(UNREAD_STYLE_KEY, style);
+export function setUnreadStyle(style: UnreadStyle | null): void {
+  setSyncedPreference(UNREAD_STYLE_KEY, style ?? "");
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
@@ -189,8 +187,13 @@ export function useMailLayout(): MailLayout {
   return useSyncExternalStore(subscribe, getMailLayout);
 }
 
+export function useUnreadStyleOverride(): UnreadStyle | null {
+  const value = useSyncExternalStore(subscribe, () => localStorage.getItem(UNREAD_STYLE_KEY));
+  return value ? unreadStyle(value, DEFAULT_UNREAD_STYLE) : null;
+}
+
 export function useUnreadStyle(): UnreadStyle {
-  return useSyncExternalStore(subscribe, getUnreadStyle);
+  return useUnreadStyleOverride() ?? DEFAULT_UNREAD_STYLE;
 }
 
 export function applyInterfaceSettings(): void {

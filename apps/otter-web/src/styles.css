@@ -431,6 +431,7 @@ html[data-theme-switching] *::after {
 
 @layer components {
   .settings-slider {
+    accent-color: var(--muted-foreground);
     --settings-slider-progress: 0%;
     --settings-slider-fill-offset: 0.5rem;
     --settings-slider-fill-position: calc(
@@ -447,7 +448,7 @@ html[data-theme-switching] *::after {
     border-radius: 9999px;
     background: linear-gradient(
       to right,
-      var(--primary) 0 var(--settings-slider-fill-position),
+      var(--muted-foreground) 0 var(--settings-slider-fill-position),
       color-mix(in srgb, var(--muted-foreground) 22%, transparent)
         var(--settings-slider-fill-position) 100%
     );
@@ -459,7 +460,7 @@ html[data-theme-switching] *::after {
     width: 1rem;
     height: 1rem;
     margin-top: -0.3125rem;
-    border: 2px solid var(--primary);
+    border: 1px solid var(--muted-foreground);
     border-radius: 9999px;
     background: var(--canvas);
     box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 12%, transparent);

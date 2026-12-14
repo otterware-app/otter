@@ -93,6 +93,7 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
     ownsMain: modules.ownsMain,
   });
   const full = fullBrowserView(modules, browser);
+  const compactHistory = modules.isBrowserModule && !settingsRoute && !routes.compose.composeOpen;
   const canPeek = !sidebarOpen && !settingsRoute;
   const hideWorkspace = browser.fullView && !browser.homeShown;
 
@@ -110,6 +111,9 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
           {
             "--panel-animation-duration": `${animation.durationMs}ms`,
             "--workspace-panel-controls": panelCount,
+            "--workspace-history-controls-width": compactHistory
+              ? "calc(var(--workspace-titlebar-control-size) + 0.25rem)"
+              : undefined,
             "--workspace-panel-extra": controls.agent
               ? "calc(var(--workspace-agent-width) - var(--workspace-titlebar-control-size))"
               : "0px",
@@ -207,6 +211,7 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
 
       <SidebarControl
         sidebarOpen={sidebarOpen}
+        compactHistory={compactHistory}
         historyAtSidebarEdge={sidebarOpen && !browser.fullView}
         onToggleSidebar={panels.toggleSidebar}
         onHover={canPeek ? peek.hover : undefined}

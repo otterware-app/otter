@@ -3,6 +3,7 @@ import { ArchiveIcon, ArrowUpDownIcon, ChevronDownIcon, ClockIcon } from "lucide
 import { IconButton } from "@otter/ui/components/button";
 import { filterChip } from "@otter/ui/components/chip";
 import { HintTooltip } from "@otter/ui/components/tooltip";
+import { cn } from "@otter/ui/lib/utils";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,7 +42,7 @@ export function ListFilters({
   sharedWithMe: boolean;
 }) {
   return (
-    <div className="no-drag scroll-fade-x -mx-(--sidebar-content-inset) flex gap-1.5 overflow-x-auto px-(--sidebar-content-inset) [scrollbar-width:none]">
+    <div className="no-drag @container/filters flex flex-wrap gap-1.5">
       <DropdownMenu>
         <DropdownMenuTrigger className={filterChip(filters.kind !== null)}>
           {filters.kind ? KINDS[filters.kind].label : "Type"}
@@ -70,27 +71,51 @@ export function ListFilters({
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
-      <button
-        type="button"
-        aria-pressed={filters.recent}
-        className={filterChip(filters.recent)}
-        onClick={() => setFilters({ recent: !filters.recent })}
-      >
-        <ClockIcon />
-        Updated this week
-      </button>
+      <FilterToggle
+        icon={ClockIcon}
+        label="Updated this week"
+        filter="recent"
+        active={filters.recent}
+      />
       {sharedWithMe ? null : (
-        <button
-          type="button"
-          aria-pressed={filters.archived}
-          className={filterChip(filters.archived)}
-          onClick={() => setFilters({ archived: !filters.archived })}
-        >
-          <ArchiveIcon />
-          Archived
-        </button>
+        <FilterToggle
+          icon={ArchiveIcon}
+          label="Archived"
+          filter="archived"
+          active={filters.archived}
+        />
       )}
     </div>
+  );
+}
+
+function FilterToggle({
+  icon: Icon,
+  label,
+  active,
+  filter,
+}: {
+  icon: typeof ClockIcon;
+  label: string;
+  active: boolean;
+  filter: "recent" | "archived";
+}) {
+  return (
+    <HintTooltip label={label}>
+      <button
+        type="button"
+        aria-label={label}
+        aria-pressed={active}
+        className={cn(
+          filterChip(active),
+          "justify-center @max-[20rem]/filters:w-6.5 @max-[20rem]/filters:px-0",
+        )}
+        onClick={() => setFilters({ [filter]: !active })}
+      >
+        <Icon />
+        <span className="hidden @min-[20rem]/filters:inline">{label}</span>
+      </button>
+    </HintTooltip>
   );
 }
 
@@ -98,14 +123,7 @@ export function SortMenu({ sort }: { sort: Sort }) {
   return (
     <DropdownMenu>
       <HintTooltip label="Sort">
-        <DropdownMenuTrigger
-          render={
-            <IconButton
-              label="Sort"
-              className="no-drag rounded-pill data-popup-open:control-pressed"
-            />
-          }
-        >
+        <DropdownMenuTrigger render={<IconButton label="Sort" />}>
           <ArrowUpDownIcon />
         </DropdownMenuTrigger>
       </HintTooltip>
