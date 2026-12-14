@@ -154,8 +154,8 @@ export function AddressBar({
                 go(s.url);
               }}
               className={cn(
-                "flex min-w-0 items-center gap-2 rounded-xl px-2 py-1.5 text-left hover:bg-primary/15 margin:hover:bg-accent-surface",
-                i === highlight && "bg-primary/15 margin:bg-accent-surface",
+                "flex min-w-0 items-center gap-2 rounded-xl px-2 py-1.5 text-left hover:bg-row-highlight",
+                i === highlight && "bg-row-highlight",
               )}
             >
               <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />

@@ -60,7 +60,7 @@ function ModeSwitcher({
             variant="ghost"
             size="sm"
             aria-label="Reply mode"
-            className="rounded-pill bg-foreground/5 px-3 text-body font-medium hover:bg-foreground/10 data-popup-open:bg-primary/15"
+            className="rounded-pill bg-foreground/5 px-3 text-body font-medium hover:bg-row-highlight data-popup-open:control-pressed"
           />
         }
       >

@@ -31,6 +31,10 @@ are an override of the same names in its `src/phone.ts`.
   `text-muted-foreground`, `text-faint-foreground`, `border-border`, `bg-accent-surface`,
   `bg-primary`, `text-destructive-foreground`…), never hex values or Tailwind's palette
   (`text-red-500`). Data colors (a label's, a calendar's, an account's) are the data's own.
+- **Keep selections neutral.** Use `bg-row-highlight` for current rows and menu highlights,
+  `control-pressed` for active controls and `toolbar-group` for grouped window controls.
+  These live together in `globals.css`. Reserve the primary color for actions and signals
+  such as Send and unread indicators.
 - **Type on the scale.** `text-4xs` 9, `text-3xs` 10, `text-2xs` 11, `text-xs` 12, `text-body`
   13 (the body), `text-sm` 14, `text-md` 15, `text-base` 16, `text-lg` 18, `text-xl` 20,
   `text-2xl` 24 (page titles), `text-3xl` 30. No `text-[13px]`.

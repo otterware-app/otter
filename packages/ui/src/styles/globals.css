@@ -277,6 +277,26 @@
   }
 }
 
+/* The same neutral highlight for the current row in lists, menus and pickers.
+   Pressed controls need more contrast against their glass toolbar. */
+@utility bg-row-highlight {
+  background-color: var(--sidebar-row-active);
+}
+@utility control-pressed {
+  @apply bg-foreground/12 text-foreground dark:inset-ring dark:inset-ring-overlay-edge margin:bg-accent-surface margin:inset-ring-0;
+}
+@utility toolbar-group {
+  @apply flex shrink-0 items-center gap-0.5 rounded-pill p-0.5 in-data-window-glass:glass-platter not-in-data-window-glass:surface-glass;
+
+  & button {
+    @apply rounded-pill text-foreground/80 hover:bg-row-highlight hover:text-foreground;
+  }
+
+  & button:is(:active, [aria-pressed="true"], [data-active], [data-popup-open]) {
+    @apply control-pressed;
+  }
+}
+
 /* Liquid Glass, after Apple's (macOS 26): a blur that keeps what's behind vivid, an edge that
    catches the light (--glass-rim) and a lift. The rim goes in Tailwind's inset shadow and the
    lift in its shadow, so a shadow utility on the same element adds to them instead of erasing

@@ -150,7 +150,7 @@ export function ComposerFooter({
     <div className={cn("@container shrink-0 px-3 pb-3 pt-2", className)}>
       <div className="flex flex-wrap items-center gap-2">
         <div ref={toolbarRef} className="min-w-0 basis-full empty:hidden @min-[43rem]:basis-auto" />
-        <div className="surface-glass flex shrink-0 items-center gap-0.5 rounded-pill p-0.5 [&_button]:rounded-pill [&_button:hover]:bg-sidebar-row-active">
+        <div className="surface-glass flex shrink-0 items-center gap-0.5 rounded-pill p-0.5 [&_button]:rounded-pill [&_button:hover]:bg-row-highlight">
           <HintTooltip label="Attach files">
             <IconButton label="Attach files" disabled={attachDisabled} onClick={onAttach}>
               <PaperclipIcon className="size-4" />

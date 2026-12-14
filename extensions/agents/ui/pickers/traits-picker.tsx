@@ -3,7 +3,8 @@ import { currentChoice, traitsLabel } from "../../client/model-picker.ts";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
@@ -79,25 +80,27 @@ export function TraitsPicker({
               <div className="px-2 pb-1 pt-1.5 text-xs font-medium text-muted-foreground">
                 {option.label}
               </div>
-              {option.choices.map((choice) => (
-                <DropdownMenuItem
-                  key={choice.id}
-                  onClick={() => onChange(option.id, choice.id)}
-                  className={cn(choice.id === selected && "bg-foreground/[0.08] text-foreground")}
-                >
-                  <span className="flex w-full min-w-0 flex-col">
-                    <span className="min-w-0 truncate">
-                      {choice.label}
-                      {choice.isDefault ? <DefaultBadge /> : null}
-                    </span>
-                    {choice.description ? (
-                      <span className="max-w-56 text-pretty text-xs text-faint-foreground">
-                        {choice.description}
+              <DropdownMenuRadioGroup
+                aria-label={option.label}
+                value={selected ?? null}
+                onValueChange={(next) => onChange(option.id, next)}
+              >
+                {option.choices.map((choice) => (
+                  <DropdownMenuRadioItem key={choice.id} value={choice.id}>
+                    <span className="flex w-full min-w-0 flex-col">
+                      <span className="min-w-0 truncate">
+                        {choice.label}
+                        {choice.isDefault && choice.label !== "Default" ? <DefaultBadge /> : null}
                       </span>
-                    ) : null}
-                  </span>
-                </DropdownMenuItem>
-              ))}
+                      {choice.description ? (
+                        <span className="max-w-56 text-pretty text-xs text-faint-foreground">
+                          {choice.description}
+                        </span>
+                      ) : null}
+                    </span>
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
             </div>
           );
         })}

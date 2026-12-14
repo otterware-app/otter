@@ -173,7 +173,7 @@ export function PeopleInput({
               onClick={() => add([person.email])}
               className={cn(
                 "flex cursor-pointer items-center gap-2.5 rounded-xl px-2 py-1.5",
-                i === active && "bg-primary/15 margin:bg-accent-surface",
+                i === active && "bg-row-highlight",
               )}
             >
               <Avatar person={person} className="size-6 text-3xs" />

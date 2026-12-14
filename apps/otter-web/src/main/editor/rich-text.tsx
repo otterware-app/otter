@@ -86,7 +86,7 @@ const ToolBtn = forwardRef<
       className={cn(
         "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent",
         active
-          ? "bg-primary/15 text-foreground margin:bg-accent-surface"
+          ? "control-pressed"
           : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
         className,
       )}
@@ -122,7 +122,7 @@ function FormattingTools({
       className={cn(
         "flex w-fit items-center gap-px overflow-x-auto p-0.5",
         target
-          ? "surface-glass max-w-full rounded-pill [&_button]:rounded-pill [&_button:hover]:bg-sidebar-row-active"
+          ? "surface-glass max-w-full rounded-pill [&_button]:rounded-pill [&_button:hover]:bg-row-highlight"
           : "mx-3 mb-1 max-w-[calc(100%-1.5rem)] rounded-xl bg-accent-surface/50",
       )}
     >
@@ -328,10 +328,7 @@ export const RichTextArea = forwardRef<
     run((c) => (color ? c.setColor(color) : c.unsetColor()));
   };
 
-  const menuItem = cn(
-    menuRowClassName,
-    "hover:bg-primary/15 focus-visible:bg-primary/15 margin:hover:bg-accent-surface margin:focus-visible:bg-accent-surface",
-  );
+  const menuItem = cn(menuRowClassName, "hover:bg-row-highlight focus-visible:bg-row-highlight");
 
   return (
     <div

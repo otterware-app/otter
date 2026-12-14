@@ -175,7 +175,7 @@ function MailPreview({
       className="relative flex h-60 w-full overflow-hidden rounded-lg border border-border/60 bg-canvas"
     >
       <div className="flex w-[18%] shrink-0 flex-col gap-2.5 border-r border-border/70 bg-sidebar-surface p-3 pt-5">
-        <span className="h-3 rounded-sm bg-sidebar-row-active" />
+        <span className="h-3 rounded-sm bg-row-highlight" />
         <span className="h-1.5 w-4/5 rounded-full bg-muted-foreground/25" />
         <span className="h-1.5 w-3/5 rounded-full bg-muted-foreground/25" />
         <span className="h-1.5 w-4/5 rounded-full bg-muted-foreground/25" />
@@ -268,7 +268,7 @@ function PreviewRow({
         "relative flex shrink-0 gap-2 py-2.5 pr-3 pl-5",
         oneLine ? "items-center" : "flex-col",
         fullWidth ? "border-b border-border/60" : "rounded-md",
-        open ? "bg-sidebar-row-active" : !unread && style === "shade" && "bg-accent-surface",
+        open ? "bg-row-highlight" : !unread && style === "shade" && "bg-accent-surface",
       )}
     >
       {unread && !open && blueTime ? (
