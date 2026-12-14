@@ -38,7 +38,10 @@ export function setModules(modules: readonly CoreModule[]): void {
 export const runs = (module: CoreModule): boolean => started().has(module);
 
 const preferencesChanged = observers("extension preferences");
-const preferences = backendCache(() => ({ ui: {} as Readonly<Record<string, string>> }));
+const preferences = backendCache(() => ({
+  overrides: parseModuleOverrides(null),
+  labs: {} as Readonly<Record<string, unknown>>,
+}));
 
 function currentPlatform(): Platform | null {
   try {
@@ -50,16 +53,15 @@ function currentPlatform(): Platform | null {
 
 /** What the UI preferences say now, for the synchronous checks below (preferences.ts keeps it). */
 export function followUiPreferences(ui: Readonly<Record<string, string>>): void {
-  preferences().ui = ui;
+  const state = preferences();
+  state.overrides = parseModuleOverrides(ui["otter:modules"], ui["otter:extensions:disabled"]);
+  state.labs = labChoices(ui["otter:labs"]);
   preferencesChanged.notify();
 }
 
-const ui = () => preferences().ui;
-
 const releaseTrack = (): ReleaseTrack => currentPlatform()?.releaseTrack ?? "stable";
 
-function labChoices(): Readonly<Record<string, unknown>> {
-  const raw = ui()["otter:labs"];
+function labChoices(raw: string | undefined): Readonly<Record<string, unknown>> {
   if (!raw) return {};
   try {
     const value: unknown = JSON.parse(raw);
@@ -75,19 +77,17 @@ function labChoices(): Readonly<Record<string, unknown>> {
 export function getCoreLabValue<Id extends LabFlagId>(id: Id): LabFlagValue<Id> {
   const def: FlagDefinition = LAB_FLAGS_BY_ID[id];
   return resolveLabValue(def, {
-    userValue: def.scope === "synced" ? labChoices()[id] : undefined,
+    userValue: def.scope === "synced" ? preferences().labs[id] : undefined,
     accountOverrides: getOtterAccountFlags().flags,
     track: releaseTrack(),
   }) as LabFlagValue<Id>;
 }
 
 function resolution(): ModuleResolution {
-  const prefs = ui();
   return {
-    overrides: parseModuleOverrides(prefs["otter:modules"], prefs["otter:extensions:disabled"]),
+    overrides: preferences().overrides,
     labs: (lab) => getCoreLabValue(lab) === true,
     entitlements: getOtterAccountFlags().entitlements,
-    track: releaseTrack(),
   };
 }
 

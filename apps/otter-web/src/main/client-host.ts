@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { startChats, useChats } from "@otter/extension-agents/client/chat-store";
+import { startChats } from "@otter/extension-agents/client/chat-store";
 import { setHost } from "@otter/client/host";
 import { startAccountFlags } from "@otter/client/otter-account";
 import { startHeartbeat, startUsage } from "@otter/client/usage";
@@ -14,7 +14,6 @@ import type { ThemeSource, UpdateChannel } from "@otter/contracts";
 import type { ReleaseTrack } from "@otter/contracts/flags";
 import { toast } from "@otter/ui/components/toast";
 import { startWebPresence } from "@otter/extension-agents/ui/web-presence";
-import { closeRemovedChatPages } from "./home/chat-pages";
 import { startBrowserUI } from "./browser-host";
 import { usageSnapshot, usageTransport } from "./usage";
 
@@ -96,11 +95,9 @@ export async function startClient(): Promise<void> {
   startAccountFlags();
   startUsage();
   startHeartbeat(usageSnapshot);
-  // The browser's first render wears the account's palette.
-  if (window.desktopBridge.platform === "web")
-    await loadSyncedPreferences(true).catch((err) =>
-      console.warn("Couldn't load UI preferences", err),
-    );
+  await loadSyncedPreferences(window.desktopBridge.platform === "web").catch((err) =>
+    console.warn("Couldn't load UI preferences", err),
+  );
   startChats();
   // Load extension registry icon lookup asynchronously so client-host stays off the initial chunk graph.
   setTimeout(() => {
@@ -108,6 +105,5 @@ export async function startClient(): Promise<void> {
       resolveAgentContribution = agentContribution;
     });
   }, 300);
-  useChats.subscribe(closeRemovedChatPages);
   if (window.desktopBridge.platform === "web") startWebPresence();
 }

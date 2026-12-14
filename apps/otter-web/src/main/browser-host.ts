@@ -17,6 +17,8 @@ export function startBrowserUI(): void {
     FindBar,
     isFindKey,
     settingProps: searchableSetting,
+    subscribeChats: useChats.subscribe,
+    getChats: () => useChats.getState().conversations,
     closeChatPage: closeChatTab,
     addChatPage(chatId, { url, title }) {
       if (!useChats.getState().conversations.some((c) => c.id === chatId)) return "";

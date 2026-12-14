@@ -3,14 +3,15 @@ import {
   type ModuleOverrides,
   type ModuleManifest,
   type ModuleResolution,
-  changeModuleVisibility,
+  isInstalledPreference,
+  serializeModuleOverrides,
   extensionPreference,
   featurePreference,
   parseModuleOverrides,
   resolveModuleVisible,
 } from "@otter/contracts/modules";
 
-import { getAccountEntitlements, getLab, getReleaseTrack, subscribeLabs } from "./flags.ts";
+import { getAccountEntitlements, getLab, subscribeLabs } from "./flags.ts";
 import {
   getSyncedPreference,
   onSyncedPreferenceChange,
@@ -39,16 +40,12 @@ let lastRead: {
   overrides: ModuleOverrides;
 } | null = null;
 
-const installed = (id: string) => id.startsWith("ext-") || id.includes(".");
-
 /** Only bundled module, package and feature choices may follow an account to other devices. */
 export function getModuleOverrides(): ModuleOverrides {
   const raw = getSyncedPreference(KEY);
   const legacy = getSyncedPreference(LEGACY_KEY);
   if (lastRead?.raw !== raw || lastRead.legacy !== legacy) {
-    const stored = parseModuleOverrides(raw, legacy);
-    for (const id of Object.keys(stored)) if (installed(id)) delete stored[id];
-    lastRead = { raw, legacy, overrides: stored };
+    lastRead = { raw, legacy, overrides: parseModuleOverrides(raw, legacy) };
   }
   return lastRead.overrides;
 }
@@ -62,7 +59,6 @@ export function moduleResolution(): ModuleResolution {
     overrides: getModuleOverrides(),
     labs: (id) => getLab(id) === true,
     entitlements: getAccountEntitlements(),
-    track: getReleaseTrack(),
   };
 }
 
@@ -75,25 +71,27 @@ export function useModuleVisible(manifest: ModuleManifest): boolean {
 }
 
 export function setModuleVisible(id: string, visible: boolean): void {
-  if (installed(id)) return;
-  write(changeModuleVisibility(getModuleOverrides(), id, visible));
+  if (isInstalledPreference(id)) return;
+  write({ ...getModuleOverrides(), [id]: visible });
 }
 
 export function resetModuleVisible(id: string): void {
-  if (installed(id)) return;
-  write(changeModuleVisibility(getModuleOverrides(), id, undefined));
+  if (isInstalledPreference(id)) return;
+  const next = { ...getModuleOverrides() };
+  delete next[id];
+  write(next);
 }
 
 export function setExtensionEnabled(id: string, enabled: boolean): void {
-  if (installed(extensionPreference(id))) return;
+  if (isInstalledPreference(extensionPreference(id))) return;
   write({ ...getModuleOverrides(), [extensionPreference(id)]: enabled });
 }
 
 export function setFeatureEnabled(id: string, enabled: boolean): void {
-  if (installed(featurePreference(id))) return;
+  if (isInstalledPreference(featurePreference(id))) return;
   write({ ...getModuleOverrides(), [featurePreference(id)]: enabled });
 }
 
 function write(overrides: ModuleOverrides): void {
-  setSyncedPreference(KEY, JSON.stringify(overrides));
+  setSyncedPreference(KEY, serializeModuleOverrides(overrides));
 }

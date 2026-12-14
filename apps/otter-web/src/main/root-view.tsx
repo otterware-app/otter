@@ -1,8 +1,9 @@
 import { Outlet } from "@tanstack/react-router";
 import * as React from "react";
-import { startSyncedPreferences } from "@otter/client/preferences";
 import { applyAppTheme, startAppTheme } from "./theme/apply-theme";
 import { applyInterfaceSettings, startInterfaceSettings } from "./theme/interface-settings";
+import { features } from "./features";
+import { ChatPageCleanup } from "./home/chat-pages";
 import { UpdateNotifier } from "./updates";
 import { ThemeEditorHost } from "./settings/theme/theme-editor-host";
 
@@ -14,7 +15,6 @@ applyInterfaceSettings();
 export function RootView() {
   React.useEffect(() => startAppTheme(), []);
   React.useEffect(() => startInterfaceSettings(), []);
-  React.useEffect(() => startSyncedPreferences(), []);
 
   return (
     <div className="h-full relative [&:not(:has([data-toolbar]))_.drag-region]:z-50 [&:has([data-toolbar])>.drag-region]:[-webkit-app-region:none]">
@@ -26,6 +26,7 @@ export function RootView() {
           swallows clicks on the app's own top bar (the strip still wins via
           z-50 when no [data-toolbar] is mounted). */}
       <div className="relative h-full">
+        {features.browser ? <ChatPageCleanup /> : null}
         <Outlet />
       </div>
       <UpdateNotifier />

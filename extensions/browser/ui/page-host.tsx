@@ -11,6 +11,17 @@ type Surface = { rect: Rect; clip: string | undefined; visible: boolean; classNa
 
 const useSurfaces = create<Record<string, Surface>>(() => ({}));
 
+export function isPageVisible(id: string) {
+  return useSurfaces.getState()[id]?.visible === true;
+}
+
+export function onPageHidden(check: () => void) {
+  return useSurfaces.subscribe((surfaces, previous) => {
+    if (Object.keys(previous).some((id) => previous[id].visible && !surfaces[id]?.visible))
+      queueMicrotask(check);
+  });
+}
+
 useBrowser.subscribe((state, prev) => {
   if (state.tabs === prev.tabs) return;
   const open = new Set(state.tabs.map((tab) => tab.id));

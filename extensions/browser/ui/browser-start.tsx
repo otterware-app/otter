@@ -1,6 +1,15 @@
-import { useEffect, useRef, useState } from "react";
-import { GlobeIcon, SearchIcon } from "lucide-react";
-import { faviconFor } from "./browser-view";
+import { useState } from "react";
+import { BookmarkPlusIcon, HistoryIcon, Settings2Icon } from "lucide-react";
+import { useLab } from "@otter/client/flags";
+import { hostOf } from "@otter/client/web-address";
+import { Button } from "@otter/ui/components/button";
+import type { WorkspaceProps } from "@otter/otter-web/extension-kit/extensions/types";
+import { AddressBar } from "./address-bar";
+import { BookmarkEditor, newBookmark } from "./bookmark-controls";
+import { BrowserModuleIcon } from "./browser-module-icon";
+import { BrowserTabIcon } from "./browser-view";
+import { uiHost } from "./host";
+import { HistoryDialog } from "./page-tools";
 import {
   closeTab,
   navigateTab,
@@ -10,9 +19,6 @@ import {
   useBrowser,
   type BrowserTab,
 } from "./store";
-import { useLab } from "@otter/client/flags";
-import { addressToUrl, hostOf } from "@otter/client/web-address";
-import type { WorkspaceProps } from "@otter/otter-web/extension-kit/extensions/types";
 import { tabTitle } from "./tab-actions";
 
 export function BrowserStart({
@@ -24,110 +30,75 @@ export function BrowserStart({
 }) {
   const home = useLab("browser:new-tab-home");
   const pinned = pinnedBrowserTabs(useBrowser((s) => s.tabs));
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState("");
+  const [dialog, setDialog] = useState<"history" | ReturnType<typeof newBookmark> | null>(null);
   const focusRequest = useBrowser((s) =>
     blank && s.addressFocus?.tabId === blank.id ? s.addressFocus.seq : 0,
   );
-  useEffect(() => {
-    if (focusRequest) inputRef.current?.focus();
-  }, [focusRequest]);
-
   const open = (url: string) => {
-    if (blank) {
-      navigateTab(blank.id, url);
-      go({ location: "tab", item: blank.id });
-    } else {
-      go({ location: "tab", item: openTab(url) });
-    }
+    if (blank) navigateTab(blank.id, url);
+    go({ location: "tab", item: blank?.id ?? openTab(url) });
   };
   const jump = (tab: BrowserTab) => {
-    if (blank) closeTab(blank.id);
+    if (blank && !blank.chatId && !blank.pinned) closeTab(blank.id);
     selectTab(tab.id);
     go({ location: "tab", item: tab.id });
   };
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-2xl flex-col items-stretch gap-8 px-6 pt-[18vh] pb-12">
-        <div className="relative">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-4 size-4 -translate-y-1/2 text-muted-foreground" />
-          <input
-            ref={inputRef}
-            aria-label="Address"
-            placeholder="Search or enter a URL"
-            autoFocus
-            spellCheck={false}
-            autoComplete="off"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.currentTarget.blur();
-              } else if (e.key === "Enter") {
-                const url = addressToUrl(draft);
-                if (url) open(url);
-              }
-            }}
-            className="h-11 w-full rounded-pill bg-foreground/[0.06] pr-4 pl-11 text-sm text-foreground outline-none placeholder:text-muted-foreground hover:bg-foreground/[0.09] focus:bg-foreground/[0.09]"
-          />
-        </div>
+      <div className="mx-auto flex w-full max-w-2xl flex-col items-center px-6 pt-[clamp(3rem,22vh,17rem)] pb-12">
         {home === "pinned" ? (
-          pinned.length > 0 ? (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-2">
-              {pinned.map((tab) => {
-                const url = tab.pinnedUrl || tab.url;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    title={url}
-                    onClick={() => jump(tab)}
-                    className="flex min-w-0 cursor-pointer flex-col items-center gap-2.5 rounded-xl px-3 py-4 text-center outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-focus-ring"
-                  >
-                    <SiteIcon tab={tab} />
-                    <span className="flex w-full min-w-0 flex-col gap-0.5">
-                      <span className="truncate text-sm text-foreground">{tabTitle(tab)}</span>
-                      {url ? (
+          <BrowserModuleIcon selected={false} className="mb-7 size-12 text-muted-foreground/40" />
+        ) : null}
+        <AddressBar start url="" focusRequest={focusRequest} onNavigate={open} />
+        {home === "pinned" ? (
+          <>
+            {pinned.length ? (
+              <div className="mt-7 flex w-full flex-wrap justify-center gap-2">
+                {pinned.map((tab) => {
+                  const url = tab.pinnedUrl || tab.url;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      title={url}
+                      onClick={() => jump(tab)}
+                      className="flex max-w-full basis-[calc(25%-0.375rem)] min-w-[min(100%,8.5rem)] cursor-pointer flex-col items-center gap-2.5 rounded-xl border border-border/60 bg-foreground/[0.03] px-3 py-4 outline-none transition-colors hover:bg-foreground/[0.075] focus-visible:ring-2 focus-visible:ring-focus-ring"
+                    >
+                      <BrowserTabIcon tab={tab} className="size-6" />
+                      <span className="flex w-full min-w-0 flex-col gap-0.5">
+                        <span className="truncate text-sm font-medium">{tabTitle(tab)}</span>
                         <span className="truncate text-xs text-muted-foreground">
                           {hostOf(url)}
                         </span>
-                      ) : null}
-                    </span>
-                  </button>
-                );
-              })}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+            <div className="mt-5 flex flex-wrap justify-center gap-2 text-muted-foreground">
+              <Button size="sm" variant="ghost" onClick={() => setDialog("history")}>
+                <HistoryIcon />
+                History
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setDialog(newBookmark())}>
+                <BookmarkPlusIcon />
+                Add bookmark
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => uiHost().openSettings()}>
+                <Settings2Icon />
+                Browser settings
+              </Button>
             </div>
-          ) : (
-            <p className="text-center text-sm text-muted-foreground">
-              Pin tabs from the sidebar to keep your favorite sites a click away.
-            </p>
-          )
+            {dialog === "history" ? (
+              <HistoryDialog onClose={() => setDialog(null)} />
+            ) : dialog ? (
+              <BookmarkEditor item={dialog} onClose={() => setDialog(null)} />
+            ) : null}
+          </>
         ) : null}
       </div>
     </div>
-  );
-}
-
-function SiteIcon({ tab }: { tab: BrowserTab }) {
-  const url = tab.pinnedUrl || tab.url;
-  const src = tab.favicon ?? (url ? faviconFor(url) : null);
-  const [failed, setFailed] = useState<string | null>(null);
-  return (
-    <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-foreground/[0.05]">
-      {src && failed !== src ? (
-        <img
-          src={src}
-          alt=""
-          draggable={false}
-          className="size-6 rounded-md"
-          onError={() => setFailed(src)}
-        />
-      ) : (
-        <GlobeIcon className="size-5 text-muted-foreground" />
-      )}
-    </span>
   );
 }

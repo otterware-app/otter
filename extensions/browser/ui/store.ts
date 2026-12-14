@@ -4,6 +4,7 @@ import { create } from "zustand";
 
 import { hostOf } from "@otter/client/web-address";
 
+import { watchBookmarks } from "./bookmarks";
 import { browserCall, onBrowser } from "./bridge";
 import { uiHost } from "./host";
 import { watchPageActivity } from "./page-activity";
@@ -171,8 +172,8 @@ export function letAgentsIn(pageId: number | undefined): void {
   if (pageId !== undefined) void browserCall("browser:letAgentsIn", pageId);
 }
 
-export function closeChatPages(chatId: string): void {
-  closeTabs(get().tabs.filter((tab) => tab.chatId === chatId));
+export function closeChatPages(shouldClose: (chatId: string, tabId: string) => boolean): void {
+  closeTabs(get().tabs.filter((tab) => tab.chatId && shouldClose(tab.chatId, tab.id)));
 }
 
 let navigationSeq = 0;
@@ -498,6 +499,7 @@ export function useBrowserEvents(): void {
         const tab = get().tabs.find((t) => t.pageId === webContentsId);
         if (tab) giveToChat(tab.id, chatId);
       }),
+      watchBookmarks(),
       watchPageActivity(useBrowser),
       onBrowser("browser:newTab", newTab),
       onBrowser("browser:focusAddress", focusAddress),

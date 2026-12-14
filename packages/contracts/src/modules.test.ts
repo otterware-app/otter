@@ -3,7 +3,7 @@ import type { ExtensionManifest } from "./extensions.ts";
 
 import {
   extensionModules,
-  changeModuleVisibility,
+  serializeModuleOverrides,
   resolveExtensionEnabled,
   resolveFeatureEnabled,
   type ModuleManifest,
@@ -16,7 +16,6 @@ const input: ModuleResolution = {
   overrides: {},
   labs: () => false,
   entitlements: new Set(),
-  track: "stable",
 };
 const manifest: ExtensionManifest = {
   id: "sample",
@@ -115,22 +114,22 @@ describe("module and package choices", () => {
     ).toBe(false);
   });
 
-  it("preserves old Drive disablement, then separates visibility from Save to Drive", () => {
+  it("makes sidebar changes independent of the Drive extension after import", () => {
     const drive = { ...manifest, id: "otter-drive" };
-    for (const old of [parseModuleOverrides(null, '["otter-drive"]'), { drive: false }]) {
+    for (const old of [
+      parseModuleOverrides(null, '["otter-drive"]'),
+      parseModuleOverrides('{"drive":false}'),
+    ]) {
       expect(resolveExtensionEnabled(drive, { ...input, overrides: old })).toBe(false);
-      const shown = changeModuleVisibility(old, "drive", true);
-      expect(resolveExtensionEnabled(drive, { ...input, overrides: shown })).toBe(true);
-      const hidden = changeModuleVisibility(shown, "drive", false);
-      expect(hidden.drive).toBe(false);
-      expect(resolveExtensionEnabled(drive, { ...input, overrides: hidden })).toBe(true);
-      expect(
-        resolveExtensionEnabled(drive, {
-          ...input,
-          overrides: changeModuleVisibility({ "extension:otter-drive": false }, "drive", true),
-        }),
-      ).toBe(false);
+      expect(resolveExtensionEnabled(drive, { ...input, overrides: { ...old, drive: true } })).toBe(
+        false,
+      );
     }
+    const hidden = { drive: false };
+    expect(resolveExtensionEnabled(drive, { ...input, overrides: hidden })).toBe(true);
+    const restored = parseModuleOverrides(serializeModuleOverrides(hidden));
+    expect(restored.drive).toBe(false);
+    expect(resolveExtensionEnabled(drive, { ...input, overrides: restored })).toBe(true);
   });
 
   it("keeps previous connector and per-feature choices without disabling the owning packages", () => {
@@ -166,6 +165,7 @@ describe("parseModuleOverrides", () => {
   it("reads the stored overrides, skipping what isn't a boolean", () => {
     expect(parseModuleOverrides('{"drive":false,"mail":true,"x":"no"}')).toEqual({
       drive: false,
+      "extension:otter-drive": false,
       mail: true,
     });
   });
@@ -179,10 +179,33 @@ describe("parseModuleOverrides", () => {
 
   it("keeps extensions turned off before modules off, Drive under its module id", () => {
     expect(parseModuleOverrides(null, '["otter-drive","todoist"]')).toEqual({
-      "otter-drive": false,
+      "extension:otter-drive": false,
       drive: false,
-      todoist: false,
+      "extension:todoist": false,
     });
+  });
+
+  it("prefers current keys and drops the old names on the next write", () => {
+    const old = JSON.stringify({
+      "otter-drive": false,
+      "extension:otter-drive": true,
+      todoist: false,
+      "extension:todoist": true,
+      "sign-in-codes": false,
+      "feature:sign-in-codes": true,
+      "calendar-invites": false,
+      translation: false,
+      "otter-accounting": true,
+    });
+    const normalized = parseModuleOverrides(old);
+    expect(normalized).toEqual({
+      "extension:otter-drive": true,
+      "extension:todoist": true,
+      "feature:sign-in-codes": true,
+      "feature:calendar-invites": false,
+      "feature:translation": false,
+    });
+    expect(parseModuleOverrides(serializeModuleOverrides(normalized))).toEqual(normalized);
   });
 
   it("reads the old list only until overrides are first written", () => {

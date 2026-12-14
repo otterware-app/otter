@@ -1,6 +1,8 @@
 import { appApi } from "@otter/otter-web/extension-kit/app-api";
 import {
   ArrowUpRightIcon,
+  ArrowRightIcon,
+  SearchIcon,
   GlobeIcon,
   LockIcon,
   SlidersHorizontalIcon,
@@ -26,17 +28,19 @@ import { browserCall } from "./bridge";
 import { useSuggestions } from "./page-tools";
 
 export function AddressBar({
-  compact,
+  compact = false,
+  start = false,
   url,
   focusRequest,
   onNavigate,
   onSiteDataCleared,
 }: {
-  compact: boolean;
+  compact?: boolean;
   url: string;
   focusRequest: number;
   onNavigate: (url: string) => void;
-  onSiteDataCleared: () => void;
+  onSiteDataCleared?: () => void;
+  start?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<string | null>(null);
@@ -47,10 +51,11 @@ export function AddressBar({
     answered.current = focusRequest;
     inputRef.current?.focus();
   }, [focusRequest]);
-  const editing = draft !== null;
+  const [focused, setFocused] = useState(false);
+  const editing = focused || (start && draft !== null);
   const origin = URL.parse(url)?.origin;
   // What history suggests for what's typed (not for the address as it was).
-  const suggestions = useSuggestions(editing && draft !== url ? draft : null);
+  const suggestions = useSuggestions(focused && draft !== url ? draft : null);
   const [highlight, setHighlight] = useState(-1);
   const go = (next: string) => {
     onNavigate(next);
@@ -59,12 +64,16 @@ export function AddressBar({
   return (
     <div
       className={cn(
-        "group/address relative flex h-8 min-w-0 flex-1 items-center focus-within:bg-foreground/[0.09] hover:bg-foreground/[0.06]",
+        "group/address relative flex min-w-0 items-center focus-within:bg-foreground/[0.09]",
         compact
-          ? "rounded-lg"
-          : "mx-auto max-w-[56rem] rounded-pill bg-foreground/[0.06] hover:bg-foreground/[0.09]",
+          ? "h-8 flex-1 rounded-lg hover:bg-foreground/[0.06]"
+          : "mx-auto bg-foreground/[0.06] hover:bg-foreground/[0.09]",
+        start &&
+          "h-14 w-full gap-3 rounded-2xl border border-border pr-2.5 pl-5 shadow-sm focus-within:border-foreground/25",
+        !start && !compact && "h-8 max-w-[56rem] flex-1 rounded-pill",
       )}
     >
+      {start ? <SearchIcon className="size-5 shrink-0 text-muted-foreground" /> : null}
       <input
         ref={inputRef}
         aria-label="Address"
@@ -72,8 +81,10 @@ export function AddressBar({
         autoFocus={!url}
         spellCheck={false}
         autoComplete="off"
-        value={editing ? draft : url ? hostOf(url) : ""}
+        value={editing ? (draft ?? "") : url ? hostOf(url) : ""}
         onFocus={(e) => {
+          setFocused(true);
+          if (start) return;
           setDraft(url);
           const input = e.currentTarget;
           requestAnimationFrame(() => {
@@ -81,7 +92,8 @@ export function AddressBar({
           });
         }}
         onBlur={() => {
-          setDraft(null);
+          setFocused(false);
+          if (!start) setDraft(null);
           setHighlight(-1);
         }}
         onChange={(e) => {
@@ -89,8 +101,10 @@ export function AddressBar({
           setHighlight(-1);
         }}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
           if (e.key === "Escape") {
             e.preventDefault();
+            setDraft(null);
             e.currentTarget.blur();
           } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && suggestions.length > 0) {
             e.preventDefault();
@@ -104,12 +118,25 @@ export function AddressBar({
         }}
         className={cn(
           "h-full min-w-0 flex-1 bg-transparent px-9 text-sm text-foreground outline-none placeholder:text-muted-foreground",
-          editing ? "text-left" : "text-center",
+          start ? "px-0 text-left text-base" : editing ? "text-left" : "text-center",
           compact && "truncate pr-2 text-left text-body",
           compact && (editing || !url) && "px-2",
           compact && !editing && "text-muted-foreground",
         )}
       />
+      {start ? (
+        <IconButton
+          label="Go"
+          className="size-8 rounded-xl bg-foreground text-background hover:bg-foreground/80 disabled:bg-foreground/10 disabled:text-foreground"
+          disabled={!draft?.trim()}
+          onClick={() => {
+            const next = addressToUrl(draft ?? "");
+            if (next) go(next);
+          }}
+        >
+          <ArrowRightIcon className="size-4" />
+        </IconButton>
+      ) : null}
       {suggestions.length > 0 ? (
         <div
           role="listbox"
@@ -142,7 +169,7 @@ export function AddressBar({
           ))}
         </div>
       ) : null}
-      {origin && origin !== "null" && !editing ? (
+      {onSiteDataCleared && origin && origin !== "null" && !editing ? (
         <>
           <SiteInfo compact={compact} url={url} origin={origin} onCleared={onSiteDataCleared} />
           {!compact ? (
