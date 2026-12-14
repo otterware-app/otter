@@ -209,7 +209,14 @@ export function ChatComposer({
             {compact ? (
               <div className="mb-1.5 flex min-w-0 items-center gap-1">{controls}</div>
             ) : null}
-            <div className={cn("relative", COMPOSER_SURFACE)}>
+            <div
+              className={cn(
+                "relative",
+                compact
+                  ? "surface-glass rounded-3xl focus-within:outline-1 focus-within:outline-input"
+                  : COMPOSER_SURFACE,
+              )}
+            >
               <ComposerAttachments items={files.items} onRemove={files.remove} compact={compact}>
                 {/* The mail this message is about; click to leave it out. */}
                 {attached ? (

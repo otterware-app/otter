@@ -44,6 +44,18 @@ html[data-window-controls="none"] {
   --workspace-controls-left: calc(var(--workspace-frame-inset) + 0.75rem);
 }
 
+@utility toolbar-group {
+  @apply flex shrink-0 items-center gap-0.5 rounded-pill p-0.5 in-data-window-glass:glass-platter not-in-data-window-glass:surface-glass;
+
+  & button {
+    @apply rounded-pill text-foreground/80 hover:bg-sidebar-row-active hover:text-foreground;
+  }
+
+  & button:is([aria-pressed="true"], [data-active], [data-popup-open]) {
+    @apply bg-primary/15 text-foreground margin:bg-accent-surface;
+  }
+}
+
 .message-list-group {
   padding: 1px 0.25rem;
   content-visibility: auto;
