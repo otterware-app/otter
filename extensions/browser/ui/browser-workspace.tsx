@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
-import { PinIcon, PinOffIcon, PlusIcon } from "lucide-react";
+import { PinIcon, PinOffIcon } from "lucide-react";
 import { BrowserTabIcon } from "./browser-view";
 import { PageSlot } from "./page-host";
-import { newTab, selectTab, togglePinTab, useBrowser } from "./store";
+import { selectTab, togglePinTab, useBrowser } from "./store";
 import { useLatest } from "@otter/client/use-latest";
 import { IconButton } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";
@@ -11,7 +11,6 @@ import type {
   WorkspaceMainProps,
   WorkspaceProps,
 } from "@otter/otter-web/extension-kit/extensions/types";
-import { ShortcutText } from "@otter/otter-web/extension-kit/keybindings/store";
 import { BookmarkButton } from "./bookmark-controls";
 import { BrowserStart } from "./browser-start";
 import { closeActiveBrowserTab, tabTitle } from "./tab-actions";
@@ -69,7 +68,7 @@ export function BrowserMain({
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div
         data-toolbar=""
-        className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4"
+        className="drag-region mr-(--workspace-window-controls-width) flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4"
       >
         {titleLeading}
         {page ? (
@@ -80,7 +79,6 @@ export function BrowserMain({
         <span className="min-w-0 truncate text-sm font-medium text-foreground">
           {page ? tabTitle(page) : blank ? "New tab" : "Browser"}
         </span>
-        <span className="min-w-0 flex-1" />
         {page ? <BookmarkButton tab={page} /> : null}
         {canPin ? (
           <HintTooltip label={page.pinned ? "Unpin tab" : "Pin tab"} side="bottom">
@@ -94,16 +92,7 @@ export function BrowserMain({
             </IconButton>
           </HintTooltip>
         ) : null}
-        <HintTooltip label="New tab" hint={<ShortcutText command="browser.newTab" />} side="bottom">
-          <IconButton
-            label="New tab"
-            size="icon"
-            className="no-drag shrink-0"
-            onClick={() => go({ location: "tab", item: newTab() })}
-          >
-            <PlusIcon className="size-4" />
-          </IconButton>
-        </HintTooltip>
+        <span className="min-w-0 flex-1" />
         {titleTrailing}
       </div>
       {page ? (

@@ -15,6 +15,7 @@ import type { WorkspaceProps } from "@otter/otter-web/extension-kit/extensions/t
 import { ShortcutText } from "@otter/otter-web/extension-kit/keybindings/store";
 import { Bookmarks } from "./bookmark-controls";
 import { uiHost } from "./host";
+import { SidebarDrag, TabDropZone } from "./sidebar-drag";
 import { SidebarTabs } from "./sidebar-tabs";
 import { closeBrowserTab } from "./tab-actions";
 
@@ -42,52 +43,56 @@ export function BrowserSidebar({ item, go }: WorkspaceProps) {
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <SidebarBody>
-        {pinned.length > 0 ? (
-          <SidebarTabs tabs={pinned} selectedId={selectedId} onShow={show} sortable />
-        ) : null}
-        <Bookmarks active={tabs.find((tab) => tab.id === selectedId)} show={show} />
-        <div className="relative border-t border-border/70 pt-2">
-          <HintTooltip
-            label="New tab"
-            hint={<ShortcutText command="browser.newTab" />}
-            side="right"
-          >
-            <SidebarRow
-              icon={<PlusIcon />}
-              title="New tab"
-              onClick={() => go({ location: "tab", item: newTab() })}
-            />
-          </HintTooltip>
-          {unpinned.length >= 2 ? (
-            <HintTooltip label="Close all tabs (pinned stay)">
-              <button
-                type="button"
-                onClick={() => unpinned.forEach(closeBrowserTab)}
-                className="absolute top-2.5 right-1 h-6 rounded-md px-1.5 text-xs font-medium text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
-              >
-                Clear
-              </button>
-            </HintTooltip>
+      <SidebarDrag>
+        <SidebarBody>
+          <TabDropZone id="pins">
+            {pinned.length > 0 ? (
+              <SidebarTabs tabs={pinned} selectedId={selectedId} onShow={show} />
+            ) : null}
+          </TabDropZone>
+          <Bookmarks active={tabs.find((tab) => tab.id === selectedId)} show={show} />
+          {agentPages.size > 0 ? (
+            <SidebarSection title="Agent pages" defaultOpen={false}>
+              {Array.from(agentPages, ([chatId, pages]) => (
+                <ChatPages
+                  key={chatId}
+                  title={titles.get(chatId) || "Agent chat"}
+                  pages={pages}
+                  selectedId={selectedId}
+                  onShow={show}
+                />
+              ))}
+            </SidebarSection>
           ) : null}
-        </div>
-        {unpinned.length ? (
-          <SidebarTabs tabs={unpinned} selectedId={selectedId} onShow={show} sortable />
-        ) : null}
-        {agentPages.size > 0 ? (
-          <SidebarSection title="Agent pages" defaultOpen={false}>
-            {Array.from(agentPages, ([chatId, pages]) => (
-              <ChatPages
-                key={chatId}
-                title={titles.get(chatId) || "Agent chat"}
-                pages={pages}
-                selectedId={selectedId}
-                onShow={show}
+          <TabDropZone id="tabs" className="relative mt-3 border-t border-border/70 pt-2">
+            <HintTooltip
+              label="New tab"
+              hint={<ShortcutText command="browser.newTab" />}
+              side="right"
+            >
+              <SidebarRow
+                icon={<PlusIcon />}
+                title="New tab"
+                onClick={() => go({ location: "tab", item: newTab() })}
               />
-            ))}
-          </SidebarSection>
-        ) : null}
-      </SidebarBody>
+            </HintTooltip>
+            {unpinned.length >= 2 ? (
+              <HintTooltip label="Close all tabs (pinned stay)">
+                <button
+                  type="button"
+                  onClick={() => unpinned.forEach(closeBrowserTab)}
+                  className="absolute top-2.5 right-1 h-6 rounded-md px-1.5 text-xs font-medium text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
+                >
+                  Clear
+                </button>
+              </HintTooltip>
+            ) : null}
+          </TabDropZone>
+          {unpinned.length ? (
+            <SidebarTabs tabs={unpinned} selectedId={selectedId} onShow={show} />
+          ) : null}
+        </SidebarBody>
+      </SidebarDrag>
     </div>
   );
 }
@@ -117,9 +122,7 @@ function ChatPages({
           className={working ? "text-primary" : undefined}
         />
       </HintTooltip>
-      {open ? (
-        <SidebarTabs tabs={pages} selectedId={selectedId} onShow={onShow} sortable={false} />
-      ) : null}
+      {open ? <SidebarTabs tabs={pages} selectedId={selectedId} onShow={onShow} /> : null}
     </>
   );
 }

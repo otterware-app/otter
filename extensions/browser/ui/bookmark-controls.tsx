@@ -31,6 +31,7 @@ import {
   type Bookmark,
   type BookmarkItem,
 } from "./bookmarks";
+import { TabDropZone } from "./sidebar-drag";
 import { BrowserTabIcon } from "./browser-view";
 import { navigateTab, openTab, useBrowser, type BrowserTab } from "./store";
 
@@ -216,7 +217,7 @@ export function Bookmarks({ active, show }: { active?: BrowserTab; show: (id: st
     </div>
   );
   return (
-    <div className="my-3">
+    <TabDropZone id="bookmarks" className="my-3">
       <div className="flex h-7 items-center gap-1 pl-(--sidebar-row-content-inset) pr-1 text-xs font-medium text-sidebar-muted-foreground">
         <span className="flex-1">Bookmarks</span>
         <HintTooltip label="New folder">
@@ -245,7 +246,7 @@ export function Bookmarks({ active, show }: { active?: BrowserTab; show: (id: st
           (other): other is Bookmark => other.kind === "page" && other.folderId === item.id,
         );
         return (
-          <div key={item.id}>
+          <TabDropZone key={item.id} id={`folder:${item.id}`}>
             <div className="group/item relative">
               <button
                 type="button"
@@ -284,10 +285,10 @@ export function Bookmarks({ active, show }: { active?: BrowserTab; show: (id: st
                 />
               )
             ) : null}
-          </div>
+          </TabDropZone>
         );
       })}
       {editing ? <BookmarkEditor item={editing} onClose={() => setEditing(null)} /> : null}
-    </div>
+    </TabDropZone>
   );
 }

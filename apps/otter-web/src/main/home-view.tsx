@@ -60,7 +60,11 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
   const peek = useSidebarPeek(!settingsRoute);
   const mail = useMailWorkspace(routes, mailboxes, peek.close);
   const leaveWorkspace = useReturnToMail(routes, accounts[0]?.id ?? null);
-  const rightPanel = useRightPanel(routes, hasCalendars, leaveWorkspace);
+  const rightPanel = useRightPanel(
+    routes,
+    hasCalendars && routes.space?.kind !== "browser",
+    leaveWorkspace,
+  );
   const agent = useHomeAgent(routes, leaveWorkspace, rightPanel);
   const agentMail = useAgentMail({
     accountIds: mail.accountIds,
@@ -230,7 +234,7 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
           onOpenChat={agent.openWorkspace}
           onNewChat={agent.startNewChat}
           onToggleBrowser={browser.toggleBrowser}
-          onToggleCalendarPanel={hasCalendars ? panels.toggleCalendarPanel : undefined}
+          onToggleCalendarPanel={panels.hasCalendars ? panels.toggleCalendarPanel : undefined}
           onCompose={() => routes.compose.openCompose()}
           onOpenSettings={(pane) => openSettings({ pane })}
           onNewCustomMailbox={() => openSettings({ pane: "mail", item: "new" })}

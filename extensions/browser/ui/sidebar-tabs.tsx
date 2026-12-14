@@ -1,16 +1,6 @@
 import type { ReactNode } from "react";
 import {
-  DndContext,
-  PointerSensor,
-  closestCenter,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from "@dnd-kit/core";
-import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
-import {
   SortableContext,
-  arrayMove,
   rectSortingStrategy,
   useSortable,
   verticalListSortingStrategy,
@@ -18,7 +8,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { RotateCcwIcon, XIcon } from "lucide-react";
 import { BrowserTabIcon } from "./browser-view";
-import { reorderGroupTabs, resetPinnedTab, type BrowserTab } from "./store";
+import { resetPinnedTab, type BrowserTab } from "./store";
 import { IconButton } from "@otter/ui/components/button";
 import {
   ContextMenu,
@@ -36,46 +26,28 @@ export function SidebarTabs({
   tabs,
   selectedId,
   onShow,
-  sortable,
 }: {
   tabs: BrowserTab[];
   selectedId: string | null;
   onShow: (id: string) => void;
-  sortable: boolean;
 }) {
   const pinned = Boolean(tabs[0]?.pinned);
   const ids = tabs.map((tab) => tab.id);
-  // A few pixels before a drag starts, so a click still selects.
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
-  const onDragEnd = ({ active, over }: DragEndEvent) => {
-    if (!sortable || !over || active.id === over.id) return;
-    const from = ids.indexOf(String(active.id));
-    const to = ids.indexOf(String(over.id));
-    if (from < 0 || to < 0) return;
-    reorderGroupTabs(Boolean(tabs[from]?.pinned), arrayMove(ids, from, to));
-  };
   return (
-    <DndContext
-      sensors={sensors}
-      collisionDetection={closestCenter}
-      modifiers={pinned ? undefined : [restrictToVerticalAxis]}
-      onDragEnd={onDragEnd}
+    <SortableContext
+      items={ids}
+      strategy={pinned ? rectSortingStrategy : verticalListSortingStrategy}
+      disabled={Boolean(tabs[0]?.chatId)}
     >
-      <SortableContext
-        items={ids}
-        strategy={pinned ? rectSortingStrategy : verticalListSortingStrategy}
-        disabled={!sortable}
+      <ul
+        aria-label={pinned ? "Pinned tabs" : undefined}
+        className={pinned ? "grid grid-cols-4 gap-1.5" : "flex flex-col"}
       >
-        <ul
-          aria-label={pinned ? "Pinned tabs" : undefined}
-          className={pinned ? "grid grid-cols-4 gap-1.5" : "flex flex-col"}
-        >
-          {tabs.map((tab) => (
-            <TabRow key={tab.id} tab={tab} selected={selectedId === tab.id} onShow={onShow} />
-          ))}
-        </ul>
-      </SortableContext>
-    </DndContext>
+        {tabs.map((tab) => (
+          <TabRow key={tab.id} tab={tab} selected={selectedId === tab.id} onShow={onShow} />
+        ))}
+      </ul>
+    </SortableContext>
   );
 }
 
@@ -88,9 +60,11 @@ function TabRow({
   selected: boolean;
   onShow: (id: string) => void;
 }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: tab.id,
-  });
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging, isOver, active } =
+    useSortable({
+      id: tab.id,
+      data: { tab },
+    });
   const title = tabTitle(tab);
   const close = () => closeBrowserTab(tab);
   const drifted = canResetPinnedTab(tab);
@@ -109,7 +83,14 @@ function TabRow({
     <li
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={cn("group/tab relative list-none", isDragging && "z-20 opacity-80")}
+      className={cn(
+        "group/tab relative list-none",
+        isDragging && "opacity-30",
+        isOver &&
+          !isDragging &&
+          Boolean(active?.data.current?.tab.pinned) !== Boolean(tab.pinned) &&
+          "rounded-lg ring-1 ring-primary",
+      )}
     >
       <ContextMenu>
         <ContextMenuTrigger>

@@ -908,7 +908,11 @@ in a new browser tab as before.
 | Browser Diagnostics (⋯ menu): failed requests and frames, popups, crashes, challenge outcomes, agent control; previewed, copied or saved; site names only if asked; agents read a tab's with browser_diagnostics                                                                                                                       | ✓   | —   | —      |
 
 The Browser sidebar puts pinned tabs in a draggable grid above bookmarks and folders.
-Save a page from its toolbar or add an address from the sidebar or new tab screen. Bookmarks
+Open a new tab from the sidebar or with ⌘T (Ctrl+T on Linux). The Calendar companion
+stays out of Browser and remembers its state when you return to Mail.
+Drag a tab to the grid to pin it, or back to the tabs list to unpin it. Drop a tab on Bookmarks
+or a folder to save its link and leave the tab open. You can also save a page from its toolbar
+or add an address from the sidebar or new tab screen. Bookmarks
 stay on this device when tabs close. Removing a folder keeps its links in Bookmarks. New tabs
 offer search with history suggestions, pinned shortcuts, History and Browser settings.
 The blank option in Labs keeps just the search field.
@@ -934,7 +938,7 @@ Each page is the user's or a chat's (`chatId` on the browser's tab; core's `turn
 which chat a turn is for): pages an agent opens are its chat's and keep running off screen, and
 `browser_take` moves one of the user's tabs, live, into the chat. A chat sees the user's tabs and
 its own, never another chat's. The Browser sidebar groups agent pages by chat. The Agent pages
-section and its chats start collapsed. Settling a chat manually or after the configured quiet period
+section sits above regular tabs and starts collapsed, as do the chats inside it. Settling a chat manually or after the configured quiet period
 closes its local pages once the chat is no longer being viewed or running. Reopening the chat
 can restore them from its saved tabs. Pages taken back by the user stay open.
 
