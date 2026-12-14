@@ -67,13 +67,13 @@ new component starts in `@otter/ui` when more than one screen will use it, else 
 | Calendar Sidebar · Mini Calendar · Calendar List Item                                               | `extensions/calendar/ui/calendar-sidebar.tsx`                                                 |
 | Week Grid · Calendar Event · Day Header                                                             | `extensions/calendar/ui/time-grid.tsx`                                                        |
 | Calendar Toolbar                                                                                    | `extensions/calendar/ui/calendar-view.tsx`                                                    |
-| Chat Panel · Chat Header                                                                            | `extensions/agents/ui/chat-window.tsx`                                                        |
-| Chat Composer · Chat Send Button                                                                    | `extensions/agents/ui/composer/chat-composer.tsx`                                             |
+| Chat Panel · Chat Header                                                                            | `extensions/agents/ui/agent-panel.tsx`                                                        |
+| Chat Composer · Panel Composer · Chat Send Button                                                   | `extensions/agents/ui/composer/chat-composer.tsx`                                             |
 | User Message · Agent Message · Work Summary · Work Log · Tool Step · Message Meta · Message Actions | `extensions/agents/ui/transcript/chat-transcript.tsx`                                         |
 | Agent Sidebar · Thread Item                                                                         | `extensions/agents/ui/sidebar/agent-sidebar.tsx`                                              |
-| Agents Tab                                                                                          | `extensions/agents/ui/agent-corner.tsx`                                                       |
+| Agent Button                                                                                        | `extensions/agents/ui/agent-button.tsx`                                                       |
 | Agent Avatar                                                                                        | `apps/otter-web/src/main/shell/agent-icon.tsx`                                                |
-| Browser Tab · File Viewer                                                                           | `extensions/agents/ui/` (`chat-workspace.tsx`, `browser/agent-browser.tsx`)                   |
+| Browser Tab · File Viewer                                                                           | `apps/otter-web/src/main/shell/panel-tab.tsx`, `extensions/agents/ui/chat-workspace.tsx`      |
 | Task Group Header · Task Row · Detail Field · History Run · Tasks Toolbar                           | `extensions/agents/ui/scheduled/scheduled-tasks.tsx`                                          |
 | App Shell · Calendar Shell · Agent Shell · Window Controls                                          | `apps/otter-web/src/main/root-view.tsx`, `home-view.tsx`                                      |
 

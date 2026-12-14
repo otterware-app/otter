@@ -45,8 +45,8 @@ const STOPS: TourStop[] = [
   },
   {
     target: "chats",
-    title: "Views and chats",
-    body: "Under your mailboxes: views, which + makes, each one list of what its filters find across them (every newsletter, receipts from any account). In the corner, your agent: a dot says a chat is open, and its title switches between your active chats.",
+    title: "Agent panel",
+    body: "Click Agent to open a chat beside your mail. A dot shows you have an active chat. Click the chat title to switch conversations or start a new one.",
   },
   {
     target: "list",
@@ -73,10 +73,10 @@ const STOPS: TourStop[] = [
   {
     target: "agent",
     title: "Your agent",
-    body: "It opens over your mail and sees the conversation you're reading; select text to quote it. It can search, draft and sort your mail, and asks before changing anything. Open a chat in the workspace to see what it used and made beside it.",
+    body: "Your agent sees the conversation you're reading. Select text to quote it. It can search, draft and sort your mail, and asks before changing anything. Open a chat in Agents to see what it used and made beside it.",
     keys: [
       { command: "agent.toggle", label: "Show or hide" },
-      { command: "agent.openWorkspace", label: "Open in workspace" },
+      { command: "agent.openWorkspace", label: "Open in Agents" },
     ],
     message: true,
     agent: true,

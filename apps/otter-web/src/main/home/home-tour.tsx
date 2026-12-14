@@ -25,7 +25,7 @@ export function HomeTour({
   selectedMessageId: string | null;
 }) {
   const { dismissOverlay, initialized } = routes;
-  const { chatWindowOpen, openChat, closeChat } = agent;
+  const { agentPanelOpen, openChat, closeChat } = agent;
   useEffect(() => {
     if (!ready || getSetupStage()) return;
     markSetUp();
@@ -43,7 +43,7 @@ export function HomeTour({
     <Suspense fallback={null}>
       <Tour
         actions={{
-          agentOpen: chatWindowOpen,
+          agentOpen: agentPanelOpen,
           setAgentOpen: (open) => (open ? openChat() : closeChat()),
           openMessage: () => {
             if (selectedMessageId) return;

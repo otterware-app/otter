@@ -1,22 +1,38 @@
-import { useLatest } from "@otter/client/use-latest";
-import {
-  useLayoutEffect,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type PointerEvent as ReactPointerEvent,
-} from "react";
+import { useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
+import { useHandlers } from "@otter/client/use-latest";
 import { useMailLayout } from "../theme/interface-settings";
 import { cn } from "@otter/ui/lib/utils";
-import { mailLayoutFor, panelRoom, type Pane } from "./layout";
+import {
+  browserSplitWidth,
+  canSplitBrowser,
+  mailLayoutFor,
+  paneLimits,
+  panelRoom,
+  type Pane,
+  type Panel,
+} from "./layout";
 
 import { useStoredWidth } from "./use-pane-width";
 
-const BROWSER_OPEN_WIDTH = 720;
 function onWindowResize(listener: () => void): () => void {
-  window.addEventListener("resize", listener);
-  return () => window.removeEventListener("resize", listener);
+  // A width transition on every resize would leave the frame trailing its content.
+  let timer: number | undefined;
+  const end = () => {
+    timer = undefined;
+    document.documentElement.removeAttribute("data-window-resizing");
+  };
+  const resize = () => {
+    if (timer === undefined) document.documentElement.setAttribute("data-window-resizing", "");
+    else window.clearTimeout(timer);
+    timer = window.setTimeout(end, 100);
+    listener();
+  };
+  window.addEventListener("resize", resize);
+  return () => {
+    window.removeEventListener("resize", resize);
+    window.clearTimeout(timer);
+    end();
+  };
 }
 
 export function PaneResizer({
@@ -44,51 +60,59 @@ export function PaneResizer({
 
 type OpenPanes = {
   sidebarOpen: boolean;
-  calendarPanelVisible: boolean;
+  panel: Panel | null;
   browserVisible: boolean;
   ownsMain: boolean;
 };
 
-export function useHomePanes({
-  sidebarOpen,
-  calendarPanelVisible,
-  browserVisible,
-  ownsMain,
-}: OpenPanes) {
+export function useHomePanes({ sidebarOpen, panel, browserVisible, ownsMain }: OpenPanes) {
   const setting = useMailLayout();
   const windowWidth = useSyncExternalStore(onWindowResize, () => window.innerWidth);
   // Dragging updates the DOM every frame. Re-render only when Auto switches layouts.
   const [dragLayout, setDragLayout] = useState<"full" | "split" | null>(null);
-  const layoutRef = useRef<(pane: Pane, width: number) => "full" | "split">(() => "split");
-  const onDrag = (pane: Pane, width: number | null) => {
-    if (setting === "auto") setDragLayout(width === null ? null : layoutRef.current(pane, width));
-  };
+  const { onDrag } = useHandlers({
+    onDrag(pane: Pane, width: number | null) {
+      if (width === null) {
+        setDragLayout(null);
+      } else if (setting === "auto") {
+        const next = mailLayoutFor(setting, windowWidth, { ...widths, [pane]: width });
+        if (next !== mailLayout) setDragLayout(next);
+      }
+    },
+  });
   const sidebar = useStoredWidth("sidebar", onDrag);
   const list = useStoredWidth("list", onDrag);
-  const left = sidebarOpen ? sidebar.width : 0;
-  const calendar = useStoredWidth("calendar", onDrag, panelRoom(windowWidth, { sidebar: left }));
-  const sides = { sidebar: left, calendar: calendarPanelVisible ? calendar.width : 0 };
-  // In Auto a drag can take the list's space. Opening the panel still leaves room for it.
-  const browserRoom = (withList: boolean) =>
-    panelRoom(windowWidth, { ...sides, list: withList && !ownsMain ? list.width : 0 });
-  const browser = useStoredWidth("browser", onDrag, browserRoom(setting === "split"));
-  const widths = { ...sides, list: list.width, browser: browserVisible ? browser.width : 0 };
-  useLayoutEffect(() => {
-    layoutRef.current = (pane, width) =>
-      mailLayoutFor(setting, windowWidth, { ...widths, [pane]: width });
-  });
+  const sidebarFits =
+    !panel || panelRoom(windowWidth, { sidebar: sidebar.width }) >= paneLimits[panel].min;
+  const left = sidebarOpen && sidebarFits ? sidebar.width : 0;
+  const room = panelRoom(windowWidth, { sidebar: left });
+  const panels = {
+    agent: useStoredWidth("agent", onDrag, room),
+    calendar: useStoredWidth("calendar", onDrag, room),
+  };
+  const sides = { sidebar: left, ...(panel && { [panel]: panels[panel].width }) };
+  const occupied = { ...sides, list: setting === "split" && !ownsMain ? list.width : 0 };
+  const canSplit = canSplitBrowser(windowWidth, occupied);
+  const browser = useStoredWidth(
+    "browser",
+    onDrag,
+    panelRoom(windowWidth, occupied),
+    browserSplitWidth(windowWidth, occupied),
+  );
+  const widths = {
+    ...sides,
+    list: list.width,
+    browser: browserVisible && canSplit ? browser.width : 0,
+  };
   const mailLayout = dragLayout ?? mailLayoutFor(setting, windowWidth, widths);
-  const openRoom = useLatest(browserRoom(setting !== "full"));
-  const { widen } = browser;
-  useEffect(() => {
-    if (browserVisible) widen(Math.min(BROWSER_OPEN_WIDTH, openRoom.current));
-  }, [browserVisible, widen, openRoom]);
 
   return {
     sidebar,
+    sidebarFits,
+    canSplit,
     list,
     browser,
-    calendar,
+    ...panels,
     mailLayout,
     fullInbox: mailLayout === "full" && !ownsMain,
   };

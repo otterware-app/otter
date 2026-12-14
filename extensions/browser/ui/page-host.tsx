@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type CSSProperties } from "react";
+import { memo, useLayoutEffect, useRef, type CSSProperties } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
@@ -81,19 +81,15 @@ export function PageSlot({ tabId, className }: { tabId: string; className?: stri
     measure();
     prevTabIdRef.current = tabIdRef.current;
 
-    let raf = 0;
-    const scheduleMeasure = () => {
-      if (raf) return;
-      raf = requestAnimationFrame(() => {
-        raf = 0;
-        measure();
-      });
-    };
-    const observer = new ResizeObserver(scheduleMeasure);
+    // Measure after layout, before paint. Waiting another frame leaves the guest
+    // behind the divider. Fixed guests don't affect layout and mustn't feed back.
+    const observer = new ResizeObserver(() => measure());
     const observeAround = () => {
       for (let node: Element | null = el; node; node = node.parentElement) {
         observer.observe(node);
-        for (const sibling of node.parentElement?.children ?? []) observer.observe(sibling);
+        for (const sibling of node.parentElement?.children ?? []) {
+          if (!sibling.hasAttribute("data-browser-page")) observer.observe(sibling);
+        }
       }
     };
     observeAround();
@@ -108,13 +104,10 @@ export function PageSlot({ tabId, className }: { tabId: string; className?: stri
     });
     for (let node = el.parentElement; node; node = node.parentElement)
       added.observe(node, { childList: true });
-    window.addEventListener("resize", scheduleMeasure);
     return () => {
-      cancelAnimationFrame(raf);
       cancelAnimationFrame(pending);
       observer.disconnect();
       added.disconnect();
-      window.removeEventListener("resize", scheduleMeasure);
       measureRef.current = null;
       const last = tabIdRef.current;
       const current = useSurfaces.getState()[last];
@@ -138,17 +131,19 @@ export function PageSlot({ tabId, className }: { tabId: string; className?: stri
  * ElectronBrowserHost). Their order is the tabs' ids, never the strip's: Electron reloads a
  * webview moved in the document.
  */
-export function PageHost() {
+export const PageHost = memo(function PageHost({ compact }: { compact: boolean }) {
   const tabs = useBrowser(
     useShallow((s) => s.tabs.toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))),
   );
   const presented = useSurfaces(useShallow((s) => Object.keys(s)));
   return tabs.map((tab) =>
-    presented.includes(tab.id) || tab.keep ? <HostedPage key={tab.id} tab={tab} /> : null,
+    presented.includes(tab.id) || tab.keep ? (
+      <HostedPage key={tab.id} tab={tab} compact={compact} />
+    ) : null,
   );
-}
+});
 
-function HostedPage({ tab }: { tab: BrowserTab }) {
+function HostedPage({ tab, compact }: { tab: BrowserTab; compact: boolean }) {
   const surface = useSurfaces((s) => s[tab.id]) ?? (tab.keep ? UNSEEN : undefined);
   if (!surface) return null;
   return (
@@ -162,7 +157,7 @@ function HostedPage({ tab }: { tab: BrowserTab }) {
           : { ...surface.rect, ...OFFSCREEN }
       }
     >
-      <BrowserPage tab={tab} active={surface.visible} />
+      <BrowserPage tab={tab} active={surface.visible} compact={compact} />
     </div>
   );
 }

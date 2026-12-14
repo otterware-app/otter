@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
+import { AgentButton } from "@otter/extension-agents/ui/agent-button";
 import { useRouter } from "@tanstack/react-router";
 import { useSyncExternalStore } from "react";
-import { CalendarDaysIcon, ChevronLeftIcon, ChevronRightIcon, GlobeIcon } from "lucide-react";
+import { CalendarDaysIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { useQueries } from "@tanstack/react-query";
 import { customFolderRules } from "@otter/extension-mail/client/custom-mailboxes";
 import { mailApi } from "@otter/extension-mail/client/api";
@@ -136,34 +137,20 @@ export function SidebarControl({
 
 export type PanelToggle = { open: boolean; onToggle: () => void };
 
-/** The right-hand panels' toggles, pinned to the window's corner: the browser's, then the calendar's (in Agent, the chat's panel). */
+const PANEL_TOGGLE =
+  "no-drag pointer-events-auto rounded-pill border-border/70 bg-sidebar-row-hover hover:bg-sidebar-row-selected aria-pressed:border-input aria-pressed:bg-sidebar-row-active aria-pressed:text-foreground";
+
 export function PanelControls({
   calendar,
-  browser,
+  agent,
   chatPanel,
 }: {
   calendar?: PanelToggle;
-  browser?: PanelToggle;
+  agent?: PanelToggle;
   chatPanel?: PanelToggle;
 }) {
   return (
     <div className="pointer-events-none fixed right-(--workspace-controls-right) top-0 z-40 flex h-(--workspace-topbar-height) items-center gap-1">
-      {browser ? (
-        <HintTooltip
-          label={browser.open ? "Hide browser" : "Show browser"}
-          hint={<ShortcutText command="browser.toggle" />}
-          side="bottom"
-        >
-          <IconButton
-            label="Toggle browser"
-            active={browser.open}
-            className="no-drag pointer-events-auto"
-            onClick={browser.onToggle}
-          >
-            <GlobeIcon className="size-4" />
-          </IconButton>
-        </HintTooltip>
-      ) : null}
       {calendar ? (
         <HintTooltip
           label={calendar.open ? "Hide calendar" : "Show calendar"}
@@ -173,13 +160,15 @@ export function PanelControls({
           <IconButton
             label="Toggle calendar"
             active={calendar.open}
-            className="no-drag pointer-events-auto"
+            aria-pressed={calendar.open}
+            className={PANEL_TOGGLE}
             onClick={calendar.onToggle}
           >
             <CalendarDaysIcon className="size-4" />
           </IconButton>
         </HintTooltip>
       ) : null}
+      {agent ? <AgentButton {...agent} className={PANEL_TOGGLE} /> : null}
       {chatPanel ? (
         <HintTooltip
           label={chatPanel.open ? "Hide panel" : "Show panel"}
@@ -204,7 +193,7 @@ export function PanelControlSlot() {
   return (
     <span
       aria-hidden
-      className="w-[calc(var(--workspace-panel-controls,1)*(var(--workspace-titlebar-control-size)+0.25rem)-0.25rem+var(--workspace-window-controls-width))] shrink-0"
+      className="w-[calc(var(--workspace-panel-controls,1)*(var(--workspace-titlebar-control-size)+0.25rem)-0.25rem+var(--workspace-panel-extra,0px)+var(--workspace-window-controls-width))] shrink-0"
     />
   );
 }
@@ -214,7 +203,7 @@ export function TitlebarInset() {
     <span
       aria-hidden
       className={cn(
-        "shrink-0",
+        "shrink-0 [[data-under-tabs]_&]:hidden",
         features.historyButtons
           ? "w-[max(0px,calc(var(--workspace-titlebar-content-left)+var(--workspace-history-controls-width)-1rem-var(--workspace-rail-width)-var(--workspace-frame-inset)))]"
           : "w-[max(0px,calc(var(--workspace-titlebar-content-left)-1rem-var(--workspace-rail-width)-var(--workspace-frame-inset)))]",

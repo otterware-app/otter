@@ -456,8 +456,8 @@ because you asked: it reads and changes your real mail.
 mailboxes, with 5,000 messages cached (`--messages`), and prints the median of its launches
 (`--runs`): launch to the window and to mail on screen, opening a message, switching folders,
 searching, scrolling the list, Calendar, Agents, memory. `--loaded` reopens everything a day's
-use leaves open: the browser panel with three tabs (real sites: it needs the network), the
-calendar panel and the chat window. `--json` keeps every run. Compare a change with `main` by
+use leaves open: the browser split with three tabs (real sites require network access) and the
+agent panel. `--json` keeps every run. Compare a change with `main` by
 running it in both checkouts. Set `OTTER_BENCH_HOME` to keep its data home between runs.
 
 `pnpm bench:mobile:mail` builds Otter Mail for iPhone as a simulator Release over a

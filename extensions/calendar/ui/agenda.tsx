@@ -5,7 +5,6 @@ import type { CSSProperties, ReactNode } from "react";
 import { ChevronsLeftIcon } from "lucide-react";
 import { ScrollArea } from "@otter/ui/components/scroll-area";
 import { useConnectionAccounts } from "@otter/client/connections";
-import { PanelControlSlot } from "@otter/otter-web/extension-kit/shell/top-bar";
 import { useCalendar } from "./calendar-store";
 import { useCalendars, type ListedCalendar } from "./calendars";
 import { addDays, dayKey, durationLabel, sameDay, startOfDay } from "./dates";
@@ -27,7 +26,7 @@ function dayTitle(day: Date, now: Date): string {
 
 const PANEL_DAYS = 30;
 
-/** Every shown calendar's coming month, beside the app (the panel by the browser's). */
+/** Every shown calendar's coming month, beside the app. */
 export function CalendarPanel({ onOpen }: { onOpen: (event: CalEvent) => void }) {
   const { listsQuery, lists, visible } = useCalendars(useConnectionAccounts().data ?? []);
   const listsFailed = listsQuery.isError || !!lists?.some((l) => l.error === "failed");
@@ -51,10 +50,8 @@ export function CalendarPanel({ onOpen }: { onOpen: (event: CalEvent) => void })
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 pl-4 pr-2">
-        <span className="min-w-0 flex-1 truncate text-body font-medium font-reading">Upcoming</span>
-        {/* The pinned panel toggles (home view) sit here. */}
-        <PanelControlSlot />
+      <div className="mb-2 flex h-11 shrink-0 items-center border-b border-border/60 px-4">
+        <span className="text-sm font-medium font-reading">Upcoming</span>
       </div>
       <AgendaDays
         events={events}
@@ -159,7 +156,7 @@ function AgendaDays({
   }
 
   return (
-    <ScrollArea className="flex-1" contentClassName="px-2 pb-agent-corner">
+    <ScrollArea className="flex-1" contentClassName="px-2 pb-3">
       {days.map(({ day, events }) => (
         <section key={dayKey(day)} className="pt-3">
           <h3 className="px-2 pb-1 text-xs font-medium text-muted-foreground">

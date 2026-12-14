@@ -12,6 +12,7 @@ import {
   MoreHorizontalIcon,
   PlusIcon,
   PrinterIcon,
+  RotateCwIcon,
   SearchIcon,
   SettingsIcon,
   Trash2Icon,
@@ -44,7 +45,8 @@ export type { PageView } from "./use-browser-page";
 /** Chrome's zoom steps. */
 const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
 
-function ZoomRow({ view }: { view: PageView }) {
+function ZoomRow({ getView }: { getView: () => PageView }) {
+  const view = getView();
   const [zoom, setZoom] = useState(() => view.getZoomFactor());
   const step = (by: 1 | -1) => {
     const at = ZOOMS.findIndex((z) => z >= zoom - 0.001);
@@ -80,18 +82,22 @@ function ZoomRow({ view }: { view: PageView }) {
 
 /** The page's ⋯ menu, ChatGPT's browser's: the page, then the browser's own places. */
 export function PageMenu({
+  compact,
   url,
-  view,
+  getView,
   onFind,
   onHistory,
   onDiagnostics,
 }: {
+  compact: boolean;
   url: string;
-  view: PageView | null;
+  getView: (() => PageView) | null;
   onFind: () => void;
   onHistory: () => void;
   onDiagnostics: () => void;
 }) {
+  // Passing a webview as a prop lets React’s development profiler inspect its cross-origin window.
+  const view = getView?.();
   return (
     <DropdownMenu>
       <HintTooltip label="More" side="bottom">
@@ -104,6 +110,15 @@ export function PageMenu({
       <DropdownMenuContent align="end" className="w-64">
         {view ? (
           <>
+            {compact ? (
+              <DropdownMenuItem
+                icon={<RotateCwIcon />}
+                accelerator={uiHost().shortcutText("mod+r")}
+                onClick={() => view.reload()}
+              >
+                Reload
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuItem
               icon={<SearchIcon className="size-4" />}
               accelerator={uiHost().shortcutText("mod+f")}
@@ -117,7 +132,7 @@ export function PageMenu({
             >
               Print…
             </DropdownMenuItem>
-            <ZoomRow view={view} />
+            <ZoomRow getView={() => view} />
             <DropdownMenuItem
               icon={<CameraIcon className="size-4" />}
               onClick={async () => {

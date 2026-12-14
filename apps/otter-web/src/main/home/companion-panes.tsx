@@ -1,7 +1,6 @@
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 import { CHATS_SPACE } from "@otter/client/places";
-import { AgentCorner } from "@otter/extension-agents/ui/agent-corner";
-import { ChatWindow } from "@otter/extension-agents/ui/chat-window";
+import { AgentPanel } from "@otter/extension-agents/ui/agent-panel";
 import { SCHEDULED_TASKS } from "@otter/extension-agents/ui/scheduled/navigation";
 import { BrowserPanel } from "@otter/extension-browser/ui/browser-panel";
 import type { FullView } from "@otter/extension-browser/ui/browser-tab-strip";
@@ -9,7 +8,6 @@ import { CalendarPanel } from "@otter/extension-calendar/ui/agenda";
 import { useCalendar } from "@otter/extension-calendar/ui/calendar-store";
 import { OtterCalendarIcon, OtterMailIcon } from "../shell/app-icons";
 import { TitlebarInset } from "../shell/top-bar";
-import { usePanelPresence } from "../panel-animations";
 import { CompanionPane } from "./pane-frame";
 import type { HomeAgent } from "./use-agent";
 import type { AgentMail } from "./use-agent-mail";
@@ -34,13 +32,12 @@ export function fullBrowserView(
     homeShown: browser.homeShown,
     onShowHome: browser.showHome,
     onShowPage: browser.showPage,
-    onExit: () => browser.setFullView(false),
+    canSplit: browser.canSplit,
     leading: <TitlebarInset />,
   };
 }
 
-export function CompanionPanes({
-  routes,
+export function BrowserSplit({
   modules,
   browser,
   panels,
@@ -48,7 +45,6 @@ export function CompanionPanes({
   agentChat,
   closeTabRef,
 }: {
-  routes: HomeRoutes;
   modules: HomeModules;
   browser: HomeBrowser;
   panels: HomePanels;
@@ -56,100 +52,85 @@ export function CompanionPanes({
   agentChat: HomeAgent["agentChat"];
   closeTabRef: CloseTabs["browser"];
 }) {
-  const { animation, panes, calendarPanelVisible } = panels;
+  if (modules.isBrowserModule) return null;
+  const { animation, panes } = panels;
   return (
-    <>
-      {modules.isBrowserModule ? null : (
-        <CompanionPane
-          kind="browser"
-          pane={panes.browser}
-          animation={animation}
-          visible={browser.browserVisible}
-          full={full}
-        >
-          <BrowserPanel
-            visible={browser.browserVisible}
-            closeTabRef={closeTabRef}
-            onClosePanel={browser.closeBrowser}
-            controlSlot={!calendarPanelVisible}
-            full={full}
-            onFullView={browser.setFullView}
-            agentChat={agentChat}
-            onOpenInBrowser={modules.browserModuleOn ? browser.openInBrowserModule : undefined}
-          />
-        </CompanionPane>
-      )}
-      <CompanionPane
-        kind="calendar"
-        pane={panes.calendar}
-        animation={animation}
-        visible={calendarPanelVisible}
-      >
-        <Suspense fallback={null}>
-          <CalendarPanel
-            onOpen={(event) => {
-              if (!modules.isCalendar || routes.compose.composeOpen) modules.switchMode("calendar");
-              useCalendar.getState().show(event);
-            }}
-          />
-        </Suspense>
-      </CompanionPane>
-    </>
+    <CompanionPane
+      kind="browser"
+      pane={panes.browser}
+      animation={animation}
+      visible={browser.browserVisible}
+      full={full}
+    >
+      <BrowserPanel
+        visible={browser.browserVisible}
+        closeTabRef={closeTabRef}
+        onClosePanel={browser.closeBrowser}
+        controlSlot={!panels.panel}
+        full={full}
+        onFullView={browser.setFullView}
+        agentChat={agentChat}
+        onOpenInBrowser={modules.browserModuleOn ? browser.openInBrowserModule : undefined}
+      />
+    </CompanionPane>
   );
 }
 
-export function AgentWindow({
+export function RightPanel({
   agent,
   agentMail,
   routes,
   modules,
-  animation,
+  panels,
   openChatChange,
 }: {
   agent: HomeAgent;
   agentMail: AgentMail;
   routes: HomeRoutes;
   modules: HomeModules;
-  animation: HomePanels["animation"];
+  panels: HomePanels;
   openChatChange: MailWorkspace["links"]["openChatChange"];
 }) {
-  const { chatWindowShown, openWorkspace, closeChat, startNewChat, chatInputRef, toggleChat } =
-    agent;
+  const { openWorkspace, closeChat, startNewChat, chatInputRef } = agent;
   const { go } = routes;
-  const chatWindowPresent = usePanelPresence(
-    chatWindowShown,
-    animation.active,
-    animation.durationMs,
-  );
-  if (!chatWindowPresent)
-    return !modules.isChats || routes.settings.settingsRoute ? (
-      <AgentCorner onOpen={toggleChat} />
-    ) : null;
+  const { panel, panes, animation } = panels;
+  // Retain the outgoing content until the frame finishes sliding closed.
+  const [last, setLast] = useState(panel ?? "agent");
+  if (panel && panel !== last) setLast(panel);
   return (
-    <Suspense fallback={null}>
-      <ChatWindow
-        animationMs={animation.active ? animation.durationMs : 0}
-        closing={!chatWindowShown}
-        context={agentMail.context}
-        onClearQuote={agentMail.clearQuote}
-        onOpenChange={openChatChange}
-        onOpenWorkspace={openWorkspace}
-        onOpenTask={(key) => {
-          closeChat();
-          go({
-            mailbox: CHATS_SPACE,
-            label: SCHEDULED_TASKS,
-            messageId: key,
-            account: null,
-            focusId: null,
-          });
-        }}
-        onMinimize={closeChat}
-        onShelve={closeChat}
-        onNewChat={startNewChat}
-        onOpenAgents={() => modules.switchMode("agent")}
-        inputRef={chatInputRef}
-      />
-    </Suspense>
+    <CompanionPane kind="panel" pane={panes[panel ?? last]} animation={animation} visible={!!panel}>
+      <Suspense fallback={null}>
+        {(panel ?? last) === "calendar" ? (
+          <CalendarPanel
+            onOpen={(event) => {
+              if (!modules.isCalendar || routes.compose.composeOpen) modules.switchMode("calendar");
+              useCalendar.getState().show(event);
+            }}
+          />
+        ) : (
+          <AgentPanel
+            closing={!panel}
+            context={agentMail.context}
+            onClearQuote={agentMail.clearQuote}
+            onOpenChange={openChatChange}
+            onOpenWorkspace={openWorkspace}
+            onOpenTask={(key) => {
+              closeChat();
+              go({
+                mailbox: CHATS_SPACE,
+                label: SCHEDULED_TASKS,
+                messageId: key,
+                account: null,
+                focusId: null,
+              });
+            }}
+            onClose={closeChat}
+            onNewChat={startNewChat}
+            onOpenAgents={() => modules.switchMode("agent")}
+            inputRef={chatInputRef}
+          />
+        )}
+      </Suspense>
+    </CompanionPane>
   );
 }

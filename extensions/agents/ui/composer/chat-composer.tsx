@@ -179,11 +179,19 @@ export function ChatComposer({
 
   const focusComposer = () => inputRef.current?.focus();
 
+  const controls = (
+    <AgentControls
+      chat={chat}
+      convo={convo}
+      focusComposer={focusComposer}
+      updateSettings={updateSettings}
+    />
+  );
   const attached = context.attached;
   const call = useTalk((s) => (s.call?.chatId === chatId ? s.call : null));
 
   return (
-    <div className={cn("relative shrink-0 pt-1", compact ? "px-2 pb-2" : "px-3 pb-3")}>
+    <div className="relative shrink-0 px-3 pt-1 pb-3">
       <div className="relative mx-auto w-full max-w-3xl">
         {picker.open ? <SkillPicker picker={picker} /> : null}
         {pending ? (
@@ -197,142 +205,149 @@ export function ChatComposer({
         ) : call ? (
           <TalkBar call={call} name={providerName} compact={compact} />
         ) : (
-          <div className={cn("relative", COMPOSER_SURFACE, compact && "rounded-lg")}>
-            <ComposerAttachments items={files.items} onRemove={files.remove} compact={compact}>
-              {/* The mail this message is about; click to leave it out. */}
-              {attached ? (
-                <AttachmentChip
-                  compact={compact}
-                  name={attached.name}
-                  detail={attached.detail}
-                  title={attach ? "Attached to this message" : "Not attached"}
-                  tile={<ContextKindIcon kind={attached.kind} />}
-                  off={!attach}
-                  onClick={() => setAttach((a) => !a)}
-                />
-              ) : null}
-              {citations.map((citation) => (
-                <AttachmentChip
-                  compact={compact}
-                  key={citation.id}
-                  name={`“${citation.text}”`}
-                  detail={citation.comment || "Quote"}
-                  title={
-                    citation.comment ? `${citation.text}\n\n${citation.comment}` : citation.text
-                  }
-                  tile={<QuoteIcon />}
-                  onClick={(e) =>
-                    onEditCitation(citation.id, e.currentTarget.getBoundingClientRect())
-                  }
-                  onRemove={() => removeCitation(chatId, citation.id)}
-                />
-              ))}
-            </ComposerAttachments>
-            {activeSkill ? (
-              <div className="px-4 pt-3">
-                <SkillBadge name={activeSkill.name} onRemove={picker.clear} />
-              </div>
+          <>
+            {compact ? (
+              <div className="mb-1.5 flex min-w-0 items-center gap-1">{controls}</div>
             ) : null}
-            <Textarea
-              ref={inputRef}
-              value={draft}
-              onChange={(e) => picker.handleDraftChange(e.target.value)}
-              onPaste={(e) => {
-                const pasted = filesFromPaste(e.clipboardData);
-                if (pasted.length === 0) return;
-                e.preventDefault();
-                void files.add(pasted);
-              }}
-              onKeyDown={(event) => {
-                const action = composerShortcut(event.nativeEvent, {
-                  pickingSkill: picker.open,
-                  canRemoveSkill: draft === "" && Boolean(activeSkill),
-                  editing: Boolean(editing),
-                });
-                if (!action) return;
-                event.preventDefault();
-                switch (action) {
-                  case "remove-skill":
-                    return picker.clear();
-                  case "next-skill":
-                    return picker.highlight(Math.min(picker.items.length - 1, picker.index + 1));
-                  case "previous-skill":
-                    return picker.highlight(Math.max(0, picker.index - 1));
-                  case "pick-skill":
-                    return picker.pick(picker.items[picker.index]!);
-                  case "dismiss-skills":
-                    return picker.dismiss();
-                  case "cancel-edit":
-                    return cancelQueuedEdit();
-                  case "send":
-                    return send(event.metaKey || event.ctrlKey);
-                }
-              }}
-              placeholder="Ask anything, / for skills"
-              aria-label={`Message ${providerName}`}
-              rows={compact ? 1 : 2}
-              className={cn(
-                "min-h-0 rounded-none border-0 bg-transparent pb-1 leading-relaxed focus-visible:bg-transparent focus-visible:ring-0",
-                compact
-                  ? "max-h-40 px-3.5 pt-3"
-                  : "min-h-[calc(2lh+1.25rem)] max-h-[min(20rem,45vh)] px-4.5 pt-4",
-              )}
-            />
-            <div
-              className={cn("flex min-w-0 items-center gap-1", compact ? "px-2 pb-2" : "px-3 pb-3")}
-            >
-              <HintTooltip label="Attach files">
-                <IconButton
-                  label="Attach files"
-                  size={compact ? "icon-sm" : "icon"}
-                  className="-ms-0.5 rounded-pill"
-                  onPointerDown={(e) => e.preventDefault()}
-                  onClick={() => filePickerRef.current?.click()}
-                >
-                  <PlusIcon className="size-4.5" />
-                </IconButton>
-              </HintTooltip>
-              <input
-                ref={filePickerRef}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  const picked = Array.from(e.currentTarget.files ?? []);
-                  e.currentTarget.value = "";
-                  void files.add(picked);
-                  focusComposer();
-                }}
-              />
-
-              <AgentControls
-                chat={chat}
-                convo={convo}
-                focusComposer={focusComposer}
-                updateSettings={updateSettings}
-              />
-              <div className="flex shrink-0 items-center gap-1">
-                {provider?.talk && usable && !hasDraft ? (
-                  <TalkButton
-                    chatId={chatId}
-                    provider={agentId}
-                    sessionId={convo?.sessionId ?? null}
-                    name={providerName}
+            <div className={cn("relative", COMPOSER_SURFACE)}>
+              <ComposerAttachments items={files.items} onRemove={files.remove} compact={compact}>
+                {/* The mail this message is about; click to leave it out. */}
+                {attached ? (
+                  <AttachmentChip
                     compact={compact}
+                    name={attached.name}
+                    detail={attached.detail}
+                    title={attach ? "Attached to this message" : "Not attached"}
+                    tile={<ContextKindIcon kind={attached.kind} />}
+                    off={!attach}
+                    onClick={() => setAttach((a) => !a)}
                   />
                 ) : null}
-
-                <SendButton
-                  chatId={chatId}
-                  compact={compact}
-                  editing={Boolean(editing)}
-                  hasDraft={hasDraft}
-                  send={send}
-                  followUp={followUp}
+                {citations.map((citation) => (
+                  <AttachmentChip
+                    compact={compact}
+                    key={citation.id}
+                    name={`“${citation.text}”`}
+                    detail={citation.comment || "Quote"}
+                    title={
+                      citation.comment ? `${citation.text}\n\n${citation.comment}` : citation.text
+                    }
+                    tile={<QuoteIcon />}
+                    onClick={(e) =>
+                      onEditCitation(citation.id, e.currentTarget.getBoundingClientRect())
+                    }
+                    onRemove={() => removeCitation(chatId, citation.id)}
+                  />
+                ))}
+              </ComposerAttachments>
+              {activeSkill ? (
+                <div className="px-4 pt-3">
+                  <SkillBadge name={activeSkill.name} onRemove={picker.clear} />
+                </div>
+              ) : null}
+              <div className={compact ? "flex items-end gap-1 p-1.5 ps-4" : undefined}>
+                <Textarea
+                  ref={inputRef}
+                  value={draft}
+                  onChange={(e) => picker.handleDraftChange(e.target.value)}
+                  onPaste={(e) => {
+                    const pasted = filesFromPaste(e.clipboardData);
+                    if (pasted.length === 0) return;
+                    e.preventDefault();
+                    void files.add(pasted);
+                  }}
+                  onKeyDown={(event) => {
+                    const action = composerShortcut(event.nativeEvent, {
+                      pickingSkill: picker.open,
+                      canRemoveSkill: draft === "" && Boolean(activeSkill),
+                      editing: Boolean(editing),
+                    });
+                    if (!action) return;
+                    event.preventDefault();
+                    switch (action) {
+                      case "remove-skill":
+                        return picker.clear();
+                      case "next-skill":
+                        return picker.highlight(
+                          Math.min(picker.items.length - 1, picker.index + 1),
+                        );
+                      case "previous-skill":
+                        return picker.highlight(Math.max(0, picker.index - 1));
+                      case "pick-skill":
+                        return picker.pick(picker.items[picker.index]!);
+                      case "dismiss-skills":
+                        return picker.dismiss();
+                      case "cancel-edit":
+                        return cancelQueuedEdit();
+                      case "send":
+                        return send(event.metaKey || event.ctrlKey);
+                    }
+                  }}
+                  placeholder={compact ? "Ask anything" : "Ask anything, / for skills"}
+                  aria-label={`Message ${providerName}`}
+                  rows={compact ? 1 : 2}
+                  className={cn(
+                    "min-h-0 rounded-none border-0 bg-transparent pb-1 leading-relaxed focus-visible:bg-transparent focus-visible:ring-0",
+                    compact
+                      ? "max-h-40 flex-1 p-0 py-1 text-sm leading-5"
+                      : "min-h-[calc(2lh+1.25rem)] max-h-[min(20rem,45vh)] px-4.5 pt-4",
+                  )}
                 />
+                <div
+                  className={cn(
+                    "flex min-w-0 items-center gap-1",
+                    compact ? "shrink-0" : "px-3 pb-3",
+                  )}
+                >
+                  <HintTooltip label="Attach files">
+                    <IconButton
+                      label="Attach files"
+                      size={compact ? "icon-sm" : "icon"}
+                      className="-ms-0.5 rounded-pill"
+                      onPointerDown={(e) => e.preventDefault()}
+                      onClick={() => filePickerRef.current?.click()}
+                    >
+                      <PlusIcon className="size-4.5" />
+                    </IconButton>
+                  </HintTooltip>
+                  <input
+                    ref={filePickerRef}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      const picked = Array.from(e.currentTarget.files ?? []);
+                      e.currentTarget.value = "";
+                      void files.add(picked);
+                      focusComposer();
+                    }}
+                  />
+
+                  {compact ? null : controls}
+                  <div className="flex shrink-0 items-center gap-1">
+                    {provider?.talk && usable && !hasDraft ? (
+                      <TalkButton
+                        chatId={chatId}
+                        provider={agentId}
+                        sessionId={convo?.sessionId ?? null}
+                        name={providerName}
+                        compact={compact}
+                      />
+                    ) : null}
+
+                    <SendButton
+                      chatId={chatId}
+                      compact={compact}
+                      editing={Boolean(editing)}
+                      hasDraft={hasDraft}
+                      send={send}
+                      followUp={followUp}
+                    />
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
+          </>
         )}
       </div>
     </div>

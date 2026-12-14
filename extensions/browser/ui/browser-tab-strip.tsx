@@ -1,13 +1,15 @@
 import { useState, type ReactNode } from "react";
 import {
   ArrowUpLeftIcon,
-  ChevronRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  LayersIcon,
   ChevronsLeftRightIcon,
   ChevronsRightLeftIcon,
   Maximize2Icon,
   MessageSquareIcon,
   Minimize2Icon,
-  PanelLeftOpenIcon,
+  ArrowUpRightIcon,
   PlusIcon,
   XIcon,
 } from "lucide-react";
@@ -22,7 +24,14 @@ import {
   type BrowserTab,
 } from "./store";
 import { HintTooltip } from "@otter/ui/components/tooltip";
-import { IconButton } from "@otter/ui/components/button";
+import { Button, IconButton } from "@otter/ui/components/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@otter/ui/components/dropdown-menu";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -41,10 +50,6 @@ import { takeBack, tabTitle } from "./tab-actions";
 import { TabMenuItems } from "./tab-menu";
 import { useTabFocus } from "./use-tab-focus";
 
-/**
- * Full view (ChatGPT's): the browser's pages and what they opened beside (Mail, Calendar…) are
- * tabs of one strip, shown one at a time across the window; the chevron restores split view.
- */
 export type FullView = {
   home: { title: string; icon: ReactNode };
   /** The home tab is the one shown. */
@@ -52,15 +57,14 @@ export type FullView = {
   onShowHome: () => void;
   /** A page's tab picked: the browser is shown. */
   onShowPage: () => void;
-  onExit: () => void;
+  canSplit: boolean;
   /** Room for the window's own controls, over the strip's start. */
   leading: ReactNode;
 };
 
-/** The chat in the small agent window: its pages show after yours, as its own group. */
+/** The chat in the agent panel: its pages show after yours, as its own group. */
 export type AgentChat = { chatId: string; title: string; onOpen: () => void };
 
-/** The pages' tabs, with full view's home tab before them and its toggle after. */
 export function BrowserTabStrip({
   full,
   onClose,
@@ -90,6 +94,17 @@ export function BrowserTabStrip({
     full?.onShowPage();
     focusTab(id, ref);
   };
+  const addPage = () => {
+    newTab();
+    full?.onShowPage();
+  };
+  const canToggleFull = !full || full.canSplit;
+  const fullLabel = full ? "Exit full view" : "Enter full view";
+  const fullIcon = full ? <Minimize2Icon /> : <Maximize2Icon />;
+  const toggleFull = (id: string) => {
+    show(id);
+    onFullView(!full);
+  };
   const renderTab = (tab: BrowserTab) => {
     const title = tabTitle(tab);
     const close = () => onClose(tab.id);
@@ -103,6 +118,7 @@ export function BrowserTabStrip({
             selected={tab.id === activeId && !full?.homeShown}
             dragging={draggingId === tab.id}
             onSelect={() => show(tab.id)}
+            onDoubleClick={canToggleFull ? () => toggleFull(tab.id) : undefined}
             onClose={close}
             icon={<BrowserTabIcon tab={tab} />}
             className={cn(tab.chatId && tab.working && "ring-1 ring-inset ring-primary/60")}
@@ -130,6 +146,11 @@ export function BrowserTabStrip({
               <ContextMenuSeparator />
             </>
           )}
+          {canToggleFull ? (
+            <ContextMenuItem icon={fullIcon} onClick={() => toggleFull(tab.id)}>
+              {fullLabel}
+            </ContextMenuItem>
+          ) : null}
           <TabMenuItems tab={tab} onShow={show} onClose={close} />
         </ContextMenuContent>
       </ContextMenu>
@@ -149,80 +170,98 @@ export function BrowserTabStrip({
             closable={false}
             onSelect={full.onShowHome}
             onClose={full.onShowHome}
-            className="no-drag shrink-0"
+            className="no-drag min-w-0 shrink-0"
           />
-          <HintTooltip label="Restore split view" side="bottom">
-            <IconButton
-              label="Restore split view"
-              size="icon"
-              className="no-drag shrink-0"
-              onClick={full.onExit}
-            >
-              <ChevronRightIcon className="size-4" />
-            </IconButton>
-          </HintTooltip>
         </>
       ) : null}
-      <div
-        role="tablist"
-        ref={ref}
-        aria-label="Open pages"
-        className="no-drag scroll-fade-x relative flex min-w-0 shrink items-center gap-1 overflow-x-auto [scrollbar-width:none]"
-        {...handlers}
-      >
-        {tabs.map(renderTab)}
-        {agentChat && agentTabs.length > 0 ? (
-          <AgentGroup
-            key={agentChat.chatId}
-            chat={agentChat}
-            tabs={agentTabs}
-            activeId={full?.homeShown ? null : activeId}
-            onClose={onClose}
-            renderTab={renderTab}
-          />
-        ) : null}
-      </div>
-      <HintTooltip label="New tab" hint={<ShortcutText command="browser.newTab" />} side="bottom">
-        <IconButton
-          label="New tab"
-          size="icon"
-          className="shrink-0"
-          onClick={() => {
-            newTab();
-            full?.onShowPage();
-          }}
-        >
-          <PlusIcon className="size-4" />
-        </IconButton>
-      </HintTooltip>
-      <span className="min-w-0 flex-1" />
-      {onOpenInBrowser ? (
-        <HintTooltip label="Open in Browser module" side="bottom">
-          <IconButton
-            label="Open in Browser module"
-            size="icon"
-            className="no-drag shrink-0"
-            onClick={onOpenInBrowser}
+      <div className="@container/pages flex min-w-0 flex-1 items-center gap-1">
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                size="sm"
+                variant="ghost-muted"
+                aria-label="Open pages"
+                className={cn(
+                  "no-drag min-w-0 gap-1.5 px-2 @min-[12rem]/pages:hidden",
+                  !full?.homeShown && "bg-sidebar-row-active text-foreground",
+                )}
+              />
+            }
           >
-            <PanelLeftOpenIcon className="size-4" />
+            <LayersIcon />
+            {tabs.length + agentTabs.length}
+            <ChevronDownIcon className="size-3.5" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="w-64">
+            {[...tabs, ...agentTabs].map((tab) => (
+              <DropdownMenuItem
+                key={tab.id}
+                icon={<BrowserTabIcon tab={tab} />}
+                title={tab.url}
+                onClick={() => show(tab.id)}
+              >
+                <span className="flex items-center gap-2">
+                  {tab.chatId ? <AgentIcon className="size-3.5" /> : null}
+                  <span className="min-w-0 flex-1 truncate">{tabTitle(tab)}</span>
+                  {!full?.homeShown && tab.id === activeId ? <CheckIcon /> : null}
+                </span>
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem icon={<PlusIcon />} onClick={addPage}>
+              New tab
+            </DropdownMenuItem>
+            {canToggleFull && activeId ? (
+              <DropdownMenuItem icon={fullIcon} onClick={() => toggleFull(activeId)}>
+                {fullLabel}
+              </DropdownMenuItem>
+            ) : null}
+            {activeId && !full?.homeShown ? (
+              <DropdownMenuItem icon={<XIcon />} onClick={() => onClose(activeId)}>
+                Close tab
+              </DropdownMenuItem>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <div className="hidden @min-[12rem]/pages:contents">
+          <div
+            role="tablist"
+            ref={ref}
+            aria-label="Open pages"
+            className="no-drag scroll-fade-x relative flex min-w-0 shrink items-center gap-1 overflow-x-auto [scrollbar-width:none]"
+            {...handlers}
+          >
+            {tabs.map(renderTab)}
+            {agentChat && agentTabs.length > 0 ? (
+              <AgentGroup
+                key={agentChat.chatId}
+                chat={agentChat}
+                tabs={agentTabs}
+                activeId={full?.homeShown ? null : activeId}
+                onClose={onClose}
+                renderTab={renderTab}
+              />
+            ) : null}
+          </div>
+          <HintTooltip
+            label="New tab"
+            hint={<ShortcutText command="browser.newTab" />}
+            side="bottom"
+          >
+            <IconButton label="New tab" className="no-drag" onClick={addPage}>
+              <PlusIcon className="size-4" />
+            </IconButton>
+          </HintTooltip>
+        </div>
+      </div>
+      {onOpenInBrowser ? (
+        <HintTooltip label="Open in Browser" side="bottom">
+          <IconButton label="Open in Browser" className="no-drag" onClick={onOpenInBrowser}>
+            <ArrowUpRightIcon className="size-4" />
           </IconButton>
         </HintTooltip>
       ) : null}
-      <HintTooltip
-        label={full ? "Exit full view" : "Enter full view"}
-        hint={<ShortcutText command="browser.fullView" />}
-        side="bottom"
-      >
-        <IconButton
-          label={full ? "Exit full view" : "Enter full view"}
-          size="icon"
-          className="no-drag shrink-0"
-          onClick={() => onFullView(!full)}
-        >
-          {full ? <Minimize2Icon className="size-4" /> : <Maximize2Icon className="size-4" />}
-        </IconButton>
-      </HintTooltip>
-      {/* The pinned panel toggles (home view) sit here, over the rightmost panel. */}
       {controlSlot ? <PanelControlSlot /> : null}
     </div>
   );
@@ -264,7 +303,7 @@ function AgentGroup({
               type="button"
               aria-expanded={!folded}
               onClick={() => setFolded(!folded)}
-              className="flex h-6 max-w-40 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-primary/15 px-2 text-xs font-medium text-primary outline-none hover:bg-primary/25 focus-visible:ring-2 focus-visible:ring-focus-ring"
+              className="flex h-7 max-w-40 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-primary/15 px-2 text-body font-medium text-primary outline-none hover:bg-primary/25 focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
               <AgentIcon className={cn("size-3.5 shrink-0", working && "animate-pulse")} />
               <span className="min-w-0 truncate">{chat.title}</span>

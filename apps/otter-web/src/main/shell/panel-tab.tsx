@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { XIcon } from "lucide-react";
 import { cn } from "@otter/ui/lib/utils";
 
@@ -9,6 +9,7 @@ export function PanelTab({
   icon,
   selected,
   onSelect,
+  onDoubleClick,
   onClose,
   dragging = false,
   closable = true,
@@ -20,14 +21,23 @@ export function PanelTab({
   icon: ReactNode;
   selected: boolean;
   onSelect: () => void;
+  onDoubleClick?: () => void;
   onClose: () => void;
   dragging?: boolean;
   closable?: boolean;
   className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (selected) ref.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  useLayoutEffect(() => {
+    const tab = ref.current;
+    const strip = tab?.closest('[role="tablist"]');
+    if (!selected || !tab || !strip) return;
+    // The compact picker hides the strip without changing the selected tab.
+    const observer = new ResizeObserver(() => {
+      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    observer.observe(strip);
+    return () => observer.disconnect();
   }, [selected]);
   // The pill holds the tab and, beside it rather than in it, its ×: a tab's
   // contents are one name to assistive tech, so a × inside couldn't be pressed.
@@ -40,10 +50,10 @@ export function PanelTab({
         if (e.button === 1 && closable) onClose();
       }}
       className={cn(
-        "group/tab relative flex h-7 min-w-32 max-w-44 shrink touch-none cursor-pointer select-none items-center rounded-lg pr-1 text-sm has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-focus-ring",
+        "group/tab relative flex h-7 min-w-32 max-w-44 shrink touch-none cursor-pointer select-none items-center rounded-lg pr-1 text-body has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-inset has-[[role=tab]:focus-visible]:ring-focus-ring",
         selected || dragging
-          ? "bg-foreground/10 text-foreground"
-          : "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground",
+          ? "bg-sidebar-row-active text-foreground"
+          : "text-muted-foreground hover:bg-sidebar-row-hover hover:text-foreground",
         dragging &&
           "z-10 cursor-grabbing bg-canvas shadow-sm ring-1 ring-border margin:shadow-none",
         className,
@@ -54,6 +64,7 @@ export function PanelTab({
         aria-selected={selected}
         tabIndex={selected ? 0 : -1}
         onClick={onSelect}
+        onDoubleClick={onDoubleClick}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();

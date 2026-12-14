@@ -1,7 +1,7 @@
 import { listen } from "@otter/client/bridge";
 import { useHandlers, useLatest } from "@otter/client/use-latest";
 import { CHATS_SPACE } from "@otter/client/places";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { SCHEDULED_TASKS } from "@otter/extension-agents/ui/scheduled/navigation";
 import { settleChat } from "@otter/extension-agents/client/chat-actions";
 import {
@@ -16,16 +16,17 @@ import { useChatProvider } from "@otter/extension-agents/client/agent-providers"
 import { useCommandHandlers, useKeybindingContext } from "../keybindings/dispatch";
 import { features } from "../features";
 import { NEW_CHAT } from "../shell/spaces";
+import type { RightPanel } from "./use-panels";
 import type { HomeRoutes } from "./use-routes";
 
-/** Settled or snoozed: the small window opens on a new chat instead. */
+/** Settled or snoozed: the agent panel opens on a new chat instead. */
 function activeChatShelved(): boolean {
   const { activeId, conversations } = useChats.getState();
   const active = conversations.find((c) => c.id === activeId);
   return !!active && (active.settledAt != null || (active.snoozedUntil ?? 0) > Date.now());
 }
 
-export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void) {
+export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void, panel: RightPanel) {
   const {
     space,
     mailLoc,
@@ -35,24 +36,20 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void) {
   const isChats = space?.kind === "chats";
   const selectedLabelId = mailLoc?.label ?? null;
   useChatEvents();
-  const [chatWindowOpen, setChatWindowOpen] = useState(
-    () => localStorage.getItem("gmail:chat-window-open") === "1",
-  );
-  const setChatWindow = (open: boolean) => {
-    localStorage.setItem("gmail:chat-window-open", open ? "1" : "0");
-    setChatWindowOpen(open);
+  const agentPanelOpen = panel.selected === "agent";
+  const agentPanelShown = panel.visible === "agent";
+  const closeChat = () => {
+    if (agentPanelOpen) panel.select(null);
   };
   const openChat = () => {
     dismissSettings();
     if (isChats) leaveWorkspace();
     if (activeChatShelved()) newChat(selectedKind);
-    setChatWindow(true);
+    panel.select("agent");
   };
-  const chatWindowShown = chatWindowOpen && !isChats && !settingsRoute;
-  const closeChat = () => setChatWindow(false);
   const toggleChat = () => {
     if (isChats && !settingsRoute) return false;
-    if (chatWindowOpen && !settingsRoute) setChatWindow(false);
+    if (agentPanelOpen && !settingsRoute) closeChat();
     else openChat();
   };
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
@@ -60,7 +57,7 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void) {
   const activeChatId = useChats((s) => s.activeId);
   const { openWorkspace } = useHandlers({
     openWorkspace(chatId: string) {
-      setChatWindow(false);
+      closeChat();
       showChat(chatId);
       go({ mailbox: CHATS_SPACE, label: chatId, messageId: null, account: null, focusId: null });
     },
@@ -80,12 +77,12 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void) {
       offNotice();
     };
   }, [openWorkspace]);
-  // The small agent window's chat: its pages show in the browser beside the mail, as its group.
+  // The agent panel's chat: its pages show in the browser beside the mail, as its group.
   const agentChatTitle = useChats(
     (s) => s.conversations.find((c) => c.id === s.activeId)?.title ?? "",
   );
   const agentChat =
-    chatWindowShown && activeChatId && features.browser
+    agentPanelShown && activeChatId && features.browser
       ? {
           chatId: activeChatId,
           title: agentChatTitle || "Agent",
@@ -99,7 +96,7 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void) {
     else if (chatsLabel && chatsLabel !== SCHEDULED_TASKS) showChat(chatsLabel);
   }, [chatsLabel, showNewChat]);
   const focusFrame = useRef<number | null>(null);
-  const showing = useLatest(chatWindowShown);
+  const showing = useLatest(agentPanelShown);
   useLayoutEffect(
     () => () => {
       if (focusFrame.current !== null) cancelAnimationFrame(focusFrame.current);
@@ -122,7 +119,7 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void) {
         chatInputRef.current?.focus();
     });
   };
-  useKeybindingContext("agentOpen", !settingsRoute && (isChats || chatWindowOpen));
+  useKeybindingContext("agentOpen", !settingsRoute && (isChats || agentPanelOpen));
 
   useCommandHandlers({
     "agent.toggle": () => toggleChat(),
@@ -144,8 +141,8 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void) {
     activeChatId,
     agentChat,
     chatInputRef,
-    chatWindowOpen,
-    chatWindowShown,
+    agentPanelOpen,
+    agentPanelShown,
     ...useHandlers({ openChat, closeChat, toggleChat, startNewChat }),
     openWorkspace,
   };

@@ -8,6 +8,7 @@ import { closeTab, selectTab, updateTab, useBrowser, type BrowserTab } from "./s
 export type PageView = HTMLElement & {
   getWebContentsId(): number;
   print(): Promise<void>;
+  reload(): void;
   getZoomFactor(): number;
   setZoomFactor(factor: number): void;
   openDevTools(): void;
@@ -19,7 +20,6 @@ export type Webview = PageView & {
   canGoForward(): boolean;
   goBack(): void;
   goForward(): void;
-  reload(): void;
   stop(): void;
   findInPage(text: string, options?: { forward?: boolean; findNext?: boolean }): number;
   stopFindInPage(action: "clearSelection" | "keepSelection" | "activateSelection"): void;

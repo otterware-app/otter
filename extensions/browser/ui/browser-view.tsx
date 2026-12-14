@@ -7,10 +7,11 @@ import {
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 import { hostOf } from "@otter/client/web-address";
 import { Button, IconButton } from "@otter/ui/components/button";
+import { cn } from "@otter/ui/lib/utils";
 import { Spinner } from "@otter/ui/components/spinner";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 
@@ -54,7 +55,15 @@ export function BrowserTabIcon({ tab }: { tab: BrowserTab }) {
   return <GlobeIcon className="size-3.5" />;
 }
 
-export function BrowserPage({ tab, active }: { tab: BrowserTab; active: boolean }) {
+export const BrowserPage = memo(function BrowserPage({
+  tab,
+  active,
+  compact,
+}: {
+  tab: BrowserTab;
+  active: boolean;
+  compact: boolean;
+}) {
   const { view, setNode, pageId, src, history, failure, crashed, find, setFind, reloadSite } =
     useBrowserPage(tab, active);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -66,7 +75,10 @@ export function BrowserPage({ tab, active }: { tab: BrowserTab; active: boolean 
   return (
     <>
       <div
-        className="flex h-12 shrink-0 items-center gap-2 border-b border-border/70 px-3"
+        className={cn(
+          "flex shrink-0 items-center border-b border-border/70",
+          compact ? "h-10 gap-1 px-2" : "h-12 gap-2 px-3",
+        )}
         onKeyDown={(e) => {
           if (!view || pageId === null || !uiHost().isFindKey(e.nativeEvent)) return;
           e.preventDefault();
@@ -74,35 +86,45 @@ export function BrowserPage({ tab, active }: { tab: BrowserTab; active: boolean 
           setFind((key) => (key ?? 0) + 1);
         }}
       >
-        <div className="flex shrink-0 items-center rounded-pill bg-foreground/[0.06] p-0.5">
-          <HintTooltip label="Back" hint={uiHost().shortcutText("mod+[")} side="bottom">
-            <IconButton
-              label="Back"
-              className="rounded-pill"
-              disabled={!history.back}
-              onClick={() => view?.goBack()}
-            >
-              <ArrowLeftIcon className="size-4" />
-            </IconButton>
-          </HintTooltip>
-          <HintTooltip label="Forward" hint={uiHost().shortcutText("mod+]")} side="bottom">
-            <IconButton
-              label="Forward"
-              className="rounded-pill"
-              disabled={!history.forward}
-              onClick={() => view?.goForward()}
-            >
-              <ArrowRightIcon className="size-4" />
-            </IconButton>
-          </HintTooltip>
-          <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />
+        <div
+          className={
+            compact
+              ? "contents"
+              : "flex shrink-0 items-center rounded-pill bg-foreground/[0.06] p-0.5"
+          }
+        >
+          {!compact || history.back ? (
+            <HintTooltip label="Back" hint={uiHost().shortcutText("mod+[")} side="bottom">
+              <IconButton
+                label="Back"
+                className="rounded-pill"
+                disabled={!history.back}
+                onClick={() => view?.goBack()}
+              >
+                <ArrowLeftIcon className="size-4" />
+              </IconButton>
+            </HintTooltip>
+          ) : null}
+          {!compact || history.forward ? (
+            <HintTooltip label="Forward" hint={uiHost().shortcutText("mod+]")} side="bottom">
+              <IconButton
+                label="Forward"
+                className="rounded-pill"
+                disabled={!history.forward}
+                onClick={() => view?.goForward()}
+              >
+                <ArrowRightIcon className="size-4" />
+              </IconButton>
+            </HintTooltip>
+          ) : null}
+          {compact ? null : <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />}
           {tab.loading ? (
             <HintTooltip label="Stop" side="bottom">
               <IconButton label="Stop" className="rounded-pill" onClick={() => view?.stop()}>
                 <XIcon className="size-4" />
               </IconButton>
             </HintTooltip>
-          ) : (
+          ) : compact ? null : (
             <HintTooltip label="Reload" hint={uiHost().shortcutText("mod+r")} side="bottom">
               <IconButton
                 label="Reload"
@@ -116,6 +138,7 @@ export function BrowserPage({ tab, active }: { tab: BrowserTab; active: boolean 
           )}
         </div>
         <AddressBar
+          compact={compact}
           url={tab.url}
           focusRequest={active ? addressRequest : 0}
           onNavigate={navigate}
@@ -125,8 +148,9 @@ export function BrowserPage({ tab, active }: { tab: BrowserTab; active: boolean 
         {src ? <ExtensionToolbar /> : null}
         {active ? <DownloadsButton /> : null}
         <PageMenu
+          compact={compact}
           url={tab.url}
-          view={pageId !== null ? view : null}
+          getView={pageId !== null && view ? () => view : null}
           onFind={() => setFind((key) => (key ?? 0) + 1)}
           onHistory={() => setHistoryOpen(true)}
           onDiagnostics={() => setDiagnosticsOpen(true)}
@@ -163,7 +187,7 @@ export function BrowserPage({ tab, active }: { tab: BrowserTab; active: boolean 
         {view && pageId !== null && find !== null ? (
           <div className="absolute top-3 right-3 z-10 w-72 max-w-[calc(100%-1.5rem)]">
             <PageFind
-              view={view}
+              getView={() => view}
               focusKey={find}
               onClose={() => {
                 setFind(null);
@@ -189,7 +213,7 @@ export function BrowserPage({ tab, active }: { tab: BrowserTab; active: boolean 
       </div>
     </>
   );
-}
+});
 
 /**
  * Who has the page, when an agent has been in it: its debugger still attached, or the user's
@@ -228,14 +252,15 @@ function ControlButton({
 
 /** Find in the page, by Chromium (⌘F / Ctrl+F in a tab). */
 function PageFind({
-  view,
+  getView,
   focusKey,
   onClose,
 }: {
-  view: Webview;
+  getView: () => Webview;
   focusKey: number;
   onClose: () => void;
 }) {
+  const view = getView();
   const [query, setQuery] = useState("");
   const request = useRef<number | null>(null);
   const [found, setFound] = useState({ at: -1, total: 0 });

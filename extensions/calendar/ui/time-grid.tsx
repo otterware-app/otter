@@ -73,7 +73,7 @@ export function TimeGrid({
     <ScrollArea
       ref={scrollRef}
       className="min-h-0 flex-1"
-      viewportClassName="overscroll-contain pb-agent-corner"
+      viewportClassName="overscroll-contain pb-3"
     >
       <div
         className="relative"

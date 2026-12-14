@@ -79,7 +79,7 @@ export function TabStrip({
       </div>
       {features.browser ? (
         <HintTooltip label="New tab" hint={<ShortcutText command="browser.newTab" />} side="bottom">
-          <IconButton label="New tab" size="icon-xs" className="no-drag" onClick={newPage}>
+          <IconButton label="New tab" className="no-drag" onClick={newPage}>
             <PlusIcon />
           </IconButton>
         </HintTooltip>

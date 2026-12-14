@@ -47,10 +47,11 @@ export type ListNavigationProps = {
 const staleRepeat = (event: KeyboardEvent) =>
   event.repeat && performance.now() - event.timeStamp > 80;
 
-export const listKey = (action: () => void | boolean) => (event: KeyboardEvent) => {
-  if (staleRepeat(event)) return;
-  return action();
-};
+export const listKey =
+  (action: (event: KeyboardEvent) => void | boolean) => (event: KeyboardEvent) => {
+    if (staleRepeat(event)) return;
+    return action(event);
+  };
 
 export function useListNavigation(
   {
@@ -264,7 +265,8 @@ export function useListNavigation(
     "list.previous": (event) => move(event, -1),
     "list.extendSelectionDown": (event) => move(event, 1, true),
     "list.extendSelectionUp": (event) => move(event, -1, true),
-    "list.open": listKey(() => {
+    "list.open": listKey((event) => {
+      if (event.key === "Enter" && event.target instanceof HTMLButtonElement) return false;
       if (!selectedRow) return false;
       openMessage(selectedRow, focusedMessage ?? undefined);
     }),

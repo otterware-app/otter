@@ -13,6 +13,7 @@
   --workspace-controls-left: 82px;
   --workspace-controls-right: 1rem;
   --workspace-window-controls-width: 0px;
+  --workspace-agent-width: 5rem;
   --workspace-titlebar-control-size: 1.75rem;
   --workspace-titlebar-control-gap: 0.5rem;
   --workspace-history-controls-width: calc(2 * (var(--workspace-titlebar-control-size) + 0.25rem));
@@ -185,12 +186,6 @@ html[data-window-controls="none"] {
       calc(100% + 4.5rem) 0,
       0 0;
   }
-}
-
-/* Room at the end of a scrolling pane for the agent's corner (its button, or its window open in
-   the button's place): the corner sets its height on the frame. */
-@utility pb-agent-corner {
-  padding-bottom: calc(var(--agent-corner-clearance, 0px) + 0.75rem);
 }
 
 @utility text-shimmer {
