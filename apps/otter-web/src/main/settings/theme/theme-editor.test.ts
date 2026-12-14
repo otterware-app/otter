@@ -118,6 +118,33 @@ describe("saving a theme", () => {
     });
   });
 
+  it("copies only an imported palette until the other appearance is edited", () => {
+    const source = palette("Night", "dark");
+    const draft = createThemeDraft("light", null, source, "Night copy");
+    saveTheme(draft, null, null, () => true);
+    const [copy] = getCustomThemes();
+    expect(getThemeModes(copy!)).toEqual(["dark"]);
+    expect(copy!.colors).toEqual(source.colors);
+
+    const paired = changeDraftColor(
+      { ...draft, appearance: "light", name: "Pair" },
+      "accent",
+      "#2244aa",
+    );
+    saveTheme(paired, null, null, () => true);
+    const pair = getCustomThemes().find((theme) => theme.label === "Pair")!;
+    expect(pair.variants?.dark).toEqual(source.colors);
+    expect(themeColorToHex(pair.colors.accent)).toBe("#2244aa");
+  });
+
+  it("keeps both palettes when duplicating a theme in light mode", () => {
+    const source = getThemeDefinition("ocean")!;
+    const draft = createThemeDraft("light", null, source, "Ocean copy");
+    saveTheme(draft, null, null, () => true);
+    const [copy] = getCustomThemes();
+    expect(copy!.variants?.dark?.canvas).toEqual(draft.colors.dark.canvas);
+  });
+
   it("keeps the draft when the edited theme disappears from the library", () => {
     const saved = installCustomTheme(palette("Day", "light"));
     const previous = getCustomThemes();

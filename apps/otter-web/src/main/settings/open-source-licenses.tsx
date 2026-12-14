@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@otter/ui/components/dialog";
 import { openLink } from "@otter/extension-browser/ui/store";
+import { Input } from "@otter/ui/components/input";
 import { Button } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
 
@@ -77,7 +78,7 @@ function OpenSourceLicenses({ onRetry }: { onRetry: () => void }) {
         </div>
         <div className="relative">
           <SearchIcon className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <input
+          <Input
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -85,7 +86,7 @@ function OpenSourceLicenses({ onRetry }: { onRetry: () => void }) {
               Array.isArray(entries) ? `Search ${String(entries.length)} licenses` : "Search"
             }
             aria-label="Search licenses"
-            className="h-8 w-full rounded-md border bg-transparent ps-8 pe-2.5 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
+            className="search-field ps-8"
           />
         </div>
       </DialogHeader>
@@ -135,7 +136,7 @@ function LicenseRow({
           type="button"
           aria-expanded={open}
           onClick={onToggle}
-          className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-sm outline-none hover:bg-accent-surface focus-visible:ring-2 focus-visible:ring-focus-ring"
+          className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl px-2.5 text-left text-sm outline-none hover:bg-accent-surface aria-expanded:bg-row-highlight focus-visible:ring-2 focus-visible:ring-focus-ring"
         >
           <ChevronRightIcon
             className={cn(

@@ -58,12 +58,11 @@ export function BrowserStart({
                 {pinned.map((tab) => {
                   const url = tab.pinnedUrl || tab.url;
                   return (
-                    <button
+                    <Button
                       key={tab.id}
-                      type="button"
                       title={url}
                       onClick={() => jump(tab)}
-                      className="flex max-w-full basis-[calc(25%-0.375rem)] min-w-[min(100%,8.5rem)] cursor-pointer flex-col items-center gap-2.5 rounded-xl border border-border/60 bg-foreground/[0.03] px-3 py-4 outline-none transition-colors hover:bg-foreground/[0.075] focus-visible:ring-2 focus-visible:ring-focus-ring"
+                      className="h-auto max-w-full basis-[calc(25%-0.375rem)] min-w-[min(100%,8.5rem)] shrink flex-col gap-2.5 rounded-xl bg-muted py-4 hover:bg-row-highlight"
                     >
                       <BrowserTabIcon tab={tab} className="size-6" />
                       <span className="flex w-full min-w-0 flex-col gap-0.5">
@@ -72,21 +71,36 @@ export function BrowserStart({
                           {hostOf(url)}
                         </span>
                       </span>
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
             ) : null}
-            <div className="mt-5 flex flex-wrap justify-center gap-2 text-muted-foreground">
-              <Button size="sm" variant="ghost" onClick={() => setDialog("history")}>
+            <div className="mt-5 flex flex-wrap justify-center gap-2">
+              <Button
+                size="sm"
+                variant="ghost-muted"
+                className="rounded-pill"
+                onClick={() => setDialog("history")}
+              >
                 <HistoryIcon />
                 History
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => setDialog(newBookmark())}>
+              <Button
+                size="sm"
+                variant="ghost-muted"
+                className="rounded-pill"
+                onClick={() => setDialog(newBookmark())}
+              >
                 <BookmarkPlusIcon />
                 Add bookmark
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => uiHost().openSettings()}>
+              <Button
+                size="sm"
+                variant="ghost-muted"
+                className="rounded-pill"
+                onClick={() => uiHost().openSettings()}
+              >
                 <Settings2Icon />
                 Browser settings
               </Button>

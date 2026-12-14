@@ -88,7 +88,7 @@ function fixture() {
 }
 const rules = (command: string) => [{ key: "mod+e", command }];
 const syncSetting = () => settingsApi.set({ notificationsMode: "off" });
-const uiKey = "otter:theme:dark";
+const uiKey = "otter:theme";
 const saveUi = () => preferences.setUi({ key: uiKey, value: "dark" });
 const saveKeys = (command: string) => keybindings.write({ rules: rules(command) });
 const readUi = () => getUiPreferences();

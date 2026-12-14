@@ -1,4 +1,5 @@
 import { CirclePlayIcon, FolderIcon, PuzzleIcon, SearchIcon, StoreIcon } from "lucide-react";
+import { Button } from "@otter/ui/components/button";
 
 import { uiHost } from "./host";
 import { CHROME_WEB_STORE_URL, openTab } from "./store";
@@ -11,35 +12,36 @@ const SUGGESTED = [
 ];
 
 export function StartPage({ onNavigate }: { onNavigate: (url: string) => void }) {
-  const tile =
-    "flex cursor-pointer items-center gap-2.5 rounded-xl bg-foreground/[0.04] px-4 py-3 text-left text-sm text-foreground outline-none hover:bg-foreground/[0.07] focus-visible:ring-2 focus-visible:ring-focus-ring [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground";
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-6 py-8">
         <h2 className="text-sm font-medium text-foreground">Tools</h2>
         <div className="grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-3">
-          <button type="button" className={tile} onClick={() => uiHost().openSettings()}>
-            <PuzzleIcon />
+          <Button
+            className="h-auto justify-start gap-2.5 rounded-xl bg-muted px-4 py-3 hover:bg-row-highlight"
+            onClick={() => uiHost().openSettings()}
+          >
+            <PuzzleIcon className="text-muted-foreground" />
             Chrome extensions
-          </button>
+          </Button>
         </div>
         <h2 className="mt-5 text-sm font-medium text-foreground">Suggested</h2>
         <div className="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-2">
           {SUGGESTED.map((site) => (
-            <button
+            <Button
               key={site.url}
-              type="button"
+              variant="ghost"
               onClick={() => onNavigate(site.url)}
               onAuxClick={(e) => {
                 if (e.button === 1) openTab(site.url, { background: true });
               }}
-              className="flex cursor-pointer flex-col items-center gap-3 rounded-xl px-2 py-4 text-sm text-foreground outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-focus-ring"
+              className="h-auto min-w-0 flex-col gap-3 rounded-xl px-2 py-4"
             >
               <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent-surface">
                 <site.Icon className="size-5" aria-hidden />
               </span>
-              <span className="truncate">{site.name}</span>
-            </button>
+              <span className="max-w-full truncate">{site.name}</span>
+            </Button>
           ))}
         </div>
       </div>

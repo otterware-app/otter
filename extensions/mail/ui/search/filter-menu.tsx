@@ -11,7 +11,8 @@ import {
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
 import { Button } from "@otter/ui/components/button";
-import { FIELD, chipClass } from "./styles";
+import { FIELD } from "./styles";
+import { filterChip } from "@otter/ui/components/chip";
 import { ContactField } from "./contact-field";
 import { type searchFilters, queryDate, withDates } from "./filters";
 
@@ -74,7 +75,7 @@ export function FilterMenu({
 }: FilterProps & { filters: ReturnType<typeof searchFilters> }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className={chipClass(false)}>
+      <DropdownMenuTrigger className={filterChip(false)}>
         <PlusIcon className="size-3" />
         Filter
       </DropdownMenuTrigger>

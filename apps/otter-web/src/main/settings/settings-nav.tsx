@@ -1,3 +1,4 @@
+import { sidebarRowClassName } from "@otter/ui/components/sidebar";
 import { useLatest } from "@otter/client/use-latest";
 import {
   useCallback,
@@ -81,8 +82,10 @@ const APP_PANES: readonly AppSettingsPane[] = [
   "labs",
 ];
 
-const ROW =
-  "flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-(--sidebar-row-content-inset) text-left text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-focus-ring active:bg-sidebar-row-active [&>svg]:size-3.5 [&>svg]:mx-px [&>svg]:shrink-0";
+const ROW = cn(
+  sidebarRowClassName,
+  "px-(--sidebar-row-content-inset) [&>svg]:size-3.5 [&>svg]:mx-px [&>svg]:shrink-0",
+);
 
 const ROW_IDLE =
   "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground [&>svg]:text-sidebar-muted-foreground hover:[&>svg]:text-sidebar-foreground";
@@ -206,7 +209,7 @@ export function SettingsNav({
         <h2 className="mb-1 flex h-8 items-center pe-(--sidebar-row-content-inset) ps-(--sidebar-heading-inset) text-base font-semibold text-sidebar-foreground">
           Settings
         </h2>
-        <div className="mb-2 flex h-9 shrink-0 items-center gap-2 rounded-pill bg-foreground/[0.06] ps-3 pe-2.5 transition-colors focus-within:bg-foreground/[0.08]">
+        <div className="mb-2 flex h-9 shrink-0 items-center gap-2 search-field ps-3 pe-2.5">
           <SearchIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
           <input
             ref={searchInputRef}
@@ -274,7 +277,7 @@ export function SettingsNav({
                       ROW,
                       "h-auto min-h-11 items-start py-1.5 [&>svg]:mt-0.5",
                       active
-                        ? "bg-sidebar-row-hover text-sidebar-foreground [&>svg]:text-sidebar-foreground"
+                        ? "bg-row-highlight text-sidebar-foreground [&>svg]:text-sidebar-foreground"
                         : ROW_IDLE,
                     )}
                   >

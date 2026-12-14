@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { prefKey } from "@otter/contracts/agent-sync";
-import { UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
+import { OLD_THEME_KEYS, previousTheme, UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
 import { entry, syncAccountData } from "../identity/account-sync.ts";
 import { backendCache } from "../cache.ts";
 import { attempt, evaluate } from "../effects.ts";
@@ -39,19 +39,35 @@ const runtime = backendCache(() => ({
 
 // The JSON files are the standalone desktop's choices and the initial import from an
 // installed app. Once signed in, the account copy already persists edits and its outbox.
-const uiFile = localState<UiPreferences>("ui-preferences.json", (stored) => stored ?? {});
+const uiFile = localState<UiPreferences>("ui-preferences.json", (stored) => {
+  const ui = { ...stored };
+  const theme = previousTheme((name) => ui[name]);
+  if (theme) ui["otter:theme"] ??= theme;
+  for (const key of OLD_THEME_KEYS) delete ui[key];
+  return ui;
+});
 const deviceUi = Effect.map(uiFile.read, (stored) =>
   Object.fromEntries(
     Object.entries(stored).filter(([key, value]) => isUiKey(key) && typeof value === "string"),
   ),
 );
 
+// Save the account's own pick before importing device choices or changing the appearance.
+const migrateAccountTheme = Effect.gen(function* () {
+  if (entry(prefKey("otter:theme")) !== undefined) return;
+  const theme = previousTheme((name) => entry(prefKey(name)));
+  if (theme) yield* attempt(() => share({ "otter:theme": theme }, true));
+});
+
 const readUi = Effect.gen(function* () {
   const session = preferenceSession();
   const ui: UiPreferences = canImportPreferences() ? yield* deviceUi : {};
   yield* evaluate(session.assertActive);
   if (session.user) {
-    for (const [name, value] of accountPreferences())
+    const saved = accountPreferences();
+    const theme = previousTheme((name) => saved.get(name));
+    if (theme) ui["otter:theme"] = theme;
+    for (const [name, value] of saved)
       if (isUiKey(name) && typeof value === "string") ui[name] = value;
   }
   return ui;
@@ -116,6 +132,10 @@ export function changeUiPreference(key: string, value: string, missing = false) 
       yield* evaluate(session.assertActive);
       if (missing && !canImportPreferences()) return;
       if (session.user) {
+        if (key === "otter:theme-source" || (missing && key === "otter:theme")) {
+          yield* migrateAccountTheme;
+          yield* evaluate(session.assertActive);
+        }
         const changed = yield* attempt(() => share({ [key]: value }, missing));
         if (!changed) return;
       } else {
@@ -201,6 +221,8 @@ export const followPreferences = Effect.suspend(() => {
   const session = preferenceSession();
   if (!session.user) return Effect.void;
   const follow = Effect.gen(function* () {
+    yield* evaluate(session.assertActive);
+    yield* migrateAccountTheme;
     yield* evaluate(session.assertActive);
     if (canImportPreferences()) {
       const settings = yield* readSettings;

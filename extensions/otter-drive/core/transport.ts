@@ -1,7 +1,7 @@
 import { current } from "./cache.ts";
 import * as Effect from "effect/Effect";
 import { attempt, utf8Encode } from "@otter/core/extension-kit";
-import { DEFAULT_API_URL, type ApiError } from "@otter/contracts/drive";
+import { DEFAULT_API_URL } from "@otter/contracts/drive";
 import { assertCurrent, type Session, SIGN_IN, credentials } from "./account.ts";
 
 function whileRequested<A>(work: Effect.Effect<A, Error>, signal?: AbortSignal | null) {
@@ -14,6 +14,15 @@ function whileRequested<A>(work: Effect.Effect<A, Error>, signal?: AbortSignal |
     return Effect.sync(() => signal.removeEventListener("abort", stop));
   });
   return Effect.raceFirst(work, cancelled);
+}
+
+export class DriveHttpError extends Error {
+  readonly code: string | undefined;
+
+  constructor(code: string | undefined, message: string) {
+    super(message);
+    this.code = code;
+  }
 }
 
 export async function call(
@@ -66,15 +75,15 @@ export async function call(
   if (response.body && (await Effect.runPromise(responsesTakeStreams)))
     response = new Response(readWhileActive(response.body, lifetime, init.signal), response);
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as
-      | ApiError
-      | { error?: { message?: string } | string }
-      | null;
-    if (response.status === 401)
-      throw new Error("Otter Drive didn't accept your Otter account. Try again.");
-    throw new Error(
-      (typeof body?.error === "string" ? body.error : body?.error?.message) ??
-        `Otter Drive answered ${response.status}.`,
+    const body = (await response.json().catch(() => null)) as {
+      error?: { code?: string; message?: string } | string;
+    } | null;
+    const error = typeof body?.error === "string" ? { message: body.error } : body?.error;
+    throw new DriveHttpError(
+      error?.code,
+      response.status === 401 && auth
+        ? "Otter Drive didn't accept your Otter account. Try again."
+        : (error?.message ?? `Otter Drive answered ${response.status}.`),
     );
   }
   return response;

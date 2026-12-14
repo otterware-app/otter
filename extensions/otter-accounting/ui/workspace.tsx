@@ -8,6 +8,7 @@ import {
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
 import { EmptyState } from "@otter/ui/components/empty-state";
+import { TitleBar } from "@otter/ui/components/title-bar";
 import { toast } from "@otter/ui/components/toast";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
@@ -36,27 +37,6 @@ import { useAccountingAction } from "./actions";
 import { useFilters, usePlace } from "./place";
 
 export { HOME };
-
-function TitleBar({
-  leading,
-  trailing,
-  children,
-}: {
-  leading: ReactNode;
-  trailing: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <div
-      data-toolbar=""
-      className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-4"
-    >
-      {leading}
-      {children}
-      {trailing}
-    </div>
-  );
-}
 
 export function AccountingMain({
   location,
@@ -129,28 +109,29 @@ export function AccountingMain({
           ) : null}
           {feed ? <FeedStatus workspace={workspace} feed={feed} writable={writable} /> : null}
         </div>
-        {writable ? (
-          <>
-            <Button
-              size="sm"
-              className="no-drag"
-              onClick={() => openDialog({ type: "import", workspace, accountId: account?.id })}
-            >
-              <UploadIcon />
-              Import
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              className="no-drag"
-              onClick={() => openDialog({ type: "entry", workspace, accountId: account?.id })}
-            >
-              <PlusIcon />
-              Add entry
-            </Button>
-          </>
-        ) : null}
-        <PlaceMenu workspace={workspace} account={account} feed={feed} go={go} />
+        <div className="no-drag toolbar-group">
+          {writable ? (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => openDialog({ type: "import", workspace, accountId: account?.id })}
+              >
+                <UploadIcon />
+                Import
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => openDialog({ type: "entry", workspace, accountId: account?.id })}
+              >
+                <PlusIcon />
+                Add entry
+              </Button>
+            </>
+          ) : null}
+          <PlaceMenu workspace={workspace} account={account} feed={feed} go={go} />
+        </div>
       </TitleBar>
       <div className="flex min-h-0 flex-1">
         {overview.accounts.length === 0 ? (
@@ -298,7 +279,7 @@ function PlaceMenu({
   return (
     <DropdownMenu>
       <HintTooltip label="More">
-        <DropdownMenuTrigger render={<IconButton label="More" className="no-drag" />}>
+        <DropdownMenuTrigger render={<IconButton label="More" />}>
           <MoreHorizontalIcon />
         </DropdownMenuTrigger>
       </HintTooltip>

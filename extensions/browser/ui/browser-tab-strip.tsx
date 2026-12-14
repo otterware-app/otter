@@ -196,8 +196,8 @@ export function BrowserTabStrip({
                 variant="ghost-muted"
                 aria-label="Open pages"
                 className={cn(
-                  "no-drag min-w-0 gap-1.5 px-2 @min-[12rem]/pages:hidden",
-                  !full?.homeShown && "bg-sidebar-row-active text-foreground",
+                  "no-drag min-w-0 gap-1.5 rounded-pill px-2 data-popup-open:control-pressed @min-[12rem]/pages:hidden",
+                  !full?.homeShown && "bg-row-highlight text-foreground hover:bg-row-highlight",
                 )}
               />
             }
@@ -304,7 +304,7 @@ function AgentGroup({
     <div
       role="group"
       aria-label={`${chat.title}'s pages`}
-      className="relative ml-1 flex shrink-0 items-center gap-1 pb-0.5 after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary/70"
+      className="relative ml-1 flex shrink-0 items-center gap-1 pb-0.5 after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-foreground/25"
     >
       <ContextMenu>
         <ContextMenuTrigger>
@@ -312,16 +312,20 @@ function AgentGroup({
             label={folded ? `Show ${chat.title}'s pages` : `Fold ${chat.title}'s pages`}
             side="bottom"
           >
-            <button
-              type="button"
+            <Button
+              size="sm"
+              variant="ghost"
               aria-expanded={!folded}
               onClick={() => setFolded(!folded)}
-              className="flex h-7 max-w-40 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-primary/15 px-2 text-body font-medium text-primary outline-none hover:bg-primary/25 focus-visible:ring-2 focus-visible:ring-focus-ring"
+              className="max-w-40 rounded-pill bg-accent-surface px-2 font-medium hover:bg-row-highlight"
             >
               <AgentIcon className={cn("size-3.5 shrink-0", working && "animate-pulse")} />
               <span className="min-w-0 truncate">{chat.title}</span>
               {folded ? <span className="tabular-nums opacity-70">{tabs.length}</span> : null}
-            </button>
+              <ChevronDownIcon
+                className={cn("size-3 text-muted-foreground", folded && "-rotate-90")}
+              />
+            </Button>
           </HintTooltip>
         </ContextMenuTrigger>
         <ContextMenuContent className="min-w-52">

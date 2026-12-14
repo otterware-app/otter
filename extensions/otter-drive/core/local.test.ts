@@ -98,6 +98,7 @@ const listed = (
   ...(preview ? { preview } : {}),
 });
 const LINK = "https://usercontent.otterware.app/raw/session/grant";
+const THUMBNAIL = "https://usercontent.otterware.app/raw/thumbnail/";
 const report = listed("a2", "report.pdf");
 const page = listed("a3", "index.html", {
   url: LINK,
@@ -207,8 +208,84 @@ describe("what this device keeps", () => {
     expect(asked.filter((path) => path === "/api/v1/folders")).toHaveLength(1);
   });
 
+  it("keeps thumbnail grants off disk and ignores old grants when reading a saved list", async () => {
+    const thumbnailUrl = THUMBNAIL + "fresh";
+    listing = [{ ...notes, thumbnailUrl }];
+    const live = await drive.artifacts("f1");
+    expect(live[0]?.thumbnailUrl).toBe(thumbnailUrl);
+    await Effect.runPromise(drainWrites);
+    const key = "artifacts\nf1";
+    expect((await local.savedList(user!, key))?.data).toMatchObject([{ thumbnailUrl: null }]);
+    local.saveList(user!, key, [{ ...live[0], thumbnailUrl: THUMBNAIL + "old" }]);
+    await Effect.runPromise(drainWrites);
+    expect((await drive.saved("artifacts", "f1"))?.data).toMatchObject([{ thumbnailUrl: null }]);
+    const raw = vi.fn(
+      async (_url: string, _init: RequestInit) =>
+        new Response("abc", { headers: { "content-type": "image/jpeg" } }),
+    );
+    vi.stubGlobal("fetch", raw);
+    expect(await drive.thumbnail("a1", "f1")).toBe("data:image/jpeg;base64,YWJj");
+    expect(raw).toHaveBeenCalledExactlyOnceWith(
+      thumbnailUrl,
+      expect.objectContaining({ credentials: "omit" }),
+    );
+    expect(new Headers(raw.mock.calls[0]![1].headers).has("authorization")).toBe(false);
+  });
+
+  it.each([
+    [401, "expired_grant"],
+    [404, "thumbnail_not_found"],
+  ] as const)(
+    "drops a missing thumbnail (%i, %s) without renewing the account",
+    async (status, code) => {
+      listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "gone" }];
+      await drive.artifacts("f1");
+      const raw = vi.fn(async () => Response.json({ error: { code } }, { status }));
+      vi.stubGlobal("fetch", raw);
+      expect(await drive.thumbnail("a1", "f1")).toBeNull();
+      expect(await drive.thumbnail("a1", "f1")).toBeNull();
+      expect(raw).toHaveBeenCalledOnce();
+      expect(exchanged).toHaveLength(1);
+    },
+  );
+
+  it("reports invalid thumbnail signatures even though they also return 401", async () => {
+    listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "invalid" }];
+    await drive.artifacts("f1");
+    vi.stubGlobal("fetch", async () =>
+      Response.json(
+        { error: { code: "invalid_grant", message: "Invalid thumbnail grant." } },
+        { status: 401 },
+      ),
+    );
+    await expect(drive.thumbnail("a1", "f1")).rejects.toThrow("Invalid thumbnail grant.");
+  });
+
+  it("does not discard a newer listing when a previous thumbnail expires in flight", async () => {
+    listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "old" }];
+    await drive.artifacts("f1");
+    const original = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (input === THUMBNAIL + "old") {
+        listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "new" }];
+        await drive.artifacts("f1");
+        return Response.json({ error: { code: "expired_grant" } }, { status: 401 });
+      }
+      if (input === THUMBNAIL + "new")
+        return new Response("abc", { headers: { "content-type": "image/jpeg" } });
+      return original(input, init);
+    });
+    expect(await drive.thumbnail("a1", "f1")).toBeNull();
+    expect(await drive.thumbnail("a1", "f1")).toBe("data:image/jpeg;base64,YWJj");
+  });
+
+  it("still reports an account refused while checking a thumbnail's document", async () => {
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+    await expect(drive.thumbnail("a1", "f1")).rejects.toThrow("didn't accept your Otter account");
+  });
+
   it("cannot reuse a listing's thumbnail after the account changes", async () => {
-    listing = [{ ...notes, thumbnailUrl: "https://usercontent.otterware.app/raw/thumbnail/first" }];
+    listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "first" }];
     await drive.artifacts("f1");
     user = crypto.randomUUID();
     await drive.accountChanged();

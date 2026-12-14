@@ -88,8 +88,10 @@ function TabRow({
         isDragging && "opacity-30",
         isOver &&
           !isDragging &&
-          Boolean(active?.data.current?.tab.pinned) !== Boolean(tab.pinned) &&
-          "rounded-lg ring-1 ring-primary",
+          Boolean(active?.data.current?.tab.pinned) !== Boolean(tab.pinned) && [
+            tab.pinned ? "rounded-xl" : "rounded-md",
+            "ring-1 ring-primary",
+          ],
       )}
     >
       <ContextMenu>
@@ -104,13 +106,15 @@ function TabRow({
             onClick={() => onShow(tab.id)}
             className={cn(
               tab.pinned
-                ? "relative flex h-10 w-full cursor-pointer items-center justify-center rounded-xl border border-border/60 bg-foreground/[0.065] outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                ? "relative flex h-10 w-full cursor-pointer items-center justify-center rounded-xl border border-sidebar-line outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                 : [sidebarRowClassName, "px-(--sidebar-row-content-inset)"],
               tab.chatId && "pl-[calc(var(--sidebar-row-content-inset)+1rem)]",
               !tab.pinned && trailing && "group-hover/tab:pr-8 group-focus-within/tab:pr-8",
-              tab.pinned && selected && "border-foreground/30",
+              tab.pinned && !selected && "bg-sidebar-control-surface",
               selected
-                ? "bg-sidebar-row-selected text-sidebar-foreground"
+                ? tab.pinned
+                  ? "control-pressed border-foreground/30"
+                  : "bg-sidebar-row-selected text-sidebar-foreground"
                 : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
             )}
           >
@@ -143,7 +147,7 @@ function TabRow({
         <span
           className={cn(
             "absolute right-1 flex items-center opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
-            tab.pinned ? "top-0.5 -right-0.5 rounded-full bg-sidebar" : "inset-y-0",
+            tab.pinned ? "top-0.5 -right-0.5 rounded-pill bg-sidebar-surface" : "inset-y-0",
           )}
         >
           {trailing}
@@ -167,7 +171,7 @@ function RowButton({
       <IconButton
         label={label}
         size="icon-xs"
-        className="size-5 text-sidebar-muted-foreground hover:bg-sidebar-row-active hover:text-sidebar-foreground"
+        className="size-5 rounded-pill text-sidebar-muted-foreground hover:bg-sidebar-row-active hover:text-sidebar-foreground"
         onClick={onClick}
       >
         {children}

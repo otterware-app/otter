@@ -1,12 +1,11 @@
 import { useEffect, useState } from "react";
 import { MonitorIcon, MoonIcon, PaletteIcon, SunIcon } from "lucide-react";
-import { getThemeModes } from "../../theme/theme-palette";
 import {
   previewTheme,
   setColorScheme,
-  setThemeForAppearance,
+  setThemeChoice,
   useAppThemes,
-  useThemeChoice,
+  useSelectedTheme,
 } from "../../theme/apply-theme";
 import type { ThemeSource } from "@otter/contracts";
 import type { Page, PaletteGroup, PaletteItem } from "./groups";
@@ -14,7 +13,7 @@ import type { Page, PaletteGroup, PaletteItem } from "./groups";
 const ICON = "size-4";
 
 export function useAppearance(page: Page): PaletteGroup[] | null {
-  const themeChoice = useThemeChoice();
+  const themeChoice = useSelectedTheme().id;
   const themes = useAppThemes();
   const [scheme, setScheme] = useState<ThemeSource>("system");
   useEffect(() => {
@@ -59,10 +58,8 @@ export function useAppearance(page: Page): PaletteGroup[] | null {
           id: `theme:${t.id}`,
           icon: <PaletteIcon className={ICON} />,
           title: t.label,
-          checked: getThemeModes(t).every((mode) => themeChoice[mode] === t.id),
-          run: () => {
-            for (const mode of getThemeModes(t)) setThemeForAppearance(mode, t.id);
-          },
+          checked: themeChoice === t.id,
+          run: () => setThemeChoice(t.id),
         })),
       },
     ];

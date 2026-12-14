@@ -166,10 +166,28 @@ beforeEach(() => {
 });
 
 describe("the account's preferences", () => {
+  it("uses the account's old theme ahead of a device import and keeps it across appearance changes", async () => {
+    relayStore.set("pref/otter:theme:light", "grove");
+    relayStore.set("pref/otter:theme:dark", "ocean");
+    relayStore.set("pref/otter:theme-source", "dark");
+    const mac = await device("mac");
+    mac.files.set("ui-preferences.json", JSON.stringify({ "otter:theme": "device" }));
+    await mac.catchUp();
+    await mac.on(() => mac.preferences.setUiPreference("otter:theme-source", "light"));
+    await mac.catchUp();
+    expect(relayStore.get("pref/otter:theme")).toBe("ocean");
+    const other = await device("other");
+    await other.catchUp();
+    expect(await other.preferences.getUiPreferences()).toEqual({
+      "otter:theme-source": "light",
+      "otter:theme": "ocean",
+    });
+  });
+
   it("follow the account to each device, one preference at a time", async () => {
     const mac = await device("mac");
     const rules = [{ key: "mod+p", command: "label.move:Projects" }];
-    await mac.on(() => mac.preferences.setUiPreference("otter:theme:dark", "ocean"));
+    await mac.on(() => mac.preferences.setUiPreference("otter:theme", "ocean"));
     await mac.on(() => mac.settings.updateSettings({ notificationsMode: "off" }));
     await mac.on(() => Effect.runPromise(mac.preferences.changeKeybindings(rules)));
     await mac.catchUp();
@@ -178,7 +196,7 @@ describe("the account's preferences", () => {
     await iphone.catchUp();
     await iphone.catchUp();
     expect(await iphone.on(() => iphone.preferences.getUiPreferences())).toMatchObject({
-      "otter:theme:dark": "ocean",
+      "otter:theme": "ocean",
     });
     expect((await iphone.on(() => iphone.settings.getSettings())).notificationsMode).toBe("off");
     expect(await iphone.on(() => Effect.runPromise(iphone.preferences.readBindings))).toEqual({
@@ -188,7 +206,7 @@ describe("the account's preferences", () => {
 
   it("never lose another device's choice to one made offline", async () => {
     const mac = await device("mac");
-    await mac.on(() => mac.preferences.setUiPreference("otter:theme:dark", "ocean"));
+    await mac.on(() => mac.preferences.setUiPreference("otter:theme", "ocean"));
     await mac.catchUp();
     const iphone = await device("iphone");
     await iphone.catchUp();
@@ -197,14 +215,14 @@ describe("the account's preferences", () => {
     relay.down = true;
     await mac.on(() => mac.preferences.setUiPreference("otter:contrast", "more"));
     relay.down = false;
-    await iphone.on(() => iphone.preferences.setUiPreference("otter:theme:dark", "forest"));
+    await iphone.on(() => iphone.preferences.setUiPreference("otter:theme", "forest"));
     await iphone.catchUp();
     await mac.catchUp();
     await iphone.catchUp();
 
     for (const each of [mac, iphone])
       expect(await each.on(() => each.preferences.getUiPreferences())).toMatchObject({
-        "otter:theme:dark": "forest",
+        "otter:theme": "forest",
         "otter:contrast": "more",
       });
   });

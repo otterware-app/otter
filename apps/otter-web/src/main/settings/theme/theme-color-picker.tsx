@@ -322,8 +322,8 @@ export const ThemeColorField = memo(function ThemeColorField({
   return (
     <div
       className={cn(
-        "flex min-h-11 min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 transition-[background-color,box-shadow]",
-        selected && "bg-accent-surface/60 inset-ring inset-ring-focus-ring",
+        "flex min-h-11 min-w-0 items-center gap-2 rounded-lg px-2 py-1.5",
+        selected && "bg-row-highlight",
       )}
       data-theme-color-role={role}
     >

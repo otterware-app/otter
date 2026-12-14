@@ -108,7 +108,7 @@ function OtterServices({ realtime }: { realtime: OtterAccountState["realtime"] }
 }
 
 const REALTIME_STATUS = {
-  live: { text: "Connected: new mail arrives as it lands", dot: "bg-primary" },
+  live: { text: "Connected: new mail arrives as it lands", dot: "bg-success" },
   connecting: { text: "Connecting…", dot: "bg-muted-foreground/60" },
   off: { text: "Not connected", dot: "bg-muted-foreground/60" },
 } as const;

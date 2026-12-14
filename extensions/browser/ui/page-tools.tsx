@@ -20,8 +20,9 @@ import {
 import { useEffect, useState } from "react";
 
 import { hostOf } from "@otter/client/web-address";
-import { IconButton } from "@otter/ui/components/button";
+import { Button, IconButton } from "@otter/ui/components/button";
 import { Dialog } from "@otter/ui/components/dialog";
+import { Input } from "@otter/ui/components/input";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -55,15 +56,16 @@ function ZoomRow({ getView }: { getView: () => PageView }) {
     setZoom(next);
   };
   return (
-    <div className="flex items-center gap-2 px-2 py-1 text-sm text-foreground">
+    <div className="flex items-center gap-2 px-2.5 py-1 text-body text-foreground">
       <span className="flex-1">Zoom</span>
-      <div className="flex items-center rounded-pill border border-border">
+      <div className="flex items-center rounded-pill bg-accent-surface p-0.5 [&_button]:rounded-pill [&_button]:hover:bg-row-highlight">
         <IconButton label="Zoom out" size="icon-xs" onClick={() => step(-1)}>
           <MinusIcon className="size-3.5" />
         </IconButton>
-        <button
-          type="button"
-          className="w-12 text-center text-xs tabular-nums"
+        <Button
+          variant="ghost"
+          size="xs"
+          className="w-12 tabular-nums"
           title="Reset zoom"
           onClick={() => {
             view.setZoomFactor(1);
@@ -71,7 +73,7 @@ function ZoomRow({ getView }: { getView: () => PageView }) {
           }}
         >
           {Math.round(zoom * 100)}%
-        </button>
+        </Button>
         <IconButton label="Zoom in" size="icon-xs" onClick={() => step(1)}>
           <PlusIcon className="size-3.5" />
         </IconButton>
@@ -102,7 +104,13 @@ export function PageMenu({
     <DropdownMenu>
       <HintTooltip label="More" side="bottom">
         <DropdownMenuTrigger
-          render={<IconButton label="More" size="icon" className="shrink-0 rounded-pill" />}
+          render={
+            <IconButton
+              label="More"
+              size="icon"
+              className="rounded-pill data-popup-open:control-pressed"
+            />
+          }
         >
           <MoreHorizontalIcon className="size-4" />
         </DropdownMenuTrigger>
@@ -226,12 +234,13 @@ export function HistoryDialog({ onClose }: { onClose: () => void }) {
       }}
     >
       <div className="flex flex-col gap-2">
-        <input
+        <Input
           autoFocus
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search history"
-          className="h-8 rounded-pill bg-foreground/[0.06] px-3 text-sm text-foreground outline-none placeholder:text-muted-foreground"
+          aria-label="Search history"
+          className="search-field px-3"
         />
         <div className="flex max-h-[60vh] flex-col overflow-y-auto">
           {visits.length === 0 ? (
@@ -252,7 +261,7 @@ export function HistoryDialog({ onClose }: { onClose: () => void }) {
                   openTab(visit.url);
                   onClose();
                 }}
-                className="flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left hover:bg-accent-surface"
+                className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-2.5 py-1.5 text-left outline-none hover:bg-accent-surface focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring"
               >
                 <span className="w-16 shrink-0 text-xs text-muted-foreground tabular-nums">
                   {new Date(visit.time).toLocaleTimeString(undefined, {

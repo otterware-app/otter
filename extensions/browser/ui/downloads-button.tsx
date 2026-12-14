@@ -50,69 +50,77 @@ export function DownloadsButton() {
             <IconButton
               label="Downloads"
               size="icon"
-              className={cn("shrink-0 rounded-pill", busy && "text-primary")}
+              className={cn("rounded-pill data-popup-open:control-pressed", busy && "text-primary")}
             />
           }
         >
           <DownloadIcon className="size-4" />
         </PopoverTrigger>
       </HintTooltip>
-      <PopoverPopup align="end" width="md" padding="compact">
-        <div className="flex items-center justify-between px-1 pb-1">
-          <Text variant="strong">Downloads</Text>
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            onClick={() => void browserCall("browser:clearDownloads")}
-          >
-            Clear
-          </Button>
-        </div>
-        <div className="flex max-h-80 flex-col overflow-y-auto">
-          {list.map((d) => (
-            <div
-              key={d.id}
-              className="group flex items-center gap-2 rounded-lg px-1 py-1.5 hover:bg-accent-surface"
+      <PopoverPopup align="end" width="md" padding="none">
+        <div className="p-(--menu-inset)">
+          <div className="flex items-center justify-between px-2.5 pb-1">
+            <Text variant="strong">Downloads</Text>
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              onClick={() => void browserCall("browser:clearDownloads")}
             >
-              <FileIcon className="size-4 shrink-0 text-muted-foreground" />
-              <button
-                type="button"
-                className="flex min-w-0 flex-1 flex-col text-left"
-                disabled={d.state !== "completed"}
-                onClick={() => act(d.id, "open")}
+              Clear
+            </Button>
+          </div>
+          <div className="flex max-h-80 flex-col overflow-y-auto">
+            {list.map((d) => (
+              <div
+                key={d.id}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-1.5 hover:bg-accent-surface"
               >
-                <span className={cn("truncate text-sm", d.state === "cancelled" && "line-through")}>
-                  {d.filename}
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  {d.state === "progressing"
-                    ? `${size(d.received)}${d.total ? ` of ${size(d.total)}` : ""}${d.paused ? " · Paused" : ""}`
-                    : d.state === "completed"
-                      ? size(d.received)
-                      : d.state === "cancelled"
-                        ? "Cancelled"
-                        : "Failed"}
-                </span>
-                {d.state === "progressing" && d.total > 0 ? (
-                  <span className="mt-1 h-1 overflow-hidden rounded-full bg-foreground/10">
-                    <span
-                      className="block h-full bg-primary"
-                      style={{ width: `${(d.received / d.total) * 100}%` }}
-                    />
+                <FileIcon className="size-4 shrink-0 text-muted-foreground" />
+                <button
+                  type="button"
+                  className="flex min-w-0 flex-1 flex-col text-left"
+                  disabled={d.state !== "completed"}
+                  onClick={() => act(d.id, "open")}
+                >
+                  <span
+                    className={cn("truncate text-sm", d.state === "cancelled" && "line-through")}
+                  >
+                    {d.filename}
                   </span>
+                  <span className="text-xs text-muted-foreground">
+                    {d.state === "progressing"
+                      ? `${size(d.received)}${d.total ? ` of ${size(d.total)}` : ""}${d.paused ? " · Paused" : ""}`
+                      : d.state === "completed"
+                        ? size(d.received)
+                        : d.state === "cancelled"
+                          ? "Cancelled"
+                          : "Failed"}
+                  </span>
+                  {d.state === "progressing" && d.total > 0 ? (
+                    <span className="mt-1 h-1 overflow-hidden rounded-full bg-foreground/10">
+                      <span
+                        className="block h-full bg-primary"
+                        style={{ width: `${(d.received / d.total) * 100}%` }}
+                      />
+                    </span>
+                  ) : null}
+                </button>
+                {d.state === "completed" ? (
+                  <IconButton
+                    label="Show in Folder"
+                    size="icon-xs"
+                    onClick={() => act(d.id, "show")}
+                  >
+                    <FolderIcon className="size-3.5" />
+                  </IconButton>
+                ) : d.state === "progressing" ? (
+                  <IconButton label="Cancel" size="icon-xs" onClick={() => act(d.id, "cancel")}>
+                    <XIcon className="size-3.5" />
+                  </IconButton>
                 ) : null}
-              </button>
-              {d.state === "completed" ? (
-                <IconButton label="Show in Folder" size="icon-xs" onClick={() => act(d.id, "show")}>
-                  <FolderIcon className="size-3.5" />
-                </IconButton>
-              ) : d.state === "progressing" ? (
-                <IconButton label="Cancel" size="icon-xs" onClick={() => act(d.id, "cancel")}>
-                  <XIcon className="size-3.5" />
-                </IconButton>
-              ) : null}
-            </div>
-          ))}
+              </div>
+            ))}
+          </div>
         </div>
       </PopoverPopup>
     </Popover>

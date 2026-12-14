@@ -172,7 +172,6 @@
   --animate-skeleton: skeleton 2.4s infinite;
   --animate-status-pulse: status-pulse 2s infinite;
   --animate-calendar-in: calendar-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  --animate-calendar-pop: calendar-pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
   --animate-calendar-fade: calendar-fade 140ms ease-out;
 
   --color-canvas: var(--canvas);
@@ -254,12 +253,6 @@
       opacity: 0;
     }
   }
-  @keyframes calendar-pop {
-    from {
-      opacity: 0;
-      transform: scale(0.97);
-    }
-  }
   @keyframes status-pulse {
     0%,
     40% {
@@ -284,6 +277,12 @@
 }
 @utility control-pressed {
   @apply bg-foreground/12 text-foreground dark:inset-ring dark:inset-ring-overlay-edge margin:bg-accent-surface margin:inset-ring-0;
+}
+@utility search-field {
+  &,
+  &[data-slot="input"] {
+    @apply rounded-pill border-transparent bg-sidebar-row-hover focus-within:bg-row-highlight;
+  }
 }
 @utility toolbar-group {
   @apply flex shrink-0 items-center gap-0.5 rounded-pill p-0.5 in-data-window-glass:glass-platter not-in-data-window-glass:surface-glass;

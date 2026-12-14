@@ -41,12 +41,13 @@ export function SheetTabs({
         <button
           key={s.name}
           type="button"
+          aria-pressed={i === open}
           onClick={() => onChange(i)}
           className={cn(
-            "shrink-0 rounded-md px-2.5 py-1 text-xs",
+            "shrink-0 rounded-pill px-2.5 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
             i === open
-              ? "bg-accent-surface font-medium text-foreground"
-              : "text-muted-foreground hover:bg-accent-surface/60 hover:text-foreground",
+              ? "control-pressed font-medium"
+              : "text-muted-foreground hover:bg-accent-surface hover:text-foreground",
           )}
         >
           {s.name}

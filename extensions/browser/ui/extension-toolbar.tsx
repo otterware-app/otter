@@ -108,7 +108,7 @@ export function ExtensionToolbar() {
 
   if (onToolbar.length === 0 && (!showButton || actions.length === 0)) return null;
   return (
-    <div className="flex shrink-0 items-center gap-0.5 rounded-pill bg-foreground/[0.06] p-0.5">
+    <div className="toolbar-group">
       {onToolbar.map((action) => (
         <HintTooltip key={action.id} label={action.title} side="bottom">
           <IconButton
@@ -117,7 +117,6 @@ export function ExtensionToolbar() {
               else buttons.current.delete(action.id);
             }}
             label={action.title}
-            className="rounded-pill"
             onClick={(e) => run(action.id, e.currentTarget)}
           >
             <ActionIcon action={action} />
@@ -127,11 +126,7 @@ export function ExtensionToolbar() {
       {showButton && actions.length > 0 ? (
         <DropdownMenu>
           <HintTooltip label="Chrome extensions" side="bottom">
-            <DropdownMenuTrigger
-              render={
-                <IconButton ref={menuButton} label="Chrome extensions" className="rounded-pill" />
-              }
-            >
+            <DropdownMenuTrigger render={<IconButton ref={menuButton} label="Chrome extensions" />}>
               <PuzzleIcon className="size-4" />
             </DropdownMenuTrigger>
           </HintTooltip>
@@ -163,7 +158,7 @@ export function ExtensionToolbar() {
                       <div
                         className={cn(
                           buttonVariants({ variant: "ghost-muted", size: "icon-sm" }),
-                          "data-popup-open:bg-accent-surface data-popup-open:text-foreground",
+                          "rounded-pill data-popup-open:control-pressed",
                         )}
                       >
                         <MoreVerticalIcon className="size-4" />

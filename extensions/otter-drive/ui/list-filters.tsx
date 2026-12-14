@@ -1,13 +1,13 @@
 import { useSyncExternalStore } from "react";
-import { ArchiveIcon, ArrowUpDownIcon, CheckIcon, ChevronDownIcon, ClockIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpDownIcon, ChevronDownIcon, ClockIcon } from "lucide-react";
 import { IconButton } from "@otter/ui/components/button";
-import { chipVariants } from "@otter/ui/components/chip";
+import { filterChip } from "@otter/ui/components/chip";
 import { HintTooltip } from "@otter/ui/components/tooltip";
-import { cn } from "@otter/ui/lib/utils";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -33,19 +33,6 @@ export function useFilters() {
   return useSyncExternalStore(subscribe, () => filters);
 }
 
-const chip = (on: boolean) =>
-  cn(
-    chipVariants({ size: "sm" }),
-    "cursor-pointer gap-1 text-xs font-medium",
-    on
-      ? "border-transparent bg-sidebar-row-selected text-sidebar-foreground"
-      : "border-sidebar-border text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-  );
-
-function Tick({ on }: { on: boolean }) {
-  return <span className="flex w-4">{on ? <CheckIcon className="size-4" /> : null}</span>;
-}
-
 export function ListFilters({
   filters,
   sharedWithMe,
@@ -56,41 +43,37 @@ export function ListFilters({
   return (
     <div className="no-drag scroll-fade-x -mx-(--sidebar-content-inset) flex gap-1.5 overflow-x-auto px-(--sidebar-content-inset) [scrollbar-width:none]">
       <DropdownMenu>
-        <DropdownMenuTrigger className={chip(filters.kind !== null)}>
+        <DropdownMenuTrigger className={filterChip(filters.kind !== null)}>
           {filters.kind ? KINDS[filters.kind].label : "Type"}
           <ChevronDownIcon />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-44">
-          <DropdownMenuItem
-            icon={<Tick on={filters.kind === null} />}
-            onClick={() => setFilters({ kind: null })}
+          <DropdownMenuRadioGroup
+            aria-label="File type"
+            value={filters.kind ?? "all"}
+            onValueChange={(kind: Kind | "all") =>
+              setFilters({ kind: kind === "all" ? null : kind })
+            }
           >
-            Any type
-          </DropdownMenuItem>
-          {(Object.keys(KINDS) as Kind[]).map((k) => {
-            const { label } = KINDS[k];
-            const Icon = KIND_ICONS[k];
-            return (
-              <DropdownMenuItem
-                key={k}
-                icon={
-                  <>
-                    <Tick on={filters.kind === k} />
-                    <Icon className="size-4 text-muted-foreground" />
-                  </>
-                }
-                onClick={() => setFilters({ kind: k })}
-              >
-                {label}
-              </DropdownMenuItem>
-            );
-          })}
+            <DropdownMenuRadioItem value="all">Any type</DropdownMenuRadioItem>
+            {(Object.keys(KINDS) as Kind[]).map((kind) => {
+              const Icon = KIND_ICONS[kind];
+              return (
+                <DropdownMenuRadioItem key={kind} value={kind}>
+                  <span className="flex items-center gap-2">
+                    <Icon className="size-4" />
+                    {KINDS[kind].label}
+                  </span>
+                </DropdownMenuRadioItem>
+              );
+            })}
+          </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
       <button
         type="button"
         aria-pressed={filters.recent}
-        className={chip(filters.recent)}
+        className={filterChip(filters.recent)}
         onClick={() => setFilters({ recent: !filters.recent })}
       >
         <ClockIcon />
@@ -100,7 +83,7 @@ export function ListFilters({
         <button
           type="button"
           aria-pressed={filters.archived}
-          className={chip(filters.archived)}
+          className={filterChip(filters.archived)}
           onClick={() => setFilters({ archived: !filters.archived })}
         >
           <ArchiveIcon />
@@ -115,22 +98,31 @@ export function SortMenu({ sort }: { sort: Sort }) {
   return (
     <DropdownMenu>
       <HintTooltip label="Sort">
-        <DropdownMenuTrigger render={<IconButton label="Sort" className="no-drag" />}>
+        <DropdownMenuTrigger
+          render={
+            <IconButton
+              label="Sort"
+              className="no-drag rounded-pill data-popup-open:control-pressed"
+            />
+          }
+        >
           <ArrowUpDownIcon />
         </DropdownMenuTrigger>
       </HintTooltip>
       <DropdownMenuContent align="end" className="min-w-44">
         <DropdownMenuLabel>Sort by</DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {(Object.keys(SORTS) as Sort[]).map((k) => (
-          <DropdownMenuItem
-            key={k}
-            icon={<Tick on={sort === k} />}
-            onClick={() => setFilters({ sort: k })}
-          >
-            {SORTS[k]}
-          </DropdownMenuItem>
-        ))}
+        <DropdownMenuRadioGroup
+          aria-label="Sort by"
+          value={sort}
+          onValueChange={(sort: Sort) => setFilters({ sort })}
+        >
+          {Object.entries(SORTS).map(([key, label]) => (
+            <DropdownMenuRadioItem key={key} value={key}>
+              {label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );

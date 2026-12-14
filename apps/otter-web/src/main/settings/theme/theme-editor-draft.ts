@@ -11,6 +11,7 @@ import {
   getStandardThemeColors,
   getThemeColorsForMode,
   getThemeModes,
+  singleAppearanceOf,
   updateThemeColorFamily,
 } from "../../theme/theme-palette";
 import { SIMPLE_ROLES } from "./theme-editor-roles";
@@ -18,6 +19,7 @@ import { SIMPLE_ROLES } from "./theme-editor-roles";
 export type ThemeDraft = {
   name: string;
   appearance: ThemeAppearance;
+  singleAppearance: ThemeAppearance | null;
   advanced: boolean;
   colors: Record<ThemeAppearance, ThemeColors>;
   guidedChanges: Record<ThemeAppearance, boolean>;
@@ -45,6 +47,7 @@ export function createThemeDraft(
   // An import or a hand-tuned palette must stay intact until the user chooses guided colors.
   const advanced = !!source && source.managed !== true;
   return {
+    singleAppearance: source ? singleAppearanceOf(source) : null,
     name: editingTheme?.label ?? seedName ?? "",
     appearance:
       source && !getThemeColorsForMode(source, initialAppearance)
@@ -80,6 +83,7 @@ export function changeDraftColor(
 
   return {
     ...draft,
+    singleAppearance: draft.singleAppearance === appearance ? appearance : null,
     colors: { ...colors, [appearance]: next },
     guidedChanges: guided ? { ...draft.guidedChanges, [appearance]: true } : draft.guidedChanges,
     regenerateOnGuide: advanced || draft.regenerateOnGuide,

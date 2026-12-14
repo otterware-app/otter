@@ -9,7 +9,8 @@ import { HintTooltip } from "@otter/ui/components/tooltip";
 import { IconButton } from "@otter/ui/components/button";
 import type { CalendarActions } from "../actions";
 import { Header, Divider, Row, CommitInput } from "./fields";
-import { Attendees, Rsvp, SeriesResponseDialog } from "./attendees";
+import { Rsvp } from "../rsvp";
+import { Attendees, SeriesResponseDialog } from "./attendees";
 import { TimeRows } from "./time-rows";
 import { plainText } from "./labels";
 
@@ -122,6 +123,7 @@ export function EventDetails({
       <Attendees event={event} />
       {event.response && !mine ? (
         <Rsvp
+          className="mx-4 mb-2 mt-1 w-auto"
           value={event.response}
           onChange={(r) => (event.recurring ? setAsking(r) : actions.respond(event, r))}
         />

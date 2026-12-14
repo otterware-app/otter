@@ -14,7 +14,7 @@ import { SearchHeader } from "./search-header";
 import type { MailAccount } from "../client/types.ts";
 import { ShortcutText } from "@otter/otter-web/extension-kit/keybindings/store";
 import { IconButton } from "@otter/ui/components/button";
-import { chipVariants } from "@otter/ui/components/chip";
+import { filterChip } from "@otter/ui/components/chip";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
 
@@ -143,24 +143,21 @@ export function ListHeader({
           >
             <IconButton
               label={filterOpen ? "Hide filter" : `Filter ${listName || "this list"}`}
+              className="rounded-pill aria-pressed:control-pressed"
               aria-pressed={filterOpen || viewFiltering}
               onClick={() => (filterOpen ? closeViewFilter() : openViewFilter())}
             >
-              <ListFilterIcon
-                className={cn("size-4", (filterOpen || viewFiltering) && "text-primary")}
-              />
+              <ListFilterIcon className="size-4" />
             </IconButton>
           </HintTooltip>
           <HintTooltip label={unreadOnly ? "Show all messages" : "Show unread only"}>
             <IconButton
               label={unreadOnly ? "Show all messages" : "Show unread only"}
+              className="rounded-pill aria-pressed:control-pressed"
               aria-pressed={unreadOnly}
               onClick={() => setMailboxMode(unreadOnly ? "all" : "unread")}
             >
-              <UnreadFilterIcon
-                on={unreadOnly}
-                className={cn("size-4", unreadOnly && "text-primary")}
-              />
+              <UnreadFilterIcon on={unreadOnly} className="size-4" />
             </IconButton>
           </HintTooltip>
         </div>
@@ -170,7 +167,7 @@ export function ListHeader({
       {/* Slim in-place view filter bar — 100% local, never leaves the current view. */}
       {!search && filterOpen ? (
         <div className="flex shrink-0 flex-col gap-2 border-b border-border/50 px-3 pb-2.5 pt-1">
-          <div className="flex h-8 items-center gap-2 rounded-pill bg-accent-surface px-3 transition-colors focus-within:bg-secondary">
+          <div className="flex h-8 items-center gap-2 search-field px-3">
             <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               ref={filterInputRef}
@@ -238,23 +235,16 @@ export function ListHeader({
             <button
               type="button"
               onClick={() => setMailboxMode(unreadOnly ? "all" : "unread")}
-              className={cn(
-                chipVariants({ size: "sm", variant: unreadOnly ? "active" : "outline" }),
-                "cursor-pointer",
-                !unreadOnly && "border-border/60 hover:bg-accent-surface/60 hover:text-foreground",
-              )}
+              aria-pressed={unreadOnly}
+              className={filterChip(unreadOnly)}
             >
               Unread
             </button>
             <button
               type="button"
               onClick={() => setFilterStarred((v) => !v)}
-              className={cn(
-                chipVariants({ size: "sm", variant: filterStarred ? "active" : "outline" }),
-                "cursor-pointer",
-                !filterStarred &&
-                  "border-border/60 hover:bg-accent-surface/60 hover:text-foreground",
-              )}
+              aria-pressed={filterStarred}
+              className={filterChip(filterStarred)}
             >
               {listCapabilities.stars ? (
                 <StarIcon className="size-3" />
@@ -266,12 +256,8 @@ export function ListHeader({
             <button
               type="button"
               onClick={() => setFilterAttachments((v) => !v)}
-              className={cn(
-                chipVariants({ size: "sm", variant: filterAttachments ? "active" : "outline" }),
-                "cursor-pointer",
-                !filterAttachments &&
-                  "border-border/60 hover:bg-accent-surface/60 hover:text-foreground",
-              )}
+              aria-pressed={filterAttachments}
+              className={filterChip(filterAttachments)}
             >
               <PaperclipIcon className="size-3" />
               Attachments

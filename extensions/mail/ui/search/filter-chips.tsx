@@ -21,14 +21,14 @@ import { useMailSearchProfile } from "../../client/search-profile.ts";
 import { ContactField } from "./contact-field";
 import { FilterMenu } from "./filter-menu";
 import { activeMailboxes, searchFilters } from "./filters";
-import { chipClass } from "./styles";
+import { filterChip } from "@otter/ui/components/chip";
 
 function ActivePill({ label, onRemove }: { label: string; onRemove: () => void }) {
   return (
     <button
       type="button"
       onClick={onRemove}
-      className={cn(chipClass(true), "max-w-44 gap-1 pe-1.5")}
+      className={cn(filterChip(true), "max-w-44 gap-1 pe-1.5")}
       aria-label={`Remove ${label} filter`}
     >
       <span className="min-w-0 truncate">{label}</span>
@@ -41,7 +41,7 @@ function FromChip({ query, onChange }: { query: string; onChange: (q: string) =>
   const current = getOperator(query, "from");
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className={cn(chipClass(current !== null), "max-w-44")}>
+      <DropdownMenuTrigger className={cn(filterChip(current !== null), "max-w-44")}>
         <span className="min-w-0 truncate">{current ? `From: ${current}` : "From"}</span>
         <span aria-hidden className="shrink-0 text-faint-foreground">
           ▾
@@ -76,7 +76,7 @@ function ScopeChip({
   const label = all ? "All accounts" : selected[0] ? getAccountDisplayName(selected[0]) : "Account";
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className={cn(chipClass(!all), "max-w-40")}>
+      <DropdownMenuTrigger className={cn(filterChip(!all), "max-w-40")}>
         <span className="min-w-0 truncate">{label}</span>
         <span aria-hidden className="shrink-0 text-faint-foreground">
           ▾

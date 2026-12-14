@@ -57,7 +57,7 @@ export function TabSwitcher({
       tabIndex={-1}
       className="fixed inset-0 z-50 flex items-center justify-center p-6 outline-none"
     >
-      <div className="dropdown-glass flex max-h-full max-w-[min(100%,60rem)] flex-wrap justify-center gap-1 overflow-y-auto rounded-2xl p-2 shadow-overlay [scrollbar-width:none]">
+      <div className="dropdown-glass flex max-h-full max-w-[min(100%,60rem)] flex-wrap justify-center gap-1 overflow-y-auto rounded-3xl p-(--menu-inset) shadow-overlay [scrollbar-width:none]">
         {tabs.map(({ id, title, icon, pageId }) => {
           const thumbnail = pageId === undefined ? null : thumbnails[pageId];
           return (
@@ -68,11 +68,11 @@ export function TabSwitcher({
                 onPick(id);
               }}
               className={cn(
-                "flex w-36 shrink-0 cursor-default flex-col gap-1.5 rounded-xl p-1.5 hover:bg-foreground/[0.05]",
-                id === switching.selectedId && "bg-foreground/[0.08]",
+                "flex w-36 shrink-0 cursor-default flex-col gap-1.5 rounded-xl p-1.5",
+                id === switching.selectedId ? "control-pressed" : "hover:bg-accent-surface",
               )}
             >
-              <div className="flex aspect-[16/10] items-center justify-center overflow-hidden rounded-lg bg-foreground/[0.05]">
+              <div className="flex aspect-[16/10] items-center justify-center overflow-hidden rounded-md bg-accent-surface">
                 {thumbnail ? (
                   <img
                     src={thumbnail}

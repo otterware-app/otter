@@ -14,7 +14,7 @@
  *   selected                      the agent new chats start with
  *   chat/<id>                     ChatRecord: a chat without its turns
  *   turn/<chat>/<id>              TurnRecord: one of its turns, where it sits
- *   pref/<name>                   one preference: a UI key (`otter:theme:dark`), an app setting
+ *   pref/<name>                   one preference: a UI key (`otter:theme`), an app setting
  *                                 (`settings:notificationsMode`) or `keybindings`
  *   mailbox/<address>             MailboxRecord: a mailbox, by its address lower-cased
  *

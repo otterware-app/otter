@@ -117,12 +117,15 @@ export function saveTheme(
       ...(editingTheme.collection ? { collection: editingTheme.collection } : {}),
     });
   } else {
+    const base = draft.singleAppearance ?? appearance;
+    const variant = base === "light" ? "dark" : "light";
     saved = installCustomTheme(
       parseThemeFile({
         version: THEME_FILE_VERSION,
         name,
-        appearance,
-        colors: colors[appearance],
+        appearance: base,
+        colors: colors[base],
+        ...(draft.singleAppearance ? {} : { variants: { [variant]: colors[variant] } }),
         ...(advanced ? {} : { managed: true }),
       }),
     );

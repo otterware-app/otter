@@ -12,7 +12,7 @@ import {
   setPanelAnimationDurationMs,
   usePanelAnimationDurationMs,
 } from "../panel-animations";
-import { themeColors, useThemeChoice, useThemeDesign } from "../theme/apply-theme";
+import { useSelectedTheme, useThemeDesign } from "../theme/apply-theme";
 import {
   CONTRAST,
   GLASS_OPACITY,
@@ -24,7 +24,8 @@ import { FontSizeRow, ReadingWidthRow, SettingSlider, useColorScheme } from "./a
 import { useEnabledAppModules } from "../modules/registry";
 import { PanelAnimationsPreview } from "./panel-animations-preview";
 import { searchableSetting } from "./settings-catalog";
-import { SchemeCard } from "./theme/theme-cards";
+import { singleAppearanceOf } from "../theme/theme-palette";
+import { SchemePicker } from "./theme/theme-cards";
 import { ThemeLibrary } from "./theme/theme-library";
 
 function PercentSettingRow({
@@ -71,41 +72,25 @@ function PercentSettingRow({
 
 export function AppearancePane() {
   const modules = useEnabledAppModules();
-  const choice = useThemeChoice();
+  const theme = useSelectedTheme();
   const design = useThemeDesign();
   const [scheme, setScheme] = useColorScheme();
 
   const panelAnimationDurationMs = usePanelAnimationDurationMs();
 
-  const light = themeColors(choice.light, "light");
-  const dark = themeColors(choice.dark, "dark");
-
   return (
     <SettingsPageContainer title="Appearance">
-      {/* The scheme and the themes it wears, together (T3 Code's). */}
       <div className="space-y-6">
         <SettingsSection
           {...searchableSetting("color-scheme")}
           variant="plain"
           headerAction={
-            scheme !== "system" ? (
+            scheme !== "system" && !singleAppearanceOf(theme) ? (
               <SettingsResetButton label="color scheme" onClick={() => void setScheme("system")} />
             ) : null
           }
         >
-          <div className="grid grid-cols-3 gap-2">
-            {(["system", "light", "dark"] as const).map((s) => (
-              <SchemeCard
-                key={s}
-                compact
-                scheme={s}
-                selected={scheme === s}
-                light={light}
-                dark={dark}
-                onSelect={() => void setScheme(s)}
-              />
-            ))}
-          </div>
+          <SchemePicker theme={theme} scheme={scheme} onSelect={setScheme} compact />
         </SettingsSection>
 
         <ThemeLibrary />

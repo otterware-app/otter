@@ -213,7 +213,7 @@ function WaitingProof({
           </div>
         </form>
       ) : entry ? (
-        <div className="flex min-h-8 items-center gap-3 rounded-md bg-muted/50 py-1 pr-1 pl-3">
+        <div className="flex min-h-8 items-center gap-3 rounded-xl bg-muted/50 py-1 pr-1 pl-3">
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
             Looks like {shortDay(entry.bookedOn)} · {entry.merchant ?? entry.description}
             {account ? ` · ${account}` : ""}

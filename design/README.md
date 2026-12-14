@@ -48,10 +48,12 @@ new component starts in `@otter/ui` when more than one screen will use it, else 
 | Button / outline, primary, secondary · IconButton                                                   | `packages/ui/src/components/button.tsx`                                                       |
 | Avatar / xs, sm, md, lg × square, round                                                             | `packages/ui/src/components/avatar.tsx`                                                       |
 | Badge                                                                                               | `packages/ui/src/components/badge.tsx`                                                        |
-| Chip / folder, recipient, file                                                                      | `packages/ui/src/components/chip.tsx`                                                         |
+| Chip / folder, recipient, file, filter                                                              | `packages/ui/src/components/chip.tsx`                                                         |
+| search-field / default, focused                                                                     | `packages/ui/src/styles/globals.css`                                                          |
 | Kbd                                                                                                 | `packages/ui/src/components/kbd.tsx`                                                          |
 | Switch / on, off                                                                                    | `packages/ui/src/components/switch.tsx`                                                       |
-| ToggleGroup / segmented                                                                             | `packages/ui/src/components/toggle-group.tsx`                                                 |
+| ToggleGroup / segmented · RSVP                                                                      | `packages/ui/src/components/toggle-group.tsx`, `extensions/calendar/ui/rsvp.tsx`              |
+| TitleBar                                                                                            | `packages/ui/src/components/title-bar.tsx`                                                    |
 | Alert / warning                                                                                     | `packages/ui/src/components/alert.tsx`                                                        |
 | EmptyState                                                                                          | `packages/ui/src/components/empty-state.tsx`                                                  |
 | Command / commands, people, prompt · CommandItem                                                    | `packages/ui/src/components/command.tsx`, `apps/otter-web/src/main/shell/command-palette.tsx` |
@@ -67,7 +69,7 @@ new component starts in `@otter/ui` when more than one screen will use it, else 
 | Upcoming Event · Day Group · Upcoming Panel · Panel Header                                          | `extensions/calendar/ui/agenda.tsx`                                                           |
 | Calendar Sidebar · Mini Calendar · Calendar List Item                                               | `extensions/calendar/ui/calendar-sidebar.tsx`                                                 |
 | Week Grid · Calendar Event · Day Header                                                             | `extensions/calendar/ui/time-grid.tsx`                                                        |
-| Calendar Toolbar                                                                                    | `extensions/calendar/ui/calendar-view.tsx`                                                    |
+| Calendar Toolbar                                                                                    | `extensions/calendar/ui/calendar-toolbar.tsx`                                                 |
 | Chat Panel · Chat Header                                                                            | `extensions/agents/ui/agent-panel.tsx`                                                        |
 | Chat Composer · Panel Composer · Chat Send Button                                                   | `extensions/agents/ui/composer/chat-composer.tsx`                                             |
 | User Message · Agent Message · Work Summary · Work Log · Tool Step · Message Meta · Message Actions | `extensions/agents/ui/transcript/chat-transcript.tsx`                                         |

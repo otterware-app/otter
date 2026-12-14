@@ -2,7 +2,7 @@ import { platform, toBase64 } from "@otter/core/extension-kit";
 import { type ApiSuccess, type ArtifactVersion } from "@otter/contracts/drive";
 import { documentAccess } from "./access.ts";
 
-import { call, request } from "./transport.ts";
+import { call, DriveHttpError, request } from "./transport.ts";
 import { API, assertCurrent } from "./account.ts";
 import { ref } from "./documents.ts";
 import { safeName } from "./names.ts";
@@ -18,7 +18,19 @@ export async function thumbnail(id: string, folderId?: string): Promise<string |
   const url = auth.cache.thumbnails.get(id);
   if (!url) return null;
   if (!url.startsWith(THUMBNAILS)) throw new Error("Not an Otter Drive thumbnail.");
-  const response = await call(url, { headers: { accept: "image/*" } });
+  const response = await call(url, { headers: { accept: "image/*" } }).catch((error: unknown) => {
+    if (
+      error instanceof DriveHttpError &&
+      (error.code === "expired_grant" || error.code === "thumbnail_not_found")
+    )
+      return null;
+    throw error;
+  });
+  if (!response) {
+    assertCurrent(auth);
+    if (auth.cache.thumbnails.get(id) === url) auth.cache.thumbnails.delete(id);
+    return null;
+  }
   const type = response.headers.get("content-type") ?? "";
   const bytes = new Uint8Array(await response.arrayBuffer());
   assertCurrent(auth);

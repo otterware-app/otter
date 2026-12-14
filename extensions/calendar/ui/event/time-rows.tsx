@@ -1,5 +1,5 @@
 import type { Repeat } from "@otter/contracts/calendar";
-import { ArrowRightIcon, CheckIcon, ClockIcon, RepeatIcon } from "lucide-react";
+import { ArrowRightIcon, ClockIcon, RepeatIcon } from "lucide-react";
 import {
   addDays,
   daysBetween,
@@ -13,11 +13,13 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
 import { cn } from "@otter/ui/lib/utils";
-import { Row } from "./fields";
+import { Button } from "@otter/ui/components/button";
+import { Row, EVENT_ACTION } from "./fields";
 import { dayLabel } from "./labels";
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -66,7 +68,7 @@ function Pick({
   onPick: (value: string) => void;
 }) {
   return (
-    <label className="relative -mx-1.5 inline-flex h-7 cursor-pointer items-center whitespace-nowrap rounded-md px-1.5 text-body tabular-nums text-foreground hover:bg-foreground/[0.05]">
+    <label className="relative -mx-1.5 inline-flex h-7 cursor-pointer items-center whitespace-nowrap rounded-md px-1.5 text-body tabular-nums text-foreground hover:bg-accent-surface has-focus-visible:ring-2 has-focus-visible:ring-focus-ring">
       {text}
       <input
         type={type}
@@ -169,40 +171,39 @@ export function TimeRows({
         <span />
       </div>
       <div className="mt-0.5 flex items-center gap-3">
-        <button
-          type="button"
+        <Button
+          variant="ghost-muted"
+          size="sm"
           aria-pressed={allDay}
           onClick={toggleAllDay}
-          className={cn(
-            "-mx-1.5 h-7 cursor-pointer rounded-md px-1.5 text-body outline-none hover:bg-foreground/[0.05]",
-            allDay ? "text-foreground" : "text-muted-foreground",
-          )}
+          className={cn(EVENT_ACTION, "aria-pressed:control-pressed")}
         >
           All-day
-        </button>
+        </Button>
         {onRepeat ? (
           <DropdownMenu>
             <DropdownMenuTrigger
-              className={cn(
-                "flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-body outline-none hover:bg-foreground/[0.05]",
-                repeat ? "text-foreground" : "text-muted-foreground",
-              )}
+              render={
+                <Button
+                  variant={repeat ? "ghost" : "ghost-muted"}
+                  size="sm"
+                  className={cn(EVENT_ACTION, "mx-0 shrink")}
+                />
+              }
             >
               <RepeatIcon className="size-3.5 shrink-0" />
               <span className="truncate">{repeat ? repeatLabel(repeat, startMs) : "Repeat"}</span>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              {([null, "daily", "weekdays", "weekly", "monthly", "yearly"] as const).map(
-                (option) => (
-                  <DropdownMenuItem
-                    key={option ?? "none"}
-                    icon={option === (repeat ?? null) ? <CheckIcon /> : <span className="size-4" />}
-                    onClick={() => onRepeat(option)}
-                  >
-                    {option ? repeatLabel(option, startMs) : "Does not repeat"}
-                  </DropdownMenuItem>
-                ),
-              )}
+              <DropdownMenuRadioGroup value={repeat ?? null} onValueChange={onRepeat}>
+                {([null, "daily", "weekdays", "weekly", "monthly", "yearly"] as const).map(
+                  (option) => (
+                    <DropdownMenuRadioItem key={option ?? "none"} value={option}>
+                      {option ? repeatLabel(option, startMs) : "Does not repeat"}
+                    </DropdownMenuRadioItem>
+                  ),
+                )}
+              </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}

@@ -72,6 +72,7 @@ const personal = {
   "calendar:default-calendar": "private@example.test",
   "calendar:meetings-by-default": '["private@example.test"]',
   "otter:themes:v1": '[{"label":"Private"}]',
+  "otter:theme": "private",
 };
 const rules = [{ key: "mod+p", command: "label.move:Private" }];
 
@@ -315,17 +316,25 @@ it("removes account-specific mailbox and calendar arrangement before the next ac
 
 it("preserves unrelated installed fields on disk without importing them", async () => {
   const { files, open, queued } = await fixture();
-  files.set("ui-preferences.json", JSON.stringify({ "otter:labs:local": "local" }));
+  files.set(
+    "ui-preferences.json",
+    JSON.stringify({
+      "otter:labs:local": "local",
+      "otter:theme:light": "grove",
+      "otter:theme:dark": "ocean",
+    }),
+  );
   await open();
   await Effect.runPromise(preferences.setUi({ owner: null, key: favorite, value: "desktop" }));
   expect(JSON.parse(files.get("ui-preferences.json")!)).toEqual({
     "otter:labs:local": "local",
+    "otter:theme": "grove",
     [favorite]: "desktop",
   });
   await signInWithSession("a");
   await follow();
-  expect(await getUiPreferences()).toEqual({ [favorite]: "desktop" });
-  expect(JSON.stringify(queued())).not.toContain("otter:labs:local");
+  expect(await getUiPreferences()).toEqual({ [favorite]: "desktop", "otter:theme": "grove" });
+  expect(JSON.stringify(queued())).not.toMatch(/otter:labs:local|otter:theme:(light|dark)/);
 });
 
 it("ignores an older bootstrap and refuses local settings or transport metadata as UI writes", async () => {

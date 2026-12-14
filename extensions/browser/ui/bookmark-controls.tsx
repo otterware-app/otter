@@ -174,7 +174,7 @@ export function BookmarkButton({ tab }: { tab: BrowserTab }) {
       <HintTooltip label={label} side="bottom">
         <IconButton
           label={label}
-          className="no-drag shrink-0"
+          active={Boolean(existing)}
           onClick={() => setEditing(existing ?? newBookmark(tab))}
         >
           <BookmarkIcon className={cn("size-4", existing && "fill-current")} />

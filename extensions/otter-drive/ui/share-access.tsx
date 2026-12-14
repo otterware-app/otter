@@ -178,7 +178,7 @@ export function RoleMenu({
           <Button
             variant={ghost ? "ghost" : "outline"}
             size="sm"
-            className="h-8 gap-1 px-2.5 data-popup-open:bg-accent-surface"
+            className="h-8 gap-1 rounded-pill px-2.5 data-popup-open:control-pressed"
           />
         }
       >
@@ -245,7 +245,7 @@ function GeneralAccess({
             <DropdownMenu>
               <DropdownMenuTrigger
                 disabled={busy}
-                className="-ms-1.5 flex h-6 items-center gap-1 rounded-md px-1.5 text-sm font-medium text-foreground outline-none hover:bg-accent-surface focus-visible:ring-2 focus-visible:ring-focus-ring data-popup-open:bg-accent-surface"
+                className="-ms-1.5 flex h-6 items-center gap-1 rounded-md px-1.5 text-sm font-medium text-foreground outline-none hover:bg-accent-surface focus-visible:ring-2 focus-visible:ring-focus-ring data-popup-open:control-pressed"
               >
                 {label}
                 <ChevronDownIcon className="size-3.5 text-muted-foreground" />

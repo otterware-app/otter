@@ -99,12 +99,17 @@ export function Ledger({
             none="No category"
             onPick={(id) => void categorize(id)}
           >
-            <Button size="sm">
+            <Button size="sm" className="rounded-pill data-popup-open:control-pressed">
               <TagsIcon />
               Categorize
             </Button>
           </CategoryPicker>
-          <Button size="sm" variant="ghost-muted" onClick={() => selectAll(false)}>
+          <Button
+            size="sm"
+            variant="ghost-muted"
+            className="rounded-pill"
+            onClick={() => selectAll(false)}
+          >
             Clear selection
           </Button>
         </div>

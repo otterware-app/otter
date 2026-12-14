@@ -7,7 +7,8 @@ import {
 } from "@otter/contracts";
 import { toast } from "@otter/ui/components/toast";
 import { HintTooltip } from "@otter/ui/components/tooltip";
-import { IconButton, buttonVariants } from "@otter/ui/components/button";
+import { EVENT_ACTION } from "./event/fields";
+import { Button, IconButton, buttonVariants } from "@otter/ui/components/button";
 
 export function MeetingMark({
   provider,
@@ -119,13 +120,14 @@ export function AddMeetingRow({
           </IconButton>
         </>
       ) : (
-        <button
-          type="button"
+        <Button
+          variant="ghost-muted"
+          size="xs"
           onClick={() => onChange(true)}
-          className="-mx-1.5 flex h-6 min-w-0 flex-1 cursor-pointer items-center rounded-md px-1.5 text-left text-body text-muted-foreground outline-none hover:bg-foreground/[0.04] hover:text-foreground focus-visible:bg-foreground/[0.04]"
+          className={`${EVENT_ACTION} flex-1`}
         >
           Add {MEETING_NAMES[service]}
-        </button>
+        </Button>
       )}
     </div>
   );

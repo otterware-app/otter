@@ -16,7 +16,7 @@ import { OtterDriveIcon } from "./icon";
 import { ListFilters, setFilters, useFilters } from "./list-filters";
 import { Overview } from "./overview";
 import { useUpload } from "./use-upload";
-import { TitleBar } from "./workspace-ui";
+import { TitleBar } from "@otter/ui/components/title-bar";
 
 export const MINE = "mine";
 
@@ -91,7 +91,8 @@ export function DriveSidebar({ location, item, go }: WorkspaceProps) {
               value={filters.query}
               placeholder="Search documents"
               aria-label="Search documents"
-              className="h-7 pr-7 pl-8 text-body"
+              size="sm"
+              className="search-field pr-7 pl-8 text-body"
               onChange={(e) => setFilters({ query: e.target.value })}
               onKeyDown={(e) => {
                 if (e.key !== "Escape") return;
@@ -102,7 +103,7 @@ export function DriveSidebar({ location, item, go }: WorkspaceProps) {
             <button
               type="button"
               aria-label="Close search"
-              className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded text-sidebar-muted-foreground hover:text-sidebar-foreground"
+              className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-pill text-sidebar-muted-foreground hover:bg-row-highlight hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
               onClick={closeSearch}
             >
               <XIcon className="size-3.5" />

@@ -47,7 +47,7 @@ export function PermissionPrompt({ pageId }: { pageId: number | null }) {
   const answer = (allow: boolean, remember: boolean) =>
     void browserCall("browser:answerPermission", { id: request.id, allow, remember });
   return (
-    <div className="dropdown-glass absolute top-3 left-3 z-20 flex w-80 max-w-[calc(100%-1.5rem)] flex-col gap-3 rounded-xl p-4 shadow-overlay">
+    <div className="dropdown-glass absolute top-3 left-3 z-20 flex w-80 max-w-[calc(100%-1.5rem)] flex-col gap-3 rounded-3xl p-3 shadow-overlay">
       <div className="flex items-start gap-2">
         <Text className="min-w-0 flex-1">
           <span className="font-medium">{request.site}</span> wants to {wants(request.permissions)}
@@ -55,7 +55,7 @@ export function PermissionPrompt({ pageId }: { pageId: number | null }) {
         <IconButton
           label="Dismiss"
           size="icon"
-          className="-mt-1 -mr-1 shrink-0"
+          className="-mt-1 -mr-1 rounded-pill"
           onClick={() => answer(false, false)}
         >
           <XIcon className="size-4" />

@@ -92,13 +92,7 @@ export const BrowserPage = memo(function BrowserPage({
           setFind((key) => (key ?? 0) + 1);
         }}
       >
-        <div
-          className={
-            compact
-              ? "contents"
-              : "flex shrink-0 items-center rounded-pill bg-foreground/[0.06] p-0.5"
-          }
-        >
+        <div className={compact ? "contents" : "toolbar-group"}>
           {!compact || history.back ? (
             <HintTooltip label="Back" hint={uiHost().shortcutText("mod+[")} side="bottom">
               <IconButton
@@ -132,12 +126,7 @@ export const BrowserPage = memo(function BrowserPage({
             </HintTooltip>
           ) : compact ? null : (
             <HintTooltip label="Reload" hint={uiHost().shortcutText("mod+r")} side="bottom">
-              <IconButton
-                label="Reload"
-                className="rounded-pill"
-                disabled={!view}
-                onClick={() => view?.reload()}
-              >
+              <IconButton label="Reload" disabled={!view} onClick={() => view?.reload()}>
                 <RotateCwIcon className="size-4" />
               </IconButton>
             </HintTooltip>
@@ -165,7 +154,7 @@ export const BrowserPage = memo(function BrowserPage({
         {diagnosticsOpen ? <DiagnosticsDialog onClose={() => setDiagnosticsOpen(false)} /> : null}
       </div>
       {tab.waiting ? (
-        <div className="flex h-10 shrink-0 items-center gap-2.5 border-b border-border/70 bg-foreground/[0.03] px-3">
+        <div className="flex h-10 shrink-0 items-center gap-2.5 border-b border-border/70 bg-muted px-3">
           <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate text-body text-foreground">
             {tab.waiting.text}

@@ -165,10 +165,11 @@ function BankListDialog({
             value={query}
             placeholder="Search banks"
             aria-label="Search banks"
+            className="search-field"
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
-        <div className="flex h-72 flex-col overflow-y-auto rounded-lg border border-border/60">
+        <div className="flex h-72 flex-col overflow-y-auto rounded-xl border border-border/60 p-1">
           {failure ? (
             <p className="px-4 py-6 text-center text-sm text-muted-foreground">
               {errorText(failure)}
@@ -188,9 +189,9 @@ function BankListDialog({
                 type="button"
                 disabled={starting !== null}
                 onClick={() => void connect(bank)}
-                className="flex h-10 shrink-0 items-center gap-3 border-b border-border/40 px-3 text-left text-sm text-foreground outline-none last:border-b-0 hover:bg-foreground/[0.04] focus-visible:bg-foreground/[0.06] disabled:opacity-64"
+                className="flex h-10 shrink-0 cursor-pointer items-center gap-3 rounded-lg px-2 text-left text-sm text-foreground outline-none enabled:hover:bg-accent-surface focus-visible:bg-row-highlight focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-default disabled:opacity-64"
               >
-                <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-foreground/[0.06] text-xs font-medium">
+                <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-row-highlight text-xs font-medium">
                   {bank.name[0]}
                 </span>
                 <span className="min-w-0 flex-1 truncate">{bank.name}</span>

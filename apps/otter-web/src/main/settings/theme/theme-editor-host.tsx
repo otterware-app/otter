@@ -1,13 +1,12 @@
 /** Ported from T3 Code (github.com/pingdotgg/t3code at a107f8a07, apps/web/src/components/settings/ThemeEditorHost.tsx; MIT, see THIRD_PARTY_NOTICES.md). */
 import { toast } from "@otter/ui/components/toast";
 import { lazy, Suspense, useSyncExternalStore } from "react";
-import { getThemeChoice, refreshTheme, setThemeForAppearance } from "../../theme/apply-theme";
+import { selectedTheme, refreshTheme, setThemeChoice } from "../../theme/apply-theme";
 import {
   getCustomThemes,
   getThemeDefinition,
   subscribeToCustomThemes,
 } from "../../theme/custom-themes";
-import { getThemeModes } from "../../theme/theme-palette";
 import type { ThemeSaved } from "./save-theme";
 import { useThemeEditorStore, type ThemeEditorSession } from "./theme-editor-store";
 
@@ -18,9 +17,7 @@ const ThemeEditorPanel = lazy(() =>
 // A theme removed while its editor is open is saved as a new theme.
 const handleSaved: ThemeSaved = (savedTheme, { created, mergedAppearance }) => {
   if (!created && !mergedAppearance) {
-    // Refresh the edited palette without replacing the other appearance's selection.
-    const choice = getThemeChoice();
-    const wasActive = choice.light === savedTheme.id || choice.dark === savedTheme.id;
+    const wasActive = selectedTheme().id === savedTheme.id;
     if (wasActive) refreshTheme();
     toast.success(`${savedTheme.label} saved`, {
       description: wasActive ? "Your changes are now active." : "Your changes are saved.",
@@ -35,7 +32,7 @@ const handleSaved: ThemeSaved = (savedTheme, { created, mergedAppearance }) => {
     });
     return false;
   }
-  for (const mode of getThemeModes(definition)) setThemeForAppearance(mode, savedTheme.id);
+  setThemeChoice(savedTheme.id);
   if (mergedAppearance) {
     toast.success(`${savedTheme.label} updated`, {
       description: `Its ${mergedAppearance} palette was added.`,
