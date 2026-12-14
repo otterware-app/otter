@@ -21,7 +21,7 @@ import { MICROSOFT_CONSUMER_TENANT } from "@otter/contracts";
 import type { SignInMethod } from "@otter/contracts/relay";
 import { GOOGLE_JWKS_URL, remoteKeys, verifyGoogleJwt } from "@otter/shared/google-jwt";
 import * as schema from "./schema.ts";
-import type { Db } from "./store.ts";
+import { retryingRead, type Db } from "./store.ts";
 import type { Env } from "./env.ts";
 import { sendPasswordEmail, sendVerificationEmail } from "./email.ts";
 
@@ -55,11 +55,13 @@ const methodOf: Record<string, SignInMethod> = {
 
 /** How a user can sign in, in the order the methods were added. */
 export async function signInMethods(db: Db, userId: string) {
-  const accounts = await db.query.account.findMany({
-    columns: { providerId: true },
-    where: eq(schema.account.userId, userId),
-    orderBy: schema.account.createdAt,
-  });
+  const accounts = await retryingRead(() =>
+    db.query.account.findMany({
+      columns: { providerId: true },
+      where: eq(schema.account.userId, userId),
+      orderBy: schema.account.createdAt,
+    }),
+  );
   return [...new Set(accounts.flatMap((account) => methodOf[account.providerId] ?? []))];
 }
 
