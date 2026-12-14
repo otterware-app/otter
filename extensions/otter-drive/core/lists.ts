@@ -7,11 +7,16 @@ import {
 } from "@otter/contracts/drive";
 import type { DriveArtifact, DriveFolder } from "../shared/operations.ts";
 import * as local from "./local.ts";
-import { cacheFor, seen, type DriveCache } from "./cache.ts";
+import { seen, type DriveCache } from "./cache.ts";
 import { reachable, allFolders, driveOf, refusal } from "./folders.ts";
 import { request } from "./transport.ts";
 import { assertCurrent, API, type Session, readHidden } from "./account.ts";
 import { artifact } from "./documents.ts";
+
+// A signed thumbnail URL lasts only minutes. Only live listings supply grants.
+function withoutGrants(list: DriveArtifact[]) {
+  return list.map((a) => (a.thumbnailUrl ? { ...a, thumbnailUrl: null } : a));
+}
 
 function remember(cache: DriveCache, list: DriveArtifact[]): DriveArtifact[] {
   for (const a of list) {
@@ -47,7 +52,7 @@ export async function artifacts(folderId: string, archived = false): Promise<Dri
   seen(auth.cache, list);
   const documents = list.map(artifact);
   if (!archived) {
-    local.saveList(auth.user, `artifacts\n${folderId}`, documents);
+    local.saveList(auth.user, `artifacts\n${folderId}`, withoutGrants(documents));
     auth.cache.lastListed.set(folderId, documents);
   }
   return remember(auth.cache, documents);
@@ -62,7 +67,7 @@ export async function sharedWithMe(): Promise<DriveArtifact[]> {
   assertCurrent(auth);
   seen(auth.cache, raws);
   const documents = raws.map(artifact);
-  local.saveList(auth.user, "shared", documents);
+  local.saveList(auth.user, "shared", withoutGrants(documents));
   return remember(auth.cache, sharedShown(await allFolders(auth), auth, documents));
 }
 
@@ -104,8 +109,7 @@ export async function saved(
   if (!documents || getOtterUser()?.id !== user) return null;
   return {
     at: documents.at,
-    data: remember(
-      cacheFor(user),
+    data: withoutGrants(
       what === "shared" ? sharedShown(list, auth, documents.data) : documents.data,
     ),
   };

@@ -49,13 +49,20 @@ export function DocumentThumbnail({
   card?: boolean;
 }) {
   const { id, folderId, thumbnailUrl: url } = artifact;
-  const [direct, setDirect] = useState(true);
+  const [refused, setRefused] = useState<string | null>(null);
+  const direct = url !== refused;
   const fetched = useQuery({
-    queryKey: ["otter-drive", "thumbnail", id],
+    queryKey: [
+      "otter-drive",
+      "thumbnail",
+      id,
+      folderId,
+      artifact.current?.number ?? artifact.updatedAt,
+    ],
     queryFn: () => driveApi.thumbnail(id, folderId || undefined),
     enabled: url !== null && !direct,
     retry: false,
-    staleTime: 4 * 60_000,
+    staleTime: (query) => (query.state.data ? 4 * 60_000 : 0),
   });
   const src = !url ? null : direct ? url : fetched.data;
   if (src) {
@@ -64,10 +71,11 @@ export function DocumentThumbnail({
         src={src}
         alt=""
         loading="lazy"
-        onError={() => setDirect(false)}
+        onError={() => setRefused(url)}
         className={cn(
           "size-full object-cover object-top",
-          card && "transition-transform duration-300 group-hover:scale-[1.02]",
+          card &&
+            "motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:scale-[1.02]",
         )}
       />
     );
