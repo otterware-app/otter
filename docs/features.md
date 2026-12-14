@@ -865,7 +865,7 @@ other app's. What the Mac and web apps' chat does, and whether Otter Agents does
 
 ## Browser
 
-Browser is both a full desktop module in the left rail (with pinned tabs, an open tabs sidebar,
+Browser is both a full desktop module in the left rail (with pinned tabs, bookmarks, open tabs,
 agent pages and a start screen) and a split view in the main window (⌘⇧B).
 Links in mail and the agent panel open beside the current view. When space is tight,
 Otter puts the page and the current view in separate tabs. Opening a panel or resizing the window
@@ -907,6 +907,12 @@ in a new browser tab as before.
 | Windows pages open: sign-in popups, blank windows their opener fills, same-origin blob windows (opener kept, sandboxed)                                                                                                                                                                                                                | ✓   | —   | —      |
 | Browser Diagnostics (⋯ menu): failed requests and frames, popups, crashes, challenge outcomes, agent control; previewed, copied or saved; site names only if asked; agents read a tab's with browser_diagnostics                                                                                                                       | ✓   | —   | —      |
 
+The Browser sidebar puts pinned tabs in a draggable grid above bookmarks and folders.
+Save a page from its toolbar or add an address from the sidebar or new tab screen. Bookmarks
+stay on this device when tabs close. Removing a folder keeps its links in Bookmarks. New tabs
+offer search with history suggestions, pinned shortcuts, History and Browser settings.
+The blank option in Labs keeps just the search field.
+
 Extensions install through electron-chrome-web-store (MIT) and run on Electron's extension
 support, plus Otter's own layer for what Chrome has and Electron doesn't
 (`extensions/browser/desktop/extensions.ts` and its preload): `chrome.action`, the rest of
@@ -927,7 +933,10 @@ says whether the agent solves a CAPTCHA it meets or asks the user to.
 Each page is the user's or a chat's (`chatId` on the browser's tab; core's `turn-chats.ts` says
 which chat a turn is for): pages an agent opens are its chat's and keep running off screen, and
 `browser_take` moves one of the user's tabs, live, into the chat. A chat sees the user's tabs and
-its own, never another chat's.
+its own, never another chat's. The Browser sidebar groups agent pages by chat. The Agent pages
+section and its chats start collapsed. Settling a chat manually or after the configured quiet period
+closes its local pages once the chat is no longer being viewed or running. Reopening the chat
+can restore them from its saved tabs. Pages taken back by the user stay open.
 
 Settings › Browser › Import brings a Chromium browser's sign-ins (its cookies, decrypted with
 the key the browser keeps in the macOS keychain, or the Linux keyring) and the extensions you

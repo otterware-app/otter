@@ -171,8 +171,8 @@ export function letAgentsIn(pageId: number | undefined): void {
   if (pageId !== undefined) void browserCall("browser:letAgentsIn", pageId);
 }
 
-export function closeChatPages(chatId: string): void {
-  closeTabs(get().tabs.filter((tab) => tab.chatId === chatId));
+export function closeChatPages(shouldClose: (chatId: string) => boolean): void {
+  closeTabs(get().tabs.filter((tab) => tab.chatId && shouldClose(tab.chatId)));
 }
 
 let navigationSeq = 0;

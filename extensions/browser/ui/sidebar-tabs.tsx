@@ -11,6 +11,7 @@ import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import {
   SortableContext,
   arrayMove,
+  rectSortingStrategy,
   useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
@@ -28,7 +29,6 @@ import { sidebarRowClassName } from "@otter/ui/components/sidebar";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
 
-import { AgentIcon } from "@otter/otter-web/extension-kit/shell/agent-icon";
 import { canResetPinnedTab, closeBrowserTab, tabTitle } from "./tab-actions";
 import { TabMenuItems } from "./tab-menu";
 
@@ -43,6 +43,7 @@ export function SidebarTabs({
   onShow: (id: string) => void;
   sortable: boolean;
 }) {
+  const pinned = Boolean(tabs[0]?.pinned);
   const ids = tabs.map((tab) => tab.id);
   // A few pixels before a drag starts, so a click still selects.
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
@@ -57,11 +58,18 @@ export function SidebarTabs({
     <DndContext
       sensors={sensors}
       collisionDetection={closestCenter}
-      modifiers={[restrictToVerticalAxis]}
+      modifiers={pinned ? undefined : [restrictToVerticalAxis]}
       onDragEnd={onDragEnd}
     >
-      <SortableContext items={ids} strategy={verticalListSortingStrategy} disabled={!sortable}>
-        <ul className="flex flex-col">
+      <SortableContext
+        items={ids}
+        strategy={pinned ? rectSortingStrategy : verticalListSortingStrategy}
+        disabled={!sortable}
+      >
+        <ul
+          aria-label={pinned ? "Pinned tabs" : undefined}
+          className={pinned ? "grid grid-cols-4 gap-1.5" : "flex flex-col"}
+        >
           {tabs.map((tab) => (
             <TabRow key={tab.id} tab={tab} selected={selectedId === tab.id} onShow={onShow} />
           ))}
@@ -107,15 +115,19 @@ function TabRow({
         <ContextMenuTrigger>
           <button
             type="button"
-            {...attributes}
+            {...(listeners && attributes)}
             {...listeners}
             aria-current={selected ? "page" : undefined}
+            aria-label={tab.pinned ? title : undefined}
             title={tab.url ? `${title}\n${tab.url}` : title}
             onClick={() => onShow(tab.id)}
             className={cn(
-              sidebarRowClassName,
-              "px-(--sidebar-row-content-inset)",
-              trailing ? "pr-8" : null,
+              tab.pinned
+                ? "relative flex h-10 w-full cursor-pointer items-center justify-center rounded-xl border border-border/60 bg-foreground/[0.065] outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                : [sidebarRowClassName, "px-(--sidebar-row-content-inset)"],
+              tab.chatId && "pl-[calc(var(--sidebar-row-content-inset)+1rem)]",
+              !tab.pinned && trailing && "group-hover/tab:pr-8 group-focus-within/tab:pr-8",
+              tab.pinned && selected && "border-foreground/30",
               selected
                 ? "bg-sidebar-row-selected text-sidebar-foreground"
                 : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
@@ -124,24 +136,20 @@ function TabRow({
             <span
               className={cn(
                 "flex size-4 shrink-0 items-center justify-center",
-                tab.working && "animate-pulse",
+                tab.working && "animate-pulse text-primary",
               )}
             >
-              <BrowserTabIcon tab={tab} />
+              {tab.pinned && !tab.favicon && tab.url && !tab.loading ? (
+                <span className="text-sm font-semibold uppercase">{title.charAt(0)}</span>
+              ) : (
+                <BrowserTabIcon tab={tab} />
+              )}
             </span>
-            <span className="min-w-0 flex-1 truncate">{title}</span>
-            {tab.chatId ? (
-              <AgentIcon
-                className={cn(
-                  "size-3.5 shrink-0 text-sidebar-muted-foreground",
-                  trailing && "group-hover/tab:invisible group-focus-within/tab:invisible",
-                  tab.working && "animate-pulse text-primary",
-                )}
-              />
-            ) : drifted ? (
+            {!tab.pinned ? <span className="min-w-0 flex-1 truncate">{title}</span> : null}
+            {drifted ? (
               <span
                 aria-hidden
-                className="size-1.5 shrink-0 rounded-full bg-sidebar-muted-foreground/60 group-hover/tab:invisible group-focus-within/tab:invisible"
+                className="absolute right-1.5 bottom-1.5 size-1.5 rounded-full bg-sidebar-muted-foreground/60 group-hover/tab:invisible group-focus-within/tab:invisible"
               />
             ) : null}
           </button>
@@ -151,7 +159,12 @@ function TabRow({
         </ContextMenuContent>
       </ContextMenu>
       {trailing ? (
-        <span className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100">
+        <span
+          className={cn(
+            "absolute right-1 flex items-center opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
+            tab.pinned ? "top-0.5 -right-0.5 rounded-full bg-sidebar" : "inset-y-0",
+          )}
+        >
           {trailing}
         </span>
       ) : null}

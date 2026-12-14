@@ -38,7 +38,13 @@ export function faviconFor(url: string): string {
 
 const PARTITION = "persist:browser";
 
-export function BrowserTabIcon({ tab }: { tab: BrowserTab }) {
+export function BrowserTabIcon({
+  tab,
+  className = "size-3.5",
+}: {
+  tab: { favicon?: string | null; loading?: boolean };
+  className?: string;
+}) {
   const [failed, setFailed] = useState<string | null>(null);
   if (tab.loading) return <Spinner className="size-3.5 text-current" />;
   if (tab.favicon && failed !== tab.favicon) {
@@ -47,12 +53,12 @@ export function BrowserTabIcon({ tab }: { tab: BrowserTab }) {
         src={tab.favicon}
         alt=""
         draggable={false}
-        className="size-3.5 rounded-sm"
-        onError={() => setFailed(tab.favicon)}
+        className={className}
+        onError={() => setFailed(tab.favicon ?? null)}
       />
     );
   }
-  return <GlobeIcon className="size-3.5" />;
+  return <GlobeIcon className={className} />;
 }
 
 export const BrowserPage = memo(function BrowserPage({

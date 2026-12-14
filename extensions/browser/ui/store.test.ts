@@ -446,8 +446,8 @@ describe("browser page lifetimes", () => {
       setTabWaiting(chatPageId(chat, page), { text: "Waiting", onStop: stop[index] });
     }
     closeChatPage("one", "0");
-    closeChatPages("one");
-    closeChatPages("one");
+    closeChatPages((id) => id === "one");
+    closeChatPages((id) => id === "one");
     expect(stop.map((fn) => fn.mock.calls.length)).toEqual([1, 1, 0]);
   });
 });

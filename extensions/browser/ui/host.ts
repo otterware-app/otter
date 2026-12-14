@@ -24,6 +24,8 @@ export type BrowserUIHost = {
   /** "macOS", "Linux": named where the system asks the user something. */
   systemName: string;
   openSettings(): void;
+  subscribeChats(listener: () => void): () => void;
+  getChats(): readonly { id: string; title: string }[];
   /** A shortcut as this OS writes it: "mod+[" → ⌘[ or Ctrl+[. */
   shortcutText(keys: string): string;
   FindBar: ComponentType<FindBarProps>;

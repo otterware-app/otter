@@ -12,6 +12,7 @@ import type {
   WorkspaceProps,
 } from "@otter/otter-web/extension-kit/extensions/types";
 import { ShortcutText } from "@otter/otter-web/extension-kit/keybindings/store";
+import { BookmarkButton } from "./bookmark-controls";
 import { BrowserStart } from "./browser-start";
 import { closeActiveBrowserTab, tabTitle } from "./tab-actions";
 
@@ -80,6 +81,7 @@ export function BrowserMain({
           {page ? tabTitle(page) : blank ? "New tab" : "Browser"}
         </span>
         <span className="min-w-0 flex-1" />
+        {page ? <BookmarkButton tab={page} /> : null}
         {canPin ? (
           <HintTooltip label={page.pinned ? "Unpin tab" : "Pin tab"} side="bottom">
             <IconButton
