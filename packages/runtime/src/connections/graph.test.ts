@@ -4,7 +4,15 @@ import { gate } from "../testing.ts";
 import { closeMailbox } from "./session.ts";
 class Uncertain extends Error {}
 import { setPlatform, platform, type Platform } from "../platform.ts";
-import { errorKind, forgetGraph, graph, graphBatch, GraphError, tier } from "./graph.ts";
+import {
+  errorKind,
+  forgetGraph,
+  graph,
+  graphBatch,
+  GraphError,
+  isUnresolvedNotificationUrl,
+  tier,
+} from "./graph.ts";
 
 const ME = "me@contoso.test";
 let lane: unknown;
@@ -295,6 +303,18 @@ describe("errorKind", () => {
     expect(errorKind(new GraphError(500, "ErrorInternalServerError", ""))).toBeNull();
     expect(errorKind(new GraphError(400, "ErrorInvalidRequest", ""))).toBeNull();
   });
+});
+
+it("tells Microsoft failing to resolve a notification address from other refusals", () => {
+  const resolve = "Failed to resolve domain relay.otterware.app: No such host is known";
+  expect(isUnresolvedNotificationUrl(new GraphError(400, "InvalidRequest", resolve))).toBe(true);
+  expect(
+    isUnresolvedNotificationUrl(
+      new GraphError(400, "InvalidRequest", "Subscription validation request failed."),
+    ),
+  ).toBe(false);
+  expect(isUnresolvedNotificationUrl(new GraphError(403, "Forbidden", resolve))).toBe(false);
+  expect(isUnresolvedNotificationUrl(new Error(resolve))).toBe(false);
 });
 
 it.each(["gateway", "network"])(

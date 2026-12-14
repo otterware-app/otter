@@ -1,0 +1,59 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { closeMailbox } from "@otter/runtime/connections/session";
+import { GraphError } from "@otter/runtime/connections/graph";
+import { renewSubscription } from "./watch.ts";
+
+const graph = vi.hoisted(() => vi.fn());
+const logger = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), failure: vi.fn() }));
+const kv = vi.hoisted(() => new Map<string, string>());
+vi.mock("@otter/runtime/connections/graph", async (original) => ({ ...(await original()), graph }));
+vi.mock("@otter/runtime/logger", () => ({ logger }));
+vi.mock("@otter/runtime/identity/otter-account", () => ({
+  relayRequest: async () => ({
+    notificationUrl: "https://relay.example.test/push/outlook/me",
+    clientState: "state",
+  }),
+}));
+vi.mock("../../storage/mail-store.ts", () => ({
+  getKv: (key: string) => kv.get(key) ?? null,
+  setKv: (key: string, value: string) => kv.set(key, value),
+}));
+
+const ME = "me@contoso.test";
+
+beforeEach(() => {
+  kv.clear();
+  graph.mockReset();
+  for (const log of Object.values(logger)) log.mockReset();
+});
+afterEach(() => closeMailbox(ME));
+
+describe("an Outlook mail subscription Graph can't validate", () => {
+  it("polls when Microsoft can't resolve the relay, and subscribes on the next try", async () => {
+    graph.mockRejectedValueOnce(
+      new GraphError(
+        400,
+        "InvalidRequest",
+        "Failed to resolve domain relay.otterware.app: No such host is known",
+      ),
+    );
+    expect(await renewSubscription(ME)).toBe(false);
+    expect(logger.warn).toHaveBeenCalledOnce();
+    expect(logger.failure).not.toHaveBeenCalled();
+    expect(kv.size).toBe(0);
+
+    graph.mockResolvedValueOnce({ id: "live" });
+    expect(await renewSubscription(ME)).toBe(true);
+    expect(kv.get(`outlookSubscription:${ME}`)).toContain('"live"');
+  });
+
+  it("still reports any other refusal", async () => {
+    graph.mockRejectedValueOnce(
+      new GraphError(400, "InvalidRequest", "Subscription validation request failed."),
+    );
+    expect(await renewSubscription(ME)).toBe(false);
+    expect(logger.failure).toHaveBeenCalledOnce();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+});
