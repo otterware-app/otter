@@ -58,6 +58,7 @@ export function useComposer({
   const saved = origin.kind === "draft" ? origin : null;
   const inline = origin.kind === "reply" || origin.kind === "forward";
   const { to, cc, bcc } = fields.recipients;
+  const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(null);
   const [restored, setRestored] = useState(false);
   const subject = inline && !restored ? origin.subject : fields.subject;
   const ready = !("ready" in origin) || origin.ready;
@@ -194,7 +195,7 @@ export function useComposer({
     saved?.prune();
     onClose();
   };
-  return { draft, canSend, send, discard, ready, retry, sending };
+  return { draft, canSend, send, discard, ready, retry, sending, toolbarTarget, setToolbarTarget };
 }
 
 function useCloseOnEscape(close: () => void) {

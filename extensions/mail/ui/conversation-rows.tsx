@@ -1,3 +1,4 @@
+import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { withOccurrenceKeys } from "../client/list-keys.ts";
 import { useLatest } from "@otter/client/use-latest";
 import {
@@ -28,6 +29,11 @@ import { matchInlineImages } from "./message-images";
 import { AttachmentList, type DownloadAttachment } from "./message-attachments";
 import { conversationSegments, initiallyExpanded, isDraft, inTrash } from "./conversation";
 
+type HeaderProps = {
+  ref: React.RefCallback<HTMLButtonElement>;
+  onClickCapture: React.MouseEventHandler<HTMLButtonElement>;
+};
+
 type ConversationRowsProps = {
   accountId: string;
   rows: MessageSummary[];
@@ -54,6 +60,19 @@ export function ConversationRows({
   const [fullIds, setFullIds] = useState<ReadonlySet<string>>(new Set());
   const [unfolded, setUnfolded] = useState(false);
   const reading = selectedId !== undefined;
+  // Toggling replaces the header button. Keep keyboard focus on the same message.
+  const focusId = useRef<string | null>(null);
+  const headerProps = (id: string, hidden?: MessageSummary[]): HeaderProps => ({
+    onClickCapture(event) {
+      focusId.current = event.detail === 0 ? id : null;
+    },
+    ref(button) {
+      if (button && (focusId.current === id || hidden?.some((row) => row.id === focusId.current))) {
+        focusId.current = null;
+        button.focus({ preventScroll: true });
+      }
+    },
+  });
   const toggle = (id: string, full = false) => {
     if (full) setFullIds((ids) => new Set(ids).add(id));
     setExpanded((prev) => {
@@ -74,6 +93,7 @@ export function ConversationRows({
           {...props}
           key={row.id}
           summary={row}
+          headerProps={headerProps(row.id)}
           full={fullIds.has(row.id)}
           onCollapse={reading && rows.length === 1 ? undefined : () => toggle(row.id)}
           onTrash={onTrash && !inTrash(row) ? () => onTrash(row) : undefined}
@@ -89,11 +109,16 @@ export function ConversationRows({
           {visible.map((row, index) => (
             <Fragment key={row.id}>
               {fold && index === 1 ? (
-                <FoldRow count={group.length - 2} onUnfold={() => setUnfolded(true)} />
+                <FoldRow
+                  headerProps={headerProps(group[1].id, group.slice(1, -1))}
+                  count={group.length - 2}
+                  onUnfold={() => setUnfolded(true)}
+                />
               ) : null}
               <CollapsedRow
                 accountId={props.accountId}
                 summary={row}
+                headerProps={headerProps(row.id)}
                 onExpand={(full) => toggle(row.id, full)}
               />
             </Fragment>
@@ -116,31 +141,65 @@ function DraftTag() {
   return <span className="shrink-0 text-sm font-medium text-destructive-foreground">Draft</span>;
 }
 
+function MessageTime({ date, expanded }: { date: number; expanded?: boolean }) {
+  const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
+  return (
+    <span className="flex shrink-0 items-center gap-2 text-xs tabular-nums text-muted-foreground">
+      <span title={formatFullDate(date)}>{formatTime(date)}</span>
+      {expanded !== undefined ? (
+        <span
+          className="flex size-5 items-center justify-center rounded-full bg-foreground/5 group-hover/message:bg-foreground/10 group-hover/message:text-foreground group-focus-visible/message:ring-2 group-focus-visible/message:ring-focus-ring"
+          title={expanded ? "Collapse message" : "Expand message"}
+        >
+          <Chevron
+            className={cn("size-3.5", !expanded && "rtl:rotate-180")}
+            strokeWidth={2.25}
+            aria-hidden
+          />
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function CollapsedRow({
   accountId,
+  headerProps,
   summary,
   onExpand,
 }: {
   accountId: string;
+  headerProps: HeaderProps;
   summary: MessageSummary;
   /** `full`: a note's message opens as itself, not as its note again. */
   onExpand: (full?: boolean) => void;
 }) {
   const { note } = useExtensionMessageNote(accountId, summary, undefined);
-  if (note) return <NoteRow summary={summary} note={note} onOpen={() => onExpand(true)} />;
+  if (note)
+    return (
+      <NoteRow
+        headerProps={headerProps}
+        summary={summary}
+        note={note}
+        onOpen={() => onExpand(true)}
+      />
+    );
   return (
-    <div className="px-3 py-px">
+    <div className="relative px-3 py-px after:absolute after:inset-e-6 after:bottom-0 after:start-18 after:h-px after:bg-foreground/[0.07]">
       <button
+        {...headerProps}
         type="button"
         onClick={() => onExpand()}
-        aria-label="Expand message"
-        className="flex w-full cursor-pointer items-start gap-3 rounded-xl px-3 py-2.5 text-left outline-none hover:bg-accent-surface/60 focus-visible:ring-2 focus-visible:ring-focus-ring"
+        aria-expanded={false}
+        aria-label={`Expand message from ${senderLabel(summary.fromName, summary.fromEmail, accountId)} at ${formatTime(summary.date)}`}
+        className="group/message flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left outline-none hover:bg-accent-surface/60"
       >
         <SenderAvatar
           name={summary.fromName}
           email={summary.fromEmail}
           accountId={accountId}
-          className="shrink-0"
+          size="sm"
+          className="mx-1"
         />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex items-baseline justify-between gap-3">
@@ -155,14 +214,9 @@ function CollapsedRow({
                 {senderLabel(summary.fromName, summary.fromEmail, accountId)}
               </span>
             </span>
-            <span
-              className="shrink-0 text-xs tabular-nums text-muted-foreground"
-              title={formatFullDate(summary.date)}
-            >
-              {formatTime(summary.date)}
-            </span>
+            <MessageTime date={summary.date} expanded={false} />
           </span>
-          <span className="truncate text-sm text-muted-foreground">
+          <span className="truncate text-body text-muted-foreground">
             {decodeEntities(summary.snippet) || summary.subject}
           </span>
         </span>
@@ -172,10 +226,12 @@ function CollapsedRow({
 }
 
 function NoteRow({
+  headerProps,
   summary,
   note,
   onOpen,
 }: {
+  headerProps: HeaderProps;
   summary: MessageSummary;
   note: MessageNote;
   onOpen: () => void;
@@ -183,26 +239,35 @@ function NoteRow({
   return (
     <div className="px-3 py-px">
       <button
+        {...headerProps}
         type="button"
         onClick={onOpen}
         aria-label="Show message"
-        className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-1.5 text-left text-sm text-muted-foreground outline-none hover:bg-accent-surface/60 focus-visible:ring-2 focus-visible:ring-focus-ring"
+        aria-expanded={false}
+        className="group/message flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-1.5 text-left text-sm text-muted-foreground outline-none hover:bg-accent-surface/60"
       >
         <span className="flex size-9 shrink-0 items-center justify-center">{note.icon}</span>
         <span className="min-w-0 flex-1 truncate">{note.text}</span>
-        <span className="shrink-0 text-xs tabular-nums" title={formatFullDate(summary.date)}>
-          {formatTime(summary.date)}
-        </span>
+        <MessageTime date={summary.date} expanded={false} />
       </button>
     </div>
   );
 }
 
-function FoldRow({ count, onUnfold }: { count: number; onUnfold: () => void }) {
+function FoldRow({
+  headerProps,
+  count,
+  onUnfold,
+}: {
+  headerProps: HeaderProps;
+  count: number;
+  onUnfold: () => void;
+}) {
   return (
     <div className="px-3 py-px">
       <button
         type="button"
+        {...headerProps}
         onClick={onUnfold}
         className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-1.5 text-left text-sm text-muted-foreground outline-none hover:bg-accent-surface/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
       >
@@ -211,7 +276,7 @@ function FoldRow({ count, onUnfold }: { count: number; onUnfold: () => void }) {
             {count}
           </span>
         </span>
-        {count === 1 ? "1 more message" : `${count} more messages`}
+        Show {count} more messages
       </button>
     </div>
   );
@@ -219,6 +284,7 @@ function FoldRow({ count, onUnfold }: { count: number; onUnfold: () => void }) {
 
 function ExpandedRow({
   accountId,
+  headerProps,
   summary,
   full = false,
   onCollapse,
@@ -230,6 +296,7 @@ function ExpandedRow({
   mailboxLabels,
 }: {
   accountId: string;
+  headerProps: HeaderProps;
   summary: MessageSummary;
   /** Opened from its note: shown in full. */
   full?: boolean;
@@ -272,8 +339,37 @@ function ExpandedRow({
   const [opened, setOpened] = useState(full);
 
   if (note && !opened) {
-    return <NoteRow summary={summary} note={note} onOpen={() => setOpened(true)} />;
+    return (
+      <NoteRow
+        headerProps={headerProps}
+        summary={summary}
+        note={note}
+        onOpen={() => setOpened(true)}
+      />
+    );
   }
+  const collapse = note ? () => setOpened(false) : onCollapse;
+  const sender = senderLabel(summary.fromName, summary.fromEmail, accountId);
+  const messageDetails = (
+    <dl className="mt-3 grid select-text border-t border-foreground/10 pt-3 grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-body [overflow-wrap:anywhere]">
+      <dt className="text-muted-foreground">From</dt>
+      <dd dir="auto">{summary.fromEmail || sender}</dd>
+      {summary.to ? (
+        <>
+          <dt className="text-muted-foreground">To</dt>
+          <dd dir="auto">{summary.to}</dd>
+        </>
+      ) : null}
+      {detail?.cc ? (
+        <>
+          <dt className="text-muted-foreground">Cc</dt>
+          <dd dir="auto">{detail.cc}</dd>
+        </>
+      ) : null}
+      <dt className="text-muted-foreground">Date</dt>
+      <dd>{formatFullDate(summary.date)}</dd>
+    </dl>
+  );
   const attachments =
     detail?.attachments.filter(
       (a) => ![...inlineImages.values()].includes(a) && !body.hiddenAttachmentIds.has(a.id),
@@ -299,55 +395,66 @@ function ExpandedRow({
             />
           </SenderHoverCard>
           <div className="min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={note ? () => setOpened(false) : onCollapse}
-              disabled={!onCollapse && !note}
-              className="flex w-full items-baseline justify-between gap-3 text-left"
-              aria-label={onCollapse || note ? "Collapse message" : undefined}
-            >
-              <span className="flex min-w-0 items-baseline gap-1.5">
-                {isDraft(summary) ? <DraftTag /> : null}
-                <SenderHoverCard
-                  name={summary.fromName}
-                  email={summary.fromEmail}
-                  accountId={accountId}
-                  onCompose={onComposeTo}
-                  onSearch={onSearchSender}
-                >
-                  <span className="select-text truncate text-sm font-semibold leading-snug text-foreground">
-                    {senderLabel(summary.fromName, summary.fromEmail, accountId)}
-                  </span>
-                </SenderHoverCard>
-                {summary.fromEmail &&
-                senderLabel(summary.fromName, summary.fromEmail, accountId).toLowerCase() !==
-                  summary.fromEmail.toLowerCase() ? (
-                  <span className="min-w-0 select-text truncate text-body text-muted-foreground">
-                    &lt;{summary.fromEmail}&gt;
-                  </span>
-                ) : null}
-              </span>
-              <span
-                className="shrink-0 text-xs tabular-nums text-muted-foreground"
-                title={formatFullDate(summary.date)}
+            <div className="flex min-w-0 items-baseline gap-1.5">
+              {isDraft(summary) ? <DraftTag /> : null}
+              <SenderHoverCard
+                details={messageDetails}
+                name={summary.fromName}
+                email={summary.fromEmail}
+                accountId={accountId}
+                onCompose={onComposeTo}
+                onSearch={onSearchSender}
               >
-                {formatTime(summary.date)}
-              </span>
-            </button>
-            <div className="flex min-w-0 items-baseline gap-3">
-              <div className="min-w-0 flex-1 truncate text-body text-muted-foreground">
-                to{" "}
-                <RecipientList
-                  list={summary.to}
-                  accountId={accountId}
-                  mailboxLabels={mailboxLabels}
-                  onComposeTo={onComposeTo}
-                  onSearchSender={onSearchSender}
-                />
+                <span className="truncate text-md font-semibold leading-snug text-foreground">
+                  {sender}
+                </span>
+              </SenderHoverCard>
+              <button
+                {...headerProps}
+                type="button"
+                onClick={collapse}
+                disabled={!collapse}
+                className="group/message -my-1 -me-2 flex min-w-28 flex-1 items-center justify-between gap-3 rounded-lg py-1 pe-2 text-left outline-none enabled:cursor-pointer enabled:hover:bg-accent-surface/60"
+                aria-expanded={collapse ? true : undefined}
+                aria-label={
+                  collapse
+                    ? `Collapse message from ${sender} at ${formatTime(summary.date)}`
+                    : undefined
+                }
+              >
+                {summary.fromEmail && sender.toLowerCase() !== summary.fromEmail.toLowerCase() ? (
+                  <span
+                    className="min-w-0 select-text truncate text-xs text-muted-foreground"
+                    dir="auto"
+                  >
+                    {summary.fromEmail}
+                  </span>
+                ) : (
+                  <span />
+                )}
+                <MessageTime date={summary.date} expanded={collapse ? true : undefined} />
+              </button>
+            </div>
+            <div className="flex min-w-0 items-center">
+              <div className="min-w-0 truncate text-body text-muted-foreground">
+                {summary.to ? (
+                  <>
+                    to{" "}
+                    <RecipientList
+                      messageDetails={messageDetails}
+                      list={summary.to}
+                      accountId={accountId}
+                      mailboxLabels={mailboxLabels}
+                      onComposeTo={onComposeTo}
+                      onSearchSender={onSearchSender}
+                    />
+                  </>
+                ) : null}
                 {detail?.cc ? (
                   <>
-                    {" · cc "}
+                    {summary.to ? " · cc " : "cc "}
                     <RecipientList
+                      messageDetails={messageDetails}
                       list={detail.cc}
                       accountId={accountId}
                       mailboxLabels={mailboxLabels}
@@ -357,6 +464,7 @@ function ExpandedRow({
                   </>
                 ) : null}
               </div>
+              <span className="flex-1" />
               <UnsubscribeLink
                 accountId={accountId}
                 messageId={summary.id}
@@ -414,12 +522,14 @@ function ExpandedRow({
 }
 
 function RecipientList({
+  messageDetails,
   list,
   accountId,
   mailboxLabels,
   onComposeTo,
   onSearchSender,
 }: {
+  messageDetails: React.ReactNode;
   list: string;
   accountId: string;
   mailboxLabels?: MailboxLabels;
@@ -441,15 +551,14 @@ function RecipientList({
           <span key={key}>
             {i > 0 ? ", " : null}
             <SenderHoverCard
+              details={messageDetails}
               name={p.name}
               email={p.email}
               accountId={accountId}
               onCompose={onComposeTo}
               onSearch={onSearchSender}
             >
-              <span className="cursor-text select-text hover:text-foreground" title={p.email}>
-                {shown}
-              </span>
+              {shown}
             </SenderHoverCard>
             {mailbox && mailbox.toLowerCase() !== shown.toLowerCase() ? (
               <span className="ms-1.5">&lt;{mailbox}&gt;</span>

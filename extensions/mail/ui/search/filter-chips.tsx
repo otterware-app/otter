@@ -47,7 +47,7 @@ function FromChip({ query, onChange }: { query: string; onChange: (q: string) =>
           ▾
         </span>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-64 p-2">
+      <DropdownMenuContent className="w-64">
         <ContactField key={current} operator="from" query={query} onChange={onChange} />
         {current ? (
           <>

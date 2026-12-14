@@ -57,7 +57,7 @@ export const GLASS_OPACITY: InterfaceSetting = {
   min: 40,
   max: 100,
   step: 5,
-  defaultValue: 80,
+  defaultValue: 90,
 };
 
 export const INTERFACE_FONT_SIZE: InterfaceSetting = {

@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useLatest } from "@otter/client/use-latest";
 import {
   forwardRef,
@@ -33,6 +34,7 @@ import {
   textOfHtml,
   withoutPastedStyles,
 } from "./rich-text-schema";
+import { menuRowClassName } from "@otter/ui/components/dropdown-menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "@otter/ui/components/popover";
 import { shortcutText } from "../keybindings/keys";
 import { cn } from "@otter/ui/lib/utils";
@@ -77,13 +79,14 @@ const ToolBtn = forwardRef<
       ref={ref}
       type="button"
       aria-label={label}
+      aria-pressed={props["aria-haspopup"] ? undefined : active}
       title={label}
       onMouseDown={(e) => e.preventDefault()}
       {...props}
       className={cn(
         "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent",
         active
-          ? "bg-background text-foreground shadow-xs"
+          ? "bg-primary/15 text-foreground margin:bg-accent-surface"
           : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
         className,
       )}
@@ -107,11 +110,34 @@ function findSignature(editor: Editor): { pos: number; size: number } | null {
   return found;
 }
 
+function FormattingTools({
+  target,
+  children,
+}: {
+  target?: HTMLDivElement | null;
+  children: React.ReactNode;
+}) {
+  const toolbar = (
+    <div
+      className={cn(
+        "flex w-fit items-center gap-px overflow-x-auto p-0.5",
+        target
+          ? "surface-glass max-w-full rounded-pill [&_button]:rounded-pill [&_button:hover]:bg-sidebar-row-active"
+          : "mx-3 mb-1 max-w-[calc(100%-1.5rem)] rounded-xl bg-accent-surface/50",
+      )}
+    >
+      {children}
+    </div>
+  );
+  return target ? createPortal(toolbar, target) : toolbar;
+}
+
 export const RichTextArea = forwardRef<
   RichTextRef,
   {
     placeholder: string;
     ariaLabel: string;
+    toolbarTarget?: HTMLDivElement | null;
     onBodyChange?: (body: RichTextBody, origin: "edit" | "seed") => void;
     onBlur?: () => void;
     autoFocus?: boolean;
@@ -129,6 +155,7 @@ export const RichTextArea = forwardRef<
   {
     placeholder,
     ariaLabel,
+    toolbarTarget,
     onBodyChange,
     onBlur,
     autoFocus,
@@ -301,8 +328,10 @@ export const RichTextArea = forwardRef<
     run((c) => (color ? c.setColor(color) : c.unsetColor()));
   };
 
-  const menuItem =
-    "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left text-foreground hover:bg-accent-surface";
+  const menuItem = cn(
+    menuRowClassName,
+    "hover:bg-primary/15 focus-visible:bg-primary/15 margin:hover:bg-accent-surface margin:focus-visible:bg-accent-surface",
+  );
 
   return (
     <div
@@ -351,7 +380,7 @@ export const RichTextArea = forwardRef<
         </div>
       ) : null}
 
-      <div className="mx-3 mb-1 flex w-fit max-w-[calc(100%-1.5rem)] items-center gap-px overflow-x-auto rounded-xl bg-accent-surface/50 p-0.5">
+      <FormattingTools target={toolbarTarget}>
         <ToolBtn
           label={`Undo (${shortcutText("mod+z")})`}
           disabled={!state.canUndo}
@@ -375,8 +404,8 @@ export const RichTextArea = forwardRef<
               </ToolBtn>
             }
           />
-          <PopoverPopup align="start" padding="compact" finalFocus={editorDom}>
-            <div className="flex w-32 flex-col">
+          <PopoverPopup align="start" padding="none" finalFocus={editorDom}>
+            <div className="flex w-32 flex-col p-(--menu-inset)">
               {TEXT_SIZES.map(({ label, size, preview }) => (
                 <button
                   key={label}
@@ -421,8 +450,8 @@ export const RichTextArea = forwardRef<
               </ToolBtn>
             }
           />
-          <PopoverPopup align="start" padding="compact" finalFocus={editorDom}>
-            <div className="flex w-36 flex-col text-sm">
+          <PopoverPopup align="start" padding="none" finalFocus={editorDom}>
+            <div className="flex w-36 flex-col p-(--menu-inset)">
               <button type="button" className={menuItem} onClick={() => applyColor(null)}>
                 <span className="size-3.5 rounded-full border border-border bg-foreground" />
                 Default
@@ -491,7 +520,7 @@ export const RichTextArea = forwardRef<
         >
           <RemoveFormattingIcon className="size-[15px]" />
         </ToolBtn>
-      </div>
+      </FormattingTools>
     </div>
   );
 });

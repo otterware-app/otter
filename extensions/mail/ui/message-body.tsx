@@ -425,12 +425,12 @@ function PlainBody({ text }: { text: string }) {
   const phones = { find, open: openPhoneMenu };
   return (
     <div>
-      <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-foreground/90 [overflow-wrap:anywhere]">
+      <pre className="whitespace-pre-wrap font-reading text-pretty text-sm leading-6 text-foreground/90 [overflow-wrap:anywhere]">
         <Linkified text={main} phones={phones} />
       </pre>
       {quote ? <QuoteToggle open={open} onToggle={() => setOpen((o) => !o)} /> : null}
       {quote && open ? (
-        <pre className="mt-2 whitespace-pre-wrap border-l-2 border-border pl-3 font-sans text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+        <pre className="mt-2 whitespace-pre-wrap border-l-2 border-border pl-3 font-reading text-pretty text-sm leading-6 text-muted-foreground [overflow-wrap:anywhere]">
           <Linkified text={quote} phones={phones} />
         </pre>
       ) : null}

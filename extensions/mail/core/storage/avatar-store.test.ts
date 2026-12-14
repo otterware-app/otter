@@ -1,0 +1,29 @@
+import { expect, it, vi } from "vite-plus/test";
+import { fetchImageAsDataUrl } from "@otter/runtime/images";
+import { setKv } from "./mail-store.ts";
+import { getSenderAvatar } from "./avatar-store.ts";
+
+vi.mock("@otter/runtime/images", () => ({ fetchImageAsDataUrl: vi.fn() }));
+vi.mock("../providers/index.ts", () => ({ findProvider: () => undefined }));
+vi.mock("@otter/runtime/logger", () => ({ logger: { debug: vi.fn() } }));
+vi.mock("./mail-store.ts", () => {
+  const values = new Map<string, string>();
+  return { getKv: values.get.bind(values), setKv: values.set.bind(values) };
+});
+
+it("distinguishes a sender photo from a domain logo, including on a cache hit", async () => {
+  const fetchImage = vi.mocked(fetchImageAsDataUrl);
+  fetchImage.mockResolvedValueOnce("photo");
+  expect(await getSenderAvatar("work", "maya@example.org")).toEqual({
+    dataUrl: "photo",
+    isLogo: false,
+  });
+
+  setKv("avatar2:team@example.org", JSON.stringify({ dataUrl: "old", fetchedAt: Date.now() }));
+  fetchImage.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce("logo");
+  const logo = { dataUrl: "logo", isLogo: true };
+  expect(await getSenderAvatar("work", "team@example.org")).toEqual(logo);
+  fetchImage.mockClear();
+  expect(await getSenderAvatar("work", "Team@example.org")).toEqual(logo);
+  expect(fetchImage).not.toHaveBeenCalled();
+});

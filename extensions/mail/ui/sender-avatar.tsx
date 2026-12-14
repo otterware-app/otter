@@ -1,4 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
+import { Avatar, AvatarFallback, AvatarImage } from "@otter/ui/components/avatar";
+import { cn } from "@otter/ui/lib/utils";
 import { mailApi } from "../client/api.ts";
 
 function hueFor(seed: string): number {
@@ -29,52 +31,31 @@ export function SenderAvatar({
     gcTime: 10 * 60 * 1000,
     retry: false,
   });
-  const photo = photoQuery.data?.dataUrl ?? null;
-
-  const sizeClasses = {
-    xs: "size-4 text-3xs rounded-sm",
-    sm: "size-6 text-2xs rounded-md",
-    md: "size-9 text-sm rounded-lg",
-  }[size];
-
-  if (photo) {
-    // Transparent logos need a white backing, but painting it under the whole
-    // tile leaves a white fringe where the rounded corners antialias. Inset it
-    // 1px so the edge blends into the surface instead.
-    return (
-      <span
-        className={[
-          "relative shrink-0 select-none overflow-hidden",
-          sizeClasses,
-          className ?? "",
-        ].join(" ")}
-        aria-hidden
-      >
-        <span className="absolute inset-px rounded-[inherit] bg-white" />
-        <img
-          src={photo}
-          alt=""
-          draggable={false}
-          className="relative block size-full rounded-[inherit] object-cover"
-        />
-      </span>
-    );
-  }
-
+  const photo = photoQuery.data;
   const source = (name ?? "").trim() || email;
-  const initial = (source[0] ?? "?").toUpperCase();
   const hue = hueFor(normalizedEmail);
   return (
-    <span
-      className={[
-        "shrink-0 flex items-center justify-center font-medium select-none",
-        sizeClasses,
-        className ?? "",
-      ].join(" ")}
-      style={{ backgroundColor: `hsl(${hue} 48% 52%)`, color: "#fff" }}
+    <Avatar
       aria-hidden
+      size={size === "md" ? "xl" : size === "sm" ? "md" : "xs"}
+      shape={photo?.isLogo ? "square" : "round"}
+      className={cn(size === "xs" && photo?.isLogo && "rounded-sm", className)}
     >
-      {initial}
-    </span>
+      {photo?.dataUrl ? (
+        <AvatarImage
+          src={photo.dataUrl}
+          alt=""
+          className={photo.isLogo ? "bg-white object-contain" : undefined}
+        />
+      ) : null}
+      <AvatarFallback
+        className="text-white"
+        style={{
+          background: `linear-gradient(155deg, oklch(65% 0.11 ${hue}), oklch(45% 0.10 ${hue}))`,
+        }}
+      >
+        {Array.from(source)[0]?.toUpperCase() ?? "?"}
+      </AvatarFallback>
+    </Avatar>
   );
 }

@@ -41,7 +41,9 @@ html[data-window-controls="left"][data-full-screen] {
 }
 html[data-window-controls="none"] {
   --workspace-topbar-height: 52px;
-  --workspace-controls-left: calc(var(--workspace-frame-inset) + 0.75rem);
+  --workspace-controls-left: calc(
+    (var(--workspace-rail-width) - var(--workspace-titlebar-control-size)) / 2
+  );
 }
 
 @utility toolbar-group {
@@ -522,6 +524,9 @@ html[data-theme-switching] *::after {
     -webkit-app-region: drag;
     app-region: drag;
   }
+  /* Electron consumes clicks in drag regions before a popup can dismiss itself. */
+  body:has(:is([role="menu"], [data-slot="select-content"], [data-slot="popover-popup"])[data-open])
+    .drag-region,
   .no-drag,
   button,
   input,

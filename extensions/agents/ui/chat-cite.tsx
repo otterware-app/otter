@@ -145,7 +145,7 @@ export function CitationCommentEditor({
   return createPortal(
     <div
       ref={ref}
-      className="dropdown-glass fixed z-50 w-80 rounded-xl p-3 shadow-overlay"
+      className="dropdown-glass fixed z-50 w-80 rounded-2xl p-3 shadow-overlay"
       style={position ?? { left: 0, top: 0, visibility: "hidden" }}
       onKeyDown={(e) => {
         e.stopPropagation();

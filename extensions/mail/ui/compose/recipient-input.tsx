@@ -237,7 +237,7 @@ export const RecipientInput = forwardRef<
         className="h-6 min-w-24 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
       />
       {open ? (
-        <div className="dropdown-glass absolute left-0 top-full z-50 mt-1.5 max-h-64 w-full min-w-64 overflow-y-auto rounded-xl p-1.5 shadow-overlay">
+        <div className="dropdown-glass absolute left-0 top-full z-50 mt-1.5 max-h-64 w-full min-w-64 overflow-y-auto rounded-3xl p-(--menu-inset) shadow-overlay">
           {suggestions.map((suggestion, i) => (
             <button
               key={suggestion.email}
@@ -248,8 +248,8 @@ export const RecipientInput = forwardRef<
               }}
               onMouseEnter={() => setActiveIdx(i)}
               className={cn(
-                "flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left",
-                i === active && "bg-accent-surface",
+                "flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left",
+                i === active && "bg-primary/15 margin:bg-accent-surface",
               )}
             >
               <SenderAvatar name={suggestion.name} email={suggestion.email} size="sm" />

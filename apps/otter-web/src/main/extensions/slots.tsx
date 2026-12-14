@@ -127,16 +127,16 @@ export function ExtensionToolbarActions({ target }: { target: MessageTarget }) {
 }
 
 export function ExtensionMenuActions({ target }: { target: MessageTarget }) {
-  return useMessageActions().map(({ id, label, menuLabel, run }) => (
-    <DropdownMenuItem key={id} onClick={() => run(target)}>
+  return useMessageActions().map(({ id, label, menuLabel, Icon, run }) => (
+    <DropdownMenuItem key={id} icon={<Icon className="size-4" />} onClick={() => run(target)}>
       {menuLabel ?? label}
     </DropdownMenuItem>
   ));
 }
 
 export function ExtensionContextMenuActions({ target }: { target: MessageTarget }) {
-  return useMessageActions().map(({ id, label, menuLabel, run }) => (
-    <ContextMenuItem key={id} onClick={() => run(target)}>
+  return useMessageActions().map(({ id, label, menuLabel, Icon, run }) => (
+    <ContextMenuItem key={id} icon={<Icon className="size-4" />} onClick={() => run(target)}>
       {menuLabel ?? label}
     </ContextMenuItem>
   ));

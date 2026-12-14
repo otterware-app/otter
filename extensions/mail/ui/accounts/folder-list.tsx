@@ -3,7 +3,13 @@ import { PLACE } from "@otter/otter-web/extension-kit/place-menu";
 import { Dialog } from "@otter/ui/components/dialog";
 import { Text } from "@otter/ui/components/text";
 import { inNewWindow } from "@otter/otter-web/extension-kit/new-window-click";
-import { EllipsisIcon, SquarePenIcon } from "lucide-react";
+import {
+  AppWindowIcon,
+  EllipsisIcon,
+  MailOpenIcon,
+  SlidersHorizontalIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { useEmptyFolder, useMarkLabelRead } from "../../client/hooks.ts";
 import { sidebarRowClassName, SidebarRow } from "@otter/ui/components/sidebar";
 import { badgeProps, type BadgeStyle } from "@otter/otter-web/extension-kit/shell/sidebar-layout";
@@ -75,11 +81,15 @@ export function FolderList({
               <ContextMenuContent>
                 {open ? (
                   <>
-                    <ContextMenuItem onClick={() => inNewWindow(() => onSelectLabel(id))}>
+                    <ContextMenuItem
+                      icon={<AppWindowIcon />}
+                      onClick={() => inNewWindow(() => onSelectLabel(id))}
+                    >
                       Open in New Window
                     </ContextMenuItem>
                     {canMarkRead ? (
                       <ContextMenuItem
+                        icon={<MailOpenIcon />}
                         onClick={() => markRead.mutate({ accountId: mailbox.id, labelId: id })}
                       >
                         Mark All as Read
@@ -88,11 +98,17 @@ export function FolderList({
                     <ContextMenuSeparator />
                   </>
                 ) : null}
-                <ContextMenuItem onClick={customize}>Customize Sidebar…</ContextMenuItem>
+                <ContextMenuItem icon={<SlidersHorizontalIcon />} onClick={customize}>
+                  Customize Sidebar…
+                </ContextMenuItem>
                 {empty ? (
                   <>
                     <ContextMenuSeparator />
-                    <ContextMenuItem variant="destructive" onClick={() => setEmptyTarget(empty)}>
+                    <ContextMenuItem
+                      icon={<Trash2Icon />}
+                      variant="destructive"
+                      onClick={() => setEmptyTarget(empty)}
+                    >
                       {empty === "SPAM" ? "Empty Junk…" : "Empty Trash…"}
                     </ContextMenuItem>
                   </>
@@ -175,7 +191,7 @@ function MoreFolders({
           </DropdownMenuItem>
         ))}
         {folders.length > 0 ? <DropdownMenuSeparator /> : null}
-        <DropdownMenuItem icon={<SquarePenIcon className="size-4" />} onClick={onCustomize}>
+        <DropdownMenuItem icon={<SlidersHorizontalIcon className="size-4" />} onClick={onCustomize}>
           Customize Sidebar…
         </DropdownMenuItem>
       </DropdownMenuContent>

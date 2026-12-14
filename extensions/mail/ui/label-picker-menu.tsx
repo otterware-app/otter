@@ -1,3 +1,4 @@
+import { FolderIcon, TagIcon } from "lucide-react";
 import type React from "react";
 import { useCapabilities } from "../client/capabilities.ts";
 import { useLabels, useModifyThread } from "../client/hooks.ts";
@@ -188,7 +189,7 @@ export function LabelPickerMenu({ children, ...params }: LabelPickerMenuProps) {
 export function LabelSubmenu(params: LabelChoicesParams) {
   const choices = useLabelChoices(params);
   return (
-    <DropdownMenuSub label={choices.title}>
+    <DropdownMenuSub label={choices.title} icon={choices.folders ? <FolderIcon /> : <TagIcon />}>
       {renderLabelChoices(choices, DROPDOWN_KIT)}
     </DropdownMenuSub>
   );

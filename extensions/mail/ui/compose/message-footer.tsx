@@ -45,6 +45,7 @@ export function MessageFooter({
 
   return (
     <ComposerFooter
+      toolbarRef={composer.setToolbarTarget}
       onAttach={attachments.attach}
       attachDisabled={attachments.disabled}
       onDiscard={discard}

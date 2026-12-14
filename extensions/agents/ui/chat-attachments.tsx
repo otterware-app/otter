@@ -142,7 +142,7 @@ export function AttachmentChip({
       title={title ?? name}
       className={cn(
         "group/attachment relative flex w-max min-w-0 shrink-0 items-center gap-2 bg-foreground/5 pl-1.5 pr-3 transition-opacity margin:border margin:border-border",
-        compact ? "h-10 max-w-56 rounded-2xl py-1 pl-1" : "h-11 max-w-60 rounded-xl py-1.5",
+        compact ? "h-10 max-w-56 rounded-xl py-1 pl-1" : "h-11 max-w-60 rounded-xl py-1.5",
         off && "opacity-50",
       )}
     >
@@ -155,12 +155,7 @@ export function AttachmentChip({
           className="absolute inset-0 z-10 cursor-pointer rounded-[inherit] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring"
         />
       ) : null}
-      <span
-        className={cn(
-          "relative flex shrink-0 items-center justify-center overflow-hidden text-muted-foreground",
-          compact ? "size-8 rounded-xl [&_svg]:size-4" : "size-8 rounded-lg [&_svg]:size-4",
-        )}
-      >
+      <span className="relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg text-muted-foreground [&_svg]:size-4">
         {tile}
         {pending ? (
           <span className="absolute inset-0 flex items-center justify-center bg-card/70">

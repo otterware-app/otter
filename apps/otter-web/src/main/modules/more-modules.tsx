@@ -127,9 +127,9 @@ export function MoreModules({
             )}
           </CommandList>
         </Command>
-        <div className="border-t border-border/50 p-1.5">
+        <div className="border-t border-border/50 p-(--menu-inset)">
           <Button
-            className="w-full justify-start gap-2.5"
+            className="w-full justify-start gap-2.5 rounded-xl hover:bg-primary/15 margin:hover:bg-accent-surface"
             variant="ghost"
             onClick={() => {
               toggle(false);

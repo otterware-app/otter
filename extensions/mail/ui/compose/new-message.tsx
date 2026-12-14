@@ -119,6 +119,7 @@ export function NewMessageView({
           }
           editor={
             <RichTextArea
+              toolbarTarget={composer.toolbarTarget}
               ref={editorRef}
               placeholder="Write your message…"
               ariaLabel="Message"
