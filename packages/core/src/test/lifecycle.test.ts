@@ -176,6 +176,55 @@ it("stops work launched by a completed request before releasing the host", async
   expect(stopped).toHaveBeenCalledTimes(1);
 });
 
+it("answers requests that shutdown interrupts as stopped and reports every other failure", async () => {
+  const { host } = fixture();
+  const running = makeGate();
+  const accepted = makeGate();
+  const late = vi.fn();
+  const live = await own(
+    startCore(host, [], {
+      modules: [],
+      operations: {
+        "test:wait": () => Effect.andThen(Effect.sync(running.resolve), Effect.never),
+        "test:cleanup": () =>
+          Effect.never.pipe(Effect.ensuring(Effect.die(new Error("Cleanup failed")))),
+        "test:send": () =>
+          withinBudget(
+            attempt(() => accepted.promise.then(() => "sent")),
+            late,
+          ),
+        "test:interrupt": () => Effect.interrupt,
+      },
+    }),
+  );
+  const failures = () =>
+    vi
+      .mocked(host.log)
+      .mock.calls.filter(([level, scope]) => level === "error" && scope === "handlers")
+      .map(([, , message]) => message);
+
+  expect(await live.call("test:interrupt")).toEqual({
+    error: "All fibers interrupted without error",
+  });
+  expect(failures()).toEqual(["test:interrupt failed"]);
+
+  const waiting = live.call("test:wait");
+  const failingCleanup = live.call("test:cleanup");
+  const sending = live.call("test:send");
+  cleanup.push(accepted.resolve);
+  await running.promise;
+  expect(writesUnderway()).toBe(true);
+  const closing = live.shutdown();
+  expect(await waiting).toEqual({ error: "Otter's backend has stopped." });
+  expect(await failingCleanup).toEqual({ error: "Cleanup failed" });
+  expect(await sending).toEqual({ error: "Otter's backend has stopped." });
+  expect(platform()).toBe(host);
+  accepted.resolve();
+  await closing;
+  expect(late).toHaveBeenCalledWith(expect.objectContaining({ _tag: "Success", value: "sent" }));
+  expect(failures()).toEqual(["test:interrupt failed", "test:cleanup failed"]);
+});
+
 it("reloads local state when the same host object opens a new backend", async () => {
   const { host } = fixture();
   const live = await own(startCore(host, [], { modules: [] }));

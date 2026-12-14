@@ -17,6 +17,13 @@ export type OperationTable = Readonly<Record<string, Operation>>;
 export type Reply = { result: unknown } | { error: string };
 type Execute = (operation: Effect.Effect<unknown, Error>) => Promise<unknown>;
 
+/** Shutdown interrupted the request: the app is going away, nothing failed. */
+export class BackendStopped extends Error {
+  constructor() {
+    super("Otter's backend has stopped.");
+  }
+}
+
 /** Re-enabling a package cannot make a request from its previous activation current. */
 function activeOperation(run: Operation, activation: Activation, keepOutcome: boolean): Operation {
   return (params, origin) =>
@@ -113,6 +120,7 @@ export function transport(router: Router, execute: Execute) {
     try {
       return { result: await invoke(channel, params, origin) };
     } catch (err) {
+      if (err instanceof BackendStopped) return { error: err.message };
       return describeFailure(channel, params, err);
     }
   }
