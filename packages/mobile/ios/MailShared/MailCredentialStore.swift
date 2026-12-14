@@ -14,8 +14,9 @@ nonisolated enum MailCredentialStore {
         var errorDescription: String? { "Couldn't access the mail credentials on this iPhone (\(status))." }
     }
 
-    /** Another request still held the lock when the wait ran out. */
-    struct LockTimeout: Error {}
+    struct LockTimeout: LocalizedError {
+        var errorDescription: String? { "Timed out waiting for another request on this iPhone." }
+    }
 
     static func get(_ name: String) -> String? {
         try? read(name)

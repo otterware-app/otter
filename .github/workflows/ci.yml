@@ -152,6 +152,8 @@ jobs:
       - name: Build desktop artifacts
         env:
           PLATFORM: ${{ matrix.platform }}
+          OTTER_GOOGLE_CLIENT_ID: ci-placeholder
+          OTTER_GOOGLE_CLIENT_SECRET: ci-placeholder
         run: node scripts/build-desktop-artifact.ts --platform "$PLATFORM" --build-version 0.0.0-nightly.20260101.1
 
   hermes:
