@@ -103,13 +103,18 @@ export function useVirtualList({
     if (!el || el.closest("[inert]")) return;
     const index = entries.findIndex((entry) => entry.key === selectedKey);
     if (index < 0) return;
+    const row = listInnerRef.current?.children[index - start]?.querySelector("[data-message-row]");
+    if (row) {
+      row.scrollIntoView({ block: "nearest", behavior: "instant" });
+      return;
+    }
     const top = offsets[index];
     const bottom = offsets[index + 1];
+    const height = el.clientHeight - parseFloat(getComputedStyle(el).paddingTop);
     if (top < el.scrollTop) el.scrollTop = top;
-    else if (bottom > el.scrollTop + el.clientHeight)
-      el.scrollTop = Math.max(0, bottom - el.clientHeight);
+    else if (bottom > el.scrollTop + height) el.scrollTop = Math.max(0, bottom - height);
     sync.viewport();
-  }, [selectedKey, entries, offsets, scrollRef, keyboardNavRef, sync]);
+  }, [selectedKey, entries, offsets, start, scrollRef, keyboardNavRef, sync]);
 
   return {
     items,

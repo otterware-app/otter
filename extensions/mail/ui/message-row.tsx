@@ -168,7 +168,7 @@ export const ListRow = memo(function ListRow({
               className={[
                 "message-list-row group relative flex w-full cursor-pointer select-none flex-col overflow-hidden pl-5 pr-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
                 selected
-                  ? "bg-row-highlight"
+                  ? "bg-row-highlight inset-ring inset-ring-overlay-edge"
                   : checked
                     ? "bg-sidebar-row-selected"
                     : !unread && look.shadeRead
@@ -428,7 +428,7 @@ export function ThreadMessageRow({
       className={cn(
         "message-list-thread-row group relative flex w-full cursor-pointer select-none flex-col gap-0.5 rounded-lg py-2 pr-3 pl-8.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
         selected
-          ? "bg-row-highlight"
+          ? "bg-row-highlight inset-ring inset-ring-overlay-edge"
           : !message.unread && look.shadeRead
             ? "bg-accent-surface hover:bg-sidebar-row-selected"
             : "hover:bg-sidebar-row-hover",

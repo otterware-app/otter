@@ -7,6 +7,7 @@ import {
   SettingsSelect,
 } from "@otter/ui/components/settings";
 import { Switch } from "@otter/ui/components/switch";
+import { Toggle, ToggleGroup } from "@otter/ui/components/toggle-group";
 import { features } from "../features";
 import {
   DEFAULT_PANEL_ANIMATION_DURATION_MS,
@@ -18,6 +19,7 @@ import {
 import { useSelectedTheme, useThemeDesign } from "../theme/apply-theme";
 import {
   CONTRAST,
+  DEFAULT_ROOT_LAYOUT,
   GLASS_OPACITY,
   SHOW_WORKSPACE_NAME,
   setInterfaceToggle,
@@ -25,7 +27,9 @@ import {
   useInterfaceToggle,
   useNavigationStyle,
   setInterfaceSetting,
+  setRootLayout,
   useInterfaceSetting,
+  useRootLayout,
   type InterfaceSetting,
 } from "../theme/interface-settings";
 import { FontSizeRow, ReadingWidthRow, SettingSlider, useColorScheme } from "./appearance-controls";
@@ -35,6 +39,50 @@ import { searchableSetting } from "./settings-catalog";
 import { singleAppearanceOf } from "../theme/theme-palette";
 import { SchemePicker } from "./theme/theme-cards";
 import { ThemeLibrary } from "./theme/theme-library";
+
+function RootLayoutRow() {
+  const layout = useRootLayout();
+  return (
+    <SettingsRow
+      {...searchableSetting("root-layout")}
+      description="Choose how panes fit inside the window."
+      control={
+        <ToggleGroup aria-label="Root layout" value={[layout]} className="grid w-full grid-cols-2">
+          {(["inset", "edge"] as const).map((value) => (
+            <Toggle
+              key={value}
+              value={value}
+              onClick={() => setRootLayout(value)}
+              className="h-7 gap-1.5 px-2 text-body sm:text-body"
+            >
+              <svg
+                aria-hidden
+                viewBox="0 0 20 16"
+                className="hidden w-5 fill-none stroke-current @min-[30rem]/settings-row:block"
+              >
+                <rect x="1" y="1" width="18" height="14" rx="2.5" />
+                {value === "inset" ? (
+                  <rect x="6" y="4" width="11" height="9" rx="1.5" />
+                ) : (
+                  <path d="M6 1v14" />
+                )}
+              </svg>
+              {value === "inset" ? "Inset" : "Edge to edge"}
+            </Toggle>
+          ))}
+        </ToggleGroup>
+      }
+      resetAction={
+        layout !== DEFAULT_ROOT_LAYOUT ? (
+          <SettingsResetButton
+            label="root layout"
+            onClick={() => setRootLayout(DEFAULT_ROOT_LAYOUT)}
+          />
+        ) : null
+      }
+    />
+  );
+}
 
 function PercentSettingRow({
   setting,
@@ -159,6 +207,7 @@ export function AppearancePane() {
 
       <SettingsSection title="Interface">
         <NavigationStyleRow />
+        <RootLayoutRow />
         <PercentSettingRow
           setting={CONTRAST}
           searchId="contrast"

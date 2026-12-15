@@ -77,7 +77,7 @@ export function CalendarView({
 
         <div
           ref={bodyRef}
-          className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl"
+          className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-(--workspace-pane-radius)"
           onPointerDown={(e) => {
             if (!(e.target as HTMLElement).closest("[data-event]")) select(null);
           }}

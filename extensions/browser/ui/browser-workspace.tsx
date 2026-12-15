@@ -72,7 +72,11 @@ export function BrowserMain({
         )}
       </TitleBar>
       {page ? (
-        <PageSlot tabId={page.id} toolbarRef={toolbar} className="rounded-xl" />
+        <PageSlot
+          tabId={page.id}
+          toolbarRef={toolbar}
+          className="rounded-(--workspace-pane-radius)"
+        />
       ) : (
         <BrowserStart key={blank?.id ?? "none"} blank={blank} go={go} />
       )}

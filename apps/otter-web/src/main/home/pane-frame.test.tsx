@@ -122,8 +122,8 @@ it("reclaims the rail and its gap without losing a narrow saved sidebar", () => 
 });
 
 it.each([
-  { namedMenu: false, minWidth: 360 },
-  { namedMenu: true, minWidth: 444 },
+  { namedMenu: false, minWidth: 384 },
+  { namedMenu: true, minWidth: 468 },
 ])(
   "keeps list controls clear with the sidebar closed (named menu: $namedMenu)",
   ({ namedMenu, minWidth }) => {

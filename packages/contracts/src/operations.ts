@@ -49,6 +49,7 @@ export const UI_PREFERENCE_FIELDS = {
     // Load custom themes before applying the selection.
     "otter:themes:v1",
     "otter:theme",
+    "otter:root-layout",
     "otter:contrast",
     "otter:glass-opacity",
     "otter:interface-font-size",

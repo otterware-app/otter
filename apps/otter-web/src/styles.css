@@ -3,9 +3,7 @@
 @source "./**/*.{ts,tsx}";
 @source "../../../extensions/*/ui/**/*.{ts,tsx}";
 
-/* `web:` is the app in a browser tab, whose window is the browser's (no
-   `features.windowControls`): nothing to frame, so the panes run to the page's
-   edges (ChatGPT's web app). */
+/* Browser tabs have no app window controls. */
 @custom-variant web (&:where([data-window-controls="none"] *));
 
 :root {
@@ -21,8 +19,36 @@
     2 * (var(--workspace-titlebar-control-size) + var(--workspace-gap))
   );
   --workspace-card-top: var(--workspace-topbar-height);
+  --workspace-frame-gap: var(--workspace-gap);
+  --workspace-pane-radius: var(--radius-xl);
   --workspace-titlebar-scroll-fade-height: 1.5rem;
   --reading-width: none;
+}
+
+html[data-root-layout="edge"] {
+  --workspace-frame-gap: 0px;
+  --workspace-pane-radius: 0px;
+}
+
+/* Extend the surfaces under the title bar while keeping window controls clear. */
+[data-root-layout="edge"] .workspace-pane::before,
+[data-root-layout="edge"] .workspace-pane::after {
+  top: 0;
+  border-radius: 0;
+}
+
+[data-root-layout="edge"] .workspace-pane::after {
+  border-width: 0 0 0 1px;
+}
+
+[data-root-layout="edge"] [data-navigation="menu"][data-sidebar-open="false"] {
+  .pane-inset {
+    margin-right: 0;
+  }
+
+  [data-main-pane] > :nth-child(1 of .workspace-pane:not([inert]))::after {
+    border-left: 0;
+  }
 }
 
 :root,
@@ -33,6 +59,7 @@
 }
 
 [data-sidebar-open] {
+  --workspace-sidebar-gap: var(--sidebar-content-inset);
   --workspace-rail-width: calc(var(--workspace-rail-size) + var(--workspace-gap));
   --workspace-history-left: calc(
     var(--workspace-rail-width) + var(--workspace-sidebar-width) -
@@ -47,6 +74,7 @@
 }
 
 [data-navigation="menu"] {
+  --workspace-sidebar-gap: var(--workspace-frame-gap);
   --workspace-rail-width: 0px;
   --workspace-menu-width: var(--workspace-titlebar-control-size);
   --workspace-menu-gap: var(--workspace-gap);
