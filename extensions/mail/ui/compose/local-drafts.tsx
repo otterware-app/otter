@@ -152,11 +152,11 @@ export function LocalDrafts({
   };
   if (!visible?.length) return null;
   return (
-    <div className="max-h-[35%] shrink-0 overflow-y-auto border-b border-border/50 px-3">
+    <div className="flex max-h-[35%] shrink-0 flex-col gap-workspace overflow-y-auto border-b border-border/50 p-(--workspace-gap)">
       {visible.map((copy) => {
         const conflict = conflicts.includes(copy.id);
         return (
-          <div key={copy.id} className="flex items-center gap-2 py-2">
+          <div key={copy.id} className="flex shrink-0 items-center gap-workspace">
             <div className="min-w-0 flex-1 text-sm">
               <p className="truncate font-medium">
                 {copy.request.subject || copy.request.to || "(no subject)"}

@@ -29,7 +29,7 @@ export function BrowserToolbar({
   const live = state.status === "live";
   return (
     <>
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border/70 px-3">
+      <div className="flex h-12 shrink-0 items-center gap-workspace border-b border-border/70 px-3">
         <HintTooltip
           label={`${agentName}'s browser, running on the OpenClaw gateway`}
           side="bottom"

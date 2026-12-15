@@ -113,10 +113,10 @@ function CalendarTitle({ range }: { range: CalendarRange }) {
   })();
   if (mode === "day")
     return (
-      <h1 className="flex shrink-0 items-center gap-2 text-sm font-semibold text-foreground font-reading">
+      <h1 className="flex shrink-0 items-center gap-workspace text-sm font-semibold text-foreground font-reading">
         <span>
           {first.toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" })}
-          <span className="ml-2 font-normal text-muted-foreground">
+          <span className="ml-(--workspace-gap) font-normal text-muted-foreground">
             {first.toLocaleDateString(undefined, { weekday: "long" })}
           </span>
         </span>
@@ -125,7 +125,7 @@ function CalendarTitle({ range }: { range: CalendarRange }) {
     );
   const middle = mode === "week" ? addDays(first, 3) : date;
   return (
-    <h1 className="flex shrink-0 items-center gap-2 text-sm font-semibold text-foreground">
+    <h1 className="flex shrink-0 items-center gap-workspace text-sm font-semibold text-foreground">
       <span>{monthTitle(middle)}</span>
       {weekBadge}
     </h1>
@@ -135,7 +135,7 @@ function CalendarTitle({ range }: { range: CalendarRange }) {
 function AllowCalendarAccess({ accounts }: { accounts: MailAccount[] }) {
   const names = accounts.map(getAccountDisplayName);
   return (
-    <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+    <span className="flex min-w-0 items-center gap-workspace text-xs text-muted-foreground">
       <span className="min-w-0 truncate">
         {accounts.length === 1
           ? `${names[0]} needs your permission to show all its calendars`

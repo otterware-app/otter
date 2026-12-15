@@ -105,7 +105,9 @@ export function ComposerField({
         {label}
       </span>
       <div className="flex min-h-8 min-w-0 flex-1 items-center">{children}</div>
-      {trailing ? <div className="flex h-8 shrink-0 items-center gap-2">{trailing}</div> : null}
+      {trailing ? (
+        <div className="flex h-8 shrink-0 items-center gap-workspace">{trailing}</div>
+      ) : null}
     </div>
   );
 }

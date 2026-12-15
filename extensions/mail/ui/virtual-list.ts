@@ -1,3 +1,4 @@
+import { WORKSPACE_GAP } from "@otter/ui/lib/workspace";
 import type { MessageSummary } from "../client/types.ts";
 import { groupMessagesByDay, type MessageDay } from "../client/rows.ts";
 
@@ -45,12 +46,12 @@ export function listOffsets(
   accountId: string,
 ) {
   const offsets = new Float64Array(entries.length + 1);
-  const rowHeight = fullWidth ? 44 : 84;
+  const rowHeight = fullWidth ? 44 : 62 + 2 * WORKSPACE_GAP;
   entries.forEach((entry, index) => {
     const height =
       heights.get(entry.key) ??
       (entry.kind === "day"
-        ? 40
+        ? 32 + WORKSPACE_GAP
         : rowHeight + (expanded.has(threadKey(entry.message, accountId)) ? 140 : 0));
     offsets[index + 1] = offsets[index] + height;
   });

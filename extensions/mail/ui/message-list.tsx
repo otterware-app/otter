@@ -218,7 +218,13 @@ function MessageListView(props: MessageListProps) {
           triage={triage}
         />
         {replies.length > 0 ? (
-          <div className="message-list-thread-messages flex flex-col px-2 pb-1">
+          <div
+            className={
+              fullWidthRows
+                ? "flex flex-col pl-(--workspace-gap)"
+                : "flex flex-col gap-workspace pt-(--workspace-gap) pl-(--workspace-gap)"
+            }
+          >
             {replies.map((reply) => (
               <ThreadMessageRow
                 key={reply.id}
@@ -262,14 +268,11 @@ function MessageListView(props: MessageListProps) {
         ref={scrollRef}
         data-group-messages-by-day={groupByDay || undefined}
         data-full-width-rows={fullWidthRows || undefined}
+        data-selecting={checkedCount > 0 || undefined}
         onScroll={onListScroll}
         className="flex-1 rounded-(--workspace-pane-radius)"
         contentClassName={filteredMessages.length === 0 ? "h-full" : undefined}
-        viewportClassName={[
-          "message-list-scroll scroll-edges pt-[9px]",
-          // Clear of the selection's toolbar too, while there is one.
-          checkedCount > 0 ? "pb-16" : "pb-3",
-        ].join(" ")}
+        viewportClassName="message-list-scroll scroll-edges"
       >
         {signedOutAccount && !isCombined && !search && filteredMessages.length === 0 ? (
           <SignedOutMailbox account={signedOutAccount} />
@@ -277,8 +280,8 @@ function MessageListView(props: MessageListProps) {
           <div className="flex flex-col gap-0">
             {["row-1", "row-2", "row-3", "row-4", "row-5", "row-6", "row-7", "row-8"].map((key) => (
               <div key={key} className="message-list-group">
-                <div className="message-list-row flex flex-col gap-2.5 pl-5 pr-3">
-                  <div className="flex items-center gap-1.5">
+                <div className="message-list-row flex flex-col gap-2.5">
+                  <div className="flex items-center gap-workspace">
                     <div className="size-4 shrink-0 animate-skeleton rounded-sm bg-secondary" />
                     <div className="h-3 w-32 animate-skeleton rounded-full bg-secondary" />
                   </div>
@@ -301,7 +304,7 @@ function MessageListView(props: MessageListProps) {
         ) : filteredMessages.length === 0 && retryPage ? (
           retryPage
         ) : filteredMessages.length === 0 && (hasNextPage || isFetchingNextPage) ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+          <div className="flex h-full flex-col items-center justify-center gap-workspace px-6 text-center">
             <Spinner />
             <span className="text-sm text-muted-foreground">Loading more mail…</span>
           </div>
@@ -323,7 +326,7 @@ function MessageListView(props: MessageListProps) {
             title={`No matches in ${listName || "this list"}`}
             description="Only messages in this view are shown while filtering."
             actions={
-              <div className="flex flex-wrap items-center justify-center gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-workspace">
                 {trimmedFilterText && onGlobalSearch ? (
                   <Button
                     size="sm"
@@ -362,7 +365,7 @@ function MessageListView(props: MessageListProps) {
             )}
             {retryPage}
             {isFetchingNextPage ? (
-              <div className="flex items-center justify-center gap-1.5 py-3">
+              <div className="flex items-center justify-center gap-workspace py-3">
                 <span
                   className="size-1.5 shrink-0 rounded-full bg-primary animate-status-pulse"
                   aria-hidden

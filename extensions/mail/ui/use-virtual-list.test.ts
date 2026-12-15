@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { WORKSPACE_GAP } from "@otter/ui/lib/workspace";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { MessageSummary } from "../client/types";
@@ -33,7 +34,6 @@ function list(count: number, grouped: boolean) {
   const { entries } = listEntries(messages, "account", grouped, new Set());
   const viewport = document.createElement("div");
   Object.defineProperty(viewport, "clientHeight", { value: 1000 });
-  viewport.style.paddingTop = grouped ? "0px" : "9px";
   const input = {
     entries,
     accountId: "account",
@@ -53,11 +53,16 @@ function list(count: number, grouped: boolean) {
   return { viewport, result, select };
 }
 
-it("accounts for the list padding when jumping beyond the mounted rows", () => {
-  const { viewport, select } = list(200, false);
-  select(155);
-  expect(viewport.scrollTop).toBe(156 * 84 - (1000 - 9));
-});
+it.each([WORKSPACE_GAP, 36 + 2 * WORKSPACE_GAP])(
+  "keeps jumps beyond mounted rows clear of the bottom %ipx",
+  (clearance) => {
+    const { viewport, select } = list(200, false);
+    viewport.style.scrollPaddingBottom = clearance + "px";
+    select(155);
+    const cardHeight = 62 + WORKSPACE_GAP;
+    expect(viewport.scrollTop).toBe(156 * (cardHeight + WORKSPACE_GAP) - (1000 - clearance));
+  },
+);
 
 it("uses the mounted message's own bounds when day headings precede it", () => {
   const { viewport, result, select } = list(1, true);

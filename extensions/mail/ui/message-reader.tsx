@@ -371,7 +371,7 @@ function ConversationReader({
           className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4"
         >
           {titleLeading}
-          <div className="-mx-2 flex h-full min-w-0 flex-1 items-center gap-workspace overflow-x-auto px-2 [scrollbar-width:none]">
+          <div className="-mx-(--workspace-gap) flex h-full min-w-0 flex-1 items-center gap-workspace overflow-x-auto px-(--workspace-gap) [scrollbar-width:none]">
             <ReaderToolbar
               actions={actions}
               compact={compactActions}

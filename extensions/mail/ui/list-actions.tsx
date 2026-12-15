@@ -271,11 +271,14 @@ export function SelectionToolbar({
   deleteForever,
 }: SelectionActions) {
   if (!count) return null;
+  const divider = (
+    <span className="mx-0.5 hidden h-5 w-px shrink-0 bg-border @min-[19rem]:block" aria-hidden />
+  );
   return (
-    <div className="absolute inset-x-0 bottom-3 z-10 flex justify-center px-3">
-      <div className="surface-glass flex items-center gap-0.5 rounded-pill px-2 py-1 [&_button]:rounded-pill">
+    <div className="absolute inset-x-0 bottom-(--workspace-gap) z-10 @container flex justify-center px-(--workspace-gap)">
+      <div className="surface-glass flex max-w-full items-center gap-0.5 rounded-pill p-1 [&_button]:shrink [&_button]:rounded-pill">
         <span className="pl-1 text-sm font-medium tabular-nums text-foreground">{count}</span>
-        <span className="pr-1 text-sm text-muted-foreground">selected</span>
+        <span className="pr-1 text-sm text-muted-foreground @max-[22rem]:sr-only">selected</span>
         {selectAll ? (
           <HintTooltip label="Select all">
             <IconButton label="Select all" onClick={selectAll}>
@@ -283,7 +286,7 @@ export function SelectionToolbar({
             </IconButton>
           </HintTooltip>
         ) : null}
-        <span className="mx-1 h-5 w-px shrink-0 bg-border" aria-hidden />
+        {divider}
         {allTrashed ? (
           <>
             <HintTooltip label="Restore from Trash">
@@ -338,7 +341,7 @@ export function SelectionToolbar({
             )}
           </>
         )}
-        <span className="mx-1 h-5 w-px shrink-0 bg-border" aria-hidden />
+        {divider}
         <HintTooltip label="Mark as read">
           <IconButton label="Mark as read" onClick={bulkMarkRead}>
             <MailOpenIcon className="size-3.5" />
@@ -349,13 +352,13 @@ export function SelectionToolbar({
             <MailIcon className="size-3.5" />
           </IconButton>
         </HintTooltip>
-        <span className="mx-1 h-5 w-px shrink-0 bg-border" aria-hidden />
+        {divider}
         <HintTooltip label="Chat about the selection with the agent">
           <IconButton label="Open in agent chat" onClick={() => onOpenChat?.()}>
             <AgentIcon className="size-3.5" />
           </IconButton>
         </HintTooltip>
-        <span className="mx-1 h-5 w-px shrink-0 bg-border" aria-hidden />
+        {divider}
         <HintTooltip label="Clear selection" hint="Esc">
           <IconButton label="Clear selection" onClick={clearChecked}>
             <XIcon className="size-3.5" />
