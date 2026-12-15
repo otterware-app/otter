@@ -1,6 +1,6 @@
 {
   "name": "@otter/otter-mail-mobile",
-  "version": "0.8.58",
+  "version": "0.8.59",
   "private": true,
   "type": "module",
   "main": "./index.ts",
