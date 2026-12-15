@@ -1,0 +1,55 @@
+apps/otter-web/src/main/settings/appearance-pane.tsx
+  s_dbba648811ee66::t_f0f327c4a23e97 161-174,187-188
+  s_dbba648811ee66::t_dd3e1a42b2488e 25,132
+packages/contracts/src/operations.ts
+  s_dbba648811ee66::t_dd3e1a42b2488e 59
+apps/otter-web/src/main/settings/settings-catalog.ts
+  s_dbba648811ee66::t_f0f327c4a23e97 275-277
+  s_dbba648811ee66::t_dd3e1a42b2488e 272-274,278
+  s_dbba648811ee66::t_3f5db0812af6b3 271
+design/otter.pen
+  s_dbba648811ee66::t_78ee4948d59802 15181-15191
+packages/ui/src/components/sidebar.tsx
+  s_dbba648811ee66::t_78ee4948d59802 397
+apps/otter-web/src/main/shell/app-sidebar.tsx
+  s_dbba648811ee66::t_dd3e1a42b2488e 94,96,147
+  s_dbba648811ee66::t_f0f327c4a23e97 20-24,99-103,105-107
+apps/otter-web/src/main/modules/more-modules.test.tsx
+  s_dbba648811ee66::t_1ff9f86475eb4f 120
+  s_dbba648811ee66::t_f78c20ae09947b 96-97
+  s_dbba648811ee66::t_0cab227a4f6ff1 123-125
+  s_dbba648811ee66::t_dd3e1a42b2488e 98,110-115,117-119,121-122
+  s_dbba648811ee66::t_78ee4948d59802 116
+  s_dbba648811ee66::t_8078ab13e5a905 126
+apps/otter-web/src/main/modules/more-modules.tsx
+  s_dbba648811ee66::t_78ee4948d59802 102,120-124
+  s_dbba648811ee66::t_f78c20ae09947b 73,111-114
+  s_dbba648811ee66::t_0cab227a4f6ff1 77-86,115,117,128-130
+  s_dbba648811ee66::t_dd3e1a42b2488e 61,75,190
+design/README.md
+  s_dbba648811ee66::t_5b2a279bee8eb9 61
+apps/otter-web/src/main/theme/interface-settings.ts
+  s_dbba648811ee66::t_dd3e1a42b2488e 42-46,48
+apps/otter-web/src/main/theme/interface-settings.test.ts
+  s_dbba648811ee66::t_f0f327c4a23e97 4-10,51
+  s_dbba648811ee66::t_dd3e1a42b2488e 3,49-50,52-60
+  s_dbba648811ee66::t_41021479435c68 61
+docs/features.md
+  s_dbba648811ee66::t_5b2a279bee8eb9 76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7720a8af140efe09038e08c8bb23c08f351a89a3",
+  "prompts": {},
+  "sessions": {
+    "s_dbba648811ee66": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2790e-32bd-7243-9d14-ebc8586fea3e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
