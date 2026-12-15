@@ -1,0 +1,191 @@
+extensions/mail/client/use-draft-autosave.ts
+  s_dbba648811ee66::t_7a0877d4813a1b 445,453,458
+  s_dbba648811ee66::t_201d8e861e5ada 285-287,454-457,460-464
+  s_dbba648811ee66::t_924f0346c3e688 6,139,189,282-284,288
+extensions/mail/ui/list-label-commands.tsx
+  s_dbba648811ee66::t_7a0877d4813a1b 1,41,50,52,59,61,72,74,104
+  s_dbba648811ee66::t_201d8e861e5ada 106
+extensions/mail/core/providers/provider.ts
+  s_dbba648811ee66::t_0a796680956f05 209
+extensions/mail/ui/search/use-search-results.ts
+  s_dbba648811ee66::t_5536c6d62a0b6a 3,24
+packages/core/src/test/gmail-sync.test.ts
+  s_dbba648811ee66::t_0a796680956f05 849,860-861
+  s_dbba648811ee66::t_3e63152cec1934 822-824,829-840
+  s_dbba648811ee66::t_70bf09f0923a78 825-828
+extensions/mail/mobile/mailbox/message-list.tsx
+  s_dbba648811ee66::t_5536c6d62a0b6a 1,53
+extensions/mail/ui/row-actions.tsx
+  s_dbba648811ee66::t_201d8e861e5ada 180-185
+  s_dbba648811ee66::t_5536c6d62a0b6a 1,63
+  s_dbba648811ee66::t_7a0877d4813a1b 70-71,112,142,223,231,236
+extensions/mail/core/storage/search.ts
+  s_dbba648811ee66::t_0cab227a4f6ff1 124-126,129-130
+  s_dbba648811ee66::t_70bf09f0923a78 2-9
+  s_dbba648811ee66::t_4ad010aad8a873 62
+  s_dbba648811ee66::t_f78c20ae09947b 123,127-128,131-136,141
+extensions/mail/ui/use-list-messages.ts
+  s_dbba648811ee66::t_924f0346c3e688 250-251
+  s_dbba648811ee66::t_5536c6d62a0b6a 20,54,181
+packages/core/src/test/mail-store-threads.test.ts
+  s_dbba648811ee66::t_45a999ad3c6ea7 92,94,96,99,102-103,106,118,127-129,140-141
+  s_dbba648811ee66::t_201d8e861e5ada 93,95,97-98,100-101,104-105,107-117,119-126,130-139
+extensions/mail/client/api.ts
+  s_dbba648811ee66::t_0a796680956f05 250-251,319
+extensions/mail/core/storage/combined.ts
+  s_dbba648811ee66::t_201d8e861e5ada 15-16
+  s_dbba648811ee66::t_4ad010aad8a873 1-2,7
+extensions/mail/ui/message-list.tsx
+  s_dbba648811ee66::t_7a0877d4813a1b 1
+  s_dbba648811ee66::t_201d8e861e5ada 168-171
+extensions/mail/core/providers/gmail/drafts.ts
+  s_dbba648811ee66::t_201d8e861e5ada 20,34,48
+  s_dbba648811ee66::t_0a796680956f05 8
+  s_dbba648811ee66::t_924f0346c3e688 6,21,26-32,47,49-51
+packages/core/src/fake/outlook.ts
+  s_dbba648811ee66::t_d842a450aacdeb 65,308,388,818
+  s_dbba648811ee66::t_201d8e861e5ada 816-817
+extensions/mail/ui/message-row.tsx
+  s_dbba648811ee66::t_70bf09f0923a78 12
+  s_dbba648811ee66::t_9b0fcd945ab2e3 113-114,122-123
+docs/outlook.md
+  s_dbba648811ee66::t_924f0346c3e688 73-75
+extensions/mail/core/providers/gmail/sync.ts
+  s_dbba648811ee66::t_3e63152cec1934 382-383,385,392-395,397,409-413
+  s_dbba648811ee66::t_924f0346c3e688 391,396,398-401
+extensions/mail/core/operations/changes.ts
+  s_dbba648811ee66::t_0a796680956f05 1,157,159-163,165,168-169,174-175,180
+  s_dbba648811ee66::t_201d8e861e5ada 164,166-167,170-173,176-179
+extensions/mail/mobile/mail-row.tsx
+  s_dbba648811ee66::t_9b0fcd945ab2e3 1,96
+  s_dbba648811ee66::t_5536c6d62a0b6a 200
+  s_dbba648811ee66::t_70bf09f0923a78 98-100
+packages/contracts/src/mail-operations.ts
+  s_dbba648811ee66::t_0a796680956f05 253,281
+extensions/mail/mobile/compose/use-compose-draft.ts
+  s_dbba648811ee66::t_0a796680956f05 59
+extensions/mail/ui/triage.ts
+  s_dbba648811ee66::t_5536c6d62a0b6a 1,16
+extensions/mail/core/providers/outlook/search.ts
+  s_dbba648811ee66::t_201d8e861e5ada 47-51
+extensions/mail/client/list-keys.ts
+  s_dbba648811ee66::t_5536c6d62a0b6a 11-19,26-33,36
+  s_dbba648811ee66::t_201d8e861e5ada 20-25
+extensions/mail/mobile/mailbox/selection-bar.tsx
+  s_dbba648811ee66::t_201d8e861e5ada 100
+  s_dbba648811ee66::t_5536c6d62a0b6a 1,52
+extensions/mail/mobile/mailbox/rows.test.ts
+  s_dbba648811ee66::t_201d8e861e5ada 43-57
+  s_dbba648811ee66::t_9f334b37b5aea7 41-42
+extensions/mail/core/storage/mail-store.ts
+  s_dbba648811ee66::t_4ad010aad8a873 52,110-111
+extensions/mail/core/operations/labels.ts
+  s_dbba648811ee66::t_924f0346c3e688 34-38
+extensions/mail/core/providers/outlook/messages.ts
+  s_dbba648811ee66::t_201d8e861e5ada 85-88
+  s_dbba648811ee66::t_d842a450aacdeb 28-29,59-60,84
+extensions/mail/core/providers/outlook/sync.ts
+  s_dbba648811ee66::t_201d8e861e5ada 53-59,236-239
+  s_dbba648811ee66::t_d842a450aacdeb 232-235,240-243,308,433
+extensions/mail/ui/list-header.tsx
+  s_dbba648811ee66::t_9b0fcd945ab2e3 1,321
+extensions/mail/core/providers/imap/send.ts
+  s_dbba648811ee66::t_201d8e861e5ada 341
+packages/core/src/test/outlook-sync.test.ts
+  s_dbba648811ee66::t_45a999ad3c6ea7 44,134,1402,1409,1419-1421,1423,1425-1428,1432,1440,1449,1455-1456,1460-1465,1476-1477
+  s_dbba648811ee66::t_0a796680956f05 1030,1041,1057,1069,1472
+  s_dbba648811ee66::t_9b0fcd945ab2e3 1403-1408,1410-1418,1422,1424,1429-1431,1433-1439,1448,1450-1454,1457-1459,1466
+  s_dbba648811ee66::t_70bf09f0923a78 1441-1447
+extensions/mail/core/operations/draft-sessions.ts
+  s_dbba648811ee66::t_4ad010aad8a873 148
+  s_dbba648811ee66::t_9b0fcd945ab2e3 113-114,124-128
+extensions/mail/core/providers/outlook/send.ts
+  s_dbba648811ee66::t_7a0877d4813a1b 409
+  s_dbba648811ee66::t_0a796680956f05 448-449
+extensions/mail/core/storage/thread-index.ts
+  s_dbba648811ee66::t_4ad010aad8a873 71-72,123
+extensions/mail/ui/use-triage.ts
+  s_dbba648811ee66::t_7a0877d4813a1b 1,40-42
+  s_dbba648811ee66::t_5536c6d62a0b6a 10,22,32-33
+  s_dbba648811ee66::t_bedbb1bf1f4a4a 43
+extensions/mail/ui/compose/draft-editor.tsx
+  s_dbba648811ee66::t_5536c6d62a0b6a 3,55,92
+  s_dbba648811ee66::t_0a796680956f05 67
+extensions/mail/core/operations/drafts.ts
+  s_dbba648811ee66::t_4ad010aad8a873 149,157
+  s_dbba648811ee66::t_0a796680956f05 161
+  s_dbba648811ee66::t_9b0fcd945ab2e3 132-133,135-136,147
+  s_dbba648811ee66::t_70bf09f0923a78 137-146
+extensions/mail/ui/list-actions.tsx
+  s_dbba648811ee66::t_5536c6d62a0b6a 1,55
+  s_dbba648811ee66::t_7a0877d4813a1b 58,79,130,139,145
+  s_dbba648811ee66::t_9b0fcd945ab2e3 202,242,260,327
+  s_dbba648811ee66::t_f40456e81e8e1b 71,76-77,235-240,326,338
+  s_dbba648811ee66::t_70bf09f0923a78 168-174,320-325,328,332-337
+extensions/mail/core/storage/reading.ts
+  s_dbba648811ee66::t_201d8e861e5ada 156
+  s_dbba648811ee66::t_4ad010aad8a873 179,184
+extensions/mail/client/list-keys.test.ts
+  s_dbba648811ee66::t_5536c6d62a0b6a 3,5,15-16,31
+  s_dbba648811ee66::t_45a999ad3c6ea7 19
+  s_dbba648811ee66::t_201d8e861e5ada 20-23
+  s_dbba648811ee66::t_dacc5b76b7ceb6 17-18
+packages/core/src/test/gmail-drafts.test.ts
+  s_dbba648811ee66::t_0a796680956f05 67
+  s_dbba648811ee66::t_924f0346c3e688 36,62,65
+  s_dbba648811ee66::t_5e416fa2c009f3 66
+extensions/mail/core/storage/messages.ts
+  s_dbba648811ee66::t_9b0fcd945ab2e3 1,158,160,166-169
+  s_dbba648811ee66::t_4ad010aad8a873 157,171
+  s_dbba648811ee66::t_7a0877d4813a1b 42-43,55-57,93
+extensions/mail/mobile/compose-screen.tsx
+  s_dbba648811ee66::t_0a796680956f05 76
+extensions/mail/core/storage/mailboxes.ts
+  s_dbba648811ee66::t_4ad010aad8a873 20
+  s_dbba648811ee66::t_201d8e861e5ada 30-31
+extensions/mail/client/hooks.ts
+  s_dbba648811ee66::t_5536c6d62a0b6a 24-25
+extensions/mail/core/storage/scope.ts
+  s_dbba648811ee66::t_4ad010aad8a873 1-2,67-101
+  s_dbba648811ee66::t_ab35f1414ef40c 102
+extensions/mail/mobile/mail-actions.tsx
+  s_dbba648811ee66::t_9b0fcd945ab2e3 65-68,94,147-152
+  s_dbba648811ee66::t_5536c6d62a0b6a 5-6,44,48
+  s_dbba648811ee66::t_70bf09f0923a78 178-185
+extensions/mail/client/address.ts
+  s_dbba648811ee66::t_9b0fcd945ab2e3 1-2,23-25,30
+  s_dbba648811ee66::t_70bf09f0923a78 26-29
+  s_dbba648811ee66::t_283e33824146b6 31
+extensions/mail/ui/label-picker-menu.tsx
+  s_dbba648811ee66::t_7a0877d4813a1b 4,22,90,97,107,114-115
+  s_dbba648811ee66::t_201d8e861e5ada 108-113
+extensions/mail/mobile/mailbox/rows.ts
+  s_dbba648811ee66::t_5536c6d62a0b6a 1,26
+extensions/mail/ui/compose/use-composer.test.tsx
+  s_dbba648811ee66::t_924f0346c3e688 624-625,627,630,632-635
+  s_dbba648811ee66::t_201d8e861e5ada 626,628-629,631,640-642
+extensions/mail/mobile/mailbox/mailbox-list.tsx
+  s_dbba648811ee66::t_5536c6d62a0b6a 1,98,101
+extensions/mail/client/changes.ts
+  s_dbba648811ee66::t_9b0fcd945ab2e3 1,36
+  s_dbba648811ee66::t_5536c6d62a0b6a 30,32,43,71,73,75-77
+  s_dbba648811ee66::t_f40456e81e8e1b 7,34-35,37-42
+docs/features.md
+  s_dbba648811ee66::t_47a225a15a72ca 450
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3e9e5d792bbd87d358179db068ab5dc573f46ae3",
+  "prompts": {},
+  "sessions": {
+    "s_dbba648811ee66": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2790e-32bd-7243-9d14-ebc8586fea3e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
