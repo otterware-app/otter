@@ -228,7 +228,7 @@ export function ChatWorkspace({
           {panelOpen ? null : titleTrailing}
         </div>
         {find !== null || (docked && detailsShown && convo) ? (
-          <div className="pointer-events-none absolute top-[calc(var(--workspace-topbar-height)+0.75rem)] right-3 bottom-4 z-20 flex w-80 flex-col gap-2 *:pointer-events-auto">
+          <div className="pointer-events-none absolute top-[calc(var(--workspace-topbar-height)+0.75rem)] right-3 bottom-4 z-20 flex w-80 flex-col gap-workspace *:pointer-events-auto">
             {find !== null ? (
               <DomFind
                 root={transcriptRef}

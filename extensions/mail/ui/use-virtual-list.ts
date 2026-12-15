@@ -110,7 +110,7 @@ export function useVirtualList({
     }
     const top = offsets[index];
     const bottom = offsets[index + 1];
-    const height = el.clientHeight - parseFloat(getComputedStyle(el).paddingTop);
+    const height = el.clientHeight - (parseFloat(getComputedStyle(el).scrollPaddingBottom) || 0);
     if (top < el.scrollTop) el.scrollTop = top;
     else if (bottom > el.scrollTop + height) el.scrollTop = Math.max(0, bottom - height);
     sync.viewport();

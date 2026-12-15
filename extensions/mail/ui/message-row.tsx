@@ -163,7 +163,7 @@ export const ListRow = memo(function ListRow({
                 if (e.shiftKey) e.preventDefault();
               }}
               className={[
-                "message-list-row group relative flex w-full cursor-pointer select-none flex-col overflow-hidden pl-5 pr-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+                "message-list-row group relative flex w-full cursor-pointer select-none flex-col overflow-hidden text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
                 selected
                   ? "bg-row-highlight inset-ring inset-ring-overlay-edge"
                   : checked
@@ -176,8 +176,8 @@ export const ListRow = memo(function ListRow({
             />
           }
         >
-          <div className="message-list-row-header flex h-5 items-center justify-between gap-2">
-            <span className="message-list-sender flex min-w-0 flex-1 items-center gap-1.5">
+          <div className="message-list-row-header flex h-5 items-center justify-between gap-workspace">
+            <span className="message-list-sender flex min-w-0 flex-1 items-center gap-workspace">
               {/* T3 Code's thread row: who it's from is a small picture on the
                   name's line. New mail's dot sits centered in the gutter before
                   it, clear of the card's edge, so pictures stay aligned. */}
@@ -240,7 +240,7 @@ export const ListRow = memo(function ListRow({
               {/* After the name, so every sender starts at the same place. */}
               {labelIds.includes("IMPORTANT") ? <ImportantMarker muted /> : null}
             </span>
-            <div className="message-list-meta flex shrink-0 items-center gap-1.5">
+            <div className="message-list-meta flex shrink-0 items-center gap-workspace">
               {threadCount > 1 ? (
                 <span
                   role="button"
@@ -395,7 +395,7 @@ const UNREAD_LOOKS: Record<
 };
 
 const UNREAD_BAR =
-  "before:absolute before:inset-y-2 before:left-1.5 before:w-[3px] before:rounded-full before:bg-primary";
+  "before:absolute before:inset-y-(--workspace-gap) before:left-1.5 before:w-[3px] before:rounded-full before:bg-primary";
 
 export function ThreadMessageRow({
   message,
@@ -423,7 +423,7 @@ export function ThreadMessageRow({
       data-read={!message.unread || undefined}
       data-selected={selected || undefined}
       className={cn(
-        "message-list-thread-row group relative flex w-full cursor-pointer select-none flex-col gap-0.5 rounded-lg py-2 pr-3 pl-8.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+        "message-list-thread-row group relative flex w-full cursor-pointer select-none flex-col gap-0.5 rounded-lg py-(--message-row-inset) pr-(--message-row-end) pl-8.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
         selected
           ? "bg-row-highlight inset-ring inset-ring-overlay-edge"
           : !message.unread && look.shadeRead
@@ -432,8 +432,8 @@ export function ThreadMessageRow({
         message.unread && look.marker === "bar" && UNREAD_BAR,
       )}
     >
-      <span className="flex items-center justify-between gap-2">
-        <span className="relative flex min-w-0 items-center gap-1.5">
+      <span className="flex items-center justify-between gap-workspace">
+        <span className="relative flex min-w-0 items-center gap-workspace">
           {message.unread && !selected && look.marker === "dot" ? (
             <span
               className="absolute -left-3.5 top-1/2 size-2 -translate-y-1/2 rounded-full bg-primary"
@@ -461,7 +461,7 @@ export function ThreadMessageRow({
           {formatRelativeDate(message.date)}
         </span>
       </span>
-      <span className="flex items-center gap-1.5">
+      <span className="flex items-center gap-workspace">
         <span className="message-list-snippet min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {decodeEntities(message.snippet) || " "}
         </span>

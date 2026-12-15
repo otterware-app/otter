@@ -74,7 +74,7 @@ export function SearchHeader({
   }, [escape]);
   return (
     <div className="relative shrink-0">
-      <div className="drag-region flex h-(--workspace-topbar-height) items-center gap-workspace px-3">
+      <div className="drag-region flex h-(--workspace-topbar-height) items-center gap-workspace pl-3 pr-(--workspace-gap) web:pl-(--workspace-gap)">
         {headerLeading}
         <HintTooltip label="Back to mail" hint="Esc">
           <IconButton label="Back to mail" onClick={onExit} className="no-drag shrink-0">
@@ -131,7 +131,7 @@ export function SearchHeader({
         onChange={onQueryChange}
       />
       {query.trim() ? (
-        <div className="flex h-6 items-center gap-2 px-4 text-xs text-muted-foreground">
+        <div className="flex h-6 items-center gap-workspace px-(--workspace-gap) text-xs text-muted-foreground">
           {offline ? (
             <span className="text-warning">Offline · showing matches on this device</span>
           ) : remotePending && localCount > 0 ? (

@@ -108,7 +108,7 @@ export function RowHoverActions({
   onSnooze: () => void;
 }) {
   return (
-    <div className="message-list-hover-actions surface-glass invisible absolute right-3 bottom-2 z-[2] flex items-center gap-0.5 rounded-pill p-0.5 group-hover/row:visible [&_button]:rounded-pill [&_button:hover]:bg-row-highlight">
+    <div className="message-list-hover-actions surface-glass invisible absolute right-(--message-row-end) bottom-(--message-row-inset) z-[2] flex items-center gap-0.5 rounded-pill p-0.5 group-hover/row:visible [&_button]:rounded-pill [&_button:hover]:bg-row-highlight">
       {a.draft || a.trashed || a.junk ? null : (
         <HintTooltip
           label={a.archiveSource ? "Archive" : "Move to inbox"}

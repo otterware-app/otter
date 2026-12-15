@@ -123,7 +123,7 @@ export function ListHeader({
       {/* Header */}
       <div
         className={cn(
-          "drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-3",
+          "drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace pl-3 pr-(--workspace-gap) web:pl-(--workspace-gap)",
           search && "hidden",
         )}
       >
@@ -177,7 +177,7 @@ export function ListHeader({
 
       {/* Slim in-place view filter bar — 100% local, never leaves the current view. */}
       {!search && filterOpen ? (
-        <div className="flex shrink-0 flex-col gap-workspace border-b border-border/50 px-3 pb-2.5 pt-1">
+        <div className="flex shrink-0 flex-col gap-workspace border-b border-border/50 px-(--workspace-gap) pb-(--workspace-gap) pt-1">
           <SearchField
             ref={filterInputRef}
             autoCorrect="off"
@@ -314,14 +314,14 @@ export function MessageDayHeader({
     <section data-message-day={group.day}>
       {/* Linear's group heading: text only, so it doesn't read as another
           card among unread mail; opaque below so rows scroll under. */}
-      <h3 className="sticky top-0 z-10 bg-canvas p-1">
+      <h3 className="sticky top-0 z-10 bg-canvas px-(--workspace-gap) pt-(--workspace-gap)">
         <button
           type="button"
           data-message-day-header=""
           aria-label={`${label}, ${group.messages.length} ${group.messages.every(isDraftRow) ? "draft" : "conversation"}${group.messages.length === 1 ? "" : "s"}${unread > 0 ? `, ${unread} unread` : ""}`}
           aria-expanded={!collapsed}
           onClick={onToggle}
-          className="group/day flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-lg px-3 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring"
+          className="group/day flex h-8 w-full cursor-pointer items-center gap-workspace rounded-lg px-(--workspace-gap) text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring"
         >
           <ChevronDownIcon
             aria-hidden

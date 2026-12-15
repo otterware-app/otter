@@ -165,33 +165,43 @@ html[data-window-controls="none"] [data-navigation="rail"] {
 }
 
 .message-list-group {
-  padding: 1px 0.25rem;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 84px;
+  padding: var(--workspace-gap) var(--workspace-gap) 0;
 }
 
 .message-list-row {
   border-radius: var(--radius-lg);
-  padding-block: 0.5rem;
+  padding: var(--message-row-inset) var(--message-row-end) var(--message-row-inset) 1.25rem;
 }
 
 .message-list-flag {
   position: absolute;
   z-index: 1;
-  inset-inline-end: 0.75rem;
-  top: 0.625rem;
+  inset-inline-end: var(--message-row-end);
+  top: calc(var(--message-row-inset) + 0.125rem);
 }
 
 .message-list-group .message-list-row[data-flagged] {
-  padding-inline-end: 2.5rem;
+  padding-inline-end: calc(1rem + var(--workspace-gap) + var(--message-row-end));
 }
 
 .message-list-scroll {
   container: message-list / inline-size;
+  --message-list-bottom: var(--workspace-gap);
+  padding-bottom: var(--message-list-bottom);
+  scroll-padding-bottom: var(--message-list-bottom);
+}
+
+.message-list-scroll[data-selecting] {
+  --message-list-bottom: calc(2.25rem + 2 * var(--workspace-gap));
+}
+
+.message-list-scroll,
+.message-list-preview-rows {
+  --message-row-inset: calc(var(--workspace-gap) / 2);
+  --message-row-end: var(--workspace-gap);
 }
 
 [data-group-messages-by-day="true"] {
-  padding-top: 0;
   scrollbar-gutter: auto;
 }
 
@@ -200,6 +210,15 @@ html[data-window-controls="none"] [data-navigation="rail"] {
 }
 
 /* Full-width rows (Gmail's): edge to edge with a hairline between them, not cards. */
+[data-full-width-rows="true"] {
+  --message-row-inset: var(--workspace-gap);
+  --message-row-end: 12px;
+}
+
+[data-full-width-rows="true"] [data-message-day] h3 {
+  padding-block: calc(var(--workspace-gap) / 2);
+}
+
 [data-full-width-rows="true"] .message-list-group {
   padding: 0;
   border-bottom: 1px solid var(--border);
@@ -210,11 +229,11 @@ html[data-window-controls="none"] [data-navigation="rail"] {
 }
 
 [data-full-width-rows="true"] .message-list-row {
-  padding-inline-start: 1.5rem;
+  padding-inline-start: calc(1.25rem + var(--workspace-gap));
 }
 
 [data-full-width-rows="true"] .message-list-thread-row {
-  padding-inline-start: 2.375rem;
+  padding-inline-start: calc(2.125rem + var(--workspace-gap));
 }
 
 @container message-list (min-width: 44rem) {
@@ -222,9 +241,9 @@ html[data-window-controls="none"] [data-navigation="rail"] {
     display: grid;
     grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr) auto auto;
     align-items: center;
-    column-gap: 1rem;
+    column-gap: var(--workspace-gap);
     min-height: 2.25rem;
-    padding-inline-end: 2.5rem;
+    padding-inline-end: calc(1rem + var(--workspace-gap) + var(--message-row-end));
   }
 
   [data-mail-layout="full"]
@@ -234,7 +253,6 @@ html[data-window-controls="none"] [data-navigation="rail"] {
   }
 
   [data-mail-layout="full"] .message-list-hover-actions {
-    inset-inline-end: 0.5rem;
     bottom: auto;
     top: 50%;
     translate: 0 -50%;
@@ -242,7 +260,6 @@ html[data-window-controls="none"] [data-navigation="rail"] {
 
   [data-mail-layout="full"] .message-list-flag {
     position: absolute;
-    inset-inline-end: 1rem;
     top: 50%;
     translate: 0 -50%;
     margin: 0;
@@ -268,7 +285,7 @@ html[data-window-controls="none"] [data-navigation="rail"] {
     grid-row: 1;
     flex-direction: row;
     align-items: baseline;
-    gap: 0.5rem;
+    gap: var(--workspace-gap);
     margin-top: 0;
   }
 

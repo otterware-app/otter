@@ -190,11 +190,17 @@ function MailPreview({
         <div className="flex h-8 shrink-0 items-center border-b border-border/60 px-3">
           <span className="h-1.5 w-12 rounded-full bg-muted-foreground/40" />
         </div>
-        <div className={cn("flex flex-col", !fullWidth && "gap-0.5 px-1 pt-1")}>
+        <div
+          data-full-width-rows={fullWidth || undefined}
+          className={cn(
+            "message-list-preview-rows flex flex-col",
+            !fullWidth && "gap-workspace p-(--workspace-gap)",
+          )}
+        >
           {DAYS.map((day) => (
-            <div key={day.id} className={cn("flex flex-col", !fullWidth && "gap-0.5")}>
+            <div key={day.id} className={cn("flex flex-col", !fullWidth && "gap-workspace")}>
               {groupByDay ? (
-                <div className="flex h-6 shrink-0 items-center gap-1.5 px-3">
+                <div className="flex h-6 shrink-0 items-center gap-workspace px-(--workspace-gap)">
                   <span className="h-1 w-1.5 rounded-full bg-muted-foreground/40" />
                   <span className="h-1.5 w-8 rounded-full bg-muted-foreground/40" />
                 </div>
@@ -265,7 +271,7 @@ function PreviewRow({
   return (
     <div
       className={cn(
-        "relative flex shrink-0 gap-2 py-2.5 pr-3 pl-5",
+        "relative flex shrink-0 gap-workspace py-(--message-row-inset) pr-(--message-row-end) pl-5",
         oneLine ? "items-center" : "flex-col",
         fullWidth ? "border-b border-border/60" : "rounded-md",
         open
@@ -274,12 +280,12 @@ function PreviewRow({
       )}
     >
       {unread && !open && blueTime ? (
-        <span className="absolute top-2.5 left-2 size-1.5 rounded-full bg-primary" />
+        <span className="absolute top-(--message-row-inset) left-2 size-1.5 rounded-full bg-primary" />
       ) : null}
       {unread && style === "bar" ? (
-        <span className="absolute inset-y-2 left-1.5 w-[3px] rounded-full bg-primary" />
+        <span className="absolute inset-y-(--message-row-inset) left-1.5 w-[3px] rounded-full bg-primary" />
       ) : null}
-      <div className={cn("flex items-center gap-2", oneLine ? "w-1/5" : "w-full")}>
+      <div className={cn("flex items-center gap-workspace", oneLine ? "w-1/5" : "w-full")}>
         <span className={cn("rounded-full", oneLine ? "w-full" : "w-2/5", sender)} />
         {oneLine ? null : <span className="flex-1" />}
         {oneLine ? null : <span className={time} />}
