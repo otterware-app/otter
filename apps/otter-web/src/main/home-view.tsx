@@ -1,5 +1,5 @@
 import { ComposeWorkspace } from "@otter/extension-mail/ui/compose/workspace";
-import { Suspense, lazy, type CSSProperties } from "react";
+import type { CSSProperties } from "react";
 import { PageHost } from "@otter/extension-browser/ui/page-host";
 import { closePageRef } from "@otter/extension-browser/ui/store";
 import { useAccounts } from "@otter/extension-mail/client/hooks";
@@ -18,6 +18,7 @@ import { PanelControls, SidebarControl } from "./shell/top-bar";
 import { UndoCommands } from "@otter/extension-mail/ui/undo-commands";
 import { useMailboxes } from "./mailboxes";
 import { useSetupStage } from "./onboarding/onboarding";
+import { SetupFlow } from "./onboarding/setup";
 import { PlaceMenu } from "./place-menu";
 import { RightPanel, BrowserSplit, fullBrowserView } from "./home/companion-panes";
 import { HomeTour } from "./home/home-tour";
@@ -34,18 +35,10 @@ import { useHomePanels, useRightPanel } from "./home/use-panels";
 import { useHomeRoutes } from "./home/use-routes";
 import { WorkspaceContent } from "./home/workspace-content";
 
-const SetupFlow = lazy(() => import("./onboarding/setup").then((m) => ({ default: m.SetupFlow })));
-
 export function HomeView() {
   const { data, isLoading } = useAccounts();
   const stage = useSetupStage();
-  if (!isLoading && (!data?.length || stage === "setup")) {
-    return (
-      <Suspense fallback={null}>
-        <SetupFlow />
-      </Suspense>
-    );
-  }
+  if (!isLoading && (!data?.length || stage === "setup")) return <SetupFlow />;
   return <MailHome available={data} loading={isLoading} />;
 }
 

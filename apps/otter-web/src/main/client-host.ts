@@ -15,16 +15,14 @@ import type { ReleaseTrack } from "@otter/contracts/flags";
 import { toast } from "@otter/ui/components/toast";
 import { startWebPresence } from "@otter/extension-agents/ui/web-presence";
 import { startBrowserUI } from "./browser-host";
+import { agentContribution } from "./extensions/registry";
 import { usageSnapshot, usageTransport } from "./usage";
 
 const marks = new Map<string, string>();
-let resolveAgentContribution:
-  | ((kind: string) => { Icon?: React.ComponentType } | undefined)
-  | null = null;
 let currentReleaseTrack: ReleaseTrack = import.meta.env.DEV ? "dev" : "stable";
 
 function agentMark(kind: string): string | undefined {
-  const Icon = resolveAgentContribution?.(kind)?.Icon;
+  const Icon = agentContribution(kind)?.Icon;
   if (!Icon) return undefined;
   let svg = marks.get(kind);
   if (svg === undefined) {
@@ -99,11 +97,5 @@ export async function startClient(): Promise<void> {
     console.warn("Couldn't load UI preferences", err),
   );
   startChats();
-  // Load extension registry icon lookup asynchronously so client-host stays off the initial chunk graph.
-  setTimeout(() => {
-    void import("./extensions/registry").then(({ agentContribution }) => {
-      resolveAgentContribution = agentContribution;
-    });
-  }, 300);
   if (window.desktopBridge.platform === "web") startWebPresence();
 }
