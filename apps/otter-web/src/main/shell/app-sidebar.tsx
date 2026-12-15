@@ -95,6 +95,7 @@ function SettingsButton({ selected, onOpen }: { selected: boolean; onOpen: () =>
   );
 }
 export function MenuFooter({ selected, onOpen }: { selected: boolean; onOpen: () => void }) {
+  if (selected) return <PendingUpdate />;
   return (
     <div className="no-drag flex items-center gap-1" data-module-footer="">
       <SettingsButton selected={selected} onOpen={onOpen} />
