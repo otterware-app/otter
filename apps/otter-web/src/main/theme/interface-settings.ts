@@ -34,7 +34,17 @@ export const FULL_WIDTH_ROWS: InterfaceToggle = {
   defaultValue: false,
 };
 
-const TOGGLES = [GROUP_MESSAGES_BY_DAY, FULL_WIDTH_ROWS, OPEN_MESSAGES_WITH_ARROWS];
+export const SHOW_WORKSPACE_NAME: InterfaceToggle = {
+  key: "otter:show-workspace-name",
+  defaultValue: true,
+};
+
+const TOGGLES = [
+  GROUP_MESSAGES_BY_DAY,
+  FULL_WIDTH_ROWS,
+  OPEN_MESSAGES_WITH_ARROWS,
+  SHOW_WORKSPACE_NAME,
+];
 
 export const MARK_READ_DELAY: InterfaceSetting = {
   key: "otter:mark-read-delay",
@@ -79,6 +89,22 @@ export const READING_WIDTHS = {
 export type ReadingWidth = keyof typeof READING_WIDTHS;
 export const DEFAULT_READING_WIDTH: ReadingWidth = "full";
 const READING_WIDTH_KEY = "otter:reading-width";
+
+const NAVIGATION_KEY = "otter:navigation-style";
+export type NavigationStyle = "rail" | "menu";
+
+export function getNavigationStyle(): NavigationStyle {
+  return localStorage.getItem(NAVIGATION_KEY) === "menu" ? "menu" : "rail";
+}
+
+export function setNavigationStyle(style: NavigationStyle): void {
+  setSyncedPreference(NAVIGATION_KEY, style);
+  window.dispatchEvent(new Event(CHANGE_EVENT));
+}
+
+export function useNavigationStyle(): NavigationStyle {
+  return useSyncExternalStore(subscribe, getNavigationStyle);
+}
 
 export const MAIL_LAYOUTS = {
   auto: {
@@ -158,6 +184,7 @@ function subscribe(onChange: () => void): () => void {
     if (
       e.key === READING_WIDTH_KEY ||
       e.key === MAIL_LAYOUT_KEY ||
+      e.key === NAVIGATION_KEY ||
       e.key === UNREAD_STYLE_KEY ||
       TOGGLES.some((setting) => setting.key === e.key) ||
       SETTINGS.some((setting) => setting.key === e.key)

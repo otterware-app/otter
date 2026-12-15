@@ -20,7 +20,8 @@ function remaining(
   width: number,
   { rail = RAIL_SIZE, sidebar = 0, list = 0, agent = 0, calendar = 0, browser = 0 }: Widths,
 ) {
-  return width - rail - 2 * WORKSPACE_GAP - sidebar - list - agent - calendar - browser;
+  const railWidth = rail ? rail + WORKSPACE_GAP : 0;
+  return width - railWidth - WORKSPACE_GAP - sidebar - list - agent - calendar - browser;
 }
 
 export function canSplitBrowser(width: number, occupied: Widths) {

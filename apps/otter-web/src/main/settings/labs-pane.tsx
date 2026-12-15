@@ -12,14 +12,13 @@ import {
 import { Switch } from "@otter/ui/components/switch";
 
 import type { SettingsPane } from "../app-api";
-import { appPlatform } from "../extensions/registry";
+import { useNavigationStyle } from "../theme/interface-settings";
+import { labApplies } from "./settings-search";
 import { labSearchAnchorId, searchableSetting } from "./settings-catalog";
 
 export function LabsPane() {
-  const visibleLabs = useVisibleLabs().filter((flag) => {
-    const { platforms } = flag as FlagDefinition;
-    return !platforms || platforms.includes(appPlatform());
-  });
+  const navigation = useNavigationStyle();
+  const visibleLabs = useVisibleLabs().filter((flag) => labApplies(flag, navigation));
   const betaFlags = visibleLabs.filter((flag) => flag.stage === "beta");
   const alphaFlags = visibleLabs.filter((flag) => flag.stage === "alpha");
 

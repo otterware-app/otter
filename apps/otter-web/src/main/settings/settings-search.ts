@@ -1,6 +1,7 @@
 import { isLabVisible } from "@otter/client/flags";
 import { LAB_FLAGS, type FlagDefinition } from "@otter/contracts/flags";
 import type { AppSettingsPane, SettingsPane } from "../app-api";
+import { getNavigationStyle, type NavigationStyle } from "../theme/interface-settings";
 import { errorReportsAvailable } from "../error-reports";
 import { features } from "../features";
 import { usageAvailable } from "../usage";
@@ -58,11 +59,15 @@ export function settingsPaneShown(pane: SettingsPane): boolean {
   return isAppPane(pane) || isModuleSettingsPaneOn(pane);
 }
 
+export function labApplies(flag: FlagDefinition, navigation: NavigationStyle): boolean {
+  if (flag.id === "sidebar:compact-rail" && navigation === "menu") return false;
+  return !flag.platforms || flag.platforms.includes(appPlatform());
+}
+
 function labSearchItems(): SettingsSearchItem[] {
-  return LAB_FLAGS.filter((flag) => {
-    const { platforms } = flag as FlagDefinition;
-    return isLabVisible(flag) && (!platforms || platforms.includes(appPlatform()));
-  }).map((flag) => ({
+  return LAB_FLAGS.filter(
+    (flag) => isLabVisible(flag) && labApplies(flag, getNavigationStyle()),
+  ).map((flag) => ({
     id: labSearchAnchorId(flag.id),
     title: flag.title,
     pane: "labs",

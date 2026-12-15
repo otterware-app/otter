@@ -92,6 +92,14 @@ describe("Settings search", () => {
     expect(availableExtensions).not.toHaveBeenCalled();
   });
 
+  it("finds navigation and its optional label in Appearance even when the label is hidden", () => {
+    for (const query of ["module menu", "hide rail", "show workspace name"]) {
+      expect(searchSettings(query)).toContainEqual(
+        expect.objectContaining({ id: "navigation-style", pane: "appearance" }),
+      );
+    }
+  });
+
   it("keeps unavailable features and disabled panes out of the results", () => {
     const matches = (id: SettingsSearchItemId) =>
       searchSettings(searchableSetting(id).title).some((item) => item.id === id);

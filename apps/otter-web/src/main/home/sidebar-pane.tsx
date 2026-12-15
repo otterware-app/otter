@@ -68,7 +68,7 @@ export function SidebarPane({
     />
   );
   return (
-    <div className="flex min-w-(--sidebar-content-inset) shrink-0">
+    <div className="sidebar-slide flex shrink-0 [transition-property:margin-right] [[data-sidebar-open=false]_&]:mr-(--sidebar-content-inset)">
       {peeking ? (
         <SidebarPeekCard width={pane.width} onHover={peek.hover}>
           {sidebar}
@@ -93,7 +93,7 @@ export function SidebarPane({
             ) : (
               <>
                 {/* The traffic lights and the pinned toggle sit over its band. */}
-                <div className="h-(--workspace-card-top) shrink-0 web:h-1" />
+                <div className="h-(--workspace-card-top) shrink-0 web:[[data-navigation=rail]_&]:h-1" />
                 {sidebar}
               </>
             )}

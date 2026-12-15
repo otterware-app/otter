@@ -97,11 +97,13 @@ export function PaneIcon({
 }
 
 export function SidebarControl({
+  moduleMenu,
   sidebarOpen,
   historyAtSidebarEdge,
   onToggleSidebar,
   onHover,
 }: {
+  moduleMenu: ReactNode;
   sidebarOpen: boolean;
   /** Not in full view, whose tabs fill the title bar. */
   historyAtSidebarEdge: boolean;
@@ -124,11 +126,13 @@ export function SidebarControl({
           <PaneIcon side="left" open={sidebarOpen} className="size-4" />
         </IconButton>
       </HintTooltip>
-      {/* At the open sidebar's right edge (ChatGPT's), else after the toggle. */}
+      {moduleMenu}
       <div
         className={cn(
-          historyAtSidebarEdge &&
-            "fixed top-0 left-[calc(var(--workspace-rail-width)+var(--workspace-sidebar-width)-var(--workspace-history-controls-width)-var(--workspace-gap))] flex h-(--workspace-topbar-height) items-center",
+          "sidebar-slide fixed top-0 flex h-(--workspace-topbar-height) items-center [transition-property:left]",
+          historyAtSidebarEdge
+            ? "left-(--workspace-history-left)"
+            : "left-(--workspace-titlebar-content-left)",
         )}
       >
         <HistoryControls />
@@ -202,15 +206,13 @@ export function PanelControlSlot() {
   );
 }
 
-export function TitlebarInset() {
+export function TitlebarInset({ fullView = false }: { fullView?: boolean }) {
   return (
     <span
       aria-hidden
       className={cn(
-        "shrink-0 [[data-under-tabs]_&]:hidden",
-        features.historyButtons
-          ? "w-[max(0px,calc(var(--workspace-titlebar-content-left)+var(--workspace-history-controls-width)-1rem-var(--workspace-rail-width)))]"
-          : "w-[max(0px,calc(var(--workspace-titlebar-content-left)-1rem-var(--workspace-rail-width)))]",
+        "titlebar-inset shrink-0 [[data-under-tabs]_&]:hidden",
+        !fullView && "pane-inset sidebar-slide",
       )}
     />
   );
@@ -234,7 +236,9 @@ export function WindowTitle({ className }: { className?: string }) {
 }
 
 export function SidebarTitle() {
-  return <div className="drag-region h-(--workspace-topbar-height) shrink-0 web:hidden" />;
+  return (
+    <div className="drag-region h-(--workspace-topbar-height) shrink-0 web:[[data-navigation=rail]_&]:hidden" />
+  );
 }
 
 export type MailboxOption = {

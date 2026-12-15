@@ -111,7 +111,7 @@ export function ScheduledTasksView({
     <div ref={measure} className="flex min-h-0 min-w-0 flex-1">
       {split ? (
         <>
-          <div className="flex w-[23rem] shrink-0 flex-col">
+          <div className="sidebar-slide flex w-[23rem] min-w-[calc(20rem+var(--workspace-pane-leading,0px))] shrink-0 flex-col [transition-property:min-width]">
             <div data-toolbar="" className={toolbar}>
               {titleLeading}
               {listHeader}

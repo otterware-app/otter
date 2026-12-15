@@ -48,7 +48,7 @@ export function WorkspaceContent({
     location: mail.selectedLabelId,
     item: mailLoc?.messageId ?? null,
     go: goInWorkspace,
-    titleLeading: panels.sidebarOpen ? null : <TitlebarInset />,
+    titleLeading: <TitlebarInset />,
     titleTrailing: <TitleTrailing showPanelToggle={panels.showPanelToggle} />,
   };
   if (active?.workspace) return <active.workspace.Main key={active.id} {...props} />;

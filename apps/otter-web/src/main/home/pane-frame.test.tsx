@@ -98,6 +98,56 @@ it("remembers each panel’s width across switches and reloads, sizing the split
   expect(restored.getByRole("status").parentElement?.style.width).toBe("300px");
 });
 
+it("reclaims the rail and its gap without losing a narrow saved sidebar", () => {
+  vi.stubGlobal("innerWidth", 1174);
+  localStorage.setItem("gmail:pane:sidebar", "180");
+  const { result, rerender } = renderHook(
+    (menu: boolean) =>
+      useHomePanes({
+        sidebarOpen: true,
+        panel: null,
+        browserVisible: false,
+        ownsMain: false,
+        rail: menu ? 0 : 40,
+        leftWindowControls: true,
+      }),
+    { initialProps: true },
+  );
+  expect(result.current.sidebar.width).toBe(226);
+  expect(result.current.mailLayout).toBe("split");
+  rerender(false);
+  expect(result.current.sidebar.width).toBe(180);
+  expect(result.current.mailLayout).toBe("full");
+  expect(localStorage.getItem("gmail:pane:sidebar")).toBe("180");
+});
+
+it.each([
+  { namedMenu: false, minWidth: 360 },
+  { namedMenu: true, minWidth: 444 },
+])(
+  "keeps list controls clear with the sidebar closed (named menu: $namedMenu)",
+  ({ namedMenu, minWidth }) => {
+    localStorage.setItem("gmail:pane:list", "280");
+    const { result, rerender } = renderHook(
+      (sidebarOpen: boolean) =>
+        useHomePanes({
+          sidebarOpen,
+          panel: null,
+          browserVisible: false,
+          ownsMain: false,
+          rail: 0,
+          leftWindowControls: true,
+          namedMenu,
+        }),
+      { initialProps: false },
+    );
+    expect(result.current.list.width).toBe(minWidth);
+    rerender(true);
+    expect(result.current.list.width).toBe(280);
+    expect(result.current.sidebar.width).toBe(240);
+  },
+);
+
 it("returns to the same split after a narrow window without saving temporary widths", () => {
   const size = (width: number) => {
     vi.stubGlobal("innerWidth", width);
@@ -165,7 +215,7 @@ it("follows fractional pointer positions on each frame and saves only on release
 it("keeps a wider preference when dragging back to the window limit", () => {
   localStorage.setItem("gmail:pane:agent", "530");
   function LimitedPanel() {
-    const pane = useStoredWidth("agent", onDrag, 400);
+    const pane = useStoredWidth("agent", onDrag, { room: 400 });
     return (
       <CompanionPane kind="panel" pane={pane} animation={animation} visible>
         <input />
@@ -250,9 +300,11 @@ it("clears the last drag frame if the sidebar hides just as the pointer returns 
   pointer(window, "pointermove", 40);
   act(() => vi.advanceTimersByTime(16));
   expect(sidebar.style.width).toBe("280px");
+  expect(document.documentElement.hasAttribute("data-pane-resizing")).toBe(true);
   pointer(window, "pointermove", 0);
   rerender(<Sidebar visible={false} />);
   expect(sidebar.parentElement?.style.width).toBe("0px");
+  expect(document.documentElement.hasAttribute("data-pane-resizing")).toBe(false);
   expect(sidebar.style.width).toBe("240px");
   expect(document.documentElement.style.getPropertyValue("--workspace-sidebar-width")).toBe(
     "240px",

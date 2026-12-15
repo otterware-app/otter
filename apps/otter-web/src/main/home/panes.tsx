@@ -72,6 +72,8 @@ export function PaneResizer({
 
 type OpenPanes = {
   rail?: number;
+  leftWindowControls?: boolean;
+  namedMenu?: boolean;
   sidebarOpen: boolean;
   panel: Panel | null;
   browserVisible: boolean;
@@ -80,6 +82,8 @@ type OpenPanes = {
 
 export function useHomePanes({
   rail = RAIL_SIZE,
+  leftWindowControls,
+  namedMenu,
   sidebarOpen,
   panel,
   browserVisible,
@@ -124,26 +128,31 @@ export function useHomePanes({
         setDrag({ canSplit: split, mailLayout: layout, browserWidth: next.browser });
     },
   });
-  const sidebar = useStoredWidth("sidebar", onDrag);
-  const list = useStoredWidth("list", onDrag);
+  // Keep the title bar controls clear of the pane content, even with a narrow saved width.
+  const menuOnMac = !rail && leftWindowControls;
+  const sidebar = useStoredWidth("sidebar", onDrag, {
+    min: menuOnMac ? (namedMenu ? 240 : 226) : undefined,
+  });
   const sidebarFits =
     !panel || panelRoom(windowWidth, { rail, sidebar: sidebar.width }) >= paneLimits[panel].min;
-  // The rail keeps the sidebar's leading inset when its rows disappear.
-  const left = sidebarOpen && sidebarFits ? sidebar.width : WORKSPACE_GAP;
+  const showSidebar = sidebarOpen && sidebarFits;
+  const list = useStoredWidth("list", onDrag, {
+    min:
+      !showSidebar && (menuOnMac || namedMenu) ? (menuOnMac && namedMenu ? 444 : 360) : undefined,
+  });
+  const left = showSidebar ? sidebar.width : WORKSPACE_GAP;
   const room = panelRoom(windowWidth, { rail, sidebar: left });
   const panels = {
-    agent: useStoredWidth("agent", onDrag, room),
-    calendar: useStoredWidth("calendar", onDrag, room),
+    agent: useStoredWidth("agent", onDrag, { room }),
+    calendar: useStoredWidth("calendar", onDrag, { room }),
   };
   const sides = { rail, sidebar: left, ...(panel && { [panel]: panels[panel].width }) };
   const occupied = { ...sides, list: setting === "split" && !ownsMain ? list.width : 0 };
   const canSplit = drag?.canSplit ?? canSplitBrowser(windowWidth, occupied);
-  const storedBrowser = useStoredWidth(
-    "browser",
-    onDrag,
-    panelRoom(windowWidth, occupied),
-    browserSplitWidth(windowWidth, occupied),
-  );
+  const storedBrowser = useStoredWidth("browser", onDrag, {
+    room: panelRoom(windowWidth, occupied),
+    preferred: browserSplitWidth(windowWidth, occupied),
+  });
   const browser = drag?.browserWidth
     ? { ...storedBrowser, width: drag.browserWidth }
     : storedBrowser;
