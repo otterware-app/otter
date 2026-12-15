@@ -332,8 +332,15 @@ export function setReplyHeaders(
     .run(messageIdHeader, referencesHeader, accountId, messageId);
 }
 
-export function setDraftId(accountId: string, messageId: string, draftId: string): void {
+export function setDraftId(
+  accountId: string,
+  messageId: string,
+  draftId: string,
+  sessionKey?: string,
+): void {
   getDb()
-    .prepare("UPDATE messages SET draftId = ? WHERE accountId = ? AND id = ?")
-    .run(draftId, accountId, messageId);
+    .prepare(
+      "UPDATE messages SET draftId = ?, draftSessionKey = COALESCE(?, draftSessionKey) WHERE accountId = ? AND id = ?",
+    )
+    .run(draftId, sessionKey ?? null, accountId, messageId);
 }

@@ -23,11 +23,14 @@ export function useAgentMail({
   selectedMessageId: string | null;
   agentPanelOpen: boolean;
 }) {
+  const [composer, setComposer] = useState<{ accountId?: string; messageId?: string }>();
+  const account = composer ? (composer.accountId ?? null) : readerAccount;
+  const message = composer ? (composer.messageId ?? null) : selectedMessageId;
   const profile = useMailSearchProfile();
   const mailboxes = searchOwner(profile?.scopeKey, accountIds);
   const { owner, ready, changed, source } = useAgentMailSelection(
-    readerAccount,
-    selectedMessageId ? JSON.stringify([readerAccount, selectedMessageId]) : null,
+    account,
+    message ? JSON.stringify([account, message]) : null,
   );
   const [draft, setDraft] = useState<Draft>(() => ({
     scope: { owner, mailboxes },
@@ -36,8 +39,10 @@ export function useAgentMail({
   }));
   const { scope } = draft;
   const current = scope.owner === owner && scope.mailboxes === mailboxes;
-  if (!current) setDraft({ scope: { owner, mailboxes }, rows: [], quote: null });
-  else if (!agentPanelOpen && draft.quote) setDraft({ ...draft, quote: null });
+  if (!current) {
+    setComposer(undefined);
+    setDraft({ scope: { owner, mailboxes }, rows: [], quote: null });
+  } else if (!agentPanelOpen && draft.quote) setDraft({ ...draft, quote: null });
 
   const onSelectionChange = useCallback(
     (rows: MessageSummary[]) => {
@@ -62,20 +67,25 @@ export function useAgentMail({
     attach &&
     !changed &&
     source !== undefined &&
-    readerAccount &&
-    accountIds.includes(readerAccount);
+    account &&
+    (composer || accountIds.includes(account));
   const context = useMailChatContext({
-    accountId: read && selectedMessageId ? readerAccount : null,
-    messageId: read ? selectedMessageId : null,
-    selectedRows: attach
-      ? draft.rows.filter((row) => row.accountId && accountIds.includes(row.accountId))
-      : [],
+    accountId: read && message ? account : null,
+    messageId: read ? message : null,
+    selectedRows:
+      attach && !composer
+        ? draft.rows.filter((row) => row.accountId && accountIds.includes(row.accountId))
+        : [],
     quote:
-      attach && agentPanelOpen && draft.quote && accountIds.includes(draft.quote.accountId)
+      !composer &&
+      attach &&
+      agentPanelOpen &&
+      draft.quote &&
+      accountIds.includes(draft.quote.accountId)
         ? draft.quote
         : null,
   });
-  return { context, onSelectionChange, onQuote, clearQuote };
+  return { context, onSelectionChange, onQuote, clearQuote, setComposer };
 }
 
 export type AgentMail = ReturnType<typeof useAgentMail>;

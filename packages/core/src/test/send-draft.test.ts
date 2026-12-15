@@ -455,3 +455,32 @@ it.each(["receipt", "missing receipt", "replaced file"])(
     ]);
   },
 );
+
+it("recovers a minimized draft during its first save and after the mailbox restarts", async () => {
+  const started = gate();
+  const release = gate();
+  const original = outlookProvider.saveDraft.bind(outlookProvider);
+  const write = vi.spyOn(outlookProvider, "saveDraft").mockImplementationOnce(async (...args) => {
+    started.resolve();
+    await release.promise;
+    return original(...args);
+  });
+  const recover = (sessionKey = local.sessionKey) =>
+    Effect.runPromise(drafts.getDraftForSession({ accountId, sessionKey }));
+  const saving = save();
+  await started.promise;
+  const reading = recover();
+  try {
+    expect(await recover("another-composer")).toBeNull();
+  } finally {
+    release.resolve();
+  }
+  const { draftId } = await saving;
+  const pointer = { draftId, messageId: draftId };
+  expect(await reading).toEqual(pointer);
+  await closeMailboxes();
+  expect(await recover()).toEqual(pointer);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(await Effect.runPromise(drafts.deleteDraft({ accountId, draftId }))).toEqual({ ok: true });
+  expect(await recover()).toBeNull();
+});

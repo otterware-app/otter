@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { LayoutGridIcon, SettingsIcon } from "lucide-react";
 import { useChats } from "@otter/extension-agents/client/chat-store";
 import type { MailAccount } from "@otter/extension-mail/client/types";
@@ -30,9 +30,10 @@ type SidebarProps = Omit<ShellSidebarProps, "options" | "mailbox" | "location"> 
   mode: AppMode;
   active?: AppModule;
   labelId: string;
+  footer?: ReactNode;
 };
 
-function AppSidebarView({ accounts, mode, active, labelId, ...props }: SidebarProps) {
+function AppSidebarView({ accounts, mode, active, labelId, footer, ...props }: SidebarProps) {
   const { tabs, spaceId, go, item } = props;
   const options = useMailboxOptions(tabs);
   const isMailbox = (id: string | null) => options.some((option) => option.id === id);
@@ -60,14 +61,44 @@ function AppSidebarView({ accounts, mode, active, labelId, ...props }: SidebarPr
       <div className="mx-(--sidebar-content-inset) mb-(--workspace-gap) flex shrink-0 flex-col gap-workspace empty:hidden">
         <SignInCards accountIds={healthIds} />
         <UsageCard />
-        {mode === "mail" ? (
-          <div className="flex h-(--workspace-rail-size) items-center justify-end">
-            <div className="toolbar-group h-full empty:hidden">
-              <SyncButton accountIds={healthIds} />
-            </div>
+        {mode === "mail" || footer ? (
+          <div className="flex h-(--workspace-rail-size) items-center">
+            {footer}
+            {mode === "mail" && (
+              <div className="toolbar-group ms-auto h-full empty:hidden">
+                <SyncButton accountIds={healthIds} />
+              </div>
+            )}
           </div>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+function PendingUpdate() {
+  const update = usePendingUpdate();
+  return update ? <UpdateButton state={update} /> : null;
+}
+function SettingsButton({ selected, onOpen }: { selected: boolean; onOpen: () => void }) {
+  return (
+    <div className="toolbar-group">
+      <SidebarRailButton
+        label="Settings"
+        hint={shortcutText("mod+,")}
+        icon={<SettingsIcon />}
+        selected={selected}
+        onClick={onOpen}
+        {...PLACE}
+      />
+    </div>
+  );
+}
+export function MenuFooter({ selected, onOpen }: { selected: boolean; onOpen: () => void }) {
+  return (
+    <div className="no-drag flex items-center gap-1" data-module-footer="">
+      <SettingsButton selected={selected} onOpen={onOpen} />
+      <PendingUpdate />
     </div>
   );
 }
@@ -106,7 +137,7 @@ export function ModuleNavigation({
     ? { mail: unread, agent: agentDot }
     : undefined;
   const modules = useRailModules();
-  const update = usePendingUpdate();
+
   const shortcut = (module: AppModule) => {
     const command = MODE_JUMP_COMMANDS[modules.indexOf(module)];
     return command ? <ShortcutText command={command} /> : undefined;
@@ -123,8 +154,6 @@ export function ModuleNavigation({
       dots={dots}
       onSelect={onMode}
       onManage={() => onOpenSettings("modules")}
-      onSettings={menu ? () => onOpenSettings() : undefined}
-      update={menu && update ? <UpdateButton state={update} showLabel /> : null}
     />
   );
   if (menu) return picker;
@@ -148,7 +177,7 @@ export function ModuleNavigation({
       }))}
       footer={
         <>
-          {update ? <UpdateButton state={update} /> : null}
+          <PendingUpdate />
           <div className="toolbar-group">
             <SidebarRailButton
               label="Modules"
@@ -158,16 +187,10 @@ export function ModuleNavigation({
               {...PLACE}
             />
           </div>
-          <div className="toolbar-group">
-            <SidebarRailButton
-              label="Settings"
-              hint={shortcutText("mod+,")}
-              icon={<SettingsIcon />}
-              selected={!!settingsPane && settingsPane !== "modules"}
-              onClick={() => onOpenSettings()}
-              {...PLACE}
-            />
-          </div>
+          <SettingsButton
+            selected={!!settingsPane && settingsPane !== "modules"}
+            onOpen={() => onOpenSettings()}
+          />
         </>
       }
     >

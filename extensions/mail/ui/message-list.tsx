@@ -1,3 +1,4 @@
+import { LocalDrafts } from "./compose/local-drafts";
 import { isDraftRow } from "../client/list-keys.ts";
 import { useHandlers } from "@otter/client/use-latest";
 import type React from "react";
@@ -246,6 +247,17 @@ function MessageListView(props: MessageListProps) {
         empty={!filteredMessages.length && !isLoading}
         focusFirstVisible={navigation.focusFirstVisible}
       />
+      {!search &&
+        (combined
+          ? combined.rules.length > 0 && combined.rules.every((r) => r.allOf.includes("DRAFT"))
+          : labelId === "DRAFT") && (
+          <LocalDrafts
+            accounts={accounts}
+            accountIds={combined ? combined.rules.map((r) => r.accountId) : [accountId]}
+            alias={alias}
+            filter={trimmedFilterText}
+          />
+        )}
       <ScrollArea
         ref={scrollRef}
         data-group-messages-by-day={groupByDay || undefined}

@@ -1,5 +1,6 @@
+import { ComposeControls, ComposeSlot, useDetached } from "./workspace";
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDownIcon, ForwardIcon, ReplyAllIcon, ReplyIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, ForwardIcon, ReplyAllIcon, ReplyIcon } from "lucide-react";
 import { useAccounts, useMessage } from "../../client/hooks.ts";
 import { ComposerCard, ComposerField, ThreadComposer } from "./composer-layout";
 import { htmlToText } from "../text";
@@ -8,7 +9,7 @@ import { computeReply, computeReplyAll, forwardBlock, prefixSubject } from "../.
 import { addressesOf, chosenAddress, ownAddress, replyAddress } from "../../client/send-from.ts";
 import { signatureFor, type AliasMailboxEntry } from "../../client/alias-mailboxes.ts";
 import type { MessageSummary } from "../../client/types.ts";
-import { Button, IconButton } from "@otter/ui/components/button";
+import { Button } from "@otter/ui/components/button";
 import { useComposer } from "./use-composer";
 import { RecipientFields } from "./recipient-fields";
 import { useComposeFields } from "./use-compose-fields";
@@ -16,7 +17,6 @@ import { useComposeFiles } from "./use-compose-files";
 import { AttachmentChips, ComposeDropOverlay } from "./attachments";
 import { MessageFooter } from "./message-footer";
 import { DraftRemoteBanner } from "./draft-conflict";
-import { HintTooltip } from "@otter/ui/components/tooltip";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -82,11 +82,18 @@ function ModeSwitcher({
   );
 }
 
-export function InlineComposer({
+export function InlineComposer(props: Parameters<typeof Editor>[0]) {
+  return (
+    <ComposeSlot onClose={props.onClose}>
+      {(close) => <Editor {...props} onClose={close} />}
+    </ComposeSlot>
+  );
+}
+
+function Editor({
   accountId,
   alias,
-  mode,
-  onModeChange,
+  mode: initialMode,
   lastMessage,
   baseSubject,
   threadId,
@@ -95,12 +102,17 @@ export function InlineComposer({
   accountId: string;
   alias?: AliasMailboxEntry;
   mode: InlineMode;
-  onModeChange: (mode: InlineMode) => void;
   lastMessage: MessageSummary;
   baseSubject: string;
   threadId: string;
   onClose: () => void;
 }) {
+  const [mode, onModeChange] = useState(initialMode);
+  const [requested, request] = useState(initialMode);
+  if (initialMode !== requested) {
+    request(initialMode);
+    onModeChange(initialMode);
+  }
   const form = useComposeFields();
   const {
     setBody,
@@ -179,6 +191,7 @@ export function InlineComposer({
   const subject =
     mode === "forward" ? prefixSubject("Fwd", baseSubject) : prefixSubject("Re", baseSubject);
 
+  const detached = useDetached();
   const composer = useComposer({
     accountId,
     fields: form,
@@ -240,16 +253,12 @@ export function InlineComposer({
               ) : (
                 "Add recipients"
               )}
-              {ownAddresses.length > 1 && fromAddress ? <> · from {fromAddress}</> : null}
+              {fromAddress ? <> · from {fromAddress}</> : null}
             </button>
           ) : (
             <span className="flex-1" />
           )}
-          <HintTooltip label="Close (keeps the draft)" hint="Esc">
-            <IconButton label="Close" className="rounded-pill" onClick={onClose}>
-              <XIcon className="size-3.5" />
-            </IconButton>
-          </HintTooltip>
+          <ComposeControls composer={composer} />
         </div>
         <DraftRemoteBanner
           remote={draft.remote}
@@ -260,7 +269,7 @@ export function InlineComposer({
         />
         {showFields ? (
           <>
-            {account && fromAddress && (ownAddresses.length > 1 || sender?.unavailable) ? (
+            {account && fromAddress ? (
               <ComposerField label="From">
                 <Suspense fallback={null}>
                   <FromPicker
@@ -284,7 +293,7 @@ export function InlineComposer({
             ariaLabel={INLINE_MODE_LABEL[mode]}
             onBodyChange={setBody}
             minHeightClass="min-h-[120px]"
-            maxHeightClass="max-h-[45vh]"
+            maxHeightClass={detached ? "max-h-none" : "max-h-[45vh]"}
             signatureHTML={account ? signatureFor(account, fromAddress) : undefined}
           />
         </Suspense>

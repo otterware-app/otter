@@ -91,6 +91,7 @@ function rawHtmlElement(html: string): HTMLElement {
 function signatureElement(html: string): HTMLElement {
   const div = document.createElement("div");
   div.setAttribute(SIGNATURE_ATTR, "");
+  div.style.marginTop = "1em";
   div.innerHTML = html;
   return div;
 }

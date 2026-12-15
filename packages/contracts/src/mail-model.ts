@@ -70,6 +70,8 @@ export interface MessageSummary {
   starred: boolean;
   labelIds: string[];
   hasAttachments: boolean;
+  /** In Drafts, the conversation has a non-draft message even when the subject was edited. */
+  draftInThread?: boolean;
   threadCount?: number;
   threadUnread?: boolean;
   threadStarred?: boolean;

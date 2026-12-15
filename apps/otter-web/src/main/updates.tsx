@@ -136,10 +136,8 @@ export function usePendingUpdate() {
 
 export function UpdateButton({
   state,
-  showLabel = false,
 }: {
   state: NonNullable<ReturnType<typeof usePendingUpdate>>;
-  showLabel?: boolean;
 }) {
   const { status, availableVersion: version } = state;
   const changes = useReleaseChanges(state.currentVersion, version);
@@ -181,16 +179,11 @@ export function UpdateButton({
         closeDelay={150}
         aria-label={status === "error" && !manualUrl ? "Retry the update" : step.label}
         onClick={step.act ?? undefined}
-        className={
-          showLabel
-            ? "flex h-9 w-full cursor-pointer items-center gap-2 rounded-xl px-2 text-sm hover:bg-row-highlight"
-            : "no-drag relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-xl text-sidebar-muted-foreground outline-none transition-[opacity,scale] duration-300 ease-out hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring starting:scale-75 starting:opacity-0 motion-reduce:transition-none"
-        }
+        className="no-drag relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-xl text-sidebar-muted-foreground outline-none transition-[opacity,scale] duration-300 ease-out hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring starting:scale-75 starting:opacity-0 motion-reduce:transition-none"
       >
         <span className="relative grid size-7 place-items-center">
           <UpdateGlyph status={manualUrl ? "manual" : status} percent={percent} />
         </span>
-        {showLabel ? step.label : null}
       </PopoverTrigger>
       <PopoverPopup
         // The popup is measured when it opens: notes that land while it's open remount it.

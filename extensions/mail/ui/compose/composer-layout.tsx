@@ -1,7 +1,9 @@
+import { useState, useContext } from "react";
+import { useDetached, DockVisible } from "./workspace";
 import { TimePicker } from "../mail-schedule";
 import { useCapabilities } from "../../client/capabilities.ts";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
-import { PaperclipIcon, Trash2Icon } from "lucide-react";
+import { PaperclipIcon, Trash2Icon, TypeIcon } from "lucide-react";
 import { isOverlayOpen } from "@otter/otter-web/extension-kit/keybindings/targets";
 import { matchesCommand } from "@otter/otter-web/extension-kit/keybindings/dispatch";
 import { ShortcutText } from "@otter/otter-web/extension-kit/keybindings/store";
@@ -12,24 +14,39 @@ import { cn } from "@otter/ui/lib/utils";
 
 // Keep the full thread behind the overlay, with enough scroll range to reveal its last line.
 function reserveComposerSpace(node: HTMLDivElement | null) {
-  const frame = node?.parentElement;
-  if (!node || !frame) return;
-  const measure = () => frame.style.setProperty("--composer-height", `${node.offsetHeight}px`);
+  if (!node) return;
+  let frame: HTMLElement | null | undefined;
+  const measure = () => {
+    const parent = node.parentElement;
+    frame = parent?.hasAttribute("data-compose-mount")
+      ? parent.parentElement?.parentElement
+      : parent;
+    frame?.style.setProperty("--composer-height", node.offsetHeight + "px");
+  };
   measure();
   const observer = new ResizeObserver(measure);
   observer.observe(node);
   return () => {
     observer.disconnect();
-    frame.style.removeProperty("--composer-height");
+    frame?.style.removeProperty("--composer-height");
   };
 }
 
 export function ThreadComposer(props: ComponentPropsWithoutRef<"div">) {
+  const detached = useDetached();
+  const docked = useContext(DockVisible);
   return (
     <div
-      ref={reserveComposerSpace}
+      ref={detached ? undefined : reserveComposerSpace}
       data-inline-compose=""
-      className="pointer-events-none absolute inset-x-0 bottom-0 z-10 mx-auto flex max-h-[65%] max-w-(--reading-width) flex-col px-[clamp(0.75rem,5%,2rem)] pb-4 pt-1"
+      className={
+        detached
+          ? "flex min-h-0 flex-1 flex-col"
+          : cn(
+              "pointer-events-none absolute inset-x-0 bottom-0 z-10 mx-auto flex max-h-[65%] max-w-(--reading-width) flex-col px-[clamp(0.75rem,5%,2rem)] pb-4 pt-1",
+              docked && "pb-16",
+            )
+      }
       {...props}
     />
   );
@@ -46,11 +63,18 @@ export function ComposerCard({
   className?: string;
   children: ReactNode;
 }) {
+  const detached = useDetached();
+  const docked = useContext(DockVisible);
   return (
     <div
+      data-composer=""
       className={cn(
         "flex min-w-0 flex-col",
-        variant === "card" && "composer-glass pointer-events-auto overflow-y-auto *:shrink-0",
+        variant === "plain" && docked && !detached && "pb-14",
+        variant === "card" && detached && "min-h-0 flex-1 overflow-y-auto",
+        variant === "card" &&
+          !detached &&
+          "composer-glass pointer-events-auto overflow-y-auto *:shrink-0",
         className,
       )}
       onKeyDown={(e) => {
@@ -146,6 +170,7 @@ export function SubjectInput({
 }
 
 export function ComposerFooter({
+  signature,
   toolbarRef,
   onAttach,
   attachDisabled,
@@ -159,6 +184,7 @@ export function ComposerFooter({
   onSchedule,
   className,
 }: {
+  signature?: ReactNode;
   toolbarRef: React.Ref<HTMLDivElement>;
   onAttach: () => void;
   attachDisabled?: boolean;
@@ -173,11 +199,22 @@ export function ComposerFooter({
   className?: string;
 }) {
   const capabilities = useCapabilities(accountId);
+  const [format, setFormat] = useState(false);
   return (
     <div className={cn("@container shrink-0 px-3 pb-3 pt-2", className)}>
       <div className="flex flex-wrap items-center gap-workspace">
-        <div ref={toolbarRef} className="min-w-0 basis-full empty:hidden @min-[43rem]:basis-auto" />
+        <div ref={toolbarRef} className={format ? "min-w-0 basis-full empty:hidden" : "hidden"} />
         <div className="composer-tools shrink-0 gap-0.5">
+          <HintTooltip label="Formatting">
+            <IconButton
+              label="Formatting"
+              aria-pressed={format}
+              onClick={() => setFormat((v) => !v)}
+            >
+              <TypeIcon className="size-4" />
+            </IconButton>
+          </HintTooltip>
+          {signature}
           <HintTooltip label="Attach files">
             <IconButton label="Attach files" disabled={attachDisabled} onClick={onAttach}>
               <PaperclipIcon className="size-4" />
@@ -206,22 +243,23 @@ export function ComposerFooter({
             {status}
           </span>
         ) : null}
-        <div className="ms-auto flex shrink-0 items-center gap-workspace [&_button]:rounded-pill">
+        <div className="ms-auto flex shrink-0 items-center gap-px">
+          <Button
+            variant="primary"
+            onClick={onSend}
+            disabled={!canSend}
+            className="gap-2 rounded-s-full rounded-e-sm px-4 font-medium disabled:opacity-45 data-disabled:opacity-45"
+          >
+            Send
+            <ShortcutText command="composer.send" className="text-body font-normal opacity-60" />
+          </Button>
           <TimePicker
+            split
             title="Schedule send"
             onServer={capabilities.serverScheduledSend}
             disabled={!canSend}
             onChoose={onSchedule}
           />
-          <Button
-            variant="primary"
-            onClick={onSend}
-            disabled={!canSend}
-            className="gap-2 rounded-pill px-4 font-medium disabled:opacity-45 data-disabled:opacity-45"
-          >
-            Send
-            <ShortcutText command="composer.send" className="text-body font-normal opacity-60" />
-          </Button>
         </div>
       </div>
     </div>

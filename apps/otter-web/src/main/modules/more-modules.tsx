@@ -5,7 +5,6 @@ import {
   EllipsisIcon,
   LayoutGridIcon,
   Settings2Icon,
-  SettingsIcon,
 } from "lucide-react";
 import { Button } from "@otter/ui/components/button";
 import {
@@ -19,7 +18,6 @@ import { Popover, PopoverPopup, PopoverTrigger } from "@otter/ui/components/popo
 import { SidebarRailButton } from "@otter/ui/components/sidebar";
 import { cn } from "@otter/ui/lib/utils";
 import { HintTooltip } from "@otter/ui/components/tooltip";
-import { shortcutText } from "../keybindings/keys";
 import { PLACE } from "../place-menu";
 import { filterModules } from "./directory";
 import type { AppModule } from "./types";
@@ -50,8 +48,6 @@ export function ModuleMenu({
   dots,
   onSelect,
   onManage,
-  onSettings,
-  update,
 }: {
   modules: readonly AppModule[];
   overflow?: readonly AppModule[];
@@ -61,8 +57,6 @@ export function ModuleMenu({
   dots?: Partial<Record<Mode, boolean | "attention">>;
   onSelect: (mode: Mode) => void;
   onManage: () => void;
-  onSettings?: () => void;
-  update?: ReactNode;
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
@@ -75,7 +69,7 @@ export function ModuleMenu({
   const indicators = items.filter((m) => m.mode !== active).map((m) => dots?.[m.mode]);
   const attention = indicators.includes("attention");
   const indicator =
-    dots && (update || indicators.some(Boolean)) ? (
+    dots && indicators.some(Boolean) ? (
       <span
         aria-hidden
         className={cn(
@@ -213,22 +207,6 @@ export function ModuleMenu({
             <Settings2Icon />
             Manage modules
           </Button>
-          {onSettings ? (
-            <Button
-              className="w-full justify-start gap-2.5 rounded-xl hover:bg-row-highlight"
-              variant="ghost"
-              {...PLACE}
-              onClick={() => {
-                toggle(false);
-                onSettings();
-              }}
-            >
-              <SettingsIcon />
-              Settings
-              <span className="ml-auto text-xs text-muted-foreground">{shortcutText("mod+,")}</span>
-            </Button>
-          ) : null}
-          {update}
         </div>
       </PopoverPopup>
     </Popover>

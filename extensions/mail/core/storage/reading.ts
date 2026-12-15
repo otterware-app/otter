@@ -1,3 +1,4 @@
+import { NOT_SPAM_TRASH } from "./scope.ts";
 import type { MessageSummary, MessageDetail } from "@otter/contracts/mail-model";
 import {
   type MessageRow,
@@ -182,4 +183,17 @@ export function getDraftId(accountId: string, messageId: string): string | null 
     .prepare("SELECT draftId FROM messages WHERE accountId = ? AND id = ?")
     .get(accountId, messageId) as unknown as { draftId: string | null } | undefined;
   return own?.draftId ?? null;
+}
+
+export function getDraftForSession(accountId: string, sessionKey: string) {
+  const result = getDb()
+    .prepare(
+      `SELECT m.draftId, m.id AS messageId FROM message_labels ml
+     CROSS JOIN messages m ON m.accountId = ml.accountId AND m.id = ml.messageId
+     WHERE ml.accountId = ? AND ml.labelId = 'DRAFT' AND m.draftSessionKey = ?
+       AND m.draftId IS NOT NULL AND ${NOT_SPAM_TRASH}
+     ORDER BY m.date DESC, m.rowid DESC LIMIT 1`,
+    )
+    .get(accountId, sessionKey) as unknown as { draftId: string; messageId: string } | undefined;
+  return result ?? null;
 }

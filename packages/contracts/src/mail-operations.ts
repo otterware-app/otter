@@ -268,6 +268,10 @@ export interface MailOperations {
   sendMessage(params: SendMessageParams): SendResult;
   scheduleMessage(params: SendMessageParams & { scheduledAt: number }): SendResult;
   saveDraft(params: SaveDraftParams): SaveDraftResult;
+  getDraftForSession(params: {
+    accountId: string;
+    sessionKey: string;
+  }): { draftId: string; messageId: string } | null;
   getDraftVersion(params: { accountId: string; draftId: string }): {
     messageId: string | null;
     revision?: string | null;

@@ -81,6 +81,7 @@ export {
   getStoredDraftRevision,
   getStoredReplyHeaders,
   getDraftId,
+  getDraftForSession,
 } from "./reading.ts";
 export { getUndownloadedMessages, countUndownloaded, markBodyFetchFailed } from "./downloads.ts";
 export { type HistoryOp, applyHistoryChanges } from "./history.ts";

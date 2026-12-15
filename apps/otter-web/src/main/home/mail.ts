@@ -218,7 +218,11 @@ export function useMailLinks(
     }
   };
 
-  const open = useLatest(openMessage);
+  const open = useLatest((accountId: string, messageId: string) => {
+    if (!accounts.some((a) => a.id === accountId)) return;
+    setAutoFocusDraft(true);
+    go({ mailbox: accountId, label: "DRAFT", messageId, account: null, focusId: null });
+  });
   useEffect(
     () =>
       setDraftOpener(({ accountId, messageId }) => {

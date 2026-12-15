@@ -176,3 +176,23 @@ it("keeps context for a legacy owner until mail switches to a new copy", () => {
   rerender(current);
   expect(result.current.context.attached).toBeNull();
 });
+
+it("targets the active composer instead of the selected inbox item or an old quote", () => {
+  const { result, rerender } = renderHook(useAgentMail, { initialProps: current });
+  act(() => {
+    result.current.onSelectionChange([row]);
+    result.current.onQuote(quote);
+    result.current.setComposer({});
+  });
+  expect(result.current.context.attached).toBeNull();
+  act(() => result.current.setComposer({ accountId: "box", messageId: "editing" }));
+  expect(result.current.context.attached?.context.conversations[0]?.messageIds).toEqual([
+    "editing",
+  ]);
+  rerender({ ...current, agentPanelOpen: false });
+  expect(result.current.context.attached?.context.conversations[0]?.messageIds).toEqual([
+    "editing",
+  ]);
+  act(() => result.current.setComposer(undefined));
+  expect(result.current.context.attached?.name).toBe("Selected");
+});

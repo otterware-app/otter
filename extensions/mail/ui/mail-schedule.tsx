@@ -1,7 +1,7 @@
 import { listen } from "@otter/client/bridge";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ClockIcon } from "lucide-react";
+import { ClockIcon, ChevronDownIcon } from "lucide-react";
 import { Button, IconButton } from "@otter/ui/components/button";
 import {
   Dialog,
@@ -39,11 +39,13 @@ function tomorrowMorning(): number {
 }
 
 export function TimePicker({
+  split,
   title,
   onServer,
   disabled,
   onChoose,
 }: {
+  split?: boolean;
   title: string;
   onServer?: boolean;
   disabled?: boolean;
@@ -53,9 +55,21 @@ export function TimePicker({
   return (
     <>
       <HintTooltip label={title}>
-        <IconButton label={title} disabled={disabled} onClick={() => setOpen(true)}>
-          <ClockIcon className="size-4" />
-        </IconButton>
+        {split ? (
+          <Button
+            variant="primary"
+            className="rounded-s-sm rounded-e-full px-2"
+            aria-label={title}
+            disabled={disabled}
+            onClick={() => setOpen(true)}
+          >
+            <ChevronDownIcon className="size-4" />
+          </Button>
+        ) : (
+          <IconButton label={title} disabled={disabled} onClick={() => setOpen(true)}>
+            <ClockIcon className="size-4" />
+          </IconButton>
+        )}
       </HintTooltip>
       {open && (
         <TimePickerDialog

@@ -1,4 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useLocalDraft } from "./local-drafts";
+import { useHandlers } from "@otter/client/use-latest";
+import { registerUndo, forgetUndo, type UndoAction } from "../../client/undo.ts";
+import { Presentation } from "./workspace";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@otter/ui/components/toast";
 import { MAY_HAVE_BEEN_SENT, useSendMessage } from "../../client/hooks.ts";
@@ -15,7 +19,7 @@ import { isOverlayOpen } from "@otter/otter-web/extension-kit/keybindings/target
 import { sendWithUndo } from "./undo-send";
 
 type Origin =
-  | { kind: "new" }
+  | { kind: "new"; prefilled?: boolean }
   | {
       kind: "reply";
       subject: string;
@@ -53,7 +57,7 @@ export function useComposer({
   attachments: ComposeFiles;
   onClose: () => void;
 }) {
-  useCloseOnEscape(onClose);
+  const view = useContext(Presentation);
   const client = useQueryClient();
   const saved = origin.kind === "draft" ? origin : null;
   const inline = origin.kind === "reply" || origin.kind === "forward";
@@ -74,10 +78,23 @@ export function useComposer({
       included,
       origin.kind === "forward" && !restored ? origin.quote() : "",
     );
+  const authored = fields.authored ?? !!text.trim();
+  const meaningful =
+    authored ||
+    (!!files?.length && (origin.kind !== "forward" || attachments.edited)) ||
+    (origin.kind !== "reply" && [to, cc, bcc, fields.subject].some((v) => v.trim())) ||
+    (origin.kind === "reply" &&
+      ((fields.toEdited && !!to.trim()) ||
+        (fields.recipients.ccEdited && !!cc.trim()) ||
+        !!bcc.trim()));
+  const recovery = useLocalDraft();
   const draft = useDraftAutosave({
+    recovery,
     accountId: accountId ?? null,
     threadId,
-    enabled: ready,
+    enabled: ready && view?.mode !== "discarding",
+    detached: !!view && view.mode !== "attached" && view.mode !== "discarding",
+    initialDirty: origin.kind === "new" && origin.prefilled,
     initialDraftId: saved?.draftId,
     initialMessageId: saved?.messageId,
     initialRevision: saved?.revision,
@@ -94,18 +111,12 @@ export function useComposer({
         : "",
     getPayload: (closing) => {
       if (inline && !sender && !closing) return null;
+      if (!meaningful && origin.kind !== "draft") return null;
       if (!files) {
         if (!closing) return null;
         const textOnly = () => ({ withoutAttachments: content([]) });
         return attachments.finishDownload()?.then(content, textOnly) ?? textOnly();
       }
-      if (origin.kind === "reply" && !text.trim() && !files.length) return null;
-      if (
-        origin.kind === "new" &&
-        !files.length &&
-        ![to, cc, bcc, subject, text].some((value) => value.trim())
-      )
-        return null;
       const payload = content();
       // The summary's From may differ from Reply-To. Only keep addresses the user entered.
       if (origin.kind === "reply" && !origin.ready) {
@@ -124,6 +135,27 @@ export function useComposer({
       };
     },
   });
+  const describe = view?.describe;
+  const anchor = accountId ? draft.anchor(accountId) : null;
+  const draftId = anchor?.draftId ?? saved?.draftId;
+  const messageId = anchor?.messageId ?? saved?.messageId;
+  const principal = draft.identity.principal;
+  const sessionKey =
+    meaningful && draft.identity.ready && !draft.remote ? anchor?.sessionKey : undefined;
+  const preview = (authored ? text.trim().split("\n", 1)[0] : to.trim())?.slice(0, 60);
+  const title = subject.trim() || to.trim() || text.trim().slice(0, 40) || "New message";
+  useLayoutEffect(() => {
+    describe?.(
+      title,
+      accountId && draftId && messageId
+        ? { accountId, principal, draftId, messageId }
+        : accountId && sessionKey
+          ? { accountId, principal, sessionKey }
+          : undefined,
+      preview,
+    );
+  }, [describe, title, accountId, principal, draftId, messageId, sessionKey, preview]);
+
   const delivery = useSendMessage();
   const accepted = useRef(false);
   const [sending, setSending] = useState(false);
@@ -138,7 +170,7 @@ export function useComposer({
     !!sender?.address &&
     !sender.unavailable &&
     hasRecipient(to) &&
-    (origin.kind === "forward" || !!text.trim() || (!inline && !!subject.trim()));
+    (origin.kind === "forward" || authored || !!files?.length || (!inline && !!subject.trim()));
 
   const send = async (scheduledAt?: number) => {
     if (!canSend || !accountId || !files || accepted.current) return;
@@ -187,20 +219,120 @@ export function useComposer({
     onClose();
   };
 
-  const discard = () => {
-    if (!draft.identity.ready || !ready || accepted.current) return;
+  const finishDiscard = () => {
     if (accountId && !draft.identity.current(accountId)) return;
-    accepted.current = true;
     void draft.finalize({ deleteDraft: true });
     saved?.prune();
     onClose();
   };
-  return { draft, canSend, send, discard, ready, retry, sending, toolbarTarget, setToolbarTarget };
+  const discard = () => {
+    if (!draft.identity.ready || !ready || accepted.current) return;
+    if (accountId && !draft.identity.current(accountId)) return;
+    accepted.current = true;
+    if (view) view.show("discarding");
+    else finishDiscard();
+  };
+  const mode = view?.mode;
+  const actions = useHandlers({ finishDiscard, restore: () => view?.show("floating") });
+  useEffect(() => {
+    if (mode !== "discarding") return;
+    let pending = true;
+    const undo = () => {
+      if (!pending) return;
+      pending = false;
+      actions.restore();
+    };
+    const entry: UndoAction = { kind: "callback", run: undo };
+    registerUndo(entry);
+    const id = toast.info("Draft discarded", {
+      timeout: 10000,
+      action: { label: "Undo", onClick: undo },
+    });
+    const timer = setTimeout(() => {
+      if (!pending) return;
+      pending = false;
+      forgetUndo(entry);
+      actions.finishDiscard();
+    }, 10000);
+    return () => {
+      accepted.current = false;
+      pending = false;
+      clearTimeout(timer);
+      forgetUndo(entry);
+      toast.close(id);
+    };
+  }, [mode, actions]);
+  useEffect(() => {
+    if (mode === "floating" || mode === "expanded") {
+      const id = requestAnimationFrame(() => editorRef.current?.focus());
+      return () => cancelAnimationFrame(id);
+    }
+  }, [mode, editorRef]);
+  const close = () => {
+    if (accepted.current) return;
+    if (
+      !meaningful &&
+      !saved &&
+      !draft.remote &&
+      accountId &&
+      draft.identity.current(accountId) &&
+      (draftId || draft.saveState === "saving")
+    ) {
+      finishDiscard();
+      return;
+    }
+    if (!meaningful && !saved) recovery.clear();
+    if (
+      draft.isLocal() ||
+      draft.isSaved() ||
+      !files ||
+      !ready ||
+      draft.remote ||
+      !draft.identity.ready ||
+      (!meaningful && !saved)
+    )
+      onClose();
+    else
+      void draft.flush().then((ok) => {
+        if (ok) onClose();
+        else if (draft.isSaved() || draft.isLocal()) onClose();
+        else if (mode === "minimized") view?.show("floating");
+      });
+  };
+  const present = (mode: "minimized" | "floating" | "expanded") => view?.show(mode);
+  const stable = useHandlers({ close, flush: draft.flush });
+  useLayoutEffect(() => {
+    if (mode === "minimized") void stable.flush();
+  }, [mode, stable]);
+  const register = view?.registerClose;
+  useEffect(() => register?.(stable.close), [register, stable]);
+  useCloseOnEscape(close, view?.mode);
+  return {
+    draft,
+    canSend,
+    send,
+    discard,
+    close,
+    present,
+    ready,
+    retry,
+    sending,
+    toolbarTarget,
+    setToolbarTarget,
+    signature: fields.signature,
+    from: sender?.address,
+    setSignature: (html?: string) => editorRef.current?.setSignature?.(html),
+  };
 }
 
-function useCloseOnEscape(close: () => void) {
+function useCloseOnEscape(close: () => void, mode?: string) {
   useEffect(() => {
+    if (mode === "minimized" || mode === "discarding") return;
     const down = (event: KeyboardEvent) => {
+      if (mode && event.target instanceof Element) {
+        const panel = event.target.closest("[data-compose-window]");
+        if (panel ? mode === "attached" : mode !== "attached") return;
+      }
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || isOverlayOpen())
         return;
       if (
@@ -214,5 +346,5 @@ function useCloseOnEscape(close: () => void) {
     };
     window.addEventListener("keydown", down, true);
     return () => window.removeEventListener("keydown", down, true);
-  }, [close]);
+  }, [close, mode]);
 }

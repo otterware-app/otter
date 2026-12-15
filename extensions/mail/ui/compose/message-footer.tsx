@@ -1,3 +1,4 @@
+import { SignatureMenu } from "./signature-menu";
 import { draftStatus } from "../../client/drafts.ts";
 import type { ComposeFiles } from "./use-compose-files";
 import type { useComposer } from "./use-composer";
@@ -39,12 +40,20 @@ export function MessageFooter({
     </>
   ) : attachments.files === null ? (
     "Loading attachments…"
+  ) : draft.saveState === "error" ? (
+    <>
+      {draft.isLocal() ? "Saved on this device." : "Couldn’t sync draft."}{" "}
+      <button type="button" className="underline" onClick={() => void draft.flush()}>
+        Retry
+      </button>
+    </>
   ) : (
-    draftStatus(draft)
+    draftStatus({ ...draft, saveState: "idle" })
   );
 
   return (
     <ComposerFooter
+      signature={<SignatureMenu composer={composer} accountId={accountId} />}
       toolbarRef={composer.setToolbarTarget}
       onAttach={attachments.attach}
       attachDisabled={attachments.disabled}

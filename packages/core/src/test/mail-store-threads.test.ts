@@ -83,6 +83,7 @@ it("pages a dense Inbox by thread date and keeps older results in a sparse Inbox
 
 it("the Drafts view sorts by the drafts themselves", () => {
   const drafts = store.getThreadsPage("me", "DRAFT", 0, 10).messages;
+  expect(drafts.filter((m) => m.draftInThread).map((m) => m.id)).toEqual(["draft"]);
   expect(drafts.map((m) => [m.threadId, m.date])).toEqual([
     ["new", 400],
     ["replied", 300],
@@ -275,4 +276,22 @@ it("lists threads cached before they were indexed", async () => {
     INSERT INTO message_labels VALUES ('me', 'a', 'INBOX'), ('me', 'b', 'INBOX');`);
   });
   expect(store.getThreadsPage("me", "INBOX", 0, 10).messages.map((m) => m.id)).toEqual(["b", "a"]);
+});
+
+it("searches recipient and content together in Drafts without broadening Inbox", () => {
+  store.upsertMessages(
+    "me",
+    ["DRAFT", "INBOX"].map((label) => ({
+      ...row(label, label, 600, [label]),
+      to: "Willow <willow@example.org>",
+      cc: "Birch <birch@example.org>",
+      snippet: "Quarterly planning",
+    })),
+  );
+  for (const query of ["willow planning", "birch quarterly"]) {
+    expect(
+      store.searchMessages(query, "me", 0, 10, { labelId: "DRAFT" }).messages.map((m) => m.id),
+    ).toEqual(["DRAFT"]);
+    expect(store.searchMessages(query, "me", 0, 10, { labelId: "INBOX" }).messages).toEqual([]);
+  }
 });

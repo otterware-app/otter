@@ -1,3 +1,4 @@
+import { TextSelection } from "@tiptap/pm/state";
 import { createPortal } from "react-dom";
 import { useLatest } from "@otter/client/use-latest";
 import {
@@ -39,17 +40,26 @@ import { Popover, PopoverPopup, PopoverTrigger } from "@otter/ui/components/popo
 import { shortcutText } from "../keybindings/keys";
 import { cn } from "@otter/ui/lib/utils";
 
-export type RichTextBody = { text: string; html: string };
+export type RichTextBody = { text: string; html: string; signature?: string; authored?: boolean };
 
 function readBody(editor: Editor): RichTextBody {
   const html = editor.getHTML();
-  return { text: textOfHtml(html), html: emailHtml(html) };
+  const block = findSignature(editor);
+  let authored = false;
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === "signature") return false;
+    if (node.text?.trim() || node.type.name === "image" || node.type.name === "rawHtml")
+      authored = true;
+    return !authored;
+  });
+  return { text: textOfHtml(html), html: emailHtml(html), signature: block?.html, authored };
 }
 
 export type RichTextRef = {
   getHTML: () => string;
   getText: () => string;
   setHTML: (html: string) => void;
+  setSignature?: (html?: string) => void;
   clear: () => void;
   focus: () => void;
 };
@@ -98,14 +108,28 @@ const ToolBtn = forwardRef<
 
 const Divider = () => <span className="mx-1 h-3.5 w-px shrink-0 bg-border" aria-hidden />;
 
+function signaturePosition(editor: Editor) {
+  const doc = editor.state.doc;
+  let position = doc.content.size;
+  doc.forEach((node, pos) => {
+    if (
+      (node.type.name === "blockquote" && node === doc.lastChild) ||
+      node.textContent.startsWith("---------- Forwarded message ----------")
+    )
+      position = Math.min(position, pos);
+  });
+  return position;
+}
 function signatureContent(html: string) {
-  return [{ type: "paragraph" }, { type: "signature", attrs: { html: normalizeHtml(html) } }];
+  return [{ type: "signature", attrs: { html: normalizeHtml(html) } }];
 }
 
-function findSignature(editor: Editor): { pos: number; size: number } | null {
-  let found: { pos: number; size: number } | null = null;
+type SignatureBlock = { pos: number; size: number; html: string };
+function findSignature(editor: Editor): SignatureBlock | null {
+  let found: SignatureBlock | null = null;
   editor.state.doc.forEach((node, pos) => {
-    if (node.type.name === "signature") found = { pos, size: node.nodeSize };
+    if (node.type.name === "signature")
+      found = { pos, size: node.nodeSize, html: node.attrs.html as string };
   });
   return found;
 }
@@ -150,6 +174,7 @@ export const RichTextArea = forwardRef<
      * (switching "From"), never touching what the user typed.
      */
     signatureHTML?: string;
+    preserveSignature?: boolean;
   }
 >(function RichTextArea(
   {
@@ -163,6 +188,7 @@ export const RichTextArea = forwardRef<
     maxHeightClass,
     initialHTML,
     signatureHTML,
+    preserveSignature = false,
   },
   ref,
 ) {
@@ -189,6 +215,20 @@ export const RichTextArea = forwardRef<
           maxHeightClass ?? "max-h-[55vh]",
         ].join(" "),
       }),
+      handleDOMEvents: {
+        mousedown(view, event) {
+          if (event.button !== 0 || event.shiftKey || event.target !== view.dom) return false;
+          const { doc, tr } = view.state;
+          if (doc.lastChild?.type.name !== "signature" || doc.childCount < 2) return false;
+          const block = view.dom.lastElementChild;
+          if (!block || event.clientY < block.getBoundingClientRect().bottom) return false;
+          // Blank space below the sign-off belongs to the message above it.
+          event.preventDefault();
+          view.dispatch(tr.setSelection(TextSelection.near(doc.resolve(doc.content.size - 1), -1)));
+          view.focus();
+          return true;
+        },
+      },
       transformPastedHTML: withoutPastedStyles,
     },
     onUpdate: ({ editor }) => onBodyChangeRef.current?.(readBody(editor), "edit"),
@@ -206,10 +246,38 @@ export const RichTextArea = forwardRef<
     emitChange();
   };
 
+  const canInsert = useRef(!preserveSignature);
   useImperativeHandle(ref, () => ({
     getHTML: () => emailHtml(editor.getHTML()),
     getText: () => textOfHtml(editor.getHTML()),
     setHTML: replaceContent,
+    setSignature: (html) => {
+      canInsert.current = false;
+      const block = findSignature(editor);
+      if (block && html)
+        editor
+          .chain()
+          .focus()
+          .command(({ tr }) => {
+            tr.setNodeAttribute(block.pos, "html", normalizeHtml(html));
+            return true;
+          })
+          .run();
+      else if (block)
+        editor
+          .chain()
+          .focus()
+          .deleteRange({ from: block.pos, to: block.pos + block.size })
+          .run();
+      else if (html)
+        editor
+          .chain()
+          .focus()
+          .insertContentAt(signaturePosition(editor), signatureContent(html), {
+            updateSelection: false,
+          })
+          .run();
+    },
     clear: () => replaceContent(""),
     focus: () => editor.commands.focus(),
   }));
@@ -223,13 +291,15 @@ export const RichTextArea = forwardRef<
     // useEditor destroys an editor made in a render that took over a tick to commit, and
     // hands over a new one on the next render; leave seeding to that one.
     if (editor.isDestroyed) return;
-    const signatureChanged = signatureHTML !== signatureRef.current;
+
+    const previous = signatureRef.current;
+    const signatureChanged = signatureHTML !== previous;
     signatureRef.current = signatureHTML;
     const block = findSignature(editor);
     const quietly = () =>
       editor.chain().setMeta("addToHistory", false).setMeta("preventUpdate", true);
 
-    if (!seededRef.current && (initialHTML || signatureHTML)) {
+    if (!seededRef.current && (initialHTML || signatureHTML || preserveSignature)) {
       seededRef.current = true;
       // Content that arrives late must not clobber what the user already typed.
       if (!editor.getText().trim()) {
@@ -237,16 +307,19 @@ export const RichTextArea = forwardRef<
           .setContent(normalizeHtml(initialHTML ?? ""), { emitUpdate: false })
           .run();
       }
-      if (signatureHTML && !findSignature(editor)) {
+      if (!preserveSignature && signatureHTML && !findSignature(editor)) {
+        canInsert.current = false;
         quietly()
-          .insertContentAt(editor.state.doc.content.size, signatureContent(signatureHTML))
+          .insertContentAt(signaturePosition(editor), signatureContent(signatureHTML))
           .setTextSelection(1)
           .run();
       }
       emitChangeForEffect.current();
       if (autoFocus) editor.commands.focus();
     } else if (seededRef.current && signatureChanged) {
+      if (block && (!previous || block.html !== normalizeHtml(previous))) return;
       if (block && signatureHTML) {
+        canInsert.current = false;
         quietly()
           .command(({ tr }) => {
             tr.setNodeAttribute(block.pos, "html", normalizeHtml(signatureHTML));
@@ -254,19 +327,19 @@ export const RichTextArea = forwardRef<
           })
           .run();
       } else if (block) {
+        canInsert.current = true;
         quietly()
           .deleteRange({ from: block.pos, to: block.pos + block.size })
           .run();
-      } else if (signatureHTML) {
-        quietly()
-          .insertContentAt(editor.state.doc.content.size, signatureContent(signatureHTML))
-          .run();
+      } else if (signatureHTML && canInsert.current) {
+        canInsert.current = false;
+        quietly().insertContentAt(signaturePosition(editor), signatureContent(signatureHTML)).run();
       }
       emitChangeForEffect.current();
     } else if (!seededRef.current && autoFocus) {
       editor.commands.focus();
     }
-  }, [editor, autoFocus, initialHTML, signatureHTML, emitChangeForEffect]);
+  }, [editor, autoFocus, initialHTML, signatureHTML, preserveSignature, emitChangeForEffect]);
 
   const state = useEditorState({
     editor,
