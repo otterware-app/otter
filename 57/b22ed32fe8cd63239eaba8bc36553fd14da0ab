@@ -1,0 +1,54 @@
+extensions/mail/core/storage/reading.ts
+  s_dbba648811ee66::t_3880440db5779e 1,187-188,192-194
+  s_dbba648811ee66::t_e86837f35cd91a 189-191,195-198
+  s_dbba648811ee66::t_6475ef16fb5f4e 199
+extensions/mail/core/operations/draft-sessions.ts
+  s_dbba648811ee66::t_e86837f35cd91a 107
+  s_dbba648811ee66::t_3880440db5779e 148
+extensions/mail/ui/compose/workspace.test.tsx
+  s_dbba648811ee66::t_025b49eebf4f46 20,129-131,149-150
+  s_dbba648811ee66::t_a5dde60dc13667 6-7,19,97-98,108,113,120,124,128
+  s_dbba648811ee66::t_e86837f35cd91a 28-34,99-107,109-112,114-119,121-123,125-127,132-148
+extensions/mail/ui/compose/workspace.tsx
+  s_dbba648811ee66::t_e86837f35cd91a 40-44,46-49,128-134,242-245,270-273,275-278,281-284,287-289,291-294,338-345,349
+  s_dbba648811ee66::t_46e58d417c1ce4 45,50-51,274,279-280,308,346-348
+extensions/mail/client/api.ts
+  s_dbba648811ee66::t_e86837f35cd91a 301-302
+  s_dbba648811ee66::t_3880440db5779e 303
+packages/core/src/test/send-draft.test.ts
+  s_dbba648811ee66::t_a5dde60dc13667 458-459,464-467,471,474,480-483,485-486
+  s_dbba648811ee66::t_e86837f35cd91a 460-463,468-470,472-473,475-479,484
+packages/contracts/src/mail-operations.ts
+  s_dbba648811ee66::t_e86837f35cd91a 271-274
+extensions/mail/ui/compose/use-composer.ts
+  s_dbba648811ee66::t_e86837f35cd91a 143-144,150-154,157,303-306
+  s_dbba648811ee66::t_025b49eebf4f46 5,147,302
+extensions/mail/core/operations/drafts.ts
+  s_dbba648811ee66::t_3880440db5779e 115-120
+  s_dbba648811ee66::t_e86837f35cd91a 102,121-123
+  s_dbba648811ee66::t_15733391f7c77a 124-125
+extensions/mail/core/storage/database.ts
+  s_dbba648811ee66::t_3880440db5779e 4,89-90
+  s_dbba648811ee66::t_1dae8462c4e1bd 91
+extensions/mail/core/storage/mail-store.ts
+  s_dbba648811ee66::t_3880440db5779e 84
+extensions/mail/core/storage/messages.ts
+  s_dbba648811ee66::t_3880440db5779e 345
+  s_dbba648811ee66::t_e86837f35cd91a 335-340,342-344
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "57b22ed32fe8cd63239eaba8bc36553fd14da0ab",
+  "prompts": {},
+  "sessions": {
+    "s_dbba648811ee66": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2790e-32bd-7243-9d14-ebc8586fea3e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
