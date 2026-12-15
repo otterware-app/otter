@@ -100,7 +100,7 @@ export function SidebarPane({
                   />
                 </Suspense>
                 {footer && sidebarOpen ? (
-                  <div className="mx-(--sidebar-content-inset) mb-(--workspace-gap) shrink-0">
+                  <div className="mx-(--sidebar-content-inset) mb-(--workspace-gap) shrink-0 empty:hidden">
                     {footer}
                   </div>
                 ) : null}
