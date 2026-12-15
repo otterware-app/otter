@@ -23,6 +23,7 @@ import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
 
 import { adaptMessageColors, messageFrameHtml } from "./message-colors";
+import { createMessageFrameFit } from "./message-frame";
 import { decodeLink, loadFrameImages, type InlineImageSource } from "./message-images";
 function useDarkAppearance(): boolean {
   const query = "(prefers-color-scheme: dark)";
@@ -133,43 +134,25 @@ function HtmlBody({
     let wiring: AbortController | undefined;
     let stopped = false;
 
-    let lastHeight = 0;
-    let bodyMarginBottom = 0;
+    let fitFrame: (() => void) | undefined;
     let fitRaf = 0;
-    const fitNow = () => {
-      fitRaf = 0;
-      const doc = iframe.contentDocument;
-      const body = doc?.body;
-      if (!doc || !body) return;
-      // Not the document's scrollHeight: that's never less than the frame, so the frame could
-      // grow (laid out narrower, quoted text shown) but never shrink back. The root's box holds
-      // the margins; the body's scrollHeight what overflows it (a template's `height: 100%`).
-      const h = Math.ceil(
-        Math.max(
-          doc.documentElement.offsetHeight,
-          body.offsetTop + body.scrollHeight + bodyMarginBottom,
-        ),
-      );
-      if (h <= 0) return;
-      if (h !== lastHeight) {
-        lastHeight = h;
-        iframe.style.height = h + "px";
-      }
-    };
     const fit = () => {
       if (stopped || fitRaf) return;
-      fitRaf = requestAnimationFrame(fitNow);
+      fitRaf = requestAnimationFrame(() => {
+        fitRaf = 0;
+        fitFrame?.();
+      });
     };
 
     // The load event waits on all remote images. Fit the frame as soon as srcdoc parses.
     const wire = () => {
       const doc = iframe.contentDocument;
-      if (!doc?.body || doc === wired) return;
+      if (!doc?.body || doc.URL === "about:blank" || doc === wired) return;
       wiring?.abort();
       wiring = new AbortController();
       const { signal } = wiring;
       wired = doc;
-      bodyMarginBottom = parseFloat(getComputedStyle(doc.body).marginBottom) || 0;
+      fitFrame = createMessageFrameFit(iframe, doc);
       ro?.disconnect();
       ro = new ResizeObserver(fit);
       ro.observe(doc.body);
@@ -302,7 +285,7 @@ function HtmlBody({
         doc.addEventListener("mouseup", report, { signal });
         doc.addEventListener("selectionchange", report, { signal });
       }
-      fitNow();
+      fitFrame();
     };
 
     // srcdoc parsing is async with no event we can subscribe to before the
