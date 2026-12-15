@@ -269,6 +269,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "root-layout",
+    title: "Root layout",
+    pane: "appearance",
+    searchTerms: ["inset edge to edge traditional flush window frame rounded corners panes"],
+  },
+  {
     id: "contrast",
     title: "Contrast",
     pane: "appearance",

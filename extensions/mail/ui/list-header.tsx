@@ -74,6 +74,7 @@ export function ListHeader({
   focusFirstVisible,
 }: HeaderProps) {
   const { listName, mailboxTotal, mailboxUnread, listCapabilities } = labels;
+  const summary = formatMailboxSummary(mailboxTotal, mailboxUnread);
   const {
     filterOpen,
     filterText,
@@ -121,19 +122,29 @@ export function ListHeader({
       {/* Header */}
       <div
         className={cn(
-          "drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4",
+          "drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-3",
           search && "hidden",
         )}
       >
         {headerLeading}
-        <div className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-          {/* Where you are (the sidebar may be hidden), then how much. */}
-          {listName ? (
-            <span className="me-(--workspace-gap) text-md font-semibold text-foreground font-reading margin:font-medium">
-              {listName}
+        <div className="@container min-w-0 flex-1">
+          <div
+            className="glass-platter w-fit max-w-full truncate rounded-pill px-2 text-xs leading-8 text-muted-foreground @min-[5rem]:px-3"
+            title={listName ? `${listName} · ${summary}` : summary}
+          >
+            {listName ? (
+              <span className="text-md font-semibold text-foreground font-reading margin:font-medium">
+                {listName}
+              </span>
+            ) : null}
+            <span
+              className={
+                listName ? "ms-(--workspace-gap) hidden @min-[13.25rem]:inline" : undefined
+              }
+            >
+              {summary}
             </span>
-          ) : null}
-          {formatMailboxSummary(mailboxTotal, mailboxUnread)}
+          </div>
         </div>
         <div className="toolbar-group">
           <HintTooltip

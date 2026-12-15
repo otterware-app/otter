@@ -246,7 +246,7 @@ function MessageListView(props: MessageListProps) {
         data-group-messages-by-day={groupByDay || undefined}
         data-full-width-rows={fullWidthRows || undefined}
         onScroll={onListScroll}
-        className="flex-1 rounded-xl"
+        className="flex-1 rounded-(--workspace-pane-radius)"
         contentClassName={filteredMessages.length === 0 ? "h-full" : undefined}
         viewportClassName={[
           "message-list-scroll scroll-edges pt-[9px]",

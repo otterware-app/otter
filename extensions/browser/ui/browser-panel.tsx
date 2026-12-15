@@ -77,7 +77,12 @@ export function BrowserPanel({
       ) : null}
       {switching ? <TabSwitcher switching={switching} onPick={pick} home={full?.home} /> : null}
       {activeId ? (
-        <PageSlot tabId={activeId} className={full ? "rounded-xl" : "rounded-r-xl"} />
+        <PageSlot
+          tabId={activeId}
+          className={
+            full ? "rounded-(--workspace-pane-radius)" : "rounded-r-(--workspace-pane-radius)"
+          }
+        />
       ) : (
         <div className="min-h-0 flex-1" />
       )}

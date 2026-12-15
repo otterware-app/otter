@@ -68,7 +68,7 @@ export function SidebarPane({
     />
   );
   return (
-    <div className="sidebar-slide flex shrink-0 [transition-property:margin-right] [[data-sidebar-open=false]_&]:mr-(--sidebar-content-inset)">
+    <div className="sidebar-slide flex shrink-0 [transition-property:margin-right] [[data-sidebar-open=false]_&]:mr-(--workspace-sidebar-gap)">
       {peeking ? (
         <SidebarPeekCard width={pane.width} onHover={peek.hover}>
           {sidebar}

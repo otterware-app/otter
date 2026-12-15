@@ -13,7 +13,7 @@ import { loadLastLocation, saveLastLocation } from "./last-location";
 import { useMailboxSelection } from "@otter/extension-mail/client/selection";
 import { CUSTOM_MAILBOX_FOLDERS } from "@otter/extension-mail/client/custom-mailboxes";
 import type { useMailboxes } from "../mailboxes";
-import { firstLabelOf, spaceOf } from "../shell/spaces";
+import { firstLabelOf, modeOf, spaceOf } from "../shell/spaces";
 import { takeNewWindowClick, watchNewWindowClicks } from "../new-window-click";
 import { appApi, type MailtoTarget, type SettingsPane } from "../app-api";
 import { locationHref, nextLocation, sameLoc, type MailLoc } from "./location";
@@ -233,7 +233,14 @@ export function useHomeRoutes(mailboxes: ReturnType<typeof useMailboxes>, ready:
   const { go, leaveSettings } = useHandlers({
     go(change: Partial<MailLoc>, replace = false) {
       const next = nextLocation(mailLoc, change);
-      if (next) void navigate({ href: locationHref(next), replace });
+      if (!next) return;
+      // Restoring the previous scroll position would undo the list's keyboard navigation.
+      const selectingMessage =
+        next.messageId != null &&
+        next.mailbox === routeLoc?.mailbox &&
+        next.label === routeLoc.label &&
+        modeOf(next.mailbox) === "mail";
+      void navigate({ href: locationHref(next), replace, resetScroll: !selectingMessage });
     },
     leaveSettings() {
       if (mailLoc) void navigate({ href: locationHref(mailLoc) });

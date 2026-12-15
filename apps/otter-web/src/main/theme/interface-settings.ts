@@ -81,6 +81,19 @@ export const INTERFACE_FONT_SIZE: InterfaceSetting = {
 const SETTINGS = [CONTRAST, GLASS_OPACITY, INTERFACE_FONT_SIZE, MARK_READ_DELAY];
 const CHANGE_EVENT = "otter:interface-settings-change";
 
+const ROOT_LAYOUT_KEY = "otter:root-layout";
+export type RootLayout = "inset" | "edge";
+export const DEFAULT_ROOT_LAYOUT: RootLayout = "inset";
+
+function getRootLayout(): RootLayout {
+  return localStorage.getItem(ROOT_LAYOUT_KEY) === "edge" ? "edge" : DEFAULT_ROOT_LAYOUT;
+}
+
+export function setRootLayout(layout: RootLayout): void {
+  setSyncedPreference(ROOT_LAYOUT_KEY, layout);
+  window.dispatchEvent(new Event(CHANGE_EVENT));
+}
+
 export const READING_WIDTHS = {
   normal: { label: "Normal", maxWidth: "48rem" },
   wide: { label: "Wide", maxWidth: "64rem" },
@@ -182,6 +195,7 @@ export function setInterfaceToggle(setting: InterfaceToggle, value: boolean): vo
 function subscribe(onChange: () => void): () => void {
   const onStorage = (e: StorageEvent) => {
     if (
+      e.key === ROOT_LAYOUT_KEY ||
       e.key === READING_WIDTH_KEY ||
       e.key === MAIL_LAYOUT_KEY ||
       e.key === NAVIGATION_KEY ||
@@ -208,6 +222,10 @@ export function useInterfaceToggle(setting: InterfaceToggle): boolean {
   return useSyncExternalStore(subscribe, () => getInterfaceToggle(setting));
 }
 
+export function useRootLayout(): RootLayout {
+  return useSyncExternalStore(subscribe, getRootLayout);
+}
+
 export function useReadingWidth(): ReadingWidth {
   return useSyncExternalStore(subscribe, getReadingWidth);
 }
@@ -221,6 +239,7 @@ export function useUnreadStyle(): UnreadStyle {
 }
 
 export function applyInterfaceSettings(): void {
+  document.documentElement.dataset.rootLayout = getRootLayout();
   const style = document.documentElement.style;
 
   const contrast = getInterfaceSetting(CONTRAST);

@@ -147,7 +147,7 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
               {navigation}
             </div>
           )}
-          <div className="relative isolate flex min-w-0 flex-1 pb-(--workspace-gap)">
+          <div className="relative isolate flex min-w-0 flex-1 pb-(--workspace-frame-gap)">
             {/* Keep hosted pages in the frame's stacking context, under resize handles and the agent. */}
             {features.browser ? <PageHost compact={browser.browserVisible} /> : null}
             <div className={cn("relative flex min-w-0 flex-1", full && "flex-col")}>

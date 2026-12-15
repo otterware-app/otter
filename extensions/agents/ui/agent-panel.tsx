@@ -80,7 +80,7 @@ export function AgentPanel({
         // The mail's one-key shortcuts don't act from in here; ⌘ and Ctrl ones do.
         if (!e.metaKey && !e.ctrlKey && !e.altKey) e.stopPropagation();
       }}
-      className="flex h-full min-w-0 flex-col overflow-hidden rounded-xl"
+      className="flex h-full min-w-0 flex-col overflow-hidden rounded-(--workspace-pane-radius)"
     >
       <div className="relative flex h-13 shrink-0 items-center gap-1.5 ps-4 pe-2">
         {active && !blank ? (

@@ -268,7 +268,9 @@ function PreviewRow({
         "relative flex shrink-0 gap-2 py-2.5 pr-3 pl-5",
         oneLine ? "items-center" : "flex-col",
         fullWidth ? "border-b border-border/60" : "rounded-md",
-        open ? "bg-row-highlight" : !unread && style === "shade" && "bg-accent-surface",
+        open
+          ? "bg-row-highlight inset-ring inset-ring-overlay-edge"
+          : !unread && style === "shade" && "bg-accent-surface",
       )}
     >
       {unread && !open && blueTime ? (

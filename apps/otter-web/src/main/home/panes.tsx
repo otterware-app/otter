@@ -138,7 +138,7 @@ export function useHomePanes({
   const showSidebar = sidebarOpen && sidebarFits;
   const list = useStoredWidth("list", onDrag, {
     min:
-      !showSidebar && (menuOnMac || namedMenu) ? (menuOnMac && namedMenu ? 444 : 360) : undefined,
+      !showSidebar && (menuOnMac || namedMenu) ? (menuOnMac && namedMenu ? 468 : 384) : undefined,
   });
   const left = showSidebar ? sidebar.width : WORKSPACE_GAP;
   const room = panelRoom(windowWidth, { rail, sidebar: left });
