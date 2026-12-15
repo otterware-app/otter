@@ -298,6 +298,9 @@ export const mailApi = {
 
   saveDraft: (params: SaveDraftParams): Promise<SaveDraftResult> => ipc("gmail:saveDraft", params),
 
+  getDraftForSession: (accountId: string, sessionKey: string) =>
+    ipc("gmail:getDraftForSession", { accountId, sessionKey }),
+
   getDraftVersion: (
     accountId: string,
     draftId: string,

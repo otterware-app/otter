@@ -99,7 +99,7 @@ export const drafts = {
         }
         const res = saved.success;
         session.remember(res.draftId, fingerprint, res.messageId, res.revision);
-        yield* attempt(() => mirrorDraft(owner, res, content));
+        yield* attempt(() => mirrorDraft(owner, res, content, sessionKey));
         yield* evaluate(owner.assertActive);
         return {
           draftId: res.draftId,
@@ -110,6 +110,17 @@ export const drafts = {
       });
       // A caller can stop waiting, but the next send still needs the provider draft id.
       return yield* session.run(Effect.uninterruptible(save));
+    }),
+
+  getDraftForSession: (p) =>
+    Effect.gen(function* () {
+      const accountId = yield* requiredMailbox(p?.accountId);
+      const key = yield* requiredString(p?.sessionKey, "sessionKey");
+      // A reload can overtake the response to a first save. Wait for that
+      // save to finish before looking up its local result.
+      return yield* draftSession(accountId, key).run(
+        evaluate(() => mailStore.getDraftForSession(accountId, key)),
+      );
     }),
 
   getDraftVersion: (p) =>

@@ -104,6 +104,7 @@ export async function mirrorDraft(
   owner: MailboxSession,
   res: { draftId: string; messageId?: string; threadId?: string; revision?: string },
   content: DraftContent,
+  sessionKey?: string,
 ): Promise<void> {
   if (!res.messageId || !owner.current()) return;
   const { accountId } = owner;
@@ -144,7 +145,7 @@ export async function mirrorDraft(
         { counted: true },
       );
     }
-    mailStore.setDraftId(accountId, res.messageId, res.draftId);
+    mailStore.setDraftId(accountId, res.messageId, res.draftId, sessionKey);
     mailStore.deleteOlderDraftVersions(accountId, res.draftId, res.messageId);
   } catch (err) {
     if (owner.current())

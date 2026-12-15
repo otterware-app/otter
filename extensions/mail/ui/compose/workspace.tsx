@@ -37,7 +37,18 @@ import { openSavedDraft } from "./undo-send";
 import type { useComposer } from "./use-composer";
 
 type Mode = "attached" | "floating" | "expanded" | "minimized" | "discarding";
-type Pointer = { accountId: string; principal?: string; draftId: string; messageId: string };
+type Mailbox = { accountId: string; principal?: string };
+type SavedPointer = Mailbox & { draftId: string; messageId: string; sessionKey?: never };
+type Pointer =
+  | SavedPointer
+  | (Mailbox & { sessionKey: string; draftId?: never; messageId?: never });
+
+async function resolvePointer(p: Pointer): Promise<SavedPointer | null> {
+  if (p.sessionKey === undefined) return p;
+  const saved = await mailApi.getDraftForSession(p.accountId, p.sessionKey);
+  return saved ? { accountId: p.accountId, principal: p.principal, ...saved } : null;
+}
+
 type Entry = { key: string; title: string; pointer?: Pointer; preview?: string };
 type Session = Entry & {
   mount: HTMLDivElement;
@@ -114,7 +125,13 @@ function loadDock(key: string): Entry[] {
     const saved: Pointer[] = JSON.parse(localStorage.getItem(key) ?? "[]");
     return saved
       .filter(
-        (p) => p && [p.accountId, p.draftId, p.messageId].every((v) => typeof v === "string" && v),
+        (p) =>
+          p &&
+          typeof p.accountId === "string" &&
+          p.accountId &&
+          (p.sessionKey === undefined
+            ? [p.draftId, p.messageId].every((v) => typeof v === "string" && v)
+            : typeof p.sessionKey === "string" && p.sessionKey),
       )
       .map((pointer) => ({ key: crypto.randomUUID(), title: "Saved draft", pointer }));
   } catch {
@@ -222,7 +239,10 @@ function WorkspaceHost({
       setRestored((prev) =>
         prev.filter(
           (s) =>
-            s.pointer?.accountId !== pointer.accountId || s.pointer?.draftId !== pointer.draftId,
+            s.pointer?.accountId !== pointer.accountId ||
+            (pointer.sessionKey !== undefined
+              ? s.pointer.sessionKey !== pointer.sessionKey
+              : s.pointer.draftId !== pointer.draftId),
         ),
       );
   };
@@ -247,19 +267,31 @@ function WorkspaceHost({
         cachedPrincipal(client, p.accountId) !== p.principal
       )
         continue;
-      void mailApi
-        .getMessage(p.accountId, p.messageId, { prefetch: true })
-        .then((detail) => {
-          if (cancelled || !detail || cachedPrincipal(client, p.accountId) !== p.principal) return;
+      const current = () =>
+        !cancelled &&
+        currentDock.current.includes(entry) &&
+        cachedPrincipal(client, p.accountId) === p.principal;
+      void resolvePointer(p)
+        .then(async (saved) => {
+          if (!current()) return;
+          if (!saved) {
+            setRestored((prev) => prev.filter((s) => s !== entry));
+            return;
+          }
+          const detail = await mailApi
+            .getMessage(saved.accountId, saved.messageId, { prefetch: true })
+            .catch(() => null);
+          if (!current()) return;
           setRestored((prev) =>
             prev.map((s) =>
-              s === entry
-                ? {
+              s !== entry
+                ? s
+                : {
                     ...s,
-                    title: detail.subject || detail.to || detail.snippet || "Saved draft",
-                    preview: detail.snippet || detail.to,
-                  }
-                : s,
+                    pointer: saved,
+                    title: detail?.subject || detail?.to || detail?.snippet || "Saved draft",
+                    preview: detail?.snippet || detail?.to,
+                  },
             ),
           );
         })
@@ -273,7 +305,7 @@ function WorkspaceHost({
     !entry.pointer ||
     (!!accounts.data?.some((a) => a.id === entry.pointer?.accountId) &&
       principalFor(accounts.data, entry.pointer.accountId) === entry.pointer.principal);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!accounts.data?.length) return;
     const dock = [...restored, ...sessions.filter((s) => s.mode === "minimized")].filter(
       (entry) =>
@@ -303,22 +335,18 @@ function WorkspaceHost({
     )
       return;
     try {
-      const latest = await mailApi.getDraftVersion(p.accountId, p.draftId);
-      if (
-        mailIdentity.read() !== owner ||
-        !currentDock.current.some((s) => s.key === entry.key) ||
-        cachedPrincipal(client, p.accountId) !== p.principal
-      )
-        return;
-      if (latest.messageId) {
-        if (latest.messageId !== p.messageId)
-          await mailApi.loadDraftVersion(p.accountId, p.draftId, latest.messageId);
-        if (
-          mailIdentity.read() !== owner ||
-          !currentDock.current.some((s) => s.key === entry.key) ||
-          cachedPrincipal(client, p.accountId) !== p.principal
-        )
-          return;
+      const current = () =>
+        mailIdentity.read() === owner &&
+        currentDock.current.some((s) => s.key === entry.key) &&
+        cachedPrincipal(client, p.accountId) === p.principal;
+      const saved = await resolvePointer(p);
+      if (!current()) return;
+      const latest = saved ? await mailApi.getDraftVersion(p.accountId, saved.draftId) : null;
+      if (!current()) return;
+      if (saved && latest?.messageId) {
+        if (latest.messageId !== saved.messageId)
+          await mailApi.loadDraftVersion(p.accountId, saved.draftId, latest.messageId);
+        if (!current()) return;
         openSavedDraft({ accountId: p.accountId, messageId: latest.messageId });
       } else toast.info("This draft is no longer available.");
       dismiss(entry.key);

@@ -2,7 +2,7 @@ import { useLocalDraft } from "./local-drafts";
 import { useHandlers } from "@otter/client/use-latest";
 import { registerUndo, forgetUndo, type UndoAction } from "../../client/undo.ts";
 import { Presentation } from "./workspace";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@otter/ui/components/toast";
 import { MAY_HAVE_BEEN_SENT, useSendMessage } from "../../client/hooks.ts";
@@ -140,15 +140,21 @@ export function useComposer({
   const draftId = anchor?.draftId ?? saved?.draftId;
   const messageId = anchor?.messageId ?? saved?.messageId;
   const principal = draft.identity.principal;
+  const sessionKey =
+    meaningful && draft.identity.ready && !draft.remote ? anchor?.sessionKey : undefined;
   const preview = (authored ? text.trim().split("\n", 1)[0] : to.trim())?.slice(0, 60);
   const title = subject.trim() || to.trim() || text.trim().slice(0, 40) || "New message";
-  useEffect(() => {
+  useLayoutEffect(() => {
     describe?.(
       title,
-      accountId && draftId && messageId ? { accountId, principal, draftId, messageId } : undefined,
+      accountId && draftId && messageId
+        ? { accountId, principal, draftId, messageId }
+        : accountId && sessionKey
+          ? { accountId, principal, sessionKey }
+          : undefined,
       preview,
     );
-  }, [describe, title, accountId, principal, draftId, messageId, preview]);
+  }, [describe, title, accountId, principal, draftId, messageId, sessionKey, preview]);
 
   const delivery = useSendMessage();
   const accepted = useRef(false);
@@ -293,11 +299,11 @@ export function useComposer({
         else if (mode === "minimized") view?.show("floating");
       });
   };
-  const present = (mode: "minimized" | "floating" | "expanded") => {
-    if (mode === "minimized") void draft.flush();
-    view?.show(mode);
-  };
-  const stable = useHandlers({ close });
+  const present = (mode: "minimized" | "floating" | "expanded") => view?.show(mode);
+  const stable = useHandlers({ close, flush: draft.flush });
+  useLayoutEffect(() => {
+    if (mode === "minimized") void stable.flush();
+  }, [mode, stable]);
   const register = view?.registerClose;
   useEffect(() => register?.(stable.close), [register, stable]);
   useCloseOnEscape(close, view?.mode);

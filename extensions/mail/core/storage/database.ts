@@ -1,7 +1,7 @@
 import { databaseFor, transaction } from "@otter/runtime/sqlite";
 import { refreshThreads } from "./thread-index.ts";
 
-const MAIL_SCHEMA_VERSION = 2;
+const MAIL_SCHEMA_VERSION = 3;
 
 export const getDb = databaseFor((handle) => {
   const versionRow = handle.prepare("PRAGMA user_version").get() as
@@ -85,6 +85,9 @@ export const getDb = databaseFor((handle) => {
   }
   if (!messageCols.has("draftId")) {
     handle.exec("ALTER TABLE messages ADD COLUMN draftId TEXT;");
+  }
+  if (!messageCols.has("draftSessionKey")) {
+    handle.exec("ALTER TABLE messages ADD COLUMN draftSessionKey TEXT;");
   }
   // Offline body downloads that failed: retried with backoff instead of on
   // every sync (a message Gmail can't serve would otherwise block the queue).
