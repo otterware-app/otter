@@ -54,7 +54,13 @@ export function searchMessages(
   limit: number,
   scope?: SearchScope,
 ): { messages: MessageSummary[]; hasMore: boolean } {
-  const match = toFtsMatch(queryText, FREE_TEXT_FTS_COLUMNS);
+  const drafts = scope?.rules
+    ? scope.rules.every((rule) => rule.allOf.includes("DRAFT"))
+    : scope?.labelId === "DRAFT";
+  const match = toFtsMatch(
+    queryText,
+    drafts ? [...FREE_TEXT_FTS_COLUMNS, "toField", "cc"] : FREE_TEXT_FTS_COLUMNS,
+  );
   const recipientMatch = scope?.recipientQuery
     ? toFtsMatch(scope.recipientQuery, RECIPIENT_FTS_COLUMNS)
     : null;
@@ -121,9 +127,6 @@ export function searchMessages(
     params.push(Date.now() - scope.withinDays * 86_400_000);
   }
   // Most mailboxes have few drafts. Start with their label index, even for the last page.
-  const drafts = scope?.rules
-    ? scope.rules.every((rule) => rule.allOf.includes("DRAFT"))
-    : scope?.labelId === "DRAFT";
   let source = "messages m";
   if (drafts) {
     source =
@@ -135,15 +138,27 @@ export function searchMessages(
     }
   }
   const where = conds.length > 0 ? conds.join(" AND ") : "1";
+  const context = drafts
+    ? ` , EXISTS (SELECT 1 FROM messages other WHERE other.accountId=m.accountId
+      AND other.threadId=m.threadId AND other.id<>m.id AND NOT EXISTS
+      (SELECT 1 FROM message_labels ml WHERE ml.accountId=other.accountId AND ml.messageId=other.id AND ml.labelId='DRAFT')) AS draftInThread`
+    : "";
   const rows = stmt(
     d,
     `
-      SELECT ${SUMMARY_COLUMNS} FROM ${source}
+      SELECT ${SUMMARY_COLUMNS}${context} FROM ${source}
       WHERE ${where}
       ORDER BY m.date DESC, m.rowid DESC
       LIMIT ? OFFSET ?
     `,
-  ).all(...params, limit + 1, offset) as unknown as MessageRow[];
+  ).all(...params, limit + 1, offset) as unknown as (MessageRow & { draftInThread?: number })[];
   const hasMore = rows.length > limit;
-  return { messages: rows.slice(0, limit).map(rowToSummary), hasMore };
+  return {
+    messages: rows
+      .slice(0, limit)
+      .map((row) =>
+        row.draftInThread ? { ...rowToSummary(row), draftInThread: true } : rowToSummary(row),
+      ),
+    hasMore,
+  };
 }

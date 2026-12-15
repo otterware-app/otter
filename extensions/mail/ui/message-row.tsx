@@ -112,6 +112,11 @@ export const ListRow = memo(function ListRow({
   const draftRow = isDraft && (writers.length === 0 || viewLabelIds.has("DRAFT"));
   const recipients = draftRow ? draftRecipients(message.to) : undefined;
   const draftTo = recipients?.label;
+  const kind = /^\s*(fw|fwd):/i.test(message.subject ?? "")
+    ? "Forward"
+    : /^\s*re:/i.test(message.subject ?? "") || message.draftInThread || writers.length
+      ? "Reply"
+      : "New";
   const isMe = (email: string) => ownAddresses.some((a) => a.toLowerCase() === email.toLowerCase());
   const writersText =
     writers.length === 1
@@ -212,7 +217,7 @@ export const ListRow = memo(function ListRow({
               </span>
               {draftRow ? (
                 <span className="shrink-0 text-xs font-medium text-destructive-foreground">
-                  Draft
+                  Draft · {kind}
                 </span>
               ) : null}
               <span

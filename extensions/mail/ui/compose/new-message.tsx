@@ -1,3 +1,4 @@
+import { ComposeControls, ComposeSlot } from "./workspace";
 import { useEffect, useState } from "react";
 import { signatureFor } from "../../client/alias-mailboxes.ts";
 import type { MailAccount } from "../../client/types.ts";
@@ -7,17 +8,22 @@ import { useComposeFiles } from "./use-compose-files";
 import { AttachmentChips, ComposeDropOverlay } from "./attachments";
 import { MessageFooter } from "./message-footer";
 import { DraftRemoteBanner } from "./draft-conflict";
-import { HintTooltip } from "@otter/ui/components/tooltip";
-import { addressesOf, chosenAddress } from "../../client/send-from.ts";
-import { IconButton } from "@otter/ui/components/button";
-import { XIcon } from "lucide-react";
+import { chosenAddress } from "../../client/send-from.ts";
 import { FromPicker } from "./from-picker";
 import { useComposer } from "./use-composer";
 import { ComposerField, ComposerCard, ComposeDocument } from "./composer-layout";
 import { RichTextArea } from "@otter/otter-web/extension-kit/editor/rich-text";
 import { textToHtml } from "@otter/otter-web/extension-kit/editor/text-to-html";
 
-export function NewMessageView({
+export function NewMessageView(props: Parameters<typeof Editor>[0]) {
+  return (
+    <ComposeSlot onClose={props.onClose}>
+      {(close) => <Editor {...props} onClose={close} />}
+    </ComposeSlot>
+  );
+}
+
+function Editor({
   accounts,
   defaultAccountId,
   defaultAddress,
@@ -53,7 +59,7 @@ export function NewMessageView({
   };
 
   const composer = useComposer({
-    origin: { kind: "new" },
+    origin: { kind: "new", prefilled: !!prefill && Object.values(prefill).some((v) => v?.trim()) },
     accountId: fromAccount?.id,
     fields: form,
     sender,
@@ -74,11 +80,7 @@ export function NewMessageView({
       <ComposeDropOverlay visible={!changed && attachments.isDragging} />
       <div className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4">
         <div className="min-w-0 flex-1 truncate text-sm text-muted-foreground">New message</div>
-        <HintTooltip label={changed ? "Close" : "Close (keeps the draft)"} hint="Esc" side="bottom">
-          <IconButton label="Close" onClick={onClose}>
-            <XIcon className="size-4" />
-          </IconButton>
-        </HintTooltip>
+        <ComposeControls composer={composer} />
       </div>
 
       {changed && (
@@ -101,9 +103,7 @@ export function NewMessageView({
                 onKeepMine={draft.keepMine}
                 onSaveAsNew={draft.saveAsNew}
               />
-              {(accounts.flatMap(addressesOf).length > 1 || sender?.unavailable) &&
-              fromAccount &&
-              fromAddress ? (
+              {fromAccount && fromAddress ? (
                 <ComposerField label="From">
                   <FromPicker
                     accounts={accounts}

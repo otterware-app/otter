@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import type { PropsWithChildren } from "react";
+import { useMemo, useState, type PropsWithChildren, type ContextType } from "react";
+import { Presentation } from "./workspace";
+import { takeUndo } from "../../client/undo.ts";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -25,7 +27,7 @@ vi.mock("./attachments", () => ({
   useComposeFileDrop: () => ({ isDragging: false, dropProps: {} }),
 }));
 vi.mock("@otter/ui/components/toast", () => ({
-  toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
+  toast: { info: vi.fn(), close: vi.fn(), error: vi.fn(), warning: vi.fn(), success: vi.fn() },
 }));
 
 const mailbox = "mailbox";
@@ -84,7 +86,24 @@ function composer(
   loading = false,
   client = new QueryClient(),
   withAttachment = false,
+  workspace = false,
 ) {
+  function Wrapper({ children }: PropsWithChildren) {
+    const [mode, show] =
+      useState<NonNullable<ContextType<typeof Presentation>>["mode"]>("attached");
+    const controls = useMemo(
+      () =>
+        workspace
+          ? { mode, show, close: onClose, registerClose: () => () => {}, describe: () => {} }
+          : null,
+      [mode],
+    );
+    return (
+      <QueryClientProvider client={client}>
+        <Presentation.Provider value={controls}>{children}</Presentation.Provider>
+      </QueryClientProvider>
+    );
+  }
   const initialProps: EditorProps = { origin, loading };
   return renderHook(
     ({ origin, loading, accountId = mailbox }: EditorProps) => {
@@ -104,9 +123,7 @@ function composer(
     },
     {
       initialProps,
-      wrapper: ({ children }: PropsWithChildren) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
+      wrapper: Wrapper,
     },
   );
 }
@@ -769,4 +786,83 @@ it("keeps the original recipients out of the copy after a stale read and a sende
   expect(mailApi.saveDraft).toHaveBeenLastCalledWith(
     expect.objectContaining({ accountId: "second", draftId: undefined }),
   );
+});
+
+it("does not save or send a suggested reply with only a signature", async () => {
+  const { result, unmount } = composer({
+    kind: "reply",
+    subject: "Re: Test",
+    threadId: "thread",
+    replyTo: "last",
+    ready: true,
+  });
+  act(() => {
+    result.current.fields.suggest({ to: "a@example.test" }, false);
+    result.current.fields.setBody({ ...plain("Default"), signature: "Default", authored: false });
+  });
+  expect(result.current.canSend).toBe(false);
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  act(() => result.current.close());
+  expect(onClose).toHaveBeenCalledOnce();
+  unmount();
+  expect(mailApi.saveDraft).not.toHaveBeenCalled();
+});
+
+it("closes real work only after saving, and clears a new draft emptied after autosave", async () => {
+  const remove = vi.spyOn(mailApi, "deleteDraft").mockResolvedValue({ ok: true });
+  const { result } = composer({ kind: "new" });
+  act(() => result.current.fields.setBody(plain("My note")));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  act(() => result.current.fields.setBody({ ...plain("Signature"), authored: false }));
+  await act(async () => result.current.close());
+  expect(remove).toHaveBeenCalledWith(
+    expect.objectContaining({ draftId: "draft", expectRevision: "v3" }),
+  );
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("keeps unsynced text open if neither provider nor local storage can save", async () => {
+  vi.mocked(mailApi.saveDraft).mockRejectedValue(new Error("offline"));
+  const { result } = composer({ kind: "new" });
+  act(() => result.current.fields.setBody(plain("Not synced")));
+  await act(async () => result.current.close());
+  expect(result.current.draft.isLocal()).toBe(false);
+  expect(onClose).not.toHaveBeenCalled();
+  vi.mocked(mailApi.saveDraft).mockResolvedValue({ draftId: "draft", messageId: "message" });
+  await act(async () => result.current.close());
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("undoes discard in place and deletes only when the second undo window expires", async () => {
+  const remove = vi.spyOn(mailApi, "deleteDraft").mockResolvedValue({ ok: true });
+  const { result } = composer(saved, false, new QueryClient(), false, true);
+  act(() => result.current.discard());
+  await act(() => vi.advanceTimersByTimeAsync(9000));
+  const undo = takeUndo();
+  expect(undo?.kind).toBe("callback");
+  if (undo?.kind === "callback") act(() => undo.run());
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(remove).not.toHaveBeenCalled();
+  expect(result.current.fields.text).toBe("Original");
+  act(() => result.current.discard());
+  await act(() => vi.advanceTimersByTimeAsync(10001));
+  expect(remove).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(takeUndo()).toBeNull();
+});
+it("refreshes the thread after minimizing a new reply without closing it", async () => {
+  const client = new QueryClient();
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  const { result } = composer(
+    { kind: "reply", subject: "Re: One", threadId: "thread", replyTo: "id", ready: true },
+    false,
+    client,
+    false,
+    true,
+  );
+  act(() => result.current.fields.setBody(plain("Reply to keep")));
+  await act(async () => result.current.present("minimized"));
+  expect(mailApi.saveDraft).toHaveBeenCalledOnce();
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["gmail:thread"] });
+  expect(onClose).not.toHaveBeenCalled();
 });

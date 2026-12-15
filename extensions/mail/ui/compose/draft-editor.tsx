@@ -1,3 +1,5 @@
+import { signatureFor } from "../../client/alias-mailboxes.ts";
+import { ComposeControls, ComposeSlot, useDetached } from "./workspace";
 import { useEffect, useRef, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAccounts, usePruneDraft } from "../../client/hooks.ts";
@@ -12,17 +14,25 @@ import { useComposeFiles } from "./use-compose-files";
 import { AttachmentChips, ComposeDropOverlay } from "./attachments";
 import { MessageFooter } from "./message-footer";
 import { DraftRemoteBanner } from "./draft-conflict";
-import { HintTooltip } from "@otter/ui/components/tooltip";
-import { addressesOf, chosenAddress } from "../../client/send-from.ts";
-import { IconButton } from "@otter/ui/components/button";
-import { XIcon } from "lucide-react";
+import { chosenAddress } from "../../client/send-from.ts";
 import { FromPicker } from "./from-picker";
 import { useComposer } from "./use-composer";
 import { ComposerField, ComposerCard, ComposeDocument, ThreadComposer } from "./composer-layout";
 import { RichTextArea } from "@otter/otter-web/extension-kit/editor/rich-text";
 import { textToHtml } from "@otter/otter-web/extension-kit/editor/text-to-html";
 
-export function DraftEditor({
+export function DraftEditor(props: Parameters<typeof Editor>[0]) {
+  return (
+    <ComposeSlot
+      onClose={props.onDone}
+      sourceId={JSON.stringify([props.accountId, props.detail.id])}
+    >
+      {(close) => <Editor {...props} onDone={close} />}
+    </ComposeSlot>
+  );
+}
+
+function Editor({
   accountId,
   detail,
   threadMessages,
@@ -69,6 +79,7 @@ export function DraftEditor({
     retry: false,
   });
 
+  const detached = useDetached();
   const composer = useComposer({
     accountId,
     fields: form,
@@ -97,7 +108,7 @@ export function DraftEditor({
   const inThread = conversation.length > 0;
   const fields = (
     <>
-      {account && fromAddress && (addressesOf(account).length > 1 || fromUnavailable) ? (
+      {account && fromAddress ? (
         <ComposerField label="From">
           <FromPicker
             accounts={[account]}
@@ -128,8 +139,10 @@ export function DraftEditor({
       ariaLabel="Message"
       onBodyChange={setBody}
       autoFocus={autoFocus}
-      minHeightClass={inThread ? "min-h-[140px]" : "min-h-[40vh]"}
-      maxHeightClass={inThread ? "max-h-[45vh]" : "max-h-none"}
+      preserveSignature
+      signatureHTML={account ? signatureFor(account, fromAddress) : undefined}
+      minHeightClass={inThread && !detached ? "min-h-[140px]" : "min-h-[40vh]"}
+      maxHeightClass={inThread && !detached ? "max-h-[45vh]" : "max-h-none"}
       initialHTML={detail.bodyHtml ?? (detail.bodyText ? textToHtml(detail.bodyText) : undefined)}
     />
   );
@@ -147,14 +160,10 @@ export function DraftEditor({
         data-toolbar=""
         className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace px-4"
       >
-        {titleLeading}
+        {!detached && titleLeading}
         <div className="min-w-0 flex-1 truncate text-sm text-muted-foreground">Draft</div>
-        <HintTooltip label="Close (keeps the draft)" hint="Esc" side="bottom">
-          <IconButton label="Close" onClick={onDone}>
-            <XIcon className="size-4" />
-          </IconButton>
-        </HintTooltip>
-        {titleTrailing ? (
+        <ComposeControls composer={composer} />
+        {!detached && titleTrailing ? (
           <span className="ml-1 flex items-center gap-1">{titleTrailing}</span>
         ) : null}
       </div>
@@ -162,6 +171,7 @@ export function DraftEditor({
       {inThread ? (
         <>
           <div
+            hidden={detached}
             ref={conversationRef}
             className="te-scroll min-h-0 flex-1 overflow-y-auto pb-[calc(var(--composer-height,0px)+0.5rem)] scroll-pb-(--composer-height)"
           >

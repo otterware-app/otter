@@ -24,6 +24,7 @@
     "./ui/undo-commands": "./ui/undo-commands.tsx",
     "./ui/message-list": "./ui/message-list.tsx",
     "./ui/compose/undo-send": "./ui/compose/undo-send.ts",
+    "./ui/compose/workspace": "./ui/compose/workspace.tsx",
     "./ui/compose/new-message": "./ui/compose/new-message.tsx",
     "./ui/search/scope": "./ui/search/scope.ts",
     "./ui/use-manual-sync": "./ui/use-manual-sync.ts",

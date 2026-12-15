@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { useHandlers } from "@otter/client/use-latest";
-import { AppSidebar } from "../shell/app-sidebar";
+import { AppSidebar, MenuFooter } from "../shell/app-sidebar";
 import { SidebarTitle } from "../shell/top-bar";
 import { usePanelPresence } from "../panel-animations";
 import { SettingsNav } from "./preload";
@@ -46,8 +46,13 @@ export function SidebarPane({
   const settingsPresent = usePanelPresence(sidebarOpen, animation.active, animation.durationMs);
   const canPeek = !sidebarOpen && !settingsRoute;
   const peeking = canPeek && peek.open;
+  const footer =
+    panels.navigation === "menu" ? (
+      <MenuFooter selected={!!settingsRoute} onOpen={() => openSettings({})} />
+    ) : null;
   const sidebar = (
     <AppSidebar
+      footer={sidebarOpen || peeking ? footer : null}
       accounts={mailboxes.accounts}
       tabs={mailboxes.tabs}
       mode={mode}
@@ -69,6 +74,11 @@ export function SidebarPane({
   );
   return (
     <div className="sidebar-slide flex shrink-0 [transition-property:margin-right] [[data-sidebar-open=false]_&]:mr-(--workspace-sidebar-gap)">
+      {footer && !sidebarOpen && !peeking ? (
+        <div className="absolute bottom-2 start-2 z-20 rounded-2xl bg-sidebar-surface shadow-sm">
+          {footer}
+        </div>
+      ) : null}
       {peeking ? (
         <SidebarPeekCard width={pane.width} onHover={peek.hover}>
           {sidebar}
@@ -89,6 +99,11 @@ export function SidebarPane({
                     onBack={leaveSettings}
                   />
                 </Suspense>
+                {footer && sidebarOpen ? (
+                  <div className="mx-(--sidebar-content-inset) mb-(--workspace-gap) shrink-0">
+                    {footer}
+                  </div>
+                ) : null}
               </>
             ) : (
               <>

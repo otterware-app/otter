@@ -38,6 +38,7 @@ export function useDraftAutosave({
   getPayload,
   delayMs = 1500,
   enabled: ready = true,
+  detached = false,
   initialDraftId,
   initialMessageId,
   initialRevision,
@@ -45,6 +46,7 @@ export function useDraftAutosave({
   initialDirty = false,
   initialSessionKey,
   autosave = true,
+  recovery,
   onRemoteChange,
 }: {
   accountId: string | null;
@@ -53,6 +55,7 @@ export function useDraftAutosave({
   signal: string;
   getPayload: (closing: boolean) => DraftInput;
   enabled?: boolean;
+  detached?: boolean;
   initialDraftId?: string | null;
   initialMessageId?: string;
   initialRevision?: string;
@@ -60,6 +63,7 @@ export function useDraftAutosave({
   initialDirty?: boolean;
   initialSessionKey?: string;
   autosave?: boolean;
+  recovery?: { write: (request: SaveDraftParams) => Promise<boolean>; clear: () => void };
   onRemoteChange: PrepareDraft;
 }) {
   const qc = useQueryClient();
@@ -92,6 +96,11 @@ export function useDraftAutosave({
   const enabledFor = useLatest((account: string) => enabled && identity.current(account));
   const snapshotRef = useRef<string | null>(initialDirty ? null : signal);
 
+  const localSnapshot = useRef<string | null>(null);
+  const clearLocal = () => {
+    localSnapshot.current = null;
+    recovery?.clear();
+  };
   const signalRef = useLatest(signal);
   const accountRef = useLatest(accountId);
   const threadRef = useLatest(threadId);
@@ -141,6 +150,11 @@ export function useDraftAutosave({
     void qc.invalidateQueries({ queryKey: ["gmail:labels"] });
   };
 
+  const refreshLists = useHandlers({ refresh });
+  useEffect(() => {
+    if (detached && saveState === "saved") refreshLists.refresh();
+  }, [detached, saveState, refreshLists]);
+
   const currentDraft = (target: DraftBinding) =>
     !doneRef.current &&
     !closingRef.current &&
@@ -169,6 +183,7 @@ export function useDraftAutosave({
         setRemote(conflict);
         return false;
       }
+      clearLocal();
       binding.current = revised(binding.current, detail);
       setRemote(null);
       pausedRef.current = false;
@@ -223,10 +238,11 @@ export function useDraftAutosave({
     const allowed = () =>
       closing ? identity.ready && identity.current(account) : enabledFor.current(account);
     if (!allowed() || signalRef.current === snapshotRef.current) return;
+    let failed: SaveDraftParams | undefined;
+    const snapshotAtSave = signalRef.current;
     try {
       const requested = closing ? closing.payload : getPayload(false);
       if (!requested) return;
-      const snapshotAtSave = signalRef.current;
       savingRef.current = true;
       setSaveState("saving");
       const input = requested instanceof Promise ? await requested : requested;
@@ -241,7 +257,7 @@ export function useDraftAutosave({
       const previous = binding.current;
       const moving = !!previous.account && previous.account !== account;
       const draftId = moving ? undefined : (previous.draftId ?? undefined);
-      const res = await mailApi.saveDraft({
+      failed = {
         owner: identity.owner,
         principal: identity.principalForSender(account),
         accountId: account,
@@ -251,7 +267,9 @@ export function useDraftAutosave({
         expectRevision: draftId ? (previous.revision ?? undefined) : undefined,
         ...payload,
         threadId: threadRef.current ?? (moving ? undefined : previous.threadId),
-      });
+      };
+      const res = await mailApi.saveDraft(failed);
+      failed = undefined;
       if (!identity.current(account)) {
         setSaveState("idle");
         return;
@@ -292,6 +310,7 @@ export function useDraftAutosave({
           title: "Saved a separate draft without attachments",
           body: "Some files couldn't be downloaded. Attach them again before sending.",
         });
+      clearLocal();
       snapshotRef.current = snapshotAtSave;
       setSaveState("saved");
       if (
@@ -314,9 +333,15 @@ export function useDraftAutosave({
           .catch(() => {});
       }
     } catch {
+      const kept =
+        failed &&
+        !doneRef.current &&
+        identity.current(account) &&
+        (await recovery?.write(failed).catch(() => false));
+      if (kept) localSnapshot.current = snapshotAtSave;
       setSaveState("error");
       if (doneRef.current || !autosaveRef.current) return;
-      if (closing) reportLostEdits(account);
+      if (closing && !kept) reportLostEdits(account);
       else if (!closingRef.current) saves.retry();
     } finally {
       savingRef.current = false;
@@ -352,7 +377,7 @@ export function useDraftAutosave({
     close() {
       closingRef.current = { payload: null };
       saves.cancelRetry();
-      if (!autosave || doneRef.current) {
+      if (!autosave || doneRef.current || signal === localSnapshot.current) {
         refresh();
         return;
       }
@@ -437,6 +462,7 @@ export function useDraftAutosave({
     doneRef.current = true;
     saves.cancelRetry();
     await saves.pending();
+    clearLocal();
     // Delete by id, or through the session: the backend waits for any save
     // still in flight and removes whatever draft it became.
     const account = binding.current.account ?? accountRef.current;
@@ -470,6 +496,7 @@ export function useDraftAutosave({
 
   const savedDraft = async (): Promise<{ accountId: string; messageId: string } | null> => {
     await saves.pending();
+    clearLocal();
     const account = binding.current.account;
     const draftId = binding.current.draftId;
     if (!account || !identity.current(account)) return null;
@@ -528,6 +555,7 @@ export function useDraftAutosave({
     sending,
     reopen,
     anchor,
+    isLocal: () => localSnapshot.current === signalRef.current,
     isSaved: () => signalRef.current === snapshotRef.current,
   };
 }

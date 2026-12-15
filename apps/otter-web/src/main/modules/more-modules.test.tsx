@@ -76,10 +76,9 @@ it("searches visible modules by title and publisher, clears on close and routes 
   expect(onSelect).toHaveBeenCalledOnce();
 });
 
-it("offers every visible module, Settings and updates from the title bar", async () => {
+it("keeps the title bar menu focused on modules", async () => {
   const visible = [modules[3], modules[0]];
   const onSelect = vi.fn();
-  const onSettings = vi.fn();
   render(
     <ModuleMenu
       modules={visible}
@@ -87,8 +86,6 @@ it("offers every visible module, Settings and updates from the title bar", async
       workspaceName={visible[0].manifest.title}
       onSelect={onSelect}
       onManage={vi.fn()}
-      onSettings={onSettings}
-      update={<button>Restart to update</button>}
       shortcut={() => undefined}
     />,
   );
@@ -100,12 +97,9 @@ it("offers every visible module, Settings and updates from the title bar", async
   const items = await screen.findAllByRole("option");
   expect(items).toHaveLength(2);
   expect(within(items[0]).getByText("Board 3")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Restart to update" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^Settings|to update/ })).toBeNull();
   fireEvent.click(items[1]);
   expect(onSelect).toHaveBeenCalledWith(visible[1].mode);
-  fireEvent.click(trigger);
-  fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
-  expect(onSettings).toHaveBeenCalledOnce();
 });
 
 it("shows attention for a different module when indicators are enabled", () => {

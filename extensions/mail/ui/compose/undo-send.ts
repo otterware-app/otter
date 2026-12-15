@@ -14,6 +14,10 @@ export type SavedDraft = { accountId: string; messageId: string };
 
 let openDraft: ((draft: SavedDraft) => void) | undefined;
 
+export function openSavedDraft(draft: SavedDraft) {
+  openDraft?.(draft);
+}
+
 export function setDraftOpener(open: (draft: SavedDraft) => void): () => void {
   openDraft = open;
   return () => {

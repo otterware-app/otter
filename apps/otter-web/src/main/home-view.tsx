@@ -1,3 +1,4 @@
+import { ComposeWorkspace } from "@otter/extension-mail/ui/compose/workspace";
 import { Suspense, lazy, type CSSProperties } from "react";
 import { PageHost } from "@otter/extension-browser/ui/page-host";
 import { closePageRef } from "@otter/extension-browser/ui/store";
@@ -114,7 +115,10 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
   );
 
   return (
-    <>
+    <ComposeWorkspace
+      onActiveDraft={agentMail.setComposer}
+      panelWidth={panels.panel ? panels.panes[panels.panel].width : 0}
+    >
       <PlaceMenu />
       {features.swipeNavigation ? <HistorySwipeNavigation /> : null}
       <div
@@ -256,6 +260,6 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
           onSync={mail.syncNow}
         />
       ) : null}
-    </>
+    </ComposeWorkspace>
   );
 }
