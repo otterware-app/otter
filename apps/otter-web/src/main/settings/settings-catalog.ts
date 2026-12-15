@@ -261,6 +261,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["colors palette look", "custom create duplicate import export"],
   },
   {
+    id: "navigation-style",
+    title: "Navigation style",
+    pane: "appearance",
+    searchTerms: [
+      "modules module menu left rail sidebar switch hide title bar titlebar show workspace name label",
+    ],
+  },
+  {
     id: "contrast",
     title: "Contrast",
     pane: "appearance",

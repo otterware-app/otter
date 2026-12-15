@@ -11,12 +11,13 @@ import { MODE_JUMP_COMMANDS } from "../keybindings/commands";
 import { shortcutText } from "../keybindings/keys";
 import { ShortcutText } from "../keybindings/store";
 import { railLayout } from "../modules/directory";
-import { ModuleMark, MoreModules } from "../modules/more-modules";
+import { ModuleMark, ModuleMenu } from "../modules/more-modules";
 import { moveRailModule, useRailModules } from "../modules/rail";
 import type { AppModule } from "../modules/types";
 import { PLACE } from "../place-menu";
-import { UpdateButton } from "../updates";
+import { UpdateButton, usePendingUpdate } from "../updates";
 import { UsageCard } from "../usage-card";
+import type { NavigationStyle } from "../theme/interface-settings";
 import type { AppMode } from "./spaces";
 import { useInboxUnread, useMailboxOptions } from "./top-bar";
 
@@ -67,8 +68,9 @@ function AppSidebarView({ accounts, mode, active, labelId, ...props }: SidebarPr
   );
 }
 
-/** The modules down the window's left edge, with an update and Settings at its foot. */
-export function ModuleRail({
+export function ModuleNavigation({
+  navigation,
+  workspaceName,
   compact,
   mode,
   accounts,
@@ -76,6 +78,8 @@ export function ModuleRail({
   onMode,
   onOpenSettings,
 }: {
+  navigation: NavigationStyle;
+  workspaceName?: string;
   compact: boolean;
   mode: AppMode;
   accounts: MailAccount[];
@@ -91,11 +95,28 @@ export function ModuleRail({
   );
   const dots: Partial<Record<AppMode, boolean | "attention">> = { mail: unread, agent: agentDot };
   const modules = useRailModules();
-  const { buttons, more } = railLayout(modules, mode);
+  const update = usePendingUpdate();
   const shortcut = (module: AppModule) => {
     const command = MODE_JUMP_COMMANDS[modules.indexOf(module)];
     return command ? <ShortcutText command={command} /> : undefined;
   };
+  const menu = navigation === "menu";
+  const { buttons, more } = railLayout(modules, mode);
+  const picker = (
+    <ModuleMenu
+      modules={modules}
+      overflow={menu ? undefined : more}
+      workspaceName={workspaceName}
+      active={settingsPane ? null : mode}
+      shortcut={shortcut}
+      dots={dots}
+      onSelect={onMode}
+      onManage={() => onOpenSettings("modules")}
+      onSettings={menu ? () => onOpenSettings() : undefined}
+      update={menu && update ? <UpdateButton state={update} showLabel /> : null}
+    />
+  );
+  if (menu) return picker;
   return (
     <SidebarRail
       tour="modes"
@@ -116,7 +137,7 @@ export function ModuleRail({
       }))}
       footer={
         <>
-          <UpdateButton />
+          {update ? <UpdateButton state={update} /> : null}
           <div className="toolbar-group">
             <SidebarRailButton
               label="Modules"
@@ -139,17 +160,7 @@ export function ModuleRail({
         </>
       }
     >
-      {more.length ? (
-        <MoreModules
-          modules={modules}
-          more={more}
-          active={settingsPane ? null : mode}
-          shortcut={shortcut}
-          dots={dots}
-          onSelect={onMode}
-          onManage={() => onOpenSettings("modules")}
-        />
-      ) : null}
+      {more.length ? picker : null}
     </SidebarRail>
   );
 }

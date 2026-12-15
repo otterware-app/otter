@@ -16,11 +16,7 @@ import type { HomeRoutes } from "./use-routes";
 
 // Left to CSS (the root's data attributes) and made once: the list then keeps its props, and
 // skips re-rendering, when the sidebar or a panel opening flips the layout.
-const LIST_LEADING = (
-  <span className="contents [[data-sidebar-open=true]_&]:hidden">
-    <TitlebarInset />
-  </span>
-);
+const LIST_LEADING = <TitlebarInset />;
 const LIST_TRAILING = (
   <span className="hidden [[data-mail-layout=full][data-panel-toggle=true]_&]:contents">
     <PanelControlSlot />
@@ -36,13 +32,12 @@ type ReaderProps = {
 function Reader({ mail, panels, onOpenChat, onQuote }: ReaderProps) {
   const { readerAccount, focusedMessageId, selectedMessageId, links, search, commands } = mail;
   const {
-    sidebarOpen,
     showPanelToggle,
     panes: { fullInbox },
   } = panels;
   const readerLeading = fullInbox ? (
     <>
-      {sidebarOpen ? null : <TitlebarInset />}
+      <TitlebarInset />
       <HintTooltip label="Back to message list" hint={<ShortcutText command="message.close" />}>
         <IconButton label="Back to message list" onClick={commands.closeMessage}>
           <ArrowLeftIcon className="size-4" />
@@ -124,7 +119,6 @@ export function MailPanes({
   } = routes;
   const { selectedMessageId, readerAccount, commands, globalSync } = mail;
   const {
-    sidebarOpen,
     showPanelToggle,
     panes: { fullInbox, list },
     content: { listVisible, showMain },
@@ -164,7 +158,7 @@ export function MailPanes({
     >
       {showTitle ? (
         <TitleControls
-          leading={!sidebarOpen && !listVisible ? <TitlebarInset /> : null}
+          leading={listVisible ? null : <TitlebarInset />}
           syncing={globalSync.syncing}
           syncLabel={globalSync.label}
           showPanelToggle={showPanelToggle}

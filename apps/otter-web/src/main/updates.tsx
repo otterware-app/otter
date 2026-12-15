@@ -62,8 +62,7 @@ export function UpdateNotifier() {
     } else if (state.status === "downloading" || state.status === "downloaded") {
       manualCheck.current = false;
       toast.info(`Otter ${state.availableVersion} is on its way`, {
-        description:
-          "It's downloading; the button above Settings restarts into it when it's ready.",
+        description: "When the download finishes, open Settings → General to restart and update.",
       });
     }
   }, [state]);
@@ -127,15 +126,23 @@ export function updateNow(): void {
   });
 }
 
-export function UpdateButton() {
+export function usePendingUpdate() {
   const state = useUpdateState();
-  const version = state?.availableVersion;
-  // Fetched with the button, so the notes are there when it's hovered.
-  const changes = useReleaseChanges(state?.currentVersion ?? "", version ?? null);
-  if (!state || !version) return null;
-  const { status } = state;
+  if (!state?.availableVersion) return null;
+  const { status, availableVersion } = state;
   if (status !== "downloading" && status !== "downloaded" && status !== "error") return null;
+  return { ...state, status, availableVersion } as const;
+}
 
+export function UpdateButton({
+  state,
+  showLabel = false,
+}: {
+  state: NonNullable<ReturnType<typeof usePendingUpdate>>;
+  showLabel?: boolean;
+}) {
+  const { status, availableVersion: version } = state;
+  const changes = useReleaseChanges(state.currentVersion, version);
   const updates = window.desktopBridge.updates;
   const manualUrl = state.manualDownloadUrl;
   const percent = Math.min(100, Math.max(0, Math.floor(state.downloadPercent ?? 0)));
@@ -174,11 +181,16 @@ export function UpdateButton() {
         closeDelay={150}
         aria-label={status === "error" && !manualUrl ? "Retry the update" : step.label}
         onClick={step.act ?? undefined}
-        className="no-drag relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-xl text-sidebar-muted-foreground outline-none transition-[opacity,scale] duration-300 ease-out hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring starting:scale-75 starting:opacity-0 motion-reduce:transition-none"
+        className={
+          showLabel
+            ? "flex h-9 w-full cursor-pointer items-center gap-2 rounded-xl px-2 text-sm hover:bg-row-highlight"
+            : "no-drag relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-xl text-sidebar-muted-foreground outline-none transition-[opacity,scale] duration-300 ease-out hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring starting:scale-75 starting:opacity-0 motion-reduce:transition-none"
+        }
       >
         <span className="relative grid size-7 place-items-center">
           <UpdateGlyph status={manualUrl ? "manual" : status} percent={percent} />
         </span>
+        {showLabel ? step.label : null}
       </PopoverTrigger>
       <PopoverPopup
         // The popup is measured when it opens: notes that land while it's open remount it.

@@ -33,7 +33,7 @@ export function fullBrowserView(
     onShowHome: browser.showHome,
     onShowPage: browser.showPage,
     canSplit: browser.canSplit,
-    leading: <TitlebarInset />,
+    leading: <TitlebarInset fullView />,
   };
 }
 

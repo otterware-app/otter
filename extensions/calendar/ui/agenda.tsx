@@ -99,7 +99,7 @@ export function AgendaDrawer({
   );
 
   return (
-    <aside className="flex w-[300px] shrink-0 flex-col border-r border-border/60 animate-calendar-fade motion-reduce:animate-none">
+    <aside className="sidebar-slide flex w-[300px] min-w-[calc(10rem+var(--workspace-pane-leading,0px))] shrink-0 flex-col [transition-property:min-width] border-r border-border/60 animate-calendar-fade motion-reduce:animate-none">
       <div className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace pl-4 pr-2">
         {titleLeading}
         <span aria-hidden className="size-3.5 shrink-0 rounded-sm" style={{ background: color }} />

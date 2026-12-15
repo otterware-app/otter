@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { moduleCatalog } from "./catalog";
 import { COMPACT_MODULE_COUNT, railLayout } from "./directory";
-import { MoreModules } from "./more-modules";
+import { ModuleMenu } from "./more-modules";
 
 const Empty = () => null;
 const { modules } = moduleCatalog(
@@ -46,9 +46,9 @@ it("searches visible modules by title and publisher, clears on close and routes 
   const onSelect = vi.fn();
   const onManage = vi.fn();
   render(
-    <MoreModules
+    <ModuleMenu
       modules={visible}
-      more={railLayout(visible, current).more}
+      overflow={railLayout(visible, current).more}
       active={current}
       onSelect={onSelect}
       onManage={onManage}
@@ -75,4 +75,35 @@ it("searches visible modules by title and publisher, clears on close and routes 
   fireEvent.click(screen.getByRole("button", { name: "Manage modules" }));
   expect(onManage).toHaveBeenCalledOnce();
   expect(onSelect).toHaveBeenCalledOnce();
+});
+
+it("offers every visible module, Settings and updates from the title bar", async () => {
+  const visible = [modules[3], modules[0]];
+  const onSelect = vi.fn();
+  const onSettings = vi.fn();
+  render(
+    <ModuleMenu
+      modules={visible}
+      active={visible[0].mode}
+      workspaceName={visible[0].manifest.title}
+      onSelect={onSelect}
+      onManage={vi.fn()}
+      onSettings={onSettings}
+      update={<button>Restart to update</button>}
+      shortcut={() => undefined}
+      dots={{}}
+    />,
+  );
+  const trigger = screen.getByRole("button", { name: "Modules" });
+  expect(trigger.textContent).toBe("Board 3");
+  fireEvent.click(trigger);
+  const items = await screen.findAllByRole("option");
+  expect(items).toHaveLength(2);
+  expect(within(items[0]).getByText("Board 3")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Restart to update" })).toBeTruthy();
+  fireEvent.click(items[1]);
+  expect(onSelect).toHaveBeenCalledWith(visible[1].mode);
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
+  expect(onSettings).toHaveBeenCalledOnce();
 });

@@ -2,7 +2,13 @@ import { useLab } from "@otter/client/flags";
 import { useEffect, useState, type ComponentProps } from "react";
 import { useHandlers } from "@otter/client/use-latest";
 import { track } from "@otter/client/usage";
-import { INTERFACE_FONT_SIZE, useInterfaceSetting } from "../theme/interface-settings";
+import {
+  INTERFACE_FONT_SIZE,
+  SHOW_WORKSPACE_NAME,
+  useInterfaceSetting,
+  useInterfaceToggle,
+  useNavigationStyle,
+} from "../theme/interface-settings";
 import { features } from "../features";
 import type { PanelControls } from "../shell/top-bar";
 import { usePanelAnimationSettings } from "../panel-animations";
@@ -72,10 +78,15 @@ export function useHomePanels({
     () => localStorage.getItem("gmail:settings-sidebar-open") !== "0",
   );
   const panelVisible = visible !== null;
+  const navigation = useNavigationStyle();
+  const showName = useInterfaceToggle(SHOW_WORKSPACE_NAME);
+  const namedMenu = navigation === "menu" && showName;
   const compactRail = useLab("sidebar:compact-rail");
   const fontSize = useInterfaceSetting(INTERFACE_FONT_SIZE);
   const panes = useHomePanes({
-    rail: (compactRail ? 2.25 : 2.5) * fontSize,
+    rail: navigation === "menu" ? 0 : (compactRail ? 2.25 : 2.5) * fontSize,
+    leftWindowControls: features.windowControls === "left",
+    namedMenu: namedMenu && features.historyButtons,
     sidebarOpen: settingsRoute ? settingsSidebarOpen : mailSidebarOpen,
     panel: visible,
     browserVisible: display.browserVisible && !display.browserFull,
@@ -84,7 +95,9 @@ export function useHomePanels({
   const browser = useHomeBrowser(routes, modules, agentChat, display, panes.canSplit);
   const { browserVisible, toggleBrowser, chatPanelOpen } = browser;
   const sidebarOpen = settingsRoute ? settingsSidebarOpen : mailSidebarOpen && panes.sidebarFits;
-  const animation = usePanelAnimationSettings(settingsRoute ? "settings" : "mail");
+  const animation = usePanelAnimationSettings(
+    `${settingsRoute ? "settings" : "mail"}-${navigation}-${namedMenu}`,
+  );
   const calendarShown = isCalendar || visible === "calendar";
   useEffect(() => {
     if (calendarShown) track("calendar_opened");
@@ -129,6 +142,8 @@ export function useHomePanels({
     panes,
     content,
     animation,
+    navigation,
+    namedMenu,
     compactRail,
     sidebarOpen,
     toggleSidebar,

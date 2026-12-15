@@ -1,5 +1,12 @@
 import { useState, type ReactNode } from "react";
-import { CheckIcon, EllipsisIcon, Settings2Icon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  EllipsisIcon,
+  LayoutGridIcon,
+  Settings2Icon,
+  SettingsIcon,
+} from "lucide-react";
 import { Button } from "@otter/ui/components/button";
 import {
   Command,
@@ -11,6 +18,8 @@ import {
 import { Popover, PopoverPopup, PopoverTrigger } from "@otter/ui/components/popover";
 import { SidebarRailButton } from "@otter/ui/components/sidebar";
 import { cn } from "@otter/ui/lib/utils";
+import { HintTooltip } from "@otter/ui/components/tooltip";
+import { shortcutText } from "../keybindings/keys";
 import { PLACE } from "../place-menu";
 import { filterModules } from "./directory";
 import type { AppModule } from "./types";
@@ -32,22 +41,28 @@ export function ModuleMark({ module, selected }: { module: AppModule; selected: 
 
 type Mode = AppModule["mode"];
 
-export function MoreModules({
+export function ModuleMenu({
   modules,
-  more,
+  overflow,
+  workspaceName,
   active,
   shortcut,
   dots,
   onSelect,
   onManage,
+  onSettings,
+  update,
 }: {
   modules: readonly AppModule[];
-  more: readonly AppModule[];
+  overflow?: readonly AppModule[];
+  workspaceName?: string;
   active: Mode | null;
   shortcut: (module: AppModule) => ReactNode;
   dots: Partial<Record<Mode, boolean | "attention">>;
   onSelect: (mode: Mode) => void;
   onManage: () => void;
+  onSettings?: () => void;
+  update?: ReactNode;
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
@@ -55,27 +70,74 @@ export function MoreModules({
     setOpen(show);
     if (!show) setQuery("");
   };
-  const indicators = more.filter((m) => m.mode !== active).map((m) => dots[m.mode]);
-  const matches = query.trim() ? filterModules(modules, query) : more;
+  const items = overflow ?? modules;
+  const indicators = items.filter((m) => m.mode !== active).map((m) => dots[m.mode]);
+  const attention = indicators.includes("attention");
+  const label = overflow ? "More modules" : "Modules";
+  const matches = query.trim() ? filterModules(modules, query) : items;
 
   return (
     <Popover open={open} onOpenChange={toggle}>
-      <PopoverTrigger
-        render={
-          <SidebarRailButton
-            label="More modules"
-            icon={<EllipsisIcon />}
-            selected={open}
-            dot={indicators.includes("attention") ? "attention" : indicators.some(Boolean)}
-          />
-        }
-      />
+      {!overflow ? (
+        <HintTooltip label={workspaceName ? `Modules · ${workspaceName}` : label} side="bottom">
+          <PopoverTrigger
+            render={
+              <Button
+                aria-label={label}
+                aria-description={workspaceName}
+                variant="ghost-muted"
+                size={workspaceName ? "sm" : "icon-sm"}
+                className={cn(
+                  "no-drag pointer-events-auto h-(--workspace-titlebar-control-size)",
+                  workspaceName
+                    ? "max-w-(--workspace-menu-width) gap-1 px-1"
+                    : "w-(--workspace-titlebar-control-size)",
+                  open && "bg-accent-surface text-foreground",
+                )}
+              />
+            }
+          >
+            <span className="relative">
+              <LayoutGridIcon className="size-4" />
+              {update || indicators.some(Boolean) ? (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "absolute -right-0.5 -top-0.5 size-1.5 rounded-full ring-2 ring-frame",
+                    attention ? "bg-warning" : "bg-foreground",
+                  )}
+                />
+              ) : null}
+            </span>
+            {workspaceName ? (
+              <>
+                <span className="truncate text-body font-medium text-foreground/90">
+                  {workspaceName}
+                </span>
+                <ChevronDownIcon className="size-3" />
+              </>
+            ) : null}
+          </PopoverTrigger>
+        </HintTooltip>
+      ) : (
+        <PopoverTrigger
+          render={
+            <SidebarRailButton
+              label={label}
+              icon={<EllipsisIcon />}
+              selected={open}
+              dot={attention ? "attention" : indicators.some(Boolean)}
+            />
+          }
+        />
+      )}
       <PopoverPopup
-        side="right"
-        width="md"
+        side={overflow ? "right" : "bottom"}
+        align={overflow ? "center" : "start"}
+        width={overflow ? "md" : "sm"}
         padding="none"
         sideOffset={10}
-        aria-label="More modules"
+        aria-label={label}
         data-own-escape=""
       >
         <Command
@@ -131,6 +193,7 @@ export function MoreModules({
           <Button
             className="w-full justify-start gap-2.5 rounded-xl hover:bg-row-highlight"
             variant="ghost"
+            {...PLACE}
             onClick={() => {
               toggle(false);
               onManage();
@@ -139,6 +202,22 @@ export function MoreModules({
             <Settings2Icon />
             Manage modules
           </Button>
+          {onSettings ? (
+            <Button
+              className="w-full justify-start gap-2.5 rounded-xl hover:bg-row-highlight"
+              variant="ghost"
+              {...PLACE}
+              onClick={() => {
+                toggle(false);
+                onSettings();
+              }}
+            >
+              <SettingsIcon />
+              Settings
+              <span className="ml-auto text-xs text-muted-foreground">{shortcutText("mod+,")}</span>
+            </Button>
+          ) : null}
+          {update}
         </div>
       </PopoverPopup>
     </Popover>

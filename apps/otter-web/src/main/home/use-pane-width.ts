@@ -12,15 +12,25 @@ type DragPane = (pane: Pane, width: number | null) => void;
 
 type Drag = { handle: Element; cleanup: () => void; finish: () => void };
 
-export function useStoredWidth(name: Pane, onDrag: DragPane, room?: number, preferred?: number) {
-  const { min, max, initial } = paneLimits[name];
+export function useStoredWidth(
+  name: Pane,
+  onDrag: DragPane,
+  {
+    room,
+    preferred,
+    min = paneLimits[name].min,
+  }: { room?: number; preferred?: number; min?: number } = {},
+) {
+  const { max, initial } = paneLimits[name];
   const key = `gmail:pane:${name}`;
   const dir = name === "sidebar" || name === "list" ? 1 : -1;
   const cssVar = name === "sidebar" ? "--workspace-sidebar-width" : undefined;
   const cap = Math.max(min, Math.min(max, room ?? max));
   const [width, setWidth] = useState(() => {
     const saved = Number(localStorage.getItem(key));
-    return Number.isFinite(saved) && saved >= min && saved <= max ? Math.round(saved) : null;
+    return Number.isFinite(saved) && saved >= paneLimits[name].min && saved <= max
+      ? Math.round(saved)
+      : null;
   });
   const widthFor = (limit: number, fallback: number) =>
     Math.max(min, Math.min(max, limit, width ?? fallback));
@@ -83,6 +93,7 @@ export function useStoredWidth(name: Pane, onDrag: DragPane, room?: number, pref
     const cover = document.createElement("div");
     cover.className = "no-drag fixed inset-0 z-[200] touch-none select-none cursor-col-resize";
     document.body.append(cover);
+    document.documentElement.setAttribute("data-pane-resizing", "");
     const paint = () => {
       const width = `${latest}px`;
       if (width === painted) return false;
@@ -118,6 +129,7 @@ export function useStoredWidth(name: Pane, onDrag: DragPane, room?: number, pref
       handle.removeEventListener("lostpointercapture", finish);
       if (raf) cancelAnimationFrame(raf);
       cover.remove();
+      document.documentElement.removeAttribute("data-pane-resizing");
       if (frame) frame.style.transitionProperty = priorTransition;
       dragRef.current = null;
       if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);

@@ -34,6 +34,82 @@
 
 [data-sidebar-open] {
   --workspace-rail-width: calc(var(--workspace-rail-size) + var(--workspace-gap));
+  --workspace-history-left: calc(
+    var(--workspace-rail-width) + var(--workspace-sidebar-width) -
+      var(--workspace-history-controls-width) - var(--workspace-gap)
+  );
+  --workspace-leading: max(
+    0px,
+    var(--workspace-titlebar-content-left) + var(--workspace-history-controls-width) +
+      var(--workspace-gap) - 1rem - var(--workspace-rail-width)
+  );
+  --workspace-pane-leading: var(--workspace-leading);
+}
+
+[data-navigation="menu"] {
+  --workspace-rail-width: 0px;
+  --workspace-menu-width: var(--workspace-titlebar-control-size);
+  --workspace-menu-gap: var(--workspace-gap);
+  --workspace-titlebar-content-left: calc(
+    var(--workspace-controls-left) + var(--workspace-titlebar-control-size) + var(--workspace-gap) +
+      var(--workspace-menu-width) + var(--workspace-menu-gap)
+  );
+}
+
+[data-named-menu] {
+  --workspace-menu-width: 122px;
+  --workspace-menu-gap: calc(var(--workspace-gap) / 2);
+}
+
+[data-sidebar-open="true"] {
+  --workspace-pane-leading: 0px;
+}
+
+[data-sidebar-open="true"][data-named-menu] {
+  --workspace-history-left: calc(var(--workspace-sidebar-width) + var(--workspace-menu-gap));
+  --workspace-pane-leading: max(
+    0px,
+    var(--workspace-history-controls-width) + var(--workspace-gap) - 1rem
+  );
+}
+
+html:not([data-window-controls="none"]) [data-sidebar-open="false"][data-named-menu] {
+  --workspace-pane-leading: calc(
+    var(--workspace-leading) - var(--workspace-gap) - var(--workspace-menu-gap)
+  );
+}
+
+html[data-window-controls="none"] [data-sidebar-open] {
+  --workspace-history-controls-width: 0px;
+}
+
+/* The sidebar frame, its trailing gap, and the space under the fixed controls move together. */
+html:not([data-window-resizing], [data-pane-resizing])
+  [data-panel-animations="true"]
+  .sidebar-slide {
+  transition-duration: var(--panel-animation-duration);
+  transition-timing-function: var(--ease-out);
+}
+
+.titlebar-inset {
+  margin-right: calc(-1 * var(--workspace-gap));
+  width: var(--workspace-leading);
+}
+
+.pane-inset {
+  width: var(--workspace-pane-leading);
+  transition-property: width;
+}
+
+/* Keep Settings centered in the window, or beside the open sidebar when space is tight. */
+[data-settings-page-scroll] > div {
+  --column: 47rem;
+  --start: max(
+    (100vw - var(--column)) / 2,
+    var(--workspace-rail-width) + var(--workspace-sidebar-width)
+  );
+  max-width: var(--column);
+  margin-left: clamp(0px, 100% - 100vw + var(--workspace-gap) + var(--start), 100% - var(--column));
 }
 
 /* The tab strip already reserves the window controls' row. */
@@ -50,7 +126,10 @@ html[data-window-controls="right"] {
 html[data-window-controls="left"][data-full-screen] {
   --workspace-controls-left: 1rem;
 }
-html[data-window-controls="none"] [data-sidebar-open] {
+html[data-window-controls="none"] [data-navigation="menu"] {
+  --workspace-controls-left: var(--sidebar-content-inset);
+}
+html[data-window-controls="none"] [data-navigation="rail"] {
   --workspace-controls-left: calc(
     (var(--workspace-rail-width) + var(--workspace-gap) - var(--workspace-titlebar-control-size)) /
       2

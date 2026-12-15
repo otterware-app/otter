@@ -53,6 +53,8 @@ export const UI_PREFERENCE_FIELDS = {
     "otter:glass-opacity",
     "otter:interface-font-size",
     "otter:reading-width",
+    "otter:navigation-style",
+    "otter:show-workspace-name",
     "otter:group-messages-by-day",
     "otter:full-width-rows",
     "otter:unread-style",

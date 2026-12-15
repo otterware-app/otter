@@ -11,7 +11,7 @@ import { useCalendarPreferences } from "@otter/extension-calendar/ui/preferences
 import { ExtensionDialogs } from "./extensions/slots";
 import { features } from "./features";
 import { HistorySwipeNavigation } from "./history-swipe";
-import { ModuleRail } from "./shell/app-sidebar";
+import { ModuleNavigation } from "./shell/app-sidebar";
 import { CommandPalette } from "./shell/command-palette";
 import { PanelControls, SidebarControl } from "./shell/top-bar";
 import { UndoCommands } from "@otter/extension-mail/ui/undo-commands";
@@ -95,6 +95,23 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
   const full = fullBrowserView(modules, browser);
   const canPeek = !sidebarOpen && !settingsRoute;
   const hideWorkspace = browser.fullView && !browser.homeShown;
+  const menu = panels.navigation === "menu";
+  const workspaceName = settingsRoute ? "Settings" : (modules.active?.manifest.title ?? "Mail");
+  const navigation = (
+    <ModuleNavigation
+      navigation={panels.navigation}
+      workspaceName={panels.namedMenu ? workspaceName : undefined}
+      compact={panels.compactRail}
+      mode={modules.mode}
+      accounts={accounts}
+      settingsPane={settingsRoute?.pane}
+      onMode={(next) => {
+        if (browser.browserVisible) browser.showHome();
+        modules.switchMode(next);
+      }}
+      onOpenSettings={(pane) => openSettings({ pane })}
+    />
+  );
 
   return (
     <>
@@ -105,10 +122,12 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
         data-panel-animations={animation.active ? "true" : "false"}
         data-mail-layout={modules.ownsMain ? "split" : panels.panes.mailLayout}
         data-sidebar-open={sidebarOpen}
+        data-navigation={panels.navigation}
+        data-named-menu={panels.namedMenu || undefined}
         data-panel-toggle={panels.showPanelToggle}
         style={
           {
-            "--workspace-rail-size": `${panels.panes.rail}px`,
+            "--workspace-rail-size": menu ? "2.5rem" : `${panels.panes.rail}px`,
             "--panel-animation-duration": `${animation.durationMs}ms`,
             "--workspace-panel-controls": panelCount,
             "--workspace-panel-extra": controls.agent
@@ -118,24 +137,16 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
         }
       >
         <div className="flex min-h-0 flex-1">
-          <div
-            data-app-sidebar=""
-            className="drag-region relative flex w-(--workspace-rail-width) shrink-0 flex-col text-sidebar-foreground"
-          >
-            {canPeek ? <SidebarPeekEdge onHover={peek.hover} rail /> : null}
-            <div className="h-(--workspace-topbar-height) shrink-0" />
-            <ModuleRail
-              compact={panels.compactRail}
-              mode={modules.mode}
-              accounts={accounts}
-              settingsPane={settingsRoute?.pane}
-              onMode={(next) => {
-                if (browser.browserVisible) browser.showHome();
-                modules.switchMode(next);
-              }}
-              onOpenSettings={(pane) => openSettings({ pane })}
-            />
-          </div>
+          {menu ? null : (
+            <div
+              data-app-sidebar=""
+              className="drag-region relative flex w-(--workspace-rail-width) shrink-0 flex-col text-sidebar-foreground"
+            >
+              {canPeek ? <SidebarPeekEdge onHover={peek.hover} rail /> : null}
+              <div className="h-(--workspace-topbar-height) shrink-0" />
+              {navigation}
+            </div>
+          )}
           <div className="relative isolate flex min-w-0 flex-1 pb-(--workspace-gap)">
             {/* Keep hosted pages in the frame's stacking context, under resize handles and the agent. */}
             {features.browser ? <PageHost compact={browser.browserVisible} /> : null}
@@ -206,6 +217,7 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
           </div>
         </div>
         <SidebarControl
+          moduleMenu={menu ? navigation : null}
           sidebarOpen={sidebarOpen}
           historyAtSidebarEdge={sidebarOpen && !browser.fullView}
           onToggleSidebar={panels.toggleSidebar}

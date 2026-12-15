@@ -129,7 +129,9 @@ export function MailFrame({
             ref={listPaneRef}
             style={{ width: fullInbox ? undefined : listWidth }}
             className={cn(
-              fullInbox ? `${PANE_CARD} min-w-0 flex-1` : `${PANE_CARD} shrink-0`,
+              fullInbox
+                ? `${PANE_CARD} min-w-0 flex-1`
+                : `${PANE_CARD} sidebar-slide shrink-0 [transition-property:width]`,
               (joined || split) && JOINED_LIST,
               !listVisible && "invisible absolute inset-0",
             )}

@@ -4,7 +4,9 @@ import {
   SettingsResetButton,
   SettingsRow,
   SettingsSection,
+  SettingsSelect,
 } from "@otter/ui/components/settings";
+import { Switch } from "@otter/ui/components/switch";
 import { features } from "../features";
 import {
   DEFAULT_PANEL_ANIMATION_DURATION_MS,
@@ -17,6 +19,11 @@ import { useSelectedTheme, useThemeDesign } from "../theme/apply-theme";
 import {
   CONTRAST,
   GLASS_OPACITY,
+  SHOW_WORKSPACE_NAME,
+  setInterfaceToggle,
+  setNavigationStyle,
+  useInterfaceToggle,
+  useNavigationStyle,
   setInterfaceSetting,
   useInterfaceSetting,
   type InterfaceSetting,
@@ -71,6 +78,56 @@ function PercentSettingRow({
   );
 }
 
+function NavigationStyleRow() {
+  const style = useNavigationStyle();
+  const showName = useInterfaceToggle(SHOW_WORKSPACE_NAME);
+  const setting = searchableSetting("navigation-style");
+  return (
+    <SettingsRow
+      {...setting}
+      description="Switch modules from the left rail or a menu beside the sidebar toggle."
+      resetAction={
+        style !== "rail" ? (
+          <SettingsResetButton
+            label="navigation style"
+            onClick={() => setNavigationStyle("rail")}
+          />
+        ) : null
+      }
+      control={
+        <SettingsSelect
+          ariaLabel={setting.title}
+          value={style}
+          options={[
+            { value: "rail", label: "Module rail" },
+            { value: "menu", label: "Module menu" },
+          ]}
+          onValueChange={(value) => {
+            if (value === "rail" || value === "menu") setNavigationStyle(value);
+          }}
+        />
+      }
+    >
+      {style === "menu" ? (
+        <div className="my-2 border-s-2 border-border/60 ps-3">
+          <SettingsRow
+            className="px-0 py-1"
+            title="Show workspace name"
+            description="Show the current workspace beside the menu icon in the title bar."
+            control={
+              <Switch
+                aria-label="Show workspace name"
+                checked={showName}
+                onCheckedChange={(checked) => setInterfaceToggle(SHOW_WORKSPACE_NAME, checked)}
+              />
+            }
+          />
+        </div>
+      ) : null}
+    </SettingsRow>
+  );
+}
+
 export function AppearancePane() {
   const modules = useEnabledAppModules();
   const theme = useSelectedTheme();
@@ -101,6 +158,7 @@ export function AppearancePane() {
       </div>
 
       <SettingsSection title="Interface">
+        <NavigationStyleRow />
         <PercentSettingRow
           setting={CONTRAST}
           searchId="contrast"
