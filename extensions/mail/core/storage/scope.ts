@@ -1,3 +1,5 @@
+import type { CombinedRule } from "@otter/contracts/mail-model";
+
 export const notInBins = (alias: string) =>
   `NOT EXISTS (SELECT 1 FROM message_labels mlx WHERE mlx.accountId = ${alias}.accountId AND mlx.messageId = ${alias}.id AND mlx.labelId IN ('SPAM', 'TRASH'))`;
 
@@ -61,4 +63,40 @@ export function scopeWhere(
   if ("address" in scope) return aliasWhere(labelId, scope);
   const theirs = anyAliasWhere(labelId, scope);
   return { clause: `NOT ${theirs.clause}`, params: theirs.params };
+}
+
+export const HAS_LABEL =
+  "EXISTS (SELECT 1 FROM message_labels ml WHERE ml.accountId = m.accountId AND ml.messageId = m.id AND ml.labelId = ?)";
+
+/** A combined list's rule, an alias mailbox's with what tells its mail apart. */
+export type ScopedRule = CombinedRule & { scope?: AliasScope };
+
+export function rulesWhere(rules: ScopedRule[]): { clause: string; params: string[] } {
+  const parts: string[] = [];
+  const params: string[] = [];
+  for (const rule of rules) {
+    const sub: string[] = ["m.accountId = ?"];
+    params.push(rule.accountId);
+    if (rule.scope) {
+      const own = aliasWhere(rule.allOf[0], rule.scope);
+      sub.push(own.clause);
+      params.push(...own.params);
+    }
+    for (const labelId of rule.allOf) {
+      sub.push(HAS_LABEL);
+      params.push(labelId);
+    }
+    // Gmail semantics: spam/trash only surface when a rule asks for them.
+    if (!rule.allOf.includes("SPAM") && !rule.allOf.includes("TRASH")) {
+      sub.push(NOT_SPAM_TRASH);
+    }
+    if (rule.noneOf.length > 0) {
+      sub.push(
+        `NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.accountId = m.accountId AND ml.messageId = m.id AND ml.labelId IN (${rule.noneOf.map(() => "?").join(", ")}))`,
+      );
+      params.push(...rule.noneOf);
+    }
+    parts.push(`(${sub.join(" AND ")})`);
+  }
+  return { clause: parts.join(" OR "), params };
 }

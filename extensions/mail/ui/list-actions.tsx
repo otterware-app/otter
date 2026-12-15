@@ -1,3 +1,4 @@
+import { isDraftRow } from "../client/list-keys.ts";
 import { useState } from "react";
 import { Dialog } from "@otter/ui/components/dialog";
 import { Text } from "@otter/ui/components/text";
@@ -51,12 +52,10 @@ export function useListActions({
 }: Props) {
   const { checkedRows, selectedRow, focusedMessage, checkedCount, clearChecked, advanceFrom } =
     navigation;
-  const { fromFor, viewLabelIdsFor, archiveSourceOf } = labels;
+  const { fromFor, archiveSourceOf } = labels;
   const targetOf = (row: MessageSummary) =>
     rowTarget(row, accountId, fromFor(row.accountId ?? accountId));
-  const discards = (row: MessageSummary) =>
-    viewLabelIdsFor(row.accountId ?? accountId).has("DRAFT");
-  const bulkDiscards = checkedRows.some(discards);
+  const bulkDiscards = checkedRows.some(isDraftRow);
   const allTrashed = checkedCount > 0 && checkedRows.every((m) => rowLabels(m).includes("TRASH"));
   const allJunk =
     !allTrashed &&
@@ -69,13 +68,15 @@ export function useListActions({
     clearChecked();
   };
   const bulkArchive = () =>
+    !bulkDiscards &&
     bulk((row) => {
       const source = archiveSourceOf(rowLabels(row)) ?? "INBOX";
       triage.change(targetOf(row), { archiveFrom: source });
     });
-  const bulkTrash = () => bulk((row) => triage.trash(targetOf(row), discards(row)), !bulkDiscards);
+  const bulkTrash = () =>
+    bulk((row) => triage.trash(targetOf(row), isDraftRow(row)), !bulkDiscards);
   const bulkUntrash = () => bulk((row) => triage.restore(targetOf(row)), false);
-  const bulkJunk = () => bulk((row) => triage.change(targetOf(row), "junk"));
+  const bulkJunk = () => !bulkDiscards && bulk((row) => triage.change(targetOf(row), "junk"));
   const bulkNotJunk = () => bulk((row) => triage.change(targetOf(row), "notJunk"));
   const bulkMarkRead = () => bulk((row) => triage.change(targetOf(row), "read"), false);
   const bulkMarkUnread = () => {
@@ -126,6 +127,7 @@ export function useListActions({
     });
   useCommandHandlers({
     "message.archive": selected((target, ids, row) => {
+      if (isDraftRow(row)) return;
       const source = archiveSourceOf(ids);
       if (source) advanceFrom(row, focusedMessage);
       triage.change(target, source ? { archiveFrom: source } : "inbox");
@@ -134,12 +136,13 @@ export function useListActions({
       (target, ids, row) => {
         if (ids.includes("TRASH")) return triage.restore(target);
         advanceFrom(row, focusedMessage);
-        triage.trash(target, discards(row));
+        triage.trash(target, isDraftRow(row));
       },
       allTrashed ? bulkUntrash : bulkTrash,
     ),
     "message.junk": selected(
       (target, ids, row) => {
+        if (isDraftRow(row)) return;
         advanceFrom(row, focusedMessage);
         triage.change(target, isJunk(ids, labelId === "SPAM") ? "notJunk" : "junk");
       },
@@ -162,6 +165,13 @@ export function useListActions({
       allTrashed,
       allJunk,
       bulkDiscards,
+      deleteLabel: bulkDiscards
+        ? checkedRows.every(isDraftRow)
+          ? checkedCount === 1
+            ? "Discard draft"
+            : "Discard drafts"
+          : "Move to trash and discard drafts"
+        : "Move to trash",
       bulkArchive,
       bulkTrash,
       bulkUntrash,
@@ -189,6 +199,7 @@ export function SelectionMenu({
   allTrashed,
   allJunk,
   bulkDiscards,
+  deleteLabel,
   bulkArchive,
   bulkTrash,
   bulkUntrash,
@@ -221,10 +232,14 @@ export function SelectionMenu({
         </>
       ) : (
         <>
-          <ContextMenuItem onClick={bulkArchive}>Archive</ContextMenuItem>
-          <ContextMenuItem onClick={bulkJunk}>Move to junk</ContextMenuItem>
+          {!bulkDiscards && (
+            <>
+              <ContextMenuItem onClick={bulkArchive}>Archive</ContextMenuItem>
+              <ContextMenuItem onClick={bulkJunk}>Move to junk</ContextMenuItem>
+            </>
+          )}
           <ContextMenuItem variant="destructive" onClick={bulkTrash}>
-            {bulkDiscards ? "Discard drafts" : "Move to trash"}
+            {deleteLabel}
           </ContextMenuItem>
         </>
       )}
@@ -242,6 +257,7 @@ export function SelectionToolbar({
   allTrashed,
   allJunk,
   bulkDiscards,
+  deleteLabel,
   bulkArchive,
   bulkTrash,
   bulkUntrash,
@@ -301,24 +317,25 @@ export function SelectionToolbar({
           </>
         ) : (
           <>
-            <HintTooltip label="Archive">
-              <IconButton label="Archive" onClick={bulkArchive}>
-                <ArchiveIcon className="size-3.5" />
-              </IconButton>
-            </HintTooltip>
-            <HintTooltip label={bulkDiscards ? "Discard Drafts" : "Move to Trash"}>
-              <IconButton
-                label={bulkDiscards ? "Discard Drafts" : "Move to Trash"}
-                onClick={bulkTrash}
-              >
+            {!bulkDiscards && (
+              <HintTooltip label="Archive">
+                <IconButton label="Archive" onClick={bulkArchive}>
+                  <ArchiveIcon className="size-3.5" />
+                </IconButton>
+              </HintTooltip>
+            )}
+            <HintTooltip label={deleteLabel}>
+              <IconButton label={deleteLabel} onClick={bulkTrash}>
                 <Trash2Icon className="size-3.5" />
               </IconButton>
             </HintTooltip>
-            <HintTooltip label="Move to Junk">
-              <IconButton label="Move to Junk" onClick={bulkJunk}>
-                <ArchiveXIcon className="size-3.5" />
-              </IconButton>
-            </HintTooltip>
+            {!bulkDiscards && (
+              <HintTooltip label="Move to Junk">
+                <IconButton label="Move to Junk" onClick={bulkJunk}>
+                  <ArchiveXIcon className="size-3.5" />
+                </IconButton>
+              </HintTooltip>
+            )}
           </>
         )}
         <span className="mx-1 h-5 w-px shrink-0 bg-border" aria-hidden />

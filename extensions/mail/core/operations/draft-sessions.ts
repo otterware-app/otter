@@ -110,6 +110,8 @@ export async function mirrorDraft(
   try {
     const account = await getAccount(accountId);
     if (!owner.current()) return;
+    const labels = mailStore.getMessageLabelIds(accountId, res.messageId);
+    const labelIds = labels?.includes("DRAFT") ? labels : ["DRAFT"];
     const summary: MessageSummary = {
       id: res.messageId,
       threadId: res.threadId ?? res.messageId,
@@ -119,9 +121,11 @@ export async function mirrorDraft(
       subject: content.subject,
       snippet: content.body.replace(/\s+/g, " ").trim().slice(0, 200),
       date: Date.now(),
-      unread: false,
-      starred: false,
-      labelIds: ["DRAFT"],
+      unread: labelIds.includes("UNREAD"),
+      starred: labelIds.includes("STARRED"),
+      labelIds,
+      draftRevision: res.revision,
+      cc: content.cc ?? "",
       hasAttachments: (content.attachments?.length ?? 0) > 0,
     };
     if (summary.hasAttachments) {
@@ -132,8 +136,6 @@ export async function mirrorDraft(
         accountId,
         {
           ...summary,
-          draftRevision: res.revision,
-          cc: content.cc,
           bcc: content.bcc,
           bodyHtml: content.bodyHtml ?? null,
           bodyText: content.body,
@@ -143,7 +145,7 @@ export async function mirrorDraft(
       );
     }
     mailStore.setDraftId(accountId, res.messageId, res.draftId);
-    if (res.threadId) mailStore.deleteOtherDraftsInThread(accountId, res.threadId, res.messageId);
+    mailStore.deleteOlderDraftVersions(accountId, res.draftId, res.messageId);
   } catch (err) {
     if (owner.current())
       logger.failure("mail", "Could not update the local copy of a saved draft", err);

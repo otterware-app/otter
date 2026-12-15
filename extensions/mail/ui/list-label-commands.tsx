@@ -1,3 +1,4 @@
+import { isDraftRow } from "../client/list-keys.ts";
 import { useState } from "react";
 import { toast } from "@otter/ui/components/toast";
 import { useAllAccountLabels } from "../client/hooks.ts";
@@ -37,7 +38,7 @@ export function ListLabelCommands({ accountId, accountIds, labels, navigation, t
     const row = selectedRow;
     if (!row || !labelOverlay) return;
     const owner = row.accountId ?? accountId;
-    const rowThreadId = row.threadId || row.id;
+    const target = isDraftRow(row) ? { messageId: row.id } : { threadId: row.threadId || row.id };
     if (labelOverlay === "label" && !selectedCapabilities.multipleLabels) {
       if (wasApplied) return;
       const labels = allLabels.find((l) => l.accountId === owner)?.labels ?? [];
@@ -46,18 +47,18 @@ export function ListLabelCommands({ accountId, accountIds, labels, navigation, t
       if (moveContextLabelId && move.removeLabelIds.includes(moveContextLabelId)) {
         advanceFrom(row);
       }
-      triage.modifyThread({
+      triage.modifyRow({
         accountId: owner,
-        threadId: rowThreadId,
+        ...target,
         ...move,
         from: fromFor(owner),
       });
       return;
     }
     if (labelOverlay === "label") {
-      triage.modifyThread({
+      triage.modifyRow({
         accountId: owner,
-        threadId: rowThreadId,
+        ...target,
         addLabelIds: wasApplied ? undefined : [pickedId],
         removeLabelIds: wasApplied ? [pickedId] : undefined,
       });
@@ -68,9 +69,9 @@ export function ListLabelCommands({ accountId, accountIds, labels, navigation, t
       isMoveSourceLabel(moveContextLabelId, pickedId, selectedCapabilities.foldersAndCategories);
 
     if (removable) advanceFrom(row);
-    triage.modifyThread({
+    triage.modifyRow({
       accountId: owner,
-      threadId: rowThreadId,
+      ...target,
       addLabelIds: pickedId === moveContextLabelId ? undefined : [pickedId],
       removeLabelIds: removable ? [moveContextLabelId] : undefined,
       from: fromFor(owner),
@@ -100,9 +101,9 @@ export function ListLabelCommands({ accountId, accountIds, labels, navigation, t
       if (!multi && moves[0].leavesView) advanceFrom(moves[0].m);
       if (multi) beginUndoGroup(moves.length);
       for (const { m, owner, targetId, remove } of moves) {
-        triage.modifyThread({
+        triage.modifyRow({
           accountId: owner,
-          threadId: m.threadId || m.id,
+          ...(isDraftRow(m) ? { messageId: m.id } : { threadId: m.threadId || m.id }),
           addLabelIds: [targetId],
           removeLabelIds: remove.length > 0 ? remove : undefined,
           from: fromFor(owner),

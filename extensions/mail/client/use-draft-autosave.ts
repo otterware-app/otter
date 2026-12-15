@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { host } from "@otter/client/host";
 import { useHandlers, useLatest } from "@otter/client/use-latest";
 import { mailApi, type SaveDraftParams } from "./api.ts";
+import { queryKeys } from "./query-keys.ts";
 import { useEditorIdentity } from "./identity.ts";
 import { useDraftChanges } from "./use-draft-changes.ts";
 import type { MessageDetail } from "./types.ts";
@@ -135,6 +136,7 @@ export function useDraftAutosave({
     void qc.invalidateQueries({ queryKey: ["gmail:messages"] });
     void qc.invalidateQueries({ queryKey: ["gmail:combinedMessages"] });
     void qc.invalidateQueries({ queryKey: ["gmail:combinedCounts"] });
+    void qc.invalidateQueries({ queryKey: ["gmail:searchMessages"] });
     void qc.invalidateQueries({ queryKey: ["gmail:thread"] });
     void qc.invalidateQueries({ queryKey: ["gmail:labels"] });
   };
@@ -184,6 +186,7 @@ export function useDraftAutosave({
     try {
       const detail = await mailApi.loadDraftVersion(target.account, target.draftId, messageId);
       if (!currentDraft(target)) return;
+      qc.setQueryData(queryKeys.message(target.account, messageId), detail);
       const dirty = signalRef.current !== snapshotRef.current;
       if (dirty) {
         setRemote({ kind: "conflict", detail });
@@ -276,6 +279,13 @@ export function useDraftAutosave({
         // Gmail can assign a thread on the first save. Pin it for subsequent updates.
         threadId: res.threadId ?? (moving ? undefined : previous.threadId),
       };
+      // Outlook edits in place. Reopening must not seed the editor with the previous body.
+      if (same && res.messageId && res.messageId === previous.messageId) {
+        const queryKey = queryKeys.message(account, res.messageId);
+        qc.removeQueries({ queryKey, type: "inactive" });
+        void qc.invalidateQueries({ queryKey });
+        if (!closing) void qc.invalidateQueries({ queryKey: queryKeys.messages(account, "DRAFT") });
+      }
       if (missing)
         host().notice({
           tone: "info",
@@ -432,7 +442,7 @@ export function useDraftAutosave({
     const account = binding.current.account ?? accountRef.current;
     if (opts?.deleteDraft && account && identity.current(account)) {
       try {
-        await mailApi.deleteDraft({
+        const result = await mailApi.deleteDraft({
           accountId: account,
           sessionKey: binding.current.sessionKey,
           draftId: binding.current.draftId ?? undefined,
@@ -440,8 +450,18 @@ export function useDraftAutosave({
           owner: identity.owner,
           principal: identity.principalForSender(account),
         });
+        if (!result.ok && identity.current(account)) {
+          host().notice({
+            tone: "error",
+            title: "This draft changed elsewhere. The newer version was kept.",
+          });
+        }
       } catch {
-        // sync reconciles leftovers
+        if (identity.current(account))
+          host().notice({
+            tone: "error",
+            title: "Couldn’t confirm the discard. Check Drafts and try again.",
+          });
       }
       startNewDraft();
     }

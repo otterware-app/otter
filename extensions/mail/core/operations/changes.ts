@@ -1,3 +1,4 @@
+import { UserError } from "@otter/runtime/logger";
 import { supervised } from "@otter/runtime/background";
 import { ALL_MAIL_LABEL_ID, type MessageSummary } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
@@ -153,21 +154,30 @@ export const changes = {
   discardThreadDrafts: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
-      const threadId = yield* requiredString(p?.threadId, "threadId");
+      const messageId = yield* requiredString(p?.messageId, "messageId");
       const owner = mailboxSession(accountId);
-      const drafts = mailStore
-        .getThreadMessages(accountId, threadId)
-        .filter((m) => m.labelIds.includes("DRAFT") && !m.labelIds.includes("TRASH"));
-      for (const m of drafts) {
-        const draftId =
-          mailStore.getDraftId(accountId, m.id) ??
-          (yield* attempt(() => providerFor(accountId).findDraftId(accountId, m.id, threadId)));
-        yield* evaluate(owner.assertActive);
-        if (!draftId) continue;
-        const session = draftSession(accountId, undefined, draftId);
-        yield* session.run(deleteComposerDraft(session));
-        mailStore.deleteMessage(accountId, m.id);
-      }
+      const labels = mailStore.getMessageLabelIds(accountId, messageId);
+      if (!labels?.includes("DRAFT") || labels.includes("TRASH") || labels.includes("SPAM"))
+        return yield* Effect.fail(new UserError("This draft is no longer available."));
+      const provider = providerFor(accountId);
+      const revision = provider.getDraftRevision
+        ? (mailStore.getStoredDraftRevision(accountId, messageId) ?? undefined)
+        : messageId;
+      const draftId =
+        mailStore.getDraftId(accountId, messageId) ??
+        (yield* attempt(() => provider.findDraftId(accountId, messageId)));
+      yield* evaluate(owner.assertActive);
+      if (!draftId)
+        return yield* Effect.fail(
+          new UserError("Couldn’t find this draft. Refresh Drafts and try again."),
+        );
+      const session = draftSession(accountId, undefined, draftId);
+      const deleted = yield* session.run(deleteComposerDraft(session, revision));
+      if (!deleted)
+        return yield* Effect.fail(
+          new UserError("This draft changed. Open it again before discarding it."),
+        );
+      mailStore.deleteMessage(accountId, messageId);
       return { ok: true as const };
     }),
 

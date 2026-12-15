@@ -15178,6 +15178,17 @@
                                   "icon": "mail",
                                   "library": "lucide",
                                   "fill": "$sidebar-muted-foreground"
+                                },
+                                {
+                                  "type": "ellipse",
+                                  "id": "ThW4q",
+                                  "name": "Module indicator",
+                                  "layoutPosition": "absolute",
+                                  "x": 30,
+                                  "y": 2,
+                                  "width": 6,
+                                  "height": 6,
+                                  "fill": "$sidebar-foreground"
                                 }
                               ]
                             },

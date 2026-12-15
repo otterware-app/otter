@@ -250,7 +250,7 @@ export interface MailOperations {
   getThread(params: ThreadRef & GetThreadOptions & { alias?: string }): MessageSummary[];
   modifyThread(params: ModifyThreadParams): LabelWrite;
   trashThread(params: { accountId: string; threadId: string; from?: string }): LabelWrite;
-  discardThreadDrafts(params: ThreadRef): { ok: boolean };
+  discardThreadDrafts(params: MessageRef): { ok: boolean };
   untrashThread(params: ThreadRef): LabelWrite;
   untrashMessage(params: MessageRef): LabelWrite;
   deleteThreadsForever(params: { accountId: string; threadIds: string[] }): { ok: boolean };
@@ -278,7 +278,7 @@ export interface MailOperations {
     messageId: string;
   }): MessageDetail;
   deleteDraft(params: DeleteDraftParams): { ok: boolean };
-  getDraftForMessage(params: { accountId: string; messageId: string; threadId?: string }): {
+  getDraftForMessage(params: MessageRef): {
     draftId: string | null;
     gone?: true;
   };

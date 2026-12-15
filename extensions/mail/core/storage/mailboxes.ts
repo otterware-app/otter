@@ -17,6 +17,7 @@ import { getDb, inTransaction } from "./database.ts";
 import { hasStaleThreads, refreshThreads, kept, threadPageQuery } from "./thread-index.ts";
 import { stmt } from "@otter/runtime/sqlite";
 import { type ThreadRow, rowToThreadSummary } from "./rows.ts";
+import { searchMessages } from "./search.ts";
 import { getLabels } from "./labels.ts";
 
 export function getThreadsPage(
@@ -26,6 +27,8 @@ export function getThreadsPage(
   limit: number,
   scope?: MailboxScope,
 ): { messages: MessageSummary[]; hasMore: boolean } {
+  if (labelId === "DRAFT")
+    return searchMessages("", accountId, offset, limit, { labelId, mailbox: scope });
   const d = getDb();
   if (hasStaleThreads(d)) inTransaction(() => refreshThreads(d));
   const listed = labelId !== "SPAM" && labelId !== "TRASH";

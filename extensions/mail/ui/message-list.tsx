@@ -1,3 +1,4 @@
+import { isDraftRow } from "../client/list-keys.ts";
 import { useHandlers } from "@otter/client/use-latest";
 import type React from "react";
 import type { ReactNode } from "react";
@@ -164,6 +165,10 @@ function MessageListView(props: MessageListProps) {
     selectAll: navigation.selectAll,
     dragStart(e: React.DragEvent, message: MessageSummary) {
       const rows = navigation.checked(message) ? navigation.checkedRows : [message];
+      if (rows.some(isDraftRow)) {
+        e.preventDefault();
+        return;
+      }
       writeThreadDrag(e.dataTransfer, {
         threads: rows.map((m) => ({
           accountId: m.accountId ?? accountId,

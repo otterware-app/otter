@@ -621,10 +621,25 @@ it("keeps a changed draft on close if lookup has not identified the provider cop
   expect(sendWithUndo).not.toHaveBeenCalled();
 });
 
+it("evicts the old body when a final save updates a draft in place", async () => {
+  const client = new QueryClient();
+  const key = queryKeys.message(mailbox, "message");
+  client.setQueryData(key, remote);
+  const { result, unmount } = composer(saved, false, client);
+  act(() => result.current.fields.setBody(plain("Updated")));
+  unmount();
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(mailApi.saveDraft).toHaveBeenCalled();
+  expect(client.getQueryData(key)).toBeUndefined();
+});
+
 it("does not discard a version another editor wrote after ours", async () => {
   const remove = vi.spyOn(mailApi, "deleteDraft").mockResolvedValue({ ok: false });
   const { result } = composer();
   await act(async () => result.current.discard());
+  expect(notice).toHaveBeenCalledWith(
+    expect.objectContaining({ tone: "error", title: expect.stringMatching(/changed elsewhere/) }),
+  );
   expect(remove).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       accountId: mailbox,

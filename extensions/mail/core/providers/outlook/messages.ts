@@ -25,6 +25,8 @@ export const SUMMARY_FIELDS = [
   "sender",
   "toRecipients",
   "receivedDateTime",
+  "lastModifiedDateTime",
+  "createdDateTime",
   "sentDateTime",
   "isRead",
   "isDraft",
@@ -54,6 +56,8 @@ export type ApiMessage = {
   bccRecipients?: Recipient[];
   replyTo?: Recipient[];
   receivedDateTime?: string;
+  lastModifiedDateTime?: string;
+  createdDateTime?: string;
   sentDateTime?: string | null;
   isRead?: boolean;
   isDraft?: boolean;
@@ -77,8 +81,11 @@ const addresses = (recipients: Recipient[] | undefined) =>
 export function toSummary(accountId: string, message: ApiMessage): MessageSummary {
   const from = (message.from ?? message.sender)?.emailAddress;
   const labelIds = labelsFor(accountId, message);
-  const when = message.isDraft
-    ? (message.sentDateTime ?? message.receivedDateTime)
+  const when = labelIds.includes("DRAFT")
+    ? (message.lastModifiedDateTime ??
+      message.createdDateTime ??
+      message.receivedDateTime ??
+      message.sentDateTime)
     : message.receivedDateTime;
   return {
     id: message.id,

@@ -129,12 +129,24 @@ export const drafts = {
       const draftId = yield* requiredString(p?.draftId, "draftId");
       const messageId = yield* requiredString(p?.messageId, "messageId");
       const owner = mailActivity(accountId);
-      const detail = yield* attempt(() => providerFor(accountId).getMessage(accountId, messageId));
+      const provider = providerFor(accountId);
+      const detail = yield* attempt(() => provider.getMessage(accountId, messageId));
       yield* evaluate(owner.assertActive);
-      mailStore.upsertMessageDetail(accountId, detail);
+      const current = yield* attempt(() => provider.getDraftVersion(accountId, draftId));
+      yield* evaluate(owner.assertActive);
+      if (
+        current !== messageId ||
+        detail.id !== messageId ||
+        !detail.labelIds.includes("DRAFT") ||
+        detail.labelIds.includes("TRASH") ||
+        detail.labelIds.includes("SPAM")
+      )
+        return yield* Effect.fail(
+          new UserError("This draft changed or was removed. Refresh Drafts and try again."),
+        );
+      mailStore.upsertMessageDetail(accountId, detail, { counted: true });
       mailStore.setDraftId(accountId, messageId, draftId);
-      if (detail.threadId)
-        mailStore.deleteOtherDraftsInThread(accountId, detail.threadId, messageId);
+      mailStore.deleteOlderDraftVersions(accountId, draftId, messageId);
       return detail;
     }),
 
@@ -142,12 +154,11 @@ export const drafts = {
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
       const messageId = yield* requiredString(p?.messageId, "messageId");
-      const threadId = asString(p?.threadId);
-      const known = mailStore.getDraftId(accountId, messageId, threadId);
+      const known = mailStore.getDraftId(accountId, messageId);
       if (known) return { draftId: known };
       const owner = mailActivity(accountId);
       const draftId = yield* attempt(() =>
-        providerFor(accountId).findDraftId(accountId, messageId, threadId),
+        providerFor(accountId).findDraftId(accountId, messageId),
       );
       yield* evaluate(owner.assertActive);
       if (draftId) mailStore.setDraftId(accountId, messageId, draftId);

@@ -41,6 +41,7 @@ type Message = {
   draft?: boolean;
   body?: string;
   date: number;
+  modified?: number;
   version: number;
 };
 
@@ -130,6 +131,7 @@ const resource = (m: Message) => ({
   },
   toRecipients: [{ emailAddress: { name: "Me", address: account.email } }],
   receivedDateTime: new Date(m.date).toISOString(),
+  lastModifiedDateTime: new Date(m.modified ?? m.date).toISOString(),
   isRead: m.isRead,
   isDraft: m.draft ?? m.folder === "drafts",
   flag: { flagStatus: m.flagged ? "flagged" : "notFlagged" },
@@ -1025,7 +1027,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       await until(() => status().fullSyncDone && !status().syncing, "the first sync");
 
       messages.get("draft")!.folder = "recoverableitemsdeletions";
-      await invoke("gmail:discardThreadDrafts", { accountId: account.id, threadId: "conv-x" });
+      await invoke("gmail:discardThreadDrafts", { accountId: account.id, messageId: "draft" });
       expect(labelsOf("draft")).toBeUndefined();
       expect(writes.filter((w) => w.path.startsWith("/me/messages/draft"))).toEqual([]);
     });
@@ -1036,7 +1038,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       await until(() => status().fullSyncDone && !status().syncing, "the first sync");
 
       messages.get("draft")!.folder = "recoverableitemsdeletions";
-      await invoke("gmail:discardThreadDrafts", { accountId: account.id, threadId: "conv-x" });
+      await invoke("gmail:discardThreadDrafts", { accountId: account.id, messageId: "draft" });
       expect(
         await invoke("gmail:getMessage", { accountId: account.id, messageId: "draft" }),
       ).toBeNull();
@@ -1052,7 +1054,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       move("draft", "recoverableitemspurges");
       await sync();
       expect(labelsOf("draft")).toContain("DRAFT");
-      await invoke("gmail:discardThreadDrafts", { accountId: account.id, threadId: "conv-x" });
+      await invoke("gmail:discardThreadDrafts", { accountId: account.id, messageId: "draft" });
       expect(labelsOf("draft")).toBeUndefined();
       expect(writes.filter((w) => w.path.startsWith("/me/messages/draft"))).toEqual([]);
     });
@@ -1064,7 +1066,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
 
       subfolders = { inbox: ["newfolder"] };
       messages.get("draft")!.folder = "newfolder";
-      await invoke("gmail:discardThreadDrafts", { accountId: account.id, threadId: "conv-x" });
+      await invoke("gmail:discardThreadDrafts", { accountId: account.id, messageId: "draft" });
       expect(messages.get("draft")?.folder).toBe("deleteditems");
     });
   });
@@ -1397,16 +1399,82 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     expect(labelsOf("draft")).toEqual(expect.arrayContaining(["TRASH", "DRAFT"]));
   });
 
-  it("discards a conversation's drafts to Deleted Items, leaving the mail they answer where it is", async () => {
+  it("repairs a previously collapsed draft and dates drafts by edits, leaving incoming mail on its original day", async () => {
+    const shared = { conversationId: "shared", date: Date.UTC(2026, 1, 1) };
+    const edited = Date.UTC(2026, 1, 5);
+    deliver("incoming", "inbox", { ...shared, modified: edited });
+    deliver("first", "drafts", { ...shared, fromMe: true, modified: edited });
+    deliver("second", "drafts", { ...shared, fromMe: true, modified: edited - 1000 });
+    const { status, sync, mailStore } = await boot();
+    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    const drafts = () => mailStore.getThreadsPage(account.id, "DRAFT", 0, 10).messages;
+    expect(drafts()).toMatchObject([
+      { id: "first", date: edited },
+      { id: "second", date: edited - 1000 },
+    ]);
+    expect(mailStore.getThreadsPage(account.id, "INBOX", 0, 10).messages[0]?.date).toBe(
+      shared.date,
+    );
+    const key = "outlookDelta:" + account.id;
+    const delta = JSON.parse(mailStore.getKv(key)!);
+    delete delta.drafts.draftDates;
+    mailStore.setKv(key, JSON.stringify(delta));
+    mailStore.deleteMessage(account.id, "second");
+    await sync();
+    expect(drafts().map((m) => m.id)).toEqual(["first", "second"]);
+    expect(JSON.parse(mailStore.getKv(key)!).drafts.draftDates).toBe(true);
+  });
+
+  it("keeps both drafts when saving and reloading one reply, and rejects a stale discard", async () => {
+    deliver("incoming", "inbox", { conversationId: "shared" });
+    deliver("other", "drafts", { conversationId: "shared", fromMe: true });
+    const { status, invoke, labelsOf } = await boot();
+    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    const saved = (await invoke("gmail:saveDraft", {
+      accountId: account.id,
+      threadId: "shared",
+      subject: "Second",
+      body: "Plan B",
+      to: "fake@example.test",
+    })) as { draftId: string; messageId: string };
+    expect(messages.get(saved.messageId)?.conversationId).toBe("shared");
+    await expect(
+      invoke("gmail:loadDraftVersion", {
+        accountId: account.id,
+        draftId: saved.draftId,
+        messageId: "other",
+      }),
+    ).rejects.toThrow(/changed/);
+    expect(labelsOf(saved.messageId)).toContain("DRAFT");
+    expect(labelsOf("other")).toContain("DRAFT");
+    await invoke("gmail:loadDraftVersion", {
+      accountId: account.id,
+      draftId: saved.draftId,
+      messageId: saved.messageId,
+    });
+    expect(labelsOf("other")).toContain("DRAFT");
+    messages.get(saved.messageId)!.version = ++version;
+    await expect(
+      invoke("gmail:discardThreadDrafts", { accountId: account.id, messageId: saved.messageId }),
+    ).rejects.toThrow(/changed/);
+    expect(labelsOf(saved.messageId)).toContain("DRAFT");
+    expect(messages.get(saved.messageId)?.folder).toBe("drafts");
+    expect(messages.get("other")?.folder).toBe("drafts");
+  });
+
+  it("discards only the selected draft to Deleted Items, leaving sibling drafts and received mail alone", async () => {
+    deliver("sibling", "drafts", { conversationId: "conv-d", draft: true, fromMe: true });
     deliver("asked", "inbox", { conversationId: "conv-d" });
     deliver("draft", "drafts", { conversationId: "conv-d", draft: true, fromMe: true });
     const { status, labelsOf, invoke } = await boot();
     await until(() => status().fullSyncDone && !status().syncing, "the first sync");
 
-    await invoke("gmail:discardThreadDrafts", { accountId: account.id, threadId: "conv-d" });
+    await invoke("gmail:discardThreadDrafts", { accountId: account.id, messageId: "draft" });
     expect(messages.get("draft")!.folder).toBe("deleteditems");
     expect(writes.some((w) => w.path.endsWith("/permanentDelete"))).toBe(false);
     expect(labelsOf("draft")).toBeUndefined();
+    expect(messages.get("sibling")!.folder).toBe("drafts");
+    expect(labelsOf("sibling")).toContain("DRAFT");
     expect(messages.get("asked")!.folder).toBe("inbox");
     expect(labelsOf("asked")).toContain("INBOX");
   });

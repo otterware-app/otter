@@ -33,7 +33,7 @@ beforeEach(() => {
             message: { id: "m" + pages, threadId: pages === 1 ? "shared" : "other" },
           },
         ],
-        nextPageToken: String(pages),
+        nextPageToken: pages < 6 ? String(pages) : undefined,
       }),
     );
   });
@@ -59,8 +59,10 @@ it("retains unseen local draft rows if five short pages leave a continuation tok
   expect(store.getMessageIdsForLabel(account, "DRAFT")).toEqual(["old"]);
 });
 
-it("uses exact ids but cannot infer a unique draft from a partial thread listing", async () => {
+it("finds the exact draft beyond the background sync limit without guessing a sibling", async () => {
   expect(await findDraftIdByMessageId(account, "m1")).toBe("d1");
   pages = 0;
-  expect(await findDraftIdByMessageId(account, "old", "shared")).toBeNull();
+  expect(await findDraftIdByMessageId(account, "m6")).toBe("d6");
+  pages = 0;
+  expect(await findDraftIdByMessageId(account, "old")).toBeNull();
 });

@@ -31,6 +31,11 @@ export const labels = {
         yield* evaluate(owner.assertActive);
         mailStore.upsertLabels(accountId, labels);
       }
+      // Outlook also marks unsent items outside its Drafts folder as drafts.
+      if (mailStore.getSyncState(accountId).fullSyncDone) {
+        const drafts = labels.find((label) => label.id === "DRAFT");
+        if (drafts) Object.assign(drafts, mailStore.countLabel(accountId, "DRAFT"));
+      }
       const rest = yield* attempt(() => restScope(accountId));
       yield* evaluate(owner.assertActive);
       return rest ? mailStore.withoutAliasMail(accountId, labels, rest) : labels;

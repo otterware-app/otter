@@ -50,7 +50,13 @@ async function writeSummaries(
   }
 }
 
-type FolderDelta = { link: string; done: boolean; label?: string | null; unlisted?: string[] };
+type FolderDelta = {
+  link: string;
+  done: boolean;
+  draftDates?: boolean;
+  label?: string | null;
+  unlisted?: string[];
+};
 type DeltaState = Record<string, FolderDelta>;
 
 const deltaKey = (accountId: string) => `outlookDelta:${accountId}`;
@@ -223,6 +229,18 @@ export async function syncOutlook(accountId: string, ctx: SyncContext): Promise<
   let changed = false;
   for (const folder of mailbox.folders) {
     const state = delta[folder.id];
+    // Delta links keep the old field selection. Re-list Drafts once to recover
+    // previously collapsed siblings and date each by its own last modification.
+    if (folder.labelId === "DRAFT" && state && !state.draftDates) {
+      setFolderDelta(accountId, folder.id, {
+        link: firstDelta(folder.id),
+        done: false,
+        draftDates: true,
+        label: folder.labelId,
+        unlisted: store.getMessageIdsForLabel(accountId, folder.labelId),
+      });
+      continue;
+    }
     if (!state?.done || isRefused(accountId, folder.id)) continue;
     const result = await followDelta(accountId, mailbox, folder, state.link, ctx);
     added.push(...result.added);
@@ -287,6 +305,7 @@ async function followDelta(
       setFolderDelta(accountId, folder.id, {
         link: firstDelta(folder.id),
         done: false,
+        draftDates: folder.labelId === "DRAFT" || undefined,
         label: folder.labelId,
         unlisted: folder.labelId ? store.getMessageIdsForLabel(accountId, folder.labelId) : [],
       });
@@ -411,6 +430,7 @@ export async function backfillOutlook(accountId: string, ctx: SyncContext): Prom
       ctx.assertActive();
       setFolderDelta(accountId, folder.id, {
         ...before,
+        draftDates: folder.labelId === "DRAFT" || undefined,
         link: next ?? page["@odata.deltaLink"] ?? firstDelta(folder.id),
         done: !next,
         unlisted,

@@ -1,3 +1,4 @@
+import type { ModifyMessageParams, ModifyThreadParams } from "@otter/contracts/mail-operations";
 import { useHandlers } from "@otter/client/use-latest";
 import {
   useModifyMessage,
@@ -6,7 +7,7 @@ import {
   useTrashThread,
   useUntrashMessage,
   useUntrashThread,
-  useDiscardThreadDrafts,
+  useDiscardDraft,
   useDeleteThreadsForever,
 } from "../client/hooks.ts";
 import { labelEdit, type LabelAction, type MailTarget } from "./triage";
@@ -18,7 +19,7 @@ export function useTriage() {
   const trashThread = useTrashThread();
   const untrashMessage = useUntrashMessage();
   const untrashThread = useUntrashThread();
-  const discardDrafts = useDiscardThreadDrafts();
+  const discardDrafts = useDiscardDraft();
   const deleteForever = useDeleteThreadsForever();
 
   return useHandlers({
@@ -28,13 +29,17 @@ export function useTriage() {
       else modifyMessage.mutate(edit);
     },
     trash({ accountId, threadId, messageId, from }: MailTarget, discard = false) {
-      if (!threadId) trashMessage.mutate({ accountId, messageId });
-      else if (discard) discardDrafts.mutate({ accountId, threadId });
+      if (discard) discardDrafts.mutate({ accountId, messageId });
+      else if (!threadId) trashMessage.mutate({ accountId, messageId });
       else trashThread.mutate({ accountId, threadId, from });
     },
     restore({ accountId, threadId, messageId }: MailTarget) {
       if (threadId) untrashThread.mutate({ accountId, threadId });
       else untrashMessage.mutate({ accountId, messageId });
+    },
+    modifyRow(edit: ModifyMessageParams | ModifyThreadParams) {
+      if ("messageId" in edit) modifyMessage.mutate(edit);
+      else modifyThread.mutate(edit);
     },
     modifyThread: modifyThread.mutate,
     deleteForever: deleteForever.mutate,

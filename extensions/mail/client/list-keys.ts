@@ -8,17 +8,32 @@ export function withOccurrenceKeys<T>(items: T[], keyOf: (item: T) => string) {
   });
 }
 
-/**
- * One row per conversation across a list's pages. The pages are offsets into a list that can
- * change between fetches (a mailbox filling, new mail), so a conversation near a page's edge can
- * come back on two; the first, newer one wins.
- */
-export function onePerConversation<T extends { accountId?: string; threadId: string; id: string }>(
-  rows: T[],
-): T[] {
+type ListItem = {
+  accountId?: string;
+  threadId: string;
+  id: string;
+  threadCount?: number;
+  labelIds?: string[];
+};
+
+export function isDraftRow(row: ListItem) {
+  return (
+    row.threadCount === undefined &&
+    !!row.labelIds?.includes("DRAFT") &&
+    !row.labelIds.includes("TRASH") &&
+    !row.labelIds.includes("SPAM")
+  );
+}
+
+export function listRowId(row: ListItem) {
+  return isDraftRow(row) ? "draft:" + row.id : "thread:" + (row.threadId || row.id);
+}
+
+// Offset pages can overlap as new mail arrives. Keep the first occurrence of each row.
+export function uniqueListRows<T extends ListItem>(rows: T[]): T[] {
   const seen = new Set<string>();
   return rows.filter((row) => {
-    const key = `${row.accountId ?? ""}:${row.threadId || row.id}`;
+    const key = `${row.accountId ?? ""}:${listRowId(row)}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

@@ -819,6 +819,25 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     expect(labelsOf("trashed")).toBeUndefined();
   });
 
+  it("restores a missing sibling from the provider draft list after backfill", async () => {
+    deliver("one", ["DRAFT"], Date.now(), "t");
+    deliver("two", ["DRAFT"], Date.now(), "t");
+    drafts = new Map([
+      ["r-one", "one"],
+      ["r-two", "two"],
+    ]);
+    const { mailStore, status, mailSync, labelsOf } = await boot();
+    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    mailStore.deleteMessage(account.id, "two");
+    expect(labelsOf("two")).toBeUndefined();
+    deliver("next", ["INBOX"], Date.now(), "t");
+    mailSync.syncAccount(account.id, { force: true, trigger: "push" });
+    await until(() => !!labelsOf("next") && !status().syncing, "an incremental sync");
+    expect(labelsOf("one")).toContain("DRAFT");
+    expect(labelsOf("two")).toContain("DRAFT");
+    expect(mailStore.getDraftId(account.id, "two")).toBe("r-two");
+  });
+
   it("never opens another draft of the same thread as the one asked for", async () => {
     deliver("mine", ["DRAFT"], Date.now(), "t");
     deliver("phone", ["DRAFT"], Date.now(), "t");
@@ -827,7 +846,7 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
 
     drafts = new Map([["r-phone", "phone"]]);
     const draftFor = (messageId: string) =>
-      invoke("gmail:getDraftForMessage", { accountId: account.id, messageId, threadId: "t" });
+      invoke("gmail:getDraftForMessage", { accountId: account.id, messageId });
     expect(await draftFor("phone")).toEqual({ draftId: "r-phone" });
 
     mail.set("mine-saved-again", { ...mail.get("mine")!, id: "mine-saved-again" });
@@ -838,7 +857,8 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     expect(await draftFor("mine")).toEqual({ draftId: null, gone: true });
 
     drafts = new Map([["r-mine", "mine-saved-again"]]);
-    expect(await draftFor("mine")).toEqual({ draftId: "r-mine" });
+    expect(await draftFor("mine")).toEqual({ draftId: null, gone: true });
+    expect(await draftFor("mine-saved-again")).toEqual({ draftId: "r-mine" });
   });
 
   it("saves a reply draft with the headers that keep it in its conversation", async () => {

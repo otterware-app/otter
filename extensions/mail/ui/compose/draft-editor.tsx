@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useAccounts, usePruneThreadRows } from "../../client/hooks.ts";
+import { useAccounts, usePruneDraft } from "../../client/hooks.ts";
 import { mailApi } from "../../client/api.ts";
 import type { MessageDetail, MessageSummary } from "../../client/types.ts";
 import { ConversationRows } from "../conversation-rows";
@@ -52,7 +52,7 @@ export function DraftEditor({
   const sender = account ? chosenAddress(account, pickedAddress, account.email) : undefined;
   const fromAddress = sender?.address;
   const fromUnavailable = !!sender?.unavailable;
-  const pruneThreadRows = usePruneThreadRows();
+  const pruneDraft = usePruneDraft();
   const handleDownloadAttachment = useDownloadAttachment(accountId);
   const conversation = threadMessages.filter((m) => !isDraft(m));
   const conversationRef = useRef<HTMLDivElement>(null);
@@ -64,7 +64,7 @@ export function DraftEditor({
   const attachments = useComposeFiles({ accountId, message: detail });
   const draftIdQuery = useQuery({
     queryKey: ["gmail:draftId", accountId, detail.id],
-    queryFn: () => mailApi.getDraftForMessage(accountId, detail.id, detail.threadId),
+    queryFn: () => mailApi.getDraftForMessage(accountId, detail.id),
     staleTime: Infinity,
     retry: false,
   });
@@ -89,7 +89,7 @@ export function DraftEditor({
       gone: draftIdQuery.isSuccess && (!draftIdQuery.data.draftId || draftIdQuery.data.gone),
       threadId: detail.threadId || undefined,
       replyTo: conversation.at(-1)?.id,
-      prune: () => pruneThreadRows(accountId, detail.threadId || detail.id),
+      prune: () => pruneDraft(accountId, detail.id),
     },
   });
   const { draft } = composer;

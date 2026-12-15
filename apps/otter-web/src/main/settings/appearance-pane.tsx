@@ -22,6 +22,7 @@ import {
   DEFAULT_ROOT_LAYOUT,
   GLASS_OPACITY,
   SHOW_WORKSPACE_NAME,
+  SHOW_MODULE_INDICATORS,
   setInterfaceToggle,
   setNavigationStyle,
   useInterfaceToggle,
@@ -128,6 +129,7 @@ function PercentSettingRow({
 
 function NavigationStyleRow() {
   const style = useNavigationStyle();
+  const showIndicators = useInterfaceToggle(SHOW_MODULE_INDICATORS);
   const showName = useInterfaceToggle(SHOW_WORKSPACE_NAME);
   const setting = searchableSetting("navigation-style");
   return (
@@ -156,8 +158,20 @@ function NavigationStyleRow() {
         />
       }
     >
-      {style === "menu" ? (
-        <div className="my-2 border-s-2 border-border/60 ps-3">
+      <div className="my-2 border-s-2 border-border/60 ps-3">
+        <SettingsRow
+          className="px-0 py-1"
+          {...searchableSetting("module-indicators")}
+          description="Show notification dots in the module menu and rail."
+          control={
+            <Switch
+              aria-label={searchableSetting("module-indicators").title}
+              checked={showIndicators}
+              onCheckedChange={(checked) => setInterfaceToggle(SHOW_MODULE_INDICATORS, checked)}
+            />
+          }
+        />
+        {style === "menu" ? (
           <SettingsRow
             className="px-0 py-1"
             title="Show workspace name"
@@ -170,8 +184,8 @@ function NavigationStyleRow() {
               />
             }
           />
-        </div>
-      ) : null}
+        ) : null}
+      </div>
     </SettingsRow>
   );
 }

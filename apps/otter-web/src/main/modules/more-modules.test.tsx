@@ -53,7 +53,6 @@ it("searches visible modules by title and publisher, clears on close and routes 
       onSelect={onSelect}
       onManage={onManage}
       shortcut={() => undefined}
-      dots={{}}
     />,
   );
   const trigger = screen.getByRole("button", { name: "More modules" });
@@ -91,11 +90,12 @@ it("offers every visible module, Settings and updates from the title bar", async
       onSettings={onSettings}
       update={<button>Restart to update</button>}
       shortcut={() => undefined}
-      dots={{}}
     />,
   );
   const trigger = screen.getByRole("button", { name: "Modules" });
-  expect(trigger.textContent).toBe("Board 3");
+  expect(within(trigger).getByText("B3")).toBeTruthy();
+  expect(within(trigger).getByText("Board 3")).toBeTruthy();
+  expect(trigger.querySelector("span.rounded-full")).toBeNull();
   fireEvent.click(trigger);
   const items = await screen.findAllByRole("option");
   expect(items).toHaveLength(2);
@@ -106,4 +106,21 @@ it("offers every visible module, Settings and updates from the title bar", async
   fireEvent.click(trigger);
   fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
   expect(onSettings).toHaveBeenCalledOnce();
+});
+
+it("shows attention for a different module when indicators are enabled", () => {
+  render(
+    <ModuleMenu
+      modules={modules}
+      active={modules[0].mode}
+      workspaceName="My calendar"
+      onSelect={vi.fn()}
+      onManage={vi.fn()}
+      shortcut={() => undefined}
+      dots={{ [modules[1].mode]: "attention" as const }}
+    />,
+  );
+  expect(screen.getByText("My calendar").nextElementSibling?.classList.contains("bg-warning")).toBe(
+    true,
+  );
 });

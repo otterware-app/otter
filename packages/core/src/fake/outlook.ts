@@ -62,6 +62,7 @@ type Message = {
   cc: Recipient[];
   bcc: Recipient[];
   received: number;
+  modified?: number;
   sent: number | null;
   isRead: boolean;
   isDraft: boolean;
@@ -304,6 +305,7 @@ async function loadState(): Promise<void> {
 }
 
 function touch(box: Mailbox, m: Message): void {
+  if (m.isDraft) m.modified = Date.now();
   m.version = ++box.counter;
   save();
 }
@@ -383,7 +385,7 @@ function messageResource(box: Mailbox, m: Message): Record<string, unknown> {
     "@odata.etag": `W/"${m.version}"`,
     id: m.id,
     createdDateTime: iso(m.received),
-    lastModifiedDateTime: iso(m.received),
+    lastModifiedDateTime: iso(m.modified ?? m.received),
     changeKey: String(m.version),
     categories: m.categories,
     receivedDateTime: iso(m.received),
@@ -811,7 +813,9 @@ function listMessages(box: Mailbox, req: Req, folderId: string | null): Answer {
   const search = params.get("$search");
   if (search) list = list.filter(searchTest(search));
   const ascending = /receivedDateTime asc/i.test(params.get("$orderby") ?? "");
-  list.sort((a, b) => (ascending ? a.received - b.received : b.received - a.received));
+  if (params.get("$orderby") === "lastModifiedDateTime desc")
+    list.sort((a, b) => (b.modified ?? b.received) - (a.modified ?? a.received));
+  else list.sort((a, b) => (ascending ? a.received - b.received : b.received - a.received));
   return page(req, list, (m) => pick(messageResource(box, m), select(req)));
 }
 

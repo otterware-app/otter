@@ -73,7 +73,7 @@ export function ComposeScreen() {
     queryFn: async ({ signal }) => {
       const message = detail.data!;
       const [draft, files] = await Promise.all([
-        params.draft ? mailApi.getDraftForMessage(accountId!, message.id, message.threadId) : null,
+        params.draft ? mailApi.getDraftForMessage(accountId!, message.id) : null,
         loadMessageAttachments(accountId!, message.id, message.attachments, signal),
       ]);
       return { draft, files };

@@ -9,12 +9,7 @@ import { CheckIcon, FlagIcon, CircleChevronDownIcon, PaperclipIcon } from "lucid
 import { LabelChip, InboxChip, ImportantMarker } from "./label-chip";
 import { SenderAvatar } from "./sender-avatar";
 import { decodeEntities } from "./text";
-import {
-  parseAddressEntry,
-  senderFirstName,
-  senderLabel,
-  splitAddressList,
-} from "../client/address.ts";
+import { draftRecipients, senderFirstName, senderLabel } from "../client/address.ts";
 import type { MailAccount, MailLabel, MessageSummary } from "../client/types.ts";
 import { formatRelativeDate } from "../client/format.ts";
 import { resolveCombinedMeta, type CombinedList, type ResolveLabel } from "../client/rows.ts";
@@ -115,11 +110,8 @@ export const ListRow = memo(function ListRow({
   // a draft is named by whom it's to in Drafts, or while no one has written yet.
   const writers = message.threadSenders ?? [];
   const draftRow = isDraft && (writers.length === 0 || viewLabelIds.has("DRAFT"));
-  const draftRecipients = draftRow ? splitAddressList(message.to).map(parseAddressEntry) : [];
-  const draftTo = draftRecipients
-    .map(({ name, email }) => name || email.split("@")[0])
-    .filter(Boolean)
-    .join(", ");
+  const recipients = draftRow ? draftRecipients(message.to) : undefined;
+  const draftTo = recipients?.label;
   const isMe = (email: string) => ownAddresses.some((a) => a.toLowerCase() === email.toLowerCase());
   const writersText =
     writers.length === 1
@@ -127,8 +119,8 @@ export const ListRow = memo(function ListRow({
       : (writers.length > 3 ? [writers[0], null, ...writers.slice(-2)] : writers)
           .map((w) => (!w ? "…" : isMe(w.email) ? "me" : senderFirstName(w.name, w.email)))
           .join(", ");
-  const person = draftRecipients[0]?.email
-    ? draftRecipients[0]
+  const person = recipients?.first?.email
+    ? recipients.first
     : (writers.findLast((w) => !isMe(w.email)) ?? {
         name: message.fromName,
         email: message.fromEmail,
