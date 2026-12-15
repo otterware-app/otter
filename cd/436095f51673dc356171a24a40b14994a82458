@@ -1,0 +1,24 @@
+extensions/mail/ui/message-frame.test.ts
+  s_dbba648811ee66::t_beed4f61a30ceb 1-54
+extensions/mail/ui/message-frame.ts
+  s_dbba648811ee66::t_e671dbfb51ee8c 1-27
+extensions/mail/ui/message-body.tsx
+  s_dbba648811ee66::t_e671dbfb51ee8c 26,137,141-144,155,288
+  s_dbba648811ee66::t_7233384bca456b 150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "cd436095f51673dc356171a24a40b14994a82458",
+  "prompts": {},
+  "sessions": {
+    "s_dbba648811ee66": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2790e-32bd-7243-9d14-ebc8586fea3e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
