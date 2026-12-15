@@ -1,0 +1,55 @@
+apps/otter-web/src/styles.css
+  s_6c38322a16f15b::t_fbafadd5c871c2 168,180,189-200,213-214,216-221,232,236,244,288
+  s_6c38322a16f15b::t_994f3df393b32e 173,179,184,201,215,246
+extensions/mail/ui/row-actions.tsx
+  s_6c38322a16f15b::t_5d95f60658b153 111
+extensions/mail/ui/message-row.tsx
+  s_6c38322a16f15b::t_5d95f60658b153 166,179-180,243,398,426,435-436,464
+extensions/mail/ui/compose/local-drafts.tsx
+  s_6c38322a16f15b::t_8c77fe90651efb 155,159
+extensions/mail/ui/message-list.tsx
+  s_6c38322a16f15b::t_fbafadd5c871c2 221-227,271,275,283-284,307,329,368
+extensions/mail/ui/use-virtual-list.ts
+  s_6c38322a16f15b::t_fbafadd5c871c2 113
+extensions/mail/ui/settings/message-list-settings.tsx
+  s_6c38322a16f15b::t_5d95f60658b153 193-199,201,203,274,283,286,288
+extensions/mail/ui/use-virtual-list.test.ts
+  s_6c38322a16f15b::t_fbafadd5c871c2 2,56-58,64-65
+  s_6c38322a16f15b::t_c2d8cb844e815e 59-63
+extensions/agents/ui/browser/toolbar.tsx
+  s_6c38322a16f15b::t_45694b89ca32d4 32
+extensions/agents/ui/chat-workspace.tsx
+  s_6c38322a16f15b::t_6e811eed006ab5 231
+extensions/calendar/ui/agenda.tsx
+  s_6c38322a16f15b::t_06a5de4a901820 103
+extensions/calendar/ui/calendar-toolbar.tsx
+  s_6c38322a16f15b::t_4f38f4bf2c09f1 116,119,128,138
+extensions/mail/ui/compose/composer-layout.tsx
+  s_6c38322a16f15b::t_c108ae78c91e21 108-110
+extensions/mail/ui/list-actions.tsx
+  s_6c38322a16f15b::t_38b82d0162ef69 274-276,278-279,281,289,344,355,361
+extensions/mail/ui/list-header.tsx
+  s_6c38322a16f15b::t_af53cb95d6f132 126,180,317,324
+extensions/mail/ui/message-reader.tsx
+  s_6c38322a16f15b::t_6ebfcebd24d966 374
+extensions/mail/ui/search-header.tsx
+  s_6c38322a16f15b::t_30e55f24f240fc 77,134
+extensions/mail/ui/virtual-list.ts
+  s_6c38322a16f15b::t_f586ae2e86f0f5 1,49,54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "36f450ffde2bacea2b86e88fa716b78d698e275d",
+  "prompts": {},
+  "sessions": {
+    "s_6c38322a16f15b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27975-08ed-7eb0-87bf-d9bcaf714ef7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Christophe Kafrouni <44137603+ckafrouni@users.noreply.github.com>"
+    }
+  }
+}
