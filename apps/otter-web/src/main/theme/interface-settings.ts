@@ -39,7 +39,13 @@ export const SHOW_WORKSPACE_NAME: InterfaceToggle = {
   defaultValue: true,
 };
 
+export const SHOW_MODULE_INDICATORS: InterfaceToggle = {
+  key: "otter:show-module-indicators",
+  defaultValue: false,
+};
+
 const TOGGLES = [
+  SHOW_MODULE_INDICATORS,
   GROUP_MESSAGES_BY_DAY,
   FULL_WIDTH_ROWS,
   OPEN_MESSAGES_WITH_ARROWS,

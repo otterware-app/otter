@@ -17,7 +17,11 @@ import type { AppModule } from "../modules/types";
 import { PLACE } from "../place-menu";
 import { UpdateButton, usePendingUpdate } from "../updates";
 import { UsageCard } from "../usage-card";
-import type { NavigationStyle } from "../theme/interface-settings";
+import {
+  type NavigationStyle,
+  SHOW_MODULE_INDICATORS,
+  useInterfaceToggle,
+} from "../theme/interface-settings";
 import type { AppMode } from "./spaces";
 import { useInboxUnread, useMailboxOptions } from "./top-bar";
 
@@ -87,13 +91,20 @@ export function ModuleNavigation({
   onMode: (mode: AppMode) => void;
   onOpenSettings: (pane?: "modules") => void;
 }) {
+  const showIndicators = useInterfaceToggle(SHOW_MODULE_INDICATORS);
   const unread = Object.values(
-    useInboxUnread(accounts.map((account) => ({ id: account.id, account }))),
+    useInboxUnread(showIndicators ? accounts.map((account) => ({ id: account.id, account })) : []),
   ).some((n) => n > 0);
   const agentDot = useChats((s): boolean | "attention" =>
-    s.approvals.length > 0 || s.questions.length > 0 ? "attention" : s.unseen.size > 0,
+    !showIndicators
+      ? false
+      : s.approvals.length > 0 || s.questions.length > 0
+        ? "attention"
+        : s.unseen.size > 0,
   );
-  const dots: Partial<Record<AppMode, boolean | "attention">> = { mail: unread, agent: agentDot };
+  const dots: Partial<Record<AppMode, boolean | "attention">> | undefined = showIndicators
+    ? { mail: unread, agent: agentDot }
+    : undefined;
   const modules = useRailModules();
   const update = usePendingUpdate();
   const shortcut = (module: AppModule) => {
@@ -133,7 +144,7 @@ export function ModuleNavigation({
         label: m.manifest.title,
         icon: <ModuleMark module={m} selected={!settingsPane && m.mode === mode} />,
         hint: shortcut(m),
-        dot: dots[m.mode] ?? false,
+        dot: dots?.[m.mode],
       }))}
       footer={
         <>

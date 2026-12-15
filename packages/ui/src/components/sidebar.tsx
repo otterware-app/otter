@@ -394,7 +394,7 @@ function SidebarRailButton({
           <span
             aria-hidden
             className={cn(
-              "absolute right-1.5 top-1.5 size-2 rounded-full ring-2 ring-sidebar-surface",
+              "pointer-events-none absolute end-0 top-0.5 size-1.5 rounded-full",
               dot === "attention" ? "bg-warning" : "bg-sidebar-foreground",
             )}
           />

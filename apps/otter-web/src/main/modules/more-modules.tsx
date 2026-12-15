@@ -58,7 +58,7 @@ export function ModuleMenu({
   workspaceName?: string;
   active: Mode | null;
   shortcut: (module: AppModule) => ReactNode;
-  dots: Partial<Record<Mode, boolean | "attention">>;
+  dots?: Partial<Record<Mode, boolean | "attention">>;
   onSelect: (mode: Mode) => void;
   onManage: () => void;
   onSettings?: () => void;
@@ -70,9 +70,20 @@ export function ModuleMenu({
     setOpen(show);
     if (!show) setQuery("");
   };
+  const current = modules.find((module) => module.mode === active);
   const items = overflow ?? modules;
-  const indicators = items.filter((m) => m.mode !== active).map((m) => dots[m.mode]);
+  const indicators = items.filter((m) => m.mode !== active).map((m) => dots?.[m.mode]);
   const attention = indicators.includes("attention");
+  const indicator =
+    dots && (update || indicators.some(Boolean)) ? (
+      <span
+        aria-hidden
+        className={cn(
+          "pointer-events-none absolute end-0 top-0 size-1.5 rounded-full",
+          attention ? "bg-warning" : "bg-foreground",
+        )}
+      />
+    ) : null;
   const label = overflow ? "More modules" : "Modules";
   const matches = query.trim() ? filterModules(modules, query) : items;
 
@@ -88,7 +99,7 @@ export function ModuleMenu({
                 variant="ghost-muted"
                 size={workspaceName ? "sm" : "icon-sm"}
                 className={cn(
-                  "no-drag pointer-events-auto h-(--workspace-titlebar-control-size)",
+                  "no-drag pointer-events-auto relative h-(--workspace-titlebar-control-size)",
                   workspaceName
                     ? "max-w-(--workspace-menu-width) gap-1 px-1"
                     : "w-(--workspace-titlebar-control-size)",
@@ -97,26 +108,26 @@ export function ModuleMenu({
               />
             }
           >
-            <span className="relative">
+            {current ? (
+              <span className="grid size-4 shrink-0 place-items-center [&_svg]:size-4">
+                <ModuleMark module={current} selected={false} />
+              </span>
+            ) : (
               <LayoutGridIcon className="size-4" />
-              {update || indicators.some(Boolean) ? (
-                <span
-                  aria-hidden
-                  className={cn(
-                    "absolute -right-0.5 -top-0.5 size-1.5 rounded-full ring-2 ring-frame",
-                    attention ? "bg-warning" : "bg-foreground",
-                  )}
-                />
-              ) : null}
-            </span>
+            )}
             {workspaceName ? (
               <>
-                <span className="truncate text-body font-medium text-foreground/90">
-                  {workspaceName}
+                <span className={cn("relative min-w-0", indicator && "pe-2")}>
+                  <span className="block truncate text-body font-medium text-foreground/90">
+                    {workspaceName}
+                  </span>
+                  {indicator}
                 </span>
                 <ChevronDownIcon className="size-3" />
               </>
-            ) : null}
+            ) : (
+              indicator
+            )}
           </PopoverTrigger>
         </HintTooltip>
       ) : (
@@ -176,7 +187,7 @@ export function ModuleMenu({
                 </span>
                 {module.mode === active ? (
                   <CheckIcon />
-                ) : dots[module.mode] ? (
+                ) : dots?.[module.mode] ? (
                   <span
                     className={cn(
                       "size-2 rounded-full",

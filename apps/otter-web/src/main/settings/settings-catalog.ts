@@ -269,6 +269,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "module-indicators",
+    title: "Show module indicators",
+    pane: "appearance",
+    searchTerms: [
+      "dots badges notifications unread mail agents approval rail menu switcher updates",
+    ],
+  },
+  {
     id: "root-layout",
     title: "Root layout",
     pane: "appearance",
