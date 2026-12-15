@@ -1,3 +1,4 @@
+import { listRowId } from "../../client/list-keys.ts";
 import { capabilitiesOf } from "../../client/capabilities.ts";
 import type { MailAccount, MailLabel, MessageSummary } from "../../client/types.ts";
 import { AgentMark } from "@otter/ui-native/components/agent-mark";
@@ -48,7 +49,7 @@ export function SelectionBar({
   const [labelPicker, setLabelPicker] = useState<LabelPicker | null>(null);
   const capabilities = capabilitiesOf(account);
   const { canRestore, canReportJunk, destructive, destructiveTitle } = folderActions(label);
-  const picked = listed.filter(({ threadId }) => selected.has(threadId));
+  const picked = listed.filter((message) => selected.has(listRowId(message)));
   const done = () => setSelected(clearSubmittedSelection(selected));
   const act = (action: MailAction) => actions.act(action, picked, done);
   const labelsTitle = capabilities.foldersAndCategories ? "Categories" : "Labels";
@@ -96,9 +97,7 @@ export function SelectionBar({
                   title: picked.length === listed.length ? "Deselect all" : "Select all",
                   onPress: () =>
                     setSelected(
-                      picked.length === listed.length
-                        ? new Set()
-                        : new Set(listed.map((message) => message.threadId)),
+                      picked.length === listed.length ? new Set() : new Set(listed.map(listRowId)),
                     ),
                 },
               ],

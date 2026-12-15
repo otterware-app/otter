@@ -1,3 +1,4 @@
+import { NOT_SPAM_TRASH } from "./scope.ts";
 import { withPendingLabels } from "./pending-label-writes.ts";
 import type { MessageSummary, MessageDetail } from "@otter/contracts/mail-model";
 import { inTransaction, getDb } from "./database.ts";
@@ -38,8 +39,8 @@ function writeSummaries(accountId: string, fetched: MessageSummary[], counted = 
   // A summary without Cc (Gmail's lists) keeps the Cc, and the recipients, a detail brought.
   const upsert = d.prepare(`
     INSERT INTO messages
-      (accountId, id, threadId, fromName, fromEmail, toField, subject, snippet, date, unread, starred, hasAttachments, labelIds, messageIdHeader, referencesHeader, cc, recipients, deliveredTo)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (accountId, id, threadId, fromName, fromEmail, toField, subject, snippet, date, unread, starred, hasAttachments, labelIds, messageIdHeader, referencesHeader, cc, recipients, deliveredTo, draftRevision)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(accountId, id) DO UPDATE SET
       threadId       = excluded.threadId,
       fromName       = excluded.fromName,
@@ -51,7 +52,9 @@ function writeSummaries(accountId: string, fetched: MessageSummary[], counted = 
       unread         = excluded.unread,
       starred        = excluded.starred,
       labelIds       = excluded.labelIds,
-      hasAttachments = CASE WHEN messages.detailFetched = 1 THEN messages.hasAttachments
+      draftRevision = COALESCE(excluded.draftRevision, messages.draftRevision),
+      hasAttachments = CASE WHEN excluded.draftRevision IS NOT NULL AND excluded.draftRevision IS NOT messages.draftRevision THEN excluded.hasAttachments
+                            WHEN messages.detailFetched = 1 THEN messages.hasAttachments
                             ELSE MAX(messages.hasAttachments, excluded.hasAttachments) END,
       messageIdHeader  = COALESCE(excluded.messageIdHeader, messages.messageIdHeader),
       referencesHeader = COALESCE(excluded.referencesHeader, messages.referencesHeader),
@@ -87,6 +90,7 @@ function writeSummaries(accountId: string, fetched: MessageSummary[], counted = 
       m.cc ?? null,
       recipientsOf(m.to, m.cc),
       m.deliveredTo?.length ? addressSet(m.deliveredTo) : null,
+      m.draftRevision ?? null,
     );
     labelsById.set(m.id, m.labelIds);
     if (!before) continue;
@@ -150,23 +154,21 @@ export function upsertMessageDetails(
   );
 }
 
-/** Draft updates mint a new message id — drop stale local draft rows of the
-    same thread so the Drafts view doesn't show duplicates until sync. */
-export function deleteOtherDraftsInThread(
+/** Gmail and IMAP can replace a draft's message ID on every save. */
+export function deleteOlderDraftVersions(
   accountId: string,
-  threadId: string,
+  draftId: string,
   keepMessageId: string,
 ): void {
   const d = getDb();
   const rows = d
     .prepare(
-      `SELECT m.id FROM messages m
-        WHERE m.accountId = ? AND m.threadId = ? AND m.id != ?
-          AND EXISTS (SELECT 1 FROM message_labels ml
-                       WHERE ml.accountId = m.accountId AND ml.messageId = m.id
-                         AND ml.labelId = 'DRAFT')`,
+      `SELECT m.id FROM message_labels ml
+        CROSS JOIN messages m ON m.accountId = ml.accountId AND m.id = ml.messageId
+       WHERE ml.accountId = ? AND ml.labelId = 'DRAFT'
+         AND m.draftId = ? AND m.id != ? AND ${NOT_SPAM_TRASH}`,
     )
-    .all(accountId, threadId, keepMessageId) as unknown as { id: string }[];
+    .all(accountId, draftId, keepMessageId) as unknown as { id: string }[];
   for (const row of rows) deleteMessage(accountId, row.id);
 }
 

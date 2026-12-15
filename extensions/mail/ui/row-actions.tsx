@@ -1,3 +1,4 @@
+import { isDraftRow } from "../client/list-keys.ts";
 import { ExtensionContextMenuActions } from "@otter/otter-web/extension-kit/extensions/slots";
 import { inNewWindow } from "@otter/otter-web/extension-kit/new-window-click";
 import { AgentIcon } from "@otter/otter-web/extension-kit/shell/agent-icon";
@@ -59,14 +60,15 @@ export function rowActions(
   const unread = message.threadUnread ?? message.unread;
   const flagged = message.threadStarred ?? message.starred;
   const trashed = labelIds.includes("TRASH");
-  const discards = viewLabelIds.has("DRAFT") && !trashed;
+  const discards = isDraftRow(message);
   const junk = isJunk(labelIds, viewLabelIds.has("SPAM"));
   const archiveSource = archiveFrom(labelIds);
 
   return {
     message,
     ownerAccountId: target.accountId,
-    threadId: target.threadId,
+    threadId: message.threadId || message.id,
+    draft: discards,
     labelIds,
     from,
     unread,
@@ -107,7 +109,7 @@ export function RowHoverActions({
 }) {
   return (
     <div className="message-list-hover-actions surface-glass invisible absolute right-3 bottom-2 z-[2] flex items-center gap-0.5 rounded-pill p-0.5 group-hover/row:visible [&_button]:rounded-pill [&_button:hover]:bg-row-highlight">
-      {a.trashed || a.junk ? null : (
+      {a.draft || a.trashed || a.junk ? null : (
         <HintTooltip
           label={a.archiveSource ? "Archive" : "Move to inbox"}
           hint={<ShortcutText command="message.archive" />}
@@ -137,7 +139,7 @@ export function RowHoverActions({
           <FlagIcon className={cn("size-3.5", a.flagged && "fill-current text-(--red)")} />
         </IconButton>
       </HintTooltip>
-      {a.inInbox && !a.trashed && !a.junk ? (
+      {!a.draft && a.inInbox && !a.trashed && !a.junk ? (
         <HintTooltip label="Snooze">
           <IconButton
             label="Snooze"
@@ -175,7 +177,12 @@ export function RowMenu({
   onDeleteForever: () => void;
 }) {
   const { message } = a;
-  const choice = { accountId: a.ownerAccountId, threadId: a.threadId, labelIds: a.labelIds };
+  const choice = {
+    accountId: a.ownerAccountId,
+    threadId: a.threadId,
+    messageId: a.draft ? message.id : undefined,
+    labelIds: a.labelIds,
+  };
   const labelChoices = useLabelChoices(choice);
   const folderChoices = useLabelChoices({ ...choice, folders: true, from: a.from });
   return (
@@ -213,7 +220,7 @@ export function RowMenu({
         </ContextMenuSub>
       ) : null}
       <ContextMenuSeparator />
-      {a.trashed || a.junk ? null : (
+      {a.draft || a.trashed || a.junk ? null : (
         <ContextMenuItem
           icon={a.archiveSource ? <ArchiveIcon /> : <InboxIcon />}
           onClick={() => a.archive()}
@@ -221,12 +228,12 @@ export function RowMenu({
           {a.archiveSource ? "Archive" : "Move to inbox"}
         </ContextMenuItem>
       )}
-      {a.inInbox && !a.trashed && !a.junk && (
+      {!a.draft && a.inInbox && !a.trashed && !a.junk && (
         <ContextMenuItem icon={<ClockIcon />} onClick={onSnooze}>
           Snooze…
         </ContextMenuItem>
       )}
-      {a.trashed ? null : (
+      {a.draft || a.trashed ? null : (
         <ContextMenuItem
           icon={a.junk ? <ShieldCheckIcon /> : <ArchiveXIcon />}
           onClick={a.toggleJunk}

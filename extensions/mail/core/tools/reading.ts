@@ -248,7 +248,6 @@ export const readingTools: AgentTool[] = [
                 ? (yield* mailOperations.getDraftForMessage({
                     accountId: account.id,
                     messageId: d.id,
-                    threadId,
                   })).draftId
                 : null;
               const text = bodyText(d);

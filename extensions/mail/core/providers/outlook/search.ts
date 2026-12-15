@@ -44,7 +44,11 @@ export async function listIds(
       $top: String(Math.min(params.maxResults ?? 100, 500)),
     });
     if (filters.length > 0) query.set("$filter", filters.join(" and "));
-    else query.set("$orderby", "receivedDateTime desc");
+    else
+      query.set(
+        "$orderby",
+        labelIds.includes("DRAFT") ? "lastModifiedDateTime desc" : "receivedDateTime desc",
+      );
     url = `${await scope(accountId, labelIds)}?${query.toString()}`;
   }
   const page = await graph<Page<{ id: string; parentFolderId?: string }>>(accountId, url);

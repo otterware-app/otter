@@ -1,3 +1,4 @@
+import { isDraftRow } from "../client/list-keys.ts";
 import type { ModifyMessageParams, ModifyThreadParams } from "@otter/contracts/mail-operations";
 import type { MessageSummary } from "../client/types.ts";
 
@@ -12,7 +13,7 @@ export function rowTarget(row: MessageSummary, accountId: string, from?: string)
   return {
     accountId: row.accountId ?? accountId,
     messageId: row.id,
-    threadId: row.threadId || row.id,
+    threadId: isDraftRow(row) ? undefined : row.threadId || row.id,
     from,
   };
 }

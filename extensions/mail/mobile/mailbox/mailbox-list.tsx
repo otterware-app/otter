@@ -1,3 +1,4 @@
+import { listRowId } from "../../client/list-keys.ts";
 import { capabilitiesOf } from "../../client/capabilities.ts";
 import { useLabels, useMarkLabelRead, useMessages, useSyncStatus } from "../../client/hooks.ts";
 import { folderName } from "../../client/label-names.ts";
@@ -94,10 +95,10 @@ export function MailboxList({
         trashCode={bin ? undefined : () => actions.act("trash", [message])}
         flagged={!capabilities.stars}
         fullWidth={fullWidth}
-        selected={selected?.has(message.threadId)}
+        selected={selected?.has(listRowId(message))}
         onSelect={
           selected
-            ? () => setSelected((current) => current && toggle(current, message.threadId))
+            ? () => setSelected((current) => current && toggle(current, listRowId(message)))
             : undefined
         }
         {...swipeActions(theme, label, actions, message)}

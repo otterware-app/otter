@@ -21,8 +21,8 @@ export {
 } from "./labels.ts";
 export {
   useRunMailAction,
-  usePruneThreadRows,
-  useDiscardThreadDrafts,
+  usePruneDraft,
+  useDiscardDraft,
   useMarkLabelRead,
   useEmptyFolder,
   useModifyMessage,

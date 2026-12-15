@@ -1,4 +1,4 @@
-import { senderFirstName, senderLabel } from "../client/address.ts";
+import { draftRecipients, senderFirstName, senderLabel } from "../client/address.ts";
 import type { MessageSummary } from "../client/types.ts";
 import { UNREAD_STYLE_KEY, unreadStyle } from "../client/unread-style.ts";
 import { Icon } from "@otter/ui-native/components/icon";
@@ -93,8 +93,11 @@ function Row({
   const mine = (email: string) =>
     own?.some((address) => address.toLowerCase() === email.toLowerCase());
   const lastSender = senders?.at(-1) ?? { email: message.fromEmail, name: message.fromName };
+  const draftTo = draft && draftRecipients(message.to).label;
   const from = draft
-    ? "Draft"
+    ? draftTo
+      ? "Draft to " + draftTo
+      : "Draft"
     : senders && senders.length > 1
       ? writersText(
           senders.map(({ name, email }) => (mine(email) ? "me" : senderFirstName(name, email))),
@@ -185,7 +188,6 @@ function Row({
         </Text>
         {snippet && !code ? (
           <Text size="sm" color="mutedForeground" numberOfLines={1}>
-            {draft ? "Draft · " : ""}
             {snippet}
           </Text>
         ) : null}
@@ -195,7 +197,7 @@ function Row({
 
   return (
     <SwipeRow
-      item={message.threadId}
+      item={draft ? message.id : message.threadId}
       square={fullWidth}
       leading={selecting ? undefined : leading}
       trailing={selecting ? undefined : trailing}

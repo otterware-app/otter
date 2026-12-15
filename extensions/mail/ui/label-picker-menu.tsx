@@ -1,7 +1,7 @@
 import { FolderIcon, TagIcon } from "lucide-react";
 import type React from "react";
 import { useCapabilities } from "../client/capabilities.ts";
-import { useLabels, useModifyThread } from "../client/hooks.ts";
+import { useLabels, useModifyThread, useModifyMessage } from "../client/hooks.ts";
 import { buildLabelTree, type LabelTreeNode, isAssignableLabel } from "../client/label-tree.ts";
 import { moveToFolder } from "../client/archive.ts";
 import { ARCHIVE_LABEL_ID } from "../client/label-names.ts";
@@ -19,6 +19,7 @@ import {
 type LabelChoicesParams = {
   accountId: string;
   threadId: string;
+  messageId?: string;
   labelIds: string[];
   /** Outlook: its folders ("Move to folder") rather than its categories. */
   folders?: boolean;
@@ -86,12 +87,14 @@ export function renderLabelMenuNodes(
 export function useLabelChoices({
   accountId,
   threadId,
+  messageId,
   labelIds,
   folders: outlookFolders = false,
   from,
 }: LabelChoicesParams) {
   const labelsQuery = useLabels(accountId);
   const modifyThread = useModifyThread();
+  const modifyMessage = useModifyMessage();
   const { multipleLabels, foldersAndCategories, archiveFolder } = useCapabilities(accountId);
   const folders = !multipleLabels || outlookFolders;
   const choices = (labelsQuery.data ?? [])
@@ -101,24 +104,15 @@ export function useLabelChoices({
   const applied = new Set(labelIds);
 
   const toggle = (labelId: string, checked: boolean) => {
-    console.log("[LabelPickerMenu:toggle]", { accountId, threadId, labelId, checked });
-    if (folders) {
-      if (checked) {
-        void modifyThread.mutateAsync({
-          accountId,
-          threadId,
-          ...moveToFolder(labelIds, labelId, choices),
-          from,
-        });
-      }
-      return;
-    }
-    void modifyThread.mutateAsync({
-      accountId,
-      threadId,
-      addLabelIds: checked ? [labelId] : undefined,
-      removeLabelIds: checked ? undefined : [labelId],
-    });
+    if (folders && !checked) return;
+    const change = folders
+      ? moveToFolder(labelIds, labelId, choices)
+      : {
+          addLabelIds: checked ? [labelId] : undefined,
+          removeLabelIds: checked ? undefined : [labelId],
+        };
+    if (messageId) modifyMessage.mutate({ accountId, messageId, ...change });
+    else modifyThread.mutate({ accountId, threadId, ...change, from: folders ? from : undefined });
   };
 
   return {

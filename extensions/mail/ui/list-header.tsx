@@ -1,3 +1,4 @@
+import { isDraftRow } from "../client/list-keys.ts";
 import { SearchField } from "@otter/ui/components/search-field";
 import type { MessageDay } from "../client/rows.ts";
 import type { ReactNode } from "react";
@@ -317,7 +318,7 @@ export function MessageDayHeader({
         <button
           type="button"
           data-message-day-header=""
-          aria-label={`${label}, ${group.messages.length} conversation${group.messages.length === 1 ? "" : "s"}${unread > 0 ? `, ${unread} unread` : ""}`}
+          aria-label={`${label}, ${group.messages.length} ${group.messages.every(isDraftRow) ? "draft" : "conversation"}${group.messages.length === 1 ? "" : "s"}${unread > 0 ? `, ${unread} unread` : ""}`}
           aria-expanded={!collapsed}
           onClick={onToggle}
           className="group/day flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-lg px-3 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring"

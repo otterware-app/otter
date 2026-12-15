@@ -104,7 +104,6 @@ export function getThreadSummaries(accountId: string, threadIds: string[]): Mess
            WHERE m.accountId = ? AND m.threadId IN (SELECT value FROM json_each(?))
         `,
           false,
-          false,
         ),
         false,
       ),
@@ -154,9 +153,7 @@ export function getMessageDetail(accountId: string, messageId: string): MessageD
 
 export function getStoredDraftRevision(accountId: string, id: string): string | null {
   const row = getDb()
-    .prepare(
-      "SELECT draftRevision FROM messages WHERE accountId = ? AND id = ? AND detailFetched = 1",
-    )
+    .prepare("SELECT draftRevision FROM messages WHERE accountId = ? AND id = ?")
     .get(accountId, id) as unknown as { draftRevision: string | null } | undefined;
   return row?.draftRevision ?? null;
 }
@@ -179,20 +176,10 @@ export function getStoredReplyHeaders(
   };
 }
 
-export function getDraftId(accountId: string, messageId: string, threadId?: string): string | null {
+export function getDraftId(accountId: string, messageId: string): string | null {
   const d = getDb();
   const own = d
     .prepare("SELECT draftId FROM messages WHERE accountId = ? AND id = ?")
     .get(accountId, messageId) as unknown as { draftId: string | null } | undefined;
-  if (own?.draftId) return own.draftId;
-  if (!threadId) return null;
-  const inThread = d
-    .prepare(
-      `SELECT m.draftId AS draftId FROM messages m
-         JOIN message_labels l ON l.accountId = m.accountId AND l.messageId = m.id AND l.labelId = 'DRAFT'
-        WHERE m.accountId = ? AND m.threadId = ?`,
-    )
-    .all(accountId, threadId) as unknown as { draftId: string | null }[];
-  // Another draft in the thread is never taken for this one.
-  return inThread.length === 1 ? inThread[0]!.draftId : null;
+  return own?.draftId ?? null;
 }

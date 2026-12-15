@@ -338,19 +338,10 @@ export async function getDraftVersion(accountId: string, draftId: string): Promi
   return found && uid !== undefined ? messageId(found.uidValidity, uid, found.path) : null;
 }
 
-export async function findDraftId(
-  accountId: string,
-  id: string,
-  threadId?: string,
-): Promise<string | null> {
+export async function findDraftId(accountId: string, id: string): Promise<string | null> {
   const isDraft = (m: string) => store.getMessageLabelIds(accountId, m)?.includes("DRAFT");
   const header = (m: string) => store.getStoredReplyHeaders(accountId, m).messageIdHeader;
   if (isDraft(id) && header(id)) return header(id);
-  const inThread = threadId
-    ? store.getThreadMessages(accountId, threadId).filter((m) => m.labelIds.includes("DRAFT"))
-    : [];
-  const last = inThread.at(-1);
-  if (last && header(last.id)) return header(last.id);
   const { path, uid, uidValidity } = parseMessageId(id);
   return withImap(accountId, async (client) => {
     if ((await foldersOf(accountId, client)).withRole("DRAFT")?.path !== path) return null;

@@ -1,3 +1,4 @@
+import { listRowId } from "../../client/list-keys.ts";
 import type { MessageSummary } from "../../client/types.ts";
 import { startup } from "@otter/mobile/start";
 import { Button } from "@otter/ui-native/components/button";
@@ -49,7 +50,7 @@ export function MessageList({
       keyExtractor={(item) =>
         "day" in item
           ? `day:${item.day}`
-          : `${item.message.accountId ?? ""}:${item.message.threadId}`
+          : `${item.message.accountId ?? ""}:${listRowId(item.message)}`
       }
       renderItem={renderRow}
       onViewableItemsChanged={({ viewableItems }) => {

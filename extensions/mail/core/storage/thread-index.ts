@@ -68,10 +68,8 @@ export function threadPageQuery(pageSql: string, listed: boolean): string {
  * `threadPageQuery`. Outside the Drafts view a draft doesn't move its thread: the thread
  * sorts and dates by its latest other message, as in Gmail (as `refreshThreads` keeps it).
  */
-export function matchedPage(matchedSql: string, draftsView: boolean, listed: boolean): string {
-  const sortDate = draftsView
-    ? "MAX(t.date)"
-    : `COALESCE(MAX(CASE WHEN NOT EXISTS (SELECT 1 FROM message_labels td
+export function matchedPage(matchedSql: string, listed: boolean): string {
+  const sortDate = `COALESCE(MAX(CASE WHEN NOT EXISTS (SELECT 1 FROM message_labels td
                      WHERE td.accountId = t.accountId AND td.messageId = t.id AND td.labelId = 'DRAFT')
                    THEN t.date END), MAX(t.date))`;
   return `
@@ -112,7 +110,6 @@ export function refreshThreads(d: SqlDatabase): void {
       SELECT id, accountId, threadId, binned,
              COALESCE(MAX(CASE WHEN NOT draft AND NOT binned THEN date END) OVER thread,
                       MAX(CASE WHEN NOT binned THEN date END) OVER thread) AS listed,
-             MAX(CASE WHEN NOT binned THEN date END) OVER thread AS drafts,
              COALESCE(MAX(CASE WHEN NOT draft THEN date END) OVER thread, MAX(date) OVER thread) AS bins
         FROM t
       WINDOW thread AS (PARTITION BY accountId, threadId)
@@ -120,11 +117,10 @@ export function refreshThreads(d: SqlDatabase): void {
     INSERT INTO thread_labels (accountId, threadId, labelId, sortDate)
     SELECT DISTINCT d.accountId, d.threadId, ml.labelId,
            CASE WHEN ml.labelId IN ('SPAM', 'TRASH') THEN d.bins
-                WHEN ml.labelId = 'DRAFT' THEN d.drafts
                 ELSE d.listed END
       FROM dated d
       CROSS JOIN message_labels ml ON ml.accountId = d.accountId AND ml.messageId = d.id
-     WHERE (ml.labelId IN ('SPAM', 'TRASH') OR NOT d.binned) AND ml.labelId != '${ALL_MAIL_LABEL_ID}'
+     WHERE (ml.labelId IN ('SPAM', 'TRASH') OR NOT d.binned) AND ml.labelId NOT IN ('DRAFT', '${ALL_MAIL_LABEL_ID}')
     UNION ALL
     SELECT DISTINCT accountId, threadId, '${ALL_MAIL_LABEL_ID}', listed FROM dated WHERE listed IS NOT NULL;
     DELETE FROM stale_threads;

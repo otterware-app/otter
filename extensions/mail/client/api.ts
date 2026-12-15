@@ -247,8 +247,8 @@ export const mailApi = {
     return ipc("gmail:trashThread", { accountId, threadId, from });
   },
 
-  discardThreadDrafts: (accountId: string, threadId: string): Promise<{ ok: boolean }> =>
-    ipc("gmail:discardThreadDrafts", { accountId, threadId }),
+  discardDraft: (accountId: string, messageId: string): Promise<{ ok: boolean }> =>
+    ipc("gmail:discardThreadDrafts", { accountId, messageId }),
 
   untrashThread: (accountId: string, threadId: string): Promise<{ ok: boolean }> =>
     ipc("gmail:untrashThread", { accountId, threadId }),
@@ -315,9 +315,8 @@ export const mailApi = {
   getDraftForMessage: (
     accountId: string,
     messageId: string,
-    threadId?: string,
   ): Promise<{ draftId: string | null; gone?: true }> =>
-    ipc("gmail:getDraftForMessage", { accountId, messageId, threadId }),
+    ipc("gmail:getDraftForMessage", { accountId, messageId }),
 
   getAttachment: (params: GetAttachmentParams): Promise<GetAttachmentResult> =>
     ipc("gmail:getAttachment", params),

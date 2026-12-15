@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useDebouncedValue, useMailSearch } from "../../client/hooks.ts";
-import { onePerConversation } from "../../client/list-keys.ts";
+import { uniqueListRows } from "../../client/list-keys.ts";
 import { searchOwner, settledQuery } from "./scope";
 
 export function useSearchResults(query: string, accounts: string[], profile: string | undefined) {
@@ -21,7 +21,7 @@ export function useSearchResults(query: string, accounts: string[], profile: str
       (!remote.isError && (!remoteReady || (remote.isFetching && !remote.isFetchingNextPage))));
   const localResultCount = useMemo(() => {
     if (!localQuery) return 0;
-    return onePerConversation((local.data?.pages ?? []).flatMap((page) => page.messages)).length;
+    return uniqueListRows((local.data?.pages ?? []).flatMap((page) => page.messages)).length;
   }, [localQuery, local.data]);
 
   return {

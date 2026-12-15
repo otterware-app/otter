@@ -379,16 +379,26 @@ async function learnDraftIds(
   ctx: SyncContext,
 ): Promise<void> {
   const state = lastRefresh(mailboxSession(accountId));
-  if (!mailChanged && Date.now() - state.draftsAt < DRAFT_CHECK_MAX_AGE_MS) {
-    return;
-  }
+  const recent = Date.now() - state.draftsAt < DRAFT_CHECK_MAX_AGE_MS;
+  if (!mailChanged && recent) return;
   const local = store.getMessageIdsForLabel(accountId, "DRAFT");
-  if (local.length === 0) return;
+  if (!local.length && (recent || !store.getSyncState(accountId).fullSyncDone)) return;
   try {
     const listedAt = Date.now();
     const { drafts, complete } = await listDraftIds(accountId);
     ctx.assertActive();
     state.draftsAt = listedAt;
+    if (store.getSyncState(accountId).fullSyncDone) {
+      const missing = store.filterUnknownIds(
+        accountId,
+        drafts.map((d) => d.messageId),
+      );
+      if (missing.length) {
+        await fetchAndStore(accountId, missing, ctx, "uncached");
+        ctx.assertActive();
+        ctx.bumpRevision();
+      }
+    }
     for (const d of drafts) store.setDraftId(accountId, d.messageId, d.draftId);
     if (complete) {
       const current = new Set(drafts.map((d) => d.messageId));
@@ -396,7 +406,11 @@ async function learnDraftIds(
         .getMessageDates(accountId, local)
         .filter((m) => !current.has(m.id) && m.date < listedAt - 60_000)
         .map((m) => m.id);
-      for (const id of stale) store.deleteMessage(accountId, id);
+      for (const id of stale) {
+        const labels = store.getMessageLabelIds(accountId, id);
+        if (labels?.includes("DRAFT") && !labels.includes("TRASH") && !labels.includes("SPAM"))
+          store.deleteMessage(accountId, id);
+      }
       if (stale.length > 0) {
         logger.info("mail-sync", `removed ${stale.length} stale draft rows`);
         ctx.bumpRevision();

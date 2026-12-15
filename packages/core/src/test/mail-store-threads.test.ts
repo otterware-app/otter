@@ -89,6 +89,56 @@ it("the Drafts view sorts by the drafts themselves", () => {
   ]);
 });
 
+it("pages drafts independently of siblings, newer incoming mail, bins, and alias boundaries", () => {
+  const alias = { address: "alias@example.com", sendAs: ["alias@example.com"] };
+  store.upsertMessages("me", [
+    { ...row("sibling", "replied", 500, ["DRAFT"]), subject: "Unsent", fromEmail: alias.address },
+    row("reply", "replied", 800, ["INBOX"]),
+    row("discarded", "replied", 900, ["TRASH", "DRAFT"]),
+    row("junk", "other", 1100, ["SPAM", "DRAFT"]),
+  ]);
+  const rules = [{ accountId: "me", allOf: ["DRAFT"], noneOf: [] }];
+  expect(store.countLabel("me", "DRAFT").total).toBe(3);
+  expect(store.countCombinedByRules(rules).total).toBe(3);
+  for (const page of [
+    (offset: number) => store.getThreadsPage("me", "DRAFT", offset, 2),
+    (offset: number) => store.getCombinedThreadsByRules(rules, offset, 2),
+  ]) {
+    expect(page(0)).toMatchObject({
+      hasMore: true,
+      messages: [
+        { id: "sibling", subject: "Unsent", date: 500, threadId: "replied" },
+        { id: "compose", date: 400 },
+      ],
+    });
+    expect(page(2)).toMatchObject({
+      hasMore: false,
+      messages: [{ id: "draft", date: 300, threadId: "replied" }],
+    });
+  }
+  expect(store.getThreadsPage("me", "DRAFT", 0, 10, alias).messages.map((m) => m.id)).toEqual([
+    "sibling",
+  ]);
+  expect(
+    store
+      .getThreadsPage("me", "DRAFT", 0, 10, { aliases: [alias.address], sendAs: alias.sendAs })
+      .messages.map((m) => m.id),
+  ).toEqual(["compose", "draft"]);
+});
+
+it("replaces only the old message of a known draft, even when its thread changes", () => {
+  store.setDraftId("me", "draft", "stable");
+  store.setDraftId("me", "compose", "other");
+  store.upsertMessages("me", [row("updated", "new", 600, ["DRAFT"])]);
+  store.setDraftId("me", "updated", "stable");
+  store.deleteOlderDraftVersions("me", "stable", "updated");
+  expect(store.getThreadsPage("me", "DRAFT", 0, 10).messages.map((m) => m.id)).toEqual([
+    "updated",
+    "compose",
+  ]);
+  expect(store.getDraftId("me", "draft")).toBeNull();
+});
+
 it("keeps a message's Reply-To with its detail", () => {
   const detail = { ...row("asked", "ticket", 500, ["INBOX"]), bodyHtml: null, bodyText: "Hi" };
   store.upsertMessageDetail("me", {

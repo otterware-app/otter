@@ -49,7 +49,7 @@ export {
   upsertMessages,
   upsertMessageDetail,
   upsertMessageDetails,
-  deleteOtherDraftsInThread,
+  deleteOlderDraftVersions,
   deleteMessage,
   renameMessage,
   getMessageIdsByHeader,
@@ -107,5 +107,6 @@ export {
   editLabelLocally,
   removeLabelLocally,
 } from "./labels.ts";
-export { type ScopedRule, getCombinedThreadsByRules, countCombinedByRules } from "./combined.ts";
+export type { ScopedRule } from "./scope.ts";
+export { getCombinedThreadsByRules, countCombinedByRules } from "./combined.ts";
 export { type SearchScope, searchMessages } from "./search.ts";

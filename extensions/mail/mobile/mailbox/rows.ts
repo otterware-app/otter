@@ -1,3 +1,4 @@
+import { uniqueListRows } from "../../client/list-keys.ts";
 import type { ListMessagesResult } from "../../client/api.ts";
 import { groupMessagesByDay } from "../../client/rows.ts";
 import type { MessageSummary } from "../../client/types.ts";
@@ -22,7 +23,7 @@ export function mailboxMessages(
   pages: Pick<ListMessagesResult, "messages">[] | undefined,
   drafts?: Pick<RecoveryDraft, "anchor">[],
 ) {
-  const messages = pages?.flatMap((page) => page.messages) ?? [];
+  const messages = uniqueListRows(pages?.flatMap((page) => page.messages) ?? []);
   if (!drafts?.length) return messages;
   const known = new Set(drafts.map(({ anchor }) => anchor.messageId));
   return messages.filter(({ id }) => !known.has(id));

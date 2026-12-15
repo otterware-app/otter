@@ -56,7 +56,7 @@ export function useComposeDraft(initial: ComposeDraft, mailboxes: Mailbox[]) {
   const legacyDraft = useQuery({
     queryKey: ["gmail:legacyDraft", original.id, legacyMessageId],
     enabled: Boolean(legacyMessageId && !original.signedOut),
-    queryFn: () => mailApi.getDraftForMessage(original.id, legacyMessageId!, previous?.threadId),
+    queryFn: () => mailApi.getDraftForMessage(original.id, legacyMessageId!),
   });
   const needsLegacyDraft = Boolean(legacyMessageId && !legacyDraft.data);
   const providerDraft = legacyDraft.data ?? initial.serverDraft;

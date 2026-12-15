@@ -206,7 +206,7 @@ export interface MailProvider {
   ): Promise<{ messageId?: string }>;
   getDraftVersion(accountId: string, draftId: string): Promise<string | null>;
   getDraftRevision?(accountId: string, draftId: string): Promise<string | null>;
-  findDraftId(accountId: string, messageId: string, threadId?: string): Promise<string | null>;
+  findDraftId(accountId: string, messageId: string): Promise<string | null>;
 
   signatures?: {
     get(accountId: string, email: string): Promise<string>;

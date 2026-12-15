@@ -405,8 +405,8 @@ export async function deleteDraft(
     owner.assertActive();
     const current = await readDraft(accountId, draftId);
     owner.assertActive();
-    if (expectRevision && current?.changeKey !== expectRevision) throw new DraftChanged();
     if (!current) return {};
+    if (expectRevision && current.changeKey !== expectRevision) throw new DraftChanged();
     await graph(accountId, `${messagePath(draftId)}/move`, {
       method: "POST",
       body: { destinationId },
@@ -445,16 +445,6 @@ export async function getDraftRevision(accountId: string, draftId: string): Prom
   return (await readDraft(accountId, draftId))?.changeKey ?? null;
 }
 
-export async function findDraftId(
-  accountId: string,
-  messageId: string,
-  threadId?: string,
-): Promise<string | null> {
-  if (store.getMessageLabelIds(accountId, messageId)?.includes("DRAFT")) return messageId;
-  if (!threadId) return null;
-  const draft = store
-    .getThreadMessages(accountId, threadId)
-    .filter((m) => m.labelIds.includes("DRAFT"))
-    .sort((a, b) => b.date - a.date)[0];
-  return draft?.id ?? null;
+export async function findDraftId(accountId: string, messageId: string): Promise<string | null> {
+  return store.getMessageLabelIds(accountId, messageId)?.includes("DRAFT") ? messageId : null;
 }

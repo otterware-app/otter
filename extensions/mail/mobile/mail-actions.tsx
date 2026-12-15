@@ -2,7 +2,8 @@ import { actedFrom, archiveFrom, moveToFolder } from "../client/archive.ts";
 import { capabilitiesOf } from "../client/capabilities.ts";
 import {
   useDeleteThreadsForever,
-  useDiscardThreadDrafts,
+  useDiscardDraft,
+  useModifyMessage,
   useModifyThread,
   useTrashThread,
   useUntrashThread,
@@ -40,10 +41,11 @@ export function useMailActions(
   labels: MailLabel[],
 ) {
   const modify = useModifyThread();
+  const modifyMessage = useModifyMessage();
   const trash = useTrashThread();
   const restore = useUntrashThread();
   const remove = useDeleteThreadsForever();
-  const discard = useDiscardThreadDrafts();
+  const discard = useDiscardDraft();
   const queries = useQueryClient();
   const capabilities = capabilitiesOf(account);
   const from = actedFrom([label]);
@@ -60,7 +62,10 @@ export function useMailActions(
       message: MessageSummary,
       change: { addLabelIds?: string[]; removeLabelIds?: string[] },
       source?: string,
-    ) => modify.mutateAsync({ accountId, threadId: message.threadId, ...change, from: source });
+    ) =>
+      label === "DRAFT"
+        ? modifyMessage.mutateAsync({ accountId, messageId: message.id, ...change })
+        : modify.mutateAsync({ accountId, threadId: message.threadId, ...change, from: source });
 
     try {
       if (action === "delete") {
@@ -86,7 +91,7 @@ export function useMailActions(
             case "trash":
               return trash.mutateAsync({ ...thread, from });
             case "discard":
-              return discard.mutateAsync(thread);
+              return discard.mutateAsync({ accountId, messageId: message.id });
             case "junk":
               return sendChange(
                 message,
@@ -139,6 +144,12 @@ export function useMailActions(
             : removeLabel
               ? { removeLabelIds: [id] }
               : { addLabelIds: [id] };
+        if (label === "DRAFT")
+          return modifyMessage.mutateAsync({
+            accountId: account.id,
+            messageId: message.id,
+            ...change,
+          });
         return modify.mutateAsync({
           accountId: account.id,
           threadId: message.threadId,
@@ -164,10 +175,14 @@ export function confirmDelete(count: number, discard: boolean, run: () => void) 
       : discard
         ? `${count} drafts`
         : `${count} conversations`;
-  Alert.alert(discard ? "Discard draft?" : "Delete forever?", `Permanently delete ${what}?`, [
-    { text: "Cancel", style: "cancel" },
-    { text: discard ? "Discard" : "Delete", style: "destructive", onPress: run },
-  ]);
+  Alert.alert(
+    discard ? "Discard " + what + "?" : "Delete forever?",
+    discard ? undefined : `Permanently delete ${what}?`,
+    [
+      { text: "Cancel", style: "cancel" },
+      { text: discard ? "Discard" : "Delete", style: "destructive", onPress: run },
+    ],
+  );
 }
 
 export function hasLabels(account: MailAccount | undefined, labels: MailLabel[]) {

@@ -17,7 +17,7 @@ import { useCommandHandlers } from "@otter/otter-web/extension-kit/keybindings/d
 import { ALL_MAIL_LABEL_ID, folderName, labelDisplayName } from "../client/label-names.ts";
 import type { MessageSummary } from "../client/types.ts";
 import { type CombinedList } from "../client/rows.ts";
-import { onePerConversation } from "../client/list-keys.ts";
+import { uniqueListRows } from "../client/list-keys.ts";
 import { useSearchResults } from "./search/use-search-results";
 
 export type SearchMode = {
@@ -51,6 +51,7 @@ function useListFilter(viewKey: string, searching: boolean) {
   const filterInputRef = useRef<HTMLInputElement>(null);
   if (viewKey !== prevViewKey) {
     setPrevViewKey(viewKey);
+    setMailboxMode("all");
     if (filterOpen) setFilterOpen(false);
     if (filterText) setFilterText("");
     if (filterStarred) setFilterStarred(false);
@@ -177,7 +178,7 @@ export function useListMessages({
 
   const allMessages: MessageSummary[] = useMemo(() => {
     const pages: { messages: MessageSummary[] }[] = messagesQuery.data?.pages ?? [];
-    return onePerConversation(pages.flatMap((p) => p.messages));
+    return uniqueListRows(pages.flatMap((p) => p.messages));
   }, [messagesQuery.data]);
 
   // The reader can mark this row read while Unread is selected. Keep it until the reader moves on.
@@ -246,10 +247,8 @@ export function useListLabels({
   const allMailRules =
     !isCombined && labelId === ALL_MAIL_LABEL_ID ? [{ accountId, allOf: [], noneOf: [] }] : [];
   const [combinedCounts] = useCombinedCounts([isCombined ? (combined?.rules ?? []) : allMailRules]);
-  const aliasLabels = useLabels(alias && !isCombined ? accountId : null, alias).data;
-  const activeLabel = alias
-    ? aliasLabels?.find((l) => l.id === labelId)
-    : resolveLabel(accountId, labelId);
+  const activeLabels = useLabels(isCombined || searching ? null : accountId, alias).data;
+  const activeLabel = activeLabels?.find((label) => label.id === labelId);
   const listName = combined
     ? combined.name
     : (folderName(labelId, listCapabilities) ??

@@ -70,6 +70,9 @@ keeps the original sign-in. Removing the connection removes its local shared mai
   it's due; Snoozed in the sidebar). Other folders are user labels `folder:<id>`, named by their
   path. Outbox, Conversation History and Sync Issues aren't synced. Each folder's delta state keeps the label its cached mail carries, so a folder whose
   label changes (moved into Deleted Items; the Archive, unlabelled before) relabels its mail.
+- Drafts shows one row per unsent message, sorted by Graph’s last modification time.
+  Replies in the same conversation stay separate. Discard moves just the chosen draft
+  to Deleted Items.
 - Categories are labels `category:<name>`: several per message, with Outlook's preset colors
   (picking a color in the app takes the nearest preset). New labels are categories. Outlook
   can't rename a category, so renaming makes a new one and moves it onto its messages.

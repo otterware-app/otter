@@ -1,9 +1,10 @@
+import { isDraftRow } from "./list-keys.ts";
 import { useMutation, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { isFolderLabel, landLabelChange } from "@otter/contracts";
 import { useCallback } from "react";
 import { host } from "@otter/client/host";
 import { mailApi, type ListMessagesResult } from "./api.ts";
-import { type MailLabel, type MessageSummary } from "./types.ts";
+import type { MailLabel } from "./types.ts";
 import {
   beginUndoGroup,
   quietParams,
@@ -26,18 +27,20 @@ import {
   refreshAfterChange,
 } from "./optimistic-changes.ts";
 
-export function usePruneThreadRows() {
+export function usePruneDraft() {
   const qc = useQueryClient();
-  return (accountId: string, threadId: string) => {
-    const inThread = (m: MessageSummary) =>
-      (m.threadId || m.id) === threadId && (m.accountId ?? accountId) === accountId;
+  return (accountId: string, messageId: string) => {
     const prune = (old: InfiniteData<ListMessagesResult> | undefined) =>
-      removeMessagesFromInfiniteData(old, inThread);
-    for (const [key] of qc.getQueriesData({ queryKey: ["gmail:messages", accountId] })) {
-      qc.setQueryData(key, prune);
-    }
-    for (const [key] of qc.getQueriesData({ queryKey: ["gmail:combinedMessages"] })) {
-      qc.setQueryData(key, prune);
+      removeMessagesFromInfiniteData(
+        old,
+        (m) => isDraftRow(m) && m.id === messageId && (m.accountId ?? accountId) === accountId,
+      );
+    for (const queryKey of [
+      ["gmail:messages", accountId],
+      ["gmail:combinedMessages"],
+      ["gmail:searchMessages"],
+    ]) {
+      qc.setQueriesData({ queryKey }, prune);
     }
   };
 }
@@ -65,22 +68,13 @@ function labelChangeSummary(
   );
 }
 
-/** Delete in Drafts: the conversation's drafts go, and the mail they answer stays. */
-export function useDiscardThreadDrafts() {
+export function useDiscardDraft() {
   const qc = useQueryClient();
+  const prune = usePruneDraft();
   return useMutation({
-    mutationFn: ({ accountId, threadId }: { accountId: string; threadId: string }) => {
-      return mailApi.discardThreadDrafts(accountId, threadId);
-    },
-    onMutate: ({ accountId, threadId }) => {
-      const inThread = (m: MessageSummary) =>
-        (m.threadId || m.id) === threadId && (m.accountId ?? accountId) === accountId;
-      qc.setQueriesData(
-        { queryKey: queryKeys.messages(accountId, "DRAFT") },
-        (old: InfiniteData<ListMessagesResult> | undefined) =>
-          removeMessagesFromInfiniteData(old, inThread),
-      );
-    },
+    mutationFn: ({ accountId, messageId }: { accountId: string; messageId: string }) =>
+      mailApi.discardDraft(accountId, messageId),
+    onMutate: ({ accountId, messageId }) => prune(accountId, messageId),
     onError: (err) => host().notice({ tone: "error", title: describeWriteError(err) }),
     onSettled: () => invalidateMailCaches(qc),
   });

@@ -1,6 +1,12 @@
 import { ALL_MAIL_LABEL_ID, type MessageSummary } from "@otter/contracts/mail-model";
-import { type MailboxScope, NOT_SPAM_TRASH, scopeWhere } from "./scope.ts";
-import { type ScopedRule, rulesWhere, HAS_LABEL } from "./combined.ts";
+import {
+  type MailboxScope,
+  NOT_SPAM_TRASH,
+  scopeWhere,
+  type ScopedRule,
+  rulesWhere,
+  HAS_LABEL,
+} from "./scope.ts";
 import { getDb } from "./database.ts";
 import { stmt } from "@otter/runtime/sqlite";
 import { SUMMARY_COLUMNS, type MessageRow, rowToSummary } from "./rows.ts";
@@ -53,6 +59,7 @@ export function searchMessages(
     ? toFtsMatch(scope.recipientQuery, RECIPIENT_FTS_COLUMNS)
     : null;
   const hasFilters = Boolean(
+    scope?.rules?.length ||
     scope?.postFilter ||
     recipientMatch ||
     scope?.labelId ||
@@ -113,11 +120,25 @@ export function searchMessages(
     conds.push("m.date >= ?");
     params.push(Date.now() - scope.withinDays * 86_400_000);
   }
+  // Most mailboxes have few drafts. Start with their label index, even for the last page.
+  const drafts = scope?.rules
+    ? scope.rules.every((rule) => rule.allOf.includes("DRAFT"))
+    : scope?.labelId === "DRAFT";
+  let source = "messages m";
+  if (drafts) {
+    source =
+      "message_labels d CROSS JOIN messages m ON m.accountId = d.accountId AND m.id = d.messageId";
+    conds.push("d.labelId = 'DRAFT'");
+    if (scope?.rules) {
+      conds.push("d.accountId IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(scope.rules.map((r) => r.accountId)));
+    }
+  }
   const where = conds.length > 0 ? conds.join(" AND ") : "1";
   const rows = stmt(
     d,
     `
-      SELECT ${SUMMARY_COLUMNS} FROM messages m
+      SELECT ${SUMMARY_COLUMNS} FROM ${source}
       WHERE ${where}
       ORDER BY m.date DESC, m.rowid DESC
       LIMIT ? OFFSET ?
