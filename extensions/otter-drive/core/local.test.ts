@@ -31,7 +31,19 @@ const files = new Map<string, Uint8Array>();
 let writesHeld: Promise<void> | undefined;
 const broadcasts: string[] = [];
 const secrets = new Map<string, string>();
+let active = true;
+const presence = new Set<(active: boolean) => void>();
+function setActive(value: boolean) {
+  active = value;
+  for (const listener of presence) listener(active);
+}
+
 setPlatform({
+  onPresence(listener: (active: boolean) => void) {
+    presence.add(listener);
+    listener(active);
+    return () => presence.delete(listener);
+  },
   files: {
     read: async (path: string) => files.get(path) ?? null,
     write: async (path: string, data: Uint8Array | string) => {
@@ -125,6 +137,7 @@ let listing: unknown[] = [];
 let asked: string[] = [];
 
 beforeEach(() => {
+  active = true;
   files.clear();
   secrets.clear();
   // An account each: what's kept in memory is by account.
@@ -340,6 +353,81 @@ describe("what this device keeps", () => {
     await rejected;
     expect(cancel).toHaveBeenCalledOnce();
     expect(source.locked).toBe(false);
+  });
+
+  it("aborts a suspended folder read and starts it again on return", async () => {
+    vi.useFakeTimers();
+    try {
+      const original = globalThis.fetch;
+      let first: AbortSignal | undefined;
+      const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+        if (!first) {
+          first = init!.signal!;
+          return new Promise<Response>(() => {});
+        }
+        return original(url, init);
+      });
+      vi.stubGlobal("fetch", fetch);
+      const folders = drive.folders();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first?.aborted).toBe(false);
+      setActive(false);
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      expect(first?.aborted).toBe(true);
+      expect(fetch).toHaveBeenCalledOnce();
+      setActive(true);
+      expect(await folders).toEqual([folder]);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(presence.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits to list documents when the phone left just after loading folders", async () => {
+    vi.useFakeTimers();
+    try {
+      await drive.folders();
+      setActive(false);
+      const documents = drive.artifacts("f1");
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(asked).toEqual(["/api/v1/folders"]);
+      setActive(true);
+      expect(await documents).toMatchObject([{ id: "a1" }]);
+      expect(asked).toEqual(["/api/v1/folders", "/api/v1/artifacts"]);
+      expect(presence.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still times out a silent foreground listing and allows the next read", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(globalThis.fetch).mockImplementationOnce(() => new Promise(() => {}));
+      vi.stubGlobal("fetch", fetch);
+      const rejected = expect(drive.folders()).rejects.toThrow("stopped answering");
+      await vi.advanceTimersByTimeAsync(60_001);
+      await rejected;
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(await drive.folders()).toEqual([folder]);
+      expect(presence.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("releases a paused listing on sign-out without fetching for the next account", async () => {
+    setActive(false);
+    const folders = drive.folders();
+    const rejected = expect(folders).rejects.toThrow("Sign in to Otter");
+    await vi.waitFor(() => expect(presence.size).toBe(1));
+    user = null;
+    await drive.accountChanged();
+    await rejected;
+    expect(presence.size).toBe(0);
+    setActive(true);
+    expect(asked).toEqual([]);
   });
 
   it("cancels an unresponsive download after a minute of silence", async () => {

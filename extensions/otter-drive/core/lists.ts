@@ -9,7 +9,7 @@ import type { DriveArtifact, DriveFolder } from "../shared/operations.ts";
 import * as local from "./local.ts";
 import { seen, type DriveCache } from "./cache.ts";
 import { reachable, allFolders, driveOf, refusal } from "./folders.ts";
-import { request } from "./transport.ts";
+import { requestList } from "./transport.ts";
 import { assertCurrent, API, type Session, readHidden } from "./account.ts";
 import { artifact } from "./documents.ts";
 
@@ -35,9 +35,8 @@ export async function artifacts(folderId: string, archived = false): Promise<Dri
     const query = new URLSearchParams({ limit: "100", preview: "true" });
     if (archived) query.set("archived", "only");
     if (cursor) query.set("cursor", cursor);
-    const page = await request<ArtifactListResponse>(
+    const page = await requestList<ArtifactListResponse>(
       `${API}/artifacts?${query}`,
-      {},
       auth,
       folderId,
     );
@@ -60,7 +59,7 @@ export async function artifacts(folderId: string, archived = false): Promise<Dri
 
 export async function sharedWithMe(): Promise<DriveArtifact[]> {
   const auth = await reachable(undefined);
-  const result = await request<ApiSuccess<SharedItem[]>>(`${API}/shared`, {}, auth);
+  const result = await requestList<ApiSuccess<SharedItem[]>>(`${API}/shared`, auth);
   const raws = result.data.flatMap((item) =>
     item.type === "artifact" && item.artifact ? [item.artifact] : [],
   );

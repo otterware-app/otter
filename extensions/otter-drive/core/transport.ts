@@ -1,6 +1,7 @@
 import { current } from "./cache.ts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import { attempt, utf8Encode } from "@otter/core/extension-kit";
+import { attempt, platform, subscribe, utf8Encode } from "@otter/core/extension-kit";
 import { DEFAULT_API_URL } from "@otter/contracts/drive";
 import { assertCurrent, type Session, SIGN_IN, credentials } from "./account.ts";
 
@@ -165,4 +166,41 @@ export async function request<T>(
   const value = await response.text();
   if (auth && !current(auth.cache)) throw new Error(SIGN_IN);
   return (value.trim() ? JSON.parse(value) : undefined) as T;
+}
+
+// iOS can suspend JavaScript for hours while a listing's silence timer keeps aging.
+// Restart only these reads on return. A write may already have reached Drive.
+export async function requestList<T>(path: string, auth: Session, folderId?: string): Promise<T> {
+  const { kind, onPresence } = platform();
+  if (kind !== "mobile" || !onPresence) return request<T>(path, {}, auth, folderId);
+
+  const waitFor = (active: boolean) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const ready = yield* Deferred.make<void>();
+        yield* subscribe(() =>
+          onPresence((present) => {
+            if (present === active) Deferred.doneUnsafe(ready, Effect.void);
+          }),
+        );
+        yield* Deferred.await(ready);
+      }),
+    );
+  const read = attempt((signal) => request<T>(path, { signal }, auth, folderId));
+  const listing = Effect.gen(function* () {
+    for (;;) {
+      yield* waitFor(true);
+      const result = yield* Effect.raceFirst(
+        read.pipe(Effect.map((value) => ({ value }))),
+        waitFor(false),
+      );
+      if (result) return result.value;
+    }
+  });
+  return Effect.runPromise(listing, { signal: auth.cache.lifetime.signal }).catch(
+    (error: unknown) => {
+      assertCurrent(auth);
+      throw error;
+    },
+  );
 }
