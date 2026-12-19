@@ -138,13 +138,13 @@ async function refreshLabels(
   const age = Date.now() - state.labelsAt;
   let due = age > LABEL_DETAIL_MAX_AGE_MS || (state.labelsDirty && age > LABEL_DETAIL_MIN_GAP_MS);
   if (!due) {
-    const names = await listLabelNames(accountId);
+    const names = await listLabelNames(accountId, "sync");
     ctx.assertActive();
     const cached = new Map(store.getLabels(accountId).map((l) => [l.id, l.name]));
     due = names.length !== cached.size || names.some((l) => cached.get(l.id) !== l.name);
   }
   if (!due) return false;
-  const labels = await listLabels(accountId);
+  const labels = await listLabels(accountId, "sync");
   ctx.assertActive();
   store.upsertLabels(accountId, labels);
   state.labelsAt = Date.now();

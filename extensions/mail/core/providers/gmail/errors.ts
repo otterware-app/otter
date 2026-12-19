@@ -20,13 +20,13 @@ function isScopeMissing(status: number, body: string): boolean {
   );
 }
 
-// An unusable startHistoryId is a 404 (isHistoryExpiredError). This 400 is about the mailbox's
-// state at Gmail, not the cursor: retry the feed as it stands rather than start it over.
-export function isHistoryPreconditionFailure(path: string, status: number, body: string): boolean {
+export function isSyncPreconditionFailure(path: string, status: number, body: string): boolean {
+  if (status !== 400) return false;
+  // A stale history cursor is a 404. Retry a refused read without resetting the feed.
+  if (path !== "/labels" && !path.startsWith("/history?")) return false;
   return (
-    status === 400 &&
-    path.startsWith("/history?") &&
-    /FAILED_PRECONDITION|failedPrecondition/.test(body)
+    /FAILED_PRECONDITION|failedPrecondition/.test(body) ||
+    gmailErrorMessage(body) === "Precondition check failed."
   );
 }
 

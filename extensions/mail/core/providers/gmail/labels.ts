@@ -12,8 +12,10 @@ type LabelDetail = {
   color?: { backgroundColor?: string; textColor?: string };
 };
 
-export async function listLabelNames(accountId: string): Promise<Label[]> {
-  const { labels } = await gmailFetch<{ labels?: Label[] }>(accountId, "/labels");
+export async function listLabelNames(accountId: string, source?: "sync"): Promise<Label[]> {
+  const { labels } = await gmailFetch<{ labels?: Label[] }>(accountId, "/labels", {
+    background: source === "sync",
+  });
   return labels ?? [];
 }
 
@@ -28,9 +30,9 @@ async function labelDetail(accountId: string, id: string) {
   }
 }
 
-export async function listLabels(accountId: string): Promise<MailLabel[]> {
+export async function listLabels(accountId: string, source?: "sync"): Promise<MailLabel[]> {
   const owner = mailboxSession(accountId);
-  const labels = await listLabelNames(accountId);
+  const labels = await listLabelNames(accountId, source);
   const result = await mapPool(labels, 8, async (label): Promise<MailLabel> => {
     owner.assertActive();
     const detail = await labelDetail(accountId, label.id);

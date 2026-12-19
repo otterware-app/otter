@@ -8,7 +8,7 @@ import { SendUncertain, type Opened } from "../provider.ts";
 import {
   GmailApiError,
   gmailErrorMessage,
-  isHistoryPreconditionFailure,
+  isSyncPreconditionFailure,
   isNetworkError,
 } from "./errors.ts";
 import {
@@ -30,6 +30,7 @@ const REQUEST_TIMEOUT_MS = 90_000;
 type GmailRequest = {
   method?: "POST" | "PUT" | "PATCH" | "DELETE";
   body?: object;
+  background?: boolean;
   opened?: Opened;
 };
 
@@ -111,7 +112,8 @@ export async function gmailFetch<T = void>(
 ): Promise<T> {
   const { method = "GET", opened } = init;
   const body = JSON.stringify(init.body);
-  const background = isBackgroundWork();
+  // The phone and web hosts cannot carry the sync tier across awaits.
+  const background = init.background || isBackgroundWork();
   const owner =
     method === "GET" && (opened || background)
       ? mailActivity(accountId)
@@ -167,7 +169,8 @@ export async function gmailFetch<T = void>(
         continue;
       }
       const transient = api
-        ? api.status >= 500 || isHistoryPreconditionFailure(path, api.status, api.body)
+        ? api.status >= 500 ||
+          (method === "GET" && isSyncPreconditionFailure(path, api.status, api.body))
         : isNetworkError(error);
       if (background && !creating && transient && transientRetries < BACKGROUND_TRANSIENT_RETRIES) {
         await sleepAbortable((api ? 1000 : 2000) * 2 ** transientRetries++, signal);

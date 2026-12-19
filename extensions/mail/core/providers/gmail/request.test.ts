@@ -5,7 +5,7 @@ import { gate } from "@otter/runtime/testing";
 import { stopMailActivity } from "../../activity.ts";
 import { closeMailbox, mailboxSession } from "@otter/runtime/connections/session";
 import { DraftChanged } from "../provider.ts";
-import { createLabel } from "./labels.ts";
+import { createLabel, listLabelNames, listLabels } from "./labels.ts";
 import { fetchMetadataForIds, getMessage } from "./messages.ts";
 import { gmailProvider } from "./index.ts";
 import { acquireQuota, spentLastMinute } from "./quota.ts";
@@ -129,6 +129,64 @@ it("releases the HTTP deadline before waiting to retry and prices each attempt",
   expect((await opening).id).toBe("one");
   expect(vi.getTimerCount()).toBe(0);
   expect(spentLastMinute(id)).toBe(100);
+});
+
+const refusedLabels = () =>
+  Response.json(
+    { error: { message: "Precondition check failed.", status: "FAILED_PRECONDITION" } },
+    { status: 400 },
+  );
+
+it("retries the sync label list without async context, then reads the returned labels", async () => {
+  request
+    .mockResolvedValueOnce(refusedLabels())
+    .mockResolvedValueOnce(
+      Response.json({ labels: [{ id: "INBOX", name: "INBOX", type: "system" }] }),
+    )
+    .mockResolvedValueOnce(Response.json({ messagesUnread: 3 }));
+  const labels = listLabels(id, "sync").catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(request).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await labels).toMatchObject([{ id: "INBOX", unread: 3 }]);
+  expect(request.mock.calls.map(([url]) => new URL(String(url)).pathname.split("/me/")[1])).toEqual(
+    ["labels", "labels", "labels/INBOX"],
+  );
+});
+
+it("propagates a persistent label list refusal instead of returning an empty list", async () => {
+  request.mockImplementation(async () =>
+    Response.json({ error: { message: "Precondition check failed." } }, { status: 400 }),
+  );
+  const failed = expect(listLabelNames(id, "sync")).rejects.toThrow("Precondition check failed.");
+  await vi.runAllTimersAsync();
+  await failed;
+  expect(request).toHaveBeenCalledTimes(4);
+});
+
+it("cancels the label list retry when Mail stops without closing the connection", async () => {
+  request.mockResolvedValueOnce(refusedLabels());
+  const connection = mailboxSession(id);
+  const failed = expect(listLabelNames(id, "sync")).rejects.toThrow();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(vi.getTimerCount()).toBe(1);
+  await stopMailActivity(id);
+  await failed;
+  expect(vi.getTimerCount()).toBe(0);
+  expect(connection.current()).toBe(true);
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("leaves other bad requests, foreground reads and label creation alone", async () => {
+  request.mockResolvedValueOnce(
+    Response.json({ error: { message: "Bad request" } }, { status: 400 }),
+  );
+  await expect(listLabelNames(id, "sync")).rejects.toThrow("Bad request");
+  request.mockImplementation(async () => refusedLabels());
+  await expect(listLabelNames(id)).rejects.toThrow("400");
+  host(true);
+  await expect(createLabel(id, "Travel")).rejects.toThrow("400");
+  expect(request).toHaveBeenCalledTimes(3);
 });
 
 it("never retries a background create after the server may have applied it", async () => {
