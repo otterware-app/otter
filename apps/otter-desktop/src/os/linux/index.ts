@@ -71,9 +71,7 @@ export const linuxOS: HostOS = {
   installsUpdatesOnQuit: false,
   notificationSubtitles: false,
 
-  // Desktops without a supported keyring use the app's local key; files remain readable only by the user.
   prepareSecrets() {
-    if (!safeStorage.isEncryptionAvailable()) safeStorage.setUsePlainTextEncryption(true);
     logger.info("main", "Secrets", { store: safeStorage.getSelectedStorageBackend() });
   },
 

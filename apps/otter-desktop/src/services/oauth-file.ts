@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { captureMailbox, logger, oauthTokens } from "@otter/core";
 
 import { appInfo } from "../backend-protocol.ts";
-import { requestMain } from "../main-link.ts";
+import { sealSecret, unsealMany } from "./keychain.ts";
 
 type TokenFile = { version: 1; accounts: Record<string, string> };
 
@@ -44,7 +44,7 @@ export function oauthFile<T extends { accessToken: string; expiresAt: number }>(
       if (!entries.length) return store;
       const [valid, plains] = await Promise.all([
         options.accepts?.(),
-        requestMain("unsealMany", { items: entries.map(([, sealed]) => sealed) }),
+        unsealMany(entries.map(([, sealed]) => sealed)),
       ]);
       for (const [index, [accountId]] of entries.entries()) {
         const plain = plains[index];
@@ -61,13 +61,14 @@ export function oauthFile<T extends { accessToken: string; expiresAt: number }>(
       }
       return store;
     },
+    atomicWrite: true,
     async write(store: ReadonlyMap<string, T>) {
       const owner = captureMailbox();
       const destination = file();
       const accounts: Record<string, string> = {};
       for (const [accountId, tokens] of store) {
         owner.assertActive();
-        accounts[accountId] = await requestMain("seal", { text: JSON.stringify(tokens) });
+        accounts[accountId] = await sealSecret(JSON.stringify(tokens));
       }
       const body = JSON.stringify({ version: 1, accounts } satisfies TokenFile, null, 2);
       owner.assertActive();

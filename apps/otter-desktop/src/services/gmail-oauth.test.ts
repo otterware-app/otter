@@ -11,14 +11,18 @@ const { requestMain, saved, stateDir } = vi.hoisted(() => ({
 }));
 
 vi.mock("../main-link.ts", () => ({ requestMain }));
-vi.mock("../backend-protocol.ts", () => ({ appInfo: () => ({ stateDir: stateDir.path }) }));
+vi.mock("../backend-protocol.ts", async (original) => ({
+  ...(await original<typeof import("../backend-protocol.ts")>()),
+  appInfo: () => ({ stateDir: stateDir.path }),
+}));
 vi.mock("./credentials-store.ts", () => ({
   getCredentials: async () => ({ clientId: "client", clientSecret: "secret" }),
 }));
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type { DemoGmailMailbox } from "@otter/contracts/demo";
-import { GMAIL_ACCESS_MISSING_MESSAGE, GOOGLE_UNAVAILABLE_MESSAGE } from "@otter/core";
+import { GMAIL_ACCESS_MISSING_MESSAGE, GOOGLE_UNAVAILABLE_MESSAGE, UserError } from "@otter/core";
 
+import { SECRETS_UNAVAILABLE } from "../backend-protocol.ts";
 import { googleAuth } from "./gmail-oauth.ts";
 
 const realFetch = globalThis.fetch;
@@ -81,6 +85,25 @@ it("adds a mailbox that allowed Gmail, even without the optional permissions", a
     id: "me@example.com",
   });
   expect(saved).toHaveLength(1);
+});
+
+it("keeps installed grants when the keychain refuses a new Google sign-in", async () => {
+  const file = path.join(stateDir.path, "google-tokens.json");
+  const original = JSON.stringify({ version: 1, accounts: { "other@example.com": "sealed" } });
+  await fs.writeFile(file, original);
+  grantedScope = "https://mail.google.com/";
+  const request = requestMain.getMockImplementation()!;
+  requestMain.mockImplementation(async (kind: string, params: unknown) => {
+    if (kind === "unsealMany") return [null];
+    if (kind === "seal") throw new Error(SECRETS_UNAVAILABLE);
+    return request(kind, params);
+  });
+  const failed = googleAuth.addAccount("me@example.com");
+  await expect(failed).rejects.toThrow(SECRETS_UNAVAILABLE);
+  expect(await fs.readFile(file, "utf8")).toBe(original);
+  await expect(failed).rejects.toBeInstanceOf(UserError);
+  expect(googleAuth.isSignedIn("me@example.com")).toBe(false);
+  expect(saved).toEqual([]);
 });
 
 it("asks Google only for the services chosen, and adds a calendar-only account", async () => {

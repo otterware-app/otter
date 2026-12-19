@@ -22,6 +22,8 @@ export function oauthTokens<T extends Access>(
   provider: "gmail" | "outlook",
   storage: {
     read(): Promise<Map<string, T>>;
+    /** A rejected atomic write leaves the original file intact, including grants we couldn't read. */
+    atomicWrite?: boolean;
     write(tokens: ReadonlyMap<string, T>): Promise<void>;
     refresh(previous: T, assertActive: () => void): Promise<Refresh<T> | null>;
   },
@@ -70,15 +72,17 @@ export function oauthTokens<T extends Access>(
           const updated = new Map(previous);
           if (next) updated.set(id, next);
           else if (!updated.delete(id)) return;
+          let written = false;
           try {
             await storage.write(updated);
+            written = true;
             assertActive();
             if (publish) {
               await publish();
               assertActive();
             }
           } catch (error) {
-            if (host()) await storage.write(previous);
+            if (host() && (written || !storage.atomicWrite)) await storage.write(previous);
             throw error;
           }
           cache.stored = updated;

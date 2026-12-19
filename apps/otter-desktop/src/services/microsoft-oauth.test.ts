@@ -10,7 +10,10 @@ const { requestMain, stateDir } = vi.hoisted(() => ({
 }));
 
 vi.mock("../main-link.ts", () => ({ requestMain }));
-vi.mock("../backend-protocol.ts", () => ({ appInfo: () => ({ stateDir: stateDir.path }) }));
+vi.mock("../backend-protocol.ts", async (original) => ({
+  ...(await original<typeof import("../backend-protocol.ts")>()),
+  appInfo: () => ({ stateDir: stateDir.path }),
+}));
 
 import { MICROSOFT_AUTHORITY } from "@otter/contracts";
 import { GRAPH_ME_URL } from "@otter/core";
@@ -144,4 +147,19 @@ it("retries a locked keychain without losing the installed Microsoft grant", asy
   expect(await microsoftAuth.getAccessToken(id)).toBe("cached");
   expect(microsoftAuth.isSignedIn(id)).toBe(true);
   expect(await fs.readFile(file, "utf-8")).toBe(saved);
+});
+
+it("preserves the original encryption failure and can retry a Microsoft sign-in", async () => {
+  const mailbox = {
+    provider: "outlook" as const,
+    email: "me@contoso.test",
+    refreshTokens: { desktop: "refresh" },
+  };
+  const error = new Error("Encryption failed");
+  requestMain.mockRejectedValueOnce(error);
+  await expect(microsoftAuth.addDemoAccount!(mailbox)).rejects.toBe(error);
+  expect(microsoftAuth.isSignedIn(mailbox.email)).toBe(false);
+  expect(await fs.readdir(stateDir.path)).toEqual([]);
+  await microsoftAuth.addDemoAccount!(mailbox);
+  expect(microsoftAuth.isSignedIn(mailbox.email)).toBe(true);
 });

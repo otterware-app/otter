@@ -99,9 +99,8 @@ the installed app for `:real`. The desktop app keeps each kind in a home of its 
 What differs between macOS and Linux lives in `apps/otter-desktop/src/os` (`HostOS`); a new
 OS-specific behavior goes there, with a method on the interface both implement, rather than a
 `process.platform` check elsewhere. `pnpm dev:desktop` and `pnpm start` run on Linux as on a
-Mac. Without a keyring the desktop knows (GNOME Keyring, KWallet), secrets are sealed with an
-app key: run under GNOME or KDE, or set `XDG_CURRENT_DESKTOP=GNOME` with gnome-keyring running,
-to exercise the keyring.
+Mac. Saving sign-ins requires GNOME Keyring or KWallet. Run under GNOME or KDE, or set
+`XDG_CURRENT_DESKTOP=GNOME` with gnome-keyring running.
 
 ## Data homes
 
