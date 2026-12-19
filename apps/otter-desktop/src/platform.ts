@@ -6,13 +6,14 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { type AsyncContext, type Platform, type SqlDatabase, UserError } from "@otter/core";
+import { type AsyncContext, type Platform, type SqlDatabase } from "@otter/core";
 import { releaseChannel } from "@otter/shared/release-channel";
 
-import { appInfo, SECRETS_UNAVAILABLE } from "./backend-protocol.ts";
+import { appInfo } from "./backend-protocol.ts";
 import { logger } from "./logger.ts";
 import { requestMain, tellMain } from "./main-link.ts";
 import { backendOS } from "./os/backend.ts";
+import { sealSecret } from "./services/keychain.ts";
 import { googleAuth } from "./services/gmail-oauth.ts";
 import { connectMailSocket } from "./services/mail-socket.ts";
 import { microsoftAuth } from "./services/microsoft-oauth.ts";
@@ -148,11 +149,7 @@ export function desktopPlatform(): Platform {
         }
       },
       async set(name, value) {
-        const sealed = await requestMain("seal", { text: value }).catch((error: unknown) => {
-          if (!(error instanceof Error) || error.message !== SECRETS_UNAVAILABLE) throw error;
-          logger.warn("secrets", "the keychain is unavailable, so a secret wasn't saved");
-          throw new UserError(SECRETS_UNAVAILABLE);
-        });
+        const sealed = await sealSecret(value);
         await changeSecrets(async (secrets) => {
           secrets[name] = sealed;
           return true;

@@ -247,6 +247,7 @@ async function answer(
       return safeStorage.decryptString(Buffer.from(sealed, "base64"));
     }
     case "unsealMany": {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error(SECRETS_UNAVAILABLE);
       const { items } = params as MainRequests["unsealMany"]["params"];
       return items.map((sealed) => {
         try {

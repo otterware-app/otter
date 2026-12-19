@@ -18,21 +18,21 @@ to another app. This page is where they're compared.
 A .deb for Debian 12+ and Ubuntu 22.04+ (x64 and arm64), installed with apt, updating itself
 from GitHub Releases. Everything in the Mac column works the same, except:
 
-| Feature                    | Linux                                                                                       |
-| -------------------------- | ------------------------------------------------------------------------------------------- |
-| Window                     | frameless; minimize, maximize and close over the top bar's right end                        |
-| Window glass               | — (a solid frame)                                                                           |
-| Shortcuts                  | Ctrl where the Mac uses ⌘, in shortcuts and clicks (shown so everywhere)                    |
-| Closing the window         | quits (no Dock to bring it back); launching it again opens it                               |
-| Open at login              | ✓ (an XDG autostart entry)                                                                  |
-| Default mail app           | ✓ (xdg; the list is the apps that open mailto: links)                                       |
-| Dock badge                 | —                                                                                           |
-| Translation                | — (no on-device translator)                                                                 |
-| Tabs out into windows      | — (reorder only: Wayland doesn't let an app move its windows)                               |
-| Saved passwords and tokens | the desktop's keyring (GNOME Keyring, KWallet); elsewhere sealed with an app key, as Chrome |
-| Updates                    | the .deb; "Restart to update" asks for the admin password (not installed on quit)           |
-| Feedback to a local agent  | ✓ (x-terminal-emulator, or a chosen terminal)                                               |
-| Back / Forward             | Ctrl+[ Ctrl+] and the mouse's buttons; no trackpad swipes (a tilt wheel scrolls the same)   |
+| Feature                    | Linux                                                                                     |
+| -------------------------- | ----------------------------------------------------------------------------------------- |
+| Window                     | frameless; minimize, maximize and close over the top bar's right end                      |
+| Window glass               | — (a solid frame)                                                                         |
+| Shortcuts                  | Ctrl where the Mac uses ⌘, in shortcuts and clicks (shown so everywhere)                  |
+| Closing the window         | quits (no Dock to bring it back); launching it again opens it                             |
+| Open at login              | ✓ (an XDG autostart entry)                                                                |
+| Default mail app           | ✓ (xdg; the list is the apps that open mailto: links)                                     |
+| Dock badge                 | —                                                                                         |
+| Translation                | — (no on-device translator)                                                               |
+| Tabs out into windows      | — (reorder only: Wayland doesn't let an app move its windows)                             |
+| Saved passwords and tokens | require an available desktop keyring (GNOME Keyring or KWallet)                           |
+| Updates                    | the .deb; "Restart to update" asks for the admin password (not installed on quit)         |
+| Feedback to a local agent  | ✓ (x-terminal-emulator, or a chosen terminal)                                             |
+| Back / Forward             | Ctrl+[ Ctrl+] and the mouse's buttons; no trackpad swipes (a tilt wheel scrolls the same) |
 
 ## Getting started
 

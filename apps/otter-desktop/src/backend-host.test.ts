@@ -206,6 +206,25 @@ describe("sealing a secret for the backend", () => {
     expect(fixture.safeStorage.encryptString).not.toHaveBeenCalled();
   });
 
+  it("refuses a locked keychain before treating stored grants as unreadable", async () => {
+    const { SECRETS_UNAVAILABLE } = await import("./backend-protocol.ts");
+    fixture.safeStorage.isEncryptionAvailable.mockReturnValue(false);
+    const child = await start();
+    child.emit("message", {
+      type: "request",
+      id: 8,
+      kind: "unsealMany",
+      params: { items: ["sealed"] },
+    });
+    await vi.waitFor(() =>
+      expect(child.postMessage).toHaveBeenCalledWith({
+        type: "reply",
+        id: 8,
+        error: SECRETS_UNAVAILABLE,
+      }),
+    );
+  });
+
   it("passes on any other encryption failure as it is", async () => {
     fixture.safeStorage.encryptString.mockImplementationOnce(() => {
       throw new Error("Error while encrypting the text provided to safeStorage.encryptString.");
