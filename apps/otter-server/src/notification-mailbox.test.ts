@@ -82,9 +82,14 @@ beforeEach(() => {
   fixture.status.mockResolvedValue(undefined);
 });
 
-it("continues on the fresh hub after a retryable mode lookup and delivers only once", async () => {
+const startupReset =
+  "Internal error while starting up Durable Object storage caused object to be reset; reference = test123";
+
+it.each([
+  ["a retryable error", Object.assign(new Error("internal error"), { retryable: true })],
+  ["a storage startup reset", new Error(startupReset)],
+] as const)("delivers once on a fresh hub when the settings read hits %s", async (_, reset) => {
   const { mailbox, hub, getHub } = setup();
-  const reset = Object.assign(new Error("internal error"), { retryable: true });
   getHub.mockReturnValueOnce({
     ...hub,
     notificationModes: vi.fn().mockRejectedValue(reset),
@@ -98,10 +103,26 @@ it("continues on the fresh hub after a retryable mode lookup and delivers only o
   expect(hub.publish).toHaveBeenCalledOnce();
 });
 
+it("does not retry an overloaded hub or unrelated settings failures", async () => {
+  for (const error of [
+    Object.assign(new Error(startupReset), { overloaded: true }),
+    Object.assign(new Error(startupReset), { retryable: false }),
+    new Error("internal error"),
+  ]) {
+    const { mailbox, hub, getHub } = setup();
+    hub.notificationModes = vi.fn().mockRejectedValue(error);
+    await expect(mailbox.alarm()).rejects.toBe(error);
+    expect(getHub).toHaveBeenCalledOnce();
+  }
+});
+
 it("leaves pending mail untouched when the mode lookup still fails", async () => {
   const { mailbox, hub, getHub, data } = setup();
   const reset = Object.assign(new Error("internal error"), { retryable: true });
-  hub.notificationModes = vi.fn().mockRejectedValue(reset);
+  hub.notificationModes = vi
+    .fn()
+    .mockRejectedValueOnce(new Error(startupReset))
+    .mockRejectedValue(reset);
   data.set("outbox:12", { generation: row.generation, sequence: "12" });
   await expect(mailbox.alarm()).rejects.toBe(reset);
   expect(getHub).toHaveBeenCalledTimes(2);

@@ -104,6 +104,7 @@ export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
   const { hub, modes } = yield* retryingResetEffect(
     () => env.USER_HUB.get(id),
     async (hub) => ({ hub, modes: await hub.notificationModes(userId) }),
+    { retryStorageStartup: true },
   );
   const phones = yield* attempt(() => devices(env, userId, email, modes));
   if (background && !phones.length) return;
