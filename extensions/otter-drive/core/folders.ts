@@ -5,13 +5,13 @@ import { type ApiSuccess, type Folder } from "@otter/contracts/drive";
 import type { DriveFolder } from "../shared/operations.ts";
 import * as local from "./local.ts";
 import { assertCurrent, type Session, API, signedIn, HIDDEN, SHARED } from "./account.ts";
-import { request } from "./transport.ts";
+import { requestList } from "./transport.ts";
 
 export async function allFolders(auth: Session): Promise<DriveFolder[]> {
   const folders = auth.cache.folders.get(
     "folders",
     attempt(async () => {
-      const result = await request<ApiSuccess<Folder[]>>(`${API}/folders`, {}, auth);
+      const result = await requestList<ApiSuccess<Folder[]>>(`${API}/folders`, auth);
       const list = result.data.map(({ id, name, slug, parentId, kind, role, shared }) => ({
         id,
         name,
