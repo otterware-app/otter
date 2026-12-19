@@ -60,13 +60,15 @@ function setup() {
     notificationModes: async () => ({}),
     mailAlerts: async () => [],
   };
+  const getHub = vi.fn(() => hub);
   const env = {
-    USER_HUB: { idFromName: (id: string) => id, get: () => hub },
+    USER_HUB: { idFromName: (id: string) => id, get: getHub },
     DB: { prepare: () => ({ bind: (value: string) => ({ run: () => fixture.status(value) }) }) },
   };
   return {
     data,
     hub,
+    getHub,
     storage,
     mailbox: new NotificationMailbox(ctx as unknown as DurableObjectState, env as unknown as Env),
   };
@@ -78,6 +80,35 @@ beforeEach(() => {
   fixture.connection.mockResolvedValue(row);
   fixture.queue.mockResolvedValue(undefined);
   fixture.status.mockResolvedValue(undefined);
+});
+
+it("continues on the fresh hub after a retryable mode lookup and delivers only once", async () => {
+  const { mailbox, hub, getHub } = setup();
+  const reset = Object.assign(new Error("internal error"), { retryable: true });
+  getHub.mockReturnValueOnce({
+    ...hub,
+    notificationModes: vi.fn().mockRejectedValue(reset),
+    publish: vi.fn().mockRejectedValue(reset),
+  });
+  fixture.read.mockResolvedValueOnce({ ...noMail, messages: [{ messageId: "10", inbox: true }] });
+  await mailbox.alarm();
+  expect(getHub).toHaveBeenCalledTimes(2);
+  expect(fixture.read).toHaveBeenCalledOnce();
+  expect(fixture.queue).toHaveBeenCalledOnce();
+  expect(hub.publish).toHaveBeenCalledOnce();
+});
+
+it("leaves pending mail untouched when the mode lookup still fails", async () => {
+  const { mailbox, hub, getHub, data } = setup();
+  const reset = Object.assign(new Error("internal error"), { retryable: true });
+  hub.notificationModes = vi.fn().mockRejectedValue(reset);
+  data.set("outbox:12", { generation: row.generation, sequence: "12" });
+  await expect(mailbox.alarm()).rejects.toBe(reset);
+  expect(getHub).toHaveBeenCalledTimes(2);
+  expect(data.has("outbox:12")).toBe(true);
+  expect(fixture.read).not.toHaveBeenCalled();
+  expect(fixture.queue).not.toHaveBeenCalled();
+  expect(hub.publish).not.toHaveBeenCalled();
 });
 
 it("replays the committed arrival before trying another provider read", async () => {

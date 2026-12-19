@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Sentry from "@sentry/cloudflare";
 import { attempt } from "@otter/shared/effects";
+import { retryingResetEffect } from "./durable-objects.ts";
 import type { Env } from "./env.ts";
 import { log } from "./log.ts";
 import { connection, NotificationFailure, type Connection } from "./notification-connections.ts";
@@ -99,8 +100,11 @@ export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
     return;
   }
   if (background && row.status === "reauthorize") return;
-  const hub = env.USER_HUB.get(env.USER_HUB.idFromName(userId));
-  const modes = yield* attempt(() => hub.notificationModes(userId));
+  const id = env.USER_HUB.idFromName(userId);
+  const { hub, modes } = yield* retryingResetEffect(
+    () => env.USER_HUB.get(id),
+    async (hub) => ({ hub, modes: await hub.notificationModes(userId) }),
+  );
   const phones = yield* attempt(() => devices(env, userId, email, modes));
   if (background && !phones.length) return;
   const current = attempt(
