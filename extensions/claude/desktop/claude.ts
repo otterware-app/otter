@@ -71,7 +71,7 @@ export function createClaude(): ChatProvider<ClaudeSettings> {
       await ensureShellPath();
       let version: string;
       try {
-        version = await claudeVersion(settings, activity.signal);
+        version = await claudeVersion(settings, activity);
       } catch (error) {
         const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
         return {

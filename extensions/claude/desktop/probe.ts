@@ -1,9 +1,14 @@
 import * as Effect from "effect/Effect";
 import { promisify } from "node:util";
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileException } from "node:child_process";
 import { agentWorkspace } from "@otter/otter-desktop/extension-kit";
 import { attempt, evaluate } from "@otter/core/extension-kit";
-import type { ProviderModel, ProviderModelOption, Skill } from "@otter/core/extension-kit";
+import type {
+  AgentActivity,
+  ProviderModel,
+  ProviderModelOption,
+  Skill,
+} from "@otter/core/extension-kit";
 import { type ClaudeSettings } from "./settings.ts";
 import { claudeBinary, claudeEnv, loadClaudeSdk, promptQueue } from "./sdk.ts";
 
@@ -11,11 +16,20 @@ const VERSION_TIMEOUT_MS = 10_000;
 
 const runFile = promisify(execFile);
 
-export async function claudeVersion(settings: ClaudeSettings, signal: AbortSignal) {
-  const { stdout, stderr } = await runFile(claudeBinary(settings), ["--version"], {
-    timeout: VERSION_TIMEOUT_MS,
-    env: claudeEnv(settings),
-    signal,
+export async function claudeVersion(settings: ClaudeSettings, activity: AgentActivity) {
+  const check = () =>
+    runFile(claudeBinary(settings), ["--version"], {
+      timeout: VERSION_TIMEOUT_MS,
+      env: claudeEnv(settings),
+      signal: activity.signal,
+    });
+  const { stdout, stderr } = await check().catch(async (error: ExecFileException) => {
+    const interrupted =
+      error.signal === "SIGTERM" || error.signal === "SIGKILL" || error.signal === "SIGHUP";
+    const busy = error.code === "EAGAIN" || error.code === "ETXTBSY";
+    if ((!interrupted && !busy) || !(await activity.wait(250))) throw error;
+    activity.signal.throwIfAborted();
+    return check();
   });
   return `${stdout}${stderr}`.match(/\d+\.\d+\.\d+/)?.[0] ?? "";
 }
