@@ -1,61 +1,84 @@
+import type { z } from "zod";
+import * as Effect from "effect/Effect";
+import { evaluate } from "@otter/runtime/effects";
+import { mailActivity } from "../../activity.ts";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import { DraftChanged } from "../provider.ts";
+import * as answers from "./answers.ts";
 import { GmailApiError } from "./errors.ts";
-import { gmailFetch, gmailPages } from "./request.ts";
+import { askGmail, tellGmail } from "./request.ts";
 
-type Draft = { id: string; message?: { id?: string } };
-type DraftList = { drafts?: Draft[]; nextPageToken?: string };
 type DraftId = { draftId: string; messageId: string };
 
-export async function getDraftVersion(accountId: string, draftId: string): Promise<string | null> {
-  try {
-    const draft = await gmailFetch<Draft>(accountId, `/drafts/${draftId}?format=minimal`);
-    return draft.message?.id ?? null;
-  } catch (error) {
-    if (error instanceof GmailApiError && error.status === 404) return null;
-    throw error;
-  }
-}
+const isGone = (error: Error) => error instanceof GmailApiError && error.status === 404;
 
-function draftPages(accountId: string) {
-  return gmailPages(accountId, (pageToken) => {
+export const getDraftVersion = (accountId: string, draftId: string) =>
+  askGmail(answers.draftVersion, accountId, `/drafts/${draftId}?format=minimal`).pipe(
+    Effect.map(({ message }) => message?.id ?? null),
+    Effect.catchIf(isGone, () => Effect.succeed(null)),
+  );
+
+/** Reads the drafts a page at a time, until `read` has what it wants or there are no more. */
+const eachPage = Effect.fnUntraced(function* <A>(
+  accountId: string,
+  read: (page: z.infer<typeof answers.drafts>) => A | undefined,
+) {
+  const owner = mailActivity(accountId);
+  const seen = new Set<string>();
+  let pageToken: string | undefined;
+  do {
+    yield* evaluate(owner.assertActive);
     const query = new URLSearchParams({ maxResults: "100" });
-    if (pageToken) query.set("pageToken", pageToken);
-    return gmailFetch<DraftList>(accountId, `/drafts?${query}`);
-  });
-}
+    if (pageToken) {
+      seen.add(pageToken);
+      query.set("pageToken", pageToken);
+    }
+    const page: z.infer<typeof answers.drafts> = yield* askGmail(
+      answers.drafts,
+      accountId,
+      `/drafts?${query}`,
+    );
+    yield* evaluate(owner.assertActive);
+    pageToken = page.nextPageToken;
+    if (pageToken && seen.has(pageToken))
+      return yield* Effect.fail(new Error("Gmail repeated a page token."));
+    const wanted = read(page);
+    if (wanted !== undefined) return wanted;
+  } while (pageToken);
+});
 
-export async function listDraftIds(accountId: string) {
+export const listDraftIds = Effect.fnUntraced(function* (accountId: string) {
   const drafts: DraftId[] = [];
   let pages = 0;
   let complete = true;
-  for await (const page of draftPages(accountId)) {
+  yield* eachPage(accountId, (page) => {
     for (const { id, message } of page.drafts ?? []) {
       if (message?.id) drafts.push({ draftId: id, messageId: message.id });
       else complete = false;
     }
     // A short page may still have a continuation. A partial list proves presence only.
-    if (++pages === 5 && page.nextPageToken) return { drafts, complete: false };
-  }
+    if (++pages < 5 || !page.nextPageToken) return;
+    complete = false;
+    return "enough";
+  });
   return { drafts, complete };
-}
+});
 
-export async function findDraftIdByMessageId(
+export const findDraftIdByMessageId = (accountId: string, messageId: string) =>
+  Effect.map(
+    eachPage(accountId, (page) => page.drafts?.find((d) => d.message?.id === messageId)?.id),
+    (id) => id ?? null,
+  );
+
+export const deleteDraft = Effect.fnUntraced(function* (
   accountId: string,
-  messageId: string,
-): Promise<string | null> {
-  for await (const page of draftPages(accountId)) {
-    const own = page.drafts?.find((d) => d.message?.id === messageId);
-    if (own) return own.id;
-  }
-  return null;
-}
-
-export async function deleteDraft(accountId: string, draftId: string, expectRevision?: string) {
+  draftId: string,
+  expectRevision?: string,
+): Effect.fn.Return<{ messageId?: string }, Error | DraftChanged> {
   const owner = mailboxSession(accountId);
-  const messageId = await getDraftVersion(accountId, draftId);
-  owner.assertActive();
-  if (expectRevision && messageId !== expectRevision) throw new DraftChanged();
-  await gmailFetch(accountId, `/drafts/${draftId}`, { method: "DELETE" });
-  return { ok: true, messageId: messageId ?? undefined };
-}
+  const messageId = yield* getDraftVersion(accountId, draftId);
+  yield* evaluate(owner.assertActive);
+  if (expectRevision && messageId !== expectRevision) return yield* new DraftChanged();
+  yield* tellGmail(accountId, `/drafts/${draftId}`, { method: "DELETE" });
+  return { messageId: messageId ?? undefined };
+});

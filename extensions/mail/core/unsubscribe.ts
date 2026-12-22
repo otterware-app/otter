@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { assertMailboxActive, getAccount } from "@otter/runtime/connections/account-store";
 import { providerFor } from "./providers/index.ts";
@@ -26,21 +28,20 @@ function parse(header: string, oneClick: boolean): Parsed | null {
   return https || mailto ? { https, mailto, oneClick: oneClick && Boolean(https) } : null;
 }
 
-async function lookup(owner: MailboxSession, messageId: string): Promise<Parsed | null> {
+const lookup = Effect.fnUntraced(function* (owner: MailboxSession, messageId: string) {
   const { accountId } = owner;
-  assertMailboxActive(accountId);
+  yield* evaluate(() => assertMailboxActive(accountId));
   const cache = headers(owner);
   if (cache.has(messageId)) return cache.get(messageId)!;
-  const { listUnsubscribe, oneClick } = await providerFor(accountId).getUnsubscribeHeaders(
-    accountId,
-    messageId,
+  const { listUnsubscribe, oneClick } = yield* attempt(() =>
+    providerFor(accountId).getUnsubscribeHeaders(accountId, messageId),
   );
-  owner.assertActive();
+  yield* evaluate(owner.assertActive);
   const parsed = listUnsubscribe ? parse(listUnsubscribe, oneClick) : null;
   cache.set(messageId, parsed);
   if (cache.size > MAX_CACHED_HEADERS) cache.delete(cache.keys().next().value!);
   return parsed;
-}
+});
 
 function describe(p: Parsed): UnsubscribeInfo {
   if (p.oneClick && p.https) return { method: "oneClick", target: new URL(p.https).hostname };
@@ -49,15 +50,12 @@ function describe(p: Parsed): UnsubscribeInfo {
   return { method: "web", target: new URL(p.https!).hostname };
 }
 
-export async function getUnsubscribe(
-  accountId: string,
-  messageId: string,
-): Promise<UnsubscribeInfo | null> {
+export const getUnsubscribe = Effect.fnUntraced(function* (accountId: string, messageId: string) {
   const owner = mailboxSession(accountId);
-  const parsed = await lookup(owner, messageId);
-  owner.assertActive();
-  return parsed ? describe(parsed) : null;
-}
+  const parsed = yield* lookup(owner, messageId);
+  yield* evaluate(owner.assertActive);
+  return parsed ? yield* evaluate(() => describe(parsed)) : null;
+});
 
 export function unsubscribeEmail(
   mailto: string,
@@ -75,47 +73,57 @@ export function unsubscribeEmail(
   return { to, subject, body, raw };
 }
 
-async function sendUnsubscribeEmail(owner: MailboxSession, mailto: string): Promise<void> {
+const sendUnsubscribeEmail = Effect.fnUntraced(function* (owner: MailboxSession, mailto: string) {
   const { accountId } = owner;
-  const account = await getAccount(accountId);
-  owner.assertActive();
-  if (!account) throw new Error("This mailbox no longer exists.");
-  const { raw } = unsubscribeEmail(mailto, formatAddress(account.name ?? "", account.email));
-  await providerFor(accountId).sendRaw(accountId, raw);
-}
+  const account = yield* attempt(() => getAccount(accountId));
+  yield* evaluate(owner.assertActive);
+  if (!account) return yield* Effect.fail(new Error("This mailbox no longer exists."));
+  const { raw } = yield* evaluate(() =>
+    unsubscribeEmail(mailto, formatAddress(account.name ?? "", account.email)),
+  );
+  yield* providerFor(accountId).sendRaw(accountId, raw);
+});
 
-export async function unsubscribe(
+const askOneClick = (url: string) =>
+  Effect.uninterruptible(
+    attempt(() =>
+      fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "List-Unsubscribe=One-Click",
+        signal: AbortSignal.timeout(15_000),
+      }),
+    ),
+  );
+
+export const unsubscribe = Effect.fnUntraced(function* (
   accountId: string,
   messageId: string,
-): Promise<{ done: true } | { openUrl: string }> {
+): Effect.fn.Return<{ done: true } | { openUrl: string }, Error> {
   const owner = mailboxSession(accountId);
-  const parsed = await lookup(owner, messageId);
-  owner.assertActive();
-  if (!parsed) throw new Error("This message has no unsubscribe link.");
+  const parsed = yield* lookup(owner, messageId);
+  yield* evaluate(owner.assertActive);
+  if (!parsed) return yield* Effect.fail(new Error("This message has no unsubscribe link."));
   if (parsed.oneClick && parsed.https) {
-    const response = await fetch(parsed.https, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: "List-Unsubscribe=One-Click",
-      signal: AbortSignal.timeout(15_000),
-    });
-    owner.assertActive();
+    const host = new URL(parsed.https).hostname;
+    const response = yield* askOneClick(parsed.https);
+    yield* evaluate(owner.assertActive);
     if (response.ok) {
-      logger.info("unsubscribe", "one-click", { host: new URL(parsed.https).hostname });
-      remember(accountId, messageId);
+      logger.info("unsubscribe", "one-click", { host });
+      yield* evaluate(() => remember(accountId, messageId));
       return { done: true };
     }
     logger.info("unsubscribe", "one-click refused", { status: response.status });
   }
   if (parsed.mailto) {
-    await sendUnsubscribeEmail(owner, parsed.mailto);
-    owner.assertActive();
+    yield* sendUnsubscribeEmail(owner, parsed.mailto);
+    yield* evaluate(owner.assertActive);
     logger.info("unsubscribe", "mailto");
-    remember(accountId, messageId);
+    yield* evaluate(() => remember(accountId, messageId));
     return { done: true };
   }
   return { openUrl: parsed.https! };
-}
+});
 
 function remember(accountId: string, messageId: string): void {
   const detail = store.getMessageDetail(accountId, messageId);

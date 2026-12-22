@@ -1,4 +1,11 @@
+import * as Context from "effect/Context";
+
 export type Lane = "sync" | "backfill" | "prefetch";
+
+/** The background work a request is part of. Unset, someone is waiting for it. */
+export const CurrentLane = Context.Reference<Lane | undefined>("otter/CurrentLane", {
+  defaultValue: () => undefined,
+});
 
 /**
  * A read the user is waiting on: the message they opened. It goes ahead of all

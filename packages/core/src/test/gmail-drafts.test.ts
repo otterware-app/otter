@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -60,9 +61,9 @@ it("retains unseen local draft rows if five short pages leave a continuation tok
 });
 
 it("finds the exact draft beyond the background sync limit without guessing a sibling", async () => {
-  expect(await findDraftIdByMessageId(account, "m1")).toBe("d1");
+  expect(await Effect.runPromise(findDraftIdByMessageId(account, "m1"))).toBe("d1");
   pages = 0;
-  expect(await findDraftIdByMessageId(account, "m6")).toBe("d6");
+  expect(await Effect.runPromise(findDraftIdByMessageId(account, "m6"))).toBe("d6");
   pages = 0;
-  expect(await findDraftIdByMessageId(account, "old")).toBeNull();
+  expect(await Effect.runPromise(findDraftIdByMessageId(account, "old"))).toBeNull();
 });

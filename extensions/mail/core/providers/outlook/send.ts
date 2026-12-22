@@ -9,10 +9,14 @@
  * shared, editable draft must never be the message submitted by id.
  */
 
+import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
+import { z } from "zod";
 import { toBase64, utf8Encode } from "@otter/shared/bytes";
+import { asError, attempt, evaluate } from "@otter/runtime/effects";
 import { logger, UserError } from "@otter/runtime/logger";
 import { sharedMailbox } from "@otter/runtime/connections/account-store";
-import { mailboxSession } from "@otter/runtime/connections/session";
+import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
 import * as store from "../../storage/mail-store.ts";
 import { attachmentFingerprint, splitAddressList } from "../../outgoing.ts";
 import type { ComposeAttachment } from "@otter/contracts/mail-model";
@@ -21,13 +25,16 @@ import {
   SendUncertain,
   type DraftSave,
   type OutgoingMail,
+  type SavedDraft,
   type ScheduleOutcome,
   type SubmissionContext,
 } from "../provider.ts";
 import { attach, draftFiles, verifyUpload, type Uploaded } from "./draft-files.ts";
 import { folderLabel, isSyncedFolder, stillInMailbox, wellKnownId } from "./folders.ts";
-import { graph, isNotFound, GraphError } from "@otter/runtime/connections/graph";
-import { messagePath, type ApiMessage } from "./messages.ts";
+import { askGraph, isNotFound, GraphError, tellGraph } from "@otter/runtime/connections/graph";
+import * as answers from "./answers.ts";
+import type { DraftMessage } from "./answers.ts";
+import { messagePath } from "./messages.ts";
 
 type Recipient = { emailAddress: { address: string; name?: string } };
 
@@ -63,22 +70,21 @@ function fields(
   };
 }
 
-async function messageByHeader(accountId: string, header: string): Promise<string | null> {
+const messageByHeader = (accountId: string, header: string) => {
   const filter = encodeURIComponent(`internetMessageId eq '${header.replace(/'/g, "''")}'`);
-  const found = await graph<{ value?: { id: string }[] }>(
-    accountId,
-    `/me/messages?$filter=${filter}&$select=id&$top=1`,
+  return Effect.map(
+    askGraph(answers.found, accountId, `/me/messages?$filter=${filter}&$select=id&$top=1`),
+    ({ value }) => value?.[0]?.id ?? null,
   );
-  return found.value?.[0]?.id ?? null;
-}
+};
 
-async function repliedTo(
+const repliedTo = Effect.fnUntraced(function* (
   accountId: string,
   inReplyTo: string | undefined,
   threadId: string | undefined,
-): Promise<string | null> {
+) {
   if (inReplyTo) {
-    const id = await messageByHeader(accountId, inReplyTo);
+    const id = yield* messageByHeader(accountId, inReplyTo);
     if (id) return id;
   }
   if (!threadId) return null;
@@ -87,89 +93,110 @@ async function repliedTo(
     .filter((m) => !m.labelIds.includes("DRAFT"))
     .sort((a, b) => b.date - a.date)[0];
   return latest?.id ?? null;
-}
+});
 
-async function createDraft(
+type Content = Omit<OutgoingMail, "inReplyTo" | "references" | "attachments">;
+
+const createReply = Effect.fnUntraced(function* (
+  owner: MailboxSession,
+  mail: Content,
+  replyTo: string,
+) {
+  const { accountId } = owner;
+  const reply = yield* askGraph(answers.draft, accountId, `${messagePath(replyTo)}/createReply`, {
+    method: "POST",
+  });
+  yield* evaluate(owner.assertActive);
+  return yield* askGraph(answers.draft, accountId, messagePath(reply.id), {
+    method: "PATCH",
+    body: fields(accountId, mail),
+  }).pipe(Effect.tapError(() => discardIfCurrent(owner, reply.id)));
+});
+
+const createDraft = Effect.fnUntraced(function* (
   accountId: string,
-  mail: Omit<OutgoingMail, "inReplyTo" | "references" | "attachments">,
+  mail: Content,
   replyTo: string | null,
-): Promise<ApiMessage> {
+) {
   const owner = mailboxSession(accountId);
-  if (replyTo) {
-    try {
-      const draft = await graph<ApiMessage>(accountId, `${messagePath(replyTo)}/createReply`, {
-        method: "POST",
-      });
-      owner.assertActive();
-      try {
-        return await graph<ApiMessage>(accountId, messagePath(draft.id), {
-          method: "PATCH",
-          body: fields(accountId, mail),
-        });
-      } catch (err) {
-        if (owner.current()) await discard(accountId, draft.id);
-        throw err;
-      }
-    } catch (err) {
-      if (!isNotFound(err)) throw err;
-    }
-  }
-  owner.assertActive();
-  return graph<ApiMessage>(accountId, "/me/messages", {
+  const reply = replyTo
+    ? yield* createReply(owner, mail, replyTo).pipe(
+        Effect.catchIf(isNotFound, () => Effect.succeed(null)),
+      )
+    : null;
+  if (reply) return reply;
+  yield* evaluate(owner.assertActive);
+  return yield* askGraph(answers.draft, accountId, "/me/messages", {
     method: "POST",
     body: fields(accountId, mail),
   });
-}
+});
 
-async function discard(accountId: string, id: string): Promise<void> {
-  await graph(accountId, `${messagePath(id)}/permanentDelete`, { method: "POST" }).catch(() => {});
-}
+const discardIfCurrent = (owner: MailboxSession, id: string) =>
+  Effect.suspend(() =>
+    owner.current()
+      ? Effect.ignore(
+          tellGraph(owner.accountId, `${messagePath(id)}/permanentDelete`, { method: "POST" }),
+        )
+      : Effect.void,
+  );
+
+const onUncertain = (cause: unknown) => new SendUncertain({ cause });
 
 /** `/send`. When its answer is lost, the message tells: sent, still in Drafts, or unknown. */
-async function submit(accountId: string, id: string): Promise<void> {
-  const owner = mailboxSession(accountId);
-  try {
-    await graph(accountId, `${messagePath(id)}/send`, {
-      method: "POST",
-      onUncertain: (cause) => new SendUncertain({ cause }),
-    });
-  } catch (err) {
-    if (err instanceof GraphError && err.status === 403 && sharedMailbox(accountId))
-      throw new UserError(
-        `Exchange refused to send from ${accountId}. Ask your administrator for Send As or Send on Behalf permission.`,
-      );
-    if (!(err instanceof SendUncertain) || !owner.current()) throw err;
-    const message = await graph<ApiMessage>(
-      accountId,
-      `${messagePath(id)}?$select=id,isDraft,parentFolderId`,
-    ).catch(() => null);
-    if (message?.isDraft === false) return;
-    if (!owner.current() || !message?.parentFolderId || message.isDraft !== true) throw err;
-    const drafts = await wellKnownId(accountId, "drafts").catch(() => null);
-    if (message.parentFolderId === drafts) throw err.cause;
-    throw err;
-  }
-}
-
-async function syncAttachments(
+const submit = Effect.fnUntraced(function* (
   accountId: string,
-  saved: ApiMessage,
+  id: string,
+): Effect.fn.Return<void, Error | SendUncertain> {
+  const owner = mailboxSession(accountId);
+  const sent = yield* Effect.result(
+    tellGraph(accountId, `${messagePath(id)}/send`, { method: "POST", onUncertain }),
+  );
+  if (Result.isSuccess(sent)) return;
+  const error = sent.failure;
+  if (error instanceof GraphError && error.status === 403 && sharedMailbox(accountId))
+    return yield* Effect.fail(
+      new UserError(
+        `Exchange refused to send from ${accountId}. Ask your administrator for Send As or Send on Behalf permission.`,
+      ),
+    );
+  if (!(error instanceof SendUncertain) || !owner.current()) return yield* Effect.fail(error);
+  const message = yield* askGraph(
+    answers.draft,
+    accountId,
+    `${messagePath(id)}?$select=id,isDraft,parentFolderId`,
+  ).pipe(Effect.orElseSucceed(() => null));
+  if (message?.isDraft === false) return;
+  if (!owner.current() || !message?.parentFolderId || message.isDraft !== true)
+    return yield* Effect.fail(error);
+  const drafts = yield* attempt(() => wellKnownId(accountId, "drafts")).pipe(
+    Effect.orElseSucceed(() => null),
+  );
+  const neverLeft = message.parentFolderId === drafts;
+  return yield* Effect.fail(neverLeft ? asError(error.cause) : error);
+});
+
+const syncAttachments = Effect.fnUntraced(function* (
+  accountId: string,
+  saved: DraftMessage,
   attachments: ComposeAttachment[],
-): Promise<Uploaded[] | undefined> {
+): Effect.fn.Return<Uploaded[] | undefined, Error | DraftChanged> {
   const owner = mailboxSession(accountId);
   const path = `${messagePath(saved.id)}/attachments`;
-  const remove = await draftFiles(accountId, saved.id);
+  const remove = yield* draftFiles(accountId, saved.id);
   if (!remove.length && !attachments.length) return;
-  owner.assertActive();
-  if (saved.changeKey && (await getDraftRevision(accountId, saved.id)) !== saved.changeKey)
-    throw new DraftChanged();
+  yield* evaluate(owner.assertActive);
+  if (saved.changeKey && (yield* getDraftRevision(accountId, saved.id)) !== saved.changeKey)
+    return yield* new DraftChanged();
   for (const current of remove) {
-    owner.assertActive();
-    await graph(accountId, `${path}/${encodeURIComponent(current.id)}`, { method: "DELETE" });
+    yield* evaluate(owner.assertActive);
+    yield* tellGraph(accountId, `${path}/${encodeURIComponent(current.id)}`, {
+      method: "DELETE",
+    });
   }
-  owner.assertActive();
-  return attach(accountId, saved.id, attachments);
-}
+  yield* evaluate(owner.assertActive);
+  return yield* attach(accountId, saved.id, attachments);
+});
 
 /**
  * Has Exchange send a draft at `sendAt`: PidTagDeferredSendTime, a MAPI
@@ -178,9 +205,9 @@ async function syncAttachments(
  * It waits in the Outbox, which isn't synced, rather than in Drafts, where it
  * would show as a draft nobody can edit. It keeps its id, then in Sent Items.
  */
-async function hold(accountId: string, id: string, sendAt: number): Promise<void> {
+const hold = Effect.fnUntraced(function* (accountId: string, id: string, sendAt: number) {
   const owner = mailboxSession(accountId);
-  await graph(accountId, messagePath(id), {
+  yield* tellGraph(accountId, messagePath(id), {
     method: "PATCH",
     body: {
       singleValueExtendedProperties: [
@@ -188,82 +215,91 @@ async function hold(accountId: string, id: string, sendAt: number): Promise<void
       ],
     },
   });
-  owner.assertActive();
-  await graph(accountId, `${messagePath(id)}/move`, {
+  yield* evaluate(owner.assertActive);
+  yield* tellGraph(accountId, `${messagePath(id)}/move`, {
     method: "POST",
     body: { destinationId: "outbox" },
   });
-}
+});
 
-export async function send(
+export const send = Effect.fnUntraced(function* (
   accountId: string,
   mail: OutgoingMail,
   sendAt?: number,
   context?: SubmissionContext,
-): Promise<{ messageId: string }> {
-  if (recipients(mail.to).length + recipients(mail.cc).length + recipients(mail.bcc).length === 0) {
-    throw new Error("Add at least one recipient.");
-  }
+): Effect.fn.Return<{ messageId: string }, Error | SendUncertain> {
+  if (recipients(mail.to).length + recipients(mail.cc).length + recipients(mail.bcc).length === 0)
+    return yield* Effect.fail(new Error("Add at least one recipient."));
   const owner = mailboxSession(accountId);
-  const replyTo = await repliedTo(accountId, mail.inReplyTo, mail.threadId);
-  owner.assertActive();
-  const draft = await createDraft(accountId, mail, replyTo);
-  owner.assertActive();
-  try {
-    context?.linkDraft?.(draft.id, context.savedRevision);
-    if (mail.attachments?.length) await attach(accountId, draft.id, mail.attachments);
-    owner.assertActive();
-    if (sendAt !== undefined) await hold(accountId, draft.id, sendAt);
-    owner.assertActive();
-    await submit(accountId, draft.id);
-  } catch (err) {
-    if (err instanceof SendUncertain)
-      throw new SendUncertain({ cause: err.cause, draftId: draft.id });
-    if (owner.current()) await discard(accountId, draft.id);
-    throw err;
-  }
-  return { messageId: draft.id };
-}
+  const replyTo = yield* repliedTo(accountId, mail.inReplyTo, mail.threadId);
+  yield* evaluate(owner.assertActive);
+  const draft = yield* createDraft(accountId, mail, replyTo);
+  yield* evaluate(owner.assertActive);
+  const complete = Effect.gen(function* () {
+    yield* evaluate(() => context?.linkDraft?.(draft.id, context.savedRevision));
+    if (mail.attachments?.length) yield* attach(accountId, draft.id, mail.attachments);
+    yield* evaluate(owner.assertActive);
+    if (sendAt !== undefined) yield* hold(accountId, draft.id, sendAt);
+    yield* evaluate(owner.assertActive);
+    yield* submit(accountId, draft.id);
+  });
+  const sent = yield* Effect.result(complete);
+  if (Result.isSuccess(sent)) return { messageId: draft.id };
+  const error = sent.failure;
+  if (error instanceof SendUncertain)
+    return yield* new SendUncertain({ cause: error.cause, draftId: draft.id });
+  yield* discardIfCurrent(owner, draft.id);
+  return yield* Effect.fail(error);
+});
 
-export async function sendDraft(
+/** Removes the draft that was sent, unless it changed meanwhile: then it's kept, to be seen. */
+const removeSentDraft = (owner: MailboxSession, draftId: string, expected: string) =>
+  deleteDraft(owner.accountId, draftId, expected).pipe(
+    Effect.flatMap(({ messageId }) =>
+      evaluate(() => {
+        if (owner.current() && messageId) store.deleteMessage(owner.accountId, messageId);
+      }),
+    ),
+    Effect.catchTag("DraftChanged", () => Effect.void),
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        if (owner.current()) logger.failure("outlook", "Could not remove a sent draft", error);
+      }),
+    ),
+  );
+
+export const sendDraft = Effect.fnUntraced(function* (
   accountId: string,
   draftId: string,
   mail: OutgoingMail,
   context?: SubmissionContext,
   sendAt?: number,
-): Promise<{ messageId: string }> {
+) {
   const owner = mailboxSession(accountId);
-  const revision = await getDraftRevision(accountId, draftId);
-  owner.assertActive();
+  const revision = yield* getDraftRevision(accountId, draftId);
+  yield* evaluate(owner.assertActive);
   if (!revision || (context?.expectRevision && context.expectRevision !== revision))
-    throw new UserError(
-      "This draft changed or was removed. Check Drafts and Sent before sending again.",
+    return yield* Effect.fail(
+      new UserError(
+        "This draft changed or was removed. Check Drafts and Sent before sending again.",
+      ),
     );
   const expected = context?.expectRevision ?? context?.savedRevision ?? revision;
-  const sent = await send(accountId, mail, sendAt, { ...context, savedRevision: expected });
-  if (owner.current() && revision === expected) {
-    try {
-      const removed = await deleteDraft(accountId, draftId, expected);
-      if (owner.current() && removed.messageId) store.deleteMessage(accountId, removed.messageId);
-    } catch (error) {
-      if (owner.current() && !(error instanceof DraftChanged))
-        logger.failure("outlook", "Could not remove a sent draft", error);
-    }
-  }
+  const sent = yield* send(accountId, mail, sendAt, { ...context, savedRevision: expected });
+  if (owner.current() && revision === expected) yield* removeSentDraft(owner, draftId, expected);
   return sent;
-}
+});
 
-export async function scheduleSend(
+export const scheduleSend = (
   accountId: string,
   mail: OutgoingMail,
   sendAt: number,
   draftId?: string,
   context?: SubmissionContext,
-): Promise<{ messageId: string }> {
-  return draftId
+) =>
+  draftId
     ? sendDraft(accountId, draftId, mail, context, sendAt)
     : send(accountId, mail, sendAt, context);
-}
 
 /**
  * Deleting a held message is what cancels it (Exchange won't move or edit
@@ -271,212 +307,201 @@ export async function scheduleSend(
  * so it doesn't sit in Deleted Items beside the restored draft; or sent, and
  * put back in Sent Items.
  */
-export async function cancelScheduledSend(accountId: string, id: string): Promise<ScheduleOutcome> {
-  const owner = mailboxSession(accountId);
-  try {
-    await graph(accountId, messagePath(id), { method: "DELETE" });
-    owner.assertActive();
-    const message = await graph<ApiMessage>(accountId, `${messagePath(id)}?$select=id,isDraft`);
-    owner.assertActive();
+export const cancelScheduledSend = (accountId: string, id: string) =>
+  Effect.gen(function* (): Effect.fn.Return<ScheduleOutcome, Error | SendUncertain> {
+    const owner = mailboxSession(accountId);
+    yield* tellGraph(accountId, messagePath(id), { method: "DELETE" });
+    yield* evaluate(owner.assertActive);
+    const message = yield* askGraph(
+      answers.draft,
+      accountId,
+      `${messagePath(id)}?$select=id,isDraft`,
+    );
+    yield* evaluate(owner.assertActive);
     if (message.isDraft === false) {
-      await graph(accountId, `${messagePath(id)}/move`, {
+      yield* tellGraph(accountId, `${messagePath(id)}/move`, {
         method: "POST",
         body: { destinationId: "sentitems" },
       });
       return "sent";
     }
-    if (message.isDraft !== true) throw new SendUncertain();
-    await graph(accountId, `${messagePath(id)}/permanentDelete`, { method: "POST" });
-  } catch (err) {
-    if (!isNotFound(err)) throw err;
-  }
-  return "cancelled";
-}
+    if (message.isDraft !== true) return yield* new SendUncertain();
+    yield* tellGraph(accountId, `${messagePath(id)}/permanentDelete`, { method: "POST" });
+    return "cancelled";
+  }).pipe(Effect.catchIf(isNotFound, () => Effect.succeed("cancelled" as const)));
 
-export async function sendRaw(accountId: string, raw: string): Promise<void> {
-  await graph(accountId, "/me/sendMail", {
+export const sendRaw = (accountId: string, raw: string) =>
+  tellGraph(accountId, "/me/sendMail", {
     method: "POST",
-    onUncertain: (cause) => new SendUncertain({ cause }),
+    onUncertain,
     body: toBase64(utf8Encode(raw)),
     contentType: "text/plain",
   });
-}
 
 /** A draft still being written: not discarded to Deleted Items, nor deleted from there. */
-async function isLiveDraft(accountId: string, message: ApiMessage): Promise<boolean> {
-  const folder = message.parentFolderId;
+const isLiveDraft = Effect.fnUntraced(function* (accountId: string, message: DraftMessage) {
+  const folder = message.parentFolderId ?? undefined;
   if (message.isDraft !== true) return false;
   if (folderLabel(accountId, folder) === "TRASH" || !isSyncedFolder(accountId, folder))
     return false;
-  return (await stillInMailbox(accountId, folder)) && folderLabel(accountId, folder) !== "TRASH";
-}
+  const inMailbox = yield* attempt(() => stillInMailbox(accountId, folder));
+  return inMailbox && folderLabel(accountId, folder) !== "TRASH";
+});
 
 type ExistingDraft = DraftSave & { draftId: string };
 
 const isConflict = (err: unknown) => err instanceof GraphError && err.status === 412;
 
-async function liveRevision(accountId: string, message: ApiMessage): Promise<string | null> {
-  return (await isLiveDraft(accountId, message)) ? (message.changeKey ?? message.id) : null;
-}
-
-async function patchDraft(
-  accountId: string,
-  draft: ExistingDraft,
-  current: ApiMessage,
-): Promise<ApiMessage> {
+const patchDraft = (accountId: string, draft: ExistingDraft, current: DraftMessage) => {
   const etag = draft.expectRevision && current["@odata.etag"];
-  return graph<ApiMessage>(accountId, messagePath(draft.draftId), {
+  return askGraph(answers.draft, accountId, messagePath(draft.draftId), {
     method: "PATCH",
     body: fields(accountId, draft),
     ...(etag ? { headers: { "If-Match": etag } } : {}),
   });
-}
+};
 
-async function updateLiveDraft(
-  accountId: string,
-  draft: ExistingDraft,
-): Promise<{ saved: ApiMessage; replacedRevision: string } | null> {
-  const owner = mailboxSession(accountId);
+const updateLiveDraft = (accountId: string, draft: ExistingDraft) => {
   const { draftId, expectRevision } = draft;
-  try {
-    const current = await graph<ApiMessage>(
+  return Effect.gen(function* (): Effect.fn.Return<
+    { saved: DraftMessage; replacedRevision: string } | null,
+    Error | DraftChanged
+  > {
+    const owner = mailboxSession(accountId);
+    const current = yield* askGraph(
+      answers.draft,
       accountId,
       `${messagePath(draftId)}?$select=id,isDraft,changeKey,parentFolderId`,
     );
-    const revision = await liveRevision(accountId, current);
-    owner.assertActive();
-    if (expectRevision && expectRevision !== revision) throw new DraftChanged();
+    const live = yield* isLiveDraft(accountId, current);
+    const revision = live ? (current.changeKey ?? current.id) : null;
+    yield* evaluate(owner.assertActive);
+    if (expectRevision && expectRevision !== revision) return yield* new DraftChanged();
     if (revision === null) return null;
-    return { saved: await patchDraft(accountId, draft, current), replacedRevision: revision };
-  } catch (err) {
-    const removed = isNotFound(err);
-    if (isConflict(err) || (removed && expectRevision)) throw new DraftChanged();
-    if (!removed) throw err;
-    return null;
-  }
-}
+    return { saved: yield* patchDraft(accountId, draft, current), replacedRevision: revision };
+  }).pipe(
+    Effect.catchIf(isConflict, () => Effect.fail(new DraftChanged())),
+    Effect.catchIf(isNotFound, () =>
+      expectRevision ? Effect.fail(new DraftChanged()) : Effect.succeed(null),
+    ),
+  );
+};
 
 const savedAttachmentsKey = (accountId: string, draftId: string) =>
   `outlookDraftAttachments:${accountId}:${draftId}`;
 
-function savedAttachments(
-  accountId: string,
-  draftId: string,
-): { fingerprint?: string; revision?: string } {
-  try {
-    return JSON.parse(store.getKv(savedAttachmentsKey(accountId, draftId)) || "{}");
-  } catch {
-    return {};
-  }
-}
+const attachmentsRecord = z.object({
+  fingerprint: z.string().optional(),
+  revision: z.string().nullish(),
+});
 
-async function writeDraft(
+const savedAttachments = (accountId: string, draftId: string) =>
+  evaluate((): unknown =>
+    JSON.parse(store.getKv(savedAttachmentsKey(accountId, draftId)) || "{}"),
+  ).pipe(
+    Effect.map((saved) => attachmentsRecord.safeParse(saved).data ?? {}),
+    Effect.orElseSucceed((): z.infer<typeof attachmentsRecord> => ({})),
+  );
+
+const writeDraft = Effect.fnUntraced(function* (
   accountId: string,
   draft: DraftSave,
   fingerprint: string,
-): Promise<{ saved: ApiMessage; uploaded?: Uploaded[] }> {
+): Effect.fn.Return<{ saved: DraftMessage; uploaded?: Uploaded[] }, Error | DraftChanged> {
   const owner = mailboxSession(accountId);
   const { draftId, attachments = [] } = draft;
-  const updated = draftId ? await updateLiveDraft(accountId, { ...draft, draftId }) : null;
-  owner.assertActive();
+  const updated = draftId ? yield* updateLiveDraft(accountId, { ...draft, draftId }) : null;
+  yield* evaluate(owner.assertActive);
   if (updated) {
     const { saved, replacedRevision } = updated;
-    const before = savedAttachments(accountId, draftId!);
+    const before = yield* savedAttachments(accountId, draftId!);
     if (before.fingerprint === fingerprint && before.revision === replacedRevision)
       return { saved };
-    return { saved, uploaded: await syncAttachments(accountId, saved, attachments) };
+    return { saved, uploaded: yield* syncAttachments(accountId, saved, attachments) };
   }
-  const replyTo = await repliedTo(accountId, undefined, draft.threadId);
-  owner.assertActive();
-  const saved = await createDraft(accountId, draft, replyTo);
-  owner.assertActive();
+  const replyTo = yield* repliedTo(accountId, undefined, draft.threadId);
+  yield* evaluate(owner.assertActive);
+  const saved = yield* createDraft(accountId, draft, replyTo);
+  yield* evaluate(owner.assertActive);
   if (!attachments.length) return { saved };
-  try {
-    return { saved, uploaded: await attach(accountId, saved.id, attachments) };
-  } catch (err) {
-    if (owner.current()) await discard(accountId, saved.id);
-    throw err;
-  }
-}
+  const uploaded = yield* attach(accountId, saved.id, attachments).pipe(
+    Effect.tapError(() => discardIfCurrent(owner, saved.id)),
+  );
+  return { saved, uploaded };
+});
 
-export async function saveDraft(
+export const saveDraft = Effect.fnUntraced(function* (
   accountId: string,
   draft: DraftSave,
-): Promise<{ draftId: string; messageId?: string; threadId?: string; revision?: string }> {
+): Effect.fn.Return<SavedDraft, Error | DraftChanged> {
   const owner = mailboxSession(accountId);
-  const fingerprint = await attachmentFingerprint(draft.attachments);
-  owner.assertActive();
-  const { saved, uploaded } = await writeDraft(accountId, draft, fingerprint);
-  owner.assertActive();
-  const current = await readDraft(accountId, saved.id, !!uploaded);
-  owner.assertActive();
-  if (!current) throw new DraftChanged();
+  const fingerprint = yield* attempt(() => attachmentFingerprint(draft.attachments));
+  yield* evaluate(owner.assertActive);
+  const { saved, uploaded } = yield* writeDraft(accountId, draft, fingerprint);
+  yield* evaluate(owner.assertActive);
+  const current = yield* readDraft(accountId, saved.id, !!uploaded);
+  yield* evaluate(owner.assertActive);
+  if (!current) return yield* new DraftChanged();
   const revision = current.changeKey;
   if (uploaded) {
-    await verifyUpload(accountId, saved, current, uploaded);
-    owner.assertActive();
-  } else if (saved.changeKey && revision !== saved.changeKey) throw new DraftChanged();
-  store.setKv(savedAttachmentsKey(accountId, saved.id), JSON.stringify({ fingerprint, revision }));
+    yield* verifyUpload(accountId, saved, current, uploaded);
+    yield* evaluate(owner.assertActive);
+  } else if (saved.changeKey && revision !== saved.changeKey) return yield* new DraftChanged();
+  yield* evaluate(() =>
+    store.setKv(
+      savedAttachmentsKey(accountId, saved.id),
+      JSON.stringify({ fingerprint, revision }),
+    ),
+  );
   return {
     draftId: saved.id,
     messageId: saved.id,
-    threadId: saved.conversationId,
+    threadId: saved.conversationId ?? undefined,
     revision: revision ?? undefined,
   };
-}
+});
 
-export async function deleteDraft(
-  accountId: string,
-  draftId: string,
-  expectRevision?: string,
-): Promise<{ messageId?: string }> {
-  const owner = mailboxSession(accountId);
-  // As Outlook's Discard: to Deleted Items, where it can be restored.
-  try {
-    const destinationId = await wellKnownId(accountId, "deleteditems");
-    owner.assertActive();
-    const current = await readDraft(accountId, draftId);
-    owner.assertActive();
+export const deleteDraft = (accountId: string, draftId: string, expectRevision?: string) =>
+  Effect.gen(function* (): Effect.fn.Return<{ messageId?: string }, Error | DraftChanged> {
+    const owner = mailboxSession(accountId);
+    // As Outlook's Discard: to Deleted Items, where it can be restored.
+    const destinationId = yield* attempt(() => wellKnownId(accountId, "deleteditems"));
+    yield* evaluate(owner.assertActive);
+    const current = yield* readDraft(accountId, draftId);
+    yield* evaluate(owner.assertActive);
     if (!current) return {};
-    if (expectRevision && current.changeKey !== expectRevision) throw new DraftChanged();
-    await graph(accountId, `${messagePath(draftId)}/move`, {
+    if (expectRevision && current.changeKey !== expectRevision) return yield* new DraftChanged();
+    const etag = current["@odata.etag"];
+    yield* tellGraph(accountId, `${messagePath(draftId)}/move`, {
       method: "POST",
       body: { destinationId },
-      ...(current["@odata.etag"] ? { headers: { "If-Match": current["@odata.etag"] } } : {}),
+      ...(etag ? { headers: { "If-Match": etag } } : {}),
     });
-  } catch (err) {
-    if (isConflict(err)) throw new DraftChanged();
-    if (!isNotFound(err)) throw err;
-  }
-  return { messageId: draftId };
-}
+    return { messageId: draftId };
+  }).pipe(
+    Effect.catchIf(isConflict, () => Effect.fail(new DraftChanged())),
+    Effect.catchIf(isNotFound, () => Effect.succeed({ messageId: draftId })),
+  );
 
-async function readDraft(
-  accountId: string,
-  draftId: string,
-  withFields = false,
-): Promise<ApiMessage | null> {
+const readDraft = (accountId: string, draftId: string, withFields = false) => {
   const fields = withFields ? ",subject,body,toRecipients,ccRecipients,bccRecipients" : "";
-  try {
-    const message = await graph<ApiMessage>(
+  return Effect.gen(function* () {
+    const message = yield* askGraph(
+      answers.draft,
       accountId,
       `${messagePath(draftId)}?$select=id,isDraft,changeKey,parentFolderId${fields}`,
     );
-    return (await isLiveDraft(accountId, message)) ? message : null;
-  } catch (err) {
-    if (isNotFound(err)) return null;
-    throw err;
-  }
-}
+    return (yield* isLiveDraft(accountId, message)) ? message : null;
+  }).pipe(Effect.catchIf(isNotFound, () => Effect.succeed(null)));
+};
 
-export async function getDraftVersion(accountId: string, draftId: string): Promise<string | null> {
-  return (await readDraft(accountId, draftId))?.id ?? null;
-}
+export const getDraftVersion = (accountId: string, draftId: string) =>
+  Effect.map(readDraft(accountId, draftId), (draft) => draft?.id ?? null);
 
-export async function getDraftRevision(accountId: string, draftId: string): Promise<string | null> {
-  return (await readDraft(accountId, draftId))?.changeKey ?? null;
-}
+export const getDraftRevision = (accountId: string, draftId: string) =>
+  Effect.map(readDraft(accountId, draftId), (draft) => draft?.changeKey ?? null);
 
-export async function findDraftId(accountId: string, messageId: string): Promise<string | null> {
-  return store.getMessageLabelIds(accountId, messageId)?.includes("DRAFT") ? messageId : null;
-}
+export const findDraftId = (accountId: string, messageId: string) =>
+  evaluate(() =>
+    store.getMessageLabelIds(accountId, messageId)?.includes("DRAFT") ? messageId : null,
+  );

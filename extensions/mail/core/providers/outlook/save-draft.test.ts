@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import type { z } from "zod";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { gate } from "@otter/runtime/testing";
@@ -19,26 +21,38 @@ const state = vi.hoisted(() => ({
 }));
 const graph = vi.hoisted(() => vi.fn());
 
-vi.mock("@otter/runtime/connections/graph", async (original) => ({ ...(await original()), graph }));
+vi.mock("@otter/runtime/connections/graph", async (original) => {
+  const { answering } = await import("@otter/runtime/testing");
+  return {
+    ...(await original<typeof import("@otter/runtime/connections/graph")>()),
+    askGraph: (answer: z.ZodType, ...request: unknown[]) =>
+      answering(async () => answer.parse(await graph(...request)))(),
+    tellGraph: answering(graph),
+  };
+});
 vi.mock("./folders.ts", () => ({
   folderLabel: (_account: string, folder: string) => (folder === "bin" ? "TRASH" : "DRAFT"),
   isSyncedFolder: () => true,
   stillInMailbox: async () => true,
   wellKnownId: async (_account: string, id: string) => id,
 }));
-vi.mock("./draft-files.ts", () => ({
-  draftFiles: async (_account: string, id: string) =>
-    state.drafts.get(id)!.files.map((file) => ({ id: file })),
-  attach: async (_account: string, id: string, files: { name: string }[]) => {
-    if (files.some(({ name }) => name === "refused")) throw new Error("Refused file");
-    state.calls.push({ method: "ATTACH", path: files.map(({ name }) => name).join() });
-    const draft = state.drafts.get(id)!;
-    draft.files.push(...files.map(({ name }) => name));
-    draft.changeKey = `v${++state.version}`;
-    return files;
-  },
-  verifyUpload: async () => {},
-}));
+vi.mock("./draft-files.ts", async () => {
+  const { answering } = await import("@otter/runtime/testing");
+  return {
+    draftFiles: answering(async (_account: string, id: string) =>
+      state.drafts.get(id)!.files.map((file) => ({ id: file })),
+    ),
+    attach: answering(async (_account: string, id: string, files: { name: string }[]) => {
+      if (files.some(({ name }) => name === "refused")) throw new Error("Refused file");
+      state.calls.push({ method: "ATTACH", path: files.map(({ name }) => name).join() });
+      const draft = state.drafts.get(id)!;
+      draft.files.push(...files.map(({ name }) => name));
+      draft.changeKey = `v${++state.version}`;
+      return files;
+    }),
+    verifyUpload: answering(async () => {}),
+  };
+});
 vi.mock("../../storage/mail-store.ts", () => ({
   getKv: (key: string) => state.kv.get(key) ?? null,
   setKv: (key: string, value: string) => state.kv.set(key, value),
@@ -97,7 +111,9 @@ beforeEach(() => {
 });
 
 it("updates the draft in place, only against the version the editor read", async () => {
-  expect(await saveDraft(ME, { ...mail, draftId: "d1", expectRevision: "v1" })).toEqual({
+  expect(
+    await Effect.runPromise(saveDraft(ME, { ...mail, draftId: "d1", expectRevision: "v1" })),
+  ).toEqual({
     draftId: "d1",
     messageId: "d1",
     threadId: "t1",
@@ -110,7 +126,7 @@ it("updates the draft in place, only against the version the editor read", async
 
 it("writes nothing over a draft that changed since the editor read it", async () => {
   await expect(
-    saveDraft(ME, { ...mail, draftId: "d1", expectRevision: "v0" }),
+    Effect.runPromise(saveDraft(ME, { ...mail, draftId: "d1", expectRevision: "v0" })),
   ).rejects.toBeInstanceOf(DraftChanged);
   expect(state.calls.map(({ method }) => method)).toEqual(["GET"]);
 });
@@ -119,7 +135,9 @@ it("reports a change Outlook noticed between the read and the write", async () =
   state.onPatch = () => {
     throw stale();
   };
-  await expect(saveDraft(ME, { ...mail, draftId: "d1" })).rejects.toBeInstanceOf(DraftChanged);
+  await expect(Effect.runPromise(saveDraft(ME, { ...mail, draftId: "d1" }))).rejects.toBeInstanceOf(
+    DraftChanged,
+  );
   expect(paths()).not.toContain("POST /me/messages");
 });
 
@@ -130,10 +148,10 @@ it("never recreates a deleted draft the editor expected to find, but does when i
   ]) {
     lose();
     await expect(
-      saveDraft(ME, { ...mail, draftId: "d1", expectRevision: "v1" }),
+      Effect.runPromise(saveDraft(ME, { ...mail, draftId: "d1", expectRevision: "v1" })),
     ).rejects.toBeInstanceOf(DraftChanged);
     expect(paths()).not.toContain("POST /me/messages");
-    expect(await saveDraft(ME, { ...mail, draftId: "d1" })).toMatchObject({
+    expect(await Effect.runPromise(saveDraft(ME, { ...mail, draftId: "d1" }))).toMatchObject({
       draftId: "new",
       revision: "n1",
     });
@@ -146,14 +164,16 @@ it("passes other failures on without creating a second draft", async () => {
   state.onPatch = () => {
     throw new GraphError(503, "ServiceUnavailable", "");
   };
-  await expect(saveDraft(ME, { ...mail, draftId: "d1" })).rejects.toMatchObject({ status: 503 });
+  await expect(Effect.runPromise(saveDraft(ME, { ...mail, draftId: "d1" }))).rejects.toMatchObject({
+    status: 503,
+  });
   expect(paths()).not.toContain("POST /me/messages");
 });
 
 it("uploads files again only when they or the draft changed since the last save", async () => {
   const attachments = [file("a.txt")];
   const save = (files = attachments) =>
-    saveDraft(ME, { ...mail, draftId: "d1", attachments: files });
+    Effect.runPromise(saveDraft(ME, { ...mail, draftId: "d1", attachments: files }));
   const uploads = () => paths().filter((path) => path.startsWith("ATTACH"));
 
   await save();
@@ -171,9 +191,9 @@ it("uploads files again only when they or the draft changed since the last save"
 });
 
 it("leaves no half-made draft when a new one's file is refused", async () => {
-  await expect(saveDraft(ME, { ...mail, attachments: [file("refused")] })).rejects.toThrow(
-    "Refused file",
-  );
+  await expect(
+    Effect.runPromise(saveDraft(ME, { ...mail, attachments: [file("refused")] })),
+  ).rejects.toThrow("Refused file");
   expect(state.drafts.has("new")).toBe(false);
   expect(state.kv.size).toBe(0);
 });
@@ -186,7 +206,9 @@ it("refuses to call a draft saved when another app edited it meanwhile", async (
     return answer;
   });
   state.kv.set(`outlookDraftAttachments:${ME}:d1`, "{");
-  await expect(saveDraft(ME, { ...mail, draftId: "d1" })).rejects.toBeInstanceOf(DraftChanged);
+  await expect(Effect.runPromise(saveDraft(ME, { ...mail, draftId: "d1" }))).rejects.toBeInstanceOf(
+    DraftChanged,
+  );
 });
 
 it("stops before the next write once the mailbox closes", async () => {
@@ -196,7 +218,9 @@ it("stops before the next write once the mailbox closes", async () => {
     started.resolve();
     await release.promise;
   };
-  const saving = saveDraft(ME, { ...mail, draftId: "d1", attachments: [file("a.txt")] });
+  const saving = Effect.runPromise(
+    saveDraft(ME, { ...mail, draftId: "d1", attachments: [file("a.txt")] }),
+  );
   await started.promise;
   await closeMailbox(ME);
   release.resolve();

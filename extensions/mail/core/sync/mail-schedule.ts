@@ -140,22 +140,23 @@ export class ScheduledOnServer extends SendUncertain {
 }
 
 /** Queues a send. Returns true when the server holds it. */
-export async function scheduleSend(
+export const scheduleSend = Effect.fnUntraced(function* (
   accountId: string,
   mail: OutgoingMail,
   dueAt: number,
   draftId?: string,
   ...submission: [context?: SubmissionContext]
-): Promise<boolean> {
-  futureTime(dueAt);
-  assertMailboxActive(accountId);
-  const owner = mailboxSession(accountId);
-  const provider = providerFor(accountId);
-  const held =
-    provider.scheduleSend &&
-    (await provider.scheduleSend(accountId, mail, dueAt, draftId, ...submission));
-  owner.assertActive();
-  try {
+): Effect.fn.Return<boolean, Error | SendUncertain> {
+  const { owner, provider } = yield* evaluate(() => {
+    futureTime(dueAt);
+    assertMailboxActive(accountId);
+    return { owner: mailboxSession(accountId), provider: providerFor(accountId) };
+  });
+  const held = provider.scheduleSend
+    ? yield* provider.scheduleSend(accountId, mail, dueAt, draftId, ...submission)
+    : null;
+  yield* evaluate(owner.assertActive);
+  yield* evaluate(() =>
     db()
       .prepare(`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload,serverId)
         VALUES (?, ?, 'send', ?, 'pending', ?, ?, ?, ?)`)
@@ -167,14 +168,11 @@ export async function scheduleSend(
         mail.threadId ?? null,
         JSON.stringify(mail),
         held ? held.messageId : null,
-      );
-  } catch (error) {
-    if (held) throw new ScheduledOnServer(held.messageId, error);
-    throw error;
-  }
+      ),
+  ).pipe(Effect.mapError((error) => (held ? new ScheduledOnServer(held.messageId, error) : error)));
   changed();
   return !!held;
-}
+});
 
 /** A send that may have gone out stays here for review, beside its draft (never a second one). */
 export function holdForReview(
@@ -303,56 +301,85 @@ function claim(id: string) {
   return { entry, owner };
 }
 
-export async function cancelSchedule(id: string): Promise<ScheduleOutcome | undefined> {
-  const { entry, owner } = claim(id);
-  let outcome: ScheduleOutcome | undefined;
-  try {
-    owner.assertActive();
-    if (entry.kind === "send") {
-      const row = db().prepare("SELECT payload, serverId FROM mail_schedule WHERE id = ?").get(id)!;
-      const { draftId, ...mail } = JSON.parse(String(row.payload)) as OutgoingMail & {
-        draftId?: string;
-      };
-      const provider = providerFor(entry.accountId);
-      outcome = "cancelled";
-      if (row.serverId != null) {
-        outcome = await provider.cancelScheduledSend!(entry.accountId, String(row.serverId));
-        owner.assertActive();
-        db().prepare("UPDATE mail_schedule SET serverId = NULL WHERE id = ?").run(id);
-      }
-      if (outcome === "cancelled") {
-        const kept = draftId && (await provider.getDraftVersion(entry.accountId, draftId)) !== null;
-        owner.assertActive();
-        if (kept && draftId) restoreDeliveryDraft(entry.accountId, draftId);
-        else {
-          const draft = await provider.saveDraft(entry.accountId, mail);
-          owner.assertActive();
-          db().prepare("DELETE FROM mail_schedule WHERE id = ?").run(id);
-          if (draft.messageId) {
-            try {
-              const rows = await provider.getSummaries(entry.accountId, [draft.messageId]);
-              if (owner.current()) {
-                store.upsertMessages(entry.accountId, rows, { counted: true });
-                store.setDraftId(entry.accountId, draft.messageId, draft.draftId);
-              }
-            } catch {
-              /* The draft exists; sync will bring it into the cache. */
-            }
-          }
-        }
-      }
-    } else {
-      await wake(entry, owner);
-    }
+/** Puts a send that was called off back in Drafts, unless its draft is still there. */
+const restoreDraft = Effect.fnUntraced(function* (
+  id: string,
+  owner: MailboxSession,
+  { draftId, ...mail }: OutgoingMail & { draftId?: string },
+) {
+  const { accountId } = owner;
+  const provider = providerFor(accountId);
+  const kept = draftId ? (yield* provider.getDraftVersion(accountId, draftId)) !== null : false;
+  yield* evaluate(owner.assertActive);
+  if (kept && draftId) return yield* evaluate(() => restoreDeliveryDraft(accountId, draftId));
+  const draft = yield* provider.saveDraft(accountId, mail);
+  yield* evaluate(() => {
     owner.assertActive();
     db().prepare("DELETE FROM mail_schedule WHERE id = ?").run(id);
-    changed();
-  } catch (error) {
-    if (owner.current()) failed(id, error);
-    throw error;
+  });
+  const { messageId } = draft;
+  if (!messageId) return;
+  // The draft exists: if this fails, sync brings it into the cache.
+  yield* attempt(() => provider.getSummaries(accountId, [messageId])).pipe(
+    Effect.flatMap((rows) =>
+      evaluate(() => {
+        if (!owner.current()) return;
+        store.upsertMessages(accountId, rows, { counted: true });
+        store.setDraftId(accountId, messageId, draft.draftId);
+      }),
+    ),
+    Effect.ignore,
+  );
+});
+
+const cancelSend = Effect.fnUntraced(function* (id: string, owner: MailboxSession) {
+  const { accountId } = owner;
+  const { mail, serverId } = yield* evaluate(() => {
+    const row = db().prepare("SELECT payload, serverId FROM mail_schedule WHERE id = ?").get(id)!;
+    return {
+      mail: JSON.parse(String(row.payload)) as OutgoingMail & { draftId?: string },
+      serverId: row.serverId == null ? null : String(row.serverId),
+    };
+  });
+  let outcome: ScheduleOutcome = "cancelled";
+  if (serverId !== null) {
+    outcome = yield* providerFor(accountId).cancelScheduledSend!(accountId, serverId);
+    yield* evaluate(() => {
+      owner.assertActive();
+      db().prepare("UPDATE mail_schedule SET serverId = NULL WHERE id = ?").run(id);
+    });
   }
+  if (outcome === "cancelled") yield* restoreDraft(id, owner, mail);
   return outcome;
-}
+});
+
+export const cancelSchedule = Effect.fn("Mail.cancelSchedule")(function* (id: string) {
+  const { entry, owner } = yield* evaluate(() => claim(id));
+  const cancel = Effect.gen(function* () {
+    yield* evaluate(owner.assertActive);
+    const outcome =
+      entry.kind === "send"
+        ? yield* cancelSend(id, owner)
+        : yield* Effect.as(
+            attempt(() => wake(entry, owner)),
+            undefined,
+          );
+    yield* evaluate(() => {
+      owner.assertActive();
+      db().prepare("DELETE FROM mail_schedule WHERE id = ?").run(id);
+      changed();
+    });
+    return outcome;
+  });
+  // Once claimed, it ends cancelled or failed: stopping halfway would leave it "running".
+  return yield* Effect.uninterruptible(cancel).pipe(
+    Effect.tapError((error) =>
+      evaluate(() => {
+        if (owner.current()) failed(id, error);
+      }),
+    ),
+  );
+});
 
 export function removeAccountSchedules(accountId: string, notify = true): void {
   db().prepare("DELETE FROM mail_schedule WHERE accountId = ?").run(accountId);

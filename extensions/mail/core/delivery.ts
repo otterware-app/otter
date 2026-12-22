@@ -9,7 +9,7 @@ export const sendNew = (
   accountId: string,
   mail: OutgoingMail,
   ...submission: [context?: SubmissionContext]
-) => attempt(() => provider.send(accountId, mail, ...submission));
+) => provider.send(accountId, mail, ...submission);
 
 /** Once the provider accepts the message only sync can be retried. */
 export const cacheSent = (provider: MailProvider, owner: MailboxSession, messageId?: string) => {

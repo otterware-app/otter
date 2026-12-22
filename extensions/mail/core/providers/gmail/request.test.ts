@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { GMAIL_ACCESS_MISSING_MESSAGE } from "@otter/runtime/identity/google";
@@ -204,13 +205,15 @@ it("never retries a background create after the server may have applied it", asy
 
 it("does not issue a draft deletion when the preflight could not read its revision", async () => {
   request.mockResolvedValueOnce(new Response("", { status: 503 }));
-  await expect(gmailProvider.deleteDraft(id, "old")).rejects.toThrow("503");
+  await expect(Effect.runPromise(gmailProvider.deleteDraft(id, "old"))).rejects.toThrow("503");
   expect(request).toHaveBeenCalledOnce();
 });
 
 it("keeps a newer Gmail draft when the final lookup returns another message", async () => {
   request.mockResolvedValueOnce(new Response('{"message":{"id":"newer"}}'));
-  await expect(gmailProvider.deleteDraft(id, "draft", "old")).rejects.toBeInstanceOf(DraftChanged);
+  await expect(
+    Effect.runPromise(gmailProvider.deleteDraft(id, "draft", "old")),
+  ).rejects.toBeInstanceOf(DraftChanged);
   expect(request).toHaveBeenCalledOnce();
 });
 

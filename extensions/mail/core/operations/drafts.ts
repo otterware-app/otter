@@ -16,10 +16,11 @@ const versionOf = Effect.fn("Mail.draftVersion")(function* (
   accountId: string,
   draftId: string,
 ) {
-  const messageId = yield* attempt(() => provider.getDraftVersion(accountId, draftId));
+  const messageId = yield* provider.getDraftVersion(accountId, draftId);
   if (!messageId) return { messageId: null, revision: null };
-  const getRevision = provider.getDraftRevision?.bind(provider);
-  const revision = getRevision ? yield* attempt(() => getRevision(accountId, draftId)) : undefined;
+  const revision = provider.getDraftRevision
+    ? yield* provider.getDraftRevision(accountId, draftId)
+    : undefined;
   return { messageId, revision: revision ?? messageId };
 });
 
@@ -78,18 +79,16 @@ export const drafts = {
               .findLast((m) => !m.labelIds.includes("DRAFT"))
           : undefined;
         const headers = answered ? yield* replyHeaders(accountId, answered.id) : {};
-        const fingerprint = yield* attempt(() => draftFingerprint(content));
+        const fingerprint = yield* draftFingerprint(content);
         yield* evaluate(owner.assertActive);
         const saved = yield* Effect.result(
-          attempt(() =>
-            provider.saveDraft(accountId, {
-              ...content,
-              ...headers,
-              draftId,
-              expectRevision,
-              threadId,
-            }),
-          ),
+          provider.saveDraft(accountId, {
+            ...content,
+            ...headers,
+            draftId,
+            expectRevision,
+            threadId,
+          }),
         );
         yield* evaluate(owner.assertActive);
         if (saved._tag === "Failure") {
@@ -99,7 +98,7 @@ export const drafts = {
         }
         const res = saved.success;
         session.remember(res.draftId, fingerprint, res.messageId, res.revision);
-        yield* attempt(() => mirrorDraft(owner, res, content, sessionKey));
+        yield* mirrorDraft(owner, res, content, sessionKey);
         yield* evaluate(owner.assertActive);
         return {
           draftId: res.draftId,
@@ -143,7 +142,7 @@ export const drafts = {
       const provider = providerFor(accountId);
       const detail = yield* attempt(() => provider.getMessage(accountId, messageId));
       yield* evaluate(owner.assertActive);
-      const current = yield* attempt(() => provider.getDraftVersion(accountId, draftId));
+      const current = yield* provider.getDraftVersion(accountId, draftId);
       yield* evaluate(owner.assertActive);
       if (
         current !== messageId ||
@@ -168,9 +167,8 @@ export const drafts = {
       const known = mailStore.getDraftId(accountId, messageId);
       if (known) return { draftId: known };
       const owner = mailActivity(accountId);
-      const draftId = yield* attempt(() =>
-        providerFor(accountId).findDraftId(accountId, messageId),
-      );
+      const provider = yield* evaluate(() => providerFor(accountId));
+      const draftId = yield* provider.findDraftId(accountId, messageId);
       yield* evaluate(owner.assertActive);
       if (draftId) mailStore.setDraftId(accountId, messageId, draftId);
 

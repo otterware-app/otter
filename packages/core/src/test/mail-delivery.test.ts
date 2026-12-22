@@ -16,19 +16,22 @@ import { removeAccountData } from "@otter/extension-mail/core/storage/mail-store
 import { cancelSchedule, listSchedules } from "@otter/extension-mail/core/sync/mail-schedule";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { drainWrites } from "@otter/runtime/writes";
-import { gate } from "@otter/runtime/testing";
+import { gate, type Promised } from "@otter/runtime/testing";
+import { sendingWith } from "./sending.ts";
 
 const provider = {
-  send: vi.fn<MailProvider["send"]>(),
-  sendDraft: vi.fn<MailProvider["sendDraft"]>(),
-  getDraftVersion: vi.fn<MailProvider["getDraftVersion"]>(),
-  saveDraft: vi.fn<MailProvider["saveDraft"]>(),
+  send: vi.fn<Promised<MailProvider["send"]>>(),
+  sendDraft: vi.fn<Promised<MailProvider["sendDraft"]>>(),
+  getDraftVersion: vi.fn<Promised<MailProvider["getDraftVersion"]>>(),
+  saveDraft: vi.fn<Promised<MailProvider["saveDraft"]>>(),
   getSummaries: vi.fn<MailProvider["getSummaries"]>(),
-  scheduleSend: undefined as MailProvider["scheduleSend"],
-  cancelScheduledSend: vi.fn<NonNullable<MailProvider["cancelScheduledSend"]>>(),
+  scheduleSend: undefined as Promised<NonNullable<MailProvider["scheduleSend"]>> | undefined,
+  cancelScheduledSend: vi.fn<Promised<NonNullable<MailProvider["cancelScheduledSend"]>>>(),
   errorKind: () => null,
 };
-vi.mock("@otter/extension-mail/core/providers/index", () => ({ providerFor: () => provider }));
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
+  providerFor: () => sendingWith(provider),
+}));
 vi.mock("@otter/runtime/connections/account-store", () => ({
   grantsService: () => true,
   getAccount: async () => ({ id: "me" }),
@@ -122,7 +125,11 @@ it("leaves an interrupted claim uncertain after a restart", async () => {
 });
 
 it("keeps a second window from resending an already used draft", async () => {
-  draftSession("me").remember("draft", await draftFingerprint(params), "draft-message");
+  draftSession("me").remember(
+    "draft",
+    await Effect.runPromise(draftFingerprint(params)),
+    "draft-message",
+  );
   const results = await Promise.all([
     send({ draftId: "draft" }),
     send({ draftId: "draft", sessionKey: "window2" }),
@@ -155,14 +162,18 @@ it("doesn't silently confirm changed content as the previous delivery", async ()
 });
 
 it("holds an ambiguous result once until the user restores the draft for another send", async () => {
-  draftSession("me").remember("draft", await draftFingerprint(params), "draft-message");
+  draftSession("me").remember(
+    "draft",
+    await Effect.runPromise(draftFingerprint(params)),
+    "draft-message",
+  );
   provider.sendDraft.mockRejectedValueOnce(new SendUncertain({ draftId: "draft" }));
   const draft = { draftId: "draft" };
   expect(await send(draft)).toEqual({ status: "uncertain" });
   expect(await send(draft)).toEqual({ status: "uncertain" });
   expect(listSchedules()).toHaveLength(1);
   expect(provider.sendDraft).toHaveBeenCalledOnce();
-  await cancelSchedule(listSchedules()[0].id);
+  await Effect.runPromise(cancelSchedule(listSchedules()[0].id));
   expect(await send({ ...draft, sessionKey: "restored" })).toEqual(sent);
   expect(provider.sendDraft).toHaveBeenCalledTimes(2);
 });
@@ -221,7 +232,10 @@ it("prevents a queued autosave from reviving a sent draft", async () => {
   const started = gate(),
     release = gate();
   const draftId = "saved";
-  draftSession("me", params.sessionKey).remember(draftId, await draftFingerprint(params));
+  draftSession("me", params.sessionKey).remember(
+    draftId,
+    await Effect.runPromise(draftFingerprint(params)),
+  );
   provider.sendDraft.mockImplementationOnce(async () => {
     started.resolve();
     await release.promise;
@@ -321,7 +335,7 @@ it("protects the draft created during an ambiguous send, then allows a restored 
   const secondWindow = { sessionKey: "another", draftId: "provider-draft" };
   expect(await send(secondWindow)).toEqual({ status: "uncertain" });
   expect(provider.sendDraft).not.toHaveBeenCalled();
-  await cancelSchedule(listSchedules()[0].id);
+  await Effect.runPromise(cancelSchedule(listSchedules()[0].id));
   expect(await send({ ...secondWindow, body: "Reviewed edit" })).toEqual(sent);
   expect(provider.sendDraft).toHaveBeenCalledOnce();
   expect(await send()).toEqual({ status: "uncertain" });
@@ -364,7 +378,7 @@ it("checks an uncertain server schedule on the server before restoring a draft",
   expect(result).toEqual({ status: "uncertain" });
   const [entry] = listSchedules();
   expect(entry.onServer).toBe(true);
-  expect(await cancelSchedule(entry.id)).toBe("sent");
+  expect(await Effect.runPromise(cancelSchedule(entry.id))).toBe("sent");
   expect(provider.cancelScheduledSend).toHaveBeenCalledWith(params.accountId, "held");
   expect(provider.saveDraft).not.toHaveBeenCalled();
 });

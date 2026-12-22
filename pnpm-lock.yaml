@@ -1521,6 +1521,9 @@ importers:
       react-dom:
         specifier: 'catalog:'
         version: 19.3.0(react@19.3.0)
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
     devDependencies:
       '@otter/mobile':
         specifier: workspace:*
@@ -2140,6 +2143,9 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.2.1
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
     devDependencies:
       typescript:
         specifier: 'catalog:'

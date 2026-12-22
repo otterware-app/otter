@@ -165,7 +165,7 @@ export const changes = {
         : messageId;
       const draftId =
         mailStore.getDraftId(accountId, messageId) ??
-        (yield* attempt(() => provider.findDraftId(accountId, messageId)));
+        (yield* provider.findDraftId(accountId, messageId));
       yield* evaluate(owner.assertActive);
       if (!draftId)
         return yield* Effect.fail(

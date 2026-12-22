@@ -1,3 +1,5 @@
+import * as Data from "effect/Data";
+import type * as Effect from "effect/Effect";
 import type { ErrorKind, Lane, Opened } from "@otter/runtime/connections/requests";
 export {
   SyncCancelled,
@@ -62,21 +64,32 @@ export type SubmissionContext = {
   linkDraft?(id: string, sourceRevision?: string): void;
 };
 
-export class DraftChanged extends Error {}
+/** The provider's copy is no longer the one the caller edited. */
+export class DraftChanged extends Data.TaggedError("DraftChanged")<{}> {}
 
 /** A send that may have gone out: the request was made, its answer never came. */
-export class SendUncertain extends Error {
+export class SendUncertain extends Data.TaggedError("SendUncertain")<{
+  cause?: unknown;
   /** The draft that may have gone, when the send made one (Outlook). */
-  readonly draftId?: string;
+  draftId?: string;
+}> {
+  override readonly message = "May have been sent. Check Sent before sending again.";
 
-  constructor(options?: { cause?: unknown; draftId?: string }) {
-    super("May have been sent. Check Sent before sending again.", { cause: options?.cause });
-    this.name = "SendUncertain";
-    this.draftId = options?.draftId;
+  constructor(options: { cause?: unknown; draftId?: string } = {}) {
+    super(options);
   }
 }
 
 export type ScheduleOutcome = "cancelled" | "sent";
+
+export type SavedDraft = {
+  draftId: string;
+  messageId?: string;
+  threadId?: string;
+  revision?: string;
+};
+
+type Sent = Effect.Effect<{ messageId?: string }, Error | SendUncertain>;
 
 export interface MailProvider {
   readonly kind: MailProviderKind;
@@ -172,18 +185,15 @@ export interface MailProvider {
   ): Promise<void>;
   deleteLabel(accountId: string, labelId: string): Promise<void>;
 
-  send(
-    accountId: string,
-    mail: OutgoingMail,
-    context?: SubmissionContext,
-  ): Promise<{ messageId?: string }>;
+  // The submission itself is never interrupted: a server may already have accepted it.
+  send(accountId: string, mail: OutgoingMail, context?: SubmissionContext): Sent;
   /** Sends the composer's payload, preserving any newer remote revision of the draft. */
   sendDraft(
     accountId: string,
     draftId: string,
     mail: OutgoingMail,
     context?: SubmissionContext,
-  ): Promise<{ messageId?: string }>;
+  ): Sent;
   /** The returned id names the held message, which can differ from the composer's draft. */
   scheduleSend?(
     accountId: string,
@@ -191,22 +201,26 @@ export interface MailProvider {
     sendAt: number,
     draftId?: string,
     context?: SubmissionContext,
-  ): Promise<{ messageId: string }>;
-  cancelScheduledSend?(accountId: string, messageId: string): Promise<ScheduleOutcome>;
-  sendRaw(accountId: string, raw: string, threadId?: string): Promise<void>;
-
-  saveDraft(
+  ): Effect.Effect<{ messageId: string }, Error | SendUncertain>;
+  cancelScheduledSend?(
     accountId: string,
-    draft: DraftSave,
-  ): Promise<{ draftId: string; messageId?: string; threadId?: string; revision?: string }>;
+    messageId: string,
+  ): Effect.Effect<ScheduleOutcome, Error | SendUncertain>;
+  sendRaw(
+    accountId: string,
+    raw: string,
+    threadId?: string,
+  ): Effect.Effect<void, Error | SendUncertain>;
+
+  saveDraft(accountId: string, draft: DraftSave): Effect.Effect<SavedDraft, Error | DraftChanged>;
   deleteDraft(
     accountId: string,
     draftId: string,
     expectRevision?: string,
-  ): Promise<{ messageId?: string }>;
-  getDraftVersion(accountId: string, draftId: string): Promise<string | null>;
-  getDraftRevision?(accountId: string, draftId: string): Promise<string | null>;
-  findDraftId(accountId: string, messageId: string): Promise<string | null>;
+  ): Effect.Effect<{ messageId?: string }, Error | DraftChanged>;
+  getDraftVersion(accountId: string, draftId: string): Effect.Effect<string | null, Error>;
+  getDraftRevision?(accountId: string, draftId: string): Effect.Effect<string | null, Error>;
+  findDraftId(accountId: string, messageId: string): Effect.Effect<string | null, Error>;
 
   signatures?: {
     get(accountId: string, email: string): Promise<string>;

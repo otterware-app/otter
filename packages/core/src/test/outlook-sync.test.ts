@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -1643,12 +1644,14 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       await until(() => status().fullSyncDone && !status().syncing, "the sync");
       failures.push({ method: "PATCH", suffix: "/new1", status: 400 });
       await expect(
-        provider.send(account.id, {
-          to: "you@example.test",
-          subject: "RE",
-          body: "Hi",
-          threadId: "conv-original",
-        }),
+        Effect.runPromise(
+          provider.send(account.id, {
+            to: "you@example.test",
+            subject: "RE",
+            body: "Hi",
+            threadId: "conv-original",
+          }),
+        ),
       ).rejects.toThrow();
       expect(writes.map((w) => `${w.method} ${w.path}`)).toContain(
         "POST /me/messages/new1/permanentDelete",
