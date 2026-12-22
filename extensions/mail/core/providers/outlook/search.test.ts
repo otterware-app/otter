@@ -1,0 +1,14 @@
+import { expect, it, vi } from "vite-plus/test";
+import { search } from "./search.ts";
+
+const graph = vi.hoisted(() => vi.fn(async (_account: string, _path: string) => ({ value: [] })));
+vi.mock("@otter/runtime/connections/graph", async (original) => ({ ...(await original()), graph }));
+vi.mock("../../storage/mail-store.ts", () => ({ getKv: () => null, setKv: () => {} }));
+
+it("searches the folder a query names, even one named after a built-in property", async () => {
+  const labels = [{ id: "folder:f1", name: "Constructor" }];
+  await search("me@contoso.test", "in:constructor", undefined, 10, labels);
+  expect(graph.mock.lastCall![1]).toMatch(/^\/me\/mailFolders\/f1\/messages\?/);
+  await search("me@contoso.test", "is:constructor", undefined, 10, labels);
+  expect(graph.mock.lastCall![1]).toMatch(/^\/me\/messages\?/);
+});

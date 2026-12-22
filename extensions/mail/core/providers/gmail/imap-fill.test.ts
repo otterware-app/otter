@@ -1,0 +1,37 @@
+import { expect, it, vi } from "vite-plus/test";
+import type { SyncContext } from "../provider.ts";
+import { fillOverImap } from "./imap-fill.ts";
+
+const state = vi.hoisted(() => ({ rows: [] as { labelIds: string[] }[] }));
+vi.mock("@otter/runtime/platform", async (original) => ({
+  ...(await original<typeof import("@otter/runtime/platform")>()),
+  platform: () => ({ google: { getAccessToken: async () => "token" }, log: () => {} }),
+}));
+vi.mock("@otter/runtime/connections/account-store", () => ({ getAccount: async () => null }));
+vi.mock("../../storage/mail-store.ts", () => ({
+  getLabels: () => [{ id: "Label_1", name: "constructor", type: "user" }],
+  filterUnknownIds: (_account: string, ids: string[]) => ids,
+  upsertMessages: (_account: string, rows: { labelIds: string[] }[]) => state.rows.push(...rows),
+}));
+vi.mock("../../protocols/index.ts", async (original) => ({
+  ...(await original<typeof import("../../protocols/index.ts")>()),
+  connectImap: async () => ({
+    list: async () => [{ path: "All", specialUse: "\\All" }],
+    select: async () => {},
+    search: async () => [1],
+    fetch: async () => [
+      { seq: 1, uid: 1, flags: ["\\Seen"], gmailId: 5n, gmailLabels: ["\\Inbox", "constructor"] },
+    ],
+    logout: async () => {},
+  }),
+}));
+
+it("gives mail the label a user named after a built-in property", async () => {
+  await fillOverImap("me@gmail.test", {
+    update() {},
+    bumpRevision() {},
+    assertActive() {},
+    newMail: async () => {},
+  } satisfies SyncContext);
+  expect(state.rows.map((row) => row.labelIds)).toEqual([["INBOX", "Label_1"]]);
+});

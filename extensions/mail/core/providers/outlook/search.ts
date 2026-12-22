@@ -62,21 +62,23 @@ export async function listIds(
 
 type Operator = { key: string; value: string; negated: boolean };
 
-const SYSTEM_LABELS: Record<string, string> = {
-  inbox: "INBOX",
-  sent: "SENT",
-  draft: "DRAFT",
-  drafts: "DRAFT",
-  spam: "SPAM",
-  junk: "SPAM",
-  trash: "TRASH",
-  archive: ARCHIVE_LABEL_ID,
-  snoozed: SNOOZED_LABEL_ID,
-  starred: "STARRED",
-  flagged: "STARRED",
-  unread: "UNREAD",
-  important: "IMPORTANT",
-};
+const SYSTEM_LABELS = new Map(
+  Object.entries({
+    inbox: "INBOX",
+    sent: "SENT",
+    draft: "DRAFT",
+    drafts: "DRAFT",
+    spam: "SPAM",
+    junk: "SPAM",
+    trash: "TRASH",
+    archive: ARCHIVE_LABEL_ID,
+    snoozed: SNOOZED_LABEL_ID,
+    starred: "STARRED",
+    flagged: "STARRED",
+    unread: "UNREAD",
+    important: "IMPORTANT",
+  }),
+);
 
 const DAY_MS = 86_400_000;
 const AGE_DAYS: Record<string, number> = { d: 1, w: 7, m: 30, y: 365 };
@@ -136,7 +138,8 @@ function kql(accountId: string, op: Operator): string | null {
 
 function labelOf(op: Operator, labels: { id: string; name: string }[]): string | null {
   const value = op.value.toLowerCase();
-  if ((op.key === "in" || op.key === "is") && SYSTEM_LABELS[value]) return SYSTEM_LABELS[value];
+  const system = op.key === "in" || op.key === "is" ? SYSTEM_LABELS.get(value) : undefined;
+  if (system) return system;
   if (op.key !== "in" && op.key !== "label") return null;
   return (
     labels.find((l) => slug(l.name) === slug(value) || l.id.toLowerCase() === value)?.id ?? null

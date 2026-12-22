@@ -211,7 +211,7 @@ function describe(
 function parseParameters(token: ImapToken | undefined): Record<string, string> {
   const items = tokenList(token);
   const out: Record<string, string> = {};
-  const pieces: Record<string, { index: number; value: string; encoded: boolean }[]> = {};
+  const pieces = new Map<string, { index: number; value: string; encoded: boolean }[]>();
   for (let i = 0; i + 1 < items.length; i += 2) {
     const key = (tokenText(items[i]) ?? "").toLowerCase();
     const value = tokenText(items[i + 1]) ?? "";
@@ -221,13 +221,14 @@ function parseParameters(token: ImapToken | undefined): Record<string, string> {
       continue;
     }
     const [, name, index, star] = continued;
-    (pieces[name!] ??= []).push({
+    const piece = {
       index: Number(index ?? 0),
       value,
       encoded: index === undefined || star !== undefined,
-    });
+    };
+    pieces.set(name!, [...(pieces.get(name!) ?? []), piece]);
   }
-  for (const [name, list] of Object.entries(pieces)) {
+  for (const [name, list] of pieces) {
     list.sort((a, b) => a.index - b.index);
     let charset = "utf-8";
     const bytes: number[] = [];
@@ -270,15 +271,15 @@ export function decodeHeader(value: string): string {
 
 /** Header fields from BODY[HEADER…]: unfolded, names lower-cased, values decoded. */
 export function parseHeaders(bytes: Uint8Array): Record<string, string> {
-  const headers: Record<string, string> = {};
+  const headers = new Map<string, string>();
   const text = utf8Decode(bytes).replace(/\r?\n[ \t]+/g, " ");
   for (const line of text.split(/\r?\n/)) {
     const colon = line.indexOf(":");
     if (colon <= 0) continue;
     const name = line.slice(0, colon).trim().toLowerCase();
-    headers[name] ??= decodeHeader(line.slice(colon + 1).trim());
+    if (!headers.has(name)) headers.set(name, decodeHeader(line.slice(colon + 1).trim()));
   }
-  return headers;
+  return Object.fromEntries(headers);
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

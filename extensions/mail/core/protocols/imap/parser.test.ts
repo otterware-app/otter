@@ -250,6 +250,21 @@ describe("parseFetch", () => {
     expect(forwarded!.childNodes[0]).toMatchObject({ part: "3.1", type: "text/plain" });
   });
 
+  it("reads parameters and headers a sender named after built-in properties", () => {
+    const headers = "constructor: a\r\n\r\n";
+    const [response] = readAll(
+      '* 1 FETCH (UID 1 BODYSTRUCTURE ("TEXT" "PLAIN" ("constructor*0" "a" "constructor*1" "b" "toString*" "c") NIL NIL "7BIT" 3 1 NIL NIL NIL NIL) ' +
+        `BODY[HEADER] {${headers.length}}\r\n${headers})\r\n`,
+      100,
+    );
+    const message = parseFetch(response!);
+    expect(Object.entries(message.bodyStructure!.parameters)).toEqual([
+      ["constructor", "ab"],
+      ["tostring", "c"],
+    ]);
+    expect(Object.entries(message.headers!)).toEqual([["constructor", "a"]]);
+  });
+
   it("gives a single-part message part 1", () => {
     const [response] = readAll(
       '* 1 FETCH (UID 1 BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 3 1 NIL NIL NIL NIL))\r\n',

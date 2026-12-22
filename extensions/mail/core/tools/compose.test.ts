@@ -114,7 +114,12 @@ it("quotes the original's own HTML, and replies to everyone unless told whom", a
 
 it("forwards the original with its files ahead of the ones attached, outside its thread", async () => {
   const forwarded = await draft(
-    { forward: "m1", to: "dan@home.test", body: "FYI", attachments: ["/tmp/notes.md", "/tmp/x"] },
+    {
+      forward: "m1",
+      to: "dan@home.test",
+      body: "FYI",
+      attachments: ["/tmp/notes.md", "/tmp/x.constructor"],
+    },
     { files },
   );
   expect(forwarded).toMatchObject({
@@ -126,7 +131,7 @@ it("forwards the original with its files ahead of the ones attached, outside its
     attachments: [
       { name: "offer.pdf", mimeType: "application/pdf", size: 4, base64: "ZmlsZQ==" },
       { name: "notes.md", mimeType: "text/markdown", size: 2, base64: "aGk=" },
-      { name: "x", mimeType: "application/octet-stream", size: 2, base64: "aGk=" },
+      { name: "x.constructor", mimeType: "application/octet-stream", size: 2, base64: "aGk=" },
     ],
   });
   expect(forwarded.body).toMatch(

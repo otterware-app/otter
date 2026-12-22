@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { MessageSummary } from "@otter/contracts/mail-model";
-import { freeText, matches, operatorsOf } from "./search-operators.ts";
+import { freeText, labelOf, matches, operatorsOf } from "./search-operators.ts";
 
 vi.mock("../storage/mail-store.ts", () => ({
   getLabels: () => [
@@ -60,6 +60,8 @@ describe("Judging a cached thread by a search's operators", () => {
     ['label:"Work/Big Client"', true],
     ["label:nowhere", false],
     ["is:label_7", false],
+    ["in:constructor", false],
+    ["-in:tostring", true],
     ["from:STONE", true],
     ["from:carol", true],
     ["from:me", false],
@@ -98,6 +100,11 @@ describe("Judging a cached thread by a search's operators", () => {
     expect(found("from:bob subject:invoice")).toBe(true);
     expect(found("from:bob subject:receipt")).toBe(false);
   });
+});
+
+it("takes no built-in property name for a system label", () => {
+  for (const op of operatorsOf("in:constructor is:constructor in:valueof in:__proto__"))
+    expect(labelOf(me, op)).toBeNull();
 });
 
 it("leaves only the words that no operator covers", () => {

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   forgetSearch,
+  labelSearchToken,
   recentSearches,
   rememberSearch,
   setOperator,
@@ -12,6 +13,11 @@ it("preserves excluded and quoted text when replacing identical filters", () => 
     '-from:alex subject:"from:alex" from:"New Contact"',
   );
   expect(toggleToken("-is:unread is:unread is:UNREAD", "is:unread")).toBe("-is:unread");
+});
+
+it("searches a label by its name, even one named after a built-in property", () => {
+  expect(labelSearchToken("INBOX", null)).toBe("in:inbox");
+  expect(labelSearchToken("constructor", "constructor")).toBe("label:constructor");
 });
 
 const storage = new Map<string, string>();

@@ -1,19 +1,21 @@
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import * as mailStore from "../storage/mail-store.ts";
 
-const SYSTEM_LABELS: Record<string, string> = {
-  inbox: "INBOX",
-  sent: "SENT",
-  draft: "DRAFT",
-  drafts: "DRAFT",
-  spam: "SPAM",
-  junk: "SPAM",
-  trash: "TRASH",
-  starred: "STARRED",
-  flagged: "STARRED",
-  unread: "UNREAD",
-  important: "IMPORTANT",
-};
+const SYSTEM_LABELS = new Map(
+  Object.entries({
+    inbox: "INBOX",
+    sent: "SENT",
+    draft: "DRAFT",
+    drafts: "DRAFT",
+    spam: "SPAM",
+    junk: "SPAM",
+    trash: "TRASH",
+    starred: "STARRED",
+    flagged: "STARRED",
+    unread: "UNREAD",
+    important: "IMPORTANT",
+  }),
+);
 const DAY_MS = 86_400_000;
 const AGE_MS: Record<string, number> = {
   d: DAY_MS,
@@ -35,7 +37,8 @@ export function operatorsOf(q: string): Operator[] {
 
 export function labelOf(accountId: string, op: Operator): string | null {
   if (op.key === "in" || op.key === "is") {
-    if (SYSTEM_LABELS[op.value]) return SYSTEM_LABELS[op.value];
+    const system = SYSTEM_LABELS.get(op.value);
+    if (system) return system;
   }
   if (op.key !== "in" && op.key !== "label") return null;
   const label = mailStore

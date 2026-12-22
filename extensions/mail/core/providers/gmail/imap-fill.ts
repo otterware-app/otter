@@ -16,14 +16,16 @@ import { mapMessageSummary } from "./decode.ts";
 const ROWS_PER_FETCH = 1000;
 const HEADERS = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "References"];
 
-const SYSTEM_LABELS: Record<string, string> = {
-  "\\Inbox": "INBOX",
-  "\\Important": "IMPORTANT",
-  "\\Sent": "SENT",
-  "\\Draft": "DRAFT",
-  "\\Drafts": "DRAFT",
-  "\\Starred": "STARRED",
-};
+const SYSTEM_LABELS = new Map(
+  Object.entries({
+    "\\Inbox": "INBOX",
+    "\\Important": "IMPORTANT",
+    "\\Sent": "SENT",
+    "\\Draft": "DRAFT",
+    "\\Drafts": "DRAFT",
+    "\\Starred": "STARRED",
+  }),
+);
 
 const FOLDERS: [SpecialUse, string | null][] = [
   ["\\All", null],
@@ -108,7 +110,7 @@ function rowOf(
   if (m.gmailId === undefined) return null;
   const labelIds = new Set<string>();
   for (const raw of m.gmailLabels ?? []) {
-    const id = SYSTEM_LABELS[raw] ?? userLabels.get(decodeMailboxName(raw));
+    const id = SYSTEM_LABELS.get(raw) ?? userLabels.get(decodeMailboxName(raw));
     if (id) labelIds.add(id);
   }
   if (!m.flags?.includes("\\Seen")) labelIds.add("UNREAD");
