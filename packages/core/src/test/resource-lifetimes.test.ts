@@ -50,7 +50,7 @@ async function open(preferences: Record<string, string> = {}) {
   gmailProvider.watch = watch;
   const sync = vi.spyOn(gmailProvider, "sync").mockReturnValue(Effect.void);
   const send = vi.spyOn(gmailProvider, "send").mockReturnValue(Effect.succeed({}));
-  vi.spyOn(gmailProvider, "needsBackfill").mockReturnValue(false);
+  vi.spyOn(gmailProvider, "needsBackfill").mockReturnValue(Effect.succeed(false));
   vi.spyOn(gmailProvider.signatures!, "get").mockReturnValue(Effect.succeed(""));
   vi.spyOn(gmailProvider, "sendAs").mockReturnValue(Effect.succeed([]));
   const host = await boot([account], [], preferences, ["mail", "calendar"]);
