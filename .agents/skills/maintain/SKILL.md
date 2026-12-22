@@ -42,6 +42,10 @@ and a bug is better found here than by them.
 ## Change it
 
 - Keep it small enough to review in ten minutes. If it needs more, report it instead.
+- Never split a file or function to make it shorter. A long file that reads top to bottom is fine.
+  Extract only what has a name of its own and is easier to understand apart, and leave no shims,
+  re-exports or single-use wrappers behind. If a reader must open more files to follow the same
+  thing, it got worse. Merging scattered pieces back together is a good change too.
 - Cleanup changes no behavior. When its tests are thin, add them first, passing on the old code.
 - Never raise a limit in `vite.config.ts`, `.jscpd.json` or `scripts/health.test.ts`, ignore more in
   `knip.jsonc`, or weaken a test. When the work leaves room under a limit, lower it.

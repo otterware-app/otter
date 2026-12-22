@@ -86,14 +86,20 @@ CI refuses a change that makes the code worse in ways a tool can count. `pnpm li
 | Check                                                    | Limit          | Where                    |
 | -------------------------------------------------------- | -------------- | ------------------------ |
 | Branches in a function, as Oxlint counts them (`?.` too) | 30             | `vite.config.ts`         |
-| Lines in a file                                          | 1,000          | `vite.config.ts`         |
 | `any`, unexplained `@ts-` comments, lint warnings        | none           | `vite.config.ts`         |
 | Unused files, exports and dependencies (Knip)            | none           | `knip.jsonc`             |
 | Copied code (jscpd)                                      | 0.64% of lines | `.jscpd.json`            |
 | Suppressed rules, each with its reason                   | 73             | `scripts/health.test.ts` |
 
-Tests and made-up services are exempt from the first two and may use `any`. Limits only come down:
-simplify the code rather than raise one. Unused code can be a clue, so check whether something
+Tests and made-up services are exempt from the branch limit and may use `any`. Limits only come
+down: simplify the code rather than raise one.
+
+File length has no limit, on purpose: one makes agents scatter code over tiny files and shims,
+which is harder to follow than a long file. The branch limit only catches extremes. Never split a
+function just to pass it: if it reads best whole, disable the rule there with the reason, which
+doesn't count as a suppression.
+
+Unused code can be a clue, so check whether something
 should have called it before deleting it.
 
 `pnpm hotspots` ranks files by how much they branch times how often they changed lately. It isn't a

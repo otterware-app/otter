@@ -15,7 +15,8 @@ Read and propose. Change no code, open no pull request or issue, start no subage
    and which edits only repeated something said elsewhere?
 3. Run `pnpm hotspots`. Which files do unrelated features keep meeting in?
 4. Look for rules `AGENTS.md` states that the code no longer follows, packages that always change
-   together, two ways of doing one thing, and layers that only pass calls along.
+   together, two ways of doing one thing, layers that only pass calls along, and code scattered over
+   files too small to mean anything alone.
 5. Read what the last reviews proposed, if this thread has them, and what became of it.
 
 ## Propose
