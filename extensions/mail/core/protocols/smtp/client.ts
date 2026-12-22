@@ -20,6 +20,7 @@ export interface SmtpOptions extends ServerOptions {
 }
 
 const DATA_TIMEOUT_MS = 10 * 60_000;
+const END_OF_DATA_LENGTH = "\r\n.\r\n".length;
 
 export class SmtpError extends MailProtocolError {
   readonly code?: number;
@@ -225,12 +226,19 @@ export class SmtpClient {
   }
 
   private async submit(raw: Uint8Array): Promise<SmtpReply> {
-    await this.write(encodeData(raw));
-    const answer = await this.reply(this.options.dataTimeoutMs ?? DATA_TIMEOUT_MS).catch((err) => {
+    const data = encodeData(raw);
+    const beforeEnd = Math.max(0, data.length - END_OF_DATA_LENGTH);
+    await this.write(data.subarray(0, beforeEnd));
+    const answer = await this.endData(data.subarray(beforeEnd)).catch((err) => {
       const lost = asSmtpError(err);
       throw new SmtpError(lost.message, lost.kind, { cause: lost, uncertain: true });
     });
     return this.expect(answer, [250], "Sending").catch(this.sizeRefused);
+  }
+
+  private async endData(marker: Uint8Array): Promise<SmtpReply> {
+    await this.write(marker);
+    return this.reply(this.options.dataTimeoutMs ?? DATA_TIMEOUT_MS);
   }
 
   private tooLarge(cause?: SmtpError): SmtpError {

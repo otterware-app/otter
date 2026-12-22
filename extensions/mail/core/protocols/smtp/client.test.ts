@@ -56,7 +56,7 @@ describe("SmtpClient against a pretend server", () => {
     expect(result.accepted).toEqual(["bob@example.com"]);
     expect(result.response).toBe("2.0.0 Queued as 12345");
     expect(stream.written).toContain("MAIL FROM:<ann@example.com> SIZE=21 BODY=8BITMIME\r\n");
-    expect(stream.written).toContain("Subject: Café\r\n\r\n..dot\r\n.\r\n");
+    expect(stream.written.join("")).toContain("Subject: Café\r\n\r\n..dot\r\n.\r\n");
     await client.quit();
     expect(stream.closed).toBe(true);
   });
@@ -87,6 +87,7 @@ describe("SmtpClient against a pretend server", () => {
       if (text.startsWith("EHLO")) return "250-hi\r\n250 AUTH PLAIN\r\n";
       if (text.startsWith("AUTH")) return "235 ok\r\n";
       if (text.startsWith("DATA")) return "354 go\r\n";
+      if (text.startsWith("Subject")) return undefined;
       if (text.endsWith("\r\n.\r\n")) return undefined;
       return "250 ok\r\n";
     });
@@ -107,6 +108,7 @@ describe("SmtpClient against a pretend server", () => {
       if (text.startsWith("EHLO")) return "250-hi\r\n250 AUTH PLAIN\r\n";
       if (text.startsWith("AUTH")) return "235 ok\r\n";
       if (text.startsWith("DATA")) return "354 go\r\n";
+      if (text.startsWith("Subject")) return undefined;
       if (text.endsWith("\r\n.\r\n")) return "554 5.7.1 Spam\r\n";
       return "250 ok\r\n";
     });
@@ -186,7 +188,7 @@ describe("SmtpClient against a pretend server", () => {
         return `${["hi", ...extensions].map((line) => `250-${line}\r\n`).join("")}250 AUTH PLAIN\r\n`;
       if (text.startsWith("AUTH")) return "235 ok\r\n";
       if (text.startsWith("DATA")) return "354 go\r\n";
-      return "250 ok\r\n";
+      return /^(MAIL|RCPT|RSET)|\r\n\.\r\n$/.test(text) ? "250 ok\r\n" : undefined;
     });
 
   it("refuses what the server can't take before starting a message", async () => {
@@ -228,5 +230,26 @@ describe("SmtpClient against a pretend server", () => {
       uncertain: false,
     });
     expect(stream.written.at(-1)).toBe("RSET\r\n");
+  });
+
+  it("is uncertain only once the end of the message may have reached the server", async () => {
+    const outcomes: unknown[] = [];
+    for (const lostWhile of [/^MAIL/, /^RCPT/, /^DATA/, /^Subject/, /\r\n\.\r\n$/]) {
+      const stream = accepting([]);
+      const deliver = stream.write.bind(stream);
+      stream.write = async (data) => {
+        if (lostWhile.test(utf8Decode(data))) throw new Error("socket hang up");
+        await deliver(data);
+      };
+      const client = await connectSmtp(options(stream, { security: "tls" }));
+      outcomes.push(
+        await client
+          .send({ from: "a@x.com", to: ["b@x.com"] }, "Subject: x\r\n\r\nhi")
+          .catch((err: SmtpError) => [err.kind, err.uncertain]),
+      );
+      expect(stream.closed).toBe(true);
+    }
+    const retryable = ["network", false];
+    expect(outcomes).toEqual([retryable, retryable, retryable, retryable, ["network", true]]);
   });
 });
