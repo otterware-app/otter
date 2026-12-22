@@ -1,18 +1,14 @@
+import * as Effect from "effect/Effect";
 import { env } from "cloudflare:workers";
 import { createFileRoute } from "@tanstack/react-router";
 import { startContentSession } from "#/server/content";
-import { errorResponse } from "#/server/http";
+import { respond } from "#/server/http";
 
 export const Route = createFileRoute("/raw/session/$token")({
   server: {
     handlers: {
-      GET: async ({ request, params }) => {
-        try {
-          return await startContentSession(request, env, params.token);
-        } catch (error) {
-          return errorResponse(error);
-        }
-      },
+      GET: ({ request, params }) =>
+        Effect.runPromise(respond(startContentSession(request, env, params.token))),
     },
   },
 });

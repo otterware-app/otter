@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { createServer } from "node:http";
 import { Database } from "./test-database";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -229,39 +230,45 @@ describe("shared Otter identity", () => {
       headers: hereHeaders,
       body: { configId: "user", name: "Agent" },
     });
-    const started = await browserAuth(
-      new Request(`${env.APP_URL}/api/auth/browser-sign-out/start`, {
-        method: "POST",
-        headers: { origin: env.APP_URL },
-      }),
-      env,
-      here.auth,
+    const started = await Effect.runPromise(
+      browserAuth(
+        new Request(`${env.APP_URL}/api/auth/browser-sign-out/start`, {
+          method: "POST",
+          headers: { origin: env.APP_URL },
+        }),
+        env,
+        here.auth,
+      ),
     );
     expect(started!.headers.get("referrer-policy")).toBe("strict-origin");
     expect(await started!.text()).toContain(`action="${new URL(issuer).origin}/otter/sign-out"`);
     for (const origin of ["http://evil.test", "https://usercontent.otterware.app", ""]) {
       expect(
         (
-          await browserAuth(
-            new Request(`${env.APP_URL}/api/auth/browser-sign-out`, {
-              method: "POST",
-              headers: { origin, cookie: cookies(here.response) },
-              body: new URLSearchParams({ app: "drive" }),
-            }),
-            env,
-            here.auth,
+          await Effect.runPromise(
+            browserAuth(
+              new Request(`${env.APP_URL}/api/auth/browser-sign-out`, {
+                method: "POST",
+                headers: { origin, cookie: cookies(here.response) },
+                body: new URLSearchParams({ app: "drive" }),
+              }),
+              env,
+              here.auth,
+            ),
           )
         )?.status,
       ).toBe(403);
     }
-    const logout = await browserAuth(
-      new Request(`${env.APP_URL}/api/auth/browser-sign-out`, {
-        method: "POST",
-        headers: { origin: env.MAIL_AUTH_URL, cookie: cookies(here.response) },
-        body: new URLSearchParams({ app: "drive" }),
-      }),
-      env,
-      here.auth,
+    const logout = await Effect.runPromise(
+      browserAuth(
+        new Request(`${env.APP_URL}/api/auth/browser-sign-out`, {
+          method: "POST",
+          headers: { origin: env.MAIL_AUTH_URL, cookie: cookies(here.response) },
+          body: new URLSearchParams({ app: "drive" }),
+        }),
+        env,
+        here.auth,
+      ),
     );
     expect(logout?.status).toBe(303);
     expect(logout?.headers.get("location")).toBe(`${env.APP_URL}/login?signed_out=1`);
@@ -280,19 +287,24 @@ describe("shared Otter identity", () => {
   it("only completes browser logout for a trusted POST and fixed app destination", async () => {
     const { auth } = await login();
     expect(
-      (await browserAuth(new Request(`${env.APP_URL}/api/auth/browser-sign-out`), env, auth))
-        ?.status,
+      (
+        await Effect.runPromise(
+          browserAuth(new Request(`${env.APP_URL}/api/auth/browser-sign-out`), env, auth),
+        )
+      )?.status,
     ).toBe(405);
     expect(
       (
-        await browserAuth(
-          new Request(`${env.APP_URL}/api/auth/browser-sign-out`, {
-            method: "POST",
-            headers: { origin: env.MAIL_AUTH_URL },
-            body: new URLSearchParams({ app: "https://evil.test" }),
-          }),
-          env,
-          auth,
+        await Effect.runPromise(
+          browserAuth(
+            new Request(`${env.APP_URL}/api/auth/browser-sign-out`, {
+              method: "POST",
+              headers: { origin: env.MAIL_AUTH_URL },
+              body: new URLSearchParams({ app: "https://evil.test" }),
+            }),
+            env,
+            auth,
+          ),
         )
       )?.status,
     ).toBe(400);
@@ -300,14 +312,16 @@ describe("shared Otter identity", () => {
       ["mail", `${env.MAIL_URL}/?signed_out=1`],
       ["accounts", `${new URL(issuer).origin}/otter/sign-in?signed_out=1`],
     ] as const) {
-      const response = await browserAuth(
-        new Request(`${env.APP_URL}/api/auth/browser-sign-out`, {
-          method: "POST",
-          headers: { origin: env.MAIL_AUTH_URL },
-          body: new URLSearchParams({ app }),
-        }),
-        env,
-        auth,
+      const response = await Effect.runPromise(
+        browserAuth(
+          new Request(`${env.APP_URL}/api/auth/browser-sign-out`, {
+            method: "POST",
+            headers: { origin: env.MAIL_AUTH_URL },
+            body: new URLSearchParams({ app }),
+          }),
+          env,
+          auth,
+        ),
       );
       expect(response?.status).toBe(303);
       expect(response?.headers.get("location")).toBe(destination);
@@ -324,10 +338,8 @@ describe("shared Otter identity", () => {
     expect(db.sqlite.prepare("SELECT otterSessionId FROM session").get()?.otterSessionId).toBe(
       "otter-browser",
     );
-    const actor = await authenticate(
-      new Request(`${env.APP_URL}/api/v1/me`, { headers }),
-      env,
-      auth,
+    const actor = await Effect.runPromise(
+      authenticate(new Request(`${env.APP_URL}/api/v1/me`, { headers }), env, auth),
     );
     expect(actor).toMatchObject({
       userId: "stable-otter-id",
@@ -341,12 +353,14 @@ describe("shared Otter identity", () => {
         name: "Existing integration",
       },
     });
-    const apiActor = await authenticate(
-      new Request(`${env.APP_URL}/api/v1/me`, {
-        headers: { "x-api-key": key.key },
-      }),
-      env,
-      auth,
+    const apiActor = await Effect.runPromise(
+      authenticate(
+        new Request(`${env.APP_URL}/api/v1/me`, {
+          headers: { "x-api-key": key.key },
+        }),
+        env,
+        auth,
+      ),
     );
     expect(apiActor).toMatchObject({ type: "api_key", folderId: "folder" });
     const logoutToken = await eventToken({
@@ -355,12 +369,14 @@ describe("shared Otter identity", () => {
       events: { "http://schemas.openid.net/event/backchannel-logout": {} },
     });
     const logout = () =>
-      identityRequest(
-        new Request(`${env.APP_URL}/api/identity/logout`, {
-          method: "POST",
-          body: new URLSearchParams({ logout_token: logoutToken }),
-        }),
-        env,
+      Effect.runPromise(
+        identityRequest(
+          new Request(`${env.APP_URL}/api/identity/logout`, {
+            method: "POST",
+            body: new URLSearchParams({ logout_token: logoutToken }),
+          }),
+          env,
+        ),
       );
     expect((await logout()).status).toBe(204);
     expect(await auth.api.getSession({ headers })).toBeNull();
@@ -410,12 +426,14 @@ describe("shared Otter identity", () => {
     });
     expect(granted.status, await granted.clone().text()).toBe(200);
     const token = (await granted.json()) as { access_token: string };
-    const actor = await authenticate(
-      new Request(`${env.APP_URL}/api/v1/me`, {
-        headers: { authorization: `Bearer ${token.access_token}` },
-      }),
-      env,
-      auth,
+    const actor = await Effect.runPromise(
+      authenticate(
+        new Request(`${env.APP_URL}/api/v1/me`, {
+          headers: { authorization: `Bearer ${token.access_token}` },
+        }),
+        env,
+        auth,
+      ),
     );
     expect(actor.userId).toBe("stable-otter-id");
     expect(actor.folderId).toBe("folder");
@@ -445,7 +463,7 @@ describe("shared Otter identity", () => {
   });
   it("protects the last owner and deletes only the released identity", async () => {
     db.sqlite.exec("UPDATE folder SET kind='shared'");
-    expect((await deleteIdentity(env, "stable-otter-id")).status).toBe(409);
+    expect((await Effect.runPromise(deleteIdentity(env, "stable-otter-id"))).status).toBe(409);
     expect(db.sqlite.prepare("SELECT count(*) AS count FROM user").get()?.count).toBe(1);
     db.sqlite.exec("DELETE FROM folder");
     const token = await eventToken({
@@ -457,8 +475,8 @@ describe("shared Otter identity", () => {
         method: "POST",
         headers: { authorization: `Bearer ${token}` },
       });
-    expect((await identityRequest(request(), env)).status).toBe(204);
-    expect((await identityRequest(request(), env)).status).toBe(204);
+    expect((await Effect.runPromise(identityRequest(request(), env))).status).toBe(204);
+    expect((await Effect.runPromise(identityRequest(request(), env))).status).toBe(204);
     expect(db.sqlite.prepare("SELECT count(*) AS count FROM user").get()?.count).toBe(0);
     expect(db.sqlite.prepare("SELECT count(*) AS count FROM folder").get()?.count).toBe(0);
     expect((await login()).response.headers.get("location")).toContain("error=");
@@ -470,12 +488,14 @@ describe("shared Otter identity", () => {
     );
     expect(
       (
-        await identityRequest(
-          new Request(`${env.APP_URL}/api/identity/delete`, {
-            method: "POST",
-            headers: { authorization: `Bearer ${token}` },
-          }),
-          env,
+        await Effect.runPromise(
+          identityRequest(
+            new Request(`${env.APP_URL}/api/identity/delete`, {
+              method: "POST",
+              headers: { authorization: `Bearer ${token}` },
+            }),
+            env,
+          ),
         )
       ).status,
     ).toBe(401);
@@ -510,12 +530,14 @@ it("reuses an Otter suite account for a native token and a browser cookie", asyn
   expect(current?.user.id).toBe("stable-otter-id");
   expect(new Date(current!.session.expiresAt).getTime()).toBe(device.expiresAt);
   expect(current?.session.otterSessionId).toBe("suite-account");
-  const actor = await authenticate(
-    new Request(`${env.APP_URL}/api/v1/me`, {
-      headers: { authorization: `Bearer ${device.token}` },
-    }),
-    env,
-    auth,
+  const actor = await Effect.runPromise(
+    authenticate(
+      new Request(`${env.APP_URL}/api/v1/me`, {
+        headers: { authorization: `Bearer ${device.token}` },
+      }),
+      env,
+      auth,
+    ),
   );
   expect(actor.userId).toBe("stable-otter-id");
   const refused = await auth.handler(

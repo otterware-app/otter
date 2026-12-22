@@ -1,3 +1,5 @@
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { folderAccessOrNull, type AccessRole } from "./folders";
 import type { Env } from "./types";
 
@@ -19,52 +21,59 @@ export function strongerRole(left: AccessRole | null, right: AccessRole | null):
 }
 
 /** The role a document's own sharing gives you. */
-export async function artifactShareRole(
+export const artifactShareRole = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   artifactId: string,
-): Promise<"editor" | "viewer" | null> {
-  const row = await env.DB.prepare(
-    `SELECT max(CASE role WHEN 'editor' THEN 2 ELSE 1 END) AS rank
+): Effect.fn.Return<"editor" | "viewer" | null, Error> {
+  const row = yield* attempt(() =>
+    env.DB.prepare(
+      `SELECT max(CASE role WHEN 'editor' THEN 2 ELSE 1 END) AS rank
        FROM share WHERE artifact_id = ? AND user_id = ?`,
-  )
-    .bind(artifactId, userId)
-    .first<{ rank: number | null }>();
+    )
+      .bind(artifactId, userId)
+      .first<{ rank: number | null }>(),
+  );
   return row?.rank === 2 ? "editor" : row?.rank === 1 ? "viewer" : null;
-}
+});
 
 /**
  * Your access to a document: through its folder, or the document being
  * shared with you, whichever is stronger. Pass `folderRole` when it is
  * already known. API keys scoped to a folder only reach documents inside it.
  */
-export async function artifactAccess(
+export const artifactAccess = Effect.fnUntraced(function* (
   env: Env,
   principal: { userId: string; keyScopeId?: string | null | undefined },
   artifact: { id: string; folder_id: string },
   folderRole?: AccessRole | null,
-): Promise<AccessRole | null> {
+): Effect.fn.Return<AccessRole | null, Error> {
   const viaFolder =
     folderRole !== undefined
       ? folderRole
-      : ((await folderAccessOrNull(env, principal.userId, artifact.folder_id, principal.keyScopeId))
-          ?.role ?? null);
+      : ((yield* folderAccessOrNull(
+          env,
+          principal.userId,
+          artifact.folder_id,
+          principal.keyScopeId,
+        ))?.role ?? null);
   if (principal.keyScopeId) return viaFolder;
-  return strongerRole(viaFolder, await artifactShareRole(env, principal.userId, artifact.id));
-}
+  return strongerRole(viaFolder, yield* artifactShareRole(env, principal.userId, artifact.id));
+});
 
 /**
  * Whether a link opens a document to anyone holding it: the document's own
  * link, or one on its folder or a folder above. Only published documents
  * outside the archive.
  */
-export async function linkOpensDocument(
+export const linkOpensDocument = Effect.fnUntraced(function* (
   env: Env,
   linkId: string,
   artifactId: string,
-): Promise<boolean> {
-  const row = await env.DB.prepare(
-    `WITH RECURSIVE chain(id) AS (
+): Effect.fn.Return<boolean, Error> {
+  const row = yield* attempt(() =>
+    env.DB.prepare(
+      `WITH RECURSIVE chain(id) AS (
        SELECT folder_id FROM artifact WHERE id = ?
        UNION ALL SELECT f.parent_id FROM chain c JOIN folder f ON f.id = c.id
         WHERE f.parent_id IS NOT NULL
@@ -72,8 +81,9 @@ export async function linkOpensDocument(
      SELECT 1 AS opens FROM share_link l JOIN artifact a ON a.id = ?
       WHERE l.id = ? AND a.state = 'published' AND a.archived_at IS NULL
         AND (l.artifact_id = a.id OR l.folder_id IN (SELECT id FROM chain))`,
-  )
-    .bind(artifactId, artifactId, linkId)
-    .first<{ opens: number }>();
+    )
+      .bind(artifactId, artifactId, linkId)
+      .first<{ opens: number }>(),
+  );
   return Boolean(row);
-}
+});

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { AwsClient } from "aws4fetch";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 import { azureDriver, sharedKeySignature } from "./azure";
@@ -41,26 +42,28 @@ function exercise(name: string, driver: () => StorageDriver) {
     const key = `versions/test/${crypto.randomUUID()}/a file (1)+ü.html`;
     const body = encoder.encode("<h1>Hello from Otter Drive</h1>");
     const hash = await sha256(body);
-    await storage.put(key, stream(body), {
-      contentType: "text/html",
-      size: body.byteLength,
-      sha256: hash,
-    });
-    const info = await storage.head(key);
+    await Effect.runPromise(
+      storage.put(key, stream(body), {
+        contentType: "text/html",
+        size: body.byteLength,
+        sha256: hash,
+      }),
+    );
+    const info = await Effect.runPromise(storage.head(key));
     expect(info).toMatchObject({ size: body.byteLength, sha256: hash });
     expect(info?.contentType).toContain("text/html");
 
-    const whole = await storage.get(key);
+    const whole = await Effect.runPromise(storage.get(key));
     expect(await new Response(whole!.body).text()).toBe("<h1>Hello from Otter Drive</h1>");
-    const part = await storage.get(key, { offset: 4, length: 5 });
+    const part = await Effect.runPromise(storage.get(key, { offset: 4, length: 5 }));
     expect(await new Response(part!.body).text()).toBe("Hello");
     expect(part!.size).toBe(body.byteLength);
 
-    await storage.delete([key]);
-    expect(await storage.head(key)).toBeNull();
-    expect(await storage.get(key)).toBeNull();
+    await Effect.runPromise(storage.delete([key]));
+    expect(await Effect.runPromise(storage.head(key))).toBeNull();
+    expect(await Effect.runPromise(storage.get(key))).toBeNull();
     // Deleting what's gone is fine.
-    await storage.delete([key]);
+    await Effect.runPromise(storage.delete([key]));
   });
 
   it(`${name}: assembles a multipart upload`, async () => {
@@ -73,38 +76,46 @@ function exercise(name: string, driver: () => StorageDriver) {
     whole.set(first);
     whole.set(second, first.length);
     const hash = await sha256(whole);
-    const uploadId = await storage.createMultipart(key, {
-      contentType: "video/webm",
-      sha256: hash,
-    });
+    const uploadId = await Effect.runPromise(
+      storage.createMultipart(key, {
+        contentType: "video/webm",
+        sha256: hash,
+      }),
+    );
     const parts = [
-      await storage.uploadPart(key, uploadId, 1, stream(first), first.length),
-      await storage.uploadPart(key, uploadId, 2, stream(second), second.length),
+      await Effect.runPromise(storage.uploadPart(key, uploadId, 1, stream(first), first.length)),
+      await Effect.runPromise(storage.uploadPart(key, uploadId, 2, stream(second), second.length)),
     ];
-    await storage.completeMultipart(key, uploadId, parts, {
-      contentType: "video/webm",
-      sha256: hash,
-    });
-    expect(await storage.head(key)).toMatchObject({
+    await Effect.runPromise(
+      storage.completeMultipart(key, uploadId, parts, {
+        contentType: "video/webm",
+        sha256: hash,
+      }),
+    );
+    expect(await Effect.runPromise(storage.head(key))).toMatchObject({
       size: whole.length,
       sha256: hash,
     });
-    const tail = await storage.get(key, {
-      offset: first.length,
-      length: second.length,
-    });
+    const tail = await Effect.runPromise(
+      storage.get(key, {
+        offset: first.length,
+        length: second.length,
+      }),
+    );
     expect(await new Response(tail!.body).text()).toBe("the end");
-    await storage.delete([key]);
+    await Effect.runPromise(storage.delete([key]));
   });
 
   it(`${name}: abandons a multipart upload`, async () => {
     const storage = driver();
     const key = `versions/test/${crypto.randomUUID()}/big.bin`;
-    const uploadId = await storage.createMultipart(key, {
-      contentType: "application/octet-stream",
-    });
-    await storage.abortMultipart(key, uploadId);
-    expect(await storage.head(key)).toBeNull();
+    const uploadId = await Effect.runPromise(
+      storage.createMultipart(key, {
+        contentType: "application/octet-stream",
+      }),
+    );
+    await Effect.runPromise(storage.abortMultipart(key, uploadId));
+    expect(await Effect.runPromise(storage.head(key))).toBeNull();
   });
 }
 
@@ -141,14 +152,16 @@ describe("Azure Shared Key", () => {
       "x-ms-date": "Fri, 26 Jun 2015 23:39:12 GMT",
       "x-ms-version": "2015-02-21",
     });
-    const signature = await sharedKeySignature(
-      AZURITE_KEY,
-      "myaccount",
-      "GET",
-      new URL(
-        "https://myaccount.blob.core.windows.net/mycontainer?restype=container&comp=metadata",
+    const signature = await Effect.runPromise(
+      sharedKeySignature(
+        AZURITE_KEY,
+        "myaccount",
+        "GET",
+        new URL(
+          "https://myaccount.blob.core.windows.net/mycontainer?restype=container&comp=metadata",
+        ),
+        headers,
       ),
-      headers,
     );
     // Recomputed by hand from the string to sign in Microsoft's docs.
     const key = await crypto.subtle.importKey(
@@ -178,19 +191,23 @@ describe("Azure Shared Key", () => {
 describe("sealed credentials", () => {
   const env = { BETTER_AUTH_SECRET: "a-long-test-secret" };
   it("round-trips and never stores the secret in the clear", async () => {
-    const sealed = await sealCredentials(env, "backend-1", {
-      secretAccessKey: "super-secret",
-    });
+    const sealed = await Effect.runPromise(
+      sealCredentials(env, "backend-1", {
+        secretAccessKey: "super-secret",
+      }),
+    );
     expect(sealed).not.toContain("super-secret");
-    expect(await openCredentials(env, "backend-1", sealed)).toEqual({
+    expect(await Effect.runPromise(openCredentials(env, "backend-1", sealed))).toEqual({
       secretAccessKey: "super-secret",
     });
   });
   it("only opens on the row it was sealed for, under the same key", async () => {
-    const sealed = await sealCredentials(env, "backend-1", { a: "b" });
-    await expect(openCredentials(env, "backend-2", sealed)).rejects.toThrow();
+    const sealed = await Effect.runPromise(sealCredentials(env, "backend-1", { a: "b" }));
+    await expect(Effect.runPromise(openCredentials(env, "backend-2", sealed))).rejects.toThrow();
     await expect(
-      openCredentials({ ...env, STORAGE_CREDENTIALS_KEY: "another" }, "backend-1", sealed),
+      Effect.runPromise(
+        openCredentials({ ...env, STORAGE_CREDENTIALS_KEY: "another" }, "backend-1", sealed),
+      ),
     ).rejects.toThrow();
   });
 });
@@ -234,10 +251,12 @@ describe.runIf(S3)("S3 driver against a live server", () => {
       { accessKeyId: credentials.accessKeyId, secretAccessKey: "wrong" },
     );
     await expect(
-      storage.put("x", encoder.encode("x"), {
-        contentType: "text/plain",
-        size: 1,
-      }),
+      Effect.runPromise(
+        storage.put("x", encoder.encode("x"), {
+          contentType: "text/plain",
+          size: 1,
+        }),
+      ),
     ).rejects.toThrow(/refused to store a file: SignatureDoesNotMatch/);
   });
 });
@@ -256,12 +275,8 @@ describe.runIf(AZURE)("Azure driver against a live server", () => {
       "x-ms-date": new Date().toUTCString(),
       "x-ms-version": "2021-08-06",
     });
-    const signature = await sharedKeySignature(
-      AZURITE_KEY,
-      "devstoreaccount1",
-      "PUT",
-      url,
-      headers,
+    const signature = await Effect.runPromise(
+      sharedKeySignature(AZURITE_KEY, "devstoreaccount1", "PUT", url, headers),
     );
     headers.set("authorization", `SharedKey devstoreaccount1:${signature}`);
     const response = await fetch(url, { method: "PUT", headers });
@@ -272,7 +287,7 @@ describe.runIf(AZURE)("Azure driver against a live server", () => {
     const storage = azureDriver(location, {
       accountKey: btoa("not the key"),
     });
-    await expect(storage.head("nothing")).rejects.toThrow(/refused/);
+    await expect(Effect.runPromise(storage.head("nothing"))).rejects.toThrow(/refused/);
   });
 });
 
@@ -290,8 +305,10 @@ describe.runIf(GCS_BUCKET)("GCS driver against Cloud Storage", () => {
     driverFor({ provider: "gcs", bucket: GCS_BUCKET!, prefix: "drivers-test/" }, credentials),
   );
   it("gcs: passes the check Drive runs before connecting", async () => {
-    await probeStorage(
-      driverFor({ provider: "gcs", bucket: GCS_BUCKET!, prefix: "drivers-test/" }, credentials),
+    await Effect.runPromise(
+      probeStorage(
+        driverFor({ provider: "gcs", bucket: GCS_BUCKET!, prefix: "drivers-test/" }, credentials),
+      ),
     );
   });
 });

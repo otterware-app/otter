@@ -1,37 +1,51 @@
+import { z } from "zod";
+import { attempt, evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import type { OtterDriveAuth } from "./auth";
 import { ensurePersonalDrive, folderAccess } from "./folders";
 import { HttpError } from "./http";
 import type { AuthenticatedActor, Env } from "./types";
 
-export async function authenticate(
+export const authenticate = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   auth: OtterDriveAuth,
-): Promise<AuthenticatedActor> {
+): Effect.fn.Return<AuthenticatedActor, Error | HttpError> {
   let actor: Omit<AuthenticatedActor, "folderId" | "roles" | "ownerUserId">;
   const key = request.headers.get("x-api-key");
   if (key) {
-    const result = await auth.api.verifyApiKey({
-      body: { key, configId: "user" },
-    });
+    const result = yield* attempt(() =>
+      auth.api.verifyApiKey({
+        body: { key, configId: "user" },
+      }),
+    );
     if (!result.valid || !result.key)
-      throw new HttpError(401, "invalid_api_key", "The API key is invalid.");
-    const user = await env.DB.prepare("SELECT id FROM user WHERE id=? AND coalesce(banned,0)=0")
-      .bind(result.key.referenceId)
-      .first();
-    if (!user) throw new HttpError(401, "invalid_api_key", "The API key is invalid.");
-    const metadata = result.key.metadata as { folderId?: string } | null;
+      return yield* Effect.fail(new HttpError(401, "invalid_api_key", "The API key is invalid."));
+    const apiKey = result.key;
+    const user = yield* attempt(() =>
+      env.DB.prepare("SELECT id FROM user WHERE id=? AND coalesce(banned,0)=0")
+        .bind(apiKey.referenceId)
+        .first(),
+    );
+    if (!user)
+      return yield* Effect.fail(new HttpError(401, "invalid_api_key", "The API key is invalid."));
+    const metadata = yield* evaluate(() =>
+      z.object({ folderId: z.string().nullish() }).nullish().parse(apiKey.metadata),
+    );
     actor = {
       type: "api_key",
       id: result.key.id,
       name: result.key.name ?? "API key",
-      userId: result.key.referenceId,
+      userId: apiKey.referenceId,
       permissions: result.key.permissions ?? {},
       keyScopeId: metadata?.folderId ?? null,
     };
   } else {
-    const session = await auth.api.getSession({ headers: request.headers });
-    if (!session) throw new HttpError(401, "unauthenticated", "Please log in to Otter Drive.");
+    const session = yield* attempt(() => auth.api.getSession({ headers: request.headers }));
+    if (!session)
+      return yield* Effect.fail(
+        new HttpError(401, "unauthenticated", "Please log in to Otter Drive."),
+      );
     actor = {
       type: "user",
       id: session.user.id,
@@ -41,28 +55,28 @@ export async function authenticate(
       keyScopeId: null,
     };
   }
-  await ensurePersonalDrive(env, actor.userId!);
+  yield* ensurePersonalDrive(env, actor.userId!);
   let folderId =
     request.headers.get("x-otterdrive-folder") ??
     request.headers.get("x-otterdrive-organization") ??
     request.headers.get("x-otterware-organization") ??
     actor.keyScopeId;
   if (!folderId) {
-    const personal = await env.DB.prepare(
-      "SELECT id FROM folder WHERE owner_user_id=? AND kind='personal'",
-    )
-      .bind(actor.userId)
-      .first<{ id: string }>();
+    const personal = yield* attempt(() =>
+      env.DB.prepare("SELECT id FROM folder WHERE owner_user_id=? AND kind='personal'")
+        .bind(actor.userId)
+        .first<{ id: string }>(),
+    );
     folderId = personal!.id;
   }
-  const access = await folderAccess(env, actor.userId!, folderId, actor.keyScopeId);
+  const access = yield* folderAccess(env, actor.userId!, folderId, actor.keyScopeId);
   return {
     ...actor,
     folderId,
     roles: [access.role],
     ownerUserId: access.ownerUserId,
   };
-}
+});
 export function assertCanWrite(
   actor: AuthenticatedActor,
   action: "create" | "update" | "archive" = "update",

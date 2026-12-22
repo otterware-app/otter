@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { sendPasswordResetEmail, sendShareEmail } from "./email";
 
@@ -10,13 +11,15 @@ describe("sendPasswordResetEmail", () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await sendPasswordResetEmail(
-      {
-        EMAIL_FROM: "Otter Drive <noreply@otterware.app>",
-        RESEND_API_KEY: "re_test",
-      },
-      "chris@example.com",
-      "https://drive.otterware.app/reset-password?token=abc&next=1",
+    await Effect.runPromise(
+      sendPasswordResetEmail(
+        {
+          EMAIL_FROM: "Otter Drive <noreply@otterware.app>",
+          RESEND_API_KEY: "re_test",
+        },
+        "chris@example.com",
+        "https://drive.otterware.app/reset-password?token=abc&next=1",
+      ),
     );
 
     expect(fetchMock).toHaveBeenCalledOnce();
@@ -43,10 +46,12 @@ describe("sendPasswordResetEmail", () => {
     );
 
     await expect(
-      sendPasswordResetEmail(
-        { EMAIL_FROM: "noreply@otterware.app", RESEND_API_KEY: "re_test" },
-        "chris@example.com",
-        "https://drive.otterware.app/reset-password?token=secret",
+      Effect.runPromise(
+        sendPasswordResetEmail(
+          { EMAIL_FROM: "noreply@otterware.app", RESEND_API_KEY: "re_test" },
+          "chris@example.com",
+          "https://drive.otterware.app/reset-password?token=secret",
+        ),
       ),
     ).rejects.toThrow("Resend rejected the email with status 403.");
   });
@@ -57,21 +62,23 @@ describe("sendShareEmail", () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await sendShareEmail(
-      {
-        EMAIL_FROM: "Otter Drive <noreply@otterware.app>",
-        RESEND_API_KEY: "re",
-      },
-      {
-        recipient: "sam@example.com",
-        sharerName: "Chris Kafrouni",
-        sharerEmail: "chris@example.com",
-        title: "Q3 <roadmap>",
-        kind: "document",
-        role: "editor",
-        url: "https://drive.otterware.app/chris/a/q3-roadmap",
-        message: "Have a look\nbefore Friday",
-      },
+    await Effect.runPromise(
+      sendShareEmail(
+        {
+          EMAIL_FROM: "Otter Drive <noreply@otterware.app>",
+          RESEND_API_KEY: "re",
+        },
+        {
+          recipient: "sam@example.com",
+          sharerName: "Chris Kafrouni",
+          sharerEmail: "chris@example.com",
+          title: "Q3 <roadmap>",
+          kind: "document",
+          role: "editor",
+          url: "https://drive.otterware.app/chris/a/q3-roadmap",
+          message: "Have a look\nbefore Friday",
+        },
+      ),
     );
 
     const body = JSON.parse(

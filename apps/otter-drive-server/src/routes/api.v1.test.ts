@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 const { answers, seen } = vi.hoisted(() => {
@@ -11,7 +12,7 @@ const { answers, seen } = vi.hoisted(() => {
             (arg) => Array.isArray(arg) || ["string", "boolean"].includes(typeof arg),
           );
           seen.push([name, ...said.map((arg) => JSON.stringify(arg))].join(" "));
-          return Promise.resolve(new Response(name));
+          return Effect.succeed(new Response(name));
         },
       ]),
     );
@@ -21,19 +22,20 @@ const { answers, seen } = vi.hoisted(() => {
 vi.mock("cloudflare:workers", () => ({ env: { APP_URL: "https://drive.test" } }));
 vi.mock("#/server/auth", () => ({ createAuth: () => ({}) }));
 vi.mock("#/server/actor", () => ({
-  authenticate: async (request: Request) => {
-    seen.push("authenticate");
-    if (request.headers.has("x-stranger")) throw new Error("stranger");
-    return {
-      id: "robin",
-      type: "user",
-      name: "Robin",
-      userId: "robin",
-      folderId: "home",
-      roles: ["owner"],
-      permissions: {},
-    };
-  },
+  authenticate: (request: Request) =>
+    Effect.sync(() => {
+      seen.push("authenticate");
+      if (request.headers.has("x-stranger")) throw new Error("stranger");
+      return {
+        id: "robin",
+        type: "user",
+        name: "Robin",
+        userId: "robin",
+        folderId: "home",
+        roles: ["owner"],
+        permissions: {},
+      };
+    }),
 }));
 vi.mock("#/server/changes", () => ({
   notifying: (
@@ -42,7 +44,7 @@ vi.mock("#/server/changes", () => ({
     _actor: unknown,
     _method: string,
     _segments: string[],
-    answer: () => Promise<Response>,
+    answer: () => Effect.Effect<Response, Error>,
   ) => {
     seen.push("notifying");
     return answer();

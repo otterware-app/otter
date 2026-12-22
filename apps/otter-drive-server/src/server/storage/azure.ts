@@ -1,3 +1,5 @@
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import {
   StorageError,
   deleteKeys,
@@ -44,13 +46,13 @@ function fromBase64(value: string): Uint8Array<ArrayBuffer> {
  * authorize-with-shared-key): standard headers in a fixed order, then the
  * x-ms- headers and the resource with its query.
  */
-export async function sharedKeySignature(
+export const sharedKeySignature = Effect.fnUntraced(function* (
   accountKey: string,
   account: string,
   method: string,
   url: URL,
   headers: Headers,
-): Promise<string> {
+): Effect.fn.Return<string, Error | StorageError> {
   const header = (name: string) => headers.get(name) ?? "";
   const length = header("content-length");
   const canonicalHeaders = [...headers.keys()]
@@ -84,31 +86,40 @@ export async function sharedKeySignature(
     header("range"),
     canonicalHeaders + canonicalResource,
   ].join("\n");
-  const key = await crypto.subtle.importKey(
-    "raw",
-    fromBase64(accountKey),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
+  const key = yield* attempt(() =>
+    crypto.subtle.importKey(
+      "raw",
+      fromBase64(accountKey),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    ),
   );
-  return base64(await crypto.subtle.sign("HMAC", key, encoder.encode(stringToSign)));
-}
+  return base64(
+    yield* attempt(() => crypto.subtle.sign("HMAC", key, encoder.encode(stringToSign))),
+  );
+});
 
 function xmlValue(xml: string, tag: string): string | null {
   return xml.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))?.[1] ?? null;
 }
 
-async function failure(response: Response, action: string): Promise<never> {
-  const text = await response.text().catch(() => "");
+const failure = Effect.fnUntraced(function* (
+  response: Response,
+  action: string,
+): Effect.fn.Return<never, Error | StorageError> {
+  const text = yield* attempt(() => response.text()).pipe(Effect.catch(() => Effect.succeed("")));
   const code =
     response.headers.get("x-ms-error-code") ?? xmlValue(text, "Code") ?? `http_${response.status}`;
   const message = xmlValue(text, "Message")?.split("\n")[0];
-  throw new StorageError(
-    `The container refused to ${action}: ${code}${message ? ` (${message})` : ""}`,
-    response.status,
-    code,
+  return yield* Effect.fail(
+    new StorageError(
+      `The container refused to ${action}: ${code}${message ? ` (${message})` : ""}`,
+      response.status,
+      code,
+    ),
   );
-}
+});
 
 /** Block ids must all be the same length within a blob. */
 function blockId(uploadId: string, partNumber: number): string {
@@ -121,12 +132,12 @@ export function azureDriver(location: AzureLocation, credentials: AzureCredentia
   ).replace(/\/+$/, "");
   const sas = credentials.sasToken?.replace(/^\?/, "");
 
-  async function send(
+  const send = Effect.fnUntraced(function* (
     method: string,
     key: string,
     query: Record<string, string>,
     init: { headers?: Record<string, string>; body?: BodyInit | null } = {},
-  ): Promise<Response> {
+  ): Effect.fn.Return<Response, Error | StorageError> {
     const url = new URL(
       `${endpoint}/${encodeURIComponent(location.container)}/${encodeKey(location.prefix + key)}`,
     );
@@ -137,7 +148,7 @@ export function azureDriver(location: AzureLocation, credentials: AzureCredentia
     headers.set("x-ms-date", new Date().toUTCString());
     headers.set("x-ms-version", VERSION);
     if (credentials.accountKey) {
-      const signature = await sharedKeySignature(
+      const signature = yield* sharedKeySignature(
         credentials.accountKey,
         location.account,
         method,
@@ -146,14 +157,15 @@ export function azureDriver(location: AzureLocation, credentials: AzureCredentia
       );
       headers.set("authorization", `SharedKey ${location.account}:${signature}`);
     }
-    return fetch(url, { method, headers, body: init.body ?? null }).catch((error: unknown) => {
-      throw new StorageError(
-        `Could not reach the container: ${error instanceof Error ? error.message : String(error)}`,
-        502,
-        "unreachable",
-      );
-    });
-  }
+    return yield* attempt((signal) =>
+      fetch(url, { method, headers, body: init.body ?? null, signal }),
+    ).pipe(
+      Effect.mapError(
+        (error) =>
+          new StorageError(`Could not reach the container: ${error.message}`, 502, "unreachable"),
+      ),
+    );
+  });
 
   const info = (response: Response): ObjectInfo => {
     const range = response.headers.get("content-range");
@@ -179,8 +191,8 @@ export function azureDriver(location: AzureLocation, credentials: AzureCredentia
   };
 
   return {
-    async put(key, body, options) {
-      const response = await send(
+    put: Effect.fnUntraced(function* (key, body, options) {
+      const response = yield* send(
         "PUT",
         key,
         {},
@@ -193,10 +205,10 @@ export function azureDriver(location: AzureLocation, credentials: AzureCredentia
           body: sizedBody(body, options.size),
         },
       );
-      if (!response.ok) await failure(response, "store a file");
-    },
-    async get(key, range?: ByteRange) {
-      const response = await send(
+      if (!response.ok) yield* failure(response, "store a file");
+    }),
+    get: Effect.fnUntraced(function* (key, range?: ByteRange) {
+      const response = yield* send(
         "GET",
         key,
         {},
@@ -209,32 +221,33 @@ export function azureDriver(location: AzureLocation, credentials: AzureCredentia
         },
       );
       if (response.status === 404) {
-        await response.body?.cancel();
+        yield* attempt(async () => response.body?.cancel());
         return null;
       }
-      if (!response.ok || !response.body) return failure(response, "read a file");
+      if (!response.ok || !response.body) return yield* failure(response, "read a file");
       return { ...info(response), body: response.body };
-    },
-    async head(key) {
-      const response = await send("HEAD", key, {});
+    }),
+    head: Effect.fnUntraced(function* (key) {
+      const response = yield* send("HEAD", key, {});
       if (response.status === 404) return null;
-      if (!response.ok) return failure(response, "describe a file");
+      if (!response.ok) return yield* failure(response, "describe a file");
       return info(response);
-    },
-    async delete(keys) {
-      await deleteKeys(keys, async (key) => {
-        const response = await send("DELETE", key, {});
-        if (!response.ok && response.status !== 404) await failure(response, "delete a file");
-      });
-    },
+    }),
+    delete: Effect.fnUntraced(function* (keys) {
+      yield* deleteKeys(
+        keys,
+        Effect.fnUntraced(function* (key) {
+          const response = yield* send("DELETE", key, {});
+          if (!response.ok && response.status !== 404) yield* failure(response, "delete a file");
+        }),
+      );
+    }),
     // Multipart is Put Block, then Put Block List; there's nothing to start,
     // and uncommitted blocks expire on their own.
-    async createMultipart() {
-      return crypto.randomUUID().replace(/-/g, "");
-    },
-    async uploadPart(key, uploadId, partNumber, body, size) {
+    createMultipart: () => Effect.sync(() => crypto.randomUUID().replace(/-/g, "")),
+    uploadPart: Effect.fnUntraced(function* (key, uploadId, partNumber, body, size) {
       const id = blockId(uploadId, partNumber);
-      const response = await send(
+      const response = yield* send(
         "PUT",
         key,
         { comp: "block", blockid: id },
@@ -243,14 +256,14 @@ export function azureDriver(location: AzureLocation, credentials: AzureCredentia
           body: sizedBody(body, size),
         },
       );
-      if (!response.ok) await failure(response, "store a part");
+      if (!response.ok) yield* failure(response, "store a part");
       return { partNumber, etag: id };
-    },
-    async completeMultipart(key, uploadId, parts, options) {
+    }),
+    completeMultipart: Effect.fnUntraced(function* (key, uploadId, parts, options) {
       const xml = `<?xml version="1.0" encoding="utf-8"?><BlockList>${parts
         .map((part) => `<Latest>${blockId(uploadId, part.partNumber)}</Latest>`)
         .join("")}</BlockList>`;
-      const response = await send(
+      const response = yield* send(
         "PUT",
         key,
         { comp: "blocklist" },
@@ -263,8 +276,8 @@ export function azureDriver(location: AzureLocation, credentials: AzureCredentia
           body: xml,
         },
       );
-      if (!response.ok) await failure(response, "finish a multipart upload");
-    },
-    async abortMultipart() {},
+      if (!response.ok) yield* failure(response, "finish a multipart upload");
+    }),
+    abortMultipart: () => Effect.void,
   };
 }

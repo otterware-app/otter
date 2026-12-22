@@ -1,3 +1,5 @@
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { artifactRow } from "../artifacts/records";
 import { folderAccess, type AccessRole, type FolderRow } from "../folders";
 import { HttpError } from "../http";
@@ -21,16 +23,17 @@ export function resourceColumn(target: Target): "folder_id" | "artifact_id" {
   return target.type === "folder" ? "folder_id" : "artifact_id";
 }
 
-export async function loadFolderTarget(
+export const loadFolderTarget = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   id: string,
-): Promise<Target> {
-  const access = await folderAccess(env, actor.userId!, id, actor.keyScopeId);
-  const folder = await env.DB.prepare("SELECT * FROM folder WHERE id = ?")
-    .bind(id)
-    .first<FolderRow>();
-  if (!folder) throw new HttpError(404, "folder_not_found", "Folder not found.");
+): Effect.fn.Return<Target, Error | HttpError> {
+  const access = yield* folderAccess(env, actor.userId!, id, actor.keyScopeId);
+  const folder = yield* attempt(() =>
+    env.DB.prepare("SELECT * FROM folder WHERE id = ?").bind(id).first<FolderRow>(),
+  );
+  if (!folder)
+    return yield* Effect.fail(new HttpError(404, "folder_not_found", "Folder not found."));
   return {
     type: "folder",
     id: folder.id,
@@ -40,14 +43,14 @@ export async function loadFolderTarget(
     isDrive: folder.parent_id === null,
     role: access.role,
   };
-}
+});
 
-export async function loadArtifactTarget(
+export const loadArtifactTarget = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Promise<Target> {
-  const artifact = await artifactRow(env, actor, reference);
+): Effect.fn.Return<Target, Error | HttpError> {
+  const artifact = yield* artifactRow(env, actor, reference);
   return {
     type: "artifact",
     id: artifact.id,
@@ -57,23 +60,29 @@ export async function loadArtifactTarget(
     isDrive: false,
     role: artifact.role,
   };
-}
+});
 
 /** A folder and the folders above it, nearest first with the drive last. */
-export async function folderChain(env: Env, folderId: string): Promise<FolderRow[]> {
-  const result = await env.DB.prepare(
-    `WITH RECURSIVE chain(depth, id) AS (
+export const folderChain = Effect.fnUntraced(function* (
+  env: Env,
+  folderId: string,
+): Effect.fn.Return<FolderRow[], Error | HttpError> {
+  const result = yield* attempt(() =>
+    env.DB.prepare(
+      `WITH RECURSIVE chain(depth, id) AS (
        SELECT 0, ?
        UNION ALL SELECT c.depth + 1, f.parent_id
          FROM chain c JOIN folder f ON f.id = c.id
         WHERE f.parent_id IS NOT NULL
      ) SELECT f.* FROM chain c JOIN folder f ON f.id = c.id ORDER BY c.depth`,
-  )
-    .bind(folderId)
-    .all<FolderRow>();
-  if (!result.results.length) throw new HttpError(404, "folder_not_found", "Folder not found.");
+    )
+      .bind(folderId)
+      .all<FolderRow>(),
+  );
+  if (!result.results.length)
+    return yield* Effect.fail(new HttpError(404, "folder_not_found", "Folder not found."));
   return result.results;
-}
+});
 
 export function placeholders(values: unknown[]): string {
   return values.map(() => "?").join(", ");

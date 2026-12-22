@@ -1,3 +1,6 @@
+import type { RunCommand } from "./index";
+import { evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import {
   sharedWithMeResponseSchema,
   sharingResponseSchema,
@@ -7,9 +10,9 @@ import {
 } from "@otter/contracts/drive";
 import type { Command } from "commander";
 import pc from "picocolors";
-import { ApiClient } from "./client";
+import { ApiClient, parse } from "./client";
 import { getProfile } from "./config";
-import { resolveFolderReference, type Folder } from "./folders";
+import { resolveFolderReference, folderList } from "./folders";
 import type { GlobalOptions } from "./output";
 import { note, printJson, success, table } from "./output";
 
@@ -26,13 +29,15 @@ function globals(command: Command): GlobalOptions {
   return command.optsWithGlobals<GlobalOptions>();
 }
 
-async function userClient(command: Command): Promise<ApiClient> {
-  const { profile } = await getProfile(globals(command).profile);
+const userClient = Effect.fnUntraced(function* (
+  command: Command,
+): Effect.fn.Return<ApiClient, Error> {
+  const { profile } = yield* getProfile(globals(command).profile);
   if (!profile.accessToken || profile.apiKey) {
-    throw new Error("Sharing requires a user login, not an API key.");
+    return yield* Effect.fail(new Error("Sharing requires a user login, not an API key."));
   }
   return new ApiClient(profile);
-}
+});
 
 export function parseRole(value: string): ShareRole {
   if (value === "viewer" || value === "editor") return value;
@@ -40,12 +45,16 @@ export function parseRole(value: string): ShareRole {
 }
 
 /** The sharing endpoint of an artifact (ID or slug) or a folder (ID, slug or name). */
-async function sharingPath(client: ApiClient, kind: Kind, reference: string): Promise<string> {
+const sharingPath = Effect.fnUntraced(function* (
+  client: ApiClient,
+  kind: Kind,
+  reference: string,
+): Effect.fn.Return<string, Error> {
   if (kind === "artifact") return `/api/v1/artifacts/${encodeURIComponent(reference)}/sharing`;
-  const { data: folders } = await client.get<{ data: Folder[] }>("/api/v1/folders");
-  const folder = resolveFolderReference(folders, reference);
+  const { data: folders } = yield* parse(folderList, yield* client.get("/api/v1/folders"));
+  const folder = yield* evaluate(() => resolveFolderReference(folders, reference));
   return `/api/v1/folders/${encodeURIComponent(folder.id)}/sharing`;
-}
+});
 
 export function accessRows(sharing: Sharing) {
   return [
@@ -89,7 +98,7 @@ function printSharing(command: Command, response: SharingResponse) {
   else note("Only people with access can open it.");
 }
 
-function registerOn(parent: Command, kind: Kind) {
+function registerOn(parent: Command, kind: Kind, run: RunCommand) {
   const what = kind === "artifact" ? "Artifact ID or slug" : "Folder ID, slug, or unique name";
 
   parent
@@ -103,27 +112,30 @@ function registerOn(parent: Command, kind: Kind) {
       `Share ${kind === "artifact" ? "an artifact" : "a folder and everything in it"} with people`,
     )
     .action(
-      async (
-        reference: string,
-        emails: string[],
-        options: { role: string; notify: boolean; message?: string },
-        command: Command,
-      ) => {
-        const client = await userClient(command);
-        const path = await sharingPath(client, kind, reference);
-        const response = sharingResponseSchema.parse(
-          await client.post(`${path}/people`, {
-            emails,
-            role: parseRole(options.role),
-            notify: options.notify,
-            ...(options.message ? { message: options.message } : {}),
-          }),
-        );
-        if (globals(command).json) return printJson(response);
-        success(
-          `Shared ${pc.bold(response.data.resource.name)} with ${emails.join(", ")} as ${options.role}${response.notified ? ", and emailed them" : ""}.`,
-        );
-      },
+      run(
+        Effect.fnUntraced(function* (
+          reference: string,
+          emails: string[],
+          options: { role: string; notify: boolean; message?: string },
+          command: Command,
+        ) {
+          const client = yield* userClient(command);
+          const path = yield* sharingPath(client, kind, reference);
+          const response = yield* parse(
+            sharingResponseSchema,
+            yield* client.post(`${path}/people`, {
+              emails,
+              role: yield* evaluate(() => parseRole(options.role)),
+              notify: options.notify,
+              ...(options.message ? { message: options.message } : {}),
+            }),
+          );
+          if (globals(command).json) return printJson(response);
+          success(
+            `Shared ${pc.bold(response.data.resource.name)} with ${emails.join(", ")} as ${options.role}${response.notified ? ", and emailed them" : ""}.`,
+          );
+        }),
+      ),
     );
 
   parent
@@ -131,37 +143,50 @@ function registerOn(parent: Command, kind: Kind) {
     .argument(`<${kind}>`, what)
     .argument("<email>", "Email address to remove")
     .description("Remove someone’s access")
-    .action(async (reference: string, email: string, _options: unknown, command: Command) => {
-      const client = await userClient(command);
-      const path = await sharingPath(client, kind, reference);
-      const current = sharingResponseSchema.parse(await client.get(path)).data;
-      const entry = current.people.find(
-        (item) => item.email === email.toLowerCase() && !item.inheritedFrom,
-      );
-      if (!entry) {
-        const inherited = current.people.find((item) => item.email === email.toLowerCase());
-        throw new Error(
-          inherited?.inheritedFrom
-            ? `${email} has access from “${inherited.inheritedFrom.name}”. Remove it there.`
-            : `${email} has no access here.`,
-        );
-      }
-      const response = await client.delete<unknown>(
-        `${path}/people/${encodeURIComponent(entry.id)}`,
-      );
-      if (globals(command).json) return printJson(response ?? { data: null });
-      success(`Removed ${email} from ${pc.bold(current.resource.name)}.`);
-    });
+    .action(
+      run(
+        Effect.fnUntraced(function* (
+          reference: string,
+          email: string,
+          _options: unknown,
+          command: Command,
+        ) {
+          const client = yield* userClient(command);
+          const path = yield* sharingPath(client, kind, reference);
+          const current = (yield* parse(sharingResponseSchema, yield* client.get(path))).data;
+          const entry = current.people.find(
+            (item) => item.email === email.toLowerCase() && !item.inheritedFrom,
+          );
+          if (!entry) {
+            const inherited = current.people.find((item) => item.email === email.toLowerCase());
+            return yield* Effect.fail(
+              new Error(
+                inherited?.inheritedFrom
+                  ? `${email} has access from “${inherited.inheritedFrom.name}”. Remove it there.`
+                  : `${email} has no access here.`,
+              ),
+            );
+          }
+          const response = yield* client.delete(`${path}/people/${encodeURIComponent(entry.id)}`);
+          if (globals(command).json) return printJson(response ?? { data: null });
+          success(`Removed ${email} from ${pc.bold(current.resource.name)}.`);
+        }),
+      ),
+    );
 
   parent
     .command("access")
     .argument(`<${kind}>`, what)
     .description("Show who has access")
-    .action(async (reference: string, _options: unknown, command: Command) => {
-      const client = await userClient(command);
-      const path = await sharingPath(client, kind, reference);
-      printSharing(command, sharingResponseSchema.parse(await client.get(path)));
-    });
+    .action(
+      run(
+        Effect.fnUntraced(function* (reference: string, _options: unknown, command: Command) {
+          const client = yield* userClient(command);
+          const path = yield* sharingPath(client, kind, reference);
+          printSharing(command, yield* parse(sharingResponseSchema, yield* client.get(path)));
+        }),
+      ),
+    );
 
   parent
     .command("link")
@@ -170,53 +195,68 @@ function registerOn(parent: Command, kind: Kind) {
     .option("--off", "Turn the link off; people who joined through it lose access")
     .description("Let anyone with the link view it, no sign-in needed")
     .action(
-      async (reference: string, options: { role: string; off?: boolean }, command: Command) => {
-        const client = await userClient(command);
-        const path = await sharingPath(client, kind, reference);
-        const response = sharingResponseSchema.parse(
-          options.off
-            ? await client.delete(`${path}/link`)
-            : await client.put(`${path}/link`, {
-                role: parseRole(options.role),
-              }),
-        );
-        if (globals(command).json) return printJson(response);
-        if (response.data.link) {
-          success(
-            `Anyone with the link can ${response.data.link.role === "editor" ? "edit" : "view"} ${pc.bold(response.data.resource.name)}.`,
+      run(
+        Effect.fnUntraced(function* (
+          reference: string,
+          options: { role: string; off?: boolean },
+          command: Command,
+        ) {
+          const client = yield* userClient(command);
+          const path = yield* sharingPath(client, kind, reference);
+          const response = yield* parse(
+            sharingResponseSchema,
+            options.off
+              ? yield* client.delete(`${path}/link`)
+              : yield* client.put(`${path}/link`, {
+                  role: yield* evaluate(() => parseRole(options.role)),
+                }),
           );
-          process.stdout.write(`${response.data.link.url}\n`);
-        } else success(`Only people with access can open ${pc.bold(response.data.resource.name)}.`);
-      },
+          if (globals(command).json) return printJson(response);
+          if (response.data.link) {
+            success(
+              `Anyone with the link can ${response.data.link.role === "editor" ? "edit" : "view"} ${pc.bold(response.data.resource.name)}.`,
+            );
+            process.stdout.write(`${response.data.link.url}\n`);
+          } else
+            success(`Only people with access can open ${pc.bold(response.data.resource.name)}.`);
+        }),
+      ),
     );
 }
 
-export function registerSharingCommands(program: Command): void {
+export function registerSharingCommands(program: Command, run: RunCommand): void {
   for (const [name, kind] of [
     ["artifacts", "artifact"],
     ["folders", "folder"],
   ] as const) {
     const parent = program.commands.find((command) => command.name() === name);
     if (!parent) throw new Error(`The ${name} command must be registered first.`);
-    registerOn(parent, kind);
+    registerOn(parent, kind, run);
   }
 
   program
     .command("shared")
     .description("List folders and artifacts shared with you")
-    .action(async (_options: unknown, command: Command) => {
-      const client = await userClient(command);
-      const result = sharedWithMeResponseSchema.parse(await client.get("/api/v1/shared"));
-      if (globals(command).json) return printJson(result);
-      table(
-        result.data.map((item) => ({
-          type: item.type,
-          name: item.folder?.name ?? item.artifact?.title,
-          id: item.folder?.id ?? item.artifact?.id,
-          access: item.role,
-          "shared by": item.sharedBy?.name ?? item.sharedBy?.email ?? "",
-          url: item.artifact?.url ?? "",
-        })),
-      );
-    });
+    .action(
+      run(
+        Effect.fnUntraced(function* (_options: unknown, command: Command) {
+          const client = yield* userClient(command);
+          const result = yield* parse(
+            sharedWithMeResponseSchema,
+            yield* client.get("/api/v1/shared"),
+          );
+          if (globals(command).json) return printJson(result);
+          table(
+            result.data.map((item) => ({
+              type: item.type,
+              name: item.folder?.name ?? item.artifact?.title,
+              id: item.folder?.id ?? item.artifact?.id,
+              access: item.role,
+              "shared by": item.sharedBy?.name ?? item.sharedBy?.email ?? "",
+              url: item.artifact?.url ?? "",
+            })),
+          );
+        }),
+      ),
+    );
 }

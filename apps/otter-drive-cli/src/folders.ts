@@ -1,10 +1,21 @@
+import type { RunCommand } from "./index";
+import { evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import type { Command } from "commander";
 import pc from "picocolors";
-import { ApiClient } from "./client";
+import { z } from "zod";
+import { ApiClient, parse } from "./client";
 import { getProfile, updateProfile } from "./config";
 import type { GlobalOptions } from "./output";
 import { printJson, success, table } from "./output";
 
+const folderSchema = z.looseObject({ id: z.string(), name: z.string(), slug: z.string() });
+export const folderList = z.object({
+  data: z
+    .array(folderSchema.optional().catch(undefined))
+    .transform((rows) => rows.filter((row) => row !== undefined)),
+});
+const selected = z.object({ data: z.object({ folderId: z.string() }) });
 export interface Folder {
   id: string;
   name: string;
@@ -32,7 +43,7 @@ function globals(command: Command): GlobalOptions {
   return command.optsWithGlobals<GlobalOptions>();
 }
 
-export function registerFolderCommands(program: Command): void {
+export function registerFolderCommands(program: Command, run: RunCommand): void {
   const folders = program
     .command("folders")
     .alias("drives")
@@ -41,22 +52,27 @@ export function registerFolderCommands(program: Command): void {
   folders
     .command("list")
     .alias("ls")
-    .action(async (_options: unknown, command: Command) => {
-      const { profile } = await getProfile(globals(command).profile);
-      const { data: result } = await new ApiClient(profile).get<{
-        data: Folder[];
-      }>("/api/v1/folders");
-      if (globals(command).json) printJson({ data: result });
-      else
-        table(
-          result.map((folder) => ({
-            active: folder.id === profile.folderId ? "yes" : "",
-            id: folder.id,
-            slug: folder.slug,
-            name: folder.name,
-          })),
-        );
-    });
+    .action(
+      run(
+        Effect.fnUntraced(function* (_options: unknown, command: Command) {
+          const { profile } = yield* getProfile(globals(command).profile);
+          const { data: result } = yield* parse(
+            folderList,
+            yield* new ApiClient(profile).get("/api/v1/folders"),
+          );
+          if (globals(command).json) printJson({ data: result });
+          else
+            table(
+              result.map((folder) => ({
+                active: folder.id === profile.folderId ? "yes" : "",
+                id: folder.id,
+                slug: folder.slug,
+                name: folder.name,
+              })),
+            );
+        }),
+      ),
+    );
 
   folders
     .command("create")
@@ -64,40 +80,56 @@ export function registerFolderCommands(program: Command): void {
     .option("--shared", "Create a shared drive instead of a subfolder")
     .option("--parent <id>", "Parent folder; defaults to the selected folder")
     .action(
-      async (name: string, options: { shared?: boolean; parent?: string }, command: Command) => {
-        const current = await getProfile(globals(command).profile);
-        const client = new ApiClient(current.profile);
-        const me = await client.get<{ data: { folderId: string } }>("/api/v1/me");
-        const { data: folder } = await client.post<{ data: Folder }>("/api/v1/folders", {
-          name,
-          kind: options.shared ? "shared" : "folder",
-          ...(options.shared ? {} : { parentId: options.parent ?? me.data.folderId }),
-        });
-        await updateProfile(current.name, {
-          folderId: folder.id,
-        });
-        if (globals(command).json) printJson({ data: folder });
-        else success(`Created and selected ${pc.bold(folder.name)}.`);
-      },
+      run(
+        Effect.fnUntraced(function* (
+          name: string,
+          options: { shared?: boolean; parent?: string },
+          command: Command,
+        ) {
+          const current = yield* getProfile(globals(command).profile);
+          const client = new ApiClient(current.profile);
+          const me = yield* parse(selected, yield* client.get("/api/v1/me"));
+          const { data: folder } = yield* parse(
+            z.object({ data: folderSchema }),
+            yield* client.post("/api/v1/folders", {
+              name,
+              kind: options.shared ? "shared" : "folder",
+              ...(options.shared ? {} : { parentId: options.parent ?? me.data.folderId }),
+            }),
+          );
+          yield* updateProfile(current.name, {
+            folderId: folder.id,
+          });
+          if (globals(command).json) printJson({ data: folder });
+          else success(`Created and selected ${pc.bold(folder.name)}.`);
+        }),
+      ),
     );
 
   folders
     .command("use")
     .argument("<folder>", "Folder ID, slug, or unique name")
-    .action(async (reference: string, _options: unknown, command: Command) => {
-      const current = await getProfile(globals(command).profile);
-      const { data: folders } = await new ApiClient(current.profile).get<{
-        data: Folder[];
-      }>("/api/v1/folders");
-      const folder = resolveFolderReference(folders, reference);
-      const folderId = folder.id;
-      const client = new ApiClient({ ...current.profile, folderId });
-      const me = await client.get<{ data: { folderId: string } }>("/api/v1/me");
-      if (me.data.folderId !== folderId) {
-        throw new Error("The selected folder was not accepted by the server.");
-      }
-      await updateProfile(current.name, { folderId });
-      if (globals(command).json) printJson({ data: { folderId } });
-      else success(`Selected folder ${pc.bold(folder.name)}.`);
-    });
+    .action(
+      run(
+        Effect.fnUntraced(function* (reference: string, _options: unknown, command: Command) {
+          const current = yield* getProfile(globals(command).profile);
+          const { data: folders } = yield* parse(
+            folderList,
+            yield* new ApiClient(current.profile).get("/api/v1/folders"),
+          );
+          const folder = yield* evaluate(() => resolveFolderReference(folders, reference));
+          const folderId = folder.id;
+          const client = new ApiClient({ ...current.profile, folderId });
+          const me = yield* parse(selected, yield* client.get("/api/v1/me"));
+          if (me.data.folderId !== folderId) {
+            return yield* Effect.fail(
+              new Error("The selected folder was not accepted by the server."),
+            );
+          }
+          yield* updateProfile(current.name, { folderId });
+          if (globals(command).json) printJson({ data: { folderId } });
+          else success(`Selected folder ${pc.bold(folder.name)}.`);
+        }),
+      ),
+    );
 }

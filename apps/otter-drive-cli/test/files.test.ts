@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +23,7 @@ describe("artifact file discovery", () => {
     await writeFile(join(root, ".otterware.json"), "{}");
     await writeFile(join(root, "assets", "app.js"), 'console.log("hello")');
 
-    const files = await discoverFiles(root);
+    const files = await Effect.runPromise(discoverFiles(root));
 
     expect(files.map((file) => file.path)).toEqual(["assets/app.js", "index.html"]);
     expect(files.every((file) => file.sha256.length === 64)).toBe(true);
@@ -34,7 +35,7 @@ describe("artifact file discovery", () => {
     temporaryDirectories.push(root);
     await writeFile(join(root, "a.txt"), "a");
     await writeFile(join(root, "b.txt"), "b");
-    const files = await discoverFiles(root);
+    const files = await Effect.runPromise(discoverFiles(root));
 
     expect(() => resolveEntryPath(files)).toThrow("No index.html");
     expect(resolveEntryPath(files, "a.txt")).toBe("a.txt");
@@ -51,7 +52,7 @@ describe("artifact file discovery", () => {
     const path = join(root, name);
     await writeFile(path, "content");
 
-    const files = await discoverFiles(path);
+    const files = await Effect.runPromise(discoverFiles(path));
 
     expect(files[0]?.contentType).toBe(contentType);
     expect(resolveEntryPath(files)).toBe(name);

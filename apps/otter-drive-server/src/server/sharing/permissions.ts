@@ -1,3 +1,5 @@
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { roleRank } from "../access";
 import type { FolderRow } from "../folders";
 import { HttpError } from "../http";
@@ -34,27 +36,29 @@ export function assertCanShare({ actor, target, drive }: SharingChange) {
   );
 }
 
-export async function audit(
+export const audit = Effect.fnUntraced(function* (
   { env, actor, target, drive }: SharingChange,
   action: string,
   metadata: object,
 ) {
-  await env.DB.prepare(
-    `INSERT INTO audit_event
+  yield* attempt(() =>
+    env.DB.prepare(
+      `INSERT INTO audit_event
       (id, folder_id, actor_type, actor_id, actor_name, action, resource_type, resource_id, metadata_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(
-      crypto.randomUUID(),
-      target.folderId,
-      actor.type,
-      actor.id,
-      actor.name,
-      action,
-      target.type,
-      target.id,
-      JSON.stringify({ driveId: drive.id, ...metadata }),
-      new Date().toISOString(),
     )
-    .run();
-}
+      .bind(
+        crypto.randomUUID(),
+        target.folderId,
+        actor.type,
+        actor.id,
+        actor.name,
+        action,
+        target.type,
+        target.id,
+        JSON.stringify({ driveId: drive.id, ...metadata }),
+        new Date().toISOString(),
+      )
+      .run(),
+  );
+});
