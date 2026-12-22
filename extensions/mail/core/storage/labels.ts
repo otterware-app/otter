@@ -26,6 +26,7 @@ export const getUnreadIdsForLabel = Effect.fnUntraced(function* (
   return rows.map((r) => r.id);
 });
 
+// CROSS JOIN keeps SQLite from walking every message by date to sort a few.
 export const getMessageIdsForLabel = Effect.fnUntraced(function* (
   accountId: string,
   labelId: string,

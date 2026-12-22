@@ -114,6 +114,7 @@ const alreadySubmitted = () =>
     "This draft was already submitted. Check Sent and Scheduled before sending another copy.",
   );
 
+// Persist uncertainty before submitting: a crash after the send must never allow another one.
 export const claimDelivery = Effect.fnUntraced(function* (
   accountId: string,
   session: string | undefined,

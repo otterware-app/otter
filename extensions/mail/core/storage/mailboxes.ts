@@ -34,6 +34,7 @@ export const getThreadsPage = Effect.fnUntraced(function* (
     labelId === ALL_MAIL_LABEL_ID
       ? ""
       : "AND EXISTS (SELECT 1 FROM message_labels ml WHERE ml.accountId = m.accountId AND ml.messageId = m.id AND ml.labelId = tl.labelId)";
+  // LIMIT 1 keeps SQLite from making the EXISTS a join, whose OFFSET would count each match.
   const ownSql = own
     ? `AND EXISTS (SELECT 1 FROM messages m
                     WHERE m.accountId = tl.accountId AND m.threadId = tl.threadId

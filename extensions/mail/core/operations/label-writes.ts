@@ -88,6 +88,7 @@ export function settleLabelWrite(
   const work =
     typeof write === "function"
       ? Effect.gen(function* () {
+          // Provider promises may keep writing after interruption: join every copy before another edit.
           const results = yield* Effect.forEach(ids, (id) => Effect.exit(apply([id], write(id))), {
             concurrency: 4,
           });

@@ -190,6 +190,7 @@ const source = (accountId: string, id: string, init: Pick<GraphInit, "opened"> =
     Effect.flatMap((bytes) => parseMessage(bytes)),
   );
 
+// Another client may edit between the two reads: never pair the newer key with the older body.
 const pairedWithRevision = Effect.fnUntraced(function* (
   accountId: string,
   id: string,
