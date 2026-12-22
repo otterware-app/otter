@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import {
@@ -16,18 +17,22 @@ const WORN = "otter:theme";
 const MODES = ["light", "dark"] as const;
 
 type Palette = Record<string, string>;
-type StoredTheme = {
-  id: string;
-  label: string;
-  appearance: ThemeAppearance;
-  colors: Palette;
-  variants?: Partial<Record<ThemeAppearance, Palette>>;
-};
-
+const palette = z.record(z.string(), z.string());
+const storedTheme = z.object({
+  id: z.string(),
+  label: z.string(),
+  appearance: z.enum(["light", "dark"]),
+  colors: palette,
+  variants: z.object({ light: palette.optional(), dark: palette.optional() }).optional(),
+});
+type StoredTheme = z.infer<typeof storedTheme>;
 function library(raw: string | undefined): StoredTheme[] {
   try {
     const list: unknown = JSON.parse(raw ?? "[]");
-    return Array.isArray(list) ? (list as StoredTheme[]) : [];
+    return z
+      .array(storedTheme.nullable().catch(null))
+      .parse(list)
+      .filter((theme) => theme !== null);
   } catch {
     return [];
   }
@@ -56,13 +61,13 @@ function paletteOf(id: string, own: StoredTheme[]): Partial<Record<ThemeAppearan
   return palettes(custom);
 }
 
-async function preferences() {
-  const ui = await getUiPreferences();
+const preferences = Effect.gen(function* () {
+  const ui = yield* attempt(() => getUiPreferences());
   const own = library(ui[LIBRARY]);
   const id = ui[WORN];
   const wearing = id && (builtIn(id) || own.some((t) => t.id === id)) ? id : OTTER_THEME.id;
   return { own, wearing, colorScheme: ui["otter:theme-source"] ?? "system" };
-}
+});
 
 function painted(palette: Palette): Palette {
   return Object.fromEntries(Object.entries(palette).filter(([role]) => role in PAINTED_ROLES));
@@ -141,7 +146,7 @@ export const themeTools: AgentTool[] = [
     readOnly: true,
     run: () =>
       Effect.gen(function* () {
-        const { own, wearing, colorScheme } = yield* attempt(preferences);
+        const { own, wearing, colorScheme } = yield* preferences;
         return {
           wearing,
           colorScheme,
@@ -174,8 +179,8 @@ export const themeTools: AgentTool[] = [
     readOnly: true,
     run: (args) =>
       Effect.gen(function* () {
-        const id = str(args, "theme");
-        const { own } = yield* attempt(preferences);
+        const id = yield* evaluate(() => str(args, "theme"));
+        const { own } = yield* preferences;
         const modes = yield* evaluate(() => paletteOf(id, own));
         return {
           id,
@@ -208,26 +213,29 @@ export const themeTools: AgentTool[] = [
     },
     run: (args, ctx) =>
       Effect.gen(function* () {
-        const { own, wearing } = yield* attempt(preferences);
-        const target = optStr(args, "theme");
-        const name = optStr(args, "name")?.slice(0, 48);
-        const edits = { light: changes(args, "light"), dark: changes(args, "dark") };
-        const changed = MODES.flatMap((m) =>
-          Object.entries(edits[m] ?? {}).map(([role, css]) => `${m} ${role} ${css}`),
-        );
-        const existing = target ? own.find((t) => t.id === target) : undefined;
-        const source = target ?? optStr(args, "from") ?? wearing;
-        const modes = yield* evaluate(() => paletteOf(source, own));
-        for (const mode of MODES) {
-          if (!edits[mode]) continue;
-          modes[mode] = {
-            ...(modes[mode] ??
-              paletteOf(wearing, own)[mode] ??
-              displayedThemeColors(OTTER_THEME, mode)),
-            ...edits[mode],
-          };
-        }
+        const { own, wearing } = yield* preferences;
+        const { target, name, changed, existing, source, modes } = yield* evaluate(() => {
+          const target = optStr(args, "theme");
+          const name = optStr(args, "name")?.slice(0, 48);
+          const edits = { light: changes(args, "light"), dark: changes(args, "dark") };
+          const changed = MODES.flatMap((m) =>
+            Object.entries(edits[m] ?? {}).map(([role, css]) => `${m} ${role} ${css}`),
+          );
+          const existing = target ? own.find((t) => t.id === target) : undefined;
+          const source = target ?? optStr(args, "from") ?? wearing;
+          const modes = paletteOf(source, own);
+          for (const mode of MODES) {
+            if (!edits[mode]) continue;
+            modes[mode] = {
+              ...(modes[mode] ??
+                paletteOf(wearing, own)[mode] ??
+                displayedThemeColors(OTTER_THEME, mode)),
+              ...edits[mode],
+            };
+          }
 
+          return { target, name, changed, existing, source, modes };
+        });
         if (existing) {
           const label = name ?? existing.label;
           yield* ctx.confirm(
@@ -236,7 +244,9 @@ export const themeTools: AgentTool[] = [
               ...changed,
             ].join("\n"),
           );
-          const next = own.map((t) => (t.id === existing.id ? stored(t.id, label, modes) : t));
+          const next = yield* evaluate(() =>
+            own.map((t) => (t.id === existing.id ? stored(t.id, label, modes) : t)),
+          );
           yield* attempt(() => setUiPreference(LIBRARY, JSON.stringify(next)));
           ctx.changed?.({
             action: "updated",
@@ -255,7 +265,9 @@ export const themeTools: AgentTool[] = [
           name ??
           `${(builtIn(source)?.label ?? own.find((t) => t.id === source)?.label) || "Custom"} copy`;
         const id = newId(label, new Set([...APP_THEMES.map((t) => t.id), ...own.map((t) => t.id)]));
-        const wear = target ? target === wearing : (optBool(args, "wear") ?? true);
+        const wear = target
+          ? target === wearing
+          : ((yield* evaluate(() => optBool(args, "wear"))) ?? true);
         yield* ctx.confirm(
           [
             `Make the theme “${label}” from ${builtIn(source)?.label ?? source}` +
@@ -290,8 +302,8 @@ export const themeTools: AgentTool[] = [
     },
     run: (args, ctx) =>
       Effect.gen(function* () {
-        const id = str(args, "theme");
-        const { own } = yield* attempt(preferences);
+        const id = yield* evaluate(() => str(args, "theme"));
+        const { own } = yield* preferences;
         const name = builtIn(id)?.label ?? own.find((t) => t.id === id)?.label;
         if (!name)
           return yield* Effect.fail(new Error(`No theme "${id}". Use list_themes to see them.`));

@@ -95,12 +95,14 @@ describe("scheduled tasks across agents", () => {
       prompt: "Go",
       schedule: { kind: "every", everyMs: 60_000 },
     } as const;
-    await saveScheduledTask("home", "brief", input);
+    await Effect.runPromise(saveScheduledTask("home", "brief", input));
     expect(save).toHaveBeenCalledWith({ enabled: true, model: "" }, "brief", input);
-    await expect(runScheduledTask("cc", "x")).rejects.toThrow(
+    await expect(Effect.runPromise(runScheduledTask("cc", "x"))).rejects.toThrow(
       "Claude Code doesn't run scheduled tasks.",
     );
-    await expect(runScheduledTask("gone", "x")).rejects.toThrow("isn't on this device");
+    await expect(Effect.runPromise(runScheduledTask("gone", "x"))).rejects.toThrow(
+      "isn't on this device",
+    );
   });
 });
 

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import type { ChatRecord } from "@otter/contracts/agent-sync";
 import type { ChatSave, ChatTurn } from "@otter/contracts/chats";
@@ -60,7 +61,7 @@ const edit = (over: Partial<ChatSave> = {}): ChatSave => ({
   ...over,
 });
 const written = async (save: ChatSave, recovering = false) => {
-  await saveChat(save, "copy", recovering);
+  await Effect.runPromise(saveChat(save, "copy", recovering));
   return kept.mutate.mock.lastCall;
 };
 
@@ -97,7 +98,7 @@ it("writes only what changed, and nothing to a chat that was deleted", async () 
   ]);
   kept.mutate.mockClear();
   kept.entries.set("chat/c1", null);
-  await saveChat(edit({ chat: record({ title: "New" }) }), "copy");
+  await Effect.runPromise(saveChat(edit({ chat: record({ title: "New" }) }), "copy"));
   expect(kept.mutate).not.toHaveBeenCalled();
 });
 

@@ -1,11 +1,8 @@
-/**
- * Where this device kept agents and chats before the account kept them (agents.json, the `chats`
- * and `chat_turns` tables, the secrets that were its own): sent to the account once, whole. A chat
- * the account has newer keeps its own fields and takes the turns only this device had.
- */
-
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/runtime/effects";
+import { z } from "zod";
+import { storedChat, storedTurn } from "./chats.ts";
 import type { AgentMutation } from "@otter/contracts/agent-sync";
-import type { Chat, ChatTurn } from "@otter/contracts/chats";
 
 import { utf8Decode } from "@otter/shared/bytes";
 import { captureBackend } from "@otter/runtime/cache";
@@ -23,7 +20,19 @@ import {
   transaction,
 } from "@otter/runtime/identity/account-sync";
 import { getOtterUser } from "@otter/runtime/identity/otter-account";
-import type { AgentEntry } from "@otter/contracts/agent-provider";
+const localAgent = z.object({
+  id: z.string(),
+  kind: z.string(),
+  name: z.string().min(1),
+  avatar: z.string().nullish(),
+  settings: z.record(z.string(), z.unknown()).nullish(),
+});
+const localSettings = z.object({
+  agents: z.array(localAgent.nullable().catch(null)).catch([]),
+  selected: z.string().nullish().catch(null),
+  removed: z.array(z.string().nullable().catch(null)).catch([]),
+});
+const localDevice = z.object({ id: z.string().optional() });
 
 const AGENTS_FILE = "agents.json";
 
@@ -31,19 +40,18 @@ const hasTable = (name: string) =>
   accountDb().prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !==
   undefined;
 
-async function agentMutations(
-  stored: { selected?: unknown; agents?: unknown; removed?: unknown },
+const agentMutations = Effect.fnUntraced(function* (
+  stored: z.infer<typeof localSettings>,
   current: () => boolean,
-): Promise<AgentMutation[]> {
-  const device = deviceId();
+): Effect.fn.Return<AgentMutation[], Error> {
+  const device = yield* evaluate(deviceId);
   const mutations: AgentMutation[] = [];
-  const agents = (Array.isArray(stored.agents) ? stored.agents : []) as Partial<AgentEntry>[];
-  for (const [addedAt, agent] of agents.entries()) {
-    if (typeof agent?.id !== "string" || typeof agent.kind !== "string") continue;
-    if (typeof agent.name !== "string" || !agent.name) continue;
+
+  for (const [addedAt, agent] of stored.agents.entries()) {
+    if (!agent) continue;
     const type = registeredAgents("all").get(agent.kind);
     const own = (type?.deviceFields ?? []) as readonly string[];
-    const settings = Object.entries((agent.settings ?? {}) as Record<string, unknown>);
+    const settings = Object.entries(agent.settings ?? {});
     mutations.push({
       op: "agent.set",
       id: agent.id,
@@ -58,18 +66,18 @@ async function agentMutations(
       mutations.push({ op: "agent.device", id: agent.id, device, settings: mine });
     for (const name of type?.secrets ?? []) {
       if (type?.deviceSecrets?.includes(name)) continue;
-      const value = await platform()
-        .secrets.get(`agent:${agent.id}:${name}`)
-        .catch(() => null);
+      const value = yield* attempt(() => platform().secrets.get(`agent:${agent.id}:${name}`)).pipe(
+        Effect.catch(() => Effect.succeed(null)),
+      );
       if (!current()) return [];
       if (value) mutations.push({ op: "secret.set", agent: agent.id, name, value });
     }
   }
-  for (const id of Array.isArray(stored.removed) ? stored.removed : [])
+  for (const id of stored.removed)
     if (typeof id === "string") mutations.push({ op: "agent.remove", id });
   if (typeof stored.selected === "string") mutations.push({ op: "select", id: stored.selected });
   return mutations;
-}
+});
 
 function chatMutations(): AgentMutation[] {
   if (!hasTable("chats") || !hasTable("chat_turns")) return [];
@@ -77,11 +85,11 @@ function chatMutations(): AgentMutation[] {
   const mutations: AgentMutation[] = [];
   for (const row of db.prepare("SELECT id, chat FROM chats").all()) {
     const id = String(row.id);
-    const chat = JSON.parse(String(row.chat)) as Omit<Chat, "turns">;
+    const chat = storedChat.parse(JSON.parse(String(row.chat)));
     const turns = db
       .prepare("SELECT turn FROM chat_turns WHERE chatId = ? ORDER BY position")
       .all(id)
-      .map((t) => JSON.parse(String(t.turn)) as ChatTurn);
+      .map((t) => storedTurn.parse(JSON.parse(String(t.turn))));
     mutations.push({ op: "chat.set", chat, ifNewer: true });
     mutations.push({
       op: "turns",
@@ -94,34 +102,38 @@ function chatMutations(): AgentMutation[] {
   return mutations;
 }
 
-export async function importLocalAgentData(signal?: AbortSignal): Promise<void> {
+export const importLocalAgentData = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error> {
   const active = captureBackend();
   const owner = getOtterUser();
-  const current = () => !signal?.aborted && active() && owner === getOtterUser();
-  if (!current() || !ownsAccountData() || !canImportLocalAgents()) return;
-  const db = accountDb();
-  const file = await platform().files.read(AGENTS_FILE);
+  const current = () => active() && owner === getOtterUser();
+  if (!current() || !(yield* evaluate(() => ownsAccountData() && canImportLocalAgents()))) return;
+  const db = yield* evaluate(accountDb);
+  const file = yield* attempt(() => platform().files.read(AGENTS_FILE));
   if (!current()) return;
-  if (!file && !hasTable("chats")) return finishLocalAgentImport();
-  const stored = file && (JSON.parse(utf8Decode(file)) as Record<string, unknown>);
-  if (hasTable("chat_state")) {
+  if (!file && !(yield* evaluate(() => hasTable("chats"))))
+    return yield* evaluate(finishLocalAgentImport);
+  const stored = file && (yield* evaluate(() => localSettings.parse(JSON.parse(utf8Decode(file)))));
+  yield* evaluate(() => {
+    if (!hasTable("chat_state")) return;
     const saved = db.prepare("SELECT value FROM chat_state WHERE key = 'device'").get();
-    const id = saved && (JSON.parse(String(saved.value)) as { id?: unknown }).id;
+    const id = saved && localDevice.parse(JSON.parse(String(saved.value))).id;
     if (typeof id === "string") keepDeviceId(id);
-  }
-  const agents = stored ? await agentMutations(stored, current) : [];
+  });
+  const agents = stored ? yield* agentMutations(stored, current) : [];
   if (!current()) return;
-  const mutations = [...agents, ...chatMutations()];
+  const mutations = [...agents, ...(yield* evaluate(chatMutations))];
   logger.info("agent-sync", "Sending this device's agents and chats to the account", {
     mutations: mutations.length,
   });
-  await mutate(mutations);
+  yield* attempt(() => mutate(mutations)).pipe(Effect.uninterruptible);
   if (!current()) return;
-  transaction(db, () =>
-    db.exec(
-      "DROP TABLE IF EXISTS chat_turns; DROP TABLE IF EXISTS chats; DROP TABLE IF EXISTS chat_state;",
+  yield* evaluate(() =>
+    transaction(db, () =>
+      db.exec(
+        "DROP TABLE IF EXISTS chat_turns; DROP TABLE IF EXISTS chats; DROP TABLE IF EXISTS chat_state;",
+      ),
     ),
   );
-  await platform().files.remove(AGENTS_FILE);
-  if (current()) finishLocalAgentImport();
-}
+  yield* attempt(() => platform().files.remove(AGENTS_FILE));
+  if (current()) yield* evaluate(finishLocalAgentImport);
+});

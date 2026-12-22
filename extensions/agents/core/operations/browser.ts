@@ -1,6 +1,6 @@
-import { attempt } from "@otter/runtime/effects";
 import * as sessions from "../sessions.ts";
 import {
+  validated,
   command,
   everyItem,
   isObject,
@@ -30,7 +30,7 @@ function sequence(value: number | undefined) {
 
 export const browserOperations = {
   browserView: (p) =>
-    attempt(() =>
+    validated(() =>
       sessions.browserView(providerOf(p), sessionIdOf(p), {
         width: size(p.width),
         height: size(p.height),
@@ -48,7 +48,7 @@ export const browserOperations = {
       return sessions.browserInput(provider, { ...target(p), take, seq: sequence(p.seq), events });
     }),
   browserEvents: (p) =>
-    attempt(() => {
+    validated(() => {
       const provider = providerOf(p);
       return sessions.browserEvents(provider, {
         ...target(p),

@@ -49,7 +49,7 @@ async function send(input: string, outcome: unknown) {
   failure.mockClear();
   info.mockClear();
   broadcast.mockClear();
-  await sendTurn("home", { requestId: input, input } as never);
+  await Effect.runPromise(sendTurn("home", { requestId: input, input } as never));
   await new Promise((resolve) => setTimeout(resolve));
 }
 
@@ -164,11 +164,40 @@ it("ignores an agent's late event after shutdown", async () => {
   });
   const session = Scope.makeUnsafe();
   const running = await Effect.runPromise(Scope.provide(makeTurns, session));
-  await running.sendTurn("home", { requestId: "stopped", input: "hi" });
+  await Effect.runPromise(running.sendTurn("home", { requestId: "stopped", input: "hi" }));
   const emit = await Effect.runPromise(Deferred.await(started));
   await Effect.runPromise(Scope.close(session, Exit.void));
   broadcast.mockClear();
   emit({ requestId: "stopped", type: "done" });
   expect(broadcast).not.toHaveBeenCalled();
   send.mockRestore();
+});
+
+it("keeps a send open after the provider returns and reports its terminal event once", async () => {
+  const started = Deferred.makeUnsafe<(event: unknown) => void>();
+  const spy = vi
+    .spyOn(provider, "sendTurn")
+    .mockImplementationOnce(async (_input, _settings, emit) => {
+      Deferred.doneUnsafe(
+        started,
+        Effect.succeed((event: unknown) => emit(event)),
+      );
+    });
+  const session = Scope.makeUnsafe();
+  try {
+    const running = await Effect.runPromise(Scope.provide(makeTurns, session));
+    await Effect.runPromise(running.sendTurn("home", { requestId: "stream", input: "hi" }));
+    const emit = await Effect.runPromise(Deferred.await(started));
+    await Effect.runPromise(Effect.yieldNow);
+    broadcast.mockClear();
+    failure.mockClear();
+    emit({ requestId: "stream", type: "delta", text: "first" });
+    emit({ requestId: "stream", type: "error", message: "timeout" });
+    expect(spy).toHaveBeenCalledOnce();
+    expect(broadcast.mock.calls.map(([, event]) => event.type)).toEqual(["delta", "error"]);
+    expect(failure).toHaveBeenCalledOnce();
+  } finally {
+    await Effect.runPromise(Scope.close(session, Exit.void));
+    spy.mockRestore();
+  }
 });

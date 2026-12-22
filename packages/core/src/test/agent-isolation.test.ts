@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { AgentSyncRequest } from "@otter/contracts/agent-sync";
@@ -486,7 +487,7 @@ it("abandons a legacy import whose keychain read finishes under another account"
     await finish.promise;
     return "legacy-key";
   };
-  const importing = importLocalAgentData();
+  const importing = Effect.runPromise(importLocalAgentData());
   await reading.promise;
   await core.invoke("otter:signOut");
   await signInWithSession("b");
@@ -524,7 +525,7 @@ it("discards a delayed file read after reopening the backend on the same host", 
     return legacy;
   };
   host.files.remove = vi.fn(async () => {});
-  const importing = importLocalAgentData();
+  const importing = Effect.runPromise(importLocalAgentData());
   await core.shutdown();
   const reopened = await open();
   const pending = queued();

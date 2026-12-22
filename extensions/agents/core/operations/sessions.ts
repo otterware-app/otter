@@ -1,7 +1,15 @@
 import type { WatchedSession } from "@otter/contracts/agent-provider";
-import { attempt } from "@otter/runtime/effects";
+
 import * as sessions from "../sessions.ts";
-import { command, providerOf, required, sessionIdOf, text, type AgentHandlers } from "./input.ts";
+import {
+  validated,
+  command,
+  providerOf,
+  required,
+  sessionIdOf,
+  text,
+  type AgentHandlers,
+} from "./input.ts";
 
 function watched(sessions: WatchedSession[]): WatchedSession[] {
   if (!Array.isArray(sessions)) throw new Error("A list of sessions is required.");
@@ -21,25 +29,25 @@ export const sessionOperations = {
   watch: (p) => command(() => sessions.watchSessions(providerOf(p), watched(p.sessions))),
   delivered: (p) =>
     command(() =>
-      sessions.agentDelivered(
+      sessions.deliver(
         required(p?.sessionKey, "A session key is required."),
         text(p?.kind) || undefined,
       ),
     ),
-  skills: (p) => attempt(() => sessions.listSkills(providerOf(p))),
+  skills: (p) => validated(() => sessions.listSkills(providerOf(p))),
   sessions: (p) =>
-    attempt(() =>
+    validated(() =>
       sessions.listSessions(
         providerOf(p),
         Number.isFinite(p.limit) ? Math.trunc(p.limit) : 40,
         p.everywhere === true,
       ),
     ),
-  sessionMessages: (p) => attempt(() => sessions.readSession(providerOf(p), sessionIdOf(p))),
+  sessionMessages: (p) => validated(() => sessions.readSession(providerOf(p), sessionIdOf(p))),
   deleteSession: (p) => command(() => sessions.deleteSession(providerOf(p), sessionIdOf(p))),
   // An image in a new chat may arrive before the first session id.
   readFile: (p) =>
-    attempt(() =>
+    validated(() =>
       sessions.readFile(
         providerOf(p),
         text(p.sessionId),
@@ -47,7 +55,7 @@ export const sessionOperations = {
       ),
     ),
   fork: (p) =>
-    attempt(() => {
+    validated(() => {
       const provider = providerOf(p);
       const sessionId = sessionIdOf(p);
       const before = p.before;
@@ -60,7 +68,7 @@ export const sessionOperations = {
       });
     }),
   retitle: (p) =>
-    attempt(() => {
+    validated(() => {
       const provider = providerOf(p);
       const sessionId = sessionIdOf(p);
       const title = "title" in p ? text(p.title) : "";
@@ -69,7 +77,7 @@ export const sessionOperations = {
       return sessions.retitleSession(provider, sessionId, title ? { title } : { message });
     }),
   talkStart: (p) =>
-    attempt(() => sessions.talkStart(providerOf(p), text(p.sessionId) || undefined)),
+    validated(() => sessions.talkStart(providerOf(p), text(p.sessionId) || undefined)),
   talkAudio: (p) =>
     command(() =>
       sessions.talkAudio(providerOf(p), talkId(p.talkId), required(p.audio, "Audio is required.")),

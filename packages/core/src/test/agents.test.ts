@@ -97,7 +97,7 @@ beforeEach(async () => {
 describe("the agents you add", () => {
   it("refuses an agent belonging to another extension", async () => {
     const { id } = await service.addAgent("hermes");
-    const { type } = await service.agentOf(id);
+    const { type } = await Effect.runPromise(service.agentOf(id));
     await expect(
       Effect.runPromise(service.extensionAgent(id, { ...type, kind: "claude" })),
     ).rejects.toThrow("Choose an agent of this kind");
@@ -105,7 +105,7 @@ describe("the agents you add", () => {
       Effect.runPromise(service.extensionAgent(id, { ...type, create: (ctx) => type.create(ctx) })),
     ).rejects.toThrow("Choose an agent of this kind");
     expect((await Effect.runPromise(service.extensionAgent(id, type))).provider).toBe(
-      (await service.agentOf(id)).provider,
+      (await Effect.runPromise(service.agentOf(id))).provider,
     );
   });
   it("starts with none, then adds as many of a kind as you like, each its own", async () => {
@@ -118,11 +118,13 @@ describe("the agents you add", () => {
     ]);
     expect(state.selected).toBe(brokk);
 
-    await service.updateProviderSettings({
-      [brokk]: { name: " brokk ", baseUrl: "https://brokk.example" },
-      [rata]: { name: "rata", baseUrl: "https://rata.example", unknown: "dropped" },
-      selected: rata,
-    });
+    await Effect.runPromise(
+      service.updateProviderSettings({
+        [brokk]: { name: " brokk ", baseUrl: "https://brokk.example" },
+        [rata]: { name: "rata", baseUrl: "https://rata.example", unknown: "dropped" },
+        selected: rata,
+      }),
+    );
     expect(await service.agentSettings(brokk)).toMatchObject({ baseUrl: "https://brokk.example" });
     expect(await service.agentSettings(rata)).toMatchObject({ baseUrl: "https://rata.example" });
     expect(await service.agentSettings(rata)).not.toHaveProperty("unknown");
@@ -130,19 +132,19 @@ describe("the agents you add", () => {
     expect(after.providers.map((p) => p.name)).toEqual(["brokk", "rata"]);
     expect(after.selected).toBe(rata);
 
-    expect((await service.agentOf(brokk)).provider).not.toBe(
-      (await service.agentOf(rata)).provider,
+    expect((await Effect.runPromise(service.agentOf(brokk))).provider).not.toBe(
+      (await Effect.runPromise(service.agentOf(rata))).provider,
     );
     expect(made.map((p) => p.id).sort()).toEqual([brokk, rata].sort());
   });
 
   it("creates a fresh provider after disabling the old one's work", async () => {
     const { id } = await service.addAgent("hermes");
-    const { provider } = await service.agentOf(id);
-    await service.updateProviderSettings({ [id]: { enabled: false } });
+    const { provider } = await Effect.runPromise(service.agentOf(id));
+    await Effect.runPromise(service.updateProviderSettings({ [id]: { enabled: false } }));
     expect(provider.shutdown).toHaveBeenCalledOnce();
-    await service.updateProviderSettings({ [id]: { enabled: true } });
-    expect((await service.agentOf(id)).provider).not.toBe(provider);
+    await Effect.runPromise(service.updateProviderSettings({ [id]: { enabled: true } }));
+    expect((await Effect.runPromise(service.agentOf(id))).provider).not.toBe(provider);
     expect(provider.shutdown).toHaveBeenCalledOnce();
   });
 
@@ -151,28 +153,33 @@ describe("the agents you add", () => {
     const rata = (await service.addAgent("hermes")).id;
     secrets.set(`agent:${brokk}:key`, "sk-brokk");
     secrets.set(`agent:${rata}:key`, "sk-rata");
-    const provider = (await service.agentOf(brokk)).provider as unknown as (typeof made)[number];
+    const provider = (await Effect.runPromise(service.agentOf(brokk)))
+      .provider as unknown as (typeof made)[number];
 
-    const state = await service.removeAgent(brokk);
+    const state = await Effect.runPromise(service.removeAgent(brokk));
     expect(state.providers.map((p) => p.id)).toEqual([rata]);
     expect(state.selected).toBe(rata);
     expect(provider.shutdown).toHaveBeenCalled();
     expect(secrets.has(`agent:${brokk}:key`)).toBe(false);
     expect(secrets.get(`agent:${rata}:key`)).toBe("sk-rata");
-    await expect(service.agentOf(brokk)).rejects.toThrow("isn't on this device");
+    await expect(Effect.runPromise(service.agentOf(brokk))).rejects.toThrow("isn't on this device");
   });
 
   it("keeps a list of strings sorted and once each, and drops one that isn't", async () => {
     const brokk = (await service.addAgent("hermes")).id;
-    await service.updateProviderSettings({ [brokk]: { off: ["ops", "main", "ops"] } });
+    await Effect.runPromise(
+      service.updateProviderSettings({ [brokk]: { off: ["ops", "main", "ops"] } }),
+    );
     expect(await service.agentSettings(brokk)).toMatchObject({ off: ["main", "ops"] });
-    await service.updateProviderSettings({ [brokk]: { off: ["main", 3] } });
+    await Effect.runPromise(service.updateProviderSettings({ [brokk]: { off: ["main", 3] } }));
     expect(await service.agentSettings(brokk)).toMatchObject({ off: ["main", "ops"] });
   });
 
   it("names the account's agents this device can't run, without running them", async () => {
     const cc = (await service.addAgent("claude")).id;
-    await service.updateProviderSettings({ [cc]: { name: "Claude on the Mac" } });
+    await Effect.runPromise(
+      service.updateProviderSettings({ [cc]: { name: "Claude on the Mac" } }),
+    );
     withoutClaude = true;
     const state = await service.providersState();
     expect(state.providers).toEqual([]);
@@ -192,10 +199,10 @@ describe("a delivery", () => {
   it("has each agent that's on catch up, on the session it names", async () => {
     const brokk = (await service.addAgent("hermes")).id;
     const rata = (await service.addAgent("hermes")).id;
-    await service.updateProviderSettings({ [rata]: { enabled: false } });
+    await Effect.runPromise(service.updateProviderSettings({ [rata]: { enabled: false } }));
     await agentDelivered("agent:main:otter:plan", "finished");
     const provider = async (id: string) =>
-      (await service.agentOf(id)).provider as unknown as (typeof made)[number];
+      (await Effect.runPromise(service.agentOf(id))).provider as unknown as (typeof made)[number];
     expect((await provider(brokk)).delivered).toHaveBeenCalledWith(
       expect.anything(),
       "agent:main:otter:plan",
@@ -208,7 +215,9 @@ describe("a delivery", () => {
 describe("following the account", () => {
   it("shares the agents, and keeps each device's own fields to that device", async () => {
     const cc = (await service.addAgent("claude")).id;
-    await service.updateProviderSettings({ [cc]: { model: "opus", binaryPath: "/opt/claude" } });
+    await Effect.runPromise(
+      service.updateProviderSettings({ [cc]: { model: "opus", binaryPath: "/opt/claude" } }),
+    );
 
     const { entries } = await import("@otter/runtime/identity/account-sync");
     expect(entries("agent/").map(({ value }) => value)).toMatchObject([
@@ -238,7 +247,7 @@ describe("following the account", () => {
         .map((row) => JSON.parse(String(row.mutation)).op);
     expect(queued()).toEqual(["agent.set", "select", "secret.set"]);
 
-    await service.removeAgent(brokk);
+    await Effect.runPromise(service.removeAgent(brokk));
     expect(secrets.has(`agent:${brokk}:key`)).toBe(false);
     expect(queued()).toContain("agent.remove");
   });
@@ -252,7 +261,7 @@ describe("provider lifetimes", () => {
 
   it("cannot publish a provider probe that finishes after shutdown", async () => {
     const id = (await service.addAgent("hermes")).id;
-    const provider = (await service.agentOf(id)).provider;
+    const provider = (await Effect.runPromise(service.agentOf(id))).provider;
     const started = Deferred.makeUnsafe<void>();
     const finish = Deferred.makeUnsafe<Awaited<ReturnType<typeof ready>>>();
     vi.spyOn(provider, "checkStatus").mockImplementation(async () => {
@@ -272,7 +281,7 @@ describe("provider lifetimes", () => {
 
   it("never recursively probes an unreachable provider when publishing its state", async () => {
     const id = (await service.addAgent("hermes")).id;
-    const provider = (await service.agentOf(id)).provider;
+    const provider = (await Effect.runPromise(service.agentOf(id))).provider;
     const status = vi.spyOn(provider, "checkStatus").mockRejectedValue(new Error("offline"));
     await service.refreshProvider(id);
     expect(status).toHaveBeenCalledTimes(1);

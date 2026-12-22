@@ -8,22 +8,21 @@ import * as Scope from "effect/Scope";
 export function agentActivity() {
   const scope = Scope.makeUnsafe();
   const run = Effect.runSync(Scope.provide(FiberSet.makeRuntime<never>(), scope));
-  const lifetime = new AbortController();
+  const signal = Effect.runSync(Scope.provide(Effect.abortSignal, scope));
   return {
     run,
-    signal: lifetime.signal,
+    signal,
     get closed() {
-      return lifetime.signal.aborted;
+      return signal.aborted;
     },
     after(ms: number, action: () => void) {
       return run(Effect.delay(Effect.sync(action), ms));
     },
-    async wait(ms: number) {
-      return Exit.isSuccess(await Effect.runPromise(Fiber.await(run(Effect.sleep(ms)))));
+    wait(ms: number) {
+      return Effect.runPromise(Effect.map(Fiber.await(run(Effect.sleep(ms))), Exit.isSuccess));
     },
     close() {
-      if (lifetime.signal.aborted) return;
-      lifetime.abort();
+      if (signal.aborted) return;
       Effect.runFork(Scope.close(scope, Exit.void));
     },
   };

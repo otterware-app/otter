@@ -1,3 +1,4 @@
+import { answering } from "@otter/runtime/testing";
 import type { AgentOperations } from "@otter/contracts/agent-operations";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
@@ -30,24 +31,24 @@ const setPresence = vi.fn();
 const refreshProviders = vi.fn(() => Effect.void);
 vi.mock("./providers.ts", () => ({ refreshProviders }));
 vi.mock("./scheduling.ts", () => ({
-  saveScheduledTask: save,
-  setScheduledTaskEnabled: enable,
-  scheduledTaskRuns: runs,
+  saveScheduledTask: answering(save),
+  setScheduledTaskEnabled: answering(enable),
+  scheduledTaskRuns: answering(runs),
 }));
 vi.mock("./turns.ts", () => ({
-  makeTurns: Effect.succeed({ sendTurn: send, resumeTurn: resume }),
-  answerQuestion: answer,
-  respondApproval: approval,
+  makeTurns: Effect.succeed({ sendTurn: answering(send), resumeTurn: answering(resume) }),
+  answerQuestion: answering(answer),
+  respondApproval: answering(approval),
 }));
 vi.mock("./sessions.ts", () => ({
-  watchSessions: watch,
-  agentDelivered: delivered,
-  readFile: read,
-  browserUpload: upload,
-  browserInput,
-  browserEvents,
-  browserView,
-  forkSession: fork,
+  watchSessions: answering(watch),
+  deliver: answering(delivered),
+  readFile: answering(read),
+  browserUpload: answering(upload),
+  browserInput: answering(browserInput),
+  browserEvents: answering(browserEvents),
+  browserView: answering(browserView),
+  forkSession: answering(fork),
 }));
 vi.mock("./notifications.ts", () => ({ makeNotifications: Effect.succeed({ notifyAsk }) }));
 vi.mock("@otter/runtime/identity/realtime", () => ({

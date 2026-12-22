@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { AgentMutation } from "@otter/contracts/agent-sync";
@@ -110,7 +111,7 @@ async function fixture(count = 1) {
       },
       { op: "secret.set", agent: id, name: "key", value: `key-${name}` },
     ]);
-    await agentOf(id);
+    await Effect.runPromise(agentOf(id));
   };
   for (let n = 1; n <= count; n++) await seed(String(n));
   const queued = () =>
@@ -286,7 +287,7 @@ it("keeps the previous URL and masks a key that could not be persisted", async (
 
 it("does not give a new Hermes key to a caller holding the old endpoint", async () => {
   const { connect, requests } = await fixture();
-  const before = await agentOf("1");
+  const before = await Effect.runPromise(agentOf("1"));
   await connect();
   requests.length = 0;
   await before.provider.schedules!.list(before.settings);
@@ -418,7 +419,7 @@ it.each(["restart", "reconnect", "same account", "other account", "late error"])
   async (change) => {
     const { core, host, connect, seed, restart, secrets, queued } = await fixture();
     if (change === "reconnect") await connect("1", "first");
-    const { provider } = await agentOf("1");
+    const { provider } = await Effect.runPromise(agentOf("1"));
     const removing = gate();
     const release = gate();
     provider.remove = async () => {
@@ -437,14 +438,14 @@ it.each(["restart", "reconnect", "same account", "other account", "late error"])
       await seed("1", "other");
     } else await restart("1");
     await vi.advanceTimersByTimeAsync(0);
-    const replacement = await agentOf("1");
+    const replacement = await Effect.runPromise(agentOf("1"));
     const previous = getAgentEntry("1");
     const key = secrets.get("agent:1:key");
     const outbox = queued();
     vi.mocked(host.broadcast).mockClear();
     release.resolve();
     await pending;
-    expect((await agentOf("1")).provider).toBe(replacement.provider);
+    expect((await Effect.runPromise(agentOf("1"))).provider).toBe(replacement.provider);
     expect(getAgentEntry("1")).toEqual(previous);
     expect(secrets.get("agent:1:key")).toBe(key);
     expect(queued()).toEqual(outbox);
@@ -496,7 +497,7 @@ it("does not continue a remote removal in a new account with the same agent ids"
   await core.invoke("agent:providers");
   const removing = gate();
   const release = gate();
-  const { provider } = await agentOf("1");
+  const { provider } = await Effect.runPromise(agentOf("1"));
   provider.remove = async () => {
     removing.resolve();
     await release.promise;
@@ -521,14 +522,14 @@ it("does not continue a remote removal in a new account with the same agent ids"
   await seed("1", "other");
   await seed("2", "another");
   await vi.advanceTimersByTimeAsync(1);
-  const first = await agentOf("1");
-  const second = await agentOf("2");
+  const first = await Effect.runPromise(agentOf("1"));
+  const second = await Effect.runPromise(agentOf("2"));
   const outbox = queued();
   vi.mocked(host.broadcast).mockClear();
   release.resolve();
   await vi.advanceTimersByTimeAsync(1);
-  expect((await agentOf("1")).provider).toBe(first.provider);
-  expect((await agentOf("2")).provider).toBe(second.provider);
+  expect((await Effect.runPromise(agentOf("1"))).provider).toBe(first.provider);
+  expect((await Effect.runPromise(agentOf("2"))).provider).toBe(second.provider);
   expect(secrets.get("agent:1:key")).toBe("key-other");
   expect(secrets.get("agent:2:key")).toBe("key-another");
   expect(queued()).toEqual(outbox);
@@ -539,7 +540,7 @@ it.each(["edit", "sign-in"])(
   "does not publish a slow settings view after a newer %s",
   async (change) => {
     const { core, host, queued } = await fixture();
-    const { provider } = await agentOf("1");
+    const { provider } = await Effect.runPromise(agentOf("1"));
     const reading = gate();
     const release = gate();
     vi.spyOn(provider, "settingsView").mockImplementationOnce(async () => {

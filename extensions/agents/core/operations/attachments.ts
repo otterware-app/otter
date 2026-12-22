@@ -1,6 +1,5 @@
+import * as Effect from "effect/Effect";
 import { AccountChanged, captureAccount } from "@otter/runtime/account-copy";
-import { attempt } from "@otter/runtime/effects";
-import { throwIfAborted } from "@otter/runtime/pool";
 import { ATTACHMENTS_DIR, stageAttachment, stagedAttachmentUri } from "../attachments.ts";
 import type { ChatAttachment } from "@otter/contracts/agent-provider";
 import { text, type AgentHandlers } from "./input.ts";
@@ -45,26 +44,26 @@ export function attachmentsOf(items: ChatAttachment[] | undefined): ChatAttachme
 
 export const attachmentOperations = {
   stageAttachments: (p) =>
-    attempt(async (signal) => {
+    Effect.gen(function* () {
       const current = captureAccount();
       const items = p?.items;
-      if (!Array.isArray(items)) throw new Error("A list of attachments is required.");
+      if (!Array.isArray(items))
+        return yield* Effect.fail(new Error("A list of attachments is required."));
       const attachments: ChatAttachment[] = [];
       const errors: string[] = [];
       for (const item of items.slice(0, MAX_ATTACHMENTS)) {
-        throwIfAborted(signal);
         const name = text(item?.name) || "Pasted image.png";
-        try {
-          if (!(item?.bytes instanceof Uint8Array)) throw new Error(`'${name}' could not be read.`);
-          attachments.push(await stageAttachment(name, text(item.mime), item.bytes));
-        } catch (error) {
-          errors.push(error instanceof Error ? error.message : String(error));
+        if (!(item?.bytes instanceof Uint8Array)) errors.push(`'${name}' could not be read.`);
+        else {
+          const result = yield* Effect.result(stageAttachment(name, text(item.mime), item.bytes));
+          if (result._tag === "Failure") errors.push(result.failure.message);
+          else attachments.push(result.success);
         }
-        if (!current()) throw new AccountChanged();
+        if (!current()) return yield* Effect.fail(new AccountChanged());
       }
       if (items.length > MAX_ATTACHMENTS) errors.push(limitMessage);
       return { attachments, errors };
     }),
   stagedAttachmentUri: (p) =>
-    attempt(async () => ({ uri: await stagedAttachmentUri(text(p?.id), text(p?.name)) })),
+    Effect.map(stagedAttachmentUri(text(p?.id), text(p?.name)), (uri) => ({ uri })),
 } satisfies AgentHandlers;
