@@ -1722,9 +1722,6 @@ importers:
       '@otter/extension-agents':
         specifier: workspace:*
         version: link:../agents
-      '@otter/runtime':
-        specifier: workspace:*
-        version: link:../../packages/runtime
       '@otter/shared':
         specifier: workspace:*
         version: link:../../packages/shared
