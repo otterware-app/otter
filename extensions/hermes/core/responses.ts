@@ -1,5 +1,14 @@
-import { TOOL_OUTPUT_CHARS, TextStream, hermesStep, type Emit } from "@otter/core/extension-kit";
-import { authHeaders, contentText, parseJson, readSse, type Ready } from "./http.ts";
+import * as Effect from "effect/Effect";
+import { z } from "zod";
+import * as Stream from "effect/Stream";
+import {
+  evaluate,
+  TOOL_OUTPUT_CHARS,
+  TextStream,
+  hermesStep,
+  type Emit,
+} from "@otter/core/extension-kit";
+import { authHeaders, contentText, field, request, readSse, type Ready } from "./http.ts";
 
 type ResponsesTurn = {
   requestId: string;
@@ -7,40 +16,56 @@ type ResponsesTurn = {
   previousResponseId?: string;
   modelFields: Record<string, unknown>;
   ready: Ready;
-  signal: AbortSignal;
-  resetIdle: () => void;
+  idle: number;
   emit: Emit;
 };
 
 type Reply = { requestId: string; emit: Emit; text: TextStream; responseId: string | null };
 
-type Item = {
-  type?: string;
-  id?: string;
-  content?: unknown;
-  name?: string;
-  arguments?: string;
-  output?: { text?: string }[] | string;
-};
-
-export async function streamResponsesTurn(turn: ResponsesTurn): Promise<void> {
+const itemSchema = z.object({
+  type: field,
+  id: field,
+  content: z.unknown().optional(),
+  name: field,
+  arguments: field,
+  output: z
+    .union([z.array(z.object({ text: field }).catch({})), z.string()])
+    .optional()
+    .catch(undefined),
+});
+type Item = z.infer<typeof itemSchema>;
+const responseEvent = z.object({
+  type: field,
+  delta: field,
+  item: itemSchema.optional().catch(undefined),
+  response: z
+    .object({ id: field, error: z.object({ message: field }).optional().catch(undefined) })
+    .optional()
+    .catch(undefined),
+});
+export const streamResponsesTurn = Effect.fnUntraced(function* (turn: ResponsesTurn) {
   const { requestId, emit } = turn;
-  const response = await postTurn(turn);
-  if (response.status === 401) return emit({ requestId, type: "error", message: "unauthorized" });
-  if (!response.ok || !response.body)
-    return emit({ requestId, type: "error", message: `http_${response.status}` });
-
   const reply: Reply = { requestId, emit, text: new TextStream(requestId, emit), responseId: null };
-  const receive = (_name: string | null, json: string) => {
-    const event = json === "[DONE]" ? null : parseJson(json);
-    if (event) onResponsesEvent(reply, event);
-  };
-  await readSse(response.body, receive, turn.resetIdle);
-  emit({ requestId, type: "done", responseId: reply.responseId });
-}
+  yield* readSse(postTurn(turn), turn.idle, responseEvent).pipe(
+    Stream.runForEach((event) => evaluate(() => onResponsesEvent(reply, event))),
+    Effect.map(() => emit({ requestId, type: "done", responseId: reply.responseId })),
+    Effect.catchTag("StreamRefused", ({ status }) =>
+      Effect.sync(() =>
+        emit({
+          requestId,
+          type: "error",
+          message: status === 401 ? "unauthorized" : `http_${status}`,
+        }),
+      ),
+    ),
+    Effect.catchTag("Silent", () =>
+      Effect.sync(() => emit({ requestId, type: "error", message: "timeout" })),
+    ),
+  );
+});
 
-function postTurn({ ready, modelFields, input, previousResponseId, signal }: ResponsesTurn) {
-  return fetch(`${ready.baseUrl}/responses`, {
+function postTurn({ ready, modelFields, input, previousResponseId }: ResponsesTurn) {
+  return request(`${ready.baseUrl}/responses`, {
     method: "POST",
     headers: authHeaders(ready.key, true),
     body: JSON.stringify({
@@ -51,23 +76,22 @@ function postTurn({ ready, modelFields, input, previousResponseId, signal }: Res
       store: true,
       ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
     }),
-    signal,
   });
 }
 
-function onResponsesEvent(reply: Reply, event: Record<string, unknown>): void {
+function onResponsesEvent(reply: Reply, event: z.infer<typeof responseEvent>): void {
   switch (event.type) {
     case "response.created":
     case "response.completed":
-      return keepResponseId(reply, event.response as { id?: string } | undefined);
+      return keepResponseId(reply, event.response);
     case "response.output_text.delta":
       return reply.text.append(String(event.delta ?? ""));
     case "response.output_item.added":
-      return onItemAdded(reply, (event.item ?? {}) as Item);
+      return onItemAdded(reply, event.item ?? {});
     case "response.output_item.done":
-      return showMessage(reply, (event.item ?? {}) as Item);
+      return showMessage(reply, event.item ?? {});
     case "response.failed":
-      return showFailure(reply, event.response as { error?: { message?: string } } | undefined);
+      return showFailure(reply, event.response);
   }
 }
 

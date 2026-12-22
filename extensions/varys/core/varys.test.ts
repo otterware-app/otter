@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type {
   Answer,
@@ -77,10 +78,11 @@ function fakeVarys() {
         actsAs: "client",
         scopes: ["threads:read", "threads:write", "inbox", "routines:read", "routines:write"],
       }),
-    receipt: vi.fn((requestId: string) =>
-      requestId === "lost"
-        ? errAsync({ code: "RECEIPT_NOT_FOUND", message: "No such command." })
-        : okAsync({ requestId }),
+    receipt: vi.fn(
+      (requestId: string): ResultAsync<{ requestId: string }, { code: string; message: string }> =>
+        requestId === "lost"
+          ? errAsync({ code: "RECEIPT_NOT_FOUND", message: "No such command." })
+          : okAsync({ requestId }),
     ),
     threads: {
       start: vi.fn((input: { id: string; requestId?: string }) => receipt(input.id)(input)),
@@ -331,19 +333,19 @@ describe("varys turns", () => {
     });
     context.secrets.get = vi.fn(() => token);
     const provider = varysAgent.create(context);
-    const connecting = provider.client(settings);
+    const connecting = Effect.runPromise(provider.client(settings));
     await vi.waitFor(() => expect(context.secrets.get).toHaveBeenCalled());
     provider.shutdown();
     release("retired");
     expect(await connecting).toBeNull();
-    expect(await provider.client(settings)).toBeNull();
+    expect(await Effect.runPromise(provider.client(settings))).toBeNull();
   });
 
   it("opens a new connection after changing the grant on a live provider", async () => {
-    const first = await varysProvider.client(settings);
+    const first = await Effect.runPromise(varysProvider.client(settings));
     agent.fake = fakeVarys();
     varysProvider.reset(settings);
-    const next = await varysProvider.client(settings);
+    const next = await Effect.runPromise(varysProvider.client(settings));
     expect(next).not.toBeNull();
     expect(next).not.toBe(first);
   });
@@ -579,6 +581,17 @@ describe("varys turns", () => {
     );
     const sessions = await varysProvider.listSessions!(settings, 10);
     expect(sessions.map((s) => s.source)).toEqual(["varys", "Scheduled · Invoices"]);
+  });
+
+  it("leaves a turn detached when its receipt cannot be checked", async () => {
+    fake.varys.receipt.mockReturnValueOnce(errAsync({ code: "unreachable", message: "Offline" }));
+    const events: ChatEvent[] = [];
+    await varysProvider.resume!({ requestId: "uncertain", sessionId: "t1" }, settings, (e) =>
+      events.push(e),
+    );
+    expect(events).toEqual([{ requestId: "uncertain", type: "error", message: "detached" }]);
+    expect(fake.varys.threads.send).not.toHaveBeenCalled();
+    expect(fake.varys.threads.start).not.toHaveBeenCalled();
   });
 
   it("says a message never got there when varys has no receipt for it", async () => {

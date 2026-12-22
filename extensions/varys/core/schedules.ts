@@ -6,6 +6,7 @@
  * reports to you).
  */
 
+import * as Effect from "effect/Effect";
 import type { Routine, RoutineRunPage } from "@generalpursuit/varys";
 import type {
   ScheduledTask,
@@ -14,7 +15,13 @@ import type {
   TaskRunStatus,
   TaskSchedule,
 } from "@otter/contracts/scheduled";
-import { saveAgentSettings, type AgentId, type ScheduleSupport } from "@otter/core/extension-kit";
+import {
+  evaluate,
+  attempt,
+  saveAgentSettings,
+  type AgentId,
+  type ScheduleSupport,
+} from "@otter/core/extension-kit";
 
 import { answered, type VarysConnection } from "./client.ts";
 import type { VarysSettings } from "./settings.ts";
@@ -132,106 +139,141 @@ function triggerOf(input: ScheduledTaskInput, current?: Routine): Trigger {
   throw new Error("varys's routines repeat: choose a schedule that does.");
 }
 
-async function setMuted(
+const setMuted = Effect.fnUntraced(function* (
   agent: AgentId,
   settings: VarysSettings,
   id: string,
   off: boolean,
-): Promise<void> {
+) {
   const ids = muted(settings);
   if (off === ids.has(id)) return;
   if (off) ids.add(id);
   else ids.delete(id);
   settings.mutedRoutines = [...ids].join(",");
-  await saveAgentSettings(agent, { mutedRoutines: settings.mutedRoutines });
-}
+  yield* attempt(() => saveAgentSettings(agent, { mutedRoutines: settings.mutedRoutines }));
+});
 
 export function varysSchedules(
   agent: AgentId,
   connection: VarysConnection,
 ): ScheduleSupport<VarysSettings> {
-  async function client(settings: VarysSettings) {
-    const varys = await connection.client(settings);
-    if (!varys) throw new Error("Connect varys in Settings first.");
+  const client = Effect.fnUntraced(function* (settings: VarysSettings) {
+    const varys = yield* connection.client(settings);
+    if (!varys) return yield* Effect.fail(new Error("Connect varys in Settings first."));
     return varys;
-  }
+  });
 
   return {
-    async list(settings) {
-      const varys = await connection.client(settings);
-      if (!varys) return null;
-      const { routines } = await answered(varys.routines.list());
-      return {
-        tasks: routines.map((routine) => routineTask(agent, routine, settings)),
-        channels: [],
-        can: {
-          create: true,
-          deliverToOtter: true,
-          webhooks: false,
-          history: true,
-          timeZones: true,
-        },
-      };
+    list(settings) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const varys = yield* connection.client(settings);
+          if (!varys) return null;
+          const { routines } = yield* answered(() => varys.routines.list());
+          return {
+            tasks: routines.map((routine) => routineTask(agent, routine, settings)),
+            channels: [],
+            can: {
+              create: true,
+              deliverToOtter: true,
+              webhooks: false,
+              history: true,
+              timeZones: true,
+            },
+          };
+        }),
+      );
     },
 
-    async save(settings, id, input) {
-      const varys = await client(settings);
-      const current = id ? (await answered(varys.routines.read(id))).routine : undefined;
-      const trigger = triggerOf(input, current);
-      const instructions = input.prompt?.trim() || input.name;
-      const to = input.resultsTo?.kind;
-      // A new chat each time: a routine that writes into one thread of its own stops doing that.
-      const delivery =
-        to === "new-chat" && (!current || current.delivery === "into_thread")
-          ? ("each_run" as const)
-          : undefined;
-      const receipt = current
-        ? await answered(
-            varys.routines.edit(current.id, {
-              title: input.name,
-              instructions,
-              trigger,
-              ...(delivery && { delivery }),
-            }),
-          )
-        : await answered(
-            varys.routines.create({
-              title: input.name,
-              instructions,
-              trigger,
-              delivery: "each_run",
-            }),
-          );
-      const saved = receipt.result.routineId;
-      if (to) await setMuted(agent, settings, saved, to === "off");
-      return saved;
+    save(settings, id, input) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const varys = yield* client(settings);
+          const current = id ? (yield* answered(() => varys.routines.read(id))).routine : undefined;
+          const trigger = yield* evaluate(() => triggerOf(input, current));
+          const instructions = input.prompt?.trim() || input.name;
+          const to = input.resultsTo?.kind;
+          // A new chat each time: a routine that writes into one thread of its own stops doing that.
+          const delivery =
+            to === "new-chat" && (!current || current.delivery === "into_thread")
+              ? ("each_run" as const)
+              : undefined;
+          const receipt = current
+            ? yield* answered(() =>
+                varys.routines.edit(current.id, {
+                  title: input.name,
+                  instructions,
+                  trigger,
+                  ...(delivery && { delivery }),
+                }),
+              )
+            : yield* answered(() =>
+                varys.routines.create({
+                  title: input.name,
+                  instructions,
+                  trigger,
+                  delivery: "each_run",
+                }),
+              );
+          const saved = receipt.result.routineId;
+          if (to) yield* setMuted(agent, settings, saved, to === "off");
+          return saved;
+        }),
+      );
     },
 
-    async setEnabled(settings, id, enabled) {
-      await answered((await client(settings)).routines.pause(id, !enabled));
+    setEnabled(settings, id, enabled) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const varys = yield* client(settings);
+          yield* answered(() => varys.routines.pause(id, !enabled));
+        }),
+      );
     },
 
-    async runNow(settings, id) {
-      await answered((await client(settings)).routines.runNow(id));
+    runNow(settings, id) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const varys = yield* client(settings);
+          yield* answered(() => varys.routines.runNow(id));
+        }),
+      );
     },
 
-    async remove(settings, id) {
-      await answered((await client(settings)).routines.delete(id));
+    remove(settings, id) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const varys = yield* client(settings);
+          yield* answered(() => varys.routines.delete(id));
+        }),
+      );
     },
 
-    async runs(settings, id, limit) {
-      const page = await answered((await client(settings)).routines.runs(id, { limit }));
-      return page.runs.filter((run) => run.state === "ended").map(taskRun);
+    runs(settings, id, limit) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const varys = yield* client(settings);
+          const page = yield* answered(() => varys.routines.runs(id, { limit }));
+          return page.runs.filter((run) => run.state === "ended").map(taskRun);
+        }),
+      );
     },
 
-    async runTranscript(settings, id, runId) {
-      const varys = await client(settings);
-      const { runs } = await answered(varys.routines.read(id));
-      const run =
-        runs.find((r) => r.id === runId) ??
-        (await answered(varys.routines.runs(id, { limit: 100 }))).runs.find((r) => r.id === runId);
-      if (!run?.threadId) return [];
-      return messagesOf((await answered(varys.threads.read(run.threadId))).conversation.items);
+    runTranscript(settings, id, runId) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const varys = yield* client(settings);
+          const { runs } = yield* answered(() => varys.routines.read(id));
+          const run =
+            runs.find((r) => r.id === runId) ??
+            (yield* answered(() => varys.routines.runs(id, { limit: 100 }))).runs.find(
+              (r) => r.id === runId,
+            );
+          const thread = run?.threadId;
+          if (!thread) return [];
+          return messagesOf((yield* answered(() => varys.threads.read(thread))).conversation.items);
+        }),
+      );
     },
   };
 }

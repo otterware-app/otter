@@ -11,6 +11,9 @@
  * Otter's relay saying varys delivered something (`delivered`) catches up at once.
  */
 
+import * as Effect from "effect/Effect";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
 import type {
   RoutineList,
   ThreadList,
@@ -22,6 +25,8 @@ import type {
 } from "@generalpursuit/varys";
 import type { ChatDelivery } from "@otter/contracts/chats";
 import {
+  agentActivity,
+  subscribe,
   logger,
   type AgentRun,
   type ChatEvent,
@@ -70,7 +75,8 @@ type Watching = {
   updated: Map<string, string>;
   /** Chats' threads followed while a run goes on in them. */
   follows: Map<string, Follow>;
-  stop: (() => void)[];
+  scope: Scope.Closeable;
+  activity: ReturnType<typeof agentActivity>;
 };
 
 /** One agent's: what it watches, and the runs it started. */
@@ -205,9 +211,9 @@ const turnIn = (d: Deliveries, chat: WatchedSession) =>
   [...d.turns.following.values()].some(({ turn }) => turn.threadId === chat.id);
 
 /** What the agent wrote into a chat since it was read, when no message led to it. */
-async function catchUp(d: Deliveries, w: Watching, chat: WatchedSession): Promise<void> {
+const catchUp = Effect.fnUntraced(function* (d: Deliveries, w: Watching, chat: WatchedSession) {
   if (turnIn(d, chat)) return;
-  const view = await answered(w.varys.threads.read(chat.id));
+  const view = yield* answered(() => w.varys.threads.read(chat.id));
   if (view.conversation.running || d.watching !== w || w.follows.has(chat.id)) return;
   const items = view.conversation.items;
   const from = chat.cursor
@@ -227,10 +233,13 @@ async function catchUp(d: Deliveries, w: Watching, chat: WatchedSession): Promis
     deliveredAt: saidAt(added),
     delivery: deliveryOf(view.routine),
   });
-}
+});
 
-const failedTo = (what: string) => (error: unknown) =>
-  logger.info("agent", `varys ${what} failed`, { error: String(error) });
+function check(w: Watching, what: string, work: Effect.Effect<void, Error>) {
+  w.activity.run(
+    work.pipe(Effect.orElseSucceed(() => logger.info("agent", `varys ${what} failed`))),
+  );
+}
 
 /**
  * The chats' threads as the list shows them: one that runs is followed (unless it's a message
@@ -252,7 +261,7 @@ function onThreads(d: Deliveries, w: Watching): void {
     follow?.close();
     const changed =
       seen === undefined ? Date.parse(thread.updatedAt) > chat.since : seen !== thread.updatedAt;
-    if (changed || follow) void catchUp(d, w, chat).catch(failedTo("catch-up"));
+    if (changed || follow) check(w, "catch-up", catchUp(d, w, chat));
   }
 }
 
@@ -291,8 +300,8 @@ function onRoutines(d: Deliveries, w: Watching, list: RoutineList): void {
 }
 
 /** A thread no chat has yet, named by Otter's relay: a chat, when the agent started it on its own. */
-async function newThread(d: Deliveries, w: Watching, threadId: string): Promise<void> {
-  const view = await answered(w.varys.threads.read(threadId));
+const newThread = Effect.fnUntraced(function* (d: Deliveries, w: Watching, threadId: string) {
+  const view = yield* answered(() => w.varys.threads.read(threadId));
   const { items, running } = view.conversation;
   if (running || d.watching !== w || w.sessions.has(threadId)) return;
   if (items.some((i) => i.type === "message") || !says(items)) return;
@@ -304,16 +313,16 @@ async function newThread(d: Deliveries, w: Watching, threadId: string): Promise<
     deliveredAt: at,
     delivery: deliveryOf(view.routine),
   });
-}
+});
 
-export function watchDeliveries(
+export const watchDeliveries = Effect.fnUntraced(function* (
   d: Deliveries,
   varys: Varys,
   settings: VarysSettings,
   sessions: WatchedSession[],
   started: (run: AgentRun) => void,
   read?: (sessionId: string, cursor: string) => void,
-): void {
+) {
   if (d.watching && d.watching.varys !== varys) stopWatching(d);
   const muted = new Set((settings.mutedRoutines ?? "").split(",").filter(Boolean));
   const chats = new Map(sessions.map((s) => [s.id, { ...s }]));
@@ -338,27 +347,41 @@ export function watchDeliveries(
     threads: null,
     updated: new Map(),
     follows: new Map(),
-    stop: [],
+    scope: Scope.makeUnsafe(),
+    activity: agentActivity(),
   };
   d.watching = w;
-  w.stop.push(
-    varys.threads.watchList((list) => {
-      if (list.status !== "fresh" || d.watching !== w) return;
-      w.threads = list.value;
-      onThreads(d, w);
+  yield* Scope.provide(
+    Effect.gen(function* () {
+      yield* subscribe(() =>
+        varys.threads.watchList((list) => {
+          if (list.status !== "fresh" || d.watching !== w) return;
+          w.threads = list.value;
+          onThreads(d, w);
+        }),
+      );
+      yield* subscribe(() =>
+        varys.routines.watchList((list) => {
+          if (list.status === "fresh" && d.watching === w) onRoutines(d, w, list.value);
+        }),
+      );
     }),
-    varys.routines.watchList((list) => {
-      if (list.status === "fresh" && d.watching === w) onRoutines(d, w, list.value);
-    }),
+    w.scope,
+  ).pipe(
+    Effect.onError(() =>
+      Effect.sync(() => {
+        if (d.watching === w) stopWatching(d);
+      }),
+    ),
   );
-}
+});
 
 /** Otter's relay says varys has something new in this thread: look now. */
 export function deliveredNow(d: Deliveries, threadId?: string): void {
   const w = d.watching;
   if (!w || !threadId) return;
   const chat = w.sessions.get(threadId);
-  void (chat ? catchUp(d, w, chat) : newThread(d, w, threadId)).catch(failedTo("delivery"));
+  check(w, "delivery", chat ? catchUp(d, w, chat) : newThread(d, w, threadId));
 }
 
 export const agentRunTurn = (d: Deliveries, requestId: string) => d.agentRuns.get(requestId)?.turn;
@@ -368,13 +391,13 @@ export const agentRunTurn = (d: Deliveries, requestId: string) => d.agentRuns.ge
  * before the app last started is followed again while it goes on or waits for you, else shown as
  * it ended.
  */
-export async function resumeAgentRun(
+export const resumeAgentRun = Effect.fnUntraced(function* (
   d: Deliveries,
   varys: Varys,
   requestId: string,
   threadId: string,
   emit: Emit,
-): Promise<void> {
+) {
   const { agentRuns } = d;
   const kept = agentRuns.get(requestId);
   if (kept) {
@@ -388,7 +411,7 @@ export async function resumeAgentRun(
       };
     return;
   }
-  const view = await answered(varys.threads.read(threadId));
+  const view = yield* answered(() => varys.threads.read(threadId));
   const { items, running, waiting } = view.conversation;
   if (!running && !waiting) {
     const yours = items.findLastIndex((i) => i.type === "message");
@@ -397,26 +420,27 @@ export async function resumeAgentRun(
   }
   emit({ requestId, type: "transcript", messages: [] });
   const turn = newTurn(d.turns, requestId, threadId, varys, emit);
-  await followTurn(turn, "agent");
-}
+  yield* followTurn(turn, "agent");
+});
 
 /** What a delivery shows: a new chat's whole thread, or what followed an item in a chat's. */
-export async function deliveredReply(varys: Varys, requestId: string) {
+export const deliveredReply = Effect.fnUntraced(function* (varys: Varys, requestId: string) {
   const [threadId, after] = requestId.slice(DELIVERED.length).split("@");
-  const view: ThreadView = await answered(varys.threads.read(threadId));
+  const view: ThreadView = yield* answered(() => varys.threads.read(threadId));
   const items = view.conversation.items;
   if (after === undefined) return messagesOf(items);
   const added = items.filter((i) => placed(i) && Number(i.id) > Number(after));
   const yours = added.findIndex((i) => i.type === "message");
   return messagesOf(yours < 0 ? added : added.slice(0, yours));
-}
+});
 
 export function stopWatching(d: Deliveries): void {
   const previous = d.watching;
   d.watching = null;
   if (previous) {
     for (const follow of previous.follows.values()) follow.close();
-    for (const stop of previous.stop) stop();
+    previous.activity.close();
+    Effect.runSync(Scope.close(previous.scope, Exit.void));
   }
   d.agentRuns.clear();
   d.seenRuns.clear();

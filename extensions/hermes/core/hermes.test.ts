@@ -186,6 +186,9 @@ describe("Hermes replies", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const sending = send();
+      await vi.waitFor(() =>
+        expect(calls.some((c) => c.url.pathname === "/v1/runs/run-1")).toBe(true),
+      );
       await vi.advanceTimersByTimeAsync(5_000);
       const events = await sending;
       expect(
@@ -244,6 +247,21 @@ describe("Hermes replies", () => {
       type: "error",
       message: "agent_error: Model unavailable",
     });
+  });
+
+  it("times out a silent Responses stream once and releases its reader", async () => {
+    vi.useFakeTimers();
+    try {
+      const cancel = vi.fn();
+      serve({ "POST /v1/responses": () => new Response(new ReadableStream({ cancel })) });
+      const sending = send({ sessionId: undefined, previousResponseId: "previous" });
+      await vi.advanceTimersByTimeAsync(180_001);
+      expect(await sending).toEqual([{ requestId: "req-1", type: "error", message: "timeout" }]);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(calls).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("preserves completed commentary items in Responses chats", async () => {
@@ -423,6 +441,25 @@ describe("A run picked up again", () => {
     expect(JSON.parse(files.get("hermes-runs.json")!)).toEqual({});
   });
 
+  it("preserves unfamiliar fields on other saved runs when a run ends", async () => {
+    const other = { runId: "run-8", sessionId: "session-2", at: Date.now(), cursor: { seq: 42 } };
+    files.set(
+      "hermes-runs.json",
+      JSON.stringify({
+        "hermes-1": {
+          "req-7": { runId: "run-7", sessionId: "session-1", at: Date.now() },
+          malformed: null,
+          "req-8": other,
+        },
+      }),
+    );
+    serve({
+      "GET /v1/runs/run-7/events": () => sse([{ event: "run.completed", output: "Done." }]),
+    });
+    expect((await resume("req-7")).at(-1)?.type).toBe("done");
+    expect(JSON.parse(files.get("hermes-runs.json")!)).toEqual({ "hermes-1": { "req-8": other } });
+  });
+
   it("reads the session when the gateway has forgotten the run", async () => {
     files.set(
       "hermes-runs.json",
@@ -484,6 +521,29 @@ describe("A run picked up again", () => {
         }),
     });
     expect((await resume("req-elsewhere")).map((e) => e.type)).toEqual(["transcript", "done"]);
+  });
+
+  it("reconnects after 1, 3 and 8 seconds without resubmitting the turn", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const attempts: number[] = [];
+      serve({
+        ...started,
+        "GET /v1/runs/run-1/events": () => {
+          attempts.push(Date.now() - start);
+          throw new Error("offline");
+        },
+      });
+      const sending = send();
+      await vi.advanceTimersByTimeAsync(12_001);
+      expect(attempts).toEqual([0, 1000, 4000, 12000]);
+      expect((await sending).at(-1)).toMatchObject({ type: "error", message: "detached" });
+      expect(calls.filter((c) => c.init.method === "POST")).toHaveLength(1);
+      expect(JSON.parse(files.get("hermes-runs.json")!)).toHaveProperty(["hermes-1", "req-1"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("interrupts reconnect backoff on shutdown and leaves the run resumable", async () => {

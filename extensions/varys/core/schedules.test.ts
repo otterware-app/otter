@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import type { Routine } from "@generalpursuit/varys";
 import { errAsync, okAsync } from "neverthrow";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -52,7 +53,7 @@ const routines = vi.hoisted(() => ({
 }));
 const { routineTask, varysSchedules } = await import("./schedules.ts");
 const schedules = varysSchedules("agent-a", {
-  client: async () => ({ routines }),
+  client: () => Effect.succeed({ routines }),
   close: () => {},
 } as unknown as VarysConnection);
 const settings = {

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type { Varys } from "@generalpursuit/varys";
 import { errAsync, okAsync } from "neverthrow";
@@ -56,7 +57,7 @@ describe("varys's relay", () => {
         waiting: 0,
       }),
     );
-    expect(await registerRelay(current, varys, "Otter on the web")).toBe("ch-1");
+    expect(await Effect.runPromise(registerRelay(current, varys, "Otter on the web"))).toBe("ch-1");
     expect(channels.made).toEqual(["varys · Otter on the web"]);
     expect(relay.set).toHaveBeenCalledWith({
       address: "https://relay.otterware.app",
@@ -68,21 +69,21 @@ describe("varys's relay", () => {
     relay.set.mockReturnValue(
       errAsync({ code: "RELAY_REFUSED", message: "That relay isn't one varys can reach." }),
     );
-    await expect(registerRelay(current, varys, "Otter on the web")).rejects.toThrow(
-      "That relay isn't one varys can reach.",
-    );
+    await expect(
+      Effect.runPromise(registerRelay(current, varys, "Otter on the web")),
+    ).rejects.toThrow("That relay isn't one varys can reach.");
     expect(channels.deleted).toEqual(["ch-1"]);
   });
 
   it("needs the Otter account", async () => {
     account.user = null;
-    await registerRelay(current, varys, "Otter on the web");
+    await Effect.runPromise(registerRelay(current, varys, "Otter on the web"));
     expect(channels.made).toEqual([]);
   });
 
   it("stops varys telling the relay and deletes the channel when the account signs out", async () => {
     relay.remove.mockReturnValue(okAsync(undefined));
-    await removeRelay(current, varys, { ...settings });
+    await Effect.runPromise(removeRelay(current, varys, { ...settings }));
     expect(relay.remove).toHaveBeenCalled();
     expect(channels.deleted).toEqual(["ch-1"]);
   });
@@ -91,7 +92,7 @@ describe("varys's relay", () => {
 describe("disconnecting", () => {
   it("ends this device's grant in varys, and deletes the channel", async () => {
     revoke.mockReturnValue(okAsync(undefined));
-    expect(await revokeGrant(current, varys, { ...settings })).toBe(true);
+    expect(await Effect.runPromise(revokeGrant(current, varys, { ...settings }))).toBe(true);
     expect(revoke).toHaveBeenCalled();
     expect(relay.remove).not.toHaveBeenCalled();
     expect(channels.deleted).toEqual(["ch-1"]);
@@ -99,12 +100,12 @@ describe("disconnecting", () => {
 
   it("is done when the grant is gone already", async () => {
     revoke.mockReturnValue(errAsync({ code: "UNAUTHORIZED", message: "Sign in again." }));
-    expect(await revokeGrant(current, varys, { ...settings })).toBe(true);
+    expect(await Effect.runPromise(revokeGrant(current, varys, { ...settings }))).toBe(true);
   });
 
   it("deletes the channel even when varys can't be reached, and says so", async () => {
     revoke.mockReturnValue(errAsync({ code: "unreachable", message: "varys doesn't answer." }));
-    expect(await revokeGrant(current, varys, { ...settings })).toBe(false);
+    expect(await Effect.runPromise(revokeGrant(current, varys, { ...settings }))).toBe(false);
     expect(channels.deleted).toEqual(["ch-1"]);
   });
 });

@@ -34,8 +34,8 @@ const operations = {
       const base = yield* evaluate(() => normalizeHermesBaseUrl(baseUrl));
       const [models, sessions] = yield* Effect.all(
         [
-          connection.run(() => fetchHermesModels(base, apiKey)),
-          connection.run(() => probeHermesSessions(base, apiKey)),
+          connection.run(() => Effect.runPromise(fetchHermesModels(base, apiKey))),
+          connection.run(() => Effect.runPromise(probeHermesSessions(base, apiKey))),
         ],
         { concurrency: 2 },
       );

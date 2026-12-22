@@ -5,6 +5,7 @@
  * when you pick another (`threads.setModel`); varys's default for new threads stays the owner's.
  */
 
+import * as Effect from "effect/Effect";
 import type {
   Model,
   ModelCatalog,
@@ -12,7 +13,12 @@ import type {
   ReasoningLevel,
   Varys,
 } from "@generalpursuit/varys";
-import { logger, type ProviderModel, type ProviderModelOption } from "@otter/core/extension-kit";
+import {
+  attempt,
+  logger,
+  type ProviderModel,
+  type ProviderModelOption,
+} from "@otter/core/extension-kit";
 
 import type { VarysSettings } from "./settings.ts";
 
@@ -66,37 +72,38 @@ export function varysModels() {
   let listed: ModelCatalog | null = null;
 
   /** varys's models, or why there are none to pick: a grant paired before it could list them. */
-  async function list(varys: Varys): Promise<{ models: ProviderModel[] } | { refused: string }> {
-    const catalog = await varys.models.list();
+  const list = Effect.fnUntraced(function* (varys: Varys) {
+    const catalog = yield* attempt(() => varys.models.list());
     if (catalog.isErr()) {
       logger.info("agent", "varys models not listed", { code: catalog.error.code });
       return { refused: catalog.error.code };
     }
     listed = catalog.value;
     return { models: modelsOf(catalog.value) };
-  }
+  });
 
   /**
    * The model you picked, as varys takes it; null leaves the thread to varys (nothing picked, or
    * a model the owner's logins can't use now). "Default" reasoning is the owner's default level.
    */
-  async function choiceOf(varys: Varys, settings: VarysSettings): Promise<ModelChoice | null> {
+  const choiceOf = Effect.fnUntraced(function* (
+    varys: Varys,
+    settings: VarysSettings,
+  ): Effect.fn.Return<ModelChoice | null, Error> {
     const split = settings.model.indexOf("::");
     if (split < 0) return null;
-    if (!listed) await list(varys);
+    if (!listed) yield* list(varys);
     const provider = settings.model.slice(0, split);
     const id = settings.model.slice(split + 2);
     const model = listed?.models.find((m) => m.provider === provider && m.id === id);
     if (!model) return null;
-    const level = settings.reasoningEffort as ReasoningLevel;
+    const level = model.reasoningLevels.find((level) => level === settings.reasoningEffort);
     return {
       model: { provider, model: id },
-      reasoning: model.reasoningLevels.includes(level)
-        ? level
-        : (listed?.default?.reasoning ?? "medium"),
+      reasoning: level ?? listed?.default?.reasoning ?? "medium",
       fast: model.fastMode && settings.serviceTier === "fast",
     };
-  }
+  });
 
   return {
     list,

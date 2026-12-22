@@ -6,7 +6,9 @@
  * them there (`mutedJobs`, Otter's own setting: Hermes has no "nowhere").
  */
 
-import { saveAgentSettings } from "@otter/core/extension-kit";
+import * as Effect from "effect/Effect";
+import { z } from "zod";
+import { evaluate, attempt, saveAgentSettings } from "@otter/core/extension-kit";
 import type {
   AgentContext,
   AgentId,
@@ -30,27 +32,45 @@ import {
   type RawSession,
   type Ready,
   request,
+  field,
+  readError,
 } from "./http.ts";
 import type { HermesSettings } from "./settings.ts";
 
-export type HermesJob = {
-  id: string;
-  name?: string;
-  prompt?: string;
-  schedule?: { kind?: string; expr?: string; minutes?: number; run_at?: string; display?: string };
-  schedule_display?: string;
-  timezone?: string;
-  enabled?: boolean;
-  state?: string;
-  paused_reason?: string | null;
-  next_run_at?: string | null;
-  last_run_at?: string | null;
-  last_status?: string | null;
-  last_error?: string | null;
-  deliver?: string;
-  no_agent?: boolean;
-  script?: string | null;
-};
+const flag = z.boolean().optional().catch(undefined);
+const jobSchema = z.object({
+  id: z.string(),
+  name: field,
+  prompt: field,
+  schedule: z
+    .object({
+      kind: field,
+      expr: field,
+      minutes: z.number().optional().catch(undefined),
+      run_at: field,
+      display: field,
+    })
+    .optional()
+    .catch(undefined),
+  schedule_display: field,
+  timezone: field,
+  enabled: flag,
+  state: field,
+  next_run_at: field,
+  last_run_at: field,
+  last_status: field,
+  last_error: field,
+  deliver: field,
+  no_agent: flag,
+});
+export type HermesJob = z.infer<typeof jobSchema>;
+const oneJob = z.object({ job: jobSchema });
+const madeJob = z.object({ job: jobSchema.nullish().catch(undefined) });
+const jobsSchema = z.object({
+  jobs: z
+    .array(jobSchema.nullable().catch(null))
+    .transform((rows) => rows.filter((row) => row !== null)),
+});
 
 const time = (iso: string | null | undefined) => {
   const at = iso ? Date.parse(iso) : NaN;
@@ -150,48 +170,55 @@ export function hermesSchedule(schedule: ScheduledTaskInput["schedule"]): string
 
 const JOBS_TIMEOUT_MS = 10_000;
 
-export async function jobsRequest<T>(
+const jobsRequest = Effect.fnUntraced(function* (
   ready: Ready,
   path: string,
   init: { method?: string; body?: unknown } = {},
-): Promise<T> {
-  return request(ready, JOBS_TIMEOUT_MS, async (signal) => {
-    const response = await fetch(`${ready.root}/api/jobs${path}`, {
-      signal,
-      method: init.method ?? "GET",
-      headers: authHeaders(ready.key, init.body !== undefined),
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-    });
-    if (!response.ok) {
-      const body = (await response.json().catch(() => null)) as {
-        error?: string | { message?: string };
-      } | null;
-      const message = typeof body?.error === "string" ? body.error : body?.error?.message;
-      if (response.status === 404 && path.startsWith("/"))
-        throw new Error("That task is gone from Hermes.");
-      if (response.status === 404 || response.status === 501)
-        throw new Error("This Hermes doesn't run scheduled tasks. Update it to manage them here.");
-      throw new Error(message ?? `Hermes answered ${response.status}.`);
-    }
-    return (await response.json().catch(() => ({}))) as T;
+) {
+  const response = yield* request(`${ready.root}/api/jobs${path}`, {
+    method: init.method ?? "GET",
+    headers: authHeaders(ready.key, init.body !== undefined),
+    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
   });
-}
+  if (!response.ok) {
+    const message = yield* readError(response, `Hermes answered ${response.status}.`);
+    if (response.status === 404 && path.startsWith("/"))
+      return yield* Effect.fail(new Error("That task is gone from Hermes."));
+    if (response.status === 404 || response.status === 501)
+      return yield* Effect.fail(
+        new Error("This Hermes doesn't run scheduled tasks. Update it to manage them here."),
+      );
+    return yield* Effect.fail(new Error(message));
+  }
+  return yield* attempt((): Promise<unknown> => response.json()).pipe(
+    Effect.orElseSucceed(() => ({})),
+  );
+}, Effect.timeout(JOBS_TIMEOUT_MS));
+
+export const listJobs = (ready: Ready) =>
+  jobsRequest(ready, "?include_disabled=true").pipe(
+    Effect.flatMap((value) => evaluate(() => jobsSchema.parse(value))),
+  );
+const jobOfId = (ready: Ready, id: string) =>
+  jobsRequest(ready, jobPath(id)).pipe(
+    Effect.flatMap((value) => evaluate(() => oneJob.parse(value))),
+  );
 
 const jobPath = (id: string) => `/${encodeURIComponent(id)}`;
 
-async function setMuted(
+const setMuted = Effect.fnUntraced(function* (
   agent: AgentId,
   settings: HermesSettings,
   id: string,
   on: boolean,
-): Promise<void> {
+) {
   const ids = muted(settings);
   if (ids.has(id) === on) return;
   if (on) ids.add(id);
   else ids.delete(id);
   settings.mutedJobs = [...ids].join(",");
-  await saveAgentSettings(agent, { mutedJobs: settings.mutedJobs });
-}
+  yield* attempt(() => saveAgentSettings(agent, { mutedJobs: settings.mutedJobs }));
+});
 
 /** Where results go, as Hermes takes it (straight to Otter when it has Otter's plugin); undefined leaves it. */
 function deliverFor(input: ScheduledTaskInput, platforms: string[]): string | undefined {
@@ -245,87 +272,119 @@ export function hermesSchedules({
   secrets,
 }: AgentContext): ScheduleSupport<HermesSettings> {
   const connected = (settings: HermesSettings) =>
-    requireReady(settings, secrets).catch(() => {
-      throw new Error("Connect it in Settings → Agents.");
-    });
+    requireReady(settings, secrets).pipe(
+      Effect.mapError(() => new Error("Connect it in Settings → Agents.")),
+    );
   return {
-    async list(settings) {
-      const ready = await requireReady(settings, secrets).catch(() => null);
-      if (!ready) return null;
-      const [{ jobs }, platforms] = await Promise.all([
-        jobsRequest<{ jobs: HermesJob[] }>(ready, "?include_disabled=true"),
-        connectedPlatforms(ready),
-      ]);
-      return {
-        tasks: jobs.map((job) => hermesTask(job, agent, settings)),
-        channels: channelsOf(platforms),
-        can: {
-          create: true,
-          deliverToOtter: true,
-          webhooks: false,
-          history: true,
-          timeZones: false,
-        },
-      };
-    },
-    async save(settings, id, input) {
-      const ready = await connected(settings);
-      const platforms = input.resultsTo?.kind === "new-chat" ? await connectedPlatforms(ready) : [];
-      const deliver = deliverFor(input, platforms);
-      const body = {
-        name: input.name,
-        schedule: hermesSchedule(input.schedule),
-        ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
-        ...(deliver ? { deliver } : {}),
-      };
-      let saved = id;
-      if (id) {
-        // Hermes works out the next run again whenever it's sent a schedule: only a new one.
-        const { job } = await jobsRequest<{ job: HermesJob }>(ready, jobPath(id));
-        const current = hermesTask(job, agent).schedule;
-        const same = current.kind !== "other" && hermesSchedule(current) === body.schedule;
-        const { schedule: _schedule, ...rest } = body;
-        await jobsRequest(ready, jobPath(id), { method: "PATCH", body: same ? rest : body });
-      } else {
-        const made = await jobsRequest<{ job?: { id?: string } }>(ready, "", {
-          method: "POST",
-          body: { ...body, deliver: deliver ?? "local" },
-        });
-        saved = made.job?.id ?? "";
-      }
-      if (saved && input.resultsTo)
-        await setMuted(agent, settings, saved, input.resultsTo.kind === "off");
-      return saved ?? "";
-    },
-    async setEnabled(settings, id, enabled) {
-      await jobsRequest(
-        await connected(settings),
-        `${jobPath(id)}/${enabled ? "resume" : "pause"}`,
-        {
-          method: "POST",
-        },
+    list(settings) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const ready = yield* requireReady(settings, secrets).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (!ready) return null;
+          const [{ jobs }, platforms] = yield* Effect.all(
+            [listJobs(ready), connectedPlatforms(ready)],
+            { concurrency: 2 },
+          );
+          return {
+            tasks: jobs.map((job) => hermesTask(job, agent, settings)),
+            channels: channelsOf(platforms),
+            can: {
+              create: true,
+              deliverToOtter: true,
+              webhooks: false,
+              history: true,
+              timeZones: false,
+            },
+          };
+        }),
       );
     },
-    async runNow(settings, id) {
-      await jobsRequest(await connected(settings), `${jobPath(id)}/run`, { method: "POST" });
+    save(settings, id, input) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const ready = yield* connected(settings);
+          const platforms =
+            input.resultsTo?.kind === "new-chat" ? yield* connectedPlatforms(ready) : [];
+          const deliver = yield* evaluate(() => deliverFor(input, platforms));
+          const body = {
+            name: input.name,
+            schedule: hermesSchedule(input.schedule),
+            ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+            ...(deliver ? { deliver } : {}),
+          };
+          let saved = id;
+          if (id) {
+            // Hermes works out the next run again whenever it's sent a schedule: only a new one.
+            const { job } = yield* jobOfId(ready, id);
+            const current = hermesTask(job, agent).schedule;
+            const same = current.kind !== "other" && hermesSchedule(current) === body.schedule;
+            const { schedule: _schedule, ...rest } = body;
+            yield* jobsRequest(ready, jobPath(id), { method: "PATCH", body: same ? rest : body });
+          } else {
+            const value = yield* jobsRequest(ready, "", {
+              method: "POST",
+              body: { ...body, deliver: deliver ?? "local" },
+            });
+            const made = yield* evaluate(() => madeJob.parse(value));
+            saved = made.job?.id ?? "";
+          }
+          if (saved && input.resultsTo)
+            yield* setMuted(agent, settings, saved, input.resultsTo.kind === "off");
+          return saved ?? "";
+        }),
+      );
     },
-    async remove(settings, id) {
-      await jobsRequest(await connected(settings), jobPath(id), { method: "DELETE" });
-      await setMuted(agent, settings, id, false);
+    setEnabled(settings, id, enabled) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          yield* jobsRequest(
+            yield* connected(settings),
+            `${jobPath(id)}/${enabled ? "resume" : "pause"}`,
+            {
+              method: "POST",
+            },
+          );
+        }),
+      );
     },
-    async runs(settings, id, limit) {
-      const ready = await requireReady(settings, secrets);
-      const [sessions, { job }] = await Promise.all([
-        listSessions(ready, 200, "cron"),
-        jobsRequest<{ job: HermesJob }>(ready, jobPath(id)),
-      ]);
-      return sessions
-        .filter((s) => s.ended_at && jobOf(s, [job]))
-        .slice(0, limit)
-        .map(taskRun);
+    runNow(settings, id) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          yield* jobsRequest(yield* connected(settings), `${jobPath(id)}/run`, { method: "POST" });
+        }),
+      );
     },
-    async runTranscript(settings, _id, runId) {
-      return runReply(await sessionMessages(await requireReady(settings, secrets), runId));
+    remove(settings, id) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          yield* jobsRequest(yield* connected(settings), jobPath(id), { method: "DELETE" });
+          yield* setMuted(agent, settings, id, false);
+        }),
+      );
+    },
+    runs(settings, id, limit) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const ready = yield* requireReady(settings, secrets);
+          const [sessions, { job }] = yield* Effect.all(
+            [listSessions(ready, 200, "cron"), jobOfId(ready, id)],
+            { concurrency: 2 },
+          );
+          return sessions
+            .filter((s) => s.ended_at && jobOf(s, [job]))
+            .slice(0, limit)
+            .map(taskRun);
+        }),
+      );
+    },
+    runTranscript(settings, _id, runId) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          return runReply(yield* sessionMessages(yield* requireReady(settings, secrets), runId));
+        }),
+      );
     },
   };
 }
