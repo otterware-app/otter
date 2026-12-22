@@ -1,5 +1,6 @@
+import { signInError } from "./input-errors.ts";
 import * as Data from "effect/Data";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 // Microsoft rotates refresh tokens: return the resealed replacement to the browser after each refresh.
@@ -180,14 +181,8 @@ const sealSignIn = Effect.fnUntraced(function* (
   if (!response.ok)
     return yield* Effect.fail(new Error(`Microsoft Graph answered HTTP ${response.status}`));
   const value = yield* attempt(() => response.json());
-  const me = yield* evaluate(() =>
-    z
-      .object({
-        mail: z.string().nullish(),
-        userPrincipalName: z.string().nullish(),
-        displayName: z.string().nullish(),
-      })
-      .parse(value),
+  const me = yield* readProfile(value).pipe(
+    Effect.mapError((error) => signInError(error.issue, value)),
   );
   const email = (me.mail || me.userPrincipalName || "").trim().toLowerCase();
   if (!email.includes("@"))
@@ -203,6 +198,15 @@ const sealSignIn = Effect.fnUntraced(function* (
   };
 });
 
+const readProfile = S.decodeUnknownEffect(
+  S.Struct({
+    mail: S.optional(S.NullOr(S.String)),
+    userPrincipalName: S.optional(S.NullOr(S.String)),
+    displayName: S.optional(S.NullOr(S.String)),
+  }),
+  { errors: "all" },
+);
+const readGrant = S.decodeUnknownEffect(S.Struct({ email: S.String, refreshToken: S.String }));
 export const refresh = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
@@ -210,9 +214,7 @@ export const refresh = Effect.fnUntraced(function* (
 ): Effect.fn.Return<OutlookTokenResponse, Error | MicrosoftTokenError> {
   const secretKey = yield* key(env, "seal");
   const { payload } = yield* attempt(() => jwtDecrypt(sealed, secretKey, { subject: userId }));
-  const grant = yield* evaluate(() =>
-    z.object({ email: z.string(), refreshToken: z.string() }).parse(payload),
-  );
+  const grant = yield* readGrant(payload);
   const services = parseServices(payload.services);
   const sharedMail = parseSharedMail(payload.sharedMail);
   const tokens = yield* tokenRequest(

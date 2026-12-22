@@ -1,16 +1,16 @@
+import * as G from "effect/SchemaGetter";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { Hono } from "hono";
 import type { App } from "./env.ts";
-import { zValidator } from "@hono/zod-validator";
 
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { TUNNEL_CLOSE } from "@otter/contracts/relay";
 import { retryingReset } from "./durable-objects.ts";
 import * as store from "./store.ts";
 import * as tunnel from "./tunnel.ts";
 import { SESSION_HEADER } from "./user-hub.ts";
-import { respond, Refused, hub, rejectInvalid } from "./route-input.ts";
+import { input, respond, Refused, hub } from "./route-input.ts";
 export const realtimeRoutes = new Hono<App>();
 
 realtimeRoutes.get("/events", (c) =>
@@ -45,7 +45,15 @@ const TUNNEL_BYTES = { linked: 200 * 2 ** 20, unlinked: 2 ** 20 };
  */
 realtimeRoutes.get(
   "/tunnel",
-  zValidator("query", z.object({ host: z.string(), port: z.coerce.number().int() }), rejectInvalid),
+  input(
+    "query",
+    S.Struct({
+      host: S.String,
+      port: S.Unknown.pipe(
+        S.decodeTo(S.Int, { decode: G.Number(), encode: G.passthroughSubtype() }),
+      ),
+    }),
+  ),
   (c) =>
     respond(
       Effect.gen(function* () {

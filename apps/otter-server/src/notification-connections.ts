@@ -1,20 +1,23 @@
+import { transportFailure } from "./delivery.ts";
+import * as G from "effect/SchemaGetter";
+import { notificationError } from "./input-errors.ts";
+import { emailAddress, recordKey } from "@otter/contracts/formats";
 import * as Data from "effect/Data";
-import { respond, Refused } from "./route-input.ts";
+import { input, respond, Refused } from "./route-input.ts";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 /** Explicit opt-in provider connections for verified alerts. Credentials are never returned to clients. */
 import { Hono } from "hono";
-import { zValidator } from "@hono/zod-validator";
 
 import { base64url, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import type { ImapSettings, MailProviderKind } from "@otter/contracts/mail";
 import type { NotificationConnection } from "@otter/contracts/relay";
 import type { App, Env } from "./env.ts";
 import { derivedKey } from "./keys.ts";
 import { allowed } from "./tunnel.ts";
 
-export type Credential = z.infer<typeof credentialSchema>;
+export type Credential = typeof credentialSchema.Type;
 export type Connection = {
   user_id: string;
   email: string;
@@ -57,32 +60,57 @@ export class NotificationFailure extends Data.TaggedError("NotificationFailure")
     });
   }
 }
-const email = z
-  .string()
-  .email()
-  .transform((v) => v.toLowerCase());
+const email = emailAddress.pipe(
+  S.decodeTo(S.String, { decode: G.transform((v) => v.toLowerCase()), encode: G.passthrough() }),
+);
 const googleScope = "https://www.googleapis.com/auth/gmail.metadata";
-const server = z
-  .object({
-    host: z.string().min(1).max(253),
-    port: z.number().int().min(1).max(65535),
-    security: z.enum(["tls", "starttls"]),
-  })
-  .strict();
-const requestSettings = z
-  .object({ username: z.string().min(1).max(320), imap: server, smtp: server })
-  .strict();
-export const imapSettings = requestSettings
-  .loose()
-  .extend({ imap: server.loose(), smtp: server.loose() });
-const credentialSchema = z.discriminatedUnion("provider", [
-  z.looseObject({
-    provider: z.enum(["gmail", "outlook"]),
-    clientId: z.string(),
-    refreshToken: z.string(),
-  }),
-  z.looseObject({ provider: z.literal("imap"), settings: imapSettings, password: z.string() }),
+const server = S.Struct({
+  host: S.String.check(S.isMinLength(1), S.isMaxLength(253)),
+  port: S.Int.check(S.isGreaterThanOrEqualTo(1), S.isLessThanOrEqualTo(65535)),
+  security: S.Literals(["tls", "starttls"]),
+});
+const requestSettings = S.Struct({
+  username: S.String.check(S.isMinLength(1), S.isMaxLength(320)),
+  imap: server,
+  smtp: server,
+});
+const extras = [S.Record(recordKey, S.Unknown)] as const;
+const storedServer = S.StructWithRest(server, extras);
+const imapSettings = S.StructWithRest(
+  S.Struct({ ...requestSettings.fields, imap: storedServer, smtp: storedServer }),
+  extras,
+);
+export const readImapSettings = S.decodeUnknownEffect(imapSettings);
+const credentialSchema = S.Union([
+  S.StructWithRest(
+    S.Struct({
+      provider: S.Literals(["gmail", "outlook"]),
+      clientId: S.String,
+      refreshToken: S.String,
+    }),
+    extras,
+  ),
+  S.StructWithRest(
+    S.Struct({ provider: S.Literal("imap"), settings: imapSettings, password: S.String }),
+    extras,
+  ),
 ]);
+const readCredential = S.decodeUnknownResult(credentialSchema);
+const readTokens = S.decodeUnknownEffect(
+  S.Struct({
+    access_token: S.optional(S.NullOr(S.String)),
+    refresh_token: S.optional(S.NullOr(S.String)),
+    scope: S.optional(S.NullOr(S.String)),
+    error: S.optional(S.NullOr(S.String)),
+  }),
+);
+const readProfile = S.decodeUnknownEffect(
+  S.Struct({
+    emailAddress: S.optional(S.NullOr(S.String)),
+    mail: S.optional(S.NullOr(S.String)),
+    userPrincipalName: S.optional(S.NullOr(S.String)),
+  }),
+);
 const microsoftScope = "https://graph.microsoft.com/Mail.ReadBasic";
 const microsoftIdentityScope = "https://graph.microsoft.com/User.Read";
 const authority = "https://login.microsoftonline.com/common/oauth2/v2.0";
@@ -158,9 +186,9 @@ export const credential = Effect.fnUntraced(function* (
   );
   if (decoded.payload.email !== row.email || decoded.payload.provider !== row.provider)
     return yield* Effect.fail(new NotificationFailure(true));
-  const saved = credentialSchema.safeParse(decoded.payload);
-  if (!saved.success) return yield* new NotificationFailure(true);
-  return saved.data;
+  const saved = readCredential(decoded.payload);
+  if (saved._tag === "Failure") return yield* new NotificationFailure(true);
+  return saved.success;
 });
 export const seal = Effect.fnUntraced(function* (
   env: Env,
@@ -322,24 +350,14 @@ export const tokenRequest = Effect.fnUntraced(function* (
       }),
     );
     const value = yield* attempt(() => response.json());
-    const body = yield* evaluate(() =>
-      z
-        .object({
-          access_token: z.string().nullish(),
-          refresh_token: z.string().nullish(),
-          scope: z.string().nullish(),
-          error: z.string().nullish(),
-        })
-        .parse(value),
-    );
+    const body = yield* readTokens(value);
     return { response, body };
   }).pipe(
     Effect.interruptible,
+    Effect.mapError(transportFailure),
     Effect.timeout(8000),
-    Effect.mapError((error) =>
-      error.name === "TimeoutError"
-        ? new NotificationFailure(false, undefined, "token timeout")
-        : error,
+    Effect.catchTag("TimeoutError", () =>
+      Effect.fail(new NotificationFailure(false, undefined, "token timeout")),
     ),
   );
   if (!response.ok || !body.access_token) {
@@ -458,15 +476,7 @@ export const complete = Effect.fnUntraced(function* (
     );
     if (!profile.ok || !tokens.refresh_token) return yield* new NotificationFailure(true);
     const value = yield* attempt(() => profile.json());
-    const body = yield* evaluate(() =>
-      z
-        .object({
-          emailAddress: z.string().nullish(),
-          mail: z.string().nullish(),
-          userPrincipalName: z.string().nullish(),
-        })
-        .parse(value),
-    );
+    const body = yield* readProfile(value);
     return { body, refreshToken: tokens.refresh_token };
   }).pipe(Effect.timeout(8000));
   const address =
@@ -541,10 +551,10 @@ export function routes(): Hono<App> {
   );
   app.post(
     "/notification-connections/authorize",
-    zValidator(
-      "json",
-      z.object({ email, returnTo: z.enum(["web", "desktop", "native"]) }).strict(),
-    ),
+    input("json", S.Struct({ email, returnTo: S.Literals(["web", "desktop", "native"]) }), {
+      strict: true,
+      invalid: notificationError,
+    }),
     (c) =>
       respond(
         Effect.gen(function* () {
@@ -625,11 +635,14 @@ export function routes(): Hono<App> {
   );
   app.put(
     "/notification-connections/imap",
-    zValidator(
+    input(
       "json",
-      z
-        .object({ email, password: z.string().min(1).max(4096), settings: requestSettings })
-        .strict(),
+      S.Struct({
+        email,
+        password: S.String.check(S.isMinLength(1), S.isMaxLength(4096)),
+        settings: requestSettings,
+      }),
+      { strict: true, invalid: notificationError },
     ),
     (c) =>
       respond(
@@ -643,7 +656,7 @@ export function routes(): Hono<App> {
               .first<{ imap: string }>(),
           );
           if (!linked) return yield* new Refused({ status: 403 });
-          const stored = yield* evaluate(() => imapSettings.parse(JSON.parse(linked.imap)));
+          const stored = yield* readImapSettings(yield* evaluate(() => JSON.parse(linked.imap)));
           const supplied = settings;
           if (!sameSettings(stored, supplied))
             return yield* new Refused({
@@ -669,13 +682,16 @@ export function routes(): Hono<App> {
         }),
       ),
   );
-  app.delete("/notification-connections/:email", zValidator("param", z.object({ email })), (c) =>
-    respond(
-      Effect.gen(function* () {
-        yield* remove(c.env, c.var.session.user.id, c.req.valid("param").email);
-        return c.body(null, 204);
-      }),
-    ),
+  app.delete(
+    "/notification-connections/:email",
+    input("param", S.Struct({ email }), { invalid: notificationError }),
+    (c) =>
+      respond(
+        Effect.gen(function* () {
+          yield* remove(c.env, c.var.session.user.id, c.req.valid("param").email);
+          return c.body(null, 204);
+        }),
+      ),
   );
   return app;
 }
@@ -713,14 +729,19 @@ export const callbackResponse = Effect.fnUntraced(function* (
     return new Response("Notification setup expired. Start again in the app.", { status: 400 });
   const success = yield* complete(env, state, code).pipe(
     Effect.as(Boolean(code)),
-    Effect.catch((error) => {
-      console.warn("Notification setup failed", {
-        reason: error instanceof NotificationFailure ? error.reason : "unexpected",
-        detail: error instanceof NotificationFailure ? error.detail : undefined,
-      });
-      return Effect.succeed(false);
-    }),
+    Effect.catchTag(
+      "NotificationFailure",
+      (error) => setupFailed(error),
+      () => setupFailed(),
+    ),
   );
+  function setupFailed(failure?: NotificationFailure) {
+    console.warn("Notification setup failed", {
+      reason: failure?.reason ?? "unexpected",
+      detail: failure?.detail,
+    });
+    return Effect.succeed(false);
+  }
   const returnTo = verified.payload.returnTo;
   // The iPhone app is still Otter Mail.
   const appName = returnTo === "native" ? "Otter Mail" : "Otter";

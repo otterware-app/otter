@@ -1,6 +1,6 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { respond, Refused } from "./route-input.ts";
-import { attempt, evaluate } from "@otter/shared/effects";
+import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { Hono } from "hono";
 import type { App } from "./env.ts";
@@ -30,6 +30,7 @@ accountRoutes.get("/me", (c) => {
  * to, with no sign-in of its own. A module refusing isn't a 401: that would sign the app out of
  * Otter.
  */
+const readSession = S.decodeUnknownEffect(S.Struct({ token: S.String, expiresAt: S.Finite }));
 const suiteSession = Effect.fnUntraced(function* (origin: string, name: string, token: string) {
   const response = yield* attempt((signal) =>
     fetch(`${origin}/api/auth/suite-session`, {
@@ -52,7 +53,7 @@ const suiteSession = Effect.fnUntraced(function* (origin: string, name: string, 
       message: `${name} didn't accept this Otter session (${response.status}).`,
     });
   const value = yield* attempt(() => response.json());
-  return yield* evaluate(() => z.object({ token: z.string(), expiresAt: z.number() }).parse(value));
+  return yield* readSession(value);
 });
 
 accountRoutes.post("/drive/session", (c) =>

@@ -1,11 +1,13 @@
+import * as Struct from "effect/Struct";
+import { recordKey } from "@otter/contracts/formats";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { Hono } from "hono";
 import type { App } from "./env.ts";
-import { zValidator } from "@hono/zod-validator";
+
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { isAliasPictures, isMailboxPicture } from "@otter/contracts/relay";
 import {
   AGENT_SYNC_BATCH,
@@ -13,160 +15,165 @@ import {
   type AgentMutation,
   type AgentSyncResponse,
 } from "@otter/contracts/agent-sync";
-import { respond, mailServer, mailbox, rejectInvalid, hub } from "./route-input.ts";
+import { input, respond, linkedSettings, mailbox, hub } from "./route-input.ts";
 export const syncRoutes = new Hono<App>();
 
-const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+const id = S.String.check(S.isPattern(/^[a-zA-Z0-9_-]{1,64}$/));
 
-const timestamp = z.number().int().nonnegative();
+const timestamp = S.Natural;
 
-const settings = z.record(z.string().max(64), z.unknown());
+const settings = S.Record(recordKey, S.Unknown).check(
+  S.makeFilter((value) => Object.keys(value).every((key) => key.length <= 64)),
+);
 
-const tabRef = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.enum(["thread", "draft"]),
-    accountId: z.string().max(320),
-    id: z.string().max(512),
+// These records are written back by devices with different versions of the app.
+const extras = [S.Record(recordKey, S.Unknown)] as const;
+const stored = <const Fields extends S.Struct.Fields>(fields: Fields) =>
+  S.StructWithRest(S.Struct(fields), extras);
+
+const tabRef = S.Union([
+  stored({
+    kind: S.Literals(["thread", "draft"]),
+    accountId: S.String.check(S.isMaxLength(320)),
+    id: S.String.check(S.isMaxLength(512)),
   }),
-  z.object({ kind: z.literal("page"), url: z.string().max(8192) }),
-  z.object({ kind: z.literal("file"), href: z.string().max(8192) }),
+  stored({ kind: S.Literal("page"), url: S.String.check(S.isMaxLength(8192)) }),
+  stored({ kind: S.Literal("file"), href: S.String.check(S.isMaxLength(8192)) }),
 ]);
 
-const chatRecord = z.object({
+const chatRecord = stored({
   id,
-  title: z.string().max(2000).optional(),
-  provider: z
-    .string()
-    .regex(/^[a-z0-9-]{1,40}$/)
-    .optional(),
-  sessionId: z.string().max(256).nullable().optional(),
-  sessionOwned: z.boolean().optional(),
-  lastResponseId: z.string().max(256).nullable().optional(),
-  device: z
-    .object({ id: z.string().max(64), name: z.string().max(200) })
-    .nullable()
-    .optional(),
-  createdAt: timestamp.optional(),
-  updatedAt: timestamp.optional(),
-  snoozedUntil: timestamp.nullish(),
-  settledAt: timestamp.nullish(),
-  pinnedAt: timestamp.nullish(),
-  returnedAt: timestamp.nullish(),
-  cursor: z.string().max(256).nullish(),
-  tabs: z
-    .array(
-      z.object({
-        id: z.string().max(8300),
-        title: z.string().max(2000),
+  title: S.optional(S.String.check(S.isMaxLength(2000))),
+  provider: S.optional(S.String.check(S.isPattern(/^[a-z0-9-]{1,40}$/))),
+  sessionId: S.optional(S.NullOr(S.String.check(S.isMaxLength(256)))),
+  sessionOwned: S.optional(S.Boolean),
+  lastResponseId: S.optional(S.NullOr(S.String.check(S.isMaxLength(256)))),
+  device: S.optional(
+    S.NullOr(
+      stored({ id: S.String.check(S.isMaxLength(64)), name: S.String.check(S.isMaxLength(200)) }),
+    ),
+  ),
+  createdAt: S.optional(timestamp),
+  updatedAt: S.optional(timestamp),
+  snoozedUntil: S.optional(S.NullOr(timestamp)),
+  settledAt: S.optional(S.NullOr(timestamp)),
+  pinnedAt: S.optional(S.NullOr(timestamp)),
+  returnedAt: S.optional(S.NullOr(timestamp)),
+  cursor: S.optional(S.NullOr(S.String.check(S.isMaxLength(256)))),
+  tabs: S.optional(
+    S.Array(
+      stored({
+        id: S.String.check(S.isMaxLength(8300)),
+        title: S.String.check(S.isMaxLength(2000)),
         ref: tabRef,
         addedAt: timestamp,
-        made: z.boolean().optional(),
-        closedAt: timestamp.nullish(),
+        made: S.optional(S.Boolean),
+        closedAt: S.optional(S.NullOr(timestamp)),
       }),
-    )
-    .max(500)
-    .optional(),
+    ).check(S.isMaxLength(500)),
+  ),
 });
 
-const turn = z.looseObject({
-  id: z.string().max(200),
-  role: z.enum(["user", "assistant"]),
-  text: z.string(),
+const turn = stored({
+  id: S.String.check(S.isMaxLength(200)),
+  role: S.Literals(["user", "assistant"]),
+  text: S.String,
 });
-
 const mailboxFields = {
-  provider: z.enum(["gmail", "imap", "outlook"]),
-  imap: z.object({ username: z.string().min(1).max(320), imap: mailServer, smtp: mailServer }),
-  services: z.array(z.enum(["mail", "calendar"])).max(2),
-  name: z.string().max(2048),
-  picture: z.string().max(2048),
-  displayName: z.string().max(2048),
-  color: z.string().max(64),
-  customPicture: z.string().refine(isMailboxPicture),
-  aliasPictures: z.record(z.string(), z.string()).refine(isAliasPictures),
-  signature: z.string().max(100_000),
-  sendAs: z.array(z.string().max(320)).max(100),
-  aliasMailboxes: z
-    .array(
-      z.object({
-        address: z.string().max(320),
-        name: z.string().max(200).optional(),
-        color: z.string().max(64).optional(),
-        signature: z.string().max(100_000).optional(),
-      }),
-    )
-    .max(100),
+  provider: S.Literals(["gmail", "imap", "outlook"]),
+  imap: linkedSettings,
+  services: S.Array(S.Literals(["mail", "calendar"])).check(S.isMaxLength(2)),
+  name: S.String.check(S.isMaxLength(2048)),
+  picture: S.String.check(S.isMaxLength(2048)),
+  displayName: S.String.check(S.isMaxLength(2048)),
+  color: S.String.check(S.isMaxLength(64)),
+  customPicture: S.String.check(S.makeFilter(isMailboxPicture)),
+  aliasPictures: S.Record(recordKey, S.String).check(S.makeFilter(isAliasPictures)),
+  signature: S.String.check(S.isMaxLength(100_000)),
+  sendAs: S.Array(S.String.check(S.isMaxLength(320))).check(S.isMaxLength(100)),
+  aliasMailboxes: S.Array(
+    stored({
+      address: S.String.check(S.isMaxLength(320)),
+      name: S.optional(S.String.check(S.isMaxLength(200))),
+      color: S.optional(S.String.check(S.isMaxLength(64))),
+      signature: S.optional(S.String.check(S.isMaxLength(100_000))),
+    }),
+  ).check(S.isMaxLength(100)),
 };
 
-const optional = <T extends Record<string, z.ZodType>>(fields: T) =>
-  Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v.optional()])) as {
-    [K in keyof T]: z.ZodOptional<T[K]>;
-  };
-
-const removable = <T extends Record<string, z.ZodType>>(fields: T) =>
-  Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v.nullable().optional()])) as {
-    [K in keyof T]: z.ZodOptional<z.ZodNullable<T[K]>>;
-  };
-
-const mutation = z.discriminatedUnion("op", [
-  z.object({
-    op: z.literal("agent.set"),
+const optional = Struct.map(mailboxFields, S.optional);
+const removable = S.Struct(Struct.omit(mailboxFields, ["provider"]))
+  .mapFields(Struct.map(S.NullOr))
+  .mapFields(Struct.map(S.optional));
+const mutation = S.Union([
+  S.Struct({
+    op: S.Literal("agent.set"),
     id,
-    kind: z.string().regex(/^[a-z0-9-]{1,40}$/),
-    name: z.string().min(1).max(60).optional(),
-    avatar: z
-      .string()
-      .refine((v) => v === "" || isMailboxPicture(v))
-      .nullable()
-      .optional(),
-    settings: settings.optional(),
-    addedAt: timestamp.optional(),
+    kind: S.String.check(S.isPattern(/^[a-z0-9-]{1,40}$/)),
+    name: S.optional(S.String.check(S.isMinLength(1), S.isMaxLength(60))),
+    avatar: S.optional(
+      S.NullOr(S.String.check(S.makeFilter((v) => v === "" || isMailboxPicture(v)))),
+    ),
+    settings: S.optional(settings),
+    addedAt: S.optional(timestamp),
   }),
-  z.object({ op: z.literal("agent.device"), id, device: id, settings }),
-  z.object({ op: z.literal("agent.remove"), id }),
-  z.object({
-    op: z.literal("secret.set"),
+  S.Struct({ op: S.Literal("agent.device"), id, device: id, settings }),
+  S.Struct({ op: S.Literal("agent.remove"), id }),
+  S.Struct({
+    op: S.Literal("secret.set"),
     agent: id,
-    name: z.string().regex(/^[a-z0-9-]{1,40}$/),
-    value: z.string().min(1).max(16_384).nullable(),
+    name: S.String.check(S.isPattern(/^[a-z0-9-]{1,40}$/)),
+    value: S.NullOr(S.String.check(S.isMinLength(1)).check(S.isMaxLength(16_384))),
   }),
-  z.object({ op: z.literal("select"), id: id.nullable() }),
-  z.object({ op: z.literal("chat.set"), chat: chatRecord, ifNewer: z.literal(true).optional() }),
-  z.object({
-    op: z.literal("chat.delete"),
+  S.Struct({ op: S.Literal("select"), id: S.NullOr(id) }),
+  S.Struct({ op: S.Literal("chat.set"), chat: chatRecord, ifNewer: S.optional(S.Literal(true)) }),
+  S.Struct({
+    op: S.Literal("chat.delete"),
     id,
-    into: z.object({ chat: id, known: z.array(z.string().max(200)).max(20_000) }).optional(),
+    into: S.optional(
+      S.Struct({
+        chat: id,
+        known: S.Array(S.String.check(S.isMaxLength(200))).check(S.isMaxLength(20_000)),
+      }),
+    ),
   }),
-  z.object({
-    op: z.literal("turns"),
+  S.Struct({
+    op: S.Literal("turns"),
     chat: id,
-    put: z.array(turn).max(AGENT_SYNC_TURNS),
-    order: z.array(z.string().max(200)).max(20_000),
-    removed: z.array(z.string().max(200)).max(20_000).optional(),
-    imported: z.literal(true).optional(),
+    put: S.Array(turn).check(S.isMaxLength(AGENT_SYNC_TURNS)),
+    order: S.Array(S.String.check(S.isMaxLength(200))).check(S.isMaxLength(20_000)),
+    removed: S.optional(S.Array(S.String.check(S.isMaxLength(200))).check(S.isMaxLength(20_000))),
+    imported: S.optional(S.Literal(true)),
   }),
-  z.object({
-    op: z.literal("pref.set"),
-    name: z.string().regex(/^[a-zA-Z0-9:._-]{1,100}$/),
-    value: z.unknown(),
-    missing: z.literal(true).optional(),
+  S.Struct({
+    op: S.Literal("pref.set"),
+    name: S.String.check(S.isPattern(/^[a-zA-Z0-9:._-]{1,100}$/)),
+    value: S.Unknown,
+    missing: S.optional(S.Literal(true)),
   }),
-  z.object({
-    op: z.literal("mailbox.add"),
-    mailbox: z.object({
-      ...optional(mailboxFields),
+  S.Struct({
+    op: S.Literal("mailbox.add"),
+    mailbox: stored({
+      ...optional,
       provider: mailboxFields.provider,
       email: mailbox,
       addedAt: timestamp,
     }),
   }),
-  z.object({
-    op: z.literal("mailbox.set"),
+  S.Struct({
+    op: S.Literal("mailbox.set"),
     email: mailbox,
-    fields: z.object(removable(mailboxFields)).omit({ provider: true }),
-    missing: z.literal(true).optional(),
+    fields: S.StructWithRest(removable, [
+      S.Record(
+        recordKey.check(
+          S.makeFilter((key) => key !== "provider" && key !== "email" && key !== "addedAt"),
+        ),
+        S.Unknown,
+      ),
+    ]),
+    missing: S.optional(S.Literal(true)),
   }),
-  z.object({ op: z.literal("mailbox.remove"), email: mailbox }),
+  S.Struct({ op: S.Literal("mailbox.remove"), email: mailbox }),
 ]);
 
 syncRoutes.post(
@@ -177,16 +184,15 @@ syncRoutes.post(
       throw new HTTPException(413, { message: "Too much at once." });
     },
   }),
-  zValidator(
+  input(
     "json",
-    z.object({
+    S.Struct({
       client: id,
-      since: z.number().int().nonnegative(),
-      mutations: z
-        .array(z.object({ id: z.number().int().positive(), mutation }))
-        .max(AGENT_SYNC_BATCH.mutations),
+      since: S.Natural,
+      mutations: S.Array(S.Struct({ id: S.Int.check(S.isGreaterThan(0)), mutation })).check(
+        S.isMaxLength(AGENT_SYNC_BATCH.mutations),
+      ),
     }),
-    rejectInvalid,
   ),
   (c) =>
     respond(

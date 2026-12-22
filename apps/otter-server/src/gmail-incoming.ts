@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { accessToken, NotificationFailure, type Connection } from "./notification-connections.ts";
 import type { Env } from "./env.ts";
 import {
@@ -16,21 +16,34 @@ const HISTORY_PAGES = 5;
 const NEVER_ALERTING_LABELS = ["SENT", "DRAFT", "SPAM", "TRASH"];
 
 type Gmail = <A>(
-  schema: z.ZodType<A>,
+  read: (value: unknown) => Effect.Effect<A, S.SchemaError>,
   path: string,
   options?: RequestInit,
 ) => Effect.Effect<A, ReadFailure>;
-const id = z.object({ id: z.string() });
-const numberText = z.union([z.string(), z.number()]);
-const profile = z.object({ historyId: numberText });
-const history = profile.extend({
-  history: z
-    .array(z.object({ messagesAdded: z.array(z.object({ message: id })).nullish() }))
-    .nullish(),
-  nextPageToken: z.string().nullish(),
+const id = S.Struct({ id: S.String });
+const numberText = S.Union([S.String, S.Finite]);
+const profile = S.Struct({ historyId: numberText });
+const history = S.Struct({
+  ...profile.fields,
+  history: S.optional(
+    S.NullOr(
+      S.Array(
+        S.Struct({ messagesAdded: S.optional(S.NullOr(S.Array(S.Struct({ message: id })))) }),
+      ),
+    ),
+  ),
+  nextPageToken: S.optional(S.NullOr(S.String)),
 });
-const labels = z.object({ labelIds: z.array(z.string()).nullish() });
-const messages = z.object({ messages: z.array(id).nullish(), nextPageToken: z.string().nullish() });
+const labels = S.Struct({ labelIds: S.optional(S.NullOr(S.Array(S.String))) });
+const messages = S.Struct({
+  messages: S.optional(S.NullOr(S.Array(id))),
+  nextPageToken: S.optional(S.NullOr(S.String)),
+});
+const readWatch = S.decodeUnknownEffect(S.Struct({ expiration: numberText }));
+const readMessages = S.decodeUnknownEffect(messages);
+const readProfile = S.decodeUnknownEffect(profile);
+const readLabels = S.decodeUnknownEffect(labels);
+const readHistory = S.decodeUnknownEffect(history);
 const gmailFor = Effect.fnUntraced(function* (
   env: Env,
   row: Connection,
@@ -42,12 +55,12 @@ const gmailFor = Effect.fnUntraced(function* (
 });
 
 const currentHistoryId = Effect.fnUntraced(function* (gmail: Gmail) {
-  return String((yield* gmail(profile, "/profile?fields=historyId")).historyId);
+  return String((yield* gmail(readProfile, "/profile?fields=historyId")).historyId);
 });
 
 const labelsOf = Effect.fnUntraced(function* (gmail: Gmail, id: string) {
   return new Set(
-    (yield* gmail(labels, `/messages/${id}?format=minimal&fields=id,labelIds`)).labelIds ?? [],
+    (yield* gmail(readLabels, `/messages/${id}?format=minimal&fields=id,labelIds`)).labelIds ?? [],
   );
 });
 
@@ -86,7 +99,7 @@ export const gmailCheck = Effect.fnUntraced(function* (
 
 const watch = Effect.fnUntraced(function* (gmail: Gmail, env: Env, cursor: MailCursor) {
   const topicName = env.NOTIFICATION_GOOGLE_PUSH_TOPIC || env.PUSH_TOPIC;
-  const { expiration } = yield* gmail(z.object({ expiration: numberText }), "/watch", {
+  const { expiration } = yield* gmail(readWatch, "/watch", {
     method: "POST",
     body: JSON.stringify({ topicName }),
   });
@@ -107,7 +120,7 @@ const addedUnlessHistoryExpired = Effect.fnUntraced(function* (
       fields: "history/messagesAdded/message/id,historyId,nextPageToken",
       ...(pageToken ? { pageToken } : {}),
     });
-    const result = yield* unlessMissing(gmail(history, "/history?" + params), null);
+    const result = yield* unlessMissing(gmail(readHistory, "/history?" + params), null);
     if (!result) return null;
     for (const { messagesAdded } of result.history ?? [])
       for (const { message } of messagesAdded ?? [])
@@ -137,7 +150,7 @@ const newestUnreadByLabel = Effect.fnUntraced(function* (gmail: Gmail) {
     maxResults: "500",
     fields: "messages/id,nextPageToken",
   });
-  const list = yield* gmail(messages, "/messages?" + params);
+  const list = yield* gmail(readMessages, "/messages?" + params);
   const found = list.messages ?? [];
   return { ids: new Set(found.map((message) => message.id)), complete: !list.nextPageToken };
 });

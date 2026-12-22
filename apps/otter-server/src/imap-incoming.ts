@@ -6,7 +6,7 @@ import { openImap, type ScopedImapClient as ImapClient } from "@otter/extension-
 import {
   credential,
   sameSettings,
-  imapSettings,
+  readImapSettings,
   NotificationFailure,
   type Connection,
 } from "./notification-connections.ts";
@@ -82,7 +82,7 @@ const savedMailbox = Effect.fnUntraced(function* (env: Env, row: Connection) {
   if (
     !linked ||
     !sameSettings(
-      yield* evaluate(() => imapSettings.parse(JSON.parse(linked.imap))),
+      yield* readImapSettings(yield* evaluate(() => JSON.parse(linked.imap))),
       saved.settings,
     )
   )
@@ -90,24 +90,27 @@ const savedMailbox = Effect.fnUntraced(function* (env: Env, row: Connection) {
   return imapOptions(env, saved.settings, saved.password);
 });
 
-function asFailure(error: Error) {
-  if (error instanceof NotificationFailure) return error;
-  return new NotificationFailure("kind" in error && error.kind === "auth");
-}
-
 function inspect<A>(
   env: Env,
   row: Connection,
   timeoutMs: number,
   use: (client: ImapClient) => Effect.Effect<A, Error>,
 ) {
-  return Effect.scoped(
+  const work: Effect.Effect<A, Error | NotificationFailure> = Effect.scoped(
     Effect.gen(function* () {
       const options = yield* savedMailbox(env, row);
       const client = yield* openImap(options);
       return yield* use(client).pipe(Effect.timeout(timeoutMs));
     }),
-  ).pipe(Effect.mapError(asFailure), Effect.withSpan("Notifications.IMAP"));
+  );
+  return work.pipe(
+    Effect.catchTag(
+      "NotificationFailure",
+      (error) => Effect.fail(error),
+      (error) => Effect.fail(new NotificationFailure("kind" in error && error.kind === "auth")),
+    ),
+    Effect.withSpan("Notifications.IMAP"),
+  );
 }
 
 const waitForArrival = Effect.fn("IMAP.waitForArrival")(function* (client: ImapClient) {

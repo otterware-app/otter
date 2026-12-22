@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import * as Result from "effect/Result";
+
 import * as Sentry from "@sentry/cloudflare";
 import { attempt } from "@otter/shared/effects";
 import { retryingReset } from "./durable-objects.ts";
@@ -66,10 +66,10 @@ function status(env: Env, row: Connection, value: "ready" | "retry" | "reauthori
   );
 }
 
-function report(error: Error, row: Connection, stage: string) {
+function report(error: Error, row: Connection, stage: string, known?: NotificationFailure) {
   const userId = row.user_id;
   const { provider, email } = row;
-  const known = error instanceof NotificationFailure;
+
   // Provider errors can contain credentials. Only the classified detail belongs in a log.
   log(
     "mail.check_failed",
@@ -78,9 +78,9 @@ function report(error: Error, row: Connection, stage: string) {
       userId,
       email,
       stage,
-      reason: known ? error.reason : "unexpected",
-      detail: known ? error.detail : undefined,
-      category: !known ? "unexpected" : error.reauthorize ? "authorization" : "temporary",
+      reason: known?.reason ?? "unexpected",
+      detail: known?.detail,
+      category: !known ? "unexpected" : known.reauthorize ? "authorization" : "temporary",
     },
     "warn",
   );
@@ -115,7 +115,7 @@ export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
     Effect.map((latest) => latest?.generation === row.generation),
   );
   let stage = "enqueue";
-  const cycle = Effect.gen(function* () {
+  const cycle: Effect.Effect<void, Error | NotificationFailure> = Effect.gen(function* () {
     if (background) yield* drain(storage, row, hub);
     stage = "provider-read";
     const cursor = yield* attempt(() => storage.get<providers.MailCursor>("cursor"));
@@ -158,13 +158,18 @@ export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
     }
     yield* attempt(() => storage.delete("failures"));
   });
-  const result = yield* Effect.result(cycle);
+  const failure = yield* cycle.pipe(
+    Effect.catchTag(
+      "NotificationFailure",
+      (error) => Effect.succeed({ error, known: error }),
+      (error) => Effect.succeed({ error, known: undefined }),
+    ),
+  );
   if (!(yield* current)) return;
   let delay = row.provider === "imap" ? 2000 : 300_000;
-  if (Result.isFailure(result)) {
-    const error = result.failure;
-    report(error, row, stage);
-    if (error instanceof NotificationFailure && error.reauthorize) {
+  if (failure) {
+    report(failure.error, row, stage, failure.known);
+    if (failure.known?.reauthorize) {
       yield* status(env, row, "reauthorize");
       yield* attempt(() => storage.deleteAlarm());
       return;

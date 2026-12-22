@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { MICROSOFT_CONSUMER_TENANT } from "@otter/contracts";
@@ -6,13 +7,20 @@ import { errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 
 import { InvalidTokenError } from "@otter/shared/google-jwt";
 
-const microsoftClaims = z.object({
-  tid: z.string(),
-  preferred_username: z.string().nullish().catch(undefined),
-  email: z.string().nullish().catch(undefined),
-  xms_edov: z.boolean().nullish().catch(undefined),
+const microsoftClaims = S.Struct({
+  tid: S.String,
+  preferred_username: S.optional(S.NullOr(S.String)).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  email: S.optional(S.NullOr(S.String)).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  xms_edov: S.optional(S.NullOr(S.Boolean)).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
 });
-type MicrosoftClaims = z.infer<typeof microsoftClaims>;
+const read = S.decodeUnknownOption(microsoftClaims);
+type MicrosoftClaims = typeof microsoftClaims.Type;
 
 export const MICROSOFT_JWKS_URL = "https://login.microsoftonline.com/common/discovery/v2.0/keys";
 
@@ -25,7 +33,7 @@ export const verifyMicrosoftJwt = Effect.fnUntraced(function* (
   token: string,
   audience: string | string[],
   keys: JWTVerifyGetKey,
-): Effect.fn.Return<MicrosoftClaims, Error> {
+): Effect.fn.Return<MicrosoftClaims, Error | InvalidTokenError> {
   const { payload } = yield* attempt(() =>
     jwtVerify(token, keys, {
       audience,
@@ -38,7 +46,7 @@ export const verifyMicrosoftJwt = Effect.fnUntraced(function* (
       err instanceof errors.JOSEError ? new InvalidTokenError(err.code) : err,
     ),
   );
-  const claims = microsoftClaims.safeParse(payload).data;
+  const claims = Option.getOrUndefined(read(payload));
   if (!claims || payload.iss !== `https://login.microsoftonline.com/${claims.tid}/v2.0`) {
     return yield* Effect.fail(new InvalidTokenError("ERR_JWT_CLAIM_VALIDATION_FAILED"));
   }

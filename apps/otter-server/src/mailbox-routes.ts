@@ -1,9 +1,10 @@
+import * as G from "effect/SchemaGetter";
+import { recordKey } from "@otter/contracts/formats";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { Hono } from "hono";
-import { zValidator } from "@hono/zod-validator";
 
-import { z } from "zod";
+import * as S from "effect/Schema";
 import {
   isAliasPictures,
   isMailboxPicture,
@@ -16,16 +17,14 @@ import { MICROSOFT_JWKS_URL, provesMailbox, verifyMicrosoftJwt } from "./microso
 import * as store from "./store.ts";
 import * as notificationConnections from "./notification-connections.ts";
 import { type Env, type App } from "./env.ts";
-import { respond, Refused, rejectInvalid, mailbox, mailServer, hub } from "./route-input.ts";
+import { input, respond, Refused, mailbox, linkedSettings, hub } from "./route-input.ts";
 export const mailboxRoutes = new Hono<App>();
 
-const tokenFailure = (err: Error) =>
-  err instanceof InvalidTokenError
-    ? new Refused({ status: 401, message: `Invalid ID token (${err.message}).` })
-    : err;
+const tokenFailure = (err: InvalidTokenError) =>
+  Effect.fail(new Refused({ status: 401, message: `Invalid ID token (${err.message}).` }));
 const verifyIdToken = (env: Env, idToken: string) =>
   verifyGoogleJwt(idToken, googleClientIds(env), googleKeys(env)).pipe(
-    Effect.mapError(tokenFailure),
+    Effect.catchTag("InvalidTokenError", tokenFailure),
   );
 const provesOutlook = (env: Env, idToken: string, email: string) => {
   const audiences = [
@@ -37,29 +36,32 @@ const provesOutlook = (env: Env, idToken: string, email: string) => {
     audiences,
     remoteKeys(env.MICROSOFT_JWKS_URL || MICROSOFT_JWKS_URL),
   ).pipe(
-    Effect.mapError(tokenFailure),
+    Effect.catchTag("InvalidTokenError", tokenFailure),
     Effect.map((claims) => provesMailbox(claims, email)),
   );
 };
-const profileField = z.string().max(2048).nullable().optional();
+const profileField = S.optional(S.NullOr(S.String.check(S.isMaxLength(2048))));
 
 /**
  * `?providers=gmail,imap,outlook`: the providers the client knows. Builds
  * from before IMAP don't send it, and would take any mailbox for a Gmail
  * account.
  */
-const providersQuery = z.object({
-  providers: z
-    .string()
-    .optional()
-    .transform((list) =>
-      (list ?? "gmail")
-        .split(",")
-        .filter((p): p is MailProviderKind => p === "gmail" || p === "imap" || p === "outlook"),
-    ),
+const providersQuery = S.Struct({
+  providers: S.String.pipe(
+    S.withDecodingDefault(Effect.succeed("gmail")),
+    S.decodeTo(S.mutable(S.Array(S.Literals(["gmail", "imap", "outlook"]))), {
+      decode: G.transform((list) =>
+        list
+          .split(",")
+          .filter((p): p is MailProviderKind => p === "gmail" || p === "imap" || p === "outlook"),
+      ),
+      encode: G.transform((providers) => providers.join(",")),
+    }),
+  ),
 });
 
-mailboxRoutes.get("/accounts", zValidator("query", providersQuery, rejectInvalid), (c) =>
+mailboxRoutes.get("/accounts", input("query", providersQuery), (c) =>
   respond(
     Effect.gen(function* () {
       const { providers } = c.req.valid("query");
@@ -77,24 +79,23 @@ mailboxRoutes.get("/accounts", zValidator("query", providersQuery, rejectInvalid
  */
 mailboxRoutes.put(
   "/accounts/:email",
-  zValidator("param", z.object({ email: mailbox }), rejectInvalid),
-  zValidator(
+  input("param", S.Struct({ email: mailbox })),
+  input(
     "json",
-    z.object({
-      idToken: z.string().optional(),
-      provider: z.enum(["gmail", "imap", "outlook"]).optional(),
-      imap: z
-        .object({ username: z.string().min(1).max(320), imap: mailServer, smtp: mailServer })
-        .optional(),
+    S.Struct({
+      idToken: S.optional(S.String),
+      provider: S.optional(S.Literals(["gmail", "imap", "outlook"])),
+      imap: S.optional(linkedSettings),
       // Only builds from before mailbox records send these: `GET` answers them back to them.
       name: profileField,
       picture: profileField,
       displayName: profileField,
       color: profileField,
-      customPicture: z.string().refine(isMailboxPicture).nullable().optional(),
-      aliasPictures: z.record(z.string(), z.string()).refine(isAliasPictures).nullable().optional(),
+      customPicture: S.optional(S.NullOr(S.String.check(S.makeFilter(isMailboxPicture)))),
+      aliasPictures: S.optional(
+        S.NullOr(S.Record(recordKey, S.String).check(S.makeFilter(isAliasPictures))),
+      ),
     }),
-    rejectInvalid,
   ),
   (c) =>
     respond(
@@ -151,8 +152,8 @@ mailboxRoutes.put(
 
 mailboxRoutes.delete(
   "/accounts/:email",
-  zValidator("param", z.object({ email: mailbox }), rejectInvalid),
-  zValidator("query", providersQuery, rejectInvalid),
+  input("param", S.Struct({ email: mailbox })),
+  input("query", providersQuery),
   (c) =>
     respond(
       Effect.gen(function* () {

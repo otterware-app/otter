@@ -1,19 +1,30 @@
+import { transportFailure } from "./delivery.ts";
+import * as Option from "effect/Option";
 import * as Data from "effect/Data";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/shared/effects";
 import { failureDetail, NotificationFailure } from "./notification-connections.ts";
 
 export class MissingResource extends Data.TaggedError("MissingResource") {}
-const refused = z.object({
-  error: z.object({
-    errors: z.array(z.object({ reason: z.string().nullish() }).nullable().catch(null)).nullish(),
-    status: z.string().nullish(),
+const refused = S.Struct({
+  error: S.Struct({
+    errors: S.optional(
+      S.NullOr(
+        S.Array(
+          S.NullOr(S.Struct({ reason: S.optional(S.NullOr(S.String)) })).pipe(
+            S.catchDecoding(() => Effect.succeed(Option.some(null))),
+          ),
+        ),
+      ),
+    ),
+    status: S.optional(S.NullOr(S.String)),
   }),
 });
+const readRefusal = S.decodeUnknownOption(refused);
 export type ReadFailure = Error | NotificationFailure | MissingResource;
 export function json<A>(
-  schema: z.ZodType<A>,
+  read: (value: unknown) => Effect.Effect<A, S.SchemaError>,
   url: string,
   token: string,
   options: RequestInit = {},
@@ -38,9 +49,9 @@ export function json<A>(
       );
       if (!response.ok) {
         if (response.status === 404) return yield* new MissingResource();
-        const body = refused.safeParse(
-          yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null)),
-        ).data;
+        const body = Option.getOrUndefined(
+          readRefusal(yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null))),
+        );
         // Gmail uses 403 for quota limits too. Those need retry, not fresh consent.
         const quota =
           body?.error?.errors?.some((e) =>
@@ -59,13 +70,12 @@ export function json<A>(
         );
       }
       const value = yield* attempt(() => response.json());
-      return yield* evaluate(() => schema.parse(value));
+      return yield* read(value);
     }).pipe(
+      Effect.mapError(transportFailure),
       Effect.timeout(8000),
-      Effect.mapError((error) =>
-        error.name === "TimeoutError"
-          ? new NotificationFailure(false, undefined, `${call} timeout`)
-          : error,
+      Effect.catchTag("TimeoutError", () =>
+        Effect.fail(new NotificationFailure(false, undefined, `${call} timeout`)),
       ),
       Effect.withSpan("Notifications.read", { attributes: { call } }),
     );

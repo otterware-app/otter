@@ -9,14 +9,14 @@ import { syncRoutes } from "./sync-routes.ts";
 import { realtimeRoutes } from "./realtime-routes.ts";
 import { pushRoutes } from "./push-routes.ts";
 export type { App, Env } from "./env.ts";
-import { zValidator } from "@hono/zod-validator";
+
 import * as Sentry from "@sentry/cloudflare";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { Hono } from "hono";
 import { setSignedCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { type AgentPointer } from "@otter/contracts/relay";
 import type { IdentityLifecycle as IdentityLifecycleRpc } from "@otter/contracts/identity";
 import { createAuth } from "./auth.ts";
@@ -31,7 +31,7 @@ import * as apns from "./apns.ts";
 import { forHost } from "./hosts.ts";
 import { deliverAgentPush, UserHub as UserHubObject } from "./user-hub.ts";
 import { type App, type Env } from "./env.ts";
-import { respond, Refused, demoOnly, mailbox, rejectInvalid, hub } from "./route-input.ts";
+import { input, respond, Refused, demoOnly, mailbox, hub } from "./route-input.ts";
 
 export const UserHub = Sentry.instrumentDurableObjectWithSentry(errorReports, UserHubObject);
 
@@ -155,37 +155,33 @@ app.post("/v1/auth/browser-sign-out/start", (c) =>
 
 app.on(["GET", "POST"], "/v1/auth/*", (c) => respond(attempt(() => c.var.auth.handler(c.req.raw))));
 
-app.post(
-  "/v1/dev/session",
-  demoOnly,
-  zValidator("json", z.object({ email: mailbox }), rejectInvalid),
-  (c) =>
-    respond(
-      Effect.gen(function* () {
-        const { email } = c.req.valid("json");
-        const ctx = yield* attempt(() => c.var.auth.$context);
-        const user =
-          (yield* attempt(() => ctx.internalAdapter.findUserByEmail(email)))?.user ??
-          (yield* attempt(() =>
-            ctx.internalAdapter.createUser(
-              { email, name: email, emailVerified: true },
-              { method: "admin" },
-            ),
-          ));
-        const session = yield* attempt(() => ctx.internalAdapter.createSession(user.id, false));
-        const cookie = ctx.authCookies.sessionToken;
-        yield* attempt(() =>
-          setSignedCookie(c, cookie.name, session.token, ctx.secret, {
-            path: "/",
-            httpOnly: true,
-            sameSite: "Lax",
-            maxAge: cookie.attributes.maxAge,
-          }),
-        );
-        // The iPhone apps sign in with a bearer token, not the cookie.
-        return c.json({ email, token: session.token });
-      }),
-    ),
+app.post("/v1/dev/session", demoOnly, input("json", S.Struct({ email: mailbox })), (c) =>
+  respond(
+    Effect.gen(function* () {
+      const { email } = c.req.valid("json");
+      const ctx = yield* attempt(() => c.var.auth.$context);
+      const user =
+        (yield* attempt(() => ctx.internalAdapter.findUserByEmail(email)))?.user ??
+        (yield* attempt(() =>
+          ctx.internalAdapter.createUser(
+            { email, name: email, emailVerified: true },
+            { method: "admin" },
+          ),
+        ));
+      const session = yield* attempt(() => ctx.internalAdapter.createSession(user.id, false));
+      const cookie = ctx.authCookies.sessionToken;
+      yield* attempt(() =>
+        setSignedCookie(c, cookie.name, session.token, ctx.secret, {
+          path: "/",
+          httpOnly: true,
+          sameSite: "Lax",
+          maxAge: cookie.attributes.maxAge,
+        }),
+      );
+      // The iPhone apps sign in with a bearer token, not the cookie.
+      return c.json({ email, token: session.token });
+    }),
+  ),
 );
 
 app.get("/.well-known/*", (c) => respond(attempt(() => c.var.auth.handler(c.req.raw))));

@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { respond, Refused } from "./route-input.ts";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
@@ -144,7 +145,7 @@ routes.post("/delete-account", (c) =>
       }
       const value: unknown = yield* attempt(() => c.req.json());
       if (value === null) return yield* Effect.fail(new TypeError("Missing confirmation body."));
-      const body = z.object({ confirmation: z.string() }).safeParse(value).data;
+      const body = Option.getOrUndefined(readConfirmation(value));
       if (body?.confirmation !== "DELETE")
         return yield* new Refused({ status: 400, message: "Type DELETE to confirm." });
       const linked = yield* attempt(() =>
@@ -187,11 +188,11 @@ routes.post("/delete-account", (c) =>
           ),
         );
         if (!response.ok) {
-          const data = z
-            .object({ message: z.string() })
-            .safeParse(
+          const data = Option.getOrUndefined(
+            readMessage(
               yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null)),
-            ).data;
+            ),
+          );
           return yield* new Refused({
             status: 409,
             message: data?.message ?? "Drive couldn't release this account. Please try again.",
@@ -314,3 +315,6 @@ function page(c: Context<App>, title: string, content: ReturnType<typeof html>, 
 }
 
 export default routes;
+
+const readConfirmation = S.decodeUnknownOption(S.Struct({ confirmation: S.String }));
+const readMessage = S.decodeUnknownOption(S.Struct({ message: S.String }));
