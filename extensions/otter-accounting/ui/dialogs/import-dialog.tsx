@@ -100,7 +100,7 @@ export function ImportDialog({
           onClick={() => input.current?.click()}
           onDragOver={(e: DragEvent) => {
             e.preventDefault();
-            setOver(true);
+            setOver(!statement.reading);
           }}
           onDragLeave={() => setOver(false)}
           onDrop={(e: DragEvent) => {
