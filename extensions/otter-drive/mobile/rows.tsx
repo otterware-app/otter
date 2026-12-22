@@ -191,7 +191,7 @@ export const DocumentRow = memo(function DocumentRow({
   now: number;
 }) {
   const theme = useTheme();
-  const run = useDriveChange(a.id);
+  const startChange = useDriveChange(a.id);
   const qc = useQueryClient();
   const groups = useDocumentActions(a, { folderId });
   const { canEdit } = documentAccess(a, useFolderList());
@@ -242,7 +242,7 @@ export const DocumentRow = memo(function DocumentRow({
               icon: a.archived ? "arrow.uturn.backward" : "archivebox",
               tint: theme.colors.primary,
               onPerform: () =>
-                void run(
+                void startChange()(
                   () => driveApi.setArchived(a.id, folderId, !a.archived),
                   a.archived ? "Restored" : "Archived",
                 ),

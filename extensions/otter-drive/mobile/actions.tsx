@@ -117,7 +117,7 @@ export function useDocumentActions(
   a: DriveArtifact,
   options: { folderId: string | undefined; version?: number | null; onGone?: () => void },
 ): ActionGroups {
-  const run = useDriveChange(a.id);
+  const startChange = useDriveChange(a.id);
   const list = useFolderList();
   const selected = useAgentProviders().data?.selected;
   const { folderId, version, onGone } = options;
@@ -165,20 +165,22 @@ export function useDocumentActions(
               id: "rename",
               title: "Rename…",
               icon: "pencil" as const,
-              run: () =>
+              run: () => {
+                const run = startChange();
                 askName(
                   "Rename",
                   "Rename",
                   a.title,
                   (title) => void run(() => driveApi.rename(a.id, folderId, title)),
-                ),
+                );
+              },
             },
             {
               id: "version",
               title: "Upload new version…",
               icon: "arrow.up.doc" as const,
               run: () =>
-                void run(() => driveApi.uploadVersion(a.id, folderId)).then((result) => {
+                void startChange()(() => driveApi.uploadVersion(a.id, folderId)).then((result) => {
                   const number = result?.value?.current?.number;
                   if (number) notice("success", `Uploaded version ${number}`);
                 }),
@@ -196,9 +198,10 @@ export function useDocumentActions(
                 title: path,
                 icon: "folder" as const,
                 run: () =>
-                  void run(() => driveApi.move(a.id, folderId, f.id), `Moved to ${path}`).then(
-                    (ok) => ok && onGone?.(),
-                  ),
+                  void startChange()(
+                    () => driveApi.move(a.id, folderId, f.id),
+                    `Moved to ${path}`,
+                  ).then((ok) => ok && onGone?.()),
               })),
             },
           ]
@@ -212,7 +215,7 @@ export function useDocumentActions(
               title: a.archived ? "Restore" : "Archive",
               icon: (a.archived ? "arrow.uturn.backward" : "archivebox") as IconName,
               run: () =>
-                void run(
+                void startChange()(
                   () => driveApi.setArchived(a.id, folderId, !a.archived),
                   a.archived ? "Restored" : "Archived",
                 ).then((ok) => ok && !a.archived && onGone?.()),
@@ -226,7 +229,8 @@ export function useDocumentActions(
               title: "Delete permanently…",
               icon: "trash" as const,
               destructive: true,
-              run: () =>
+              run: () => {
+                const run = startChange();
                 confirm(
                   `Delete “${a.title}” permanently?`,
                   "Every version is deleted, and its links stop working. This can't be undone.",
@@ -236,7 +240,8 @@ export function useDocumentActions(
                       () => driveApi.deletePermanently(a.id, folderId),
                       `Deleted “${a.title}”`,
                     ).then((ok) => ok && onGone?.()),
-                ),
+                );
+              },
             },
           ]
         : []),
@@ -249,7 +254,7 @@ export function useFolderActions(
   folder: DriveFolder,
   options: { onCreated?: (id: string) => void; onGone?: () => void } = {},
 ): ActionGroups {
-  const run = useDriveChange(folder.id);
+  const startChange = useDriveChange(folder.id);
   const qc = useQueryClient();
   const list = useFolderList();
   const access = folderAccess(folder);
@@ -262,7 +267,8 @@ export function useFolderActions(
               id: "new",
               title: "New folder…",
               icon: "folder.badge.plus" as const,
-              run: () =>
+              run: () => {
+                const run = startChange();
                 askName("New folder", "Create", "", (name) => {
                   // Opened once the folders fetched again have it: before, its place isn't known.
                   void run(() => driveApi.createFolder(folder.id, name), `Created “${name}”`).then(
@@ -274,7 +280,8 @@ export function useFolderActions(
                       if (id && listed) options.onCreated?.(id);
                     },
                   );
-                }),
+                });
+              },
             },
           ]
         : []),
@@ -296,13 +303,15 @@ export function useFolderActions(
               id: "rename",
               title: "Rename…",
               icon: "pencil" as const,
-              run: () =>
+              run: () => {
+                const run = startChange();
                 askName(
                   "Rename folder",
                   "Rename",
                   folder.name,
                   (name) => void run(() => driveApi.updateFolder(folder.id, { name })),
-                ),
+                );
+              },
             },
           ]
         : []),
@@ -317,7 +326,7 @@ export function useFolderActions(
                 title: d.path,
                 icon: "folder" as const,
                 run: () =>
-                  void run(
+                  void startChange()(
                     () => driveApi.updateFolder(folder.id, { parentId: d.id }),
                     `Moved to ${d.path}`,
                   ),
@@ -333,7 +342,8 @@ export function useFolderActions(
             title: "Delete…",
             icon: "trash" as const,
             destructive: true,
-            run: () =>
+            run: () => {
+              const run = startChange();
               confirm(
                 `Delete “${folder.name}”?`,
                 "Only an empty folder can be deleted: move or archive what's in it first.",
@@ -342,7 +352,8 @@ export function useFolderActions(
                   void run(() => driveApi.deleteFolder(folder.id), "Folder deleted").then(
                     (ok) => ok && options.onGone?.(),
                   ),
-              ),
+              );
+            },
           },
         ]
       : [],
@@ -360,8 +371,11 @@ const PHOTOS: ImagePicker.ImagePickerOptions = {
 
 /** Adding to a folder: files from Files, or photos, each a new document. */
 export function useUpload(folderId: string | undefined, opened?: (id: string) => void) {
-  const run = useDriveChange(folderId);
-  const finish = async (work: (id: string, current: () => boolean) => Promise<DriveArtifact[]>) => {
+  const startChange = useDriveChange(folderId);
+  const finish = async (
+    run: ReturnType<typeof startChange>,
+    work: (id: string, current: () => boolean) => Promise<DriveArtifact[]>,
+  ) => {
     if (!folderId) return;
     const result = await run(async (current) => {
       const close = host().notice({ tone: "info", title: "Uploading…", timeout: 0 });
@@ -381,12 +395,13 @@ export function useUpload(folderId: string | undefined, opened?: (id: string) =>
   };
 
   return {
-    files: () => void finish(driveApi.uploadPicked),
-    photos: () =>
+    files: () => void finish(startChange(), driveApi.uploadPicked),
+    photos: () => {
+      const run = startChange();
       void ImagePicker.launchImageLibraryAsync(PHOTOS).then(
         (picked) => {
           if (picked.canceled) return;
-          return finish(async (id, current) => {
+          return finish(run, async (id, current) => {
             const done: DriveArtifact[] = [];
             for (const [i, photo] of picked.assets.entries()) {
               if (!current()) break;
@@ -403,7 +418,8 @@ export function useUpload(folderId: string | undefined, opened?: (id: string) =>
           });
         },
         (error: unknown) => notice("error", errorText(error)),
-      ),
+      );
+    },
   };
 }
 
