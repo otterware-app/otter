@@ -1,3 +1,4 @@
+import { runDb } from "./database.ts";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { Env } from "./env.ts";
@@ -22,9 +23,10 @@ vi.mock("./notification-connections.ts", async (original) => ({
 }));
 
 function envFor(settings = fixture.settings) {
-  const first = async () => ({ imap: JSON.stringify(settings) });
-  return { DB: { prepare: () => ({ bind: () => ({ first }) }) } } as unknown as Env;
+  const all = async () => ({ results: [{ imap: JSON.stringify(settings) }] });
+  return { DB: { prepare: () => ({ bind: () => ({ all }) }) } } as unknown as Env;
 }
+const env = envFor();
 const row = { user_id: "owner", email: "test@example.com", provider: "imap" } as Connection;
 function client() {
   const stop = vi.fn(() => Effect.void);
@@ -48,7 +50,7 @@ afterEach(() => vi.useRealTimers());
 
 it("ends IDLE and closes the socket on a quiet mailbox", async () => {
   const session = client();
-  const result = Effect.runPromise(imapCheck(envFor(), row, undefined, false, true));
+  const result = runDb(env, imapCheck(env, row, undefined, false, true));
   await vi.advanceTimersByTimeAsync(20_001);
   await expect(result).resolves.toMatchObject({ messages: [] });
   expect(session.select).toHaveBeenCalledTimes(3);
@@ -61,7 +63,7 @@ it("stops a pending IDLE read when the account disconnects", async () => {
   const session = client();
   const lifetime = new AbortController();
   const result = expect(
-    Effect.runPromise(imapCheck(envFor(), row, undefined, false, true), {
+    runDb(env, imapCheck(env, row, undefined, false, true), {
       signal: lifetime.signal,
     }),
   ).rejects.toBeDefined();
@@ -79,7 +81,7 @@ it("closes a stuck connection and marks the check retryable", async () => {
   const session = client();
   session.list.mockReturnValueOnce(Effect.never);
   const result = expect(
-    Effect.runPromise(imapCheck(envFor(), row, undefined, false, false)),
+    runDb(env, imapCheck(env, row, undefined, false, false)),
   ).rejects.toMatchObject({
     reauthorize: false,
   });
@@ -91,7 +93,7 @@ it("closes a stuck connection and marks the check retryable", async () => {
 it("skips a final eligibility read if the linked account has changed", async () => {
   const env = envFor({ ...fixture.settings, username: "different" });
   const message = { messageId: "1", folder: "INBOX", uidValidity: 100, inbox: true };
-  expect(await Effect.runPromise(imapEligible(env, row, message, "inbox"))).toBe(false);
+  expect(await runDb(env, imapEligible(env, row, message, "inbox"))).toBe(false);
   expect(fixture.open).not.toHaveBeenCalled();
 });
 
@@ -107,7 +109,7 @@ it.each(["dropped", "interrupted"])("closes a socket %s while opening", async (r
     close,
   }));
   const lifetime = new AbortController();
-  const result = Effect.runPromise(imapCheck(envFor(), row, undefined, false, false), {
+  const result = runDb(env, imapCheck(env, row, undefined, false, false), {
     signal: lifetime.signal,
   });
   if (reason === "interrupted") {
@@ -122,9 +124,7 @@ it.each(["dropped", "interrupted"])("closes a socket %s while opening", async (r
 
 it("asks for sign-in again on IMAP authentication failure", async () => {
   fixture.open.mockReturnValueOnce(Effect.fail(Object.assign(new Error(), { kind: "auth" })));
-  await expect(
-    Effect.runPromise(imapCheck(envFor(), row, undefined, false, false)),
-  ).rejects.toMatchObject({
+  await expect(runDb(env, imapCheck(env, row, undefined, false, false))).rejects.toMatchObject({
     reauthorize: true,
   });
 });

@@ -1,5 +1,7 @@
+import { database } from "./route-input.ts";
+import { runDb } from "./database.ts";
 import * as S from "effect/Schema";
-import * as Effect from "effect/Effect";
+
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -54,26 +56,18 @@ beforeEach(() => {
   db.exec(
     "INSERT INTO linked_accounts (user_id,email,provider,linked_at) VALUES ('owner','mail@example.com','gmail',0)",
   );
-  const prepare = (sql: string) => {
-    let values: (string | number)[] = [];
-    const statement = {
-      bind: (...args: (string | number)[]) => {
-        values = args;
-        return statement;
-      },
-      first: async () => db.prepare(sql).get(...values) ?? null,
+  const prepare = (sql: string) => ({
+    bind: (...values: (string | number | null)[]) => ({
       all: async () => ({ results: db.prepare(sql).all(...values) }),
-      run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...values).changes) } }),
-    };
-    return statement;
-  };
+    }),
+  });
   start = vi.fn().mockResolvedValue(undefined);
   stop = vi.fn().mockResolvedValue(undefined);
   env = {
     DB: {
       prepare,
-      batch: async (statements: ReturnType<typeof prepare>[]) =>
-        Promise.all(statements.map((s) => s.run())),
+      batch: async (statements: ReturnType<ReturnType<typeof prepare>["bind"]>[]) =>
+        Promise.all(statements.map((s) => s.all())),
     },
     BETTER_AUTH_SECRET: "local-state-secret",
     NOTIFICATION_CREDENTIAL_SECRET: "separate-encryption-secret",
@@ -91,6 +85,7 @@ beforeEach(() => {
     },
   } as unknown as Env;
   app = new Hono<App>();
+  app.use(database);
   app.use(async (c, next) => {
     c.set("session", session);
     await next();
@@ -199,15 +194,13 @@ describe("verified notification credentials", () => {
     const { url } = await authorize();
     oauth();
     const state = url!.searchParams.get("state")!;
-    await Effect.runPromise(complete(env, state, "fake-code"));
-    const saved = (await Effect.runPromise(connection(env, "owner", mailbox)))!;
+    await runDb(env, complete(env, state, "fake-code"));
+    const saved = (await runDb(env, connection("owner", mailbox)))!;
     expect(saved.credential).not.toContain("fake-limited-refresh");
-    expect((await Effect.runPromise(credential(env, saved))).provider).toBe("gmail");
-    await expect(
-      Effect.runPromise(credential(env, { ...saved, user_id: "other" })),
-    ).rejects.toThrow();
+    expect((await runDb(env, credential(env, saved))).provider).toBe("gmail");
+    await expect(runDb(env, credential(env, { ...saved, user_id: "other" }))).rejects.toThrow();
     expect(start).toHaveBeenCalledWith("owner", mailbox);
-    await expect(Effect.runPromise(complete(env, state, "replay-code"))).rejects.toMatchObject({
+    await expect(runDb(env, complete(env, state, "replay-code"))).rejects.toMatchObject({
       status: 400,
     });
     const result = await app.request(
@@ -229,30 +222,31 @@ describe("verified notification credentials", () => {
     const { url } = await authorize();
     oauth(`${googleScope} https://mail.google.com/`);
     await expect(
-      Effect.runPromise(complete(env, url!.searchParams.get("state")!, "fake-code")),
+      runDb(env, complete(env, url!.searchParams.get("state")!, "fake-code")),
     ).rejects.toThrow();
-    expect(await Effect.runPromise(connection(env, "owner", mailbox))).toBeNull();
+    expect(await runDb(env, connection("owner", mailbox))).toBeNull();
     expect(start).not.toHaveBeenCalled();
   });
   it("rejects a provider grant for a different mailbox", async () => {
     const { url } = await authorize();
     oauth(googleScope, "another@example.com");
     await expect(
-      Effect.runPromise(complete(env, url!.searchParams.get("state")!, "fake-code")),
+      runDb(env, complete(env, url!.searchParams.get("state")!, "fake-code")),
     ).rejects.toMatchObject({ status: 403 });
-    expect(await Effect.runPromise(connection(env, "owner", mailbox))).toBeNull();
+    expect(await runDb(env, connection("owner", mailbox))).toBeNull();
   });
   it("a revoked session or removed mailbox wins an in-flight authorization", async () => {
     const { url } = await authorize();
     oauth();
     db.exec("INSERT INTO push_revocations VALUES ('owner','phone',100)");
     await expect(
-      Effect.runPromise(complete(env, url!.searchParams.get("state")!, "fake-code")),
+      runDb(env, complete(env, url!.searchParams.get("state")!, "fake-code")),
     ).rejects.toMatchObject({ status: 401 });
-    expect(await Effect.runPromise(connection(env, "owner", mailbox))).toBeNull();
+    expect(await runDb(env, connection("owner", mailbox))).toBeNull();
     db.exec("DELETE FROM push_revocations; DELETE FROM linked_accounts");
     await expect(
-      Effect.runPromise(
+      runDb(
+        env,
         save(
           env,
           "owner",
@@ -265,7 +259,8 @@ describe("verified notification credentials", () => {
     expect(start).not.toHaveBeenCalled();
   });
   it("a revocation at the final write cannot replace an existing grant", async () => {
-    await Effect.runPromise(
+    await runDb(
+      env,
       save(
         env,
         "owner",
@@ -274,10 +269,11 @@ describe("verified notification credentials", () => {
         session,
       ),
     );
-    const original = (await Effect.runPromise(connection(env, "owner", mailbox)))!.generation;
+    const original = (await runDb(env, connection("owner", mailbox)))!.generation;
     db.exec("INSERT INTO push_revocations VALUES ('owner','phone',100)");
     await expect(
-      Effect.runPromise(
+      runDb(
+        env,
         save(
           env,
           "owner",
@@ -287,12 +283,13 @@ describe("verified notification credentials", () => {
         ),
       ),
     ).rejects.toMatchObject({ status: 401 });
-    expect((await Effect.runPromise(connection(env, "owner", mailbox)))!.generation).toBe(original);
+    expect((await runDb(env, connection("owner", mailbox)))!.generation).toBe(original);
   });
 
   it("a session that expires before the final write cannot create a grant", async () => {
     await expect(
-      Effect.runPromise(
+      runDb(
+        env,
         save(
           env,
           "owner",
@@ -302,10 +299,11 @@ describe("verified notification credentials", () => {
         ),
       ),
     ).rejects.toMatchObject({ status: 401 });
-    expect(await Effect.runPromise(connection(env, "owner", mailbox))).toBeNull();
+    expect(await runDb(env, connection("owner", mailbox))).toBeNull();
   });
   it("checks scopes again on refresh and doesn't restore credentials after removal", async () => {
-    await Effect.runPromise(
+    await runDb(
+      env,
       save(
         env,
         "owner",
@@ -314,19 +312,20 @@ describe("verified notification credentials", () => {
         session,
       ),
     );
-    const row = (await Effect.runPromise(connection(env, "owner", mailbox)))!;
+    const row = (await runDb(env, connection("owner", mailbox)))!;
     oauth("https://mail.google.com/");
-    await expect(Effect.runPromise(accessToken(env, row))).rejects.toThrow();
+    await expect(runDb(env, accessToken(env, row))).rejects.toThrow();
     const calls = oauth();
     calls.mockImplementation(async () => {
-      await Effect.runPromise(remove(env, "owner", mailbox));
+      await runDb(env, remove(env, "owner", mailbox));
       return Response.json({ access_token: "fake", refresh_token: "rotated", scope: googleScope });
     });
-    await expect(Effect.runPromise(accessToken(env, row))).rejects.toThrow();
-    expect(await Effect.runPromise(connection(env, "owner", mailbox))).toBeNull();
+    await expect(runDb(env, accessToken(env, row))).rejects.toThrow();
+    expect(await runDb(env, connection("owner", mailbox))).toBeNull();
   });
   it("stores an issued refresh token even if the check is interrupted", async () => {
-    await Effect.runPromise(
+    await runDb(
+      env,
       save(
         env,
         "owner",
@@ -340,24 +339,25 @@ describe("verified notification credentials", () => {
         session,
       ),
     );
-    const row = (await Effect.runPromise(connection(env, "owner", mailbox)))!;
+    const row = (await runDb(env, connection("owner", mailbox)))!;
     const controller = new AbortController();
     oauth().mockImplementation(async () => {
       controller.abort();
       return Response.json({ access_token: "fake", refresh_token: "rotated", scope: googleScope });
     });
     await expect(
-      Effect.runPromise(accessToken(env, row), { signal: controller.signal }),
+      runDb(env, accessToken(env, row), { signal: controller.signal }),
     ).rejects.toThrow();
-    const updated = (await Effect.runPromise(connection(env, "owner", mailbox)))!;
-    expect(await Effect.runPromise(credential(env, updated))).toMatchObject({
+    const updated = (await runDb(env, connection("owner", mailbox)))!;
+    expect(await runDb(env, credential(env, updated))).toMatchObject({
       refreshToken: "rotated",
       future: { id: 1 },
     });
   });
 
   it("treats a token refresh that times out as a temporary failure", async () => {
-    await Effect.runPromise(
+    await runDb(
+      env,
       save(
         env,
         "owner",
@@ -366,7 +366,7 @@ describe("verified notification credentials", () => {
         session,
       ),
     );
-    const row = (await Effect.runPromise(connection(env, "owner", mailbox)))!;
+    const row = (await runDb(env, connection("owner", mailbox)))!;
     vi.stubGlobal(
       "fetch",
       vi
@@ -375,7 +375,7 @@ describe("verified notification credentials", () => {
           new DOMException("The operation was aborted due to timeout", "TimeoutError"),
         ),
     );
-    await expect(Effect.runPromise(accessToken(env, row))).rejects.toMatchObject({
+    await expect(runDb(env, accessToken(env, row))).rejects.toMatchObject({
       reauthorize: false,
       reason: "provider_temporary",
       detail: "token timeout",
@@ -391,7 +391,8 @@ describe("verified notification credentials", () => {
     expect(() => validateScopes("outlook", undefined)).toThrow();
   });
   it("unlink/account deletion cascades both routing and the encrypted grant", async () => {
-    await Effect.runPromise(
+    await runDb(
+      env,
       save(
         env,
         "owner",
@@ -403,7 +404,7 @@ describe("verified notification credentials", () => {
     await authorize();
     expect(db.prepare("SELECT * FROM notification_authorizations").all()).toHaveLength(1);
     db.exec("DELETE FROM linked_accounts WHERE user_id='owner'");
-    expect(await Effect.runPromise(connection(env, "owner", mailbox))).toBeNull();
+    expect(await runDb(env, connection("owner", mailbox))).toBeNull();
     db.exec("DELETE FROM user WHERE id='owner'");
     expect(db.prepare("SELECT * FROM notification_authorizations").all()).toHaveLength(0);
   });
@@ -430,7 +431,8 @@ describe("verified notification credentials", () => {
   it("returns safe callback errors and only a fixed native redirect", async () => {
     const { url } = await authorize();
     oauth("https://mail.google.com/");
-    const response = await Effect.runPromise(
+    const response = await runDb(
+      env,
       callbackResponse(env, url!.searchParams.get("state")!, "fake-code"),
     );
     const body = await response.text();
@@ -447,16 +449,15 @@ describe("verified notification credentials", () => {
         "UPDATE notification_connections SET status='reauthorize' WHERE user_id=? AND email=?",
       ).run("owner", mailbox);
     });
-    const response = await Effect.runPromise(
+    const response = await runDb(
+      env,
       callbackResponse(env, url!.searchParams.get("state")!, "fake-code"),
     );
     const body = await response.text();
     expect(body).toContain("ottermail-notifications://complete?result=error");
     expect(body).not.toContain("result=success");
     expect(body).not.toContain("fake-limited-refresh");
-    expect((await Effect.runPromise(connection(env, "owner", mailbox)))?.status).toBe(
-      "reauthorize",
-    );
+    expect((await runDb(env, connection("owner", mailbox)))?.status).toBe("reauthorize");
   });
   it("classifies missing and overly broad scopes without retaining response content", () => {
     for (const [scope, reason] of [
@@ -494,7 +495,7 @@ describe("nudging a watcher", () => {
     );
     const changed = watcherThrowing(reset);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await expect(Effect.runPromise(nudge(env, "owner", mailbox))).resolves.toBeUndefined();
+    await expect(runDb(env, nudge(env, "owner", mailbox))).resolves.toBeUndefined();
     expect(changed).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledWith("Notification watcher was reset", {
       message: reset.message,
@@ -503,6 +504,6 @@ describe("nudging a watcher", () => {
   });
   it("still fails on any other error", async () => {
     watcherThrowing(new Error("bug"));
-    await expect(Effect.runPromise(nudge(env, "owner", mailbox))).rejects.toThrow("bug");
+    await expect(runDb(env, nudge(env, "owner", mailbox))).rejects.toThrow("bug");
   });
 });

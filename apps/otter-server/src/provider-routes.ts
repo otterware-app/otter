@@ -18,6 +18,7 @@ export const providerRoutes = new Hono<App>();
 
 providerRoutes.get("/gmail/authorize", (c) =>
   respond(
+    c,
     gmail
       .authorizeUrl(
         c.env,
@@ -30,6 +31,7 @@ providerRoutes.get("/gmail/authorize", (c) =>
 );
 providerRoutes.get("/gmail/callback", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const { code, state, error } = c.req.query();
       return yield* Effect.gen(function* () {
@@ -65,6 +67,7 @@ function refreshFailure(
 
 providerRoutes.post("/gmail/token", input("json", S.Struct({ sealed: S.String })), (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const result = yield* gmail
         .refresh(c.env, c.var.session.user.id, c.req.valid("json").sealed)
@@ -86,6 +89,7 @@ providerRoutes.post(
   input("json", S.Struct({ refreshToken: S.String.check(S.isMinLength(1)) })),
   (c) =>
     respond(
+      c,
       Effect.gen(function* () {
         return c.json(
           yield* gmail.demoSignIn(c.env, c.var.session.user.id, c.req.valid("json").refreshToken),
@@ -100,6 +104,7 @@ providerRoutes.post(
   input("json", S.Struct({ refreshToken: S.String.check(S.isMinLength(1)) })),
   (c) =>
     respond(
+      c,
       Effect.gen(function* () {
         return c.json(
           yield* outlook.demoSignIn(c.env, c.var.session.user.id, c.req.valid("json").refreshToken),
@@ -110,6 +115,7 @@ providerRoutes.post(
 
 providerRoutes.get("/outlook/authorize", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       if (!outlook.configured(c.env))
         return yield* new Refused({ status: 503, message: "Outlook sign-in is not configured." });
@@ -128,6 +134,7 @@ providerRoutes.get("/outlook/authorize", (c) =>
 
 providerRoutes.get("/outlook/callback", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const { code, state, error } = c.req.query();
       return yield* Effect.gen(function* () {
@@ -154,6 +161,7 @@ providerRoutes.get("/outlook/callback", (c) =>
 
 providerRoutes.post("/outlook/token", input("json", S.Struct({ sealed: S.String })), (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const result = yield* outlook
         .refresh(c.env, c.var.session.user.id, c.req.valid("json").sealed)
@@ -171,9 +179,10 @@ providerRoutes.post("/outlook/token", input("json", S.Struct({ sealed: S.String 
 
 providerRoutes.post("/outlook/watch", input("json", S.Struct({ email: mailbox })), (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const { email } = c.req.valid("json");
-      if ((yield* store.linkedProvider(c.var.db, c.var.session.user.id, email)) !== "outlook") {
+      if ((yield* store.linkedProvider(c.var.session.user.id, email)) !== "outlook") {
         return yield* new Refused({ status: 404, message: "No such Outlook mailbox." });
       }
       return c.json({
@@ -186,9 +195,10 @@ providerRoutes.post("/outlook/watch", input("json", S.Struct({ email: mailbox })
 
 providerRoutes.post("/calendar/watch", input("json", S.Struct({ email: mailbox })), (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const { email } = c.req.valid("json");
-      const provider = yield* store.linkedProvider(c.var.db, c.var.session.user.id, email);
+      const provider = yield* store.linkedProvider(c.var.session.user.id, email);
       if (provider !== "gmail" && provider !== "outlook") {
         return yield* new Refused({ status: 404, message: "No such Gmail or Outlook mailbox." });
       }

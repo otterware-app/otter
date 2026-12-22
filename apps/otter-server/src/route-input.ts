@@ -1,3 +1,5 @@
+import { D1Client } from "@effect/sql-d1/D1Client";
+import { databaseCause, runDb } from "./database.ts";
 import type { Issue } from "effect/SchemaIssue";
 import { validator } from "hono/validator";
 import * as G from "effect/SchemaGetter";
@@ -15,9 +17,22 @@ export class Refused extends Data.TaggedError("Refused")<{
   status: ContentfulStatusCode;
   message?: string;
 }> {}
-export function respond<A>(work: Effect.Effect<A, Error | Refused>) {
+export const database: MiddlewareHandler<App> = (c, next) =>
+  runDb(
+    c.env,
+    Effect.gen(function* () {
+      c.set("sql", yield* D1Client);
+      yield* Effect.promise(next);
+    }),
+  );
+export function respond<A>(
+  c: { var: Pick<App["Variables"], "sql"> },
+  work: Effect.Effect<A, Error | Refused, D1Client>,
+) {
   return Effect.runPromise(
     work.pipe(
+      Effect.provideService(D1Client, c.var.sql),
+      Effect.mapError(databaseCause),
       Effect.catchTag("Refused", ({ status, message }) =>
         Effect.fail(new HTTPException(status, { message })),
       ),

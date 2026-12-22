@@ -976,6 +976,20 @@ describe("IMAP mailboxes", () => {
   const put = (token: string, email: string, body: unknown) =>
     call("PUT", `/v1/accounts/${encodeURIComponent(email)}`, token, body);
 
+  it("keeps other mailboxes visible alongside an unfamiliar IMAP security setting", async () => {
+    const { token, user } = await signIn("mixed-imap@example.com");
+    await link(token, "visible@example.com");
+    const imap = { ...settings, imap: { ...settings.imap, security: "ssl" } };
+    d1(
+      `INSERT INTO linked_accounts (user_id,email,provider,imap,linked_at) VALUES ('${user.id}','older@example.com','imap','${JSON.stringify(imap)}',0)`,
+    );
+    const response = await call("GET", "/v1/accounts?providers=gmail,imap", token);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      accounts: expect.arrayContaining([expect.objectContaining({ email: "visible@example.com" })]),
+    });
+  });
+
   it("links with settings and no ID token, and updates them", async () => {
     const { token } = await signIn("imap-owner@example.com");
     expect(
@@ -1442,6 +1456,37 @@ describe("agent sync", () => {
     addedAt: 1,
   };
 
+  it(
+    "edits one turn in a full chat without rewriting its neighbors or reviving a removal",
+    { timeout: 20000 },
+    async () => {
+      const { token } = await signIn("full-chat@example.com");
+      const turns = Array.from({ length: 5000 }, (_, i) => ({
+        id: `t-${i}`,
+        role: "user" as const,
+        text: "before",
+      }));
+      const order = turns.map((turn) => turn.id);
+      await sync(token, [
+        { op: "chat.set", chat },
+        { op: "turns", chat: chat.id, put: turns, order },
+      ]);
+      const removed = await sync(
+        token,
+        [{ op: "turns", chat: chat.id, put: [], order, removed: ["t-4999"] }],
+        { since: 5001 },
+      );
+      expect(removed.changes).toEqual([{ key: "turn/c_1/t-4999", value: null }]);
+      const edit = { ...turns[2000]!, text: "after" };
+      const changed = await sync(token, [{ op: "turns", chat: chat.id, put: [edit], order }], {
+        since: removed.version,
+      });
+      expect(changed.changes).toEqual([
+        { key: "turn/c_1/t-2000", value: { position: 2000, turn: edit } },
+      ]);
+    },
+  );
+
   it("keeps every turn of a chat, whole, and lets a deleted chat go for good", async () => {
     const { token } = await signIn("agent-sync-chats@example.com");
     const turns = Array.from({ length: 120 }, (_, i) => ({
@@ -1499,6 +1544,39 @@ describe("agent sync", () => {
       )
       .map(([key]) => key.split("/").at(-1));
     expect(order).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("imports once when two devices first sync together", async () => {
+    const { token, user } = await signIn("account-import-race@example.com");
+    d1(
+      `INSERT INTO preferences (user_id,data,updated_at) VALUES ('${user.id}', '{"ui":{"otter:theme:dark":"ocean"}}',0)`,
+    );
+    const pages = await Promise.all(["a", "b"].map((client) => sync(token, [], { client })));
+    for (const page of pages) {
+      expect(page.version).toBe(1);
+      expect(page.changes).toEqual([{ key: "pref/otter:theme:dark", value: "ocean" }]);
+    }
+  });
+
+  it("commits whole batches and their cursors when devices sync together", async () => {
+    const { token } = await signIn("sync-commit-race@example.com");
+    const write = (client: string) =>
+      sync(
+        token,
+        [
+          { op: "pref.set", name: "otter:theme:dark", value: client },
+          { op: "pref.set", name: "otter:contrast", value: client },
+        ],
+        { client, ids: [1, 2] },
+      );
+    const pages = await Promise.all([write("a"), write("b"), write("a")]);
+    for (const page of pages) {
+      expect(page.lastMutationId).toBe(2);
+      expect([2, 4]).toContain(page.version);
+      expect(page.changes).toHaveLength(2);
+      expect(page.changes[0].value).toBe(page.changes[1].value);
+    }
+    expect((await sync(token)).version).toBe(4);
   });
 
   it("applies each mutation once, and answers what changed since", async () => {

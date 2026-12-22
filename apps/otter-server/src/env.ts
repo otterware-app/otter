@@ -1,7 +1,7 @@
 import { type RelayUser } from "@otter/contracts/relay";
 import type { MailIdentity } from "@otter/contracts/identity";
 import { type Auth } from "./auth.ts";
-import type * as store from "./store.ts";
+import type { D1Client } from "@effect/sql-d1/D1Client";
 import type { NotificationMailbox as NotificationMailboxObject } from "./notification-mailbox.ts";
 import type { UserHub as UserHubObject } from "./user-hub.ts";
 
@@ -94,4 +94,7 @@ type Session = {
   createdAt: number;
 };
 
-export type App = { Bindings: Env; Variables: { db: store.Db; auth: Auth; session: Session } };
+export type App = {
+  Bindings: Env;
+  Variables: { sql: typeof D1Client.Service; auth: Auth; session: Session };
+};

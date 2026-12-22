@@ -27,12 +27,13 @@ deviceRoutes.put(
   ),
   (c) =>
     respond(
+      c,
       Effect.gen(function* () {
         if (!apns.configured(c.env))
           return yield* new Refused({ status: 503, message: "iPhone push is not configured." });
         yield* push.register(c.env, c.var.session, c.req.valid("json"));
         for (const email of c.req.valid("json").mailboxes) {
-          if (yield* notificationConnections.connection(c.env, c.var.session.user.id, email)) {
+          if (yield* notificationConnections.connection(c.var.session.user.id, email)) {
             yield* notificationConnections.nudge(c.env, c.var.session.user.id, email);
           }
         }
@@ -43,8 +44,9 @@ deviceRoutes.put(
 
 deviceRoutes.delete("/push/device", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
-      yield* push.remove(c.env, c.var.session.user.id, c.var.session.id);
+      yield* push.remove(c.var.session.user.id, c.var.session.id);
       return c.body(null, 204);
     }),
   ),

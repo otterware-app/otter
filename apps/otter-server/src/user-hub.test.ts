@@ -25,8 +25,9 @@ vi.mock("cloudflare:workers", () => ({
 vi.mock("./agent-sync.ts", () => ({
   oldAccountData: () => [],
   AgentData: class {
-    importedAccount = () => true;
-    preference = () => undefined;
+    initialize = () => Effect.void;
+    importedAccount = () => Effect.succeed(true);
+    preference = () => Effect.void;
   },
 }));
 vi.mock("./push.ts", () => ({
@@ -39,7 +40,7 @@ vi.mock("./push.ts", () => ({
     Effect.sync(() => {
       return [];
     }),
-  invalidate: (_env: unknown, device: PushDevice) =>
+  invalidate: (device: PushDevice) =>
     Effect.sync(() => {
       log("invalidate", device.session_id);
     }),
@@ -124,7 +125,7 @@ beforeEach(() => {
       log("grant", ...values);
       return statement;
     },
-    first: async () => (world.ready ? {} : null),
+    all: async () => ({ results: world.ready ? [{}] : [] }),
   };
   hub = new UserHub(
     {

@@ -71,6 +71,7 @@ const readDriveChange = S.decodeUnknownResult(driveChange);
 
 pushRoutes.post("/push/drive", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const token = /^Bearer (.+)$/.exec(c.req.header("authorization") ?? "")?.[1];
       if (!token) return c.body(null, 401);
@@ -157,6 +158,7 @@ pushRoutes.post(
   }),
   (c) =>
     respond(
+      c,
       Effect.gen(function* () {
         const body = Option.getOrUndefined(
           readPubsub(yield* attempt(() => c.req.json()).pipe(Effect.orElseSucceed(() => null))),
@@ -178,7 +180,7 @@ pushRoutes.post(
           email,
           historyId: parsed.success.historyId,
         } satisfies RelayEvent;
-        const users = yield* store.usersWithMailbox(c.var.db, email, "gmail");
+        const users = yield* store.usersWithMailbox(email, "gmail");
         yield* fanOut(c.env, "gmail", event, users, (userId) =>
           retryingReset(
             () => hub(c.env, userId),
@@ -209,6 +211,7 @@ const graphValidation: MiddlewareHandler<App> = async (c, next) => {
  */
 pushRoutes.post("/push/outlook/:email", pushMailbox, graphValidation, (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const { email } = c.req.valid("param");
       const notifications =
@@ -228,7 +231,7 @@ pushRoutes.post("/push/outlook/:email", pushMailbox, graphValidation, (c) =>
       if (!genuine) return c.body(null, 202);
 
       const event = { type: "mail", email, historyId: "" } satisfies RelayEvent;
-      const users = yield* store.usersWithMailbox(c.var.db, email, "outlook");
+      const users = yield* store.usersWithMailbox(email, "outlook");
       yield* fanOut(c.env, "outlook", event, users, (userId) =>
         retryingReset(
           () => notificationConnections.watcher(c.env, userId, email),
@@ -248,6 +251,7 @@ pushRoutes.post("/push/outlook/:email", pushMailbox, graphValidation, (c) =>
  */
 pushRoutes.post("/push/calendar/:email", pushMailbox, graphValidation, (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const { email } = c.req.valid("param");
       const channelToken = c.req.header("X-Goog-Channel-Token");
@@ -282,7 +286,7 @@ pushRoutes.post("/push/calendar/:email", pushMailbox, graphValidation, (c) =>
       if (!provider) return c.body(null, status);
 
       const event = { type: "calendar", email } satisfies RelayEvent;
-      const users = yield* store.usersWithMailbox(c.var.db, email, provider);
+      const users = yield* store.usersWithMailbox(email, provider);
       yield* fanOut(c.env, provider, event, users);
       return c.body(null, status);
     }),

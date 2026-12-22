@@ -58,6 +58,7 @@ const suiteSession = Effect.fnUntraced(function* (origin: string, name: string, 
 
 accountRoutes.post("/drive/session", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       return c.json(
         (yield* suiteSession(
@@ -72,6 +73,7 @@ accountRoutes.post("/drive/session", (c) =>
 
 accountRoutes.post("/accounting/session", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       return c.json(
         (yield* suiteSession(

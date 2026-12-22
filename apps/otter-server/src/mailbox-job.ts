@@ -1,3 +1,5 @@
+import { databaseCause } from "./database.ts";
+import { D1Client } from "@effect/sql-d1/D1Client";
 import * as Effect from "effect/Effect";
 
 import * as Sentry from "@sentry/cloudflare";
@@ -56,16 +58,13 @@ const drain = Effect.fn("Notifications.drain")(function* (
   }
 });
 
-function status(env: Env, row: Connection, value: "ready" | "retry" | "reauthorize") {
-  return attempt(() =>
-    env.DB.prepare(
-      "UPDATE notification_connections SET status=?,updated_at=? WHERE user_id=? AND email=? AND generation=?",
-    )
-      .bind(value, Date.now(), row.user_id, row.email, row.generation)
-      .run(),
-  );
-}
-
+const status = Effect.fnUntraced(function* (
+  row: Connection,
+  value: "ready" | "retry" | "reauthorize",
+) {
+  const sql = yield* D1Client;
+  yield* sql`UPDATE notification_connections SET status=${value},updated_at=${Date.now()} WHERE user_id=${row.user_id} AND email=${row.email} AND generation=${row.generation}`;
+});
 function report(error: Error, row: Connection, stage: string, known?: NotificationFailure) {
   const userId = row.user_id;
   const { provider, email } = row;
@@ -85,7 +84,10 @@ function report(error: Error, row: Connection, stage: string, known?: Notificati
     "warn",
   );
   if (!known)
-    Sentry.captureException(error, { tags: { provider, stage }, user: { id: userId, email } });
+    Sentry.captureException(databaseCause(error), {
+      tags: { provider, stage },
+      user: { id: userId, email },
+    });
 }
 
 export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
@@ -96,7 +98,7 @@ export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
   const identity = yield* attempt(() => storage.get<{ userId: string; email: string }>("identity"));
   if (!identity) return;
   const { userId, email } = identity;
-  const row = yield* connection(env, userId, email);
+  const row = yield* connection(userId, email);
   if (!row) {
     yield* attempt(() => storage.deleteAll());
     yield* attempt(() => storage.deleteAlarm());
@@ -109,55 +111,57 @@ export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
     async (hub) => ({ hub, modes: await hub.notificationModes(userId) }),
     { retryStorageStartup: true },
   );
-  const phones = yield* devices(env, userId, email, modes);
+  const phones = yield* devices(userId, email, modes);
   if (background && !phones.length) return;
-  const current = connection(env, userId, email).pipe(
+  const current = connection(userId, email).pipe(
     Effect.map((latest) => latest?.generation === row.generation),
   );
   let stage = "enqueue";
-  const cycle: Effect.Effect<void, Error | NotificationFailure> = Effect.gen(function* () {
-    if (background) yield* drain(storage, row, hub);
-    stage = "provider-read";
-    const cursor = yield* attempt(() => storage.get<providers.MailCursor>("cursor"));
-    const alerted = row.provider === "imap" ? [] : yield* attempt(() => hub.mailAlerts(email));
-    const read = () => {
-      switch (row.provider) {
-        case "gmail":
-          return providers.gmailCheck(env, row, cursor, alerted);
-        case "outlook":
-          return providers.outlookCheck(env, row, cursor, alerted);
-        case "imap":
-          return providers.imapCheck(
-            env,
-            row,
-            cursor,
-            phones.some((d) => d.notification_mode === "all"),
-            background,
-          );
+  const cycle: Effect.Effect<void, Error | NotificationFailure, D1Client> = Effect.gen(
+    function* () {
+      if (background) yield* drain(storage, row, hub);
+      stage = "provider-read";
+      const cursor = yield* attempt(() => storage.get<providers.MailCursor>("cursor"));
+      const alerted = row.provider === "imap" ? [] : yield* attempt(() => hub.mailAlerts(email));
+      const read = () => {
+        switch (row.provider) {
+          case "gmail":
+            return providers.gmailCheck(env, row, cursor, alerted);
+          case "outlook":
+            return providers.outlookCheck(env, row, cursor, alerted);
+          case "imap":
+            return providers.imapCheck(
+              env,
+              row,
+              cursor,
+              phones.some((d) => d.notification_mode === "all"),
+              background,
+            );
+        }
+      };
+      const result = yield* read();
+      if (!(yield* current)) return;
+      stage = "commit";
+      if (result.messages.length)
+        log("mail.arrived", {
+          provider: row.provider,
+          userId,
+          email,
+          messages: result.messages.length,
+        });
+      yield* attempt(() => commit(storage, row, result));
+      yield* status(row, "ready");
+      stage = "enqueue";
+      if (result.messages.length) yield* drain(storage, row, hub);
+      if (result.cleared?.length) {
+        stage = "clear";
+        const cleared = result.cleared;
+        log("mail.cleared", { provider: row.provider, userId, email, messages: cleared.length });
+        yield* attempt(() => hub.clearMail(userId, email, cleared));
       }
-    };
-    const result = yield* read();
-    if (!(yield* current)) return;
-    stage = "commit";
-    if (result.messages.length)
-      log("mail.arrived", {
-        provider: row.provider,
-        userId,
-        email,
-        messages: result.messages.length,
-      });
-    yield* attempt(() => commit(storage, row, result));
-    yield* status(env, row, "ready");
-    stage = "enqueue";
-    if (result.messages.length) yield* drain(storage, row, hub);
-    if (result.cleared?.length) {
-      stage = "clear";
-      const cleared = result.cleared;
-      log("mail.cleared", { provider: row.provider, userId, email, messages: cleared.length });
-      yield* attempt(() => hub.clearMail(userId, email, cleared));
-    }
-    yield* attempt(() => storage.delete("failures"));
-  });
+      yield* attempt(() => storage.delete("failures"));
+    },
+  );
   const failure = yield* cycle.pipe(
     Effect.catchTag(
       "NotificationFailure",
@@ -170,11 +174,11 @@ export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
   if (failure) {
     report(failure.error, row, stage, failure.known);
     if (failure.known?.reauthorize) {
-      yield* status(env, row, "reauthorize");
+      yield* status(row, "reauthorize");
       yield* attempt(() => storage.deleteAlarm());
       return;
     }
-    yield* status(env, row, "retry");
+    yield* status(row, "retry");
     const count = ((yield* attempt(() => storage.get<number>("failures"))) ?? 0) + 1;
     yield* attempt(() => storage.put("failures", count));
     delay = Math.min(300_000, 10_000 * 2 ** Math.min(count, 5));

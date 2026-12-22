@@ -1282,6 +1282,38 @@ it("continues an app's sign-in after the address is confirmed", async () => {
   expect(callback.searchParams.get("code")).toBeTruthy();
 });
 
+it("updates the user timestamp when a password reset verifies the address", async () => {
+  const email = `unverified-reset-${++sequence}@otter.example`;
+  const client = ip();
+  await request(
+    "/v1/auth/sign-up/email",
+    json(
+      { name: "", email, password: "first password!" },
+      { origin: accounts, "cf-connecting-ip": client },
+    ),
+  );
+  const db = await runtime.getD1Database("DB", "accounts");
+  await db
+    .prepare("UPDATE user SET updated_at=1 WHERE email=? AND email_verified=0")
+    .bind(email)
+    .run();
+  const asked = await request(
+    "/v1/auth/request-password-reset",
+    json(
+      { email, redirectTo: `${accounts}/otter/reset-password` },
+      { origin: accounts, "cf-connecting-ip": client },
+    ),
+  );
+  expect(asked.status).toBe(200);
+  await choosePassword(email, "second password!");
+  const user = await db
+    .prepare("SELECT email_verified,updated_at FROM user WHERE email=?")
+    .bind(email)
+    .first();
+  expect(user?.email_verified).toBe(1);
+  expect(user?.updated_at).toBeGreaterThan(1);
+});
+
 it("resets a forgotten password through the emailed link", async () => {
   const email = `forgot-${++sequence}@otter.example`;
   const client = ip();

@@ -15,6 +15,7 @@ export const realtimeRoutes = new Hono<App>();
 
 realtimeRoutes.get("/events", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       if (c.req.header("upgrade")?.toLowerCase() !== "websocket") {
         return yield* new Refused({ status: 426, message: "Expected a WebSocket upgrade." });
@@ -56,6 +57,7 @@ realtimeRoutes.get(
   ),
   (c) =>
     respond(
+      c,
       Effect.gen(function* () {
         if (c.req.header("upgrade")?.toLowerCase() !== "websocket") {
           return yield* new Refused({ status: 426, message: "Expected a WebSocket upgrade." });
@@ -70,7 +72,7 @@ realtimeRoutes.get(
           return yield* new Refused({ status: 400, message: "Only mail ports on public hosts." });
         }
         const userId = c.var.session.user.id;
-        const servers = yield* store.imapServers(c.var.db, userId);
+        const servers = yield* store.imapServers(userId);
         const linked = servers.has(`${host.toLowerCase()}:${port}`);
         const limiter = linked ? c.env.TUNNEL_LIMIT : c.env.TUNNEL_UNLINKED_LIMIT;
         if (!(yield* attempt(() => limiter.limit({ key: userId }))).success) {
