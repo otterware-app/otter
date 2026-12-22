@@ -10,6 +10,16 @@ export const KEYBINDINGS = "keybindings";
 const uiKeys = new Set<string>(UI_PREFERENCE_FIELDS.keys);
 export const isUiKey = (name: string) => uiKeys.has(name);
 
+/** One saved preference. A damaged one reads as removed, so it can be set again. */
+export function accountPreference(name: string): unknown {
+  try {
+    return entry<unknown>(prefKey(name));
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
 export function accountPreferences(prefix = "") {
   const start = prefKey(prefix);
   return new Map(entries<unknown>(start).map(({ key, value }) => [key.slice(start.length), value]));
@@ -26,7 +36,7 @@ export const share = Effect.fnUntraced(function* (
 ): Effect.fn.Return<boolean, Error> {
   if (!getOtterUser()) return false;
   const changed = Object.entries(values).filter(([name, value]) => {
-    const saved = entry(prefKey(name));
+    const saved = accountPreference(name);
     return missing ? saved === undefined : JSON.stringify(saved) !== JSON.stringify(value);
   });
   if (!changed.length) return false;

@@ -7,7 +7,7 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { UI_PREFERENCE_FIELDS as fields } from "@otter/contracts/operations";
-import type { AgentSyncRequest } from "@otter/contracts/agent-sync";
+import { prefKey, type AgentSyncRequest } from "@otter/contracts/agent-sync";
 import {
   accountDataId,
   mutate,
@@ -158,7 +158,7 @@ async function fixture(installed = false) {
     database.close();
   });
   await open();
-  return { files, broadcast, queued, open };
+  return { database, files, broadcast, queued, open };
 }
 
 const readKeys = () => Effect.runPromise(keybindings.read());
@@ -168,6 +168,27 @@ const expire = () =>
   expect(Effect.runPromise(relayRequest("GET", "/expired"))).rejects.toMatchObject({
     status: 401,
   });
+
+it("opens with a damaged preference, keeping the others and its bytes", async () => {
+  const { database, open } = await fixture(true);
+  await Effect.runPromise(
+    mutate([
+      { op: "pref.set", name: "keybindings", value: rules },
+      { op: "pref.set", name: hidden, value: "[]" },
+      { op: "pref.set", name: favorite, value: '["kept"]' },
+    ]),
+  );
+  const damage = database.prepare("UPDATE agent_entries SET value = ? WHERE key = ?");
+  for (const name of ["keybindings", hidden]) damage.run('{"x":', prefKey(name));
+  await open();
+  const shown = await Effect.runPromise(readUiPreferences());
+  expect(shown[favorite]).toBe('["kept"]');
+  // The device's own copy stands in for the damaged one.
+  expect(shown[hidden]).toBe(personal[hidden]);
+  expect(
+    database.prepare("SELECT value FROM agent_entries WHERE key = ?").get(prefKey(hidden)),
+  ).toEqual({ value: '{"x":' });
+});
 
 it("imports an installed profile once and never queues it for the next account, even after restart", async () => {
   const { files, queued, open } = await fixture(true);
