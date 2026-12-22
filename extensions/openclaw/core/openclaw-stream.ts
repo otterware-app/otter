@@ -101,7 +101,7 @@ export class OpenClawText {
   private run = newRun();
   private current: Passage;
   private lastItem = { shown: "", received: "" };
-  private preambleOpen = false;
+  private openPreamble: Passage | null = null;
   private unnamedPassages = 0;
 
   constructor(
@@ -114,7 +114,7 @@ export class OpenClawText {
   boundary(): void {
     this.current = this.open(newPassage(this.nextId()));
     this.lastItem = { shown: "", received: "" };
-    this.preambleOpen = false;
+    this.openPreamble = null;
   }
 
   nextRun(): void {
@@ -135,7 +135,7 @@ export class OpenClawText {
     const { shown, received } = this.current;
     const isNews = ended ? text !== shown : !shown.startsWith(text) && !received.startsWith(text);
     if (isNews) this.receive(text, ended);
-    this.preambleOpen = !ended;
+    this.openPreamble = ended ? null : this.current;
     this.current.ended ||= ended;
   }
 
@@ -158,9 +158,10 @@ export class OpenClawText {
       ? openClawMessageText(payload.message)
       : `${payload.replace ? "" : this.run.chatReply}${String(payload.deltaText ?? "")}`;
     const { shown, ended } = this.current;
-    if (!this.run.agentWrote && !this.preambleOpen) this.mirrorChat(reply);
+    if (!this.run.agentWrote && !this.openPreamble) this.mirrorChat(reply);
     else if (!final) this.run.chatReply = reply;
-    else if (shown && !ended && !this.preambleOpen) this.completeCurrent(reply, payload.message);
+    else if (shown && !ended && this.mayComplete(reply))
+      this.completeCurrent(reply, payload.message);
     else this.showUnseenFinal(reply);
   }
 
@@ -190,12 +191,12 @@ export class OpenClawText {
       shown: "",
       ended: false,
     });
-    this.preambleOpen = false;
+    this.openPreamble = null;
   }
 
   private startsPreamble(itemId: string | undefined): boolean {
     if (itemId) return itemId !== this.current.itemId;
-    return !this.preambleOpen || this.current.ended;
+    return !this.openPreamble || this.current.ended;
   }
 
   private startsAssistantItem(itemId: string | undefined): boolean {
@@ -311,9 +312,18 @@ export class OpenClawText {
   private showUnseenFinal(reply: string): void {
     const unseen = withoutShownTexts(this.allShown(), reply);
     if (!unseen) return;
-    if (this.current.ended || this.preambleOpen) this.openForChat();
+    if (this.current.ended || this.openPreamble) this.openForChat();
     this.current.writtenByChat = true;
     this.write(unseen);
+  }
+
+  private mayComplete(reply: string): boolean {
+    if (!this.openPreamble) return true;
+    const { current } = this;
+    const isAnswer = this.openPreamble !== current;
+    return (
+      isAnswer && withoutShownTexts(this.shownBeforeCurrent(), reply).startsWith(current.shown)
+    );
   }
 
   private completeCurrent(reply: string, message: unknown): void {

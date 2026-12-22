@@ -142,6 +142,24 @@ describe("OpenClaw text projections", () => {
     expect(transcript(events)).toEqual([openClawMessageText(message)]);
   });
 
+  it("extends the answer with a longer final after a preamble that never ended", () => {
+    const events: ChatEvent[] = [];
+    const text = new OpenClawText("run", (event) => events.push(event));
+    text.preamble("p1", "Checking the index.", false);
+    text.assistant({ itemId: "a1", text: "The index is" });
+    text.chat({ message: { content: "The index is healthy." } }, true);
+    expect(transcript(events)).toEqual(["Checking the index.", "The index is healthy."]);
+  });
+
+  it("shows a final of its own after an answer that followed an unfinished preamble", () => {
+    const events: ChatEvent[] = [];
+    const text = new OpenClawText("run", (event) => events.push(event));
+    text.preamble("p1", "Checking.", false);
+    text.assistant({ itemId: "a1", text: "Found 3 records." });
+    text.chat({ message: { content: "They are A, B and C." } }, true);
+    expect(transcript(events)).toEqual(["Checking.", "Found 3 records.", "They are A, B and C."]);
+  });
+
   it("reconciles preamble then assistant for the same item without duplicating", () => {
     const events: ChatEvent[] = [];
     const text = new OpenClawText("run", (event) => events.push(event));
