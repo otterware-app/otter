@@ -13,7 +13,7 @@ import {
   useChats,
 } from "@otter/extension-agents/client/chat-store";
 import { useChatProvider } from "@otter/extension-agents/client/agent-providers";
-import { useCommandHandlers, useKeybindingContext } from "../keybindings/dispatch";
+import { useCommandHandlers, useCommandScope } from "../keybindings/dispatch";
 import { features } from "../features";
 import { NEW_CHAT } from "../shell/spaces";
 import type { RightPanel } from "./use-panels";
@@ -119,7 +119,7 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void, pan
         chatInputRef.current?.focus();
     });
   };
-  useKeybindingContext("agentOpen", !settingsRoute && (isChats || agentPanelOpen));
+  useCommandScope(!settingsRoute && (isChats || agentPanelOpen) ? "chat" : null);
 
   useCommandHandlers({
     "agent.toggle": () => toggleChat(),
@@ -129,6 +129,7 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void, pan
       else openWorkspace(activeChatId);
     },
     "agent.newChat": () => startNewChat(),
+    "chat.new": () => startNewChat(),
     "agent.settle": () => {
       const chat = useChats.getState().conversations.find((c) => c.id === activeChatId);
       if (!chat || isBlank(chat)) return false;

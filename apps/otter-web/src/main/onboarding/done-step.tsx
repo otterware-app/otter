@@ -27,7 +27,7 @@ export function DoneStep({ finish }: { finish: (tour: boolean) => void }) {
         {(
           [
             ["commandPalette.toggle", "Everything, one search away"],
-            ["keybindings.show", "Every shortcut, and rebinding"],
+            ["keybindings.show", "The shortcuts that work where you are"],
             ["compose.new", "A new message"],
           ] as const
         ).map(([command, label]) => (

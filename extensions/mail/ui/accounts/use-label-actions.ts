@@ -45,7 +45,7 @@ export function useLabelActions(
       latest.current = null;
     };
   }, [selection]);
-  const { resolved } = useKeybindingsState();
+  const { rules } = useKeybindingsState();
   const [edit, setEdit] = useState<LabelEdit | null>(null);
   const close = () => setEdit((current) => (current === edit ? null : current));
 
@@ -120,7 +120,7 @@ export function useLabelActions(
       select: selection.onSelectLabel,
       edit: setEdit,
       markRead: (labelId: string) => markRead.mutate({ accountId: mailboxId, labelId }),
-      shortcut: (name: string) => shortcutLabelFor(resolved, labelMoveCommand(name)),
+      shortcut: (name: string) => shortcutLabelFor(rules, labelMoveCommand(name)),
     },
     dialog: {
       edit,

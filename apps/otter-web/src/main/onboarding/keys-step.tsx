@@ -23,7 +23,8 @@ export function KeysStep() {
       <KeyTrainer onProgress={setDone} />
       <p className="mt-6 flex items-center justify-center gap-2 text-body text-muted-foreground">
         <ShortcutKeys command="keybindings.show" />
-        lists every shortcut. Remap any of them, or add your own, in Settings → Keybindings.
+        shows the shortcuts that work where you are. See and change them all in Settings →
+        Keybindings.
       </p>
     </>
   );

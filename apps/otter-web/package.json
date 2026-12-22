@@ -41,6 +41,7 @@
     "@sentry/react": "11.8.0",
     "@shadcn/react": "^0.2.0",
     "@sqlite.org/sqlite-wasm": "3.53.4-build1",
+    "@tanstack/react-hotkeys": "1.1.0",
     "@tanstack/react-query": "catalog:",
     "@tanstack/react-router": "^1.131.36",
     "@tiptap/core": "^3.32.2",

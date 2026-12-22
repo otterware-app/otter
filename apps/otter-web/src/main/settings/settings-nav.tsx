@@ -119,7 +119,7 @@ export function SettingsNav({
   );
 
   useCommandHandlers({
-    "search.focus": () => {
+    "settings.search": () => {
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     },

@@ -28,7 +28,6 @@ export type SearchMode = {
   onExit: () => void;
   onScope: (accountIds: string[]) => void;
   focusRef: React.RefObject<HTMLInputElement | null>;
-  messageOpen: boolean;
 };
 
 type ListSource = {

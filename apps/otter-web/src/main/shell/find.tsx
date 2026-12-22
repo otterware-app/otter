@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { ChevronDownIcon, ChevronUpIcon, XIcon } from "lucide-react";
 
 import { findMatches } from "@otter/extension-agents/client/chat-find";
-import { matchesStroke, parseStroke } from "../keybindings/keys";
+import { matchesKeys } from "../keybindings/keys";
 import { IconButton } from "@otter/ui/components/button";
 
 const ALL = "chat-find";
@@ -54,9 +54,8 @@ function reveal(range: Range) {
   box.scrollBy({ top: at.top + at.height / 2 - (view.top + view.height / 2) });
 }
 
-const MOD_F = parseStroke("mod+f")!;
 /** ⌘F / Ctrl+F, also where the app's own binding doesn't apply (a dialog). */
-export const isFindKey = (event: KeyboardEvent) => matchesStroke(event, MOD_F);
+export const isFindKey = (event: KeyboardEvent) => matchesKeys(event, "Mod+F");
 
 /** Find in what's under `root` (⌘F / Ctrl+F): every match marked, the current one shown. */
 export function DomFind({

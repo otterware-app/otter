@@ -5,10 +5,13 @@ import { ChartColumnIcon } from "lucide-react";
 
 import { usageAvailable } from "./usage";
 
-/** Asks once, beside the mail, whoever set up Otter before it asked during setup. */
+/**
+ * Asks once, beside the mail, whoever set up Otter before it asked during setup. Not in
+ * development, which sends nothing and starts over with its data.
+ */
 export function UsageCard() {
   const choice = useUsageChoice();
-  if (!usageAvailable || choice !== null) return null;
+  if (import.meta.env.DEV || !usageAvailable || choice !== null) return null;
   const choose = (yes: boolean) =>
     void chooseUsage(yes, "prompt").catch((error: unknown) =>
       toast.error(`Could not save: ${String(error)}`),

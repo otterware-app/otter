@@ -11,7 +11,7 @@ import { addToTeam } from "./teams";
 import { MonthGrid } from "./month-grid";
 import { TimeGrid } from "./time-grid";
 import { CalendarToolbar } from "./calendar-toolbar";
-import { useCalendarNavigation, useCalendarKeys } from "./use-calendar-navigation";
+import { useCalendarNavigation, useCalendarCommands } from "./use-calendar-navigation";
 import { useCalendarSchedule } from "./use-calendar-schedule";
 
 /** Every account's calendars, its mail on or not. */
@@ -49,7 +49,7 @@ export function CalendarView({
     listed,
   } = useCalendarSchedule(range);
   const { go, openDay, openWeek, stepGrid, settle, peek } = useCalendarNavigation(range, onMode);
-  useCalendarKeys(go, selected, actions);
+  useCalendarCommands(go, selected, actions);
   const picking = useCalendar((s) => s.picking);
   const setPicking = useCalendar((s) => s.setPicking);
 

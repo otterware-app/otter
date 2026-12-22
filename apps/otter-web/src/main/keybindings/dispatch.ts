@@ -1,124 +1,129 @@
 import { listen } from "@otter/client/bridge";
 import { useLatest } from "@otter/client/use-latest";
+import {
+  getHotkeyManager,
+  useHotkeys,
+  type Hotkey,
+  type UseHotkeyDefinition,
+} from "@tanstack/react-hotkeys";
 import { useEffect } from "react";
-import { labelMoveName, type CommandHandlerKey, type KeybindingCommand } from "./commands";
-import { evaluateWhen, isModifierOnly, matchesStroke, type WhenContext } from "./keys";
-import { getKeybindings, type ResolvedKeybinding } from "./store";
-import { isOverlayOpen } from "./targets";
+import {
+  baseScope,
+  commandOf,
+  inMainPane,
+  labelMoveName,
+  scopeDepth,
+  type Command,
+  type CommandHandlerKey,
+  type CommandScope,
+  type KeybindingCommand,
+} from "./commands";
+import { matchesKeys, platform } from "./keys";
+import { getKeybindings, useKeybindingsState, type Keybinding } from "./store";
+import { followPanes, isOverlayOpen, mainPaneHasKeyboard } from "./targets";
 
-/**
- * One window-level dispatcher resolves every keydown against the live
- * keybindings, and components register what each command does. Resolution
- * walks rules last → first (custom rules win over defaults); a handler that
- * returns `false` passes, so the next matching rule gets a chance.
- *
- * Context keys come from the event (editableFocus, dialogOpen) plus values
- * components publish with `useKeybindingContext` (settingsOpen, messageOpen).
- */
-
-/** Return `false` when the command doesn't apply right now. `arg` is the
-    label name for `label.move:<name>` rules. */
+/** Return `false` when the command doesn't apply right now: the key keeps its usual action.
+    `arg` is the label name for `label.move:<name>`. */
 export type CommandHandler = (event: KeyboardEvent, arg?: string) => boolean | void;
 
-const handlers = new Map<CommandHandlerKey, { run: CommandHandler }[]>();
+const handlers = new Map<CommandHandlerKey, CommandHandler[]>();
 
-function handlerFor(command: KeybindingCommand): { key: CommandHandlerKey; arg?: string } {
-  const labelName = labelMoveName(command);
-  if (labelName !== null) return { key: "label.move", arg: labelName };
-  return { key: command as CommandHandlerKey };
-}
+const handlerKey = (command: KeybindingCommand): CommandHandlerKey =>
+  labelMoveName(command) === null ? (command as CommandHandlerKey) : "label.move";
 
-const published = new Map<string, boolean>();
-
-function isEditable(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+function isScopeActive(scope: CommandScope): boolean {
+  const manager = getHotkeyManager();
   return (
-    target.isContentEditable ||
-    target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]') !==
-      null
+    manager.isScopeActive(baseScope(scope)) &&
+    manager.isScopeActive(scope) &&
+    (!inMainPane(scope) || mainPaneHasKeyboard())
   );
 }
 
-export function keybindingContext(event?: KeyboardEvent): WhenContext {
-  const context: WhenContext = {
-    editableFocus: isEditable(event?.target ?? document.activeElement),
-    dialogOpen: isOverlayOpen(),
-  };
-  for (const [key, value] of published) context[key] = value;
-  return context;
-}
-
-function run(command: KeybindingCommand, event: KeyboardEvent): boolean {
-  const { key, arg } = handlerFor(command);
-  const list = handlers.get(key);
-  if (!list?.length) return false;
-  return list[list.length - 1].run(event, arg) !== false;
-}
-
-const SEQUENCE_TIMEOUT_MS = 1500;
-let pending: { rules: ResolvedKeybinding[]; at: number } | null = null;
-
-function onKeyDown(event: KeyboardEvent): void {
-  if (event.defaultPrevented || isModifierOnly(event) || event.isComposing) return;
-  if (event.target instanceof Element && event.target.closest("[data-keybinding-capture]")) return;
-  const { resolved } = getKeybindings();
-  const context = keybindingContext(event);
-  const handled = () => {
-    event.preventDefault();
-    pending = null;
-  };
-
-  if (pending) {
-    const { rules, at } = pending;
-    pending = null;
-    if (Date.now() - at < SEQUENCE_TIMEOUT_MS) {
-      for (let i = rules.length - 1; i >= 0; i--) {
-        const r = rules[i];
-        if (!resolved.includes(r)) continue;
-        if (!matchesStroke(event, r.shortcut[1]) || !evaluateWhen(r.whenAst, context)) continue;
-        if (run(r.rule.command, event)) return handled();
-      }
-    }
-  }
-
-  for (let i = resolved.length - 1; i >= 0; i--) {
-    const r = resolved[i];
-    if (r.shortcut.length !== 1) continue;
-    if (!matchesStroke(event, r.shortcut[0]) || !evaluateWhen(r.whenAst, context)) continue;
-    if (run(r.rule.command, event)) return handled();
-  }
-
-  const starts = resolved.filter(
-    (r) =>
-      r.shortcut.length === 2 &&
-      handlers.get(handlerFor(r.rule.command).key)?.length &&
-      matchesStroke(event, r.shortcut[0]) &&
-      evaluateWhen(r.whenAst, context),
+/** Whether the command can run now: its scope has the keyboard, and something on screen runs it. */
+export function isCommandActive(command: KeybindingCommand): boolean {
+  const { scope, overOverlays } = commandOf(command);
+  return (
+    !!handlers.get(handlerKey(command))?.length &&
+    isScopeActive(scope) &&
+    (overOverlays || !isOverlayOpen())
   );
-  if (starts.length > 0) {
-    event.preventDefault();
-    pending = { rules: starts, at: Date.now() };
-  }
 }
 
-export function useKeybindingDispatcher(): void {
+/** The command `key` runs now: of those that could, the innermost scope's, then the newest's. */
+function winnerOf(key: string): KeybindingCommand | undefined {
+  const { active } = getHotkeyManager().scopes.state;
+  return getKeybindings()
+    .rules.filter((rule) => rule.key === key && isCommandActive(rule.command))
+    .map(({ command }) => ({ command, scope: commandOf(command).scope }))
+    .toSorted(
+      (a, b) =>
+        scopeDepth(a.scope) - scopeDepth(b.scope) ||
+        active.indexOf(a.scope) - active.indexOf(b.scope),
+    )
+    .at(-1)?.command;
+}
+
+/** The shortcuts that would run now. */
+export const activeKeybindings = (): Keybinding[] =>
+  getKeybindings().rules.filter(({ command, key }) => winnerOf(key) === command);
+
+const IGNORE_INPUTS = { chords: "auto", always: false } as const;
+const ignoreInputs = ({ typing }: Command) => (typing ? IGNORE_INPUTS[typing] : true);
+
+function hotkeyFor({ command, key }: Keybinding): UseHotkeyDefinition {
+  const definition = commandOf(command);
+  const steps = key.split(" ");
+  return {
+    hotkey: (steps.length > 1 ? steps : key) as Hotkey,
+    callback: (event) => {
+      const handler = handlers.get(handlerKey(command))?.at(-1);
+      if (handler?.(event, labelMoveName(command) ?? undefined) !== false) event.preventDefault();
+    },
+    options: {
+      scope: definition.scope,
+      ignoreInputs: ignoreInputs(definition),
+      enabled: () => winnerOf(key) === command,
+    },
+  };
+}
+
+/** One key does one thing in a scope: the shortcut set last. */
+const lastOfEachKey = (rules: Keybinding[]) => [
+  ...new Map(rules.map((rule) => [`${commandOf(rule.command).scope} ${rule.key}`, rule])).values(),
+];
+
+export function CommandKeys() {
+  const { rules } = useKeybindingsState();
+  useHotkeys(lastOfEachKey(rules).map(hotkeyFor), {
+    platform,
+    ignoreDefaultPrevented: true,
+    preventDefault: false,
+    stopPropagation: false,
+  });
+  useEffect(followPanes, []);
+  useEffect(
+    () =>
+      // Menu accelerators and focused browser pages don't deliver DOM keydowns.
+      listen("keybindings:keydown", (params) => {
+        const event = new KeyboardEvent("keydown", {
+          ...(params as KeyboardEventInit),
+          bubbles: true,
+          cancelable: true,
+        });
+        (document.activeElement ?? document.body).dispatchEvent(event);
+      }),
+    [],
+  );
+  return null;
+}
+
+/** Turns a scope's commands on while mounted; null for none. */
+export function useCommandScope(scope: CommandScope | null): void {
   useEffect(() => {
-    getKeybindings();
-    window.addEventListener("keydown", onKeyDown);
-    // Menu accelerators and focused browser pages don't deliver DOM keydowns.
-    const off = listen("keybindings:keydown", (params) => {
-      const event = new KeyboardEvent("keydown", {
-        ...(params as KeyboardEventInit),
-        bubbles: true,
-        cancelable: true,
-      });
-      (document.activeElement ?? document.body).dispatchEvent(event);
-    });
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      off();
-    };
-  }, []);
+    if (!scope) return;
+    return getHotkeyManager().activateScope(scope);
+  }, [scope]);
 }
 
 export function useCommandHandlers(map: Partial<Record<CommandHandlerKey, CommandHandler>>): void {
@@ -127,37 +132,21 @@ export function useCommandHandlers(map: Partial<Record<CommandHandlerKey, Comman
   useEffect(() => {
     const entries = (commands ? commands.split(",") : []).map((c) => {
       const command = c as CommandHandlerKey;
-      const entry = { run: (e: KeyboardEvent, arg?: string) => ref.current[command]?.(e, arg) };
-      handlers.set(command, [...(handlers.get(command) ?? []), entry]);
-      return [command, entry] as const;
+      const run: CommandHandler = (event, arg) => ref.current[command]?.(event, arg);
+      handlers.set(command, [...(handlers.get(command) ?? []), run]);
+      return [command, run] as const;
     });
     return () => {
-      for (const [command, entry] of entries) {
+      for (const [command, run] of entries) {
         handlers.set(
           command,
-          (handlers.get(command) ?? []).filter((e) => e !== entry),
+          (handlers.get(command) ?? []).filter((handler) => handler !== run),
         );
       }
     };
   }, [commands, ref]);
 }
 
-export function useKeybindingContext(name: string, value: boolean): void {
-  useEffect(() => {
-    published.set(name, value);
-    return () => {
-      published.delete(name);
-    };
-  }, [name, value]);
-}
-
-export function matchesCommand(event: KeyboardEvent, command: KeybindingCommand): boolean {
-  const context = keybindingContext(event);
-  return getKeybindings().resolved.some(
-    (r) =>
-      r.rule.command === command &&
-      r.shortcut.length === 1 &&
-      matchesStroke(event, r.shortcut[0]) &&
-      evaluateWhen(r.whenAst, context),
-  );
-}
+/** For an element that runs a command itself, as a composer does Send. */
+export const matchesCommand = (event: KeyboardEvent, command: KeybindingCommand): boolean =>
+  getKeybindings().rules.some((rule) => rule.command === command && matchesKeys(event, rule.key));

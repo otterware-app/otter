@@ -129,17 +129,6 @@ html:not([data-window-resizing], [data-pane-resizing])
   transition-property: width;
 }
 
-/* Keep Settings centered in the window, or beside the open sidebar when space is tight. */
-[data-settings-page-scroll] > div {
-  --column: 47rem;
-  --start: max(
-    (100vw - var(--column)) / 2,
-    var(--workspace-rail-width) + var(--workspace-sidebar-width)
-  );
-  max-width: var(--column);
-  margin-left: clamp(0px, 100% - 100vw + var(--workspace-gap) + var(--start), 100% - var(--column));
-}
-
 /* The tab strip already reserves the window controls' row. */
 [data-under-tabs] {
   --workspace-card-top: 0px;

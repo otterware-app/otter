@@ -15,9 +15,10 @@ import {
 import { useHandlers } from "@otter/client/use-latest";
 import { toast, type ToastId } from "@otter/ui/components/toast";
 import {
-  keybindingContext,
+  isCommandActive,
   useCommandHandlers,
 } from "@otter/otter-web/extension-kit/keybindings/dispatch";
+import { isEditable } from "@otter/otter-web/extension-kit/keybindings/targets";
 
 export function UndoCommands() {
   const client = useQueryClient();
@@ -61,9 +62,8 @@ export function UndoCommands() {
 
   useEffect(() => {
     const onEdit = (native: "edit:nativeUndo" | "edit:nativeRedo", run: () => void) => () => {
-      const context = keybindingContext();
-      if (context.editableFocus) void ipc(native);
-      else if (!context.dialogOpen) run();
+      if (isEditable(document.activeElement)) void ipc(native);
+      else if (isCommandActive("mail.undo")) run();
     };
     const offUndo = listen("edit:undo", onEdit("edit:nativeUndo", commands.undo));
     const offRedo = listen("edit:redo", onEdit("edit:nativeRedo", commands.redo));

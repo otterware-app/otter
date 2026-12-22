@@ -154,6 +154,32 @@ delivery. [Accounts](../apps/otter-accounts-server) owns shared identity. Drive 
 have their own servers. Preserve user IDs, sessions, storage locations and wire names.
 See [shared identity](shared-identity.md) and [deployment rules](../AGENTS.md).
 
+## Keyboard shortcuts
+
+Every shortcut is a command in
+[`keybindings/commands.ts`](../apps/otter-web/src/main/keybindings/commands.ts): its name, its
+default keys and the one scope it works in. Settings → Keybindings lists that catalog in the groups
+it's written in, `?` shows the part that would run now (`activeKeybindings`), and
+[TanStack Hotkeys](https://tanstack.com/hotkeys) matches the keys.
+
+A command runs when all of these hold:
+
+- **Its scope is on.** `useHomeCommands` turns on the scope of the module on screen. A part of a
+  module turns on its own with `useCommandScope("mail.search")` while mounted, and needs its
+  module's too.
+- **Its pane has the keyboard.** A module's commands stop once you click or focus a side panel or a
+  composer (`data-keyboard-pane`, `data-composer`), and resume when you return or it closes.
+- **Something runs it.** `useCommandHandlers({ "message.archive": … })`, in the component that can.
+  Return `false` to leave the key its usual action.
+- **Nothing covers it.** A dialog, a menu or a text field keeps its keys, unless the command says
+  `overOverlays` or `typing`.
+
+To add one, declare it in the catalog and handle it where it acts. Don't listen for keys on
+`window`: `scripts/architecture.test.ts` refuses it. A key that belongs to one focused control stays
+in that control's `onKeyDown`.
+
+What's saved is the commands you changed, each with all its keys.
+
 ## Adding an extension
 
 Choose the smallest set of contributions the work needs. Start with the

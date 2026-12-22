@@ -32,7 +32,8 @@ export interface AccountOperations {
   }): void;
 }
 
-export type KeybindingRule = { key: string; command: string; when?: string };
+/** A command's shortcut. An empty key means the command has none. */
+export type KeybindingRule = { key: string; command: string };
 export type KeybindingsFile = { rules: KeybindingRule[] | null };
 
 export interface SettingsOperations {

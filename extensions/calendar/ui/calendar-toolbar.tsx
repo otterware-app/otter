@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
 import { TitleBar } from "@otter/ui/components/title-bar";
+import { ShortcutText } from "@otter/otter-web/extension-kit/keybindings/store";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { Button, IconButton } from "@otter/ui/components/button";
 
@@ -76,12 +77,12 @@ export function CalendarToolbar({
         <Button size="sm" variant="ghost" onClick={goToday}>
           Today
         </Button>
-        <HintTooltip label="Previous" hint="←">
+        <HintTooltip label="Previous" hint={<ShortcutText command="calendar.previous" />}>
           <IconButton label="Previous" onClick={() => go(-1)}>
             <ChevronLeftIcon />
           </IconButton>
         </HintTooltip>
-        <HintTooltip label="Next" hint="→">
+        <HintTooltip label="Next" hint={<ShortcutText command="calendar.next" />}>
           <IconButton label="Next" onClick={() => go(1)}>
             <ChevronRightIcon />
           </IconButton>

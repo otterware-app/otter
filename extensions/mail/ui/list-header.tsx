@@ -115,7 +115,6 @@ export function ListHeader({
           offline={Boolean(firstSearchPage?.offline)}
           failed={searchFailed}
           focusRef={search.focusRef}
-          messageOpen={search.messageOpen}
           headerLeading={headerLeading}
           headerTrailing={headerTrailing}
         />

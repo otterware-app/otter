@@ -4,7 +4,7 @@ export type * from "./types";
 export { useOpenWorkspace } from "./workspaces";
 export { NavGlyph } from "../shell/app-icons";
 export { ChatMarkdown as Markdown } from "../shell/markdown";
-export { useCommandHandlers } from "../keybindings/dispatch";
+export { useCommandHandlers, useCommandScope } from "../keybindings/dispatch";
 export { useShortcutLabel } from "../keybindings/store";
 
 export { openLink, setTabWaiting } from "@otter/extension-browser/ui/store";

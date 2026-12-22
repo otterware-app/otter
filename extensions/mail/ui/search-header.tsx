@@ -1,13 +1,15 @@
 import { SearchField } from "@otter/ui/components/search-field";
-import { useEffect, type ReactNode, type RefObject } from "react";
+import { type ReactNode, type RefObject } from "react";
 import { ArrowLeftIcon } from "lucide-react";
 import type { MailAccount } from "../client/types.ts";
 import { getAccountDisplayName } from "@otter/client/account-style";
 import { rememberSearch } from "../client/gmail-query.ts";
-import { isTypingTarget } from "@otter/otter-web/extension-kit/keybindings/targets";
+import {
+  useCommandHandlers,
+  useCommandScope,
+} from "@otter/otter-web/extension-kit/keybindings/dispatch";
 import { IconButton } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";
-import { useHandlers } from "@otter/client/use-latest";
 import { useMailSearchProfile } from "../client/search-profile.ts";
 import { FilterChips } from "./search/filter-chips";
 import { searchKey } from "./search/keyboard";
@@ -30,7 +32,6 @@ export function SearchHeader({
   offline,
   failed,
   focusRef,
-  messageOpen,
 }: {
   headerLeading?: ReactNode;
   headerTrailing?: ReactNode;
@@ -48,30 +49,17 @@ export function SearchHeader({
   offline: boolean;
   failed: string[];
   focusRef: RefObject<HTMLInputElement | null>;
-  messageOpen: boolean;
 }) {
   const profile = useMailSearchProfile();
   const failedNames = accounts
     .filter(({ id }) => failed.includes(id) && scope.includes(id))
     .map(getAccountDisplayName);
-  const { clear, escape } = useHandlers({
-    clear() {
-      onQueryChange("");
-      focusRef.current?.focus();
-    },
-    escape(event: KeyboardEvent) {
-      if (event.key !== "Escape" || messageOpen || isTypingTarget(event)) return;
-      const action = searchKey(event, query);
-      if (!action) return;
-      event.preventDefault();
-      if (action === "clear") clear();
-      else onExit();
-    },
-  });
-  useEffect(() => {
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [escape]);
+  const clear = () => {
+    onQueryChange("");
+    focusRef.current?.focus();
+  };
+  useCommandScope("mail.search");
+  useCommandHandlers({ "search.exit": () => (query.trim() ? clear() : onExit()) });
   return (
     <div className="relative shrink-0">
       <div className="drag-region flex h-(--workspace-topbar-height) items-center gap-workspace pl-3 pr-(--workspace-gap) web:pl-(--workspace-gap)">

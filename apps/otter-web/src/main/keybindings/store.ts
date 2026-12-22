@@ -3,68 +3,77 @@ import { followOtterAccount } from "@otter/client/otter-account";
 import type { KeybindingsFile } from "@otter/contracts/operations";
 import { createElement, useSyncExternalStore } from "react";
 import {
-  DEFAULT_KEYBINDINGS,
+  COMMAND_IDS,
+  commandOf,
   isKeybindingCommand,
   labelMoveCommand,
   labelMoveName,
+  type CommandRange,
   type KeybindingCommand,
-  type KeybindingRule,
 } from "./commands";
-import {
-  formatShortcut,
-  normalizeKey,
-  normalizeWhen,
-  parseShortcut,
-  parseWhen,
-  type Shortcut,
-  type WhenNode,
-} from "./keys";
+import { normalizeKeys, shortcutText } from "./keys";
 
-export type ResolvedKeybinding = {
-  rule: KeybindingRule;
-  shortcut: Shortcut;
-  whenAst?: WhenNode;
-};
+export type Keybinding = { command: KeybindingCommand; key: string };
 
 type State = {
   owner: string | null | undefined;
-  rules: KeybindingRule[];
-  resolved: ResolvedKeybinding[];
+  rules: Keybinding[];
   loaded: boolean;
 };
 
-function resolve(rules: KeybindingRule[]): ResolvedKeybinding[] {
-  const out: ResolvedKeybinding[] = [];
-  for (const rule of rules) {
-    const shortcut = parseShortcut(rule.key);
-    if (!shortcut) continue;
-    if (rule.when) {
-      const whenAst = parseWhen(rule.when);
-      if (!whenAst) continue;
-      out.push({ rule, shortcut, whenAst });
-    } else {
-      out.push({ rule, shortcut });
-    }
-  }
-  return out;
+const NO_KEYS = "";
+
+export function defaultKeys(command: KeybindingCommand): string[] {
+  return commandOf(command).keys.map((key) => normalizeKeys(key) ?? key);
 }
 
-export function mergeWithDefaults(custom: KeybindingRule[]): KeybindingRule[] {
-  const overridden = new Set(custom.map((r) => r.command));
-  return [...DEFAULT_KEYBINDINGS.filter((r) => !overridden.has(r.command)), ...custom];
+export const keysOf = (rules: Keybinding[], command: KeybindingCommand): string[] =>
+  rules.filter((rule) => rule.command === command).map((rule) => rule.key);
+
+export function isCustomized(rules: Keybinding[], command: KeybindingCommand): boolean {
+  const keys = keysOf(rules, command);
+  const defaults = defaultKeys(command);
+  return keys.length !== defaults.length || keys.some((key) => !defaults.includes(key));
 }
 
-function stateFor(file: KeybindingsFile | null, owner?: string | null): State {
-  const custom: KeybindingRule[] = [];
-  for (const entry of file?.rules ?? []) {
-    if (!isKeybindingCommand(entry.command)) continue;
-    const rule: KeybindingRule = { key: entry.key, command: entry.command };
-    if (entry.when) rule.when = entry.when;
-    custom.push(rule);
-  }
-  const rules = mergeWithDefaults(custom);
-  return { owner, rules, resolved: resolve(rules), loaded: file !== null };
+/** Every command there is, with those the user made for labels. */
+export const commandsWith = (rules: Keybinding[]): KeybindingCommand[] => [
+  ...new Set([...COMMAND_IDS, ...rules.map((rule) => rule.command)]),
+];
+
+/** What's saved: every key of each command that was changed, or one empty key for none. */
+function customRules(rules: Keybinding[]): Keybinding[] {
+  return commandsWith(rules)
+    .filter((command) => isCustomized(rules, command))
+    .flatMap((command) => {
+      const keys = keysOf(rules, command);
+      return (keys.length ? keys : [NO_KEYS]).map((key) => ({ command, key }));
+    });
 }
+
+/** In order of precedence, the last one winning a key: a chosen shortcut beats a default. */
+export function withDefaults(saved: KeybindingsFile["rules"]): Keybinding[] {
+  const custom = new Map<KeybindingCommand, Set<string>>();
+  for (const { command, key } of saved ?? []) {
+    if (!isKeybindingCommand(command)) continue;
+    const normal = normalizeKeys(key);
+    if (normal === null && key !== NO_KEYS) continue;
+    const keys = custom.get(command) ?? new Set();
+    custom.set(command, normal === null ? keys : keys.add(normal));
+  }
+  const defaults = COMMAND_IDS.filter((command) => !custom.has(command)).map(
+    (command) => [command, defaultKeys(command)] as const,
+  );
+  return [...defaults, ...custom].flatMap(([command, keys]) =>
+    [...keys].map((key) => ({ command, key })),
+  );
+}
+
+const stateFor = (file: KeybindingsFile | null, owner?: string | null): State => ({
+  owner,
+  rules: withDefaults(file?.rules ?? null),
+  loaded: file !== null,
+});
 
 let state: State = stateFor(null);
 const listeners = new Set<() => void>();
@@ -135,22 +144,18 @@ export function useKeybindingsState(): State {
   return useSyncExternalStore(subscribe, () => state);
 }
 
-const sameRule = (a: KeybindingRule, b: KeybindingRule) =>
-  a.command === b.command &&
-  normalizeKey(a.key) === normalizeKey(b.key) &&
-  normalizeWhen(a.when) === normalizeWhen(b.when);
+const sameRule = (a: Keybinding, b: Keybinding) => a.command === b.command && a.key === b.key;
 
-async function edit(
-  change: (rules: KeybindingRule[]) => KeybindingRule[] | undefined,
-): Promise<void> {
+async function edit(change: (rules: Keybinding[]) => Keybinding[] | undefined): Promise<void> {
   ensureStarted();
   const current = profile;
   if (!current) throw new Error("Keyboard shortcuts are still loading.");
   if (!state.loaded) await current.reading;
   if (profile !== current) return;
   if (!state.loaded) throw new Error("Couldn’t load keyboard shortcuts.");
-  const rules = change(state.rules);
-  if (!rules) return;
+  const changed = change(state.rules);
+  if (!changed) return;
+  const rules = customRules(changed);
 
   const version = ++current.version;
   const latest = () => profile === current && current.version === version;
@@ -171,21 +176,25 @@ async function edit(
   }
 }
 
-export function upsertKeybinding(rule: KeybindingRule, replace?: KeybindingRule): Promise<void> {
-  const clean: KeybindingRule = { key: rule.key.trim(), command: rule.command };
-  if (rule.when?.trim()) clean.when = rule.when.trim();
-  return edit((rules) => {
-    const kept = rules.filter((r) => !sameRule(r, clean) && !(replace && sameRule(r, replace)));
-    return [...kept, clean];
-  });
+export function upsertKeybinding(rule: Keybinding, replace?: Keybinding): Promise<void> {
+  const key = normalizeKeys(rule.key);
+  if (key === null) return Promise.reject(new Error(`“${rule.key}” isn’t a shortcut.`));
+  const next = { command: rule.command, key };
+  return edit((rules) => [
+    ...rules.filter((r) => !sameRule(r, next) && !(replace && sameRule(r, replace))),
+    next,
+  ]);
 }
 
-export function removeKeybinding(rule: KeybindingRule): Promise<void> {
+export function removeKeybinding(rule: Keybinding): Promise<void> {
   return edit((rules) => rules.filter((r) => !sameRule(r, rule)));
 }
 
 export function resetKeybinding(command: KeybindingCommand): Promise<void> {
-  return edit((rules) => rules.filter((rule) => rule.command !== command));
+  return edit((rules) => [
+    ...rules.filter((rule) => rule.command !== command),
+    ...defaultKeys(command).map((key) => ({ command, key })),
+  ]);
 }
 
 export function renameLabelKeybindings(from: string, to: string): Promise<void> {
@@ -201,21 +210,24 @@ export function renameLabelKeybindings(from: string, to: string): Promise<void> 
   });
 }
 
-export function isDefaultRule(rule: KeybindingRule): boolean {
-  return DEFAULT_KEYBINDINGS.some((d) => sameRule(d, rule));
+export function shortcutLabelFor(rules: Keybinding[], command: KeybindingCommand): string | null {
+  const rule = rules.find((r) => r.command === command);
+  return rule ? shortcutText(rule.key) : null;
 }
 
-export function shortcutLabelFor(
-  resolved: ResolvedKeybinding[],
-  command: KeybindingCommand,
-): string | null {
-  const hit = resolved.find((r) => r.rule.command === command);
-  return hit ? formatShortcut(hit.shortcut) : null;
+/** "⌘1–9", or null once its keys no longer follow the digits. */
+export function rangeShortcutLabel(rules: Keybinding[], { commands }: CommandRange): string | null {
+  const first = keysOf(rules, commands[0])[0];
+  const follows = commands.every((command, i) => {
+    const keys = keysOf(rules, command);
+    return keys.length === 1 && keys[0] === `${first?.slice(0, -1)}${i + 1}`;
+  });
+  return follows ? `${shortcutText(first)}–${commands.length}` : null;
 }
 
 export function useShortcutLabel(command: KeybindingCommand | undefined): string | undefined {
-  const { resolved } = useKeybindingsState();
-  return command ? (shortcutLabelFor(resolved, command) ?? undefined) : undefined;
+  const { rules } = useKeybindingsState();
+  return command ? (shortcutLabelFor(rules, command) ?? undefined) : undefined;
 }
 
 export function ShortcutText({

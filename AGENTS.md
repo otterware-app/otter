@@ -98,6 +98,9 @@ setting usually needs no new package. Read [architecture](docs/architecture.md) 
     Worker with SQLite on OPFS. `backend.ts` coordinates tabs. `worker-host.ts` routes requests
     and effects to the right tab. `bridge.ts` stands in for the preload. `mail-oauth.ts` adapts
     Google and Microsoft sign-in through the relay.
+  - Shortcuts are commands in `src/main/keybindings/commands.ts`, each in one scope, matched by
+    TanStack Hotkeys. Handle them with `useCommandHandlers`, never a `window` listener. See
+    [Keyboard shortcuts](docs/architecture.md#keyboard-shortcuts).
   - Use `src/main/os-names.ts` for Mac or computer in copy and `shortcutText("mod+k")`
     for shortcuts (⌘K, Ctrl+K).
 - Each bundled extension declares `package.json#otter` with `apiVersion`, ID, display name,

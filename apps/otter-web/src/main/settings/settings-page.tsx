@@ -44,7 +44,7 @@ function SettingsPane({
   const modules = useEnabledAppModules();
   if (route.pane === "accounts") return <AccountsPane item={route.item} target={route.target} />;
   if (route.pane === "appearance") return <AppearancePane />;
-  if (route.pane === "keybindings") return <KeybindingsPane />;
+  if (route.pane === "keybindings") return <KeybindingsPane target={route.target} />;
   if (route.pane === "modules") return <ModulesPane target={route.target} />;
   if (route.pane === "labs") return <LabsPane />;
   if (route.pane === "extensions") return <CatalogSettings item={route.item} onSelect={onSelect} />;

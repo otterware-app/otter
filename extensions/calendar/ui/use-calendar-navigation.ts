@@ -2,8 +2,8 @@ import { type CalEvent, isOrganizer, hasGuests } from "./events";
 import type { CalendarActions } from "./actions";
 import { useEffect, useRef } from "react";
 import { useLatest } from "@otter/client/use-latest";
-import { isModClick } from "@otter/otter-web/extension-kit/keybindings/keys";
-import { isTypingTarget } from "@otter/otter-web/extension-kit/keybindings/targets";
+import { useCommandHandlers } from "@otter/otter-web/extension-kit/keybindings/dispatch";
+import { isEditable } from "@otter/otter-web/extension-kit/keybindings/targets";
 import { useCalendar } from "./calendar-store";
 import {
   sameDay,
@@ -97,53 +97,28 @@ export function useCalendarNavigation(range: CalendarRange, onMode: (mode: Calen
   return { go, openDay, openWeek, stepGrid, settle, peek };
 }
 
-export function useCalendarKeys(
+export function useCalendarCommands(
   go: (by: number) => void,
   selected: CalEvent | null,
   actions: CalendarActions,
 ) {
   const select = useCalendar((s) => s.select);
-  const keys = useLatest({ go, selected, actions, select });
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
-      if (isModClick(e) && !e.altKey && e.key.toLowerCase() === "p") {
-        e.preventDefault();
-        useCalendar.getState().setPicking({ teamId: null });
-        return;
-      }
-      if (
-        e.key === "Escape" &&
-        !e.defaultPrevented &&
-        !isTypingTarget(e) &&
-        !useCalendar.getState().selection &&
-        useCalendar.getState().team.length
-      ) {
-        e.preventDefault();
-        useCalendar.getState().clearTeam();
-        return;
-      }
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e)) return;
-      if ((e.target as HTMLElement | null)?.closest?.("[role=dialog],[role=menu]")) return;
-      const k = keys.current;
-      const key = e.key.toLowerCase();
-      const run = (fn: () => void) => {
-        e.preventDefault();
-        fn();
-      };
-      // No single letters: they'd catch the app's own (G then I).
-      if (key === "arrowright") run(() => k.go(1));
-      else if (key === "arrowleft") run(() => k.go(-1));
-      else if ((key === "backspace" || key === "delete") && k.selected && !k.selected.readOnly) {
-        const event = k.selected;
-        const mine = isOrganizer(event);
-        run(() => {
-          k.actions.remove(event, hasGuests(event) && mine);
-          k.select(null);
-        });
-      }
-    };
-    window.addEventListener("keydown", down);
-    return () => window.removeEventListener("keydown", down);
-  }, [keys]);
+  useCommandHandlers({
+    "calendar.next": () => go(1),
+    "calendar.previous": () => go(-1),
+    "calendar.showTeammate": () => useCalendar.getState().setPicking({ teamId: null }),
+    "calendar.deleteEvent": () => {
+      if (!selected || selected.readOnly) return false;
+      actions.remove(selected, hasGuests(selected) && isOrganizer(selected));
+      select(null);
+    },
+    "calendar.dismiss": (event) => {
+      const { selection, team, clearTeam } = useCalendar.getState();
+      if (selection) {
+        (document.activeElement as HTMLElement | null)?.blur();
+        select(null);
+      } else if (team.length && !isEditable(event.target)) clearTeam();
+      else return false;
+    },
+  });
 }

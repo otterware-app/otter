@@ -7,8 +7,11 @@ import {
   useInterfaceToggle,
 } from "@otter/otter-web/extension-kit/theme/interface-settings";
 import { useThreads } from "../client/hooks.ts";
-import { isTypingTarget } from "@otter/otter-web/extension-kit/keybindings/targets";
-import { useCommandHandlers } from "@otter/otter-web/extension-kit/keybindings/dispatch";
+import { isEditable } from "@otter/otter-web/extension-kit/keybindings/targets";
+import {
+  useCommandHandlers,
+  useCommandScope,
+} from "@otter/otter-web/extension-kit/keybindings/dispatch";
 import type { MessageSummary } from "../client/types.ts";
 import { type MessageDay } from "../client/rows.ts";
 import { pickAdvanceTarget } from "../client/advance-direction.ts";
@@ -209,12 +212,6 @@ export function useListNavigation(
     advanceReader(fromId: string) {
       return !!selectedRow && selectedRow.id === fromId && advance(selectedRow, focusedMessage);
     },
-    escape(event: KeyboardEvent) {
-      if (event.key !== "Escape" || !checkedCount || isTypingTarget(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      clearChecked();
-    },
   });
   useLayoutEffect(() => {
     advanceRef.current = handlers.advanceReader;
@@ -222,10 +219,6 @@ export function useListNavigation(
       advanceRef.current = () => false;
     };
   }, [advanceRef, handlers]);
-  useEffect(() => {
-    window.addEventListener("keydown", handlers.escape, true);
-    return () => window.removeEventListener("keydown", handlers.escape, true);
-  }, [handlers]);
 
   const selectionRef = useLatest(onSelectionChange);
 
@@ -260,18 +253,18 @@ export function useListNavigation(
     if (target) selectForNavigation(target.row, target.focus?.id);
   };
 
+  useCommandScope(checkedCount > 0 ? "mail.selection" : null);
   useCommandHandlers({
+    "list.clearSelection": clearChecked,
     "list.next": (event) => move(event, 1),
     "list.previous": (event) => move(event, -1),
     "list.extendSelectionDown": (event) => move(event, 1, true),
     "list.extendSelectionUp": (event) => move(event, -1, true),
     "list.open": listKey((event) => {
-      if (
-        event.key === "Enter" &&
-        event.target instanceof HTMLButtonElement &&
-        !event.target.matches("[data-message-row], .message-list-thread-row")
-      )
-        return false;
+      if (isEditable(event.target)) return false;
+      const control =
+        event.target instanceof Element && event.target.closest("button, a[href], [role=button]");
+      if (control && !control.matches("[data-message-row], .message-list-thread-row")) return false;
       if (!selectedRow) return false;
       openMessage(selectedRow, focusedMessage ?? undefined);
     }),

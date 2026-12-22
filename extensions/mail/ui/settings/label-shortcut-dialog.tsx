@@ -1,8 +1,7 @@
 import { Dialog } from "@otter/ui/components/dialog";
 import { Text } from "@otter/ui/components/text";
-import { useEffect, useMemo, useState } from "react";
-import { IN_MAIL, labelMoveCommand } from "@otter/otter-web/extension-kit/keybindings/commands";
-import { parseShortcut } from "@otter/otter-web/extension-kit/keybindings/keys";
+import { useState } from "react";
+import { labelMoveCommand } from "@otter/otter-web/extension-kit/keybindings/commands";
 import {
   removeKeybinding,
   useKeybindingsState,
@@ -12,10 +11,7 @@ import {
   WarningIcon,
   saveKeybinding,
 } from "@otter/otter-web/extension-kit/settings/keybinding-controls";
-import {
-  keybindingWarning,
-  type BindingRow,
-} from "@otter/otter-web/extension-kit/settings/keybinding-warnings";
+import { keybindingWarning } from "@otter/otter-web/extension-kit/settings/keybinding-warnings";
 
 export function LabelShortcutDialog({
   labelName,
@@ -27,19 +23,10 @@ export function LabelShortcutDialog({
   const { rules } = useKeybindingsState();
   const command = labelName ? labelMoveCommand(labelName) : null;
   const existing = rules.find((r) => command !== null && r.command === command) ?? null;
-  const [key, setKey] = useState("");
-  const [recording, setRecording] = useState(false);
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- Reset the local recording/editing session when its binding or dialog changes.
-    setKey(existing?.key ?? "");
-    setRecording(labelName !== null && !existing);
-  }, [labelName, existing]);
-  const rows = useMemo<BindingRow[]>(
-    () => rules.map((rule, i) => ({ id: `${i}`, rule, source: "Custom" as const })),
-    [rules],
-  );
-  const ownId = existing ? `${rules.indexOf(existing)}` : "__new__";
-  const warning = key ? keybindingWarning(rows, ownId, key, existing?.when ?? IN_MAIL) : null;
+  const [draft, setDraft] = useState<{ key: string } | null>(null);
+  if (!command && draft) setDraft(null);
+  const key = draft?.key ?? existing?.key ?? "";
+  const warning = command && key ? keybindingWarning(rules, { command, key }) : null;
   const segment = labelName?.split("/").pop() ?? "";
 
   return (
@@ -50,14 +37,11 @@ export function LabelShortcutDialog({
       }}
       title={`Shortcut for “${segment}”`}
       confirmLabel="Save"
-      confirmDisabled={!command || parseShortcut(key) === null}
+      confirmDisabled={!command || !key}
       onConfirm={() => {
         if (!command) return;
         onClose();
-        void saveKeybinding(
-          { command, key, when: existing?.when ?? IN_MAIL },
-          existing ?? undefined,
-        );
+        void saveKeybinding({ command, key }, existing ?? undefined);
       }}
       destructiveAction={
         existing
@@ -80,9 +64,8 @@ export function LabelShortcutDialog({
           <WarningIcon message={warning} />
           <KeyControl
             value={key}
-            recording={recording}
-            onRecordingChange={setRecording}
-            onChange={setKey}
+            autoRecord={command !== null && !existing}
+            onChange={(next) => setDraft({ key: next })}
           />
         </div>
       </div>

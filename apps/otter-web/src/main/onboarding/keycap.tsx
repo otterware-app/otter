@@ -1,5 +1,5 @@
 import type { KeybindingCommand } from "../keybindings/commands";
-import { strokeTokens } from "../keybindings/keys";
+import { keyTokens } from "../keybindings/keys";
 import { useKeybindingsState } from "../keybindings/store";
 import { Kbd } from "@otter/ui/components/kbd";
 import { cn } from "@otter/ui/lib/utils";
@@ -25,15 +25,15 @@ export function ShortcutKeys({
   command: KeybindingCommand;
   className?: string;
 }) {
-  const { resolved } = useKeybindingsState();
-  const binding = resolved.find((r) => r.rule.command === command);
+  const { rules } = useKeybindingsState();
+  const binding = rules.find((r) => r.command === command);
   if (!binding) return null;
   return (
     <span className={cn("inline-flex items-center gap-1", className)}>
-      {binding.shortcut.map((stroke, i) => (
+      {keyTokens(binding.key).map((tokens, i) => (
         <span key={i} className="inline-flex items-center gap-1">
           {i > 0 ? <span className="text-xs text-muted-foreground">then</span> : null}
-          {strokeTokens(stroke).map((token) => (
+          {tokens.map((token) => (
             <Keycap key={token}>{token}</Keycap>
           ))}
         </span>
