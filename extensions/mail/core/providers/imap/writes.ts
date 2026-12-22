@@ -1,19 +1,8 @@
-/**
- * Changing mail on the server. Read and starred are flags (\Seen,
- * \Flagged); every other label is a folder, so applying one moves the
- * message there (one folder per message: `capabilities.multipleLabels` is
- * false). The cache already shows the change (the handlers mirror it first);
- * here the server catches up, and moved messages get their new ids.
- *
- * Conversations follow Gmail's rules as far as folders allow: archiving
- * takes what's in the Inbox (your replies stay in Sent), moving to a folder
- * takes the received mail, trashing takes everything.
- */
+import { undisturbed } from "@otter/runtime/sql-client";
 
 import * as Effect from "effect/Effect";
 import { inThreadChange } from "@otter/contracts";
 
-import { atomic } from "../../storage/database.ts";
 import { captureMailbox } from "@otter/runtime/connections/account-store";
 import { evaluate } from "@otter/runtime/effects";
 import * as store from "../../storage/mail-store.ts";
@@ -54,27 +43,19 @@ const threadRows = Effect.fnUntraced(function* (
   );
 });
 
-/** Removes \Deleted messages: only `uids` (UID EXPUNGE); without UIDPLUS, only when nothing else is marked. */
 export const expungeOnly = Effect.fnUntraced(function* (client: ImapClient, uids: number[]) {
   if (uids.length === 0) return;
   if (client.has("UIDPLUS")) return yield* client.expunge(uids);
   const marked = yield* client.search({ deleted: true });
-  // Someone else's \Deleted mail would go too: ours stays marked (sync hides it) until theirs goes.
   if (marked.every((uid) => uids.includes(uid))) yield* client.expunge();
 });
 
-/** The folder's messages still under the ids they had, once it's selected; none when it's gone. */
 const selectLive = (client: ImapClient, path: string, refs: MessageRef[]) =>
   selectFolder(client, path).pipe(
     Effect.map((mailbox) => refs.filter((r) => r.uidValidity === mailbox.uidValidity)),
     Effect.catchTag("FolderGone", () => Effect.succeed<MessageRef[]>([])),
   );
 
-/**
- * UID MOVE, or COPY + \Deleted + a careful expunge. Out of Gmail's All Mail,
- * only a copy: there, the message is everywhere it has a label, and taking it
- * out of All Mail would delete it.
- */
 const moveUids = Effect.fnUntraced(function* (
   client: ImapClient,
   uids: number[],
@@ -89,12 +70,6 @@ const moveUids = Effect.fnUntraced(function* (
   return copied;
 });
 
-/**
- * Moves messages to their destinations (id → folder), then re-keys their
- * cached rows. Where the server doesn't say the new UID (no UIDPLUS), it's
- * found by Message-ID; failing that, the row goes and sync brings it back.
- * Answers old id → new id.
- */
 const moveMessages = Effect.fnUntraced(function* (
   accountId: string,
   client: ImapClient,
@@ -106,11 +81,11 @@ const moveMessages = Effect.fnUntraced(function* (
   const lost: { from: string; dest: Folder }[] = [];
   const byDest = new Map<Folder, string[]>();
   for (const [id, dest] of moves) {
-    if (parseMessageId(id).path === dest.path) continue;
+    if ((yield* evaluate(() => parseMessageId(id))).path === dest.path) continue;
     byDest.set(dest, [...(byDest.get(dest) ?? []), id]);
   }
   for (const [dest, ids] of byDest) {
-    for (const [path, refs] of byFolder(ids)) {
+    for (const [path, refs] of yield* evaluate(() => byFolder(ids))) {
       const live = yield* selectLive(client, path, refs);
       if (live.length === 0) continue;
       const copied = yield* moveUids(
@@ -134,16 +109,16 @@ const moveMessages = Effect.fnUntraced(function* (
     const uids = header ? yield* findByMessageId(client, header) : [];
     if (uids.length > 0) moved.set(from, messageId(mailbox.uidValidity, uids.at(-1)!, dest.path));
     else
-      yield* atomic(
+      yield* undisturbed(
         Effect.andThen(evaluate(owner.assertActive), store.deleteMessage(accountId, from)),
       );
   }
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(owner.assertActive);
       for (const [from, to] of moved) {
         const labels = (yield* store.getMessageLabelIds(accountId, from)) ?? [];
-        const dest = folders.get(parseMessageId(to).path);
+        const dest = folders.get((yield* evaluate(() => parseMessageId(to))).path);
         yield* store.renameMessage(accountId, from, to, rowLabels(dest, labels));
         rememberMove(accountId, from, to);
       }
@@ -167,12 +142,15 @@ const settleRows = Effect.fnUntraced(function* (
     if (moved.has(row.id)) continue;
     const current = yield* store.getMessageLabelIds(accountId, row.id);
     if (!current) continue;
-    const want = rowLabels(folders.get(parseMessageId(row.id).path), current);
+    const want = rowLabels(
+      folders.get((yield* evaluate(() => parseMessageId(row.id))).path),
+      current,
+    );
     const add = want.filter((l) => !current.includes(l));
     const remove = current.filter((l) => !want.includes(l));
     if (add.length || remove.length) yield* store.applyLabelChange(accountId, row.id, add, remove);
   }
-}, atomic);
+}, undisturbed);
 
 const setFlags = Effect.fnUntraced(function* (
   client: ImapClient,
@@ -186,7 +164,7 @@ const setFlags = Effect.fnUntraced(function* (
   if (change.addLabelIds?.includes("STARRED")) add.push("\\Flagged");
   if (change.removeLabelIds?.includes("STARRED")) remove.push("\\Flagged");
   if (add.length === 0 && remove.length === 0) return;
-  for (const [path, refs] of byFolder(ids)) {
+  for (const [path, refs] of yield* evaluate(() => byFolder(ids))) {
     const uids = (yield* selectLive(client, path, refs)).map((r) => r.uid);
     if (uids.length > 0) yield* client.store(uids, { add, remove });
   }
@@ -209,7 +187,7 @@ const changeLabels = Effect.fnUntraced(function* (
       const moves = yield* planMoves({ accountId, client, folders, rows, change, wholeThread });
       const now = yield* foldersOf(accountId, client);
       const moved = yield* moveMessages(accountId, client, now, moves);
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(owner.assertActive);
           yield* settleRows(accountId, folders, rows, moved);
@@ -284,7 +262,7 @@ export const deleteForever = Effect.fnUntraced(function* (accountId: string, ids
       }
     }),
   );
-  yield* atomic(
+  yield* undisturbed(
     Effect.andThen(
       evaluate(owner.assertActive),
       editTrashedFrom(accountId, (origins) => {
@@ -310,12 +288,11 @@ export const emptyFolder = Effect.fnUntraced(function* (
       if (uids.length === 0) return;
       for (const uid of uids) ids.add(messageId(mailbox.uidValidity, uid, folder.path));
       yield* client.store("1:*", { add: ["\\Deleted"] });
-      // Everything in the folder goes, so a plain EXPUNGE takes nothing else.
       yield* client.expunge();
     }),
   );
   if (labelId === "TRASH")
-    yield* atomic(Effect.andThen(evaluate(owner.assertActive), forgetTrashedFrom(accountId)));
+    yield* undisturbed(Effect.andThen(evaluate(owner.assertActive), forgetTrashedFrom(accountId)));
   return [...ids];
 });
 
@@ -336,8 +313,9 @@ export const createLabel = (accountId: string, name: string) =>
     }),
   );
 
-const renameFolder = (accountId: string, labelId: string, name: string) =>
-  useImapClient(accountId, (client) =>
+const renameFolder = (accountId: string, labelId: string, name: string) => {
+  const owner = captureMailbox(accountId);
+  return useImapClient(accountId, (client) =>
     Effect.gen(function* () {
       const folders = yield* listFolders(accountId, client);
       const from = folders.get(labelId);
@@ -349,9 +327,16 @@ const renameFolder = (accountId: string, labelId: string, name: string) =>
       yield* client.renameMailbox(from.path, to);
       yield* listFolders(accountId, client);
       const { uidValidity } = yield* client.status(to);
-      if (uidValidity !== null) yield* renameFolderState(accountId, from.path, to, uidValidity);
+      if (uidValidity !== null)
+        yield* undisturbed(
+          Effect.andThen(
+            evaluate(owner.assertActive),
+            renameFolderState(accountId, from.path, to, uidValidity),
+          ),
+        );
     }),
   );
+};
 
 export const updateLabel = (accountId: string, { labelId, name }: LabelEdit) =>
   name ? renameFolder(accountId, labelId, name) : Effect.void;
@@ -362,7 +347,6 @@ export const deleteLabel = (accountId: string, labelId: string) =>
       const folder = (yield* listFolders(accountId, client)).get(labelId);
       if (isSystemLabel(labelId) || folder?.role)
         return yield* Effect.fail(new Error("Only your own folders can be deleted."));
-      // Deleted or renamed elsewhere since the sidebar listed it: it's gone either way.
       if (!folder) return;
       const mailbox = yield* selectFolder(client, folder.path);
       const uids = yield* client.search("ALL");
@@ -373,7 +357,6 @@ export const deleteLabel = (accountId: string, labelId: string) =>
         );
         yield* moveMessages(accountId, client, yield* foldersOf(accountId, client), moves);
       }
-      // Some servers won't delete the folder that's open.
       yield* client.select("INBOX");
       yield* client.deleteMailbox(folder.path);
       yield* listFolders(accountId, client);

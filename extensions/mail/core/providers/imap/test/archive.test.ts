@@ -303,7 +303,6 @@ describe("Archiving over IMAP", () => {
       INBOX: "",
       "[Gmail]/All Mail": "\\All",
       "[Gmail]/Sent Mail": "\\Sent",
-      // A Gmail label named Archive: archiving mustn't add it.
       Archive: "",
     });
     const { accountId } = await mailbox("[Gmail]/Sent Mail");
@@ -320,7 +319,6 @@ describe("Archiving over IMAP", () => {
       (await Effect.runPromise(provider.listLabels(accountId))).map((l) => l.id),
     ).not.toContain("ARCHIVE");
 
-    // Undo: a copy back into the inbox; taking it out of All Mail would delete it in Gmail.
     const sent = server.commands.length;
     await Effect.runPromise(provider.modifyThread(accountId, "t", { addLabelIds: ["INBOX"] }));
     const undo = server.commands.slice(sent);

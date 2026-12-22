@@ -1,6 +1,7 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
-import { getDb, atomic } from "./database.ts";
+import { getDb } from "./database.ts";
 import { readCount } from "./rows.ts";
 
 const readDownloadQueue = S.decodeUnknownEffect(
@@ -47,4 +48,4 @@ export const markBodyFetchFailed = Effect.fnUntraced(function* (
   if (!row) return;
   const delay = Math.min(BODY_RETRY_BASE_MS * 2 ** row.bodyAttempts, BODY_RETRY_MAX_MS);
   yield* sql`UPDATE messages SET bodyAttempts = bodyAttempts + 1, bodyRetryAt = ${Date.now() + delay} WHERE accountId = ${accountId} AND id = ${messageId}`;
-}, atomic);
+}, undisturbed);

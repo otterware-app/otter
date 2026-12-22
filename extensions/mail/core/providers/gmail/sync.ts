@@ -1,4 +1,4 @@
-import { atomic } from "../../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import * as Result from "effect/Result";
@@ -42,7 +42,6 @@ const forEachPage = Effect.fnUntraced(function* <A extends { nextPageToken?: str
   } while (token);
 });
 
-// Kept in kv, so a backfill survives quitting and picks up where it stopped.
 const seedKey = (accountId: string) => `fullSyncSeed:${accountId}`;
 const cursorKey = (accountId: string) => `fullSyncCursor:${accountId}`;
 const refreshKey = (accountId: string) => `fullSyncRefresh:${accountId}`;
@@ -54,19 +53,18 @@ export const syncGmail = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
 ): Effect.fn.Return<void, Error> {
-  ctx.update({ phase: "incremental" });
+  yield* evaluate(() => ctx.update({ phase: "incremental" }));
   let historyId = (yield* store.getSyncState(accountId)).historyId;
   if (!historyId) {
-    // A new mailbox. Labels first — the sidebar and message chips depend on
-    // them; then the feed starts now, and a backfill lists what came before.
-    ctx.update({ phase: "labels" });
-    if (yield* refreshLabels(accountId, true, ctx)) ctx.bumpRevision();
+    yield* evaluate(() => ctx.update({ phase: "labels" }));
+    if (yield* refreshLabels(accountId, true, ctx)) yield* evaluate(() => ctx.bumpRevision());
     historyId = yield* startFeed(accountId, ctx);
   }
 
   const delta = yield* incrementalSync(accountId, historyId, ctx);
   yield* evaluate(ctx.assertActive);
-  if (yield* refreshLabels(accountId, delta.changed, ctx)) ctx.bumpRevision();
+  if (yield* refreshLabels(accountId, delta.changed, ctx))
+    yield* evaluate(() => ctx.bumpRevision());
   yield* ctx.newMail(delta.added);
   yield* evaluate(ctx.assertActive);
   yield* learnDraftIds(accountId, delta.changed, ctx);
@@ -84,7 +82,6 @@ export const backfillGmail = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
 ): Effect.fn.Return<void, Error> {
-  // The feed starts first (syncGmail), so nothing is missed meanwhile.
   if (!(yield* store.getSyncState(accountId)).historyId) return;
   if ((yield* store.getKv(refreshKey(accountId))) === "1") yield* refreshMailbox(accountId, ctx);
   else if (!(yield* store.getSyncState(accountId)).fullSyncDone) yield* fillMailbox(accountId, ctx);
@@ -100,7 +97,7 @@ const startFeed = Effect.fnUntraced(function* (
   const seed = (yield* getProfile(accountId)).historyId;
   if (!seed)
     return yield* Effect.fail(new Error("Gmail didn't say where the mailbox's history starts."));
-  yield* atomic(
+  yield* undisturbed(
     Effect.andThen(
       evaluate(ctx.assertActive),
       store.setSyncCheckpoint(accountId, { historyId: seed }, { [seedKey(accountId)]: seed }),
@@ -121,17 +118,10 @@ const finishBackfill = Effect.fnUntraced(function* (accountId: string) {
       [refreshKey(accountId)]: "",
     },
   );
-}, atomic);
+}, undisturbed);
 
-// Rows per write, with the thread let go between them: a hundred, with the search index, held
-// it for tens of milliseconds. Each write stands on its own, so stopping between them is a
-// resume like any other.
 const WRITE_BATCH = 25;
 
-/**
- * `new`: mail the labels' counts don't have yet, which moves them. A backfill's are in the
- * server's counts already.
- */
 const fetchAndStore = Effect.fnUntraced(function* (
   accountId: string,
   ids: string[],
@@ -160,7 +150,7 @@ const fetchAndStore = Effect.fnUntraced(function* (
     yield* evaluate(ctx.assertActive);
     for (let i = 0; i < fetched.length; i += WRITE_BATCH) {
       if (i > 0) yield* Effect.promise(yieldThread);
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(ctx.assertActive);
           yield* upsert(accountId, yield* uncached(fetched.slice(i, i + WRITE_BATCH)), { counted });
@@ -194,7 +184,9 @@ const refreshLabels = Effect.fnUntraced(function* (
   }
   if (!due) return false;
   const labels = yield* listLabels(accountId);
-  yield* atomic(Effect.andThen(evaluate(ctx.assertActive), store.upsertLabels(accountId, labels)));
+  yield* undisturbed(
+    Effect.andThen(evaluate(ctx.assertActive), store.upsertLabels(accountId, labels)),
+  );
   state.labelsAt = Date.now();
   state.labelsDirty = false;
   return true;
@@ -202,16 +194,6 @@ const refreshLabels = Effect.fnUntraced(function* (
 
 const META_CHUNK = 100;
 
-/**
- * The first sync of a mailbox. On the Mac, over IMAP (every row in seconds),
- * then the category labels IMAP doesn't carry.
- *
- * Otherwise through the API: the newest page of the inbox, then the whole
- * mailbox newest first (Spam and Trash after it: backfillSpamTrash), caching
- * what isn't cached yet, 100 messages at a time so lists fill in steadily.
- * Resumable: the page cursor is kept after every page, so a failure (rate
- * limits, sleep, quit) continues where it stopped instead of starting over.
- */
 const fillMailbox = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
@@ -222,7 +204,7 @@ const fillMailbox = Effect.fnUntraced(function* (
         yield* fillOverImap(accountId, ctx);
         yield* evaluate(ctx.assertActive);
         yield* fillCategories(accountId, ctx);
-        yield* atomic(
+        yield* undisturbed(
           Effect.gen(function* () {
             yield* evaluate(ctx.assertActive);
             yield* finishBackfill(accountId);
@@ -247,7 +229,7 @@ const fillMailbox = Effect.fnUntraced(function* (
   yield* evaluate(ctx.assertActive);
   const resume = (yield* store.getKv(cursorKey(accountId))) || undefined;
   let synced = yield* store.countAllMessages(accountId);
-  ctx.update({ phase: "full", synced, total });
+  yield* evaluate(() => ctx.update({ phase: "full", synced, total }));
   if (resume) logger.info("mail-sync", `full sync resuming for ${accountId} at ${synced}`);
 
   const inbox = yield* listMessageIdsPage(accountId, {
@@ -264,8 +246,8 @@ const fillMailbox = Effect.fnUntraced(function* (
       ctx,
       "uncached",
     )).length;
-    ctx.update({ synced });
-    ctx.bumpRevision();
+    yield* evaluate(() => ctx.update({ synced }));
+    yield* evaluate(() => ctx.bumpRevision());
   }
 
   yield* forEachPage(
@@ -276,7 +258,7 @@ const fillMailbox = Effect.fnUntraced(function* (
           !resume || pageToken !== resume || err.status !== 400
             ? Effect.fail(err)
             : Effect.gen(function* () {
-                yield* atomic(
+                yield* undisturbed(
                   Effect.andThen(evaluate(ctx.assertActive), store.setKv(cursorKey(accountId), "")),
                 );
                 return yield* listMessageIdsPage(accountId, { spamTrash: false });
@@ -287,7 +269,7 @@ const fillMailbox = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         yield* evaluate(ctx.assertActive);
         if (total === null && page.resultSizeEstimate)
-          ctx.update({ total: page.resultSizeEstimate });
+          yield* evaluate(() => ctx.update({ total: page.resultSizeEstimate }));
 
         const fresh = yield* store.filterUnknownIds(accountId, page.ids);
         for (let i = 0; i < fresh.length; i += META_CHUNK) {
@@ -297,11 +279,11 @@ const fillMailbox = Effect.fnUntraced(function* (
             ctx,
             "uncached",
           )).length;
-          ctx.update({ synced });
-          ctx.bumpRevision();
+          yield* evaluate(() => ctx.update({ synced }));
+          yield* evaluate(() => ctx.bumpRevision());
         }
 
-        yield* atomic(
+        yield* undisturbed(
           Effect.andThen(
             evaluate(ctx.assertActive),
             store.setKv(cursorKey(accountId), page.nextPageToken ?? ""),
@@ -311,7 +293,7 @@ const fillMailbox = Effect.fnUntraced(function* (
     resume,
   );
 
-  yield* atomic(Effect.andThen(evaluate(ctx.assertActive), finishBackfill(accountId)));
+  yield* undisturbed(Effect.andThen(evaluate(ctx.assertActive), finishBackfill(accountId)));
 });
 
 const applyChanges = Effect.fnUntraced(function* (
@@ -323,7 +305,7 @@ const applyChanges = Effect.fnUntraced(function* (
   const unknown = new Set<string>();
   let batch: store.HistoryOp[] = [];
   let rows = 0;
-  const write = atomic(
+  const write = undisturbed(
     Effect.gen(function* () {
       yield* evaluate(ctx.assertActive);
       for (const op of batch) if (op.kind === "deleted") unknown.delete(op.id);
@@ -362,32 +344,22 @@ const fillCategories = Effect.fnUntraced(function* (
       ctx,
       { counted: false },
     );
-    yield* atomic(
+    yield* undisturbed(
       Effect.andThen(evaluate(ctx.assertActive), store.recountLabels(accountId, [label.id])),
     );
   }
-  ctx.bumpRevision();
+  yield* evaluate(() => ctx.bumpRevision());
 });
 
-/**
- * After the history feed expired, Gmail can't say what changed while we were
- * away, so the cache is compared with the mailbox by listing ids (every
- * message's, then each label's) rather than re-reading every message: a page
- * of 500 ids costs what one message does. Cached mail gets its labels as
- * listed, mail Gmail no longer has is dropped, and what the cache lacks is
- * fetched.
- */
 const refreshMailbox = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
 ): Effect.fn.Return<void, Error> {
   logger.info("mail-sync", `comparing ${accountId} with Gmail's listings`);
-  ctx.update({ phase: "full", synced: 0, total: null });
-  // What the cache held before listing; rows written after are the feed's,
-  // newer than the listing.
+  yield* evaluate(() => ctx.update({ phase: "full", synced: 0, total: null }));
   const cached = yield* store.getAllMessageLabels(accountId);
   const all = yield* listAllIds(accountId);
-  ctx.update({ total: all.length });
+  yield* evaluate(() => ctx.update({ total: all.length }));
   const listed = new Set(all);
   const members = new Map<string, Set<string>>();
   for (const label of yield* store.getLabels(accountId)) {
@@ -412,7 +384,6 @@ const refreshMailbox = Effect.fnUntraced(function* (
     if (remove.length) ops.push({ kind: "labelsRemoved", id, labelIds: remove });
     if (ops.length) changes.push(ops);
   }
-  // Gmail's counts were read before this listing: the cache's labels decide them.
   yield* applyChanges(accountId, changes, ctx, { counted: false });
   if (changes.length > 0) {
     const touched = new Set<string>();
@@ -422,21 +393,21 @@ const refreshMailbox = Effect.fnUntraced(function* (
         if (op.kind !== "deleted") for (const label of op.labelIds) touched.add(label);
       }
     }
-    yield* atomic(
+    yield* undisturbed(
       Effect.andThen(evaluate(ctx.assertActive), store.recountLabels(accountId, [...touched])),
     );
-    ctx.bumpRevision();
+    yield* evaluate(() => ctx.bumpRevision());
   }
   logger.info("mail-sync", `${changes.length} messages changed comparing ${accountId}`);
 
   const missing = all.filter((id) => !cached.has(id));
   let synced = all.length - missing.length;
-  ctx.update({ synced });
+  yield* evaluate(() => ctx.update({ synced }));
   for (let i = 0; i < missing.length; i += META_CHUNK) {
     synced += (yield* fetchAndStore(accountId, missing.slice(i, i + META_CHUNK), ctx, "uncached"))
       .length;
-    ctx.update({ synced });
-    ctx.bumpRevision();
+    yield* evaluate(() => ctx.update({ synced }));
+    yield* evaluate(() => ctx.bumpRevision());
   }
 
   yield* evaluate(ctx.assertActive);
@@ -445,13 +416,6 @@ const refreshMailbox = Effect.fnUntraced(function* (
 
 const DRAFT_CHECK_MAX_AGE_MS = 10 * 60_000;
 
-/**
- * One cheap drafts.list: records each cached draft's id (opening a draft then
- * needs no Gmail lookup) and removes stale local draft rows — every draft
- * edit mints a new message id, so older copies (and drafts sent or deleted
- * elsewhere) would otherwise linger in Drafts and its count. Runs when the
- * history feed reported changes (drafts show up there) or every 10 minutes.
- */
 const learnDraftIds = Effect.fnUntraced(function* (
   accountId: string,
   mailChanged: boolean,
@@ -476,10 +440,10 @@ const learnDraftIds = Effect.fnUntraced(function* (
         if (missing.length) {
           yield* fetchAndStore(accountId, missing, ctx, "uncached");
           yield* evaluate(ctx.assertActive);
-          ctx.bumpRevision();
+          yield* evaluate(() => ctx.bumpRevision());
         }
       }
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(ctx.assertActive);
           for (const d of drafts) yield* store.setDraftId(accountId, d.messageId, d.draftId);
@@ -499,7 +463,7 @@ const learnDraftIds = Effect.fnUntraced(function* (
             }
             if (stale.length > 0) {
               logger.info("mail-sync", `removed ${stale.length} stale draft rows`);
-              ctx.bumpRevision();
+              yield* evaluate(() => ctx.bumpRevision());
             }
           }
         }),
@@ -527,12 +491,12 @@ const backfillSpamTrash = Effect.fnUntraced(function* (
           const fresh = yield* store.filterUnknownIds(accountId, page.ids);
           if (fresh.length > 0) {
             yield* fetchAndStore(accountId, fresh, ctx, "uncached");
-            ctx.bumpRevision();
+            yield* evaluate(() => ctx.bumpRevision());
           }
         }),
     );
   }
-  yield* atomic(
+  yield* undisturbed(
     Effect.andThen(evaluate(ctx.assertActive), store.setKv(spamTrashKey(accountId), "1")),
   );
   logger.info("mail-sync", `spam/trash backfill done for ${accountId}`);
@@ -608,14 +572,14 @@ const saveHistoryPosition = Effect.fnUntraced(function* (
   } else {
     yield* store.setSyncState(accountId, { historyId });
   }
-}, atomic);
+}, undisturbed);
 
 const incrementalSync = Effect.fnUntraced(function* (
   accountId: string,
   historyId: string,
   ctx: SyncContext,
 ): Effect.fn.Return<{ added: MessageSummary[]; changed: boolean }, Error> {
-  ctx.update({ phase: "incremental", synced: 0 });
+  yield* evaluate(() => ctx.update({ phase: "incremental", synced: 0 }));
   const replay = (yield* store.getKv(replayKey(accountId))) || null;
   const delta = yield* readWholeHistory(accountId, replay ?? historyId, ctx);
   yield* evaluate(ctx.assertActive);
@@ -634,16 +598,16 @@ const incrementalSync = Effect.fnUntraced(function* (
   const added = newIds.length > 0 ? yield* fetchAndStore(accountId, newIds, ctx, "new") : [];
   if (missedIds.length > 0) yield* fetchAndStore(accountId, missedIds, ctx, "uncached");
   const fetched = newIds.length + missedIds.length;
-  if (fetched > 0) ctx.update({ synced: fetched });
+  if (fetched > 0) yield* evaluate(() => ctx.update({ synced: fetched }));
 
   const changed = opsByMessage.size > 0 || fetched > 0;
-  yield* atomic(
+  yield* undisturbed(
     Effect.andThen(
       evaluate(ctx.assertActive),
       saveHistoryPosition(accountId, latestHistoryId, replay),
     ),
   );
-  if (changed) ctx.bumpRevision();
+  if (changed) yield* evaluate(() => ctx.bumpRevision());
   return { added, changed };
 });
 
@@ -655,7 +619,7 @@ const restartFeed = Effect.fnUntraced(function* (
   const { historyId } = yield* getProfile(accountId);
   if (!historyId)
     return yield* Effect.fail(new Error("Gmail didn't say where the mailbox's history starts."));
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(ctx.assertActive);
       yield* store.setSyncCheckpoint(

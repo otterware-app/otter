@@ -7,7 +7,7 @@ import { gate } from "@otter/runtime/testing";
 import { attempt } from "@otter/runtime/effects";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { settleLabelWrite } from "@otter/extension-mail/core/operations/label-writes";
-import { closeMailbox, closeMailboxes } from "@otter/runtime/connections/session";
+import { closeMailbox, closeMailboxes, mailboxSession } from "@otter/runtime/connections/session";
 import { labels } from "@otter/extension-mail/core/operations/labels";
 import { changes } from "@otter/extension-mail/core/operations/changes";
 import {
@@ -76,19 +76,32 @@ it("keeps a successful copy, reverts a refusal and waits for both before the nex
   const copied = gate(),
     release = gate();
   const first = Effect.runPromise(
-    settleLabelWrite("gmail:modifyMessage", "me", ["a", "b"], [], ["UNREAD"], (id) =>
-      id === "a"
-        ? Effect.fail(new Error("refused"))
-        : attempt(async () => {
-            copied.resolve();
-            await release.promise;
-          }),
+    settleLabelWrite(
+      "gmail:modifyMessage",
+      mailboxSession("me"),
+      ["a", "b"],
+      [],
+      ["UNREAD"],
+      (id) =>
+        id === "a"
+          ? Effect.fail(new Error("refused"))
+          : attempt(async () => {
+              copied.resolve();
+              await release.promise;
+            }),
     ),
   ).catch((error) => error);
   await copied.promise;
   const next = vi.fn();
   const second = Effect.runPromise(
-    settleLabelWrite("gmail:modifyMessage", "me", ["a"], ["STARRED"], [], Effect.sync(next)),
+    settleLabelWrite(
+      "gmail:modifyMessage",
+      mailboxSession("me"),
+      ["a"],
+      ["STARRED"],
+      [],
+      Effect.sync(next),
+    ),
   );
   await Effect.runPromise(Effect.yieldNow);
   expect(next).not.toHaveBeenCalled();
@@ -103,7 +116,9 @@ it("takes the second snapshot after rolling back a failed earlier edit", async (
   const started = gate(),
     release = gate();
   const edit = (write: Effect.Effect<void, Error>) =>
-    Effect.runPromise(settleLabelWrite("gmail:modifyMessage", "me", ["a"], [], ["UNREAD"], write));
+    Effect.runPromise(
+      settleLabelWrite("gmail:modifyMessage", mailboxSession("me"), ["a"], [], ["UNREAD"], write),
+    );
   const first = edit(
     attempt(async () => {
       started.resolve();
@@ -150,7 +165,14 @@ it("discards old rollbacks and queued writes after the same address reconnects",
     release = gate();
   const edit = (operation: Effect.Effect<unknown, Error>) =>
     Effect.runPromiseExit(
-      settleLabelWrite("gmail:modifyMessage", "me", ["a"], [], ["UNREAD"], operation),
+      settleLabelWrite(
+        "gmail:modifyMessage",
+        mailboxSession("me"),
+        ["a"],
+        [],
+        ["UNREAD"],
+        operation,
+      ),
     );
   const first = edit(
     attempt(async () => {

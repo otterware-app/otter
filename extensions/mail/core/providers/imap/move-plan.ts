@@ -1,4 +1,5 @@
-import { atomic } from "../../storage/database.ts";
+import { evaluate } from "@otter/runtime/effects";
+import { undisturbed } from "@otter/runtime/sql-client";
 import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
@@ -37,14 +38,14 @@ export const editTrashedFrom = Effect.fnUntraced(function* (
 ) {
   const trashed = yield* trashedFrom(accountId);
   const before = JSON.stringify(trashed);
-  edit(trashed);
+  yield* evaluate(() => edit(trashed));
   const after = JSON.stringify(trashed);
   if (after !== before) yield* store.setKv(trashedKey(accountId), after);
-}, atomic);
+}, undisturbed);
 
 export const forgetTrashedFrom = Effect.fnUntraced(function* (accountId: string) {
   return yield* store.setKv(trashedKey(accountId), "{}");
-}, atomic);
+}, undisturbed);
 
 type Moves = Map<string, Folder>;
 
@@ -104,7 +105,7 @@ const fileInto = Effect.fnUntraced(function* (
     ? yield* ensureFolder(accountId, client, ...madeWhenMissing)
     : folders.forLabel(target);
   if (!destination) return new Map();
-  const elsewhere = rows.filter((row) => pathOf(row) !== destination.path);
+  const elsewhere = yield* evaluate(() => rows.filter((row) => pathOf(row) !== destination.path));
   return moveAll(
     wholeThread ? threadRowsToFile(request, elsewhere, target) : elsewhere,
     destination,
@@ -124,7 +125,7 @@ const putBack = Effect.fnUntraced(function* (request: MoveRequest, roles: Role[]
   });
   const moves: Moves = new Map();
   for (const row of rows) {
-    const role = roleOf(folders, row);
+    const role = yield* evaluate(() => roleOf(folders, row));
     if (!role || !roles.includes(role)) continue;
     const destination = yield* home(row, role);
     if (destination) moves.set(row.id, destination);
@@ -143,7 +144,7 @@ export const planMoves = Effect.fnUntraced(function* (
   const archived = removed.filter((label) => label === "INBOX" || isUserFolder(folders, label));
   if (archived.length > 0) {
     const archive = yield* ensureFolder(accountId, client, "ARCHIVE", "Archive");
-    return moveAll(rowsShownIn(folders, rows, archived), archive);
+    return yield* evaluate(() => moveAll(rowsShownIn(folders, rows, archived), archive));
   }
 
   const left = PUT_BACK_WHEN_REMOVED.filter((role) => removed.includes(role));

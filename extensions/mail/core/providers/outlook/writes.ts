@@ -1,4 +1,6 @@
-import { atomic } from "../../storage/database.ts";
+import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
+import { evaluate } from "@otter/runtime/effects";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { ARCHIVE_LABEL_ID, inThreadChange, SNOOZED_LABEL_ID } from "@otter/contracts";
 
@@ -124,7 +126,6 @@ function patchFor(message: ApiMessage, change: LabelChange): Record<string, unkn
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
-/** True: a stranger's message going to Junk; false: one leaving it for the Inbox. */
 const junkMove = Effect.fnUntraced(function* (accountId: string, message: ApiMessage, to: string) {
   if (isOwnMail(accountId, message)) return null;
   if (to === (yield* wellKnownId(accountId, "junkemail"))) return true;
@@ -133,12 +134,6 @@ const junkMove = Effect.fnUntraced(function* (accountId: string, message: ApiMes
   return null;
 });
 
-/**
- * Junk and Not junk the way Outlook's own buttons do: the sender joins (or leaves) the
- * mailbox's Blocked senders, so what they send next lands in Junk too, which a move
- * alone doesn't do. Graph has this only in beta (deprecated, with no replacement that
- * blocks), so a refusal falls back to the plain move.
- */
 const markJunk = (accountId: string, message: ApiMessage, junk: boolean) => {
   const action = junk ? "markAsJunk" : "markAsNotJunk";
   return tellGraph(accountId, `${GRAPH_BETA}${messagePath(message.id)}/${action}`, {
@@ -169,7 +164,6 @@ const apply = Effect.fnUntraced(function* (
   change: LabelChange,
   wholeThread: boolean,
 ) {
-  // Properties first: a move answers before Graph has finished with the message.
   const patches: BatchRequest[] = [];
   const moves: BatchRequest[] = [];
   const junkMarks: { message: ApiMessage; junk: boolean }[] = [];
@@ -260,7 +254,6 @@ export const markRead = (accountId: string, messageIds: string[]) =>
     messageIds.map((id) => ({ method: "PATCH", url: messagePath(id), body: { isRead: true } })),
   );
 
-/** As Outlook deletes from Deleted Items: gone from every folder, still in its Recover deleted items. */
 export const deleteForever = (accountId: string, messageIds: string[]) =>
   run(
     accountId,
@@ -325,10 +318,12 @@ function messagesInCategory(accountId: string, name: string) {
 }
 
 const renameCachedLabel = Effect.fnUntraced(function* (
-  accountId: string,
+  owner: MailboxSession,
   from: string,
   to: string,
 ) {
+  yield* evaluate(owner.assertActive);
+  const { accountId } = owner;
   yield* store.applyHistoryChanges(
     accountId,
     (yield* store.getMessageIdsForLabel(accountId, from)).flatMap((id) => [
@@ -337,7 +332,7 @@ const renameCachedLabel = Effect.fnUntraced(function* (
     ]),
   );
   renamePendingLabel(accountId, from, to);
-});
+}, undisturbed);
 
 const retag = Effect.fnUntraced(function* (accountId: string, from: string, to: string | null) {
   const messages = yield* messagesInCategory(accountId, from);
@@ -359,6 +354,7 @@ const updateCategory = Effect.fnUntraced(function* (
   category: string,
   edit: LabelEdit,
 ) {
+  const owner = mailboxSession(accountId);
   const all = yield* masterCategories(accountId);
   const own = all.find((c) => c.displayName === category);
   if (!own)
@@ -373,11 +369,7 @@ const updateCategory = Effect.fnUntraced(function* (
         yield* tellGraph(accountId, MASTER_CATEGORIES, { method: "POST", body });
       }
       yield* retag(accountId, old.displayName, displayName);
-      yield* renameCachedLabel(
-        accountId,
-        categoryLabel(old.displayName),
-        categoryLabel(displayName),
-      );
+      yield* renameCachedLabel(owner, categoryLabel(old.displayName), categoryLabel(displayName));
       yield* tellGraph(accountId, categoryPath(old), { method: "DELETE" });
     }
   } else if (color !== own.color) {
@@ -396,6 +388,7 @@ const renameFolder = Effect.fnUntraced(function* (
   folderId: string,
   name: string,
 ) {
+  const owner = mailboxSession(accountId);
   const { folders } = yield* ensureMailbox(accountId);
   const folder = folders.find((f) => f.id === folderId);
   if (!folder) return yield* Effect.fail(new Error("That folder isn't in Outlook anymore."));
@@ -415,14 +408,14 @@ const renameFolder = Effect.fnUntraced(function* (
   if (leaf !== before.leaf)
     yield* tellGraph(accountId, path, { method: "PATCH", body: { displayName: leaf } });
   const after = yield* readMailbox(accountId);
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       for (const old of folders.filter((f) => `${f.name}/`.startsWith(`${folder.name}/`))) {
         const renamed = name + old.name.slice(folder.name.length);
         const current = after.folders.find((f) => f.name === renamed) ?? old;
         if (current.id !== old.id)
           yield* renameCachedLabel(
-            accountId,
+            owner,
             `${FOLDER_PREFIX}${old.id}`,
             `${FOLDER_PREFIX}${current.id}`,
           );
@@ -447,14 +440,15 @@ const deleteCategory = Effect.fnUntraced(function* (accountId: string, category:
 });
 
 const deleteFolder = Effect.fnUntraced(function* (accountId: string, folderId: string) {
+  const owner = mailboxSession(accountId);
   const { folders } = yield* ensureMailbox(accountId);
   const folder = folders.find((f) => f.id === folderId);
   yield* tellGraph(accountId, folderPath(folderId), { method: "DELETE" });
   if (!folder) return;
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       for (const child of folders.filter((f) => `${f.name}/`.startsWith(`${folder.name}/`)))
-        yield* renameCachedLabel(accountId, `${FOLDER_PREFIX}${child.id}`, "TRASH");
+        yield* renameCachedLabel(owner, `${FOLDER_PREFIX}${child.id}`, "TRASH");
     }),
   );
 });

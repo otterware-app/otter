@@ -6,17 +6,6 @@ import { attempt } from "@otter/runtime/effects";
 import { jobsByKey } from "@otter/runtime/jobs";
 import type { SenderAvatarResult } from "@otter/contracts/mail-operations";
 import { backendCache } from "@otter/runtime/cache";
-/**
- * Sender avatars. Gmail exposes no sender photos, so this resolves them from
- * side channels, best first:
- *   1. Google People API (contacts + "other contacts") — real profile photos
- *   2. Gravatar
- *   3. The sender domain's favicon/logo (Google s2, then DuckDuckGo icons;
- *      tried for the exact domain and its registrable root, skipped for
- *      free-mail domains)
- * Results — including misses — are cached in the mail store's kv table so each
- * sender costs at most one network cascade per TTL window.
- */
 
 import { fetchImageAsDataUrl as fetchImage } from "@otter/runtime/images";
 import { fromBase64, sha256Hex } from "@otter/shared/bytes";
@@ -41,7 +30,6 @@ type CacheEntry = typeof cacheEntry.Type;
 
 const lookups = backendCache(() => jobsByKey<string, SenderAvatarResult, Error>());
 
-// v2: bumped when the source cascade changes so stale misses re-resolve.
 function cacheKey(email: string): string {
   return `avatar2:${email}`;
 }
@@ -186,6 +174,5 @@ export const getSenderAvatar = Effect.fn("Mail.senderAvatar")(function* (
     });
     return avatar;
   });
-  // Rows showing the same sender share one lookup, which outlives the first to leave.
   return yield* Fiber.join(lookups().start(normalized, lookup));
 });

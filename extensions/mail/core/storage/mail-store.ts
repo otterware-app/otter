@@ -1,3 +1,4 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { removeCalendarLinks } from "@otter/runtime/connections/state";
 import { getDb, atomic } from "./database.ts";
@@ -6,7 +7,7 @@ import { forgetDeletions } from "./deletions.ts";
 
 export { getKv, setKv } from "@otter/runtime/connections/state";
 
-export const removeAccountData = Effect.fnUntraced(function* (
+const deleteAccountRows = Effect.fnUntraced(function* (
   accountId: string,
   options?: { keepDeliveries?: boolean },
 ) {
@@ -16,7 +17,6 @@ export const removeAccountData = Effect.fnUntraced(function* (
   yield* sql`DELETE FROM message_labels WHERE accountId = ${accountId}`;
   yield* sql`DELETE FROM labels WHERE accountId = ${accountId}`;
   yield* sql`DELETE FROM sync_state WHERE accountId = ${accountId}`;
-  // A re-added account must start its first sync from scratch.
   const kvKeys = [
     "attachmentCache",
     ...(options?.keepDeliveries ? [] : ["deliveryReceipts"]),
@@ -37,10 +37,15 @@ export const removeAccountData = Effect.fnUntraced(function* (
   yield* sql`DELETE FROM kv WHERE ${sql.in("key", kvKeys)}`;
   yield* removeCalendarLinks(accountId);
   yield* sql`DELETE FROM kv WHERE instr(key, ${"outlookDraftAttachments:" + accountId + ":"}) = 1 OR instr(key, ${"unsubscribed:" + accountId + ":"}) = 1`;
-
+}, atomic);
+export const removeAccountData = Effect.fnUntraced(function* (
+  accountId: string,
+  options?: { keepDeliveries?: boolean },
+) {
+  yield* deleteAccountRows(accountId, options);
   forgetPendingLabels(accountId);
   forgetDeletions(accountId);
-}, atomic);
+}, undisturbed);
 export { wasMessageDeleted } from "./deletions.ts";
 export {
   upsertMessages,

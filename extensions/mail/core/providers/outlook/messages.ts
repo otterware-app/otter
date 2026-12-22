@@ -121,11 +121,6 @@ const readMessages = (accountId: string, ids: string[], fields: string) =>
 const readMessage = S.decodeUnknownEffect(answers.message);
 const messageIn = ({ body }: BatchResponse) => readMessage(body);
 
-/**
- * Messages by id; those gone are left out. Sync (`readable`) leaves out those
- * this sign-in may not read too (moved into a locked folder, say); a write
- * must not, or it would seem done while Outlook kept the message as it was.
- */
 export const getApiMessages = Effect.fnUntraced(function* (
   accountId: string,
   ids: string[],
@@ -156,7 +151,6 @@ export const findApiMessages = Effect.fnUntraced(function* (accountId: string, i
   return { found, gone };
 });
 
-/** `$search` ignores the immutable-id preference: its results carry regular ids, which change on a move. */
 export const REGULAR_ID_PREFIXES = ["AAMk", "AQMk"];
 export const isRegularId = (id: string) => REGULAR_ID_PREFIXES.some((p) => id.startsWith(p));
 
@@ -186,22 +180,16 @@ export const getSummaries = (accountId: string, ids: string[]) =>
     messages.map((m) => toSummary(accountId, m)),
   );
 
-/** Graph's own link: Outlook on the web for work and personal accounts alike, taking the ids it knows. */
 export const getWebLink = (accountId: string, id: string) =>
   askGraph(answers.webLink, accountId, `${messagePath(id)}?$select=webLink`).pipe(
     Effect.map(({ webLink }) => webLink ?? null),
   );
 
-/** Whole messages, by MIME source; the cache keeps no copy of it, so attachments re-read it. */
 const source = (accountId: string, id: string, init: Pick<GraphInit, "opened"> = {}) =>
   askGraphBytes(accountId, `${messagePath(id)}/$value`, init).pipe(
     Effect.flatMap((bytes) => parseMessage(bytes)),
   );
 
-/**
- * A draft's body and files, with the revision they are at. Another client may edit it between
- * the two reads; never claim the newer key for an older body when the composer checks for conflicts.
- */
 const pairedWithRevision = Effect.fnUntraced(function* (
   accountId: string,
   id: string,
@@ -225,7 +213,6 @@ export const getMessage = Effect.fnUntraced(function* (
   opened?: Opened,
 ) {
   const path = `${messagePath(id)}?$select=${SUMMARY_FIELDS},ccRecipients,bccRecipients,replyTo`;
-  // Keep phase timings scoped to the body (`/$value`) request so quick metadata/folder calls don't mask MIME waits.
   const quiet = opened ? { mark: () => {} } : undefined;
   const readMetadata = askGraph(answers.message, accountId, path, { opened: quiet });
   const knownDraft = (yield* getMessageLabelIds(accountId, id))?.includes("DRAFT");
@@ -236,7 +223,6 @@ export const getMessage = Effect.fnUntraced(function* (
     },
     { concurrency: 2 },
   );
-  // Graph still reads deleted mail by its immutable id, from Recoverable Items: it's gone.
   if (!(yield* stillInMailbox(accountId, first.message.parentFolderId, quiet)))
     return yield* Effect.fail(
       new GraphError(404, "ErrorItemNotFound", "Deleted, in Recoverable Items"),

@@ -1,7 +1,8 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import { setKv } from "@otter/runtime/connections/state";
-import { getDb, atomic, updatingThreads } from "./database.ts";
+import { getDb, updatingThreads } from "./database.ts";
 import { readIds, readCount, labelsJson } from "./rows.ts";
 
 const readMessageLabels = S.decodeUnknownEffect(
@@ -106,7 +107,7 @@ export const setSyncState = Effect.fnUntraced(function* (
       fullSyncDone = excluded.fullSyncDone,
       lastSyncAt   = excluded.lastSyncAt
   `;
-}, atomic);
+}, undisturbed);
 
 export const setSyncCheckpoint = Effect.fnUntraced(function* (
   accountId: string,

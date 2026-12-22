@@ -1,6 +1,6 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import { evaluate } from "@otter/runtime/effects";
-import { atomic } from "../../storage/database.ts";
 import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -33,11 +33,6 @@ const readWatch = Effect.fnUntraced(function* (accountId: string) {
   return Option.getOrNull(decodeWatchState(yield* mailStore.getKv(watchKey(accountId))));
 });
 
-/**
- * Starts or renews the account's watch when it needs it. Answers whether
- * Gmail is publishing for it; one that fails (signed out, offline) is left to
- * polling and retried next time.
- */
 export const renewWatch = Effect.fnUntraced(function* (
   accountId: string,
   topic: string,
@@ -53,7 +48,7 @@ export const renewWatch = Effect.fnUntraced(function* (
         method: "POST",
         body: { topicName: topic },
       });
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(owner.assertActive);
           const expiration = Number(response.expiration ?? 0);

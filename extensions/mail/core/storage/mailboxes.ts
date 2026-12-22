@@ -34,8 +34,6 @@ export const getThreadsPage = Effect.fnUntraced(function* (
     labelId === ALL_MAIL_LABEL_ID
       ? ""
       : "AND EXISTS (SELECT 1 FROM message_labels ml WHERE ml.accountId = m.accountId AND ml.messageId = m.id AND ml.labelId = tl.labelId)";
-  // A scoped list keeps the threads with a message of its own there. LIMIT 1 keeps SQLite
-  // (3.53) from making the EXISTS a join, whose OFFSET would count each matching message.
   const ownSql = own
     ? `AND EXISTS (SELECT 1 FROM messages m
                     WHERE m.accountId = tl.accountId AND m.threadId = tl.threadId
@@ -83,7 +81,6 @@ const countWhere = Effect.fnUntraced(function* (
   ))[0]!;
 });
 
-/** A label's mail as its list shows it: what's in Spam or Trash only in those. */
 export const countLabel = Effect.fnUntraced(function* (accountId: string, labelId: string) {
   return yield* countWhere(accountId, labelId, { clause: "1", params: [] });
 });
@@ -99,10 +96,6 @@ export const getAliasLabels = Effect.fnUntraced(function* (accountId: string, al
   );
 });
 
-/**
- * The parent's folders, counting without its alias mailboxes' mail. The server counts what
- * isn't cached yet too, so theirs is taken off its counts rather than counted afresh.
- */
 export const withoutAliasMail = Effect.fnUntraced(function* (
   accountId: string,
   labels: MailLabel[],

@@ -1,4 +1,4 @@
-import { atomic } from "../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import type { MailOperations, MailSearchResult } from "@otter/contracts/mail-operations";
@@ -43,7 +43,7 @@ const searchAccount = Effect.fn("Mail.searchAccount")(function* (
   );
   if (unknown.length > 0) {
     const fresh = yield* provider.getSummaries(accountId, unknown);
-    yield* atomic(
+    yield* undisturbed(
       Effect.gen(function* () {
         yield* evaluate(owner.assertActive);
         const missing = new Set(yield* mailStore.filterUnknownIds(accountId, unknown));
@@ -64,12 +64,6 @@ const searchAccount = Effect.fn("Mail.searchAccount")(function* (
   return { owner, rows, next: page.nextPageToken ?? null, estimate: page.resultSizeEstimate };
 });
 
-/**
- * Search in the local index, with Gmail's common operators (`in:`, `from:`,
- * `is:unread`, `has:attachment`, `newer_than:`…) applied to what it finds, so
- * the search bar and its chips work the same locally, offline, and on mailboxes
- * without server search.
- */
 const searchLocal = Effect.fn("Mail.searchLocal")(function* (
   owner: MailboxSession,
   q: string,
@@ -88,7 +82,6 @@ const searchLocal = Effect.fn("Mail.searchLocal")(function* (
   const includeSpamTrash = ops.some(
     (op) => !op.negated && op.key === "in" && op.value === "anywhere",
   );
-  // `from:` and `subject:` match the free-text FTS columns; `to:`/`cc:` match recipient columns.
   const text = [
     freeText(q),
     ...ops
@@ -124,8 +117,6 @@ const searchLocal = Effect.fn("Mail.searchLocal")(function* (
     includeSpamTrash: includeSpamTrash || undefined,
   };
   const rows: MessageSummary[] = [];
-  // The cursor counts candidates consumed, including skipped rows. Look one match ahead
-  // so a sparse filter never creates an empty final page.
   while (true) {
     const page = yield* readFor(
       owner,

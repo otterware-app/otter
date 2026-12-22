@@ -1,4 +1,4 @@
-import { atomic } from "../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import * as Result from "effect/Result";
@@ -166,7 +166,7 @@ function imapLogin(id: string) {
   const detach = Effect.fnUntraced(function* (previous: ImapSettings) {
     const closing = yield* retire();
     const marked = yield* Effect.result(
-      atomic(
+      undisturbed(
         Effect.gen(function* () {
           forgetLiveCursors(id);
           yield* markMailboxSchedulesForReview(id, previous);
@@ -177,7 +177,7 @@ function imapLogin(id: string) {
       concurrency: "unbounded",
     });
     if (Result.isFailure(marked)) return yield* Effect.fail(marked.failure);
-    yield* atomic(
+    yield* undisturbed(
       Effect.gen(function* () {
         yield* evaluate(assertActive);
         yield* removeAccountData(id, { keepDeliveries: true });
@@ -186,7 +186,6 @@ function imapLogin(id: string) {
   });
 
   const finish = Effect.gen(function* () {
-    // Also detach work that arrived while the device files were changing.
     if (!owner.current()) return;
     yield* Effect.flatten(retire());
     if (!owner.current()) return;
@@ -206,7 +205,6 @@ function imapLogin(id: string) {
         if (accountStore.imapSettingsOf(id) !== previous)
           return yield* Effect.fail(new Error("The mailbox settings changed."));
 
-        // Provider UIDs, drafts and attachment ids can all collide on the other server.
         return yield* accountStore.reconfigureMailbox(
           id,
           Effect.gen(function* () {
@@ -258,7 +256,7 @@ export const addImapAccount = Effect.fn("Mail.addImap")(function* (params: unkno
   yield* evaluate(owner.assertActive);
   mailSync.syncAccount(id, { force: true });
   broadcast("gmail:accounts-changed");
-  return withCapabilities(saved);
+  return yield* evaluate(() => withCapabilities(saved));
 });
 
 export const signInImap = Effect.fn("Mail.signInImap")(function* (params: unknown) {

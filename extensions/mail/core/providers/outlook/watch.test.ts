@@ -9,7 +9,6 @@ import { renewSubscription } from "./watch.ts";
 const graph = vi.hoisted(() => vi.fn());
 const logger = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), failure: vi.fn() }));
 const kv = vi.hoisted(() => new Map<string, string>());
-vi.mock("../../storage/database.ts", () => ({ atomic: <A>(work: A) => work }));
 vi.mock("@otter/runtime/connections/graph", async (original) => ({
   ...(await original()),
   askGraph: answering(graph),

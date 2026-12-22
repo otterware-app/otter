@@ -16,7 +16,6 @@ const state = vi.hoisted(() => ({
   relabelled: [] as string[],
 }));
 
-vi.mock("../../storage/database.ts", () => ({ atomic: <A>(work: A) => work }));
 vi.mock("@otter/runtime/connections/graph", async (original) => ({
   ...(await original()),
   askGraph: (_answer: unknown, ...request: Parameters<typeof graph>) =>

@@ -1,4 +1,4 @@
-import { atomic } from "./storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
@@ -34,10 +34,9 @@ const lookup = Effect.fnUntraced(function* (owner: MailboxSession, messageId: st
   yield* evaluate(() => assertMailboxActive(accountId));
   const cache = headers(owner);
   if (cache.has(messageId)) return cache.get(messageId)!;
-  const { listUnsubscribe, oneClick } = yield* providerFor(accountId).getUnsubscribeHeaders(
-    accountId,
-    messageId,
-  );
+  const { listUnsubscribe, oneClick } = yield* (yield* evaluate(() =>
+    providerFor(accountId),
+  )).getUnsubscribeHeaders(accountId, messageId);
   yield* evaluate(owner.assertActive);
   const parsed = listUnsubscribe ? parse(listUnsubscribe, oneClick) : null;
   cache.set(messageId, parsed);
@@ -83,7 +82,7 @@ const sendUnsubscribeEmail = Effect.fnUntraced(function* (owner: MailboxSession,
   const { raw } = yield* evaluate(() =>
     unsubscribeEmail(mailto, formatAddress(account.name ?? "", account.email)),
   );
-  yield* providerFor(accountId).sendRaw(accountId, raw);
+  yield* (yield* evaluate(() => providerFor(accountId))).sendRaw(accountId, raw);
 });
 
 const askOneClick = (url: string) =>
@@ -112,7 +111,7 @@ export const unsubscribe = Effect.fnUntraced(function* (
     yield* evaluate(owner.assertActive);
     if (response.ok) {
       logger.info("unsubscribe", "one-click", { host });
-      yield* remember(accountId, messageId);
+      yield* remember(owner, messageId);
       return { done: true };
     }
     logger.info("unsubscribe", "one-click refused", { status: response.status });
@@ -121,17 +120,19 @@ export const unsubscribe = Effect.fnUntraced(function* (
     yield* sendUnsubscribeEmail(owner, parsed.mailto);
     yield* evaluate(owner.assertActive);
     logger.info("unsubscribe", "mailto");
-    yield* remember(accountId, messageId);
+    yield* remember(owner, messageId);
     return { done: true };
   }
   return { openUrl: parsed.https! };
 });
 
-const remember = Effect.fnUntraced(function* (accountId: string, messageId: string) {
+const remember = Effect.fnUntraced(function* (owner: MailboxSession, messageId: string) {
+  yield* evaluate(owner.assertActive);
+  const { accountId } = owner;
   const detail = yield* store.getMessageDetail(accountId, messageId);
   if (detail?.fromEmail)
     yield* store.setKv(`unsubscribed:${accountId}:${detail.fromEmail.toLowerCase()}`, "1");
-}, atomic);
+}, undisturbed);
 
 export const isUnsubscribed = Effect.fnUntraced(function* (accountId: string, fromEmail: string) {
   return (yield* store.getKv(`unsubscribed:${accountId}:${fromEmail.toLowerCase()}`)) === "1";

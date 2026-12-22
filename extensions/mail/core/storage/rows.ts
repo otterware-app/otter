@@ -104,7 +104,6 @@ export function rowToSummary(row: typeof summary.Type): MessageSummary {
 export function rowToThreadSummary(row: typeof thread.Type): MessageSummary {
   return {
     ...rowToSummary(row),
-    // What the conversation started as, not its latest message ("RE: …", "Accepted: …").
     subject: row.threadSubject || row.subject,
     date: row.sortDate,
     threadCount: row.threadCount,

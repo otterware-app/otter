@@ -1,4 +1,4 @@
-import { atomic } from "../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { evaluate, type Operations } from "@otter/runtime/effects";
@@ -13,7 +13,7 @@ import { openMessage } from "../open-message.ts";
 import * as mailStore from "../storage/mail-store.ts";
 import * as mailSync from "../sync/mail-sync.ts";
 import { updateDockBadge } from "../sync/notifier.ts";
-import { asString, assertMailbox, assertString, requiredMailbox, requiredString } from "./input.ts";
+import { asString, requiredMailbox, requiredString } from "./input.ts";
 
 type CachedThread = Effect.Success<ReturnType<typeof mailStore.getThreadMessages>>;
 type OpenThread = {
@@ -61,7 +61,7 @@ const fetchThread = Effect.fn("Mail.fetchThread")(function* (
   }
   const details = response.success;
   if (details.length > 0) {
-    yield* atomic(
+    yield* undisturbed(
       Effect.andThen(
         evaluate(session.assertActive),
         mailStore.upsertMessageDetails(accountId, details, { counted }),
@@ -84,12 +84,12 @@ const fetchMessageOfThread = Effect.fn("Mail.fetchMessageOfThread")(function* (
     return yield* keepCached(thread, response.failure);
   const detail = Result.isSuccess(response) ? response.success : null;
   if (!detail) {
-    yield* atomic(
+    yield* undisturbed(
       Effect.andThen(evaluate(session.assertActive), mailSync.forgetMessage(accountId, messageId)),
     );
     return yield* readFor(session, cachedThread(accountId, threadId, alias));
   }
-  yield* atomic(
+  yield* undisturbed(
     Effect.andThen(
       evaluate(session.assertActive),
       mailStore.upsertMessageDetail(accountId, detail, { counted }),
@@ -108,7 +108,7 @@ const fetchMessageOfThread = Effect.fn("Mail.fetchMessageOfThread")(function* (
 
 export const reading = {
   getCachedMessages: (p) =>
-    atomic(
+    undisturbed(
       Effect.gen(function* () {
         const items = Array.isArray(p?.items)
           ? (p.items as Array<{ accountId?: unknown; messageId?: unknown; threadId?: unknown }>)
@@ -155,10 +155,10 @@ export const reading = {
     }),
 
   getCachedLabelIds: (p) =>
-    atomic(
+    undisturbed(
       Effect.gen(function* () {
-        const accountId = assertMailbox(p?.accountId);
-        const messageId = assertString(p?.messageId, "messageId");
+        const accountId = yield* requiredMailbox(p?.accountId);
+        const messageId = yield* requiredString(p?.messageId, "messageId");
         const current =
           findProvider(accountId)?.currentMessageId?.(accountId, messageId) ?? messageId;
         const labels = yield* mailStore.getMessageLabelIds(accountId, current);

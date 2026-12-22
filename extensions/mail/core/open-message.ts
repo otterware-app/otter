@@ -1,4 +1,4 @@
-import { atomic } from "./storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import type { MessageDetail } from "@otter/contracts/mail-model";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -36,7 +36,6 @@ export const openMessage = Effect.fn("Mail.openMessage")(function* (
 
   const pending = reads(session);
   let request = pending.get(id);
-  // A click must jump the quota queue and supersede any speculative result, even a late 404.
   if (!request || (request.prefetch && !prefetch)) {
     request?.fiber.interruptUnsafe();
     const fiber = yield* Effect.forkIn(download(session, provider, id, prefetch), session.scope, {
@@ -64,7 +63,7 @@ const download = Effect.fn("Mail.downloadMessage")(function* (
     ? Effect.provideService(provider.getMessage(accountId, messageId), CurrentLane, "prefetch")
     : explicitRead(provider, accountId, messageId);
   const result = yield* Effect.result(request);
-  return yield* atomic(
+  return yield* undisturbed(
     Effect.gen(function* () {
       if (!session.current()) return null;
       if (result._tag === "Failure") {

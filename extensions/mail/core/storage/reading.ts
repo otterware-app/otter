@@ -37,7 +37,6 @@ const readSessionDraft = S.decodeUnknownEffect(
   S.Array(S.Struct({ draftId: S.String, messageId: S.String })),
 );
 
-/** Of copies with one Message-ID: the alias mailbox's own, then any but a draft, then the first. */
 function copyRank(row: MessageRow, alias: string | undefined): number {
   const own =
     !!alias && (row.deliveredTo?.includes(`<${alias}>`) || row.fromEmail.toLowerCase() === alias)
@@ -46,7 +45,6 @@ function copyRank(row: MessageRow, alias: string | undefined): number {
   return own + (row.labelIds.includes("DRAFT") ? 1 : 0);
 }
 
-/** Each message once, unread while any copy is; actions still take every copy (`getCopies`). */
 export const getThreadForReading = Effect.fnUntraced(function* (
   accountId: string,
   threadId: string,
@@ -77,7 +75,6 @@ const folderOf = (labelIds: readonly string[]): string =>
     .sort()
     .join();
 
-/** With `sameFolder`, a Bcc'd copy beside it moves too, your own copy in Sent doesn't. */
 export const getCopies = Effect.fnUntraced(function* (
   accountId: string,
   messageId: string,

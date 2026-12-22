@@ -1,3 +1,4 @@
+import { MaxOpsBeforeYield } from "effect/Scheduler";
 import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -18,6 +19,7 @@ import { useNodePlatform } from "./node-platform.ts";
 const FIRST_VALIDITY = 7;
 
 class Server {
+  validity = FIRST_VALIDITY;
   uidNext = 1;
   modseq = 1n;
   readonly mail = new Map<number, { flags: string[]; modseq: bigint }>();
@@ -53,7 +55,7 @@ class Server {
       Effect.succeed({
         messages: this.mail.size,
         uidNext: this.uidNext,
-        uidValidity: FIRST_VALIDITY,
+        uidValidity: this.validity,
         unseen: [...this.mail.values()].filter(({ flags }) => !flags.includes("\\Seen")).length,
         highestModseq: this.extension === "none" ? null : this.modseq,
       }),
@@ -64,7 +66,7 @@ class Server {
           path,
           readOnly: false,
           exists: this.mail.size,
-          uidValidity: FIRST_VALIDITY,
+          uidValidity: this.validity,
           uidNext: this.uidNext,
           highestModseq: this.extension === "none" ? null : this.modseq,
           flags: [],
@@ -331,4 +333,87 @@ it("keeps unfamiliar cursor fields and valid folders when another cursor is unre
   await sync();
   expect(announced()).toEqual([2]);
   expect(await Effect.runPromise(store.getKv(key))).toContain('"extra":"preserved"');
+});
+
+it("reports retirement before saving the cursor as a failure", async () => {
+  server = new Server("none");
+  server.deliver();
+  let active = true;
+  const retired = new Error("retired");
+  const result = await Effect.runPromise(
+    Effect.result(
+      syncImap(account, {
+        update(status) {
+          if (status.synced === 1) active = false;
+        },
+        bumpRevision() {},
+        assertActive() {
+          if (!active) throw retired;
+        },
+        newMail,
+      }),
+    ),
+  );
+  expect(result).toMatchObject({ _tag: "Failure", failure: retired });
+});
+
+it("finishes a UIDVALIDITY reset before the mailbox can be replaced", async () => {
+  server = new Server("none");
+  server.deliver();
+  await sync();
+  server.validity++;
+  server.deliver();
+  const original = store.getMessageIdsWithPrefix;
+  const [id] = await Effect.runPromise(original(account, FIRST_VALIDITY + ":"));
+  let replacement: Promise<void> | undefined;
+  let active = true;
+  const read = vi.spyOn(store, "getMessageIdsWithPrefix").mockImplementation((accountId, prefix) =>
+    Effect.gen(function* () {
+      const ids = yield* original(accountId, prefix);
+      if (prefix === FIRST_VALIDITY + ":") {
+        queueMicrotask(() => {
+          active = false;
+          replacement = Effect.runPromise(
+            store.upsertMessages(account, [
+              {
+                id: id!,
+                threadId: "replacement",
+                subject: "Replacement",
+                date: 1,
+                fromEmail: "a@example.test",
+                fromName: "A",
+                to: account,
+                snippet: "",
+                unread: false,
+                starred: false,
+                hasAttachments: false,
+                labelIds: ["INBOX", "replacement"],
+              },
+            ]),
+          );
+        });
+        for (let i = 0; i < 100; i++) yield* Effect.sync(() => undefined);
+      }
+      return ids;
+    }),
+  );
+  try {
+    await Effect.runPromiseExit(
+      syncImap(account, {
+        update() {},
+        bumpRevision() {},
+        assertActive() {
+          if (!active) throw new Error("retired");
+        },
+        newMail,
+      }).pipe(Effect.provideService(MaxOpsBeforeYield, 20)),
+    );
+    expect(active).toBe(false);
+    await replacement;
+    expect(await Effect.runPromise(store.getMessageLabelIds(account, id!))).toContain(
+      "replacement",
+    );
+  } finally {
+    read.mockRestore();
+  }
 });

@@ -1,3 +1,4 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { captureBackend } from "@otter/runtime/cache";
@@ -6,7 +7,7 @@ import { sha256Hex, toBase64 } from "@otter/shared/bytes";
 import { platform, type Platform } from "@otter/runtime/platform";
 import { mailActivity } from "../activity.ts";
 import { providerFor } from "../providers/index.ts";
-import { getDb, atomic } from "./database.ts";
+import { getDb } from "./database.ts";
 import { getStoredDraftRevision } from "./reading.ts";
 import { getKv, setKv } from "@otter/runtime/connections/state";
 
@@ -17,8 +18,6 @@ const MAX_CACHE_BYTES = 512 * 1024 * 1024;
 
 const PREFIX = "attachmentCache:";
 
-// Provider ids can be reused after a reconnect. Removing the mailbox drops its cache
-// id in the same SQLite transaction as the messages, even if a download is in flight.
 const cacheId = Effect.fnUntraced(function* (accountId: string) {
   const key = PREFIX + accountId;
   const stored = yield* getKv(key);
@@ -26,18 +25,17 @@ const cacheId = Effect.fnUntraced(function* (accountId: string) {
   const id = crypto.randomUUID();
   yield* setKv(key, id);
   return id;
-}, atomic);
+}, undisturbed);
 
 const pathFor = (accountId: string, messageId: string, attachmentId: string) =>
   Effect.gen(function* () {
-    const [id, revision] = yield* atomic(
+    const [id, revision] = yield* undisturbed(
       Effect.all([cacheId(accountId), getStoredDraftRevision(accountId, messageId)]),
     );
     const hash = yield* sha256Hex(JSON.stringify([messageId, attachmentId, revision]));
     return `${DIR}/${id}_${hash}`;
   }).pipe(Effect.orElseSucceed(() => null));
 
-/** The cache is best-effort: a file it can't read or write is one it doesn't have. */
 const readAttachment = Effect.fnUntraced(function* (
   accountId: string,
   messageId: string,

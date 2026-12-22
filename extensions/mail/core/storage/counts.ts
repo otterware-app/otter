@@ -32,7 +32,6 @@ export const countedRows = Effect.fnUntraced(function* (
 
 export type LabelCounts = Map<string, { total: number; unread: number }>;
 
-/** What a message adds to its labels' counts, as `countLabel` counts: mail in Spam or Trash only to those. */
 export function addCounts(
   counts: LabelCounts,
   labelIds: Iterable<string>,
@@ -50,11 +49,6 @@ export function addCounts(
   }
 }
 
-/**
- * Moves the labels' counts by what a change did, in its transaction: recounting a label whole
- * walks all its mail (tens of milliseconds for a category at 50,000 messages). A label still
- * without counts is counted whole.
- */
 export const moveCounts = Effect.fnUntraced(function* (accountId: string, counts: LabelCounts) {
   const sql = yield* getDb;
   const moved = [...counts].filter(([, c]) => c.total !== 0 || c.unread !== 0);
@@ -84,11 +78,6 @@ export const recountLabels = Effect.fnUntraced(function* (accountId: string, lab
   yield* recomputeLabelCounts(accountId, [...new Set(labelIds)]);
 }, atomic);
 
-/**
- * Recomputes and persists `labels.unread`/`total` for the given label ids from
- * the local message cache, as their lists show it (`countLabel`). Changes move
- * the counts instead (`moveCounts`); this is for mail written without them.
- */
 const recomputeLabelCounts = Effect.fnUntraced(function* (accountId: string, labelIds: string[]) {
   const sql = yield* getDb;
   if (labelIds.length === 0) return;

@@ -72,7 +72,6 @@ vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
   forgetAccount: (id: string) => closeMailbox(id),
   syncAccount: actions.sync,
 }));
-vi.mock("@otter/extension-mail/core/storage/database", () => ({ atomic: <A>(work: A) => work }));
 vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
   removeAccountData: (...args: unknown[]) => Effect.sync(() => actions.removeData(...args)),
 }));

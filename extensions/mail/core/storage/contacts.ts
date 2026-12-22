@@ -14,7 +14,6 @@ const readAddresses = S.decodeUnknownEffect(
   S.Array(S.Struct({ fromEmail: S.String, toField: S.String, cc: S.NullOr(S.String) })),
 );
 
-/** `<a@x.example><b@y.example>`: `instr` with the brackets matches whole addresses only. */
 export const addressSet = (addresses: string[]): string =>
   addresses.map((address) => `<${address.toLowerCase()}>`).join("");
 
@@ -48,7 +47,6 @@ function splitAddressEntries(list: string): { name: string; email: string }[] {
   return out.filter((e) => e.email.includes("@"));
 }
 
-/** The addresses in a To or Cc line, lower-cased, in order. */
 export function addressList(list: string): string[] {
   return splitAddressEntries(list).map((entry) => entry.email.toLowerCase());
 }

@@ -1,4 +1,4 @@
-import { atomic } from "../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import { recordKey } from "@otter/contracts/formats";
 import * as FiberSet from "effect/FiberSet";
 import { periodic, subscribe, supervised } from "@otter/runtime/background";
@@ -14,7 +14,7 @@ import { broadcast } from "@otter/runtime/events";
 import { UserError } from "@otter/runtime/logger";
 import { platform } from "@otter/runtime/platform";
 
-import { getDb } from "../storage/database.ts";
+import { getDb, atomic } from "../storage/database.ts";
 import { capabilitiesOf, providerFor } from "../providers/index.ts";
 import {
   SendUncertain,
@@ -33,7 +33,6 @@ import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/
 import * as store from "../storage/mail-store.ts";
 import { updateDockBadge } from "./notifier.ts";
 
-// The backend is single-owner (a utility process, or the elected web worker).
 // SQLite commits the claim before a send: a crash must never automatically resend it.
 
 const mirror = Effect.fnUntraced(function* (
@@ -44,10 +43,10 @@ const mirror = Effect.fnUntraced(function* (
 ) {
   const prior = yield* store.getMessageLabelIds(accountId, messageId);
   if (!prior) return;
-  const archiveFolder = capabilitiesOf(accountId)?.archiveFolder;
+  const archiveFolder = (yield* evaluate(() => capabilitiesOf(accountId)))?.archiveFolder;
   const landed = landLabelChange(prior, add, remove, { archiveFolder });
   yield* store.applyLabelChange(accountId, messageId, landed.add, landed.remove);
-}, atomic);
+}, undisturbed);
 
 const changed = Effect.fnUntraced(function* () {
   broadcast("gmail:schedule-changed");
@@ -66,7 +65,6 @@ export function futureTime(value: unknown): number {
   return value;
 }
 
-/** The messages a snoozed conversation had in the inbox. */
 const snoozed = S.mutable(S.Array(S.String));
 const readSnoozed = S.decodeUnknownEffect(
   S.Array(S.Struct({ payload: S.NullOr(S.fromJsonString(snoozed)) })),
@@ -78,19 +76,22 @@ export const markMailboxSchedulesForReview = Effect.fnUntraced(function* (
   accountId: string,
   previous: ImapSettings,
 ) {
-  // Keep the first owner through successive switches, including interrupted restores.
-  const sql = yield* getDb;
-  const marked = yield* sql`INSERT INTO mail_schedule_origins (id, mailboxKey)
+  const updated = yield* atomic(
+    Effect.gen(function* () {
+      const sql = yield* getDb;
+      const marked = yield* sql`INSERT INTO mail_schedule_origins (id, mailboxKey)
         SELECT id, ${imapMailboxKey(previous)} FROM mail_schedule WHERE accountId = ${accountId}
         ON CONFLICT(id) DO NOTHING RETURNING 1`;
-  const paused =
-    yield* sql`UPDATE mail_schedule SET state = 'failed', error = 'Mailbox settings changed.'
+      const paused =
+        yield* sql`UPDATE mail_schedule SET state = 'failed', error = 'Mailbox settings changed.'
         WHERE accountId = ${accountId} AND state != 'failed' RETURNING 1`;
-  const updated = marked.length || paused.length;
+      return marked.length || paused.length;
+    }),
+  );
   if (!updated) return;
   broadcast("gmail:schedule-changed");
   broadcast("gmail:schedule-failed");
-}, atomic);
+}, undisturbed);
 
 const scheduledMail = S.StructWithRest(
   S.Struct({
@@ -185,7 +186,6 @@ export class ScheduledOnServer extends SendUncertain {
   }
 }
 
-/** Queues a send. Returns true when the server holds it. */
 export const scheduleSend = Effect.fnUntraced(function* (
   accountId: string,
   mail: OutgoingMail,
@@ -201,7 +201,7 @@ export const scheduleSend = Effect.fnUntraced(function* (
   const held = provider.scheduleSend
     ? yield* provider.scheduleSend(accountId, mail, dueAt, draftId, ...submission)
     : null;
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(owner.assertActive);
       const sql = yield* getDb;
@@ -213,7 +213,6 @@ export const scheduleSend = Effect.fnUntraced(function* (
   return !!held;
 });
 
-/** A send that may have gone out stays here for review, beside its draft (never a second one). */
 export const holdForReview = Effect.fnUntraced(function* (
   accountId: string,
   mail: OutgoingMail,
@@ -224,14 +223,14 @@ export const holdForReview = Effect.fnUntraced(function* (
   yield* sql`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload,error,serverId)
       VALUES (${crypto.randomUUID()}, ${accountId}, 'send', ${Date.now()}, 'failed', ${mail.subject}, ${mail.threadId ?? null}, ${JSON.stringify({ ...mail, draftId })}, ${new SendUncertain().message}, ${serverId ?? null})`;
   yield* changed();
-}, atomic);
+}, undisturbed);
 
 const failed = Effect.fnUntraced(function* (id: string, error: unknown) {
   const sql = yield* getDb;
   yield* sql`UPDATE mail_schedule SET state = 'failed', error = ${error instanceof Error ? error.message : String(error)} WHERE id = ${id}`;
   yield* changed();
   broadcast("gmail:schedule-failed");
-}, atomic);
+}, undisturbed);
 
 export const snoozeThread = Effect.fn("Mail.snoozeThread")(function* (
   accountId: string,
@@ -247,7 +246,7 @@ export const snoozeThread = Effect.fn("Mail.snoozeThread")(function* (
   if (!account) return yield* Effect.fail(new Error("Mailbox no longer exists."));
   yield* Effect.uninterruptible(
     Effect.gen(function* () {
-      const id = yield* atomic(
+      const id = yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(owner.assertActive);
           return yield* startSnooze(accountId, threadId, dueAt);
@@ -255,10 +254,10 @@ export const snoozeThread = Effect.fn("Mail.snoozeThread")(function* (
       );
       const archive = Effect.gen(function* () {
         yield* evaluate(owner.assertActive);
-        yield* providerFor(accountId).modifyThread(accountId, threadId, {
+        yield* (yield* evaluate(() => providerFor(accountId))).modifyThread(accountId, threadId, {
           removeLabelIds: ["INBOX"],
         });
-        yield* atomic(
+        yield* undisturbed(
           Effect.gen(function* () {
             yield* evaluate(owner.assertActive);
             for (const m of yield* store.getThreadMessages(accountId, threadId))
@@ -269,10 +268,9 @@ export const snoozeThread = Effect.fn("Mail.snoozeThread")(function* (
           }),
         );
       });
-      // Stopping halfway would leave it "running".
       yield* archive.pipe(
         Effect.tapError((error) =>
-          atomic(
+          undisturbed(
             Effect.gen(function* () {
               if (owner.current()) yield* failed(id, error);
             }),
@@ -298,7 +296,6 @@ const startSnooze = Effect.fnUntraced(function* (
     );
   }
   const rows = yield* store.getThreadMessages(accountId, threadId);
-  // What's in Trash or Junk isn't part of the conversation the inbox lists.
   const listed = rows.filter((m) => !m.labelIds.some((l) => l === "TRASH" || l === "SPAM"));
   if (!listed.some((m) => m.labelIds.includes("INBOX"))) {
     return yield* Effect.fail(new Error("Only conversations in the inbox can be snoozed."));
@@ -309,25 +306,24 @@ const startSnooze = Effect.fnUntraced(function* (
       VALUES (${id}, ${accountId}, 'snooze', ${dueAt}, 'running', ${rows[0].subject}, ${threadId}, ${JSON.stringify(rows.filter((m) => m.labelIds.includes("INBOX")).map((m) => m.id))})`;
   yield* changed();
   return id;
-}, atomic);
+}, undisturbed);
 
 const wake = Effect.fnUntraced(function* (entry: MailSchedule, owner: MailboxSession) {
   const { accountId } = entry;
-  const { provider, cached } = yield* atomic(
+  const { provider, cached } = yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(owner.assertActive);
       return {
-        provider: providerFor(accountId),
+        provider: yield* evaluate(() => providerFor(accountId)),
         cached: yield* store.getThreadMessages(accountId, entry.threadId!),
       };
     }),
   );
-  // Read current metadata so trash/deletions elsewhere are never resurrected.
   const fresh = yield* provider.getSummaries(
     accountId,
     cached.map((m) => m.id),
   );
-  const inboxIds = yield* atomic(
+  const inboxIds = yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(owner.assertActive);
       yield* store.upsertMessages(accountId, fresh);
@@ -342,7 +338,7 @@ const wake = Effect.fnUntraced(function* (entry: MailSchedule, owner: MailboxSes
     if (m.labelIds.some((l) => ["TRASH", "SPAM", "DRAFT"].includes(l))) continue;
     if (m.labelIds.includes("SENT") && !inboxIds.has(m.id)) continue;
     yield* provider.modifyMessage(accountId, m.id, { addLabelIds: ["INBOX"] });
-    yield* atomic(
+    yield* undisturbed(
       Effect.gen(function* () {
         yield* evaluate(owner.assertActive);
         yield* mirror(accountId, m.id, ["INBOX"], []);
@@ -368,24 +364,23 @@ const claim = Effect.fnUntraced(function* (id: string) {
     return yield* Effect.fail(new Error("This item is already being processed."));
   }
   return { entry, owner };
-}, atomic);
+}, undisturbed);
 
-/** Puts a send that was called off back in Drafts, unless its draft is still there. */
 const restoreDraft = Effect.fnUntraced(function* (
   id: string,
   owner: MailboxSession,
   { draftId, ...mail }: OutgoingMail & { draftId?: string },
 ) {
   const { accountId } = owner;
-  const provider = providerFor(accountId);
+  const provider = yield* evaluate(() => providerFor(accountId));
   const kept = draftId ? (yield* provider.getDraftVersion(accountId, draftId)) !== null : false;
   yield* evaluate(owner.assertActive);
   if (kept && draftId)
-    return yield* atomic(
+    return yield* undisturbed(
       Effect.andThen(evaluate(owner.assertActive), restoreDeliveryDraft(accountId, draftId)),
     );
   const draft = yield* provider.saveDraft(accountId, mail);
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(owner.assertActive);
       const sql = yield* getDb;
@@ -394,10 +389,9 @@ const restoreDraft = Effect.fnUntraced(function* (
   );
   const { messageId } = draft;
   if (!messageId) return;
-  // The draft exists: if this fails, sync brings it into the cache.
   yield* provider.getSummaries(accountId, [messageId]).pipe(
     Effect.flatMap((rows) =>
-      atomic(
+      undisturbed(
         Effect.gen(function* () {
           if (!owner.current()) return;
           yield* store.upsertMessages(accountId, rows, { counted: true });
@@ -411,7 +405,7 @@ const restoreDraft = Effect.fnUntraced(function* (
 
 const cancelSend = Effect.fnUntraced(function* (id: string, owner: MailboxSession) {
   const { accountId } = owner;
-  const { mail, serverId } = yield* atomic(
+  const { mail, serverId } = yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(owner.assertActive);
       const sql = yield* getDb;
@@ -426,8 +420,11 @@ const cancelSend = Effect.fnUntraced(function* (id: string, owner: MailboxSessio
   );
   let outcome: ScheduleOutcome = "cancelled";
   if (serverId !== null) {
-    outcome = yield* providerFor(accountId).cancelScheduledSend!(accountId, serverId);
-    yield* atomic(
+    outcome = yield* (yield* evaluate(() => providerFor(accountId))).cancelScheduledSend!(
+      accountId,
+      serverId,
+    );
+    yield* undisturbed(
       Effect.gen(function* () {
         yield* evaluate(owner.assertActive);
         const sql = yield* getDb;
@@ -448,7 +445,7 @@ export const cancelSchedule = Effect.fn("Mail.cancelSchedule")(function* (id: st
       entry.kind === "send"
         ? yield* cancelSend(id, owner)
         : yield* Effect.as(wake(entry, owner), undefined);
-    yield* atomic(
+    yield* undisturbed(
       Effect.gen(function* () {
         yield* evaluate(owner.assertActive);
         const sql = yield* getDb;
@@ -458,10 +455,9 @@ export const cancelSchedule = Effect.fn("Mail.cancelSchedule")(function* (id: st
     );
     return outcome;
   });
-  // Once claimed, it ends cancelled or failed: stopping halfway would leave it "running".
   return yield* cancel.pipe(
     Effect.tapError((error) =>
-      atomic(
+      undisturbed(
         Effect.gen(function* () {
           if (owner.current()) yield* failed(id, error);
         }),
@@ -477,7 +473,7 @@ export const removeAccountSchedules = Effect.fnUntraced(function* (
   const sql = yield* getDb;
   yield* sql`DELETE FROM mail_schedule WHERE accountId = ${accountId}`;
   if (notify) yield* changed();
-}, atomic);
+}, undisturbed);
 
 const lock = backendCache(() => Semaphore.makeUnsafe(1));
 
@@ -487,7 +483,7 @@ const runSchedule = Effect.fn("Mail.runSchedule")(function* (
 ) {
   if (!owner.current()) return;
   if (entry.kind === "send") {
-    const { mail, provider } = yield* atomic(
+    const { mail, provider } = yield* undisturbed(
       Effect.gen(function* () {
         yield* evaluate(owner.assertActive);
         const sql = yield* getDb;
@@ -496,14 +492,13 @@ const runSchedule = Effect.fn("Mail.runSchedule")(function* (
         );
         return {
           mail: row.payload,
-          provider: providerFor(entry.accountId),
+          provider: yield* evaluate(() => providerFor(entry.accountId)),
         };
       }),
     );
     const result = yield* sendNew(provider, entry.accountId, mail);
     if (!owner.current()) return;
-    // Commit completion before best-effort cache work.
-    yield* atomic(
+    yield* undisturbed(
       Effect.andThen(
         evaluate(owner.assertActive),
         Effect.flatMap(getDb, (sql) => sql`DELETE FROM mail_schedule WHERE id = ${entry.id}`),
@@ -513,7 +508,7 @@ const runSchedule = Effect.fn("Mail.runSchedule")(function* (
   } else {
     yield* wake(entry, owner);
     if (!owner.current()) return;
-    yield* atomic(
+    yield* undisturbed(
       Effect.andThen(
         evaluate(owner.assertActive),
         Effect.flatMap(getDb, (sql) => sql`DELETE FROM mail_schedule WHERE id = ${entry.id}`),
@@ -525,7 +520,7 @@ const runSchedule = Effect.fn("Mail.runSchedule")(function* (
 
 const tick = Effect.gen(function* () {
   if (!mailAvailable()) return;
-  const due = yield* atomic(
+  const due = yield* undisturbed(
     Effect.gen(function* () {
       return (yield* listSchedules())
         .filter((item) => item.state === "pending" && item.dueAt <= Date.now())
@@ -535,7 +530,7 @@ const tick = Effect.gen(function* () {
   for (const { item, owner } of due) {
     if (!owner.current() || !mailEnabled(item.accountId)) continue;
     if (item.onServer) {
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           if (!owner.current() || !mailEnabled(item.accountId)) return;
           const sql = yield* getDb;
@@ -548,7 +543,7 @@ const tick = Effect.gen(function* () {
     const account = yield* getAccount(item.accountId);
     if (!owner.current() || !mailEnabled(item.accountId)) continue;
     if (!account) {
-      yield* atomic(
+      yield* undisturbed(
         Effect.suspend(() =>
           owner.current() && mailEnabled(item.accountId)
             ? removeAccountSchedules(item.accountId)
@@ -559,7 +554,7 @@ const tick = Effect.gen(function* () {
     }
     yield* Effect.uninterruptible(
       Effect.gen(function* () {
-        const claimed = yield* atomic(
+        const claimed = yield* undisturbed(
           Effect.gen(function* () {
             if (!owner.current() || !mailEnabled(item.accountId)) return;
             if (!(yield* listSchedules()).some((s) => s.id === item.id && s.state === "pending"))
@@ -570,10 +565,9 @@ const tick = Effect.gen(function* () {
         if (!claimed) return;
         yield* changed();
         const { entry } = claimed;
-        // A remote server may already have accepted the send. Keep it for review.
         yield* runSchedule(entry, owner).pipe(
           Effect.catch((error) =>
-            atomic(
+            undisturbed(
               Effect.gen(function* () {
                 if (owner.current()) yield* failed(entry.id, error);
               }),
@@ -592,7 +586,7 @@ export const processDue = Effect.suspend(() =>
 export const recoverSchedules = Effect.fnUntraced(function* () {
   const sql = yield* getDb;
   yield* sql`UPDATE mail_schedule SET state = 'failed', error = ${"Interrupted while processing. Check Sent before restoring a scheduled message to Drafts."} WHERE state = 'running'`;
-}, atomic);
+}, undisturbed);
 
 export const startMailSchedule = Effect.gen(function* () {
   const resume = yield* FiberSet.makeRuntime();

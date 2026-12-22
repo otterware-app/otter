@@ -1,4 +1,4 @@
-import { atomic } from "../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
@@ -16,12 +16,12 @@ export const replyHeaders = Effect.fn("Mail.replyHeaders")(function* (
   let headers = yield* mailStore.getStoredReplyHeaders(accountId, messageId);
   if (!headers.messageIdHeader) {
     const fetched = yield* Effect.result(
-      providerFor(accountId).getReplyHeaders(accountId, messageId),
+      (yield* evaluate(() => providerFor(accountId))).getReplyHeaders(accountId, messageId),
     );
     yield* evaluate(owner.assertActive);
     if (fetched._tag === "Failure") return {};
     headers = fetched.success;
-    yield* atomic(
+    yield* undisturbed(
       Effect.andThen(
         evaluate(owner.assertActive),
         mailStore
@@ -76,7 +76,7 @@ export const deleteComposerDraft = Effect.fn("Mail.deleteComposerDraft")(functio
   yield* evaluate(owner.assertActive);
   const provider = yield* evaluate(() => providerFor(accountId));
   const result = yield* Effect.result(provider.deleteDraft(accountId, draftId, expectRevision));
-  return yield* atomic(
+  return yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(owner.assertActive);
       if (result._tag === "Failure" && result.failure instanceof DraftChanged) return false;

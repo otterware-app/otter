@@ -1,18 +1,10 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
-import { atomic } from "../../storage/database.ts";
 import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { evaluate } from "@otter/runtime/effects";
 import * as S from "effect/Schema";
-/**
- * Outlook push notifications: a Graph subscription to the mailbox's messages
- * sends every change to the relay (`/push/outlook/:email`), which passes it
- * on to the devices as Gmail's are. The relay says where to send them and
- * the `clientState` it checks them against (`/v1/outlook/watch`). Each device
- * keeps its own subscription, renewed a day before it lapses; mail
- * subscriptions last at most three days. A device that can't subscribe polls.
- */
 
 import { withId } from "./answers.ts";
 
@@ -82,7 +74,6 @@ export const renewSubscription = Effect.fnUntraced(function* (
           ),
         );
       }
-      // Graph checks the relay answers before it subscribes (the validation handshake).
       id ??= (yield* duringActivity(
         owner,
         askGraph(withId, accountId, "/subscriptions", {
@@ -96,7 +87,7 @@ export const renewSubscription = Effect.fnUntraced(function* (
           },
         }),
       )).id;
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(owner.assertActive);
           yield* mailStore.setKv(
@@ -128,7 +119,7 @@ export const renewSubscription = Effect.fnUntraced(function* (
 export const endSubscription = Effect.fnUntraced(function* (
   accountId: string,
 ): Effect.fn.Return<void, Error> {
-  const current = yield* atomic(
+  const current = yield* undisturbed(
     Effect.tap(readSubscription(accountId), () => mailStore.setKv(subscriptionKey(accountId), "")),
   );
   if (!current) return;
