@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { MailAccount } from "@otter/extension-mail/client/types";
+import { SEARCH_MAILBOX } from "@otter/extension-mail/client/gmail-query";
 import { useHomeRoutes } from "./use-routes";
 
 const route = vi.hoisted(() => ({
@@ -41,6 +42,9 @@ vi.mock("../extensions/workspaces", () => ({
         }
       : undefined,
 }));
+const saveLastLocation = vi.hoisted(() => vi.fn());
+vi.mock("./last-location", () => ({ loadLastLocation: () => null, saveLastLocation }));
+vi.mock("../modules/installed-preferences", () => ({ installedPreferences: () => "installed" }));
 vi.mock("../app-api", () => ({
   appApi: { getSettingsTarget: async () => null, takePendingMailto: async () => null },
 }));
@@ -88,6 +92,7 @@ afterEach(() => {
     messageId: "message",
   });
   route.navigate.mockClear();
+  saveLastLocation.mockClear();
 });
 
 it.each(["shared", "alias"])(
@@ -169,4 +174,59 @@ it("lets each workspace validate its own deep links and clear stale mail metadat
   rerender("first");
   expect(result.current.mailLoc).toMatchObject({ label: "today", messageId: null });
   expect(route.navigate).toHaveBeenLastCalledWith({ href: "/studio/today", replace: true });
+});
+
+it("keeps the list's scroll only when choosing a message in the list shown", () => {
+  route.messageId = null;
+  const { result } = renderHook(useLocation, { initialProps: "first" });
+  result.current.go({ messageId: "next" });
+  expect(route.navigate).toHaveBeenLastCalledWith({
+    href: "/mail/shared/INBOX/next",
+    replace: false,
+    resetScroll: false,
+  });
+  result.current.go({ label: "SENT", messageId: "next" }, true);
+  expect(route.navigate).toHaveBeenLastCalledWith({
+    href: "/mail/shared/SENT/next",
+    replace: true,
+    resetScroll: true,
+  });
+  result.current.go({ label: "SENT" });
+  expect(route.navigate.mock.lastCall![0].resetScroll).toBe(true);
+});
+
+it("remembers the place, but not a mailbox's search", () => {
+  const { rerender } = renderHook(useLocation, { initialProps: "first" });
+  expect(saveLastLocation).toHaveBeenLastCalledWith(
+    { accountId: "shared", labelId: "INBOX" },
+    "installed",
+  );
+  route.label = SEARCH_MAILBOX;
+  rerender("first");
+  expect(saveLastLocation).toHaveBeenCalledOnce();
+});
+
+it("returns a custom mailbox to its inbox from a folder it doesn't have, or a mailbox that left", () => {
+  const account: MailAccount = { id: "one", email: "one@example.test", name: "One" };
+  const custom = { id: "custom", name: "Custom", rules: [] };
+  const mailboxes = {
+    accounts: [account],
+    tabs: [{ id: "custom", custom, members: [] }],
+    aliases: [],
+    isLoading: false,
+    move: () => {},
+  } as unknown as Parameters<typeof useHomeRoutes>[0];
+  Object.assign(route, { mailbox: "custom", label: "Label_1", messageId: null });
+  const { result, rerender } = renderHook(() => useHomeRoutes(mailboxes, true));
+  expect(result.current.space?.kind).toBe("custom");
+  expect(route.navigate).toHaveBeenLastCalledWith({ href: "/mail/custom/INBOX", replace: true });
+  route.navigate.mockClear();
+  for (const label of ["SENT", SEARCH_MAILBOX]) {
+    route.label = label;
+    rerender();
+  }
+  expect(route.navigate).not.toHaveBeenCalled();
+  route.mailbox = "gone";
+  rerender();
+  expect(route.navigate).toHaveBeenLastCalledWith({ href: "/mail/one/INBOX", replace: true });
 });

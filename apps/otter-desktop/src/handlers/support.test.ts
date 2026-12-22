@@ -164,4 +164,76 @@ describe("Terminal support handler", () => {
     expect(fixture.open).not.toHaveBeenCalled();
     expect(await fs.readdir(fixture.directory)).toEqual(["fake-agent"]);
   });
+
+  describe("the screenshot", () => {
+    const launch = (screenshot: unknown, diagnostics?: unknown) =>
+      fixture.handlers.get("support:launchAgent")!(null, {
+        agent: "codex",
+        report: { title: "x", happened: "", expected: "", steps: "" },
+        body: "x",
+        screenshot,
+        diagnostics,
+      }) as Promise<{ id: string; hasScreenshot: boolean }>;
+    const jpeg = new Uint8Array([255, 216, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const webp = new Uint8Array(Buffer.from("RIFF\0\0\0\0WEBP"));
+
+    it.each([
+      ["image/jpeg", jpeg, "screenshot.jpg"],
+      ["image/webp", webp, "screenshot.webp"],
+    ])("is kept as the %s it is", async (mime, bytes, filename) => {
+      const { id, hasScreenshot } = await launch({ mime, bytes });
+      expect(hasScreenshot).toBe(true);
+      const directory = path.join(fixture.directory, "support", id);
+      expect(await fs.readFile(path.join(directory, filename))).toEqual(Buffer.from(bytes));
+      expect(await fs.readFile(path.join(directory, "prompt.md"), "utf8")).toContain(
+        `attached ./${filename}.`,
+      );
+    });
+
+    it.each([
+      [{ mime: "image/png", bytes: jpeg }, "Choose a PNG, JPEG, or WebP screenshot."],
+      [{ mime: "image/gif", bytes: jpeg }, "Choose a PNG, JPEG, or WebP screenshot."],
+      [{ mime: "image/jpeg", bytes: jpeg.slice(0, 11) }, "screenshot under 5 MB."],
+      [{ mime: "image/jpeg", bytes: [...jpeg] }, "screenshot under 5 MB."],
+      [{ mime: "image/jpeg", bytes: new Uint8Array(5 * 1024 * 1024 + 1) }, "under 5 MB."],
+    ])("is refused when it isn't the image it says (%#)", async (screenshot, message) => {
+      await expect(launch(screenshot, { errors: ["x".repeat(1_000_000)] })).rejects.toThrow(
+        message,
+      );
+      expect(await fs.readdir(fixture.directory)).toEqual(["fake-agent"]);
+    });
+
+    it("can be left out, but diagnostics too large can't be sent", async () => {
+      expect((await launch(undefined)).hasScreenshot).toBe(false);
+      await expect(launch(undefined, { errors: ["x".repeat(1_000_000)] })).rejects.toThrow(
+        "The diagnostics file is too large.",
+      );
+    });
+  });
+
+  it("says when the agent is gone, before looking at the files", async () => {
+    await fs.rm(fixture.binary);
+    await expect(
+      fixture.handlers.get("support:launchAgent")!(null, {
+        agent: "codex",
+        report: { title: "x", happened: "", expected: "", steps: "" },
+        body: "x",
+        screenshot: { mime: "image/png", bytes: null },
+      }),
+    ).rejects.toThrow("This agent is no longer available.");
+  });
+
+  it("says when the terminal didn't open, and keeps no session", async () => {
+    fixture.open.mockImplementationOnce(() => {
+      throw new Error("no terminal");
+    });
+    await expect(
+      fixture.handlers.get("support:launchAgent")!(null, {
+        agent: "codex",
+        report: { title: "x", happened: "", expected: "", steps: "" },
+        body: "x",
+      }),
+    ).rejects.toThrow("Couldn't open your terminal.");
+    expect(await fixture.handlers.get("support:resumeSession")!(null)).toBeNull();
+  });
 });

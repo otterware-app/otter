@@ -16,6 +16,7 @@ import type { DesktopBridge, NativeThemeInfo, ThemeSource } from "@otter/contrac
 import { connectBackend } from "./backend";
 import { cancelSignIn, prepareSignIn, redirectedConnection } from "./connection-sign-in";
 import { detectLanguage, hasBuiltInTranslator, translate } from "./translator";
+import { pageNotifications } from "./notifications";
 import { webUpdates } from "./updates";
 import { SIGN_IN_CANCELLED, type PageEffect, type PageRequests } from "./protocol";
 import { RELAY_URL } from "./relay";
@@ -66,55 +67,15 @@ function saveBytes(name: string, bytes: Uint8Array, open: boolean): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-let pendingOpenMessage: { accountId: string; messageId: string; mailbox?: string } | null = null;
-const shownNotifications = new Set<{
-  notification: Notification;
-  id?: string;
-  chat?: string;
-  owner?: string;
-}>();
+const notifications = pageNotifications(emit);
 
 function applyEffect(effect: PageEffect): void {
   switch (effect.kind) {
     case "notify":
-      if ("Notification" in window && Notification.permission === "granted") {
-        const icon = effect.icon ?? (effect.category === "agent" ? "/agent-icon.png" : undefined);
-        const notification = new Notification(effect.title, {
-          body: [effect.subtitle, effect.body].filter(Boolean).join(" · "),
-          ...(icon ? { icon } : {}),
-          ...(effect.id || effect.chat ? { tag: effect.id ?? effect.chat } : {}),
-          ...(effect.silent !== undefined ? { silent: effect.silent } : {}),
-        });
-        const shown = { notification, id: effect.id, chat: effect.chat, owner: effect.owner };
-        shownNotifications.add(shown);
-        notification.addEventListener("close", () => shownNotifications.delete(shown));
-        notification.addEventListener("click", () => {
-          shownNotifications.delete(shown);
-          window.focus();
-          notification.close();
-          if (effect.chat)
-            emit(
-              "agent:openChat",
-              effect.owner ? { id: effect.chat, owner: effect.owner } : effect.chat,
-            );
-          if (effect.event) emit("calendar:openEvent", effect.event);
-          if (!effect.open) return;
-          pendingOpenMessage = effect.open;
-          emit("mail:open");
-        });
-      }
+      notifications.show(effect);
       break;
     case "dismissNotification":
-      for (const shown of shownNotifications) {
-        if (
-          (effect.owner && effect.owner === shown.owner) ||
-          (effect.id && shown.id === effect.id) ||
-          (effect.chat && shown.chat === effect.chat)
-        ) {
-          shownNotifications.delete(shown);
-          shown.notification.close();
-        }
-      }
+      notifications.dismiss(effect);
       break;
     case "badge":
       document.title = effect.count > 0 ? `(${effect.count}) ${TITLE}` : TITLE;
@@ -162,11 +123,7 @@ const pageChannels: Record<string, (params: unknown) => unknown> = {
     settingsTarget = null;
     return target;
   },
-  "window:takePendingOpenMessage": () => {
-    const target = pendingOpenMessage;
-    pendingOpenMessage = null;
-    return target;
-  },
+  "window:takePendingOpenMessage": notifications.takePendingOpenMessage,
   "window:closeMain": () => {},
   "app:takePendingMailto": () => null,
   "edit:nativeUndo": () => document.execCommand("undo"),

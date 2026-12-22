@@ -250,22 +250,33 @@ function ungroupTab(tabId: number): void {
 
 const tabIdOf = (value: unknown) => (typeof value === "number" ? value : activeTabId);
 
-function matches(tab: NonNullable<ReturnType<typeof tabOf>>, query: Record<string, unknown>) {
-  const mainId = host().mainWindow()?.id;
-  if (query.active !== undefined && tab.active !== query.active) return false;
-  if (query.highlighted !== undefined && tab.highlighted !== query.highlighted) return false;
-  if ((query.currentWindow || query.lastFocusedWindow) && tab.windowId !== mainId) return false;
-  if (typeof query.windowId === "number" && query.windowId >= 0 && tab.windowId !== query.windowId)
-    return false;
-  if (typeof query.status === "string" && tab.status !== query.status) return false;
-  if (typeof query.title === "string" && tab.title !== query.title) return false;
-  if (query.audible !== undefined && tab.audible !== query.audible) return false;
-  if (query.url !== undefined) {
-    const patterns = (Array.isArray(query.url) ? query.url : [query.url]) as string[];
-    if (!tab.url || !patterns.some((pattern) => urlMatches(pattern, tab.url!))) return false;
-  }
-  return true;
-}
+const matchesUrl = (url: string | undefined, wanted: unknown) => {
+  if (wanted === undefined) return true;
+  const patterns = (Array.isArray(wanted) ? wanted : [wanted]) as string[];
+  return Boolean(url) && patterns.some((pattern) => urlMatches(pattern, url!));
+};
+
+const matchesWindow = (windowId: number, query: Record<string, unknown>) => {
+  const wantsMainWindow = query.currentWindow || query.lastFocusedWindow;
+  if (wantsMainWindow && windowId !== host().mainWindow()?.id) return false;
+  const wantsWindowId = typeof query.windowId === "number" && query.windowId >= 0;
+  return !wantsWindowId || windowId === query.windowId;
+};
+
+const matchesIfGiven = (value: unknown, wanted: unknown) =>
+  wanted === undefined || value === wanted;
+
+const matchesIfText = (value: string | undefined, wanted: unknown) =>
+  typeof wanted !== "string" || value === wanted;
+
+const matches = (tab: NonNullable<ReturnType<typeof tabOf>>, query: Record<string, unknown>) =>
+  matchesIfGiven(tab.active, query.active) &&
+  matchesIfGiven(tab.highlighted, query.highlighted) &&
+  matchesIfGiven(tab.audible, query.audible) &&
+  matchesWindow(tab.windowId, query) &&
+  matchesIfText(tab.status, query.status) &&
+  matchesIfText(tab.title, query.title) &&
+  matchesUrl(tab.url, query.url);
 
 export const tabCalls: Record<string, Call> = {
   "tabs.get": (extension, [tabId]) => tabOf(tabIdOf(tabId), extension.id),

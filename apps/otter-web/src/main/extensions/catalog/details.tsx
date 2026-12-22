@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import type { ExtensionPermission } from "@otterware/sdk";
+import type { ExtensionPermission, ExtensionRelease } from "@otterware/sdk";
 import { PERMISSION_LABELS } from "@otterware/sdk";
 import {
   activeExtensions,
@@ -141,6 +141,9 @@ function InstalledContributions({
   );
 }
 
+type StartReview = (release: ExtensionRelease, op: "install" | "update" | "rollback") => void;
+type CatalogChangeMutation = ReturnType<typeof useCatalogChange>;
+
 export function Details({
   entry,
   session,
@@ -158,11 +161,8 @@ export function Details({
   const release = installed?.release ?? latest;
   if (!release) return null;
   const { otter: manifest } = release;
-  const previous = installed?.previous;
-  const count = installed?.connections.reduce((sum, connection) => sum + connection.count, 0) ?? 0;
-  const pause = async () => {
-    await change.mutateAsync({ op: "enable", id, enabled: false });
-  };
+  const startReview: StartReview = (release, op) =>
+    setReview({ session, release, source, installed, op });
   return (
     <>
       <SettingsGroup>
@@ -179,10 +179,7 @@ export function Details({
                 onCheckedChange={(enabled) => change.mutate({ op: "enable", id, enabled })}
               />
             ) : (
-              <Button
-                variant="primary"
-                onClick={() => setReview({ session, release, source, op: "install" })}
-              >
+              <Button variant="primary" onClick={() => startReview(release, "install")}>
                 Install
               </Button>
             )
@@ -190,46 +187,7 @@ export function Details({
         />
         {!installed ? <SettingsRow title="Data use" description={manifest.dataUse} /> : null}
         {blocked ? <SettingsRow title="Extension unavailable" description={blocked} /> : null}
-        {installed && !blocked && !installed.enabled ? (
-          <SettingsRow
-            title="Turned off"
-            description="Its items and permissions are saved. Its modules, actions and tools are off."
-          />
-        ) : null}
-        {installed && latest && canUpdate(entry) ? (
-          <SettingsRow
-            title={`Version ${latest.version} available`}
-            description={
-              latest.otter.name === manifest.name
-                ? "Review access before updating. Your lists will stay in place."
-                : `This version is called ${latest.otter.name}. Review access before updating. Your lists will stay in place.`
-            }
-            control={
-              <Button
-                onClick={() =>
-                  setReview({ session, release: latest, source, installed, op: "update" })
-                }
-              >
-                <ArrowDownToLineIcon /> Review update
-              </Button>
-            }
-          />
-        ) : null}
-        {installed && previous ? (
-          <SettingsRow
-            title="Previous version"
-            description={`Version ${previous.version}`}
-            control={
-              <Button
-                onClick={() =>
-                  setReview({ session, release: previous, source, installed, op: "rollback" })
-                }
-              >
-                <HistoryIcon /> Roll back
-              </Button>
-            }
-          />
-        ) : null}
+        {installed ? <InstalledVersionRows entry={entry} onReview={startReview} /> : null}
       </SettingsGroup>
       {installed ? (
         <>
@@ -239,36 +197,13 @@ export function Details({
       ) : null}
       <InstalledContributions entry={entry} snapshot={session} />
       {installed ? (
-        <SettingsGroup>
-          <SettingsRow
-            title="Remove extension"
-            description="Removes all access, connections and local items. Turn it off instead to keep your data."
-            control={
-              <Dialog
-                trigger={
-                  <Button variant="ghost-destructive">
-                    <Trash2Icon /> Remove
-                  </Button>
-                }
-                title={`Remove ${manifest.name}?`}
-                description={`This revokes all permissions and deletes ${itemCount(count)} on this device. You can’t undo this.`}
-                secondaryAction={
-                  installed.enabled && !blocked
-                    ? { label: "Turn off instead", onClick: pause }
-                    : undefined
-                }
-                confirmLabel="Remove and delete data"
-                confirmVariant="destructive"
-                onConfirm={async () => {
-                  await change.mutateAsync(
-                    { op: "uninstall", id },
-                    { onSuccess: () => onRemoved?.() },
-                  );
-                }}
-              />
-            }
-          />
-        </SettingsGroup>
+        <RemoveExtension
+          id={id}
+          installed={installed}
+          blocked={!!blocked}
+          change={change}
+          onRemoved={onRemoved}
+        />
       ) : null}
       {review?.session === session ? (
         <ReviewRelease
@@ -278,5 +213,93 @@ export function Details({
         />
       ) : null}
     </>
+  );
+}
+
+function InstalledVersionRows({ entry, onReview }: { entry: CatalogEntry; onReview: StartReview }) {
+  const { installed, latest, blocked } = entry;
+  if (!installed) return null;
+  const { release, previous, enabled } = installed;
+  return (
+    <>
+      {!blocked && !enabled ? (
+        <SettingsRow
+          title="Turned off"
+          description="Its items and permissions are saved. Its modules, actions and tools are off."
+        />
+      ) : null}
+      {latest && canUpdate(entry) ? (
+        <SettingsRow
+          title={`Version ${latest.version} available`}
+          description={
+            latest.otter.name === release.otter.name
+              ? "Review access before updating. Your lists will stay in place."
+              : `This version is called ${latest.otter.name}. Review access before updating. Your lists will stay in place.`
+          }
+          control={
+            <Button onClick={() => onReview(latest, "update")}>
+              <ArrowDownToLineIcon /> Review update
+            </Button>
+          }
+        />
+      ) : null}
+      {previous ? (
+        <SettingsRow
+          title="Previous version"
+          description={`Version ${previous.version}`}
+          control={
+            <Button onClick={() => onReview(previous, "rollback")}>
+              <HistoryIcon /> Roll back
+            </Button>
+          }
+        />
+      ) : null}
+    </>
+  );
+}
+
+function RemoveExtension({
+  id,
+  installed: { release, connections, enabled },
+  blocked,
+  change,
+  onRemoved,
+}: {
+  id: string;
+  installed: InstalledExtension;
+  blocked: boolean;
+  change: CatalogChangeMutation;
+  onRemoved?(): void;
+}) {
+  const count = connections.reduce((sum, connection) => sum + connection.count, 0);
+  const turnOff = async () => {
+    await change.mutateAsync({ op: "enable", id, enabled: false });
+  };
+  return (
+    <SettingsGroup>
+      <SettingsRow
+        title="Remove extension"
+        description="Removes all access, connections and local items. Turn it off instead to keep your data."
+        control={
+          <Dialog
+            trigger={
+              <Button variant="ghost-destructive">
+                <Trash2Icon /> Remove
+              </Button>
+            }
+            title={`Remove ${release.otter.name}?`}
+            description={`This revokes all permissions and deletes ${itemCount(count)} on this device. You can’t undo this.`}
+            secondaryAction={
+              enabled && !blocked ? { label: "Turn off instead", onClick: turnOff } : undefined
+            }
+            confirmLabel="Remove and delete data"
+            confirmVariant="destructive"
+            onConfirm={async () => {
+              await change.mutateAsync({ op: "uninstall", id }, { onSuccess: () => onRemoved?.() });
+            }}
+          />
+        }
+      />
+    </SettingsGroup>
   );
 }

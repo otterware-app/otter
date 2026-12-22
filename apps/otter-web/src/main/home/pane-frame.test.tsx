@@ -98,6 +98,58 @@ it("remembers each panel’s width across switches and reloads, sizing the split
   expect(restored.getByRole("status").parentElement?.style.width).toBe("300px");
 });
 
+it("paints the browser beside a panel as it's dragged, until there's no room to split", () => {
+  vi.stubGlobal("innerWidth", 1600);
+  function Workspace({ browserVisible }: { browserVisible: boolean }) {
+    const { agent, canSplit, browser } = useHomePanes({
+      sidebarOpen: true,
+      panel: "agent",
+      browserVisible,
+      ownsMain: false,
+    });
+    const { frameRef, paneRef, width } = browser;
+    return (
+      <>
+        <PaneResizer pane={agent} />
+        <div data-testid="frame" ref={frameRef}>
+          <div ref={paneRef} />
+        </div>
+        <output>{canSplit ? width : "tabs"}</output>
+      </>
+    );
+  }
+  const { container, getByTestId, getByRole, rerender } = render(<Workspace browserVisible />);
+  const frame = getByTestId("frame");
+  const page = frame.firstElementChild as HTMLElement;
+  const painted = () => [frame.style.width, page.style.width, frame.style.transitionProperty];
+  const dragTo = (x: number) => {
+    pointer(window, "pointermove", x);
+    act(() => vi.advanceTimersByTime(16));
+  };
+  expect(getByRole("status").textContent).toBe("472");
+  pointer(handleFor(container), "pointerdown", 500);
+  dragTo(520);
+  expect(painted()).toEqual(["482px", "482px", "none"]);
+  expect(getByRole("status").textContent).toBe("472");
+  dragTo(480);
+  expect(painted()).toEqual(["462px", "462px", "none"]);
+  dragTo(380);
+  expect(painted()).toEqual(["462px", "462px", "none"]);
+  expect(getByRole("status").textContent).toBe("tabs");
+  dragTo(500);
+  expect(getByRole("status").textContent).toBe("472");
+  dragTo(510);
+  pointer(window, "pointerup", 510);
+  expect(painted()).toEqual(["472px", "472px", ""]);
+  expect(getByRole("status").textContent).toBe("477");
+  rerender(<Workspace browserVisible={false} />);
+  frame.style.width = page.style.width = "";
+  pointer(handleFor(container), "pointerdown", 500);
+  dragTo(480);
+  pointer(window, "pointerup", 480);
+  expect(painted()).toEqual(["", "", ""]);
+});
+
 it("reclaims the rail and its gap without losing a narrow saved sidebar", () => {
   vi.stubGlobal("innerWidth", 1174);
   localStorage.setItem("gmail:pane:sidebar", "180");

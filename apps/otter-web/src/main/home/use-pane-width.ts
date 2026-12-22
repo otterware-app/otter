@@ -8,7 +8,7 @@ import {
 import { useLatest } from "@otter/client/use-latest";
 import { paneLimits, type Pane } from "./layout";
 
-type DragPane = (pane: Pane, width: number | null) => void;
+export type DragPane = (pane: Pane, width: number | null) => void;
 
 type Drag = { handle: Element; cleanup: () => void; finish: () => void };
 

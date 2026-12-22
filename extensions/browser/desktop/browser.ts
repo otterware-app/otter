@@ -20,6 +20,7 @@ import { setupHistory, trackHistory } from "./history.ts";
 import { host, setBrowserHost, type BrowserHost } from "./host.ts";
 import { handleBrowser } from "./ipc.ts";
 import { isPageUrl } from "./navigation-policy.ts";
+import { forwardPageKeys } from "./page-keys.ts";
 import { preparePage } from "./page.ts";
 import { checkPermission, requestPermission, setupPermissionPrompts } from "./permissions.ts";
 import { BROWSER_PARTITION, getBrowserSession } from "./session.ts";
@@ -183,49 +184,6 @@ export function attachBrowser(win: BrowserWindow): void {
     trackTab(page);
     trackHistory(page);
     host().followHistoryButtons(page);
-    // A focused guest page's keys never reach the panel's dispatcher.
-    let switching = false;
-    page.on("before-input-event", (event, input) => {
-      const mod = host().modifierKey === "metaKey";
-      const key = input.key.toLowerCase();
-      const modOnly = mod ? input.meta && !input.control : input.control && !input.meta;
-      if (
-        input.type === "keyDown" &&
-        modOnly &&
-        !input.alt &&
-        (input.shift ? key === "b" || key === "f" : key === "e")
-      ) {
-        event.preventDefault();
-        if (!win.isDestroyed())
-          win.webContents.send("keybindings:keydown", {
-            key,
-            [host().modifierKey]: true,
-            shiftKey: input.shift,
-          });
-        return;
-      }
-      if (input.type === "keyDown" && modOnly && !input.alt && !input.shift && key === "f") {
-        event.preventDefault();
-        if (!win.isDestroyed()) win.webContents.send("browser:find", { webContentsId: page.id });
-        return;
-      }
-      // ⌃Tab's switcher, as Aside's: Tab (⇧ back) through the tabs while ⌃ is held, its release picks.
-      if ((input.type === "keyUp" && input.key === "Control") || (!input.control && switching)) {
-        switching = false;
-        if (!win.isDestroyed()) win.webContents.send("browser:switchTabsDone");
-        return;
-      }
-      if (
-        input.type !== "keyDown" ||
-        input.key !== "Tab" ||
-        !input.control ||
-        input.meta ||
-        input.alt
-      )
-        return;
-      event.preventDefault();
-      switching = true;
-      if (!win.isDestroyed()) win.webContents.send("browser:switchTabs", { back: input.shift });
-    });
+    forwardPageKeys(win, page);
   });
 }

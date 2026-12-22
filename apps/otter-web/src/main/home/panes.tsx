@@ -14,7 +14,7 @@ import {
   type Panel,
 } from "./layout";
 
-import { useStoredWidth } from "./use-pane-width";
+import { useStoredWidth, type DragPane } from "./use-pane-width";
 
 function onWindowResize(listener: () => void): () => void {
   // A width transition on every resize would leave the frame trailing its content.
@@ -80,88 +80,95 @@ type OpenPanes = {
   ownsMain: boolean;
 };
 
-export function useHomePanes({
-  rail = RAIL_SIZE,
-  leftWindowControls,
-  namedMenu,
-  sidebarOpen,
-  panel,
-  browserVisible,
-  ownsMain,
-}: OpenPanes) {
-  const setting = useMailLayout();
-  const windowWidth = useSyncExternalStore(onWindowResize, () => window.innerWidth);
-  // Paint widths directly. Only crossing a layout boundary needs a React render.
-  const [drag, setDrag] = useState<{
-    canSplit: boolean;
-    mailLayout: "full" | "split";
-    browserWidth: number;
-  } | null>(null);
-  const { onDrag } = useHandlers({
-    onDrag(pane: Pane, width: number | null) {
-      const frame = browser.frameRef.current;
-      const page = browser.paneRef.current;
-      if (width === null) {
-        if (pane !== "browser" && frame && page) {
-          frame.style.transitionProperty = "";
-          if (browserVisible && canSplit)
-            frame.style.width = page.style.width = `${browser.width}px`;
-        }
-        setDrag(null);
-        return;
-      }
-      const next = { ...widths, [pane]: width };
-      let split = canSplit;
-      if (browserVisible && pane !== "browser") {
-        const used = pane === "list" && !occupied.list ? occupied : { ...occupied, [pane]: width };
-        split = canSplitBrowser(windowWidth, used);
-        next.browser = split
-          ? browser.widthFor(panelRoom(windowWidth, used), browserSplitWidth(windowWidth, used))
-          : 0;
-        if (frame && page) {
-          frame.style.transitionProperty = "none";
-          if (split && canSplit) frame.style.width = page.style.width = `${next.browser}px`;
-        }
-      }
-      const layout = mailLayoutFor(setting, windowWidth, next);
-      if (layout !== mailLayout || split !== canSplit)
-        setDrag({ canSplit: split, mailLayout: layout, browserWidth: next.browser });
-    },
-  });
-  // Keep the title bar controls clear of the pane content, even with a narrow saved width.
-  const menuOnMac = !rail && leftWindowControls;
-  const sidebar = useStoredWidth("sidebar", onDrag, {
-    min: menuOnMac ? (namedMenu ? 240 : 226) : undefined,
-  });
+function widthsClearOfTitlebar(controlsOverContent: boolean, namedMenu = false) {
+  if (controlsOverContent)
+    return namedMenu
+      ? { sidebar: 240, listWithoutSidebar: 468 }
+      : { sidebar: 226, listWithoutSidebar: 384 };
+  return { sidebar: undefined, listWithoutSidebar: namedMenu ? 384 : undefined };
+}
+
+function useLeftPanes(
+  { leftWindowControls = false, namedMenu, sidebarOpen, panel }: OpenPanes,
+  rail: number,
+  windowWidth: number,
+  onDrag: DragPane,
+) {
+  const min = widthsClearOfTitlebar(!rail && leftWindowControls, namedMenu);
+  const sidebar = useStoredWidth("sidebar", onDrag, { min: min.sidebar });
   const sidebarFits =
     !panel || panelRoom(windowWidth, { rail, sidebar: sidebar.width }) >= paneLimits[panel].min;
   const showSidebar = sidebarOpen && sidebarFits;
   const list = useStoredWidth("list", onDrag, {
-    min:
-      !showSidebar && (menuOnMac || namedMenu) ? (menuOnMac && namedMenu ? 468 : 384) : undefined,
+    min: showSidebar ? undefined : min.listWithoutSidebar,
   });
-  const left = showSidebar ? sidebar.width : WORKSPACE_GAP;
-  const room = panelRoom(windowWidth, { rail, sidebar: left });
+  return { sidebar, sidebarFits, list, leftWidth: showSidebar ? sidebar.width : WORKSPACE_GAP };
+}
+
+type PaneDrag = { canSplit: boolean; mailLayout: "full" | "split"; browserWidth: number };
+
+export function useHomePanes(open: OpenPanes) {
+  const { rail = RAIL_SIZE, panel, browserVisible, ownsMain } = open;
+  const setting = useMailLayout();
+  const windowWidth = useSyncExternalStore(onWindowResize, () => window.innerWidth);
+  const [dragPastBoundary, setDragPastBoundary] = useState<PaneDrag | null>(null);
+
+  const paintBrowser = (transitionProperty: string, width: number | null) => {
+    const frame = browser.frameRef.current;
+    const page = browser.paneRef.current;
+    if (!frame || !page) return;
+    frame.style.transitionProperty = transitionProperty;
+    if (width !== null) frame.style.width = page.style.width = `${width}px`;
+  };
+  const refitBrowserBeside = (pane: Pane, width: number) => {
+    const used = pane === "list" && !occupied.list ? occupied : { ...occupied, [pane]: width };
+    const splits = canSplitBrowser(windowWidth, used);
+    const browserWidth = splits
+      ? browser.widthFor(panelRoom(windowWidth, used), browserSplitWidth(windowWidth, used))
+      : 0;
+    paintBrowser("none", splits && canSplit ? browserWidth : null);
+    return { splits, browserWidth };
+  };
+  const { onDrag } = useHandlers({
+    onDrag(pane: Pane, width: number | null) {
+      if (width === null) {
+        if (pane !== "browser") paintBrowser("", browserVisible && canSplit ? browser.width : null);
+        setDragPastBoundary(null);
+        return;
+      }
+      const next = { ...widths, [pane]: width };
+      const { splits, browserWidth } =
+        browserVisible && pane !== "browser"
+          ? refitBrowserBeside(pane, width)
+          : { splits: canSplit, browserWidth: next.browser };
+      const layout = mailLayoutFor(setting, windowWidth, { ...next, browser: browserWidth });
+      if (layout !== mailLayout || splits !== canSplit)
+        setDragPastBoundary({ canSplit: splits, mailLayout: layout, browserWidth });
+    },
+  });
+
+  const { sidebar, sidebarFits, list, leftWidth } = useLeftPanes(open, rail, windowWidth, onDrag);
+  const room = panelRoom(windowWidth, { rail, sidebar: leftWidth });
   const panels = {
     agent: useStoredWidth("agent", onDrag, { room }),
     calendar: useStoredWidth("calendar", onDrag, { room }),
   };
-  const sides = { rail, sidebar: left, ...(panel && { [panel]: panels[panel].width }) };
+  const sides = { rail, sidebar: leftWidth, ...(panel && { [panel]: panels[panel].width }) };
   const occupied = { ...sides, list: setting === "split" && !ownsMain ? list.width : 0 };
-  const canSplit = drag?.canSplit ?? canSplitBrowser(windowWidth, occupied);
+  const canSplit = dragPastBoundary?.canSplit ?? canSplitBrowser(windowWidth, occupied);
   const storedBrowser = useStoredWidth("browser", onDrag, {
     room: panelRoom(windowWidth, occupied),
     preferred: browserSplitWidth(windowWidth, occupied),
   });
-  const browser = drag?.browserWidth
-    ? { ...storedBrowser, width: drag.browserWidth }
+  const browser = dragPastBoundary?.browserWidth
+    ? { ...storedBrowser, width: dragPastBoundary.browserWidth }
     : storedBrowser;
   const widths = {
     ...sides,
     list: list.width,
     browser: browserVisible && canSplit ? browser.width : 0,
   };
-  const mailLayout = drag?.mailLayout ?? mailLayoutFor(setting, windowWidth, widths);
+  const mailLayout = dragPastBoundary?.mailLayout ?? mailLayoutFor(setting, windowWidth, widths);
 
   return {
     rail,

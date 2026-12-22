@@ -126,56 +126,65 @@ async function connect(
   }
 }
 
-async function call(event: CallEvent, extensionId: unknown, method: unknown, args: unknown) {
-  const worker = event.type === "service-worker" ? event.serviceWorker : null;
-  const frame = event.type === "frame" ? event.senderFrame : null;
-  const session = event.type === "service-worker" ? event.session : event.sender.session;
+const callSite = (event: CallEvent) =>
+  event.type === "service-worker"
+    ? { session: event.session, owner: event.serviceWorker, url: event.serviceWorker?.scope }
+    : { session: event.sender.session, owner: event.senderFrame, url: event.senderFrame?.url };
+
+function verifiedCaller(event: CallEvent, extensionId: unknown) {
+  const { session, owner, url } = callSite(event);
   const profile = profiles.get(session);
-  const owner = worker ?? frame;
-  const url = worker?.scope ?? frame?.url;
   const extension =
     typeof extensionId === "string" ? session.extensions.getExtension(extensionId) : null;
-  if (
-    !profile ||
-    !owner ||
-    owner.isDestroyed() ||
-    !extension ||
-    !url?.startsWith(`chrome-extension://${extension.id}/`)
-  ) {
+  const alive = owner && !owner.isDestroyed();
+  if (!profile || !alive || !extension || !url?.startsWith(`chrome-extension://${extension.id}/`)) {
     throw new Error("Not an extension of this browser.");
   }
   const permissions = (extension.manifest as { permissions?: string[] }).permissions;
   if (!permissions?.includes("nativeMessaging"))
     throw new Error("The nativeMessaging permission is required.");
-  if (
-    !Array.isArray(args) ||
-    typeof args[0] !== "string" ||
-    !/^[a-zA-Z0-9-]{1,100}$/.test(args[0])
-  ) {
+  return { profile, owner, extensionId: extension.id };
+}
+
+function parsePortArguments(args: unknown): [id: string, value: unknown] {
+  const [id, value] = Array.isArray(args) ? args : [];
+  if (typeof id !== "string" || !/^[a-zA-Z0-9-]{1,100}$/.test(id)) {
     throw new Error("Invalid native messaging port.");
   }
-  const [id, value] = args as [string, unknown];
+  return [id, value];
+}
+
+function postToHost({ port }: Connection, message: unknown) {
+  if (!port) throw new Error("Native messaging port is still connecting.");
+  port.postMessage(message);
+}
+
+function disconnectPort(profile: Profile, owner: Owner, id: string, connection: Connection) {
+  if (connection.port) {
+    connection.port.disconnect();
+    return;
+  }
+  const ports = profile.owners.get(owner);
+  ports?.delete(id);
+  if (ports?.size === 0) profile.owners.delete(owner);
+  connection.release();
+}
+
+async function call(event: CallEvent, extensionId: unknown, method: unknown, args: unknown) {
+  const caller = verifiedCaller(event, extensionId);
+  const { profile, owner } = caller;
+  const [id, value] = parsePortArguments(args);
   if (method === "connect") {
     if (typeof value !== "string") throw new Error("Invalid native messaging host name specified.");
     if (event.type === "frame") watchPage(profile, event.sender);
-    return connect(profile, owner, extension.id, id, value);
+    return connect(profile, owner, caller.extensionId, id, value);
   }
-  const ports = profile.owners.get(owner);
-  const connection = ports?.get(id);
-  if (!ports || !connection || connection.extensionId !== extension.id)
+  const connection = profile.owners.get(owner)?.get(id);
+  if (connection?.extensionId !== caller.extensionId)
     throw new Error("Attempting to use a disconnected port object.");
-  if (method === "postMessage") {
-    if (!connection.port) throw new Error("Native messaging port is still connecting.");
-    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Chrome's native Port has no target origin argument.
-    connection.port.postMessage(value);
-  } else if (method === "disconnect") {
-    if (connection.port) connection.port.disconnect();
-    else {
-      ports.delete(id);
-      if (ports.size === 0) profile.owners.delete(owner);
-      connection.release();
-    }
-  } else throw new Error("Unknown native messaging method.");
+  if (method === "postMessage") return postToHost(connection, value);
+  if (method === "disconnect") return disconnectPort(profile, owner, id, connection);
+  throw new Error("Unknown native messaging method.");
 }
 
 export function enableNativeMessaging(session: Session, directories: string[]): void {

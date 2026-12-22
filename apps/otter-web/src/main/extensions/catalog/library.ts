@@ -42,112 +42,130 @@ function normalized(text: string) {
   return normalizeSearchText(text.replace(/[-_.:]+/g, " "));
 }
 
+const includesAll = (text: string, words: string[]) => words.every((word) => text.includes(word));
+
+function matchContribution(
+  contributes: Declarations,
+  packageText: string,
+  words: string[],
+  keys: readonly Capability[],
+): Match | undefined {
+  const items = groups
+    .filter(([kind]) => !keys.length || keys.includes(kind))
+    .flatMap(([kind, label]) =>
+      (contributes[kind] ?? []).map(({ id, title }) => ({ id, title, label })),
+    );
+  const byTitle = items.find(({ title }) => includesAll(normalized(title), words));
+  if (byTitle) return { rank: 2, action: byTitle.title };
+  const withItsPackage = items.find(({ id, title, label }) =>
+    includesAll(
+      [packageText, normalized(label), normalized(title), normalized(id)].join(" "),
+      words,
+    ),
+  );
+  if (withItsPackage) return { rank: 3, action: withItsPackage.title };
+}
+
 function match(
   { id, name, description, contributes }: Searchable,
   words: string[],
   keys: readonly Capability[],
 ): Match | undefined {
-  const title = normalized(name);
-  const identity = normalized(id);
-  const hasAll = (text: string) => words.every((word) => text.includes(word));
   if (keys.length && !keys.some((key) => contributes[key]?.length)) return;
   if (!words.length) return { rank: 0 };
-  if (hasAll(title)) return { rank: title.startsWith(words.join(" ")) ? 0 : 1 };
-  if (hasAll(identity)) return { rank: 2 };
-  let best: Match | undefined;
-  for (const [kind, label] of groups) {
-    if (keys.length && !keys.includes(kind)) continue;
-    for (const item of contributes[kind] ?? []) {
-      const field = normalized(item.title);
-      if (hasAll(field)) return { rank: 2, action: item.title };
-      if (
-        !best &&
-        hasAll([title, identity, normalized(label), field, normalized(item.id)].join(" "))
-      )
-        best = { rank: 3, action: item.title };
-    }
-  }
-  if (best) return best;
-  if (hasAll([title, identity, normalized(description)].join(" "))) return { rank: 4 };
+  const title = normalized(name);
+  const identity = normalized(id);
+  if (includesAll(title, words)) return { rank: title.startsWith(words.join(" ")) ? 0 : 1 };
+  if (includesAll(identity, words)) return { rank: 2 };
+  const packageText = `${title} ${identity}`;
+  const contribution = matchContribution(contributes, packageText, words, keys);
+  if (contribution) return contribution;
+  if (includesAll(`${packageText} ${normalized(description)}`, words)) return { rank: 4 };
 }
 
 export type Listing = Match &
   ({ builtIn: UiExtension } | { entry: CatalogEntry; release: ExtensionRelease });
+type Search = { words: string[]; keys: readonly Capability[] };
 
-const PAGE_SIZE = 6;
-export function library(builtIn: UiExtension[], entries: CatalogEntry[], browse: Browse) {
-  const { query, filter } = browse;
-  const words = normalized(query.trim()).split(/\s+/).filter(Boolean);
-  const searching = !!words.length || !!filter.keys.length;
-  const matches: Record<Collection, Listing[]> = {
+function listRelease(
+  entry: CatalogEntry,
+  release: ExtensionRelease | null,
+  { words, keys }: Search,
+): Listing | undefined {
+  if (!release) return;
+  const { declarations } = catalogContributions(release.otter, true);
+  const found = match({ ...release.otter, contributes: declarations }, words, keys);
+  return found && { entry, release, ...found };
+}
+
+function listByCollection(builtIn: UiExtension[], entries: CatalogEntry[], search: Search) {
+  const lists: Record<Collection, Listing[]> = {
     All: [],
     Discover: [],
     Installed: [],
     Updates: [],
-    "Built in": [],
+    "Built in": builtIn.flatMap((extension) => {
+      const found = match(extension.manifest, search.words, search.keys);
+      return found ? [{ builtIn: extension, ...found }] : [];
+    }),
   };
-  function listing(entry: CatalogEntry, release: ExtensionRelease | null) {
-    if (!release) return;
-    const manifest = release.otter;
-    const result = match(
-      { ...manifest, contributes: catalogContributions(manifest, true).declarations },
-      words,
-      filter.keys,
-    );
-    if (result) return { entry, release, ...result };
-  }
   for (const entry of entries) {
-    const current = listing(entry, entry.installed?.release ?? entry.latest);
-    const update = canUpdate(entry) ? listing(entry, entry.latest) : undefined;
-    if (current) matches[entry.installed ? "Installed" : "Discover"].push(current);
-    if (update) matches.Updates.push(update);
-    const result = current ?? update;
-    if (result) matches.All.push(result);
+    const current = listRelease(entry, entry.installed?.release ?? entry.latest, search);
+    const update = canUpdate(entry) ? listRelease(entry, entry.latest, search) : undefined;
+    if (current) lists[entry.installed ? "Installed" : "Discover"].push(current);
+    if (update) lists.Updates.push(update);
+    const either = current ?? update;
+    if (either) lists.All.push(either);
   }
-  for (const extension of builtIn) {
-    const result = match(extension.manifest, words, filter.keys);
-    if (result) {
-      const row = { builtIn: extension, ...result };
-      matches["Built in"].push(row);
-      matches.All.push(row);
-    }
-  }
+  lists.All.push(...lists["Built in"]);
+  return lists;
+}
 
-  const collections: Collection[] = [];
-  if (searching) collections.push("All");
-  if (entries.length) {
-    collections.push("Discover", "Installed");
-    if (entries.some(canUpdate)) collections.push("Updates");
-  }
-  if (builtIn.length) collections.push("Built in");
-  const preferred = entries.some((entry) => !entry.installed)
-    ? "Discover"
-    : entries.length
-      ? "Installed"
-      : "Built in";
+function availableCollections(
+  builtIn: UiExtension[],
+  entries: CatalogEntry[],
+  searching: boolean,
+): Collection[] {
+  const available: [Collection, boolean][] = [
+    ["All", searching],
+    ["Discover", entries.length > 0],
+    ["Installed", entries.length > 0],
+    ["Updates", entries.some(canUpdate)],
+    ["Built in", builtIn.length > 0],
+  ];
+  return available.filter(([, present]) => present).map(([name]) => name);
+}
+
+function defaultCollection(entries: CatalogEntry[], searching: boolean): Collection {
+  if (searching) return "All";
+  if (entries.some((entry) => !entry.installed)) return "Discover";
+  return entries.length ? "Installed" : "Built in";
+}
+
+const PAGE_SIZE = 6;
+export function library(builtIn: UiExtension[], entries: CatalogEntry[], browse: Browse) {
+  const { query, filter, collection } = browse;
+  const words = normalized(query.trim()).split(/\s+/).filter(Boolean);
+  const searching = !!words.length || !!filter.keys.length;
+  const lists = listByCollection(builtIn, entries, { words, keys: filter.keys });
+  const collections = availableCollections(builtIn, entries, searching);
   const selected =
-    browse.collection && collections.includes(browse.collection)
-      ? browse.collection
-      : searching
-        ? "All"
-        : preferred;
-  const results = matches[selected].sort((a, b) => a.rank - b.rank);
+    collection && collections.includes(collection)
+      ? collection
+      : defaultCollection(entries, searching);
+  const results = lists[selected].sort((a, b) => a.rank - b.rank);
   const total = results.length;
   const grouped = selected === "Built in" && !searching;
   const page = Math.max(0, Math.min(browse.page, Math.ceil(total / PAGE_SIZE) - 1));
   const start = grouped ? 0 : page * PAGE_SIZE;
-  const shown = grouped ? results : results.slice(start, start + PAGE_SIZE);
   return {
     selected,
     total,
     page,
     start,
-    shown,
+    shown: grouped ? results : results.slice(start, start + PAGE_SIZE),
     grouped,
     searching,
-    collections: collections.map((name) => ({
-      name,
-      count: matches[name].length,
-    })),
+    collections: collections.map((name) => ({ name, count: lists[name].length })),
   };
 }

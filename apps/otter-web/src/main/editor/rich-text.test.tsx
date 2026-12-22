@@ -74,3 +74,59 @@ it("updates a default signature but keeps a personal edit and the text after an 
   expect(ref.current!.getHTML()).toMatch(/Excerpt.*After.*One off/);
   expect(ref.current!.getHTML()).not.toContain("Another");
 });
+
+it("drops and restores the default signature as the sender changes, asking for each change to be saved as a seed", () => {
+  const ref = createRef<RichTextRef>();
+  const change = vi.fn();
+  const compose = (signatureHTML: string | undefined, initialHTML = "<div>Words</div>") => (
+    <RichTextArea
+      ref={ref}
+      ariaLabel="Message"
+      placeholder="Write"
+      signatureHTML={signatureHTML}
+      initialHTML={initialHTML}
+      onBodyChange={change}
+    />
+  );
+  const html = () => ref.current!.getHTML();
+  const view = render(compose("<div>First</div>"));
+  expect(change).toHaveBeenCalledTimes(1);
+  view.rerender(compose(undefined));
+  expect(html()).not.toContain("First");
+  view.rerender(compose("<div>Second</div>"));
+  expect(html()).toMatch(/Words.*Second/);
+  expect(change).toHaveBeenCalledTimes(3);
+  expect(change).toHaveBeenLastCalledWith(expect.anything(), "seed");
+  view.rerender(compose("<div>Second</div>", "<div>Late</div>"));
+  expect(html()).not.toContain("Late");
+  expect(change).toHaveBeenCalledTimes(3);
+  act(() => ref.current!.setSignature!("<div>Personal</div>"));
+  change.mockClear();
+  view.rerender(compose("<div>Third</div>"));
+  expect(html()).toContain("Personal");
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("seeds content that arrives late, and never over what was typed", () => {
+  const ref = createRef<RichTextRef>();
+  const change = vi.fn();
+  const compose = (initialHTML?: string) => (
+    <RichTextArea
+      ref={ref}
+      ariaLabel="Message"
+      placeholder="Write"
+      initialHTML={initialHTML}
+      onBodyChange={change}
+      autoFocus
+    />
+  );
+  const view = render(compose());
+  expect(change).not.toHaveBeenCalled();
+  view.rerender(compose("<div>Late</div>"));
+  expect(ref.current!.getText()).toBe("Late");
+  cleanup();
+  const typed = render(compose());
+  act(() => ref.current!.setHTML("<div>Typed</div>"));
+  typed.rerender(compose("<div>Late</div>"));
+  expect(ref.current!.getText()).toBe("Typed");
+});

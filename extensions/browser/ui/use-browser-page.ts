@@ -162,7 +162,8 @@ export function useBrowserPage(tab: BrowserTab, active: boolean) {
     if (view?.isConnected && current?.pageId === pageId && current.url === tab.url) view.reload();
   }
   return {
-    view,
+    getView: () => view,
+    getAttachedView: view && pageId !== null ? () => view : null,
     setNode,
     pageId,
     src: initial.src,
@@ -170,7 +171,10 @@ export function useBrowserPage(tab: BrowserTab, active: boolean) {
     failure,
     crashed,
     find,
-    setFind,
+    openFind: () => setFind((key) => (key ?? 0) + 1),
+    closeFind: () => setFind(null),
     reloadSite,
   };
 }
+
+export type BrowserPageState = ReturnType<typeof useBrowserPage>;
