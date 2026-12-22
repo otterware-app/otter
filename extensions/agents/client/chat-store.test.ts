@@ -1063,6 +1063,8 @@ describe("the chat store", () => {
   it("picks a turn in flight up again on the next launch", async () => {
     const { id, request } = await running();
     event({ requestId: request, type: "session", sessionId: "s1" });
+    const resumeFrom = { runId: "run-7", after: 42 };
+    event({ requestId: request, type: "resumePoint", resumeFrom });
     const turns = chat(id).turns;
     const listing = { ...chat(id), turns: undefined } as unknown as ChatListing;
     const kept = app.storage;
@@ -1088,7 +1090,7 @@ describe("the chat store", () => {
         provider: agent.id,
         requestId: request,
         sessionId: "s1",
-        startedAt: expect.any(Number),
+        resumeFrom,
         chatId: id,
       },
     ]);

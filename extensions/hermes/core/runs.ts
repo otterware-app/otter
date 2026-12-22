@@ -32,7 +32,6 @@ import {
   authHeaders,
   rawMessages,
   toMessage,
-  toMillis,
   answer,
   field,
   request,
@@ -49,7 +48,7 @@ export type Run = {
   requestId: string;
   runId: string;
   sessionId: string;
-  startedAt: number;
+  after?: number;
   ready: Ready;
   emit: Emit;
   /** The last event read: the stream is picked up after it. */
@@ -233,7 +232,7 @@ export function onRunEvent(runs: Runs, run: Run, event: RunEvent): End | undefin
  * The run as the gateway records it, once its stream is gone: how it ended, or nothing while it
  * goes on. A reply first read now (a run picked up again) comes from the session, tool steps and all.
  */
-const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
+export const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
   const { requestId, ready, emit } = run;
   const status = yield* Effect.gen(function* () {
     const response = yield* request(`${ready.root}/v1/runs/${encodeURIComponent(run.runId)}`, {
@@ -250,7 +249,7 @@ const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
   if (status && state === "completed" && run.seq >= 0)
     return onRunEvent(runs, run, { ...status, event: "run.completed" });
   // Forgotten by a gateway that restarted since, or never streamed here.
-  const reply = yield* replyOf(ready, run.sessionId, run.startedAt);
+  const reply = yield* replyOf(ready, run.sessionId, state === "completed" ? null : run.after);
   if (!reply) return { requestId, type: "error", message: RESTARTED } as const;
   emit({ requestId, type: "transcript", messages: reply });
   return { requestId, type: "done", responseId: null } as const;
@@ -326,10 +325,10 @@ export function newRun(
   sessionId: string,
   ready: Ready,
   emit: Emit,
-  startedAt = Date.now(),
+  after?: number,
 ): Run {
   return {
-    startedAt,
+    after,
     requestId,
     runId,
     sessionId,
@@ -375,15 +374,16 @@ export const startRun = Effect.fnUntraced(function* (
 });
 
 /** Hermes can accept a run before the user row is durable. Never replay an earlier turn. */
-export const replyOf = Effect.fnUntraced(function* (
+const replyOf = Effect.fnUntraced(function* (
   ready: Ready,
   sessionId: string,
-  startedAt: number | undefined,
+  after: number | null | undefined,
 ) {
-  if (!startedAt) return;
+  // A confirmed completion needs no boundary. An unknown run without one cannot be attributed.
+  if (after === undefined) return;
   const rows = yield* rawMessages(ready, sessionId, 500);
   const user = rows.findLastIndex((row) => row.role === "user");
-  if (user < 0 || toMillis(rows[user].timestamp) < startedAt) return;
+  if (user < 0 || (after !== null && (rows[user].id ?? 0) <= after)) return;
   const reply = rows
     .slice(user + 1)
     .map(toMessage)

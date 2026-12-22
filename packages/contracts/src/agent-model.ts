@@ -1,4 +1,4 @@
-import type { ChatDelivery } from "./chats.ts";
+import type { ChatDelivery, ChatTurn } from "./chats.ts";
 /** What an extension contributes: hermes, openclaw, claude… */
 export type ProviderKind = string;
 /** One agent the user added, of a kind: what chats, tasks and every call name. */
@@ -146,6 +146,7 @@ export type ChatQuestion = {
 };
 
 export type ChatEvent =
+  | { requestId: string; type: "resumePoint"; resumeFrom: NonNullable<ChatTurn["resumeFrom"]> }
   | { requestId: string; type: "session"; sessionId: string }
   /** A better name for the chat than its first message, from the provider. */
   | { requestId: string; type: "title"; title: string }
@@ -222,7 +223,11 @@ export type SendTurnInput = {
   previousResponseId?: string;
 };
 
-export type ResumeTurnInput = { requestId: string; sessionId: string; startedAt?: number };
+export type ResumeTurnInput = {
+  requestId: string;
+  sessionId: string;
+  resumeFrom?: ChatTurn["resumeFrom"];
+};
 
 /**
  * A chat whose session is watched for runs the agent starts itself; `since` is when its last turn

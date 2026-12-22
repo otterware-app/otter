@@ -46,7 +46,7 @@ export function resumeRuns(providers: ProviderSnapshot[]): void {
           provider: c.provider,
           requestId,
           sessionId,
-          startedAt: chat.turns.find((turn) => turn.id === `a-${requestId}`)?.startedAt,
+          resumeFrom: chat.turns.find((turn) => turn.id === `u-${requestId}`)?.resumeFrom,
           chatId: c.id,
         });
         if (current() && !resumed) giveUp();

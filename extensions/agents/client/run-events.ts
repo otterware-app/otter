@@ -35,6 +35,11 @@ type RunEventType = Exclude<ChatEvent["type"], "title">;
 
 const onRunEvent: { [Type in RunEventType]: (run: Run, event: EventOf<Type>) => void } = {
   session: linkSession,
+  resumePoint: (run, { resumeFrom }) =>
+    patchConversation(run.convoId, (c) => ({
+      ...c,
+      turns: c.turns.map((t) => (t.id === `u-${run.requestId}` ? { ...t, resumeFrom } : t)),
+    })),
   delta: (run, { id, text }) => writeReplyText(run, { id, text, replaces: false }),
   text: (run, { id, text }) => writeReplyText(run, { id, text, replaces: true }),
   tool: startStep,

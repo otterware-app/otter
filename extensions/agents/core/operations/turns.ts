@@ -73,7 +73,15 @@ export const turnOperations = Effect.gen(function* () {
           running.resumeTurn(provider, {
             requestId,
             sessionId,
-            startedAt: typeof p.startedAt === "number" ? p.startedAt : undefined,
+            resumeFrom: text(p.resumeFrom?.runId)
+              ? {
+                  runId: text(p.resumeFrom?.runId),
+                  after:
+                    typeof p.resumeFrom?.after === "number" && p.resumeFrom.after >= 0
+                      ? p.resumeFrom.after
+                      : undefined,
+                }
+              : undefined,
           }),
           (resumed) => ({
             resumed,
