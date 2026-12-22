@@ -1,4 +1,12 @@
-import { historySchema, sessionsSchema, rowSchema, ownValue, sendKeyOf } from "./rows.ts";
+import * as Semaphore from "effect/Semaphore";
+import {
+  readableRows,
+  historySchema,
+  sessionsSchema,
+  rowSchema,
+  ownValue,
+  sendKeyOf,
+} from "./rows.ts";
 import * as Schedule from "effect/Schedule";
 import { read, NotConfigured, type Gateway } from "./gateway.ts";
 import { z } from "zod";
@@ -47,6 +55,7 @@ interface ReadRows {
   sessionId: string | undefined;
   rows: Record<string, unknown>[];
   active: string[];
+  onlyNeedsCursor: boolean;
 }
 
 const isQuiet = ({ active, changedAt, since, backlog }: Reading): boolean =>
@@ -202,10 +211,13 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     )
       return;
     yield* g.client.request("sessions.subscribe", {});
-    if (connection.current?.client !== g.client) return;
+    if (connection.current?.client !== g.client)
+      return yield* Effect.fail(new Error("connection lost"));
     continuing.clear();
     yield* catchUpSessions(g);
-    if (watching && connection.current?.client === g.client) watchedClient = g.client;
+    if (connection.current?.client !== g.client)
+      return yield* Effect.fail(new Error("connection lost"));
+    if (watching) watchedClient = g.client;
   });
 
   /**
@@ -255,7 +267,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     const common = {
       key,
       backlog,
-      active: z.array(z.string()).catch([]).parse(row.activeRunIds),
+      active: readableRows(z.string()).catch([]).parse(row.activeRunIds),
       changedAt: Math.max(Number(row.lastActivityAt) || 0, Number(row.updatedAt) || 0),
     };
     if (watchedSince === undefined)
@@ -282,18 +294,14 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     g: Gateway,
     reading: Reading,
   ): Effect.fn.Return<ReadRows | null, Error> {
-    const { key, isWatched, cursor, changedAt } = reading;
+    const { isWatched, cursor } = reading;
     const onlyNeedsCursor = isWatched && cursor === undefined && isQuiet(reading);
     const history = yield* readHistory(g, reading, onlyNeedsCursor ? 1 : 200);
     if (!history || connection.current?.client !== g.client) return null;
     const { sessionId, messages, sessionInfo } = history;
     const rows = messages ?? [];
-    readAt.set(key, changedAt);
-    const readTo = cursorOf(sessionId, rows);
-    if (isWatched && readTo && readTo !== cursor) watching?.read?.(key, readTo);
-    if (onlyNeedsCursor) return null;
     const active = [...new Set([...reading.active, ...(sessionInfo?.activeRunIds ?? [])])];
-    return { sessionId, rows, active };
+    return { sessionId, rows, active, onlyNeedsCursor };
   });
 
   function unseenRuns(
@@ -345,6 +353,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     }
   });
 
+  const catchUpLock = Semaphore.makeUnsafe(1);
   const catchUpSessions = Effect.fnUntraced(function* (g: Gateway): Effect.fn.Return<void, Error> {
     const { version } = connection;
     const caught = new Set(fresh);
@@ -356,21 +365,27 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
       const reading = readingOf(row, key);
       if ((!reading.isWatched && !delivered.has(key)) || isUnchanged(reading)) continue;
       const read = yield* readRows(g, reading);
-      const runs = read ? unseenRuns(reading, read, delivered.get(key)) : [];
-      if (!read || runs.length === 0) continue;
-      // The cursor is already published. A watch update must not cancel its announcements.
+      if (!read) continue;
+      const runs = read.onlyNeedsCursor ? [] : unseenRuns(reading, read, delivered.get(key));
       yield* Effect.uninterruptible(
         Effect.gen(function* () {
-          names ??= yield* agentNames(g);
-          started.add(key);
-          yield* announceRuns(g, reading, row, read.rows, runs, names.get(agentOf(key)), version);
+          if (runs.length > 0) {
+            names ??= yield* agentNames(g);
+            started.add(key);
+            yield* announceRuns(g, reading, row, read.rows, runs, names.get(agentOf(key)), version);
+          }
+          if (connection.version !== version) return;
+          readAt.set(key, reading.changedAt);
+          const readTo = cursorOf(read.sessionId, read.rows);
+          if (reading.isWatched && readTo && readTo !== reading.cursor)
+            watching?.read?.(key, readTo);
         }),
       );
     }
     if (connection.current?.client !== g.client) return;
     for (const key of caught) fresh.delete(key);
     forgetPointers(delivered, started);
-  });
+  }, catchUpLock.withPermits(1));
 
   function forgetPointers(read: Map<string, Pointer>, started: Set<string>): void {
     for (const [key, { settled }] of read) if (settled || started.has(key)) pointed.delete(key);

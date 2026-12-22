@@ -189,7 +189,11 @@ describe("OpenClaw runs picked up again", () => {
         },
       },
     ]);
-    await openclaw.answerQuestion!("req-1", "ask_1", { target: ["Production"] });
+    await Promise.all([
+      openclaw.answerQuestion!("req-1", "ask_1", { target: ["Production"] }),
+      openclaw.answerQuestion!("req-1", "ask_1", { target: ["Production"] }),
+    ]);
+    expect(resolved).toHaveBeenCalledTimes(1);
     expect(resolved).toHaveBeenCalledWith({
       id: "ask_1",
       answers: { answers: { target: ["Production"] } },
@@ -303,7 +307,11 @@ describe("OpenClaw runs picked up again", () => {
         },
       }),
     );
-    await openclaw.respondApproval!("req-1", "system-agent:ap-4", "once");
+    await Promise.all([
+      openclaw.respondApproval!("req-1", "system-agent:ap-4", "once"),
+      openclaw.respondApproval!("req-1", "system-agent:ap-4", "once"),
+    ]);
+    expect(resolved).toHaveBeenCalledTimes(1);
     expect(resolved).toHaveBeenCalledWith({
       id: "system-agent:ap-4",
       kind: "system-agent",
@@ -414,7 +422,7 @@ describe("OpenClaw runs picked up again", () => {
     gateway(() =>
       started
         ? { messages: [...earlier, sent, reply], sessionInfo: { activeRunIds: [] } }
-        : { messages: earlier, sessionInfo: { activeRunIds: ["other", "req-1"] } },
+        : { messages: earlier, sessionInfo: { activeRunIds: ["other", null, "req-1"] } },
     );
     const { events, ended } = await resume("req-1");
     await new Promise((resolve) => setTimeout(resolve, 10));

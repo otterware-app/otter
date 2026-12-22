@@ -13,7 +13,7 @@ export const historySchema = z.object({
   messages: rowList.nullish(),
   sessionInfo: z
     .looseObject({
-      activeRunIds: z.array(z.string()).optional().catch(undefined),
+      activeRunIds: readableRows(z.string()).optional().catch(undefined),
       hasActiveRun: z.boolean().optional().catch(undefined),
     })
     .optional()

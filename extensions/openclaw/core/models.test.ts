@@ -37,6 +37,7 @@ const answers = (method: string) =>
             },
             entries: {
               main: { name: "main" },
+              removed: null,
               research: { model: "anthropic/opus", fastModeDefault: "auto" },
             },
           },

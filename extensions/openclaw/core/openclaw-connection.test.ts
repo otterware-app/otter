@@ -184,7 +184,7 @@ describe("an OpenClaw connection", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("announces a delivery once if the connection drops after advancing the cursor", async () => {
+  it("announces a delivery once and resumes watching if the connection drops during catch-up", async () => {
     const started = vi.fn();
     const read = vi.fn();
     const now = Date.now();
@@ -206,15 +206,19 @@ describe("an OpenClaw connection", () => {
     });
     openclaw.watch!(settings, [{ id: "s", since: now, cursor: "t:1" }], started, read);
     await flush();
-    expect(read).toHaveBeenCalledWith("s", "t:2");
-    openclaw.watch!(settings, [{ id: "s", since: now, cursor: "t:2" }], started, read);
+    expect(read).not.toHaveBeenCalled();
+    openclaw.watch!(settings, [{ id: "s", since: now, cursor: "t:1" }], started, read);
     await flush();
     expect(started).not.toHaveBeenCalled();
+    const subscriptions = calls("sessions.subscribe").length;
     fixture.clients[0]!.options.onClose();
     await flush(2_000);
     expect(started).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ requestId: "run:delivery:delivery" }),
     );
+    expect(read).toHaveBeenCalledExactlyOnceWith("s", "t:2");
+    expect(started).toHaveBeenCalledBefore(read);
+    expect(calls("sessions.subscribe")).toHaveLength(subscriptions + 1);
   });
 
   it("cancels a pending delivery lookup, reconnect and heartbeat on shutdown", async () => {

@@ -42,7 +42,10 @@ type SetupConfig = z.infer<typeof setupConfigSchema>;
 
 const agentsConfigSchema = z.object({
   defaults: setupConfigSchema.optional().catch(undefined),
-  entries: z.record(z.string(), setupConfigSchema).optional().catch(undefined),
+  entries: z
+    .record(z.string(), setupConfigSchema.optional().catch(undefined))
+    .optional()
+    .catch(undefined),
 });
 
 const MAX_AVATAR_LENGTH = 512_000;
