@@ -22,18 +22,21 @@ const relay = {
 };
 
 const relayStore: AgentStore = {
-  get: (key) => structuredClone(relay.entries.get(key)?.value),
+  get: (key) => Effect.sync(() => structuredClone(relay.entries.get(key)?.value)),
   set: (key, value) =>
-    void relay.entries.set(key, { version: ++relay.head, value: structuredClone(value) }),
-  turnKeys: () => [],
-  removeTurns: () => {},
-  deviceKeys: () => [],
-  secretKeys: () => [],
+    Effect.sync(
+      () => void relay.entries.set(key, { version: ++relay.head, value: structuredClone(value) }),
+    ),
+  turnKeys: () => Effect.sync(() => []),
+  removeTurns: () => Effect.sync(() => {}),
+  deviceKeys: () => Effect.sync(() => []),
+  secretKeys: () => Effect.sync(() => []),
 };
 
 function exchange({ client, since, mutations }: AgentSyncRequest): AgentSyncResponse {
   const last = relay.clients.get(client) ?? 0;
-  for (const { id, mutation } of mutations) if (id > last) applyMutation(relayStore, mutation);
+  for (const { id, mutation } of mutations)
+    if (id > last) Effect.runSync(applyMutation(relayStore, mutation));
   relay.clients.set(client, Math.max(last, ...mutations.map((m) => m.id)));
   const changes = [...relay.entries.entries()]
     .filter(([, e]) => e.version > since)

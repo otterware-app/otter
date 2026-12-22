@@ -179,16 +179,18 @@ function store(): AgentStore {
   const keysIn = (prefix: string) =>
     Object.keys(state.entries).filter((key) => key >= prefix && key < prefixEnd(prefix));
   return {
-    get: (key) => state.entries[key]?.value,
-    set(key, value) {
-      state.entries[key] = { value, version: ++state.head };
-    },
-    turnKeys: (chat) => keysIn(`turn/${chat}/`),
-    removeTurns(chat) {
-      for (const key of keysIn(`turn/${chat}/`)) delete state.entries[key];
-    },
-    deviceKeys: (agent) => keysIn(`agent-device/${agent}/`),
-    secretKeys: (agent) => keysIn(`secret/${agent}/`),
+    get: (key) => Effect.sync(() => state.entries[key]?.value),
+    set: (key, value) =>
+      Effect.sync(() => {
+        state.entries[key] = { value, version: ++state.head };
+      }),
+    turnKeys: (chat) => Effect.sync(() => keysIn(`turn/${chat}/`)),
+    removeTurns: (chat) =>
+      Effect.sync(() => {
+        for (const key of keysIn(`turn/${chat}/`)) delete state.entries[key];
+      }),
+    deviceKeys: (agent) => Effect.sync(() => keysIn(`agent-device/${agent}/`)),
+    secretKeys: (agent) => Effect.sync(() => keysIn(`secret/${agent}/`)),
   };
 }
 
@@ -207,7 +209,7 @@ function sync(request: AgentSyncRequest): AgentSyncResponse {
   const last = state.clients[request.client] ?? 0;
   const agents = store();
   for (const { id, mutation } of request.mutations) {
-    if (id > last) applyMutation(agents, mutation);
+    if (id > last) Effect.runSync(applyMutation(agents, mutation));
   }
   state.clients[request.client] = Math.max(last, ...request.mutations.map((m) => m.id));
   if (request.mutations.length > 0) save();
@@ -352,7 +354,7 @@ export async function installFakeRelay(demoFiles: Platform["files"]): Promise<vo
     };
     const seeded = store();
     for (const mutation of [...SEED_PREFERENCES, ...seedAgents(Date.now())])
-      applyMutation(seeded, mutation);
+      Effect.runSync(applyMutation(seeded, mutation));
     await files.write(STATE_FILE, JSON.stringify(state));
   }
 

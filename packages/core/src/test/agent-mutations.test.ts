@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 import {
   applyMutation,
@@ -13,19 +14,20 @@ function copy() {
   const entries = new Map<string, unknown>();
   const under = (prefix: string) => [...entries.keys()].filter((k) => k.startsWith(prefix));
   const store: AgentStore = {
-    get: (key) => entries.get(key),
-    set: (key, value) => void entries.set(key, structuredClone(value)),
-    turnKeys: (chat) => under(`turn/${chat}/`),
-    removeTurns: (chat) => under(`turn/${chat}/`).forEach((key) => entries.delete(key)),
-    deviceKeys: (agent) => under(`agent-device/${agent}/`),
-    secretKeys: (agent) => under(`secret/${agent}/`),
+    get: (key) => Effect.sync(() => entries.get(key)),
+    set: (key, value) => Effect.sync(() => void entries.set(key, structuredClone(value))),
+    turnKeys: (chat) => Effect.sync(() => under(`turn/${chat}/`)),
+    removeTurns: (chat) =>
+      Effect.sync(() => under(`turn/${chat}/`).forEach((key) => entries.delete(key))),
+    deviceKeys: (agent) => Effect.sync(() => under(`agent-device/${agent}/`)),
+    secretKeys: (agent) => Effect.sync(() => under(`secret/${agent}/`)),
   };
   return {
-    get: store.get,
-    apply: (...mutations: AgentMutation[]) => mutations.forEach((m) => applyMutation(store, m)),
+    get: (key: string) => entries.get(key),
+    apply: (...mutations: AgentMutation[]) =>
+      mutations.forEach((m) => Effect.runSync(applyMutation(store, m))),
     turns: (chat: string) =>
-      store
-        .turnKeys(chat)
+      under(`turn/${chat}/`)
         .map((key) => entries.get(key) as TurnRecord | null)
         .filter((record): record is TurnRecord => !!record)
         .sort((a, b) => a.position - b.position)
