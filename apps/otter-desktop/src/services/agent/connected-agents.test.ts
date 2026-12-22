@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/core/testing";
@@ -24,24 +25,24 @@ function host(data: string | null = null) {
 it("lists only committed credentials and never includes the token or hash", async () => {
   const { files, data } = host();
   files.write.mockRejectedValueOnce(new Error("disk full"));
-  await expect(addAgent("Missing", "safe")).rejects.toThrow("disk full");
-  expect(await listAgents()).toEqual([]);
-  const token = await addAgent("Editor", "safe");
-  const [agent] = await listAgents();
+  await expect(Effect.runPromise(addAgent("Missing", "safe"))).rejects.toThrow("disk full");
+  expect(await Effect.runPromise(listAgents)).toEqual([]);
+  const token = await Effect.runPromise(addAgent("Editor", "safe"));
+  const [agent] = await Effect.runPromise(listAgents);
   expect(token).toMatch(/^otter_mac_/);
   expect(data()).not.toContain(token);
   expect(agent).not.toHaveProperty("hash");
   expect(files.write).toHaveBeenLastCalledWith("connected-agents.json", expect.any(String));
   host(data());
-  expect(await listAgents()).toEqual([agent]);
-  expect((await agentCaller(token))?.access?.()).toBe("safe");
+  expect(await Effect.runPromise(listAgents)).toEqual([agent]);
+  expect((await Effect.runPromise(agentCaller(token)))?.access?.()).toBe("safe");
 });
 
 it("keeps the previous permissions during a write and rolls back a failed revoke", async () => {
   const { files } = host();
-  const token = await addAgent("Reader", "read-only");
-  const [{ id }] = await listAgents();
-  const caller = await agentCaller(token);
+  const token = await Effect.runPromise(addAgent("Reader", "read-only"));
+  const [{ id }] = await Effect.runPromise(listAgents);
+  const caller = await Effect.runPromise(agentCaller(token));
   const permission = caller?.signal;
   await vi.waitFor(() => expect(files.write).toHaveBeenCalledTimes(2));
   let finish!: () => void;
@@ -49,11 +50,11 @@ it("keeps the previous permissions during a write and rolls back a failed revoke
     finish = resolve;
   });
   files.write.mockImplementationOnce(() => saving);
-  const grant = setAgentAccess(id, "safe");
+  const grant = Effect.runPromise(setAgentAccess(id, "safe"));
   await vi.waitFor(() => expect(files.write).toHaveBeenCalledTimes(3));
   try {
     expect(caller?.access?.()).toBe("read-only");
-    expect((await listAgents())[0]?.access).toBe("read-only");
+    expect((await Effect.runPromise(listAgents))[0]?.access).toBe("read-only");
     expect(permission?.aborted).toBe(false);
   } finally {
     finish();
@@ -63,32 +64,32 @@ it("keeps the previous permissions during a write and rolls back a failed revoke
   expect(permission?.aborted).toBe(true);
   expect(caller?.signal.aborted).toBe(false);
   files.write.mockRejectedValueOnce(new Error("read only"));
-  await expect(removeAgent(id)).rejects.toThrow("read only");
-  expect(await agentCaller(token)).toBe(caller);
+  await expect(Effect.runPromise(removeAgent(id))).rejects.toThrow("read only");
+  expect(await Effect.runPromise(agentCaller(token))).toBe(caller);
   expect(caller?.access?.()).toBe("safe");
   expect(caller?.signal.aborted).toBe(false);
 });
 
 it("invalidates old callers on revoke and on a change of backend", async () => {
   host();
-  const first = await addAgent("Reader", "read-only");
-  const [{ id }] = await listAgents();
-  const revoked = await agentCaller(first);
-  await removeAgent(id);
-  expect(await agentCaller(first)).toBeNull();
+  const first = await Effect.runPromise(addAgent("Reader", "read-only"));
+  const [{ id }] = await Effect.runPromise(listAgents);
+  const revoked = await Effect.runPromise(agentCaller(first));
+  await Effect.runPromise(removeAgent(id));
+  expect(await Effect.runPromise(agentCaller(first))).toBeNull();
   expect(() => revoked?.access?.()).toThrow(/revoked/i);
-  const other = await addAgent("Other", "safe");
-  const caller = await agentCaller(other);
+  const other = await Effect.runPromise(addAgent("Other", "safe"));
+  const caller = await Effect.runPromise(agentCaller(other));
   host();
-  expect(await listAgents()).toEqual([]);
-  expect(await agentCaller(other)).toBeNull();
+  expect(await Effect.runPromise(listAgents)).toEqual([]);
+  expect(await Effect.runPromise(agentCaller(other))).toBeNull();
   expect(() => caller?.access?.()).toThrow(/revoked/i);
 });
 
 it("drains last-used writes before shutdown without losing a concurrent revocation", async () => {
   const { files, data } = host();
-  const token = await addAgent("Editor", "safe");
-  const [{ id }] = await listAgents();
+  const token = await Effect.runPromise(addAgent("Editor", "safe"));
+  const [{ id }] = await Effect.runPromise(listAgents);
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
     release = resolve;
@@ -98,12 +99,15 @@ it("drains last-used writes before shutdown without losing a concurrent revocati
     await pending;
     await persist(name, value);
   });
-  const callers = await Promise.all([agentCaller(token), agentCaller(token)]);
+  const callers = await Promise.all([
+    Effect.runPromise(agentCaller(token)),
+    Effect.runPromise(agentCaller(token)),
+  ]);
   expect(callers[0]).toBe(callers[1]);
   await vi.waitFor(() => expect(files.write).toHaveBeenCalledTimes(2));
-  const revoked = removeAgent(id);
+  const revoked = Effect.runPromise(removeAgent(id));
   let stopped = false;
-  const closing = closeAgentCallers().then(() => {
+  const closing = Effect.runPromise(closeAgentCallers).then(() => {
     stopped = true;
   });
   try {
@@ -116,15 +120,41 @@ it("drains last-used writes before shutdown without losing a concurrent revocati
   }
   expect(files.write).toHaveBeenCalledTimes(3);
   host(data());
-  expect(await agentCaller(token)).toBeNull();
+  expect(await Effect.runPromise(agentCaller(token))).toBeNull();
 });
 
 it("doesn't create a credential in a replacement backend if hashing completes late", async () => {
   const old = host();
-  const pending = addAgent("Previous profile", "safe");
+  const pending = Effect.runPromise(addAgent("Previous profile", "safe"));
   const next = host();
   await expect(pending).rejects.toThrow(/closed/);
   expect(old.files.write).not.toHaveBeenCalled();
   expect(next.files.write).not.toHaveBeenCalled();
-  expect(await listAgents()).toEqual([]);
+  expect(await Effect.runPromise(listAgents)).toEqual([]);
+});
+
+it("retains unfamiliar fields on disk without exposing them or granting unknown access", async () => {
+  const agent = {
+    id: "1",
+    name: "Editor",
+    access: "safe",
+    createdAt: 1,
+    lastUsedAt: null,
+    hash: "hash",
+  };
+  const { data } = host(
+    JSON.stringify([
+      { ...agent, access: "newer", id: "2" },
+      { ...agent, privateField: "local" },
+    ]),
+  );
+  expect(await Effect.runPromise(listAgents)).toEqual([
+    { id: "1", name: "Editor", access: "safe", createdAt: 1, lastUsedAt: null },
+  ]);
+  await Effect.runPromise(setAgentAccess("1", "read-only"));
+  expect(JSON.parse(data()!)).toContainEqual({
+    ...agent,
+    access: "read-only",
+    privateField: "local",
+  });
 });

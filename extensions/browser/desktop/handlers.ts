@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { BrowserWindow, dialog } from "electron";
 import * as fs from "node:fs/promises";
 
@@ -37,7 +38,7 @@ export function registerBrowserHandlers(): void {
   handleBrowser("browser:removeExtension", async (_event, id: unknown) => {
     if (typeof id !== "string") throw new Error("Invalid parameters for browser:removeExtension.");
     host().logger.info("browser", "Remove extension", { id });
-    await removeExtension(id);
+    await Effect.runPromise(removeExtension(id));
   });
 
   handleBrowser("browser:setExtensionEnabled", async (_event, params: unknown) => {
@@ -45,11 +46,11 @@ export function registerBrowserHandlers(): void {
     if (typeof id !== "string" || typeof enabled !== "boolean") {
       throw new Error("Invalid parameters for browser:setExtensionEnabled.");
     }
-    await setExtensionEnabled(id, enabled);
+    await Effect.runPromise(setExtensionEnabled(id, enabled));
   });
 
   handleBrowser("browser:loadUnpacked", (event) =>
-    loadUnpacked(BrowserWindow.fromWebContents(event.sender)),
+    Effect.runPromise(loadUnpacked(BrowserWindow.fromWebContents(event.sender))),
   );
 
   handleBrowser("browser:extensionActions", () => extensionActions());
@@ -122,6 +123,6 @@ export function registerBrowserHandlers(): void {
       cookies,
       extensions: extensions.length,
     });
-    return importFromBrowser(source, { cookies, extensions });
+    return Effect.runPromise(importFromBrowser(source, { cookies, extensions }));
   });
 }

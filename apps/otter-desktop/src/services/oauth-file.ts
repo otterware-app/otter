@@ -1,97 +1,131 @@
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/shared/effects";
+import { z } from "zod";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { captureMailbox, logger, oauthTokens } from "@otter/core";
+import { backendCache, captureMailbox, logger, oauthTokens } from "@otter/core";
 
 import { appInfo } from "../backend-protocol.ts";
 import { sealSecret, unsealMany } from "./keychain.ts";
 
-type TokenFile = { version: 1; accounts: Record<string, string> };
+const tokenFile = z.looseObject({ accounts: z.record(z.string(), z.unknown()) });
+export const storedTokens = z.looseObject({
+  accessToken: z.string(),
+  refreshToken: z.string().optional(),
+  expiresAt: z.number(),
+  scope: z.string().optional(),
+});
+export const tokenResponse = z.object({
+  access_token: z.string(),
+  id_token: z.string().optional().catch(undefined),
+  refresh_token: z.string().optional().catch(undefined),
+  expires_in: z.number().optional().catch(undefined),
+  scope: z.string().optional().catch(undefined),
+});
+export const tokenFailure = z
+  .object({
+    error: z.string().optional().catch(undefined),
+    error_description: z.string().optional().catch(undefined),
+  })
+  .catch({});
+export class SignInExpired extends Data.TaggedError("SignInExpired")<{ message: string }> {}
 
 export function oauthFile<T extends { accessToken: string; expiresAt: number }>(
   provider: "gmail" | "outlook",
   options: {
-    accepts?(): Promise<(tokens: T) => boolean>;
+    schema: z.ZodType<T>;
+    accepts?: Effect.Effect<(tokens: T) => boolean, Error>;
     refresh: Parameters<typeof oauthTokens<T>>[1]["refresh"];
   },
 ) {
   const issuer = provider === "gmail" ? "Google" : "Microsoft";
   const file = () => path.join(appInfo().stateDir, `${issuer.toLowerCase()}-tokens.json`);
+  const metadata = backendCache<{ fields: Record<string, unknown> }>(() => ({ fields: {} }));
   const tokens = oauthTokens<T>(provider, {
     refresh: options.refresh,
-    async read() {
-      const store = new Map<string, T>();
-      let contents: string;
-      try {
-        contents = await fs.readFile(file(), "utf-8");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return store;
-        throw error;
-      }
-      let fileData: TokenFile;
-      try {
-        fileData = JSON.parse(contents) as TokenFile;
-      } catch {
-        throw new Error(`Couldn't open stored ${issuer} sign-ins.`);
-      }
-      if (
-        !fileData?.accounts ||
-        typeof fileData.accounts !== "object" ||
-        Array.isArray(fileData.accounts)
-      ) {
-        throw new Error(`Couldn't open stored ${issuer} sign-ins.`);
-      }
-      const entries = Object.entries(fileData.accounts);
-      if (!entries.length) return store;
-      const [valid, plains] = await Promise.all([
-        options.accepts?.(),
-        unsealMany(entries.map(([, sealed]) => sealed)),
-      ]);
-      for (const [index, [accountId]] of entries.entries()) {
-        const plain = plains[index];
-        if (plain) {
-          try {
-            const tokens = JSON.parse(plain) as T;
-            if (!valid || valid(tokens)) store.set(accountId, tokens);
-            continue;
-          } catch {
-            // An unreadable grant needs another sign-in. Never log its contents.
+    read: () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const store = new Map<string, T>();
+          const header = metadata();
+          const contents = yield* attempt(() => fs.readFile(file(), "utf-8")).pipe(
+            Effect.catch((error) =>
+              "code" in error && error.code === "ENOENT"
+                ? Effect.succeed(null)
+                : Effect.fail(error),
+            ),
+          );
+          if (contents === null) return store;
+          const fileData = yield* evaluate(() => tokenFile.parse(JSON.parse(contents))).pipe(
+            Effect.mapError(() => new Error(`Couldn't open stored ${issuer} sign-ins.`)),
+          );
+          const { accounts, ...fields } = fileData;
+          header.fields = fields;
+          const entries = Object.entries(accounts).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+          );
+          if (!entries.length) return store;
+          const [valid, plains] = yield* Effect.all(
+            [
+              options.accepts ?? Effect.void,
+              attempt(() => unsealMany(entries.map(([, sealed]) => sealed))),
+            ],
+            { concurrency: "unbounded" },
+          );
+          for (const [index, [accountId]] of entries.entries()) {
+            const plain = plains[index];
+            if (plain) {
+              try {
+                const tokens = options.schema.parse(JSON.parse(plain));
+                if (!valid || valid(tokens)) store.set(accountId, tokens);
+                continue;
+              } catch {
+                // An unreadable grant needs another sign-in. Never log its contents.
+              }
+            }
+            logger.warn("oauth", `Couldn't load stored ${issuer} sign-in`, { accountId });
           }
-        }
-        logger.warn("oauth", `Couldn't load stored ${issuer} sign-in`, { accountId });
-      }
-      return store;
-    },
+          return store;
+        }),
+      ),
     atomicWrite: true,
-    async write(store: ReadonlyMap<string, T>) {
-      const owner = captureMailbox();
-      const destination = file();
-      const accounts: Record<string, string> = {};
-      for (const [accountId, tokens] of store) {
-        owner.assertActive();
-        accounts[accountId] = await sealSecret(JSON.stringify(tokens));
-      }
-      const body = JSON.stringify({ version: 1, accounts } satisfies TokenFile, null, 2);
-      owner.assertActive();
-      await fs.writeFile(`${destination}.tmp`, body, { mode: 0o600 });
-      owner.assertActive();
-      await fs.rename(`${destination}.tmp`, destination);
-    },
+    write: (store) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const owner = captureMailbox();
+          const destination = file();
+          const { fields } = metadata();
+          const accounts: Record<string, string> = {};
+          for (const [accountId, tokens] of store) {
+            yield* evaluate(owner.assertActive);
+            accounts[accountId] = yield* attempt(() => sealSecret(JSON.stringify(tokens)));
+          }
+          const body = JSON.stringify({ version: 1, ...fields, accounts }, null, 2);
+          yield* evaluate(owner.assertActive);
+          yield* attempt(() => fs.writeFile(`${destination}.tmp`, body, { mode: 0o600 }));
+          yield* evaluate(owner.assertActive);
+          yield* attempt(() => fs.rename(`${destination}.tmp`, destination));
+        }).pipe(Effect.uninterruptible),
+      ),
   });
 
   return {
     save: tokens.save,
     auth: {
       ...tokens.auth,
-      async load() {
-        const owner = captureMailbox();
-        try {
-          await tokens.auth.load();
-        } catch {
-          owner.assertActive();
-          // Let the rest of Mail open. A later write must still read the file successfully.
-          logger.warn("oauth", `Couldn't open stored ${issuer} sign-ins.`);
-        }
-      },
+      load: () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const owner = captureMailbox();
+            const result = yield* Effect.result(attempt(() => tokens.auth.load()));
+            if (result._tag === "Failure") {
+              yield* evaluate(owner.assertActive);
+              // Let the rest of Mail open. A later write must still read the file successfully.
+              logger.warn("oauth", `Couldn't open stored ${issuer} sign-ins.`);
+            }
+          }),
+        ),
     },
   };
 }

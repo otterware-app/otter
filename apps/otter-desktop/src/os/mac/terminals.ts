@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/shared/effects";
+import { z } from "zod";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -30,25 +33,41 @@ function run(argv) {
 `;
 
 export const macTerminals: HostOS["terminals"] = {
-  async list() {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "otter-terminal-"));
-    try {
-      // LaunchServices needs an existing file to resolve its actual default handler.
-      const probe = path.join(directory, "probe.command");
-      await fs.writeFile(probe, "#!/bin/zsh\nexit 0\n", { mode: 0o700 });
-      const { stdout } = await exec(
-        "/usr/bin/osascript",
-        ["-l", "JavaScript", "-e", LIST_SCRIPT, probe],
-        { timeout: 5_000 },
-      );
-      return JSON.parse(stdout) as Awaited<ReturnType<HostOS["terminals"]["list"]>>;
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true });
-    }
-  },
-  async open(launcher, terminalId) {
+  list: () =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const directory = yield* Effect.acquireRelease(
+            attempt(() => fs.mkdtemp(path.join(os.tmpdir(), "otter-terminal-"))),
+            (dir) => Effect.promise(() => fs.rm(dir, { recursive: true, force: true })),
+          );
+          // LaunchServices needs an existing file to resolve its actual default handler.
+          const probe = path.join(directory, "probe.command");
+          yield* attempt(() => fs.writeFile(probe, "#!/bin/zsh\nexit 0\n", { mode: 0o700 }));
+          const { stdout } = yield* attempt((signal) =>
+            exec("/usr/bin/osascript", ["-l", "JavaScript", "-e", LIST_SCRIPT, probe], {
+              timeout: 5_000,
+              signal,
+            }),
+          );
+          return yield* evaluate(() =>
+            z
+              .object({
+                apps: z.array(z.object({ id: z.string(), name: z.string() })),
+                defaultName: z.string().nullable(),
+              })
+              .parse(JSON.parse(stdout)),
+          );
+        }),
+      ),
+    ),
+  open(launcher, terminalId) {
     const args = terminalId ? ["-b", terminalId, launcher] : [launcher];
-    await exec("/usr/bin/open", args, { timeout: 5_000 });
+    return Effect.runPromise(
+      attempt((signal) => exec("/usr/bin/open", args, { timeout: 5_000, signal })).pipe(
+        Effect.asVoid,
+      ),
+    );
   },
   launcher: { fileName: "Investigate Otter.command", shebang: "#!/bin/zsh -l" },
 };

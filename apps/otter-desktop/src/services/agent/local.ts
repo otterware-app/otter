@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/shared/effects";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -15,33 +17,38 @@ import {
 import { appInfo } from "../../backend-protocol.ts";
 
 // Keep the old workspace name: renaming it would orphan existing Codex threads.
-export async function agentWorkspace(): Promise<string> {
-  const dir = path.join(appInfo().stateDir, "assistant-workspace");
-  await fs.mkdir(dir, { recursive: true });
+const directory = Effect.fnUntraced(function* (name: string) {
+  const dir = path.join(appInfo().stateDir, name);
+  yield* attempt(() => fs.mkdir(dir, { recursive: true }));
   return dir;
-}
+});
+const workspace = directory("assistant-workspace");
+const attachments = directory(ATTACHMENTS_DIR);
+export const agentWorkspace = () => Effect.runPromise(workspace);
+export const attachmentsDir = () => Effect.runPromise(attachments);
 
-export async function readAgentFile(href: string) {
-  const file = chatFilePath(href);
-  const resolved = file.startsWith("~/")
-    ? path.join(os.homedir(), file.slice(2))
-    : path.resolve(await agentWorkspace(), file);
-  const handle = await fs.open(resolved, "r");
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile()) throw new Error("That link doesn't point to a file.");
-    if (stat.size > MAX_CHAT_FILE_BYTES)
-      throw new Error("That file is too large to preview (50 MB max).");
-    return chatFile(path.basename(resolved), new Uint8Array(await handle.readFile()));
-  } finally {
-    await handle.close();
-  }
-}
-
-export async function attachmentsDir(): Promise<string> {
-  const dir = path.join(appInfo().stateDir, ATTACHMENTS_DIR);
-  await fs.mkdir(dir, { recursive: true });
-  return dir;
+export function readAgentFile(href: string) {
+  return Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const file = yield* evaluate(() => chatFilePath(href));
+        const resolved = file.startsWith("~/")
+          ? path.join(os.homedir(), file.slice(2))
+          : path.resolve(yield* workspace, file);
+        const handle = yield* Effect.acquireRelease(
+          attempt(() => fs.open(resolved, "r")),
+          (handle) => Effect.promise(() => handle.close()),
+        );
+        const stat = yield* attempt(() => handle.stat());
+        if (!stat.isFile())
+          return yield* Effect.fail(new Error("That link doesn't point to a file."));
+        if (stat.size > MAX_CHAT_FILE_BYTES)
+          return yield* Effect.fail(new Error("That file is too large to preview (50 MB max)."));
+        const bytes = yield* attempt((signal) => handle.readFile({ signal }));
+        return yield* evaluate(() => chatFile(path.basename(resolved), new Uint8Array(bytes)));
+      }),
+    ),
+  );
 }
 
 export function attachmentPath(attachment: ChatAttachment): string {
@@ -49,13 +56,16 @@ export function attachmentPath(attachment: ChatAttachment): string {
 }
 
 export const deviceFiles: ToolFiles = {
-  async save(name, bytes) {
-    const dir = path.join(await attachmentsDir(), "mail", randomUUID());
-    await fs.mkdir(dir, { recursive: true });
-    const file = path.join(dir, path.basename(name).replace(/^\.+/, "_") || "attachment");
-    await fs.writeFile(file, bytes);
-    return file;
-  },
+  save: (name, bytes) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const dir = path.join(yield* attachments, "mail", randomUUID());
+        yield* attempt(() => fs.mkdir(dir, { recursive: true }));
+        const file = path.join(dir, path.basename(name).replace(/^\.+/, "_") || "attachment");
+        yield* attempt(() => fs.writeFile(file, bytes));
+        return file;
+      }),
+    ),
   async read(file) {
     const resolved = file.startsWith("~/") ? path.join(os.homedir(), file.slice(2)) : file;
     if (!path.isAbsolute(resolved)) throw new Error(`Give the file's full path: ${file}`);

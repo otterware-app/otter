@@ -1,3 +1,6 @@
+import { z } from "zod";
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/runtime/effects";
 /**
  * The agents' hands on the browser: Chrome's DevTools protocol on each tab, as Aside's agent and
  * Playwright drive Chromium. Pages are read frame by frame, cross-site ones (an extension's
@@ -9,6 +12,7 @@ import { webContents, type WebContents } from "electron";
 import { click, press, scroll, type } from "./agent/input.ts";
 import { settle } from "./agent/navigation.ts";
 import {
+  active,
   agentTab,
   assignOwner,
   attach,
@@ -27,8 +31,8 @@ import { host } from "./host.ts";
 import { handleBrowser } from "./ipc.ts";
 
 export { agentDrives, holdForUser, letAgentsIn } from "./agent/session.ts";
-export function snapshot(tabId: unknown): Promise<string> {
-  return snapshotOf(agentTab(tabId));
+function snapshot(tabId: unknown) {
+  return evaluate(() => agentTab(tabId)).pipe(Effect.flatMap(snapshotOf));
 }
 
 export function setupAgentBrowser(): void {
@@ -77,43 +81,37 @@ function working(pageId: number, delta: 1 | -1): void {
   host().broadcast("browser:agentWorking", { webContentsId: pageId, working: n > 0 });
 }
 
-export async function runAgentBrowser(
-  command: string,
-  args: Record<string, unknown>,
-): Promise<unknown> {
+export function runAgentBrowser(command: string, args: Record<string, unknown>): Promise<unknown> {
   const pageId = typeof args.tabId === "number" ? args.tabId : undefined;
-  if (pageId === undefined) return run(command, args);
+  const work = run(command, args);
+  if (pageId === undefined) return Effect.runPromise(work);
   working(pageId, 1);
-  try {
-    return await run(command, args);
-  } finally {
-    working(pageId, -1);
-  }
+  return Effect.runPromise(work.pipe(Effect.ensuring(Effect.sync(() => working(pageId, -1)))));
 }
 
 type CommandArgs = Record<string, unknown>;
 
 const withScheme = (url: string) => (/^[a-z-]+:/i.test(url) ? url : `https://${url}`);
 
-async function takeTab({ tabId }: CommandArgs, chatId: string | undefined) {
-  const contents = tab(tabId);
-  if (!chatId) throw new Error("Only a chat can take a tab.");
+const takeTab = Effect.fnUntraced(function* ({ tabId }: CommandArgs, chatId: string | undefined) {
+  const contents = yield* evaluate(() => tab(tabId));
+  if (!chatId) return yield* Effect.fail(new Error("Only a chat can take a tab."));
   if (ownerOf(contents.id) !== chatId) {
     assignOwner(contents.id, chatId);
     host().broadcast("browser:takeTab", { webContentsId: contents.id, chatId });
   }
   letAgentsIn(contents.id);
-  return snapshot(tabId);
-}
+  return yield* snapshot(tabId);
+});
 
-async function openTab({ url }: CommandArgs, chatId: string | undefined) {
-  const tabId = await createTab(withScheme(String(url ?? "")), true, chatId);
-  if (tabId === null) throw new Error("Couldn't open that page.");
-  mayUse(tabId, chatId);
-  const page = agentTab(tabId);
-  await settle(page);
-  return snapshotOf(page);
-}
+const openTab = Effect.fnUntraced(function* ({ url }: CommandArgs, chatId: string | undefined) {
+  const tabId = yield* attempt(() => createTab(withScheme(String(url ?? "")), true, chatId));
+  if (tabId === null) return yield* Effect.fail(new Error("Couldn't open that page."));
+  yield* evaluate(() => mayUse(tabId, chatId));
+  const page = yield* evaluate(() => agentTab(tabId));
+  yield* settle(page);
+  return yield* snapshotOf(page);
+});
 
 function startNavigation(contents: WebContents, target: string): Promise<void> | undefined {
   if (target === "back") contents.navigationHistory.goBack();
@@ -122,35 +120,37 @@ function startNavigation(contents: WebContents, target: string): Promise<void> |
   return undefined;
 }
 
-async function navigate({ tabId, url }: CommandArgs) {
-  const page = await attach(agentTab(tabId));
-  page.signal.throwIfAborted();
-  await settle(page, startNavigation(page.contents, String(url ?? "")));
-  return snapshotOf(page);
-}
+const navigate = Effect.fnUntraced(function* ({ tabId, url }: CommandArgs) {
+  const page = yield* attach(yield* evaluate(() => agentTab(tabId)));
+  yield* active(page);
+  yield* settle(page, yield* evaluate(() => startNavigation(page.contents, String(url ?? ""))));
+  return yield* snapshotOf(page);
+});
 
-const withInput =
-  (perform: (page: Attached, args: CommandArgs) => Promise<void>) => async (args: CommandArgs) => {
-    const page = await attach(agentTab(args.tabId));
-    page.signal.throwIfAborted();
-    await perform(page, args);
-    await settle(page);
-    return snapshotOf(page);
-  };
+const withInput = (perform: (page: Attached, args: CommandArgs) => Effect.Effect<void, Error>) =>
+  Effect.fnUntraced(function* (args: CommandArgs) {
+    const page = yield* attach(yield* evaluate(() => agentTab(args.tabId)));
+    yield* active(page);
+    yield* perform(page, args);
+    yield* settle(page);
+    return yield* snapshotOf(page);
+  });
 
-async function screenshot({ tabId }: CommandArgs) {
-  const { contents, signal } = agentTab(tabId);
-  const [width] = (await contents.executeJavaScript("[innerWidth]")) as number[];
-  signal.throwIfAborted();
-  const image = (await contents.capturePage()).resize({ width: width! });
-  signal.throwIfAborted();
+const screenshot = Effect.fnUntraced(function* ({ tabId }: CommandArgs) {
+  const page = yield* evaluate(() => agentTab(tabId));
+  const { contents } = page;
+  const dimensions: unknown = yield* attempt(() => contents.executeJavaScript("[innerWidth]"));
+  const [width] = yield* evaluate(() => z.tuple([z.number()]).parse(dimensions));
+  yield* active(page);
+  const image = (yield* attempt(() => contents.capturePage())).resize({ width });
+  yield* active(page);
   return { image: image.toPNG().toString("base64"), mimeType: "image/png" };
-}
+});
 
-type Command = (args: CommandArgs, chatId: string | undefined) => unknown;
+type Command = (args: CommandArgs, chatId: string | undefined) => Effect.Effect<unknown, Error>;
 
 const commands = new Map<string, Command>([
-  ["tabs", (_args, chatId) => tabs(chatId)],
+  ["tabs", (_args, chatId) => evaluate(() => tabs(chatId))],
   ["take", takeTab],
   ["open", openTab],
   ["snapshot", ({ tabId }) => snapshot(tabId)],
@@ -160,13 +160,19 @@ const commands = new Map<string, Command>([
   ["press", withInput((page, { key }) => press(page, key))],
   ["scroll", withInput(scroll)],
   ["screenshot", screenshot],
-  ["diagnostics", ({ tabId }) => diagnosticsReport({ tab: tab(tabId).id, minutes: 60 })],
+  [
+    "diagnostics",
+    ({ tabId }) => evaluate(() => diagnosticsReport({ tab: tab(tabId).id, minutes: 60 })),
+  ],
 ]);
 
-async function run(command: string, args: CommandArgs): Promise<unknown> {
+const run = Effect.fnUntraced(function* (
+  command: string,
+  args: CommandArgs,
+): Effect.fn.Return<unknown, Error> {
   const chatId = typeof args.chatId === "string" ? args.chatId : undefined;
-  if (args.tabId !== undefined) mayUse(args.tabId, chatId);
+  if (args.tabId !== undefined) yield* evaluate(() => mayUse(args.tabId, chatId));
   const perform = commands.get(command);
-  if (!perform) throw new Error(`No browser command "${command}".`);
-  return perform(args, chatId);
-}
+  if (!perform) return yield* Effect.fail(new Error(`No browser command "${command}".`));
+  return yield* perform(args, chatId);
+});

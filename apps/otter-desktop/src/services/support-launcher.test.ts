@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -101,8 +102,8 @@ describe("support handoff", () => {
       ]);
       expect(await fs.readdir(root)).not.toContain("PWNED");
       expect(await fs.readdir(directory)).not.toContain("PWNED");
-      expect(await supportBinary(binary, "codex")).toBe(binary);
-      expect(await supportBinary(directory, "codex")).toBeNull();
+      expect(await Effect.runPromise(supportBinary(binary, "codex"))).toBe(binary);
+      expect(await Effect.runPromise(supportBinary(directory, "codex"))).toBeNull();
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

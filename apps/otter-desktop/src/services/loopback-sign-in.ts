@@ -1,16 +1,17 @@
+import * as Deferred from "effect/Deferred";
 import { createHash, randomBytes } from "node:crypto";
 import * as http from "node:http";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
 import { SignInCancelledError, SignInTimedOutError } from "@otter/core";
-import { asError, attempt } from "@otter/shared/effects";
+import { asError } from "@otter/shared/effects";
 import { signInPage } from "@otter/shared/sign-in-page";
 
 import { requestMain } from "../main-link.ts";
 
 type Provider = "Google" | "Microsoft";
-type AuthorizationParameters = () => Promise<Record<string, string>>;
+type AuthorizationParameters = Effect.Effect<Record<string, string>, Error>;
 
 // Google's web OAuth clients register this exact port. Desktop clients accept any port.
 const GOOGLE_PORT = 42813;
@@ -126,15 +127,17 @@ function requestCode(
 
 export function loopbackSignIn(provider: Provider, endpoint: string) {
   const port = Semaphore.makeUnsafe(1);
-  let current: AbortController | undefined;
-  const cancelSignIn = () => current?.abort();
+  let current: Deferred.Deferred<never, SignInCancelledError> | undefined;
+  const cancelSignIn = () => {
+    if (current) Deferred.doneUnsafe(current, Effect.fail(new SignInCancelledError()));
+  };
 
-  const authorize = async (parameters: AuthorizationParameters) => {
+  const authorize = Effect.fnUntraced(function* (parameters: AuthorizationParameters) {
     cancelSignIn();
-    const controller = new AbortController();
-    current = controller;
+    const cancelled = Deferred.makeUnsafe<never, SignInCancelledError>();
+    current = cancelled;
     const signIn = Effect.gen(function* () {
-      const params = yield* attempt(parameters);
+      const params = yield* parameters;
       return yield* Effect.acquireUseRelease(
         listen(provider),
         (server) => requestCode(server, provider, endpoint, params),
@@ -151,17 +154,17 @@ export function loopbackSignIn(provider: Provider, endpoint: string) {
           ),
       }),
     );
-    try {
-      return await Effect.runPromise(Semaphore.withPermit(port, signIn), {
-        signal: controller.signal,
-      });
-    } catch (error) {
-      if (controller.signal.aborted) throw new SignInCancelledError();
-      throw error;
-    } finally {
-      if (current === controller) current = undefined;
-    }
-  };
+    return yield* Effect.raceFirst(
+      Deferred.await(cancelled),
+      Semaphore.withPermit(port, signIn),
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (current === cancelled) current = undefined;
+        }),
+      ),
+    );
+  });
 
   return { authorize, cancelSignIn };
 }

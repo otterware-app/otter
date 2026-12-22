@@ -1,3 +1,8 @@
+import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as Semaphore from "effect/Semaphore";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { webContents, type WebContents } from "electron";
 
 import { getBrowserSession } from "../session.ts";
@@ -15,7 +20,11 @@ export type Frame = {
   contextId: number;
 };
 
-export type AgentTab = { contents: WebContents; signal: AbortSignal };
+export type AgentTab = {
+  contents: WebContents;
+  stopped: Deferred.Deferred<never, Error>;
+  snapshots: Semaphore.Semaphore;
+};
 
 export type Attached = AgentTab & {
   /** Cross-site frames' sessions, by the frame (target) id they show. */
@@ -28,7 +37,7 @@ export type Attached = AgentTab & {
   owned: boolean;
   /** Pages in the tab behave as focused (Emulation), until released. */
   focused: boolean;
-  ready: Promise<void>;
+  ready: Deferred.Deferred<void, Error>;
   /** Stops listening to the tab's debugger. */
   stop: () => void;
 };
@@ -41,9 +50,9 @@ const attached = new Map<number, Attached>();
  */
 const held = new Set<number>();
 /** Tabs whose debugger is being handed back: still the agents' until it's detached. */
-const releases = new Map<number, Promise<void>>();
+const releases = new Map<number, Fiber.Fiber<void>>();
 const watched = new WeakSet<WebContents>();
-const control = new WeakMap<WebContents, AbortController>();
+const control = new WeakMap<WebContents, AgentTab>();
 const owners = new Map<number, string>();
 export const ownerOf = (id: number) => owners.get(id);
 export const userControls = (id: number) => held.has(id);
@@ -62,7 +71,7 @@ export function tab(tabId: unknown): WebContents {
 function stopControl(contents: WebContents, reason: string) {
   const lifetime = control.get(contents);
   control.delete(contents);
-  lifetime?.abort(new Error(reason));
+  if (lifetime) Deferred.doneUnsafe(lifetime.stopped, Effect.fail(new Error(reason)));
 }
 
 function watch(contents: WebContents) {
@@ -84,18 +93,26 @@ export function agentTab(tabId: unknown): AgentTab {
   watch(contents);
   let lifetime = control.get(contents);
   if (!lifetime) {
-    lifetime = new AbortController();
+    lifetime = { contents, stopped: Deferred.makeUnsafe(), snapshots: Semaphore.makeUnsafe(1) };
     control.set(contents, lifetime);
   }
-  return { contents, signal: lifetime.signal };
+  return lifetime;
 }
 
-export async function send(page: AgentTab, method: string, params: object = {}, session?: Session) {
-  page.signal.throwIfAborted();
-  const result = await page.contents.debugger.sendCommand(method, params, session);
-  page.signal.throwIfAborted();
+export const active = (page: AgentTab) =>
+  Deferred.isDoneUnsafe(page.stopped) ? Deferred.await(page.stopped) : Effect.void;
+
+export const send = Effect.fnUntraced(function* (
+  page: AgentTab,
+  method: string,
+  params: object = {},
+  session?: Session,
+) {
+  yield* active(page);
+  const result = yield* attempt(() => page.contents.debugger.sendCommand(method, params, session));
+  yield* active(page);
   return result;
-}
+});
 
 /** A tab the agents' tools are driving (an extension can't debug it meanwhile, nor they one it debugs). */
 export const agentDrives = (tabId: number): boolean => attached.has(tabId) || releases.has(tabId);
@@ -115,31 +132,31 @@ function forget(tabId: number): Attached | undefined {
   return state;
 }
 
-export async function attach(page: AgentTab): Promise<Attached> {
-  const { contents, signal } = page;
-  signal.throwIfAborted();
+export const attach = Effect.fnUntraced(function* (page: AgentTab) {
+  const { contents } = page;
+  yield* active(page);
   const id = contents.id;
   const releasing = releases.get(id);
-  if (releasing) await releasing;
-  signal.throwIfAborted();
+  if (releasing) yield* Fiber.join(releasing);
+  yield* active(page);
   const debug = contents.debugger;
   const existing = attached.get(id);
   if (existing && !debug.isAttached()) {
     stopControl(contents, "The tab's debugger detached.");
     forget(id);
     showControl(id);
-    signal.throwIfAborted();
+    yield* active(page);
   }
   if (existing) {
-    await existing.ready;
-    signal.throwIfAborted();
+    yield* Deferred.await(existing.ready);
+    yield* active(page);
     return existing;
   }
   if (extensionDebugs(id)) {
-    throw new Error("An extension is debugging this tab: use another tab.");
+    return yield* Effect.fail(new Error("An extension is debugging this tab: use another tab."));
   }
   const owned = !debug.isAttached();
-  if (owned) debug.attach("1.3");
+  if (owned) yield* evaluate(() => debug.attach("1.3"));
   const onDetach = (_event: unknown, reason: string) => {
     if (attached.get(id) !== state) return;
     stopControl(contents, "The tab's debugger detached.");
@@ -159,7 +176,7 @@ export async function attach(page: AgentTab): Promise<Attached> {
         session: params.sessionId,
         parent: sessionId || undefined,
       });
-      void autoAttach(params.sessionId);
+      Effect.runFork(autoAttach(params.sessionId));
     } else if (method === "Target.detachedFromTarget") {
       for (const [frameId, frame] of state.frameSessions) {
         if (frame.session === params.sessionId) state.frameSessions.delete(frameId);
@@ -168,7 +185,7 @@ export async function attach(page: AgentTab): Promise<Attached> {
   };
   const state: Attached = {
     ...page,
-    ready: Promise.resolve(),
+    ready: Deferred.makeUnsafe(),
     frameSessions: new Map(),
     frames: [],
     snapshot: 0,
@@ -191,24 +208,24 @@ export async function attach(page: AgentTab): Promise<Attached> {
       "Target.setAutoAttach",
       { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
       session,
-    ).catch(() => {});
-  state.ready = (async () => {
-    await autoAttach();
-    signal.throwIfAborted();
+    ).pipe(Effect.ignore);
+  const initialize = Effect.gen(function* () {
+    yield* autoAttach();
+    yield* active(page);
     // Mark focus before sending it so a simultaneous handback can undo it.
     state.focused = true;
-    await send(state, "Emulation.setFocusEmulationEnabled", { enabled: true }).then(
-      () => record({ event: "emulation", tab: id, focus: true }),
-      () => {
-        state.focused = false;
-      },
+    const focus = yield* Effect.result(
+      send(state, "Emulation.setFocusEmulationEnabled", { enabled: true }),
     );
-    signal.throwIfAborted();
-  })();
-  await state.ready;
-  signal.throwIfAborted();
+    if (focus._tag === "Success") record({ event: "emulation", tab: id, focus: true });
+    else state.focused = false;
+    yield* active(page);
+  });
+  yield* Deferred.into(initialize, state.ready);
+  yield* Deferred.await(state.ready);
+  yield* active(page);
   return state;
-}
+});
 
 const detachReason = (reason: unknown) =>
   typeof reason === "string" && /^[\w -]{1,40}$/.test(reason) ? reason : "other";
@@ -218,8 +235,9 @@ function relinquish(contents: WebContents, reason: string) {
   stopControl(contents, reason);
   let releasing = releases.get(id);
   if (!releasing) {
-    releasing = release(id, contents).finally(() => releases.delete(id));
+    releasing = Effect.runFork(release(id, contents));
     releases.set(id, releasing);
+    releasing.addObserver(() => releases.delete(id));
   }
   return releasing;
 }
@@ -232,7 +250,7 @@ export function assignOwner(id: number, owner: string | undefined) {
   if (owner) owners.set(id, owner);
   else owners.delete(id);
   if (control.has(contents))
-    void relinquish(contents, "The tab changed owners.").then(() => {
+    relinquish(contents, "The tab changed owners.").addObserver(() => {
       if (!contents.isDestroyed()) showControl(id);
     });
 }
@@ -264,13 +282,13 @@ export async function holdForUser(tabId: number): Promise<void> {
   if (!contents || contents.isDestroyed()) return;
   watch(contents);
   held.add(tabId);
-  await relinquish(contents, HELD);
+  await Effect.runPromise(Fiber.join(relinquish(contents, HELD)));
   if (contents.isDestroyed() || !held.has(tabId)) return;
   record({ event: "control", tab: tabId, control: "user" });
   showControl(tabId);
 }
 
-async function release(tabId: number, contents: WebContents) {
+const release = Effect.fnUntraced(function* (tabId: number, contents: WebContents) {
   const state = forget(tabId);
   if (!state || contents.isDestroyed() || !contents.debugger.isAttached()) return;
   const debug = contents.debugger;
@@ -280,18 +298,14 @@ async function release(tabId: number, contents: WebContents) {
   };
   debug.once("detach", detachedEarly);
   const current = () => !detached && !contents.isDestroyed() && debug.isAttached();
-  const direct = async (method: string, params: object, session?: Session) => {
-    if (!current()) return;
-    try {
-      await debug.sendCommand(method, params, session);
-    } catch {
-      // The page can leave before cleanup is delivered.
-    }
-  };
+  const direct = (method: string, params: object, session?: Session) =>
+    current()
+      ? attempt(() => debug.sendCommand(method, params, session)).pipe(Effect.ignore)
+      : Effect.void;
   try {
-    if (state.focused) await direct("Emulation.setFocusEmulationEnabled", { enabled: false });
+    if (state.focused) yield* direct("Emulation.setFocusEmulationEnabled", { enabled: false });
     for (const frame of state.frames) {
-      await direct(
+      yield* direct(
         "Runtime.evaluate",
         { expression: "delete globalThis.__otterRefs", contextId: frame.contextId },
         frame.session,
@@ -309,7 +323,7 @@ async function release(tabId: number, contents: WebContents) {
   }
   record({ event: "debugger", tab: tabId, state: "released", detached: state.owned });
   if (state.focused) record({ event: "emulation", tab: tabId, focus: false });
-}
+});
 
 /** Lets agents use a tab the user held: they attach afresh, with new refs, when next asked to. */
 export function letAgentsIn(tabId: number): void {

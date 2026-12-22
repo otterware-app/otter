@@ -1,3 +1,9 @@
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+import { attempt, evaluate } from "@otter/runtime/effects";
+import { z } from "zod";
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { endianness } from "node:os";
@@ -8,50 +14,45 @@ const MAX_HOST_MESSAGE = 1024 * 1024;
 const MAX_BROWSER_MESSAGE = 64 * 1024 * 1024;
 const littleEndian = endianness() === "LE";
 
-type HostManifest = {
-  name: string;
-  path: string;
-  type: string;
-  allowed_origins: string[];
-};
+const hostManifest = z.object({
+  name: z.string(),
+  path: z.string().refine(path.isAbsolute),
+  type: z.literal("stdio"),
+  allowed_origins: z.array(z.string()),
+});
 
-export async function findNativeHost(
+export const findNativeHost = Effect.fnUntraced(function* (
   directories: readonly string[],
   name: string,
   extensionId: string,
-): Promise<HostManifest> {
-  if (!HOST_NAME.test(name)) throw new Error("Invalid native messaging host name specified.");
+) {
+  if (!HOST_NAME.test(name))
+    return yield* Effect.fail(new Error("Invalid native messaging host name specified."));
   for (const directory of directories) {
-    let source: string;
-    try {
-      source = await readFile(path.join(directory, `${name}.json`), "utf8");
-    } catch (error) {
-      if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
-      throw new Error("Couldn't read the native messaging host manifest.", { cause: error });
+    const source = yield* Effect.result(
+      attempt((signal) =>
+        readFile(path.join(directory, `${name}.json`), { encoding: "utf8", signal }),
+      ),
+    );
+    if (source._tag === "Failure") {
+      const error = source.failure;
+      if ("code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) continue;
+      return yield* Effect.fail(
+        new Error("Couldn't read the native messaging host manifest.", { cause: error }),
+      );
     }
-    let manifest: HostManifest;
-    try {
-      manifest = JSON.parse(source) as HostManifest;
-      if (
-        !manifest ||
-        manifest.name !== name ||
-        manifest.type !== "stdio" ||
-        typeof manifest.path !== "string" ||
-        !path.isAbsolute(manifest.path) ||
-        !Array.isArray(manifest.allowed_origins)
-      ) {
-        throw new Error();
-      }
-    } catch {
-      throw new Error("Invalid native messaging host manifest.");
-    }
+    const manifest = yield* evaluate(() => hostManifest.parse(JSON.parse(source.success))).pipe(
+      Effect.mapError(() => new Error("Invalid native messaging host manifest.")),
+    );
+    if (manifest.name !== name)
+      return yield* Effect.fail(new Error("Invalid native messaging host manifest."));
     if (!manifest.allowed_origins.includes(`chrome-extension://${extensionId}/`)) {
-      throw new Error("Access to the native messaging host is forbidden.");
+      return yield* Effect.fail(new Error("Access to the native messaging host is forbidden."));
     }
     return manifest;
   }
-  throw new Error("Specified native messaging host not found.");
-}
+  return yield* Effect.fail(new Error("Specified native messaging host not found."));
+});
 
 export type NativePort = {
   postMessage(message: unknown): void;
@@ -59,29 +60,40 @@ export type NativePort = {
 };
 
 /** Chrome's length-prefixed JSON protocol, without a shell or access to message contents in logs. */
-export async function connectNativeHost(
+export const connectNativeHost = Effect.fnUntraced(function* (
   directories: readonly string[],
   name: string,
   extensionId: string,
   onMessage: (message: unknown) => void,
   onDisconnect: (error?: string) => void,
-  signal?: AbortSignal,
-): Promise<NativePort> {
-  signal?.throwIfAborted();
-  const manifest = await findNativeHost(directories, name, extensionId);
-  signal?.throwIfAborted();
-  const child = spawn(manifest.path, [`chrome-extension://${extensionId}/`], {
-    cwd: path.dirname(manifest.path),
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-  });
+  stopped?: Deferred.Deferred<never, Error>,
+): Effect.fn.Return<NativePort, Error> {
+  const discovery = findNativeHost(directories, name, extensionId);
+  const manifest = yield* stopped
+    ? Effect.raceFirst(Deferred.await(stopped), discovery)
+    : discovery;
+  if (stopped && Deferred.isDoneUnsafe(stopped)) return yield* Deferred.await(stopped);
+  const scope = yield* Scope.make();
+  const child = yield* Effect.acquireRelease(
+    evaluate(() =>
+      spawn(manifest.path, [`chrome-extension://${extensionId}/`], {
+        cwd: path.dirname(manifest.path),
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      }),
+    ),
+    (process) =>
+      Effect.sync(() => {
+        process.stdin.destroy();
+        process.kill();
+      }),
+  ).pipe(Scope.provide(scope));
   let closed = false;
   let pending = Buffer.alloc(0);
   const finish = (error?: string) => {
     if (closed) return;
     closed = true;
-    child.stdin.destroy();
-    child.kill();
+    Effect.runSync(Scope.close(scope, Exit.void));
     onDisconnect(error);
   };
   // Host diagnostics can contain private data. Drain them without logging them.
@@ -135,4 +147,4 @@ export async function connectNativeHost(
     },
     disconnect: () => finish(),
   };
-}
+});

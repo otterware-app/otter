@@ -1,6 +1,18 @@
+import { evaluate } from "@otter/runtime/effects";
+import { z } from "zod";
+import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 import { getBrowserSession } from "../session.ts";
 import { readFrame } from "./read-frame.ts";
-import { attach, send, type AgentTab, type Attached, type Session, type Frame } from "./session.ts";
+import {
+  active,
+  attach,
+  send,
+  type AgentTab,
+  type Attached,
+  type Session,
+  type Frame,
+} from "./session.ts";
 
 const WORLD = "otter-agent";
 const MAX_SNAPSHOT = 40_000;
@@ -8,73 +20,70 @@ const MAX_SNAPSHOT = 40_000;
 /** Snapshots are numbered for the app's life: a ref outlives the debugger reattaching. */
 let snapshots = 0;
 
-type FrameNode = { frame: { id: string; url: string }; childFrames?: FrameNode[] };
+const frameNode = z.object({
+  frame: z.object({ id: z.string(), url: z.string().catch("") }),
+  get childFrames(): z.ZodOptional<z.ZodArray<typeof frameNode>> {
+    return z.array(frameNode).optional();
+  },
+});
+type FrameNode = z.infer<typeof frameNode>;
 
 /** Every frame of the tab, each in the session its process answers on, with an isolated world to read it. */
-async function frames(state: Attached): Promise<Frame[]> {
+const frames = Effect.fnUntraced(function* (state: Attached): Effect.fn.Return<Frame[], Error> {
   const found: Frame[] = [];
-  const visit = async (session: Session) => {
-    const { frameTree } = (await send(state, "Page.getFrameTree", {}, session)) as {
-      frameTree: FrameNode;
-    };
-    const walk = async (node: FrameNode, root: boolean) => {
+  const visit = Effect.fnUntraced(function* (session: Session) {
+    const tree: unknown = yield* send(state, "Page.getFrameTree", {}, session);
+    const { frameTree } = yield* evaluate(() => z.object({ frameTree: frameNode }).parse(tree));
+    const walk = Effect.fnUntraced(function* (
+      node: FrameNode,
+      root: boolean,
+    ): Effect.fn.Return<void, Error> {
       const own = state.frameSessions.get(node.frame.id);
       if (own && !root) return; // a cross-site frame: read in its own session
-      try {
-        const { executionContextId } = await send(
+      const world = yield* Effect.result(
+        send(
           state,
           "Page.createIsolatedWorld",
           { frameId: node.frame.id, worldName: WORLD, grantUniveralAccess: false },
           session,
-        );
+        ),
+      );
+      if (world._tag === "Success" && typeof world.success?.executionContextId === "number") {
         found.push({
           frameId: node.frame.id,
           session,
           url: node.frame.url,
-          contextId: executionContextId,
+          contextId: world.success.executionContextId,
         });
-      } catch {
-        // A frame gone or not yet loaded.
       }
-      for (const child of node.childFrames ?? []) await walk(child, false);
-    };
-    await walk(frameTree, true);
-  };
-  await visit(undefined);
-  for (const { session } of state.frameSessions.values()) await visit(session).catch(() => {});
+      for (const child of node.childFrames ?? []) yield* walk(child, false);
+    });
+    yield* walk(frameTree, true);
+  });
+  yield* visit(undefined);
+  for (const { session } of state.frameSessions.values()) yield* visit(session).pipe(Effect.ignore);
   return found;
-}
+});
 
 const extensionName = (url: string) => {
   const id = /^chrome-extension:\/\/([a-p]{32})\//.exec(url)?.[1];
   return id ? getBrowserSession().extensions.getExtension(id)?.name : undefined;
 };
 
-// The queue belongs to the current period of control. A handback starts a fresh queue.
-const snapshotting = new WeakMap<AbortSignal, Promise<string>>();
-
-export function snapshotOf(page: AgentTab): Promise<string> {
-  const { signal } = page;
-  const before = snapshotting.get(signal) ?? Promise.resolve();
-  const next = before.catch(() => {}).then(() => takeSnapshot(page));
-  snapshotting.set(signal, next);
-  const done = () => {
-    if (snapshotting.get(signal) === next) snapshotting.delete(signal);
-  };
-  void next.then(done, done);
-  return next;
+export function snapshotOf(page: AgentTab) {
+  return Semaphore.withPermit(page.snapshots, takeSnapshot(page));
 }
 
-async function takeSnapshot(page: AgentTab): Promise<string> {
-  const { contents, signal } = page;
-  const state = await attach(page);
-  state.frames = await frames(state);
-  signal.throwIfAborted();
+const takeSnapshot = Effect.fnUntraced(function* (page: AgentTab): Effect.fn.Return<string, Error> {
+  const { contents } = page;
+  const state = yield* attach(page);
+  state.frames = yield* frames(state);
+  yield* active(page);
   const taken = ++snapshots;
   state.snapshot = taken;
   const parts: string[] = [`Tab ${contents.id}: ${contents.getTitle()} (${contents.getURL()})`];
   for (const [index, frame] of state.frames.entries()) {
-    const { result, exceptionDetails } = await send(
+    const { result, exceptionDetails } = yield* send(
       state,
       "Runtime.evaluate",
       {
@@ -83,8 +92,8 @@ async function takeSnapshot(page: AgentTab): Promise<string> {
         returnByValue: true,
       },
       frame.session,
-    ).catch(() => ({ result: { value: "" } }));
-    if (exceptionDetails || !result.value) continue;
+    ).pipe(Effect.orElseSucceed(() => ({ result: { value: "" } })));
+    if (exceptionDetails || typeof result?.value !== "string" || !result.value) continue;
     const name = extensionName(frame.url);
     const heading =
       index === 0
@@ -94,9 +103,9 @@ async function takeSnapshot(page: AgentTab): Promise<string> {
           : `\nframe (${frame.url})`;
     parts.push(`${heading}${heading ? "\n" : ""}${result.value}`);
   }
-  signal.throwIfAborted();
+  yield* active(page);
   const text = parts.join("\n");
   return text.length > MAX_SNAPSHOT
     ? `${text.slice(0, MAX_SNAPSHOT)}\n… (cut: the page is long; scroll and snapshot again)`
     : text;
-}
+});

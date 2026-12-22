@@ -1,10 +1,12 @@
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 
-import type { AgentTab } from "./session.ts";
+import { active, type AgentTab } from "./session.ts";
 
-export function settle({ contents, signal }: AgentTab, navigation?: Promise<void>): Promise<void> {
-  signal.throwIfAborted();
+export function settle(page: AgentTab, navigation?: Promise<void>) {
+  const { contents, stopped } = page;
   const loaded = Effect.gen(function* () {
+    yield* active(page);
     if (navigation) {
       yield* Effect.promise(() => navigation).pipe(
         Effect.timeoutOrElse({
@@ -21,14 +23,5 @@ export function settle({ contents, signal }: AgentTab, navigation?: Promise<void
       return Effect.sync(() => contents.off("did-stop-loading", done));
     }).pipe(Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.void }));
   });
-  const stopped = Effect.callback<never, Error>((resume) => {
-    const stop = () =>
-      resume(
-        Effect.fail(signal.reason instanceof Error ? signal.reason : new Error("The tab closed.")),
-      );
-    if (signal.aborted) return stop();
-    signal.addEventListener("abort", stop, { once: true });
-    return Effect.sync(() => signal.removeEventListener("abort", stop));
-  });
-  return Effect.runPromise(Effect.raceFirst(loaded, stopped));
+  return Effect.raceFirst(loaded, Deferred.await(stopped));
 }

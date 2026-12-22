@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -261,7 +262,7 @@ it("keeps agent and extension debuggers exclusive through an asynchronous handba
   const tab = trackedTab(14);
   const target = { tabId: tab.id };
   try {
-    await attach(agentTab(tab.id));
+    await Effect.runPromise(attach(agentTab(tab.id)));
     await expect(call(first, "debugger.attach", target)).rejects.toThrow("Another debugger");
     let finish!: () => void;
     const cleanup = new Promise<void>((resolve) => {
@@ -275,7 +276,9 @@ it("keeps agent and extension debuggers exclusive through an asynchronous handba
     await call(first, "debugger.attach", target);
     expect(extensionDebugs(tab.id)).toBe(true);
     letAgentsIn(tab.id);
-    await expect(attach(agentTab(tab.id))).rejects.toThrow("An extension is debugging");
+    await expect(Effect.runPromise(attach(agentTab(tab.id)))).rejects.toThrow(
+      "An extension is debugging",
+    );
     await call(first, "debugger.detach", target);
     expect(extensionDebugs(tab.id)).toBe(false);
   } finally {

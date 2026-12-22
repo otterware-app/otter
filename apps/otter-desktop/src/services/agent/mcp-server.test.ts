@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { once } from "node:events";
 import { createConnection, createServer } from "node:net";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -75,26 +76,26 @@ afterEach(async () => {
 
 it("shares one listener, revokes old chat tokens and keeps installed credentials on restart", async () => {
   const { files, data } = fixture();
-  const [url, chat] = await Promise.all([serverUrl(), toolAccess(caller)]);
+  const [url, chat] = await Promise.all([Effect.runPromise(serverUrl), toolAccess(caller)]);
   expect(files.write).toHaveBeenCalledTimes(1);
   expect(chat.url).toBe(url);
   expect(new URL(url).hostname).toBe("127.0.0.1");
   expect(await (await invoke(url, chat.headers)).json()).toMatchObject({ result: { tools: [] } });
-  const token = { Authorization: `Bearer ${await addAgent("Editor", "safe")}` };
+  const token = { Authorization: `Bearer ${await Effect.runPromise(addAgent("Editor", "safe"))}` };
   expect((await invoke(url, token)).status).toBe(200);
   await closeMcpServer();
   chat.revoke();
   expect(cancelToolApprovals).toHaveBeenCalledTimes(1);
-  const reopened = await serverUrl();
+  const reopened = await Effect.runPromise(serverUrl);
   expect(reopened).toBe(url);
   expect((await invoke(reopened, chat.headers)).status).toBe(401);
   expect((await invoke(reopened, token)).status).toBe(200);
   await closeMcpServer();
   fixture(data);
-  expect((await invoke(await serverUrl(), token)).status).toBe(200);
+  expect((await invoke(await Effect.runPromise(serverUrl), token)).status).toBe(200);
   await closeMcpServer();
   fixture();
-  expect((await invoke(await serverUrl(), token)).status).toBe(401);
+  expect((await invoke(await Effect.runPromise(serverUrl), token)).status).toBe(401);
 });
 
 it("stops a pending startup before a delayed port read can bind a new listener", async () => {
@@ -108,10 +109,10 @@ it("stops a pending startup before a delayed port read can bind a new listener",
   await vi.waitFor(() => expect(files.read).toHaveBeenCalledWith(portFile));
   const stopping = closeMcpServer();
   expect(closeMcpServer()).toBe(stopping);
-  await expect(serverUrl()).rejects.toThrow(/closed/);
+  await expect(Effect.runPromise(serverUrl)).rejects.toThrow(/closed/);
   await Promise.all([stopping, opening]);
   read.release();
-  await serverUrl();
+  await Effect.runPromise(serverUrl);
   expect(files.read).toHaveBeenCalledTimes(2);
   expect(files.write).toHaveBeenCalledTimes(1);
 });
@@ -123,10 +124,10 @@ it("releases a bound port if saving it fails, then recovers on retry", async () 
     port = JSON.parse(text).port;
     throw new Error("disk full");
   });
-  await expect(serverUrl()).rejects.toThrow("disk full");
+  await expect(Effect.runPromise(serverUrl)).rejects.toThrow("disk full");
   expect(port).toBeGreaterThan(0);
   data.set(portFile, JSON.stringify({ port }));
-  expect(new URL(await serverUrl()).port).toBe(String(port));
+  expect(new URL(await Effect.runPromise(serverUrl)).port).toBe(String(port));
   expect(files.write).toHaveBeenCalledTimes(1);
 });
 
@@ -139,7 +140,7 @@ it("finishes an accepted port write without publishing a listener after shutdown
     await writing.wait;
     data.set(name, value);
   });
-  const opening = expect(serverUrl()).rejects.toThrow(/closed/);
+  const opening = expect(Effect.runPromise(serverUrl)).rejects.toThrow(/closed/);
   await started.wait;
   let stopped = false;
   const closing = closeMcpServer().then(() => {
@@ -152,7 +153,9 @@ it("finishes an accepted port write without publishing a listener after shutdown
     writing.release();
     await Promise.all([closing, opening]);
   }
-  expect(new URL(await serverUrl()).port).toBe(String(JSON.parse(data.get(portFile)!).port));
+  expect(new URL(await Effect.runPromise(serverUrl)).port).toBe(
+    String(JSON.parse(data.get(portFile)!).port),
+  );
   expect(files.write).toHaveBeenCalledTimes(1);
 });
 
@@ -164,7 +167,7 @@ it("moves to a free port when another process holds the saved one and closes inc
     if (!address || typeof address === "string") throw new Error("Expected loopback");
     const { data } = fixture();
     data.set(portFile, JSON.stringify({ port: address.port }));
-    const port = Number(new URL(await serverUrl()).port);
+    const port = Number(new URL(await Effect.runPromise(serverUrl)).port);
     expect(port).not.toBe(address.port);
     expect(JSON.parse(data.get(portFile)!)).toEqual({ port });
     const socket = createConnection(port, "127.0.0.1");
@@ -183,10 +186,13 @@ it("moves to a free port when another process holds the saved one and closes inc
 
 it("cancels a request when the persisted permission changes or the token is revoked", async () => {
   fixture();
-  const url = await serverUrl();
-  const token = { Authorization: `Bearer ${await addAgent("Editor", "safe")}` };
-  const [{ id }] = await listAgents();
-  for (const change of [() => setAgentAccess(id, "read-only"), () => removeAgent(id)]) {
+  const url = await Effect.runPromise(serverUrl);
+  const token = { Authorization: `Bearer ${await Effect.runPromise(addAgent("Editor", "safe"))}` };
+  const [{ id }] = await Effect.runPromise(listAgents);
+  for (const change of [
+    () => Effect.runPromise(setAgentAccess(id, "read-only")),
+    () => Effect.runPromise(removeAgent(id)),
+  ]) {
     const started = gate();
     const cancelled = gate();
     vi.mocked(runAgentTool).mockImplementationOnce(async (_caller, _name, _args, signal) => {

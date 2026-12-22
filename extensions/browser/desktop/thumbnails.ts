@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/runtime/effects";
 import { handleBrowser } from "./ipc.ts";
 import { webContents, type WebContents } from "electron";
 
@@ -5,24 +7,27 @@ import { webContents, type WebContents } from "electron";
 const thumbnails = new Map<number, string>();
 let activeThumbnailTabId = -1;
 
-async function capture(contents: WebContents): Promise<void> {
+const capture = Effect.fnUntraced(function* (contents: WebContents) {
   if (contents.isDestroyed()) return;
   // A page that isn't drawn (a hidden tab) never answers: keep its last picture.
-  const image = await Promise.race([
-    contents.capturePage().catch(() => null),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 150)),
-  ]);
+  const image = yield* attempt(() => contents.capturePage()).pipe(
+    Effect.timeout(150),
+    Effect.orElseSucceed(() => null),
+  );
   if (!image || image.isEmpty() || contents.isDestroyed()) return;
   // PNG: a page without a background of its own is transparent, which JPEG would make black.
   thumbnails.set(contents.id, image.resize({ width: 320 }).toDataURL());
-}
+});
 
 export function trackThumbnail(contents: WebContents): void {
   const id = contents.id;
   contents.on("did-stop-loading", () => {
-    setTimeout(() => {
-      if (id === activeThumbnailTabId) void capture(contents);
-    }, 600);
+    Effect.runFork(
+      Effect.gen(function* () {
+        yield* Effect.sleep(600);
+        if (id === activeThumbnailTabId) yield* capture(contents);
+      }),
+    );
   });
   contents.once("destroyed", () => thumbnails.delete(id));
 }
@@ -34,7 +39,7 @@ export function setThumbnailActiveTab(id: number): void {
 /** The tab being left: captured before it's hidden, as far as it still can be. */
 export function leavingTab(id: number): void {
   const contents = webContents.fromId(id);
-  if (contents) void capture(contents);
+  if (contents) Effect.runFork(capture(contents));
 }
 
 export function setupThumbnails(): void {
@@ -46,7 +51,7 @@ export function setupThumbnails(): void {
       activeThumbnailTabId >= 0 && ids.includes(activeThumbnailTabId)
         ? webContents.fromId(activeThumbnailTabId)
         : undefined;
-    if (active) await capture(active);
+    if (active) await Effect.runPromise(capture(active));
     return Object.fromEntries(ids.map((id) => [id, thumbnails.get(id as number) ?? null]));
   });
 }

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { handleShell } from "./ipc.ts";
 import { app, nativeImage } from "electron";
 
@@ -68,7 +69,7 @@ export function registerHandlers(): void {
       messageId,
       attachmentId,
     });
-    const file = await tempFile(filename, bytes);
+    const file = await Effect.runPromise(tempFile(filename, bytes));
     const icon = await nativeImage
       .createThumbnailFromPath(file, { width: 64, height: 64 })
       .catch(() => nativeImage.createEmpty());

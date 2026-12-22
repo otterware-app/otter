@@ -1,3 +1,6 @@
+import { z } from "zod";
+import * as Fiber from "effect/Fiber";
+import * as Exit from "effect/Exit";
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 import * as Cause from "effect/Cause";
@@ -61,7 +64,7 @@ function mcpServer(
 ) {
   const { Server, StreamableHTTPServerTransport, CallToolRequestSchema, ListToolsRequestSchema } =
     sdk;
-  const pending = new Set<Promise<unknown>>();
+  const pending = new Set<Fiber.Fiber<unknown, Error>>();
   const server = new Server(
     { name: "Otter", version: appInfo().version },
     { capabilities: { tools: {} }, instructions },
@@ -84,14 +87,14 @@ function mcpServer(
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const active = AbortSignal.any([lifetime, signal]);
     active.throwIfAborted();
-    const running = runAgentTool(
-      caller,
-      request.params.name,
-      request.params.arguments ?? {},
-      active,
+    const running = Effect.runFork(
+      attempt(() =>
+        runAgentTool(caller, request.params.name, request.params.arguments ?? {}, active),
+      ),
     );
     pending.add(running);
-    const { text, image, isError } = await running.finally(() => pending.delete(running));
+    running.addObserver(() => pending.delete(running));
+    const { text, image, isError } = await Effect.runPromise(Fiber.join(running));
     return {
       content: image
         ? [{ type: "image", data: image.image, mimeType: image.mimeType }]
@@ -123,7 +126,7 @@ const serve = Effect.fn("Mcp.request")(function* (
   }
   const token = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
   const chat = token ? chats.get(token) : undefined;
-  const agent = token && !chat ? yield* attempt(() => agentCaller(token)) : null;
+  const agent = token && !chat ? yield* agentCaller(token) : null;
   const caller = chat?.caller ?? agent;
   const permission = chat?.controller.signal ?? agent?.signal;
   if (!caller || !permission || permission.aborted) {
@@ -146,17 +149,14 @@ const serve = Effect.fn("Mcp.request")(function* (
       ),
     ),
     ({ server, transport, pending }) =>
-      Effect.promise(async () => {
-        // The SDK owns its transport. It cancels handlers on close, but accepted writes can outlive it.
-        try {
-          await server.close();
-        } catch (error) {
+      // The SDK cancels handlers on close, but accepted writes can outlive it.
+      attempt(() => server.close()).pipe(
+        Effect.catch((error) => {
           logger.info("agent", "mcp server cleanup failed", { error: String(error) });
-          if (server.transport) await transport.close();
-        } finally {
-          await Promise.allSettled(pending);
-        }
-      }),
+          return server.transport ? Effect.promise(() => transport.close()) : Effect.void;
+        }),
+        Effect.ensuring(Effect.suspend(() => Fiber.awaitAll([...pending]))),
+      ),
   );
   yield* attempt(() => server.connect(transport));
   yield* attempt(() => transport.handleRequest(req, res));
@@ -231,7 +231,10 @@ function start(state: Host) {
     { once: true },
   );
   const lifetime = Effect.gen(function* () {
-    const saved = (yield* attempt(() => readJson<{ port: number }>(PORT_FILE)))?.port ?? 0;
+    const configuration = z
+      .looseObject({ port: z.number().catch(0) })
+      .safeParse(yield* attempt(() => readJson<unknown>(PORT_FILE))).data;
+    const saved = configuration?.port ?? 0;
     if (state !== host()) return yield* Effect.fail(new Error(CLOSED));
     const run = yield* FiberSet.makeRuntime();
     const preferred = Number.isInteger(saved) && saved > 0 && saved <= 65535 ? saved : 0;
@@ -254,23 +257,31 @@ function start(state: Host) {
       run(handle(req, res, chats, request), { signal: request.signal });
     });
     if (port !== saved)
-      yield* Effect.uninterruptible(attempt(() => writeJson(PORT_FILE, { port })));
+      yield* Effect.uninterruptible(
+        attempt(() => writeJson(PORT_FILE, { ...configuration, port })),
+      );
     if (state !== host() || controller.signal.aborted) return yield* Effect.fail(new Error(CLOSED));
     active = true;
     logger.info("agent", "mcp server listening", { port });
     Deferred.doneUnsafe(ready, Effect.succeed(`http://127.0.0.1:${port}/mcp`));
     yield* Effect.never;
   });
-  const stopped = Effect.runPromise(Effect.scoped(lifetime), { signal: controller.signal }).catch(
-    (error: unknown) => {
-      if (state.listener?.controller === controller) state.listener = undefined;
-      Deferred.doneUnsafe(
-        ready,
-        Effect.fail(controller.signal.aborted ? new Error(CLOSED) : asError(error)),
-      );
-    },
+  const stopped = Effect.runFork(
+    Effect.scoped(lifetime).pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          if (state.listener?.controller === controller) state.listener = undefined;
+          const failure =
+            !controller.signal.aborted && Exit.isFailure(exit)
+              ? asError(Cause.squash(exit.cause))
+              : new Error(CLOSED);
+          Deferred.doneUnsafe(ready, Effect.fail(failure));
+        }),
+      ),
+    ),
+    { signal: controller.signal },
   );
-  return { chats, controller, stopped, url: Effect.runPromise(Deferred.await(ready)) };
+  return { chats, controller, stopped, url: Deferred.await(ready) };
 }
 
 function listener() {
@@ -279,9 +290,7 @@ function listener() {
   return (state.listener ??= start(state));
 }
 
-export async function serverUrl(): Promise<string> {
-  return listener().url;
-}
+export const serverUrl = evaluate(listener).pipe(Effect.flatMap((current) => current.url));
 
 function revoke(chat: Chat) {
   if (chat.controller.signal.aborted) return;
@@ -293,29 +302,39 @@ export function closeMcpServer(): Promise<void> {
   const state = host();
   if (state.closing) return state.closing;
   const current = state.listener;
-  state.closing = Promise.all([current?.stopped, closeAgentCallers()]).then(() => {
+  state.closing = Effect.runPromise(
+    Effect.all([current ? Fiber.await(current.stopped) : Effect.void, closeAgentCallers], {
+      concurrency: "unbounded",
+      discard: true,
+    }),
+  ).finally(() => {
     state.closing = undefined;
   });
   current?.controller.abort();
   return state.closing;
 }
 
-export async function toolAccess(caller: Omit<ToolCaller, "files">): Promise<ToolAccess> {
-  const current = listener();
-  const url = await current.url;
-  if (host().listener !== current || current.controller.signal.aborted) throw new Error(CLOSED);
-  const token = randomBytes(32).toString("base64url");
-  const chat = { caller: { ...caller, files: deviceFiles }, controller: new AbortController() };
-  current.chats.set(token, chat);
-  return {
-    url,
-    headers: { Authorization: `Bearer ${token}` },
-    cancelApprovals: () => {
-      if (!chat.controller.signal.aborted) cancelToolApprovals(chat.caller);
-    },
-    revoke() {
-      current.chats.delete(token);
-      revoke(chat);
-    },
-  };
+export function toolAccess(caller: Omit<ToolCaller, "files">): Promise<ToolAccess> {
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const current = yield* evaluate(listener);
+      const url = yield* current.url;
+      if (host().listener !== current || current.controller.signal.aborted)
+        return yield* Effect.fail(new Error(CLOSED));
+      const token = randomBytes(32).toString("base64url");
+      const chat = { caller: { ...caller, files: deviceFiles }, controller: new AbortController() };
+      current.chats.set(token, chat);
+      return {
+        url,
+        headers: { Authorization: `Bearer ${token}` },
+        cancelApprovals: () => {
+          if (!chat.controller.signal.aborted) cancelToolApprovals(chat.caller);
+        },
+        revoke() {
+          current.chats.delete(token);
+          revoke(chat);
+        },
+      };
+    }),
+  );
 }

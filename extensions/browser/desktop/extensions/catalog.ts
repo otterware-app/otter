@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/runtime/effects";
+import { z } from "zod";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type BrowserWindow, app, dialog, nativeImage } from "electron";
@@ -75,6 +78,16 @@ function describe(
   };
 }
 
+const disabledManifest = z.looseObject({
+  name: z.string().optional(),
+  version: z.string().optional(),
+  description: z.string().optional(),
+  icons: z.record(z.string(), z.string()).optional().catch(undefined),
+  permissions: z.array(z.string()).optional(),
+  host_permissions: z.array(z.string()).optional(),
+  content_scripts: z.array(z.object({ matches: z.array(z.string()).optional() })).optional(),
+});
+
 export function listExtensions(): BrowserExtension[] {
   const loaded = getBrowserSession()
     .extensions.getAllExtensions()
@@ -86,8 +99,14 @@ export function listExtensions(): BrowserExtension[] {
     for (const id of fs.readdirSync(disabledDir())) {
       const dir = installedVersion(disabledDir(), id);
       if (!dir) continue;
-      const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
-      off.push(describe(id, dir, manifest, false));
+      try {
+        const manifest = disabledManifest.parse(
+          JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")),
+        );
+        off.push(describe(id, dir, manifest, false));
+      } catch {
+        // A broken manifest shouldn't hide other extensions.
+      }
     }
   } catch {
     // none turned off
@@ -95,57 +114,74 @@ export function listExtensions(): BrowserExtension[] {
   return [...loaded, ...off].toSorted((a, b) => a.name.localeCompare(b.name));
 }
 
-export async function setExtensionEnabled(id: string, enabled: boolean): Promise<void> {
+export const setExtensionEnabled = Effect.fnUntraced(function* (
+  id: string,
+  enabled: boolean,
+): Effect.fn.Return<void, Error> {
   const ses = getBrowserSession();
   if (!enabled) {
     if (!ses.extensions.getExtension(id)) return;
-    ses.extensions.removeExtension(id);
-    fs.mkdirSync(disabledDir(), { recursive: true });
-    fs.renameSync(path.join(extensionsDir(), id), path.join(disabledDir(), id));
+    yield* evaluate(() => ses.extensions.removeExtension(id));
+    yield* evaluate(() => fs.mkdirSync(disabledDir(), { recursive: true }));
+    yield* evaluate(() =>
+      fs.renameSync(path.join(extensionsDir(), id), path.join(disabledDir(), id)),
+    );
   } else {
     if (ses.extensions.getExtension(id)) return;
-    fs.renameSync(path.join(disabledDir(), id), path.join(extensionsDir(), id));
+    yield* evaluate(() =>
+      fs.renameSync(path.join(disabledDir(), id), path.join(extensionsDir(), id)),
+    );
     const dir = installedVersion(extensionsDir(), id);
-    if (!dir) throw new Error("The extension's files are missing.");
-    const extension = await ses.extensions.loadExtension(dir);
+    if (!dir) return yield* Effect.fail(new Error("The extension's files are missing."));
+    const extension = yield* attempt(() => ses.extensions.loadExtension(dir));
     if (manifestOf(extension).background?.service_worker) {
-      await ses.serviceWorkers.startWorkerForScope(`chrome-extension://${id}/`).catch(() => {});
+      yield* attempt(() =>
+        ses.serviceWorkers.startWorkerForScope(`chrome-extension://${id}/`),
+      ).pipe(Effect.ignore);
     }
   }
   host().logger.info("extensions", enabled ? "Turned on" : "Turned off", { id });
   host().broadcast("browser:extensionsChanged");
-}
+});
 
-export async function removeExtension(id: string): Promise<void> {
-  await uninstallExtension(id, { session: getBrowserSession() });
-  fs.rmSync(path.join(disabledDir(), id), { recursive: true, force: true });
+export const removeExtension = Effect.fnUntraced(function* (
+  id: string,
+): Effect.fn.Return<void, Error> {
+  yield* attempt(() => uninstallExtension(id, { session: getBrowserSession() }));
+  yield* evaluate(() => fs.rmSync(path.join(disabledDir(), id), { recursive: true, force: true }));
   host().broadcast("browser:extensionsChanged");
-}
+});
 
-export async function loadUnpacked(owner: BrowserWindow | null): Promise<BrowserExtension | null> {
+export const loadUnpacked = Effect.fnUntraced(function* (
+  owner: BrowserWindow | null,
+): Effect.fn.Return<BrowserExtension | null, Error> {
   const options = {
     title: "Load an unpacked extension",
     buttonLabel: "Select",
     properties: ["openDirectory"] as "openDirectory"[],
   };
-  const { canceled, filePaths } = owner
-    ? await dialog.showOpenDialog(owner, options)
-    : await dialog.showOpenDialog(options);
+  const { canceled, filePaths } = yield* attempt(() =>
+    owner ? dialog.showOpenDialog(owner, options) : dialog.showOpenDialog(options),
+  );
   const dir = filePaths[0];
   if (canceled || !dir) return null;
   if (!fs.existsSync(path.join(dir, "manifest.json"))) {
-    throw new Error("That folder has no manifest.json.");
+    return yield* Effect.fail(new Error("That folder has no manifest.json."));
   }
   const ses = getBrowserSession();
-  const extension = await ses.extensions.loadExtension(dir, { allowFileAccess: true });
+  const extension = yield* attempt(() =>
+    ses.extensions.loadExtension(dir, { allowFileAccess: true }),
+  );
   const target = path.join(extensionsDir(), extension.id, extension.version || "0");
   if (path.resolve(dir) !== path.resolve(target)) {
-    ses.extensions.removeExtension(extension.id);
-    fs.rmSync(path.join(extensionsDir(), extension.id), { recursive: true, force: true });
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.cpSync(dir, target, { recursive: true });
-    await ses.extensions.loadExtension(target, { allowFileAccess: true });
+    yield* evaluate(() => ses.extensions.removeExtension(extension.id));
+    yield* evaluate(() =>
+      fs.rmSync(path.join(extensionsDir(), extension.id), { recursive: true, force: true }),
+    );
+    yield* evaluate(() => fs.mkdirSync(path.dirname(target), { recursive: true }));
+    yield* evaluate(() => fs.cpSync(dir, target, { recursive: true }));
+    yield* attempt(() => ses.extensions.loadExtension(target, { allowFileAccess: true }));
   }
   host().broadcast("browser:extensionsChanged");
   return listExtensions().find((each) => each.id === extension.id) ?? null;
-}
+});

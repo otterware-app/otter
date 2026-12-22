@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -32,18 +33,18 @@ afterEach(async () => {
 
 describe("agent draft return", () => {
   it("recovers an investigation after restart and returns complete issue or no-issue findings", async () => {
-    expect(await resumeSupportSession(home)).toBeNull();
-    await rememberSupportSession(home, session);
-    expect(await resumeSupportSession(home)).toEqual(session);
+    expect(await Effect.runPromise(resumeSupportSession(home))).toBeNull();
+    await Effect.runPromise(rememberSupportSession(home, session));
+    expect(await Effect.runPromise(resumeSupportSession(home))).toEqual(session);
     const directory = supportDirectory(home, session.id);
-    expect(await readSupportDraft(home, session.id)).toBeNull();
+    expect(await Effect.runPromise(readSupportDraft(home, session.id))).toBeNull();
     await fs.writeFile(
       path.join(directory, "issue.tmp"),
       "# Better title\n\nVerified cause and proposed fix.",
     );
-    expect(await readSupportDraft(home, session.id)).toBeNull();
+    expect(await Effect.runPromise(readSupportDraft(home, session.id))).toBeNull();
     await fs.rename(path.join(directory, "issue.tmp"), path.join(directory, "issue.md"));
-    expect(await readSupportDraft(home, session.id)).toEqual({
+    expect(await Effect.runPromise(readSupportDraft(home, session.id))).toEqual({
       title: "Better title",
       body: "Verified cause and proposed fix.",
       kind: "issue",
@@ -53,38 +54,46 @@ describe("agent draft return", () => {
       path.join(directory, "findings.md"),
       "# Already fixed\n\nUpdate to the newest release. See existing issue #42.",
     );
-    expect(await readSupportDraft(home, session.id)).toEqual({
+    expect(await Effect.runPromise(readSupportDraft(home, session.id))).toEqual({
       title: "Already fixed",
       body: "Update to the newest release. See existing issue #42.",
       kind: "findings",
     });
-    await forgetSupportSession(home, randomUUID());
-    expect(await resumeSupportSession(home)).toEqual(session);
-    await forgetSupportSession(home, session.id);
-    expect(await resumeSupportSession(home)).toBeNull();
+    await Effect.runPromise(forgetSupportSession(home, randomUUID()));
+    expect(await Effect.runPromise(resumeSupportSession(home))).toEqual(session);
+    await Effect.runPromise(forgetSupportSession(home, session.id));
+    expect(await Effect.runPromise(resumeSupportSession(home))).toBeNull();
     expect(await fs.readFile(path.join(directory, "findings.md"), "utf8")).toContain(
       "Already fixed",
     );
   });
 
   it("rejects path traversal, linked files/directories, incomplete drafts, and oversized content", async () => {
-    await expect(readSupportDraft(home, "../../private")).rejects.toThrow(
+    await expect(Effect.runPromise(readSupportDraft(home, "../../private"))).rejects.toThrow(
       "Invalid support session",
     );
     const directory = supportDirectory(home, session.id);
     const file = path.join(directory, "issue.md");
     await fs.writeFile(path.join(home, "private.md"), "# Private\n\nSecret data");
     await fs.symlink(path.join(home, "private.md"), file);
-    await expect(readSupportDraft(home, session.id)).rejects.toThrow();
+    await expect(Effect.runPromise(readSupportDraft(home, session.id))).rejects.toThrow();
     await fs.rm(file);
     await fs.writeFile(file, "# Title only");
-    await expect(readSupportDraft(home, session.id)).rejects.toThrow("needs a # Title");
+    await expect(Effect.runPromise(readSupportDraft(home, session.id))).rejects.toThrow(
+      "needs a # Title",
+    );
     await fs.writeFile(file, "# Title\n\n" + "x".repeat(MAX_SUPPORT_BODY));
-    await expect(readSupportDraft(home, session.id)).rejects.toThrow("too large");
+    await expect(Effect.runPromise(readSupportDraft(home, session.id))).rejects.toThrow(
+      "too large",
+    );
     await fs.writeFile(file, "x".repeat(MAX_SUPPORT_BODY * 4 + 4_097));
-    await expect(readSupportDraft(home, session.id)).rejects.toThrow("too large");
+    await expect(Effect.runPromise(readSupportDraft(home, session.id))).rejects.toThrow(
+      "too large",
+    );
     const linkedId = randomUUID();
     await fs.symlink(directory, supportDirectory(home, linkedId));
-    await expect(readSupportDraft(home, linkedId)).rejects.toThrow("Invalid support session");
+    await expect(Effect.runPromise(readSupportDraft(home, linkedId))).rejects.toThrow(
+      "Invalid support session",
+    );
   });
 });

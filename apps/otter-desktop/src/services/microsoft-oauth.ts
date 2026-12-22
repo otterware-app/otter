@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/shared/effects";
 import {
   MICROSOFT_AUTHORITY,
   OUTLOOK_SCOPES,
@@ -18,7 +20,14 @@ import {
   type MicrosoftSignIn,
 } from "@otter/core";
 
-import { oauthFile } from "./oauth-file.ts";
+import { z } from "zod";
+import {
+  oauthFile,
+  storedTokens,
+  tokenResponse,
+  tokenFailure,
+  SignInExpired,
+} from "./oauth-file.ts";
 import { loopbackSignIn } from "./loopback-sign-in.ts";
 
 declare const __MICROSOFT_CLIENT_ID__: string;
@@ -40,45 +49,35 @@ function requireClientId(): string {
   return id;
 }
 
-type StoredTokens = {
-  accessToken: string;
-  refreshToken: string;
-  expiresAt: number;
-  /** What the sign-in asked for, which each refresh must ask again (no more); absent: everything. */
-  scope?: string;
-};
+const schema = storedTokens;
+type StoredTokens = z.infer<typeof schema>;
+type TokenResponse = z.infer<typeof tokenResponse>;
 
-class SignInExpiredError extends Error {}
-
-type TokenResponse = {
-  access_token: string;
-  id_token?: string;
-  scope?: string;
-  refresh_token?: string;
-  expires_in?: number;
-  error?: string;
-  error_description?: string;
-};
-
-async function tokenRequest(
+const tokenRequest = Effect.fnUntraced(function* (
   params: Record<string, string>,
   scope = OUTLOOK_SCOPES.join(" "),
-): Promise<TokenResponse> {
-  const response = await fetch(TOKEN_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ client_id: requireClientId(), scope, ...params }),
-  });
-  const json = (await response.json().catch(() => ({}))) as TokenResponse;
+): Effect.fn.Return<TokenResponse, Error | SignInExpired> {
+  const response = yield* attempt((signal) =>
+    fetch(TOKEN_URL, {
+      signal,
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: requireClientId(), scope, ...params }),
+    }),
+  );
+  const body: unknown = yield* attempt(() => response.json()).pipe(
+    Effect.orElseSucceed(() => ({})),
+  );
+  const json = tokenFailure.parse(body);
   if (!response.ok || json.error) {
     const detail = json.error_description || json.error || `HTTP ${response.status}`;
     if (json.error === "invalid_grant" || json.error === "interaction_required") {
-      throw new SignInExpiredError(detail);
+      return yield* Effect.fail(new SignInExpired({ message: detail }));
     }
-    throw new Error(`Microsoft token request failed: ${detail}`);
+    return yield* Effect.fail(new Error(`Microsoft token request failed: ${detail}`));
   }
-  return json;
-}
+  return yield* evaluate(() => tokenResponse.parse(body));
+});
 
 function toStored(
   response: TokenResponse,
@@ -99,26 +98,26 @@ function toStored(
 
 const { authorize, cancelSignIn } = loopbackSignIn("Microsoft", AUTHORIZE_URL);
 
-async function addAccount(
+const addAccount = Effect.fnUntraced(function* (
   loginHint?: string,
   services?: ResourceKind[],
   _origin?: number,
   sharedMail?: SharedMailAccess,
-): Promise<MicrosoftSignIn> {
+): Effect.fn.Return<MicrosoftSignIn, Error> {
   const check = captureAuthorization(loginHint);
   const scope = outlookScopes(services, sharedMail).join(" ");
-  let tokens: StoredTokens;
-  let granted: ResourceKind[] | undefined;
-  try {
-    const { code, redirectUri, verifier } = await authorize(async () => ({
-      client_id: requireClientId(),
-      response_mode: "query",
-      scope,
-      prompt: "select_account",
-      ...(loginHint ? { login_hint: loginHint } : {}),
-    }));
-    check();
-    const response = await tokenRequest(
+  const { tokens, granted } = yield* Effect.gen(function* () {
+    const { code, redirectUri, verifier } = yield* authorize(
+      evaluate(() => ({
+        client_id: requireClientId(),
+        response_mode: "query",
+        scope,
+        prompt: "select_account",
+        ...(loginHint ? { login_hint: loginHint } : {}),
+      })),
+    );
+    yield* evaluate(check);
+    const response = yield* tokenRequest(
       {
         grant_type: "authorization_code",
         code,
@@ -127,79 +126,102 @@ async function addAccount(
       },
       scope,
     );
-    granted = grantedServices(response.scope);
-    assertSharedMailGranted(sharedMail, response.scope);
-    tokens = toStored(response, undefined, scope);
-  } catch (err) {
-    if (err instanceof SignInCancelledError || err instanceof SignInTimedOutError) throw err;
-    throw new Error(`Microsoft sign-in failed: ${String(err)}`, { cause: err });
-  }
+    const granted = grantedServices(response.scope);
+    yield* evaluate(() => assertSharedMailGranted(sharedMail, response.scope));
+    return { tokens: yield* evaluate(() => toStored(response, undefined, scope)), granted };
+  }).pipe(
+    Effect.mapError((err) =>
+      err instanceof SignInCancelledError || err instanceof SignInTimedOutError
+        ? err
+        : new Error(`Microsoft sign-in failed: ${String(err)}`, { cause: err }),
+    ),
+  );
   return {
-    ...(await keepSignIn(tokens, check, sharedMail ? loginHint : undefined)),
+    ...(yield* keepSignIn(tokens, check, sharedMail ? loginHint : undefined)),
     granted,
     sharedMail,
   };
-}
+});
 
-async function addDemoAccount(mailbox: DemoOutlookMailbox): Promise<MicrosoftSignIn> {
+const addDemoAccount = Effect.fnUntraced(function* (
+  mailbox: DemoOutlookMailbox,
+): Effect.fn.Return<MicrosoftSignIn, Error> {
   const check = captureAuthorization(mailbox.email);
   const refreshToken = mailbox.refreshTokens.desktop;
   if (!refreshToken) {
-    throw new Error(
-      `${mailbox.email} has no Mac app sign-in yet: run \`pnpm dev:desktop:demo --login\`.`,
+    return yield* Effect.fail(
+      new Error(
+        `${mailbox.email} has no Mac app sign-in yet: run \`pnpm dev:desktop:demo --login\`.`,
+      ),
     );
   }
-  return keepSignIn(
-    toStored(
-      await tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken }),
-      refreshToken,
-    ),
-    check,
-  );
-}
+  const response = yield* tokenRequest({
+    grant_type: "refresh_token",
+    refresh_token: refreshToken,
+  });
+  return yield* keepSignIn(yield* evaluate(() => toStored(response, refreshToken)), check);
+});
 
-async function keepSignIn(
+const keepSignIn = Effect.fnUntraced(function* (
   tokens: StoredTokens,
   check: (id?: string) => void,
   expectedEmail?: string,
-): Promise<MicrosoftSignIn> {
-  check();
-  const response = await fetch(GRAPH_ME_URL, {
-    headers: { Authorization: `Bearer ${tokens.accessToken}` },
-  });
+): Effect.fn.Return<MicrosoftSignIn, Error> {
+  yield* evaluate(check);
+  const response = yield* attempt((signal) =>
+    fetch(GRAPH_ME_URL, { signal, headers: { Authorization: `Bearer ${tokens.accessToken}` } }),
+  );
   if (!response.ok) {
-    throw new Error(`Couldn't ask Microsoft who signed in (${response.status}).`);
+    return yield* Effect.fail(
+      new Error(`Couldn't ask Microsoft who signed in (${response.status}).`),
+    );
   }
-  const signIn = signInFromMe((await response.json()) as Parameters<typeof signInFromMe>[0]);
+  const body: unknown = yield* attempt(() => response.json());
+  const signIn = yield* evaluate(() =>
+    signInFromMe(
+      z
+        .object({
+          mail: z.string().optional().catch(undefined),
+          userPrincipalName: z.string().optional().catch(undefined),
+          displayName: z.string().optional().catch(undefined),
+        })
+        .parse(body),
+    ),
+  );
 
   if (expectedEmail && signIn.email !== expectedEmail.toLowerCase())
-    throw new Error(`Choose ${expectedEmail} when signing in.`);
-  await store.save(signIn, tokens, check);
+    return yield* Effect.fail(new Error(`Choose ${expectedEmail} when signing in.`));
+  yield* attempt(() => store.save(signIn, tokens, check));
   return signIn;
-}
+});
 
 const store = oauthFile<StoredTokens>("outlook", {
-  async refresh(stored) {
-    try {
-      const response = await tokenRequest(
-        { grant_type: "refresh_token", refresh_token: stored.refreshToken },
-        stored.scope,
-      );
-      return {
-        tokens: toStored(response, stored.refreshToken, stored.scope),
-        idToken: response.id_token,
-      };
-    } catch (error) {
-      if (error instanceof SignInExpiredError) return null;
-      throw error;
-    }
-  },
+  schema,
+  refresh: (stored) =>
+    Effect.runPromise(
+      Effect.gen(function* (): Effect.fn.Return<
+        { tokens: StoredTokens; idToken?: string },
+        Error | SignInExpired
+      > {
+        const response = yield* tokenRequest(
+          { grant_type: "refresh_token", refresh_token: stored.refreshToken ?? "" },
+          stored.scope,
+        );
+        return {
+          tokens: {
+            ...stored,
+            ...(yield* evaluate(() => toStored(response, stored.refreshToken, stored.scope))),
+          },
+          idToken: response.id_token,
+        };
+      }).pipe(Effect.catchTag("SignInExpired", () => Effect.succeed(null))),
+    ),
 });
 
 export const microsoftAuth: MicrosoftAuth = {
   ...store.auth,
   available: async () => clientId() !== "",
-  addAccount,
-  addDemoAccount,
+  addAccount: (...args) => Effect.runPromise(addAccount(...args)),
+  addDemoAccount: (mailbox) => Effect.runPromise(addDemoAccount(mailbox)),
   cancelSignIn,
 };
