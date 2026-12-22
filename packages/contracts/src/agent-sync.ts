@@ -261,14 +261,16 @@ function setAgent(store: AgentStore, mutation: Mutation<"agent.set">) {
   const isNameless = !isObject(current) && !mutation.name;
   if (isGone || isNameless) return;
   const before: Partial<AgentRecord> = isObject(current) ? current : {};
+  const { id: _id, kind, name, settings, addedAt, avatar: worn, ...fromNewerOtter } = before;
   const next: AgentRecord = {
     id: mutation.id,
-    kind: before.kind ?? mutation.kind,
-    name: mutation.name ?? before.name ?? "",
-    settings: { ...before.settings, ...mutation.settings },
-    addedAt: before.addedAt ?? mutation.addedAt ?? 0,
+    kind: kind ?? mutation.kind,
+    name: mutation.name ?? name ?? "",
+    settings: { ...settings, ...mutation.settings },
+    addedAt: addedAt ?? mutation.addedAt ?? 0,
+    ...fromNewerOtter,
   };
-  const avatar = mutation.avatar === undefined ? before.avatar : mutation.avatar;
+  const avatar = mutation.avatar === undefined ? worn : mutation.avatar;
   if (avatar) next.avatar = avatar;
   store.set(key, next);
 }

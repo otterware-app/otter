@@ -80,6 +80,20 @@ describe("the entries a mutation writes, in order and byte for byte", () => {
     ]);
   });
 
+  it("keeps what a newer Otter saved with an agent", () => {
+    expect(
+      writesOf(
+        { "agent/h": { ...agent, pinned: true, avatar: "pic" } },
+        { op: "agent.set", id: "h", kind: "hermes", name: "Brokk", avatar: null },
+      ),
+    ).toEqual([
+      [
+        "agent/h",
+        '{"id":"h","kind":"hermes","name":"Brokk","settings":{"a":1},"addedAt":3,"pinned":true}',
+      ],
+    ]);
+  });
+
   it("fills in what a stored agent holds as null", () => {
     expect(
       writesOf(
