@@ -1,21 +1,10 @@
+import { evaluate } from "@otter/runtime/effects";
+import { undisturbed } from "@otter/runtime/sql-client";
+import * as FiberSet from "effect/FiberSet";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Effect from "effect/Effect";
 import { backendCache } from "@otter/runtime/cache";
-/**
- * notifier.ts
- *
- * New-mail notifications and the unread badge (the Dock, or the browser tab).
- *
- * Notifications fire only for messages newly added by an incremental sync's
- * history feed (mail-sync calls notifyNewMail with them) — never for full
- * syncs, body backfills, or an account's first sync. The badge mirrors
- * total INBOX unread across the mailboxes that are on, after syncs, local
- * mutations, and turning a mailbox on or off.
- *
- * A sign-in code in the mail is shown in the notification, and on the Mac
- * offered to copy (its Copy & trash button: the mail goes once the code is used).
- */
 
 import { aliasMailboxName, validAliasMailboxes, type AliasMailbox } from "@otter/contracts";
 import type { NotificationsMode } from "@otter/contracts/settings";
@@ -36,7 +25,6 @@ import type { MailAccount, MessageSummary } from "@otter/contracts/mail-model";
 
 const MAX_INDIVIDUAL_NOTIFICATIONS = 3;
 
-/** Message-IDs notified lately: copies of one message arrive seconds apart, maybe in two syncs. */
 const notified = backendCache(() => new Map<string, number>());
 const NOTIFIED_MS = 15 * 60_000;
 
@@ -54,15 +42,22 @@ const codeIn = Effect.fnUntraced(function* (
   m: MessageSummary,
 ): Effect.fn.Return<string | undefined, Error> {
   const { accountId } = session;
-  let detail = mailStore.getMessageDetail(accountId, m.id);
+  let detail = yield* mailStore.getMessageDetail(accountId, m.id);
   if (!detail && mentionsVerificationCode(`${m.subject}\n${m.snippet}`)) {
-    detail = yield* providerFor(accountId)
+    detail = yield* (yield* evaluate(() => providerFor(accountId)))
       .getMessage(accountId, m.id)
       .pipe(
         Effect.provideService(CurrentLane, "sync"),
         Effect.orElseSucceed(() => null),
       );
-    if (detail && session.current()) mailStore.upsertMessageDetail(accountId, detail);
+    if (detail) {
+      const fetched = detail;
+      yield* undisturbed(
+        Effect.suspend(() =>
+          session.current() ? mailStore.upsertMessageDetail(accountId, fetched) : Effect.void,
+        ),
+      );
+    }
   }
   return findVerificationCode(m.subject, detail ? bodyText(detail) : m.snippet) ?? undefined;
 });
@@ -148,12 +143,25 @@ export const notifyNewMail = Effect.fnUntraced(function* (
     logger.failure("notifier", "notifyNewMail failed", Cause.squash(exit.cause));
 });
 
-export function updateDockBadge(): void {
-  try {
-    platform().setUnreadCount(
-      mailAvailable() ? mailStore.countInboxUnreadAll(turnedOffMailboxes()) : 0,
-    );
-  } catch (err) {
-    logger.failure("notifier", "badge update failed", err);
-  }
-}
+export const updateDockBadge = () =>
+  Effect.gen(function* () {
+    const unread = mailAvailable() ? yield* mailStore.countInboxUnreadAll(turnedOffMailboxes()) : 0;
+    platform().setUnreadCount(unread);
+  }).pipe(
+    undisturbed,
+    Effect.catchCause((cause) =>
+      Effect.sync(() => logger.failure("notifier", "badge update failed", Cause.squash(cause))),
+    ),
+  );
+const badge = backendCache((): { refresh?: () => void } => ({}));
+export const openBadge = Effect.gen(function* () {
+  const run = yield* FiberSet.makeRuntime();
+  const state = badge();
+  state.refresh = () => run(updateDockBadge());
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      delete state.refresh;
+    }),
+  );
+});
+export const requestBadgeUpdate = () => badge().refresh?.();

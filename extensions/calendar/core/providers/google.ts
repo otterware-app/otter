@@ -1,12 +1,3 @@
-/**
- * Google Calendar: the calendars on the user's list and their events (invitations,
- * RSVP in place with sendUpdates=all, creating and editing on any calendar the user
- * can edit), and teammates' busy times. The sign-in asks for calendar.events,
- * calendar.calendarlist.readonly and calendar.freebusy (contracts' google.ts).
- * Sign-ins without them get NoCalendarAccess: the list falls back to the primary
- * calendar and invitations are answered by email.
- */
-
 import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import * as Struct from "effect/Struct";
@@ -341,7 +332,6 @@ function apiBody(
     body.recurrence = [repeatRule(input.repeat, input.start, timeZone)];
   if (input.start !== undefined) {
     body.start = apiTime(input.start, allDay, timeZone);
-    // Without an end it keeps its length (new events: an hour, or the day).
     const length = current ? duration(current) : allDay ? DAY_MS : 3_600_000;
     const end =
       input.end ??
@@ -507,7 +497,6 @@ export const syncEvents = Effect.fnUntraced(function* (
   return changes;
 });
 
-/** Google's push channels on an account's calendars, by calendar; no `id`: refused, tried again a day later. */
 const channelAnswer = S.StructWithRest(
   S.Struct({
     id: S.String,
@@ -523,21 +512,17 @@ const RENEW_BEFORE_MS = 24 * 60 * 60_000;
 const channelsKey = (accountId: string) => `googleCalendarChannels:${accountId}`;
 const readChannelAnswer = S.decodeUnknownResult(channelAnswer);
 
-const decodeChannels = S.decodeUnknownSync(S.Record(recordKey, S.Unknown));
+const decodeChannels = S.decodeUnknownOption(S.fromJsonString(S.Record(recordKey, S.Unknown)));
 
-function readChannels(accountId: string): Record<string, Channel> {
-  try {
-    const records = decodeChannels(JSON.parse(state.getKv(channelsKey(accountId)) || "{}"));
-    const channels: Record<string, Channel> = {};
-    for (const [key, value] of Object.entries(records)) {
-      const channel = readChannelAnswer(value);
-      if (Result.isSuccess(channel)) channels[key] = channel.success;
-    }
-    return channels;
-  } catch {
-    return {};
+const readChannels = Effect.fnUntraced(function* (accountId: string) {
+  const saved = yield* state.getKv(channelsKey(accountId));
+  const channels: Record<string, Channel> = {};
+  for (const [key, value] of Object.entries(Option.getOrElse(decodeChannels(saved), () => ({})))) {
+    const channel = readChannelAnswer(value);
+    if (Result.isSuccess(channel)) channels[key] = channel.success;
   }
-}
+  return channels;
+});
 
 const stopChannels = Effect.fnUntraced(function* (
   owner: MailboxSession,
@@ -568,7 +553,7 @@ export const watchEvents = Effect.fnUntraced(function* (
   assertActive?: () => void,
 ): Effect.fn.Return<boolean, Error | CalendarFailure> {
   const { owner, check } = yield* evaluate(() => beginCalendarWatch(accountId, assertActive));
-  const channels = readChannels(accountId);
+  const channels = yield* readChannels(accountId);
   const created: Channel[] = [];
   const retired: Channel[] = [];
   for (const [calendarId, channel] of Object.entries(channels)) {
@@ -614,7 +599,6 @@ export const watchEvents = Effect.fnUntraced(function* (
           ? result.failure
           : new Error("Missing calendar channel id.");
         yield* evaluate(check);
-        // Some calendars take no channel (holidays, birthdays): they're polled.
         channels[calendarId] = {
           id: "",
           resourceId: "",
@@ -628,7 +612,7 @@ export const watchEvents = Effect.fnUntraced(function* (
       }
     }
     yield* evaluate(check);
-    yield* evaluate(() => state.setKv(channelsKey(accountId), JSON.stringify(channels)));
+    yield* state.setKv(channelsKey(accountId), JSON.stringify(channels));
   }).pipe(
     Effect.onError(() => stopChannels(owner, created)),
     Effect.uninterruptible,
@@ -643,8 +627,8 @@ export const stopWatchingEvents = Effect.fnUntraced(function* (
   assertActive?: () => void,
 ): Effect.fn.Return<void, Error | CalendarFailure> {
   const { owner, check } = yield* evaluate(() => beginCalendarWatch(accountId, assertActive));
-  const channels = readChannels(accountId);
-  yield* evaluate(() => state.setKv(channelsKey(accountId), ""));
+  const channels = yield* readChannels(accountId);
+  yield* state.setKv(channelsKey(accountId), "");
   yield* stopChannels(owner, Object.values(channels), check);
 });
 
@@ -700,7 +684,6 @@ export const updateEvent = Effect.fnUntraced(function* (
 });
 const reminderAnswer = calendarAnswer.mapFields(Struct.pick(["defaultReminders"]));
 
-/** The event's email reminders, its own or its calendar's: setting its pop-ups keeps them. */
 const emailReminders = Effect.fnUntraced(function* (
   accountId: string,
   event: ApiEvent,

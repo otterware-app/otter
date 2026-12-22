@@ -1,3 +1,4 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import {
@@ -53,7 +54,6 @@ export function draftSession(accountId: string, key?: string, requested?: string
       }
       state.saved.delete(id);
     },
-    // An autosave can be pending in this composer or a different window on the same draft.
     run<A, E, R>(work: Effect.Effect<A, E, R>) {
       return Effect.suspend(() => {
         const id = current();
@@ -94,12 +94,6 @@ export const draftFingerprint = (content: DraftContent) =>
     return yield* sha256Hex(JSON.stringify(parts));
   });
 
-/**
- * Mirrors a saved draft into the cache from what was just saved — no Gmail
- * read-back, so a save costs one round trip — and records its draft id so
- * reopening it needs no Gmail lookup. With attachments only the summary is
- * mirrored (the cache's attachment list comes from Gmail's ids).
- */
 export const mirrorDraft = (
   owner: MailboxSession,
   res: { draftId: string; messageId?: string; threadId?: string; revision?: string },
@@ -109,9 +103,9 @@ export const mirrorDraft = (
   const { messageId } = res;
   if (!messageId || !owner.current()) return Effect.void;
   const { accountId } = owner;
-  const mirror = (account: MailAccount | null) => {
+  const mirror = Effect.fnUntraced(function* (account: MailAccount | null) {
     if (!owner.current()) return;
-    const labels = mailStore.getMessageLabelIds(accountId, messageId);
+    const labels = yield* mailStore.getMessageLabelIds(accountId, messageId);
     const labelIds = labels?.includes("DRAFT") ? labels : ["DRAFT"];
     const summary: MessageSummary = {
       id: messageId,
@@ -130,10 +124,10 @@ export const mirrorDraft = (
       hasAttachments: (content.attachments?.length ?? 0) > 0,
     };
     if (summary.hasAttachments) {
-      mailStore.invalidateMessageDetail(accountId, messageId);
-      mailStore.upsertMessages(accountId, [summary], { counted: true });
+      yield* mailStore.invalidateMessageDetail(accountId, messageId);
+      yield* mailStore.upsertMessages(accountId, [summary], { counted: true });
     } else {
-      mailStore.upsertMessageDetail(
+      yield* mailStore.upsertMessageDetail(
         accountId,
         {
           ...summary,
@@ -145,11 +139,11 @@ export const mirrorDraft = (
         { counted: true },
       );
     }
-    mailStore.setDraftId(accountId, messageId, res.draftId, sessionKey);
-    mailStore.deleteOlderDraftVersions(accountId, res.draftId, messageId);
-  };
+    yield* mailStore.setDraftId(accountId, messageId, res.draftId, sessionKey);
+    yield* mailStore.deleteOlderDraftVersions(accountId, res.draftId, messageId);
+  }, undisturbed);
   return getAccount(accountId).pipe(
-    Effect.flatMap((account) => evaluate(() => mirror(account))),
+    Effect.flatMap((account) => mirror(account)),
     Effect.catch((error) =>
       Effect.sync(() => {
         if (owner.current())

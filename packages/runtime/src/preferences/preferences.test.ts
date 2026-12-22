@@ -4,7 +4,6 @@ import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { setPlatform, type Platform } from "../platform.ts";
 
 const files = new Map<string, unknown>();
-/** The account's store, as the copy here has it once synced. */
 const store = new Map<string, unknown>();
 const sync = vi.fn(async () => {});
 const mutate = vi.fn(async (_mutations: unknown) => {});
@@ -20,13 +19,15 @@ vi.mock("../modules.ts", () => ({ runs: () => false, followUiPreferences: () => 
 const user = { id: "test-user" };
 vi.mock("../identity/otter-account.ts", () => ({ getOtterUser: () => user }));
 vi.mock("../identity/account-sync.ts", () => ({
-  canImportLocalPreferences: () => true,
+  canImportLocalPreferences: Effect.succeed(true),
   syncAccountData: answering(sync),
   mutate: answering(mutate),
   onArrived: () => {},
-  entry: (key: string) => store.get(key),
+  entry: (key: string) => Effect.sync(() => store.get(key)),
   entries: (prefix: string) =>
-    [...store].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+    Effect.sync(() =>
+      [...store].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+    ),
 }));
 vi.mock("./keybindings-store.ts", () => ({
   readKeybindings: () => Effect.succeed({ rules: null }),

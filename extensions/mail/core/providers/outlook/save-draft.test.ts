@@ -54,9 +54,9 @@ vi.mock("./draft-files.ts", async () => {
   };
 });
 vi.mock("../../storage/mail-store.ts", () => ({
-  getKv: (key: string) => state.kv.get(key) ?? null,
-  setKv: (key: string, value: string) => state.kv.set(key, value),
-  getThreadMessages: () => [],
+  getKv: (key: string) => Effect.sync(() => state.kv.get(key) ?? null),
+  setKv: (key: string, value: string) => Effect.sync(() => state.kv.set(key, value)),
+  getThreadMessages: () => Effect.sync(() => []),
 }));
 
 const ME = "me@contoso.test";

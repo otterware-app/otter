@@ -85,11 +85,22 @@ async function sync(accountId: string): Promise<MessageSummary[]> {
   return newMail;
 }
 
-function cachedByHeader(accountId: string, header: string) {
-  const id = store
-    .getMessageIdsWithPrefix(accountId, "")
-    .find((m) => store.getStoredReplyHeaders(accountId, m).messageIdHeader === header);
-  return id ? { id, labels: store.getMessageLabelIds(accountId, id) ?? [] } : null;
+async function idsByHeader(accountId: string, header: string) {
+  const ids = await Effect.runPromise(store.getMessageIdsWithPrefix(accountId, ""));
+  return Effect.runPromise(
+    Effect.filter(ids, (id) =>
+      Effect.map(
+        store.getStoredReplyHeaders(accountId, id),
+        (row) => row.messageIdHeader === header,
+      ),
+    ),
+  );
+}
+async function cachedByHeader(accountId: string, header: string) {
+  const id = (await idsByHeader(accountId, header))[0];
+  return id
+    ? { id, labels: (await Effect.runPromise(store.getMessageLabelIds(accountId, id))) ?? [] }
+    : null;
 }
 
 const pathOf = (id: string) => id.split(":").slice(2).join(":");
@@ -161,9 +172,9 @@ export function providerScenario(
 
   it("syncs the mailbox: folders as labels, a conversation across INBOX and Sent", async () => {
     expect(await sync(accountId)).toEqual([]);
-    expect(store.getSyncState(accountId).fullSyncDone).toBe(true);
+    expect((await Effect.runPromise(store.getSyncState(accountId))).fullSyncDone).toBe(true);
 
-    const labels = store.getLabels(accountId);
+    const labels = await Effect.runPromise(store.getLabels(accountId));
     expect(labels.find((l) => l.id === "INBOX")).toMatchObject({
       type: "system",
       total: 1,
@@ -176,11 +187,11 @@ export function providerScenario(
       total: 2,
     });
 
-    const original = cachedByHeader(accountId, a.id)!;
-    const reply = cachedByHeader(accountId, b.id)!;
+    const original = (await cachedByHeader(accountId, a.id))!;
+    const reply = (await cachedByHeader(accountId, b.id))!;
     expect(original.labels.sort()).toEqual(["INBOX", "UNREAD"]);
     expect(reply.labels).toEqual(["SENT"]);
-    const thread = store.getThreadMessages(accountId, lunch);
+    const thread = await Effect.runPromise(store.getThreadMessages(accountId, lunch));
     expect(thread.map((m) => m.id).sort()).toEqual([original.id, reply.id].sort());
     const summary = thread.find((m) => m.id === original.id)!;
     expect(summary).toMatchObject({
@@ -189,11 +200,11 @@ export function providerScenario(
       hasAttachments: true,
     });
     expect(summary.snippet).toBe("Hello, this is Lunch?.");
-    expect(cachedByHeader(accountId, w1.id)!.labels).toEqual(["Work"]);
+    expect((await cachedByHeader(accountId, w1.id))!.labels).toEqual(["Work"]);
   });
 
   it("reads a message and its attachment", async () => {
-    const { id } = cachedByHeader(accountId, a.id)!;
+    const { id } = (await cachedByHeader(accountId, a.id))!;
     const detail = await Effect.runPromise(provider.getMessage(accountId, id));
     expect(detail.bodyText).toContain("Hello, this is Lunch?.");
     expect(detail.attachments).toMatchObject([{ id: "0", filename: "data.bin", size: 4 }]);
@@ -232,9 +243,9 @@ export function providerScenario(
 
     const added = await sync(accountId);
     expect(added.map((m) => m.subject)).toEqual(["Tickets"]);
-    expect(cachedByHeader(accountId, a.id)!.labels.sort()).toEqual(["INBOX", "STARRED"]);
-    expect(cachedByHeader(accountId, c.id)!.labels.sort()).toEqual(["INBOX", "UNREAD"]);
-    expect(cachedByHeader(accountId, w2.id)).toBeNull();
+    expect((await cachedByHeader(accountId, a.id))!.labels.sort()).toEqual(["INBOX", "STARRED"]);
+    expect((await cachedByHeader(accountId, c.id))!.labels.sort()).toEqual(["INBOX", "UNREAD"]);
+    expect(await cachedByHeader(accountId, w2.id)).toBeNull();
     expect(await sync(accountId)).toEqual([]);
   });
 
@@ -245,9 +256,12 @@ export function providerScenario(
     expect((await runProtocol(seed.status("INBOX"))).unseen).toBe(2);
 
     await sync(accountId);
-    expect(cachedByHeader(accountId, marked.id)).toBeNull();
-    expect(inbox(store.getLabels(accountId))).toMatchObject({ total: 2, unread: 1 });
-    expect(inbox(await Effect.runPromise(provider.listLabels(accountId)))).toMatchObject({
+    expect(await cachedByHeader(accountId, marked.id)).toBeNull();
+    expect(await inbox(await Effect.runPromise(store.getLabels(accountId)))).toMatchObject({
+      total: 2,
+      unread: 1,
+    });
+    expect(await inbox(await Effect.runPromise(provider.listLabels(accountId)))).toMatchObject({
       total: 2,
       unread: 1,
     });
@@ -257,12 +271,18 @@ export function providerScenario(
     await runProtocol(seed.store([uid!], { add: ["\\Seen"] }));
     expect((await runProtocol(seed.status("INBOX"))).unseen).toBe(1);
     await sync(accountId);
-    expect(inbox(store.getLabels(accountId))).toMatchObject({ total: 2, unread: 0 });
+    expect(await inbox(await Effect.runPromise(store.getLabels(accountId)))).toMatchObject({
+      total: 2,
+      unread: 0,
+    });
 
     await runProtocol(seed.store([uid!], { remove: ["\\Seen"] }));
     await runProtocol(seed.expunge());
     await sync(accountId);
-    expect(inbox(store.getLabels(accountId))).toMatchObject({ total: 2, unread: 1 });
+    expect(await inbox(await Effect.runPromise(store.getLabels(accountId)))).toMatchObject({
+      total: 2,
+      unread: 1,
+    });
   });
 
   it("keeps a stranger naming the conversation out of it, and junks only what's shown", async () => {
@@ -271,9 +291,10 @@ export function providerScenario(
     await runProtocol(seed.append("INBOX", stranger.raw));
     await runProtocol(seed.append("Work", lookalike.raw));
     await sync(accountId);
-    const thread = () => store.getThreadMessages(accountId, lunch).map((m) => m.id);
-    expect(thread()).not.toContain(cachedByHeader(accountId, stranger.id)!.id);
-    expect(thread()).toContain(cachedByHeader(accountId, lookalike.id)!.id);
+    const thread = async () =>
+      (await Effect.runPromise(store.getThreadMessages(accountId, lunch))).map((m) => m.id);
+    expect(await thread()).not.toContain((await cachedByHeader(accountId, stranger.id))!.id);
+    expect(await thread()).toContain((await cachedByHeader(accountId, lookalike.id))!.id);
 
     await Effect.runPromise(
       provider.modifyThread(accountId, lunch, {
@@ -281,9 +302,9 @@ export function providerScenario(
         removeLabelIds: ["INBOX"],
       }),
     );
-    expect(pathOf(cachedByHeader(accountId, lookalike.id)!.id)).toBe("Work");
-    expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
-    const junked = cachedByHeader(accountId, a.id)!;
+    expect(pathOf((await cachedByHeader(accountId, lookalike.id))!.id)).toBe("Work");
+    expect(pathOf((await cachedByHeader(accountId, b.id))!.id)).toBe("Sent");
+    const junked = (await cachedByHeader(accountId, a.id))!;
     expect(junked.labels).toContain("SPAM");
     await Effect.runPromise(
       provider.modifyThread(accountId, lunch, {
@@ -291,19 +312,19 @@ export function providerScenario(
         removeLabelIds: ["SPAM"],
       }),
     );
-    expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("INBOX");
-    expect(pathOf(cachedByHeader(accountId, lookalike.id)!.id)).toBe("Work");
+    expect(pathOf((await cachedByHeader(accountId, a.id))!.id)).toBe("INBOX");
+    expect(pathOf((await cachedByHeader(accountId, lookalike.id))!.id)).toBe("Work");
     await Effect.runPromise(
       provider.deleteForever(accountId, [
-        cachedByHeader(accountId, stranger.id)!.id,
-        cachedByHeader(accountId, lookalike.id)!.id,
+        (await cachedByHeader(accountId, stranger.id))!.id,
+        (await cachedByHeader(accountId, lookalike.id))!.id,
       ]),
     );
     await sync(accountId);
   });
 
   it("marks read and unread", async () => {
-    const { id } = cachedByHeader(accountId, c.id)!;
+    const { id } = (await cachedByHeader(accountId, c.id))!;
     await Effect.runPromise(provider.modifyMessage(accountId, id, { removeLabelIds: ["UNREAD"] }));
     expect(
       await runProtocol(seed.select("INBOX")).then(() =>
@@ -317,41 +338,47 @@ export function providerScenario(
     await Effect.runPromise(
       provider.modifyThread(accountId, threadId, { removeLabelIds: ["INBOX"] }),
     );
-    const original = cachedByHeader(accountId, a.id)!;
+    const original = (await cachedByHeader(accountId, a.id))!;
     expect(pathOf(original.id)).toBe("Archive");
     expect(original.labels.sort()).toEqual(["ARCHIVE", "STARRED"]);
-    expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
+    expect(pathOf((await cachedByHeader(accountId, b.id))!.id)).toBe("Sent");
     expect(await serverSearch("INBOX", a.id)).toEqual([]);
     expect(await serverSearch("Archive", a.id)).toHaveLength(1);
-    expect(store.getThreadMessages(accountId, threadId)).toHaveLength(2);
+    expect(await Effect.runPromise(store.getThreadMessages(accountId, threadId))).toHaveLength(2);
     await sync(accountId);
-    expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("Archive");
-    expect(store.getLabels(accountId).find((l) => l.id === "ARCHIVE")).toMatchObject({
+    expect(pathOf((await cachedByHeader(accountId, a.id))!.id)).toBe("Archive");
+    expect(
+      (await Effect.runPromise(store.getLabels(accountId))).find((l) => l.id === "ARCHIVE"),
+    ).toMatchObject({
       type: "system",
       total: 1,
     });
   });
 
   it("gives ARCHIVE to archived mail cached before the Archive had a label", async () => {
-    const { id } = cachedByHeader(accountId, a.id)!;
-    store.applyHistoryChanges(accountId, [{ kind: "labelsRemoved", id, labelIds: ["ARCHIVE"] }]);
+    const { id } = (await cachedByHeader(accountId, a.id))!;
+    await Effect.runPromise(
+      store.applyHistoryChanges(accountId, [{ kind: "labelsRemoved", id, labelIds: ["ARCHIVE"] }]),
+    );
     const key = `imapSync:${accountId}`;
-    const state: Record<string, Record<string, unknown>> = readState(JSON.parse(store.getKv(key)!));
+    const state: Record<string, Record<string, unknown>> = readState(
+      JSON.parse((await Effect.runPromise(store.getKv(key)))!),
+    );
     for (const folder of Object.values(state)) delete folder.label;
-    store.setKv(key, JSON.stringify(state));
+    await Effect.runPromise(store.setKv(key, JSON.stringify(state)));
 
     await sync(accountId);
-    expect(cachedByHeader(accountId, a.id)!.labels.sort()).toEqual(["ARCHIVE", "STARRED"]);
-    expect(cachedByHeader(accountId, b.id)!.labels).toEqual(["SENT"]);
+    expect((await cachedByHeader(accountId, a.id))!.labels.sort()).toEqual(["ARCHIVE", "STARRED"]);
+    expect((await cachedByHeader(accountId, b.id))!.labels).toEqual(["SENT"]);
   });
 
   it("moves to a folder, and back to the inbox", async () => {
     const threadId = lunch;
     await Effect.runPromise(provider.modifyThread(accountId, threadId, { addLabelIds: ["Work"] }));
-    const moved = cachedByHeader(accountId, a.id)!;
+    const moved = (await cachedByHeader(accountId, a.id))!;
     expect(pathOf(moved.id)).toBe("Work");
     expect(moved.labels.sort()).toEqual(["STARRED", "Work"]);
-    expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
+    expect(pathOf((await cachedByHeader(accountId, b.id))!.id)).toBe("Sent");
 
     await Effect.runPromise(
       provider.modifyMessage(accountId, moved.id, {
@@ -359,50 +386,60 @@ export function providerScenario(
         removeLabelIds: ["Work"],
       }),
     );
-    expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("INBOX");
+    expect(pathOf((await cachedByHeader(accountId, a.id))!.id)).toBe("INBOX");
     expect(await serverSearch("INBOX", a.id)).toHaveLength(1);
   });
 
   it("trashes a conversation and restores it where it was", async () => {
     const threadId = lunch;
     await Effect.runPromise(provider.trashThread(accountId, threadId));
-    expect(cachedByHeader(accountId, a.id)!.labels).toContain("TRASH");
-    expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe(
-      pathOf(cachedByHeader(accountId, a.id)!.id),
+    expect((await cachedByHeader(accountId, a.id))!.labels).toContain("TRASH");
+    expect(pathOf((await cachedByHeader(accountId, b.id))!.id)).toBe(
+      pathOf((await cachedByHeader(accountId, a.id))!.id),
     );
     const restored = await Effect.runPromise(provider.untrashThread(accountId, threadId));
     expect(restored.map((m) => pathOf(m.id)).sort()).toEqual(["INBOX", "Sent"]);
-    expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("INBOX");
-    expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
+    expect(pathOf((await cachedByHeader(accountId, a.id))!.id)).toBe("INBOX");
+    expect(pathOf((await cachedByHeader(accountId, b.id))!.id)).toBe("Sent");
   });
 
   it("deletes from the Inbox only what's in it, leaving your reply in Sent", async () => {
     const threadId = lunch;
     await Effect.runPromise(provider.trashThread(accountId, threadId, "INBOX"));
-    expect(cachedByHeader(accountId, a.id)!.labels).toContain("TRASH");
-    expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
+    expect((await cachedByHeader(accountId, a.id))!.labels).toContain("TRASH");
+    expect(pathOf((await cachedByHeader(accountId, b.id))!.id)).toBe("Sent");
     await Effect.runPromise(provider.untrashThread(accountId, threadId));
-    expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("INBOX");
+    expect(pathOf((await cachedByHeader(accountId, a.id))!.id)).toBe("INBOX");
   });
 
   it("remembers where trashed mail came from across restarts", async () => {
-    await Effect.runPromise(provider.trashMessage(accountId, cachedByHeader(accountId, w1.id)!.id));
-    const trashed = cachedByHeader(accountId, w1.id)!.id;
-    expect(JSON.parse(store.getKv(`imapTrashedFrom:${accountId}`)!)).toEqual({ [trashed]: "Work" });
+    await Effect.runPromise(
+      provider.trashMessage(accountId, (await cachedByHeader(accountId, w1.id))!.id),
+    );
+    const trashed = (await cachedByHeader(accountId, w1.id))!.id;
+    expect(
+      JSON.parse((await Effect.runPromise(store.getKv(`imapTrashedFrom:${accountId}`)))!),
+    ).toEqual({ [trashed]: "Work" });
     const restored = await Effect.runPromise(provider.untrashMessage(accountId, trashed));
     expect(restored.map((m) => pathOf(m.id))).toEqual(["Work"]);
-    expect(JSON.parse(store.getKv(`imapTrashedFrom:${accountId}`)!)).toEqual({});
+    expect(
+      JSON.parse((await Effect.runPromise(store.getKv(`imapTrashedFrom:${accountId}`)))!),
+    ).toEqual({});
   });
 
   it("deletes forever, and empties the trash", async () => {
-    await Effect.runPromise(provider.trashMessage(accountId, cachedByHeader(accountId, c.id)!.id));
-    const trashed = cachedByHeader(accountId, c.id)!;
+    await Effect.runPromise(
+      provider.trashMessage(accountId, (await cachedByHeader(accountId, c.id))!.id),
+    );
+    const trashed = (await cachedByHeader(accountId, c.id))!;
     const trash = pathOf(trashed.id);
     await Effect.runPromise(provider.deleteForever(accountId, [trashed.id]));
     expect(await serverSearch(trash, c.id)).toEqual([]);
 
-    await Effect.runPromise(provider.trashMessage(accountId, cachedByHeader(accountId, w1.id)!.id));
-    const w1Id = cachedByHeader(accountId, w1.id)!.id;
+    await Effect.runPromise(
+      provider.trashMessage(accountId, (await cachedByHeader(accountId, w1.id))!.id),
+    );
+    const w1Id = (await cachedByHeader(accountId, w1.id))!.id;
     const deleted = await Effect.runPromise(provider.emptyFolder(accountId, "TRASH", [w1Id]));
     expect(deleted).toContain(w1Id);
     expect((await runProtocol(seed.status(trash))).messages).toBe(0);
@@ -445,7 +482,7 @@ export function providerScenario(
     ).toContain("Two");
 
     await sync(accountId);
-    const cached = cachedByHeader(accountId, first.draftId)!;
+    const cached = (await cachedByHeader(accountId, first.draftId))!;
     expect(cached.labels).toContain("DRAFT");
     expect(await Effect.runPromise(provider.findDraftId(accountId, cached.id))).toBe(first.draftId);
 
@@ -526,7 +563,7 @@ export function providerScenario(
   it("creates, renames and deletes folders, keeping their mail", async () => {
     const label = await Effect.runPromise(provider.createLabel(accountId, "Projects/2026"));
     expect(label).toMatchObject({ name: "Projects/2026", type: "user" });
-    const { id } = cachedByHeader(accountId, a.id)!;
+    const { id } = (await cachedByHeader(accountId, a.id))!;
     await Effect.runPromise(
       provider.modifyMessage(accountId, id, {
         addLabelIds: [label.id],
@@ -541,10 +578,10 @@ export function providerScenario(
     const labels = await Effect.runPromise(provider.listLabels(accountId));
     const renamed = labels.find((l) => l.name === "Projects/Now")!;
     expect(renamed).toBeTruthy();
-    expect(cachedByHeader(accountId, a.id)!.labels).toContain(renamed.id);
+    expect((await cachedByHeader(accountId, a.id))!.labels).toContain(renamed.id);
 
     await Effect.runPromise(provider.deleteLabel(accountId, renamed.id));
-    expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("Archive");
+    expect(pathOf((await cachedByHeader(accountId, a.id))!.id)).toBe("Archive");
     expect(
       (await Effect.runPromise(provider.listLabels(accountId))).some((l) => l.id === renamed.id),
     ).toBe(false);
@@ -581,9 +618,11 @@ export function providerScenario(
     const { uidValidity } = await runProtocol(seed.status("Work"));
 
     await sync(accountId);
-    const work = store.getMessageIdsWithPrefix(accountId, "").filter((id) => pathOf(id) === "Work");
+    const work = (await Effect.runPromise(store.getMessageIdsWithPrefix(accountId, ""))).filter(
+      (id) => pathOf(id) === "Work",
+    );
     expect(work).toEqual([`${uidValidity}:${work[0]!.split(":")[1]}:Work`]);
-    expect(cachedByHeader(accountId, w3.id)!.labels.sort()).toEqual(["UNREAD", "Work"]);
+    expect((await cachedByHeader(accountId, w3.id))!.labels.sort()).toEqual(["UNREAD", "Work"]);
   });
 
   const inSent = async (subject: string) => {
@@ -593,7 +632,6 @@ export function providerScenario(
     );
   };
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  /** Sent's copies, once filing (checks at 1 and 4 seconds after the send, then an APPEND) is surely done. */
   const filedOnce = async (subject: string) => {
     const done = Date.now() + 5000;
     for (let i = 0; i < 60 && (await inSent(subject)).length === 0; i++) await sleep(200);
@@ -617,7 +655,6 @@ export function providerScenario(
         "Picnic?",
         "",
       ].join("\r\n");
-    // Sent To: mail@ with Bcc: me@, a message arrives twice, alike but for Original-Recipient.
     const bcc = `<bcc${counter++}@example.com>`;
     for (const to of ["mail@riverbank.example", "me@riverbank.example"]) {
       const delivery = [`Original-Recipient: rfc822;${to}`, `Delivered-To: ${accountId}`];
@@ -625,7 +662,6 @@ export function providerScenario(
         seed.append("INBOX", message("Saturday", bcc, delivery), { flags: ["\\Seen"] }),
       );
     }
-    // Postfix delivers an alias's mail to the mailbox's own address, the alias in X-Original-To.
     const postfix = `<postfix${counter++}@example.com>`;
     const delivery = [`Delivered-To: ${accountId}`, "X-Original-To: me@riverbank.example"];
     await runProtocol(
@@ -633,40 +669,48 @@ export function providerScenario(
     );
     await sync(accountId);
 
-    const cached = (header: string) =>
-      store
-        .getMessageIdsWithPrefix(accountId, "")
-        .filter((id) => store.getStoredReplyHeaders(accountId, id).messageIdHeader === header);
-    expect(cached(bcc)).toHaveLength(2);
+    const cached = async (header: string) => await idsByHeader(accountId, header);
+    expect(await cached(bcc)).toHaveLength(2);
     const sendAs = ["me@riverbank.example", "mail@riverbank.example"];
-    const inbox = (alias?: string) =>
-      store
-        .getThreadsPage(accountId, "INBOX", 0, 50, alias ? { address: alias, sendAs } : undefined)
-        .messages.filter((m) => m.subject === "Saturday" || m.subject === "Sunday")
+    const inbox = async (alias?: string) =>
+      (
+        await Effect.runPromise(
+          store.getThreadsPage(
+            accountId,
+            "INBOX",
+            0,
+            50,
+            alias ? { address: alias, sendAs } : undefined,
+          ),
+        )
+      ).messages
+        .filter((m) => m.subject === "Saturday" || m.subject === "Sunday")
         .map((m) => m.subject)
         .sort();
-    expect(inbox("me@riverbank.example")).toEqual(["Saturday", "Sunday"]);
-    expect(inbox("mail@riverbank.example")).toEqual(["Saturday"]);
-    expect(inbox()).toEqual(["Saturday", "Sunday"]);
-    const saturday = store
-      .getThreadsPage(accountId, "INBOX", 0, 50)
-      .messages.find((m) => m.subject === "Saturday")!;
+    expect(await inbox("me@riverbank.example")).toEqual(["Saturday", "Sunday"]);
+    expect(await inbox("mail@riverbank.example")).toEqual(["Saturday"]);
+    expect(await inbox()).toEqual(["Saturday", "Sunday"]);
+    const saturday = (
+      await Effect.runPromise(store.getThreadsPage(accountId, "INBOX", 0, 50))
+    ).messages.find((m) => m.subject === "Saturday")!;
     expect(saturday).toMatchObject({ threadCount: 1, cc: "Ann <ann@example.com>" });
     expect(
-      store.getThreadForReading(accountId, saturday.threadId, "me@riverbank.example"),
+      await Effect.runPromise(
+        store.getThreadForReading(accountId, saturday.threadId, "me@riverbank.example"),
+      ),
     ).toHaveLength(1);
 
-    // As if cached before summaries fetched the delivery headers: the backfill reads them.
-    const ids = [...cached(bcc), ...cached(postfix)];
-    store.setDeliveredTo(
-      accountId,
-      ids.map((id) => ({ id, deliveredTo: [] })),
+    const ids = [...(await cached(bcc)), ...(await cached(postfix))];
+    await Effect.runPromise(
+      store.setDeliveredTo(
+        accountId,
+        ids.map((id) => ({ id, deliveredTo: [] })),
+      ),
     );
-    store.setKv(`imapDeliveredTo:${accountId}`, "");
-    // To and Cc alone: everything To mail@ is Mail's.
-    expect(inbox("me@riverbank.example")).toEqual([]);
-    expect(inbox("mail@riverbank.example")).toEqual(["Saturday", "Sunday"]);
-    expect(provider.needsBackfill!(accountId)).toBe(true);
+    await Effect.runPromise(store.setKv(`imapDeliveredTo:${accountId}`, ""));
+    expect(await inbox("me@riverbank.example")).toEqual([]);
+    expect(await inbox("mail@riverbank.example")).toEqual(["Saturday", "Sunday"]);
+    expect(await Effect.runPromise(provider.needsBackfill!(accountId))).toBe(true);
     await Effect.runPromise(
       provider.backfill!(accountId, {
         update: () => {},
@@ -675,9 +719,9 @@ export function providerScenario(
         newMail: () => Effect.void,
       }),
     );
-    expect(provider.needsBackfill!(accountId)).toBe(false);
-    expect(inbox("me@riverbank.example")).toEqual(["Saturday", "Sunday"]);
-    expect(inbox("mail@riverbank.example")).toEqual(["Saturday"]);
+    expect(await Effect.runPromise(provider.needsBackfill!(accountId))).toBe(false);
+    expect(await inbox("me@riverbank.example")).toEqual(["Saturday", "Sunday"]);
+    expect(await inbox("mail@riverbank.example")).toEqual(["Saturday"]);
   });
 
   it("sends, filing it in Sent (and, sent to yourself, it arrives)", async ({ skip }) => {
@@ -693,9 +737,9 @@ export function providerScenario(
     );
     expect(await filedOnce(subject)).toHaveLength(1);
     await sync(accountId);
-    const inSentIds = store
-      .getMessageIdsWithPrefix(accountId, "")
-      .filter((id) => pathOf(id) === "Sent");
+    const inSentIds = (
+      await Effect.runPromise(store.getMessageIdsWithPrefix(accountId, ""))
+    ).filter((id) => pathOf(id) === "Sent");
     const sent = (await Effect.runPromise(provider.getSummaries(accountId, inSentIds))).find(
       (m) => m.subject === subject,
     );
@@ -707,9 +751,9 @@ export function providerScenario(
     let arrived: MessageSummary | undefined;
     for (let i = 0; i < 50 && !arrived; i++) {
       await sync(accountId);
-      arrived = store
-        .getThreadMessages(accountId, sent!.threadId)
-        .find((m) => m.labelIds.includes("INBOX"));
+      arrived = (await Effect.runPromise(store.getThreadMessages(accountId, sent!.threadId))).find(
+        (m) => m.labelIds.includes("INBOX"),
+      );
       if (!arrived) await new Promise((resolve) => setTimeout(resolve, 200));
     }
     expect(arrived).toMatchObject({ subject });
@@ -757,7 +801,9 @@ export function providerScenario(
       }),
     );
     expect(await Effect.runPromise(provider.getDraftVersion(accountId, draft.draftId))).toBeNull();
-    expect(store.getMessageLabelIds(accountId, draft.messageId!)).toBeNull();
+    expect(
+      await Effect.runPromise(store.getMessageLabelIds(accountId, draft.messageId!)),
+    ).toBeNull();
     const [uid] = await filedOnce(subject);
     const [filed] = await runProtocol(seed.fetch([uid!], { envelope: true }));
     expect(filed!.envelope!.messageId).not.toBe(draft.draftId);
@@ -847,7 +893,6 @@ export function providerScenario(
       const err = await sync(accountId).catch((e: unknown) => e);
       expect(provider.errorKind(err)).toBe("auth");
       expect(provider.describeError(err)).toBe(`Wrong password for ${settings.username}`);
-      // Set aside, so nothing logs in with it again until the user enters one.
       expect(provider.isSignedIn(accountId)).toBe(false);
       await expect(sync(accountId)).rejects.toThrow(/Enter the password/);
 

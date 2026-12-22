@@ -21,6 +21,8 @@ vi.mock("@otter/runtime/connections/resources", () => ({
     enabled: () => true,
     invitations: {
       ...kit,
+      cachedMessage: (...args: unknown[]) => Effect.sync(() => kit.cachedMessage(...args)),
+      cachedThread: (...args: unknown[]) => Effect.sync(() => kit.cachedThread(...args)),
       fetchMessage: answering(kit.fetchMessage),
       getAttachmentData: answering(kit.getAttachmentData),
       hasCachedAttachment: answering(kit.hasCachedAttachment),
@@ -87,6 +89,7 @@ beforeEach(() => {
     const initialTarget = targetMailbox;
     return {
       ...calendar,
+      added: (uid: string) => Effect.sync(() => calendar.added(uid)),
       find: answering(calendar.find),
       respond: answering(calendar.respond),
       add: answering(calendar.add),

@@ -50,7 +50,7 @@ async function open(preferences: Record<string, string> = {}) {
   gmailProvider.watch = watch;
   const sync = vi.spyOn(gmailProvider, "sync").mockReturnValue(Effect.void);
   const send = vi.spyOn(gmailProvider, "send").mockReturnValue(Effect.succeed({}));
-  vi.spyOn(gmailProvider, "needsBackfill").mockReturnValue(false);
+  vi.spyOn(gmailProvider, "needsBackfill").mockReturnValue(Effect.succeed(false));
   vi.spyOn(gmailProvider.signatures!, "get").mockReturnValue(Effect.succeed(""));
   vi.spyOn(gmailProvider, "sendAs").mockReturnValue(Effect.succeed([]));
   const host = await boot([account], [], preferences, ["mail", "calendar"]);
@@ -75,7 +75,7 @@ it("shares only the requested fields of a selected message from an active mailbo
   await expect(Effect.runPromise(selectedMessageLink(selection))).rejects.toThrow(
     "no longer available",
   );
-  store.upsertMessageDetails(accountId, [message]);
+  Effect.runSync(store.upsertMessageDetails(accountId, [message]));
   await expect(Effect.runPromise(selectedSubject(selection))).resolves.toBe(message.subject);
   await expect(Effect.runPromise(selectedMessageLink(selection))).resolves.toBe(
     "https://mail.otterware.app/one%40example.test/INBOX/message",
@@ -114,9 +114,11 @@ it("honors the host's choice to run Calendar alone even with a Mail grant", asyn
 
 it("reads only a matching attachment and never substitutes the email for a missing file", async () => {
   await open();
-  store.upsertMessageDetails(accountId, [
-    { ...message, hasAttachments: true, attachments: [receipt] },
-  ]);
+  Effect.runSync(
+    store.upsertMessageDetails(accountId, [
+      { ...message, hasAttachments: true, attachments: [receipt] },
+    ]),
+  );
   const bytes = Uint8Array.of(1, 2, 3);
   const fetch = vi.spyOn(gmailProvider, "fetchAttachment").mockReturnValue(Effect.succeed(bytes));
   for (const attachmentId of ["", "other"]) {
@@ -142,9 +144,11 @@ it("reads only a matching attachment and never substitutes the email for a missi
 
 it("retires an attachment read if the mailbox is switched off and back on", async () => {
   const { mailbox } = await open();
-  store.upsertMessageDetails(accountId, [
-    { ...message, hasAttachments: true, attachments: [receipt] },
-  ]);
+  Effect.runSync(
+    store.upsertMessageDetails(accountId, [
+      { ...message, hasAttachments: true, attachments: [receipt] },
+    ]),
+  );
   const started = gate();
   const release = gate();
   vi.spyOn(gmailProvider, "fetchAttachment").mockImplementation(
@@ -206,7 +210,9 @@ it("ignores an old calendar check after a newer sync succeeds", async () => {
   await setUi("calendar:off", [accountId]);
   await setUi("calendar:off", []);
   await backend.invoke("calendar:sync");
-  await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
+  await vi.waitFor(() =>
+    expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy(),
+  );
   release.resolve();
   expect((await pending)[0]?.resources[1]?.needs).toEqual([]);
   expect((await list())[0]?.resources[1]?.needs).toEqual([]);
@@ -216,7 +222,9 @@ it.each(["calendar", "mail"] as const)(
   "disconnecting from a %s-only host also clears the other resource before reconnect",
   async (kind) => {
     const { platform, db, send, backend } = await open();
-    await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
+    await vi.waitFor(() =>
+      expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy(),
+    );
     await Effect.runPromise(scheduleSend(accountId, mail, Date.now() + 60_000));
     await backend.shutdown();
 
@@ -246,7 +254,7 @@ it.each(["calendar", "mail"] as const)(
       db.exec("UPDATE mail_schedule SET dueAt=0");
       await Effect.runPromise(processDue);
       expect(send).not.toHaveBeenCalled();
-      expect(getEvent(accountId, "primary", "event")).toBeFalsy();
+      expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeFalsy();
     } finally {
       await restored.shutdown();
     }
@@ -269,7 +277,9 @@ it("starts from disabled packages without syncing and opens just the requested p
   expect(network).toEqual([]);
   await expect(backend.invoke("gmail:syncAccount", { accountId })).rejects.toThrow("disabled");
   await packages({ "extension:mail": false });
-  await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
+  await vi.waitFor(() =>
+    expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy(),
+  );
   expect(sync).not.toHaveBeenCalled();
   await packages({});
   await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce());
@@ -299,7 +309,9 @@ it("retires Mail reads when authorization loses Mail but keeps the shared sign-i
   await expect(
     backend.invoke("gmail:getMessage", { accountId, messageId: message.id }),
   ).rejects.toThrow("turned off");
-  await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
+  await vi.waitFor(() =>
+    expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy(),
+  );
   grants.set(accountId, ["mail", "calendar"]);
   await reauthorize();
   await vi.waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
@@ -309,8 +321,10 @@ it("retires Mail reads when authorization loses Mail but keeps the shared sign-i
 
 it("drops a Calendar result from before a resource switch while Mail remains active", async () => {
   const { setUi, sync, close } = await open();
-  await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
-  const old = getEvent(accountId, "primary", "event")!;
+  await vi.waitFor(() =>
+    expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy(),
+  );
+  const old = Effect.runSync(getEvent(accountId, "primary", "event"))!;
   const started = gate(),
     release = gate();
   vi.spyOn(calendarProvider(accountId)!, "getEvent").mockImplementation(
@@ -347,14 +361,14 @@ it("does not cache labels returned by a previously disabled mailbox", async () =
   await mailbox(false);
   release.resolve();
   await expect(result).rejects.toThrow();
-  expect(store.getLabels(accountId)).toEqual([]);
+  expect(Effect.runSync(store.getLabels(accountId))).toEqual([]);
 });
 
 it("owns watches, pushes and reminders independently and keeps hidden workspaces running", async () => {
   const { backend, platform, sync, watch, close, resumes, packages } = await open();
   await vi.waitFor(() => {
     expect(sync).toHaveBeenCalledOnce();
-    expect(getEvent(accountId, "primary", "event")).toBeTruthy();
+    expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy();
   });
   const calendar = calendarSession(accountId);
   const connection = mailboxSession(accountId);
@@ -384,7 +398,9 @@ it("owns watches, pushes and reminders independently and keeps hidden workspaces
   expect(close).toHaveBeenCalledOnce();
   await expect(backend.invoke("calendar:sync")).rejects.toThrow("disabled");
   await packages({});
-  await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
+  await vi.waitFor(() =>
+    expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy(),
+  );
   expect(calendarSession(accountId)).not.toBe(calendar);
   expect(watch).toHaveBeenCalledTimes(2);
   expect(resumes.size).toBe(initial);
@@ -396,7 +412,7 @@ it("blocks a disabled mailbox across direct reads, writes, multi-account search 
   const lookup = { accountId, messageId: message.id };
   const search = () => backend.invoke("gmail:searchMessages", { q: "Confidential" });
   const contacts = () => backend.invoke("gmail:suggestContacts", { q: "team" });
-  store.upsertMessageDetails(accountId, [message]);
+  Effect.runSync(store.upsertMessageDetails(accountId, [message]));
   expect(await search()).toMatchObject({ messages: [{ id: message.id }] });
   expect(await contacts()).toMatchObject([{ email: mail.to }]);
   const calendar = calendarSession(accountId);
@@ -458,9 +474,9 @@ it("leaves due local schedules pending while Mail or its resource is off", async
   await mailbox(false);
   await Effect.runPromise(processDue);
   expect(send).not.toHaveBeenCalled();
-  expect(listSchedules()).toMatchObject([{ state: "pending" }]);
+  expect(Effect.runSync(listSchedules())).toMatchObject([{ state: "pending" }]);
   await packages({});
-  await vi.waitFor(() => expect(listSchedules()).toEqual([]));
+  await vi.waitFor(() => expect(Effect.runSync(listSchedules())).toEqual([]));
   expect(send).toHaveBeenCalledOnce();
 });
 
@@ -487,13 +503,13 @@ it.each(["manual", "resume"])(
       await packages({ "extension:mail": false });
       await packages({});
       if (pending) await vi.waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
-      expect(listSchedules()).toMatchObject([{ state: "running" }]);
+      expect(Effect.runSync(listSchedules())).toMatchObject([{ state: "running" }]);
     } finally {
       release.resolve();
     }
     await pending;
     await vi.waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(listSchedules()).toEqual([]));
+    await vi.waitFor(() => expect(Effect.runSync(listSchedules())).toEqual([]));
     expect(send).toHaveBeenCalledOnce();
   },
 );

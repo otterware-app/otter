@@ -12,6 +12,8 @@
     "deploy": "wrangler d1 migrations apply otter-accounting --remote && wrangler deploy"
   },
   "dependencies": {
+    "@effect/sql-d1": "catalog:",
+    "@effect/sql-sqlite-do": "catalog:",
     "@otter/contracts": "workspace:*",
     "@otter/ledger": "workspace:*",
     "@otter/shared": "workspace:*",

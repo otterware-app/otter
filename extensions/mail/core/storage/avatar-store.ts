@@ -1,21 +1,11 @@
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as S from "effect/Schema";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { attempt } from "@otter/runtime/effects";
 import { jobsByKey } from "@otter/runtime/jobs";
 import type { SenderAvatarResult } from "@otter/contracts/mail-operations";
 import { backendCache } from "@otter/runtime/cache";
-/**
- * Sender avatars. Gmail exposes no sender photos, so this resolves them from
- * side channels, best first:
- *   1. Google People API (contacts + "other contacts") — real profile photos
- *   2. Gravatar
- *   3. The sender domain's favicon/logo (Google s2, then DuckDuckGo icons;
- *      tried for the exact domain and its registrable root, skipped for
- *      free-mail domains)
- * Results — including misses — are cached in the mail store's kv table so each
- * sender costs at most one network cascade per TTL window.
- */
 
 import { fetchImageAsDataUrl as fetchImage } from "@otter/runtime/images";
 import { fromBase64, sha256Hex } from "@otter/shared/bytes";
@@ -34,13 +24,12 @@ const cacheEntry = S.Struct({
   isLogo: S.optional(S.Boolean),
   fetchedAt: S.Finite,
 });
-const decodeCacheEntry = S.decodeUnknownSync(cacheEntry);
+const decodeCacheEntry = S.decodeUnknownOption(S.fromJsonString(cacheEntry));
 
 type CacheEntry = typeof cacheEntry.Type;
 
 const lookups = backendCache(() => jobsByKey<string, SenderAvatarResult, Error>());
 
-// v2: bumped when the source cascade changes so stale misses re-resolve.
 function cacheKey(email: string): string {
   return `avatar2:${email}`;
 }
@@ -158,16 +147,13 @@ const resolveAvatar = Effect.fnUntraced(function* (accountId: string, email: str
   return logo ? { dataUrl: logo, isLogo: true } : { dataUrl: null };
 });
 
-function cachedAvatar(email: string): SenderAvatarResult | null {
-  try {
-    const entry = decodeCacheEntry(JSON.parse(getKv(cacheKey(email)) ?? "null"));
-    const fresh = Date.now() - entry.fetchedAt < (entry.dataUrl ? HIT_TTL_MS : MISS_TTL_MS);
-    if (!fresh || (entry.dataUrl && entry.isLogo === undefined)) return null;
-    return { dataUrl: entry.dataUrl, isLogo: entry.isLogo };
-  } catch {
-    return null; // none, or a corrupt one: fetch it again
-  }
-}
+const cachedAvatar = Effect.fnUntraced(function* (email: string) {
+  const entry = Option.getOrNull(decodeCacheEntry(yield* getKv(cacheKey(email))));
+  if (!entry) return null;
+  const fresh = Date.now() - entry.fetchedAt < (entry.dataUrl ? HIT_TTL_MS : MISS_TTL_MS);
+  if (!fresh || (entry.dataUrl && entry.isLogo === undefined)) return null;
+  return { dataUrl: entry.dataUrl, isLogo: entry.isLogo };
+});
 
 export const getSenderAvatar = Effect.fn("Mail.senderAvatar")(function* (
   accountId: string,
@@ -175,19 +161,18 @@ export const getSenderAvatar = Effect.fn("Mail.senderAvatar")(function* (
 ): Effect.fn.Return<SenderAvatarResult, Error> {
   const normalized = email.trim().toLowerCase();
   if (!normalized.includes("@")) return { dataUrl: null };
-  const cached = cachedAvatar(normalized);
+  const cached = yield* cachedAvatar(normalized);
   if (cached) return cached;
 
   const lookup = Effect.gen(function* () {
     const avatar: SenderAvatarResult = yield* resolveAvatar(accountId, normalized);
     const entry: CacheEntry = { ...avatar, fetchedAt: Date.now() };
-    yield* evaluate(() => setKv(cacheKey(normalized), JSON.stringify(entry)));
+    yield* setKv(cacheKey(normalized), JSON.stringify(entry));
     logger.debug("avatar-store", "resolved sender avatar", {
       email: normalized,
       hit: avatar.dataUrl != null,
     });
     return avatar;
   });
-  // Rows showing the same sender share one lookup, which outlives the first to leave.
   return yield* Fiber.join(lookups().start(normalized, lookup));
 });

@@ -1,16 +1,25 @@
-import { attempt, evaluate } from "@otter/shared/effects";
+import type { SqlError } from "effect/sql/SqlError";
+import { D1Client } from "@effect/sql-d1/D1Client";
+import * as S from "effect/Schema";
+import { evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { waitUntil } from "cloudflare:workers";
+import { decodeRows } from "../database";
 import { assertCanPermanentlyDelete } from "../actor";
 import { HttpError } from "../http";
 import { storageResolver } from "../storage";
 import { deleteAll } from "../storage/driver";
 import { type AuthenticatedActor, type Env } from "../types";
-
 import { onDocument, artifactRow } from "./records";
-import { type UploadRow, cleanupFiles } from "./uploads";
+import { CleanupRow } from "./uploads";
 
-/** An object to delete, and the storage it's in. */
+const readCleanup = S.decodeUnknownEffect(S.Array(CleanupRow));
+const FileKeyRow = S.Struct({ r2_key: S.String, storage_backend_id: S.NullOr(S.String) });
+const PreviewKeyRow = S.Struct({
+  preview_r2_key: S.String,
+  preview_storage_backend_id: S.NullOr(S.String),
+});
+
 interface StoredKey {
   key: string;
   backendId: string | null;
@@ -19,10 +28,13 @@ interface StoredKey {
 const deleteArtifactStorage = Effect.fnUntraced(function* (
   env: Env,
   objects: StoredKey[],
-  uploads: UploadRow[],
-): Effect.fn.Return<void, Error | HttpError> {
+  uploads: readonly object[],
+): Effect.fn.Return<void, Error | SqlError | HttpError, D1Client> {
   const storage = yield* storageResolver(env);
-  const files = yield* evaluate(() => uploads.flatMap(cleanupFiles));
+  const rows = yield* readCleanup(uploads).pipe(
+    Effect.mapError(() => new Error("Invalid upload cleanup manifest")),
+  );
+  const files = rows.flatMap((row) => row.manifest_json);
   yield* Effect.forEach(
     files,
     (file) =>
@@ -61,8 +73,10 @@ export const permanentlyDeleteArtifact = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const row = yield* artifactRow(env, actor, reference, { requireModify: true });
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const row = yield* artifactRow(actor, reference, { requireModify: true });
   yield* evaluate(() => assertCanPermanentlyDelete(onDocument(actor, row)));
   if (!row.archived_at) {
     return yield* Effect.fail(
@@ -76,68 +90,38 @@ export const permanentlyDeleteArtifact = Effect.fnUntraced(function* (
 
   const [files, previews, uploads] = yield* Effect.all(
     [
-      attempt(() =>
-        env.DB.prepare(
-          `SELECT af.r2_key, af.storage_backend_id
+      sql`SELECT af.r2_key, af.storage_backend_id
          FROM artifact_file af
          JOIN artifact_version av ON av.id = af.version_id
-        WHERE av.artifact_id = ?`,
-        )
-          .bind(row.id)
-          .all<{ r2_key: string; storage_backend_id: string | null }>(),
+        WHERE av.artifact_id = ${row.id}`.pipe(decodeRows(FileKeyRow)),
+      sql`SELECT preview_r2_key, preview_storage_backend_id FROM artifact_version
+        WHERE artifact_id = ${row.id} AND preview_r2_key IS NOT NULL`.pipe(
+        decodeRows(PreviewKeyRow),
       ),
-      attempt(() =>
-        env.DB.prepare(
-          `SELECT preview_r2_key, preview_storage_backend_id FROM artifact_version
-        WHERE artifact_id = ? AND preview_r2_key IS NOT NULL`,
-        )
-          .bind(row.id)
-          .all<{
-            preview_r2_key: string;
-            preview_storage_backend_id: string | null;
-          }>(),
-      ),
-      attempt(() =>
-        env.DB.prepare("SELECT * FROM artifact_upload WHERE artifact_id = ?")
-          .bind(row.id)
-          .all<UploadRow>(),
-      ),
+      sql`SELECT * FROM artifact_upload WHERE artifact_id = ${row.id}`,
     ],
     { concurrency: "unbounded" },
   );
   const objectKeys: StoredKey[] = [
-    ...files.results.map((file) => ({
+    ...files.map((file) => ({
       key: file.r2_key,
       backendId: file.storage_backend_id,
     })),
-    ...previews.results.map((preview) => ({
+    ...previews.map((preview) => ({
       key: preview.preview_r2_key,
       backendId: preview.preview_storage_backend_id,
     })),
   ];
   const now = new Date().toISOString();
-  yield* attempt(() =>
-    env.DB.batch([
-      env.DB.prepare(
-        `INSERT INTO audit_event
+  yield* sql.batch([
+    sql`INSERT INTO audit_event
         (id, folder_id, actor_type, actor_id, actor_name, action, resource_type, resource_id, metadata_json, created_at)
-       VALUES (?, ?, ?, ?, ?, 'artifact.permanently_deleted', 'artifact', ?, ?, ?)`,
-      ).bind(
-        crypto.randomUUID(),
-        row.folder_id,
-        actor.type,
-        actor.id,
-        actor.name,
-        row.id,
-        JSON.stringify({ title: row.title, slug: row.slug }),
-        now,
-      ),
-      env.DB.prepare("DELETE FROM artifact WHERE id = ?").bind(row.id),
-    ]),
-  );
+       VALUES (${crypto.randomUUID()}, ${row.folder_id}, ${actor.type}, ${actor.id}, ${actor.name}, 'artifact.permanently_deleted', 'artifact', ${row.id}, ${JSON.stringify({ title: row.title, slug: row.slug })}, ${now})`,
+    sql`DELETE FROM artifact WHERE id = ${row.id}`,
+  ]);
   waitUntil(
-    Effect.runPromise(
-      deleteArtifactStorage(env, objectKeys, uploads.results).pipe(
+    Effect.runPromiseWith(yield* Effect.context<D1Client>())(
+      deleteArtifactStorage(env, objectKeys, uploads).pipe(
         Effect.catch((error) =>
           Effect.sync(() => {
             console.error("Document storage cleanup failed", row.id, error);
@@ -153,8 +137,10 @@ export const deleteDraft = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const row = yield* artifactRow(env, actor, reference, {
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const row = yield* artifactRow(actor, reference, {
     requireModify: true,
     includeDraft: true,
   });
@@ -162,17 +148,15 @@ export const deleteDraft = Effect.fnUntraced(function* (
     new HttpError(409, "not_a_draft", "Published documents cannot be deleted.");
   if (row.state !== "draft") return yield* Effect.fail(published());
   // Completion may commit after the access check. Only clean up if the conditional delete won.
-  const [uploads, removed] = yield* attempt(() =>
-    env.DB.batch<UploadRow>([
-      env.DB.prepare("SELECT * FROM artifact_upload WHERE artifact_id = ?").bind(row.id),
-      env.DB.prepare("DELETE FROM artifact WHERE id = ? AND state = 'draft'").bind(row.id),
-    ]),
-  );
-  if (!removed?.meta.changes) return yield* Effect.fail(published());
-  if (uploads?.results.length)
+  const [uploads, removed] = yield* sql.batch([
+    sql`SELECT * FROM artifact_upload WHERE artifact_id = ${row.id}`,
+    sql`DELETE FROM artifact WHERE id = ${row.id} AND state = 'draft' RETURNING id`,
+  ]);
+  if (!removed.length) return yield* Effect.fail(published());
+  if (uploads.length)
     waitUntil(
-      Effect.runPromise(
-        deleteArtifactStorage(env, [], uploads.results).pipe(
+      Effect.runPromiseWith(yield* Effect.context<D1Client>())(
+        deleteArtifactStorage(env, [], uploads).pipe(
           Effect.catch((error) =>
             Effect.sync(() => {
               console.error("Draft storage cleanup failed", row.id, error);

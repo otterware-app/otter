@@ -1,3 +1,5 @@
+import { D1Client } from "@effect/sql-d1/D1Client";
+import { runDrive } from "../server/database";
 import * as S from "effect/Schema";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
@@ -13,20 +15,17 @@ import { preflight, withCors } from "#/server/cors";
 const organizations = S.Struct({ data: S.Array(S.Unknown) });
 const readOrganizations = S.decodeUnknownEffect(organizations);
 function handler({ request }: { request: Request }) {
-  return Effect.runPromise(
-    answer(request).pipe(Effect.map((response) => withCors(request, response))),
-  );
+  return runDrive(env, answer(request).pipe(Effect.map((response) => withCors(request, response))));
 }
 
 const answer = Effect.fnUntraced(function* (request: Request) {
-  const auth = createAuth(env);
+  const auth = createAuth(env, yield* D1Client);
   const browser = yield* browserAuth(request, env, auth);
   if (browser) return browser;
-  // Older installed CLIs can still discover/select their existing drives.
   if (new URL(request.url).pathname === "/api/auth/organization/list" && request.method === "GET") {
     return yield* respond(
       Effect.gen(function* () {
-        const result = yield* listFolders(env, yield* authenticate(request, env, auth));
+        const result = yield* listFolders(yield* authenticate(request, auth));
         const { data } = yield* readOrganizations(yield* attempt(() => result.json()));
         return Response.json(data);
       }),

@@ -115,7 +115,9 @@ it.each([false, true])(
     release.resolve();
     expect(await first).toBeNull();
     expect(await next).toEqual(fresh);
-    expect(store.getMessageDetail(accountId, detail.id)?.bodyText).toBe(fresh.bodyText);
+    expect((await Effect.runPromise(store.getMessageDetail(accountId, detail.id)))?.bodyText).toBe(
+      fresh.bodyText,
+    );
   },
 );
 
@@ -135,7 +137,7 @@ it("aborts pending message requests before shutdown, even if a provider ignores 
   const result = await first;
   expect(aborted).toBe(true);
   expect(result).toBeNull();
-  expect(store.getMessageDetail(accountId, detail.id)).toBeNull();
+  expect(await Effect.runPromise(store.getMessageDetail(accountId, detail.id))).toBeNull();
 });
 
 it("drops an old thread hydration before it can overwrite new mail or trigger a sync", async () => {
@@ -151,10 +153,12 @@ it("drops an old thread hydration before it can overwrite new mail or trigger a 
   );
   await started.promise;
   await Effect.runPromise(forgetAccount(accountId));
-  store.upsertMessageDetail(accountId, fresh);
+  await Effect.runPromise(store.upsertMessageDetail(accountId, fresh));
   release.resolve();
   expect(await request).toEqual([]);
-  expect(store.getMessageDetail(accountId, detail.id)?.bodyText).toBe(fresh.bodyText);
+  expect((await Effect.runPromise(store.getMessageDetail(accountId, detail.id)))?.bodyText).toBe(
+    fresh.bodyText,
+  );
   expect(provider.sync).not.toHaveBeenCalled();
 });
 
@@ -176,13 +180,17 @@ it("lets a reconnected mailbox sync immediately and ignores a late failure of it
   release.resolve();
   await Effect.runPromise(Effect.yieldNow);
   expect(calls).toBe(2);
-  expect(getSyncStatus(accountId)).toMatchObject({ synced: 0, error: null, syncing: false });
+  expect(await Effect.runPromise(getSyncStatus(accountId))).toMatchObject({
+    synced: 0,
+    error: null,
+    syncing: false,
+  });
 });
 
 it("a late not-found from the offline download cannot delete a replacement's message", async () => {
   const started = gate(),
     release = gate();
-  store.upsertMessages(accountId, [detail]);
+  await Effect.runPromise(store.upsertMessages(accountId, [detail]));
   provider.getMessage.mockImplementationOnce(async () => {
     started.resolve();
     await release.promise;
@@ -191,12 +199,14 @@ it("a late not-found from the offline download cannot delete a replacement's mes
   syncAccount(accountId, { force: true });
   await started.promise;
   await Effect.runPromise(forgetAccount(accountId));
-  store.removeAccountData(accountId);
-  store.upsertMessageDetail(accountId, fresh);
+  await Effect.runPromise(store.removeAccountData(accountId));
+  await Effect.runPromise(store.upsertMessageDetail(accountId, fresh));
   syncAccount(accountId, { force: true });
   release.resolve();
   await Effect.runPromise(Effect.yieldNow);
-  expect(store.getMessageDetail(accountId, detail.id)?.bodyText).toBe(fresh.bodyText);
+  expect((await Effect.runPromise(store.getMessageDetail(accountId, detail.id)))?.bodyText).toBe(
+    fresh.bodyText,
+  );
 });
 
 it("drops a download before caching or returning bytes from a removed account", async () => {
@@ -231,7 +241,7 @@ it("doesn't restart a delayed cache miss in a replacement mailbox", async () => 
   expect(provider.fetchAttachment).not.toHaveBeenCalled();
 });
 
-it("clears only the removed mailbox's sync cursors, watches and attachment fingerprints", () => {
+it("clears only the removed mailbox's sync cursors, watches and attachment fingerprints", async () => {
   const keys = [
     "googleCalendarChannels",
     "outlookMailbox",
@@ -242,13 +252,13 @@ it("clears only the removed mailbox's sync cursors, watches and attachment finge
   ].map((kind) => kind + ":" + accountId);
   keys.push("outlookDraftAttachments:" + accountId + ":draft");
   const other = "outlookDraftAttachments:other@example.test:draft";
-  for (const key of [...keys, other]) store.setKv(key, "cached");
-  store.removeAccountData(accountId);
-  for (const key of keys) expect(store.getKv(key)).toBeNull();
-  expect(store.getKv(other)).toBe("cached");
+  for (const key of [...keys, other]) await Effect.runPromise(store.setKv(key, "cached"));
+  await Effect.runPromise(store.removeAccountData(accountId));
+  for (const key of keys) expect(await Effect.runPromise(store.getKv(key))).toBeNull();
+  expect(await Effect.runPromise(store.getKv(other))).toBe("cached");
 });
 
-it("removes invitation links for the literal source or destination only", () => {
+it("removes invitation links for the literal source or destination only", async () => {
   const removed = "mail_%@example.test";
   const sibling = "mailXYZ@example.test";
   const link = (accountId: string) =>
@@ -262,17 +272,17 @@ it("removes invitation links for the literal source or destination only", () => 
   const keep = "invite-added:" + sibling + ":keep";
   const malformed = "invite-added:" + sibling + ":malformed";
   const partial = "invite-added:" + removed + ".org:uid";
-  store.setKv(source, link(sibling));
-  store.setKv(target, link(removed));
-  store.setKv(keep, link(sibling));
-  store.setKv(partial, link(sibling));
-  store.setKv(malformed, "{");
-  store.setKv("other", link(removed));
-  store.removeAccountData(removed);
-  expect(store.getKv(source)).toBeNull();
-  expect(store.getKv(target)).toBeNull();
-  expect(store.getKv(keep)).toBe(link(sibling));
-  expect(store.getKv(partial)).toBe(link(sibling));
-  expect(store.getKv(malformed)).toBe("{");
-  expect(store.getKv("other")).toBe(link(removed));
+  await Effect.runPromise(store.setKv(source, link(sibling)));
+  await Effect.runPromise(store.setKv(target, link(removed)));
+  await Effect.runPromise(store.setKv(keep, link(sibling)));
+  await Effect.runPromise(store.setKv(partial, link(sibling)));
+  await Effect.runPromise(store.setKv(malformed, "{"));
+  await Effect.runPromise(store.setKv("other", link(removed)));
+  await Effect.runPromise(store.removeAccountData(removed));
+  expect(await Effect.runPromise(store.getKv(source))).toBeNull();
+  expect(await Effect.runPromise(store.getKv(target))).toBeNull();
+  expect(await Effect.runPromise(store.getKv(keep))).toBe(link(sibling));
+  expect(await Effect.runPromise(store.getKv(partial))).toBe(link(sibling));
+  expect(await Effect.runPromise(store.getKv(malformed))).toBe("{");
+  expect(await Effect.runPromise(store.getKv("other"))).toBe(link(removed));
 });

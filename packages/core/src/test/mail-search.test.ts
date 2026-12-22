@@ -34,28 +34,30 @@ beforeEach(async () => {
 
 afterEach(() => db.close());
 
-function seed(count: number, keep: (n: number) => boolean) {
-  store.upsertMessages(
-    id,
-    Array.from({ length: count }, (_, n): MessageSummary => ({
-      id: String(n),
-      threadId: String(n),
-      subject: "Meeting",
-      date: 10000 - n,
-      fromName: "Team",
-      fromEmail: keep(n) ? "team@example.test" : "skip@example.test",
-      to: id,
-      snippet: "",
-      labelIds: ["INBOX"],
-      unread: !keep(n),
-      starred: false,
-      hasAttachments: false,
-    })),
+async function seed(count: number, keep: (n: number) => boolean) {
+  await Effect.runPromise(
+    store.upsertMessages(
+      id,
+      Array.from({ length: count }, (_, n): MessageSummary => ({
+        id: String(n),
+        threadId: String(n),
+        subject: "Meeting",
+        date: 10000 - n,
+        fromName: "Team",
+        fromEmail: keep(n) ? "team@example.test" : "skip@example.test",
+        to: id,
+        snippet: "",
+        labelIds: ["INBOX"],
+        unread: !keep(n),
+        starred: false,
+        hasAttachments: false,
+      })),
+    ),
   );
 }
 
 it("advances past discarded candidates without repeating or skipping matches", async () => {
-  seed(207, (n) => n % 2 === 0);
+  await seed(207, (n) => n % 2 === 0);
   const input = { q: "in:inbox -from:skip@example.test", accountIds: [id] };
   const page = await Effect.runPromise(search(input));
   const next = await Effect.runPromise(search({ ...input, cursors: page.cursors }));
@@ -68,14 +70,14 @@ it("advances past discarded candidates without repeating or skipping matches", a
 });
 
 it("scans beyond a whole batch of non-matches for a local operator", async () => {
-  seed(606, (n) => n > 600);
+  await seed(606, (n) => n > 600);
   const page = await Effect.runPromise(search({ q: "is:read", accountIds: [id] }));
   expect(page.messages.map((row) => row.id)).toEqual(["601", "602", "603", "604", "605"]);
   expect(page.cursors).toBeUndefined();
 });
 
 it("uses the cache on network loss and surfaces provider refusals", async () => {
-  seed(1, () => true);
+  await seed(1, () => true);
   const searchRemote = vi
     .fn()
     .mockRejectedValueOnce(new Error("network unavailable"))
@@ -89,7 +91,7 @@ it("uses the cache on network loss and surfaces provider refusals", async () => 
 });
 
 it("keeps successful mailboxes when another fails and only visits each once", async () => {
-  seed(2, () => true);
+  await seed(2, () => true);
   const offline = vi.fn().mockRejectedValue(new Error("network unavailable"));
   providers.set("other", { search: offline });
   const page = await Effect.runPromise(

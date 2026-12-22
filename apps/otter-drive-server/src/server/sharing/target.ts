@@ -1,9 +1,11 @@
-import { attempt } from "@otter/shared/effects";
+import type { SqlError } from "effect/sql/SqlError";
+import { D1Client } from "@effect/sql-d1/D1Client";
 import * as Effect from "effect/Effect";
+import { decodeFirst, decodeRows } from "../database";
 import { artifactRow } from "../artifacts/records";
-import { folderAccess, type AccessRole, type FolderRow } from "../folders";
+import { folderAccess, type AccessRole, FolderRow } from "../folders";
 import { HttpError } from "../http";
-import type { AuthenticatedActor, Env } from "../types";
+import type { AuthenticatedActor } from "../types";
 
 export type Target = {
   id: string;
@@ -24,14 +26,13 @@ export function resourceColumn(target: Target): "folder_id" | "artifact_id" {
 }
 
 export const loadFolderTarget = Effect.fnUntraced(function* (
-  env: Env,
   actor: AuthenticatedActor,
   id: string,
-): Effect.fn.Return<Target, Error | HttpError> {
-  const access = yield* folderAccess(env, actor.userId!, id, actor.keyScopeId);
-  const folder = yield* attempt(() =>
-    env.DB.prepare("SELECT * FROM folder WHERE id = ?").bind(id).first<FolderRow>(),
-  );
+): Effect.fn.Return<Target, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const access = yield* folderAccess(actor.userId!, id, actor.keyScopeId);
+  const folder = yield* sql`SELECT * FROM folder WHERE id = ${id}`.pipe(decodeFirst(FolderRow));
   if (!folder)
     return yield* Effect.fail(new HttpError(404, "folder_not_found", "Folder not found."));
   return {
@@ -46,11 +47,10 @@ export const loadFolderTarget = Effect.fnUntraced(function* (
 });
 
 export const loadArtifactTarget = Effect.fnUntraced(function* (
-  env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Effect.fn.Return<Target, Error | HttpError> {
-  const artifact = yield* artifactRow(env, actor, reference);
+): Effect.fn.Return<Target, Error | SqlError | HttpError, D1Client> {
+  const artifact = yield* artifactRow(actor, reference);
   return {
     type: "artifact",
     id: artifact.id,
@@ -62,28 +62,20 @@ export const loadArtifactTarget = Effect.fnUntraced(function* (
   };
 });
 
-/** A folder and the folders above it, nearest first with the drive last. */
 export const folderChain = Effect.fnUntraced(function* (
-  env: Env,
   folderId: string,
-): Effect.fn.Return<FolderRow[], Error | HttpError> {
-  const result = yield* attempt(() =>
-    env.DB.prepare(
-      `WITH RECURSIVE chain(depth, id) AS (
-       SELECT 0, ?
+): Effect.fn.Return<FolderRow[], Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const result = yield* sql`WITH RECURSIVE chain(depth, id) AS (
+       SELECT 0, ${folderId}
        UNION ALL SELECT c.depth + 1, f.parent_id
          FROM chain c JOIN folder f ON f.id = c.id
         WHERE f.parent_id IS NOT NULL
-     ) SELECT f.* FROM chain c JOIN folder f ON f.id = c.id ORDER BY c.depth`,
-    )
-      .bind(folderId)
-      .all<FolderRow>(),
+     ) SELECT f.* FROM chain c JOIN folder f ON f.id = c.id ORDER BY c.depth`.pipe(
+    decodeRows(FolderRow),
   );
-  if (!result.results.length)
+  if (!result.length)
     return yield* Effect.fail(new HttpError(404, "folder_not_found", "Folder not found."));
-  return result.results;
+  return result;
 });
-
-export function placeholders(values: unknown[]): string {
-  return values.map(() => "?").join(", ");
-}

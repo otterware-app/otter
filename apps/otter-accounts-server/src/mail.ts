@@ -1,4 +1,3 @@
-/** Mail's installed clients retain their API and cookies. Browser sign-in uses OIDC. */
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
@@ -7,11 +6,16 @@ import { Hono } from "hono";
 import { deleteCookie, getSignedCookie, setSignedCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
 import { createLocalJWKSet, jwtVerify } from "jose";
-import { and, eq } from "drizzle-orm";
+import { D1Client } from "@effect/sql-d1/D1Client";
 import { readBrowserBody } from "./browser.ts";
 import { createAuth } from "./auth.ts";
 import type { App } from "./env.ts";
-import { session } from "./schema.ts";
+const readLogin = S.decodeUnknownEffect(
+  S.Array(S.Struct({ verifier: S.String, callback: S.String })),
+);
+const readSession = S.decodeUnknownEffect(
+  S.Array(S.Struct({ token: S.String, expires_at: S.Number })),
+);
 
 export const idToken = S.Struct({ id_token: S.String });
 export const keySet = S.Struct({
@@ -26,7 +30,7 @@ const routes = new Hono<App>();
 const stateCookie = (secure: boolean) => `${secure ? "__Host-" : ""}otter-mail-login`;
 
 routes.post("/start", (c) =>
-  Effect.runPromise(
+  c.var.db.run(
     Effect.gen(function* () {
       if (
         c.req.header("origin") !== c.env.APP_ORIGIN &&
@@ -51,14 +55,11 @@ routes.post("/start", (c) =>
         .replaceAll("+", "-")
         .replaceAll("/", "_")
         .replaceAll("=", "");
-      yield* attempt(() =>
-        c.env.DB.batch([
-          c.env.DB.prepare("DELETE FROM mail_login WHERE expires_at < ?").bind(Date.now()),
-          c.env.DB.prepare(
-            "INSERT INTO mail_login (state, verifier, callback, expires_at) VALUES (?, ?, ?, ?)",
-          ).bind(state, verifier, callback.toString(), Date.now() + 600_000),
-        ]),
-      );
+      const sql = yield* D1Client;
+      yield* sql.batch([
+        sql`DELETE FROM mail_login WHERE expires_at < ${Date.now()}`,
+        sql`INSERT INTO mail_login (state, verifier, callback, expires_at) VALUES (${state}, ${verifier}, ${callback.toString()}, ${Date.now() + 600_000})`,
+      ]);
       yield* attempt(() =>
         setSignedCookie(
           c,
@@ -93,7 +94,7 @@ routes.post("/start", (c) =>
 );
 
 routes.get("/callback", (c) =>
-  Effect.runPromise(
+  c.var.db.run(
     Effect.gen(function* () {
       const state = c.req.query("state");
       const code = c.req.query("code");
@@ -111,12 +112,9 @@ routes.get("/callback", (c) =>
         return yield* Effect.fail(
           new HTTPException(400, { message: "Sign-in expired. Start again from Mail." }),
         );
-      const login = yield* attempt(() =>
-        c.env.DB.prepare(
-          "DELETE FROM mail_login WHERE state = ? AND expires_at > ? RETURNING verifier, callback",
-        )
-          .bind(state, Date.now())
-          .first<{ verifier: string; callback: string }>(),
+      const sql = yield* D1Client;
+      const [login] = yield* readLogin(
+        yield* sql`DELETE FROM mail_login WHERE state = ${state} AND expires_at > ${Date.now()} RETURNING verifier, callback`,
       );
       if (!login)
         return yield* Effect.fail(
@@ -163,21 +161,18 @@ routes.get("/callback", (c) =>
       if (payload.nonce !== state || typeof payload.sid !== "string" || !payload.sub)
         return yield* Effect.fail(new HTTPException(400, { message: "Invalid sign-in." }));
       const { sid, sub } = payload;
-      const found = yield* attempt(() =>
-        c.var.db.query.session.findFirst({
-          where: and(eq(session.id, sid), eq(session.userId, sub)),
-        }),
+      const [found] = yield* readSession(
+        yield* sql`SELECT token,expires_at FROM session WHERE id=${sid} AND user_id=${sub} LIMIT 1`,
       );
-      if (!found || found.expiresAt.getTime() <= Date.now())
+      if (!found || found.expires_at <= Date.now())
         return yield* Effect.fail(new HTTPException(401));
-      // The Mail cookie retains its original signature and domain. The session is owned by Accounts.
       const legacy = yield* attempt(() => createAuth(c.env, c.var.db, true).$context);
       const cookie = legacy.authCookies.sessionToken;
       yield* attempt(() =>
         setSignedCookie(c, cookie.name, found.token, c.env.BETTER_AUTH_SECRET, {
           ...cookie.attributes,
           sameSite: "Lax",
-          maxAge: Math.floor((found.expiresAt.getTime() - Date.now()) / 1000),
+          maxAge: Math.floor((found.expires_at - Date.now()) / 1000),
         }),
       );
       return c.redirect(login.callback);

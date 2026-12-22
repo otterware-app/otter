@@ -1,6 +1,7 @@
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
+import type * as Statement from "effect/sql/Statement";
 import {
   AGENT_SYNC_BATCH,
   AGENT_SYNC_TURNS,
@@ -9,8 +10,7 @@ import {
   type AgentSyncRequest,
 } from "@otter/contracts/agent-sync";
 import type { ChatTurn } from "@otter/contracts/chats";
-import type { SqlDatabase } from "../platform.ts";
-import { state } from "./account-store.ts";
+import { accountDb, state } from "./account-store.ts";
 import { openChange, type StoredMutation } from "./outbox-secrets.ts";
 
 const operation = S.Struct({ op: S.String });
@@ -60,41 +60,39 @@ export function parts(mutation: AgentMutation): AgentMutation[] {
   out.push({ ...mutation, put: part });
   return out;
 }
-const readMutation = S.decodeUnknownSync(mutationSchema);
+const queuedRow = S.Struct({ id: S.Finite, mutation: S.fromJsonString(mutationSchema) });
+const readIds = S.decodeUnknownEffect(S.Array(S.Struct({ id: S.Finite })));
+const readRows = S.decodeUnknownEffect(S.Array(queuedRow));
 
 // Never change an id once a request carrying it might have reached the relay.
-function joinable(db: SqlDatabase, mutation: AgentMutation): Queued | undefined {
-  let where: string;
+const joinable = Effect.fnUntraced(function* (mutation: AgentMutation) {
+  const sql = yield* accountDb;
   let key: string;
+  let matches: Statement.Fragment;
   if (mutation.op === "pref.set" && !mutation.missing) {
-    where = "json_extract(mutation, '$.name') = ?";
     key = mutation.name;
+    matches = sql`json_extract(mutation, '$.name') = ${key}`;
   } else if (mutation.op === "turns" && !mutation.imported) {
-    where = "json_extract(mutation, '$.chat') = ? AND json_extract(mutation, '$.imported') IS NULL";
     key = mutation.chat;
+    matches = sql`json_extract(mutation, '$.chat') = ${key} AND json_extract(mutation, '$.imported') IS NULL`;
   } else if (mutation.op === "chat.set" && !mutation.ifNewer) {
-    where =
-      "json_extract(mutation, '$.chat.id') = ? AND json_extract(mutation, '$.ifNewer') IS NULL";
     key = mutation.chat.id;
+    matches = sql`json_extract(mutation, '$.chat.id') = ${key} AND json_extract(mutation, '$.ifNewer') IS NULL`;
   } else return;
-  const sent = state("sent") ?? 0;
-  const since =
-    mutation.op === "pref.set"
-      ? sent
-      : Number(
-          db
-            .prepare(
-              "SELECT id FROM agent_outbox WHERE id > ? AND json_extract(mutation, '$.op') = 'chat.delete' AND json_extract(mutation, '$.id') = ? ORDER BY id DESC LIMIT 1",
-            )
-            .get(sent, key)?.id ?? sent,
-        );
-  const row = db
-    .prepare(
-      `SELECT id, mutation FROM agent_outbox WHERE id > ? AND json_extract(mutation, '$.op') = ? AND ${where} ORDER BY id DESC LIMIT 1`,
-    )
-    .get(since, mutation.op, key);
-  if (row) return { id: Number(row.id), mutation: readMutation(JSON.parse(String(row.mutation))) };
-}
+  let since = (yield* state("sent")) ?? 0;
+  if (mutation.op !== "pref.set") {
+    const [deleted] = yield* readIds(
+      yield* sql`SELECT id FROM agent_outbox WHERE id > ${since} AND json_extract(mutation, '$.op') = 'chat.delete'
+        AND json_extract(mutation, '$.id') = ${key} ORDER BY id DESC LIMIT 1`,
+    );
+    since = deleted?.id ?? since;
+  }
+  const [queued] = yield* readRows(
+    yield* sql`SELECT id, mutation FROM agent_outbox WHERE id > ${since}
+      AND json_extract(mutation, '$.op') = ${mutation.op} AND ${matches} ORDER BY id DESC LIMIT 1`,
+  );
+  return queued;
+});
 
 function joined(queued: AgentMutation, mutation: AgentMutation): AgentMutation {
   if (queued.op === "chat.set" && mutation.op === "chat.set")
@@ -127,66 +125,81 @@ function connectionId(change: StoredMutation) {
   }
 }
 
-function enqueue(db: SqlDatabase, mutation: StoredMutation) {
-  const queued = "secretRef" in mutation ? undefined : joinable(db, mutation);
+const enqueue = Effect.fnUntraced(function* (mutation: StoredMutation) {
+  const sql = yield* accountDb;
+  const queued = "secretRef" in mutation ? undefined : yield* joinable(mutation);
   if (queued && !("secretRef" in mutation)) {
     const combined = joined(queued.mutation, mutation);
     if (combined.op !== "turns" || combined.put.length <= AGENT_SYNC_TURNS) {
       const both = JSON.stringify(combined);
       if (bytes(both) <= PART_BYTES) {
-        db.prepare("UPDATE agent_outbox SET mutation = ? WHERE id = ?").run(both, queued.id);
+        yield* sql`UPDATE agent_outbox SET mutation = ${both} WHERE id = ${queued.id}`;
         return;
       }
     }
   }
-  db.prepare("INSERT INTO agent_outbox (mutation) VALUES (?)").run(JSON.stringify(mutation));
-}
+  yield* sql`INSERT INTO agent_outbox (mutation) VALUES (${JSON.stringify(mutation)})`;
+});
 
 // An address and its credentials are one edit. Store the boundary locally so that
 // retries and app restarts keep them in the same relay transaction.
-export function queueChanges(db: SqlDatabase, mutations: StoredMutation[]) {
+export const queueChanges = Effect.fnUntraced(function* (mutations: StoredMutation[]) {
+  const sql = yield* accountDb;
   const connections = new Map<string, number>();
   for (let i = 0; i < mutations.length;) {
     const start = i;
     const mutation = mutations[i++]!;
     const agent = connectionId(mutation);
-    enqueue(db, mutation);
+    yield* enqueue(mutation);
     if (!agent) continue;
     while (i < mutations.length && connectionId(mutations[i]!) === agent)
-      enqueue(db, mutations[i++]!);
+      yield* enqueue(mutations[i++]!);
     const size = i - start;
-    if (size > AGENT_SYNC_BATCH.mutations) throw new Error("Too many changes to one agent.");
-    const first = Number(
-      db.prepare("SELECT id FROM agent_outbox ORDER BY id DESC LIMIT 1 OFFSET ?").get(size - 1)!.id,
+    if (size > AGENT_SYNC_BATCH.mutations)
+      return yield* Effect.fail(new Error("Too many changes to one agent."));
+    const [first] = yield* readIds(
+      yield* sql`SELECT id FROM agent_outbox ORDER BY id DESC LIMIT 1 OFFSET ${size - 1}`,
     );
-    db.prepare("INSERT INTO agent_outbox_groups (first_id, size) VALUES (?, ?)").run(first, size);
-    connections.set(agent, first);
+    yield* sql`INSERT INTO agent_outbox_groups (first_id, size) VALUES (${first!.id}, ${size})`;
+    connections.set(agent, first!.id);
   }
   return connections;
-}
+});
 
-export function acknowledge(db: SqlDatabase, through: number) {
-  db.prepare("DELETE FROM agent_outbox WHERE id <= ?").run(through);
-  db.prepare("DELETE FROM agent_outbox_groups WHERE first_id <= ?").run(through);
-}
-const readStoredMutation = S.decodeUnknownSync(storedMutation);
+export const acknowledge = Effect.fnUntraced(function* (through: number) {
+  const sql = yield* accountDb;
+  yield* sql`DELETE FROM agent_outbox WHERE id <= ${through}`;
+  yield* sql`DELETE FROM agent_outbox_groups WHERE first_id <= ${through}`;
+});
 
-export function nextBatch(db: SqlDatabase, isolate: boolean, client: string, since: number) {
-  const rows = db
-    .prepare(`
+const readSizes = S.decodeUnknownEffect(
+  S.Array(S.Struct({ id: S.Finite, bytes: S.Finite, size: S.NullOr(S.Finite) })),
+);
+const readQueue = S.decodeUnknownEffect(
+  S.Array(S.Struct({ id: S.Finite, mutation: S.fromJsonString(storedMutation) })),
+);
+
+export const nextBatch = Effect.fnUntraced(function* (
+  isolate: boolean,
+  client: string,
+  since: number,
+) {
+  const sql = yield* accountDb;
+  const rows = yield* readSizes(
+    yield* sql`
     SELECT id, coalesce(json_extract(mutation,'$.bytes'), length(CAST(mutation AS BLOB))) AS bytes, size
     FROM agent_outbox LEFT JOIN agent_outbox_groups ON id = first_id
-    ORDER BY id LIMIT ?`)
-    .all(AGENT_SYNC_BATCH.mutations);
+    ORDER BY id LIMIT ${AGENT_SYNC_BATCH.mutations}`,
+  );
   let length = bytes(JSON.stringify({ client, since, mutations: [] }));
   let groups = 0;
   let count = 0;
   while (count < rows.length) {
-    const end = count + Number(rows[count]!.size ?? 1);
+    const end = count + (rows[count]!.size ?? 1);
     if (end > rows.length) break;
     for (let i = count; i < end; i++) {
       const row = rows[i]!;
-      length += Number(row.bytes) + `{"id":${row.id},"mutation":}`.length + (i ? 1 : 0);
+      length += row.bytes + `{"id":${row.id},"mutation":}`.length + (i ? 1 : 0);
     }
     if (count && length > AGENT_SYNC_BATCH.bytes) break;
     count = end;
@@ -194,19 +207,13 @@ export function nextBatch(db: SqlDatabase, isolate: boolean, client: string, sin
     if (isolate) break;
   }
   const mutations = count
-    ? db
-        .prepare("SELECT id, mutation FROM agent_outbox ORDER BY id LIMIT ?")
-        .all(count)
-        .map((row) => ({
-          id: Number(row.id),
-          mutation: readStoredMutation(JSON.parse(String(row.mutation))),
-        }))
+    ? yield* readQueue(yield* sql`SELECT id, mutation FROM agent_outbox ORDER BY id LIMIT ${count}`)
     : [];
   return { mutations, groups };
-}
+});
 
 export const openBatch = Effect.fnUntraced(function* (
-  batch: ReturnType<typeof nextBatch>["mutations"],
+  batch: Effect.Success<ReturnType<typeof nextBatch>>["mutations"],
 ) {
   const opened: Queued[] = [];
   for (const { id, mutation } of batch)

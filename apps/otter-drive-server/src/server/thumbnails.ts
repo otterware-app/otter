@@ -1,18 +1,23 @@
+import type { SqlError } from "effect/sql/SqlError";
+import { D1Client } from "@effect/sql-d1/D1Client";
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Schedule from "effect/Schedule";
 import * as Effect from "effect/Effect";
 import puppeteer from "@cloudflare/puppeteer";
 import Papa from "papaparse";
+import { decodeFirst } from "./database";
 import { documentKind } from "../lib/document-kind";
 import { signContentGrant } from "./content";
 import type { Env } from "./types";
 import { storageFor } from "./storage";
 
-interface ThumbnailEntry {
-  content_type: string;
-  r2_key: string;
-  storage_backend_id: string | null;
-}
+const ThumbnailEntry = S.Struct({
+  content_type: S.String,
+  r2_key: S.String,
+  storage_backend_id: S.NullOr(S.String),
+});
+type ThumbnailEntry = typeof ThumbnailEntry.Type;
 
 function escapeHtml(value: unknown): string {
   return String(value ?? "")
@@ -106,7 +111,9 @@ export const generateThumbnail = Effect.fnUntraced(function* (
   artifactId: string,
   versionId: string,
   entryPath: string,
-): Effect.fn.Return<string, Error> {
+): Effect.fn.Return<string, Error | SqlError, D1Client> {
+  const sql = yield* D1Client;
+
   const token = yield* signContentGrant(env, {
     principal: { service: true },
     artifactId,
@@ -114,13 +121,10 @@ export const generateThumbnail = Effect.fnUntraced(function* (
     entryPath,
   });
   const url = new URL(`/raw/session/${token}`, env.CONTENT_URL).toString();
-  const entry = yield* attempt(() =>
-    env.DB.prepare(
-      "SELECT content_type, r2_key, storage_backend_id FROM artifact_file WHERE version_id = ? AND path = ?",
-    )
-      .bind(versionId, entryPath)
-      .first<ThumbnailEntry>(),
-  );
+  const entry =
+    yield* sql`SELECT content_type, r2_key, storage_backend_id FROM artifact_file WHERE version_id = ${versionId} AND path = ${entryPath}`.pipe(
+      decodeFirst(ThumbnailEntry),
+    );
   const video = entry ? isVideo(entry.content_type, entryPath) : false;
   let sheetRows: unknown[][] | null = null;
   if (entry && !video) {
@@ -146,8 +150,6 @@ export const generateThumbnail = Effect.fnUntraced(function* (
             }),
           );
         } else if (video) {
-          // The browser shows a video on its own media page; pause it on a
-          // frame a little way in, filling the shot.
           yield* attempt(() => page.goto(url, { waitUntil: "load", timeout: 25_000 }));
           yield* attempt(() =>
             page.evaluate(
@@ -216,7 +218,6 @@ export const generateThumbnail = Effect.fnUntraced(function* (
     (browser) => attempt(() => browser.close()),
   );
 
-  // The thumbnail shows the document, so it stays where the document is.
   const r2Key = `previews/${artifactId}/${versionId}.jpg`;
   const backendId = entry?.storage_backend_id ?? null;
   yield* (yield* storageFor(env, backendId)).put(r2Key, new Uint8Array(screenshot), {
@@ -224,13 +225,7 @@ export const generateThumbnail = Effect.fnUntraced(function* (
     size: screenshot.byteLength,
     cacheControl: "private",
   });
-  yield* attempt(() =>
-    env.DB.prepare(
-      `UPDATE artifact_version SET preview_r2_key = ?, preview_storage_backend_id = ?
-      WHERE id = ? AND artifact_id = ?`,
-    )
-      .bind(r2Key, backendId, versionId, artifactId)
-      .run(),
-  );
+  yield* sql`UPDATE artifact_version SET preview_r2_key = ${r2Key}, preview_storage_backend_id = ${backendId}
+      WHERE id = ${versionId} AND artifact_id = ${artifactId}`;
   return r2Key;
 });

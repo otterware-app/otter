@@ -10,8 +10,8 @@ import type { CalendarProvider as Calendar } from "./provider.ts";
 
 const kv = vi.hoisted(() => new Map<string, string>());
 vi.mock("@otter/runtime/connections/state", () => ({
-  getKv: (key: string) => kv.get(key) ?? null,
-  setKv: (key: string, value: string) => kv.set(key, value),
+  getKv: (key: string) => Effect.sync(() => kv.get(key) ?? null),
+  setKv: (key: string, value: string) => Effect.sync(() => void kv.set(key, value)),
 }));
 
 const accountId = "me@example.test";

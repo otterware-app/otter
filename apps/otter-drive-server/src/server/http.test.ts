@@ -1,5 +1,6 @@
+import { SqlError, UnknownError } from "effect/sql/SqlError";
 import * as Effect from "effect/Effect";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { createStorageBackendInputSchema, createUploadInputSchema } from "@otter/contracts/drive";
 import { requestBody, respond, type HttpError } from "./http";
 
@@ -78,4 +79,20 @@ it("reports Azure credential conflicts alongside field errors without echoing cr
       ],
     },
   });
+});
+
+it("reports the D1 failure without disclosing it to the caller", async () => {
+  const cause = new Error("D1 execution failed");
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const error = new SqlError({ reason: new UnknownError({ cause, operation: "execute" }) });
+    const response = await Effect.runPromise(respond(Effect.fail(error)));
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      error: { code: "internal_error", message: "An internal error occurred." },
+    });
+    expect(log).toHaveBeenCalledWith(cause);
+  } finally {
+    log.mockRestore();
+  }
 });

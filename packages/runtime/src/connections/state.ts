@@ -1,37 +1,31 @@
-import { script } from "../migrations.ts";
-import { databaseFor } from "../sqlite.ts";
+import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
+import { databaseOf, script } from "../sql-client.ts";
 
-const getDb = databaseFor("connections", {
+const database = databaseOf("connections", {
   "001_initial": script("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)"),
 });
+const readValue = S.decodeUnknownEffect(S.Array(S.Struct({ value: S.NullOr(S.String) })));
 
-export function getKv(key: string): string | null {
-  const d = getDb();
-  const row = d.prepare("SELECT value FROM kv WHERE key = ?").get(key) as unknown as
-    | { value: string }
-    | undefined;
+export const getKv = Effect.fnUntraced(function* (key: string) {
+  const sql = yield* database;
+  const [row] = yield* readValue(yield* sql`SELECT value FROM kv WHERE key = ${key}`);
   return row?.value ?? null;
-}
+});
 
-export function setKv(key: string, value: string): void {
-  const d = getDb();
-  d.prepare(
-    "INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-  ).run(key, value);
-}
+export const setKv = Effect.fnUntraced(function* (key: string, value: string) {
+  const sql = yield* database;
+  yield* sql`INSERT INTO kv (key, value) VALUES (${key}, ${value})
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
+});
 
 // An invitation names the source mailbox in the key and its destination in the value.
 // Either resource can be removed without the other on this device.
-export function removeCalendarLinks(accountId: string) {
-  getDb()
-    .prepare(`DELETE FROM kv
-    WHERE key IN (?,?) OR instr(key, ?) = 1
-       OR (instr(key, 'invite-added:') = 1 AND
-           CASE WHEN json_valid(value) THEN json_extract(value, '$.accountId') END = ?)`)
-    .run(
-      `googleCalendarChannels:${accountId}`,
-      `outlookCalendarSubscription:${accountId}`,
-      `invite-added:${accountId}:`,
-      accountId,
-    );
-}
+export const removeCalendarLinks = Effect.fnUntraced(function* (accountId: string) {
+  const sql = yield* database;
+  const keys = [`googleCalendarChannels:${accountId}`, `outlookCalendarSubscription:${accountId}`];
+  yield* sql`DELETE FROM kv
+    WHERE ${sql.in("key", keys)} OR instr(key, ${`invite-added:${accountId}:`}) = 1
+      OR (instr(key, 'invite-added:') = 1 AND
+          CASE WHEN json_valid(value) THEN json_extract(value, '$.accountId') END = ${accountId})`;
+});

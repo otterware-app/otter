@@ -67,7 +67,6 @@ const claude = {
   deviceFields: ["binaryPath"],
   create: () => ({ shutdown: vi.fn(), checkStatus: answering(ready) }),
 };
-/** A device that can't run Claude (the web, a phone). */
 let withoutClaude = false;
 vi.mock("@otter/runtime/extensions", () => ({
   registeredAgents: () =>
@@ -84,16 +83,18 @@ vi.mock("@otter/runtime/extensions", () => ({
 const service = await import("@otter/extension-agents/core/providers");
 const { agentDelivered } = await import("@otter/extension-agents/core/sessions");
 const { getProviderSettings } = await import("@otter/extension-agents/core/settings");
+
 const { accountDb } = await import("@otter/runtime/identity/account-sync");
 
 afterEach(() => service.shutdownProviders());
 
 beforeEach(async () => {
+  Effect.runSync(accountDb);
   user = { id: "u1" };
   withoutClaude = false;
   secrets.clear();
   made.length = 0;
-  accountDb().exec("DELETE FROM agent_entries; DELETE FROM agent_outbox;");
+  database.exec("DELETE FROM agent_entries; DELETE FROM agent_outbox;");
 });
 
 describe("the agents you add", () => {
@@ -236,13 +237,13 @@ describe("following the account", () => {
     );
 
     const { entries } = await import("@otter/runtime/identity/account-sync");
-    expect(entries("agent/", S.Json).map(({ value }) => value)).toMatchObject([
+    expect(Effect.runSync(entries("agent/", S.Json)).map(({ value }) => value)).toMatchObject([
       { id: cc, kind: "claude", settings: { model: "opus" } },
     ]);
-    expect(entries("agent-device/", S.Json).map(({ value }) => value)).toEqual([
+    expect(Effect.runSync(entries("agent-device/", S.Json)).map(({ value }) => value)).toEqual([
       { binaryPath: "/opt/claude" },
     ]);
-    expect(getProviderSettings().agents[0]?.settings).toEqual({
+    expect(Effect.runSync(getProviderSettings).agents[0]?.settings).toEqual({
       model: "opus",
       binaryPath: "/opt/claude",
     });
@@ -275,7 +276,10 @@ describe("provider lifetimes", () => {
       Effect.runPromise(service.addAgent("hermes")),
       Effect.runPromise(service.addAgent("hermes")),
     ]);
-    expect(getProviderSettings().agents.map((agent) => agent.name)).toEqual(["Hermes", "Hermes 2"]);
+    expect(Effect.runSync(getProviderSettings).agents.map((agent) => agent.name)).toEqual([
+      "Hermes",
+      "Hermes 2",
+    ]);
   });
 
   it("cannot publish a provider probe that finishes after shutdown", async () => {

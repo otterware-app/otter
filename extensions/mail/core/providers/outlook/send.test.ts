@@ -26,7 +26,9 @@ vi.mock("./folders.ts", () => ({
   stillInMailbox: () => Effect.succeed(true),
   wellKnownId: (_account: string, id: string) => Effect.succeed(id),
 }));
-vi.mock("../../storage/mail-store.ts", () => ({ deleteMessage: vi.fn() }));
+vi.mock("../../storage/mail-store.ts", () => ({
+  deleteMessage: vi.fn().mockReturnValue(Effect.void),
+}));
 
 const ME = "me@contoso.test";
 const mail = { to: "you@example.com", subject: "Later", body: "Hello" };

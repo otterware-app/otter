@@ -12,6 +12,7 @@ import { manifest } from "../manifest.ts";
 import { platform } from "@otter/runtime/platform";
 import { captureBackend } from "@otter/runtime/cache";
 import { measure } from "@otter/shared/error-reports";
+import { undisturbed } from "@otter/runtime/sql-client";
 import { asError, evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { calendarProvider, providerForAccount, calendarErrorKind } from "./providers/index.ts";
@@ -60,13 +61,12 @@ export function followCalendarsOff(value: string | undefined): void {
   let off: string[] = [];
   try {
     off = readDisabled(JSON.parse(value ?? "[]")).filter((e): e is string => typeof e === "string");
-  } catch {
-    // Unreadable: treat every calendar as on.
-  }
+  } catch {}
   const was = turnedOffCalendars();
   const turnedOff = new Set(off);
   calendarRuntime().turnedOff = turnedOff;
-  for (const id of turnedOff) if (!was.has(id) && isAccountId(id)) forgetCalendarAccount(id);
+  for (const id of turnedOff)
+    if (!was.has(id) && isAccountId(id)) Effect.runFork(forgetCalendarAccount(id));
   if ([...was].some((id) => !turnedOff.has(id))) Effect.runFork(syncDueCalendars("asked"));
 }
 
@@ -112,15 +112,19 @@ const refreshList = Effect.fnUntraced(function* (
       hiddenByDefault: false,
       owned: true,
       meetings: null,
-      // The calendar's own defaults can't be read without the list: Google's default.
       reminders: [10],
       reminderLimit: 5,
     };
     list = { calendars: [primary], needsAccess: true, syncedAt: Date.now() };
   }
-  yield* evaluate(check);
-  const before = yield* evaluate(() => store.getList(accountId));
-  yield* evaluate(() => store.saveList(accountId, list));
+  const before = yield* undisturbed(
+    Effect.gen(function* () {
+      yield* evaluate(check);
+      const before = yield* store.getList(accountId);
+      yield* store.saveList(accountId, list);
+      return before;
+    }),
+  );
   if (JSON.stringify({ ...before, syncedAt: 0 }) !== JSON.stringify({ ...list, syncedAt: 0 }))
     changed(session);
   return list;
@@ -130,13 +134,12 @@ const listStale = (list: store.StoredList) =>
   Date.now() - list.syncedAt > LIST_STALE_MS ||
   list.calendars.some((c) => typeof c.owned !== "boolean" || !Array.isArray(c.reminders));
 
-/** Stored first: the network's answer, when it differs, comes as a change. */
 export const accountCalendars = Effect.fnUntraced(function* (
   session: CalendarSession,
 ): Effect.fn.Return<AccountCalendars, Error> {
   yield* evaluate(session.assertActive);
   const { accountId } = session;
-  const stored = yield* evaluate(() => store.getList(accountId));
+  const stored = yield* store.getList(accountId);
   const list = stored ?? (yield* refreshList(session));
   yield* evaluate(session.assertActive);
   if (stored && listStale(stored)) syncAccountSoon(session, 0);
@@ -153,7 +156,7 @@ const runSync = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, Error | Superseded> {
   const { accountId, assertActive: check } = session;
   yield* evaluate(check);
-  let list = yield* evaluate(() => store.getList(accountId));
+  let list = yield* store.getList(accountId);
   if (!list || list.needsAccess || listStale(list)) list = (yield* refreshList(session)) ?? list;
   if (!list) return;
   let any = false;
@@ -210,7 +213,7 @@ const watch = Effect.fnUntraced(function* (
   const { accountId, assertActive: check } = session;
   const email = accountId.toLowerCase();
   const calendar = yield* evaluate(() => calendarOf(accountId));
-  if (!getOtterUser() || !linkedAccountIds().has(email)) {
+  if (!getOtterUser() || !(yield* linkedAccountIds).has(email)) {
     session.pushed = false;
     session.target = undefined;
     yield* calendar.stopWatchingEvents(accountId, check);
@@ -291,7 +294,6 @@ export function syncAccountSoon(session: CalendarSession, delay = SETTLE_MS): vo
   );
 }
 
-/** A change the relay passed on, by mailbox address. */
 export const calendarPushed = Effect.fnUntraced(function* (
   email: string,
 ): Effect.fn.Return<void, Error> {
@@ -304,7 +306,6 @@ export const calendarPushed = Effect.fnUntraced(function* (
       startSync(calendarSession(account.id));
 });
 
-/** Every account due: polled, or (`asked`, the calendar on screen) not synced for a moment. */
 export const syncDueCalendars = Effect.fnUntraced(function* (
   reason: "timer" | "asked" | "push",
 ): Effect.fn.Return<void, Error> {
@@ -334,15 +335,17 @@ export const startCalendarSync = Effect.gen(function* () {
 export function pauseCalendars() {
   const runtime = calendarRuntime();
   runtime.reminders.generation++;
-  for (const id of runtime.accounts.keys()) forgetCalendarAccount(id);
+  for (const id of runtime.accounts.keys()) Effect.runFork(forgetCalendarAccount(id));
   platform().showUpcoming?.([]);
 }
 
-export function forgetCalendarAccount(accountId: string): void {
+export const forgetCalendarAccount = Effect.fnUntraced(function* (accountId: string) {
   forgetRefusals(accountId);
   closeCalendarAccount(accountId);
   const provider = providerForAccount(accountId);
   if (provider) Effect.runFork(provider.stopWatchingEvents(accountId).pipe(Effect.ignore));
-  store.removeAccount(accountId);
-  for (const listener of calendarRuntime().listeners) listener(accountId);
-}
+  yield* store.removeAccount(accountId);
+  yield* evaluate(() => {
+    for (const listener of calendarRuntime().listeners) listener(accountId);
+  });
+}, undisturbed);

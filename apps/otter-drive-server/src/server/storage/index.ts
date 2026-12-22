@@ -1,8 +1,11 @@
+import type { SqlError } from "effect/sql/SqlError";
+import { D1Client } from "@effect/sql-d1/D1Client";
 import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import * as Cache from "effect/Cache";
 import { storageLocationSchema, type StorageLocation } from "@otter/contracts/drive";
+import { decodeFirst, storedJson } from "../database";
 import { HttpError } from "../http";
 import type { Env } from "../types";
 import { azureDriver } from "./azure";
@@ -11,29 +14,33 @@ import { StorageError, type StorageDriver } from "./driver";
 import { r2Driver } from "./r2";
 import { s3Driver } from "./s3";
 
-const readStorageLocation = S.decodeUnknownSync(storageLocationSchema, { errors: "all" });
+const StorageBackendIdRow = S.Struct({ storage_backend_id: S.NullOr(S.String) });
 
 export { type StorageDriver } from "./driver";
 
-/** A connected bucket, as stored. */
-export interface StorageBackendRow {
-  id: string;
-  drive_id: string;
-  name: string;
-  provider: StorageLocation["provider"];
-  location_json: string;
-  credentials_ciphertext: string;
-  created_by_user_id: string;
-  created_at: string;
-  verified_at: string | null;
+export const StorageBackendRow = S.Struct({
+  id: S.String,
+  drive_id: S.String,
+  name: S.String,
+  provider: S.Literals(["s3", "gcs", "azure"]),
+  location_json: storedJson,
+  credentials_ciphertext: S.String,
+  created_by_user_id: S.String,
+  created_at: S.String,
+  verified_at: S.NullOr(S.String),
+});
+export type StorageBackendRow = typeof StorageBackendRow.Type;
+const readLocation = S.decodeUnknownSync(storageLocationSchema, { errors: "all" });
+
+export function storageLocation(row: StorageBackendRow) {
+  if (row.location_json === undefined) throw new Error("Invalid storage location");
+  return readLocation(row.location_json);
 }
 
-/** Otterware's own R2 bucket, through the binding. */
 export function otterwareStorage(env: Env): StorageDriver {
   return r2Driver(env.ARTIFACTS);
 }
 
-/** The driver for a connected bucket, from its location and credentials. */
 export function driverFor(
   location: StorageLocation,
   credentials: Record<string, string>,
@@ -54,7 +61,6 @@ export function driverFor(
         },
       );
     case "gcs":
-      // Cloud Storage's XML API speaks S3 with HMAC keys.
       return s3Driver(
         {
           endpoint: "https://storage.googleapis.com",
@@ -88,25 +94,20 @@ export const backendDriver = Effect.fnUntraced(function* (
   row: StorageBackendRow,
 ): Effect.fn.Return<StorageDriver, Error | HttpError> {
   return driverFor(
-    yield* evaluate(() => readStorageLocation(JSON.parse(row.location_json))),
+    yield* evaluate(() => storageLocation(row)),
     yield* openCredentials(env, row.id, row.credentials_ciphertext),
   );
 });
 
-/**
- * Where a file's bytes are: Otterware's bucket for null, else the connected
- * bucket. Errors from a customer's bucket reach the client as 502s with the
- * provider's reason.
- */
 export const storageFor = Effect.fnUntraced(function* (
   env: Env,
   backendId: string | null | undefined,
-): Effect.fn.Return<StorageDriver, Error | HttpError> {
+): Effect.fn.Return<StorageDriver, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
   if (!backendId) return otterwareStorage(env);
-  const row = yield* attempt(() =>
-    env.DB.prepare("SELECT * FROM storage_backend WHERE id = ?")
-      .bind(backendId)
-      .first<StorageBackendRow>(),
+  const row = yield* sql`SELECT * FROM storage_backend WHERE id = ${backendId}`.pipe(
+    decodeFirst(StorageBackendRow),
   );
   if (!row)
     return yield* Effect.fail(
@@ -119,7 +120,6 @@ export const storageFor = Effect.fnUntraced(function* (
   return yield* backendDriver(env, row);
 });
 
-/** `storageFor`, remembered per backend: for work spanning many files. */
 export const storageResolver = Effect.fnUntraced(function* (env: Env) {
   const drivers = yield* Cache.make({
     capacity: Infinity,
@@ -128,29 +128,21 @@ export const storageResolver = Effect.fnUntraced(function* (env: Env) {
   return (id: string | null | undefined) => Cache.get(drivers, id ?? null);
 });
 
-/** The storage new uploads to a folder go to: its drive's choice. */
 export const uploadStorageId = Effect.fnUntraced(function* (
-  env: Env,
   folderId: string,
-): Effect.fn.Return<string | null, Error | HttpError> {
-  const row = yield* attempt(() =>
-    env.DB.prepare(
-      `WITH RECURSIVE ancestors AS (
-       SELECT id, parent_id, storage_backend_id FROM folder WHERE id = ?
+): Effect.fn.Return<string | null, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const row = yield* sql`WITH RECURSIVE ancestors AS (
+       SELECT id, parent_id, storage_backend_id FROM folder WHERE id = ${folderId}
        UNION ALL SELECT f.id, f.parent_id, f.storage_backend_id
          FROM folder f JOIN ancestors a ON f.id = a.parent_id
-     ) SELECT storage_backend_id FROM ancestors WHERE parent_id IS NULL`,
-    )
-      .bind(folderId)
-      .first<{ storage_backend_id: string | null }>(),
+     ) SELECT storage_backend_id FROM ancestors WHERE parent_id IS NULL`.pipe(
+    decodeFirst(StorageBackendIdRow),
   );
   return row?.storage_backend_id ?? null;
 });
 
-/**
- * Proves a bucket works before anything is stored in it: write a small
- * object, describe it, read it back, delete it. The error names the step.
- */
 export const probeStorage = Effect.fnUntraced(function* (
   driver: StorageDriver,
 ): Effect.fn.Return<void, Error | HttpError> {

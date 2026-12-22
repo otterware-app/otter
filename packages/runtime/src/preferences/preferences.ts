@@ -37,8 +37,6 @@ const runtime = backendCache(() => ({
   keys: undefined as KeybindingsFile | undefined,
 }));
 
-// The JSON files are the standalone desktop's choices and the initial import from an
-// installed app. Once signed in, the account copy already persists edits and its outbox.
 const uiFile = localState<UiPreferences>("ui-preferences.json", (stored) => {
   const ui = { ...stored };
   const theme = previousTheme((name) => ui[name]);
@@ -52,19 +50,19 @@ const deviceUi = Effect.map(uiFile.read, (stored) =>
   ),
 );
 
-// Save the account's own pick before importing device choices or changing the appearance.
 const migrateAccountTheme = Effect.gen(function* () {
-  if (accountPreference("otter:theme") !== undefined) return;
-  const theme = previousTheme(accountPreference);
+  if ((yield* accountPreference("otter:theme")) !== undefined) return;
+  const saved = yield* accountPreferences();
+  const theme = previousTheme((name) => saved.get(name));
   if (theme) yield* share({ "otter:theme": theme }, true);
 });
 
 const readUi = Effect.gen(function* () {
   const session = preferenceSession();
-  const ui: UiPreferences = canImportPreferences() ? yield* deviceUi : {};
+  const ui: UiPreferences = (yield* canImportPreferences) ? yield* deviceUi : {};
   yield* evaluate(session.assertActive);
   if (session.user) {
-    const saved = accountPreferences();
+    const saved = yield* accountPreferences();
     const theme = previousTheme((name) => saved.get(name));
     if (theme) ui["otter:theme"] = theme;
     for (const [name, value] of saved)
@@ -93,14 +91,16 @@ export function readUiPreferences(initialize = false): Effect.Effect<UiPreferenc
   });
 }
 
-export function uiSnapshot(ui: UiPreferences): UiPreferences {
+export const uiSnapshot = Effect.fnUntraced(function* (
+  ui: UiPreferences,
+): Effect.fn.Return<UiPreferences, Error> {
   const owner = preferenceOwner();
   return {
     ...ui,
     ...(owner && { [UI_PREFERENCE_FIELDS.owner]: owner }),
-    ...(!canImportPreferences() && { [UI_PREFERENCE_FIELDS.canImport]: "false" }),
+    ...(!(yield* canImportPreferences) && { [UI_PREFERENCE_FIELDS.canImport]: "false" }),
   };
-}
+});
 
 export function onUiPreferencesChanged(listener: (ui: UiPreferences) => void): () => void {
   const { uiListeners } = runtime();
@@ -114,11 +114,11 @@ function applyUiPreferences(ui: UiPreferences): void {
   for (const listener of runtime().uiListeners) listener(ui);
 }
 
-function publishUiPreferences(ui: UiPreferences): void {
-  const snapshot = uiSnapshot(ui);
+const publishUiPreferences = Effect.fnUntraced(function* (ui: UiPreferences) {
+  const snapshot = yield* uiSnapshot(ui);
   applyUiPreferences(ui);
   broadcast("preferences:uiChanged", snapshot);
-}
+});
 
 export function changeUiPreference(key: string, value: string, missing = false) {
   const session = preferenceSession();
@@ -127,7 +127,7 @@ export function changeUiPreference(key: string, value: string, missing = false) 
     runtime().uiWrites,
     Effect.gen(function* () {
       yield* evaluate(session.assertActive);
-      if (missing && !canImportPreferences()) return;
+      if (missing && !(yield* canImportPreferences)) return;
       if (session.user) {
         if (key === "otter:theme-source" || (missing && key === "otter:theme")) {
           yield* migrateAccountTheme;
@@ -144,15 +144,16 @@ export function changeUiPreference(key: string, value: string, missing = false) 
         if (!changed) return;
       }
       yield* evaluate(session.assertActive);
-      publishUiPreferences(yield* readUi);
+      yield* publishUiPreferences(yield* readUi);
     }).pipe(Effect.uninterruptible),
   );
 }
 
-function accountBindings(): KeybindingsFile | undefined {
-  const saved = accountPreference(KEYBINDINGS);
-  return Array.isArray(saved) ? { rules: cleanKeybindings(saved) } : undefined;
-}
+const accountBindings = Effect.map(
+  accountPreference(KEYBINDINGS),
+  (saved): KeybindingsFile | undefined =>
+    Array.isArray(saved) ? { rules: cleanKeybindings(saved) } : undefined,
+);
 
 export const readBindings = Effect.suspend(() => {
   const session = preferenceSession();
@@ -160,12 +161,12 @@ export const readBindings = Effect.suspend(() => {
     runtime().bindings,
     Effect.gen(function* () {
       yield* evaluate(session.assertActive);
-      const saved = session.user && accountBindings();
+      const saved = session.user && (yield* accountBindings);
       if (saved) return saved;
-      if (!canImportPreferences()) return { rules: null };
+      if (!(yield* canImportPreferences)) return { rules: null };
       const result = yield* readKeybindings();
       yield* evaluate(session.assertActive);
-      return session.user ? (accountBindings() ?? result) : result;
+      return session.user ? ((yield* accountBindings) ?? result) : result;
     }),
   );
 });
@@ -199,7 +200,7 @@ export const selectPreferences = Effect.gen(function* () {
   const ui = yield* readUi;
   yield* evaluate(session.assertActive);
   if (!state.ui) applyUiPreferences(ui);
-  else if (JSON.stringify(state.ui) !== JSON.stringify(ui)) publishUiPreferences(ui);
+  else if (JSON.stringify(state.ui) !== JSON.stringify(ui)) yield* publishUiPreferences(ui);
   const patch = yield* followSettings;
   yield* evaluate(session.assertActive);
   if (patch && ("autoTranslate" in patch || "readLanguages" in patch))
@@ -218,7 +219,7 @@ export const followPreferences = Effect.suspend(() => {
     yield* evaluate(session.assertActive);
     yield* migrateAccountTheme;
     yield* evaluate(session.assertActive);
-    if (canImportPreferences()) {
+    if (yield* canImportPreferences) {
       const settings = yield* readSettings;
       yield* evaluate(session.assertActive);
       const { rules } = yield* readBindings;

@@ -3,12 +3,12 @@ import * as S from "effect/Schema";
 import { respond, Refused } from "./route-input.ts";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
-import { eq } from "drizzle-orm";
+import { D1Client } from "@effect/sql-d1/D1Client";
+
 import { Hono, type Context } from "hono";
 import { html, raw } from "hono/html";
 import { HTTPException } from "hono/http-exception";
 
-import { identityApps } from "./schema.ts";
 import type { App } from "./env.ts";
 
 const routes = new Hono<App>();
@@ -88,14 +88,13 @@ routes.get("/consent", (c) => {
 
 routes.get("/account", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const found = yield* attempt(() => c.var.auth.api.getSession({ headers: c.req.raw.headers }));
       if (!found) return c.redirect("/otter/sign-in");
-      const linked = yield* attempt(() =>
-        c.var.db.query.identityApps.findFirst({
-          where: eq(identityApps.userId, found.user.id),
-        }),
-      );
+      const sql = yield* D1Client;
+      const [linked] =
+        yield* sql`SELECT 1 FROM identity_apps WHERE user_id=${found.user.id} LIMIT 1`;
       return page(
         c,
         "Your Otter account",
@@ -128,6 +127,7 @@ routes.get("/account", (c) =>
 
 routes.post("/delete-account", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       if (c.req.header("origin") !== new URL(c.env.BETTER_AUTH_URL).origin) {
         return yield* new Refused({
@@ -148,11 +148,9 @@ routes.post("/delete-account", (c) =>
       const body = Option.getOrUndefined(readConfirmation(value));
       if (body?.confirmation !== "DELETE")
         return yield* new Refused({ status: 400, message: "Type DELETE to confirm." });
-      const linked = yield* attempt(() =>
-        c.var.db.query.identityApps.findFirst({
-          where: eq(identityApps.userId, found.user.id),
-        }),
-      );
+      const sql = yield* D1Client;
+      const [linked] =
+        yield* sql`SELECT 1 FROM identity_apps WHERE user_id=${found.user.id} LIMIT 1`;
       if (linked) {
         const now = Math.floor(Date.now() / 1000);
         const { token } = yield* attempt(() =>
@@ -198,9 +196,7 @@ routes.post("/delete-account", (c) =>
             message: data?.message ?? "Drive couldn't release this account. Please try again.",
           });
         }
-        yield* attempt(() =>
-          c.var.db.delete(identityApps).where(eq(identityApps.userId, found.user.id)),
-        );
+        yield* sql`DELETE FROM identity_apps WHERE user_id=${found.user.id}`;
       }
       return yield* attempt(() =>
         c.var.auth.api.deleteUser({ headers: c.req.raw.headers, body: {}, asResponse: true }),

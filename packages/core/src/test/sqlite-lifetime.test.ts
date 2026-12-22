@@ -4,12 +4,11 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import type { MessageSummary } from "@otter/contracts/mail-model";
-import { accountDb, setState, state, transaction } from "@otter/runtime/identity/account-store";
-import { inTransaction } from "@otter/extension-mail/core/storage/database";
+import { accountDb, setState, state } from "@otter/runtime/identity/account-store";
+import { atomic } from "@otter/extension-mail/core/storage/database";
 import * as store from "@otter/extension-mail/core/storage/mail-store";
 import { listSchedules, processDue } from "@otter/extension-mail/core/sync/mail-schedule";
 import { claimPlatform, type Platform } from "@otter/runtime/platform";
-import { stmt } from "@otter/runtime/sqlite";
 
 const { getAccount } = vi.hoisted(() => ({ getAccount: vi.fn() }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
@@ -23,7 +22,7 @@ vi.mock("@otter/extension-mail/core/providers/index", () => ({
     throw new Error("Unexpected provider call");
   },
 }));
-vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: () => {} }));
+vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: () => Effect.void }));
 
 const id = "me@example.test";
 const message: MessageSummary = {
@@ -69,103 +68,109 @@ afterEach(() => {
   for (const handle of databases.splice(0)) handle.close();
 });
 
-it("recreates account tables without reading the first host's state or outbox", () => {
-  setState("user", "first");
-  accountDb().prepare("INSERT INTO agent_outbox (mutation) VALUES (?)").run("{}");
-  expect(state("user")).toBe("first");
+it("recreates account tables without reading the first host's state or outbox", async () => {
+  await Effect.runPromise(setState("user", "first"));
+  await Effect.runPromise(
+    (await Effect.runPromise(accountDb))`INSERT INTO agent_outbox (mutation) VALUES (${"{}"})`,
+  );
+  expect(await Effect.runPromise(state("user"))).toBe("first");
   open();
-  expect(state("user")).toBeNull();
-  expect(accountDb().prepare("SELECT * FROM agent_outbox").all()).toEqual([]);
-  setState("user", "second");
-  expect(state("user")).toBe("second");
+  expect(await Effect.runPromise(state("user"))).toBeNull();
+  expect(
+    await Effect.runPromise((await Effect.runPromise(accountDb))`SELECT * FROM agent_outbox`),
+  ).toEqual([]);
+  await Effect.runPromise(setState("user", "second"));
+  expect(await Effect.runPromise(state("user"))).toBe("second");
 });
 
-it("binds prepared mail reads and schema setup to each instance behind a reused bridge", () => {
-  const inbox = () => store.getThreadsPage(id, "INBOX", 0, 10).messages;
-  store.upsertMessages(id, [message]);
-  expect(inbox()).toMatchObject([{ subject: "First" }]);
+it("binds prepared mail reads and schema setup to each instance behind a reused bridge", async () => {
+  const inbox = async () =>
+    (await Effect.runPromise(store.getThreadsPage(id, "INBOX", 0, 10))).messages;
+  await Effect.runPromise(store.upsertMessages(id, [message]));
+  expect(await inbox()).toMatchObject([{ subject: "First" }]);
   const prepares = bridge.prepare.mock.calls.length;
-  inbox();
+  await inbox();
   expect(bridge.prepare).toHaveBeenCalledTimes(prepares);
   open();
-  expect(inbox()).toEqual([]);
-  store.upsertMessages(id, [{ ...message, subject: "Second" }]);
-  expect(inbox()).toMatchObject([{ subject: "Second" }]);
+  expect(await inbox()).toEqual([]);
+  await Effect.runPromise(store.upsertMessages(id, [{ ...message, subject: "Second" }]));
+  expect(await inbox()).toMatchObject([{ subject: "Second" }]);
   expect(bridge.prepare.mock.calls.filter(([sql]) => sql === "PRAGMA user_version")).toHaveLength(
     2,
   );
 });
 
-it("keeps individual database handles separate while the same host is running", () => {
+it("keeps individual database handles separate while the same host is running", async () => {
   const first = { database: current, bridge };
-  setState("user", "first");
+  await Effect.runPromise(setState("user", "first"));
   const opened = first.bridge.exec.mock.calls.length;
   current = new DatabaseSync(":memory:");
   databases.push(current);
   bridge = makeBridge();
-  expect(state("user")).toBeNull();
-  setState("user", "second");
-  expect(state("user")).toBe("second");
+  expect(await Effect.runPromise(state("user"))).toBeNull();
+  await Effect.runPromise(setState("user", "second"));
+  expect(await Effect.runPromise(state("user"))).toBe("second");
   current = first.database;
   bridge = first.bridge;
-  expect(state("user")).toBe("first");
+  expect(await Effect.runPromise(state("user"))).toBe("first");
   expect(bridge.exec).toHaveBeenCalledTimes(opened);
 });
 
-it("reuses active statements without retaining every search query shape", () => {
-  const db = accountDb();
-  const recent = stmt(db, "SELECT 'recent'");
-  const idle = stmt(db, "SELECT 'idle'");
+it("reuses active statements without retaining every search query shape", async () => {
+  const sql = await Effect.runPromise(accountDb);
+  const statement = async (text: string) => {
+    await Effect.runPromise(sql.unsafe(text));
+    return bridge.prepare.mock.results[
+      bridge.prepare.mock.calls.findLastIndex(([query]) => query === text)
+    ].value;
+  };
+  const recent = await statement("SELECT 'recent'");
+  const idle = await statement("SELECT 'idle'");
   for (let i = 0; i < 250; i++) {
-    stmt(db, "SELECT " + i);
-    stmt(db, "SELECT 'recent'");
+    await statement("SELECT " + i);
+    await statement("SELECT 'recent'");
   }
-  expect(stmt(db, "SELECT 'recent'")).toBe(recent);
-  expect(stmt(db, "SELECT 'idle'")).not.toBe(idle);
+  expect(await statement("SELECT 'recent'")).toBe(recent);
+  expect(await statement("SELECT 'idle'")).not.toBe(idle);
 });
 
-it("migrates the previous nine-column schedule on a reused bridge and keeps its row", () => {
-  expect(listSchedules()).toEqual([]);
+it("migrates the previous nine-column schedule on a reused bridge and keeps its row", async () => {
+  expect(await Effect.runPromise(listSchedules())).toEqual([]);
   open();
   current.exec(`CREATE TABLE mail_schedule (
     id TEXT PRIMARY KEY, accountId TEXT NOT NULL, kind TEXT NOT NULL, dueAt INTEGER NOT NULL,
     state TEXT NOT NULL, subject TEXT NOT NULL, threadId TEXT, payload TEXT, error TEXT);
     INSERT INTO mail_schedule VALUES ('queued', 'me', 'send', 1, 'pending', 'Retained', NULL, '{}', NULL)`);
-  expect(listSchedules()).toMatchObject([{ id: "queued", subject: "Retained", onServer: false }]);
+  expect(await Effect.runPromise(listSchedules())).toMatchObject([
+    { id: "queued", subject: "Retained", onServer: false },
+  ]);
   expect(current.prepare("SELECT * FROM mail_schedule_origins").all()).toEqual([]);
 });
 
-it("initializes scheduling once and retries a failed migration before caching it", () => {
+it("initializes scheduling once and retries a failed migration before caching it", async () => {
   bridge.exec.mockImplementationOnce(() => {
     throw new Error("Unavailable");
   });
-  expect(listSchedules).toThrow("Unavailable");
-  expect(listSchedules()).toEqual([]);
+  await expect(Effect.runPromise(listSchedules())).rejects.toThrow("Unavailable");
+  expect(await Effect.runPromise(listSchedules())).toEqual([]);
   const count = bridge.exec.mock.calls.length;
-  expect(listSchedules()).toEqual([]);
+  expect(await Effect.runPromise(listSchedules())).toEqual([]);
   expect(bridge.exec).toHaveBeenCalledTimes(count);
 });
 
-it("preserves transaction defaults and rolls back failed account and mail writes", () => {
-  const write = (value = "default") => {
-    setState("user", value);
-    return value;
-  };
-  expect(transaction(accountDb(), write)).toBe("default");
-  expect(() =>
-    transaction(accountDb(), () => {
-      setState("user", "discard");
-      throw new Error("discard");
-    }),
-  ).toThrow("discard");
-  expect(state("user")).toBe("default");
-  expect(() =>
-    inTransaction(() => {
-      store.setKv("pending", "discard");
-      throw new Error("discard");
-    }),
-  ).toThrow("discard");
-  expect(store.getKv("pending")).toBeNull();
+it("preserves transaction defaults and rolls back failed account and mail writes", async () => {
+  const sql = await Effect.runPromise(accountDb);
+  const write = (value = "default") => Effect.as(setState("user", value), value);
+  expect(await Effect.runPromise(sql.withTransaction(write()))).toBe("default");
+  const discard = Effect.fail(new Error("discard"));
+  await expect(
+    Effect.runPromise(sql.withTransaction(Effect.andThen(write("discard"), discard))),
+  ).rejects.toThrow("discard");
+  expect(await Effect.runPromise(state("user"))).toBe("default");
+  await expect(
+    Effect.runPromise(atomic(Effect.andThen(store.setKv("pending", "discard"), discard))),
+  ).rejects.toThrow("discard");
+  expect(await Effect.runPromise(store.getKv("pending"))).toBeNull();
 });
 
 it("does not suppress the next backend's scheduler while an earlier account lookup settles", async () => {
@@ -176,22 +181,22 @@ it("does not suppress the next backend's scheduler while an earlier account look
     await resume.promise;
     return { id };
   });
-  const insert = (server: string | null) => {
-    listSchedules();
+  const insert = async (server: string | null) => {
+    await Effect.runPromise(listSchedules());
     current
       .prepare(`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,payload,serverId)
       VALUES ('queued', ?, 'send', 1, 'pending', 'Queued', '{}', ?)`)
       .run(id, server);
   };
-  insert(null);
+  await insert(null);
   const first = Effect.runPromise(processDue);
   await started.promise;
   try {
     bridge = makeBridge();
     open();
-    insert("already held by server");
+    await insert("already held by server");
     await Effect.runPromise(processDue);
-    expect(listSchedules()).toEqual([]);
+    expect(await Effect.runPromise(listSchedules())).toEqual([]);
   } finally {
     resume.resolve();
     await first;

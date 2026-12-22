@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { memoryLedger } from "./sqlite.ts";
 import { expect, it } from "vite-plus/test";
 import type { WorkspaceRole } from "@otter/contracts/accounting";
 
@@ -9,7 +11,7 @@ function recordingLedger() {
   const ledger = new Proxy({} as Ledger, {
     get: (_, name: string) => () => {
       calls.push(name);
-      return { data: name, batch: name === "importLines" ? null : "batch" };
+      return Effect.succeed({ data: name, batch: name === "importLines" ? null : "batch" });
     },
   });
   return { ledger, calls };
@@ -25,15 +27,17 @@ function ask(
   }: { body?: unknown; role?: WorkspaceRole; query?: string } = {},
 ) {
   const { ledger, calls } = recordingLedger();
-  const response = handleLedgerRequest(ledger, {
-    method,
-    path: path.split("/"),
-    query: new URLSearchParams(query),
-    body,
-    role,
-    actor: { id: "robin", name: "Robin" },
-    workspace: { name: "Home & Co", kind: "personal", currency: "EUR" },
-  });
+  const response = memoryLedger().run(
+    handleLedgerRequest(ledger, {
+      method,
+      path: path.split("/"),
+      query: new URLSearchParams(query),
+      body,
+      role,
+      actor: { id: "robin", name: "Robin" },
+      workspace: { name: "Home & Co", kind: "personal", currency: "EUR" },
+    }),
+  );
   return { response, calls };
 }
 

@@ -23,7 +23,7 @@ import {
 
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
-  canImportLocalPreferences: () => true,
+  canImportLocalPreferences: Effect.succeed(true),
   selectedMessageLink: vi.fn(({ messageId }: { messageId: string }) => {
     if (messageId !== "message-1")
       return Effect.fail(new Error("This email is no longer available."));

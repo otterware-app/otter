@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import { bindAccountEvents, setPlatform } from "@otter/core/testing";
-import { canImportLocalPreferences, platform, type Platform } from "@otter/core/extension-kit";
+import { platform, type Platform } from "@otter/core/extension-kit";
 import { beforeEach, afterEach, it, expect, vi } from "vite-plus/test";
 import {
   signInTodoist,
@@ -11,8 +11,9 @@ import {
 } from "./todoist-auth.ts";
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
-  canImportLocalPreferences: vi.fn(() => true),
+  canImportLocalPreferences: Effect.sync(() => canImport),
 }));
+let canImport = true;
 const secrets = new Map<string, string>();
 const fetchMock = vi.fn<typeof fetch>();
 let callbackState: "valid" | "wrong" | "denied" = "valid";
@@ -20,7 +21,7 @@ let authorization: URL;
 const redirect = "https://mail.otterware.app/todoist-callback/";
 beforeEach(() => {
   secrets.clear();
-  vi.mocked(canImportLocalPreferences).mockReturnValue(true);
+  canImport = true;
   fetchMock.mockReset();
   callbackState = "valid";
   vi.stubGlobal("fetch", fetchMock);
@@ -215,7 +216,7 @@ it("retains the original credential on expiry and keeps it out of another accoun
   bindAccountEvents("first");
   expect(await Effect.runPromise(todoistAccessToken())).toBe("installed");
 
-  vi.mocked(canImportLocalPreferences).mockReturnValue(false);
+  canImport = false;
   bindAccountEvents("second");
   expect(await Effect.runPromise(todoistAccessToken())).toBeNull();
   await Effect.runPromise(replaceCredential("new"));
@@ -232,7 +233,7 @@ it("drops a pending token exchange at an account switch", async () => {
   bindAccountEvents("first");
   fetchMock.mockResolvedValueOnce(Response.json({ client_id: "tdd_public" }));
   fetchMock.mockImplementationOnce(async () => {
-    vi.mocked(canImportLocalPreferences).mockReturnValue(false);
+    canImport = false;
     bindAccountEvents("second");
     await Effect.runPromise(replaceCredential("another"));
     return Response.json({ access_token: "stale", refresh_token: "stale" });

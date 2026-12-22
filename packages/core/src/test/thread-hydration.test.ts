@@ -48,6 +48,7 @@ vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
   },
   forgetMessage: (accountId: string, messageId: string) => {
     forgotten.push({ accountId, messageId });
+    return Effect.void;
   },
   forgetAccount: () => {},
   syncAllAccounts: () => Effect.void,
@@ -55,7 +56,7 @@ vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
 }));
 
 vi.mock("@otter/extension-mail/core/sync/notifier", () => ({
-  updateDockBadge: () => {},
+  updateDockBadge: () => Effect.sync(() => {}),
 }));
 
 let database: DatabaseSync;
@@ -105,10 +106,12 @@ beforeEach(async () => {
   mailStore = await import("@otter/extension-mail/core/storage/mail-store");
   const { reading } = await import("@otter/extension-mail/core/operations/reading");
   readThread = (params) => Effect.runPromise(reading.getThread(params));
-  mailStore.upsertLabels("me@example.test", [
-    { id: "INBOX", name: "INBOX", type: "system", total: 10, unread: 2 },
-    { id: "UNREAD", name: "UNREAD", type: "system", total: 2, unread: 2 },
-  ]);
+  await Effect.runPromise(
+    mailStore.upsertLabels("me@example.test", [
+      { id: "INBOX", name: "INBOX", type: "system", total: 10, unread: 2 },
+      { id: "UNREAD", name: "UNREAD", type: "system", total: 2, unread: 2 },
+    ]),
+  );
 });
 
 afterEach(() => {
@@ -135,7 +138,7 @@ describe("gmail:getThread hydration", () => {
   });
 
   it("hydrates an uncached Gmail thread via provider.getThread and preserves label counts", async () => {
-    mailStore.setSyncState("me@example.test", { fullSyncDone: true });
+    await Effect.runPromise(mailStore.setSyncState("me@example.test", { fullSyncDone: true }));
     const getThread = vi.fn(async () => [
       detail("m1", "t1", ["INBOX"], 1000),
       detail("m2", "t1", ["INBOX", "UNREAD"], 2000),
@@ -154,8 +157,14 @@ describe("gmail:getThread hydration", () => {
 
     expect(getThread).toHaveBeenCalledTimes(1);
     expect(hydrated.map((m) => m.id)).toEqual(["m1", "m2"]);
-    expect(mailStore.getMessageDetail("me@example.test", "m2")?.bodyText).toBe("Body m2");
-    expect(mailStore.getLabels("me@example.test").find((l) => l.id === "INBOX")).toMatchObject({
+    expect(
+      (await Effect.runPromise(mailStore.getMessageDetail("me@example.test", "m2")))?.bodyText,
+    ).toBe("Body m2");
+    expect(
+      (await Effect.runPromise(mailStore.getLabels("me@example.test"))).find(
+        (l) => l.id === "INBOX",
+      ),
+    ).toMatchObject({
       total: 12,
       unread: 3,
     });
@@ -163,7 +172,6 @@ describe("gmail:getThread hydration", () => {
       { accountId: "me@example.test", opts: { force: true, trigger: "push" } },
     ]);
 
-    // Subsequent call hits SQLite cache without another provider fetch.
     const cached = (await readThread({
       accountId: "me@example.test",
       threadId: "t1",
@@ -175,7 +183,7 @@ describe("gmail:getThread hydration", () => {
   });
 
   it("does not inflate server label counts while initial full sync is incomplete", async () => {
-    mailStore.setSyncState("me@example.test", { fullSyncDone: false });
+    await Effect.runPromise(mailStore.setSyncState("me@example.test", { fullSyncDone: false }));
     currentProvider = {
       kind: "gmail",
       getThread: vi.fn(async () => [detail("m1", "t1", ["INBOX", "UNREAD"])]),
@@ -188,15 +196,21 @@ describe("gmail:getThread hydration", () => {
       hydrate: true,
     });
 
-    expect(mailStore.getLabels("me@example.test").find((l) => l.id === "INBOX")).toMatchObject({
+    expect(
+      (await Effect.runPromise(mailStore.getLabels("me@example.test"))).find(
+        (l) => l.id === "INBOX",
+      ),
+    ).toMatchObject({
       total: 10,
       unread: 2,
     });
   });
 
   it("re-hydrates a cached Gmail thread when a newly notified messageId is not yet cached", async () => {
-    mailStore.setSyncState("me@example.test", { fullSyncDone: true });
-    mailStore.upsertMessageDetail("me@example.test", detail("m1", "t1", ["INBOX"], 1000));
+    await Effect.runPromise(mailStore.setSyncState("me@example.test", { fullSyncDone: true }));
+    await Effect.runPromise(
+      mailStore.upsertMessageDetail("me@example.test", detail("m1", "t1", ["INBOX"], 1000)),
+    );
     const getThread = vi.fn(async () => [
       detail("m1", "t1", ["INBOX"], 1000),
       detail("m2", "t1", ["INBOX", "UNREAD"], 2000),
@@ -216,17 +230,24 @@ describe("gmail:getThread hydration", () => {
 
     expect(getThread).toHaveBeenCalledTimes(1);
     expect(rows.map((m) => m.id)).toEqual(["m1", "m2"]);
-    // Only the newly added m2 moves counts; m1 was already cached.
-    expect(mailStore.getLabels("me@example.test").find((l) => l.id === "INBOX")).toMatchObject({
+    expect(
+      (await Effect.runPromise(mailStore.getLabels("me@example.test"))).find(
+        (l) => l.id === "INBOX",
+      ),
+    ).toMatchObject({
       total: 11,
       unread: 3,
     });
   });
 
   it("hydrates the full Gmail thread when fullThread is requested after single-message lookup", async () => {
-    mailStore.setSyncState("me@example.test", { fullSyncDone: true });
-    // Single-message notification lookup cached only m2 before ThreadScreen opened.
-    mailStore.upsertMessageDetail("me@example.test", detail("m2", "t1", ["INBOX", "UNREAD"], 2000));
+    await Effect.runPromise(mailStore.setSyncState("me@example.test", { fullSyncDone: true }));
+    await Effect.runPromise(
+      mailStore.upsertMessageDetail(
+        "me@example.test",
+        detail("m2", "t1", ["INBOX", "UNREAD"], 2000),
+      ),
+    );
     const getThread = vi.fn(async () => [
       detail("m1", "t1", ["INBOX"], 1000),
       detail("m2", "t1", ["INBOX", "UNREAD"], 2000),
@@ -286,7 +307,9 @@ describe("gmail:getThread hydration", () => {
   });
 
   it("returns cached messages if re-hydration for a new reply fails transiently", async () => {
-    mailStore.upsertMessageDetail("me@example.test", detail("m1", "t1", ["INBOX"], 1000));
+    await Effect.runPromise(
+      mailStore.upsertMessageDetail("me@example.test", detail("m1", "t1", ["INBOX"], 1000)),
+    );
     currentProvider = {
       kind: "gmail",
       getThread: vi.fn(async () => {
@@ -310,7 +333,7 @@ describe("gmail:getThread hydration", () => {
 
   it("hydrates Outlook/IMAP cache miss via provider.getMessage fallback and kicks off sync", async () => {
     providerKind = "outlook";
-    mailStore.setSyncState("me@example.test", { fullSyncDone: true });
+    await Effect.runPromise(mailStore.setSyncState("me@example.test", { fullSyncDone: true }));
     const getMessage = vi.fn(async () => detail("msg-outlook", "conv-1", ["INBOX", "UNREAD"]));
     currentProvider = {
       kind: "outlook",
@@ -327,7 +350,11 @@ describe("gmail:getThread hydration", () => {
 
     expect(getMessage).toHaveBeenCalledWith("me@example.test", "msg-outlook");
     expect(rows.map((m) => m.id)).toEqual(["msg-outlook"]);
-    expect(mailStore.getLabels("me@example.test").find((l) => l.id === "INBOX")).toMatchObject({
+    expect(
+      (await Effect.runPromise(mailStore.getLabels("me@example.test"))).find(
+        (l) => l.id === "INBOX",
+      ),
+    ).toMatchObject({
       total: 11,
       unread: 3,
     });

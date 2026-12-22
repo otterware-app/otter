@@ -9,23 +9,14 @@ import {
 
 import { measureSqlite } from "./long-tasks.ts";
 
-// Core builds some statements per call (`IN (?, ?, …)` lists, searches): the least recently
-// used beyond this are finalized.
 const KEPT_STATEMENTS = 200;
+const READS = /^\s*(SELECT|WITH|PRAGMA)\b/i;
 
-/**
- * Core's SQLite, in the app's documents (expo-sqlite's own SQLite, with FTS5 and JSON1), on its
- * synchronous API. Statements are prepared once and kept by their SQL: preparing again on every
- * run was half of what a sync's writes cost. Each run reads its rows to the end, or is reset, so
- * no kept statement holds a read open.
- */
 export function openDatabase(name: string, backgroundCheckpoints = false): SqlDatabase {
   const db = openDatabaseSync(name);
   // WAL with NORMAL: a commit no longer waits on the disk; a crash of the phone (not the app)
   // can lose the last commits, which the next sync fetches again.
   db.execSync("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
-  // SQLite's default 2 MB of pages leaves a large mailbox's indexes on disk, and each page a
-  // statement misses is a read the JS thread waits on.
   db.execSync("PRAGMA cache_size = -32768");
   // A commit crossing SQLite's WAL threshold would otherwise checkpoint on the JS thread.
   // A separate connection ensures the checkpoint doesn't hold the foreground connection's mutex.
@@ -103,10 +94,16 @@ export function openDatabase(name: string, backgroundCheckpoints = false): SqlDa
             result.resetSync();
           }
         }),
-      all: (...params) =>
-        measureSqlite("read", sql, () =>
-          statement(sql).executeSync<Record<string, SqlValue>>(bind(params)).getAllSync(),
-        ),
+      all: (...params) => {
+        const writes = !READS.test(sql);
+        return measureSqlite(writes ? "write" : "read", sql, () => {
+          const rows = statement(sql)
+            .executeSync<Record<string, SqlValue>>(bind(params))
+            .getAllSync();
+          if (writes) scheduleCheckpoint();
+          return rows;
+        });
+      },
       run: (...params) =>
         measureSqlite("write", sql, () => {
           const { changes } = statement(sql).executeSync(bind(params));

@@ -36,10 +36,10 @@ vi.mock("./folders.ts", async (original) => ({
   readMailbox: () => Effect.sync(() => state.after),
 }));
 vi.mock("../../storage/mail-store.ts", () => ({
-  getKv: (key: string) => state.kv.get(key) ?? null,
-  setKv: (key: string, value: string) => state.kv.set(key, value),
-  getMessageIdsForLabel: () => [],
-  applyHistoryChanges: () => {},
+  getKv: (key: string) => Effect.sync(() => state.kv.get(key) ?? null),
+  setKv: (key: string, value: string) => Effect.sync(() => state.kv.set(key, value)),
+  getMessageIdsForLabel: () => Effect.succeed([]),
+  applyHistoryChanges: () => Effect.void,
 }));
 vi.mock("../../storage/pending-label-writes.ts", () => ({
   renamePendingLabel: (_account: string, from: string, to: string) =>

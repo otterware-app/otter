@@ -7,7 +7,7 @@ import { callGatewayTool, gatewayTools } from "./installed-tools.ts";
 const fixture = vi.hoisted(() => ({ tools: [] as AgentTool[], run: vi.fn() }));
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
-  agentTools: () => fixture.tools,
+  agentTools: () => Effect.sync(() => fixture.tools),
   runAgentTool: fixture.run,
 }));
 
@@ -52,11 +52,11 @@ beforeEach(() => {
 
 it("offers only fixed gateway names and never includes project names in an idle poll", () => {
   const client = caller();
-  const offer = gatewayTools(client);
+  const offer = Effect.runSync(gatewayTools(client));
   expect(offer.map((t) => t.name)).toEqual(["ext_list_tools", "ext_run_tool"]);
   expect(JSON.stringify(offer)).not.toContain("A private project");
   fixture.tools = [tool("list_connections")];
-  expect(gatewayTools(client).map((t) => t.name)).toEqual(["list_connections"]);
+  expect(Effect.runSync(gatewayTools(client)).map((t) => t.name)).toEqual(["list_connections"]);
 });
 
 it("uses the original tool with the initiating caller, arguments and cancellation", async () => {

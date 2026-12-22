@@ -1,3 +1,4 @@
+import { runDrive } from "./database";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { waitUntil } from "cloudflare:workers";
@@ -25,7 +26,9 @@ import {
   createUpload,
   uploadFile,
 } from "./artifacts/uploads";
-import { serveRawContent, startContentSession } from "./content";
+import { respond } from "./http";
+import { driveStorage } from "./storage-backends";
+import { signContentGrant, serveRawContent, startContentSession } from "./content";
 import type { AuthenticatedActor, Env } from "./types";
 
 const readArtifactListResponse = S.decodeUnknownSync(artifactListResponseSchema);
@@ -176,7 +179,8 @@ async function fixture() {
   async function create(baseVersion?: number, expectedCurrentVersion = 2, caller = actor) {
     return readUploadSessionResponse(
       await (
-        await Effect.runPromise(
+        await runDrive(
+          env,
           createUpload(
             new Request("https://drive.otterware.app/api/v1/artifacts/roadmap/uploads", {
               method: "POST",
@@ -211,13 +215,14 @@ async function fixture() {
   async function publish(baseVersion?: number) {
     const session = await create(baseVersion);
     const upload = requestForFile();
-    await Effect.runPromise(uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
+    await runDrive(env, uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
     return readCompleteUploadResponse(
-      await (await Effect.runPromise(completeUpload(env, actor, session.id))).json(),
+      await (await runDrive(env, completeUpload(env, actor, session.id))).json(),
     ).data;
   }
   async function draft() {
-    await Effect.runPromise(
+    await runDrive(
+      env,
       createArtifact(
         new Request(env.APP_URL, {
           method: "POST",
@@ -229,7 +234,8 @@ async function fixture() {
     );
     const session = readUploadSessionResponse(
       await (
-        await Effect.runPromise(
+        await runDrive(
+          env,
           createUpload(
             new Request(env.APP_URL, {
               method: "POST",
@@ -243,7 +249,7 @@ async function fixture() {
       ).json(),
     ).data;
     const upload = requestForFile();
-    await Effect.runPromise(uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
+    await runDrive(env, uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
     return session;
   }
   return { db, database, env, objects, create, publish, requestForFile, edited, draft };
@@ -255,7 +261,7 @@ describe("discarding unpublished versions", () => {
     const before = [...objects.keys()];
     const session = await draft();
     expect(objects.size).toBe(before.length + 1);
-    expect((await Effect.runPromise(deleteDraft(env, actor, session.artifactId))).status).toBe(204);
+    expect((await runDrive(env, deleteDraft(env, actor, session.artifactId))).status).toBe(204);
     await Promise.all(vi.mocked(waitUntil).mock.calls.map(([work]) => work));
     expect([...objects.keys()]).toEqual(before);
     expect(
@@ -272,7 +278,7 @@ describe("discarding unpublished versions", () => {
       JSON.stringify([{ r2Key: key }]),
       session.id,
     );
-    await Effect.runPromise(deleteDraft(env, actor, session.artifactId));
+    await runDrive(env, deleteDraft(env, actor, session.artifactId));
     await Promise.all(vi.mocked(waitUntil).mock.calls.map(([work]) => work));
     expect([...objects.keys()]).toEqual(before);
   });
@@ -287,7 +293,7 @@ describe("discarding unpublished versions", () => {
     );
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      await Effect.runPromise(deleteDraft(env, actor, session.artifactId));
+      await runDrive(env, deleteDraft(env, actor, session.artifactId));
       await Promise.all(vi.mocked(waitUntil).mock.calls.map(([work]) => work));
       expect(env.ARTIFACTS.delete).not.toHaveBeenCalled();
       expect(log).toHaveBeenCalledWith(
@@ -315,7 +321,7 @@ describe("discarding unpublished versions", () => {
     );
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      await Effect.runPromise(deleteDraft(env, actor, session.artifactId));
+      await runDrive(env, deleteDraft(env, actor, session.artifactId));
       await Promise.all(vi.mocked(waitUntil).mock.calls.map(([work]) => work));
       expect([...objects.keys()]).toEqual(before);
       expect(log).toHaveBeenCalledWith(
@@ -328,17 +334,59 @@ describe("discarding unpublished versions", () => {
     }
   });
 
+  it.each([
+    ["{", "Invalid upload manifest"],
+    ["[{}]", "Missing key"],
+  ])(
+    "keeps an unreadable upload private and never publishes a partial version (%s)",
+    async (manifest, reason) => {
+      const { env, db, draft } = await fixture();
+      const session = await draft();
+      db.prepare("UPDATE artifact_upload SET manifest_json = ? WHERE id = ?").run(
+        manifest,
+        session.id,
+      );
+      await expect(
+        runDrive(env, completeUpload(env, { ...actor, id: "someone-else" }, session.id)),
+      ).rejects.toMatchObject({
+        status: 404,
+        code: "upload_not_found",
+      });
+      await expect(runDrive(env, completeUpload(env, actor, session.id))).rejects.toThrow(reason);
+      expect(
+        db.prepare("SELECT state FROM artifact WHERE id = ?").get(session.artifactId)?.state,
+      ).toBe("draft");
+    },
+  );
+
+  it("publishes only one immutable version when two completions race", async () => {
+    const { env, db, database, draft } = await fixture();
+    const session = await draft();
+    const batch = database.batch.bind(database);
+    vi.spyOn(database, "batch").mockImplementationOnce(async (statements) => {
+      expect((await runDrive(env, completeUpload(env, actor, session.id))).status).toBe(201);
+      return batch(statements);
+    });
+    await expect(runDrive(env, completeUpload(env, actor, session.id))).rejects.toMatchObject({
+      status: 409,
+      code: "version_conflict",
+    });
+    expect(
+      db
+        .prepare("SELECT number FROM artifact_version WHERE artifact_id = ?")
+        .all(session.artifactId),
+    ).toEqual([{ number: 1 }]);
+  });
+
   it("keeps a document published between the access check and cleanup", async () => {
     const { env, db, database, draft, objects } = await fixture();
     const session = await draft();
     const batch = database.batch.bind(database);
     vi.spyOn(database, "batch").mockImplementationOnce(async (statements) => {
-      await Effect.runPromise(completeUpload(env, actor, session.id));
+      await runDrive(env, completeUpload(env, actor, session.id));
       return batch(statements);
     });
-    await expect(
-      Effect.runPromise(deleteDraft(env, actor, session.artifactId)),
-    ).rejects.toMatchObject({
+    await expect(runDrive(env, deleteDraft(env, actor, session.artifactId))).rejects.toMatchObject({
       code: "not_a_draft",
     });
     expect(
@@ -367,7 +415,8 @@ describe("discarding unpublished versions", () => {
       session.id,
     );
     await expect(
-      Effect.runPromise(
+      runDrive(
+        env,
         completeMultipartFile(
           new Request(env.APP_URL, { method: "POST", body: JSON.stringify(body) }),
           env,
@@ -382,7 +431,7 @@ describe("discarding unpublished versions", () => {
 
 describe("streaming a version archive", () => {
   const archive = (env: Env) =>
-    Effect.runPromise(versionArchive(env, "roadmap", { id: "version-1", number: 1 }));
+    runDrive(env, versionArchive(env, "roadmap", { id: "version-1", number: 1 }));
 
   it("reads on demand and finishes empty and multi-chunk members in order", async () => {
     const { env } = await fixture();
@@ -504,11 +553,12 @@ describe("publishing document edits", () => {
     const { encodedPath } = requestForFile();
     const nonempty = await create();
     await expect(
-      Effect.runPromise(uploadFile(request(), env, actor, nonempty.id, encodedPath)),
+      runDrive(env, uploadFile(request(), env, actor, nonempty.id, encodedPath)),
     ).rejects.toMatchObject({ code: "body_required" });
     const session = readUploadSessionResponse(
       await (
-        await Effect.runPromise(
+        await runDrive(
+          env,
           createUpload(
             new Request(env.APP_URL, {
               method: "POST",
@@ -526,10 +576,10 @@ describe("publishing document edits", () => {
       ).json(),
     ).data;
     expect(
-      (await Effect.runPromise(uploadFile(request(), env, actor, session.id, encodedPath))).status,
+      (await runDrive(env, uploadFile(request(), env, actor, session.id, encodedPath))).status,
     ).toBe(204);
     const published = readCompleteUploadResponse(
-      await (await Effect.runPromise(completeUpload(env, actor, session.id))).json(),
+      await (await runDrive(env, completeUpload(env, actor, session.id))).json(),
     );
     expect(published.data.version.byteSize).toBe(0);
   });
@@ -540,9 +590,9 @@ describe("publishing document edits", () => {
     const session = await create(1);
     expect(session.files.map((file) => file.path)).toEqual(["docs/README.md"]);
     const upload = requestForFile();
-    await Effect.runPromise(uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
+    await runDrive(env, uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
     const published = readCompleteUploadResponse(
-      await (await Effect.runPromise(completeUpload(env, actor, session.id))).json(),
+      await (await runDrive(env, completeUpload(env, actor, session.id))).json(),
     ).data;
     expect(published.version.number).toBe(3);
     expect(published.version.fileCount).toBe(3);
@@ -561,7 +611,8 @@ describe("publishing document edits", () => {
       ),
     ).toBe(true);
     for (const [key, object] of before) expect(objects.get(key as string)).toEqual(object);
-    const image = await Effect.runPromise(
+    const image = await runDrive(
+      env,
       readContent(
         new Request(
           "https://drive.otterware.app/api/v1/artifacts/roadmap/content?version=3&path=docs/images/chart.svg",
@@ -575,7 +626,8 @@ describe("publishing document edits", () => {
     const archive = unzipSync(
       new Uint8Array(
         await (
-          await Effect.runPromise(
+          await runDrive(
+            env,
             downloadArtifact(
               new Request(
                 "https://drive.otterware.app/api/v1/artifacts/roadmap/download?version=3",
@@ -603,7 +655,7 @@ describe("publishing document edits", () => {
     const body = "<svg>Chart from version 2</svg>";
     const upload = requestForFile(body, "docs/images/chart.svg", await hash(body));
     await expect(
-      Effect.runPromise(uploadFile(upload.request, env, actor, session.id, upload.encodedPath)),
+      runDrive(env, uploadFile(upload.request, env, actor, session.id, upload.encodedPath)),
     ).rejects.toMatchObject({ status: 404, code: "file_not_expected" });
   });
 
@@ -625,9 +677,9 @@ describe("publishing document edits", () => {
     expect(env.ARTIFACTS.put).not.toHaveBeenCalled();
     const session = await create(1);
     const upload = requestForFile();
-    await Effect.runPromise(uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
+    await runDrive(env, uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
     db.prepare("UPDATE artifact SET version_count = 3").run();
-    await expect(Effect.runPromise(completeUpload(env, actor, session.id))).rejects.toMatchObject({
+    await expect(runDrive(env, completeUpload(env, actor, session.id))).rejects.toMatchObject({
       status: 409,
       code: "version_conflict",
     });
@@ -672,7 +724,8 @@ describe("Markdown content sessions", () => {
     const { env } = await fixture();
     const preview = readArtifactPreviewResponse(
       await (
-        await Effect.runPromise(
+        await runDrive(
+          env,
           previewArtifact(
             new Request("https://drive.otterware.app/api/v1/artifacts/roadmap/preview?version=1"),
             env,
@@ -686,13 +739,11 @@ describe("Markdown content sessions", () => {
       "https://usercontent.otterware.app/raw/a/artifact-1/version-1/",
     );
     const token = new URL(preview.url).pathname.split("/").pop()!;
-    const session = await Effect.runPromise(
-      startContentSession(new Request(preview.url), env, token),
-    );
+    const session = await runDrive(env, startContentSession(new Request(preview.url), env, token));
     const cookie = session.headers.get("set-cookie")!.split(";")[0]!;
     vi.setSystemTime(new Date("2026-10-02T08:06:00Z"));
     await expect(
-      Effect.runPromise(startContentSession(new Request(preview.url), env, token)),
+      runDrive(env, startContentSession(new Request(preview.url), env, token)),
     ).rejects.toMatchObject({
       code: "expired_grant",
     });
@@ -700,19 +751,22 @@ describe("Markdown content sessions", () => {
     const request = new Request(imageUrl, { headers: { cookie } });
     expect(
       await (
-        await Effect.runPromise(
+        await runDrive(
+          env,
           serveRawContent(request, env, "artifact-1", "version-1", "docs/images/chart.svg"),
         )
       ).text(),
     ).toBe("<svg>Chart from version 1</svg>");
     await expect(
-      Effect.runPromise(
+      runDrive(
+        env,
         serveRawContent(request, env, "artifact-1", "version-2", "docs/images/chart.svg"),
       ),
     ).rejects.toMatchObject({ status: 403 });
     vi.setSystemTime(new Date("2026-10-02T12:01:00Z"));
     await expect(
-      Effect.runPromise(
+      runDrive(
+        env,
         serveRawContent(request, env, "artifact-1", "version-1", "docs/images/chart.svg"),
       ),
     ).rejects.toMatchObject({ code: "expired_grant" });
@@ -721,7 +775,8 @@ describe("Markdown content sessions", () => {
 
 describe("an app reading documents in place", () => {
   const content = (env: Env, range?: string) =>
-    Effect.runPromise(
+    runDrive(
+      env,
       readContent(
         new Request(
           "https://drive.otterware.app/api/v1/artifacts/roadmap/content?version=1&path=files/report.pdf",
@@ -752,7 +807,8 @@ describe("an app reading documents in place", () => {
     const list = async (query: string) =>
       readArtifactListResponse(
         await (
-          await Effect.runPromise(
+          await runDrive(
+            env,
             listArtifacts(
               new Request(`https://drive.otterware.app/api/v1/artifacts${query}`),
               env,
@@ -766,11 +822,100 @@ describe("an app reading documents in place", () => {
     expect(preview?.url).toMatch(/^https:\/\/usercontent\.otterware\.app\/raw\/session\//);
     expect(preview?.contentType).toBe("text/markdown");
     const token = new URL(preview!.url).pathname.split("/").pop()!;
-    const session = await Effect.runPromise(
-      startContentSession(new Request(preview!.url), env, token),
-    );
+    const session = await runDrive(env, startContentSession(new Request(preview!.url), env, token));
     expect(session.headers.get("location")).toBe(
       "https://usercontent.otterware.app/raw/a/artifact-1/version-2/docs/README.md",
     );
+  });
+});
+
+describe("damaged stored JSON", () => {
+  async function storageFixture() {
+    const { db, env } = await fixture();
+    db.exec(`INSERT INTO storage_backend
+      (id, drive_id, name, provider, location_json, credentials_ciphertext, created_by_user_id, created_at)
+      VALUES ('bad','org-1','Damaged','s3','{}','sealed','user-1','2026-01-01'),
+      ('good','org-1','Working','gcs','{"provider":"gcs","bucket":"files","prefix":""}','sealed','user-1','2026-01-01')`);
+    return (method: string, ...rest: string[]) =>
+      runDrive(
+        env,
+        respond(
+          driveStorage(
+            new Request(env.APP_URL, {
+              method,
+              ...(method === "PATCH" ? { body: JSON.stringify({ name: "New name" }) } : {}),
+            }),
+            env,
+            actor,
+            actor.folderId,
+            rest,
+          ),
+        ),
+      );
+  }
+
+  it("omits only the storage connection with an unreadable location", async () => {
+    const storage = await storageFixture();
+    const response = await storage("GET");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ data: { backends: [{ id: "good" }] } });
+  });
+
+  it("disconnects unused storage without reading its location", async () => {
+    const storage = await storageFixture();
+    expect((await storage("DELETE", "bad")).status).toBe(204);
+  });
+
+  it("reports an invalid location when rotating storage credentials", async () => {
+    const storage = await storageFixture();
+    const response = await storage("PATCH", "bad");
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "validation_error" } });
+  });
+
+  it.each([
+    [null, null, 400, "validation_error"],
+    ['{"artifact":["read"]}', '{"folderId":5}', 400, "validation_error"],
+    ["{}", "{", 403, "access_revoked"],
+  ] as const)(
+    "checks key permissions %s before metadata %s",
+    async (permissions, metadata, status, code) => {
+      const { db, env } = await fixture();
+      db.prepare(`INSERT INTO apikey(id,configId,referenceId,key,enabled,createdAt,updatedAt,permissions,metadata)
+      VALUES('key','user','user-1','test',1,'2026-01-01','2026-01-01',?,?)`).run(
+        permissions,
+        metadata,
+      );
+      const token = await runDrive(
+        env,
+        signContentGrant(env, {
+          principal: { userId: "user-1", keyId: "key" },
+          artifactId: "artifact-1",
+          versionId: "version-2",
+          entryPath: "docs/README.md",
+        }),
+      );
+      const response = await runDrive(
+        env,
+        respond(startContentSession(new Request(env.CONTENT_URL), env, token)),
+      );
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ error: { code } });
+    },
+  );
+
+  it("reports the manifest field for a pending upload owned by the caller", async () => {
+    const { db, env, create, requestForFile } = await fixture();
+    const session = await create();
+    db.prepare("UPDATE artifact_upload SET manifest_json = ? WHERE id = ?").run("[{}]", session.id);
+    const upload = requestForFile();
+    const response = await runDrive(
+      env,
+      respond(uploadFile(upload.request, env, actor, session.id, upload.encodedPath)),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: { code: "validation_error", details: [{ path: [0, "path"] }] },
+    });
   });
 });

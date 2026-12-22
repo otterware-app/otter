@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -85,9 +86,9 @@ async function boot() {
 describe("core's Gmail provider on the made-up mailbox", { timeout: 60_000 }, () => {
   it("a write to a message deleted elsewhere drops it instead of failing", async () => {
     const { mailStore, invoke, gmail } = await boot();
-    const inbox = () => mailStore.getMessageIdsForLabel(EMAIL, "INBOX");
-    await until(() => inbox().length > 0, "initial mailbox");
-    const gone = inbox()[0]!;
+    const inbox = () => Effect.runPromise(mailStore.getMessageIdsForLabel(EMAIL, "INBOX"));
+    await until(async () => (await inbox()).length > 0, "initial mailbox");
+    const gone = (await inbox())[0]!;
     expect((await gmail(`/messages/${gone}`, { method: "DELETE" })).status).toBe(204);
 
     await invoke("gmail:modifyMessage", {
@@ -95,12 +96,12 @@ describe("core's Gmail provider on the made-up mailbox", { timeout: 60_000 }, ()
       messageId: gone,
       removeLabelIds: ["UNREAD"],
     });
-    expect(inbox()).not.toContain(gone);
+    expect(await inbox()).not.toContain(gone);
 
     await expect(
       invoke("gmail:modifyMessage", {
         accountId: EMAIL,
-        messageId: inbox()[0],
+        messageId: (await inbox())[0],
         addLabelIds: ["NO_SUCH_LABEL"],
       }),
     ).rejects.toThrow(/400/);
@@ -108,13 +109,12 @@ describe("core's Gmail provider on the made-up mailbox", { timeout: 60_000 }, ()
 
   it("marks every unread message in a label read, on Gmail too", async () => {
     const { mailStore, invoke, gmail } = await boot();
-    const unread = () => mailStore.getUnreadIdsForLabel(EMAIL, "INBOX");
-    await until(() => unread().length > 0, "unread mail");
-    const ids = unread();
+    const unread = () => Effect.runPromise(mailStore.getUnreadIdsForLabel(EMAIL, "INBOX"));
+    await until(async () => (await unread()).length > 0, "unread mail");
+    const ids = await unread();
 
     await invoke("gmail:markLabelRead", { accountId: EMAIL, labelId: "INBOX" });
-    expect(unread()).toEqual([]);
-    // The write can still be on its way (pending) while the first syncs run.
+    expect(await unread()).toEqual([]);
     const labels = async () =>
       readLabels(await (await gmail(`/messages/${ids[0]}`)).json()).labelIds;
     await until(async () => !(await labels()).includes("UNREAD"), "the write to reach Gmail");

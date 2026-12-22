@@ -1,3 +1,4 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import type { MailOperations, SendMessageParams } from "@otter/contracts/mail-operations";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -75,17 +76,22 @@ const review = (
   draftId?: string,
   serverId?: string,
 ) =>
-  evaluate(() => {
-    if (!session.owner.current()) return;
-    // Saving a review can fail independently of the small delivery receipt.
+  Effect.gen(function* () {
+    // Keep the provider id even if saving the review fails.
     if (draftId && claim) {
-      try {
-        claim.linkDraft(draftId);
-      } catch (error) {
-        logger.failure("mail", "Could not record the provider draft", error);
-      }
+      yield* undisturbed(
+        Effect.suspend(() => (session.owner.current() ? claim.linkDraft(draftId) : Effect.void)),
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => logger.failure("mail", "Could not record the provider draft", error)),
+        ),
+      );
     }
-    holdForReview(accountId, mail, draftId, serverId);
+    yield* undisturbed(
+      Effect.suspend(() =>
+        session.owner.current() ? holdForReview(accountId, mail, draftId, serverId) : Effect.void,
+      ),
+    );
   }).pipe(
     Effect.catch((error) =>
       Effect.sync(() => logger.failure("mail", "Could not keep a send for review", error)),
@@ -115,7 +121,6 @@ const schedule = Effect.fn("Mail.schedule")(function* (
   if (Result.isFailure(scheduled)) {
     const error = scheduled.failure;
     if (error instanceof SendUncertain) {
-      // A lost response from Outlook can leave the message in its Outbox.
       const serverId =
         error instanceof ScheduledOnServer
           ? error.serverId
@@ -166,7 +171,11 @@ const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?
           previous &&
           previous !== sent.success.messageId
         ) {
-          yield* evaluate(() => store.deleteMessage(accountId, previous)).pipe(Effect.ignore);
+          yield* undisturbed(
+            Effect.suspend(() =>
+              owner.current() ? store.deleteMessage(accountId, previous) : Effect.void,
+            ),
+          ).pipe(Effect.ignore);
         }
         return sent.success;
       }
@@ -272,7 +281,7 @@ const sendPrepared = Effect.fn("Mail.sendPrepared")(function* (
         : undefined;
   }
   yield* evaluate(owner.assertActive);
-  if (draft && claim) yield* evaluate(() => claim.linkDraft(draft));
+  if (draft && claim) yield* claim.linkDraft(draft);
   return time === undefined
     ? yield* deliver(message, draft)
     : yield* schedule(message, time, draft);
@@ -289,12 +298,13 @@ const submit = Effect.fn("Mail.submit")(function* (
   if (key || draftId || provider.getDraftRevision) {
     const fingerprint = yield* draftFingerprint(mail);
     const digest = yield* sha256Hex(JSON.stringify([fingerprint, mail.threadId, replyTo, time]));
-    yield* evaluate(owner.assertActive);
-    const claim = yield* evaluate(() =>
-      claimDelivery(accountId, key, draftId, digest, message.expectRevision),
+    const claim = yield* undisturbed(
+      Effect.andThen(
+        evaluate(owner.assertActive),
+        claimDelivery(accountId, key, draftId, digest, message.expectRevision),
+      ),
     );
     if ("prior" in claim) return claim.prior;
-    // Providers whose id survives edits submit a private copy and compare the source before cleanup.
     if (provider.getDraftRevision)
       submission.context = {
         expectRevision: message.expectRevision,
@@ -307,8 +317,14 @@ const submit = Effect.fn("Mail.submit")(function* (
 
   const result = yield* Effect.result(sendPrepared(submission, replyTo, time));
   const { claim } = submission;
-  if (claim && owner.current()) {
-    yield* evaluate(() => claim.finish(Result.isSuccess(result) ? result.success : undefined)).pipe(
+  if (claim) {
+    yield* undisturbed(
+      Effect.suspend(() =>
+        owner.current()
+          ? claim.finish(Result.isSuccess(result) ? result.success : undefined)
+          : Effect.void,
+      ),
+    ).pipe(
       Effect.catch((error) =>
         Effect.sync(() => logger.failure("mail", "Could not record delivery", error)),
       ),

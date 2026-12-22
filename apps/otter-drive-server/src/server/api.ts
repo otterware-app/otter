@@ -1,3 +1,5 @@
+import type { SqlError } from "effect/sql/SqlError";
+import type { D1Client } from "@effect/sql-d1/D1Client";
 import * as Effect from "effect/Effect";
 import { env } from "cloudflare:workers";
 import type { AuthenticatedActor } from "./types";
@@ -51,11 +53,11 @@ type ApiRoute = [
     call: ApiCall,
     id: string,
     childId: string,
-  ) => Effect.Effect<Response, Error | HttpError>,
+  ) => Effect.Effect<Response, Error | SqlError | HttpError, D1Client>,
 ];
 
 type Caller = ApiCall["actor"];
-type Answer = Effect.Effect<Response, Error | HttpError>;
+type Answer = Effect.Effect<Response, Error | SqlError | HttpError, D1Client>;
 
 const withRequest =
   (answer: (request: Request, env: Env, actor: Caller, id: string) => Answer): ApiRoute[2] =>
@@ -79,22 +81,22 @@ const withChild =
     answer(request, env, actor, id, child);
 
 const ROUTES_IN_ORDER: ApiRoute[] = [
-  ["GET", "folders", withoutRequest(listFolders)],
-  ["POST", "folders", withRequest(createFolder)],
-  ["POST", "folders/:id/owner/*", withRequest(transferDrive)],
+  ["GET", "folders", ({ actor }) => listFolders(actor)],
+  ["POST", "folders", ({ request, actor }) => createFolder(request, actor)],
+  ["POST", "folders/:id/owner/*", ({ request, actor }, id) => transferDrive(request, actor, id)],
   [
     "ANY",
     "folders/:id/members/*",
-    withRest((request, env, actor, id, [member]) => driveMembers(request, env, actor, id, member)),
+    ({ request, actor, rest }, id) => driveMembers(request, actor, id, rest[0]),
   ],
   ["ANY", "folders/:id/sharing/*", withRest(folderSharing)],
   ["ANY", "folders/:id/storage/*", withRest(driveStorage)],
-  ["PATCH", "folders/:id", withRequest(updateFolder)],
-  ["DELETE", "folders/:id", withoutRequest(deleteFolder)],
+  ["PATCH", "folders/:id", ({ request, actor }, id) => updateFolder(request, actor, id)],
+  ["DELETE", "folders/:id", ({ actor }, id) => deleteFolder(actor, id)],
 
   ["GET", "shared", withoutRequest(sharedWithMe)],
-  ["GET", "people", withRequest(suggestPeople)],
-  ["POST", "links/:token/*", withoutRequest(acceptLink)],
+  ["GET", "people", ({ request, actor }) => suggestPeople(request, actor)],
+  ["POST", "links/:token/*", ({ actor }, id) => acceptLink(actor, id)],
   ["GET", "me/*", ({ actor }) => Effect.succeed(whoAmI(actor))],
 
   ["GET", "artifacts", withRequest(listArtifacts)],
@@ -107,8 +109,8 @@ const ROUTES_IN_ORDER: ApiRoute[] = [
   ["POST", "artifacts/:id/restore/*", ({ actor }, id) => archiveArtifact(env, actor, id, true)],
   ["POST", "artifacts/:id/move/*", withRequest(moveArtifact)],
   ["DELETE", "artifacts/:id/permanent", withoutRequest(permanentlyDeleteArtifact)],
-  ["GET", "artifacts/:id/versions/*", withoutRequest(listVersions)],
-  ["GET", "artifacts/:id/files/*", withRequest(listFiles)],
+  ["GET", "artifacts/:id/versions/*", ({ actor }, id) => listVersions(actor, id)],
+  ["GET", "artifacts/:id/files/*", ({ request, actor }, id) => listFiles(request, actor, id)],
   ["GET", "artifacts/:id/content/*", withRequest(readContent)],
   ["GET", "artifacts/:id/download/*", withRequest(downloadArtifact)],
   ["GET", "artifacts/:id/preview/*", withRequest(previewArtifact)],
@@ -126,7 +128,7 @@ export const answerApi = Effect.fnUntraced(function* (
   request: Request,
   segments: string[],
   actor: ApiCall["actor"],
-): Effect.fn.Return<Response, Error | HttpError> {
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
   for (const [method, pattern, answer] of ROUTES_IN_ORDER) {
     if (method !== "ANY" && method !== request.method) continue;
     const match = matchPath(pattern, segments);

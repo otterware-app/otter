@@ -1,10 +1,15 @@
+import type { SqlError } from "effect/sql/SqlError";
+import { D1Client } from "@effect/sql-d1/D1Client";
 import * as Option from "effect/Option";
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { decodeFirst } from "./database";
 import type { Env } from "./types";
+
+const UserIdRow = S.Struct({ userId: S.String });
 
 const readEvents = S.decodeUnknownOption(S.Record(recordKey, S.Unknown));
 
@@ -40,10 +45,12 @@ const verify = Effect.fnUntraced(function* (env: Env, token: string, maxTokenAge
 export const identityRequest = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
-): Effect.fn.Return<Response, Error> {
+): Effect.fn.Return<Response, Error | SqlError, D1Client> {
   const path = new URL(request.url).pathname;
   if (request.method !== "POST") return new Response(null, { status: 405 });
   const verified = yield* Effect.gen(function* () {
+    const sql = yield* D1Client;
+
     if (path.endsWith("/logout")) {
       const form = yield* attempt(() => request.formData());
       const token = form.get("logout_token");
@@ -58,22 +65,12 @@ export const identityRequest = Effect.fnUntraced(function* (
         !events?.["http://schemas.openid.net/event/backchannel-logout"]
       )
         return new Response(null, { status: 400 });
-      const results = yield* attempt(() =>
-        env.DB.batch([
-          env.DB.prepare("DELETE FROM otter_logout_token WHERE expiresAt < ?").bind(Date.now()),
-          env.DB.prepare(
-            "INSERT OR IGNORE INTO otter_logout_token (id, expiresAt) VALUES (?, ?)",
-          ).bind(claims.jti, Date.now() + 180_000),
-        ]),
-      );
-      if (!results[1]?.meta.changes) return new Response(null, { status: 400 });
-      yield* attempt(() =>
-        env.DB.prepare(
-          "DELETE FROM session WHERE otterSessionId = ? AND userId IN (SELECT userId FROM account WHERE providerId = 'otter' AND accountId = ?)",
-        )
-          .bind(claims.sid, claims.sub)
-          .run(),
-      );
+      const results = yield* sql.batch([
+        sql`DELETE FROM otter_logout_token WHERE expiresAt < ${Date.now()}`,
+        sql`INSERT OR IGNORE INTO otter_logout_token (id, expiresAt) VALUES (${claims.jti}, ${Date.now() + 180_000}) RETURNING id`,
+      ]);
+      if (!results[1].length) return new Response(null, { status: 400 });
+      yield* sql`DELETE FROM session WHERE otterSessionId = ${claims.sid} AND userId IN (SELECT userId FROM account WHERE providerId = 'otter' AND accountId = ${claims.sub})`;
       return new Response(null, { status: 204 });
     }
     if (!path.endsWith("/delete")) return new Response(null, { status: 404 });
@@ -84,39 +81,28 @@ export const identityRequest = Effect.fnUntraced(function* (
       return new Response(null, { status: 400 });
     return claims.sub;
   }).pipe(Effect.catch(() => Effect.succeed(new Response(null, { status: 401 }))));
-  return typeof verified === "string" ? yield* deleteIdentity(env, verified) : verified;
+  return typeof verified === "string" ? yield* deleteIdentity(verified) : verified;
 });
 
-/** D1 executes the guard, tombstone, and deletion as one transaction. */
 export const deleteIdentity = Effect.fnUntraced(function* (
-  env: Env,
   subject: string,
-): Effect.fn.Return<Response, Error> {
-  const account = yield* attempt(() =>
-    env.DB.prepare("SELECT userId FROM account WHERE providerId = 'otter' AND accountId = ?")
-      .bind(subject)
-      .first<{ userId: string }>(),
-  );
+): Effect.fn.Return<Response, Error | SqlError, D1Client> {
+  const sql = yield* D1Client;
+
+  const account =
+    yield* sql`SELECT userId FROM account WHERE providerId = 'otter' AND accountId = ${subject}`.pipe(
+      decodeFirst(UserIdRow),
+    );
   if (!account) return new Response(null, { status: 204 });
-  const result = yield* attempt(() =>
-    env.DB.batch([
-      env.DB.prepare(
-        `INSERT OR IGNORE INTO otter_identity_deleted(subject,deletedAt)
-      SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM artifact WHERE owner_user_id=?)
-      AND NOT EXISTS(SELECT 1 FROM folder WHERE owner_user_id=? AND kind='shared')`,
-      ).bind(subject, new Date().toISOString(), account.userId, account.userId),
-      env.DB.prepare(
-        `DELETE FROM folder WHERE owner_user_id=? AND EXISTS(SELECT 1 FROM otter_identity_deleted WHERE subject=?)`,
-      ).bind(account.userId, subject),
-      env.DB.prepare(
-        `DELETE FROM apikey WHERE referenceId=? AND EXISTS(SELECT 1 FROM otter_identity_deleted WHERE subject=?)`,
-      ).bind(account.userId, subject),
-      env.DB.prepare(
-        `DELETE FROM user WHERE id=? AND EXISTS(SELECT 1 FROM otter_identity_deleted WHERE subject=?)`,
-      ).bind(account.userId, subject),
-    ]),
-  );
-  if (!result[3]?.meta.changes)
+  const result = yield* sql.batch([
+    sql`INSERT OR IGNORE INTO otter_identity_deleted(subject,deletedAt)
+      SELECT ${subject},${new Date().toISOString()} WHERE NOT EXISTS(SELECT 1 FROM artifact WHERE owner_user_id=${account.userId})
+      AND NOT EXISTS(SELECT 1 FROM folder WHERE owner_user_id=${account.userId} AND kind='shared')`,
+    sql`DELETE FROM folder WHERE owner_user_id=${account.userId} AND EXISTS(SELECT 1 FROM otter_identity_deleted WHERE subject=${subject})`,
+    sql`DELETE FROM apikey WHERE referenceId=${account.userId} AND EXISTS(SELECT 1 FROM otter_identity_deleted WHERE subject=${subject})`,
+    sql`DELETE FROM user WHERE id=${account.userId} AND EXISTS(SELECT 1 FROM otter_identity_deleted WHERE subject=${subject}) RETURNING id`,
+  ]);
+  if (!result[3].length)
     return Response.json(
       {
         message:

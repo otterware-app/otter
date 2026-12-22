@@ -6,8 +6,8 @@ import { runs } from "../modules.ts";
 import { grantsService } from "./account-store.ts";
 
 export type InvitationSource = {
-  cachedMessage(accountId: string, messageId: string): MessageDetail | null;
-  cachedThread(accountId: string, threadId: string): MessageSummary[];
+  cachedMessage(accountId: string, messageId: string): Effect.Effect<MessageDetail | null, Error>;
+  cachedThread(accountId: string, threadId: string): Effect.Effect<MessageSummary[], Error>;
   fetchMessage(accountId: string, messageId: string): Effect.Effect<MessageDetail, Error>;
   hasCachedAttachment(
     accountId: string,
@@ -35,7 +35,6 @@ export type AccountResource = {
   probe?(account: MailAccount): Effect.Effect<boolean, Error>;
 };
 
-// The same profile can open with fewer services than the ones that wrote its data.
 const resources = backendCache(() => new Map<ResourceKind, AccountResource>());
 
 export function registerResource(kind: ResourceKind, resource: AccountResource) {

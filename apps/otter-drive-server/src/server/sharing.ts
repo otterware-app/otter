@@ -1,3 +1,5 @@
+import type { SqlError } from "effect/sql/SqlError";
+import type { D1Client } from "@effect/sql-d1/D1Client";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { sharingResponseSchema } from "@otter/contracts/drive";
@@ -37,7 +39,7 @@ const handle = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   target: Target,
   rest: string[],
-): Effect.fn.Return<Response, Error | HttpError> {
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
   const [section, entryId] = rest;
   if (!section && request.method === "GET") {
     if (!canReadWithKey(actor))
@@ -49,7 +51,7 @@ const handle = Effect.fnUntraced(function* (
   if (actor.type !== "user")
     return yield* Effect.fail(new HttpError(403, "forbidden", "Sign in to share documents."));
 
-  const chain = yield* folderChain(env, target.folderId);
+  const chain = yield* folderChain(target.folderId);
   const change = { env, actor, target, drive: chain.at(-1)! };
   if (section === "people" && !entryId && request.method === "POST") {
     const result = yield* addPeople(request, change);
@@ -71,7 +73,6 @@ const handle = Effect.fnUntraced(function* (
   return yield* Effect.fail(new HttpError(404, "not_found", "API endpoint not found."));
 });
 
-/** `/folders/:id/sharing[/people[/:id]|/link]` */
 export const folderSharing = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
@@ -79,10 +80,9 @@ export const folderSharing = Effect.fnUntraced(function* (
   folderId: string,
   rest: string[],
 ) {
-  return yield* handle(request, env, actor, yield* loadFolderTarget(env, actor, folderId), rest);
+  return yield* handle(request, env, actor, yield* loadFolderTarget(actor, folderId), rest);
 });
 
-/** `/artifacts/:ref/sharing[/people[/:id]|/link]` */
 export const artifactSharing = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
@@ -90,5 +90,5 @@ export const artifactSharing = Effect.fnUntraced(function* (
   reference: string,
   rest: string[],
 ) {
-  return yield* handle(request, env, actor, yield* loadArtifactTarget(env, actor, reference), rest);
+  return yield* handle(request, env, actor, yield* loadArtifactTarget(actor, reference), rest);
 });

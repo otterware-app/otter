@@ -1,6 +1,6 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/runtime/effects";
-// IMAP avoids Gmail API quota during initial sync but lacks snippets and category labels; the API fills those later.
 
 import { platform } from "@otter/runtime/platform";
 import {
@@ -61,14 +61,13 @@ export const fillOverImap = Effect.fnUntraced(function* (
           const folders = yield* client.list();
           yield* evaluate(ctx.assertActive);
           const userLabels = new Map(
-            store
-              .getLabels(accountId)
+            (yield* store.getLabels(accountId))
               .filter((l) => l.type === "user")
               .map((l) => [l.name, l.id]),
           );
           let synced = 0;
           let total = 0;
-          ctx.update({ phase: "full", synced, total: null });
+          yield* evaluate(() => ctx.update({ phase: "full", synced, total: null }));
           for (const [use, folderLabel] of FOLDERS) {
             const folder = folders.find((f) => f.specialUse === use);
             if (!folder) {
@@ -80,7 +79,7 @@ export const fillOverImap = Effect.fnUntraced(function* (
             yield* evaluate(ctx.assertActive);
             const uids = (yield* client.search("ALL")).sort((a, b) => b - a);
             total += uids.length;
-            ctx.update({ total });
+            yield* evaluate(() => ctx.update({ total }));
             for (let i = 0; i < uids.length; i += ROWS_PER_FETCH) {
               const fetched = yield* client.fetch(uids.slice(i, i + ROWS_PER_FETCH), {
                 flags: true,
@@ -88,25 +87,27 @@ export const fillOverImap = Effect.fnUntraced(function* (
                 headers: HEADERS,
                 gmail: true,
               });
-              yield* evaluate(() => {
-                ctx.assertActive();
-                const rows = fetched
-                  .map((m) => rowOf(m, folderLabel, userLabels))
-                  .filter((row): row is MessageSummary => row !== null);
-                const fresh = new Set(
-                  store.filterUnknownIds(
+              yield* undisturbed(
+                Effect.gen(function* () {
+                  yield* evaluate(ctx.assertActive);
+                  const rows = fetched
+                    .map((m) => rowOf(m, folderLabel, userLabels))
+                    .filter((row): row is MessageSummary => row !== null);
+                  const fresh = new Set(
+                    yield* store.filterUnknownIds(
+                      accountId,
+                      rows.map((row) => row.id),
+                    ),
+                  );
+                  yield* store.upsertMessages(
                     accountId,
-                    rows.map((row) => row.id),
-                  ),
-                );
-                store.upsertMessages(
-                  accountId,
-                  rows.filter((row) => fresh.has(row.id)),
-                );
-                synced += rows.length;
-                ctx.update({ synced });
-                ctx.bumpRevision();
-              });
+                    rows.filter((row) => fresh.has(row.id)),
+                  );
+                  synced += rows.length;
+                  yield* evaluate(() => ctx.update({ synced }));
+                  yield* evaluate(() => ctx.bumpRevision());
+                }),
+              );
             }
           }
         }),

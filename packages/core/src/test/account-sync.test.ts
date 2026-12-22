@@ -11,29 +11,30 @@ import {
 } from "@otter/contracts/agent-sync";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
-/** The relay's store, as apps/otter-server keeps it, for every device of the account. */
 const relay = {
   entries: new Map<string, { version: number; value: unknown }>(),
   head: 0,
   clients: new Map<string, number>(),
-  /** Mailboxes linked with proof, by address. */
   linked: new Set<string>(),
   down: false,
 };
 
 const relayStore: AgentStore = {
-  get: (key) => structuredClone(relay.entries.get(key)?.value),
+  get: (key) => Effect.sync(() => structuredClone(relay.entries.get(key)?.value)),
   set: (key, value) =>
-    void relay.entries.set(key, { version: ++relay.head, value: structuredClone(value) }),
-  turnKeys: () => [],
-  removeTurns: () => {},
-  deviceKeys: () => [],
-  secretKeys: () => [],
+    Effect.sync(
+      () => void relay.entries.set(key, { version: ++relay.head, value: structuredClone(value) }),
+    ),
+  turns: () => Effect.sync(() => []),
+  removeTurns: () => Effect.sync(() => {}),
+  deviceKeys: () => Effect.sync(() => []),
+  secretKeys: () => Effect.sync(() => []),
 };
 
 function exchange({ client, since, mutations }: AgentSyncRequest): AgentSyncResponse {
   const last = relay.clients.get(client) ?? 0;
-  for (const { id, mutation } of mutations) if (id > last) applyMutation(relayStore, mutation);
+  for (const { id, mutation } of mutations)
+    if (id > last) Effect.runSync(applyMutation(relayStore, mutation));
   relay.clients.set(client, Math.max(last, ...mutations.map((m) => m.id)));
   const changes = [...relay.entries.entries()]
     .filter(([, e]) => e.version > since)
@@ -81,7 +82,6 @@ vi.mock("@otter/extension-mail/core/visibility", () => ({ turnedOffMailboxes: ()
 vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
   followMailboxArrangement: () => {},
 }));
-/** Who's signed in, by device. */
 const signedIn = new Map<string, Set<string>>();
 let current = "";
 vi.mock("@otter/runtime/connections/sign-in-state", () => ({
@@ -89,7 +89,6 @@ vi.mock("@otter/runtime/connections/sign-in-state", () => ({
     signedIn.get(current)?.has(typeof a === "string" ? a : a.id) ?? false,
 }));
 
-/** A device of the account: its own database and files, and its own copy of core. */
 async function device(name: string) {
   vi.resetModules();
   current = name;
@@ -137,14 +136,12 @@ async function device(name: string) {
     accounts,
     mailboxes,
     on,
-    /** Signs in to a mailbox here, as adding it does. */
     add: (mailbox: MailAccount) =>
       on(async () => {
         signedIn.get(name)!.add(mailbox.id);
         await Effect.runPromise(accounts.addAccount(mailbox));
         await Effect.runPromise(mailboxes.accountAdded(mailbox));
       }),
-    /** Exchanges with the relay, then lets what followed the copy settle. */
     catchUp: () =>
       on(async () => {
         await Effect.runPromise(sync.syncAccountData());
@@ -156,7 +153,9 @@ async function device(name: string) {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   relay.entries.clear();
   relay.clients.clear();
   relay.linked.clear();
@@ -168,9 +167,9 @@ beforeEach(() => {
 
 describe("the account's preferences", () => {
   it("uses the account's old theme ahead of a device import and keeps it across appearance changes", async () => {
-    relayStore.set("pref/otter:theme:light", "grove");
-    relayStore.set("pref/otter:theme:dark", "ocean");
-    relayStore.set("pref/otter:theme-source", "dark");
+    Effect.runSync(relayStore.set("pref/otter:theme:light", "grove"));
+    Effect.runSync(relayStore.set("pref/otter:theme:dark", "ocean"));
+    Effect.runSync(relayStore.set("pref/otter:theme-source", "dark"));
     const mac = await device("mac");
     mac.files.set("ui-preferences.json", JSON.stringify({ "otter:theme": "device" }));
     await mac.catchUp();
@@ -178,7 +177,7 @@ describe("the account's preferences", () => {
       Effect.runPromise(mac.preferences.changeUiPreference("otter:theme-source", "light")),
     );
     await mac.catchUp();
-    expect(relayStore.get("pref/otter:theme")).toBe("ocean");
+    expect(Effect.runSync(relayStore.get("pref/otter:theme"))).toBe("ocean");
     const other = await device("other");
     await other.catchUp();
     expect(await Effect.runPromise(other.preferences.readUiPreferences())).toEqual({
@@ -224,7 +223,6 @@ describe("the account's preferences", () => {
     const iphone = await device("iphone");
     await iphone.catchUp();
 
-    // The Mac is offline while it changes the contrast; the iPhone changes the theme meanwhile.
     relay.down = true;
     await mac.on(() =>
       Effect.runPromise(mac.preferences.changeUiPreference("otter:contrast", "more")),
@@ -258,7 +256,6 @@ describe("the account's mailboxes", () => {
   it("follow the account to each device, signed out there, with what their sign-in was granted", async () => {
     const mac = await device("mac");
     await mac.add(gmail("me@gmail.test", { color: "#f00" }));
-    // Signed in only for its calendar: not a mailbox.
     await mac.add(gmail("work@example.test", { services: ["calendar"] }));
     await mac.catchUp();
 
@@ -269,7 +266,6 @@ describe("the account's mailboxes", () => {
       ["me@gmail.test", "#f00", undefined],
       ["work@example.test", undefined, ["calendar"]],
     ]);
-    // Never linked from a device that isn't signed in to it.
     expect([...relay.linked].sort()).toEqual(["me@gmail.test", "work@example.test"]);
   });
 
@@ -286,7 +282,6 @@ describe("the account's mailboxes", () => {
   });
 
   it("take a sign-in's grant over a record from before grants were synced, and the next one's after", async () => {
-    // As the relay imported it: no grant, which reads as every service.
     relay.entries.set("mailbox/work@example.test", {
       version: ++relay.head,
       value: { email: "work@example.test", provider: "gmail", addedAt: 1 },
@@ -307,7 +302,6 @@ describe("the account's mailboxes", () => {
         ?.services;
     expect(await services()).toEqual(["calendar"]);
 
-    // Mail allowed too: every service, which a device still signed in for less never narrows.
     await mac.add(gmail("work@example.test"));
     await mac.catchUp();
     const laptop = await device("laptop");
@@ -422,7 +416,7 @@ describe("the account's mailboxes", () => {
     account.user = { id: "u2" };
     gate.resolve();
     await linking;
-    expect([...mac.mailboxes.linkedAccountIds()]).toEqual([]);
+    expect([...Effect.runSync(mac.mailboxes.linkedAccountIds)]).toEqual([]);
   });
 
   it("go to the account a device signs in to, when added before it", async () => {

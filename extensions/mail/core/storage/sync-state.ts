@@ -1,54 +1,71 @@
+import { undisturbed } from "@otter/runtime/sql-client";
+import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
 import { setKv } from "@otter/runtime/connections/state";
-import { getDb, inTransaction } from "./database.ts";
-import { parseLabelIds } from "./rows.ts";
+import { getDb, updatingThreads } from "./database.ts";
+import { readIds, readCount, labelsJson } from "./rows.ts";
 
-export function filterUnknownIds(accountId: string, ids: string[]): string[] {
+const readMessageLabels = S.decodeUnknownEffect(
+  S.Array(S.Struct({ id: S.String, labelIds: labelsJson })),
+);
+const readDates = S.decodeUnknownEffect(S.Array(S.Struct({ id: S.String, date: S.Number })));
+const readSyncState = S.decodeUnknownEffect(
+  S.Array(
+    S.Struct({
+      historyId: S.NullOr(S.String),
+      fullSyncDone: S.Number,
+      lastSyncAt: S.NullOr(S.Number),
+    }),
+  ),
+);
+
+export const filterUnknownIds = Effect.fnUntraced(function* (accountId: string, ids: string[]) {
+  const sql = yield* getDb;
   if (ids.length === 0) return [];
-  const d = getDb();
+
   const known = new Set<string>();
   for (let i = 0; i < ids.length; i += 500) {
     const chunk = ids.slice(i, i + 500);
-    const rows = d
-      .prepare(
-        `SELECT id FROM messages WHERE accountId = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
-      )
-      .all(accountId, ...chunk) as unknown as { id: string }[];
+    const rows = yield* readIds(
+      yield* sql`SELECT id FROM messages WHERE accountId = ${accountId} AND ${sql.in("id", chunk)}`,
+    );
     for (const r of rows) known.add(r.id);
   }
   return ids.filter((id) => !known.has(id));
-}
+});
 
-export function getAllMessageLabels(accountId: string): Map<string, string[]> {
-  const rows = getDb()
-    .prepare("SELECT id, labelIds FROM messages WHERE accountId = ?")
-    .all(accountId) as unknown as { id: string; labelIds: string }[];
-  return new Map(rows.map((r) => [r.id, parseLabelIds(r.labelIds)]));
-}
+export const getAllMessageLabels = Effect.fnUntraced(function* (accountId: string) {
+  const sql = yield* getDb;
+  const rows = yield* readMessageLabels(
+    yield* sql`SELECT id, labelIds FROM messages WHERE accountId = ${accountId}`,
+  );
+  return new Map(rows.map((r) => [r.id, r.labelIds]));
+});
 
-export function getMessageDates(accountId: string, ids: string[]): { id: string; date: number }[] {
+export const getMessageDates = Effect.fnUntraced(function* (accountId: string, ids: string[]) {
+  const sql = yield* getDb;
   if (ids.length === 0) return [];
-  const d = getDb();
+
   const out: { id: string; date: number }[] = [];
   for (let i = 0; i < ids.length; i += 500) {
     const chunk = ids.slice(i, i + 500);
     out.push(
-      ...(d
-        .prepare(
-          `SELECT id, date FROM messages WHERE accountId = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
-        )
-        .all(accountId, ...chunk) as unknown as { id: string; date: number }[]),
+      ...(yield* readDates(
+        yield* sql`SELECT id, date FROM messages WHERE accountId = ${accountId} AND ${sql.in("id", chunk)}`,
+      )),
     );
   }
   return out;
-}
+});
 
-export function countAllMessages(accountId: string): number {
-  const d = getDb();
-  const row = d
-    .prepare("SELECT COUNT(*) AS n FROM messages WHERE accountId = ?")
-    .get(accountId) as unknown as { n: number };
+export const countAllMessages = Effect.fnUntraced(function* (accountId: string) {
+  const sql = yield* getDb;
+
+  const [row] = yield* readCount(
+    yield* sql`SELECT COUNT(*) AS n FROM messages WHERE accountId = ${accountId}`,
+  );
   return row?.n ?? 0;
-}
+});
 
 export interface SyncStateRow {
   historyId: string | null;
@@ -56,46 +73,47 @@ export interface SyncStateRow {
   lastSyncAt: number | null;
 }
 
-export function getSyncState(accountId: string): SyncStateRow {
-  const d = getDb();
-  const row = d
-    .prepare("SELECT historyId, fullSyncDone, lastSyncAt FROM sync_state WHERE accountId = ?")
-    .get(accountId) as unknown as
-    | { historyId: string | null; fullSyncDone: number; lastSyncAt: number | null }
-    | undefined;
+export const getSyncState = Effect.fnUntraced(function* (accountId: string) {
+  const sql = yield* getDb;
+
+  const [row] = yield* readSyncState(
+    yield* sql`SELECT historyId, fullSyncDone, lastSyncAt FROM sync_state WHERE accountId = ${accountId}`,
+  );
   if (!row) return { historyId: null, fullSyncDone: false, lastSyncAt: null };
   return {
     historyId: row.historyId,
     fullSyncDone: row.fullSyncDone === 1,
     lastSyncAt: row.lastSyncAt,
   };
-}
+});
 
-export function setSyncState(accountId: string, patch: Partial<SyncStateRow>): void {
-  const d = getDb();
-  const current = getSyncState(accountId);
+export const setSyncState = Effect.fnUntraced(function* (
+  accountId: string,
+  patch: Partial<SyncStateRow>,
+) {
+  const sql = yield* getDb;
+
+  const current = yield* getSyncState(accountId);
   const next = {
     historyId: patch.historyId !== undefined ? patch.historyId : current.historyId,
     fullSyncDone: patch.fullSyncDone !== undefined ? patch.fullSyncDone : current.fullSyncDone,
     lastSyncAt: patch.lastSyncAt !== undefined ? patch.lastSyncAt : current.lastSyncAt,
   };
-  d.prepare(`
+  yield* sql`
     INSERT INTO sync_state (accountId, historyId, fullSyncDone, lastSyncAt)
-    VALUES (?, ?, ?, ?)
+    VALUES (${accountId}, ${next.historyId}, ${next.fullSyncDone ? 1 : 0}, ${next.lastSyncAt})
     ON CONFLICT(accountId) DO UPDATE SET
       historyId    = excluded.historyId,
       fullSyncDone = excluded.fullSyncDone,
       lastSyncAt   = excluded.lastSyncAt
-  `).run(accountId, next.historyId, next.fullSyncDone ? 1 : 0, next.lastSyncAt);
-}
+  `;
+}, undisturbed);
 
-export function setSyncCheckpoint(
+export const setSyncCheckpoint = Effect.fnUntraced(function* (
   accountId: string,
   patch: Partial<SyncStateRow>,
   entries: Record<string, string>,
-): void {
-  inTransaction(() => {
-    setSyncState(accountId, patch);
-    for (const [key, value] of Object.entries(entries)) setKv(key, value);
-  });
-}
+) {
+  yield* setSyncState(accountId, patch);
+  for (const [key, value] of Object.entries(entries)) yield* setKv(key, value);
+}, updatingThreads);

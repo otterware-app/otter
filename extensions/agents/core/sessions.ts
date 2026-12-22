@@ -1,3 +1,4 @@
+import { getProviderSettings } from "./settings.ts";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
@@ -33,15 +34,16 @@ export const watchSessions = Effect.fnUntraced(function* (
   );
 });
 
-/** An agent's gateway delivered something to Otter: the agents that watch catch up on it. */
 export const agentDelivered = (sessionKey?: string, kind?: string) =>
-  evaluate(() => {
-    for (const { entry, type } of runnable()) {
-      const provider = instance(entry, type);
-      const settings = settingsOf(type, entry);
-      if (provider.delivered && settings.enabled) provider.delivered(settings, sessionKey, kind);
-    }
-  });
+  Effect.flatMap(getProviderSettings, (all) =>
+    evaluate(() => {
+      for (const { entry, type } of runnable(all)) {
+        const provider = instance(entry, type);
+        const settings = settingsOf(type, entry);
+        if (provider.delivered && settings.enabled) provider.delivered(settings, sessionKey, kind);
+      }
+    }),
+  );
 
 export const listSkills = Effect.fnUntraced(function* (
   id: AgentId,
@@ -138,7 +140,6 @@ const talker = Effect.fnUntraced(function* (id: AgentId) {
   return { talk: provider.talk, settings, current };
 });
 
-/** Its events go to every window as `agent:talkEvent`; the one that started it plays them. */
 export const talkStart = Effect.fnUntraced(function* (id: AgentId, sessionId: string | undefined) {
   const { talk, settings, current } = yield* talker(id);
   if (!current()) return yield* Effect.fail(new Error("The Otter account changed."));

@@ -31,7 +31,7 @@ vi.mock("@otter/extension-mail/core/providers/index", () => ({
 }));
 vi.mock("@otter/runtime/connections/linked-accounts", () => ({
   accountAdded: () => Effect.void,
-  recordOf: () => null,
+  recordOf: () => Effect.succeed(null),
 }));
 vi.mock("@otter/extension-mail/core/protocols/index", async (original) => ({
   ...(await original<typeof import("@otter/extension-mail/core/protocols/index")>()),
@@ -118,13 +118,13 @@ beforeEach(async () => {
   );
   await Effect.runPromise(setImapPassword(id, "old"));
   for (const accountId of [id, other]) {
-    store.upsertMessageDetail(accountId, message);
-    store.setKv("imapSync:" + accountId, "cursor");
-    store.setKv(`unsubscribed:${accountId}:sender@example.test`, "1");
+    await Effect.runPromise(store.upsertMessageDetail(accountId, message));
+    await Effect.runPromise(store.setKv("imapSync:" + accountId, "cursor"));
+    await Effect.runPromise(store.setKv(`unsubscribed:${accountId}:sender@example.test`, "1"));
     await Effect.runPromise(bytes(accountId));
   }
-  claimDelivery(id, "sent", "draft", "digest");
-  listSchedules();
+  await Effect.runPromise(claimDelivery(id, "sent", "draft", "digest"));
+  await Effect.runPromise(listSchedules());
   db.prepare(
     "INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,payload) VALUES ('pending',?,'send',1,'pending','Private','payload')",
   ).run(id);
@@ -140,36 +140,47 @@ it.each([
   const old = await Effect.runPromise(imapAccess(id));
   await configure(settings, "old");
   expect(prior.current()).toBe(false);
-  expect(store.getMessageDetail(id, message.id)).toBeNull();
-  expect(store.getKv("imapSync:" + id)).toBeNull();
+  expect(await Effect.runPromise(store.getMessageDetail(id, message.id))).toBeNull();
+  expect(await Effect.runPromise(store.getKv("imapSync:" + id))).toBeNull();
   expect(await Effect.runPromise(hasCachedAttachment(id, message.id, "part"))).toBe(false);
   fetchAttachment.mockResolvedValue(Uint8Array.of(2));
   expect(await Effect.runPromise(bytes())).toEqual(Uint8Array.of(2));
   expect(await Effect.runPromise(bytes(other))).toEqual(Uint8Array.of(1));
-  expect(store.getMessageDetail(other, message.id)?.subject).toBe("Original");
-  expect(store.getKv("imapSync:" + other)).toBe("cursor");
-  expect(store.getKv(`unsubscribed:${id}:sender@example.test`)).toBeNull();
-  expect(store.getKv(`unsubscribed:${other}:sender@example.test`)).toBe("1");
+  expect((await Effect.runPromise(store.getMessageDetail(other, message.id)))?.subject).toBe(
+    "Original",
+  );
+  expect(await Effect.runPromise(store.getKv("imapSync:" + other))).toBe("cursor");
+  expect(await Effect.runPromise(store.getKv(`unsubscribed:${id}:sender@example.test`))).toBeNull();
+  expect(await Effect.runPromise(store.getKv(`unsubscribed:${other}:sender@example.test`))).toBe(
+    "1",
+  );
   expect(files.get(recovery)).toEqual(Uint8Array.of(7));
-  expect(claimDelivery(id, "sent", "draft", "digest")).toEqual({ prior: { status: "uncertain" } });
-  expect(listSchedules()).toEqual([
+  expect(await Effect.runPromise(claimDelivery(id, "sent", "draft", "digest"))).toEqual({
+    prior: { status: "uncertain" },
+  });
+  expect(await Effect.runPromise(listSchedules())).toEqual([
     expect.objectContaining({ state: "failed", subject: "Scheduled message" }),
   ]);
   expect(db.prepare("SELECT payload FROM mail_schedule").get()?.payload).toBe("payload");
   noteSignInFailure(id, old, new MailProtocolError("old refusal", "auth"));
   expect(getImapPassword(id)).toBe("old");
   await configure(initial);
-  expect(listSchedules()[0]).toMatchObject({ state: "failed", subject: "Private" });
+  expect((await Effect.runPromise(listSchedules()))[0]).toMatchObject({
+    state: "failed",
+    subject: "Private",
+  });
 });
 
 it("retains cached mail and attachments for a password-only reconnect", async () => {
   const prior = mailboxSession(id);
   await configure({ ...initial, imap: { ...initial.imap, host: "OLD.EXAMPLE.TEST" } });
   expect(prior.current()).toBe(true);
-  expect(store.getMessageDetail(id, message.id)?.subject).toBe("Original");
+  expect((await Effect.runPromise(store.getMessageDetail(id, message.id)))?.subject).toBe(
+    "Original",
+  );
   expect(await Effect.runPromise(hasCachedAttachment(id, message.id, "part"))).toBe(true);
-  expect(listSchedules()[0]?.state).toBe("pending");
-  expect(store.getKv(`unsubscribed:${id}:sender@example.test`)).toBe("1");
+  expect((await Effect.runPromise(listSchedules()))[0]?.state).toBe("pending");
+  expect(await Effect.runPromise(store.getKv(`unsubscribed:${id}:sender@example.test`))).toBe("1");
   expect(getImapPassword(id)).toBe("new");
 });
 

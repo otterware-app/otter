@@ -38,7 +38,9 @@ vi.mock("@otter/runtime/connections/account-store", () => ({
   getAccount: () => Effect.succeed({ id: "me" }),
   assertMailboxActive: () => {},
 }));
-vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: () => {} }));
+vi.mock("@otter/extension-mail/core/sync/notifier", () => ({
+  updateDockBadge: () => Effect.sync(() => {}),
+}));
 
 const params = {
   accountId: "me",
@@ -58,10 +60,10 @@ function host() {
   } as unknown as Platform);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   database = new DatabaseSync(":memory:");
   host();
-  getDb();
+  await Effect.runPromise(getDb);
   provider.scheduleSend = undefined;
   provider.cancelScheduledSend.mockReset().mockResolvedValue("cancelled");
   provider.send.mockReset().mockResolvedValue({ messageId: sent.messageId });
@@ -149,7 +151,7 @@ it("allows retry after a confirmed refusal and keeps distinct messages independe
   await send({ accountId: "other" });
   await send({ sessionKey: undefined });
   await send({ sessionKey: undefined });
-  removeAccountData("me");
+  await Effect.runPromise(removeAccountData("me"));
   await send();
   expect(provider.send).toHaveBeenCalledTimes(6);
   expect(provider.sendDraft).toHaveBeenCalledOnce();
@@ -172,9 +174,9 @@ it("holds an ambiguous result once until the user restores the draft for another
   const draft = { draftId: "draft" };
   expect(await send(draft)).toEqual({ status: "uncertain" });
   expect(await send(draft)).toEqual({ status: "uncertain" });
-  expect(listSchedules()).toHaveLength(1);
+  expect(await Effect.runPromise(listSchedules())).toHaveLength(1);
   expect(provider.sendDraft).toHaveBeenCalledOnce();
-  await Effect.runPromise(cancelSchedule(listSchedules()[0].id));
+  await Effect.runPromise(cancelSchedule((await Effect.runPromise(listSchedules()))[0].id));
   expect(await send({ ...draft, sessionKey: "restored" })).toEqual(sent);
   expect(provider.sendDraft).toHaveBeenCalledTimes(2);
 });
@@ -185,7 +187,7 @@ it("doesn't enqueue a scheduled send twice, including after a restart", async ()
   expect(await schedule()).toEqual({ status: "scheduled" });
   host();
   expect(await schedule()).toEqual({ status: "scheduled" });
-  expect(listSchedules()).toHaveLength(1);
+  expect(await Effect.runPromise(listSchedules())).toHaveLength(1);
   expect(provider.send).not.toHaveBeenCalled();
 });
 
@@ -200,7 +202,7 @@ it("drops a late save before it can populate a reconnected mailbox", async () =>
   const result = Effect.runPromiseExit(drafts.saveDraft(params));
   await started.promise;
   await Effect.runPromise(closeMailbox(params.accountId));
-  removeAccountData(params.accountId);
+  await Effect.runPromise(removeAccountData(params.accountId));
   release.resolve();
   expect(Exit.isFailure(await result)).toBe(true);
   expect(draftSession(params.accountId, params.sessionKey).draftId).toBeUndefined();
@@ -218,11 +220,11 @@ it("never restores a stale review, receipt or draft when delivery outlives remov
   const old = send();
   await started.promise;
   await Effect.runPromise(closeMailbox(params.accountId));
-  removeAccountData(params.accountId);
+  await Effect.runPromise(removeAccountData(params.accountId));
   const next = await send();
   release.resolve();
   expect(await old).toEqual({ status: "uncertain" });
-  expect(listSchedules()).toEqual([]);
+  expect(await Effect.runPromise(listSchedules())).toEqual([]);
   expect(next).toEqual(sent);
   expect(await send()).toEqual(sent);
   expect(provider.send).toHaveBeenCalledTimes(2);
@@ -275,14 +277,16 @@ it("keeps a confirmed delivery even when a sent-folder refresh is interrupted", 
 it("keeps a server-accepted schedule from being submitted again if the cache failed", async () => {
   const scheduledAt = Date.now() + 60_000;
   provider.scheduleSend = vi.fn(async () => ({ messageId: "server" }));
-  listSchedules();
+  await Effect.runPromise(listSchedules());
   database.exec(
     "CREATE TRIGGER refusal BEFORE INSERT ON mail_schedule WHEN new.state='pending' BEGIN SELECT RAISE(ABORT,'disk full'); END;",
   );
   expect(await send({ scheduledAt })).toEqual({ status: "uncertain" });
   expect(await send({ scheduledAt })).toEqual({ status: "uncertain" });
   expect(provider.scheduleSend).toHaveBeenCalledOnce();
-  expect(listSchedules()).toMatchObject([{ state: "failed", onServer: true }]);
+  expect(await Effect.runPromise(listSchedules())).toMatchObject([
+    { state: "failed", onServer: true },
+  ]);
 });
 
 it("never duplicates a server schedule after the original caller leaves", async () => {
@@ -303,7 +307,7 @@ it("never duplicates a server schedule after the original caller leaves", async 
   await first;
   expect(await retry).toEqual({ status: "scheduled" });
   expect(provider.scheduleSend).toHaveBeenCalledOnce();
-  expect(listSchedules()).toHaveLength(1);
+  expect(await Effect.runPromise(listSchedules())).toHaveLength(1);
 });
 
 it("remembers a provider's replacement draft id as well as the one that was opened", async () => {
@@ -336,7 +340,7 @@ it("protects the draft created during an ambiguous send, then allows a restored 
   const secondWindow = { sessionKey: "another", draftId: "provider-draft" };
   expect(await send(secondWindow)).toEqual({ status: "uncertain" });
   expect(provider.sendDraft).not.toHaveBeenCalled();
-  await Effect.runPromise(cancelSchedule(listSchedules()[0].id));
+  await Effect.runPromise(cancelSchedule((await Effect.runPromise(listSchedules()))[0].id));
   expect(await send({ ...secondWindow, body: "Reviewed edit" })).toEqual(sent);
   expect(provider.sendDraft).toHaveBeenCalledOnce();
   expect(await send()).toEqual({ status: "uncertain" });
@@ -377,7 +381,7 @@ it("checks an uncertain server schedule on the server before restoring a draft",
   provider.cancelScheduledSend.mockResolvedValueOnce("sent");
   const result = await send({ scheduledAt: Date.now() + 60_000 });
   expect(result).toEqual({ status: "uncertain" });
-  const [entry] = listSchedules();
+  const [entry] = await Effect.runPromise(listSchedules());
   expect(entry.onServer).toBe(true);
   expect(await Effect.runPromise(cancelSchedule(entry.id))).toBe("sent");
   expect(provider.cancelScheduledSend).toHaveBeenCalledWith(params.accountId, "held");
@@ -387,10 +391,21 @@ it("checks an uncertain server schedule on the server before restoring a draft",
 it("keeps unfamiliar receipts without resubmitting a matching claim", async () => {
   const key = "deliveryReceipts:me";
   const future = { session: "future", drafts: ["draft"], result: { status: "future" } };
-  setKv(key, JSON.stringify([null, future]));
+  await Effect.runPromise(setKv(key, JSON.stringify([null, future])));
   expect(await send()).toEqual(sent);
   expect(await send()).toEqual(sent);
   await expect(send({ sessionKey: "future" })).rejects.toThrow("already submitted");
   expect(provider.send).toHaveBeenCalledOnce();
-  expect(JSON.parse(getKv(key)!)).toContainEqual(future);
+  expect(JSON.parse((await Effect.runPromise(getKv(key)))!)).toContainEqual(future);
+});
+
+it("grants one delivery claim when composers race on the same draft", async () => {
+  const { claimDelivery } = await import("@otter/extension-mail/core/storage/delivery-receipts");
+  const claims = await Effect.runPromise(
+    Effect.forEach(["one", "two"], (session) => claimDelivery("me", session, "draft", "digest"), {
+      concurrency: 2,
+    }),
+  );
+  expect(claims.filter((c) => "finish" in c)).toHaveLength(1);
+  expect(claims.filter((c) => "prior" in c)).toEqual([{ prior: { status: "uncertain" } }]);
 });

@@ -18,6 +18,7 @@ import { keepsSendAsOnDevice, keepsSignatureOnDevice } from "./account-store.ts"
 import { platform } from "../platform.ts";
 import { isSignedIn } from "./sign-in-state.ts";
 import { getKv, setKv } from "./state.ts";
+import { undisturbed } from "../sql-client.ts";
 import { entries, entry, mutate } from "../identity/account-sync.ts";
 import { getImapPassword, setAsideImapPassword } from "./imap-passwords.ts";
 import { getOtterUser, relayRequest, RelayError } from "../identity/otter-account.ts";
@@ -29,12 +30,8 @@ const key = (email: string) => email.toLowerCase();
 const named = S.is(S.Struct({ email: S.String }));
 const storedMailbox = S.declare((value): value is MailboxRecord => named(value));
 
-/** The mailbox as the account has it: undefined if never added, null once removed. */
-export function recordOf(email: string): MailboxRecord | null | undefined {
-  return entry(mailboxKey(email), storedMailbox);
-}
+export const recordOf = (email: string) => entry(mailboxKey(email), storedMailbox);
 
-/** What every device of the account knows of the mailbox. */
 export function shared(account: MailAccount): MailboxFields {
   const fields: MailboxFields = {
     provider: account.provider ?? "gmail",
@@ -42,7 +39,6 @@ export function shared(account: MailAccount): MailboxFields {
     // Every service named, unlike the account's absent: a record without any is from before.
     services: account.services ?? [...ACCOUNT_SERVICES],
     name: account.name,
-    // Outlook's photo is a data URL, only this device's to read.
     picture: account.picture?.startsWith("data:") ? undefined : account.picture,
     displayName: account.displayName,
     color: account.color,
@@ -59,7 +55,6 @@ export function shared(account: MailAccount): MailboxFields {
   ) as MailboxFields;
 }
 
-/** The record's grant as the account keeps it: absent for every service. */
 const grantOf = (record: MailboxRecord): ResourceKind[] | undefined =>
   record.services && ACCOUNT_SERVICES.every((s) => record.services!.includes(s))
     ? undefined
@@ -81,7 +76,6 @@ const sameServers = (a: ImapSettings, b: ImapSettings) =>
   a.imap.host.toLowerCase() === b.imap.host.toLowerCase() &&
   a.smtp.host.toLowerCase() === b.smtp.host.toLowerCase();
 
-/** `here` with what the account has of it, but what this device's own sign-in keeps current. */
 export function followed(here: MailAccount, record: MailboxRecord, signedIn: boolean): MailAccount {
   const next: MailAccount = { ...here };
   const take = <K extends keyof MailAccount>(field: K, value: MailAccount[K] | undefined) => {
@@ -92,7 +86,6 @@ export function followed(here: MailAccount, record: MailboxRecord, signedIn: boo
   take("color", record.color);
   take("customPicture", record.customPicture);
   take("aliasPictures", record.aliasPictures);
-  // A signed-in Gmail or Outlook account reads its name and picture from Google or Microsoft.
   if (!signedIn || here.imap) {
     if (record.name) next.name = record.name;
     if (record.picture) next.picture = record.picture;
@@ -107,40 +100,22 @@ export function followed(here: MailAccount, record: MailboxRecord, signedIn: boo
 }
 
 const LINKED_KEY = "otter:linkedAccounts";
-const readLinkedIds = S.decodeUnknownSync(
-  S.mutable(
-    S.Array(S.NullOr(S.String).pipe(S.catchDecoding(() => Effect.succeed(Option.some(null))))),
-  ),
+const readLinkedIds = S.decodeUnknownOption(S.fromJsonString(readableItems(S.String)));
+
+export const linkedAccountIds = Effect.map(
+  getKv(LINKED_KEY),
+  (saved) => new Set(Option.getOrElse(readLinkedIds(saved), () => [])),
 );
 
-/** The mailboxes the relay has linked, as last heard. */
-export function linkedAccountIds(): Set<string> {
-  try {
-    return new Set(
-      readLinkedIds(JSON.parse(getKv(LINKED_KEY) || "[]")).filter((item) => item !== null),
-    );
-  } catch {
-    return new Set();
-  }
-}
-
-function writeLinked(emails: Iterable<string>): void {
+const writeLinked = (emails: Iterable<string>) =>
   setKv(LINKED_KEY, JSON.stringify([...new Set([...emails].map(key))]));
-}
 
-export function forgetLinked(): void {
-  setKv(LINKED_KEY, "");
-}
+export const forgetLinked = setKv(LINKED_KEY, "");
 
 const PROVIDERS = "?providers=gmail,imap,outlook";
 const accountRoute = (email: string) =>
   `/v1/accounts/${encodeURIComponent(key(email))}${PROVIDERS}`;
 
-/**
- * What links an account: Gmail proves the sign-in with a Google ID token,
- * Outlook with a Microsoft one; IMAP sends its server settings (never the
- * password).
- */
 export const linkRequest = Effect.fnUntraced(function* (
   account: MailAccount,
   idToken: (accountId: string) => Promise<string>,
@@ -194,8 +169,8 @@ const addMailbox = Effect.fn("Identity.mailboxAdded")(function* (
   if (!owner.current()) return;
   if (result._tag === "Failure")
     logger.failure("linked-accounts", "Couldn't link mailbox", result.failure);
-  else writeLinked([...linkedAccountIds(), account.email]);
-});
+  else yield* writeLinked([...(yield* linkedAccountIds), account.email]);
+}, undisturbed);
 
 export function accountRemoved(email: string) {
   return removeMailbox(email, mailboxOwner());
@@ -214,10 +189,10 @@ const removeMailbox = Effect.fn("Identity.mailboxRemoved")(function* (
     logger.failure("linked-accounts", "Couldn't unlink mailbox", result.failure);
     return;
   }
-  const linked = linkedAccountIds();
+  const linked = yield* linkedAccountIds;
   linked.delete(key(email));
-  writeLinked(linked);
-});
+  yield* writeLinked(linked);
+}, undisturbed);
 
 export function accountEdited(account: MailAccount, fields: (keyof MailboxFields)[]) {
   if (account.sharedVia) return Effect.void;
@@ -236,10 +211,6 @@ const readAccounts = S.decodeUnknownEffect(
   }),
 );
 
-/**
- * Links the mailboxes signed in to here that the relay doesn't have yet (added before the Otter
- * account, or a link that failed), and unlinks those the account removed.
- */
 export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
   const owner = getOtterUser();
   if (!owner) return;
@@ -251,7 +222,7 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
   for (const account of local) {
     if (getOtterUser() !== owner) return;
     const email = key(account.email);
-    if (linked.has(email) || !isSignedIn(account) || recordOf(email) === null) continue;
+    if (linked.has(email) || !isSignedIn(account) || (yield* recordOf(email)) === null) continue;
     const result = yield* Effect.result(link(account));
     if (result._tag === "Success") linked.add(email);
     else if (result.failure instanceof RelayError && result.failure.status === 401)
@@ -260,22 +231,18 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
   }
   for (const email of linked) {
     if (getOtterUser() !== owner) return;
-    if (recordOf(email) !== null) continue;
+    if ((yield* recordOf(email)) !== null) continue;
     yield* relayRequest("DELETE", accountRoute(email));
     linked.delete(email);
   }
-  if (getOtterUser() === owner) writeLinked(linked);
-});
+  if (getOtterUser() === owner) yield* writeLinked(linked);
+}, undisturbed);
 
 const following = backendCache(() => Semaphore.makeUnsafe(1));
 
 type MailboxOwner = ReturnType<typeof mailboxOwner>;
 type RemoveLocal = (accountId: string, assertActive: () => void) => Effect.Effect<void, Error>;
 
-/**
- * Makes this device's mailboxes the account's: adds those added elsewhere (signed out here),
- * removes those removed, takes their changes, and gives the account those only this device has.
- */
 export function followMailboxes(removeLocal: RemoveLocal) {
   const owner = mailboxOwner();
   return Semaphore.withPermit(
@@ -307,7 +274,7 @@ const addMailboxesFromElsewhere = Effect.fn("Identity.addMailboxesFromElsewhere"
 ) {
   const here = new Set(accounts.map((account) => key(account.email)));
   let added = false;
-  const records = entries("mailbox/", storedMailbox)
+  const records = (yield* entries("mailbox/", storedMailbox))
     .map(({ value }) => value)
     .sort((a, b) => a.addedAt - b.addedAt);
   for (const record of records) {
@@ -327,7 +294,7 @@ const followRecord = Effect.fn("Identity.followRecord")(function* (
   owner: MailboxOwner,
   removeLocal: RemoveLocal,
 ) {
-  const record = recordOf(account.email);
+  const record = yield* recordOf(account.email);
   const signedIn = isSignedIn(account);
   if (record === null) {
     yield* removeLocal(account.id, owner.assertActive);
@@ -345,7 +312,7 @@ const followRecord = Effect.fn("Identity.followRecord")(function* (
   const recordPredatesGrants = !record.services;
   const onlyHereKnowsGrant = signedIn && account.services && recordPredatesGrants;
   return { changed, unknownToAccount: onlyHereKnowsGrant ? ("grant" as const) : null };
-});
+}, undisturbed);
 
 function setAsidePasswordForOtherServers({ id, imap }: MailAccount, record: MailboxRecord) {
   if (!imap || !record.imap || sameServers(imap, record.imap)) return;

@@ -1,3 +1,5 @@
+import { D1Client } from "@effect/sql-d1/D1Client";
+import { runDb } from "./database.ts";
 import { HTTPException } from "hono/http-exception";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
@@ -31,7 +33,7 @@ import * as apns from "./apns.ts";
 import { forHost } from "./hosts.ts";
 import { deliverAgentPush, UserHub as UserHubObject } from "./user-hub.ts";
 import { type App, type Env } from "./env.ts";
-import { input, respond, Refused, demoOnly, mailbox, hub } from "./route-input.ts";
+import { database, input, respond, Refused, demoOnly, mailbox, hub } from "./route-input.ts";
 
 export const UserHub = Sentry.instrumentDurableObjectWithSentry(errorReports, UserHubObject);
 
@@ -41,9 +43,11 @@ export const NotificationMailbox = Sentry.instrumentDurableObjectWithSentry(
 );
 
 const app = new Hono<App>();
+app.use(database);
 
 app.use((c, next) =>
   respond(
+    c,
     Effect.gen(function* () {
       c.env = yield* evaluate(() => forHost(c.env, c.req.url));
       yield* attempt(() => next());
@@ -57,6 +61,7 @@ app.use("/v1/*", (c, next) =>
 
 app.use((c, next) =>
   respond(
+    c,
     Effect.gen(function* () {
       if (c.env.IDENTITY_MODE === "paused" && !c.req.path.startsWith("/push/")) {
         c.header("Retry-After", "60");
@@ -76,9 +81,7 @@ app.use((c, next) =>
           );
         return yield* attempt(() => c.env.ACCOUNTS!.fetch(c.req.raw));
       }
-      const db = store.openDb(c.env.DB);
-      c.set("db", db);
-      c.set("auth", createAuth(c.env, db));
+      c.set("auth", createAuth(c.env, c.var.sql));
       yield* attempt(() => next());
     }),
   ),
@@ -97,6 +100,7 @@ app.get("/", (c) => c.text("Otter relay\n"));
 
 app.get("/v1/notifications/callback", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const { state, code, error } = c.req.query();
       if (!state) return c.text("Start notification setup in the app.", 400);
@@ -112,6 +116,7 @@ app.get("/v1/notifications/callback", (c) =>
 // Reuse Google's registered redirect. A separate state key/audience distinguishes the limited notification grant.
 app.get("/v1/gmail/callback", (c, next) =>
   respond(
+    c,
     Effect.gen(function* () {
       const { state, code, error } = c.req.query();
       if (state && (yield* notificationConnections.isAuthorizationState(c.env, state))) {
@@ -128,6 +133,7 @@ app.get("/v1/gmail/callback", (c, next) =>
 
 app.post("/v1/auth/browser-sign-out/start", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       if (c.req.header("origin") !== c.env.APP_ORIGIN) return yield* new Refused({ status: 403 });
       const headers = new Headers(c.req.raw.headers);
@@ -153,10 +159,16 @@ app.post("/v1/auth/browser-sign-out/start", (c) =>
   ),
 );
 
-app.on(["GET", "POST"], "/v1/auth/*", (c) => respond(attempt(() => c.var.auth.handler(c.req.raw))));
+app.on(["GET", "POST"], "/v1/auth/*", (c) =>
+  respond(
+    c,
+    attempt(() => c.var.auth.handler(c.req.raw)),
+  ),
+);
 
 app.post("/v1/dev/session", demoOnly, input("json", S.Struct({ email: mailbox })), (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const { email } = c.req.valid("json");
       const ctx = yield* attempt(() => c.var.auth.$context);
@@ -178,13 +190,17 @@ app.post("/v1/dev/session", demoOnly, input("json", S.Struct({ email: mailbox })
           maxAge: cookie.attributes.maxAge,
         }),
       );
-      // The iPhone apps sign in with a bearer token, not the cookie.
       return c.json({ email, token: session.token });
     }),
   ),
 );
 
-app.get("/.well-known/*", (c) => respond(attempt(() => c.var.auth.handler(c.req.raw))));
+app.get("/.well-known/*", (c) =>
+  respond(
+    c,
+    attempt(() => c.var.auth.handler(c.req.raw)),
+  ),
+);
 
 app.route("/otter", identity);
 
@@ -192,6 +208,7 @@ const authed = new Hono<App>();
 
 authed.use((c, next) =>
   respond(
+    c,
     Effect.gen(function* () {
       const central = c.env.IDENTITY_MODE === "accounts";
       const found = central
@@ -201,7 +218,7 @@ authed.use((c, next) =>
         : yield* attempt(() => c.var.auth.api.getSession({ headers: c.req.raw.headers }));
       if (!found) return yield* new Refused({ status: 401, message: "Not signed in." });
       const { session, user } = found;
-      if (central) yield* store.ensureUser(c.env.DB, user);
+      if (central) yield* store.ensureUser(user);
       Sentry.setUser({ id: user.id, email: user.email, username: user.name || undefined });
       c.set("session", {
         id: session.id,
@@ -233,12 +250,11 @@ authed.route("/", syncRoutes);
 authed.route("/", realtimeRoutes);
 app.route("/v1", authed);
 
-/** Tells the account's Otter Agents iPhones too, when no active computer handles it or the chat started on phone. */
 const notifyAgentDevices = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   pointer: AgentPointer,
-): Effect.fn.Return<void, Error> {
+): Effect.fn.Return<void, Error, D1Client> {
   if (!apns.configured(env)) return;
   const decision = yield* attempt(() => hub(env, userId).routeAgentPush(userId, pointer));
   if (decision !== "push") return;
@@ -260,29 +276,25 @@ app.route(
 
 app.route("/", pushRoutes);
 
-/** Account lifecycle calls are private Worker RPC, never public HTTP routes. */
-
 export class IdentityLifecycle extends WorkerEntrypoint<Env> implements IdentityLifecycleRpc {
   disconnect(userId: string, sessionId?: string) {
-    return Effect.runPromise(this.revoke(userId, sessionId));
+    return runDb(this.env, this.revoke(userId, sessionId));
   }
   private revoke(userId: string, sessionId?: string) {
     return Effect.gen({ self: this }, function* () {
-      yield* push.remove(this.env, userId, sessionId, true);
+      yield* push.remove(userId, sessionId, true);
       yield* attempt(() => hub(this.env, userId).disconnect(sessionId));
     });
   }
   deleteUser(userId: string) {
-    return Effect.runPromise(
+    return runDb(
+      this.env,
       Effect.gen({ self: this }, function* () {
-        yield* attempt(() =>
-          this.env.DB.batch([
-            this.env.DB.prepare("INSERT OR IGNORE INTO deleted_identity (user_id) VALUES (?)").bind(
-              userId,
-            ),
-            this.env.DB.prepare("DELETE FROM user WHERE id = ?").bind(userId),
-          ]),
-        );
+        const sql = yield* D1Client;
+        yield* sql.batch([
+          sql`INSERT OR IGNORE INTO deleted_identity (user_id) VALUES (${userId})`,
+          sql`DELETE FROM user WHERE id = ${userId}`,
+        ]);
         yield* this.revoke(userId);
       }),
     );

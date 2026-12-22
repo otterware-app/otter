@@ -1,3 +1,4 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { utf8Encode } from "@otter/shared/bytes";
 import { evaluate } from "@otter/runtime/effects";
@@ -36,7 +37,6 @@ import { ensureFolder, foldersOf, messageId, parseMessageId } from "./folders.ts
 import { referencesFor, threadIdOf } from "./messages.ts";
 import { expungeOnly } from "./writes.ts";
 
-/** Date and Message-ID up front: the Gmail API adds them, SMTP servers may not. */
 const withIds = (mime: string, messageIdHeader: string, date: Date) =>
   `Date: ${date.toUTCString()}\r\nMessage-ID: ${messageIdHeader}\r\n${mime}`;
 
@@ -47,7 +47,6 @@ function addressesIn(...lists: (string | undefined)[]): string[] {
     .filter((address) => address.includes("@"));
 }
 
-/** When to look for the server's own copy in Sent before filing one. */
 const FILED_CHECKS_MS = [1000, 3000];
 
 const sender = Effect.fnUntraced(function* (accountId: string, from?: string, draft = false) {
@@ -99,7 +98,6 @@ const inSent = (accountId: string, header: string) =>
     { retry: false },
   );
 
-/** Files what was just sent in Sent, unless the server already has. In the background: the mail went. */
 function fileSent(owner: MailboxSession, raw: string, header: string) {
   const { accountId } = owner;
   const file = Effect.gen(function* () {
@@ -177,9 +175,11 @@ export const sendDraft = Effect.fnUntraced(function* (
   if (!owner.current()) return sent;
   yield* deleteDraft(accountId, draftId, context?.expectRevision).pipe(
     Effect.flatMap(({ messageId }) =>
-      evaluate(() => {
-        if (owner.current() && messageId) store.deleteMessage(accountId, messageId);
-      }),
+      undisturbed(
+        Effect.gen(function* () {
+          if (owner.current() && messageId) yield* store.deleteMessage(accountId, messageId);
+        }),
+      ),
     ),
     Effect.catchTag("DraftChanged", () => Effect.void),
     Effect.catch((error) =>
@@ -192,7 +192,6 @@ export const sendDraft = Effect.fnUntraced(function* (
   return sent;
 });
 
-/** A header block without its Bcc (folded lines too): Bcc goes in the envelope only. */
 function withoutBcc(head: string): string {
   const kept: string[] = [];
   let dropping = false;
@@ -225,10 +224,6 @@ export const sendRaw = Effect.fnUntraced(function* (accountId: string, raw: stri
   yield* fileSent(owner, complete, header);
 });
 
-/**
- * A draft's versions in Drafts: those SEARCH finds, and the ones the cache
- * knows, checked by UID, since some servers' search lags behind an APPEND.
- */
 const versionUids = Effect.fnUntraced(function* (
   accountId: string,
   client: ImapClient,
@@ -236,8 +231,7 @@ const versionUids = Effect.fnUntraced(function* (
   path: string,
   uidValidity: number,
 ) {
-  const cached = store
-    .getMessageIdsByHeader(accountId, draftId)
+  const cached = (yield* store.getMessageIdsByHeader(accountId, draftId))
     .map(parseMessageId)
     .filter((ref) => ref.path === path && ref.uidValidity === uidValidity)
     .map((ref) => ref.uid);
@@ -271,7 +265,6 @@ const removeUids = Effect.fnUntraced(function* (
   yield* expungeOnly(client, uids);
 });
 
-/** Adds the draft's new version to Drafts, then removes the ones it replaces. */
 const fileDraft = (owner: MailboxSession, draftId: string, raw: string) => {
   const { accountId } = owner;
   const file = Effect.fnUntraced(function* (client: ImapClient) {
@@ -317,11 +310,13 @@ export const saveDraft = Effect.fnUntraced(function* (accountId: string, draft: 
     new Date(),
   );
   const saved = yield* fileDraft(owner, draftId, raw);
-  yield* evaluate(() => {
-    owner.assertActive();
-    for (const uid of saved.older)
-      store.deleteMessage(accountId, messageId(saved.uidValidity, uid, saved.path));
-  });
+  yield* undisturbed(
+    Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
+      for (const uid of saved.older)
+        yield* store.deleteMessage(accountId, messageId(saved.uidValidity, uid, saved.path));
+    }),
+  );
   return {
     draftId,
     messageId: saved.uid ? messageId(saved.uidValidity, saved.uid, saved.path) : undefined,
@@ -345,10 +340,12 @@ export const deleteDraft = Effect.fnUntraced(function* (
       Effect.andThen(removeUids(owner, client, found.uids)),
     ),
   );
-  yield* evaluate(() => {
-    owner.assertActive();
-    for (const id of ids.slice(0, -1)) store.deleteMessage(accountId, id);
-  });
+  yield* undisturbed(
+    Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
+      for (const id of ids.slice(0, -1)) yield* store.deleteMessage(accountId, id);
+    }),
+  );
   return { messageId: ids.at(-1) };
 });
 
@@ -359,10 +356,10 @@ export const getDraftVersion = (accountId: string, draftId: string) =>
   });
 
 export const findDraftId = Effect.fnUntraced(function* (accountId: string, id: string) {
-  const isDraft = store.getMessageLabelIds(accountId, id)?.includes("DRAFT");
-  const header = store.getStoredReplyHeaders(accountId, id).messageIdHeader;
+  const isDraft = (yield* store.getMessageLabelIds(accountId, id))?.includes("DRAFT");
+  const header = (yield* store.getStoredReplyHeaders(accountId, id)).messageIdHeader;
   if (isDraft && header) return header;
-  const { path, uid, uidValidity } = parseMessageId(id);
+  const { path, uid, uidValidity } = yield* evaluate(() => parseMessageId(id));
   return yield* useImapClient(accountId, (client) =>
     Effect.gen(function* () {
       if ((yield* foldersOf(accountId, client)).withRole("DRAFT")?.path !== path) return null;

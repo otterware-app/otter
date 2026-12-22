@@ -15,6 +15,8 @@
   },
   "dependencies": {
     "@better-auth/oauth-provider": "1.7.31",
+    "@effect/sql-d1": "catalog:",
+    "@effect/sql-sqlite-do": "catalog:",
     "@otter/contracts": "workspace:*",
     "@otter/extension-mail": "workspace:*",
     "@otter/shared": "workspace:*",

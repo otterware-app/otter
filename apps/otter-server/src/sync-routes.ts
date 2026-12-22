@@ -196,6 +196,7 @@ syncRoutes.post(
   ),
   (c) =>
     respond(
+      c,
       Effect.gen(function* () {
         const { id: sessionId, user } = c.var.session;
         const userId = user.id;

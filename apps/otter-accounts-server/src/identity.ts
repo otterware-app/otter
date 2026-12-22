@@ -1,14 +1,15 @@
-/** Browser sign-in and account management for the shared Otter identity. */
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { attempt } from "@otter/shared/effects";
-import { eq } from "drizzle-orm";
+import { D1Client } from "@effect/sql-d1/D1Client";
+
 import { Hono, type Context } from "hono";
 import { html } from "hono/html";
 import { HTTPException } from "hono/http-exception";
 
 import type { SignInMethod } from "@otter/contracts/relay";
 import { signInMethods, signInOptions } from "./auth.ts";
-import { identityApps } from "./schema.ts";
+
 import { appIcon, icon, page } from "./page.ts";
 import type { App } from "./env.ts";
 import {
@@ -24,7 +25,6 @@ const routes = new Hono<App>();
 const session = (c: Context<App>) =>
   attempt(() => c.var.auth.api.getSession({ headers: c.req.raw.headers }));
 
-// A credentialed check only exposes whether this browser can reuse its login.
 const browserSession = Effect.fnUntraced(function* (c: Context<App>) {
   const origin = c.req.header("origin") ?? "";
   if (![c.env.APP_ORIGIN, c.env.DRIVE_ORIGIN, c.env.SITE_ORIGIN].includes(origin))
@@ -185,7 +185,6 @@ document.querySelector('#delete')?.addEventListener('submit', async event => {
 
 const providerNames = { google: "Google", microsoft: "Microsoft" } as const;
 
-/** Why a sign-in or link came back without one, from Better Auth's error codes. */
 function failure(error: string | null) {
   if (!error) return "";
   const text =
@@ -201,7 +200,6 @@ function failure(error: string | null) {
   return html`<p class="notice" role="status">${text}</p>`;
 }
 
-/** Google, Microsoft when configured, and email and password when Otter can send email. */
 function signInChoices(c: Context<App>) {
   const options = signInOptions(c.env);
   return html`
@@ -288,7 +286,6 @@ const signIn = Effect.fnUntraced(function* (c: Context<App>) {
 });
 routes.get("/sign-in", (c) => Effect.runPromise(signIn(c)));
 
-// Where a confirmation link lands, signed in: continue to the app that asked, or say so.
 const verified = Effect.fnUntraced(function* (c: Context<App>) {
   const query = new URL(c.req.url).searchParams;
   const error = query.get("error");
@@ -369,16 +366,16 @@ routes.get("/consent", (c) => {
   );
 });
 
+const readApps = S.decodeUnknownEffect(S.Array(S.Struct({ appId: S.String })));
 const accountPage = Effect.fnUntraced(function* (c: Context<App>) {
   const found = yield* session(c);
   if (!found) return c.redirect("/otter/sign-in");
-  const linked = yield* attempt(() =>
-    c.var.db.query.identityApps.findMany({
-      where: eq(identityApps.userId, found.user.id),
-    }),
+  const sql = yield* D1Client;
+  const linked = yield* readApps(
+    yield* sql`SELECT app_id AS appId FROM identity_apps WHERE user_id=${found.user.id}`,
   );
   const fresh = Date.now() - found.session.createdAt.getTime() <= 10 * 60_000;
-  const methods = yield* signInMethods(c.var.db, found.user.id);
+  const methods = yield* signInMethods(found.user.id);
   const options = signInOptions(c.env);
   const offered: SignInMethod[] = [
     "google",
@@ -549,7 +546,7 @@ const accountPage = Effect.fnUntraced(function* (c: Context<App>) {
     "account",
   );
 });
-routes.get("/account", (c) => Effect.runPromise(accountPage(c)));
+routes.get("/account", (c) => c.var.db.run(accountPage(c)));
 
 const deleteAccount = Effect.fnUntraced(function* (c: Context<App>) {
   if (c.req.header("origin") !== new URL(c.env.BETTER_AUTH_URL).origin) {
@@ -569,10 +566,9 @@ const deleteAccount = Effect.fnUntraced(function* (c: Context<App>) {
   const body = yield* attempt(() => c.req.json<unknown>());
   if ((yield* readBrowserBody(body)).confirmation !== "DELETE")
     return yield* Effect.fail(new HTTPException(400, { message: "Type DELETE to confirm." }));
-  const linked = yield* attempt(() =>
-    c.var.db.query.identityApps.findMany({
-      where: eq(identityApps.userId, found.user.id),
-    }),
+  const sql = yield* D1Client;
+  const linked = yield* readApps(
+    yield* sql`SELECT app_id AS appId FROM identity_apps WHERE user_id=${found.user.id}`,
   );
   for (const app of [
     {
@@ -601,12 +597,12 @@ const deleteAccount = Effect.fnUntraced(function* (c: Context<App>) {
     // Each app releases its own data before the canonical identity is removed.
     yield* releaseAccount(app, token);
   }
-  yield* attempt(() => c.var.db.delete(identityApps).where(eq(identityApps.userId, found.user.id)));
+  yield* sql`DELETE FROM identity_apps WHERE user_id=${found.user.id}`;
   return yield* attempt(() =>
     c.var.auth.api.deleteUser({ headers: c.req.raw.headers, body: {}, asResponse: true }),
   );
 });
-routes.post("/delete-account", (c) => Effect.runPromise(deleteAccount(c)));
+routes.post("/delete-account", (c) => c.var.db.run(deleteAccount(c)));
 
 export default routes;
 

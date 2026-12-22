@@ -32,18 +32,12 @@ export const collectSupportDiagnostics = Effect.gen(function* (): Effect.fn.Retu
     { concurrency: "unbounded" },
   );
   const off = turnedOffMailboxes();
-  return {
-    schemaVersion: 1,
-    generatedAt: new Date().toISOString(),
-    version: platform().appVersion,
-    platform: platform().kind,
-    environment: shell?.environment ?? platform().kind,
-    syncIntervalSeconds: settings?.syncIntervalSeconds ?? null,
-    reportId: reports?.enabled ? reports.reportId : null,
-    mailboxes: accounts.map((account, index) => {
+  const mailboxes = yield* Effect.forEach(accounts, (account, index) =>
+    Effect.gen(function* () {
       let sync: SupportDiagnostics["mailboxes"][number]["sync"] = null;
-      try {
-        const state = getSyncStatus(account.id);
+      const status = yield* Effect.result(getSyncStatus(account.id));
+      if (status._tag === "Success") {
+        const state = status.success;
         sync = {
           syncing: state.syncing,
           phase: state.phase,
@@ -55,7 +49,7 @@ export const collectSupportDiagnostics = Effect.gen(function* (): Effect.fn.Retu
             ? supportError(new Date().toISOString(), "mail-sync", state.error)!.category
             : null,
         };
-      } catch {
+      } else {
         unavailable.push(`Mailbox ${index + 1} sync status`);
       }
       return {
@@ -66,6 +60,16 @@ export const collectSupportDiagnostics = Effect.gen(function* (): Effect.fn.Retu
         sync,
       };
     }),
+  );
+  return {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    version: platform().appVersion,
+    platform: platform().kind,
+    environment: shell?.environment ?? platform().kind,
+    syncIntervalSeconds: settings?.syncIntervalSeconds ?? null,
+    reportId: reports?.enabled ? reports.reportId : null,
+    mailboxes,
     errors: shell?.errors ?? recentSupportErrors(),
     unavailable,
   };

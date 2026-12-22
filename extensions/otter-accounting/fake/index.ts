@@ -1,16 +1,10 @@
+import { isSqlError } from "effect/sql/SqlError";
+import { SqlClient } from "effect/sql/SqlClient";
 import * as S from "effect/Schema";
 import * as Struct from "effect/Struct";
 import { readableItems } from "@otter/shared/schema";
 import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
-/**
- * The made-up Otter Accounting for `pnpm dev:fake` (beside core's made-up services, which the
- * shells install it with): accounting.otterware.app as `core/accounting.ts` asks it. It runs the
- * real ledger (@otter/ledger), a workspace each in the app's own database, so what the app shows
- * is what the server would answer. The made-up account's Personal workspace (a main account,
- * savings, a card and a wallet, six months of statements, most of it categorized) and their
- * Holding. Its session is the made-up relay's: any token is whoever is signed in to Otter.
- */
 import {
   API_VERSION,
   DEFAULT_API_URL,
@@ -32,13 +26,12 @@ import {
   type BankHost,
   type BankProvider,
   type StoredBankApplication,
-  type Ledger,
-  type Sql,
-  type SqlRow,
-  type SqlValue,
+  migrate,
 } from "@otter/ledger";
 import {
   getOtterUser,
+  makeSqlClient,
+  logger,
   sha256Hex,
   utf8Decode,
   utf8Encode,
@@ -46,13 +39,11 @@ import {
 } from "@otter/core/extension-kit";
 
 const FILE = "demo-accounting.json";
-/** Seeds again when the seed changes. */
 const STATE_VERSION = 5;
 const LATENCY_MS = 30;
 const DAY = 86_400_000;
 const ROBIN = { id: "demo-user", name: "Robin Otter" };
 
-/** `n` names the workspace's tables: every made-up ledger is in the one database. */
 const listed = S.StructWithRest(
   S.Struct({
     ...workspaceSchema.mapFields(Struct.omit(["role"])).fields,
@@ -64,7 +55,6 @@ const listed = S.StructWithRest(
 type Listed = typeof listed.Type;
 const proofFile = (workspace: Listed, sha256: string) =>
   `demo-accounting-proof/${workspace.n}-${sha256}`;
-/** `application`: the made-up account's Enable Banking application, once it brings one. */
 const savedState = S.StructWithRest(
   S.Struct({
     version: S.Int,
@@ -86,40 +76,38 @@ const ledgers = new Map<number, Ledger>();
 
 const tables = (n: number) => `fake_ledger_${n}_`;
 
-function sqlFor(n: number): Sql {
+function makeLedger(n: number) {
   const db = platform.database();
   const named = (query: string) => query.replaceAll("ledger_", tables(n));
-  return {
-    all: (query, ...params) => db.prepare(named(query)).all(...params) as SqlRow[],
-    run: (query, ...params: SqlValue[]) => void db.prepare(named(query)).run(...params),
-    // A savepoint, so it holds inside whatever the app's own writes have open.
-    atomic(work) {
-      db.exec("SAVEPOINT fake_ledger");
-      try {
-        const result = work();
-        db.exec("RELEASE fake_ledger");
-        return result;
-      } catch (error) {
-        db.exec("ROLLBACK TO fake_ledger");
-        db.exec("RELEASE fake_ledger");
-        throw error;
-      }
-    },
-  };
+  const client = makeSqlClient({
+    prepare: (query) => db.prepare(named(query)),
+    exec: (query) => db.exec(named(query)),
+  });
+  const provide = Effect.provideService(SqlClient, client);
+  const run = <A, E>(effect: Effect.Effect<A, E, SqlClient>) => Effect.runSync(provide(effect));
+  run(migrate);
+  return { ...openLedger(), provide, run };
 }
-
-function ledgerOf(n: number): Ledger {
+type Ledger = ReturnType<typeof makeLedger>;
+function ledgerOf(n: number) {
   let ledger = ledgers.get(n);
-  if (!ledger) ledgers.set(n, (ledger = openLedger(sqlFor(n))));
+  if (!ledger) ledgers.set(n, (ledger = makeLedger(n)));
   return ledger;
 }
-
-function dropTables(prefix: string): void {
-  const db = platform.database();
-  for (const row of db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ? ESCAPE '\\'")
-    .all(`${prefix.replaceAll("_", "\\_")}%`))
-    db.exec(`DROP TABLE IF EXISTS "${String(row.name)}"`);
+const tableNames = S.decodeUnknownSync(S.Array(S.Struct({ name: S.String })));
+function dropTables(prefix: string) {
+  const sql = makeSqlClient(platform.database());
+  const pattern = prefix.replaceAll("_", "\\_") + "%";
+  Effect.runSync(
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const found = tableNames(
+          yield* sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ${pattern} ESCAPE '\\'`,
+        );
+        for (const { name } of found) yield* sql`DROP TABLE IF EXISTS ${sql(name)}`;
+      }),
+    ),
+  );
 }
 
 const save = () => platform.files.write(FILE, JSON.stringify(state));
@@ -173,7 +161,6 @@ const MONTHS = [
 
 type Seeded = ImportLine & { amountMinor: number };
 
-/** Sends the lines as the statements they'd have come in: one a month, each an import. */
 function importMonthly(ledger: Ledger, accountId: string, bank: string, lines: Seeded[]): void {
   const months = new Map<string, Seeded[]>();
   for (const line of lines.sort((a, b) => (a.bookedOn < b.bookedOn ? -1 : 1))) {
@@ -181,50 +168,54 @@ function importMonthly(ledger: Ledger, accountId: string, bank: string, lines: S
     months.set(month, [...(months.get(month) ?? []), line]);
   }
   for (const [month, of] of months)
-    ledger.importLines(ROBIN, {
-      accountId,
-      name: `${bank}-${month}.csv`,
-      format: "csv",
-      lines: of.map((line) => readLine(line)),
-      key: `seed-${bank}-${month}`,
-    });
+    ledger.run(
+      ledger.importLines(ROBIN, {
+        accountId,
+        name: `${bank}-${month}.csv`,
+        format: "csv",
+        lines: of.map((line) => readLine(line)),
+        key: `seed-${bank}-${month}`,
+      }),
+    );
 }
 
-/** Someone the workspace settles up with, and the entries that are theirs. */
 function onTab(
   ledger: Ledger,
   tab: { name: string; kind: "reimbursement" | "owner" | "loan" | "other" },
   queries: readonly string[],
 ): void {
-  const { id } = ledger.createTab(ROBIN, tab).data;
+  const { id } = ledger.run(ledger.createTab(ROBIN, tab)).data;
   const ids = queries.flatMap((q) =>
-    ledger.entries(readQuery({ q, limit: 500 })).data.map((e) => e.id),
+    ledger.run(ledger.entries(readQuery({ q, limit: 500 }))).data.map((e) => e.id),
   );
-  if (ids.length) ledger.annotate(ROBIN, { ids, set: { tabId: id } });
+  if (ids.length) ledger.run(ledger.annotate(ROBIN, { ids, set: { tabId: id } }));
 }
 
-/** Names what a merchant's lines are, as someone would have by now; the last days are left to do. */
 function categorize(
   ledger: Ledger,
   until: string,
   rules: readonly (readonly [q: string, category: string, merchant?: string])[],
 ): void {
-  const categories = ledger.categories();
+  const categories = ledger.run(ledger.categories());
   for (const [q, category, merchant] of rules) {
-    const ids = ledger.entries(readQuery({ q, to: until, limit: 500 })).data.map((e) => e.id);
+    const ids = ledger
+      .run(ledger.entries(readQuery({ q, to: until, limit: 500 })))
+      .data.map((e) => e.id);
     if (!ids.length) continue;
-    ledger.annotate(ROBIN, {
-      ids,
-      set: {
-        categoryId: categories.find((c) => c.name === category)!.id,
-        ...(merchant ? { merchant } : {}),
-      },
-    });
+    ledger.run(
+      ledger.annotate(ROBIN, {
+        ids,
+        set: {
+          categoryId: categories.find((c) => c.name === category)!.id,
+          ...(merchant ? { merchant } : {}),
+        },
+      }),
+    );
   }
 }
 
 function seedPersonal(ledger: Ledger, now: number): void {
-  ledger.seed("personal");
+  ledger.run(ledger.seed("personal"));
   const account = (
     name: string,
     kind: "bank" | "savings" | "card" | "cash",
@@ -232,8 +223,16 @@ function seedPersonal(ledger: Ledger, now: number): void {
     number: string | null,
     openingMinor: number,
   ) =>
-    ledger.createAccount(ROBIN, { name, kind, currency: "EUR", institution, number, openingMinor })
-      .data.id;
+    ledger.run(
+      ledger.createAccount(ROBIN, {
+        name,
+        kind,
+        currency: "EUR",
+        institution,
+        number,
+        openingMinor,
+      }),
+    ).data.id;
   const main = account("Main account", "bank", "N26", "DE89 1001 1001 2625 4521 07", 2_412_55);
   const savings = account("Savings", "savings", "Belfius", "BE68 0630 1234 5634", 8_500_00);
   const card = account("Revolut", "card", "Revolut", "•••• 4417", 120_00);
@@ -313,7 +312,6 @@ function seedPersonal(ledger: Ledger, now: number): void {
       const coffee = pick(["OR COFFEE BRUSSELS", "KAFFABAR FLAGEY"]);
       const price = -between(2_80, 4_90);
       line(price, coffee);
-      // Two the same on one morning: a statement can hold a line twice.
       if (rand() < 0.2) line(price, coffee);
     }
     if (rand() < 0.11)
@@ -346,7 +344,6 @@ function seedPersonal(ledger: Ledger, now: number): void {
       });
   }
 
-  // A work trip Robin paid for, and the part of it Acme has paid back.
   mainLines.push(
     { bookedOn: iso(now - 31 * DAY), amountMinor: -96_40, description: "THALYS PARIS-BRUXELLES" },
     {
@@ -361,18 +358,20 @@ function seedPersonal(ledger: Ledger, now: number): void {
   importMonthly(ledger, main, "n26", mainLines);
   importMonthly(ledger, savings, "belfius-savings", savingsLines);
   importMonthly(ledger, card, "revolut", cardLines);
-  const categories = ledger.categories();
+  const categories = ledger.run(ledger.categories());
   cash.forEach((entry, i) =>
-    ledger.createEntry(ROBIN, {
-      accountId: wallet,
-      bookedOn: entry.day,
-      amountMinor: entry.amountMinor,
-      description: entry.description,
-      counterparty: null,
-      categoryId: categories.find((c) => c.name === entry.category)?.id ?? null,
-      note: "",
-      key: `seed-cash-${i}`,
-    }),
+    ledger.run(
+      ledger.createEntry(ROBIN, {
+        accountId: wallet,
+        bookedOn: entry.day,
+        amountMinor: entry.amountMinor,
+        description: entry.description,
+        counterparty: null,
+        categoryId: categories.find((c) => c.name === entry.category)?.id ?? null,
+        note: "",
+        key: `seed-cash-${i}`,
+      }),
+    ),
   );
   categorize(ledger, iso(now - 9 * DAY), [
     ["acme nv salary", "Salary", "Acme"],
@@ -404,7 +403,6 @@ function seedPersonal(ledger: Ledger, now: number): void {
     ["airbnb", "Travel", "Airbnb"],
     ["cinema galeries", "Going out", "Cinéma Galeries"],
   ]);
-  // The merchants seen most often have a rule by now: a new statement's lines arrive decided.
   for (const [text, category, merchant] of [
     ["delhaize", "Groceries", "Delhaize"],
     ["colruyt", "Groceries", "Colruyt"],
@@ -413,27 +411,28 @@ function seedPersonal(ledger: Ledger, now: number): void {
     ["netflix", "Subscriptions", "Netflix"],
     ["acme nv salary", "Salary", "Acme"],
   ] as const)
-    ledger.createRule(ROBIN, {
-      match: { text },
-      set: { categoryId: categories.find((c) => c.name === category)!.id, merchant },
-      // The last days' lines came before the rule; it decides them as it would a new statement's.
-      applyToPast: true,
-    });
+    ledger.run(
+      ledger.createRule(ROBIN, {
+        match: { text },
+        set: { categoryId: categories.find((c) => c.name === category)!.id, merchant },
+        applyToPast: true,
+      }),
+    );
   onTab(ledger, { name: "Acme", kind: "reimbursement" }, ["thalys", "hotel ibis", "travel refund"]);
-  // Money moved between Robin's own accounts is paired, but for the last weeks': left to do.
   const settled = iso(now - 16 * DAY);
-  ledger.pairTransfers(
-    ROBIN,
-    ledger
-      .suggestedTransfers()
-      .filter((t) => t.out.bookedOn <= settled)
-      .map((t) => [t.out.id, t.in.id]),
+  ledger.run(
+    ledger.pairTransfers(
+      ROBIN,
+      ledger
+        .run(ledger.suggestedTransfers())
+        .filter((t) => t.out.bookedOn <= settled)
+        .map((t) => [t.out.id, t.in.id]),
+    ),
   );
 }
 
-/** Receipts that wait in Personal: one that has been read, its entry in the ledger, and one nobody has read. */
 async function seedReceipts(workspace: Listed, ledger: Ledger): Promise<void> {
-  const latest = (q: string) => ledger.entries(readQuery({ q, limit: 1 })).data[0];
+  const latest = (q: string) => ledger.run(ledger.entries(readQuery({ q, limit: 1 }))).data[0];
   for (const [q, merchant, read] of [
     ["decathlon", "Decathlon", true],
     ["chez leon", "Chez Léon", false],
@@ -446,34 +445,40 @@ async function seedReceipts(workspace: Listed, ledger: Ledger): Promise<void> {
     );
     const sha256 = await Effect.runPromise(sha256Hex(bytes));
     await platform.files.write(proofFile(workspace, sha256), bytes);
-    const { data } = ledger.addProof(ROBIN, {
-      name: `${merchant} receipt.html`,
-      contentType: "text/html",
-      size: bytes.length,
-      sha256,
-      source: "mail",
-      origin: { subject: `Your receipt from ${merchant}` },
-    });
+    const { data } = ledger.run(
+      ledger.addProof(ROBIN, {
+        name: `${merchant} receipt.html`,
+        contentType: "text/html",
+        size: bytes.length,
+        sha256,
+        source: "mail",
+        origin: { subject: `Your receipt from ${merchant}` },
+      }),
+    );
     if (read)
-      ledger.describeProof(ROBIN, data.id, {
-        amountMinor: Math.abs(entry.amountMinor),
-        currency: entry.currency,
-        issuedOn: entry.bookedOn,
-        merchant,
-      });
+      ledger.run(
+        ledger.describeProof(ROBIN, data.id, {
+          amountMinor: Math.abs(entry.amountMinor),
+          currency: entry.currency,
+          issuedOn: entry.bookedOn,
+          merchant,
+        }),
+      );
   }
 }
 
 function seedHolding(ledger: Ledger, now: number): void {
-  ledger.seed("holding");
-  const kbc = ledger.createAccount(ROBIN, {
-    name: "Business account",
-    kind: "bank",
-    currency: "EUR",
-    institution: "KBC",
-    number: "BE39 7350 1234 5619",
-    openingMinor: 48_200_00,
-  }).data.id;
+  ledger.run(ledger.seed("holding"));
+  const kbc = ledger.run(
+    ledger.createAccount(ROBIN, {
+      name: "Business account",
+      kind: "bank",
+      currency: "EUR",
+      institution: "KBC",
+      number: "BE39 7350 1234 5619",
+      openingMinor: 48_200_00,
+    }),
+  ).data.id;
   const lines: Seeded[] = [];
   for (let ms = now - 182 * DAY; ms <= now - DAY; ms += DAY) {
     const date = new Date(ms);
@@ -517,7 +522,6 @@ function seedHolding(ledger: Ledger, now: number): void {
   onTab(ledger, { name: "Robin's current account", kind: "owner" }, ["advance robin otter"]);
 }
 
-/** A proof's bytes, kept in the app's own files as the server keeps them in its bucket. */
 async function proofBytes(
   workspace: Listed,
   method: string,
@@ -529,14 +533,16 @@ async function proofBytes(
   const ledger = ledgerOf(workspace.n);
   const actor = { id: getOtterUser()!.id, name: getOtterUser()!.name ?? "" };
   const ask = (asked: { method: string; path: string[]; body?: unknown }) =>
-    handleLedgerRequest(ledger, {
-      query: new URLSearchParams(),
-      body: undefined,
-      ...asked,
-      actor,
-      role: "owner",
-      workspace,
-    });
+    ledger.run(
+      handleLedgerRequest(ledger, {
+        query: new URLSearchParams(),
+        body: undefined,
+        ...asked,
+        actor,
+        role: "owner",
+        workspace,
+      }),
+    );
   if (method === "POST" && path.length === 1 && sent instanceof Uint8Array) {
     const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", sent as BufferSource))]
       .map((b) => b.toString(16).padStart(2, "0"))
@@ -579,17 +585,12 @@ const BANKS: Record<string, readonly string[]> = {
   FR: ["BNP Paribas", "Crédit Agricole", "Boursorama"],
   LU: ["BGL BNP Paribas", "Spuerkeess"],
 };
-/** The seeded accounts a made-up bank is the bank of: connecting it feeds that account. */
 const IBANS: Record<string, string> = {
   N26: "DE89 1001 1001 2625 4521 07",
   Belfius: "BE68 0630 1234 5634",
   KBC: "BE39 7350 1234 5619",
 };
 
-/**
- * A bank with nothing to visit: consent is given at once, and each day it has two lines that
- * weren't there the day before and one still pending, the same however often it's asked.
- */
 const madeUpBank: BankProvider = {
   banks: (country) =>
     Effect.succeed((BANKS[country] ?? []).map((name) => ({ name, country, logo: null }))),
@@ -638,7 +639,6 @@ const madeUpBank: BankProvider = {
 const applicationOf = (s: State, owner: string): StoredBankApplication | null =>
   s.application ? { appId: s.application, sealedKey: "made-up", owner } : null;
 
-/** Any application is accepted, and none is asked of Enable Banking: the bank is made up. */
 const madeUpHost: BankHost = {
   redirectUrl: `${DEFAULT_API_URL}/api/feeds/callback`,
   seal: () => Effect.succeed("made-up"),
@@ -676,8 +676,10 @@ async function answer(
     if (method === "DELETE") {
       const kept = applicationOf(s, user.id);
       if (kept)
-        for (const w of s.workspaces)
-          await Effect.runPromise(endFeeds(ledgerOf(w.n), madeUpHost, kept));
+        for (const w of s.workspaces) {
+          const ledger = ledgerOf(w.n);
+          await Effect.runPromise(ledger.provide(endFeeds(ledger, madeUpHost, kept)));
+        }
       delete s.application;
     }
     if (method !== "GET") await save();
@@ -745,15 +747,18 @@ async function answer(
     role: "owner" as const,
     workspace,
   };
+  const ledger = ledgerOf(workspace.n);
   const answered =
     (await Effect.runPromise(
-      handleFeedRequest(ledgerOf(workspace.n), madeUpHost, {
-        ...asked,
-        state: "made-up",
-        now: Date.now(),
-        application: applicationOf(s, user.id),
-      }),
-    )) ?? handleLedgerRequest(ledgerOf(workspace.n), asked);
+      ledger.provide(
+        handleFeedRequest(ledger, madeUpHost, {
+          ...asked,
+          state: "made-up",
+          now: Date.now(),
+          application: applicationOf(s, user.id),
+        }),
+      ),
+    )) ?? ledger.run(handleLedgerRequest(ledger, asked));
   if ("file" in answered)
     return new Response(answered.file.text, {
       headers: {
@@ -777,7 +782,11 @@ export function installFakeAccounting(appPlatform: Platform): void {
       (init?.method ?? request?.method ?? "GET").toUpperCase(),
       new Headers(init?.headers ?? request?.headers),
       sent,
-    );
+    ).catch((error: unknown) => {
+      if (!isSqlError(error)) throw error;
+      logger.error("accounting", "Ledger storage failed", error.reason.cause);
+      return fail(500, "internal", "Otter Accounting couldn't do that. Try again.");
+    });
     await new Promise((resolve) => setTimeout(resolve, LATENCY_MS));
     return response;
   };

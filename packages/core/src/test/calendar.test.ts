@@ -63,7 +63,7 @@ const original: CalendarEvent = {
   reminders: null,
 };
 const broadcast = vi.fn();
-const read = () => store.getEvent(accountId, calendarId, original.id);
+const read = () => Effect.runSync(store.getEvent(accountId, calendarId, original.id));
 const list = (ids: string[] = [calendarId]) =>
   Effect.runPromise(
     calendar.listEvents({
@@ -131,18 +131,18 @@ it("doesn't start a queued fifth calendar on the replacement mailbox", async () 
   });
   const ranges = list(["a", "b", "c", "d", "e"]);
   await started.promise;
-  forgetCalendarAccount(accountId);
+  Effect.runSync(forgetCalendarAccount(accountId));
   calendarSession(accountId);
   release.resolve();
   await expect(ranges).rejects.toThrow(Superseded);
   expect(provider.syncEvents).toHaveBeenCalledTimes(4);
-  expect(store.windowOf(accountId, "a")).toBeNull();
+  expect(Effect.runSync(store.windowOf(accountId, "a"))).toBeNull();
   expect(broadcast).not.toHaveBeenCalled();
 });
 
 it("queues edits to the same event and rolls a rejection back to the last commit", async () => {
   const release = gate();
-  store.putEvent(accountId, calendarId, original);
+  Effect.runSync(store.putEvent(accountId, calendarId, original));
   provider.updateEvent
     .mockImplementationOnce(async () => {
       await release.promise;
@@ -161,7 +161,7 @@ it("queues edits to the same event and rolls a rejection back to the last commit
 
 it("lets a reconnected mailbox edit immediately, ignoring the old commit and waiting edit", async () => {
   const release = gate();
-  store.putEvent(accountId, calendarId, original);
+  Effect.runSync(store.putEvent(accountId, calendarId, original));
   provider.updateEvent
     .mockImplementationOnce(async () => {
       await release.promise;
@@ -170,8 +170,8 @@ it("lets a reconnected mailbox edit immediately, ignoring the old commit and wai
     .mockResolvedValueOnce({ ...original, title: "New response" });
   const old = edit("Pending");
   const waiting = edit("Queued");
-  forgetCalendarAccount(accountId);
-  store.putEvent(accountId, calendarId, original);
+  Effect.runSync(forgetCalendarAccount(accountId));
+  Effect.runSync(store.putEvent(accountId, calendarId, original));
   await edit("Replacement");
   release.resolve();
   await old;
@@ -199,7 +199,7 @@ it("drops a stale delta and its token if a user edit finished during the request
   release.resolve();
   await expect(delta).rejects.toThrow(Superseded);
   expect(read()?.title).toBe("Edited");
-  expect(store.windowOf(accountId, calendarId)?.token).toBe("v1");
+  expect(Effect.runSync(store.windowOf(accountId, calendarId))?.token).toBe("v1");
 });
 
 it("re-lists an expired delta window exactly once", async () => {
@@ -215,7 +215,7 @@ it("re-lists an expired delta window exactly once", async () => {
     "v1",
     null,
   ]);
-  expect(store.windowOf(accountId, calendarId)?.token).toBe("v2");
+  expect(Effect.runSync(store.windowOf(accountId, calendarId))?.token).toBe("v2");
 });
 
 it.each(["work@example.test", "other@example.test"])(
@@ -235,10 +235,10 @@ it.each(["work@example.test", "other@example.test"])(
         end: original.end,
       }),
     );
-    forgetCalendarAccount(removed);
+    Effect.runSync(forgetCalendarAccount(removed));
     release.resolve();
     await expect(adding).rejects.toThrow(Superseded);
-    expect(invitations(accountId).added("uid")).toBeNull();
+    expect(Effect.runSync(invitations(accountId).added("uid"))).toBeNull();
     await expect(Effect.runPromise(invite.respond("uid", "accepted"))).rejects.toThrow(Superseded);
     expect(provider.respond).not.toHaveBeenCalled();
   },
@@ -251,15 +251,16 @@ it("reopens the calendar schema and statements when a database bridge is reused 
     prepare: (sql: string) => db.prepare(sql),
   };
   const host = () => setPlatform({ database: () => bridge } as unknown as Platform);
-  const events = () => store.eventsIn(accountId, calendarId, 0, Date.parse("2030-01-01"));
+  const events = () =>
+    Effect.runSync(store.eventsIn(accountId, calendarId, 0, Date.parse("2030-01-01")));
   host();
-  store.putEvent(accountId, calendarId, original);
+  Effect.runSync(store.putEvent(accountId, calendarId, original));
   expect(events()).toEqual([original]);
   db = new DatabaseSync(":memory:");
   try {
     host();
     expect(events()).toEqual([]);
-    store.putEvent(accountId, calendarId, { ...original, title: "Next" });
+    Effect.runSync(store.putEvent(accountId, calendarId, { ...original, title: "Next" }));
     expect(read()?.title).toBe("Next");
   } finally {
     first.close();
@@ -269,7 +270,7 @@ it("reopens the calendar schema and statements when a database bridge is reused 
 it("commits an accepted edit once when the caller stops waiting", async () => {
   const started = gate(),
     release = gate();
-  store.putEvent(accountId, calendarId, original);
+  Effect.runSync(store.putEvent(accountId, calendarId, original));
   provider.updateEvent.mockImplementationOnce(async () => {
     started.resolve();
     await release.promise;
@@ -298,21 +299,30 @@ it("keeps unfamiliar calendar and event fields and skips unreadable neighbors", 
     extra: { key: 1 },
     attendees: [{ email: accountId, response: "accepted" as const, extra: 2 }],
   };
-  store.putEvent(accountId, calendarId, event);
-  store.putEvent(accountId, calendarId, { ...event, id: "broken" });
+  Effect.runSync(store.putEvent(accountId, calendarId, event));
+  Effect.runSync(store.putEvent(accountId, calendarId, { ...event, id: "broken" }));
   db.prepare("UPDATE calendar_events SET event = ? WHERE id = ?").run("{", "broken");
-  expect(store.eventsIn(accountId, calendarId, 0, Date.parse("2030-01-01"))).toEqual([event]);
-  expect(store.seriesEvents(accountId, calendarId, "series")).toEqual([event]);
+  expect(
+    Effect.runSync(store.eventsIn(accountId, calendarId, 0, Date.parse("2030-01-01"))),
+  ).toEqual([event]);
+  Effect.runSync(store.answerSeries(accountId, calendarId, "series", "declined"));
+  expect(
+    Effect.runSync(store.eventsIn(accountId, calendarId, 0, Date.parse("2030-01-01"))),
+  ).toEqual([{ ...event, response: "declined" }]);
   const item = { id: calendarId, name: "Work", meetings: "other", extra: 3 };
   db.prepare("INSERT INTO calendar_lists (accountId,list) VALUES (?,?)").run(
     accountId,
     JSON.stringify({ syncedAt: 1, calendars: [null, item], extra: 4 }),
   );
-  expect(store.getList(accountId)).toEqual({ syncedAt: 1, calendars: [item], extra: 4 });
+  expect(Effect.runSync(store.getList(accountId))).toEqual({
+    syncedAt: 1,
+    calendars: [item],
+    extra: 4,
+  });
 });
 
 it("keeps an unchanged list identical for the sync change check", () => {
   const saved = { calendars: [], syncedAt: 123 };
-  store.saveList(accountId, saved);
-  expect(JSON.stringify(store.getList(accountId))).toEqual(JSON.stringify(saved));
+  Effect.runSync(store.saveList(accountId, saved));
+  expect(JSON.stringify(Effect.runSync(store.getList(accountId)))).toEqual(JSON.stringify(saved));
 });

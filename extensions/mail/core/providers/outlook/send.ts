@@ -1,3 +1,4 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 
@@ -78,8 +79,7 @@ const repliedTo = Effect.fnUntraced(function* (
     if (id) return id;
   }
   if (!threadId) return null;
-  const latest = store
-    .getThreadMessages(accountId, threadId)
+  const latest = (yield* store.getThreadMessages(accountId, threadId))
     .filter((m) => !m.labelIds.includes("DRAFT"))
     .sort((a, b) => b.date - a.date)[0];
   return latest?.id ?? null;
@@ -135,7 +135,6 @@ const discardIfCurrent = (owner: MailboxSession, id: string) =>
 
 const onUncertain = (cause: unknown) => new SendUncertain({ cause });
 
-/** `/send`. When its answer is lost, the message tells: sent, still in Drafts, or unknown. */
 const submit = Effect.fnUntraced(function* (
   accountId: string,
   id: string,
@@ -200,13 +199,6 @@ const syncAttachments = Effect.fnUntraced(function* (
   return yield* attach(accountId, saved.id, attachments);
 });
 
-/**
- * Has Exchange send a draft at `sendAt`: PidTagDeferredSendTime, a MAPI
- * property Graph has no field for. After `/send` Exchange holds the message,
- * locked against edits and moves, and sends it then, with Otter closed.
- * It waits in the Outbox, which isn't synced, rather than in Drafts, where it
- * would show as a draft nobody can edit. It keeps its id, then in Sent Items.
- */
 const hold = Effect.fnUntraced(function* (accountId: string, id: string, sendAt: number) {
   const owner = mailboxSession(accountId);
   yield* tellGraph(accountId, messagePath(id), {
@@ -238,7 +230,7 @@ export const send = Effect.fnUntraced(function* (
   const draft = yield* createDraft(accountId, mail, replyTo);
   yield* evaluate(owner.assertActive);
   const complete = Effect.gen(function* () {
-    yield* evaluate(() => context?.linkDraft?.(draft.id, context.savedRevision));
+    if (context?.linkDraft) yield* context.linkDraft(draft.id, context.savedRevision);
     if (mail.attachments?.length) yield* attach(accountId, draft.id, mail.attachments);
     yield* evaluate(owner.assertActive);
     if (sendAt !== undefined) yield* hold(accountId, draft.id, sendAt);
@@ -255,13 +247,14 @@ export const send = Effect.fnUntraced(function* (
   );
 });
 
-/** Removes the draft that was sent, unless it changed meanwhile: then it's kept, to be seen. */
 const removeSentDraft = (owner: MailboxSession, draftId: string, expected: string) =>
   deleteDraft(owner.accountId, draftId, expected).pipe(
     Effect.flatMap(({ messageId }) =>
-      evaluate(() => {
-        if (owner.current() && messageId) store.deleteMessage(owner.accountId, messageId);
-      }),
+      undisturbed(
+        Effect.gen(function* () {
+          if (owner.current() && messageId) yield* store.deleteMessage(owner.accountId, messageId);
+        }),
+      ),
     ),
     Effect.catchTag("DraftChanged", () => Effect.void),
     Effect.catch((error) =>
@@ -304,12 +297,6 @@ export const scheduleSend = (
     ? sendDraft(accountId, draftId, mail, context, sendAt)
     : send(accountId, mail, sendAt, context);
 
-/**
- * Deleting a held message is what cancels it (Exchange won't move or edit
- * it). Then the message says which won: still a draft, cancelled, and purged
- * so it doesn't sit in Deleted Items beside the restored draft; or sent, and
- * put back in Sent Items.
- */
 export const cancelScheduledSend = (accountId: string, id: string) =>
   Effect.gen(function* (): Effect.fn.Return<ScheduleOutcome, Error | SendUncertain | GraphError> {
     const owner = mailboxSession(accountId);
@@ -345,7 +332,6 @@ export const sendRaw = (accountId: string, raw: string) =>
     contentType: "text/plain",
   });
 
-/** A draft still being written: not discarded to Deleted Items, nor deleted from there. */
 const isLiveDraft = Effect.fnUntraced(function* (accountId: string, message: DraftMessage) {
   const folder = message.parentFolderId ?? undefined;
   if (message.isDraft !== true) return false;
@@ -400,12 +386,10 @@ const attachmentsRecord = S.Struct({
   fingerprint: S.optional(S.String),
   revision: S.optional(S.NullOr(S.String)),
 });
-const readAttachmentsRecord = S.decodeUnknownOption(attachmentsRecord);
+const readAttachmentsRecord = S.decodeUnknownOption(S.fromJsonString(attachmentsRecord));
 
 const savedAttachments = (accountId: string, draftId: string) =>
-  evaluate((): unknown =>
-    JSON.parse(store.getKv(savedAttachmentsKey(accountId, draftId)) || "{}"),
-  ).pipe(
+  store.getKv(savedAttachmentsKey(accountId, draftId)).pipe(
     Effect.map((saved) => Option.getOrUndefined(readAttachmentsRecord(saved)) ?? {}),
     Effect.orElseSucceed((): typeof attachmentsRecord.Type => ({})),
   );
@@ -454,11 +438,14 @@ export const saveDraft = Effect.fnUntraced(function* (
     yield* verifyUpload(accountId, saved, current, uploaded);
     yield* evaluate(owner.assertActive);
   } else if (saved.changeKey && revision !== saved.changeKey) return yield* new DraftChanged();
-  yield* evaluate(() =>
-    store.setKv(
-      savedAttachmentsKey(accountId, saved.id),
-      JSON.stringify({ fingerprint, revision }),
-    ),
+  yield* undisturbed(
+    Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
+      yield* store.setKv(
+        savedAttachmentsKey(accountId, saved.id),
+        JSON.stringify({ fingerprint, revision }),
+      );
+    }),
   );
   return {
     draftId: saved.id,
@@ -474,7 +461,6 @@ export const deleteDraft = (accountId: string, draftId: string, expectRevision?:
     Error | DraftChanged | GraphError
   > {
     const owner = mailboxSession(accountId);
-    // As Outlook's Discard: to Deleted Items, where it can be restored.
     const destinationId = yield* wellKnownId(accountId, "deleteditems");
     yield* evaluate(owner.assertActive);
     const current = yield* readDraft(accountId, draftId);
@@ -521,6 +507,10 @@ export const getDraftRevision = (accountId: string, draftId: string) =>
   Effect.map(readDraft(accountId, draftId), (draft) => draft?.changeKey ?? null);
 
 export const findDraftId = (accountId: string, messageId: string) =>
-  evaluate(() =>
-    store.getMessageLabelIds(accountId, messageId)?.includes("DRAFT") ? messageId : null,
+  undisturbed(
+    Effect.gen(function* () {
+      return (yield* store.getMessageLabelIds(accountId, messageId))?.includes("DRAFT")
+        ? messageId
+        : null;
+    }),
   );

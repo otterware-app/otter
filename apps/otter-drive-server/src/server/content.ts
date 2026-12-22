@@ -1,10 +1,21 @@
+import type { SqlError } from "effect/sql/SqlError";
+import { D1Client } from "@effect/sql-d1/D1Client";
 import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
+import { decodeFirst, storedJson } from "./database";
 import { HttpError } from "./http";
 import { artifactAccess, linkOpensDocument } from "./access";
 import type { Env } from "./types";
 import { storageFor } from "./storage";
+
+const FolderIdRow = S.Struct({ folder_id: S.String });
+const ApiKeyRow = S.Struct({ metadata: storedJson, permissions: storedJson });
+const readPermissions = S.decodeUnknownEffect(
+  S.Struct({ artifact: S.optional(S.NullOr(S.Array(S.String))) }),
+);
+const readMetadata = S.decodeUnknownEffect(S.Struct({ folderId: S.optional(S.NullOr(S.String)) }));
+const PreviewStorageBackendIdRow = S.Struct({ preview_storage_backend_id: S.NullOr(S.String) });
 
 const grantSchema = S.Struct({
   principal: S.Union([
@@ -21,31 +32,24 @@ const grantSchema = S.Struct({
 const readGrant = S.decodeUnknownSync(
   S.Struct({ ...grantSchema.fields, principal: S.optional(grantSchema.fields.principal) }),
 );
-const readPermissions = S.decodeUnknownSync(
-  S.Struct({ artifact: S.optional(S.NullOr(S.Array(S.String))) }),
-);
-const readMetadata = S.decodeUnknownSync(S.Struct({ folderId: S.optional(S.NullOr(S.String)) }));
+
 type GrantPayload = typeof grantSchema.Type;
 const thumbnailSchema = S.Struct({ r2Key: S.String, expiresAt: S.Finite });
 type ThumbnailGrantPayload = typeof thumbnailSchema.Type;
 const readThumbnail = S.decodeUnknownSync(thumbnailSchema, { errors: "all" });
-interface ContentFileRow {
-  path: string;
-  content_type: string;
-  size: number;
-  r2_key: string;
-  sha256: string;
-  storage_backend_id: string | null;
-}
+const ContentFileRow = S.Struct({
+  path: S.String,
+  content_type: S.String,
+  size: S.Number,
+  r2_key: S.String,
+  sha256: S.String,
+  storage_backend_id: S.NullOr(S.String),
+});
+type ContentFileRow = typeof ContentFileRow.Type;
 
 const encoder = new TextEncoder();
 
-/** How long a grant in a preview URL lasts: long enough to open it. */
 const GRANT_SECONDS = 5 * 60;
-/**
- * How long the content cookie lasts once a preview is open. A video keeps
- * requesting ranges while it plays and seeks, so this outlives the URL grant.
- */
 const SESSION_SECONDS = 4 * 60 * 60;
 
 function base64Url(bytes: Uint8Array): string {
@@ -81,7 +85,6 @@ const signGrant = Effect.fnUntraced(function* (env: Env, payload: object) {
   return `${body}.${base64Url(new Uint8Array(signature))}`;
 });
 
-/** The JSON a grant carries, once its signature is checked. */
 const openGrant = Effect.fnUntraced(function* (
   env: Env,
   token: string,
@@ -143,47 +146,39 @@ const verifyContentGrant = Effect.fnUntraced(function* (
   return { ...payload, principal: payload.principal };
 });
 
-const assertGrantAccess = Effect.fnUntraced(function* (env: Env, grant: GrantPayload) {
+const assertGrantAccess = Effect.fnUntraced(function* (grant: GrantPayload) {
+  const sql = yield* D1Client;
+
   if ("service" in grant.principal) return;
   if ("linkId" in grant.principal) {
-    if (!(yield* linkOpensDocument(env, grant.principal.linkId, grant.artifactId)))
+    if (!(yield* linkOpensDocument(grant.principal.linkId, grant.artifactId)))
       return yield* Effect.fail(new HttpError(403, "access_revoked", "This link no longer works."));
     return;
   }
   const { userId, keyId } = grant.principal;
-  const row = yield* attempt(() =>
-    env.DB.prepare(
-      `SELECT a.folder_id FROM artifact a JOIN user u ON u.id=? WHERE a.id=? AND coalesce(u.banned,0)=0`,
-    )
-      .bind(userId, grant.artifactId)
-      .first<{ folder_id: string }>(),
-  );
+  const row =
+    yield* sql`SELECT a.folder_id FROM artifact a JOIN user u ON u.id=${userId} WHERE a.id=${grant.artifactId} AND coalesce(u.banned,0)=0`.pipe(
+      decodeFirst(FolderIdRow),
+    );
   if (!row)
     return yield* Effect.fail(new HttpError(403, "access_revoked", "Document access was removed."));
   let keyScope: string | null = null;
   if (keyId) {
-    const key = yield* attempt(() =>
-      env.DB.prepare(
-        "SELECT metadata,permissions FROM apikey WHERE id=? AND referenceId=? AND enabled=1 AND (expiresAt IS NULL OR expiresAt>?)",
-      )
-        .bind(keyId, userId, new Date().toISOString())
-        .first<{ metadata: string | null; permissions: string }>(),
+    const key = yield* sql`SELECT coalesce(nullif(metadata, ''), '{}') AS metadata, permissions
+        FROM apikey WHERE id=${keyId} AND referenceId=${userId} AND enabled=1 AND (expiresAt IS NULL OR expiresAt>${new Date().toISOString()})`.pipe(
+      decodeFirst(ApiKeyRow),
     );
-    if (
-      !key ||
-      !(yield* evaluate(() => readPermissions(JSON.parse(key.permissions)))).artifact?.includes(
-        "read",
-      )
-    )
+    if (key && key.permissions === undefined)
+      return yield* Effect.fail(new Error("Invalid API key permissions"));
+    if (!key || !(yield* readPermissions(key.permissions)).artifact?.includes("read"))
       return yield* Effect.fail(
         new HttpError(403, "access_revoked", "API key access was removed."),
       );
-    keyScope = key.metadata
-      ? ((yield* evaluate(() => readMetadata(JSON.parse(key.metadata!)))).folderId ?? null)
-      : null;
+    if (key.metadata === undefined)
+      return yield* Effect.fail(new Error("Invalid API key metadata"));
+    keyScope = (yield* readMetadata(key.metadata)).folderId ?? null;
   }
   const role = yield* artifactAccess(
-    env,
     { userId, keyScopeId: keyScope },
     { id: grant.artifactId, folder_id: row.folder_id },
   );
@@ -225,10 +220,10 @@ export const startContentSession = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   token: string,
-): Effect.fn.Return<Response, Error | HttpError> {
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
   yield* evaluate(() => assertContentOrigin(request, env));
   const grant = yield* verifyContentGrant(env, token);
-  yield* assertGrantAccess(env, grant);
+  yield* assertGrantAccess(grant);
   const sessionSeconds = "service" in grant.principal ? GRANT_SECONDS : SESSION_SECONDS;
   const session = yield* signContentGrant(
     env,
@@ -257,10 +252,6 @@ export const startContentSession = Effect.fnUntraced(function* (
   return new Response(null, { status: 302, headers });
 });
 
-/**
- * The byte range a `Range` header asks for. `null` serves the whole file:
- * no header, one we don't understand, or several ranges at once.
- */
 export function requestedRange(
   header: string | null,
   size: number,
@@ -294,7 +285,9 @@ export const serveRawContent = Effect.fnUntraced(function* (
   artifactId: string,
   versionId: string,
   path: string,
-): Effect.fn.Return<Response, Error | HttpError> {
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
   yield* evaluate(() => assertContentOrigin(request, env));
   const token = contentCookie(request);
   if (!token)
@@ -302,24 +295,17 @@ export const serveRawContent = Effect.fnUntraced(function* (
       new HttpError(401, "content_login_required", "Content grant required."),
     );
   const grant = yield* verifyContentGrant(env, token);
-  yield* assertGrantAccess(env, grant);
+  yield* assertGrantAccess(grant);
   if (grant.artifactId !== artifactId || grant.versionId !== versionId) {
     return yield* Effect.fail(
       new HttpError(403, "grant_scope_mismatch", "Content grant scope mismatch."),
     );
   }
-  const file = yield* attempt(() =>
-    env.DB.prepare(
-      `SELECT path, content_type, size, r2_key, sha256, storage_backend_id FROM artifact_file
-     WHERE version_id = ? AND path = ?`,
-    )
-      .bind(versionId, path)
-      .first<ContentFileRow>(),
-  );
+  const file =
+    yield* sql`SELECT path, content_type, size, r2_key, sha256, storage_backend_id FROM artifact_file
+     WHERE version_id = ${versionId} AND path = ${path}`.pipe(decodeFirst(ContentFileRow));
   if (!file)
     return yield* Effect.fail(new HttpError(404, "file_not_found", "Document file not found."));
-  // A version's files never change: one the browser kept is checked for access (above) and not
-  // sent again.
   const etag = `"${file.sha256}"`;
   const cached = `private, no-cache`;
   if (
@@ -332,7 +318,6 @@ export const serveRawContent = Effect.fnUntraced(function* (
       status: 304,
       headers: { etag, "cache-control": cached },
     });
-  // Ranges let video and audio seek, and Safari won't play media without them.
   const range = requestedRange(request.headers.get("range"), file.size);
   if (range === "unsatisfiable") return unsatisfiable(file.size);
   const object = yield* (yield* storageFor(env, file.storage_backend_id)).get(
@@ -369,21 +354,19 @@ export const serveThumbnail = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   token: string,
-): Effect.fn.Return<Response, Error | HttpError> {
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
   yield* evaluate(() => assertContentOrigin(request, env));
   const grant = yield* verifyThumbnailGrant(env, token);
   if (!grant.r2Key.startsWith("previews/")) {
     return yield* Effect.fail(new HttpError(401, "invalid_grant", "Invalid thumbnail grant."));
   }
-  // previews/<artifact>/<version>.jpg: its version says where it's stored.
   const versionId = grant.r2Key.split("/")[2]?.replace(/\.jpg$/, "") ?? "";
-  const version = yield* attempt(() =>
-    env.DB.prepare(
-      "SELECT preview_storage_backend_id FROM artifact_version WHERE id = ? AND preview_r2_key = ?",
-    )
-      .bind(versionId, grant.r2Key)
-      .first<{ preview_storage_backend_id: string | null }>(),
-  );
+  const version =
+    yield* sql`SELECT preview_storage_backend_id FROM artifact_version WHERE id = ${versionId} AND preview_r2_key = ${grant.r2Key}`.pipe(
+      decodeFirst(PreviewStorageBackendIdRow),
+    );
   if (!version)
     return yield* Effect.fail(new HttpError(404, "thumbnail_not_found", "Thumbnail not found."));
   const object = yield* (yield* storageFor(env, version.preview_storage_backend_id)).get(

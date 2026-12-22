@@ -12,7 +12,7 @@ import { closeMcpServer, serverUrl, toolAccess } from "./mcp-server.ts";
 
 vi.mock("@otter/core", async (original) => ({
   ...(await original<typeof import("@otter/core")>()),
-  agentTools: vi.fn(() => []),
+  agentTools: vi.fn(() => Effect.succeed([])),
   cancelToolApprovals: vi.fn(),
   runAgentTool: vi.fn(),
 }));
@@ -347,9 +347,11 @@ it("publishes the supplied tool input JSON Schema unchanged", async () => {
     required: ["size"],
     additionalProperties: false,
   };
-  vi.mocked(agentTools).mockReturnValueOnce([
-    { name: "sample", title: "Sample", description: "Sample", input, run: () => Effect.void },
-  ]);
+  vi.mocked(agentTools).mockReturnValueOnce(
+    Effect.succeed([
+      { name: "sample", title: "Sample", description: "Sample", input, run: () => Effect.void },
+    ]),
+  );
   const chat = await Effect.runPromise(toolAccess(caller));
   const answer = await (await invoke(chat.url, chat.headers)).json();
   expect(answer.result.tools[0].inputSchema).toEqual(input);

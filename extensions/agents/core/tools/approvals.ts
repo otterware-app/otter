@@ -29,13 +29,13 @@ const approvals = localState<Record<string, string[]>>(
   S.decodeUnknownSync(permissions),
 );
 
-function allowForChat(chatId: string, key: string, check: () => void) {
+function allowForChat(chatId: string, key: string, stillActive: Effect.Effect<void, Error>) {
   return approvals
     .modify((all) => {
       const { [chatId]: previous, ...others } = all;
       const updated = { ...others, [chatId]: [...new Set([...(previous ?? []), key])] };
       return [undefined, Object.fromEntries(Object.entries(updated).slice(-KEPT_CHATS))];
-    }, check)
+    }, stillActive)
     .pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
@@ -67,17 +67,16 @@ export const confirm = Effect.fn("Agents.confirm")(function* (
   detail: string,
   turn: ReturnType<ToolCaller["turn"]>,
   current: () => boolean,
-  checkAccess: () => void,
+  checkAccess: Effect.Effect<void, Error>,
   signal?: AbortSignal,
 ) {
   const check = () => {
     if (!current()) throw new AccountChanged();
     throwIfAborted(signal);
-    checkAccess();
     if (turn && turn.requestId !== caller.turn()?.requestId)
       throw new Error("Stopped by the user.");
   };
-  const stillActive = evaluate(check);
+  const stillActive = Effect.andThen(evaluate(check), checkAccess);
   yield* stillActive;
   const key = tool.approval ?? tool.name;
   const configured = yield* evaluate(() => caller.mode());
@@ -109,11 +108,7 @@ export const confirm = Effect.fn("Agents.confirm")(function* (
   };
   const waiting = pending();
   const unsubscribe = toolChanges.subscribe(() => {
-    try {
-      checkAccess();
-    } catch {
-      cancel();
-    }
+    Effect.runFork(Effect.catch(checkAccess, () => Effect.sync(cancel)));
   });
   const answer = yield* Effect.gen(function* () {
     waiting.set(approval.id, { caller, requestId: turn.requestId, decision });
@@ -141,7 +136,7 @@ export const confirm = Effect.fn("Agents.confirm")(function* (
   if (answer === "session" || answer === "always") {
     const tools = granted ?? new Set<string>();
     allowed.set(caller, { chat: chatId, current, tools: tools.add(key) });
-    if (chatId) yield* allowForChat(chatId, key, check);
+    if (chatId) yield* allowForChat(chatId, key, stillActive);
     yield* stillActive;
   } else if (answer !== "once") {
     return yield* Effect.fail(

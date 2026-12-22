@@ -26,8 +26,8 @@ vi.mock("@otter/runtime/connections/account-store", () => ({
   getAccount: () => Effect.succeed({ id: accountId, name: "Me", email: "me@example.test" }),
 }));
 vi.mock("../../storage/mail-store.ts", () => ({
-  getMessageIdsByHeader: () => [],
-  deleteMessage: vi.fn(),
+  getMessageIdsByHeader: () => Effect.sync(() => []),
+  deleteMessage: vi.fn().mockReturnValue(Effect.void),
 }));
 vi.mock("./connection.ts", async (actual) => {
   const { answering } = await import("@otter/runtime/testing");
@@ -46,7 +46,9 @@ vi.mock("./folders.ts", async (actual) => ({
 }));
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   vi.clearAllMocks();
   fake.withImap.mockImplementation(async (_id, run) => run({ append: answering(fake.append) }));
   setPlatform({ log: vi.fn() } as unknown as Platform);

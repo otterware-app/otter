@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -39,7 +40,6 @@ function memoryFiles(): Platform["files"] {
   };
 }
 
-/** What the fake doesn't answer: nothing in these tests reaches the network. */
 const offline = async () =>
   new Response(JSON.stringify({ error: "offline in this test" }), { status: 401 });
 
@@ -171,7 +171,6 @@ describe("the pretend Graph", () => {
     const search = await graph(
       `/me/messages?$search=${encodeURIComponent('"from:priya hasattachments:true"')}&$select=id,subject`,
     );
-    // The invitation and its update (Exchange moved the first to Deleted Items).
     expect(search.value.map((m) => m.subject)).toEqual([
       expect.stringContaining("Sprint review"),
       expect.stringContaining("Sprint review"),
@@ -289,7 +288,6 @@ async function boot() {
     offlineDownloads: false,
   };
   vi.spyOn(console, "log").mockImplementation(() => {});
-  // After resetModules: the extensions must share this test's fresh core.
   const { webExtensions } = await import("./extensions");
   const backend = await startCore(platform, webExtensions);
   shutdown = backend.shutdown;
@@ -300,7 +298,6 @@ async function boot() {
 
 type Row = { id: string; threadId: string; subject: string; labelIds: string[] };
 
-// Each test boots core cold, which CI's runners take seconds over.
 describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () => {
   it("saves draft edits and same-named replacement attachments without duplicating drafts", async () => {
     const { invoke } = await boot();
@@ -457,20 +454,23 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
 
   it("deleting an Outlook folder moves cached mail to Trash without losing headers or bodies", async () => {
     const { mailStore, invoke } = await boot();
-    await until(() => mailStore.countAllMessages(EMAIL) === 26, "initial mailbox");
+    await until(
+      async () => (await Effect.runPromise(mailStore.countAllMessages(EMAIL))) === 26,
+      "initial mailbox",
+    );
     const labels = await invoke<{ id: string; name: string }[]>("gmail:listLabels", {
       accountId: EMAIL,
     });
     const folder = labels.find((l) => l.name === "Clients/Acme")!;
-    const ids = mailStore.getMessageIdsForLabel(EMAIL, folder.id);
+    const ids = await Effect.runPromise(mailStore.getMessageIdsForLabel(EMAIL, folder.id));
     expect(ids.length).toBeGreaterThan(0);
     const before = await invoke<{ subject: string; bodyHtml: string }>("gmail:getMessage", {
       accountId: EMAIL,
       messageId: ids[0],
     });
     await invoke("gmail:deleteLabel", { accountId: EMAIL, labelId: folder.id });
-    expect(mailStore.getMessageLabelIds(EMAIL, ids[0])).toContain("TRASH");
-    expect(mailStore.getMessageDetail(EMAIL, ids[0])).toMatchObject({
+    expect(await Effect.runPromise(mailStore.getMessageLabelIds(EMAIL, ids[0]))).toContain("TRASH");
+    expect(await Effect.runPromise(mailStore.getMessageDetail(EMAIL, ids[0]))).toMatchObject({
       subject: before.subject,
       bodyHtml: before.bodyHtml,
     });
@@ -478,10 +478,16 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
 
   it("opening a message deleted elsewhere drops it from the cache instead of failing", async () => {
     const { mailStore, invoke } = await boot();
-    await until(() => mailStore.countAllMessages(EMAIL) === 26, "initial mailbox");
-    const [gone, refused] = mailStore
-      .getMessageIdsForLabel(EMAIL, "INBOX")
-      .filter((id) => !mailStore.getMessageDetail(EMAIL, id));
+    await until(
+      async () => (await Effect.runPromise(mailStore.countAllMessages(EMAIL))) === 26,
+      "initial mailbox",
+    );
+    const ids = await Effect.runPromise(mailStore.getMessageIdsForLabel(EMAIL, "INBOX"));
+    const [gone, refused] = await Effect.runPromise(
+      Effect.filter(ids, (id) =>
+        Effect.map(mailStore.getMessageDetail(EMAIL, id), (detail) => !detail),
+      ),
+    );
     const answer = globalThis.fetch;
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
@@ -497,7 +503,9 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
     ).revision;
 
     expect(await invoke("gmail:getMessage", { accountId: EMAIL, messageId: gone })).toBeNull();
-    expect(mailStore.getMessageIdsForLabel(EMAIL, "INBOX")).not.toContain(gone);
+    expect(await Effect.runPromise(mailStore.getMessageIdsForLabel(EMAIL, "INBOX"))).not.toContain(
+      gone,
+    );
     expect(
       (await invoke<{ revision: number }>("gmail:getSyncStatus", { accountId: EMAIL })).revision,
     ).toBeGreaterThan(revision);
@@ -505,18 +513,23 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
     await expect(
       invoke("gmail:getMessage", { accountId: EMAIL, messageId: refused }),
     ).rejects.toThrow(/400/);
-    expect(mailStore.getMessageIdsForLabel(EMAIL, "INBOX")).toContain(refused);
+    expect(await Effect.runPromise(mailStore.getMessageIdsForLabel(EMAIL, "INBOX"))).toContain(
+      refused,
+    );
   });
 
   it("marks every unread message in a folder read", async () => {
     const { mailStore, invoke } = await boot();
-    await until(() => mailStore.countAllMessages(EMAIL) === 26, "initial mailbox");
-    const unread = () => mailStore.getUnreadIdsForLabel(EMAIL, "INBOX");
-    const ids = unread();
+    await until(
+      async () => (await Effect.runPromise(mailStore.countAllMessages(EMAIL))) === 26,
+      "initial mailbox",
+    );
+    const unread = () => Effect.runPromise(mailStore.getUnreadIdsForLabel(EMAIL, "INBOX"));
+    const ids = await unread();
     expect(ids.length).toBeGreaterThan(0);
 
     await invoke("gmail:markLabelRead", { accountId: EMAIL, labelId: "INBOX" });
-    expect(unread()).toEqual([]);
+    expect(await unread()).toEqual([]);
     for (const id of ids) {
       expect(await graphItem(`/me/messages/${id}`)).toMatchObject({ isRead: true });
     }
@@ -524,7 +537,10 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
 
   it("category edits keep messages in their folder, while folder moves keep categories", async () => {
     const { mailStore, invoke } = await boot();
-    await until(() => mailStore.countAllMessages(EMAIL) === 26, "initial mailbox");
+    await until(
+      async () => (await Effect.runPromise(mailStore.countAllMessages(EMAIL))) === 26,
+      "initial mailbox",
+    );
     const labels = await invoke<{ id: string; name: string }[]>("gmail:listLabels", {
       accountId: EMAIL,
     });
@@ -579,17 +595,17 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
       }, "a sync");
     };
     await synced();
-    const ids = (label: string) => mailStore.getMessageIdsForLabel(EMAIL, label);
-    expect(mailStore.countAllMessages(EMAIL)).toBe(26);
-    expect(mailStore.getLabels(EMAIL).map((l) => l.name)).toEqual(
+    const ids = (label: string) => Effect.runPromise(mailStore.getMessageIdsForLabel(EMAIL, label));
+    expect(await Effect.runPromise(mailStore.countAllMessages(EMAIL))).toBe(26);
+    expect((await Effect.runPromise(mailStore.getLabels(EMAIL))).map((l) => l.name)).toEqual(
       expect.arrayContaining(["INBOX", "Clients", "Clients/Acme", "Finance", "Travel", "Urgent"]),
     );
-    expect(ids("INBOX")).toHaveLength(11);
-    expect(ids("SPAM")).toHaveLength(2);
-    expect(ids("TRASH")).toHaveLength(2);
-    expect(ids("DRAFT")).toHaveLength(1);
-    expect(ids("IMPORTANT")).toHaveLength(1);
-    expect(ids("category:Finance")).toHaveLength(2);
+    expect(await ids("INBOX")).toHaveLength(11);
+    expect(await ids("SPAM")).toHaveLength(2);
+    expect(await ids("TRASH")).toHaveLength(2);
+    expect(await ids("DRAFT")).toHaveLength(1);
+    expect(await ids("IMPORTANT")).toHaveLength(1);
+    expect(await ids("category:Finance")).toHaveLength(2);
 
     const list = async (label: string) =>
       (
@@ -600,10 +616,13 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
         })
       ).messages;
     const inbox = await list("INBOX");
+    const cached = (
+      await Effect.runPromise(
+        Effect.forEach(inbox, (row) => mailStore.getThreadMessages(EMAIL, row.threadId)),
+      )
+    ).flat();
     const find = (subject: string) =>
-      inbox
-        .flatMap((row) => mailStore.getThreadMessages(EMAIL, row.threadId))
-        .find((m) => m.subject === subject && m.labelIds.includes("INBOX"))!;
+      cached.find((m) => m.subject === subject && m.labelIds.includes("INBOX"))!;
 
     type Detail = {
       bodyHtml: string | null;
@@ -622,9 +641,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
     });
     expect(invoice.attachments.map((a) => a.filename)).toEqual(["INV-2041.pdf"]);
 
-    const invite = inbox
-      .flatMap((r) => mailStore.getThreadMessages(EMAIL, r.threadId))
-      .find((m) => m.subject.startsWith("Sprint review"))!;
+    const invite = cached.find((m) => m.subject.startsWith("Sprint review"))!;
     type Invite = { uid: string; response: string; calendarAccess: boolean };
     expect(
       await invoke<Invite>("calendar:getInvite", { accountId: EMAIL, messageId: invite.id }),
@@ -676,12 +693,14 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
 
     await invoke("gmail:syncAccount", { accountId: EMAIL });
     await until(
-      () => (mailStore.getAllMessageLabels(EMAIL).size ?? 0) === 27,
+      async () =>
+        ((await Effect.runPromise(mailStore.getAllMessageLabels(EMAIL))).size ?? 0) === 27,
       "the sent message and its copy in the inbox",
     );
     await synced();
-    const labelsOf = (id: string) => mailStore.getAllMessageLabels(EMAIL).get(id) ?? [];
-    for (const m of mailStore.getThreadMessages(EMAIL, offsite.threadId)) {
+    const labels = await Effect.runPromise(mailStore.getAllMessageLabels(EMAIL));
+    const labelsOf = (id: string) => labels.get(id) ?? [];
+    for (const m of await Effect.runPromise(mailStore.getThreadMessages(EMAIL, offsite.threadId))) {
       expect(labelsOf(m.id)).not.toContain("INBOX");
     }
     expect(labelsOf(lunch.id)).toEqual(
@@ -689,9 +708,11 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
     );
     expect(labelsOf(lunch.id)).not.toContain("UNREAD");
     const row = (await list("INBOX")).find((m) => m.subject === "Note to self")!;
-    expect(mailStore.getThreadMessages(EMAIL, row.threadId).map((m) => m.labelIds.sort())).toEqual(
-      expect.arrayContaining([["SENT"], ["INBOX", "UNREAD"]]),
-    );
+    expect(
+      (await Effect.runPromise(mailStore.getThreadMessages(EMAIL, row.threadId))).map((m) =>
+        m.labelIds.sort(),
+      ),
+    ).toEqual(expect.arrayContaining([["SENT"], ["INBOX", "UNREAD"]]));
   });
 
   it("adds an invitation that isn't in the calendar, and never answers it by email", async () => {
@@ -708,8 +729,12 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
       labelIds: ["INBOX"],
       maxResults: 50,
     });
-    const invite = messages
-      .flatMap((r) => mailStore.getThreadMessages(EMAIL, r.threadId))
+    const invite = (
+      await Effect.runPromise(
+        Effect.forEach(messages, (r) => mailStore.getThreadMessages(EMAIL, r.threadId)),
+      )
+    )
+      .flat()
       .find((m) => m.subject.startsWith("Sprint review"))!;
     const uid = "sprint-review-demo@acme.example";
     const filter = `$filter=${encodeURIComponent(`iCalUId eq '${uid}'`)}`;

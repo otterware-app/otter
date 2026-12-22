@@ -1,7 +1,8 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { turnedOffMailboxes } from "../visibility.ts";
-import { captureMailActivity } from "../activity.ts";
+import { readFor, captureMailActivity } from "../activity.ts";
 import { platform } from "@otter/runtime/platform";
 import { background } from "@otter/runtime/background";
 import * as Effect from "effect/Effect";
@@ -31,14 +32,7 @@ import {
   saveSignature,
 } from "../accounts/signatures.ts";
 import { suggestSendAs } from "../accounts/send-as-suggestions.ts";
-import {
-  asNumber,
-  asString,
-  assertMailbox,
-  assertString,
-  requiredMailbox,
-  requiredString,
-} from "./input.ts";
+import { asNumber, asString, requiredMailbox, requiredString } from "./input.ts";
 
 const pictureInput = S.Struct({ address: S.optional(S.Unknown), picture: S.optional(S.Unknown) });
 const readPictureInput = S.decodeUnknownOption(pictureInput);
@@ -78,12 +72,10 @@ export const accounts = {
       const signature = asString(p?.signature);
       if (signature !== undefined || Array.isArray(p?.sendAs) || Array.isArray(p?.aliasMailboxes))
         yield* requiredMailbox(accountId);
-      // "" removes it.
       const customPicture = asString(p?.customPicture);
       if (customPicture && !isMailboxPicture(customPicture)) {
         return yield* Effect.fail(new Error("That picture is too large, or isn't an image."));
       }
-      // { address, picture }: one alias mailbox's; "" removes it.
       const aliasPicture =
         p?.aliasPicture && (Option.getOrUndefined(readPictureInput(p.aliasPicture)) ?? {});
       let aliasEdit: { address: string; picture: string } | undefined;
@@ -136,7 +128,7 @@ export const accounts = {
           ),
         );
       yield* evaluate(owner.assertActive);
-      updateDockBadge();
+      yield* updateDockBadge();
       return updated;
     }),
 
@@ -149,7 +141,7 @@ export const accounts = {
       if (!account || !keepsSendAsOnDevice(account)) return [];
       return suggestSendAs(
         [account.email, ...(account.sendAs ?? [])],
-        mailStore.getAddressEvidence(account.id),
+        yield* readFor(owner, mailStore.getAddressEvidence(account.id)),
       );
     }),
 
@@ -164,22 +156,28 @@ export const accounts = {
     }),
 
   suggestContacts: (p) =>
-    evaluate(() => {
-      const q = assertString(p?.q, "q");
-      const limit = Math.min(Math.max(asNumber(p?.limit) ?? 8, 1), 20);
-      return mailStore.suggestContacts(q, limit, [...turnedOffMailboxes()]);
-    }),
+    undisturbed(
+      Effect.gen(function* () {
+        const q = yield* requiredString(p?.q, "q");
+        const limit = Math.min(Math.max(asNumber(p?.limit) ?? 8, 1), 20);
+        return yield* mailStore.suggestContacts(q, limit, [...turnedOffMailboxes()]);
+      }),
+    ),
 
   syncAccount: (p) =>
-    evaluate(() => {
-      const accountId = assertMailbox(p?.accountId);
-      mailSync.syncAccount(accountId, { force: true });
-      return mailSync.getSyncStatus(accountId);
-    }),
+    undisturbed(
+      Effect.gen(function* () {
+        const accountId = yield* requiredMailbox(p?.accountId);
+        mailSync.syncAccount(accountId, { force: true });
+        return yield* mailSync.getSyncStatus(accountId);
+      }),
+    ),
 
   getSyncStatus: (p) =>
-    evaluate(() => {
-      const accountId = assertMailbox(p?.accountId);
-      return mailSync.getSyncStatus(accountId);
-    }),
+    undisturbed(
+      Effect.gen(function* () {
+        const accountId = yield* requiredMailbox(p?.accountId);
+        return yield* mailSync.getSyncStatus(accountId);
+      }),
+    ),
 } satisfies Partial<Operations<MailOperations>>;

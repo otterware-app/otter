@@ -126,7 +126,9 @@ describe("Gmail getMessage", () => {
   });
 
   it("aborts a 429 retry delay immediately and clears the retry timer", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
     const fetchMock = vi.fn(
       async () =>
         new Response(JSON.stringify({ error: { code: 429, message: "Rate Limit Exceeded" } }), {
@@ -158,7 +160,6 @@ describe("Gmail getMessage", () => {
 
     const deadline = new AbortController();
     const opening = open(deadline);
-    // Abort synchronously before await acquireQuota resumes on the next microtask.
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     await expect(opening).rejects.toThrow("timed out");
     expect(getAccessToken).not.toHaveBeenCalled();

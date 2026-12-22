@@ -1,15 +1,11 @@
+import { D1Client } from "@effect/sql-d1/D1Client";
+import { runDb } from "./database.ts";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { PreventSchedulerYield } from "effect/Scheduler";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { deliverToAll } from "./delivery.ts";
-/**
- * One Durable Object per Otter account: holds the WebSocket of every device
- * signed in to it and fans relay events out to them. Uses hibernation, so
- * idle connections cost nothing, and answers `ping` with `pong` without
- * waking up.
- */
 
 import { DurableObject } from "cloudflare:workers";
 import type { AgentSyncRequest, AgentSyncResponse } from "@otter/contracts/agent-sync";
@@ -22,7 +18,7 @@ import {
   type RelayEvent,
   WATCHING_FOR_MS,
 } from "@otter/contracts/relay";
-import { AgentData, oldAccountData } from "./agent-sync.ts";
+import { AgentData, oldAccountData, readMailboxes } from "./agent-sync.ts";
 import { retryingReset } from "./durable-objects.ts";
 import * as apns from "./apns.ts";
 import * as push from "./push.ts";
@@ -54,7 +50,6 @@ type PendingPush = {
   inboxMessage?: VerifiedMessage;
 };
 
-/** An alert an iPhone got for a message, until the message is read or deleted. */
 type MailAlert = { id: string; at: number; sessions: string[] };
 
 const MAIL_ALERTS_KEPT_MS = 3 * 86_400_000;
@@ -66,7 +61,6 @@ type PendingAgentPush = {
   due: number;
 };
 
-/** The last alert the iPhones got for a chat, until it's opened or answered elsewhere. */
 type PushedAgent = {
   userId: string;
   ask: string;
@@ -79,23 +73,24 @@ type SessionOrigin = {
 
 export const SESSION_HEADER = "x-otter-session";
 
-/** Kept with a device's socket: the agent session it has on screen, whether the computer is active, and when it said so. */
 const attachment = S.Struct({
   session: S.optional(S.String),
   active: S.optional(S.Boolean),
   device: S.optional(S.Literals(["web", "desktop", "ios"])),
   at: S.optional(S.Finite),
 });
+const readPreferences = S.decodeUnknownEffect(
+  S.Array(S.Struct({ data: S.fromJsonString(S.Json) })),
+);
 const read = S.decodeUnknownOption(attachment);
 type Attachment = typeof attachment.Type;
 
-/** Sends an agent pointer to every eligible Otter Agents iPhone, respecting the account's mode. */
 export const deliverAgentPush = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   pointer: AgentPointer,
   modes: push.NotificationModes,
-): Effect.fn.Return<void, Error> {
+): Effect.fn.Return<void, Error, D1Client> {
   if (!apns.configured(env)) return;
   const devices = yield* push.agentDevices(env, userId, modes);
   yield* deliverToAll(
@@ -103,25 +98,24 @@ export const deliverAgentPush = Effect.fnUntraced(function* (
     Effect.fnUntraced(function* (device) {
       if (pointer.kind === "finished" && device.agent_notification_mode === "needs-you") return;
       const result = yield* apns.sendAgent(env, device, userId, pointer);
-      if (result === "invalid") yield* push.invalidate(env, device);
+      if (result === "invalid") yield* push.invalidate(device);
     }),
   );
 });
 
-/** Tells the account's Otter Agents iPhones to remove a chat's alerts. */
 export const clearAgentPush = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   sessionKey: string,
   modes: push.NotificationModes,
-): Effect.fn.Return<void, Error> {
+): Effect.fn.Return<void, Error, D1Client> {
   if (!apns.configured(env)) return;
   const devices = yield* push.agentDevices(env, userId, modes);
   yield* deliverToAll(
     devices,
     Effect.fnUntraced(function* (device) {
       const result = yield* apns.clearAgent(env, device, userId, sessionKey);
-      if (result === "invalid") yield* push.invalidate(env, device);
+      if (result === "invalid") yield* push.invalidate(device);
     }),
   );
 });
@@ -134,8 +128,8 @@ const askOf = (pointer: AgentPointer) =>
       : pointer.kind;
 
 // Only storage I/O may yield inside an input gate. A scheduler timer would let another event in.
-function runHub<A>(work: Effect.Effect<A, Error>) {
-  return Effect.runPromise(work.pipe(Effect.provideService(PreventSchedulerYield, true)));
+function runHub<A>(env: Env, work: Effect.Effect<A, Error, D1Client>) {
+  return runDb(env, work.pipe(Effect.provideService(PreventSchedulerYield, true)));
 }
 export class UserHub extends DurableObject<Env> {
   private agentData: AgentData | null = null;
@@ -145,31 +139,24 @@ export class UserHub extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
-  private agents(): AgentData {
-    this.agentData ??= new AgentData(this.ctx.storage, this.env.BETTER_AUTH_SECRET);
-    return this.agentData;
-  }
-
-  /** A device's mutations and what changed since it last asked; the account's other devices hear of it. */
   agentSync(
     userId: string,
     sessionId: string,
     request: AgentSyncRequest,
   ): Promise<AgentSyncResponse> {
     return runHub(
+      this.env,
       Effect.gen({ self: this }, function* () {
         const store = yield* this.store(userId);
-        const before = yield* evaluate(() => store.head());
+        const before = yield* store.head();
         const response = yield* store.sync(userId, request);
-        if ((yield* evaluate(() => store.head())) !== before) {
+        if ((yield* store.head()) !== before) {
           const message = JSON.stringify({ type: "agent-sync", email: "" } satisfies RelayEvent);
           for (const socket of this.ctx.getWebSockets()) {
             if (this.ctx.getTags(socket).includes(sessionId)) continue;
             try {
               socket.send(message);
-            } catch {
-              // Already closing; its device reconnects and catches up.
-            }
+            } catch {}
           }
         }
         return response;
@@ -177,75 +164,67 @@ export class UserHub extends DurableObject<Env> {
     );
   }
 
-  /** The account's notification settings, for the pushes. */
   notificationModes(userId: string) {
-    return runHub(this.modes(userId));
+    return runHub(this.env, this.modes(userId));
   }
   private modes(userId: string) {
     return Effect.gen({ self: this }, function* () {
       const store = yield* this.store(userId);
-      const mode = (name: string) => {
-        const value = store.preference(`settings:${name}`);
-        return typeof value === "string" ? value : undefined;
+      return {
+        mail: yield* store.preference("settings:notificationsMode"),
+        agents: yield* store.preference("settings:agentNotificationsMode"),
       };
-      return yield* evaluate(() => ({
-        mail: mode("notificationsMode"),
-        agents: mode("agentNotificationsMode"),
-      }));
     });
   }
 
   private mailDevices(userId: string, email: string) {
     return Effect.gen({ self: this }, function* () {
-      return yield* push.devices(this.env, userId, email, yield* this.modes(userId));
+      return yield* push.devices(userId, email, yield* this.modes(userId));
     });
   }
 
   private store(userId: string) {
     return Effect.gen({ self: this }, function* () {
-      const store = yield* evaluate(() => this.agents());
-      if (!(yield* evaluate(() => store.importedAccount()))) {
+      if (!this.agentData) {
+        const data = new AgentData(this.ctx.storage, this.env.BETTER_AUTH_SECRET);
+        yield* data.initialize();
+        this.agentData = data;
+      }
+      const store = this.agentData;
+      if (!(yield* store.importedAccount())) {
         const data = yield* this.oldAccountData(userId);
-        yield* evaluate(() => store.importAccount(data));
+        yield* store.importAccount(data);
       }
       return store;
     });
   }
 
-  /** Where the relay kept preferences and mailboxes' profiles before this store: read once, into it. */
   private oldAccountData(userId: string) {
     return Effect.gen({ self: this }, function* () {
+      const sql = yield* D1Client;
       const [preferences, mailboxes] = yield* Effect.all(
         [
-          attempt(() =>
-            this.env.DB.prepare("SELECT data FROM preferences WHERE user_id = ?")
-              .bind(userId)
-              .first<{ data: string }>(),
+          sql`SELECT data FROM preferences WHERE user_id = ${userId}`.pipe(
+            Effect.flatMap(readPreferences),
           ),
-          attempt(() =>
-            this.env.DB.prepare(
-              `SELECT email, provider, imap, name, picture, display_name, color, custom_picture,
-          alias_pictures, linked_at FROM linked_accounts WHERE user_id = ?`,
-            )
-              .bind(userId)
-              .all<Parameters<typeof oldAccountData>[1][number]>(),
+          sql`SELECT email, provider, imap, name, picture, display_name, color, custom_picture,
+ alias_pictures, linked_at FROM linked_accounts WHERE user_id = ${userId}`.pipe(
+            Effect.flatMap(readMailboxes),
           ),
         ],
         { concurrency: "unbounded" },
       );
-      return yield* evaluate(() =>
-        oldAccountData(preferences ? JSON.parse(preferences.data) : null, mailboxes.results),
-      );
+      return oldAccountData(preferences[0]?.data ?? null, mailboxes);
     });
   }
 
   override fetch(request: Request) {
     return runHub(
+      this.env,
       evaluate(() => {
         const sessionId = request.headers.get(SESSION_HEADER);
         if (!sessionId) return new Response("Missing session", { status: 400 });
         const { 0: client, 1: server } = new WebSocketPair();
-        // Tagged with the session, so signing out closes exactly that device's sockets.
         this.ctx.acceptWebSocket(server, [sessionId]);
         return new Response(null, { status: 101, webSocket: client });
       }),
@@ -259,15 +238,14 @@ export class UserHub extends DurableObject<Env> {
       try {
         socket.send(message);
         delivered += 1;
-      } catch {
-        // Already closing; its device reconnects and catches up.
-      }
+      } catch {}
     }
     return delivered;
   }
 
   queuePush(userId: string, email: string, _historyId: string) {
     return runHub(
+      this.env,
       Effect.gen({ self: this }, function* () {
         // Legacy change markers never produce a visible alert. The provider watcher verifies additions.
         const mailboxes = this.env.NOTIFICATION_MAILBOX;
@@ -284,6 +262,7 @@ export class UserHub extends DurableObject<Env> {
 
   queueVerifiedPush(userId: string, email: string, historyId: string, verified: VerifiedMessage) {
     return runHub(
+      this.env,
       Effect.gen({ self: this }, function* () {
         if (!apns.configured(this.env)) return;
         if (!(yield* this.mailDevices(userId, email)).length) return;
@@ -317,6 +296,7 @@ export class UserHub extends DurableObject<Env> {
 
   override alarm() {
     return runHub(
+      this.env,
       Effect.gen({ self: this }, function* () {
         const mail = yield* attempt(() =>
           this.ctx.storage.list<PendingPush>({ prefix: "pending:" }),
@@ -437,7 +417,7 @@ export class UserHub extends DurableObject<Env> {
       );
       if (!recipient) return 0;
       if (recipient.notification_mode !== registered.notification_mode) return 5000;
-      const grant = yield* connection(this.env, userId, email);
+      const grant = yield* connection(userId, email);
       if (grant?.generation !== message.generation) return 0;
       return yield* this.sendMailAlert(event, message, recipient, receipt);
     });
@@ -445,15 +425,11 @@ export class UserHub extends DurableObject<Env> {
 
   private readyGrant(userId: string, email: string, generation: string) {
     return Effect.gen({ self: this }, function* () {
-      const ready = yield* attempt(() =>
-        this.env.DB.prepare(
-          "SELECT 1 FROM notification_connections WHERE user_id=? AND email=? AND generation=? AND status='ready'",
-        )
-          .bind(userId, email, generation)
-          .first(),
-      );
+      const sql = yield* D1Client;
+      const [ready] =
+        yield* sql`SELECT 1 FROM notification_connections WHERE user_id=${userId} AND email=${email} AND generation=${generation} AND status='ready'`;
       if (!ready) return null;
-      const grant = yield* connection(this.env, userId, email);
+      const grant = yield* connection(userId, email);
       return grant?.generation === generation ? grant : null;
     });
   }
@@ -465,7 +441,7 @@ export class UserHub extends DurableObject<Env> {
     receipt: string,
     historyId: string,
   ) {
-    const check: Effect.Effect<"yes" | "no", Error | NotificationFailure> = Effect.gen(
+    const check: Effect.Effect<"yes" | "no", Error | NotificationFailure, D1Client> = Effect.gen(
       { self: this },
       function* () {
         if (yield* stillEligible(this.env, grant, message, mode)) return "yes" as const;
@@ -501,7 +477,7 @@ export class UserHub extends DurableObject<Env> {
       });
       if (typeof result === "object") return result.retryAfterMs;
       if (result === "retry") return 30_000 * (attempts + 1);
-      if (result === "invalid") yield* push.invalidate(this.env, recipient);
+      if (result === "invalid") yield* push.invalidate(recipient);
       yield* attempt(() => this.ctx.storage.put(receipt, historyId));
       const canTellWhenRead = provider !== "imap";
       if (result === "sent" && canTellWhenRead) yield* this.alerted(email, messageId, recipient);
@@ -526,9 +502,9 @@ export class UserHub extends DurableObject<Env> {
     });
   }
 
-  /** The messages whose alerts iPhones may still show, for the mailbox's watcher to recheck. */
   mailAlerts(email: string) {
     return runHub(
+      this.env,
       Effect.gen({ self: this }, function* () {
         const kept = Date.now() - MAIL_ALERTS_KEPT_MS;
         return ((yield* attempt(() => this.ctx.storage.get<MailAlert[]>(`alerts:${email}`))) ?? [])
@@ -538,9 +514,9 @@ export class UserHub extends DurableObject<Env> {
     );
   }
 
-  /** These messages were read or deleted: the iPhones that alerted about them remove the alerts. */
   clearMail(userId: string, email: string, ids: string[]) {
     return runHub(
+      this.env,
       Effect.gen({ self: this }, function* () {
         if (!apns.configured(this.env)) return;
         const gone = new Set(ids);
@@ -574,7 +550,7 @@ export class UserHub extends DurableObject<Env> {
               .filter((alert) => alert.sessions.includes(device.session_id))
               .map((alert) => alert.id);
             const result = yield* apns.clearMail(env, device, userId, email, messageIds);
-            if (result === "invalid") yield* push.invalidate(env, device);
+            if (result === "invalid") yield* push.invalidate(device);
           }),
         );
       }),
@@ -583,6 +559,7 @@ export class UserHub extends DurableObject<Env> {
 
   disconnect(sessionId?: string) {
     return runHub(
+      this.env,
       Effect.gen({ self: this }, function* () {
         for (const socket of this.ctx.getWebSockets(sessionId)) {
           socket.close(4001, "Signed out");
@@ -600,6 +577,7 @@ export class UserHub extends DurableObject<Env> {
 
   forgetPush(email: string) {
     return runHub(
+      this.env,
       Effect.gen({ self: this }, function* () {
         yield* attempt(() =>
           this.ctx.storage.delete([
@@ -620,7 +598,6 @@ export class UserHub extends DurableObject<Env> {
     );
   }
 
-  /** A device of the account has this agent session on screen, with its window in front. */
   watching(session: string): boolean {
     const since = Date.now() - WATCHING_FOR_MS;
     return this.ctx.getWebSockets().some((socket) => {
@@ -629,7 +606,6 @@ export class UserHub extends DurableObject<Env> {
     });
   }
 
-  /** The user is actively using Otter on a desktop or web device right now. */
   computerActive(): boolean {
     const since = Date.now() - WATCHING_FOR_MS;
     return this.ctx.getWebSockets().some((socket) => {
@@ -655,14 +631,9 @@ export class UserHub extends DurableObject<Env> {
     });
   }
 
-  /**
-   * Decides how to route an agent pointer to iPhones:
-   * - `suppress`: resolved, already on screen, redundant `finished`, or non-urgent while computer is active
-   * - `delay`: blocking ask (`approval`/`question`) while computer is active — queued for escalation
-   * - `push`: send to iPhones immediately (originated on iPhone, or computer is idle/away)
-   */
   routeAgentPush(userId: string, pointer: AgentPointer) {
     return runHub(
+      this.env,
       Effect.gen({ self: this }, function* () {
         const { sessionKey, kind } = pointer;
         const target = sessionKey ?? pointer.agentId;
@@ -749,7 +720,6 @@ export class UserHub extends DurableObject<Env> {
     });
   }
 
-  /** The chat was opened, or its ask (`ask`, else any) answered, on another device: the iPhones' alert for it goes. */
   private clearPushed(session: string, ask?: string) {
     return Effect.gen({ self: this }, function* () {
       const key = `pushed-agent:${session}`;
@@ -760,9 +730,9 @@ export class UserHub extends DurableObject<Env> {
     });
   }
 
-  /** Besides `ping` (answered without waking up), a device reports its presence, watched session, sent origin, or resolved ask. */
   override webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
     return runHub(
+      this.env,
       Effect.gen({ self: this }, function* () {
         if (typeof message !== "string" || message.length > 600) return;
         const report = deviceReport(message);
@@ -812,8 +782,6 @@ export class UserHub extends DurableObject<Env> {
   override webSocketClose(socket: WebSocket, code: number, reason: string): void {
     try {
       socket.close(code, reason);
-    } catch {
-      // Codes like 1006 can't be echoed; the socket is gone either way.
-    }
+    } catch {}
   }
 }

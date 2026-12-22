@@ -1,16 +1,10 @@
+import { undisturbed } from "@otter/runtime/sql-client";
+import * as Option from "effect/Option";
 import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { evaluate } from "@otter/runtime/effects";
 import * as S from "effect/Schema";
-/**
- * Outlook push notifications: a Graph subscription to the mailbox's messages
- * sends every change to the relay (`/push/outlook/:email`), which passes it
- * on to the devices as Gmail's are. The relay says where to send them and
- * the `clientState` it checks them against (`/v1/outlook/watch`). Each device
- * keeps its own subscription, renewed a day before it lapses; mail
- * subscriptions last at most three days. A device that can't subscribe polls.
- */
 
 import { withId } from "./answers.ts";
 
@@ -36,7 +30,7 @@ const subscription = S.StructWithRest(
   }),
   [S.Record(recordKey, S.Unknown)],
 );
-const decodeSubscription = S.decodeUnknownSync(subscription);
+const decodeSubscription = S.decodeUnknownOption(S.fromJsonString(subscription));
 
 type Subscription = typeof subscription.Type;
 const destination = S.Struct({ notificationUrl: S.String, clientState: S.String });
@@ -44,19 +38,15 @@ const decodeDestination = S.decodeUnknownSync(destination);
 
 const subscriptionKey = (accountId: string) => `outlookSubscription:${accountId}`;
 
-function readSubscription(accountId: string): Subscription | null {
-  try {
-    return decodeSubscription(JSON.parse(mailStore.getKv(subscriptionKey(accountId)) || "null"));
-  } catch {
-    return null;
-  }
-}
+const readSubscription = Effect.fnUntraced(function* (accountId: string) {
+  return Option.getOrNull(decodeSubscription(yield* mailStore.getKv(subscriptionKey(accountId))));
+});
 
 export const renewSubscription = Effect.fnUntraced(function* (
   accountId: string,
 ): Effect.fn.Return<boolean, Error> {
   const owner = mailActivity(accountId);
-  const current = readSubscription(accountId);
+  const current = yield* readSubscription(accountId);
   if (current && current.expiration - Date.now() > RENEW_BEFORE_MS) return true;
   const result = yield* Effect.result(
     Effect.gen(function* () {
@@ -84,7 +74,6 @@ export const renewSubscription = Effect.fnUntraced(function* (
           ),
         );
       }
-      // Graph checks the relay answers before it subscribes (the validation handshake).
       id ??= (yield* duringActivity(
         owner,
         askGraph(withId, accountId, "/subscriptions", {
@@ -98,19 +87,21 @@ export const renewSubscription = Effect.fnUntraced(function* (
           },
         }),
       )).id;
-      yield* evaluate(() => {
-        owner.assertActive();
-        mailStore.setKv(
-          subscriptionKey(accountId),
-          JSON.stringify({
-            ...current,
-            id,
-            notificationUrl: target.notificationUrl,
-            expiration,
-          } satisfies Subscription),
-        );
-        logger.info("outlook-watch", "Watching", { accountId, until: expirationDateTime });
-      });
+      yield* undisturbed(
+        Effect.gen(function* () {
+          yield* evaluate(owner.assertActive);
+          yield* mailStore.setKv(
+            subscriptionKey(accountId),
+            JSON.stringify({
+              ...current,
+              id,
+              notificationUrl: target.notificationUrl,
+              expiration,
+            } satisfies Subscription),
+          );
+          logger.info("outlook-watch", "Watching", { accountId, until: expirationDateTime });
+        }),
+      );
     }),
   );
   if (Result.isSuccess(result)) return true;
@@ -128,8 +119,9 @@ export const renewSubscription = Effect.fnUntraced(function* (
 export const endSubscription = Effect.fnUntraced(function* (
   accountId: string,
 ): Effect.fn.Return<void, Error> {
-  const current = readSubscription(accountId);
-  mailStore.setKv(subscriptionKey(accountId), "");
+  const current = yield* undisturbed(
+    Effect.tap(readSubscription(accountId), () => mailStore.setKv(subscriptionKey(accountId), "")),
+  );
   if (!current) return;
   yield* tellGraph(accountId, `/subscriptions/${encodeURIComponent(current.id)}`, {
     method: "DELETE",

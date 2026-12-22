@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -15,25 +16,28 @@ function recorded(entries: Record<string, unknown> = {}) {
   const under = (prefix: string) => [...kept.keys()].filter((key) => key.startsWith(prefix));
   const writes: Write[] = [];
   const store: AgentStore = {
-    get: (key) => (kept.has(key) ? JSON.parse(kept.get(key)!) : undefined),
-    set: (key, value) => {
-      kept.set(key, JSON.stringify(value));
-      writes.push([key, JSON.stringify(value)]);
-    },
-    turnKeys: (chat) => under(`turn/${chat}/`),
-    removeTurns: (chat) => {
-      for (const key of under(`turn/${chat}/`)) kept.delete(key);
-      writes.push([chat]);
-    },
-    deviceKeys: (agent) => under(`agent-device/${agent}/`),
-    secretKeys: (agent) => under(`secret/${agent}/`),
+    get: (key) => Effect.sync(() => (kept.has(key) ? JSON.parse(kept.get(key)!) : undefined)),
+    set: (key, value) =>
+      Effect.sync(() => {
+        kept.set(key, JSON.stringify(value));
+        writes.push([key, JSON.stringify(value)]);
+      }),
+    turns: (chat) =>
+      Effect.sync(() => under(`turn/${chat}/`).map((key) => JSON.parse(kept.get(key)!))),
+    removeTurns: (chat) =>
+      Effect.sync(() => {
+        for (const key of under(`turn/${chat}/`)) kept.delete(key);
+        writes.push([chat]);
+      }),
+    deviceKeys: (agent) => Effect.sync(() => under(`agent-device/${agent}/`)),
+    secretKeys: (agent) => Effect.sync(() => under(`secret/${agent}/`)),
   };
   return { store, writes };
 }
 
 function writesOf(entries: Record<string, unknown>, mutation: AgentMutation): Write[] {
   const { store, writes } = recorded(entries);
-  applyMutation(store, mutation);
+  Effect.runSync(applyMutation(store, mutation));
   return writes;
 }
 

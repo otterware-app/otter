@@ -44,8 +44,9 @@ vi.mock("@otter/extension-mail/core/providers/index", () => ({
   },
 }));
 vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
-  getMessageDetail: (_accountId: string, id: string) => cached.get(id) ?? null,
-  upsertMessageDetail: (_accountId: string, detail: MessageDetail) => cached.set(detail.id, detail),
+  getMessageDetail: (_accountId: string, id: string) => Effect.sync(() => cached.get(id) ?? null),
+  upsertMessageDetail: (_accountId: string, detail: MessageDetail) =>
+    Effect.sync(() => cached.set(detail.id, detail)),
 }));
 vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({ forgetMessage }));
 
@@ -56,7 +57,7 @@ beforeEach(() => {
   signal = undefined;
   cached.clear();
   logged.length = 0;
-  forgetMessage.mockReset();
+  forgetMessage.mockReset().mockReturnValue(Effect.void);
   lanes.length = 0;
   provider.getMessage.mockReset();
   provider.currentMessageId.mockReset();
@@ -130,25 +131,21 @@ describe("opening a message", () => {
         () => new Promise<MessageDetail>((resolve) => (finishOpen = resolve)),
       );
 
-    // Duplicate prefetches share one background prefetch request with no Opened context.
     const prefetch1 = openMessage(ME, "m5", { prefetch: true });
     const prefetch2 = openMessage(ME, "m5", { prefetch: true });
     expect(lanes).toEqual(["prefetch"]);
     expect(provider.getMessage).toHaveBeenCalledTimes(1);
     expect(provider.getMessage).toHaveBeenNthCalledWith(1, ME, "m5");
 
-    // An explicit open for the same message starts an "opened" read immediately instead of waiting behind prefetch.
     const explicit = openMessage(ME, "m5");
     expect(provider.getMessage).toHaveBeenCalledTimes(2);
     expect(provider.getMessage).toHaveBeenNthCalledWith(2, ME, "m5", {
       mark: expect.any(Function),
     });
 
-    // Explicit open resolves immediately once its high-priority fetch answers, even while prefetch is still pending.
     finishOpen(detail("m5"));
     expect(await explicit).toEqual(detail("m5"));
 
-    // The superseded prefetch drops its late result rather than overwriting newer state.
     finishPrefetch(detail("m5"));
     expect(await Promise.all([prefetch1, prefetch2])).toEqual([null, null]);
   });
@@ -199,12 +196,10 @@ describe("opening a message", () => {
       id === preMoveId ? currentId : id,
     );
 
-    // Offline cache hit via pre-move ID when detail is stored under current ID.
     cached.set(currentId, detail(currentId));
     expect(await openMessage(ME, preMoveId)).toEqual(detail(currentId));
     expect(provider.getMessage).not.toHaveBeenCalled();
 
-    // In-flight deduplication across pre-move and current IDs.
     cached.clear();
     let answer!: (d: MessageDetail) => void;
     provider.getMessage.mockReturnValue(new Promise((resolve) => (answer = resolve)));

@@ -23,7 +23,6 @@ type Entry = {
   fiber?: Fiber.Fiber<void, Error>;
 };
 
-/** How long every window (each web tab, the desktop window) gets to report an ask. */
 const ASK_SETTLE_MS = 500;
 
 const conversationOf = (ask: { chatTitle?: string; taskName?: string }) =>
@@ -49,7 +48,6 @@ function formatAgentNotice(
   }
 }
 
-/** What the notification lets you do without opening the chat (macOS). */
 function noticeActions(
   kind: AgentNoticeKind,
   agentName: string,
@@ -72,15 +70,11 @@ type Ask = {
   title: string;
   body?: string;
   chat?: string;
-  /** The chat's session. */
   session?: string;
   chatTitle?: string;
   taskName?: string;
-  /** A question's choices, when one tap answers it. */
   options?: string[];
-  /** Which of the agent's own agents the chat is with (an OpenClaw gateway's Rowan). */
   persona?: string;
-  /** Its kind's mark (SVG), for an agent without a picture. */
   mark?: string;
   viewing: boolean;
   appFocused: boolean;
@@ -139,7 +133,7 @@ const deliver = Effect.fn("Agents.deliverNotice")(function* (id: AgentId, ask: A
   yield* Effect.sleep(ASK_SETTLE_MS);
   if (entry.viewing) return;
   const settings = yield* readSettings;
-  const { agents } = getProviderSettings();
+  const { agents } = yield* getProviderSettings;
   if (entry.viewing) return;
   const mode = settings.agentNotificationsMode ?? "all";
   if (mode === "off" || (mode === "needs-you" && ask.kind === "finished")) return;

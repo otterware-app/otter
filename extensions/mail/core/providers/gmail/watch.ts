@@ -1,7 +1,10 @@
+import { undisturbed } from "@otter/runtime/sql-client";
+import * as Option from "effect/Option";
+import { evaluate } from "@otter/runtime/effects";
 import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { evaluate } from "@otter/runtime/effects";
+
 import * as S from "effect/Schema";
 import { logger } from "@otter/runtime/logger";
 import * as mailStore from "../../storage/mail-store.ts";
@@ -20,33 +23,22 @@ const watchState = S.StructWithRest(
   }),
   [S.Record(recordKey, S.Unknown)],
 );
-const decodeWatchState = S.decodeUnknownSync(watchState);
+const decodeWatchState = S.decodeUnknownOption(S.fromJsonString(watchState));
 
 type Watch = typeof watchState.Type;
 
 const watchKey = (accountId: string) => `gmailWatch:${accountId}`;
 
-function readWatch(accountId: string): Watch | null {
-  const saved = mailStore.getKv(watchKey(accountId));
-  if (!saved) return null;
-  try {
-    return decodeWatchState(JSON.parse(saved));
-  } catch {
-    return null;
-  }
-}
+const readWatch = Effect.fnUntraced(function* (accountId: string) {
+  return Option.getOrNull(decodeWatchState(yield* mailStore.getKv(watchKey(accountId))));
+});
 
-/**
- * Starts or renews the account's watch when it needs it. Answers whether
- * Gmail is publishing for it; one that fails (signed out, offline) is left to
- * polling and retried next time.
- */
 export const renewWatch = Effect.fnUntraced(function* (
   accountId: string,
   topic: string,
 ): Effect.fn.Return<boolean, Error> {
   const owner = mailActivity(accountId);
-  const watch = yield* evaluate(() => readWatch(accountId));
+  const watch = yield* readWatch(accountId);
   if (watch?.topic === topic && Date.now() - watch.renewedAt < RENEW_AFTER_MS) {
     return watch.expiration > Date.now();
   }
@@ -56,18 +48,20 @@ export const renewWatch = Effect.fnUntraced(function* (
         method: "POST",
         body: { topicName: topic },
       });
-      yield* evaluate(() => {
-        owner.assertActive();
-        const expiration = Number(response.expiration ?? 0);
-        mailStore.setKv(
-          watchKey(accountId),
-          JSON.stringify({ ...watch, topic, renewedAt: Date.now(), expiration } satisfies Watch),
-        );
-        logger.info("gmail-watch", "Watching", {
-          accountId,
-          until: new Date(expiration).toISOString(),
-        });
-      });
+      yield* undisturbed(
+        Effect.gen(function* () {
+          yield* evaluate(owner.assertActive);
+          const expiration = Number(response.expiration ?? 0);
+          yield* mailStore.setKv(
+            watchKey(accountId),
+            JSON.stringify({ ...watch, topic, renewedAt: Date.now(), expiration } satisfies Watch),
+          );
+          logger.info("gmail-watch", "Watching", {
+            accountId,
+            until: new Date(expiration).toISOString(),
+          });
+        }),
+      );
     }),
   );
   if (Result.isSuccess(result)) return true;

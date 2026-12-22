@@ -1,3 +1,5 @@
+import { D1Client } from "@effect/sql-d1/D1Client";
+import { runDrive } from "../server/database";
 import * as Effect from "effect/Effect";
 import { env } from "cloudflare:workers";
 import { createFileRoute } from "@tanstack/react-router";
@@ -10,7 +12,8 @@ import { openLink } from "#/server/public-links";
 import { respond, HttpError, json } from "#/server/http";
 
 function handler({ request }: { request: Request }) {
-  return Effect.runPromise(
+  return runDrive(
+    env,
     respond(route(request)).pipe(Effect.map((response) => withCors(request, response))),
   );
 }
@@ -38,12 +41,11 @@ const route = Effect.fnUntraced(function* (request: Request) {
     request.headers.get("origin") !== new URL(env.APP_URL).origin
   )
     return yield* new HttpError(403, "invalid_origin", "Use the Drive app to make this request.");
-  // Anyone with a link views what it shares, signed in or not.
   if (segments[0] === "links" && segments[1] && request.method === "GET")
     return yield* openLink(request, env, segments[1], segments.slice(2));
 
-  const auth = createAuth(env);
-  const actor = yield* authenticate(request, env, auth);
+  const auth = createAuth(env, yield* D1Client);
+  const actor = yield* authenticate(request, auth);
 
   return yield* notifying(env, auth, actor, request.method, segments, () =>
     answerApi(request, segments, actor),

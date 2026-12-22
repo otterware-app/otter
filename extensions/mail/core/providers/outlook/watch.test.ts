@@ -22,8 +22,8 @@ vi.mock("@otter/runtime/identity/otter-account", () => ({
     }),
 }));
 vi.mock("../../storage/mail-store.ts", () => ({
-  getKv: (key: string) => kv.get(key) ?? null,
-  setKv: (key: string, value: string) => kv.set(key, value),
+  getKv: (key: string) => Effect.sync(() => kv.get(key) ?? null),
+  setKv: (key: string, value: string) => Effect.sync(() => kv.set(key, value)),
 }));
 
 const ME = "me@contoso.test";

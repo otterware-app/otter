@@ -1,3 +1,5 @@
+import { undisturbed } from "@otter/runtime/sql-client";
+import { evaluate } from "@otter/runtime/effects";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -9,8 +11,6 @@ import { backendCache } from "@otter/runtime/cache";
 import { SyncCancelled } from "@otter/runtime/connections/requests";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
 
-// Stopping Mail can retire reads and watchers without invalidating the connection
-// used by Calendar, credential updates or already accepted delivery.
 const work = backendCache(() => new Map<string, MailboxSession>());
 
 export function mailActivity(accountId: string): MailboxSession {
@@ -53,7 +53,6 @@ export function stopMailActivity(accountId: string) {
   return Scope.close(session.scope, Exit.void);
 }
 
-/** A direct caller can outlive Mail. Either owner can stop the request. */
 export const duringActivity = Effect.fnUntraced(function* <A, E>(
   owner: MailboxSession,
   work: Effect.Effect<A, E>,
@@ -64,3 +63,8 @@ export const duringActivity = Effect.fnUntraced(function* <A, E>(
     return yield* Effect.fail(new SyncCancelled(owner.accountId));
   return yield* result;
 });
+
+export const readFor = <A, E>(
+  owner: Pick<MailboxSession, "assertActive">,
+  read: Effect.Effect<A, E>,
+) => undisturbed(Effect.andThen(evaluate(owner.assertActive), read));

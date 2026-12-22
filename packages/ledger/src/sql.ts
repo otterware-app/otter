@@ -1,16 +1,15 @@
-export type SqlValue = string | number | null;
-export type SqlRow = Record<string, SqlValue>;
+import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
+import type { LedgerError } from "./store.ts";
 
-/**
- * The SQLite a ledger lives in: a Durable Object's, Node's, the app's own. Statements bind at
- * most 100 values, a Durable Object's limit.
- */
-export interface Sql {
-  all(query: string, ...params: SqlValue[]): SqlRow[];
-  run(query: string, ...params: SqlValue[]): void;
-  /** Runs `work` all or nothing. Never nested. */
-  atomic<T>(work: () => T): T;
-}
+export type SqlValue = string | number | null;
+export type LedgerResult<A> = Effect.fn.Return<A, SqlError | LedgerError, SqlClient>;
+export type QueryEffect<A> = Effect.Effect<A, SqlError | LedgerError, SqlClient>;
+export const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.flatMap(SqlClient, (sql) => sql.withTransaction(effect));
+const values = S.decodeUnknownSync(S.Array(S.Struct({ value: S.String })));
 
 const MIGRATIONS: readonly (readonly string[])[] = [
   [
@@ -46,8 +45,6 @@ const MIGRATIONS: readonly (readonly string[])[] = [
       batch TEXT NOT NULL,
       voided INTEGER NOT NULL DEFAULT 0
     )`,
-    // What the bank said. A row from a statement is never updated but for `voided`, when its
-    // import is undone; a manual one is the user's own, and changes through the change log.
     `CREATE TABLE ledger_lines (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       id TEXT NOT NULL UNIQUE,
@@ -71,7 +68,6 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     `CREATE INDEX ledger_lines_by_day ON ledger_lines (booked_on, seq)`,
     `CREATE INDEX ledger_lines_by_account ON ledger_lines (account_id, booked_on, seq)`,
     `CREATE INDEX ledger_lines_by_import ON ledger_lines (import_id)`,
-    // What someone decided about a line: one row for each.
     `CREATE TABLE ledger_layer (
       line_id TEXT PRIMARY KEY,
       merchant TEXT,
@@ -127,8 +123,6 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     `ALTER TABLE ledger_layer ADD COLUMN rule_id TEXT`,
   ],
   [
-    // A bank connection. `session` and `remote` are the provider's names for the consent and
-    // the account; `auth` holds a consent being given, until the bank sends the user back.
     `CREATE TABLE ledger_feeds (
       id TEXT PRIMARY KEY,
       account_id TEXT NOT NULL,
@@ -147,7 +141,6 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     `CREATE UNIQUE INDEX ledger_feeds_by_remote ON ledger_feeds (remote_hash)`,
   ],
   [
-    // A proof's description. Its bytes are kept apart, by `sha256`, by whoever serves the ledger.
     `CREATE TABLE ledger_proofs (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -170,18 +163,13 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     `ALTER TABLE ledger_layer ADD COLUMN proof_mark TEXT`,
   ],
   [
-    // What a proof says, once read: its total, the day on it, who issued it.
     `ALTER TABLE ledger_proofs ADD COLUMN amount_minor INTEGER`,
     `ALTER TABLE ledger_proofs ADD COLUMN currency TEXT`,
     `ALTER TABLE ledger_proofs ADD COLUMN issued_on TEXT`,
     `ALTER TABLE ledger_proofs ADD COLUMN merchant TEXT`,
   ],
+  [`CREATE TABLE ledger_recurring_off (id TEXT PRIMARY KEY, name TEXT NOT NULL)`],
   [
-    // Series the ledger found recurring that the user said aren't to be expected.
-    `CREATE TABLE ledger_recurring_off (id TEXT PRIMARY KEY, name TEXT NOT NULL)`,
-  ],
-  [
-    // Money owed between the workspace and someone, and the entries put on it.
     `CREATE TABLE ledger_tabs (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -195,29 +183,35 @@ const MIGRATIONS: readonly (readonly string[])[] = [
   ],
 ];
 
+type Migration = Effect.Effect<void, SqlError, SqlClient>;
+
 /**
  * Brings the database to this code's schema. Each Durable Object does it when it next wakes, so
  * a migration only adds: an object still on the last schema must keep working until then.
  */
-export function migrate(sql: Sql): void {
-  sql.run("CREATE TABLE IF NOT EXISTS ledger_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-  const at = Number(sql.all("SELECT value FROM ledger_meta WHERE key = 'schema'")[0]?.value ?? 0);
-  for (let version = at; version < MIGRATIONS.length; version++)
-    sql.atomic(() => {
-      for (const statement of MIGRATIONS[version]!) sql.run(statement);
-      setMeta(sql, "schema", String(version + 1));
-    });
-}
-
-export function meta(sql: Sql, key: string): string | null {
-  const value = sql.all("SELECT value FROM ledger_meta WHERE key = ?", key)[0]?.value;
-  return typeof value === "string" ? value : null;
-}
-
-export function setMeta(sql: Sql, key: string, value: string): void {
-  sql.run(
-    "INSERT INTO ledger_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-    key,
-    value,
+export const migrateWith = Effect.fnUntraced(function* (atomic: (step: Migration) => Migration) {
+  const sql = yield* SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS ledger_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
+  const at = Number(
+    values(yield* sql`SELECT value FROM ledger_meta WHERE key = 'schema'`)[0]?.value ?? 0,
   );
-}
+  for (let version = at; version < MIGRATIONS.length; version++)
+    yield* atomic(
+      Effect.gen(function* () {
+        for (const statement of MIGRATIONS[version]!) yield* sql.unsafe(statement);
+        yield* setMeta("schema", String(version + 1));
+      }),
+    );
+});
+
+export const migrate = migrateWith(transaction);
+
+export const meta = Effect.fnUntraced(function* (key: string) {
+  const sql = yield* SqlClient;
+  return values(yield* sql`SELECT value FROM ledger_meta WHERE key = ${key}`)[0]?.value ?? null;
+});
+
+export const setMeta = Effect.fnUntraced(function* (key: string, value: string) {
+  const sql = yield* SqlClient;
+  yield* sql`INSERT INTO ledger_meta (key, value) VALUES (${key}, ${value}) ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+});

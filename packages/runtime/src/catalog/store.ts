@@ -1,5 +1,7 @@
+import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
 import {
   CATALOG_LIMITS,
   installedExtension,
@@ -8,12 +10,10 @@ import {
   type CatalogMatch,
   type CatalogRecord,
 } from "@otterware/sdk/host";
-import { platform } from "../platform.ts";
-import { script } from "../migrations.ts";
-import { databaseFor, stmt, transaction } from "../sqlite.ts";
+import { databaseOf, hasTable, script } from "../sql-client.ts";
 import { UserError } from "../logger.ts";
 
-const catalogDb = databaseFor("catalog", {
+const catalogDb = databaseOf("catalog", {
   "001_initial": script(`
     CREATE TABLE IF NOT EXISTS extension_catalog (
       owner TEXT PRIMARY KEY, revision INTEGER NOT NULL, installs TEXT NOT NULL
@@ -33,21 +33,18 @@ export type CatalogState = {
   installs: Installation[];
   unavailable: Map<string, { key: string; record: unknown; count: number }>;
 };
+export type Removal = { id: string; connectionId?: string };
 export type Target = { id: string; connectionId: string };
 
 export const changed = () =>
   new UserError("The extensions on this device changed. Refresh and try again.");
 
-export function clearCatalog() {
-  const db = platform().database();
-  const tables = stmt(
-    db,
-    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('extension_items','extension_catalog')",
-  ).all();
-  if (tables.some(({ name }) => name === "extension_items")) db.exec("DELETE FROM extension_items");
-  if (tables.some(({ name }) => name === "extension_catalog"))
-    db.exec("DELETE FROM extension_catalog");
-}
+export const clearCatalog = Effect.gen(function* () {
+  if (!(yield* hasTable("extension_catalog"))) return;
+  const sql = yield* catalogDb;
+  yield* sql`DELETE FROM extension_items`;
+  yield* sql`DELETE FROM extension_catalog`;
+});
 
 const readPrevious = S.decodeUnknownOption(installedExtension.fields.previous, {
   onExcessProperty: "error",
@@ -63,133 +60,166 @@ function installation(id: string, record: unknown) {
   if (current?.release.otter.id === id) return current;
 }
 
-export function readState(owner: string): CatalogState {
-  const row = stmt(
-    catalogDb(),
-    "SELECT revision, installs FROM extension_catalog WHERE owner = ?",
-  ).get(owner);
-  const state: CatalogState = {
-    owner,
-    revision: Number(row?.revision ?? 0),
-    installs: [],
-    unavailable: new Map(),
-  };
-  if (!row) return state;
-  try {
-    const records: unknown = JSON.parse(String(row.installs));
-    if (!records || typeof records !== "object" || Array.isArray(records))
-      throw new Error("Invalid installation index.");
-    const entries = Object.entries(records);
-    if (entries.length > CATALOG_LIMITS.installations) throw new Error("Too many installations.");
+const readCatalog = S.decodeUnknownEffect(
+  S.Array(
+    S.Struct({ revision: S.Finite, installs: S.fromJsonString(S.Record(recordKey, S.Unknown)) }),
+  ),
+);
+const readCount = S.decodeUnknownEffect(S.Tuple([S.Struct({ total: S.Finite })]));
+
+export const readState = Effect.fnUntraced(function* (owner: string) {
+  const sql = yield* catalogDb;
+  const state: CatalogState = { owner, revision: 0, installs: [], unavailable: new Map() };
+  const rows = yield* sql`SELECT revision, installs FROM extension_catalog WHERE owner = ${owner}`;
+  return yield* Effect.gen(function* () {
+    const [row] = yield* readCatalog(rows);
+    if (!row) return state;
+    state.revision = row.revision;
+    const entries = Object.entries(row.installs);
+    if (entries.length > CATALOG_LIMITS.installations)
+      return yield* Effect.fail(new Error("Too many installations."));
     for (const [key, record] of entries) {
       const id = Option.getOrUndefined(readId(key));
       const current = id && installation(id, record);
       if (current) {
         state.installs.push(current);
       } else {
-        const row = stmt(
-          catalogDb(),
-          "SELECT count(*) AS total FROM extension_items WHERE owner=? AND extension=?",
-        ).get(owner, key);
+        const [{ total }] = yield* readCount(
+          yield* sql`SELECT count(*) AS total FROM extension_items WHERE owner = ${owner} AND extension = ${key}`,
+        );
         // Keep damaged keys out of the UI. Only a removal at this revision accepts the alias.
         state.unavailable.set(id ?? `unreadable-${state.unavailable.size + 1}`, {
           key,
           record,
-          count: Number(row?.total ?? 0),
+          count: total,
         });
       }
     }
     return state;
-  } catch {
-    throw new UserError("Could not read the extensions on this device.");
-  }
-}
+  }).pipe(Effect.mapError(() => new UserError("Could not read the extensions on this device.")));
+});
 
-export function readRevision(owner: string) {
-  const row = stmt(catalogDb(), "SELECT revision FROM extension_catalog WHERE owner = ?").get(
-    owner,
+const readRevisions = S.decodeUnknownEffect(S.Array(S.Struct({ revision: S.Finite })));
+
+export const readRevision = Effect.fnUntraced(function* (owner: string) {
+  const sql = yield* catalogDb;
+  const [row] = yield* readRevisions(
+    yield* sql`SELECT revision FROM extension_catalog WHERE owner = ${owner}`,
   );
-  return Number(row?.revision ?? 0);
-}
+  return row?.revision ?? 0;
+});
 
-export function commit<A>(state: CatalogState, edit: () => A): A {
-  const db = catalogDb();
-  return transaction(db, () => {
-    if (readRevision(state.owner) !== state.revision) throw changed();
-    const result = edit();
-    const records: Record<string, unknown> = Object.create(null);
-    for (const install of state.installs) records[install.release.otter.id] = install;
-    for (const { key, record } of state.unavailable.values()) records[key] = record;
-    stmt(
-      db,
-      `INSERT INTO extension_catalog(owner,revision,installs) VALUES(?,?,?)
-      ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision, installs=excluded.installs`,
-    ).run(state.owner, ++state.revision, JSON.stringify(records));
-    return result;
-  });
-}
+export const commit = Effect.fnUntraced(function* <A>(
+  state: CatalogState,
+  edit: Effect.Effect<A, Error>,
+) {
+  const sql = yield* catalogDb;
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      if ((yield* readRevision(state.owner)) !== state.revision)
+        return yield* Effect.fail(changed());
+      const result = yield* edit;
+      const records: Record<string, unknown> = Object.create(null);
+      for (const install of state.installs) records[install.release.otter.id] = install;
+      for (const { key, record } of state.unavailable.values()) records[key] = record;
+      const row = {
+        owner: state.owner,
+        revision: ++state.revision,
+        installs: JSON.stringify(records),
+      };
+      yield* sql`INSERT INTO extension_catalog ${sql.insert(row)}
+        ON CONFLICT(owner) DO UPDATE SET revision = excluded.revision, installs = excluded.installs`;
+      return result;
+    }),
+  );
+});
 
-export function removeItems(owner: string, id: string, connection?: string) {
-  const where = "DELETE FROM extension_items WHERE owner = ? AND extension = ?";
-  if (connection) stmt(catalogDb(), where + " AND connection = ?").run(owner, id, connection);
-  else stmt(catalogDb(), where).run(owner, id);
-}
+export const removeItems = Effect.fnUntraced(function* (
+  owner: string,
+  { id, connectionId }: Removal,
+) {
+  const sql = yield* catalogDb;
+  yield* sql`DELETE FROM extension_items WHERE owner = ${owner} AND extension = ${id}
+    ${connectionId ? sql`AND connection = ${connectionId}` : sql``}`;
+});
 
-function item(row: Record<string, unknown>): CatalogRecord {
-  return {
-    id: String(row.id),
-    title: String(row.title),
-    completed: !!row.completed,
-    createdAt: Number(row.created),
-  };
-}
+const readItems = S.decodeUnknownEffect(
+  S.Array(
+    S.Struct({
+      connection: S.String,
+      id: S.String,
+      title: S.String,
+      completed: S.Finite,
+      created: S.Finite,
+    }),
+  ),
+);
+type ItemRow = Effect.Success<ReturnType<typeof readItems>>[number];
+
+const item = ({ id, title, completed, created }: ItemRow): CatalogRecord => ({
+  id,
+  title,
+  completed: completed !== 0,
+  createdAt: created,
+});
 
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
 
-export function matches(
+export const matches = Effect.fnUntraced(function* (
   owner: string,
   id: string,
   connections: string[],
   query: string,
   limit: number,
-): CatalogMatch[] {
+) {
   if (!connections.length) return [];
-  const slots = connections.map(() => "?").join(",");
-  const rows = stmt(
-    catalogDb(),
-    `SELECT connection, id, title, completed, created FROM extension_items
-    WHERE owner=? AND extension=? AND connection IN (${slots}) AND instr(folded,?)>0
-    ORDER BY created DESC, rowid DESC LIMIT ?`,
-  ).all(owner, id, ...connections, fold(query.trim()), limit);
-  return rows.map((row) => ({ connectionId: String(row.connection), record: item(row) }));
-}
+  const sql = yield* catalogDb;
+  const rows = yield* readItems(
+    yield* sql`SELECT connection, id, title, completed, created FROM extension_items
+      WHERE owner = ${owner} AND extension = ${id} AND ${sql.in("connection", connections)}
+        AND instr(folded, ${fold(query.trim())}) > 0
+      ORDER BY created DESC, rowid DESC LIMIT ${limit}`,
+  );
+  return rows.map((row): CatalogMatch => ({ connectionId: row.connection, record: item(row) }));
+});
 
-export function list(
+export const list = (
   owner: string,
   target: Target,
   query = "",
   limit: number = CATALOG_LIMITS.records,
+) =>
+  Effect.map(matches(owner, target.id, [target.connectionId], query, limit), (found) =>
+    found.map(({ record }) => record),
+  );
+
+export const create = Effect.fnUntraced(function* (owner: string, target: Target, title: string) {
+  const sql = yield* catalogDb;
+  const row: ItemRow = {
+    connection: target.connectionId,
+    id: crypto.randomUUID(),
+    title,
+    completed: 0,
+    created: Date.now(),
+  };
+  yield* sql`INSERT INTO extension_items
+    ${sql.insert({ owner, extension: target.id, folded: fold(title), ...row })}`;
+  return item(row);
+});
+
+export const complete = Effect.fnUntraced(function* (
+  owner: string,
+  target: Target,
+  id: string,
+  completed: boolean,
 ) {
-  return matches(owner, target.id, [target.connectionId], query, limit).map(({ record }) => record);
-}
-
-export function create(owner: string, target: Target, title: string): CatalogRecord {
-  const id = crypto.randomUUID();
-  const createdAt = Date.now();
-  stmt(
-    catalogDb(),
-    `INSERT INTO extension_items(owner,extension,connection,id,title,folded,completed,created)
-    VALUES(?,?,?,?,?,?,0,?)`,
-  ).run(owner, target.id, target.connectionId, id, title, fold(title), createdAt);
-  return { id, title, completed: false, createdAt };
-}
-
-export function complete(owner: string, target: Target, id: string, completed: boolean) {
-  const db = catalogDb();
-  const key = " WHERE owner=? AND extension=? AND connection=? AND id=?";
-  const params = [owner, target.id, target.connectionId, id];
-  const row = stmt(db, "SELECT id, title, created FROM extension_items" + key).get(...params);
-  if (!row) throw new UserError("This item no longer exists.");
-  stmt(db, "UPDATE extension_items SET completed=?" + key).run(+completed, ...params);
-  return item({ ...row, completed });
-}
+  const sql = yield* catalogDb;
+  const [row] = yield* readItems(
+    yield* sql`UPDATE extension_items SET completed = ${+completed}
+      WHERE owner = ${owner} AND extension = ${target.id}
+        AND connection = ${target.connectionId} AND id = ${id}
+      RETURNING connection, id, title, completed, created`,
+  );
+  if (!row) return yield* Effect.fail(new UserError("This item no longer exists."));
+  return item(row);
+});

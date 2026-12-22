@@ -46,19 +46,22 @@ export function onSettingsChanged(listener: SettingsListener): () => void {
   return () => listeners.delete(listener);
 }
 
-function resolveSettings(device: AppSettings): AppSettings {
-  if (!getOtterUser()) return device;
-  const base = canImportPreferences() ? device : DEFAULT_SETTINGS;
-  const saved = accountPreferences(SETTING);
-  const synced = SYNCED_SETTINGS.map((key) => [key, saved.get(key) ?? base[key]]);
-  return { ...device, ...Object.fromEntries(synced) };
-}
+const accountSettings = Effect.gen(function* () {
+  if (!getOtterUser()) return (device: AppSettings) => device;
+  const imports = yield* canImportPreferences;
+  const saved = yield* accountPreferences(SETTING);
+  return (device: AppSettings): AppSettings => {
+    const base = imports ? device : DEFAULT_SETTINGS;
+    const synced = SYNCED_SETTINGS.map((key) => [key, saved.get(key) ?? base[key]]);
+    return { ...device, ...Object.fromEntries(synced) };
+  };
+});
 
 export const readSettings = Effect.gen(function* () {
   const session = preferenceSession();
   const device = yield* settingsFile.read;
   yield* evaluate(session.assertActive);
-  return resolveSettings(device);
+  return (yield* accountSettings)(device);
 });
 
 function notify(settings: AppSettings, patch: Partial<AppSettings>) {
@@ -100,8 +103,9 @@ export const changeSettings = Effect.fn("Preferences.changeSettings")(function* 
     const check = () => {
       if (synced) session.assertActive();
     };
+    const resolve = yield* accountSettings;
     const { device, patch } = yield* settingsFile.modify((settings) => {
-      const patch = typeof change === "function" ? change(resolveSettings(settings)) : change;
+      const patch = typeof change === "function" ? change(resolve(settings)) : change;
       synced = Object.keys(patch).some(isSyncedSetting);
       check();
       const local = session.user
@@ -115,7 +119,7 @@ export const changeSettings = Effect.fn("Preferences.changeSettings")(function* 
       yield* share(syncedSettings(patch));
       yield* evaluate(check);
     }
-    const updated = resolveSettings(device);
+    const updated = (yield* accountSettings)(device);
     notify(updated, patch);
     return updated;
   });

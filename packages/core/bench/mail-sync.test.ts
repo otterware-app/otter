@@ -1,22 +1,4 @@
-/**
- * How long Gmail's sync holds the JavaScript thread, for the phone's threading budget
- * (docs/expo-migration.md, gate 3): the made-up mailbox at 50,000 messages, core's real store on
- * an on-disk SQLite in WAL mode, a phone host (`kind: "mobile"`, no offline downloads), and a
- * 10 ms timer whose lateness is what a UI on the same thread would wait. It also reads Inbox
- * pages during sync to exercise the scrolling read path. Skipped unless asked:
- *
- *   OTTER_BENCH=1 pnpm --filter @otter/core exec vp test run bench
- *
- * OTTER_BENCH_MESSAGES sets the size, OTTER_BENCH_LIST_MS how often the Inbox is read (100 ms; the
- * phone's lists refresh every 8 s while a sync writes). The Node database models the phone's adapter
- * (packages/mobile/src/database.ts): statements kept by their SQL, WAL with `synchronous = NORMAL`,
- * a 32 MB page cache.
- * OTTER_BENCH_PREPARE=each prepares on every run instead, as that adapter did at first, and
- * OTTER_BENCH_SYNCHRONOUS=FULL is SQLite's default. Gmail's quota pacing is off: it spreads a
- * real first sync over hours of idle time, which hides nothing about how long each stretch of
- * work is. Set OTTER_BENCH_PROFILE=1 to collect a V8 profile of the longest stalls.
- * The results go to bench/results.json (results-<variant>.json for the others).
- */
+import * as Effect from "effect/Effect";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { loadavg, tmpdir } from "node:os";
@@ -37,7 +19,6 @@ const seed = DEMO_ACCOUNTS[0]!;
 
 const now = () => Number(process.hrtime.bigint() / 1000n) / 1000;
 
-/** A 10 ms timer's lateness: each tick's wait past its due time is a stretch nothing else ran. */
 function lagSampler() {
   const late: { due: number; at: number }[] = [];
   let timer: ReturnType<typeof setTimeout>;
@@ -53,7 +34,6 @@ function lagSampler() {
   return {
     stop() {
       clearTimeout(timer);
-      // Include a stall that ended just as the workload completed, before its tick ran.
       const endedAt = now();
       if (endedAt > due) late.push({ due, at: endedAt });
       const lateness = late.map((t) => t.at - t.due).sort((a, b) => a - b);
@@ -90,13 +70,6 @@ type Profile = {
   timeDeltas: number[];
 };
 
-/**
- * Where the 40 longest stretches went: each CPU sample inside one is put down to the innermost
- * frame of core outside the fake, or to the fake (which stands in for the network, not on the
- * phone's thread). Overall, and for the ten longest on their own. `coreMs` is a stretch's samples
- * in core (and the garbage collector), each counted for at most 2 ms: on a busy Mac the process
- * goes unscheduled for hundreds of milliseconds, which is no one's work.
- */
 function blame(profile: Profile, long: { due: number; at: number }[], startedAt: number) {
   const parent = new Map<number, number>();
   const byId = new Map(profile.nodes.map((n) => [n.id, n]));
@@ -184,7 +157,6 @@ function memoryFiles(): Platform["files"] {
 const PREPARE_EACH = process.env.OTTER_BENCH_PREPARE === "each";
 const SYNCHRONOUS = process.env.OTTER_BENCH_SYNCHRONOUS ?? "NORMAL";
 
-/** The phone's adapter (packages/mobile/src/database.ts), on node:sqlite. */
 function phoneDatabase(path: string): SqlDatabase {
   const db = new DatabaseSync(path);
   onTestFinished(() => db.close());
@@ -252,11 +224,11 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
           },
           { gmailMessages: MESSAGES },
         );
-      const status = () => mailSync.getSyncStatus(seed.email);
-      const settled = () =>
-        status().fullSyncDone &&
-        !status().syncing &&
-        store.getKv(`spamTrashBackfilled:${seed.email}`) === "1";
+      const status = () => Effect.runPromise(mailSync.getSyncStatus(seed.email));
+      const settled = async () =>
+        (await status()).fullSyncDone &&
+        !(await status()).syncing &&
+        (await Effect.runPromise(store.getKv(`spamTrashBackfilled:${seed.email}`))) === "1";
 
       const profileEnabled = process.env.OTTER_BENCH_PROFILE === "1";
       const session = profileEnabled ? new Session() : null;
@@ -277,7 +249,6 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
         if (!session) return { durationMs, ...lag };
         const stopRequestedAt = now();
         const { profile } = (await session.post("Profiler.stop")) as { profile: Profile };
-        // V8's profile clock and Node's hrtime use different origins.
         const profileStartAt = Math.min(
           startedAt,
           Math.max(
@@ -296,28 +267,30 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
           })
         | undefined;
       const listReads: { initial: number[]; steady: number[] } = { initial: [], steady: [] };
-      function readInbox(reads: number[], offset: number) {
+      async function readInbox(reads: number[], offset: number) {
         const startedAt = now();
-        const page = store.getThreadsPage(seed.email, "INBOX", offset, PAGE_SIZE);
+        const page = await Effect.runPromise(
+          store.getThreadsPage(seed.email, "INBOX", offset, PAGE_SIZE),
+        );
         reads.push(now() - startedAt);
         return page;
       }
 
       async function scrollUntil(
         reads: number[],
-        done: () => boolean,
+        done: () => Promise<boolean>,
         firstRow?: () => void,
       ): Promise<void> {
         let offset = 0;
         const startedAt = now();
         while (now() - startedAt <= 3_600_000) {
-          const page = readInbox(reads, offset);
+          const page = await readInbox(reads, offset);
           if (page.messages.length) {
             firstRow?.();
             firstRow = undefined;
           }
           offset = page.hasMore && offset < PAGE_SIZE * 5 ? offset + PAGE_SIZE : 0;
-          if (done()) return;
+          if (await done()) return;
           await new Promise((resolve) => setTimeout(resolve, LIST_EVERY_MS));
         }
         throw new Error("Timed out waiting for sync");
@@ -338,7 +311,7 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
         });
         expect(firstRowsMs).toBeGreaterThan(0);
       });
-      const cached = store.countAllMessages(seed.email);
+      const cached = await Effect.runPromise(store.countAllMessages(seed.email));
       const pages = (pragma: string) => Number(database.prepare(`PRAGMA ${pragma}`).get()![pragma]);
       const databaseMB = round((pages("page_count") * pages("page_size")) / 1_048_576);
       expect(cached).toBeGreaterThanOrEqual(MESSAGES);
@@ -347,13 +320,16 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
       const fixtureReplay = await measure(async () => {
         expectedCount += await stageLargeGmailChanges(seed.email, CHANGES);
       });
-      const before = status().revision;
+      const before = (await status()).revision;
       const steadyState = await measure(async () => {
         mailSync.syncAccount(seed.email, { force: true, trigger: "push" });
-        await scrollUntil(listReads.steady, () => status().revision > before && !status().syncing);
+        await scrollUntil(
+          listReads.steady,
+          async () => (await status()).revision > before && !(await status()).syncing,
+        );
       });
-      expect(status().error).toBeNull();
-      expect(store.countAllMessages(seed.email)).toBe(expectedCount);
+      expect((await status()).error).toBeNull();
+      expect(await Effect.runPromise(store.countAllMessages(seed.email))).toBe(expectedCount);
 
       const results = {
         messages: MESSAGES,

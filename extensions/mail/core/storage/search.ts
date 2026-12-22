@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { ALL_MAIL_LABEL_ID, type MessageSummary } from "@otter/contracts/mail-model";
 import {
   type MailboxScope,
@@ -8,8 +9,7 @@ import {
   HAS_LABEL,
 } from "./scope.ts";
 import { getDb } from "./database.ts";
-import { stmt } from "@otter/runtime/sqlite";
-import { SUMMARY_COLUMNS, type MessageRow, rowToSummary } from "./rows.ts";
+import { readSearch, SUMMARY_COLUMNS, rowToSummary } from "./rows.ts";
 
 function toFtsMatch(query: string, columns?: readonly string[]): string | null {
   const tokens = query
@@ -27,7 +27,6 @@ const RECIPIENT_FTS_COLUMNS = ["toField", "cc"] as const;
 
 export type SearchScope = {
   excludeAccounts?: string[];
-  /** Also match operator-only searches whose predicate runs on the candidates. */
   postFilter?: boolean;
   labelId?: string;
   mailbox?: MailboxScope;
@@ -41,7 +40,6 @@ export type SearchScope = {
   includeSpamTrash?: boolean;
 };
 
-type SearchPage = { messages: MessageSummary[]; hasMore: boolean };
 type Condition = { clause: string; params: (string | number)[] };
 
 const when = (applies: unknown, clause: string): Condition[] =>
@@ -72,7 +70,7 @@ const FILTERS = [
   "includeSpamTrash",
 ] as const satisfies (keyof SearchScope)[];
 
-type SearchRow = MessageRow & { draftInThread?: number };
+type SearchRow = Parameters<typeof rowToSummary>[0] & { draftInThread?: number };
 
 const rowToSearchSummary = (row: SearchRow): MessageSummary =>
   row.draftInThread ? { ...rowToSummary(row), draftInThread: true } : rowToSummary(row);
@@ -94,7 +92,7 @@ const accountConditions = (
 const mailboxConditions = ({ labelId, mailbox }: SearchScope): Condition[] =>
   mailbox ? [scopeWhere(labelId, mailbox)] : [];
 
-function viewConditions({ rules, labelId, includeSpamTrash }: SearchScope): Condition[] {
+function viewConditions({ rules, labelId, includeSpamTrash }: SearchScope) {
   if (rules) {
     const { clause, params } = rulesWhere(rules);
     return [{ clause: `(${clause})`, params }];
@@ -106,7 +104,7 @@ function viewConditions({ rules, labelId, includeSpamTrash }: SearchScope): Cond
   ];
 }
 
-function filterConditions(scope: SearchScope): Condition[] {
+function filterConditions(scope: SearchScope) {
   const { unread, starred, important, hasAttachments, withinDays } = scope;
   return [
     ...when(unread, "m.unread = 1"),
@@ -125,13 +123,14 @@ const draftConditions = ({ rules }: SearchScope): Condition[] => [
   ),
 ];
 
-export function searchMessages(
+export const searchMessages = Effect.fnUntraced(function* (
   queryText: string,
   accountId: string | null,
   offset: number,
   limit: number,
   scope: SearchScope = {},
-): SearchPage {
+) {
+  const sql = yield* getDb;
   const { rules } = scope;
   const drafts = searchesDraftsOnly(scope);
   const text = toFtsMatch(
@@ -153,14 +152,16 @@ export function searchMessages(
   ];
   const source = drafts ? FROM_DRAFT_LABEL_INDEX : FROM_MESSAGES;
   const where = conditions.map(({ clause }) => clause).join(" AND ") || "1";
-  const rows = stmt(
-    getDb(),
-    `
+  const rows = yield* readSearch(
+    yield* sql.unsafe(
+      `
       SELECT ${SUMMARY_COLUMNS}${drafts ? DRAFT_IN_THREAD_COLUMN : ""} FROM ${source}
       WHERE ${where}
       ORDER BY m.date DESC, m.rowid DESC
       LIMIT ? OFFSET ?
     `,
-  ).all(...conditions.flatMap(({ params }) => params), limit + 1, offset) as unknown as SearchRow[];
+      [...conditions.flatMap(({ params }) => params), limit + 1, offset],
+    ),
+  );
   return { messages: rows.slice(0, limit).map(rowToSearchSummary), hasMore: rows.length > limit };
-}
+});

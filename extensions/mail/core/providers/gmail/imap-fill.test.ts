@@ -12,9 +12,10 @@ vi.mock("@otter/runtime/connections/account-store", () => ({
   getAccount: () => Effect.succeed(null),
 }));
 vi.mock("../../storage/mail-store.ts", () => ({
-  getLabels: () => [{ id: "Label_1", name: "constructor", type: "user" }],
-  filterUnknownIds: (_account: string, ids: string[]) => ids,
-  upsertMessages: (_account: string, rows: { labelIds: string[] }[]) => state.rows.push(...rows),
+  getLabels: () => Effect.sync(() => [{ id: "Label_1", name: "constructor", type: "user" }]),
+  filterUnknownIds: (_account: string, ids: string[]) => Effect.succeed(ids),
+  upsertMessages: (_account: string, rows: { labelIds: string[] }[]) =>
+    Effect.sync(() => state.rows.push(...rows)),
 }));
 vi.mock("../../protocols/index.ts", async (original) => ({
   ...(await original<typeof import("../../protocols/index.ts")>()),

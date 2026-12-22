@@ -3,14 +3,6 @@ import * as S from "effect/Schema";
 import * as Option from "effect/Option";
 import { mutationSchema } from "@otter/runtime/identity/outbox";
 import * as Effect from "effect/Effect";
-/**
- * The made-up relay: a pretend Otter account (the Personal mailbox's Robin) and its store, kept in
- * a file of the app's own the way the relay keeps it (contracts' agent-sync.ts): its preferences,
- * its mailboxes (whichever the app has) and its agents and chats (chats.ts's at first). Its realtime socket is
- * live and quiet. Signing out and in again (with no Google), the account's other devices and
- * deleting the account work while the app runs; it starts signed in again with the app. What it
- * doesn't do answers 404.
- */
 import {
   AGENT_SYNC_PAGE,
   applyMutation,
@@ -38,9 +30,7 @@ import { seedAgents } from "./chats.ts";
 
 export const FAKE_RELAY_URL = "https://relay.demo.invalid";
 
-/** Otter Drive's session for the made-up account (`/v1/drive/session`), which the made-up Drive takes. */
 export const DRIVE_TOKEN = "demo-drive";
-/** Otter Accounting's, the same (`/v1/accounting/session`): its made-up server is the plugin's own. */
 const ACCOUNTING_TOKEN = "demo-accounting";
 
 export const DEMO_USER: RelayUser = {
@@ -50,15 +40,12 @@ export const DEMO_USER: RelayUser = {
   picture: null,
 };
 
-/** What the pretend Google answers when the Otter account signs in: the relay takes any. */
 export const DEMO_ID_TOKEN = "demo-otter-id-token";
 const SESSION_TOKEN = "demo";
 
 const STATE_FILE = "demo-relay.json";
-/** Seeds again when the seed changes. */
 const STATE_VERSION = 5;
 
-/** Custom mailboxes, as made on the Mac or the web: every mailbox, and Work's two. */
 const SEED_PREFERENCES: AgentMutation[] = [
   {
     op: "pref.set",
@@ -80,7 +67,6 @@ type State = {
   head: number;
   entries: Record<string, { value: unknown; version: number }>;
   clients: Record<string, number>;
-  /** Signed out of the Otter account: the web app's session (a cookie) stays out across reloads. */
   signedOut?: boolean;
 };
 const isState = S.is(
@@ -96,7 +82,6 @@ const readState = S.decodeUnknownOption(S.declare((value): value is State => isS
 let state: State;
 
 const MINUTE = 60_000;
-/** The account's sessions besides this device's: signed out one by one, back with the app. */
 let otherDevices: { token: string; userAgent: string; updatedAt: number }[] = [];
 
 function thisDevice() {
@@ -129,10 +114,8 @@ const authUser = {
   updatedAt: new Date(0).toISOString(),
 };
 
-/** The Otter account's sign-in (better-auth's routes, as the relay serves them under /v1/auth). */
 async function answerAuth(route: string, body: Record<string, unknown>): Promise<Response | null> {
   const signedIn = () => (state.signedOut ? json({ message: "Unauthorized" }, 401) : null);
-  // Saved before it answers: the web app reloads as soon as it's signed out.
   const setSignedOut = (out: boolean) => {
     state.signedOut = out;
     return files.write(STATE_FILE, JSON.stringify(state));
@@ -179,16 +162,19 @@ function store(): AgentStore {
   const keysIn = (prefix: string) =>
     Object.keys(state.entries).filter((key) => key >= prefix && key < prefixEnd(prefix));
   return {
-    get: (key) => state.entries[key]?.value,
-    set(key, value) {
-      state.entries[key] = { value, version: ++state.head };
-    },
-    turnKeys: (chat) => keysIn(`turn/${chat}/`),
-    removeTurns(chat) {
-      for (const key of keysIn(`turn/${chat}/`)) delete state.entries[key];
-    },
-    deviceKeys: (agent) => keysIn(`agent-device/${agent}/`),
-    secretKeys: (agent) => keysIn(`secret/${agent}/`),
+    get: (key) => Effect.sync(() => state.entries[key]?.value),
+    set: (key, value) =>
+      Effect.sync(() => {
+        state.entries[key] = { value, version: ++state.head };
+      }),
+    turns: (chat) =>
+      Effect.sync(() => keysIn(`turn/${chat}/`).map((key) => state.entries[key]!.value)),
+    removeTurns: (chat) =>
+      Effect.sync(() => {
+        for (const key of keysIn(`turn/${chat}/`)) delete state.entries[key];
+      }),
+    deviceKeys: (agent) => Effect.sync(() => keysIn(`agent-device/${agent}/`)),
+    secretKeys: (agent) => Effect.sync(() => keysIn(`secret/${agent}/`)),
   };
 }
 
@@ -207,7 +193,7 @@ function sync(request: AgentSyncRequest): AgentSyncResponse {
   const last = state.clients[request.client] ?? 0;
   const agents = store();
   for (const { id, mutation } of request.mutations) {
-    if (id > last) applyMutation(agents, mutation);
+    if (id > last) Effect.runSync(applyMutation(agents, mutation));
   }
   state.clients[request.client] = Math.max(last, ...request.mutations.map((m) => m.id));
   if (request.mutations.length > 0) save();
@@ -237,7 +223,6 @@ const json = (body: unknown, status = 200) =>
     headers: { "Content-Type": "application/json" },
   });
 
-/** The relay's answer to a request the app made of it. */
 export async function answerRelay(url: URL, method: string, rawBody: unknown): Promise<Response> {
   const body: unknown = typeof rawBody === "string" && rawBody ? JSON.parse(rawBody) : {};
   const route = `${method} ${url.pathname}`;
@@ -288,7 +273,6 @@ export async function answerRelay(url: URL, method: string, rawBody: unknown): P
   return json({ error: "The made-up relay doesn't do that." }, 404);
 }
 
-/** A realtime socket to the made-up relay: it opens, answers pings, and has nothing to say. */
 class FakeRelaySocket extends EventTarget {
   readyState: number = WebSocket.CONNECTING;
 
@@ -303,7 +287,6 @@ class FakeRelaySocket extends EventTarget {
 
   send(data: string): void {
     if (data === "ping") {
-      // An Event with `data`, as the close event has its code: React Native has no MessageEvent.
       setTimeout(
         () => this.dispatchEvent(Object.assign(new Event("message"), { data: "pong" })),
         20,
@@ -318,7 +301,6 @@ class FakeRelaySocket extends EventTarget {
   }
 }
 
-/** The app keeps its session itself (not a cookie): it starts signed in again, so the relay does. */
 export function startSignedIn(): void {
   state.signedOut = false;
 }
@@ -352,7 +334,7 @@ export async function installFakeRelay(demoFiles: Platform["files"]): Promise<vo
     };
     const seeded = store();
     for (const mutation of [...SEED_PREFERENCES, ...seedAgents(Date.now())])
-      applyMutation(seeded, mutation);
+      Effect.runSync(applyMutation(seeded, mutation));
     await files.write(STATE_FILE, JSON.stringify(state));
   }
 

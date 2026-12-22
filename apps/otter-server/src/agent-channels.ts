@@ -1,15 +1,11 @@
+import { readableItems } from "@otter/shared/schema";
 import * as G from "effect/SchemaGetter";
 import { input, respond, Refused } from "./route-input.ts";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
-/**
- * Agent channels: an agent's gateway (an OpenClaw or Hermes plugin) tells the
- * account's devices it has delivered something for the user. It sends a
- * pointer, with the chat's title and the agent's name for an iPhone's alert, never the text;
- * the devices read that from the gateway themselves. The relay passes pointers on and keeps none.
- */
 
-import { and, count, eq } from "drizzle-orm";
+import { D1Client } from "@effect/sql-d1/D1Client";
+
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
@@ -17,16 +13,28 @@ import * as S from "effect/Schema";
 import { agentTokenHash, newAgentToken } from "@otter/contracts/agent-tokens";
 import type { AgentChannel, AgentPointer } from "@otter/contracts/relay";
 
-import { agentChannels } from "./schema.ts";
 import type { App } from "./env.ts";
+
+const readChannels = S.decodeUnknownEffect(
+  readableItems(
+    S.Struct({
+      id: S.String,
+      label: S.String,
+      createdAt: S.Number,
+      lastUsedAt: S.NullOr(S.Number),
+    }),
+  ),
+);
+const readCount = S.decodeUnknownEffect(S.Tuple([S.Struct({ n: S.Number })]));
+const readTarget = S.decodeUnknownEffect(
+  S.Array(S.Struct({ id: S.String, userId: S.String, lastUsedAt: S.NullOr(S.Number) })),
+);
 
 export const CHANNEL_TOKEN_PREFIX = "otter_ch_";
 const MAX_CHANNELS = 20;
-/** How stale `lastUsedAt` may get before a pointer writes it again. */
 const LAST_USED_EVERY_MS = 60 * 60 * 1000;
 
 const id = S.String.check(S.isMaxLength(200));
-/** Words for an alert, cut to fit rather than turned away: a long title shouldn't cost the push. */
 const shown = (limit: number) =>
   S.Trim.pipe(
     S.decode({
@@ -50,24 +58,22 @@ const pointer = S.Struct({
 const invalid = (): never => {
   throw new HTTPException(400, { message: "Invalid request." });
 };
-/** The account's channels, behind the session check (worker.ts's `authed`). */
 export function routes(): Hono<App> {
   const app = new Hono<App>();
   app.get("/agent-channels", (c) =>
     respond(
+      c,
       Effect.gen(function* () {
-        const rows = yield* attempt(() =>
-          c.var.db
-            .select()
-            .from(agentChannels)
-            .where(eq(agentChannels.userId, c.var.session.user.id)),
+        const sql = yield* D1Client;
+        const rows = yield* readChannels(
+          yield* sql`SELECT id,label,created_at AS createdAt,last_used_at AS lastUsedAt FROM agent_channels WHERE user_id=${c.var.session.user.id}`,
         );
         return c.json({
           channels: rows.map((r): AgentChannel => ({
             id: r.id,
             label: r.label,
-            createdAt: r.createdAt.getTime(),
-            lastUsedAt: r.lastUsedAt?.getTime() ?? null,
+            createdAt: r.createdAt,
+            lastUsedAt: r.lastUsedAt,
           })),
         });
       }),
@@ -80,13 +86,12 @@ export function routes(): Hono<App> {
     }),
     (c) =>
       respond(
+        c,
         Effect.gen(function* () {
           const userId = c.var.session.user.id;
-          const [{ n }] = yield* attempt(() =>
-            c.var.db
-              .select({ n: count() })
-              .from(agentChannels)
-              .where(eq(agentChannels.userId, userId)),
+          const sql = yield* D1Client;
+          const [{ n }] = yield* readCount(
+            yield* sql`SELECT count(*) AS n FROM agent_channels WHERE user_id=${userId}`,
           );
           if (n >= MAX_CHANNELS)
             return yield* new Refused({ status: 413, message: "Too many agent channels." });
@@ -97,32 +102,17 @@ export function routes(): Hono<App> {
             createdAt: Date.now(),
             lastUsedAt: null,
           };
-          yield* attempt(() =>
-            c.var.db.insert(agentChannels).values({
-              id: channel.id,
-              userId,
-              tokenHash: hash,
-              label: channel.label,
-              createdAt: new Date(channel.createdAt),
-            }),
-          );
+          yield* sql`INSERT INTO agent_channels ${sql.insert({ id: channel.id, user_id: userId, token_hash: hash, label: channel.label, created_at: channel.createdAt })}`;
           return c.json({ channel, token });
         }),
       ),
   );
   app.delete("/agent-channels/:id", (c) =>
     respond(
+      c,
       Effect.gen(function* () {
-        yield* attempt(() =>
-          c.var.db
-            .delete(agentChannels)
-            .where(
-              and(
-                eq(agentChannels.userId, c.var.session.user.id),
-                eq(agentChannels.id, c.req.param("id")),
-              ),
-            ),
-        );
+        const sql = yield* D1Client;
+        yield* sql`DELETE FROM agent_channels WHERE user_id=${c.var.session.user.id} AND id=${c.req.param("id")}`;
         return c.body(null, 204);
       }),
     ),
@@ -130,15 +120,13 @@ export function routes(): Hono<App> {
   return app;
 }
 
-/** Where gateways send pointers, with their channel's token instead of a session. */
 export function gatewayRoutes(
   publish: (env: App["Bindings"], userId: string, pointer: AgentPointer) => Promise<unknown>,
-  /** Told after the gateway has its answer: a slow push doesn't hold up the agent's delivery. */
   notify: (
     env: App["Bindings"],
     userId: string,
     pointer: AgentPointer,
-  ) => Effect.Effect<unknown, Error>,
+  ) => Effect.Effect<unknown, Error, D1Client>,
 ): Hono<App> {
   const app = new Hono<App>();
   app.post(
@@ -151,6 +139,7 @@ export function gatewayRoutes(
     }),
     (c, next) =>
       respond(
+        c,
         Effect.gen(function* () {
           const token = c.req.header("authorization")?.match(/^Bearer (\S+)$/)?.[1];
           if (!token?.startsWith(CHANNEL_TOKEN_PREFIX))
@@ -161,28 +150,30 @@ export function gatewayRoutes(
     input("json", pointer, { invalid, strict: true }),
     (c) =>
       respond(
+        c,
         Effect.gen(function* () {
           const token = c.req.header("authorization")!.slice("Bearer ".length);
           const hash = yield* attempt(() => agentTokenHash(token));
-          const [channel] = yield* attempt(() =>
-            c.var.db.select().from(agentChannels).where(eq(agentChannels.tokenHash, hash)),
+          const sql = yield* D1Client;
+          const [channel] = yield* readTarget(
+            yield* sql`SELECT id,user_id AS userId,last_used_at AS lastUsedAt FROM agent_channels WHERE token_hash=${hash}`,
           );
           if (!channel)
             return yield* new Refused({ status: 401, message: "Unknown channel token." });
           const now = Date.now();
-          if (!channel.lastUsedAt || now - channel.lastUsedAt.getTime() > LAST_USED_EVERY_MS)
-            yield* attempt(() =>
-              c.var.db
-                .update(agentChannels)
-                .set({ lastUsedAt: new Date(now) })
-                .where(eq(agentChannels.id, channel.id)),
-            );
+          if (!channel.lastUsedAt || now - channel.lastUsedAt > LAST_USED_EVERY_MS)
+            yield* sql`UPDATE agent_channels SET last_used_at=${now} WHERE id=${channel.id}`;
           const told = { ...c.req.valid("json"), channel: channel.id };
           // A finished run is for the phones alone: an open app follows the run itself, and builds
           // from before this kind would take it for something the agent sent.
           if (told.kind !== "finished") yield* attempt(() => publish(c.env, channel.userId, told));
           c.executionCtx.waitUntil(
-            Effect.runPromise(notify(c.env, channel.userId, told).pipe(Effect.ignore)),
+            Effect.runPromise(
+              notify(c.env, channel.userId, told).pipe(
+                Effect.provideService(D1Client, sql),
+                Effect.ignore,
+              ),
+            ),
           );
           return c.body(null, 202);
         }),

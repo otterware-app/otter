@@ -150,16 +150,17 @@ async function mailbox(sent: string) {
   });
   const inbox = server.idOf("INBOX", server.deliver("INBOX"));
   const reply = server.idOf(sent, server.deliver(sent));
-  store.upsertMessages(accountId, [
-    row(inbox, ["INBOX", "UNREAD"], "bob@example.com"),
-    row(reply, ["SENT"], accountId),
-  ]);
+  await Effect.runPromise(
+    store.upsertMessages(accountId, [
+      row(inbox, ["INBOX", "UNREAD"], "bob@example.com"),
+      row(reply, ["SENT"], accountId),
+    ]),
+  );
   return { accountId, reply };
 }
 
-const thread = (accountId: string) =>
-  store
-    .getThreadMessages(accountId, "t")
+const thread = async (accountId: string) =>
+  (await Effect.runPromise(store.getThreadMessages(accountId, "t")))
     .map((m) => ({ path: m.id.split(":").slice(2).join(":"), labels: m.labelIds.sort() }))
     .sort((a, b) => a.path.localeCompare(b.path));
 
@@ -198,16 +199,19 @@ it("restores one message you sent to Sent, and one you received to the Inbox", a
     Trash: "\\Trash",
   });
   const { accountId } = await mailbox("Trash");
-  for (const message of store.getThreadMessages(accountId, "t")) {
+  for (const message of await Effect.runPromise(store.getThreadMessages(accountId, "t"))) {
     if (message.id.endsWith(":INBOX"))
       await Effect.runPromise(provider.trashMessage(accountId, message.id));
-    store.setKv(`imapTrashedFrom:${accountId}`, "{}");
+    await Effect.runPromise(store.setKv(`imapTrashedFrom:${accountId}`, "{}"));
   }
-  const trashed = store.getThreadMessages(accountId, "t");
+  const trashed = await Effect.runPromise(store.getThreadMessages(accountId, "t"));
   expect(trashed.map((m) => m.id.split(":")[2])).toEqual(["Trash", "Trash"]);
   for (const { id } of trashed) await Effect.runPromise(provider.untrashMessage(accountId, id));
   expect(
-    store.getThreadMessages(accountId, "t").map((m) => [m.fromEmail, m.id.split(":")[2]]),
+    (await Effect.runPromise(store.getThreadMessages(accountId, "t"))).map((m) => [
+      m.fromEmail,
+      m.id.split(":")[2],
+    ]),
   ).toEqual(
     expect.arrayContaining([
       [accountId, "Sent"],
@@ -228,7 +232,7 @@ describe("Archiving over IMAP", () => {
 
     await Effect.runPromise(provider.modifyThread(accountId, "t", { removeLabelIds: ["INBOX"] }));
     expect(server.commands).toContain('UID MOVE 1 "Old mail"');
-    expect(thread(accountId)).toEqual([
+    expect(await thread(accountId)).toEqual([
       { path: "Old mail", labels: ["ARCHIVE", "UNREAD"] },
       { path: "Sent", labels: ["SENT"] },
     ]);
@@ -242,7 +246,7 @@ describe("Archiving over IMAP", () => {
 
     await Effect.runPromise(provider.modifyThread(accountId, "t", { addLabelIds: ["INBOX"] }));
     expect(server.commands.at(-1)).toBe("UID MOVE 1 INBOX");
-    expect(thread(accountId)).toEqual([
+    expect(await thread(accountId)).toEqual([
       { path: "INBOX", labels: ["INBOX", "UNREAD"] },
       { path: "Sent", labels: ["SENT"] },
     ]);
@@ -258,10 +262,13 @@ describe("Archiving over IMAP", () => {
 
     await Effect.runPromise(provider.modifyThread(accountId, "t", { removeLabelIds: ["INBOX"] }));
     expect(server.commands).toContain('UID MOVE 1 "Archives"');
-    expect(thread(accountId)[0]).toEqual({ path: "Archives", labels: ["ARCHIVE", "UNREAD"] });
+    expect((await thread(accountId))[0]).toEqual({
+      path: "Archives",
+      labels: ["ARCHIVE", "UNREAD"],
+    });
 
     await Effect.runPromise(provider.modifyThread(accountId, "t", { removeLabelIds: ["ARCHIVE"] }));
-    expect(thread(accountId)).toEqual([
+    expect(await thread(accountId)).toEqual([
       { path: "INBOX", labels: ["INBOX", "UNREAD"] },
       { path: "Sent", labels: ["SENT"] },
     ]);
@@ -285,7 +292,10 @@ describe("Archiving over IMAP", () => {
       ]),
     );
     expect(server.boxes.get("INBOX")!.uids).toEqual([]);
-    expect(thread(accountId)[0]).toEqual({ path: "Archive", labels: ["ARCHIVE", "UNREAD"] });
+    expect((await thread(accountId))[0]).toEqual({
+      path: "Archive",
+      labels: ["ARCHIVE", "UNREAD"],
+    });
   });
 
   it("archives Gmail's IMAP into All Mail: out of the inbox, and back with a copy", async () => {
@@ -293,7 +303,6 @@ describe("Archiving over IMAP", () => {
       INBOX: "",
       "[Gmail]/All Mail": "\\All",
       "[Gmail]/Sent Mail": "\\Sent",
-      // A Gmail label named Archive: archiving mustn't add it.
       Archive: "",
     });
     const { accountId } = await mailbox("[Gmail]/Sent Mail");
@@ -302,7 +311,7 @@ describe("Archiving over IMAP", () => {
     expect(server.commands).toContain('UID MOVE 1 "[Gmail]/All Mail"');
     expect(server.commands.some((c) => c.startsWith("CREATE"))).toBe(false);
     expect(server.boxes.get("Archive")!.uids).toEqual([]);
-    expect(thread(accountId)).toEqual([
+    expect(await thread(accountId)).toEqual([
       { path: "[Gmail]/All Mail", labels: ["UNREAD"] },
       { path: "[Gmail]/Sent Mail", labels: ["SENT"] },
     ]);
@@ -310,13 +319,12 @@ describe("Archiving over IMAP", () => {
       (await Effect.runPromise(provider.listLabels(accountId))).map((l) => l.id),
     ).not.toContain("ARCHIVE");
 
-    // Undo: a copy back into the inbox; taking it out of All Mail would delete it in Gmail.
     const sent = server.commands.length;
     await Effect.runPromise(provider.modifyThread(accountId, "t", { addLabelIds: ["INBOX"] }));
     const undo = server.commands.slice(sent);
     expect(undo).toContain("UID COPY 1 INBOX");
     expect(undo.some((c) => /MOVE|STORE|EXPUNGE/.test(c))).toBe(false);
-    expect(thread(accountId)[1]).toEqual({ path: "INBOX", labels: ["INBOX", "UNREAD"] });
+    expect((await thread(accountId))[1]).toEqual({ path: "INBOX", labels: ["INBOX", "UNREAD"] });
   });
 });
 
@@ -355,7 +363,7 @@ describe("Deleting a folder over IMAP", () => {
     expect(
       (await Effect.runPromise(provider.listLabels(accountId))).map((l) => l.id),
     ).not.toContain("Projects");
-    expect(thread(accountId)).toEqual([
+    expect(await thread(accountId)).toEqual([
       { path: "INBOX", labels: ["INBOX", "UNREAD"] },
       { path: "Sent", labels: ["SENT"] },
     ]);

@@ -1,3 +1,4 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
@@ -31,10 +32,9 @@ import { DELIVERY_HEADERS, deliveryAddressesOf, SUMMARY_QUERY, toSummary } from 
 import { rememberMove } from "./reads.ts";
 
 const PAGE = 200;
-/** Without mod-sequences, flags are only compared when STATUS changed, or this often. */
 const FLAG_CHECK_MS = 15 * 60_000;
 
-const decodeFolders = S.decodeUnknownSync(S.Record(recordKey, S.Unknown));
+const decodeFolders = S.decodeUnknownOption(S.fromJsonString(S.Record(recordKey, S.Unknown)));
 const folderStateSchema = S.StructWithRest(
   S.Struct({
     uidValidity: S.Finite,
@@ -71,89 +71,107 @@ type SyncState = Record<string, FolderState>;
 const stateKey = (accountId: string) => `imapSync:${accountId}`;
 const deliveredToKey = (accountId: string) => `imapDeliveredTo:${accountId}`;
 
-function readState(accountId: string): SyncState {
-  try {
-    const raw: unknown = JSON.parse(store.getKv(stateKey(accountId)) ?? "{}");
-    const folders = decodeFolders(raw);
-    return Object.fromEntries(
-      Object.entries(folders).flatMap(([path, value]) => {
-        const state = decodeFolderStateSchema(value);
-        return state._tag === "Success" ? [[path, state.success] as const] : [];
-      }),
-    );
-  } catch {
-    return {};
-  }
-}
+const readState = Effect.fnUntraced(function* (accountId: string) {
+  const folders = Option.getOrElse(
+    decodeFolders(yield* store.getKv(stateKey(accountId))),
+    () => ({}),
+  );
+  return Object.fromEntries(
+    Object.entries(folders).flatMap(([path, value]) => {
+      const state = decodeFolderStateSchema(value);
+      return state._tag === "Success" ? [[path, state.success] as const] : [];
+    }),
+  );
+});
 
-const writeState = (accountId: string, state: SyncState) =>
-  store.setKv(stateKey(accountId), JSON.stringify(state));
+const writeState = Effect.fnUntraced(function* (accountId: string, state: SyncState) {
+  return yield* store.setKv(stateKey(accountId), JSON.stringify(state));
+}, undisturbed);
 
 export const syncImap = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
 ): Effect.fn.Return<void, Error> {
-  ctx.update({ phase: "labels" });
+  yield* evaluate(() => ctx.update({ phase: "labels" }));
   const { folders, statuses } = yield* readFolders(accountId);
-  yield* evaluate(ctx.assertActive);
-  if (writeLabels(accountId, labelsOf(accountId, folders, statuses))) ctx.bumpRevision();
+  const { state, first } = yield* undisturbed(
+    Effect.gen(function* () {
+      yield* evaluate(ctx.assertActive);
+      if (yield* writeLabels(accountId, yield* labelsOf(accountId, folders, statuses)))
+        yield* evaluate(() => ctx.bumpRevision());
 
-  const state = readState(accountId);
-  for (const [path, folderState] of Object.entries(state)) {
-    if (folders.get(path)) continue;
-    dropFolder(accountId, path, folderState.uidValidity);
-    delete state[path];
-    ctx.bumpRevision();
-  }
-  writeState(accountId, state);
+      const state = yield* readState(accountId);
+      for (const [path, folderState] of Object.entries(state)) {
+        if (folders.get(path)) continue;
+        yield* dropFolder(accountId, path, folderState.uidValidity);
+        delete state[path];
+        yield* evaluate(() => ctx.bumpRevision());
+      }
+      yield* writeState(accountId, state);
 
-  const first = !store.getSyncState(accountId).fullSyncDone;
-  // Every summary of a mailbox new to the cache comes with its delivery headers.
-  if (first && store.countAllMessages(accountId) === 0) {
-    store.setKv(deliveredToKey(accountId), "1");
-  }
+      const first = !(yield* store.getSyncState(accountId)).fullSyncDone;
+      if (first && (yield* store.countAllMessages(accountId)) === 0) {
+        yield* store.setKv(deliveredToKey(accountId), "1");
+      }
+      return { state, first };
+    }),
+  );
   const total = [...statuses.values()].reduce((sum, s) => sum + (s.messages ?? 0), 0);
-  ctx.update(
-    first
-      ? { phase: "full", synced: store.countAllMessages(accountId), total }
-      : { phase: "incremental", synced: 0 },
+  const synced = first ? yield* store.countAllMessages(accountId) : 0;
+  yield* evaluate(() =>
+    ctx.update(first ? { phase: "full", synced, total } : { phase: "incremental", synced: 0 }),
   );
 
   const newMail: MessageSummary[] = [];
   for (const folder of folders.synced) {
-    yield* evaluate(ctx.assertActive);
-    if (relabelFolder(accountId, folder, state[folder.path])) ctx.bumpRevision();
+    yield* undisturbed(
+      Effect.gen(function* () {
+        yield* evaluate(ctx.assertActive);
+        if (yield* relabelFolder(accountId, folder, state[folder.path]))
+          yield* evaluate(() => ctx.bumpRevision());
+      }),
+    );
     const run = new FolderSync(accountId, folder, ctx, state[folder.path]);
     const added = yield* run
       .sync(statuses.get(folder.path))
       .pipe(Effect.catchTag("FolderGone", () => Effect.succeed(null)));
     if (!added) continue;
-    yield* evaluate(ctx.assertActive);
-    state[folder.path] = run.state!;
-    writeState(accountId, state);
+    yield* undisturbed(
+      Effect.gen(function* () {
+        yield* evaluate(ctx.assertActive);
+        state[folder.path] = run.state!;
+        yield* writeState(accountId, state);
+      }),
+    );
     if (folder.role === "INBOX") for (const message of added) newMail.push(message);
   }
 
-  yield* evaluate(ctx.assertActive);
-  store.recountLabels(accountId, [
-    ...folders.synced.flatMap((f) => (f.labelId && allCached(state[f.path]) ? [f.labelId] : [])),
-    "STARRED",
-    "UNREAD",
-  ]);
-  if (first) store.setSyncState(accountId, { fullSyncDone: true });
+  yield* undisturbed(
+    Effect.gen(function* () {
+      yield* evaluate(ctx.assertActive);
+      yield* store.recountLabels(accountId, [
+        ...folders.synced.flatMap((f) =>
+          f.labelId && allCached(state[f.path]) ? [f.labelId] : [],
+        ),
+        "STARRED",
+        "UNREAD",
+      ]);
+      if (first) yield* store.setSyncState(accountId, { fullSyncDone: true });
+    }),
+  );
   yield* ctx.newMail(newMail);
 });
 
-export const needsDeliveredTo = (accountId: string): boolean =>
-  store.getKv(deliveredToKey(accountId)) !== "1";
+export const needsDeliveredTo = Effect.fnUntraced(function* (accountId: string) {
+  return (yield* store.getKv(deliveredToKey(accountId))) !== "1";
+});
 
-/** For mail cached before summaries fetched DELIVERY_HEADERS; in the backfill lane, behind sync. */
 export const backfillDeliveredTo = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
 ): Effect.fn.Return<void, Error> {
-  for (const [path, folderState] of Object.entries(readState(accountId))) {
-    const cached = cachedUids(accountId, folderState.uidValidity, path);
+  for (const [path, folderState] of Object.entries(yield* readState(accountId))) {
+    const cached = yield* cachedUids(accountId, folderState.uidValidity, path);
     const uids = [...cached.keys()];
     for (let start = 0; start < uids.length; start += PAGE) {
       const fetched = yield* inFolder(
@@ -168,34 +186,35 @@ export const backfillDeliveredTo = Effect.fnUntraced(function* (
         ),
       );
       if (!fetched) break;
-      yield* evaluate(ctx.assertActive);
-      store.setDeliveredTo(
-        accountId,
-        fetched.flatMap((message) => {
-          const id = cached.get(message.uid);
-          return id ? [{ id, deliveredTo: deliveryAddressesOf(message.headers) }] : [];
+      yield* undisturbed(
+        Effect.gen(function* () {
+          yield* evaluate(ctx.assertActive);
+          yield* store.setDeliveredTo(
+            accountId,
+            fetched.flatMap((message) => {
+              const id = cached.get(message.uid);
+              return id ? [{ id, deliveredTo: deliveryAddressesOf(message.headers) }] : [];
+            }),
+          );
         }),
       );
     }
   }
-  yield* evaluate(ctx.assertActive);
-  store.setKv(deliveredToKey(accountId), "1");
-  ctx.bumpRevision();
+  yield* undisturbed(
+    Effect.andThen(evaluate(ctx.assertActive), store.setKv(deliveredToKey(accountId), "1")),
+  );
+  yield* evaluate(() => ctx.bumpRevision());
   logger.info("imap-sync", "read the delivery headers of the mail cached before");
 });
 
 const allCached = (state: FolderState | undefined) => state?.below === 0;
 
-/**
- * A folder that's all cached counts its cache, as its list does: STATUS also counts mail marked
- * \Deleted, which sync leaves out, and would hold a badge over a list with nothing unread.
- */
-function labelsOf(
+const labelsOf = Effect.fnUntraced(function* (
   accountId: string,
   folders: Folders,
   statuses: Map<string, MailboxStatus>,
-): MailLabel[] {
-  const state = readState(accountId);
+) {
+  const state = yield* readState(accountId);
   const labels: MailLabel[] = [];
   for (const folder of folders.synced) {
     if (!folder.labelId) continue;
@@ -206,30 +225,30 @@ function labelsOf(
       name: folder.role ? folder.labelId : folder.name,
       type: folder.role ? "system" : "user",
       unread: cached
-        ? store.countUnreadForLabel(accountId, folder.labelId)
+        ? yield* store.countUnreadForLabel(accountId, folder.labelId)
         : (status?.unseen ?? undefined),
       total: cached
-        ? store.countMessagesForLabel(accountId, folder.labelId)
+        ? yield* store.countMessagesForLabel(accountId, folder.labelId)
         : (status?.messages ?? undefined),
     });
   }
   labels.push({ id: "STARRED", name: "STARRED", type: "system" });
   labels.push({ id: "UNREAD", name: "UNREAD", type: "system" });
   return labels;
-}
+});
 
-function writeLabels(accountId: string, labels: MailLabel[]): boolean {
-  const before = store.getLabels(accountId);
-  store.upsertLabels(accountId, labels);
-  store.recountLabels(accountId, ["STARRED", "UNREAD"]);
+const writeLabels = Effect.fnUntraced(function* (accountId: string, labels: MailLabel[]) {
+  const before = yield* store.getLabels(accountId);
+  yield* store.upsertLabels(accountId, labels);
+  yield* store.recountLabels(accountId, ["STARRED", "UNREAD"]);
   const key = (list: MailLabel[]) =>
     JSON.stringify(
       list
         .map((l) => [l.id, l.name, l.unread, l.total])
         .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
     );
-  return key(before) !== key(store.getLabels(accountId));
-}
+  return key(before) !== key(yield* store.getLabels(accountId));
+}, undisturbed);
 
 const readFolders = (accountId: string) =>
   useImapClient(accountId, (client) =>
@@ -246,7 +265,7 @@ const readFolders = (accountId: string) =>
   );
 
 export const readLabels = (accountId: string) =>
-  Effect.map(readFolders(accountId), ({ folders, statuses }) =>
+  Effect.flatMap(readFolders(accountId), ({ folders, statuses }) =>
     labelsOf(accountId, folders, statuses),
   );
 
@@ -255,37 +274,47 @@ const isDeleted = (message: FetchedMessage) =>
 
 type CachedUids = Map<number, string>;
 
-function cachedUids(accountId: string, uidValidity: number, path: string): CachedUids {
-  const uids: CachedUids = new Map();
-  for (const id of store.getMessageIdsWithPrefix(accountId, `${uidValidity}:`)) {
-    const ref = parseMessageId(id);
-    if (ref.path === path) uids.set(ref.uid, id);
-  }
-  return uids;
-}
+const cachedUids = Effect.fnUntraced(function* (
+  accountId: string,
+  uidValidity: number,
+  path: string,
+) {
+  const ids = yield* store.getMessageIdsWithPrefix(accountId, `${uidValidity}:`);
+  return yield* evaluate(() => {
+    const uids: CachedUids = new Map();
+    for (const id of ids) {
+      const ref = parseMessageId(id);
+      if (ref.path === path) uids.set(ref.uid, id);
+    }
+    return uids;
+  });
+});
 
-function dropFolder(accountId: string, path: string, uidValidity: number): void {
-  const ids = [...cachedUids(accountId, uidValidity, path).values()];
-  store.applyHistoryChanges(
+const dropFolder = Effect.fnUntraced(function* (
+  accountId: string,
+  path: string,
+  uidValidity: number,
+) {
+  const ids = [...(yield* cachedUids(accountId, uidValidity, path)).values()];
+  yield* store.applyHistoryChanges(
     accountId,
     ids.map((id) => ({ kind: "deleted", id })),
   );
   if (ids.length > 0) logger.info("imap-sync", `dropped ${ids.length} cached messages of ${path}`);
-}
+});
 
-/**
- * A folder whose label changed (the Archive, which had none before ARCHIVE)
- * moves its cached mail to the new label; answers whether it did.
- */
-function relabelFolder(accountId: string, folder: Folder, state: FolderState | undefined): boolean {
+const relabelFolder = Effect.fnUntraced(function* (
+  accountId: string,
+  folder: Folder,
+  state: FolderState | undefined,
+) {
   if (!state) return false;
-  // Synced before folders kept their label: only the Archive's has changed since.
   const had =
     state.label !== undefined ? state.label : folder.role === "ARCHIVE" ? null : folder.labelId;
   state.label = folder.labelId;
   if (had === folder.labelId) return false;
-  const ids = [...cachedUids(accountId, state.uidValidity, folder.path).values()];
-  store.applyHistoryChanges(
+  const ids = [...(yield* cachedUids(accountId, state.uidValidity, folder.path)).values()];
+  yield* store.applyHistoryChanges(
     accountId,
     ids.flatMap((id) => [
       ...(had ? [{ kind: "labelsRemoved" as const, id, labelIds: [had] }] : []),
@@ -293,27 +322,23 @@ function relabelFolder(accountId: string, folder: Folder, state: FolderState | u
     ]),
   );
   return true;
-}
+});
 
-/**
- * A folder renamed here: its cached mail and sync state follow when the
- * server kept its UIDVALIDITY; otherwise the next sync fetches it anew.
- */
-export function renameFolderState(
+export const renameFolderState = Effect.fnUntraced(function* (
   accountId: string,
   from: string,
   to: string,
   uidValidity: number,
-): void {
-  const state = readState(accountId);
+) {
+  const state = yield* readState(accountId);
   const folderState = state[from];
   if (!folderState) return;
   delete state[from];
   if (folderState.uidValidity === uidValidity) {
-    for (const [uid, id] of cachedUids(accountId, uidValidity, from)) {
-      const labels = store.getMessageLabelIds(accountId, id) ?? [];
+    for (const [uid, id] of yield* cachedUids(accountId, uidValidity, from)) {
+      const labels = (yield* store.getMessageLabelIds(accountId, id)) ?? [];
       const nextId = messageId(uidValidity, uid, to);
-      store.renameMessage(
+      yield* store.renameMessage(
         accountId,
         id,
         nextId,
@@ -324,10 +349,10 @@ export function renameFolderState(
     if (folderState.label === from) folderState.label = to;
     state[to] = folderState;
   } else {
-    dropFolder(accountId, from, folderState.uidValidity);
+    yield* dropFolder(accountId, from, folderState.uidValidity);
   }
-  writeState(accountId, state);
-}
+  yield* writeState(accountId, state);
+}, undisturbed);
 
 class FolderSync {
   constructor(
@@ -375,9 +400,13 @@ class FolderSync {
 
       if (prev && prev.uidValidity !== mailbox.uidValidity) {
         logger.info("imap-sync", `${path} has a new UIDVALIDITY; syncing it again`);
-        yield* evaluate(this.ctx.assertActive);
-        dropFolder(this.accountId, path, prev.uidValidity);
-        this.ctx.bumpRevision();
+        yield* undisturbed(
+          Effect.andThen(
+            evaluate(this.ctx.assertActive),
+            dropFolder(this.accountId, path, prev.uidValidity),
+          ),
+        );
+        yield* evaluate(() => this.ctx.bumpRevision());
         this.state = undefined;
       }
 
@@ -439,9 +468,14 @@ class FolderSync {
         if (isDeleted(message)) continue;
         summaries.push(yield* toSummary(this.folder, this.state!.uidValidity, message));
       }
-      yield* evaluate(this.ctx.assertActive);
-      store.upsertMessages(this.accountId, summaries);
-      this.ctx.bumpRevision();
+      const { ctx, accountId } = this;
+      yield* undisturbed(
+        Effect.gen(function* () {
+          yield* evaluate(ctx.assertActive);
+          yield* store.upsertMessages(accountId, summaries);
+          yield* evaluate(() => ctx.bumpRevision());
+        }),
+      );
       return summaries;
     },
   );
@@ -458,23 +492,27 @@ class FolderSync {
             client.search({ uids: `1:${top}`, deleted: false, gmailRaw: this.folder.gmailRaw }),
           )).filter((uid) => uid < state.below)
         : [];
-    const synced = { count: store.countAllMessages(this.accountId) };
+    const synced = { count: yield* store.countAllMessages(this.accountId) };
     for (let end = uids.length; end > 0; end -= PAGE) {
       const page = uids.slice(Math.max(0, end - PAGE), end);
       synced.count += (yield* this.fetchPage(page)).length;
-      this.ctx.update({ synced: synced.count });
+      yield* evaluate(() => this.ctx.update({ synced: synced.count }));
       state.below = page[0]!;
-      yield* evaluate(() => this.saveCursor());
+      yield* this.saveCursor();
     }
     state.below = 0;
   });
 
-  private saveCursor(): void {
-    this.ctx.assertActive();
-    const all = readState(this.accountId);
-    all[this.folder.path] = this.state!;
-    writeState(this.accountId, all);
-  }
+  private readonly saveCursor = Effect.fnUntraced(
+    { self: this },
+    function* () {
+      yield* evaluate(this.ctx.assertActive);
+      const all = yield* readState(this.accountId);
+      all[this.folder.path] = this.state!;
+      yield* writeState(this.accountId, all);
+    },
+    undisturbed,
+  );
 
   private readonly readFlags = Effect.fnUntraced(
     { self: this },
@@ -503,38 +541,40 @@ class FolderSync {
     },
   );
 
-  private flagOps(id: string, flags: string[]): store.HistoryOp[] {
-    const want = labelsFor(this.folder, flags).filter((l) => FLAG_LABELS.includes(l));
-    const have = store.getMessageLabelIds(this.accountId, id) ?? [];
-    const add = want.filter((l) => !have.includes(l));
-    const remove = FLAG_LABELS.filter((l) => have.includes(l) && !want.includes(l));
-    const ops: store.HistoryOp[] = [];
-    if (add.length) ops.push({ kind: "labelsAdded", id, labelIds: add });
-    if (remove.length) ops.push({ kind: "labelsRemoved", id, labelIds: remove });
-    return ops;
-  }
+  private readonly flagOps = Effect.fnUntraced(
+    { self: this },
+    function* (id: string, flags: string[]) {
+      const want = labelsFor(this.folder, flags).filter((l) => FLAG_LABELS.includes(l));
+      const have = (yield* store.getMessageLabelIds(this.accountId, id)) ?? [];
+      const add = want.filter((l) => !have.includes(l));
+      const remove = FLAG_LABELS.filter((l) => have.includes(l) && !want.includes(l));
+      const ops: store.HistoryOp[] = [];
+      if (add.length) ops.push({ kind: "labelsAdded", id, labelIds: add });
+      if (remove.length) ops.push({ kind: "labelsRemoved", id, labelIds: remove });
+      return ops;
+    },
+  );
 
-  private changesToKnown(
-    known: CachedUids,
-    changed: FetchedMessage[],
-    vanishedRanges: UidRange[],
-  ): store.HistoryOp[] {
-    const ops: store.HistoryOp[] = [];
-    const drop = (uid: number, id: string) => {
-      ops.push({ kind: "deleted", id });
-      known.delete(uid);
-    };
-    for (const message of changed) {
-      const id = known.get(message.uid);
-      if (!id) continue;
-      if (isDeleted(message)) drop(message.uid, id);
-      else ops.push(...this.flagOps(id, message.flags ?? []));
-    }
-    if (vanishedRanges.length === 0) return ops;
-    const vanished = inUidRanges(vanishedRanges);
-    for (const [uid, id] of known) if (vanished(uid)) drop(uid, id);
-    return ops;
-  }
+  private readonly changesToKnown = Effect.fnUntraced(
+    { self: this },
+    function* (known: CachedUids, changed: FetchedMessage[], vanishedRanges: UidRange[]) {
+      const ops: store.HistoryOp[] = [];
+      const drop = (uid: number, id: string) => {
+        ops.push({ kind: "deleted", id });
+        known.delete(uid);
+      };
+      for (const message of changed) {
+        const id = known.get(message.uid);
+        if (!id) continue;
+        if (isDeleted(message)) drop(message.uid, id);
+        else ops.push(...(yield* this.flagOps(id, message.flags ?? [])));
+      }
+      if (vanishedRanges.length === 0) return ops;
+      const vanished = inUidRanges(vanishedRanges);
+      for (const [uid, id] of known) if (vanished(uid)) drop(uid, id);
+      return ops;
+    },
+  );
 
   private readonly arrivedSince = Effect.fnUntraced(
     { self: this },
@@ -596,9 +636,9 @@ class FolderSync {
       const { accountId, folder } = this;
       const flags = yield* this.readFlags(state, mailbox, qresynced);
       const { messages, allUids } = flags;
-      const known = cachedUids(accountId, state.uidValidity, folder.path);
+      const known = yield* cachedUids(accountId, state.uidValidity, folder.path);
       const changed = messages.filter((message) => message.uid < state.uidNext);
-      const ops = this.changesToKnown(known, changed, mailbox.vanished);
+      const ops = yield* this.changesToKnown(known, changed, mailbox.vanished);
       const mayMissRestored =
         flags.skipped || changed.some((message) => !isDeleted(message) && !known.has(message.uid));
       const arrived = yield* this.arrivedSince(state.uidNext, mailbox);
@@ -608,11 +648,16 @@ class FolderSync {
       });
       for (const id of gone) ops.push({ kind: "deleted", id });
 
-      yield* evaluate(this.ctx.assertActive);
-      if (ops.length > 0) {
-        store.applyHistoryChanges(accountId, ops);
-        this.ctx.bumpRevision();
-      }
+      const { ctx } = this;
+      yield* undisturbed(
+        Effect.gen(function* () {
+          yield* evaluate(ctx.assertActive);
+          if (ops.length > 0) {
+            yield* store.applyHistoryChanges(accountId, ops);
+            yield* evaluate(() => ctx.bumpRevision());
+          }
+        }),
+      );
       if (missing.length > 0) {
         logger.info(
           "imap-sync",
@@ -621,10 +666,14 @@ class FolderSync {
         yield* this.fetchAndStore(missing);
       }
       const added = yield* this.fetchAndStore(arrived);
-      yield* evaluate(this.ctx.assertActive);
-      if (added.length > 0) {
-        store.recountLabels(accountId, [...new Set(added.flatMap((m) => m.labelIds))]);
-      }
+      yield* undisturbed(
+        Effect.gen(function* () {
+          yield* evaluate(ctx.assertActive);
+          if (added.length > 0) {
+            yield* store.recountLabels(accountId, [...new Set(added.flatMap((m) => m.labelIds))]);
+          }
+        }),
+      );
 
       state.uidNext = Math.max(mailbox.uidNext ?? 0, state.uidNext, (arrived.at(-1) ?? 0) + 1);
       if (mailbox.highestModseq !== null) state.modseq = mailbox.highestModseq.toString();

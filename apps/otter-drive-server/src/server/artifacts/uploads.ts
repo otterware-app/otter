@@ -1,3 +1,5 @@
+import type { SqlError } from "effect/sql/SqlError";
+import { D1Client } from "@effect/sql-d1/D1Client";
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -12,15 +14,15 @@ import {
   completeMultipartInputSchema,
 } from "@otter/contracts/drive";
 import { waitUntil } from "cloudflare:workers";
+import { decodeFirst, decodeRows, storedJson } from "../database";
 import { assertCanWrite } from "../actor";
 import { HttpError, json, parseJson, requestBody } from "../http";
 import { storageFor, storageResolver, uploadStorageId } from "../storage";
 import { generateThumbnail } from "../thumbnails";
 import { type AuthenticatedActor, type Env } from "../types";
-
 import {
-  type VersionRow,
-  type FileRow,
+  VersionRow,
+  FileRow,
   onDocument,
   mapVersion,
   mapFile,
@@ -28,6 +30,8 @@ import {
   artifactRow,
   audit,
 } from "./records";
+
+const IdRow = S.Struct({ id: S.String });
 
 const readUploadSessionResponse = S.decodeUnknownSync(uploadSessionResponseSchema, {
   errors: "all",
@@ -38,24 +42,6 @@ const readCompleteUploadResponse = S.decodeUnknownEffect(completeUploadResponseS
 const readCreateUploadInput = requestBody(createUploadInputSchema);
 
 const MULTIPART_PART_SIZE = 50 * 1024 * 1024;
-
-export interface UploadRow {
-  id: string;
-  artifact_id: string;
-  folder_id: string;
-  actor_type: "user" | "api_key";
-  actor_id: string;
-  actor_name: string;
-  version_id: string;
-  version_number: number;
-  expected_current_version: number | null;
-  label: string;
-  entry_path: string;
-  manifest_json: string;
-  state: "pending" | "complete" | "aborted";
-  created_at: string;
-  expires_at: string;
-}
 
 const storedFile = S.StructWithRest(
   S.Struct({
@@ -72,18 +58,26 @@ const cleanupFile = S.StructWithRest(
   storedFile.schema.mapFields(Struct.pick(["r2Key", "storageBackendId", "multipartUploadId"])),
   storedFile.records,
 );
-const readCleanup = S.decodeUnknownSync(S.Array(cleanupFile));
-const readManifest = S.decodeUnknownSync(S.mutable(S.Array(storedFile)));
+const UploadRow = S.Struct({
+  id: S.String,
+  artifact_id: S.String,
+  folder_id: S.String,
+  actor_type: S.Literals(["user", "api_key"]),
+  actor_id: S.String,
+  actor_name: S.String,
+  version_id: S.String,
+  version_number: S.Number,
+  expected_current_version: S.NullOr(S.Number),
+  label: S.String,
+  entry_path: S.String,
+  manifest_json: storedJson,
+  state: S.Literals(["pending", "complete", "aborted"]),
+  created_at: S.String,
+  expires_at: S.String,
+});
+type UploadRow = typeof UploadRow.Type;
+export const CleanupRow = S.Struct({ manifest_json: S.fromJsonString(S.Array(cleanupFile)) });
 const readParts = S.decodeUnknownResult(completeMultipartInputSchema);
-
-export function cleanupFiles(upload: UploadRow) {
-  return readCleanup(JSON.parse(upload.manifest_json));
-}
-
-// Publication needs the entire manifest. Skipping a file would silently change the version.
-function uploadManifest(upload: UploadRow) {
-  return readManifest(JSON.parse(upload.manifest_json));
-}
 
 function encodePath(path: string): string {
   return btoa(unescape(encodeURIComponent(path)))
@@ -98,12 +92,13 @@ function decodePath(value: string): string {
 }
 
 const loadUpload = Effect.fnUntraced(function* (
-  env: Env,
   actor: AuthenticatedActor,
   id: string,
-): Effect.fn.Return<UploadRow, Error | HttpError> {
-  const row = yield* attempt(() =>
-    env.DB.prepare("SELECT * FROM artifact_upload WHERE id = ?").bind(id).first<UploadRow>(),
+): Effect.fn.Return<UploadRow, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const row = yield* sql`SELECT * FROM artifact_upload WHERE id = ${id}`.pipe(
+    decodeFirst(UploadRow),
   );
   // Sessions belong to whoever started them; completing one checks access
   // to the document again.
@@ -121,15 +116,21 @@ const loadUpload = Effect.fnUntraced(function* (
   return row;
 });
 
+// Only surface an unreadable manifest after checking ownership, expiry and access.
+const readManifest = S.decodeUnknownEffect(S.mutable(S.Array(storedFile)));
+const uploadManifest = (upload: UploadRow) =>
+  upload.manifest_json === undefined
+    ? Effect.fail(new Error("Invalid upload manifest"))
+    : readManifest(upload.manifest_json);
+
 const uploadedFile = Effect.fnUntraced(function* (
-  env: Env,
   actor: AuthenticatedActor,
   uploadId: string,
   encodedPath: string,
 ) {
-  const upload = yield* loadUpload(env, actor, uploadId);
+  const upload = yield* loadUpload(actor, uploadId);
   const path = yield* evaluate(() => decodePath(encodedPath));
-  const files = yield* evaluate(() => uploadManifest(upload));
+  const files = yield* uploadManifest(upload);
   return files.find((file) => file.path === path);
 });
 
@@ -138,8 +139,10 @@ export const createUpload = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const artifact = yield* artifactRow(env, actor, reference, {
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const artifact = yield* artifactRow(actor, reference, {
     requireModify: true,
     includeDraft: true,
   });
@@ -167,32 +170,30 @@ export const createUpload = Effect.fnUntraced(function* (
   }
   let inheritedFiles: FileRow[] = [];
   if (input.baseVersion !== undefined) {
-    const base = yield* attempt(() =>
-      env.DB.prepare("SELECT id FROM artifact_version WHERE artifact_id = ? AND number = ?")
-        .bind(artifact.id, input.baseVersion)
-        .first<{ id: string }>(),
-    );
+    const base =
+      yield* sql`SELECT id FROM artifact_version WHERE artifact_id = ${artifact.id} AND number = ${input.baseVersion}`.pipe(
+        decodeFirst(IdRow),
+      );
     if (!base)
       return yield* Effect.fail(new HttpError(404, "version_not_found", "Base version not found."));
-    const files = yield* attempt(() =>
-      env.DB.prepare("SELECT * FROM artifact_file WHERE version_id = ? ORDER BY path")
-        .bind(base.id)
-        .all<FileRow>(),
-    );
+    const files =
+      yield* sql`SELECT * FROM artifact_file WHERE version_id = ${base.id} ORDER BY path`.pipe(
+        decodeRows(FileRow),
+      );
     const replaced = new Set(input.files.map((file) => file.path));
-    inheritedFiles = files.results.filter((file) => !replaced.has(file.path));
+    inheritedFiles = files.filter((file) => !replaced.has(file.path));
   }
   const id = crypto.randomUUID();
   const versionId = crypto.randomUUID();
   const createdAt = new Date();
   const expiresAt = new Date(createdAt.getTime() + 2 * 60 * 60 * 1_000);
   const internalFiles: InternalUploadFile[] = [];
-  // The whole version goes to the drive's storage as it is now; changing the
-  // drive's storage later doesn't split an upload in progress.
-  const storageBackendId = yield* uploadStorageId(env, artifact.folder_id);
+  const storageBackendId = yield* uploadStorageId(artifact.folder_id);
   const storage = yield* storageResolver(env);
   const target = yield* storage(storageBackendId);
   yield* Effect.gen(function* () {
+    const sql = yield* D1Client;
+
     for (const file of input.files) {
       const r2Key = `versions/${artifact.id}/${versionId}/${file.path}`;
       const prepared: InternalUploadFile = { ...file, r2Key, storageBackendId };
@@ -204,9 +205,6 @@ export const createUpload = Effect.fnUntraced(function* (
         });
       }
     }
-    // Every version retains its own immutable object keys. Stream companion
-    // files inside the Worker instead of downloading and re-uploading them in
-    // UI, from whichever storage holds them to this version's.
     for (const file of inheritedFiles) {
       const source = yield* (yield* storage(file.storage_backend_id)).get(file.r2_key);
       if (!source || source.size !== file.size || source.sha256 !== file.sha256) {
@@ -232,31 +230,10 @@ export const createUpload = Effect.fnUntraced(function* (
         sha256: file.sha256,
       });
     }
-    yield* attempt(() =>
-      env.DB.prepare(
-        `INSERT INTO artifact_upload
+    yield* sql`INSERT INTO artifact_upload
         (id, artifact_id, folder_id, actor_type, actor_id, actor_name, version_id, version_number,
          expected_current_version, label, entry_path, manifest_json, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-        .bind(
-          id,
-          artifact.id,
-          artifact.folder_id,
-          actor.type,
-          actor.id,
-          actor.name,
-          versionId,
-          artifact.version_count + 1,
-          input.expectedCurrentVersion ?? null,
-          input.label,
-          input.entryPath,
-          JSON.stringify(internalFiles),
-          createdAt.toISOString(),
-          expiresAt.toISOString(),
-        )
-        .run(),
-    );
+       VALUES (${id}, ${artifact.id}, ${artifact.folder_id}, ${actor.type}, ${actor.id}, ${actor.name}, ${versionId}, ${artifact.version_count + 1}, ${input.expectedCurrentVersion ?? null}, ${input.label}, ${input.entryPath}, ${JSON.stringify(internalFiles)}, ${createdAt.toISOString()}, ${expiresAt.toISOString()})`;
   }).pipe(
     Effect.onError(() =>
       Effect.gen(function* () {
@@ -308,8 +285,8 @@ export const uploadFile = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   uploadId: string,
   encodedPath: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const expected = yield* uploadedFile(env, actor, uploadId, encodedPath);
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const expected = yield* uploadedFile(actor, uploadId, encodedPath);
   if (!expected || expected.inherited)
     return yield* Effect.fail(new HttpError(404, "file_not_expected", "Unexpected file path."));
   if (!request.body && expected.size !== 0)
@@ -370,8 +347,8 @@ export const completeMultipartFile = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   uploadId: string,
   encodedPath: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const expected = yield* uploadedFile(env, actor, uploadId, encodedPath);
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const expected = yield* uploadedFile(actor, uploadId, encodedPath);
   if (!expected?.multipartUploadId) {
     return yield* Effect.fail(
       new HttpError(404, "multipart_not_found", "Multipart upload not found."),
@@ -417,9 +394,11 @@ export const completeUpload = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   uploadId: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const upload = yield* loadUpload(env, actor, uploadId);
-  const artifact = yield* artifactRow(env, actor, upload.artifact_id, {
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const upload = yield* loadUpload(actor, uploadId);
+  const artifact = yield* artifactRow(actor, upload.artifact_id, {
     requireModify: true,
     includeDraft: true,
   });
@@ -434,7 +413,7 @@ export const completeUpload = Effect.fnUntraced(function* (
       ),
     );
   }
-  const files = yield* evaluate(() => uploadManifest(upload));
+  const files = yield* uploadManifest(upload);
   const storage = yield* storageResolver(env);
   yield* Effect.forEach(
     files,
@@ -453,74 +432,47 @@ export const completeUpload = Effect.fnUntraced(function* (
   const byteSize = files.reduce((total, file) => total + file.size, 0);
   const contentHash = yield* manifestHash(files);
   const statements = [
-    env.DB.prepare(
-      `INSERT INTO artifact_version
+    sql`INSERT INTO artifact_version
         (id, artifact_id, number, label, entry_path, created_at, created_by_user_id, created_by_api_key_id,
          created_by_name, file_count, byte_size, content_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(
-      upload.version_id,
-      artifact.id,
-      upload.version_number,
-      upload.label,
-      upload.entry_path,
-      now,
-      actor.userId,
-      actor.type === "api_key" ? actor.id : null,
-      actor.name,
-      files.length,
-      byteSize,
-      contentHash,
+       VALUES (${upload.version_id}, ${artifact.id}, ${upload.version_number}, ${upload.label}, ${upload.entry_path}, ${now}, ${actor.userId}, ${actor.type === "api_key" ? actor.id : null}, ${actor.name}, ${files.length}, ${byteSize}, ${contentHash})`,
+    ...files.map(
+      (file) =>
+        sql`INSERT INTO artifact_file (version_id, path, content_type, size, sha256, r2_key, storage_backend_id)
+         VALUES (${upload.version_id}, ${file.path}, ${file.contentType}, ${file.size}, ${file.sha256}, ${file.r2Key}, ${file.storageBackendId ?? null})`,
     ),
-    ...files.map((file) =>
-      env.DB.prepare(
-        `INSERT INTO artifact_file (version_id, path, content_type, size, sha256, r2_key, storage_backend_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(
-        upload.version_id,
-        file.path,
-        file.contentType,
-        file.size,
-        file.sha256,
-        file.r2Key,
-        file.storageBackendId ?? null,
-      ),
-    ),
-    env.DB.prepare(
-      `UPDATE artifact
-       SET state = 'published', current_version_id = ?, version_count = ?, updated_at = ?
-       WHERE id = ? AND version_count = ?`,
-    ).bind(upload.version_id, upload.version_number, now, artifact.id, artifact.version_count),
-    env.DB.prepare("UPDATE artifact_upload SET state = 'complete' WHERE id = ?").bind(upload.id),
+    sql`UPDATE artifact
+       SET state = 'published', current_version_id = ${upload.version_id}, version_count = ${upload.version_number}, updated_at = ${now}
+       WHERE id = ${artifact.id} AND version_count = ${artifact.version_count}`,
+    sql`UPDATE artifact_upload SET state = 'complete' WHERE id = ${upload.id}`,
   ];
-  yield* attempt(() => env.DB.batch(statements)).pipe(
-    Effect.mapError((error) =>
-      String(error).includes("UNIQUE")
-        ? new HttpError(
-            409,
-            "version_conflict",
-            "Another version was published while this upload was finalizing.",
-          )
-        : error,
-    ),
-  );
+  yield* sql
+    .batch(statements)
+    .pipe(
+      Effect.mapError((error) =>
+        String(error.reason.cause).includes("UNIQUE")
+          ? new HttpError(
+              409,
+              "version_conflict",
+              "Another version was published while this upload was finalizing.",
+            )
+          : error,
+      ),
+    );
   yield* audit(
-    env,
     actor,
     "artifact.version_published",
     artifact.id,
     { version: upload.version_number, versionId: upload.version_id },
     artifact.folder_id,
   );
-  const updatedRow = yield* artifactRow(env, actor, artifact.id);
-  const version = yield* attempt(() =>
-    env.DB.prepare("SELECT * FROM artifact_version WHERE id = ?")
-      .bind(upload.version_id)
-      .first<VersionRow>(),
+  const updatedRow = yield* artifactRow(actor, artifact.id);
+  const version = yield* sql`SELECT * FROM artifact_version WHERE id = ${upload.version_id}`.pipe(
+    decodeFirst(VersionRow),
   );
   if (!version) return yield* Effect.fail(new Error("Published version could not be loaded"));
   waitUntil(
-    Effect.runPromise(
+    Effect.runPromiseWith(yield* Effect.context<D1Client>())(
       generateThumbnail(env, artifact.id, version.id, version.entry_path).pipe(
         Effect.catch((error) =>
           Effect.sync(() => {

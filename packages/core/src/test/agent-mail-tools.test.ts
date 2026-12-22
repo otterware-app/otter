@@ -65,7 +65,7 @@ vi.mock("@otter/extension-mail/core/operations/mail", () => ({
 }));
 
 vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
-  getThreadMessages: () => state.messages,
+  getThreadMessages: () => Effect.sync(() => state.messages),
 }));
 
 const { runAgentTool } = await import("@otter/extension-agents/core/tools/index");

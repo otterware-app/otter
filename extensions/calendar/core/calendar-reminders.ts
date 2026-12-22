@@ -3,8 +3,8 @@ import * as S from "effect/Schema";
 import type * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as FiberHandle from "effect/FiberHandle";
+import { undisturbed } from "@otter/runtime/sql-client";
 import { onShutdown, periodic, subscribe, supervised } from "@otter/runtime/background";
-import { evaluate } from "@otter/runtime/effects";
 import { accountDataId, captureAccount } from "@otter/runtime/account-copy";
 import { captureBackend } from "@otter/runtime/cache";
 import { mailboxSession } from "@otter/runtime/connections/session";
@@ -29,9 +29,7 @@ import {
 import { readSettings, onSettingsChanged } from "@otter/runtime/preferences/settings-store";
 
 const CHECK_MS = 5 * 60_000;
-/** A reminder missed by this much (asleep, or the event just added) still shows. */
 const LATE_MS = 10 * 60_000;
-/** Google's furthest reminder: four weeks. */
 const FURTHEST_MS = 28 * 86_400_000;
 
 export const startCalendarReminders = Effect.gen(function* () {
@@ -77,10 +75,6 @@ export const startCalendarReminders = Effect.gen(function* () {
 const SHOWN = "calendar:shown";
 const readReminders = S.decodeUnknownSync(S.Record(recordKey, S.Unknown));
 
-/**
- * What the Calendar turned on or off (the web app's calendars.ts): a calendar by
- * `<accountId>|<calendarId>`, a mailbox's whole group by `group:<accountId>`.
- */
 function shownOf(ui: UiPreferences): Record<string, unknown> {
   try {
     const value: unknown = JSON.parse(ui[SHOWN] ?? "{}");
@@ -96,7 +90,6 @@ function source(account: MailAccount, owner: () => boolean) {
   return { account, session, current: () => owner() && session.current() && mailbox.current() };
 }
 
-/** Reminders due before the next check, as each event (or its calendar) says, from the calendars shown. */
 export const checkReminders = Effect.fnUntraced(function* (
   now = Date.now(),
 ): Effect.fn.Return<void, Error> {
@@ -118,8 +111,7 @@ export const checkReminders = Effect.fnUntraced(function* (
     const shown = shownOf(yield* readUiPreferences());
     if (!current()) return;
 
-    yield* evaluate(() => {
-      // Copies of one meeting in several mailboxes should still produce one notice.
+    yield* Effect.gen(function* () {
       const copy = accountDataId();
       if (reminders.owner !== copy) {
         reminders.owner = copy;
@@ -129,10 +121,10 @@ export const checkReminders = Effect.fnUntraced(function* (
       for (const session of runtime.accounts.values()) clearReminders(session);
       const upcoming = new Map<string, UpcomingEvent>();
       for (const target of sources) {
-        if (target.current()) checkAccount(target, now, shown, reminding, upcoming);
+        if (target.current()) yield* checkAccount(target, now, shown, reminding, upcoming);
       }
       platform().showUpcoming?.([...upcoming.values()].sort((a, b) => a.startMs - b.startMs));
-    });
+    }).pipe(undisturbed);
   }).pipe(
     Effect.catch((err) =>
       Effect.sync(() => {
@@ -143,7 +135,7 @@ export const checkReminders = Effect.fnUntraced(function* (
 });
 
 type Target = ReturnType<typeof source>;
-type SyncedCalendar = NonNullable<ReturnType<typeof calendarStore.getList>>["calendars"][number];
+type SyncedCalendar = calendarStore.StoredList["calendars"][number];
 
 function isShown(shown: Record<string, unknown>, accountId: string, calendar: SyncedCalendar) {
   if (shown[`group:${accountId}`] === false) return false;
@@ -151,26 +143,29 @@ function isShown(shown: Record<string, unknown>, accountId: string, calendar: Sy
   return typeof chosen === "boolean" ? chosen : !calendar.hiddenByDefault;
 }
 
-function checkAccount(
+const checkAccount = Effect.fnUntraced(function* (
   target: Target,
   now: number,
   shown: Record<string, unknown>,
   reminding: boolean,
   upcoming: Map<string, UpcomingEvent>,
-): void {
+) {
   const accountId = target.account.id;
-  const calendars = calendarStore.getList(accountId)?.calendars ?? [];
+  const calendars = (yield* calendarStore.getList(accountId))?.calendars ?? [];
   const attended = calendars.filter((c) => c.owned && isShown(shown, accountId, c));
   for (const calendar of attended) {
-    const events = calendarStore
-      .eventsIn(accountId, calendar.id, now - LATE_MS, now + FURTHEST_MS + CHECK_MS)
-      .filter((event) => event.status !== "cancelled" && event.response !== "declined");
+    const events = (yield* calendarStore.eventsIn(
+      accountId,
+      calendar.id,
+      now - LATE_MS,
+      now + FURTHEST_MS + CHECK_MS,
+    )).filter((event) => event.status !== "cancelled" && event.response !== "declined");
     for (const event of events) {
       addUpcoming(upcoming, accountId, calendar.id, event, now);
       if (reminding) scheduleReminders(target, calendar, event, now);
     }
   }
-}
+});
 
 function addUpcoming(
   upcoming: Map<string, UpcomingEvent>,
@@ -233,7 +228,6 @@ const DAY_MS = 86_400_000;
 
 const dayStart = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
 
-/** "In 10 minutes", "Now", "Started 2 minutes ago", "Today at 3:00 PM", "Tomorrow". */
 export function whenText(startMs: number, allDay: boolean, now: number): string {
   const minutes = Math.round((startMs - now) / 60_000);
   if (!allDay && minutes < 0) return `Started ${-minutes} minute${minutes === -1 ? "" : "s"} ago`;

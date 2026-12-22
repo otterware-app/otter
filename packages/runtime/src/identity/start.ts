@@ -23,7 +23,7 @@ const openIdentity = Effect.fn("Identity.open")(function* (options: AccountImpor
   yield* onShutdown(forgetSession);
   const stop = openAccountSync(options.existingAgentOutbox);
   yield* Effect.addFinalizer(stop);
-  if (options.existingDeviceId) keepDeviceId(options.existingDeviceId);
+  if (options.existingDeviceId) yield* keepDeviceId(options.existingDeviceId);
   yield* Effect.uninterruptible(loadOtterAccount(selectAccountData));
 
   yield* openConnections;

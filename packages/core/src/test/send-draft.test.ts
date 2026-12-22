@@ -23,7 +23,9 @@ import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { drainWrites } from "@otter/runtime/writes";
 import { answering, gate } from "@otter/runtime/testing";
 
-vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: () => {} }));
+vi.mock("@otter/extension-mail/core/sync/notifier", () => ({
+  updateDockBadge: () => Effect.sync(() => {}),
+}));
 
 const accountId = DEMO_OUTLOOK_ACCOUNT.email;
 const account = { id: accountId, email: accountId, name: "Me", provider: "outlook" };
@@ -168,7 +170,7 @@ it.each([false, true])(
     ).rejects.toThrow(/draft.*changed/i);
     expect(sending.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
     expect((await checkMessage(draftId, remote)).isDraft).toBe(true);
-    expect(listSchedules()).toEqual([]);
+    expect(await Effect.runPromise(listSchedules())).toEqual([]);
   },
 );
 
@@ -240,7 +242,7 @@ it("claims the staged draft before Outlook answers, even for a send without a co
 
 it("keeps the provider id protected across restart if SQLite cannot save the review", async () => {
   const draft = await Effect.runPromise(outlookProvider.saveDraft(accountId, local));
-  listSchedules();
+  await Effect.runPromise(listSchedules());
   database.exec(
     "CREATE TRIGGER refusal BEFORE INSERT ON mail_schedule BEGIN SELECT RAISE(ABORT,'disk full'); END;",
   );
@@ -248,7 +250,7 @@ it("keeps the provider id protected across restart if SQLite cannot save the rev
     Effect.fail(new SendUncertain({ draftId: draft.draftId })),
   );
   expect(await send()).toEqual({ status: "uncertain" });
-  expect(listSchedules()).toEqual([]);
+  expect(await Effect.runPromise(listSchedules())).toEqual([]);
   await Effect.runPromise(closeMailboxes);
   setPlatform({ ...host });
   await Effect.runPromise(listAccounts());
@@ -282,7 +284,7 @@ it.each([gmailProvider, imapProvider])(
     expect(submit).not.toHaveBeenCalled();
     expect(submitDraft).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
-    expect(listSchedules()).toEqual([]);
+    expect(await Effect.runPromise(listSchedules())).toEqual([]);
   },
 );
 
@@ -515,4 +517,14 @@ it("recovers a minimized draft during its first save and after the mailbox resta
   expect(write).toHaveBeenCalledTimes(1);
   expect(await Effect.runPromise(drafts.deleteDraft({ accountId, draftId }))).toEqual({ ok: true });
   expect(await recover()).toBeNull();
+});
+
+it("remembers a rejected composer when it retries without its draft id", async () => {
+  const { draftId } = await save();
+  const result = await send({ draftId });
+  const sessionKey = "other-composer";
+  await expect(send({ draftId, sessionKey, body: "different" })).rejects.toThrow(
+    /already submitted/i,
+  );
+  expect(await send({ sessionKey })).toEqual(result);
 });

@@ -1,26 +1,4 @@
-/**
- * What follows the Otter account to each device, all of it in one store: its preferences, its
- * mailboxes, its agents and chats. The relay keeps it (a store per Otter account, every write in
- * one order, each numbered by `version`) and every device keeps a copy it reads from, so the app
- * never waits on the network. A device changes its copy at once with a mutation and sends the
- * mutation to the relay, which applies it the same way (`applyMutation`, here, for both). Taking
- * the entries written since its `version`, a device writes them over its copy and applies again
- * the mutations the relay hasn't had yet: its copy is always the relay's plus what it hasn't sent.
- *
- * Entries, by key (a value of null is gone, and stays gone):
- *   agent/<id>                    AgentRecord: what every device shares
- *   agent-device/<id>/<device>    one device's own settings for it (a CLI's path)
- *   secret/<id>/<name>            its key or token, sealed by the relay
- *   selected                      the agent new chats start with
- *   chat/<id>                     ChatRecord: a chat without its turns
- *   turn/<chat>/<id>              TurnRecord: one of its turns, where it sits
- *   pref/<name>                   one preference: a UI key (`otter:theme`), an app setting
- *                                 (`settings:notificationsMode`) or `keybindings`
- *   mailbox/<address>             MailboxRecord: a mailbox, by its address lower-cased
- *
- * The wire names (`/v1/agent-sync`, the `agent-sync` event) are from when it held only agents.
- */
-
+import * as Effect from "effect/Effect";
 import type { Chat, ChatTurn } from "./chats.ts";
 import type { ResourceKind } from "./connections.ts";
 import type { AliasMailbox, ImapSettings, MailProviderKind } from "./mail.ts";
@@ -32,7 +10,6 @@ export interface AgentRecord {
   name: string;
   avatar?: string;
   settings: Record<string, unknown>;
-  /** Where it sits among the agents: they're listed in the order they were added. */
   addedAt: number;
 }
 
@@ -43,16 +20,10 @@ export interface TurnRecord {
   turn: ChatTurn;
 }
 
-/**
- * A mailbox as every device of the account knows it: never its sign-in or password, which stay
- * on the device that signed in. `signature` is kept for Outlook and IMAP (Gmail keeps its own),
- * `sendAs` and `aliasMailboxes` for IMAP (Gmail and Outlook read theirs from the server).
- */
 export interface MailboxRecord {
   email: string;
   provider: MailProviderKind;
   imap?: ImapSettings;
-  /** What its sign-in was granted; absent: every service. */
   services?: ResourceKind[];
   name?: string;
   picture?: string;
@@ -63,14 +34,12 @@ export interface MailboxRecord {
   signature?: string;
   sendAs?: string[];
   aliasMailboxes?: AliasMailbox[];
-  /** Where it sits among the mailboxes before they're arranged: the order they were added. */
   addedAt: number;
 }
 
 export type MailboxFields = Omit<MailboxRecord, "email" | "addedAt">;
 
 export type AgentMutation =
-  /** Makes the agent, or changes it: its settings are merged, key by key. */
   | {
       op: "agent.set";
       id: string;
@@ -84,38 +53,18 @@ export type AgentMutation =
   | { op: "agent.remove"; id: string }
   | { op: "secret.set"; agent: string; name: string; value: string | null }
   | { op: "select"; id: string | null }
-  /** Makes the chat or changes the fields given. `ifNewer`: only over an older one (a device's first upload). */
   | { op: "chat.set"; chat: Partial<ChatRecord> & { id: string }; ifNewer?: true }
-  /**
-   * Removes the chat. `into`: it was moved into that chat, so its turns not in `known` (another
-   * device's, not yet heard of where it was moved) go after that chat's rather than with it.
-   */
   | { op: "chat.delete"; id: string; into?: { chat: string; known: string[] } }
-  /**
-   * Writes `put`, numbers the chat's turns in `order`'s order, and removes `removed`. Turns the
-   * relay has that the device hasn't heard of (another device's) keep their place after.
-   */
   | {
       op: "turns";
       chat: string;
       put: ChatTurn[];
       order: string[];
       removed?: string[];
-      /**
-       * A device's first upload of what it kept before: a turn the account already has keeps
-       * its content, taking back only what the old relay copy cut (outputs, pictures), and a
-       * removed one stays removed.
-       */
       imported?: true;
     }
-  /** Sets one preference; null clears it. `missing`: only if the account has none. */
   | { op: "pref.set"; name: string; value: unknown; missing?: true }
-  /** Adds the mailbox, or adds it again after it was removed: over what's kept of it, if anything. */
   | { op: "mailbox.add"; mailbox: MailboxRecord }
-  /**
-   * Changes the fields given (null takes one away) of a mailbox the account has. `missing`: only
-   * those it has none of.
-   */
   | {
       op: "mailbox.set";
       email: string;
@@ -129,15 +78,7 @@ export interface AgentChange {
   value: unknown;
 }
 
-// POST /v1/agent-sync  ← AgentSyncRequest → AgentSyncResponse
-//
-// Applies `mutations` in order (each once: a device numbers them, and the relay remembers the
-// last it applied for that device, `lastMutationId`), then answers the entries written after
-// `since`, up to a page (`more`: ask again from `version`). The account's other devices hear
-// `{ type: "agent-sync" }` (relay.ts).
-
 export interface AgentSyncRequest {
-  /** This device's: the relay counts its mutations by it. */
   client: string;
   since: number;
   mutations: { id: number; mutation: AgentMutation }[];
@@ -150,12 +91,9 @@ export interface AgentSyncResponse {
   more: boolean;
 }
 
-/** One request's mutations, at most, so a long upload goes in parts. */
 export const AGENT_SYNC_BATCH = { mutations: 200, bytes: 4_000_000 } as const;
 export const AGENT_SYNC_TURNS = 5_000;
-/** Entries in one answer. */
 export const AGENT_SYNC_PAGE = 500;
-/** A turn, at most, as kept: the relay keeps rows up to 2 MB. */
 const TURN_BYTES = 1_000_000;
 
 export const agentKey = (id: string) => `agent/${id}`;
@@ -166,13 +104,11 @@ export const chatKey = (id: string) => `chat/${id}`;
 export const turnKey = (chat: string, id: string) => `turn/${chat}/${id}`;
 export const prefKey = (name: string) => `pref/${name}`;
 export const mailboxKey = (email: string) => `mailbox/${email.toLowerCase()}`;
-/** Every key under `prefix` sorts between it and this. */
 export const prefixEnd = (prefix: string) =>
   `${prefix.slice(0, -1)}${String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1)}`;
 
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 
-/** A turn too big to keep gives up its steps' outputs, then its pictures: the same on every device. */
 export function fitTurn(turn: ChatTurn): ChatTurn {
   if (bytes(turn) <= TURN_BYTES) return turn;
   let fitted: ChatTurn = {
@@ -193,7 +129,6 @@ export function fitTurn(turn: ChatTurn): ChatTurn {
   return fitted;
 }
 
-/** `kept` with what the old relay copy cut from it (a step's output, a picture) back from `whole`. */
 function restored(kept: ChatTurn, whole: ChatTurn): ChatTurn {
   return {
     ...kept,
@@ -221,42 +156,50 @@ function restored(kept: ChatTurn, whole: ChatTurn): ChatTurn {
  * What the store holds, for `applyMutation`: `undefined` never written, `null` gone.
  * `removeTurns` drops every turn of a chat, with no trace: the chat's own entry says it's gone.
  */
-export interface AgentStore {
-  get(key: string): unknown;
-  set(key: string, value: unknown): void;
-  turnKeys(chat: string): string[];
-  removeTurns(chat: string): void;
-  deviceKeys(agent: string): string[];
-  secretKeys(agent: string): string[];
+export interface AgentStore<E = never> {
+  get(key: string): Effect.Effect<unknown, E>;
+  set(key: string, value: unknown): Effect.Effect<void, E>;
+  turns(chat: string): Effect.Effect<unknown[], E>;
+  removeTurns(chat: string): Effect.Effect<void, E>;
+  deviceKeys(agent: string): Effect.Effect<string[], E>;
+  secretKeys(agent: string): Effect.Effect<string[], E>;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const turnRecords = (store: AgentStore, chat: string) =>
-  store
-    .turnKeys(chat)
-    .map((key) => store.get(key) as TurnRecord | null | undefined)
-    .filter((record): record is TurnRecord => !!record);
+const turnRecords = <E>(store: AgentStore<E>, chat: string) =>
+  Effect.map(store.turns(chat), (records) =>
+    records.filter((record): record is TurnRecord => !!record),
+  );
 
-/** The turns of `from` not in `known`, nor in `into`'s chat, go after that chat's. */
-function moveUnheard(store: AgentStore, from: string, into: { chat: string; known: string[] }) {
+const moveUnheard = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  from: string,
+  into: { chat: string; known: string[] },
+) {
   const known = new Set(into.known);
-  const kept = turnRecords(store, into.chat);
+  const kept = yield* turnRecords(store, into.chat);
   const have = new Set(kept.map(({ turn }) => turn.id));
   let position = kept.reduce((max, record) => Math.max(max, record.position), -1);
-  for (const { turn } of turnRecords(store, from).sort((a, b) => a.position - b.position))
+  for (const { turn } of (yield* turnRecords(store, from)).sort((a, b) => a.position - b.position))
     if (!known.has(turn.id) && !have.has(turn.id))
-      store.set(turnKey(into.chat, turn.id), { position: ++position, turn } satisfies TurnRecord);
-}
+      yield* store.set(turnKey(into.chat, turn.id), {
+        position: ++position,
+        turn,
+      } satisfies TurnRecord);
+});
 
 type Mutation<Op extends AgentMutation["op"]> = Extract<AgentMutation, { op: Op }>;
 
-const exists = (store: AgentStore, key: string) => isObject(store.get(key));
+const exists = <E>(store: AgentStore<E>, key: string) => Effect.map(store.get(key), isObject);
 
-function setAgent(store: AgentStore, mutation: Mutation<"agent.set">) {
+const setAgent = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  mutation: Mutation<"agent.set">,
+) {
   const key = agentKey(mutation.id);
-  const current = store.get(key);
+  const current = yield* store.get(key);
   const isGone = current === null;
   const isNameless = !isObject(current) && !mutation.name;
   if (isGone || isNameless) return;
@@ -272,55 +215,78 @@ function setAgent(store: AgentStore, mutation: Mutation<"agent.set">) {
   };
   const avatar = mutation.avatar === undefined ? worn : mutation.avatar;
   if (avatar) next.avatar = avatar;
-  store.set(key, next);
-}
+  yield* store.set(key, next);
+});
 
-function setDeviceSettings(store: AgentStore, mutation: Mutation<"agent.device">) {
-  if (!exists(store, agentKey(mutation.id))) return;
+const setDeviceSettings = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  mutation: Mutation<"agent.device">,
+) {
+  if (!(yield* exists(store, agentKey(mutation.id)))) return;
   const key = agentDeviceKey(mutation.id, mutation.device);
-  const before = store.get(key);
-  store.set(key, { ...(isObject(before) ? before : {}), ...mutation.settings });
-}
+  const before = yield* store.get(key);
+  yield* store.set(key, { ...(isObject(before) ? before : {}), ...mutation.settings });
+});
 
-function removeAgent(store: AgentStore, { id }: Mutation<"agent.remove">) {
-  store.set(agentKey(id), null);
-  for (const key of store.deviceKeys(id)) store.set(key, null);
-  for (const key of store.secretKeys(id)) store.set(key, null);
-  if (store.get(SELECTED_KEY) === id) store.set(SELECTED_KEY, null);
-}
+const removeAgent = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  { id }: Mutation<"agent.remove">,
+) {
+  yield* store.set(agentKey(id), null);
+  for (const key of yield* store.deviceKeys(id)) yield* store.set(key, null);
+  for (const key of yield* store.secretKeys(id)) yield* store.set(key, null);
+  if ((yield* store.get(SELECTED_KEY)) === id) yield* store.set(SELECTED_KEY, null);
+});
 
-function setSecret(store: AgentStore, { agent, name, value }: Mutation<"secret.set">) {
-  if (exists(store, agentKey(agent))) setOrClear(store, secretKey(agent, name), value);
-}
+const setSecret = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  { agent, name, value }: Mutation<"secret.set">,
+) {
+  if (yield* exists(store, agentKey(agent)))
+    yield* setOrClear(store, secretKey(agent, name), value);
+});
 
-function setOrClear(store: AgentStore, key: string, value: unknown) {
-  const nothingToClear = value === null && store.get(key) == null;
-  if (!nothingToClear) store.set(key, value);
-}
+const setOrClear = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  key: string,
+  value: unknown,
+) {
+  const nothingToClear = value === null && (yield* store.get(key)) == null;
+  if (!nothingToClear) yield* store.set(key, value);
+});
 
-function selectAgent(store: AgentStore, { id }: Mutation<"select">) {
-  if (id === null || exists(store, agentKey(id))) store.set(SELECTED_KEY, id);
-}
+const selectAgent = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  { id }: Mutation<"select">,
+) {
+  if (id === null || (yield* exists(store, agentKey(id)))) yield* store.set(SELECTED_KEY, id);
+});
 
-function setChat(store: AgentStore, { chat, ifNewer }: Mutation<"chat.set">) {
+const setChat = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  { chat, ifNewer }: Mutation<"chat.set">,
+) {
   const key = chatKey(chat.id);
-  const current = store.get(key);
+  const current = yield* store.get(key);
   if (current === null) return;
   if (!isObject(current)) {
-    if (chat.provider && chat.createdAt !== undefined) store.set(key, { ...chat });
+    if (chat.provider && chat.createdAt !== undefined) yield* store.set(key, { ...chat });
     return;
   }
   const before = current as unknown as ChatRecord;
   if (ifNewer && before.updatedAt >= (chat.updatedAt ?? 0)) return;
-  store.set(key, { ...before, ...chat });
-}
+  yield* store.set(key, { ...before, ...chat });
+});
 
-function deleteChat(store: AgentStore, { id, into }: Mutation<"chat.delete">) {
-  if (store.get(chatKey(id)) === null) return;
-  if (into && exists(store, chatKey(into.chat))) moveUnheard(store, id, into);
-  store.set(chatKey(id), null);
-  store.removeTurns(id);
-}
+const deleteChat = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  { id, into }: Mutation<"chat.delete">,
+) {
+  if ((yield* store.get(chatKey(id))) === null) return;
+  if (into && (yield* exists(store, chatKey(into.chat)))) yield* moveUnheard(store, id, into);
+  yield* store.set(chatKey(id), null);
+  yield* store.removeTurns(id);
+});
 
 function orderKeepingUnheardInPlace(stored: Iterable<TurnRecord>, order: string[]): string[] {
   const known = new Set(order);
@@ -334,54 +300,68 @@ function orderKeepingUnheardInPlace(stored: Iterable<TurnRecord>, order: string[
   return [...first, ...order.flatMap((id) => [id, ...following.get(id)!])];
 }
 
-function writeTurns(store: AgentStore, mutation: Mutation<"turns">) {
+const writeTurns = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  mutation: Mutation<"turns">,
+) {
   const { chat, imported } = mutation;
-  if (!exists(store, chatKey(chat))) return;
+  if (!(yield* exists(store, chatKey(chat)))) return;
   const removed = new Set(mutation.removed);
   for (const id of removed) {
     const key = turnKey(chat, id);
-    if (store.get(key) !== undefined) store.set(key, null);
+    if ((yield* store.get(key)) !== undefined) yield* store.set(key, null);
   }
 
-  const stored = new Map(turnRecords(store, chat).map((record) => [record.turn.id, record]));
+  const stored = new Map(
+    (yield* turnRecords(store, chat)).map((record) => [record.turn.id, record]),
+  );
   const put = new Map(mutation.put.map((turn) => [turn.id, turn]));
   const order = mutation.order.filter((id) => !removed.has(id));
 
-  orderKeepingUnheardInPlace(stored.values(), order).forEach((id, position) => {
+  for (const [position, id] of orderKeepingUnheardInPlace(stored.values(), order).entries()) {
     const key = turnKey(chat, id);
     const turn = put.get(id);
     const before = stored.get(id);
     if (!turn) {
-      if (before && before.position !== position) store.set(key, { ...before, position });
-      return;
+      if (before && before.position !== position) yield* store.set(key, { ...before, position });
+      continue;
     }
-    const removedBeforeImport = imported && store.get(key) === null;
-    if (removedBeforeImport) return;
+    const removedBeforeImport = imported && (yield* store.get(key)) === null;
+    if (removedBeforeImport) continue;
     const content = imported && before ? restored(before.turn, turn) : turn;
-    store.set(key, { position, turn: fitTurn(content) } satisfies TurnRecord);
-  });
-}
+    yield* store.set(key, { position, turn: fitTurn(content) } satisfies TurnRecord);
+  }
+});
 
-function setPreference(store: AgentStore, { name, value, missing }: Mutation<"pref.set">) {
+const setPreference = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  { name, value, missing }: Mutation<"pref.set">,
+) {
   const key = prefKey(name);
-  if (missing && store.get(key) !== undefined) return;
-  setOrClear(store, key, value);
-}
+  if (missing && (yield* store.get(key)) !== undefined) return;
+  yield* setOrClear(store, key, value);
+});
 
-function addMailbox(store: AgentStore, { mailbox }: Mutation<"mailbox.add">) {
+const addMailbox = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  { mailbox }: Mutation<"mailbox.add">,
+) {
   const key = mailboxKey(mailbox.email);
-  const current = store.get(key);
+  const current = yield* store.get(key);
   const before = isObject(current) ? current : {};
-  store.set(key, {
+  yield* store.set(key, {
     ...before,
     ...mailbox,
     ...(typeof before.addedAt === "number" && { addedAt: before.addedAt }),
   });
-}
+});
 
-function setMailboxFields(store: AgentStore, mutation: Mutation<"mailbox.set">) {
+const setMailboxFields = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  mutation: Mutation<"mailbox.set">,
+) {
   const key = mailboxKey(mutation.email);
-  const before = store.get(key);
+  const before = yield* store.get(key);
   if (!isObject(before)) return;
   const next: Record<string, unknown> = { ...before };
   const canChange = (field: string) =>
@@ -391,33 +371,43 @@ function setMailboxFields(store: AgentStore, mutation: Mutation<"mailbox.set">) 
     if (value === null) delete next[field];
     else next[field] = value;
   }
-  store.set(key, next);
-}
+  yield* store.set(key, next);
+});
 
-function removeMailbox(store: AgentStore, { email }: Mutation<"mailbox.remove">) {
+const removeMailbox = Effect.fnUntraced(function* <E>(
+  store: AgentStore<E>,
+  { email }: Mutation<"mailbox.remove">,
+) {
   const key = mailboxKey(email);
-  if (store.get(key) !== null) store.set(key, null);
-}
+  if ((yield* store.get(key)) !== null) yield* store.set(key, null);
+});
 
-const APPLY: { [Op in AgentMutation["op"]]: (store: AgentStore, mutation: Mutation<Op>) => void } =
-  {
-    "agent.set": setAgent,
-    "agent.device": setDeviceSettings,
-    "agent.remove": removeAgent,
-    "secret.set": setSecret,
-    select: selectAgent,
-    "chat.set": setChat,
-    "chat.delete": deleteChat,
-    turns: writeTurns,
-    "pref.set": setPreference,
-    "mailbox.add": addMailbox,
-    "mailbox.set": setMailboxFields,
-    "mailbox.remove": removeMailbox,
-  };
+const APPLY: {
+  [Op in AgentMutation["op"]]: <E>(
+    store: AgentStore<E>,
+    mutation: Mutation<Op>,
+  ) => Effect.Effect<void, E>;
+} = {
+  "agent.set": setAgent,
+  "agent.device": setDeviceSettings,
+  "agent.remove": removeAgent,
+  "secret.set": setSecret,
+  select: selectAgent,
+  "chat.set": setChat,
+  "chat.delete": deleteChat,
+  turns: writeTurns,
+  "pref.set": setPreference,
+  "mailbox.add": addMailbox,
+  "mailbox.set": setMailboxFields,
+  "mailbox.remove": removeMailbox,
+};
 
-/** The one place a mutation becomes entries: the relay and each device run it alike. */
-export function applyMutation(store: AgentStore, mutation: AgentMutation): void {
-  if (!Object.hasOwn(APPLY, mutation.op)) return;
-  const apply = APPLY[mutation.op] as (store: AgentStore, mutation: AgentMutation) => void;
-  apply(store, mutation);
-}
+export const applyMutation = <E>(store: AgentStore<E>, mutation: AgentMutation) =>
+  Effect.suspend(() => {
+    if (!Object.hasOwn(APPLY, mutation.op)) return Effect.void;
+    const apply = APPLY[mutation.op] as (
+      store: AgentStore<E>,
+      mutation: AgentMutation,
+    ) => Effect.Effect<void, E>;
+    return apply(store, mutation);
+  });

@@ -210,9 +210,7 @@ beforeAll(async () => {
           RESEND_API_KEY: "re_test",
           EMAIL_FROM: "Otterware <noreply@otterware.app>",
         }),
-        // The same Worker without Microsoft or email configured.
         accountsWorker("plain", {}),
-        // An isolate that hasn't started Better Auth yet, whose first database read is slow.
         accountsWorker(
           "fresh",
           {},
@@ -606,8 +604,6 @@ it("issues Drive tokens under the central issuer and rejects invalid redirects a
       await request(`/v1/auth/oauth2/authorize?${query}`, { headers: { cookie: signed.cookie } }),
     ),
   ).not.toContain("https://usercontent.otterware.app");
-  // Exercise the actual Worker fetch implementation, not a Node-only mock.
-  // Cloudflare rejects redirect: "error" before dispatching the notification.
   const before = lifecycle.length;
   expect(
     (await request("/v1/auth/sign-out", json({}, { cookie: signed.cookie, origin: accounts })))
@@ -790,7 +786,6 @@ it("ends current Accounts and legacy Mail browser sessions while preserving othe
       await request("/otter/session", { headers: { origin: app, cookie: signed.cookie } })
     ).json(),
   ).toEqual({ signedIn: false });
-  // Each Mail relay host clears its own cookie; the configured one last, before Drive.
   const hop = await request("/v1/auth/browser-sign-out", form("mail", accounts), otterRelay);
   expect(hop.status).toBe(200);
   expect(await hop.text()).toContain(`action="${mail}/v1/auth/browser-sign-out"`);
@@ -815,7 +810,6 @@ it("ends current Accounts and legacy Mail browser sessions while preserving othe
       await request("/session", { headers: { authorization: `Bearer ${native.token}` } }, true)
     ).json(),
   ).toMatchObject({ user: { id: signed.user.id } });
-  // Idempotent hops also clear cookies when the user was not signed into an app.
   expect(
     (await request("/otter/sign-out", form("drive", "https://drive.otterware.app"))).status,
   ).toBe(200);
@@ -1011,7 +1005,6 @@ it("fans account deletion out to Mail and Drive", async () => {
 });
 
 let client = 0;
-/** A distinct client address, so each test has its own password rate limits. */
 const ip = () => `192.0.2.${++client}`;
 
 async function microsoftToken(claims: Record<string, unknown>) {
@@ -1027,7 +1020,6 @@ async function microsoftToken(claims: Record<string, unknown>) {
     .sign(microsoftKey);
 }
 
-/** The browser redirect flow, from the sign-in page to Microsoft's callback. */
 async function microsoftRedirect(claims: Record<string, unknown>, cookie = "", link = false) {
   const started = await request(
     link ? "/v1/auth/link-social" : "/v1/auth/sign-in/social",
@@ -1115,7 +1107,6 @@ it("signs up and back in with Microsoft as one stable account", async () => {
   expect((await sessionUser(again.cookie))?.id).toBe(user!.id);
   const account = await request("/otter/account", { headers: { cookie: again.cookie } });
   expect(await account.text()).toContain("Microsoft");
-  // Mail's apps may also hand over a Microsoft ID token, like Google's.
   const native = await request(
     "/v1/auth/sign-in/social",
     json({ provider: "microsoft", idToken: { token: await microsoftToken(claims) } }),
@@ -1131,7 +1122,6 @@ it("signs up and back in with Microsoft as one stable account", async () => {
 it("never lets an unverified Microsoft work address claim or join an account (nOAuth)", async () => {
   const google = await signIn();
   const victim = google.user.email;
-  // Another tenant names the victim's address in `email`; its UPN is its own.
   const forged = {
     tid: "attacker-tenant",
     email: victim,
@@ -1151,7 +1141,6 @@ it("never lets an unverified Microsoft work address claim or join an account (nO
       )
     ).status,
   ).toBe(401);
-  // Nor may it create an account on an address nobody has used yet.
   const unclaimed = `unclaimed-${++sequence}@gmail.example`;
   const created = await microsoftRedirect({ ...forged, email: unclaimed });
   expect(created.location.searchParams.get("error")).toBe("microsoft_email_unverified");
@@ -1177,7 +1166,6 @@ it("links verified Microsoft work identities to the Google account with the same
     xms_edov: true,
   });
   expect((await sessionUser(byDomain.cookie))?.id).toBe(domain.user.id);
-  // Connecting from the account page needs the same address.
   const other = await signIn();
   const mismatched = await microsoftRedirect(
     { tid: MICROSOFT_CONSUMER_TENANT, email: `someone-else-${++sequence}@outlook.example` },
@@ -1220,7 +1208,7 @@ it("signs in with a password only after the emailed confirmation", async () => {
   const unconfirmed = await password(email, "correct horse battery", client);
   expect(unconfirmed.status).toBe(403);
   expect(await unconfirmed.json()).toMatchObject({ code: "EMAIL_NOT_VERIFIED" });
-  expect(emails.length).toBe(sent + 1); // A new link, in case the first went missing.
+  expect(emails.length).toBe(sent + 1);
   expect(link.origin + link.pathname).toBe(`${accounts}/v1/auth/verify-email`);
   const verified = await request(link.pathname + link.search);
   expect(verified.headers.get("location")).toBe(`${accounts}/otter/verified`);
@@ -1282,6 +1270,38 @@ it("continues an app's sign-in after the address is confirmed", async () => {
   expect(callback.searchParams.get("code")).toBeTruthy();
 });
 
+it("updates the user timestamp when a password reset verifies the address", async () => {
+  const email = `unverified-reset-${++sequence}@otter.example`;
+  const client = ip();
+  await request(
+    "/v1/auth/sign-up/email",
+    json(
+      { name: "", email, password: "first password!" },
+      { origin: accounts, "cf-connecting-ip": client },
+    ),
+  );
+  const db = await runtime.getD1Database("DB", "accounts");
+  await db
+    .prepare("UPDATE user SET updated_at=1 WHERE email=? AND email_verified=0")
+    .bind(email)
+    .run();
+  const asked = await request(
+    "/v1/auth/request-password-reset",
+    json(
+      { email, redirectTo: `${accounts}/otter/reset-password` },
+      { origin: accounts, "cf-connecting-ip": client },
+    ),
+  );
+  expect(asked.status).toBe(200);
+  await choosePassword(email, "second password!");
+  const user = await db
+    .prepare("SELECT email_verified,updated_at FROM user WHERE email=?")
+    .bind(email)
+    .first();
+  expect(user?.email_verified).toBe(1);
+  expect(user?.updated_at).toBeGreaterThan(1);
+});
+
 it("resets a forgotten password through the emailed link", async () => {
   const email = `forgot-${++sequence}@otter.example`;
   const client = ip();
@@ -1311,7 +1331,6 @@ it("resets a forgotten password through the emailed link", async () => {
 it("adds a password to a Google account through its address, keeping one user", async () => {
   const google = await signIn();
   const email = google.user.email;
-  // Signing up with a taken address answers like any sign-up, and emails the owner a link.
   const signUp = await request(
     "/v1/auth/sign-up/email",
     json(
@@ -1346,7 +1365,6 @@ it("lets a verified sign-in take back an address from an unconfirmed password si
   expect(await userCount(email)).toBe(1);
   expect((await mailSession(google.token))?.user.signInMethods).toEqual(["google"]);
   expect((await password(email, "mallory's password", client)).status).toBe(401);
-  // The confirmation link sent for the abandoned sign-up no longer signs anyone in.
   const stale = await request(emailedLink(email).pathname + emailedLink(email).search);
   expect(cookies(stale)).not.toContain("session_token");
   const microsoft = `squatted-${++sequence}@outlook.example`;
@@ -1369,7 +1387,6 @@ it("rate limits password attempts per client address", async () => {
     expect((await password(email, "guessing password", client)).status).toBe(401);
   expect((await password(email, "guessing password", client)).status).toBe(429);
   expect((await password(email, "guessing password", ip())).status).toBe(401);
-  // Google sign-in from Mail's shared servers is not limited.
   for (let attempt = 0; attempt < 5; attempt++) await signIn(true);
 });
 

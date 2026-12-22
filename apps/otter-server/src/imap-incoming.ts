@@ -1,12 +1,14 @@
+import { isSqlError, type SqlError } from "effect/sql/SqlError";
+import type { D1Client } from "@effect/sql-d1/D1Client";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/shared/effects";
+import { attempt } from "@otter/shared/effects";
 import * as Deferred from "effect/Deferred";
 import { connect } from "cloudflare:sockets";
 import { openImap, type ScopedImapClient as ImapClient } from "@otter/extension-mail/imap";
 import {
   credential,
   sameSettings,
-  readImapSettings,
+  linkedImap,
   NotificationFailure,
   type Connection,
 } from "./notification-connections.ts";
@@ -72,20 +74,8 @@ const savedMailbox = Effect.fnUntraced(function* (env: Env, row: Connection) {
   const saved = yield* credential(env, row);
   if (saved.provider !== "imap") return yield* Effect.fail(new NotificationFailure(true));
   // Remote edits cannot redirect a saved password to a different server.
-  const linked = yield* attempt(() =>
-    env.DB.prepare(
-      "SELECT imap FROM linked_accounts WHERE user_id=? AND email=? AND provider='imap'",
-    )
-      .bind(row.user_id, row.email)
-      .first<{ imap: string }>(),
-  );
-  if (
-    !linked ||
-    !sameSettings(
-      yield* readImapSettings(yield* evaluate(() => JSON.parse(linked.imap))),
-      saved.settings,
-    )
-  )
+  const linked = yield* linkedImap(row.user_id, row.email);
+  if (!linked || !sameSettings(linked, saved.settings))
     return yield* Effect.fail(new NotificationFailure(true, "connection_changed"));
   return imapOptions(env, saved.settings, saved.password);
 });
@@ -96,7 +86,7 @@ function inspect<A>(
   timeoutMs: number,
   use: (client: ImapClient) => Effect.Effect<A, Error>,
 ) {
-  const work: Effect.Effect<A, Error | NotificationFailure> = Effect.scoped(
+  const work: Effect.Effect<A, Error | NotificationFailure, D1Client> = Effect.scoped(
     Effect.gen(function* () {
       const options = yield* savedMailbox(env, row);
       const client = yield* openImap(options);
@@ -107,7 +97,12 @@ function inspect<A>(
     Effect.catchTag(
       "NotificationFailure",
       (error) => Effect.fail(error),
-      (error) => Effect.fail(new NotificationFailure("kind" in error && error.kind === "auth")),
+      (error) =>
+        Effect.fail(
+          isSqlError(error)
+            ? error
+            : new NotificationFailure("kind" in error && error.kind === "auth"),
+        ),
     ),
     Effect.withSpan("Notifications.IMAP"),
   );
@@ -131,7 +126,7 @@ export const imapCheck = Effect.fnUntraced(function* (
   previous: MailCursor | undefined,
   all: boolean,
   listen: boolean,
-): Effect.fn.Return<CheckResult, NotificationFailure> {
+): Effect.fn.Return<CheckResult, NotificationFailure | SqlError, D1Client> {
   return yield* inspect(
     env,
     row,
@@ -247,7 +242,7 @@ export const imapEligible = Effect.fnUntraced(function* (
   row: Connection,
   message: IncomingMessage,
   mode: "inbox" | "all",
-): Effect.fn.Return<boolean, NotificationFailure> {
+): Effect.fn.Return<boolean, NotificationFailure | SqlError, D1Client> {
   const { folder, uidValidity } = message;
   if (!folder || !uidValidity || !/^\d+$/.test(message.messageId)) return false;
   if (mode === "inbox" && folder.toUpperCase() !== "INBOX") return false;

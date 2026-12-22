@@ -9,7 +9,10 @@ vi.mock("../providers/index.ts", () => ({ findProvider: () => undefined }));
 vi.mock("@otter/runtime/logger", () => ({ logger: { debug: vi.fn() } }));
 vi.mock("./mail-store.ts", () => {
   const values = new Map<string, string>();
-  return { getKv: values.get.bind(values), setKv: values.set.bind(values) };
+  return {
+    getKv: (key: string) => Effect.succeed(values.get(key)),
+    setKv: (key: string, value: string) => Effect.sync(() => values.set(key, value)),
+  };
 });
 
 it("distinguishes a sender photo from a domain logo, including on a cache hit", async () => {
@@ -20,7 +23,9 @@ it("distinguishes a sender photo from a domain logo, including on a cache hit", 
     isLogo: false,
   });
 
-  setKv("avatar2:team@example.org", JSON.stringify({ dataUrl: "old", fetchedAt: Date.now() }));
+  await Effect.runPromise(
+    setKv("avatar2:team@example.org", JSON.stringify({ dataUrl: "old", fetchedAt: Date.now() })),
+  );
   fetchImage
     .mockReturnValueOnce(Effect.succeed(null))
     .mockReturnValueOnce(Effect.succeed(null))

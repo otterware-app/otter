@@ -96,3 +96,4 @@ export {
   type ToolCaller,
 } from "@otter/extension-agents/core/tools/index";
 export { optInt, optStr } from "@otter/runtime/tool-input";
+export { makeSqlClient } from "@otter/runtime/sql-client";

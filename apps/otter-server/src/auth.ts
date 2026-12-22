@@ -5,11 +5,12 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
 import { bearer, jwt } from "better-auth/plugins";
-import { eq } from "drizzle-orm";
+import { D1Client } from "@effect/sql-d1/D1Client";
+import { databaseCause } from "./database.ts";
 
 import { GOOGLE_JWKS_URL, remoteKeys, verifyGoogleJwt } from "@otter/shared/google-jwt";
 import * as schema from "./schema.ts";
-import type { Db } from "./store.ts";
+import { drizzle } from "drizzle-orm/d1";
 import type { Env } from "./env.ts";
 import * as push from "./push.ts";
 
@@ -26,7 +27,12 @@ export const googleClientIds = (env: Env) =>
 
 const hub = (env: Env, userId: string) => env.USER_HUB.get(env.USER_HUB.idFromName(userId));
 
-export function createAuth(env: Env, db: Db) {
+export function createAuth(env: Env, client: typeof D1Client.Service) {
+  const db = drizzle(env.DB, { schema, casing: "snake_case" });
+  const run = <A, E>(work: Effect.Effect<A, E, D1Client>) =>
+    Effect.runPromise(
+      work.pipe(Effect.provideService(D1Client, client), Effect.mapError(databaseCause)),
+    );
   return betterAuth({
     appName: "Otter",
     baseURL: env.BETTER_AUTH_URL,
@@ -47,22 +53,17 @@ export function createAuth(env: Env, db: Db) {
     session: {
       expiresIn: 90 * DAY_S,
       updateAge: DAY_S,
-      // Deleting the account needs no recent sign-in; the app asks for confirmation.
       freshAge: 0,
     },
-    // Old Mail clients only confirm deleting Mail data. Shared accounts must
-    // confirm the wider effect on the account page before this endpoint runs.
     user: {
       deleteUser: {
         enabled: true,
         beforeDelete: (user) =>
-          Effect.runPromise(
+          run(
             Effect.gen(function* () {
-              const linked = yield* attempt(() =>
-                db.query.identityApps.findFirst({
-                  where: eq(schema.identityApps.userId, user.id),
-                }),
-              );
+              const sql = yield* D1Client;
+              const [linked] =
+                yield* sql`SELECT 1 FROM identity_apps WHERE user_id=${user.id} LIMIT 1`;
               if (linked)
                 return yield* Effect.fail(
                   new APIError("FORBIDDEN", {
@@ -85,15 +86,11 @@ export function createAuth(env: Env, db: Db) {
         allowDynamicClientRegistration: false,
         clientPrivileges: () => false,
         customIdTokenClaims: ({ user, metadata, scopes }) =>
-          Effect.runPromise(
+          run(
             Effect.gen(function* () {
               if (metadata?.app === "otter-drive") {
-                yield* attempt(() =>
-                  db
-                    .insert(schema.identityApps)
-                    .values({ userId: user.id, appId: "otter-drive" })
-                    .onConflictDoNothing(),
-                );
+                const sql = yield* D1Client;
+                yield* sql`INSERT INTO identity_apps (user_id,app_id,linked_at) VALUES (${user.id},${"otter-drive"},${Date.now()}) ON CONFLICT DO NOTHING`;
               }
               return {
                 ...(scopes.includes("email")
@@ -109,9 +106,9 @@ export function createAuth(env: Env, db: Db) {
       session: {
         delete: {
           after: (session) =>
-            Effect.runPromise(
+            run(
               Effect.gen(function* () {
-                yield* push.remove(env, session.userId, session.id, true);
+                yield* push.remove(session.userId, session.id, true);
                 yield* attempt(() => hub(env, session.userId).disconnect(session.id));
               }),
             ),

@@ -84,7 +84,7 @@ function mcpServer(
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     lifetime.throwIfAborted();
-    const tools = agentTools(caller).map((tool) => ({
+    const tools = (await Effect.runPromise(agentTools(caller))).map((tool) => ({
       name: tool.name,
       title: tool.title,
       description: tool.description,

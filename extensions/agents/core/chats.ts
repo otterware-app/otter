@@ -1,7 +1,6 @@
 import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
-import { evaluate } from "@otter/runtime/effects";
 import * as S from "effect/Schema";
 import * as FiberSet from "effect/FiberSet";
 import { subscribe } from "@otter/runtime/background";
@@ -27,16 +26,11 @@ import {
   onSynced,
   ownsAccountData,
   entryRemoved,
+  undisturbed,
 } from "@otter/runtime/identity/account-sync";
 import { getProviderSettings } from "./settings.ts";
 import { logger } from "@otter/runtime/logger";
 import { getOtterUser } from "@otter/runtime/identity/otter-account";
-
-/**
- * Agent chats (contracts' chats.ts), the account's (agent-sync.ts): read from this device's copy,
- * a chat and each of its turns an entry. The renderer saves each change as it comes, sending
- * only the turns that changed: a long chat that streams writes one turn, not itself whole.
- */
 
 export { CHATS_CHANGED } from "@otter/runtime/identity/account-sync";
 
@@ -52,125 +46,124 @@ export const storedChat = S.declare((value): value is ChatRecord => isChat(value
 const turnRecord = S.StructWithRest(S.Struct({ turn: storedTurn }), [
   S.Record(recordKey, S.Unknown),
 ]);
-const readTurnRecord = S.decodeUnknownSync(turnRecord);
-const readListing = S.decodeUnknownOption(storedChat);
-const readRole = S.decodeUnknownSync(role);
+const readTurns = S.decodeUnknownEffect(S.Array(S.Struct({ value: S.fromJsonString(turnRecord) })));
+const readListing = S.decodeUnknownOption(S.fromJsonString(storedChat));
+const readListed = S.decodeUnknownEffect(
+  S.Array(
+    S.Struct({
+      value: S.String,
+      last: S.NullOr(S.Union([S.Finite, S.FiniteFromString])).pipe(
+        S.catchDecoding(() => Effect.succeed(Option.some(null))),
+      ),
+    }),
+  ),
+);
+const readMessages = S.decodeUnknownEffect(
+  S.Array(S.Struct({ chat: S.String, key: S.String, role, text: S.String })),
+);
 
-function record(id: string) {
-  return entry(chatKey(id), storedChat);
-}
+const record = (id: string) => entry(chatKey(id), storedChat);
 
-const device = (): Device => ({
-  id: deviceId(),
+const device = Effect.map(deviceId, (id): Device => ({
+  id,
   name: platform().deviceName ?? "This computer",
-});
+}));
 
-/** While a turn streams, the account's other devices have it this often. */
 const STREAMING_PUSH_MS = 300;
 
-function canRead(owner?: string): boolean {
+const canRead = Effect.fnUntraced(function* (owner?: string) {
   const active = activeAccountDataId();
-  return Boolean(
-    active && (owner === undefined || owner === active) && getOtterUser() && ownsAccountData(),
+  if (!active || (owner !== undefined && owner !== active) || !getOtterUser()) return false;
+  return yield* ownsAccountData;
+});
+
+const requireOwner = Effect.fnUntraced(function* (owner: string) {
+  if (!owner || typeof owner !== "string")
+    return yield* Effect.fail(new Error("Reload Otter before changing chats."));
+  if (!(yield* canRead(owner))) return yield* Effect.fail(new AccountChanged());
+});
+
+const turnsOf = Effect.fnUntraced(function* (chat: string) {
+  const sql = yield* accountDb;
+  const rows = yield* readTurns(
+    yield* sql`SELECT value FROM agent_entries
+      WHERE chat = ${chat} AND value IS NOT NULL ORDER BY position, key`,
   );
-}
+  return rows.map(({ value }) => value.turn);
+});
 
-function requireOwner(owner: string): void {
-  if (!owner || typeof owner !== "string") throw new Error("Reload Otter before changing chats.");
-  if (!canRead(owner)) throw new AccountChanged();
-}
+export const listChats = (owner?: string) =>
+  Effect.gen(function* () {
+    if (!(yield* canRead(owner))) return { chats: [], device: yield* device };
+    const sql = yield* accountDb;
+    const rows = yield* readListed(
+      yield* sql`
+    SELECT c.value, (
+      SELECT CASE WHEN json_valid(t.value) THEN coalesce(json_extract(t.value, '$.turn.finishedAt'), json_extract(t.value, '$.turn.startedAt')) END
+      FROM agent_entries t WHERE t.chat = substr(c.key, 6) AND t.value IS NOT NULL
+      ORDER BY t.position DESC, t.key DESC LIMIT 1
+    ) AS last
+    FROM agent_entries c
+    WHERE c.key >= 'chat/' AND c.key < 'chat0' AND c.value IS NOT NULL ORDER BY c.updated DESC
+  `,
+    );
+    const chats = rows.flatMap(({ value, last }): ChatListing[] => {
+      const chat = readListing(value);
+      if (Option.isNone(chat)) return [];
+      return [{ ...chat.value, ...(last !== null && { lastMessageAt: last }) }];
+    });
+    return { chats, device: yield* device };
+  }).pipe(undisturbed);
 
-function turnsOf(chat: string): ChatTurn[] {
-  return accountDb()
-    .prepare(
-      "SELECT value FROM agent_entries WHERE chat = ? AND value IS NOT NULL ORDER BY position, key",
-    )
-    .all(chat)
-    .map((row) => readTurnRecord(JSON.parse(String(row.value))).turn);
-}
-
-/** Each with when its last message came, read in SQL: a turn can be large, and only its time is needed. */
-export const listChats = (
+export const getChat = Effect.fnUntraced(function* (
+  id: string,
   owner?: string,
-): Effect.Effect<{ chats: ChatListing[]; device: Device }, Error> =>
-  evaluate(() => {
-    if (!canRead(owner)) return { chats: [], device: device() };
-    const chats = accountDb()
-      .prepare(
-        `SELECT c.value, (
-         SELECT CASE WHEN json_valid(t.value) THEN coalesce(json_extract(t.value, '$.turn.finishedAt'), json_extract(t.value, '$.turn.startedAt')) END
-         FROM agent_entries t WHERE t.chat = substr(c.key, 6) AND t.value IS NOT NULL
-         ORDER BY t.position DESC, t.key DESC LIMIT 1
-       ) AS last
-       FROM agent_entries c
-       WHERE c.key >= 'chat/' AND c.key < 'chat0' AND c.value IS NOT NULL ORDER BY c.updated DESC`,
-      )
-      .all()
-      .flatMap((row) => {
-        let value: unknown;
-        try {
-          value = JSON.parse(String(row.value));
-        } catch {
-          return [];
-        }
-        const chat = readListing(value);
-        if (Option.isNone(chat)) return [];
-        return [{ ...chat.value, ...(row.last != null && { lastMessageAt: Number(row.last) }) }];
-      });
-    return { chats, device: device() };
-  });
-
-export const getChat = (id: string, owner?: string): Effect.Effect<Chat | null, Error> =>
-  evaluate(() => {
-    if (!canRead(owner)) return null;
-    const chat = record(id);
-    return chat ? { ...chat, turns: turnsOf(id) } : null;
-  });
+): Effect.fn.Return<Chat | null, Error> {
+  if (!(yield* canRead(owner))) return null;
+  const chat = yield* record(id);
+  return chat ? { ...chat, turns: yield* turnsOf(id) } : null;
+}, undisturbed);
 
 const SEARCH_LIMIT = 50;
 
-/** Chats with a message holding every word of `query`, best first, each with its best message. */
-export const searchChats = (
-  query: string,
-  owner?: string,
-): Effect.Effect<ChatMessageMatch[], Error> =>
-  evaluate(() => {
-    const tokens = messageTokens(query);
-    if (tokens.length === 0 || !canRead(owner)) return [];
-    const rows = accountDb()
-      .prepare(
-        `SELECT t.chat, t.key, t.role, t.text FROM agent_entries t
-       JOIN agent_entries c ON c.key = 'chat/' || t.chat AND c.value IS NOT NULL
-       WHERE t.chat IS NOT NULL AND t.value IS NOT NULL
-       ORDER BY c.updated DESC, t.position DESC`,
-      )
-      .all();
-    const best = new Map<string, ChatMessageMatch & { quality: number; offset: number }>();
-    for (const row of rows) {
-      const text = String(row.text);
-      const match = matchMessage(text, tokens);
-      const id = String(row.chat);
-      if (!match || match.quality <= (best.get(id)?.quality ?? 0)) continue;
-      best.set(id, {
-        id,
-        turnId: String(row.key).split("/").at(-1)!,
-        role: readRole(row.role),
-        snippet: messageSnippet(text, match.offset),
-        ...match,
-      });
-    }
-    return [...best.values()]
-      .sort((a, b) => b.quality - a.quality)
-      .slice(0, SEARCH_LIMIT)
-      .map(({ quality: _quality, offset: _offset, ...match }) => match);
-  });
+export const searchChats = Effect.fnUntraced(function* (query: string, owner?: string) {
+  const tokens = messageTokens(query);
+  if (tokens.length === 0 || !(yield* canRead(owner))) return [];
+  const sql = yield* accountDb;
+  const rows = yield* readMessages(
+    yield* sql`
+    SELECT t.chat, t.key, t.role, t.text FROM agent_entries t
+    JOIN agent_entries c ON c.key = 'chat/' || t.chat AND c.value IS NOT NULL
+    WHERE t.chat IS NOT NULL AND t.value IS NOT NULL
+    ORDER BY c.updated DESC, t.position DESC
+  `,
+  );
+  const best = new Map<string, ChatMessageMatch & { quality: number; offset: number }>();
+  for (const row of rows) {
+    const { text, chat: id } = row;
+    const match = matchMessage(text, tokens);
+    if (!match || match.quality <= (best.get(id)?.quality ?? 0)) continue;
+    best.set(id, {
+      id,
+      turnId: row.key.split("/").at(-1)!,
+      role: row.role,
+      snippet: messageSnippet(text, match.offset),
+      ...match,
+    });
+  }
+  return [...best.values()]
+    .sort((a, b) => b.quality - a.quality)
+    .slice(0, SEARCH_LIMIT)
+    .map(({ quality: _quality, offset: _offset, ...match }) => match);
+}, undisturbed);
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
-function startedHere(provider: string): boolean {
-  const kind = getProviderSettings().agents.find((a) => a.id === provider)?.kind;
-  return kind !== undefined && LOCAL_AGENT_KINDS.includes(kind);
-}
+const startedHere = (provider: string) =>
+  Effect.map(getProviderSettings, ({ agents }) => {
+    const kind = agents.find((a) => a.id === provider)?.kind;
+    return kind !== undefined && LOCAL_AGENT_KINDS.includes(kind);
+  });
 
 function changedFields(before: ChatRecord | undefined, next: ChatRecord): Partial<ChatRecord> {
   if (!before) return next;
@@ -184,11 +177,11 @@ type TurnChanges = Pick<ChatSave, "turns" | "turnIds" | "removed">;
 const isOutdated = (before: ChatRecord, chat: ChatSave["chat"]) =>
   before.updatedAt > chat.updatedAt;
 
-function recoverableTurns(
+const recoverableTurns = Effect.fnUntraced(function* (
   before: ChatRecord,
   stored: ChatTurn[],
   { chat, turns, turnIds, removed }: ChatSave,
-): TurnChanges {
+): Effect.fn.Return<TurnChanges, Error> {
   const outdated = isOutdated(before, chat);
   const storedById = new Map(stored.map((t) => [t.id, t]));
 
@@ -198,16 +191,18 @@ function recoverableTurns(
     if (current.finishedAt !== undefined) return (turn.finishedAt ?? 0) > current.finishedAt;
     return before.updatedAt !== chat.updatedAt || !further(current, turn);
   };
-  const recovered = turns.filter((turn) => {
+  const recovered = yield* Effect.filter(turns, (turn) => {
     const current = storedById.get(turn.id);
-    return current ? improves(turn, current) : !wasDeleted(turn);
+    return current
+      ? Effect.succeed(improves(turn, current))
+      : Effect.map(wasDeleted(turn), (gone) => !gone);
   });
 
   const presentIds = [...storedById.keys(), ...recovered.map((t) => t.id)];
   if (outdated) return { turns: recovered, turnIds: presentIds, removed: [] };
   const present = new Set(presentIds);
   return { turns: recovered, turnIds: turnIds.filter((id) => present.has(id)), removed };
-}
+});
 
 function turnMutations(
   chat: string,
@@ -227,26 +222,22 @@ function turnMutations(
   ];
 }
 
-export const saveChat = (
-  save: ChatSave,
-  owner: string,
-  recovering = false,
-): Effect.Effect<void, Error> =>
-  evaluate(() => {
-    requireOwner(owner);
+export const saveChat = Effect.fnUntraced(
+  function* (save: ChatSave, owner: string, recovering = false) {
+    yield* requireOwner(owner);
     const { chat } = save;
-    const before = record(chat.id);
-    if (before === null) return Effect.void;
+    const before = yield* record(chat.id);
+    if (before === null) return;
     const next: ChatRecord = {
       ...chat,
-      device: chat.device ?? (startedHere(chat.provider) ? device() : null),
+      device: chat.device ?? ((yield* startedHere(chat.provider)) ? yield* device : null),
     };
-    const stored = before ? turnsOf(chat.id) : [];
+    const stored = before ? yield* turnsOf(chat.id) : [];
     const recovers = recovering && before;
     const fields = recovers && isOutdated(before, chat) ? {} : changedFields(before, next);
-    const changes = recovers ? recoverableTurns(before, stored, save) : save;
+    const changes = recovers ? yield* recoverableTurns(before, stored, save) : save;
     const storedIds = stored.map((t) => t.id);
-    return mutate(
+    yield* mutate(
       [
         ...(Object.keys(fields).length > 0
           ? [{ op: "chat.set" as const, chat: { ...fields, id: chat.id } }]
@@ -255,13 +246,14 @@ export const saveChat = (
       ],
       save.settled ? 100 : STREAMING_PUSH_MS,
     );
-  }).pipe(Effect.flatten, Effect.uninterruptible);
+  },
+  undisturbed,
+  Effect.uninterruptible,
+);
 
-/** The run a turn is of: an agent's own run (`a-run:<id>`) and the reply that started it (`a-<id>`) are one. */
 const runOf = (turn: ChatTurn) =>
   turn.role === "assistant" ? turn.id.replace(/^a-/, "").replace(/^run:/, "") : null;
 
-/** How far along a turn is: finished first, then the more it shows. */
 const progress = (turn: ChatTurn) => [
   turn.finishedAt === undefined ? 0 : 1,
   turn.items?.length ?? 0,
@@ -277,27 +269,15 @@ const further = (a: ChatTurn, b: ChatTurn) => {
   return i >= 0 && x[i] > y[i];
 };
 
-/**
- * Moves a chat made for a session that had none here (a derived chat) into that session's chat
- * (`into`): what `from` holds that `into` doesn't (by turn, or by the run an agent's turn is of)
- * goes after `into`'s turns, and a run `from` has further along takes the place of `into`'s,
- * under `into`'s id; then `from` goes, in one write, so neither is lost if it fails. Its turns
- * another device wrote that this one hasn't heard of yet go into `into` too, on the relay.
- * Read and written in one go, it keeps whatever `into` has by then. Null when `from` is gone.
- */
-export const adoptChat = (
-  fromId: string,
-  intoId: string,
-  owner: string,
-): Effect.Effect<Chat | null, Error> =>
-  evaluate(() => {
-    requireOwner(owner);
+export const adoptChat = Effect.fnUntraced(
+  function* (fromId: string, intoId: string, owner: string) {
+    yield* requireOwner(owner);
     const currentAccount = captureAccount();
-    const into = record(intoId);
-    if (!into) throw new Error(`No chat ${intoId} to move ${fromId} into.`);
-    const from = record(fromId);
-    const kept = turnsOf(intoId);
-    if (!from) return Effect.succeed({ ...into, turns: kept });
+    const into = yield* record(intoId);
+    if (!into) return yield* Effect.fail(new Error(`No chat ${intoId} to move ${fromId} into.`));
+    const from = yield* record(fromId);
+    const kept = yield* turnsOf(intoId);
+    if (!from) return { ...into, turns: kept };
     const ids = new Set(kept.map((t) => t.id));
     const runs = new Map<string, string>();
     for (const t of kept) {
@@ -305,7 +285,7 @@ export const adoptChat = (
       if (run !== null) runs.set(run, t.id);
     }
     const merged = new Map<string, ChatTurn>();
-    const moved = turnsOf(fromId);
+    const moved = yield* turnsOf(fromId);
     const added = moved.filter((turn) => {
       const run = runOf(turn);
       const same = run === null ? undefined : runs.get(run);
@@ -322,7 +302,7 @@ export const adoptChat = (
     const updatedAt = Math.max(into.updatedAt, from.updatedAt);
     const turns = [...kept.map((t) => merged.get(t.id) ?? t), ...added];
     const put = [...merged.values(), ...added];
-    return mutate(
+    yield* mutate(
       [
         ...(updatedAt !== into.updatedAt
           ? [{ op: "chat.set" as const, chat: { id: intoId, updatedAt } }]
@@ -337,27 +317,27 @@ export const adoptChat = (
         },
       ],
       100,
-    ).pipe(
-      Effect.flatMap(() =>
-        evaluate(() => {
-          if (!currentAccount()) throw new AccountChanged();
-          return { ...into, updatedAt, turns };
-        }),
-      ),
     );
-  }).pipe(Effect.flatten, Effect.uninterruptible);
+    if (!currentAccount()) return yield* Effect.fail(new AccountChanged());
+    return { ...into, updatedAt, turns };
+  },
+  undisturbed,
+  Effect.uninterruptible,
+);
 
-export const deleteChat = (id: string, owner: string): Effect.Effect<void, Error> =>
-  evaluate(() => {
-    requireOwner(owner);
-    return mutate([{ op: "chat.delete", id }], 0);
-  }).pipe(Effect.flatten, Effect.uninterruptible);
+export const deleteChat = Effect.fnUntraced(
+  function* (id: string, owner: string) {
+    yield* requireOwner(owner);
+    yield* mutate([{ op: "chat.delete", id }], 0);
+  },
+  undisturbed,
+  Effect.uninterruptible,
+);
 
-/** Chats from before agents had ids name their kind ("openclaw"): they run on the account's agent of that kind. */
 const relinkChats = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error> {
   const owner = getOtterUser();
   if (!owner) return;
-  const { agents } = yield* evaluate(getProviderSettings);
+  const { agents } = yield* getProviderSettings;
   const ofKind = new Map<string, string>();
   for (const agent of agents) if (!ofKind.has(agent.kind)) ofKind.set(agent.kind, agent.id);
   const { chats } = yield* listChats();

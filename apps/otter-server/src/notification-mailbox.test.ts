@@ -67,7 +67,16 @@ function setup() {
   const getHub = vi.fn(() => hub);
   const env = {
     USER_HUB: { idFromName: (id: string) => id, get: getHub },
-    DB: { prepare: () => ({ bind: (value: string) => ({ run: () => fixture.status(value) }) }) },
+    DB: {
+      prepare: () => ({
+        bind: (value: string) => ({
+          all: async () => {
+            await fixture.status(value);
+            return { results: [] };
+          },
+        }),
+      }),
+    },
   };
   return {
     data,

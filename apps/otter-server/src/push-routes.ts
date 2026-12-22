@@ -22,7 +22,6 @@ import { type Env, type App } from "./env.ts";
 import { input, respond, hub, mailbox } from "./route-input.ts";
 export const pushRoutes = new Hono<App>();
 
-/** A provider's push, sent on to the devices of everyone who linked the mailbox; `then` runs after, per user. */
 const fanOut = Effect.fnUntraced(function* (
   env: Env,
   provider: "gmail" | "outlook",
@@ -54,12 +53,6 @@ const fanOut = Effect.fnUntraced(function* (
   );
 });
 
-/**
- * Otter Drive saying it changed for these Otter accounts (a document added, renamed, moved,
- * shared…), signed with Drive's own key, published at its /api/auth/jwks: each of their devices
- * hears `drive` and refreshes what it shows. It says nothing of what changed.
- */
-
 const driveChange = S.Struct({
   event: S.Literal("otter.drive.changed"),
   users: S.Array(S.String.check(S.isMinLength(1), S.isMaxLength(200))).check(
@@ -71,6 +64,7 @@ const readDriveChange = S.decodeUnknownResult(driveChange);
 
 pushRoutes.post("/push/drive", (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const token = /^Bearer (.+)$/.exec(c.req.header("authorization") ?? "")?.[1];
       if (!token) return c.body(null, 401);
@@ -136,11 +130,6 @@ const gmailNotification = S.Struct({
 });
 const readGmailNotification = S.decodeUnknownResult(gmailNotification);
 
-/**
- * Pub/Sub push of a Gmail notification (`{ emailAddress, historyId }`), sent
- * on to every device of everyone who linked that address. Anything else is
- * acknowledged and dropped: Pub/Sub would only redeliver it.
- */
 pushRoutes.post(
   "/push/gmail",
   bearerAuth({
@@ -157,6 +146,7 @@ pushRoutes.post(
   }),
   (c) =>
     respond(
+      c,
       Effect.gen(function* () {
         const body = Option.getOrUndefined(
           readPubsub(yield* attempt(() => c.req.json()).pipe(Effect.orElseSucceed(() => null))),
@@ -166,9 +156,7 @@ pushRoutes.post(
           data = JSON.parse(
             atob((body?.message?.data ?? "").replaceAll("-", "+").replaceAll("_", "/")),
           );
-        } catch {
-          // not a Gmail notification
-        }
+        } catch {}
         const parsed = readGmailNotification(data);
         if (parsed._tag === "Failure") return c.body(null, 204);
 
@@ -178,7 +166,7 @@ pushRoutes.post(
           email,
           historyId: parsed.success.historyId,
         } satisfies RelayEvent;
-        const users = yield* store.usersWithMailbox(c.var.db, email, "gmail");
+        const users = yield* store.usersWithMailbox(email, "gmail");
         yield* fanOut(c.env, "gmail", event, users, (userId) =>
           retryingReset(
             () => hub(c.env, userId),
@@ -200,15 +188,9 @@ const graphValidation: MiddlewareHandler<App> = async (c, next) => {
   return c.text(token);
 };
 
-/**
- * Microsoft Graph's change notifications for an Outlook mailbox (a
- * subscription a device made with `/v1/outlook/watch`'s answer), sent on as
- * a `mail` event to every device of everyone who linked it as Outlook. Only
- * notifications carrying the mailbox's clientState count; everything is
- * acknowledged (202), or Graph would retry it for hours.
- */
 pushRoutes.post("/push/outlook/:email", pushMailbox, graphValidation, (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const { email } = c.req.valid("param");
       const notifications =
@@ -228,7 +210,7 @@ pushRoutes.post("/push/outlook/:email", pushMailbox, graphValidation, (c) =>
       if (!genuine) return c.body(null, 202);
 
       const event = { type: "mail", email, historyId: "" } satisfies RelayEvent;
-      const users = yield* store.usersWithMailbox(c.var.db, email, "outlook");
+      const users = yield* store.usersWithMailbox(email, "outlook");
       yield* fanOut(c.env, "outlook", event, users, (userId) =>
         retryingReset(
           () => notificationConnections.watcher(c.env, userId, email),
@@ -240,20 +222,14 @@ pushRoutes.post("/push/outlook/:email", pushMailbox, graphValidation, (c) =>
   ),
 );
 
-/**
- * A mailbox's calendar changed: Google's push channel (its token in `X-Goog-Channel-Token`)
- * or Graph's subscription (its clientState), made with `/v1/calendar/watch`'s answer. Sent on
- * as a `calendar` event to every device of everyone who linked the mailbox with that provider,
- * which syncs it. Everything is acknowledged, or Google and Graph would retry it.
- */
 pushRoutes.post("/push/calendar/:email", pushMailbox, graphValidation, (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const { email } = c.req.valid("param");
       const channelToken = c.req.header("X-Goog-Channel-Token");
       let provider: "gmail" | "outlook" | null = null;
       if (channelToken !== undefined) {
-        // A channel's first message only says it's open.
         const opened = c.req.header("X-Goog-Resource-State") === "sync";
         if (
           !opened &&
@@ -282,7 +258,7 @@ pushRoutes.post("/push/calendar/:email", pushMailbox, graphValidation, (c) =>
       if (!provider) return c.body(null, status);
 
       const event = { type: "calendar", email } satisfies RelayEvent;
-      const users = yield* store.usersWithMailbox(c.var.db, email, provider);
+      const users = yield* store.usersWithMailbox(email, provider);
       yield* fanOut(c.env, provider, event, users);
       return c.body(null, status);
     }),

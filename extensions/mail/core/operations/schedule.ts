@@ -1,3 +1,4 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { evaluate, type Operations } from "@otter/runtime/effects";
 import type { MailOperations } from "@otter/contracts/mail-operations";
@@ -7,7 +8,11 @@ import { assertString, requiredMailbox, requiredString } from "./input.ts";
 
 export const schedule = {
   listSchedules: () =>
-    evaluate(() => listSchedules().filter((entry) => mailEnabled(entry.accountId))),
+    undisturbed(
+      Effect.gen(function* () {
+        return (yield* listSchedules()).filter((entry) => mailEnabled(entry.accountId));
+      }),
+    ),
 
   cancelSchedule: (p) =>
     Effect.flatMap(

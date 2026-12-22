@@ -14,38 +14,47 @@ import {
 } from "@otter/contracts/agent-sync";
 import type { Chat, ChatTurn } from "@otter/contracts/chats";
 
-/** The relay, as apps/otter-server keeps it: an entry per key, numbered by the write that last changed it. */
 const relay = {
   entries: new Map<string, { version: number; value: unknown }>(),
   head: 0,
   requests: [] as AgentSyncRequest[],
   clients: new Map<string, number>(),
   down: false,
-  /** The next request is applied, and its answer lost on the way back. */
   loseAnswer: false,
-  /** A request carrying this text is refused, as the relay refuses a change it can't take. */
   refuses: null as string | null,
   hold: null as (() => Promise<void>) | null,
   page: 3,
 };
 
 const relayStore: AgentStore = {
-  get: (key) => structuredClone(relay.entries.get(key)?.value),
+  get: (key) => Effect.sync(() => structuredClone(relay.entries.get(key)?.value)),
   set: (key, value) =>
-    void relay.entries.set(key, { version: ++relay.head, value: structuredClone(value) }),
-  turnKeys: (chat) => [...relay.entries.keys()].filter((k) => k.startsWith(`turn/${chat}/`)),
-  removeTurns: (chat) => {
-    for (const key of relay.entries.keys())
-      if (key.startsWith(`turn/${chat}/`)) relay.entries.delete(key);
-  },
+    Effect.sync(
+      () => void relay.entries.set(key, { version: ++relay.head, value: structuredClone(value) }),
+    ),
+  turns: (chat) =>
+    Effect.sync(() =>
+      [...relay.entries]
+        .filter(([k]) => k.startsWith(`turn/${chat}/`))
+        .map(([, entry]) => structuredClone(entry.value)),
+    ),
+  removeTurns: (chat) =>
+    Effect.sync(() => {
+      for (const key of relay.entries.keys())
+        if (key.startsWith(`turn/${chat}/`)) relay.entries.delete(key);
+    }),
   deviceKeys: (agent) =>
-    [...relay.entries.keys()].filter((k) => k.startsWith(`agent-device/${agent}/`)),
-  secretKeys: (agent) => [...relay.entries.keys()].filter((k) => k.startsWith(`secret/${agent}/`)),
+    Effect.sync(() =>
+      [...relay.entries.keys()].filter((k) => k.startsWith(`agent-device/${agent}/`)),
+    ),
+  secretKeys: (agent) =>
+    Effect.sync(() => [...relay.entries.keys()].filter((k) => k.startsWith(`secret/${agent}/`))),
 };
 
 function exchange({ client, since, mutations }: AgentSyncRequest): AgentSyncResponse {
   const last = relay.clients.get(client) ?? 0;
-  for (const { id, mutation } of mutations) if (id > last) applyMutation(relayStore, mutation);
+  for (const { id, mutation } of mutations)
+    if (id > last) Effect.runSync(applyMutation(relayStore, mutation));
   relay.clients.set(client, Math.max(last, ...mutations.map((m) => m.id)));
   const newer = [...relay.entries.entries()]
     .filter(([, e]) => e.version > since)
@@ -117,7 +126,6 @@ vi.mock("@otter/runtime/extensions", () => ({
     ]),
 }));
 
-/** A device of the account: its own database, secrets and files, and its own copy of core. */
 async function device(files = new Map<string, string>(), database = new DatabaseSync(":memory:")) {
   vi.resetModules();
   const { setPlatform } = await import("@otter/runtime/platform");
@@ -193,17 +201,18 @@ function save(
   );
 }
 
-/** Every device as the relay has it: its copy, read the way the app reads it. */
 async function view(on: Device) {
   const { chats } = await Effect.runPromise(on.chats.listChats());
   return {
     chats: await Promise.all(chats.map((c) => Effect.runPromise(on.chats.getChat(c.id)))),
-    agents: await on.settings.getProviderSettings(),
+    agents: Effect.runSync(on.settings.getProviderSettings),
   };
 }
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   relay.entries.clear();
   relay.clients.clear();
   relay.head = 0;
@@ -453,7 +462,6 @@ describe("agent sync", () => {
       }),
       [{ id: "a-1", role: "assistant", text: "Cedar Hall" }],
     );
-    // Each device shows its own change at once, offline.
     expect((await Effect.runPromise(mac.chats.getChat("c1")))?.title).toBe("Offsite in May");
     expect((await Effect.runPromise(web.chats.getChat("c1")))?.pinnedAt).toBe(30);
 
@@ -557,7 +565,7 @@ describe("agent sync", () => {
     await Effect.runPromise(mac.sync.syncAccountData());
     await Effect.runPromise(web.sync.syncAccountData());
 
-    const { agents, selected } = await web.settings.getProviderSettings();
+    const { agents, selected } = Effect.runSync(web.settings.getProviderSettings);
     expect(selected).toBe("h1");
     expect(agents.map((a) => [a.id, a.name, a.settings])).toEqual([
       ["h1", "Brokk", { enabled: true, baseUrl: "x" }],
@@ -569,8 +577,7 @@ describe("agent sync", () => {
     expect(web.secrets.has("agent:oc:device-key")).toBe(false);
     expect(JSON.stringify([...relay.entries])).not.toContain("mac-only");
 
-    // Removed on one, gone on both, with its keys.
-    const { agents: all } = await web.settings.getProviderSettings();
+    const { agents: all } = Effect.runSync(web.settings.getProviderSettings);
     await Effect.runPromise(
       web.settings.saveProviderSettings({
         selected: null,
@@ -579,12 +586,12 @@ describe("agent sync", () => {
     );
     await Effect.runPromise(web.sync.syncAccountData());
     await Effect.runPromise(mac.sync.syncAccountData());
-    expect((await mac.settings.getProviderSettings()).agents.map((a) => a.id)).toEqual([
+    expect(Effect.runSync(mac.settings.getProviderSettings).agents.map((a) => a.id)).toEqual([
       "cc",
       "oc",
     ]);
     expect(mac.secrets.has("agent:h1:key")).toBe(false);
-    expect((await mac.settings.getProviderSettings()).agents[0]?.settings).toEqual({
+    expect(Effect.runSync(mac.settings.getProviderSettings).agents[0]?.settings).toEqual({
       binaryPath: "/opt/claude",
     });
   });
@@ -612,7 +619,7 @@ describe("agent sync", () => {
     expect(await view(mac)).toEqual({ chats: [], agents: { selected: null, agents: [] } });
     expect(await Effect.runPromise(mac.chats.getChat("c1"))).toBeNull();
     expect(await Effect.runPromise(mac.chats.searchChats("venue"))).toEqual([]);
-    expect(mac.sync.entry("agent/h1", S.Json)).toBeUndefined();
+    expect(Effect.runSync(mac.sync.entry("agent/h1", S.Json))).toBeUndefined();
     await Effect.runPromise(mac.sync.syncAccountData());
     expect((await view(mac)).chats).toEqual([]);
     expect(mac.secrets.has("agent:h1:key")).toBe(false);
@@ -650,7 +657,7 @@ describe("agent sync", () => {
     await Effect.runPromise(mac.local.importLocalAgentData());
     await Effect.runPromise(mac.sync.syncAccountData());
 
-    expect(mac.sync.deviceId()).toBe("dev-1");
+    expect(Effect.runSync(mac.sync.deviceId)).toBe("dev-1");
     expect(files.has("agents.json")).toBe(false);
     expect(
       database
@@ -660,7 +667,7 @@ describe("agent sync", () => {
     const web = await device();
     await Effect.runPromise(web.sync.syncAccountData());
     expect((await Effect.runPromise(web.chats.getChat("old")))?.turns).toEqual(turns);
-    expect((await web.settings.getProviderSettings()).selected).toBe("cc");
+    expect(Effect.runSync(web.settings.getProviderSettings).selected).toBe("cc");
     expect(relay.entries.get("agent-device/cc/dev-1")?.value).toEqual({ binaryPath: "/x" });
     expect(relay.entries.get("agent/gone")?.value).toBeNull();
     await Effect.runPromise(mac.local.importLocalAgentData());
@@ -746,7 +753,7 @@ describe("agent sync", () => {
   it("drops the protected pending credentials on explicit discard", async () => {
     const { mac, change } = await connected();
     await change();
-    await Effect.runPromise(mac.sync.clearAccountData());
+    await Effect.runPromise(mac.sync.clearAccountData(undefined));
     expect([...mac.secrets]).toEqual([]);
     expect(mac.database.prepare("SELECT * FROM agent_outbox").all()).toEqual([]);
   });
@@ -778,7 +785,9 @@ describe("agent sync", () => {
     );
     await Effect.runPromise(mac.sync.syncAccountData());
     await Effect.runPromise(web.sync.syncAccountData());
-    expect(web.settings.getAgentEntry("claw")?.settings).toMatchObject({ url: "two" });
+    expect(Effect.runSync(web.settings.getAgentEntry("claw"))?.settings).toMatchObject({
+      url: "two",
+    });
     expect(await Effect.runPromise(keys.get("token"))).toBe("shared-two");
     expect(await Effect.runPromise(keys.get("device-key"))).toBe("");
   });
@@ -799,7 +808,9 @@ describe("agent sync", () => {
     );
     relay.refuses = "rejected";
     await Effect.runPromise(mac.sync.syncAccountData());
-    expect(mac.settings.getAgentEntry("h")?.settings).toMatchObject({ baseUrl: "one" });
+    expect(Effect.runSync(mac.settings.getAgentEntry("h"))?.settings).toMatchObject({
+      baseUrl: "one",
+    });
     expect(await Effect.runPromise(mac.settings.agentSecrets("h").get("key"))).toBe("");
   });
 
@@ -990,7 +1001,9 @@ describe("agent sync", () => {
     await Effect.runPromise(mac.sync.syncAccountData());
     expect(relay.entries.get("secret/h/key")?.value).toBe("old-key");
     expect(await Effect.runPromise(mac.settings.agentSecrets("h").get("key"))).toBe("old-key");
-    expect(mac.settings.getAgentEntry("h")?.settings).toMatchObject({ baseUrl: "old" });
+    expect(Effect.runSync(mac.settings.getAgentEntry("h"))?.settings).toMatchObject({
+      baseUrl: "old",
+    });
   });
 
   it("keeps the previous connection intact across an interrupted page boundary", async () => {
@@ -1006,13 +1019,17 @@ describe("agent sync", () => {
     };
     await Effect.runPromise(web.sync.syncAccountData());
     expect(await Effect.runPromise(web.settings.agentSecrets("h").get("key"))).toBe("old-key");
-    expect(web.settings.getAgentEntry("h")?.settings).toMatchObject({ baseUrl: "old" });
+    expect(Effect.runSync(web.settings.getAgentEntry("h"))?.settings).toMatchObject({
+      baseUrl: "old",
+    });
     expect(changed).not.toHaveBeenCalled();
     relay.hold = null;
     await Effect.runPromise(web.sync.syncAccountData());
     expect(changed).toHaveBeenCalledTimes(1);
     expect(await Effect.runPromise(web.settings.agentSecrets("h").get("key"))).toBe("new-key");
-    expect(web.settings.getAgentEntry("h")?.settings).toMatchObject({ baseUrl: "new" });
+    expect(Effect.runSync(web.settings.getAgentEntry("h"))?.settings).toMatchObject({
+      baseUrl: "new",
+    });
   });
 
   it("retries an interrupted keychain change without exposing the old key to the new gateway", async () => {
@@ -1026,7 +1043,9 @@ describe("agent sync", () => {
     expect(await Effect.runPromise(web.settings.agentSecrets("h").get("key"))).toBe("");
     await Effect.runPromise(web.sync.syncAccountData());
     expect(await Effect.runPromise(web.settings.agentSecrets("h").get("key"))).toBe("new-key");
-    expect(web.settings.getAgentEntry("h")?.settings).toMatchObject({ baseUrl: "new" });
+    expect(Effect.runSync(web.settings.getAgentEntry("h"))?.settings).toMatchObject({
+      baseUrl: "new",
+    });
   });
 
   it("sends a long chat in parts the relay takes, and every part arrives", async () => {
@@ -1068,7 +1087,7 @@ describe("agent sync", () => {
       old.resolve();
       await Promise.all([stale, fresh]);
     }
-    expect(mac.sync.entry("pref/theme", S.Json)).toBe("new");
+    expect(Effect.runSync(mac.sync.entry("pref/theme", S.Json))).toBe("new");
   });
 
   it("ignores an old account's refused batch after a different sign-in", async () => {
@@ -1089,13 +1108,13 @@ describe("agent sync", () => {
     const stale = Effect.runPromise(mac.sync.syncAccountData());
     await requested;
     account.user = null;
-    await Effect.runPromise(mac.sync.clearAccountData());
+    await Effect.runPromise(mac.sync.clearAccountData(undefined));
     account.user = { id: "u2" };
     await Effect.runPromise(mac.sync.mutate([{ op: "pref.set", name: "theme", value: "new" }]));
     relay.hold = null;
     release();
     await stale;
-    expect(mac.sync.entry("pref/theme", S.Json)).toBe("new");
+    expect(Effect.runSync(mac.sync.entry("pref/theme", S.Json))).toBe("new");
     await Effect.runPromise(mac.sync.syncAccountData());
     expect(relay.entries.get("pref/theme")?.value).toBe("new");
   });
@@ -1116,7 +1135,7 @@ describe("agent sync", () => {
     expect((await Effect.runPromise(mac.chats.getChat("cached")))?.title).toBe("Plan the offsite");
     relay.hold = null;
     await Effect.runPromise(mac.sync.syncAccountData());
-    expect(mac.sync.entry("pref/option", S.Json)).toBeUndefined();
+    expect(Effect.runSync(mac.sync.entry("pref/option", S.Json))).toBeUndefined();
     expect((await Effect.runPromise(mac.chats.getChat("cached")))?.title).toBe("Plan the offsite");
   });
 
@@ -1171,16 +1190,20 @@ describe("agent sync", () => {
     await Effect.runPromise(mac.sync.syncAccountData());
     const keys = mac.settings.agentSecrets("c", openclaw.deviceSecrets);
     await Effect.runPromise(keys.set("device-key", "first-pairing"));
-    relayStore.set("agent/c", {
-      id: "c",
-      name: "Work",
-      kind: "openclaw",
-      settings: { url: "second" },
-    });
+    Effect.runSync(
+      relayStore.set("agent/c", {
+        id: "c",
+        name: "Work",
+        kind: "openclaw",
+        settings: { url: "second" },
+      }),
+    );
     await Effect.runPromise(mac.sync.mutate([{ op: "pref.set", name: "bad", value: "refused" }]));
     relay.refuses = "refused";
     await Effect.runPromise(mac.sync.syncAccountData());
-    expect(mac.settings.getAgentEntry("c")?.settings).toMatchObject({ url: "second" });
+    expect(Effect.runSync(mac.settings.getAgentEntry("c"))?.settings).toMatchObject({
+      url: "second",
+    });
     expect(await Effect.runPromise(keys.get("device-key"))).toBe("");
   });
 
@@ -1203,7 +1226,9 @@ describe("agent sync", () => {
     }
     relay.refuses = "refused";
     await Effect.runPromise(mac.sync.syncAccountData());
-    expect(mac.settings.getAgentEntry("c")?.settings).toMatchObject({ url: "replacement" });
+    expect(Effect.runSync(mac.settings.getAgentEntry("c"))?.settings).toMatchObject({
+      url: "replacement",
+    });
     expect(
       await Effect.runPromise(
         mac.settings.agentSecrets("c", openclaw.deviceSecrets).get("device-key"),
@@ -1283,7 +1308,6 @@ describe("agent sync", () => {
     const got = await Effect.runPromise(mac.chats.getChat("c1"));
     expect(got?.updatedAt).toBe(20);
     expect(got?.turns.map((t) => t.id)).toEqual(["u-0", "u-1", "a-1"]);
-    // The account's answer stays, with the whole output this device had.
     expect(got?.turns[2]).toEqual({
       ...done,
       items: [{ kind: "step", step: { kind: "command", title: "ls" }, output: "abcdef" }],
@@ -1306,7 +1330,6 @@ describe("agent sync", () => {
     await Effect.runPromise(web.sync.syncAccountData());
 
     expect((await Effect.runPromise(web.chats.getChat("old")))?.provider).toBe("oc");
-    // No agent of that kind: it waits for one.
     expect((await Effect.runPromise(web.chats.getChat("gone")))?.provider).toBe("codex");
   });
 

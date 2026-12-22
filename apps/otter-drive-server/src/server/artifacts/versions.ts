@@ -1,3 +1,5 @@
+import type { SqlError } from "effect/sql/SqlError";
+import { D1Client } from "@effect/sql-d1/D1Client";
 import * as S from "effect/Schema";
 import * as Cause from "effect/Cause";
 import { attempt, evaluate } from "@otter/shared/effects";
@@ -9,6 +11,7 @@ import {
   artifactVersionsResponseSchema,
 } from "@otter/contracts/drive";
 import { Zip, ZipPassThrough } from "fflate";
+import { decodeRows, decodeFirst } from "../database";
 import { requestedRange, unsatisfiable } from "../content";
 import { HttpError, json } from "../http";
 import { storageFor, storageResolver } from "../storage";
@@ -16,8 +19,8 @@ import { generateThumbnail } from "../thumbnails";
 import { type AuthenticatedActor, type Env } from "../types";
 import {
   type ArtifactRow,
-  type VersionRow,
-  type FileRow,
+  VersionRow,
+  FileRow,
   mapVersion,
   mapFile,
   mapArtifactRecord,
@@ -27,6 +30,8 @@ import {
   artifactRow,
   editableArtifact,
 } from "./records";
+
+const ContentTypeRow = S.Struct({ content_type: S.String });
 
 const readArtifactFilesResponse = S.decodeUnknownSync(artifactFilesResponseSchema, {
   errors: "all",
@@ -42,20 +47,20 @@ const readArtifactPreviewResponse = S.decodeUnknownEffect(artifactPreviewRespons
 });
 
 export const listVersions = Effect.fnUntraced(function* (
-  env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const row = yield* artifactRow(env, actor, reference);
-  const result = yield* attempt(() =>
-    env.DB.prepare("SELECT * FROM artifact_version WHERE artifact_id = ? ORDER BY number DESC")
-      .bind(row.id)
-      .all<VersionRow>(),
-  );
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const row = yield* artifactRow(actor, reference);
+  const result =
+    yield* sql`SELECT * FROM artifact_version WHERE artifact_id = ${row.id} ORDER BY number DESC`.pipe(
+      decodeRows(VersionRow),
+    );
   return json(
     yield* evaluate(() =>
       readArtifactVersionsResponse({
-        data: result.results.map(mapVersion),
+        data: result.map(mapVersion),
         pagination: { nextCursor: null },
       }),
     ),
@@ -64,21 +69,18 @@ export const listVersions = Effect.fnUntraced(function* (
 
 const selectedVersion = Effect.fnUntraced(function* (
   request: Request,
-  env: Env,
   artifact: ArtifactRow,
-): Effect.fn.Return<VersionRow, Error | HttpError> {
+): Effect.fn.Return<VersionRow, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
   const requested = new URL(request.url).searchParams.get("version");
   const row = requested
-    ? yield* attempt(() =>
-        env.DB.prepare("SELECT * FROM artifact_version WHERE artifact_id = ? AND number = ?")
-          .bind(artifact.id, Number(requested))
-          .first<VersionRow>(),
+    ? yield* sql`SELECT * FROM artifact_version WHERE artifact_id = ${artifact.id} AND number = ${Number(requested)}`.pipe(
+        decodeFirst(VersionRow),
       )
     : artifact.current_version_id
-      ? yield* attempt(() =>
-          env.DB.prepare("SELECT * FROM artifact_version WHERE id = ?")
-            .bind(artifact.current_version_id)
-            .first<VersionRow>(),
+      ? yield* sql`SELECT * FROM artifact_version WHERE id = ${artifact.current_version_id}`.pipe(
+          decodeFirst(VersionRow),
         )
       : null;
   if (!row)
@@ -88,20 +90,18 @@ const selectedVersion = Effect.fnUntraced(function* (
 
 export const listFiles = Effect.fnUntraced(function* (
   request: Request,
-  env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const artifact = yield* artifactRow(env, actor, reference);
-  const version = yield* selectedVersion(request, env, artifact);
-  const result = yield* attempt(() =>
-    env.DB.prepare("SELECT * FROM artifact_file WHERE version_id = ? ORDER BY path")
-      .bind(version.id)
-      .all<FileRow>(),
-  );
-  return json(
-    yield* evaluate(() => readArtifactFilesResponse({ data: result.results.map(mapFile) })),
-  );
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const artifact = yield* artifactRow(actor, reference);
+  const version = yield* selectedVersion(request, artifact);
+  const result =
+    yield* sql`SELECT * FROM artifact_file WHERE version_id = ${version.id} ORDER BY path`.pipe(
+      decodeRows(FileRow),
+    );
+  return json(yield* evaluate(() => readArtifactFilesResponse({ data: result.map(mapFile) })));
 });
 
 export const readContent = Effect.fnUntraced(function* (
@@ -109,9 +109,9 @@ export const readContent = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const artifact = yield* artifactRow(env, actor, reference);
-  const version = yield* selectedVersion(request, env, artifact);
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const artifact = yield* artifactRow(actor, reference);
+  const version = yield* selectedVersion(request, artifact);
   return yield* versionFile(
     env,
     version.id,
@@ -120,21 +120,18 @@ export const readContent = Effect.fnUntraced(function* (
   );
 });
 
-/**
- * One of a version's files, served from the app for it to read. With a
- * `Range`, the part asked for: an app's own player streams a video from here.
- */
 export const versionFile = Effect.fnUntraced(function* (
   env: Env,
   versionId: string,
   path: string,
   rangeHeader: string | null = null,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const file = yield* attempt(() =>
-    env.DB.prepare("SELECT * FROM artifact_file WHERE version_id = ? AND path = ?")
-      .bind(versionId, path)
-      .first<FileRow>(),
-  );
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const file =
+    yield* sql`SELECT * FROM artifact_file WHERE version_id = ${versionId} AND path = ${path}`.pipe(
+      decodeFirst(FileRow),
+    );
   if (!file) return yield* Effect.fail(new HttpError(404, "file_not_found", "File not found."));
   const range = requestedRange(rangeHeader, file.size);
   if (range === "unsatisfiable") return unsatisfiable(file.size);
@@ -168,23 +165,23 @@ export const downloadArtifact = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const artifact = yield* artifactRow(env, actor, reference);
-  const version = yield* selectedVersion(request, env, artifact);
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const artifact = yield* artifactRow(actor, reference);
+  const version = yield* selectedVersion(request, artifact);
   return yield* versionArchive(env, artifact.slug, version);
 });
 
-/** A version's files, zipped as they stream in. */
 export const versionArchive = Effect.fnUntraced(function* (
   env: Env,
   slug: string,
   version: { id: string; number: number },
-): Effect.fn.Return<Response, Error | HttpError> {
-  const files = yield* attempt(() =>
-    env.DB.prepare("SELECT * FROM artifact_file WHERE version_id = ? ORDER BY path")
-      .bind(version.id)
-      .all<FileRow>(),
-  );
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const files =
+    yield* sql`SELECT * FROM artifact_file WHERE version_id = ${version.id} ORDER BY path`.pipe(
+      decodeRows(FileRow),
+    );
   const storage = yield* storageResolver(env);
   let archive: Zip;
   let index = 0;
@@ -209,7 +206,7 @@ export const versionArchive = Effect.fnUntraced(function* (
 
   const pull = Effect.gen(function* () {
     if (!active) {
-      const file = files.results[index++];
+      const file = files[index++];
       if (!file) return yield* evaluate(() => archive.end());
       const driver = yield* storage(file.storage_backend_id);
       if (cancelled) return;
@@ -272,14 +269,15 @@ export const previewArtifact = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const artifact = yield* artifactRow(env, actor, reference);
-  const version = yield* selectedVersion(request, env, artifact);
-  const entryFile = yield* attempt(() =>
-    env.DB.prepare("SELECT content_type FROM artifact_file WHERE version_id = ? AND path = ?")
-      .bind(version.id, version.entry_path)
-      .first<{ content_type: string }>(),
-  );
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const artifact = yield* artifactRow(actor, reference);
+  const version = yield* selectedVersion(request, artifact);
+  const entryFile =
+    yield* sql`SELECT content_type FROM artifact_file WHERE version_id = ${version.id} AND path = ${version.entry_path}`.pipe(
+      decodeFirst(ContentTypeRow),
+    );
   if (!entryFile) {
     return yield* Effect.fail(
       new HttpError(404, "file_not_found", "Document entry file not found."),
@@ -305,29 +303,29 @@ export const bootstrapArtifact = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const artifact = yield* artifactRow(env, actor, reference);
-  const versionRows = yield* attempt(() =>
-    env.DB.prepare("SELECT * FROM artifact_version WHERE artifact_id = ? ORDER BY number DESC")
-      .bind(artifact.id)
-      .all<VersionRow>(),
-  );
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const sql = yield* D1Client;
+
+  const artifact = yield* artifactRow(actor, reference);
+  const versionRows =
+    yield* sql`SELECT * FROM artifact_version WHERE artifact_id = ${artifact.id} ORDER BY number DESC`.pipe(
+      decodeRows(VersionRow),
+    );
   const requestedVersion = new URL(request.url).searchParams.get("version");
   const selected = requestedVersion
-    ? versionRows.results.find((version) => version.number === Number(requestedVersion))
-    : versionRows.results.find((version) => version.id === artifact.current_version_id);
+    ? versionRows.find((version) => version.number === Number(requestedVersion))
+    : versionRows.find((version) => version.id === artifact.current_version_id);
   if (!selected)
     return yield* Effect.fail(new HttpError(404, "version_not_found", "Version not found."));
-  const entryFile = yield* attempt(() =>
-    env.DB.prepare("SELECT content_type FROM artifact_file WHERE version_id = ? AND path = ?")
-      .bind(selected.id, selected.entry_path)
-      .first<{ content_type: string }>(),
-  );
+  const entryFile =
+    yield* sql`SELECT content_type FROM artifact_file WHERE version_id = ${selected.id} AND path = ${selected.entry_path}`.pipe(
+      decodeFirst(ContentTypeRow),
+    );
   if (!entryFile)
     return yield* Effect.fail(
       new HttpError(404, "file_not_found", "Document entry file not found."),
     );
-  const versions = versionRows.results.map(mapVersion);
+  const versions = versionRows.map(mapVersion);
   const currentVersion =
     versions.find((version) => version.id === artifact.current_version_id) ?? null;
   return json(
@@ -337,8 +335,8 @@ export const bootstrapArtifact = Effect.fnUntraced(function* (
           env,
           artifact,
           currentVersion,
-          yield* folderSlug(env, artifact.folder_id),
-          { role: artifact.role, shared: yield* isShared(env, artifact.id) },
+          yield* folderSlug(artifact.folder_id),
+          { role: artifact.role, shared: yield* isShared(artifact.id) },
         ),
         versions,
         preview: {
@@ -360,9 +358,9 @@ export const regenerateThumbnail = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Effect.fn.Return<Response, Error | HttpError> {
-  const artifact = yield* editableArtifact(env, actor, reference);
-  const version = yield* selectedVersion(request, env, artifact);
+): Effect.fn.Return<Response, Error | SqlError | HttpError, D1Client> {
+  const artifact = yield* editableArtifact(actor, reference);
+  const version = yield* selectedVersion(request, artifact);
   const r2Key = yield* generateThumbnail(env, artifact.id, version.id, version.entry_path);
   return json({ data: { version: version.number, r2Key } });
 });

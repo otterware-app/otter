@@ -6,9 +6,9 @@ import { errorKind, forgetGraph, tellGraph } from "@otter/runtime/connections/gr
 import { getMessage } from "./messages.ts";
 
 vi.mock("../../storage/mail-store.ts", () => ({
-  getMessageLabelIds: () => null,
-  getKv: () => null,
-  setKv: () => {},
+  getMessageLabelIds: () => Effect.sync(() => null),
+  getKv: () => Effect.sync(() => null),
+  setKv: () => Effect.sync(() => {}),
 }));
 
 const ME = "me@contoso.test";
@@ -33,7 +33,6 @@ describe("Outlook getMessage parallel fetch cancellation", () => {
       microsoft: {
         getAccessToken: () => {
           tokenCalls += 1;
-          // Metadata gets a token right away; the sibling MIME request stalls waiting on a token.
           return tokenCalls === 1 ? Promise.resolve("token") : new Promise<string>(() => {});
         },
       },
@@ -59,7 +58,6 @@ describe("Outlook getMessage parallel fetch cancellation", () => {
     expect(errorKind(failed)).toBe("notFound");
     expect(tokenCalls).toBe(2);
 
-    // Restore normal auth/fetch and verify all 4 Graph slots are immediately free.
     setPlatform({
       microsoft: { getAccessToken: async () => "token" },
     } as unknown as Platform);

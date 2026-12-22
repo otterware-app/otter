@@ -1,3 +1,4 @@
+import { MaxOpsBeforeYield } from "effect/Scheduler";
 import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -18,6 +19,7 @@ import { useNodePlatform } from "./node-platform.ts";
 const FIRST_VALIDITY = 7;
 
 class Server {
+  validity = FIRST_VALIDITY;
   uidNext = 1;
   modseq = 1n;
   readonly mail = new Map<number, { flags: string[]; modseq: bigint }>();
@@ -53,7 +55,7 @@ class Server {
       Effect.succeed({
         messages: this.mail.size,
         uidNext: this.uidNext,
-        uidValidity: FIRST_VALIDITY,
+        uidValidity: this.validity,
         unseen: [...this.mail.values()].filter(({ flags }) => !flags.includes("\\Seen")).length,
         highestModseq: this.extension === "none" ? null : this.modseq,
       }),
@@ -64,7 +66,7 @@ class Server {
           path,
           readOnly: false,
           exists: this.mail.size,
-          uidValidity: FIRST_VALIDITY,
+          uidValidity: this.validity,
           uidNext: this.uidNext,
           highestModseq: this.extension === "none" ? null : this.modseq,
           flags: [],
@@ -145,12 +147,19 @@ const sync = async () => {
 };
 
 const uidOf = (id: string) => Number(id.split(":")[1]);
-const cached = () =>
+const cached = async () =>
   Object.fromEntries(
-    store
-      .getMessageIdsWithPrefix(account, `${FIRST_VALIDITY}:`)
-      .sort((a, b) => uidOf(a) - uidOf(b))
-      .map((id) => [uidOf(id), store.getMessageLabelIds(account, id)!.toSorted()]),
+    await Promise.all(
+      (await Effect.runPromise(store.getMessageIdsWithPrefix(account, `${FIRST_VALIDITY}:`)))
+        .sort((a, b) => uidOf(a) - uidOf(b))
+        .map(
+          async (id) =>
+            [
+              uidOf(id),
+              (await Effect.runPromise(store.getMessageLabelIds(account, id)))!.toSorted(),
+            ] as const,
+        ),
+    ),
   );
 const announced = () =>
   newMail.mock.calls.flatMap(([messages]) => messages.map((m) => uidOf(m.id)));
@@ -166,7 +175,7 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
       server = new Server(extension);
       for (let i = 0; i < 4; i++) server.deliver();
       await sync();
-      expect(cached()).toEqual({
+      expect(await cached()).toEqual({
         1: ["INBOX", "UNREAD"],
         2: ["INBOX", "UNREAD"],
         3: ["INBOX", "UNREAD"],
@@ -180,7 +189,7 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
       server.deliver("\\Seen");
       server.deliver();
       await sync();
-      expect(cached()).toEqual({
+      expect(await cached()).toEqual({
         1: ["INBOX", "STARRED"],
         2: ["INBOX", "UNREAD"],
         4: ["INBOX", "UNREAD"],
@@ -194,9 +203,9 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
       server.flag(2, "\\Deleted");
       server.flag(3, "\\Seen");
       await sync();
-      expect(Object.keys(cached())).toEqual(["1", "3", "4"]);
+      expect(Object.keys(await cached())).toEqual(["1", "3", "4"]);
       await sync();
-      expect(Object.keys(cached())).toEqual(["1", "3", "4"]);
+      expect(Object.keys(await cached())).toEqual(["1", "3", "4"]);
     });
 
     it("notices an expunge that a message marked \\Deleted makes up for in the count", async () => {
@@ -204,16 +213,18 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
       server.expunge(3);
       server.deliver();
       await sync();
-      expect(Object.keys(cached())).toEqual(["1", "4", "5"]);
+      expect(Object.keys(await cached())).toEqual(["1", "4", "5"]);
       expect(announced()).toEqual([5]);
     });
 
     it("notices an expunge that a message the cache lost makes up for", async () => {
-      store.applyHistoryChanges(account, [{ kind: "deleted", id: `${FIRST_VALIDITY}:3:INBOX` }]);
+      await Effect.runPromise(
+        store.applyHistoryChanges(account, [{ kind: "deleted", id: `${FIRST_VALIDITY}:3:INBOX` }]),
+      );
       server.flag(1, "\\Deleted");
       server.expunge(2);
       await sync();
-      expect(Object.keys(cached())).toEqual(["3", "4"]);
+      expect(Object.keys(await cached())).toEqual(["3", "4"]);
     });
 
     it("notices an expunge that a message no longer marked \\Deleted makes up for", async () => {
@@ -223,7 +234,7 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
       server.flag(1);
       server.expunge(3);
       await sync();
-      expect(Object.keys(cached())).toEqual(["1", "4"]);
+      expect(Object.keys(await cached())).toEqual(["1", "4"]);
     });
 
     it("never lists the whole folder when the count adds up", async () => {
@@ -241,10 +252,12 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
     });
 
     it("fetches older mail the cache lost, without announcing it", async () => {
-      store.applyHistoryChanges(account, [{ kind: "deleted", id: `${FIRST_VALIDITY}:2:INBOX` }]);
+      await Effect.runPromise(
+        store.applyHistoryChanges(account, [{ kind: "deleted", id: `${FIRST_VALIDITY}:2:INBOX` }]),
+      );
       server.flag(1, "\\Seen");
       await sync();
-      expect(Object.keys(cached())).toEqual(["1", "2", "3", "4"]);
+      expect(Object.keys(await cached())).toEqual(["1", "2", "3", "4"]);
       expect(announced()).toEqual([]);
     });
 
@@ -274,7 +287,7 @@ it("leaves the cache's flags alone while label changes are still on their way ou
   server.flag(1, "\\Seen");
   server.deliver();
   await sync();
-  expect(cached()).toEqual({ 1: ["INBOX", "UNREAD"], 2: ["INBOX", "UNREAD"] });
+  expect(await cached()).toEqual({ 1: ["INBOX", "UNREAD"], 2: ["INBOX", "UNREAD"] });
   writes.mockRestore();
 });
 
@@ -291,7 +304,7 @@ it.each([
     server.flag(1);
     server.expunge(expunged);
     await sync();
-    expect(Object.keys(cached())).toEqual(left);
+    expect(Object.keys(await cached())).toEqual(left);
     writes.mockRestore();
   },
 );
@@ -301,21 +314,106 @@ it("keeps unfamiliar cursor fields and valid folders when another cursor is unre
   server.deliver();
   await sync();
   const key = `imapSync:${account}`;
-  store.setKv(
-    key,
-    JSON.stringify({
-      INBOX: {
-        uidValidity: FIRST_VALIDITY,
-        uidNext: 2,
-        below: 0,
-        label: "INBOX",
-        extra: "preserved",
-      },
-      broken: null,
-    }),
+  await Effect.runPromise(
+    store.setKv(
+      key,
+      JSON.stringify({
+        INBOX: {
+          uidValidity: FIRST_VALIDITY,
+          uidNext: 2,
+          below: 0,
+          label: "INBOX",
+          extra: "preserved",
+        },
+        broken: null,
+      }),
+    ),
   );
   server.deliver();
   await sync();
   expect(announced()).toEqual([2]);
-  expect(store.getKv(key)).toContain('"extra":"preserved"');
+  expect(await Effect.runPromise(store.getKv(key))).toContain('"extra":"preserved"');
+});
+
+it("reports retirement before saving the cursor as a failure", async () => {
+  server = new Server("none");
+  server.deliver();
+  let active = true;
+  const retired = new Error("retired");
+  const result = await Effect.runPromise(
+    Effect.result(
+      syncImap(account, {
+        update(status) {
+          if (status.synced === 1) active = false;
+        },
+        bumpRevision() {},
+        assertActive() {
+          if (!active) throw retired;
+        },
+        newMail,
+      }),
+    ),
+  );
+  expect(result).toMatchObject({ _tag: "Failure", failure: retired });
+});
+
+it("finishes a UIDVALIDITY reset before the mailbox can be replaced", async () => {
+  server = new Server("none");
+  server.deliver();
+  await sync();
+  server.validity++;
+  server.deliver();
+  const original = store.getMessageIdsWithPrefix;
+  const [id] = await Effect.runPromise(original(account, FIRST_VALIDITY + ":"));
+  let replacement: Promise<void> | undefined;
+  let active = true;
+  const read = vi.spyOn(store, "getMessageIdsWithPrefix").mockImplementation((accountId, prefix) =>
+    Effect.gen(function* () {
+      const ids = yield* original(accountId, prefix);
+      if (prefix === FIRST_VALIDITY + ":") {
+        queueMicrotask(() => {
+          active = false;
+          replacement = Effect.runPromise(
+            store.upsertMessages(account, [
+              {
+                id: id!,
+                threadId: "replacement",
+                subject: "Replacement",
+                date: 1,
+                fromEmail: "a@example.test",
+                fromName: "A",
+                to: account,
+                snippet: "",
+                unread: false,
+                starred: false,
+                hasAttachments: false,
+                labelIds: ["INBOX", "replacement"],
+              },
+            ]),
+          );
+        });
+        for (let i = 0; i < 100; i++) yield* Effect.sync(() => undefined);
+      }
+      return ids;
+    }),
+  );
+  try {
+    await Effect.runPromiseExit(
+      syncImap(account, {
+        update() {},
+        bumpRevision() {},
+        assertActive() {
+          if (!active) throw new Error("retired");
+        },
+        newMail,
+      }).pipe(Effect.provideService(MaxOpsBeforeYield, 20)),
+    );
+    expect(active).toBe(false);
+    await replacement;
+    expect(await Effect.runPromise(store.getMessageLabelIds(account, id!))).toContain(
+      "replacement",
+    );
+  } finally {
+    read.mockRestore();
+  }
 });

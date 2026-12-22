@@ -27,7 +27,7 @@ const load = Effect.fnUntraced(function* (source: Source, messageId: string, cac
   const { accountId, calendar, mail } = source;
   yield* evaluate(calendar.assertActive);
   const detail =
-    (yield* evaluate(() => mail.cachedMessage(accountId, messageId))) ??
+    (yield* mail.cachedMessage(accountId, messageId)) ??
     (cachedOnly ? null : yield* mail.fetchMessage(accountId, messageId));
   yield* evaluate(calendar.assertActive);
   if (!detail) return null;
@@ -59,12 +59,10 @@ const summarize = Effect.fnUntraced(function* (
   let previous: Version | null = null;
   let superseded = false;
   if (invite.method !== "REPLY" && detail.threadId) {
-    for (const row of yield* evaluate(() => mail.cachedThread(accountId, detail.threadId))) {
+    for (const row of yield* mail.cachedThread(accountId, detail.threadId)) {
       if (row.id === detail.id || row.labelIds.includes("DRAFT")) continue;
-      // Exchange updates keep the subject. Other messages are only inspected from cache.
       const local = cachedOnly || row.subject !== detail.subject;
       const sibling = yield* load(source, row.id, local).pipe(Effect.orElseSucceed(() => null));
-      // An unavailable sibling is optional. Losing the mailbox invalidates the entire result.
       yield* evaluate(calendar.assertActive);
       const other = sibling?.parsed.invite;
       if (!other || other.method === "REPLY" || other.uid !== invite.uid) continue;
@@ -90,7 +88,7 @@ const lookup = Effect.fnUntraced(function* (
   const { calendar } = loaded.source;
   const invite = yield* summarize(loaded, false);
   yield* evaluate(calendar.assertActive);
-  const added = yield* evaluate(() => calendar.added(invite.uid));
+  const added = yield* calendar.added(invite.uid);
   let response = loaded.parsed.response;
   let calendarAccess = calendar.available;
   let inCalendar = false;
