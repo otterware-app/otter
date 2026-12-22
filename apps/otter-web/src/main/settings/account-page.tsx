@@ -235,9 +235,8 @@ function RemoveAccount({ account }: { account: MailAccount }) {
       toast.error(`Couldn't remove ${account.email}`, {
         description: error instanceof Error ? error.message : String(error),
       });
-      return;
+      throw error;
     }
-    setConfirming(false);
     void navigate({ to: "/settings/$pane", params: { pane: "accounts" } });
   };
 
@@ -261,9 +260,8 @@ function RemoveAccount({ account }: { account: MailAccount }) {
         title={`Remove ${account.email}?`}
         confirmLabel={disconnect.isPending ? "Removing…" : removeLabel}
         confirmVariant="primary"
-        onConfirm={() => {
-          if (!disconnect.isPending) void remove();
-        }}
+        confirmDisabled={disconnect.isPending}
+        onConfirm={remove}
       >
         <Text variant="small">
           Otter stops syncing {account.email} and deletes its local copy. Nothing is deleted from{" "}

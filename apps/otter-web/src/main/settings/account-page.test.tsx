@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   sync: null as { error?: string; syncing?: boolean } | null,
   navigate: vi.fn(),
   disconnect: vi.fn(),
+  disconnecting: false,
   removeAccount: vi.fn(),
   syncAccount: vi.fn(),
   toastError: vi.fn(),
@@ -27,7 +28,7 @@ vi.mock("@otter/client/connections", () => ({
     ],
   }),
   useConnectionSignIn: () => ({}),
-  useDisconnectAccount: () => ({ mutateAsync: mocks.disconnect }),
+  useDisconnectAccount: () => ({ mutateAsync: mocks.disconnect, isPending: mocks.disconnecting }),
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => mocks.navigate }));
 vi.mock("@otter/extension-calendar/ui/preferences", () => ({
@@ -64,6 +65,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   mocks.sync = null;
+  mocks.disconnecting = false;
   services.off = [];
   services.offered = ["mail", "calendar"];
 });
@@ -222,4 +224,34 @@ it("removes a sign-in, or only the mailbox shared through it", async () => {
   expect(view.getByText(/You’ll stay signed in to one@example.test/)).toBeTruthy();
   fireEvent.click(view.getByText("Remove mailbox"));
   await waitFor(() => expect(mocks.removeAccount).toHaveBeenCalledWith(shared.id));
+});
+
+it("keeps the removal dialog open until the account is gone, and after a failure", async () => {
+  let fail = (_error: Error) => {};
+  mocks.disconnect.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+  const view = render(<AccountPage account={account} />);
+  fireEvent.click(view.getByRole("button", { name: "Remove…" }));
+  fireEvent.click(view.getByRole("button", { name: "Remove account" }));
+  await Promise.resolve();
+  expect(view.getByRole("dialog")).toBeTruthy();
+  fail(new Error("Offline"));
+  await waitFor(() => expect(mocks.toastError).toHaveBeenCalled());
+  expect(view.getByRole("dialog")).toBeTruthy();
+  expect(mocks.navigate).not.toHaveBeenCalled();
+
+  mocks.disconnect.mockResolvedValueOnce(undefined);
+  await waitFor(() =>
+    expect(view.getByRole("button", { name: "Remove account" })).toHaveProperty("disabled", false),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Remove account" }));
+  await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+  expect(mocks.navigate).toHaveBeenCalledOnce();
+});
+
+it("removes an account once, though its dialog was closed and opened again meanwhile", () => {
+  mocks.disconnecting = true;
+  const view = render(<AccountPage account={account} />);
+  fireEvent.click(view.getByRole("button", { name: "Remove…" }));
+  fireEvent.click(view.getByRole("button", { name: "Removing…" }));
+  expect(mocks.disconnect).not.toHaveBeenCalled();
 });
