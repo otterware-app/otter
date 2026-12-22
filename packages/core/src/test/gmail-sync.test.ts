@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -9,7 +10,7 @@ import type { MailAccount } from "@otter/contracts/mail-model";
 // Gmail's pacing spreads a first sync of more than a few messages over seconds.
 vi.mock("@otter/extension-mail/core/providers/gmail/quota", async (original) => ({
   ...(await original<typeof import("@otter/extension-mail/core/providers/gmail/quota")>()),
-  acquireQuota: async () => {},
+  takeQuota: () => Effect.void,
 }));
 
 const GMAIL = "gmail.googleapis.com";

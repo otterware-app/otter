@@ -18,7 +18,7 @@ import {
   scheduleSend,
 } from "@otter/extension-mail/core/sync/mail-schedule";
 import { mailboxSession } from "@otter/runtime/connections/session";
-import { gate } from "@otter/runtime/testing";
+import { answering, gate } from "@otter/runtime/testing";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { startCore } from "../core.ts";
 import { boot, personal } from "./connection-host.ts";
@@ -49,7 +49,7 @@ async function open(preferences: Record<string, string> = {}) {
   const watch = vi.fn((_id: string, _change: () => void) => close);
   gmailProvider.watch = watch;
   const sync = vi.spyOn(gmailProvider, "sync").mockResolvedValue();
-  const send = vi.spyOn(gmailProvider, "send").mockResolvedValue({});
+  const send = vi.spyOn(gmailProvider, "send").mockReturnValue(Effect.succeed({}));
   vi.spyOn(gmailProvider, "needsBackfill").mockReturnValue(false);
   vi.spyOn(gmailProvider.signatures!, "get").mockResolvedValue("");
   vi.spyOn(gmailProvider, "sendAs").mockResolvedValue([]);
@@ -203,7 +203,7 @@ it.each(["calendar", "mail"] as const)(
   async (kind) => {
     const { platform, db, send, backend } = await open();
     await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
-    await scheduleSend(accountId, mail, Date.now() + 60_000);
+    await Effect.runPromise(scheduleSend(accountId, mail, Date.now() + 60_000));
     await backend.shutdown();
 
     const partial = await startCore(platform, [], { modules: [kind] });
@@ -433,7 +433,7 @@ it("cancels the old read and rejects stale sync callbacks across a rapid mailbox
 it("leaves due local schedules pending while Mail or its resource is off", async () => {
   const { backend, db, send, sync, packages, mailbox } = await open();
   await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce());
-  await scheduleSend(accountId, mail, Date.now() + 60_000);
+  await Effect.runPromise(scheduleSend(accountId, mail, Date.now() + 60_000));
   await mailbox(true);
   db.exec("UPDATE mail_schedule SET dueAt=0");
   await processSchedules();
@@ -456,12 +456,14 @@ it.each(["manual", "resume"])(
     await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce());
     const started = gate(),
       release = gate();
-    send.mockImplementationOnce(async () => {
-      started.resolve();
-      await release.promise;
-      return {};
-    });
-    await scheduleSend(accountId, mail, Date.now() + 60_000);
+    send.mockImplementationOnce(
+      answering(async () => {
+        started.resolve();
+        await release.promise;
+        return {};
+      }),
+    );
+    await Effect.runPromise(scheduleSend(accountId, mail, Date.now() + 60_000));
     db.exec("UPDATE mail_schedule SET dueAt=0");
     const pending = source === "manual" ? processSchedules() : undefined;
     if (!pending) for (const resume of resumes) resume();
@@ -485,11 +487,13 @@ it("reports confirmed delivery after Mail was disabled and re-enabled", async ()
   const { backend, send, packages } = await open();
   const started = gate(),
     release = gate();
-  send.mockImplementationOnce(async () => {
-    started.resolve();
-    await release.promise;
-    return {};
-  });
+  send.mockImplementationOnce(
+    answering(async () => {
+      started.resolve();
+      await release.promise;
+      return {};
+    }),
+  );
   const request = { ...mail, accountId, sessionKey: "composer" };
   const pending = backend.invoke("gmail:sendMessage", request);
   await started.promise;

@@ -22,7 +22,7 @@ import { closeMailboxes } from "@otter/runtime/connections/session";
 import { listSchedules } from "@otter/extension-mail/core/sync/mail-schedule";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { drainWrites } from "@otter/runtime/writes";
-import { gate } from "@otter/runtime/testing";
+import { answering, gate } from "@otter/runtime/testing";
 
 vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: () => {} }));
 
@@ -101,7 +101,8 @@ async function save() {
 async function checkMessage(id: string, expected: typeof local) {
   const path = messagePath(id);
   const message = await graph<ApiMessage>(accountId, path);
-  if (message.isDraft) expect(await outlookProvider.getDraftVersion(accountId, id)).toBe(id);
+  if (message.isDraft)
+    expect(await Effect.runPromise(outlookProvider.getDraftVersion(accountId, id))).toBe(id);
   const files = await graph<{ value: { name: string; contentBytes: string }[] }>(
     accountId,
     path + "/attachments",
@@ -121,7 +122,9 @@ async function checkMessage(id: string, expected: typeof local) {
 
 it("sends the local recipients and bytes after a conflicting remote attachment failed to load", async () => {
   const { draftId, revision } = await save();
-  const changed = await outlookProvider.saveDraft(accountId, { ...remote, draftId });
+  const changed = await Effect.runPromise(
+    outlookProvider.saveDraft(accountId, { ...remote, draftId }),
+  );
   expect(
     await Effect.runPromise(drafts.saveDraft({ ...local, draftId, expectRevision: revision })),
   ).toMatchObject({ conflict: true, revision: changed.revision });
@@ -153,7 +156,7 @@ it.each([false, true])(
   "blocks a stale explicit revision before submission (scheduled %s)",
   async (later) => {
     const { draftId, revision } = await save();
-    await outlookProvider.saveDraft(accountId, { ...remote, draftId });
+    await Effect.runPromise(outlookProvider.saveDraft(accountId, { ...remote, draftId }));
     const sending = vi.spyOn(globalThis, "fetch");
     await expect(
       send({
@@ -171,10 +174,12 @@ it.each([false, true])(
 it.each([true, false])(
   "keeps a concurrent remote edit writable after sending (explicit revision %s)",
   async (explicit) => {
-    const { draftId, revision } = await outlookProvider.saveDraft(accountId, local);
+    const { draftId, revision } = await Effect.runPromise(
+      outlookProvider.saveDraft(accountId, local),
+    );
     vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
       if (input.endsWith("/send"))
-        await outlookProvider.saveDraft(accountId, { ...remote, draftId });
+        await Effect.runPromise(outlookProvider.saveDraft(accountId, { ...remote, draftId }));
       return fake(input, init);
     });
     const result = await send({ draftId, expectRevision: explicit ? revision : undefined });
@@ -233,13 +238,13 @@ it("claims the staged draft before Outlook answers, even for a send without a co
 });
 
 it("keeps the provider id protected across restart if SQLite cannot save the review", async () => {
-  const draft = await outlookProvider.saveDraft(accountId, local);
+  const draft = await Effect.runPromise(outlookProvider.saveDraft(accountId, local));
   listSchedules();
   database.exec(
     "CREATE TRIGGER refusal BEFORE INSERT ON mail_schedule BEGIN SELECT RAISE(ABORT,'disk full'); END;",
   );
-  vi.spyOn(outlookProvider, "send").mockRejectedValueOnce(
-    new SendUncertain({ draftId: draft.draftId }),
+  vi.spyOn(outlookProvider, "send").mockReturnValueOnce(
+    Effect.fail(new SendUncertain({ draftId: draft.draftId })),
   );
   expect(await send()).toEqual({ status: "uncertain" });
   expect(listSchedules()).toEqual([]);
@@ -260,11 +265,13 @@ it.each([gmailProvider, imapProvider])(
   async (provider) => {
     const version = vi
       .spyOn(provider, "getDraftVersion")
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce("remote");
-    const submit = vi.spyOn(provider, "send").mockResolvedValue({});
-    const submitDraft = vi.spyOn(provider, "sendDraft").mockResolvedValue({});
-    const save = vi.spyOn(provider, "saveDraft").mockResolvedValue({ draftId: "draft" });
+      .mockReturnValueOnce(Effect.succeed(null))
+      .mockReturnValueOnce(Effect.succeed("remote"));
+    const submit = vi.spyOn(provider, "send").mockReturnValue(Effect.succeed({}));
+    const submitDraft = vi.spyOn(provider, "sendDraft").mockReturnValue(Effect.succeed({}));
+    const save = vi
+      .spyOn(provider, "saveDraft")
+      .mockReturnValue(Effect.succeed({ draftId: "draft" }));
     const source = { accountId: provider.kind, draftId: "draft", expectRevision: "local" };
     await expect(send(source)).rejects.toThrow(/draft.*changed/i);
     await expect(send({ ...source, scheduledAt: Date.now() + 60_000 })).rejects.toThrow(
@@ -295,10 +302,11 @@ it("removes the original draft after a sender change only at the saved revision"
 it("keeps an Outlook edit made after the discard preflight", async () => {
   const { draftId, revision } = await save();
   const remove = outlookProvider.deleteDraft;
-  vi.spyOn(outlookProvider, "deleteDraft").mockImplementationOnce(async (...args) => {
-    await outlookProvider.saveDraft(accountId, { ...remote, draftId });
-    return remove(...args);
-  });
+  vi.spyOn(outlookProvider, "deleteDraft").mockImplementationOnce((...args) =>
+    outlookProvider
+      .saveDraft(accountId, { ...remote, draftId })
+      .pipe(Effect.andThen(remove(...args))),
+  );
   const request = { accountId, sessionKey: local.sessionKey, draftId, expectRevision: revision };
   expect(await Effect.runPromise(drafts.deleteDraft(request))).toEqual({ ok: false });
   await checkMessage(draftId, remote);
@@ -341,7 +349,8 @@ it.each([false, true])(
       const response = await fake(input, init);
       if (!edited && init?.method === "PATCH") {
         edited = true;
-        if (replaceFiles) await outlookProvider.saveDraft(accountId, { ...remote, draftId });
+        if (replaceFiles)
+          await Effect.runPromise(outlookProvider.saveDraft(accountId, { ...remote, draftId }));
         else
           await graph(accountId, messagePath(draftId), {
             method: "PATCH",
@@ -375,7 +384,7 @@ it.each(["body", "attachment"])(
       if (!replaced && input.endsWith("/attachments") && init?.method === "POST") {
         replaced = true;
         if (change === "attachment")
-          await outlookProvider.saveDraft(accountId, { ...local, draftId });
+          await Effect.runPromise(outlookProvider.saveDraft(accountId, { ...local, draftId }));
         else
           await graph(accountId, messagePath(draftId), {
             method: "PATCH",
@@ -401,7 +410,7 @@ it.each(["receipt", "missing receipt", "replaced file"])(
       method: "POST",
       body: { name: "logo.png", contentType: "image/png", contentBytes: "YWJj", isInline: true },
     });
-    const revision = await outlookProvider.getDraftRevision!(accountId, draftId);
+    const revision = await Effect.runPromise(outlookProvider.getDraftRevision!(accountId, draftId));
     const bytes = new Uint8Array(4 * 1024 * 1024);
     const file = {
       name: "large.bin",
@@ -460,11 +469,13 @@ it("recovers a minimized draft during its first save and after the mailbox resta
   const started = gate();
   const release = gate();
   const original = outlookProvider.saveDraft.bind(outlookProvider);
-  const write = vi.spyOn(outlookProvider, "saveDraft").mockImplementationOnce(async (...args) => {
-    started.resolve();
-    await release.promise;
-    return original(...args);
-  });
+  const write = vi.spyOn(outlookProvider, "saveDraft").mockImplementationOnce(
+    answering(async (...args) => {
+      started.resolve();
+      await release.promise;
+      return Effect.runPromise(original(...args));
+    }),
+  );
   const recover = (sessionKey = local.sessionKey) =>
     Effect.runPromise(drafts.getDraftForSession({ accountId, sessionKey }));
   const saving = save();

@@ -1,10 +1,13 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import { toBase64Url, utf8Encode } from "@otter/shared/bytes";
 import { getAccount } from "@otter/runtime/connections/account-store";
 import { buildMime, completeAddresses, newMessageIdHeader, senderOf } from "../../outgoing.ts";
 import { mailboxSession } from "@otter/runtime/connections/session";
-import { SendUncertain, type DraftSave, type OutgoingMail } from "../provider.ts";
-import { gmailFetch } from "./request.ts";
+import type { SendUncertain, DraftSave, OutgoingMail } from "../provider.ts";
+import * as answers from "./answers.ts";
+import { askGmail, submitGmail } from "./request.ts";
 
 function encodeMessage(raw: string, threadId?: string) {
   return { raw: toBase64Url(utf8Encode(raw)), threadId };
@@ -31,61 +34,60 @@ function compose(
   return encodeMessage(raw, mail.threadId);
 }
 
-async function deliver(
+const deliver = Effect.fnUntraced(function* (
   accountId: string,
   params: OutgoingMail,
   draftId?: string,
-): Promise<{ ok: true; messageId?: string }> {
+): Effect.fn.Return<{ ok: true; messageId?: string }, Error | SendUncertain> {
   const owner = mailboxSession(accountId);
-  const account = await getAccount(accountId);
-  owner.assertActive();
+  const account = yield* attempt(() => getAccount(accountId));
+  yield* evaluate(owner.assertActive);
   const messageId = newMessageIdHeader(account?.email ?? accountId);
-  const message = compose(accountId, account, params, messageId);
-  try {
-    const sent = await gmailFetch<{ id?: string }>(
-      accountId,
-      draftId ? "/drafts/send" : "/messages/send",
-      {
-        method: "POST",
-        body: draftId ? { id: draftId, message } : message,
-      },
-    );
-    return { ok: true, messageId: sent.id };
-  } catch (error) {
-    if (!(error instanceof SendUncertain) || !owner.current()) throw error;
-    const q = encodeURIComponent(`rfc822msgid:${messageId} in:sent`);
-    const found = await gmailFetch<{ messages?: { id: string }[] }>(
-      accountId,
-      `/messages?q=${q}&maxResults=1`,
-    ).catch(() => undefined);
-    const id = found?.messages?.[0]?.id;
-    if (id && owner.current()) return { ok: true, messageId: id };
-    throw error;
-  }
-}
-
-export function sendMessage(accountId: string, params: OutgoingMail) {
-  return deliver(accountId, params);
-}
-
-export function sendDraft(accountId: string, draftId: string, params: OutgoingMail) {
-  return deliver(accountId, params, draftId);
-}
-
-export async function sendRawMessage(accountId: string, raw: string, threadId?: string) {
-  await gmailFetch(accountId, "/messages/send", {
+  const message = yield* evaluate(() => compose(accountId, account, params, messageId));
+  const submit = submitGmail(accountId, draftId ? "/drafts/send" : "/messages/send", {
     method: "POST",
-    body: encodeMessage(raw, threadId),
+    body: draftId ? { id: draftId, message } : message,
   });
-}
+  const inSent = Effect.suspend(() => {
+    const q = encodeURIComponent(`rfc822msgid:${messageId} in:sent`);
+    return askGmail(answers.found, accountId, `/messages?q=${q}&maxResults=1`);
+  });
+  return yield* submit.pipe(
+    Effect.map((id) => ({ ok: true as const, messageId: id })),
+    Effect.catchTag("SendUncertain", (uncertain) =>
+      Effect.gen(function* () {
+        if (!owner.current()) return yield* uncertain;
+        const { messages } = yield* inSent.pipe(Effect.mapError(() => uncertain));
+        const id = messages?.[0]?.id;
+        return id && owner.current() ? { ok: true as const, messageId: id } : yield* uncertain;
+      }),
+    ),
+  );
+});
 
-export async function saveDraft(accountId: string, params: DraftSave) {
+export const sendMessage = (accountId: string, params: OutgoingMail) => deliver(accountId, params);
+
+export const sendDraft = (accountId: string, draftId: string, params: OutgoingMail) =>
+  deliver(accountId, params, draftId);
+
+export const sendRawMessage = (accountId: string, raw: string, threadId?: string) =>
+  Effect.asVoid(
+    Effect.suspend(() =>
+      submitGmail(accountId, "/messages/send", {
+        method: "POST",
+        body: encodeMessage(raw, threadId),
+      }),
+    ),
+  );
+
+export const saveDraft = Effect.fnUntraced(function* (accountId: string, params: DraftSave) {
   const owner = mailboxSession(accountId);
-  const account = await getAccount(accountId);
-  owner.assertActive();
-  const message = compose(accountId, account, params);
+  const account = yield* attempt(() => getAccount(accountId));
+  yield* evaluate(owner.assertActive);
+  const message = yield* evaluate(() => compose(accountId, account, params));
   const { draftId } = params;
-  const saved = await gmailFetch<{ id: string; message?: { id?: string; threadId?: string } }>(
+  const saved = yield* askGmail(
+    answers.savedDraft,
     accountId,
     draftId ? `/drafts/${draftId}` : "/drafts",
     { method: draftId ? "PUT" : "POST", body: { id: draftId || undefined, message } },
@@ -95,4 +97,4 @@ export async function saveDraft(accountId: string, params: DraftSave) {
     messageId: saved.message?.id,
     threadId: saved.message?.threadId,
   };
-}
+});

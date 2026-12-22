@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import type { z } from "zod";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { toBase64 } from "@otter/shared/bytes";
@@ -9,7 +11,15 @@ import { GraphError } from "@otter/runtime/connections/graph";
 import { cancelScheduledSend, scheduleSend, send } from "./send.ts";
 
 const graph = vi.hoisted(() => vi.fn());
-vi.mock("@otter/runtime/connections/graph", async (original) => ({ ...(await original()), graph }));
+vi.mock("@otter/runtime/connections/graph", async (original) => {
+  const { answering } = await import("@otter/runtime/testing");
+  return {
+    ...(await original<typeof import("@otter/runtime/connections/graph")>()),
+    askGraph: (answer: z.ZodType, ...request: unknown[]) =>
+      answering(async () => answer.parse(await graph(...request)))(),
+    tellGraph: answering(graph),
+  };
+});
 vi.mock("./folders.ts", () => ({
   folderLabel: () => "DRAFT",
   isSyncedFolder: () => true,
@@ -33,7 +43,7 @@ beforeEach(() => {
 
 describe("Outlook scheduled sends", () => {
   it("sets the send time, holds the message in the Outbox, then sends it", async () => {
-    expect(await send(ME, mail, SEND_AT)).toEqual({ messageId: "m1" });
+    expect(await Effect.runPromise(send(ME, mail, SEND_AT))).toEqual({ messageId: "m1" });
     expect(calls().slice(1)).toEqual([
       [
         "PATCH",
@@ -50,7 +60,7 @@ describe("Outlook scheduled sends", () => {
   });
 
   it("sends at once without a time", async () => {
-    await send(ME, mail);
+    await Effect.runPromise(send(ME, mail));
     expect(calls().slice(1)).toEqual([["POST", "/me/messages/m1/send", undefined]]);
   });
 
@@ -59,7 +69,7 @@ describe("Outlook scheduled sends", () => {
       if (path.endsWith("/move")) throw new Error("Offline");
       return init?.method === "POST" && path === "/me/messages" ? { id: "m1" } : {};
     });
-    await expect(send(ME, mail, SEND_AT)).rejects.toThrow("Offline");
+    await expect(Effect.runPromise(send(ME, mail, SEND_AT))).rejects.toThrow("Offline");
     expect(calls().at(-1)).toEqual(["POST", "/me/messages/m1/permanentDelete", undefined]);
   });
 
@@ -67,7 +77,7 @@ describe("Outlook scheduled sends", () => {
     graph.mockImplementation(async (_account: string, path: string) =>
       path.includes("$select") ? { id: "m1", isDraft: true } : {},
     );
-    expect(await cancelScheduledSend(ME, "m1")).toBe("cancelled");
+    expect(await Effect.runPromise(cancelScheduledSend(ME, "m1"))).toBe("cancelled");
     expect(calls()).toEqual([
       ["DELETE", "/me/messages/m1", undefined],
       ["GET", "/me/messages/m1?$select=id,isDraft", undefined],
@@ -79,7 +89,7 @@ describe("Outlook scheduled sends", () => {
     graph.mockImplementation(async (_account: string, path: string) =>
       path.includes("$select") ? { id: "m1", isDraft: false } : {},
     );
-    expect(await cancelScheduledSend(ME, "m1")).toBe("sent");
+    expect(await Effect.runPromise(cancelScheduledSend(ME, "m1"))).toBe("sent");
     expect(calls()).toEqual([
       ["DELETE", "/me/messages/m1", undefined],
       ["GET", "/me/messages/m1?$select=id,isDraft", undefined],
@@ -89,7 +99,7 @@ describe("Outlook scheduled sends", () => {
 
   it("counts a message deleted elsewhere as cancelled", async () => {
     graph.mockRejectedValueOnce(new GraphError(404, "ErrorItemNotFound", ""));
-    expect(await cancelScheduledSend(ME, "m1")).toBe("cancelled");
+    expect(await Effect.runPromise(cancelScheduledSend(ME, "m1"))).toBe("cancelled");
   });
 
   it("holds a private copy and discards an unchanged draft only after submission", async () => {
@@ -98,7 +108,9 @@ describe("Outlook scheduled sends", () => {
         ? { id: "d1", isDraft: true, changeKey: "v1" }
         : { id: "m1" },
     );
-    expect(await scheduleSend(ME, mail, SEND_AT, "d1")).toEqual({ messageId: "m1" });
+    expect(await Effect.runPromise(scheduleSend(ME, mail, SEND_AT, "d1"))).toEqual({
+      messageId: "m1",
+    });
     expect(calls().map(([method, path]) => `${method} ${path}`)).toEqual([
       "GET /me/messages/d1?$select=id,isDraft,changeKey,parentFolderId",
       "POST /me/messages",
@@ -116,7 +128,9 @@ describe("Outlook scheduled sends", () => {
       if (path.startsWith("/me/messages/d1?")) return { id: "d1", isDraft: true, changeKey: "v1" };
       return { id: "m1" };
     });
-    await expect(scheduleSend(ME, mail, SEND_AT, "d1")).rejects.toThrow("Offline");
+    await expect(Effect.runPromise(scheduleSend(ME, mail, SEND_AT, "d1"))).rejects.toThrow(
+      "Offline",
+    );
     expect(calls().at(-1)).toEqual(["POST", "/me/messages/m1/permanentDelete", undefined]);
     expect(
       calls().some(([method, path]) => method === "POST" && String(path).includes("/d1/")),
@@ -143,7 +157,9 @@ describe("an attachment Outlook won't take", () => {
       size: bytes.length,
       base64: toBase64(bytes),
     };
-    const error = await send(ME, { ...mail, attachments: [attachment] }).catch((e: unknown) => e);
+    const error = await Effect.runPromise(send(ME, { ...mail, attachments: [attachment] })).catch(
+      (e: unknown) => e,
+    );
     expect(error).toBeInstanceOf(UserError);
     expect((error as UserError).message).toBe(
       "Couldn't upload Synthetic-Tax-Return-2026.pdf to Outlook (413).",
@@ -160,7 +176,7 @@ it("never submits or deletes a delayed Outlook draft after removal", async () =>
     await release.promise;
     return { id: "old" };
   });
-  const result = send(ME, mail);
+  const result = Effect.runPromise(send(ME, mail));
   await started.promise;
   await closeMailbox(ME);
   release.resolve();
@@ -173,6 +189,6 @@ it("doesn't treat a missing isDraft flag as confirmation of an ambiguous send", 
     .mockResolvedValueOnce({ id: "old" })
     .mockRejectedValueOnce(new SendUncertain())
     .mockResolvedValueOnce({ id: "old" });
-  await expect(send(ME, mail)).rejects.toBeInstanceOf(SendUncertain);
+  await expect(Effect.runPromise(send(ME, mail))).rejects.toBeInstanceOf(SendUncertain);
   expect(calls().some(([, path]) => String(path).endsWith("/permanentDelete"))).toBe(false);
 });

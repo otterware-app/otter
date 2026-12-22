@@ -37,6 +37,8 @@ import { turnedOffMailboxes, updateVisibility } from "@otter/extension-mail/core
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { gate } from "@otter/runtime/testing";
 
+import { sendingWith } from "./sending.ts";
+
 const id = "me@example.test";
 const alias = "work@example.test";
 const account = {
@@ -82,7 +84,7 @@ vi.mock("@otter/runtime/connections/account-store", () => ({
   assertMailboxActive: () => {},
 }));
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  providerFor: () => ({ getUnsubscribeHeaders: headers, sendRaw, getSummaries, search }),
+  providerFor: () => sendingWith({ getUnsubscribeHeaders: headers, sendRaw, getSummaries, search }),
   findProvider: () => ({ listIds, getSummaries }),
   isSignedIn: () => true,
 }));
@@ -176,11 +178,11 @@ for (const mode of ["backend", "mailbox"]) {
     headers
       .mockResolvedValueOnce({ listUnsubscribe: "<https://first.example.test/out>" })
       .mockResolvedValueOnce({ listUnsubscribe: "<https://second.example.test/out>" });
-    expect((await getUnsubscribe(id, mode))?.target).toBe("first.example.test");
-    await getUnsubscribe(id, mode);
+    expect((await Effect.runPromise(getUnsubscribe(id, mode)))?.target).toBe("first.example.test");
+    await Effect.runPromise(getUnsubscribe(id, mode));
     expect(headers).toHaveBeenCalledOnce();
     await replace();
-    expect((await getUnsubscribe(id, mode))?.target).toBe("second.example.test");
+    expect((await Effect.runPromise(getUnsubscribe(id, mode)))?.target).toBe("second.example.test");
   });
 }
 
@@ -192,13 +194,13 @@ it("does not let a delayed unsubscribe header replace the new mailbox's cached l
       return { listUnsubscribe: "<https://first.example.test/out>" };
     })
     .mockResolvedValueOnce({ listUnsubscribe: "<https://second.example.test/out>" });
-  const previous = getUnsubscribe(id, message.id);
+  const previous = Effect.runPromise(getUnsubscribe(id, message.id));
   await closeMailbox(id);
-  const next = await getUnsubscribe(id, message.id);
+  const next = await Effect.runPromise(getUnsubscribe(id, message.id));
   release.resolve();
   await expect(previous).rejects.toThrow();
   expect(next?.target).toBe("second.example.test");
-  expect(await getUnsubscribe(id, message.id)).toEqual(next);
+  expect(await Effect.runPromise(getUnsubscribe(id, message.id))).toEqual(next);
   expect(headers).toHaveBeenCalledTimes(2);
 });
 
@@ -211,7 +213,7 @@ it.each([204, 405])(
       oneClick: true,
     });
     vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status }));
-    expect(await unsubscribe(id, message.id)).toEqual({ done: true });
+    expect(await Effect.runPromise(unsubscribe(id, message.id))).toEqual({ done: true });
     expect(sendRaw).toHaveBeenCalledTimes(status === 204 ? 0 : 1);
     expect(isUnsubscribed(id, message.fromEmail)).toBe(true);
   },
@@ -231,7 +233,7 @@ it.each([204, 405])(
       await release.promise;
       return new Response(null, { status });
     });
-    const result = unsubscribe(id, message.id);
+    const result = Effect.runPromise(unsubscribe(id, message.id));
     await started.promise;
     open();
     store.upsertMessageDetail(id, message);
@@ -251,7 +253,7 @@ it("never sends mailto with a new mailbox's credentials after a delayed account 
     await release.promise;
     return account;
   });
-  const result = unsubscribe(id, "delayed");
+  const result = Effect.runPromise(unsubscribe(id, "delayed"));
   await started.promise;
   await closeMailbox(id);
   release.resolve();
@@ -262,7 +264,7 @@ it("never sends mailto with a new mailbox's credentials after a delayed account 
 it("does not submit mailto when the mailbox is no longer configured", async () => {
   headers.mockResolvedValueOnce({ listUnsubscribe: "<mailto:leave@example.test>" });
   getAccount.mockResolvedValueOnce(null);
-  await expect(unsubscribe(id, message.id)).rejects.toThrow("no longer exists");
+  await expect(Effect.runPromise(unsubscribe(id, message.id))).rejects.toThrow("no longer exists");
   expect(sendRaw).not.toHaveBeenCalled();
 });
 

@@ -378,42 +378,52 @@ export function providerScenario(
   });
 
   it("saves drafts, replacing each version, and deletes them", async () => {
-    const first = await provider.saveDraft(accountId, {
-      to: "ann@example.com",
-      subject: "Draft",
-      body: "One",
-    });
+    const first = await Effect.runPromise(
+      provider.saveDraft(accountId, {
+        to: "ann@example.com",
+        subject: "Draft",
+        body: "One",
+      }),
+    );
     expect(first.messageId).toBeTruthy();
-    expect(await provider.getDraftVersion(accountId, first.draftId)).toBe(first.messageId);
-    const second = await provider.saveDraft(accountId, {
-      to: "ann@example.com",
-      subject: "Draft",
-      body: "Two",
-      draftId: first.draftId,
-      threadId: first.threadId,
-    });
+    expect(await Effect.runPromise(provider.getDraftVersion(accountId, first.draftId))).toBe(
+      first.messageId,
+    );
+    const second = await Effect.runPromise(
+      provider.saveDraft(accountId, {
+        to: "ann@example.com",
+        subject: "Draft",
+        body: "Two",
+        draftId: first.draftId,
+        threadId: first.threadId,
+      }),
+    );
     expect(second.draftId).toBe(first.draftId);
     expect(await provider.getReplyHeaders(accountId, second.messageId!)).toEqual({
       messageIdHeader: first.draftId,
       referencesHeader: null,
     });
     expect(second.messageId).not.toBe(first.messageId);
-    expect(await provider.getDraftVersion(accountId, first.draftId)).toBe(second.messageId);
+    expect(await Effect.runPromise(provider.getDraftVersion(accountId, first.draftId))).toBe(
+      second.messageId,
+    );
     expect((await provider.getMessage(accountId, second.messageId!)).bodyText).toContain("Two");
 
     await sync(accountId);
     const cached = cachedByHeader(accountId, first.draftId)!;
     expect(cached.labels).toContain("DRAFT");
-    expect(await provider.findDraftId(accountId, cached.id)).toBe(first.draftId);
+    expect(await Effect.runPromise(provider.findDraftId(accountId, cached.id))).toBe(first.draftId);
 
-    expect(await provider.deleteDraft(accountId, first.draftId)).toEqual({
+    expect(await Effect.runPromise(provider.deleteDraft(accountId, first.draftId))).toEqual({
       messageId: second.messageId,
     });
-    expect(await provider.getDraftVersion(accountId, first.draftId)).toBeNull();
+    expect(await Effect.runPromise(provider.getDraftVersion(accountId, first.draftId))).toBeNull();
   });
 
   it("replaces and deletes draft versions the cache knows when search lags behind", async () => {
-    const first = await provider.saveDraft(accountId, { to: "", subject: "Lagging", body: "1" });
+    const first = await Effect.runPromise(
+      provider.saveDraft(accountId, { to: "", subject: "Lagging", body: "1" }),
+    );
     await sync(accountId);
     const search = ImapClient.prototype.search;
     const lagging = vi.spyOn(ImapClient.prototype, "search").mockImplementation(function (
@@ -424,15 +434,19 @@ export function providerScenario(
       return search.call(this, criteria);
     });
     try {
-      const second = await provider.saveDraft(accountId, {
-        to: "",
-        subject: "Lagging",
-        body: "2",
-        draftId: first.draftId,
-      });
+      const second = await Effect.runPromise(
+        provider.saveDraft(accountId, {
+          to: "",
+          subject: "Lagging",
+          body: "2",
+          draftId: first.draftId,
+        }),
+      );
       await sync(accountId);
-      expect(await provider.getDraftVersion(accountId, first.draftId)).toBe(second.messageId);
-      await provider.deleteDraft(accountId, first.draftId);
+      expect(await Effect.runPromise(provider.getDraftVersion(accountId, first.draftId))).toBe(
+        second.messageId,
+      );
+      await Effect.runPromise(provider.deleteDraft(accountId, first.draftId));
     } finally {
       lagging.mockRestore();
     }
@@ -441,25 +455,31 @@ export function providerScenario(
   });
 
   it("replaces only the draft's own versions, whatever else mentions its id", async () => {
-    const saved = await provider.saveDraft(accountId, { to: "", subject: "Mine", body: "1" });
+    const saved = await Effect.runPromise(
+      provider.saveDraft(accountId, { to: "", subject: "Mine", body: "1" }),
+    );
     const drafts = pathOf(saved.messageId!);
     const decoy = mail({ subject: "Decoy" }).raw.replace(
       /^Message-ID: .*$/m,
       `Message-ID: ${saved.draftId}x`,
     );
     await seed.append(drafts, decoy);
-    await provider.saveDraft(accountId, {
-      to: "",
-      subject: "Mine",
-      body: "2",
-      draftId: saved.draftId,
-    });
+    await Effect.runPromise(
+      provider.saveDraft(accountId, {
+        to: "",
+        subject: "Mine",
+        body: "2",
+        draftId: saved.draftId,
+      }),
+    );
     await seed.select(drafts);
     expect(await seed.search({ header: { name: "Subject", value: "Decoy" } })).toHaveLength(1);
-    await provider.deleteDraft(accountId, saved.draftId);
+    await Effect.runPromise(provider.deleteDraft(accountId, saved.draftId));
     expect(await seed.search({ header: { name: "Subject", value: "Decoy" } })).toHaveLength(1);
-    expect(await provider.getDraftVersion(accountId, "")).toBeNull();
-    expect(await provider.getDraftVersion(accountId, saved.draftId.slice(1, -1))).toBeNull();
+    expect(await Effect.runPromise(provider.getDraftVersion(accountId, ""))).toBeNull();
+    expect(
+      await Effect.runPromise(provider.getDraftVersion(accountId, saved.draftId.slice(1, -1))),
+    ).toBeNull();
   });
 
   it("creates, renames and deletes folders, keeping their mail", async () => {
@@ -608,12 +628,14 @@ export function providerScenario(
   it("sends, filing it in Sent (and, sent to yourself, it arrives)", async ({ skip }) => {
     if (!server().smtp) skip();
     const subject = `Note to self ${counter++}`;
-    await provider.send(accountId, {
-      to: accountId,
-      bcc: "bob@example.com",
-      subject,
-      body: "Remember the milk.",
-    });
+    await Effect.runPromise(
+      provider.send(accountId, {
+        to: accountId,
+        bcc: "bob@example.com",
+        subject,
+        body: "Remember the milk.",
+      }),
+    );
     expect(await filedOnce(subject)).toHaveLength(1);
     await sync(accountId);
     const inSentIds = store
@@ -650,7 +672,9 @@ export function providerScenario(
       return result;
     });
     try {
-      await provider.send(accountId, { to: "bob@example.com", subject, body: "Hi" });
+      await Effect.runPromise(
+        provider.send(accountId, { to: "bob@example.com", subject, body: "Hi" }),
+      );
     } finally {
       filing.mockRestore();
     }
@@ -660,18 +684,22 @@ export function providerScenario(
   it("sends a draft, leaving none behind", async ({ skip }) => {
     if (!server().smtp) skip();
     const subject = `From a draft ${counter++}`;
-    const draft = await provider.saveDraft(accountId, {
-      to: "bob@example.com",
-      subject,
-      body: "1",
-    });
+    const draft = await Effect.runPromise(
+      provider.saveDraft(accountId, {
+        to: "bob@example.com",
+        subject,
+        body: "1",
+      }),
+    );
     await sync(accountId);
-    await provider.sendDraft(accountId, draft.draftId, {
-      to: "bob@example.com",
-      subject,
-      body: "2",
-    });
-    expect(await provider.getDraftVersion(accountId, draft.draftId)).toBeNull();
+    await Effect.runPromise(
+      provider.sendDraft(accountId, draft.draftId, {
+        to: "bob@example.com",
+        subject,
+        body: "2",
+      }),
+    );
+    expect(await Effect.runPromise(provider.getDraftVersion(accountId, draft.draftId))).toBeNull();
     expect(store.getMessageLabelIds(accountId, draft.messageId!)).toBeNull();
     const [uid] = await filedOnce(subject);
     const [filed] = await seed.fetch([uid!], { envelope: true });
@@ -686,49 +714,63 @@ export function providerScenario(
         throw new SmtpError("smtp didn't answer in time.", "timeout", { uncertain: true });
       });
     const subject = `Lost ${counter++}`;
-    const draft = await provider.saveDraft(accountId, {
-      to: "bob@example.com",
-      subject,
-      body: "1",
-    });
+    const draft = await Effect.runPromise(
+      provider.saveDraft(accountId, {
+        to: "bob@example.com",
+        subject,
+        body: "1",
+      }),
+    );
     let spy = lost(false);
     try {
       await expect(
-        provider.sendDraft(accountId, draft.draftId, { to: "bob@example.com", subject, body: "1" }),
+        Effect.runPromise(
+          provider.sendDraft(accountId, draft.draftId, {
+            to: "bob@example.com",
+            subject,
+            body: "1",
+          }),
+        ),
       ).rejects.toBeInstanceOf(SendUncertain);
     } finally {
       spy.mockRestore();
     }
-    expect(await provider.getDraftVersion(accountId, draft.draftId)).toBe(draft.messageId);
+    expect(await Effect.runPromise(provider.getDraftVersion(accountId, draft.draftId))).toBe(
+      draft.messageId,
+    );
     spy = lost(true);
     try {
-      await provider.sendDraft(accountId, draft.draftId, {
-        to: "bob@example.com",
-        subject,
-        body: "1",
-      });
+      await Effect.runPromise(
+        provider.sendDraft(accountId, draft.draftId, {
+          to: "bob@example.com",
+          subject,
+          body: "1",
+        }),
+      );
     } finally {
       spy.mockRestore();
     }
-    expect(await provider.getDraftVersion(accountId, draft.draftId)).toBeNull();
+    expect(await Effect.runPromise(provider.getDraftVersion(accountId, draft.draftId))).toBeNull();
     expect(await filedOnce(subject)).toHaveLength(1);
   }, 30_000);
 
   it("sends a ready-made message without its Bcc", async ({ skip }) => {
     if (!server().smtp) skip();
     const subject = `Raw ${counter++}`;
-    await provider.sendRaw(
-      accountId,
-      [
-        `From: ${accountId}`,
-        `To: ${accountId}`,
-        "Bcc: bob@example.com,",
-        " carol@example.com",
-        `Subject: ${subject}`,
-        "",
-        "Hi",
-        "",
-      ].join("\r\n"),
+    await Effect.runPromise(
+      provider.sendRaw(
+        accountId,
+        [
+          `From: ${accountId}`,
+          `To: ${accountId}`,
+          "Bcc: bob@example.com,",
+          " carol@example.com",
+          `Subject: ${subject}`,
+          "",
+          "Hi",
+          "",
+        ].join("\r\n"),
+      ),
     );
     const [uid] = await filedOnce(subject);
     const [filed] = await seed.fetch([uid!], { headers: true });

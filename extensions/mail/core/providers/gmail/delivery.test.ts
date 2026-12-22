@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { gate } from "@otter/runtime/testing";
@@ -43,7 +44,7 @@ it.each([
       expect(decodeURIComponent(url)).toContain("rfc822msgid:");
       return search();
     });
-    const result = sendMessage(account, mail).catch((error: unknown) => error);
+    const result = Effect.runPromise(sendMessage(account, mail)).catch((error: unknown) => error);
     await vi.runAllTimersAsync();
     expect(post).toHaveBeenCalledOnce();
     expect(search).toHaveBeenCalledOnce();
@@ -56,7 +57,9 @@ it("keeps an ambiguous drafts.send uncertain when Sent is empty", async () => {
   vi.stubGlobal("fetch", (_: string, init: RequestInit) =>
     init.method === "POST" ? post() : new Response("{}"),
   );
-  const result = sendDraft(account, "draft", mail).catch((error: unknown) => error);
+  const result = Effect.runPromise(sendDraft(account, "draft", mail)).catch(
+    (error: unknown) => error,
+  );
   await vi.runAllTimersAsync();
   expect(await result).toBeInstanceOf(SendUncertain);
   expect(post).toHaveBeenCalledOnce();
@@ -78,7 +81,7 @@ it("doesn't submit after the mailbox closes while authorizing", async () => {
       },
     },
   });
-  const result = sendMessage(account, mail);
+  const result = Effect.runPromise(sendMessage(account, mail));
   await started.promise;
   await closeMailbox(account);
   release.resolve();
@@ -95,7 +98,7 @@ it("doesn't look up a lost submission in a replacement mailbox", async () => {
     return new Response("", { status: 503 });
   });
   vi.stubGlobal("fetch", post);
-  const result = sendMessage(account, mail).catch((error: unknown) => error);
+  const result = Effect.runPromise(sendMessage(account, mail)).catch((error: unknown) => error);
   await started.promise;
   await closeMailbox(account);
   release.resolve();
@@ -114,7 +117,7 @@ it("retains a confirmed delivery when the mailbox closes after submission", asyn
     return new Response('{"id":"sent"}');
   });
   vi.stubGlobal("fetch", post);
-  const result = sendMessage(account, mail);
+  const result = Effect.runPromise(sendMessage(account, mail));
   await started.promise;
   await closeMailbox(account);
   release.resolve();

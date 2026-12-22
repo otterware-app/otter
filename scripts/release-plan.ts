@@ -113,6 +113,7 @@ const RELEASE_EXCLUDES = [
   "scripts/agents-server/",
   "scripts/health.test.ts",
   "scripts/hotspots.ts",
+  "scripts/unrun-effects.ts",
   "knip.jsonc",
   ".jscpd.json",
 ];

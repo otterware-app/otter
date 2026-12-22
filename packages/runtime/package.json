@@ -17,7 +17,8 @@
     "@otter/shared": "workspace:*",
     "@otterware/sdk": "workspace:*",
     "better-auth": "^1.7.6",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "zod": "^4.6.5"
   },
   "devDependencies": {
     "typescript": "catalog:",

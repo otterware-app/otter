@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "./effects.ts";
+import { asError, attempt } from "./effects.ts";
 
 export function mapPool<T, R>(
   items: readonly T[],
@@ -97,6 +97,27 @@ export async function raceAbort<T>(
     if (listener) signal.removeEventListener("abort", listener);
   }
 }
+
+/** Lets an abort made in the turn a request starts win, before anything is asked of anyone. */
+export const nextTurn = Effect.promise(() => Promise.resolve());
+
+/** `work`, or `signal`'s reason as soon as it aborts. */
+export const unlessAborted = <A, E, R>(
+  work: Effect.Effect<A, E, R>,
+  signal: AbortSignal | undefined,
+): Effect.Effect<A, E | Error, R> => {
+  if (!signal) return work;
+  const aborted = Effect.callback<never, Error>((resume) => {
+    const abort = () => resume(Effect.fail(asError(signal.reason ?? timedOut())));
+    signal.addEventListener("abort", abort, { once: true });
+    return Effect.sync(() => signal.removeEventListener("abort", abort));
+  });
+  return Effect.suspend(() =>
+    signal.aborted
+      ? Effect.fail(asError(signal.reason ?? timedOut()))
+      : Effect.raceFirst(work, aborted),
+  );
+};
 
 /** Waits `ms`, or rejects immediately when `signal` aborts, clearing the timer and listener. */
 export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {

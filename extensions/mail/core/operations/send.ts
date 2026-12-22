@@ -110,7 +110,7 @@ const schedule = Effect.fn("Mail.schedule")(function* (
 ) {
   const { accountId, mail, session } = message;
   const scheduled = yield* Effect.result(
-    attempt(() => scheduleSend(accountId, mail, time, draft, message.context)),
+    scheduleSend(accountId, mail, time, draft, message.context),
   );
   if (Result.isFailure(scheduled)) {
     const error = scheduled.failure;
@@ -153,11 +153,9 @@ const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?
       const revision = session.saved(draft)?.messageId ?? message.expectRevision;
       const context = message.context ?? (revision ? { expectRevision: revision } : undefined);
       const sent = yield* Effect.result(
-        attempt(() =>
-          context
-            ? provider.sendDraft(accountId, draft, mail, context)
-            : provider.sendDraft(accountId, draft, mail),
-        ),
+        context
+          ? provider.sendDraft(accountId, draft, mail, context)
+          : provider.sendDraft(accountId, draft, mail),
       );
       if (Result.isSuccess(sent)) {
         const previous = session.saved(draft)?.messageId;
@@ -182,9 +180,9 @@ const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?
       )
         return yield* Effect.fail(error);
       // A refused send and a confirmed missing draft are both required before sending directly.
-      const version = yield* attempt(() => provider.getDraftVersion(accountId, draft)).pipe(
-        Effect.catch(() => Effect.fail(error)),
-      );
+      const version = yield* provider
+        .getDraftVersion(accountId, draft)
+        .pipe(Effect.catch(() => Effect.fail(error)));
       if (version !== null) return yield* Effect.fail(error);
       gone = true;
     }
@@ -202,12 +200,12 @@ const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?
     if (!owner.current() || (draft && error instanceof UserError)) return yield* Effect.fail(error);
     if (draft && !gone) return yield* Effect.fail(new DeliveryFailed(error, true));
     const saved = yield* Effect.result(
-      attempt(() => provider.saveDraft(accountId, { ...mail, draftId: existing })),
+      provider.saveDraft(accountId, { ...mail, draftId: existing }),
     );
     if (Result.isSuccess(saved) && owner.current() && message.fingerprint) {
       const draft = saved.success;
       session.remember(draft.draftId, message.fingerprint, draft.messageId, draft.revision);
-      yield* attempt(() => mirrorDraft(owner, draft, mail)).pipe(Effect.ignore);
+      yield* mirrorDraft(owner, draft, mail);
     }
     return yield* Effect.fail(new DeliveryFailed(error, Result.isSuccess(saved)));
   }
@@ -261,7 +259,7 @@ const sendPrepared = Effect.fn("Mail.sendPrepared")(function* (
   let draft = source;
   if (!message.context) {
     if (source && message.expectRevision) {
-      const version = yield* attempt(() => provider.getDraftVersion(accountId, source));
+      const version = yield* provider.getDraftVersion(accountId, source);
       yield* evaluate(owner.assertActive);
       if (version !== message.expectRevision)
         return yield* Effect.fail(
@@ -289,7 +287,7 @@ const submit = Effect.fn("Mail.submit")(function* (
   const { owner, key, draftId } = session;
   const submission: Submission = { ...message };
   if (key || draftId || provider.getDraftRevision) {
-    const fingerprint = yield* attempt(() => draftFingerprint(mail));
+    const fingerprint = yield* draftFingerprint(mail);
     const digest = yield* attempt(() =>
       sha256Hex(JSON.stringify([fingerprint, mail.threadId, replyTo, time])),
     );

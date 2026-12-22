@@ -9,13 +9,17 @@ import { backendCache } from "@otter/runtime/cache";
  * just did, sync, and offline downloads.
  */
 
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
+import * as Result from "effect/Result";
 import type { ImapSettings } from "@otter/contracts";
 
 import { mailActivity, requestSignal } from "../../activity.ts";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { platform } from "@otter/runtime/platform";
-import { raceAbort, throwIfAborted } from "@otter/runtime/pool";
+import { raceAbort, throwIfAborted, unlessAborted } from "@otter/runtime/pool";
+import { CurrentLane } from "@otter/runtime/connections/requests";
 import {
   connectImap,
   ImapClient,
@@ -45,7 +49,8 @@ const RANK = { opened: 0, user: 1, sync: 2, backfill: 3, prefetch: 4 } as const;
 type Connection = {
   client: ImapClient | null;
   busy: boolean;
-  command?: Promise<unknown>;
+  /** Settles once the command under way has used its answer. */
+  command?: Deferred.Deferred<void>;
   closed: boolean;
   retire?: boolean;
   waiting: { rank: number; start: () => void; cancel: (error: Error) => void }[];
@@ -146,39 +151,31 @@ function connectionFor(accountId: string): Connection {
   return connection;
 }
 
-async function acquire(
-  connection: Connection,
-  opened: boolean,
-  signal?: AbortSignal,
-): Promise<void> {
-  throwIfAborted(signal);
-  if (!connection.busy) {
-    connection.busy = true;
-    return;
-  }
-  const rank = RANK[opened ? "opened" : (tier().get() ?? "user")];
-  await new Promise<void>((resolve, reject) => {
-    const entry = {
-      rank,
-      cancel(error: Error) {
-        signal?.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-      start: () => {
-        signal?.removeEventListener("abort", onAbort);
-        resolve();
-      },
-    };
-    const onAbort = () => {
-      const i = connection.waiting.indexOf(entry);
-      if (i >= 0) connection.waiting.splice(i, 1);
-      reject(signal?.reason ?? new Error("The request timed out."));
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const at = connection.waiting.findIndex((w) => w.rank > rank);
-    connection.waiting.splice(at < 0 ? connection.waiting.length : at, 0, entry);
+const acquire = (accountId: string, connection: Connection, rank: number) =>
+  Effect.suspend(() => {
+    if (!connection.busy) {
+      connection.busy = true;
+      return Effect.void;
+    }
+    return Effect.callback<void, Error>((resume) => {
+      let granted = false;
+      const entry = {
+        rank,
+        cancel: (error: Error) => resume(Effect.fail(error)),
+        start: () => {
+          granted = true;
+          resume(Effect.void);
+        },
+      };
+      const at = connection.waiting.findIndex((w) => w.rank > rank);
+      connection.waiting.splice(at < 0 ? connection.waiting.length : at, 0, entry);
+      return Effect.sync(() => {
+        const i = connection.waiting.indexOf(entry);
+        if (i >= 0) connection.waiting.splice(i, 1);
+        else if (granted) release(accountId, connection);
+      });
+    });
   });
-}
 
 function release(accountId: string, connection: Connection): void {
   if (connection.closed) return;
@@ -208,96 +205,130 @@ function release(accountId: string, connection: Connection): void {
 const isConnectionFailure = (err: unknown) =>
   err instanceof MailProtocolError && (err.kind === "network" || err.kind === "timeout");
 
+type Use = { retry?: boolean; opened?: Opened };
+
 /**
- * Runs `fn` on the account's command connection once it's this caller's
+ * Runs `use` on the account's command connection once it's this caller's
  * turn. A reused connection the server dropped meanwhile is reopened and
- * `fn` tried once more, unless `retry` is false (APPEND: never twice).
+ * `use` tried once more, unless `retry` is false (APPEND: never twice).
  */
-export async function withImap<T>(
+export const useImap = Effect.fnUntraced(function* <A>(
   accountId: string,
-  fn: (client: ImapClient) => Promise<T>,
-  opts: { retry?: boolean; opened?: Opened } = {},
-): Promise<T> {
-  const { opened } = opts;
-  const signal =
-    opened?.signal ?? (tier().get() ? requestSignal(mailActivity(accountId)) : undefined);
-  throwIfAborted(signal);
-  assertMailboxActive(accountId);
+  use: (client: ImapClient) => Effect.Effect<A, Error>,
+  { retry = true, opened }: Use = {},
+): Effect.fn.Return<A, Error> {
+  const lane = yield* CurrentLane;
+  const signal = opened?.signal ?? (lane ? requestSignal(mailActivity(accountId)) : undefined);
+  yield* evaluate(() => {
+    throwIfAborted(signal);
+    assertMailboxActive(accountId);
+  });
   const owner = captureMailbox(accountId);
   const connection = connectionFor(accountId);
-  await acquire(connection, opened !== undefined, signal);
-  connection.idle?.interruptUnsafe();
-  const onAbort = () => {
-    if (connection.client) {
-      connection.client.close();
-      connection.client = null;
-    }
+  const drop = () => {
+    connection.client?.close();
+    connection.client = null;
   };
-  signal?.addEventListener("abort", onAbort, { once: true });
-  const assertActive = () => {
+  const assertActive = evaluate(() => {
     throwIfAborted(signal);
     owner.assertActive();
     assertMailboxActive(accountId);
     if (connection.closed) throw new SyncCancelled(accountId);
-  };
-  const openWithSignal = async () => {
-    assertActive();
+  });
+
+  const open = Effect.gen(function* () {
+    yield* assertActive;
     const opening = openImap(accountId, signal);
-    const client = await raceAbort(opening, signal, () => {
+    const closeOnceOpen = Effect.sync(() => {
       void opening.then(
-        (c) => c.close(),
+        (late) => late.close(),
         () => {},
       );
     });
-    try {
-      assertActive();
-    } catch (error) {
-      client.close();
-      throw error;
-    }
+    const client = yield* unlessAborted(
+      attempt(() => opening),
+      signal,
+    ).pipe(Effect.onError(() => closeOnceOpen));
+    yield* assertActive.pipe(Effect.tapError(() => Effect.sync(() => client.close())));
     connection.client = client;
-  };
-  const execute = async () => {
-    assertActive();
-    if (!connection.client) throw new SyncCancelled(accountId);
-    const command = fn(connection.client);
+  });
+  const run = Effect.gen(function* () {
+    yield* assertActive;
+    if (!connection.client) return yield* Effect.fail(new SyncCancelled(accountId));
+    const command = Deferred.makeUnsafe<void>();
     connection.command = command;
-    try {
-      const result = await command;
-      owner.assertActive();
-      opened?.mark("read");
-      return result;
-    } finally {
-      connection.command = undefined;
-    }
-  };
-  try {
-    assertActive();
+    const result = yield* use(connection.client).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          connection.command = undefined;
+          Deferred.doneUnsafe(command, Effect.void);
+        }),
+      ),
+    );
+    yield* evaluate(owner.assertActive);
+    opened?.mark("read");
+    return result;
+  });
+  const session = Effect.gen(function* () {
+    yield* assertActive;
     opened?.mark("queued");
     const reused = connection.client?.isOpen === true;
-    if (!reused) await openWithSignal();
+    if (!reused) yield* open;
     opened?.mark("signedIn");
-    try {
-      return await execute();
-    } catch (err) {
-      if (!connection.client?.isOpen) connection.client = null;
-      throwIfAborted(signal);
-      if (!reused || opts.retry === false || !isConnectionFailure(err)) throw err;
-      await openWithSignal();
-      return await execute();
-    }
-  } catch (err) {
-    if (connection.closed) throw new SyncCancelled(accountId);
+    const first = yield* Effect.result(run);
+    if (Result.isSuccess(first)) return first.success;
+    if (!connection.client?.isOpen) connection.client = null;
+    yield* evaluate(() => throwIfAborted(signal));
+    if (!reused || !retry || !isConnectionFailure(first.failure))
+      return yield* Effect.fail(first.failure);
+    yield* open;
+    return yield* run;
+  });
+  const explain = Effect.fnUntraced(function* (error: Error) {
+    if (connection.closed) return yield* Effect.fail(new SyncCancelled(accountId));
     if (owner.current() && !signal?.aborted) {
-      const access = await accessFor(accountId).catch(() => null);
-      if (access) tagFailure(err, access.settings.imap.host, access.settings.username);
+      const access = yield* attempt(() => accessFor(accountId)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (access) tagFailure(error, access.settings.imap.host, access.settings.username);
     }
-    throw err;
-  } finally {
-    signal?.removeEventListener("abort", onAbort);
-    release(accountId, connection);
-  }
-}
+    return yield* Effect.fail(error);
+  });
+  // Closing the socket is what stops a command that was sent.
+  const whileWanted = Effect.acquireUseRelease(
+    Effect.sync(() => signal?.addEventListener("abort", drop, { once: true })),
+    () => session,
+    () => Effect.sync(() => signal?.removeEventListener("abort", drop)),
+  ).pipe(
+    Effect.onInterrupt(() => Effect.sync(drop)),
+    Effect.catch(explain),
+  );
+
+  const rank = RANK[opened ? "opened" : (lane ?? "user")];
+  return yield* Effect.uninterruptibleMask((restore) =>
+    restore(unlessAborted(acquire(accountId, connection, rank), signal)).pipe(
+      Effect.andThen(
+        restore(
+          Effect.suspend(() => {
+            connection.idle?.interruptUnsafe();
+            return whileWanted;
+          }),
+        ).pipe(Effect.ensuring(Effect.sync(() => release(accountId, connection)))),
+      ),
+    ),
+  );
+});
+
+export const withImap = <T>(
+  accountId: string,
+  fn: (client: ImapClient) => Promise<T>,
+  opts?: Use,
+): Promise<T> =>
+  Effect.runPromise(
+    useImap(accountId, (client) => attempt(() => fn(client)), opts).pipe(
+      Effect.provideService(CurrentLane, tier().get()),
+    ),
+  );
 
 /** A folder was recreated (new UIDVALIDITY) while we worked in it: the next sync starts it over. */
 export class FolderChanged extends Error {
@@ -394,7 +425,7 @@ export async function closeImap(accountId: string): Promise<void> {
     active.stopResume = undefined;
   }
   // An accepted command can still be applying its result to SQLite as the socket closes.
-  await connection.command?.catch(() => {});
+  if (connection.command) await Effect.runPromise(Deferred.await(connection.command));
 }
 
 export async function closeImapConnections(): Promise<void> {

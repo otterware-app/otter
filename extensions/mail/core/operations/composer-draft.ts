@@ -47,7 +47,10 @@ export const finalDraft = Effect.fn("Mail.finalDraft")(function* (
   if (!draftId) return;
   if (session.saved(draftId)?.fingerprint === fingerprint) return draftId;
   const saved = yield* Effect.result(
-    attempt(() => providerFor(accountId).saveDraft(accountId, { ...content, draftId })),
+    Effect.flatMap(
+      evaluate(() => providerFor(accountId)),
+      (provider) => provider.saveDraft(accountId, { ...content, draftId }),
+    ),
   );
   yield* evaluate(owner.assertActive);
   if (saved._tag === "Failure") {
@@ -57,7 +60,7 @@ export const finalDraft = Effect.fn("Mail.finalDraft")(function* (
   }
   const res = saved.success;
   session.remember(res.draftId, fingerprint, res.messageId, res.revision);
-  yield* attempt(() => mirrorDraft(owner, res, content));
+  yield* mirrorDraft(owner, res, content);
   yield* evaluate(owner.assertActive);
   return res.draftId;
 });
@@ -71,9 +74,7 @@ export const deleteComposerDraft = Effect.fn("Mail.deleteComposerDraft")(functio
   const { accountId } = owner;
   yield* evaluate(owner.assertActive);
   const provider = yield* evaluate(() => providerFor(accountId));
-  const result = yield* Effect.result(
-    attempt(() => provider.deleteDraft(accountId, draftId, expectRevision)),
-  );
+  const result = yield* Effect.result(provider.deleteDraft(accountId, draftId, expectRevision));
   yield* evaluate(owner.assertActive);
   if (result._tag === "Failure" && result.failure instanceof DraftChanged) return false;
   if (result._tag === "Failure" && provider.errorKind(result.failure) !== "notFound")

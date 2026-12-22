@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { evaluate } from "@otter/runtime/effects";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import {
   mailboxSession,
   mailboxState,
@@ -11,7 +11,7 @@ import { sha256Hex } from "@otter/shared/bytes";
 import { attachmentFingerprint } from "../outgoing.ts";
 import { getAccount } from "@otter/runtime/connections/account-store";
 import * as mailStore from "../storage/mail-store.ts";
-import type { ComposeAttachment, MessageSummary } from "@otter/contracts/mail-model";
+import type { ComposeAttachment, MailAccount, MessageSummary } from "@otter/contracts/mail-model";
 
 const drafts = mailboxState(() => ({
   sessions: new Map<string, { id: string; revision?: string }>(),
@@ -76,12 +76,12 @@ export type DraftContent = {
   attachments?: ComposeAttachment[];
 };
 
-export async function draftFingerprint(content: DraftContent): Promise<string> {
-  const attachments = content.attachments?.length
-    ? await attachmentFingerprint(content.attachments)
-    : "";
-  return sha256Hex(
-    JSON.stringify([
+export const draftFingerprint = (content: DraftContent) =>
+  attempt(async () => {
+    const attachments = content.attachments?.length
+      ? await attachmentFingerprint(content.attachments)
+      : "";
+    const parts = [
       content.from ?? "",
       content.to,
       content.cc ?? "",
@@ -90,9 +90,9 @@ export async function draftFingerprint(content: DraftContent): Promise<string> {
       content.body,
       content.bodyHtml ?? "",
       attachments,
-    ]),
-  );
-}
+    ];
+    return sha256Hex(JSON.stringify(parts));
+  });
 
 /**
  * Mirrors a saved draft into the cache from what was just saved — no Gmail
@@ -100,22 +100,22 @@ export async function draftFingerprint(content: DraftContent): Promise<string> {
  * reopening it needs no Gmail lookup. With attachments only the summary is
  * mirrored (the cache's attachment list comes from Gmail's ids).
  */
-export async function mirrorDraft(
+export const mirrorDraft = (
   owner: MailboxSession,
   res: { draftId: string; messageId?: string; threadId?: string; revision?: string },
   content: DraftContent,
   sessionKey?: string,
-): Promise<void> {
-  if (!res.messageId || !owner.current()) return;
+) => {
+  const { messageId } = res;
+  if (!messageId || !owner.current()) return Effect.void;
   const { accountId } = owner;
-  try {
-    const account = await getAccount(accountId);
+  const mirror = (account: MailAccount | null) => {
     if (!owner.current()) return;
-    const labels = mailStore.getMessageLabelIds(accountId, res.messageId);
+    const labels = mailStore.getMessageLabelIds(accountId, messageId);
     const labelIds = labels?.includes("DRAFT") ? labels : ["DRAFT"];
     const summary: MessageSummary = {
-      id: res.messageId,
-      threadId: res.threadId ?? res.messageId,
+      id: messageId,
+      threadId: res.threadId ?? messageId,
       fromName: account?.displayName || account?.name || "",
       fromEmail: content.from || account?.email || accountId,
       to: content.to,
@@ -130,7 +130,7 @@ export async function mirrorDraft(
       hasAttachments: (content.attachments?.length ?? 0) > 0,
     };
     if (summary.hasAttachments) {
-      mailStore.invalidateMessageDetail(accountId, res.messageId);
+      mailStore.invalidateMessageDetail(accountId, messageId);
       mailStore.upsertMessages(accountId, [summary], { counted: true });
     } else {
       mailStore.upsertMessageDetail(
@@ -145,10 +145,16 @@ export async function mirrorDraft(
         { counted: true },
       );
     }
-    mailStore.setDraftId(accountId, res.messageId, res.draftId, sessionKey);
-    mailStore.deleteOlderDraftVersions(accountId, res.draftId, res.messageId);
-  } catch (err) {
-    if (owner.current())
-      logger.failure("mail", "Could not update the local copy of a saved draft", err);
-  }
-}
+    mailStore.setDraftId(accountId, messageId, res.draftId, sessionKey);
+    mailStore.deleteOlderDraftVersions(accountId, res.draftId, messageId);
+  };
+  return attempt(() => getAccount(accountId)).pipe(
+    Effect.flatMap((account) => evaluate(() => mirror(account))),
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        if (owner.current())
+          logger.failure("mail", "Could not update the local copy of a saved draft", error);
+      }),
+    ),
+  );
+};

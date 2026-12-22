@@ -1,3 +1,7 @@
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Result from "effect/Result";
+import type { z } from "zod";
 import { backendCache } from "../cache.ts";
 /**
  * Microsoft Graph, for one Outlook mailbox at a time.
@@ -14,11 +18,18 @@ import { backendCache } from "../cache.ts";
  */
 
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "../identity/microsoft.ts";
+import { attempt, evaluate } from "../effects.ts";
 import { platform } from "../platform.ts";
-import { raceAbort, requestTimeout, sleepAbortable, throwIfAborted } from "../pool.ts";
+import {
+  nextTurn,
+  requestTimeout,
+  sleepAbortable,
+  throwIfAborted,
+  unlessAborted,
+} from "../pool.ts";
 import { sharedMailbox } from "./account-store.ts";
 import { mailboxSession } from "./session.ts";
-import type { ErrorKind, Lane, Opened } from "./requests.ts";
+import { CurrentLane, type ErrorKind, type Lane, type Opened } from "./requests.ts";
 
 export const GRAPH = "https://graph.microsoft.com/v1.0";
 export const GRAPH_BETA = "https://graph.microsoft.com/beta";
@@ -127,52 +138,67 @@ const cooldownUntil = backendCache(() => new Map<string, number>());
 export const isCoolingDown = (accountId: string): boolean =>
   Date.now() < (cooldownUntil().get(accountId) ?? 0);
 
-async function takeSlot(
-  accountId: string,
-  opened: boolean,
-  signal?: AbortSignal,
-  explicitLane?: Lane,
-): Promise<() => void> {
-  throwIfAborted(signal);
-  let s = slots().get(accountId);
-  if (!s) slots().set(accountId, (s = { inFlight: 0, waiting: [] }));
-  const lane = explicitLane ?? tier().get();
-  const rank = opened ? RANK.opened : lane ? RANK[lane] : RANK.user;
-  if (!opened && lane && isCoolingDown(accountId)) {
-    await sleepAbortable((cooldownUntil().get(accountId) ?? 0) - Date.now(), signal);
+const rankOf = (opened: boolean, lane: Lane | undefined) =>
+  opened ? RANK.opened : lane ? RANK[lane] : RANK.user;
+
+function freeSlot(s: Slots) {
+  s.inFlight--;
+  const next = s.waiting[0];
+  if (next && s.inFlight < limitFor(next.rank)) {
+    s.waiting.shift();
+    s.inFlight++;
+    next.start();
   }
-  if (s.inFlight >= limitFor(rank) || (s.waiting[0] && s.waiting[0].rank <= rank)) {
-    await new Promise<void>((resolve, reject) => {
-      const entry = {
-        rank,
-        start: () => {
-          signal?.removeEventListener("abort", onAbort);
-          resolve();
-        },
+}
+
+const takeSlot = (s: Slots, rank: number) =>
+  Effect.suspend(() => {
+    const mayStart = s.inFlight < limitFor(rank) && !(s.waiting[0] && s.waiting[0].rank <= rank);
+    if (mayStart) {
+      s.inFlight++;
+      return Effect.void;
+    }
+    return Effect.callback<void>((resume) => {
+      let granted = false;
+      const start = () => {
+        granted = true;
+        resume(Effect.void);
       };
-      const onAbort = () => {
-        const i = s.waiting.indexOf(entry);
-        if (i >= 0) s.waiting.splice(i, 1);
-        reject(signal?.reason ?? new Error("The request timed out."));
-      };
-      signal?.addEventListener("abort", onAbort, { once: true });
+      const entry = { rank, start };
       const at = s.waiting.findIndex((w) => w.rank > rank);
       if (at < 0) s.waiting.push(entry);
       else s.waiting.splice(at, 0, entry);
+      return Effect.sync(() => {
+        const i = s.waiting.indexOf(entry);
+        if (i >= 0) s.waiting.splice(i, 1);
+        else if (granted) freeSlot(s);
+      });
     });
-  } else {
-    s.inFlight++;
-  }
-  return () => {
-    s.inFlight--;
-    const next = s.waiting[0];
-    if (next && s.inFlight < limitFor(next.rank)) {
-      s.waiting.shift();
-      s.inFlight++;
-      next.start();
-    }
-  };
-}
+  });
+
+/** `work`, in one of the mailbox's slots once it is its turn. */
+const inSlot = <A>(call: Call, work: Effect.Effect<A, Error>) =>
+  Effect.gen(function* () {
+    const { accountId, lane, signal } = call;
+    const opened = call.init.opened !== undefined;
+    let s = slots().get(accountId);
+    if (!s) slots().set(accountId, (s = { inFlight: 0, waiting: [] }));
+    const mailboxSlots = s;
+    if (!opened && lane && isCoolingDown(accountId))
+      yield* wait((cooldownUntil().get(accountId) ?? 0) - Date.now(), signal);
+    return yield* Effect.uninterruptibleMask((restore) =>
+      restore(unlessAborted(takeSlot(mailboxSlots, rankOf(opened, lane)), signal)).pipe(
+        Effect.andThen(
+          restore(Effect.andThen(nextTurn, work)).pipe(
+            Effect.ensuring(Effect.sync(() => freeSlot(mailboxSlots))),
+          ),
+        ),
+      ),
+    );
+  });
+
+const wait = (ms: number, signal: AbortSignal | undefined) =>
+  unlessAborted(Effect.sleep(Math.max(0, ms)), signal);
 
 export function forgetGraph(accountId: string): void {
   slots().delete(accountId);
@@ -213,77 +239,104 @@ type Call = {
   accountId: string;
   path: string;
   init: GraphInit;
+  lane: Lane | undefined;
   signal: AbortSignal | undefined;
-  isBackground: boolean;
-  assertWanted(): void;
-  assertMailboxOpen(): void;
+  assertWanted: Effect.Effect<void, Error>;
+  assertMailboxOpen: Effect.Effect<void, Error>;
 };
 
 type Refusal = { kind: "refused"; error: GraphError; retryAfterMs: number };
-type Attempt<T> = { kind: "answered"; value: T } | { kind: "unsent"; error: unknown } | Refusal;
+type Attempt<T> = { kind: "answered"; value: T } | { kind: "unsent"; error: Error } | Refusal;
 type Retries = { tokenRefreshed: boolean; throttled: number; transient: number };
 type ReadBody<T> = (response: Response) => Promise<T>;
 
-async function request<T>(
+/** What may have taken effect (`onUncertain`) is seen through, never interrupted. */
+const request = <T>(accountId: string, path: string, init: GraphInit, readBody: ReadBody<T>) => {
+  const asking = askUntilAnswered(accountId, path, init, readBody);
+  return init.onUncertain ? Effect.uninterruptible(asking) : asking;
+};
+
+const askUntilAnswered = Effect.fnUntraced(function* <T>(
   accountId: string,
   path: string,
   init: GraphInit,
   readBody: ReadBody<T>,
-): Promise<T> {
+) {
   const signal = init.opened?.signal ?? init.signal;
-  const isBackground = (init.lane ?? tier().get()) !== undefined;
+  const lane = init.lane ?? (yield* CurrentLane);
   const mailbox = mailboxSession(accountId);
-  const assertMailboxOpen = () => {
+  const assertMailboxOpen = evaluate(() => {
     mailbox.assertActive();
     throwIfAborted(signal);
-  };
-  const assertWanted = () => {
+  });
+  const assertWanted = evaluate(() => {
     mailbox.assertActive();
     init.assertActive?.();
     throwIfAborted(signal);
-  };
-  const call = { accountId, path, init, signal, isBackground, assertWanted, assertMailboxOpen };
+  });
+  const call: Call = { accountId, path, init, lane, signal, assertWanted, assertMailboxOpen };
   const retries: Retries = { tokenRefreshed: false, throttled: 0, transient: 0 };
   for (;;) {
-    assertWanted();
-    const attempt = await tryCall(call, readBody);
-    if (attempt.kind === "answered") return attempt.value;
-    assertWanted();
+    yield* assertWanted;
+    const tried = yield* tryCall(call, readBody);
+    if (tried.kind === "answered") return tried.value;
+    yield* assertWanted;
     const readyToRetry =
-      attempt.kind === "refused"
-        ? await recoverFromRefusal(call, attempt, retries)
-        : isNetworkError(attempt.error) && (await waitOutTransient(call, 2000, retries));
-    if (!readyToRetry) throw attempt.error;
+      tried.kind === "refused"
+        ? yield* recoverFromRefusal(call, tried, retries)
+        : isNetworkError(tried.error) && (yield* waitOutTransient(call, 2000, retries));
+    if (!readyToRetry) return yield* Effect.fail(tried.error);
   }
-}
+});
 
-async function tryCall<T>(call: Call, readBody: ReadBody<T>): Promise<Attempt<T>> {
-  const { opened, onUncertain, lane } = call.init;
-  const release = await takeSlot(call.accountId, opened !== undefined, call.signal, lane);
-  let timeout: ReturnType<typeof requestTimeout> | undefined;
-  try {
-    let response: Response;
-    try {
-      const token = await signIn(call);
-      opened?.mark("signedIn");
-      call.assertWanted();
-      const body = requestBody(call.init);
-      timeout = requestTimeout(REQUEST_TIMEOUT_MS, call.signal);
-      response = await send(call, token, body, timeout.signal);
-    } catch (error) {
-      const mayHaveTakenEffect = onUncertain && timeout;
-      if (mayHaveTakenEffect) throw onUncertain(error);
-      return { kind: "unsent", error };
-    } finally {
-      release();
-    }
-    opened?.mark("answered");
-    if (!response.ok) return await readRefusal(response, onUncertain);
-    return { kind: "answered", value: await readAnswer(call, response, readBody) };
-  } finally {
-    timeout?.done();
+/** The deadline covers sending and reading the answer: `started` once it runs. */
+type Deadline = { started?: ReturnType<typeof requestTimeout> };
+
+const tryCall = <T>(call: Call, readBody: ReadBody<T>): Effect.Effect<Attempt<T>, Error> =>
+  Effect.acquireUseRelease(
+    Effect.sync((): Deadline => ({})),
+    (deadline) => exchange(call, readBody, deadline),
+    ({ started }, exit) =>
+      Effect.sync(() => (Exit.isSuccess(exit) ? started?.done() : started?.abort())),
+  );
+
+const exchange = Effect.fnUntraced(function* <T>(
+  call: Call,
+  readBody: ReadBody<T>,
+  deadline: Deadline,
+) {
+  const { opened, onUncertain } = call.init;
+  const submit = Effect.gen(function* () {
+    const token = yield* signIn(call);
+    opened?.mark("signedIn");
+    yield* call.assertWanted;
+    const body = yield* evaluate(() => requestBody(call.init));
+    const timeout = requestTimeout(REQUEST_TIMEOUT_MS, call.signal);
+    deadline.started = timeout;
+    return yield* attempt(() => send(call, token, body, timeout.signal));
+  });
+  let turnCame = false;
+  const sent = yield* Effect.result(
+    inSlot(
+      call,
+      Effect.suspend(() => {
+        turnCame = true;
+        return submit;
+      }),
+    ),
+  );
+  if (Result.isFailure(sent)) {
+    const error = sent.failure;
+    if (!turnCame) return yield* Effect.fail(error);
+    const mayHaveTakenEffect = onUncertain && deadline.started;
+    if (mayHaveTakenEffect) return yield* Effect.fail(onUncertain(error));
+    return { kind: "unsent", error } as const;
   }
-}
+  const response = sent.success;
+  opened?.mark("answered");
+  if (!response.ok) return yield* readRefusal(response, onUncertain);
+  return { kind: "answered", value: yield* readAnswer(call, response, readBody) } as const;
+});
 
 function microsoftLogin(accountId: string) {
   const auth = platform().microsoft;
@@ -291,12 +344,17 @@ function microsoftLogin(accountId: string) {
   return { auth, login: sharedMailbox(accountId)?.sharedVia ?? accountId };
 }
 
-async function signIn({ accountId, init: { opened }, signal, assertWanted }: Call) {
-  assertWanted();
-  opened?.mark("queued");
-  const { auth, login } = microsoftLogin(accountId);
-  return raceAbort(auth.getAccessToken(login), signal);
-}
+const signIn = ({ accountId, init: { opened }, signal, assertWanted }: Call) =>
+  assertWanted.pipe(
+    Effect.andThen(evaluate(() => microsoftLogin(accountId))),
+    Effect.flatMap(({ auth, login }) => {
+      opened?.mark("queued");
+      return unlessAborted(
+        attempt(() => auth.getAccessToken(login)),
+        signal,
+      );
+    }),
+  );
 
 const requestBody = ({ body }: GraphInit) =>
   body === undefined || typeof body === "string" ? body : JSON.stringify(body);
@@ -317,89 +375,131 @@ function send(call: Call, token: string, body: string | undefined, signal: Abort
   });
 }
 
-async function readAnswer<T>(call: Call, response: Response, readBody: ReadBody<T>): Promise<T> {
+const readAnswer = Effect.fnUntraced(function* <T>(
+  call: Call,
+  response: Response,
+  readBody: ReadBody<T>,
+) {
   const { opened, onUncertain } = call.init;
-  const value = await readBody(response).catch((error: unknown) => {
-    throw onUncertain ? onUncertain(error) : error;
-  });
+  const value = yield* attempt(() => readBody(response)).pipe(
+    Effect.mapError((error) => (onUncertain ? onUncertain(error) : error)),
+  );
   const mustReachCaller = onUncertain !== undefined;
-  if (!mustReachCaller) call.assertMailboxOpen();
+  if (!mustReachCaller) yield* call.assertMailboxOpen;
   opened?.mark("read");
   return value;
-}
+});
 
-async function readRefusal(
+const readRefusal = Effect.fnUntraced(function* (
   response: Response,
   onUncertain: GraphInit["onUncertain"],
-): Promise<Refusal> {
+) {
   const { status, headers } = response;
-  const { code, message } = parseError(await response.text().catch(() => ""));
+  const text = yield* attempt(() => response.text()).pipe(Effect.orElseSucceed(() => ""));
+  const { code, message } = parseError(text);
   const error = new GraphError(status, code, message);
   const mayHaveTakenEffect = status === 408 || status >= 500;
-  if (onUncertain && mayHaveTakenEffect) throw onUncertain(error);
+  if (onUncertain && mayHaveTakenEffect) return yield* Effect.fail(onUncertain(error));
   const retryAfterMs = (parseInt(headers.get("Retry-After") ?? "", 10) || 0) * 1000;
-  return { kind: "refused", error, retryAfterMs };
-}
+  return { kind: "refused", error, retryAfterMs } satisfies Refusal;
+});
 
-async function waitOutTransient(call: Call, firstDelayMs: number, retries: Retries) {
-  if (!call.isBackground || retries.transient >= BACKGROUND_TRANSIENT_RETRIES) return false;
-  await sleepAbortable(firstDelayMs * 2 ** retries.transient, call.signal);
+const waitOutTransient = Effect.fnUntraced(function* (
+  call: Call,
+  firstDelayMs: number,
+  retries: Retries,
+) {
+  if (!call.lane || retries.transient >= BACKGROUND_TRANSIENT_RETRIES) return false;
+  yield* wait(firstDelayMs * 2 ** retries.transient, call.signal);
   retries.transient++;
   return true;
-}
+});
 
-async function recoverFromRefusal(call: Call, refusal: Refusal, retries: Retries) {
+const recoverFromRefusal = Effect.fnUntraced(function* (
+  call: Call,
+  refusal: Refusal,
+  retries: Retries,
+) {
   const { status } = refusal.error;
   if (status === 401 && !retries.tokenRefreshed) {
-    const { auth, login } = microsoftLogin(call.accountId);
-    await raceAbort(auth.getAccessToken(login, { forceRefresh: true }), call.signal);
+    const { auth, login } = yield* evaluate(() => microsoftLogin(call.accountId));
+    yield* unlessAborted(
+      attempt(() => auth.getAccessToken(login, { forceRefresh: true })),
+      call.signal,
+    );
     retries.tokenRefreshed = true;
     return true;
   }
   const isThrottled = status === 429 || status === 503;
-  if (isThrottled && (await waitOutThrottle(call, refusal, retries))) return true;
-  return status >= 500 && (await waitOutTransient(call, 1000, retries));
-}
+  if (isThrottled && (yield* waitOutThrottle(call, refusal, retries))) return true;
+  return status >= 500 && (yield* waitOutTransient(call, 1000, retries));
+});
 
-async function waitOutThrottle(call: Call, { error, retryAfterMs }: Refusal, retries: Retries) {
+const waitOutThrottle = Effect.fnUntraced(function* (
+  call: Call,
+  { error, retryAfterMs }: Refusal,
+  retries: Retries,
+) {
   if (call.init.onUncertain) return false;
   const backoffMs =
     retryAfterMs > 0 ? retryAfterMs : Math.min(1000 * 2 ** retries.throttled, 32_000);
   if (error.throttled)
     cooldownUntil().set(call.accountId, Date.now() + Math.max(backoffMs, COOLDOWN_MS));
-  const maxRetries = call.isBackground ? BACKGROUND_MAX_RETRIES : FOREGROUND_RETRY_DELAYS_MS.length;
+  const maxRetries = call.lane ? BACKGROUND_MAX_RETRIES : FOREGROUND_RETRY_DELAYS_MS.length;
   if (retries.throttled >= maxRetries) return false;
-  const waitMs = call.isBackground
+  const waitMs = call.lane
     ? backoffMs
     : Math.max(FOREGROUND_RETRY_DELAYS_MS[retries.throttled]!, Math.min(retryAfterMs, 10_000));
-  await sleepAbortable(waitMs, call.signal);
+  yield* wait(waitMs, call.signal);
   retries.throttled++;
   return true;
-}
+});
+
+const readJson = async (response: Response): Promise<unknown> => {
+  const text = await response.text();
+  return text ? JSON.parse(text) : {};
+};
+
+/** Graph's answer, read by `answer`. */
+export const askGraph = <A>(
+  answer: z.ZodType<A>,
+  accountId: string,
+  path: string,
+  init: GraphInit = {},
+): Effect.Effect<A, Error> =>
+  request(accountId, path, init, readJson).pipe(
+    Effect.flatMap((value) => {
+      const read = answer.safeParse(value);
+      return read.success
+        ? Effect.succeed(read.data)
+        : Effect.fail(
+            new Error("Outlook answered in a way Otter doesn't understand.", {
+              cause: read.error,
+            }),
+          );
+    }),
+  );
+
+/** A request whose answer says nothing the caller needs. */
+export const tellGraph = (accountId: string, path: string, init: GraphInit = {}) =>
+  Effect.asVoid(request(accountId, path, init, readJson));
+
+export const askGraphBytes = (accountId: string, path: string, init: GraphInit = {}) =>
+  request(accountId, path, init, async (response) => new Uint8Array(await response.arrayBuffer()));
+
+const inCallersLane = <A>(work: Effect.Effect<A, Error>) =>
+  Effect.runPromise(Effect.provideService(work, CurrentLane, tier().get()));
 
 export async function graph<T = unknown>(
   accountId: string,
   path: string,
   init: GraphInit = {},
 ): Promise<T> {
-  return request(accountId, path, init, async (response) => {
-    const text = await response.text();
-    return (text ? JSON.parse(text) : {}) as T;
-  });
+  return inCallersLane(request(accountId, path, init, readJson)) as Promise<T>;
 }
 
-export async function graphBytes(
-  accountId: string,
-  path: string,
-  init: GraphInit = {},
-): Promise<Uint8Array> {
-  return request(
-    accountId,
-    path,
-    init,
-    async (response) => new Uint8Array(await response.arrayBuffer()),
-  );
-}
+export const graphBytes = (accountId: string, path: string, init: GraphInit = {}) =>
+  inCallersLane(askGraphBytes(accountId, path, init));
 
 export type Page<T> = {
   value?: T[];

@@ -17,6 +17,7 @@ import { fillOverImap } from "./imap-fill.ts";
 import { listLabelNames, listLabels } from "./labels.ts";
 import { listAllIds, listMessageIdsPage } from "./listing.ts";
 import { fetchMessagesForIds, fetchMetadataForIds } from "./messages.ts";
+import { inCallersLane } from "./quota.ts";
 import { gmailPages } from "./request.ts";
 
 // Kept in kv, so a backfill survives quitting and picks up where it stopped.
@@ -390,7 +391,7 @@ async function learnDraftIds(
   if (!local.length && (recent || !store.getSyncState(accountId).fullSyncDone)) return;
   try {
     const listedAt = Date.now();
-    const { drafts, complete } = await listDraftIds(accountId);
+    const { drafts, complete } = await inCallersLane(listDraftIds(accountId));
     ctx.assertActive();
     state.draftsAt = listedAt;
     if (store.getSyncState(accountId).fullSyncDone) {
