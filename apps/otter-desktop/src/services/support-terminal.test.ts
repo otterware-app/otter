@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -26,11 +27,12 @@ vi.mock("node:child_process", () => ({
 }));
 const support = await import("./support-terminal.ts");
 const { macTerminals } = await import("../os/mac/terminals.ts");
-const getSupportTerminals = (home: string) => support.getSupportTerminals(home, macTerminals);
+const getSupportTerminals = (home: string) =>
+  Effect.runPromise(support.getSupportTerminals(home, macTerminals));
 const setSupportTerminal = (home: string, id: unknown) =>
-  support.setSupportTerminal(home, macTerminals, id);
+  Effect.runPromise(support.setSupportTerminal(home, macTerminals, id));
 const openSupportTerminal = (home: string, launcher: string) =>
-  support.openSupportTerminal(home, macTerminals, launcher);
+  Effect.runPromise(support.openSupportTerminal(home, macTerminals, launcher));
 let home: string;
 beforeEach(async () => {
   home = await fs.mkdtemp(path.join(os.tmpdir(), "otter-terminal-test-"));

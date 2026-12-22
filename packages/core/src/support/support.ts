@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/runtime/effects";
 import { supportError, type SupportDiagnostics } from "@otter/shared/support";
 import { platform } from "@otter/runtime/platform";
 import { isSignedIn } from "@otter/extension-mail/core/providers/index";
@@ -5,28 +7,30 @@ import { listAccounts } from "@otter/runtime/connections/account-store";
 import { turnedOffMailboxes } from "@otter/extension-mail/core/visibility";
 import { getSyncStatus } from "@otter/extension-mail/core/sync/mail-sync";
 import { errorReportsConfig } from "@otter/runtime/support/error-reports";
-import { getSettings } from "@otter/runtime/preferences/settings-store";
+import { readSettings } from "@otter/runtime/preferences/settings-store";
 import { recentSupportErrors } from "@otter/runtime/support/support-errors";
 
-export async function collectSupportDiagnostics(): Promise<SupportDiagnostics> {
+export const collectSupportDiagnostics = Effect.gen(function* (): Effect.fn.Return<
+  SupportDiagnostics,
+  Error
+> {
   const unavailable: string[] = [];
-  const [accounts, settings, shell, reports] = await Promise.all([
-    listAccounts().catch(() => {
-      unavailable.push("Mailbox metadata");
-      return [];
-    }),
-    getSettings().catch(() => {
-      unavailable.push("Sync settings");
-      return null;
-    }),
-    platform()
-      .supportDiagnostics?.()
-      .catch(() => {
-        unavailable.push("Environment / recent errors");
-        return null;
-      }),
-    errorReportsConfig().catch(() => null),
-  ]);
+  const missing = <T>(name: string, value: T) =>
+    Effect.sync(() => {
+      unavailable.push(name);
+      return value;
+    });
+  const [accounts, settings, shell, reports] = yield* Effect.all(
+    [
+      listAccounts().pipe(Effect.catch(() => missing("Mailbox metadata", []))),
+      readSettings.pipe(Effect.catch(() => missing("Sync settings", null))),
+      attempt(() => platform().supportDiagnostics?.() ?? Promise.resolve(null)).pipe(
+        Effect.catch(() => missing("Environment / recent errors", null)),
+      ),
+      errorReportsConfig.pipe(Effect.catch(() => Effect.succeed(null))),
+    ],
+    { concurrency: "unbounded" },
+  );
   const off = turnedOffMailboxes();
   return {
     schemaVersion: 1,
@@ -65,4 +69,4 @@ export async function collectSupportDiagnostics(): Promise<SupportDiagnostics> {
     errors: shell?.errors ?? recentSupportErrors(),
     unavailable,
   };
-}
+});

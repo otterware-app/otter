@@ -6,8 +6,9 @@ import {
   type AgentRecord,
   type AgentSyncResponse,
 } from "@otter/contracts/agent-sync";
+import { z } from "zod";
 import * as Effect from "effect/Effect";
-import { attempt } from "../effects.ts";
+import { evaluate } from "../effects.ts";
 import { registeredAgents } from "../extensions.ts";
 import { logger } from "../logger.ts";
 import type { SqlDatabase } from "../platform.ts";
@@ -18,6 +19,14 @@ import { relayRequest, RelayError } from "./otter-account.ts";
 import { acknowledge, nextBatch, openBatch } from "./outbox.ts";
 import { clearUnusedSecrets } from "./outbox-secrets.ts";
 
+const syncResponse = z.object({
+  version: z.number(),
+  lastMutationId: z.number(),
+  more: z.boolean(),
+  changes: z
+    .array(z.object({ key: z.string(), value: z.unknown() }).nullable().catch(null))
+    .transform((items) => items.filter((item) => item !== null)),
+});
 // The relay pages keys independently, including an agent's address and credentials.
 // Keep only those entries in memory until a complete set has arrived. If connectivity
 // drops, the saved cursor still points before the first withheld entry.
@@ -51,7 +60,7 @@ function refusedSecrets(db: SqlDatabase, changes: AgentMutation[]) {
 
 export const exchange = Effect.fn("Identity.exchange")(function* (
   current: () => boolean,
-  settle: (db: SqlDatabase, touched: Touched, remote: boolean) => Promise<void>,
+  settle: (db: SqlDatabase, touched: Touched, remote: boolean) => Effect.Effect<void, Error>,
 ) {
   let oneByOne = false;
   const db = accountDb();
@@ -59,20 +68,15 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
   let since = state<number>("version") ?? 0;
   while (current()) {
     const client = ownId("client");
-    const { mutations: queued, groups } = nextBatch(db, oneByOne, client, since);
+    const { mutations: queued, groups } = yield* evaluate(() =>
+      nextBatch(db, oneByOne, client, since),
+    );
     const sending = queued.at(-1)?.id ?? 0;
     if (sending > (state<number>("sent") ?? 0)) setState("sent", sending);
-    const mutations = yield* attempt(() => openBatch(queued));
+    const mutations = yield* openBatch(queued);
     if (!current()) return;
     const reply = yield* Effect.result(
-      attempt((signal) =>
-        relayRequest<AgentSyncResponse>(
-          "POST",
-          "/v1/agent-sync",
-          { client, since, mutations },
-          signal,
-        ),
-      ),
+      relayRequest<unknown>("POST", "/v1/agent-sync", { client, since, mutations }),
     );
     if (!current()) return;
     if (reply._tag === "Failure") {
@@ -85,20 +89,22 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
           phase: "sync",
         });
         // Rebuild the copy from the relay under the changes still waiting to go.
-        yield* attempt(() =>
-          withSecretWrite(async () => {
+        yield* withSecretWrite(
+          Effect.gen(function* () {
             if (!current()) return;
             const revoked = refusedSecrets(
               db,
               mutations.map((m) => m.mutation),
             );
-            transaction(db, () => {
-              acknowledge(db, sending);
-              maskSecrets(revoked, sending);
-              db.exec("INSERT OR IGNORE INTO agent_unconfirmed SELECT key FROM agent_entries");
-              setState("version", 0);
-            });
-            await clearUnusedSecrets(db);
+            yield* evaluate(() =>
+              transaction(db, () => {
+                acknowledge(db, sending);
+                maskSecrets(revoked, sending);
+                db.exec("INSERT OR IGNORE INTO agent_unconfirmed SELECT key FROM agent_entries");
+                setState("version", 0);
+              }),
+            );
+            yield* clearUnusedSecrets(db);
           }),
         );
         pending.clear();
@@ -107,16 +113,18 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
       continue;
     }
     oneByOne = false;
-    const response = reply.success;
+    const response = yield* evaluate(() => syncResponse.parse(reply.success));
     since = response.version;
     const changes = pageChanges(pending, response);
-    yield* attempt(() =>
-      withSecretWrite(async () => {
+    yield* withSecretWrite(
+      Effect.gen(function* () {
         if (!current()) return;
-        const touched = applyPage(db, changes, response.lastMutationId, !response.more);
-        await settle(db, touched, true);
-        if (current() && !pending.size) setState("version", since);
-        await clearUnusedSecrets(db);
+        const touched = yield* evaluate(() =>
+          applyPage(db, changes, response.lastMutationId, !response.more),
+        );
+        yield* settle(db, touched, true);
+        if (current() && !pending.size) yield* evaluate(() => setState("version", since));
+        yield* clearUnusedSecrets(db);
       }),
     );
     if (!current()) return;

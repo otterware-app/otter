@@ -1,4 +1,8 @@
-import type * as Fiber from "effect/Fiber";
+import * as Effect from "effect/Effect";
+import { z } from "zod";
+import * as Deferred from "effect/Deferred";
+import * as Schedule from "effect/Schedule";
+import type { CheckedStatus } from "@otter/contracts/agent-provider";
 import { keepRun, keptRun } from "./saved-runs.ts";
 /**
  * Hermes over its built-in API server (https://<host>:8642, Bearer API_SERVER_KEY). Each Otter
@@ -8,7 +12,8 @@ import { keepRun, keptRun } from "./saved-runs.ts";
  */
 
 import {
-  UserError,
+  evaluate,
+  TurnRefused,
   dataUrl,
   logger,
   readAttachment,
@@ -34,10 +39,13 @@ import {
   sessionMessages,
   sessionOf,
   toSession,
-  type RawSession,
+  field,
+  request,
+  answer,
+  sessionAnswer,
   type Ready,
 } from "./http.ts";
-import { LET_GO, follow, newRun, newRuns, replyOf, startRun, type Run } from "./runs.ts";
+import { follow, newRun, newRuns, replyOf, startRun, type Run } from "./runs.ts";
 import {
   DELIVERED,
   deliveredNow,
@@ -66,36 +74,42 @@ const HERMES_IMAGE_BUDGET = 7 * 1024 * 1024;
 const HERMES_TEXT_BUDGET = 60 * 1024;
 const TEXT_TYPES = /^(text\/|application\/(json|xml)|message\/rfc822)/;
 
-async function hermesContent(input: string, attachments: ChatAttachment[]): Promise<unknown[]> {
+const hermesContent = Effect.fnUntraced(function* (input: string, attachments: ChatAttachment[]) {
   const unsupported = attachments.filter((a) => a.kind === "file" && !TEXT_TYPES.test(a.mime));
   if (unsupported.length > 0) {
-    throw new UserError(
-      `Hermes can't read ${unsupported.map((a) => a.name).join(", ")}: its API takes images and text files only. Try Codex or Claude for PDFs and Office documents.`,
+    return yield* Effect.fail(
+      new TurnRefused(
+        `Hermes can't read ${unsupported.map((a) => a.name).join(", ")}: its API takes images and text files only. Try Codex or Claude for PDFs and Office documents.`,
+      ),
     );
   }
   const images = attachments.filter((a) => a.kind === "image");
   const imageBytes = images.reduce((sum, a) => sum + a.size, 0);
   if (imageBytes > HERMES_IMAGE_BUDGET) {
-    throw new UserError("Those images are too large for Hermes together (7 MB max per message).");
+    return yield* Effect.fail(
+      new TurnRefused("Those images are too large for Hermes together (7 MB max per message)."),
+    );
   }
   let text = input;
   for (const doc of attachments.filter((a) => a.kind === "file")) {
-    const body = utf8Decode(await readAttachment(doc));
+    const body = utf8Decode(yield* readAttachment(doc));
     text += `\n\n--- ${doc.name} ---\n${body}`;
   }
   if (new TextEncoder().encode(text).byteLength > HERMES_TEXT_BUDGET) {
-    throw new UserError("The attached text is too long for Hermes (about 60 KB per message).");
+    return yield* Effect.fail(
+      new TurnRefused("The attached text is too long for Hermes (about 60 KB per message)."),
+    );
   }
   return [
     { type: "text", text: text || "See the attached image." },
-    ...(await Promise.all(
-      images.map(async (image) => ({
-        type: "image_url",
-        image_url: { url: await dataUrl(image) },
-      })),
+    ...(yield* Effect.forEach(
+      images,
+      (image) =>
+        dataUrl(image).pipe(Effect.map((url) => ({ type: "image_url", image_url: { url } }))),
+      { concurrency: "unbounded" },
     )),
   ];
-}
+});
 
 const REASONING_EFFORTS: [string, string][] = [
   ["minimal", "Minimal"],
@@ -105,29 +119,30 @@ const REASONING_EFFORTS: [string, string][] = [
   ["xhigh", "Extra High"],
 ];
 
-type Capabilities = {
-  fast?: boolean;
-  reasoning?: boolean;
-  can_disable_reasoning?: boolean;
-};
-
-type RawModel = string | { id?: string; slug?: string; name?: string };
-
-type RawProvider = {
-  slug?: string;
-  name?: string;
-  is_current?: boolean;
-  authenticated?: boolean;
-  models?: RawModel[];
-  capabilities?: Record<string, Capabilities>;
-};
-
-type RawModelOptions = {
-  model?: string;
-  provider?: string;
-  providers?: RawProvider[];
-  capabilities?: Record<string, Capabilities>;
-};
+const flag = z.boolean().optional().catch(undefined);
+const capabilities = z.object({ fast: flag, reasoning: flag, can_disable_reasoning: flag });
+type Capabilities = z.infer<typeof capabilities>;
+const byModel = z.record(z.string(), capabilities.catch({})).optional().catch(undefined);
+const rawModel = z.union([z.string(), z.object({ id: field, slug: field, name: field })]);
+type RawModel = z.infer<typeof rawModel>;
+const rawProvider = z.object({
+  slug: field,
+  name: field,
+  authenticated: flag,
+  models: z.array(rawModel.catch("")).optional().catch(undefined),
+  capabilities: byModel,
+});
+type RawProvider = z.infer<typeof rawProvider>;
+const modelOptions = z.object({
+  model: field,
+  provider: field,
+  providers: z.array(rawProvider.catch({})).nullish(),
+  capabilities: byModel,
+});
+type RawModelOptions = z.infer<typeof modelOptions>;
+const modelsSchema = z.object({ data: z.array(z.object({ id: field }).catch({})).nullish() });
+const skillList = z.array(z.object({ name: field, description: field, category: field }).catch({}));
+const skillsSchema = z.union([skillList, z.object({ data: skillList.nullish() })]);
 
 function hermesModelOptions(caps: Capabilities | undefined): ProviderModelOption[] {
   const options: ProviderModelOption[] = [];
@@ -164,22 +179,21 @@ function hermesModelOptions(caps: Capabilities | undefined): ProviderModelOption
  * (the dashboard's model picker). Slugs are `provider::model`; the gateway's
  * current default is marked. Older gateways without the endpoint → [].
  */
-async function fetchHermesCatalog(baseUrl: string, key: string): Promise<ProviderModel[]> {
-  try {
-    const response = await fetch(`${apiRoot(baseUrl)}/api/model/options`, {
+const fetchHermesCatalog = Effect.fnUntraced(
+  function* (baseUrl: string, key: string) {
+    const response = yield* request(`${apiRoot(baseUrl)}/api/model/options`, {
       headers: authHeaders(key),
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
     if (!response.ok) return [];
-    const catalog = (await response.json()) as RawModelOptions;
+    const catalog = yield* answer(response, modelOptions);
     return (catalog.providers ?? []).flatMap((provider) => providerModels(provider, catalog));
-  } catch (error) {
-    logger.info("agent", "hermes model options failed", {
-      error: String(error),
-    });
+  },
+  Effect.timeout(PROBE_TIMEOUT_MS),
+  Effect.orElseSucceed(() => {
+    logger.info("agent", "hermes model options failed");
     return [];
-  }
-}
+  }),
+);
 
 function providerModels(provider: RawProvider, catalog: RawModelOptions): ProviderModel[] {
   const { slug, name, authenticated, models, capabilities } = provider;
@@ -217,44 +231,44 @@ function turnModelFields(settings: HermesSettings): Record<string, unknown> {
   };
 }
 
-export async function probeHermesSessions(baseUrl: string, key: string): Promise<boolean> {
-  try {
-    const response = await fetch(`${apiRoot(baseUrl)}/api/sessions?limit=1`, {
+export const probeHermesSessions = Effect.fnUntraced(
+  function* (baseUrl: string, key: string) {
+    const response = yield* request(`${apiRoot(baseUrl)}/api/sessions?limit=1`, {
       headers: authHeaders(key),
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
     return response.ok;
-  } catch {
-    return false;
-  }
-}
+  },
+  Effect.timeout(PROBE_TIMEOUT_MS),
+  Effect.orElseSucceed(() => false),
+);
 
-export async function fetchHermesModels(baseUrl: string, key: string): Promise<string[]> {
-  const response = await fetch(`${baseUrl}/models`, {
+export const fetchHermesModels = Effect.fnUntraced(function* (baseUrl: string, key: string) {
+  const response = yield* request(`${baseUrl}/models`, {
     headers: authHeaders(key),
-    signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
   });
-  if (response.status === 401) throw new Error("The API key was rejected (401).");
+  if (response.status === 401)
+    return yield* Effect.fail(new Error("The API key was rejected (401)."));
   if (!response.ok)
-    throw new Error(`The server answered ${response.status}. Is that the API server URL?`);
-  const data = (await response.json()) as { data?: { id?: string }[] };
+    return yield* Effect.fail(
+      new Error(`The server answered ${response.status}. Is that the API server URL?`),
+    );
+  const data = yield* answer(response, modelsSchema);
   return (data.data ?? []).map((m) => m.id ?? "").filter(Boolean);
-}
+}, Effect.timeout(PROBE_TIMEOUT_MS));
 
 /** A new session, which Hermes names itself from the first message (as its own apps' chats). */
-async function createSession(ready: Ready): Promise<string> {
-  const response = await fetch(`${ready.root}/api/sessions`, {
-    signal: ready.signal,
+const createSession = Effect.fnUntraced(function* (ready: Ready) {
+  const response = yield* request(`${ready.root}/api/sessions`, {
     method: "POST",
     headers: authHeaders(ready.key, true),
     body: JSON.stringify({ source: "api_server" }),
   });
-  if (!response.ok) throw new Error(await readError(response));
-  const body = (await response.json()) as { session?: RawSession };
+  if (!response.ok) return yield* Effect.fail(new Error(yield* readError(response)));
+  const body = yield* answer(response, sessionAnswer);
   const id = toSession(body.session ?? {}).id;
-  if (!id) throw new Error("The server returned no session id.");
+  if (!id) return yield* Effect.fail(new Error("The server returned no session id."));
   return id;
-}
+});
 
 /** What an agent in an Otter chat is told about sending to Otter (send_message, a scheduled task's deliver). */
 export const otterTargetsNote = (sessionId: string) =>
@@ -264,15 +278,18 @@ export const otterTargetsNote = (sessionId: string) =>
     '- "otter:new" (or "otter"): a new Otter chat for each delivery, for a scheduled task that should post a fresh chat every run (a morning brief, an alert).',
   ].join("\n");
 
-async function patchSession(ready: Ready, sessionId: string, patch: Record<string, unknown>) {
-  const response = await fetch(`${ready.root}/api/sessions/${encodeURIComponent(sessionId)}`, {
+const patchSession = Effect.fnUntraced(function* (
+  ready: Ready,
+  sessionId: string,
+  patch: Record<string, unknown>,
+) {
+  const response = yield* request(`${ready.root}/api/sessions/${encodeURIComponent(sessionId)}`, {
     method: "PATCH",
     headers: authHeaders(ready.key, true),
     body: JSON.stringify(patch),
-    signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error(await readError(response));
-}
+  if (!response.ok) return yield* Effect.fail(new Error(yield* readError(response)));
+}, Effect.timeout(PROBE_TIMEOUT_MS));
 
 /**
  * Before a run of yours says it's done: where it ended in the session (its reply after the last
@@ -281,11 +298,16 @@ async function patchSession(ready: Ready, sessionId: string, patch: Record<strin
  */
 function ownRun(deliveries: Deliveries, run: Run, first: boolean): Run {
   const { ready, sessionId, requestId, emit } = run;
-  run.finishing = async () => {
-    const [rows, session] = await Promise.all([
-      rawMessages(ready, sessionId, 50).catch(() => []),
-      first ? sessionOf(ready, sessionId).catch(() => null) : null,
-    ]);
+  const finishing = Effect.gen(function* () {
+    const [rows, session] = yield* Effect.all(
+      [
+        rawMessages(ready, sessionId, 50).pipe(Effect.orElseSucceed(() => [])),
+        first
+          ? sessionOf(ready, sessionId).pipe(Effect.orElseSucceed(() => null))
+          : Effect.succeed(null),
+      ],
+      { concurrency: 2 },
+    );
     const reply = run.text.text.trim();
     const after = rows.slice(rows.findLastIndex((m) => m.role === "user") + 1);
     const end = after.find(
@@ -294,8 +316,8 @@ function ownRun(deliveries: Deliveries, run: Run, first: boolean): Run {
     if (reply && end?.id !== undefined) ranTo(deliveries, sessionId, end.id);
     const title = session?.title?.trim();
     if (title) emit({ requestId, type: "title", title });
-  };
-  return run;
+  });
+  return { ...run, finishing };
 }
 
 function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
@@ -307,174 +329,181 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
   /** Hermes has Otter's plugin: its agent can send to Otter's chats. */
   let otterPlatform = false;
   /** Turns over the Responses API, which end when the app lets go of them. */
-  const responding = new Map<string, AbortController>();
+  const responding = new Map<string, Deferred.Deferred<void>>();
+  const closed = Deferred.makeUnsafe<void>();
 
   return {
     otherSessions: true,
-    async settingsView() {
-      return { hasKey: (await secrets.get("key")).length > 0 };
+    settingsView() {
+      return Effect.gen(function* () {
+        return { hasKey: (yield* secrets.get("key")).length > 0 };
+      });
     },
 
-    async checkStatus(settings) {
-      const base = {
-        version: null,
-        models: [],
-        model: null,
-        sessions: false,
-      };
-      const key = await secrets.get("key");
-      if (!settings.baseUrl || !key) {
-        return {
-          ...base,
-          installed: false,
-          status: "warning",
-          auth: { status: "unknown" },
-          message: "Add the API server URL and key to connect.",
+    checkStatus(settings) {
+      return Effect.gen(function* () {
+        const base = {
+          version: null,
+          models: [],
+          model: null,
+          sessions: false,
         };
-      }
-      try {
-        const ready = {
-          baseUrl: settings.baseUrl,
-          root: apiRoot(settings.baseUrl),
-          key,
-          agentModel: "",
-        };
-        const [agentModels, sessions, catalog, platforms] = await Promise.all([
-          fetchHermesModels(settings.baseUrl, key),
-          probeHermesSessions(settings.baseUrl, key),
-          fetchHermesCatalog(settings.baseUrl, key),
-          connectedPlatforms(ready).catch((): string[] => []),
-        ]);
-        otterPlatform = platforms.includes("otter");
-        const models: ProviderModel[] =
-          catalog.length > 0
-            ? catalog
-            : agentModels.map((slug) => ({
-                slug: "",
-                name: slug,
-                isDefault: true,
-              }));
-        return {
-          ...base,
-          installed: true,
-          status: "ready",
-          auth: { status: "authenticated" },
-          models,
-          sessions,
-          message: `${new URL(settings.baseUrl).host} · ${
-            sessions ? "chats persist on Hermes" : "no Sessions API, chats chain by response id"
-          }`,
-        };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        const rejected = message.includes("401");
-        return {
-          ...base,
-          installed: rejected,
-          status: "error",
-          auth: { status: rejected ? "unauthenticated" : "unknown" },
-          message: rejected ? message : `Can't reach Hermes. Are you on Tailscale? (${message})`,
-        };
-      }
-    },
-
-    async sendTurn(turn, settings, emit) {
-      const { requestId } = turn;
-      const ready = await requireReady(settings, secrets).catch(() => null);
-      if (!ready) return emit({ requestId, type: "error", message: "not_configured" });
-
-      const detached = () => emit({ requestId, type: "error", message: "detached" });
-      if (activity.closed) return detached();
-      ready.signal = activity.signal;
-      const input = turn.skill
-        ? `[IMPORTANT: The user invoked the "${turn.skill.name}" skill. Load it with skill_view and follow its instructions.]${
-            turn.input ? `\n\n${turn.input}` : ""
-          }`
-        : turn.input;
-
-      // Attachments ride as content parts: images inline, text documents as text. Hermes' API
-      // refuses other documents (PDF, Office).
-      const message = turn.attachments?.length
-        ? await hermesContent(input, turn.attachments)
-        : input;
-      const modelFields = turnModelFields(settings);
-
-      let sessionId = turn.sessionId;
-      const first = !sessionId;
-      if (!sessionId && !turn.previousResponseId && settings.sessions) {
-        try {
-          sessionId = await createSession(ready);
-          emit({ requestId, type: "session", sessionId });
-        } catch (error) {
-          logger.info("agent", "hermes session create failed, chaining", {
-            error: String(error),
-          });
+        const key = yield* secrets.get("key");
+        if (!settings.baseUrl || !key) {
+          return {
+            ...base,
+            installed: false,
+            status: "warning" as const,
+            auth: { status: "unknown" as const },
+            message: "Add the API server URL and key to connect.",
+          };
         }
-      }
-
-      if (activity.closed) return detached();
-      if (sessionId) {
-        let started: Awaited<ReturnType<typeof startRun>>;
-        try {
-          started = await startRun(
-            ready,
-            requestId,
-            sessionId,
-            message,
-            modelFields,
-            otterPlatform ? otterTargetsNote(sessionId) : undefined,
+        return yield* Effect.gen(function* (): Effect.fn.Return<CheckedStatus, Error> {
+          const ready = {
+            baseUrl: settings.baseUrl,
+            root: apiRoot(settings.baseUrl),
+            key,
+            agentModel: "",
+          };
+          const [agentModels, sessions, catalog, platforms] = yield* Effect.all(
+            [
+              fetchHermesModels(settings.baseUrl, key),
+              probeHermesSessions(settings.baseUrl, key),
+              fetchHermesCatalog(settings.baseUrl, key),
+              connectedPlatforms(ready).pipe(Effect.orElseSucceed((): string[] => [])),
+            ],
+            { concurrency: 4 },
           );
-        } catch (error) {
-          if (activity.closed) return detached();
-          logger.info("agent", "hermes run not started", { requestId, error: String(error) });
-          return emit({ requestId, type: "error", message: "unreachable" });
-        }
-        if ("error" in started) return emit({ requestId, type: "error", message: started.error });
-        await keepRun(id, requestId, { runId: started.runId, sessionId, at: Date.now() });
-        return follow(
-          runs,
-          ownRun(deliveries, newRun(requestId, started.runId, sessionId, ready, emit), first),
+          otterPlatform = platforms.includes("otter");
+          const models: ProviderModel[] =
+            catalog.length > 0
+              ? catalog
+              : agentModels.map((slug) => ({
+                  slug: "",
+                  name: slug,
+                  isDefault: true,
+                }));
+          const host = yield* evaluate(() => new URL(settings.baseUrl).host);
+          return {
+            ...base,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            models,
+            sessions,
+            message: `${host} · ${
+              sessions ? "chats persist on Hermes" : "no Sessions API, chats chain by response id"
+            }`,
+          };
+        }).pipe(
+          Effect.orElseSucceed(({ message }): CheckedStatus => {
+            const rejected = message.includes("401");
+            return {
+              ...base,
+              installed: rejected,
+              status: "error",
+              auth: { status: rejected ? "unauthenticated" : "unknown" },
+              message: rejected
+                ? message
+                : `Can't reach Hermes. Are you on Tailscale? (${message})`,
+            };
+          }),
         );
-      }
+      });
+    },
 
-      const controller = new AbortController();
-      responding.set(requestId, controller);
-      let idleTimer: Fiber.Fiber<void> | undefined;
-      const resetIdle = () => {
-        idleTimer?.interruptUnsafe();
-        idleTimer = activity.after(IDLE_TIMEOUT_MS, () =>
-          controller.abort(new Error("idle_timeout")),
-        );
-      };
-      try {
-        resetIdle();
-        await streamResponsesTurn({
+    sendTurn(turn, settings, emit) {
+      return Effect.gen(function* () {
+        const { requestId } = turn;
+        const ready = yield* requireReady(settings, secrets).pipe(Effect.orElseSucceed(() => null));
+        if (!ready) return emit({ requestId, type: "error", message: "not_configured" });
+
+        const detached = () => emit({ requestId, type: "error", message: "detached" });
+        if (activity.closed) return detached();
+        const input = turn.skill
+          ? `[IMPORTANT: The user invoked the "${turn.skill.name}" skill. Load it with skill_view and follow its instructions.]${
+              turn.input ? `\n\n${turn.input}` : ""
+            }`
+          : turn.input;
+
+        // Attachments ride as content parts: images inline, text documents as text. Hermes' API
+        // refuses other documents (PDF, Office).
+        const message = turn.attachments?.length
+          ? yield* hermesContent(input, turn.attachments)
+          : input;
+        if (activity.closed) return detached();
+        const modelFields = turnModelFields(settings);
+
+        let sessionId = turn.sessionId;
+        const first = !sessionId;
+        if (!sessionId && !turn.previousResponseId && settings.sessions) {
+          sessionId = yield* Effect.raceFirst(
+            createSession(ready),
+            Deferred.await(closed).pipe(Effect.as(undefined)),
+          ).pipe(
+            Effect.orElseSucceed(() => {
+              logger.info("agent", "hermes session create failed, chaining");
+              return undefined;
+            }),
+          );
+          if (sessionId) emit({ requestId, type: "session", sessionId });
+        }
+
+        if (activity.closed) return detached();
+        if (sessionId) {
+          const started = yield* Effect.raceFirst(
+            startRun(
+              ready,
+              requestId,
+              sessionId,
+              message,
+              modelFields,
+              otterPlatform ? otterTargetsNote(sessionId) : undefined,
+            ),
+            Deferred.await(closed).pipe(Effect.as(undefined)),
+          ).pipe(
+            Effect.orElseSucceed(() => {
+              logger.info("agent", "hermes run not started", { requestId });
+              return undefined;
+            }),
+          );
+          if (!started)
+            return activity.closed
+              ? detached()
+              : emit({ requestId, type: "error", message: "unreachable" });
+          if (started.error !== undefined)
+            return emit({ requestId, type: "error", message: started.error });
+          yield* keepRun(id, requestId, { runId: started.runId, sessionId, at: Date.now() });
+          return yield* follow(
+            runs,
+            ownRun(deliveries, newRun(requestId, started.runId, sessionId, ready, emit), first),
+          );
+        }
+
+        const cancel = yield* Deferred.make<void>();
+        responding.set(requestId, cancel);
+        const send = streamResponsesTurn({
           requestId,
           input,
           previousResponseId: turn.previousResponseId,
           modelFields,
           ready,
-          signal: controller.signal,
-          resetIdle,
+          idle: IDLE_TIMEOUT_MS,
           emit,
-        });
-      } catch (err) {
-        const reason = controller.signal.reason;
-        const message = controller.signal.aborted
-          ? reason instanceof Error && reason.message === "idle_timeout"
-            ? "timeout"
-            : "cancelled"
-          : "unreachable";
-        logger.info("agent", "hermes turn failed", {
-          requestId,
-          message,
-          error: String(err),
-        });
-        emit({ requestId, type: "error", message });
-      } finally {
-        idleTimer?.interruptUnsafe();
-        responding.delete(requestId);
-      }
+        }).pipe(Effect.orElseSucceed(() => "unreachable"));
+        try {
+          const message = yield* Effect.raceFirst(
+            send,
+            Deferred.await(cancel).pipe(Effect.as("cancelled")),
+          );
+          if (message) {
+            logger.info("agent", "hermes turn failed", { requestId, message });
+            emit({ requestId, type: "error", message });
+          }
+        } finally {
+          responding.delete(requestId);
+        }
+      });
     },
 
     /**
@@ -482,39 +511,48 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
      * again from its first event; one started elsewhere, or no longer on the gateway, shows what
      * its session holds. A scheduled run that came to Otter is its session's reply.
      */
-    async resume({ requestId, sessionId }, settings, emit) {
-      const current = runs.following.get(requestId);
-      if (current) {
-        for (const pending of runs.pendingApprovals.values())
-          if (pending.requestId === requestId)
-            emit({ requestId, type: "approval", approval: pending.approval });
-        return;
-      }
-      const ready = await requireReady(settings, secrets).catch(() => null);
-      if (!ready) return emit({ requestId, type: "error", message: "detached" });
-      try {
-        if (requestId.startsWith(DELIVERED)) {
-          emit({ requestId, type: "transcript", messages: await deliveredReply(ready, requestId) });
-          return emit({ requestId, type: "done", responseId: null });
+    resume({ requestId, sessionId }, settings, emit) {
+      return Effect.gen(function* () {
+        const current = runs.following.get(requestId);
+        if (current) {
+          for (const pending of runs.pendingApprovals.values())
+            if (pending.requestId === requestId)
+              emit({ requestId, type: "approval", approval: pending.approval });
+          return;
         }
-        const kept = await keptRun(id, requestId);
-        if (kept) {
-          logger.info("agent", "hermes resume", { requestId, runId: kept.runId });
-          emit({ requestId, type: "transcript", messages: [] });
-          return await follow(
-            runs,
-            ownRun(deliveries, newRun(requestId, kept.runId, sessionId, ready, emit), false),
-          );
-        }
-        const reply = await replyOf(ready, sessionId);
-        if (!reply.some((m) => m.role === "assistant" && m.text.trim()))
-          return emit({ requestId, type: "error", message: "detached" });
-        emit({ requestId, type: "transcript", messages: reply });
-        emit({ requestId, type: "done", responseId: null });
-      } catch (error) {
-        logger.info("agent", "hermes resume failed", { requestId, error: String(error) });
-        emit({ requestId, type: "error", message: "detached" });
-      }
+        const ready = yield* requireReady(settings, secrets).pipe(Effect.orElseSucceed(() => null));
+        if (!ready) return emit({ requestId, type: "error", message: "detached" });
+        return yield* Effect.gen(function* () {
+          if (requestId.startsWith(DELIVERED)) {
+            emit({
+              requestId,
+              type: "transcript",
+              messages: yield* deliveredReply(ready, requestId),
+            });
+            return emit({ requestId, type: "done", responseId: null });
+          }
+          const kept = yield* keptRun(id, requestId);
+          if (runs.following.has(requestId)) return;
+          if (kept) {
+            logger.info("agent", "hermes resume", { requestId, runId: kept.runId });
+            emit({ requestId, type: "transcript", messages: [] });
+            return yield* follow(
+              runs,
+              ownRun(deliveries, newRun(requestId, kept.runId, sessionId, ready, emit), false),
+            );
+          }
+          const reply = yield* replyOf(ready, sessionId);
+          if (!reply.some((m) => m.role === "assistant" && m.text.trim()))
+            return emit({ requestId, type: "error", message: "detached" });
+          emit({ requestId, type: "transcript", messages: reply });
+          emit({ requestId, type: "done", responseId: null });
+        }).pipe(
+          Effect.orElseSucceed(() => {
+            logger.info("agent", "hermes resume failed", { requestId });
+            emit({ requestId, type: "error", message: "detached" });
+          }),
+        );
+      });
     },
 
     watch(settings, sessions, started, read) {
@@ -525,128 +563,163 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
       deliveredNow(deliveries);
     },
 
-    async respondApproval(requestId, approvalId, decision) {
-      const pending = runs.pendingApprovals.get(approvalId);
-      if (!pending || pending.requestId !== requestId) return;
-      const { ready, runId, emit } = pending;
-      const response = await fetch(`${ready.root}/v1/runs/${encodeURIComponent(runId)}/approval`, {
-        method: "POST",
-        headers: authHeaders(ready.key, true),
-        body: JSON.stringify({ choice: decision, request_id: approvalId }),
+    respondApproval(requestId, approvalId, decision) {
+      return Effect.gen(function* () {
+        const pending = runs.pendingApprovals.get(approvalId);
+        if (!pending || pending.requestId !== requestId) return;
+        const { ready, runId, emit } = pending;
+        const response = yield* request(
+          `${ready.root}/v1/runs/${encodeURIComponent(runId)}/approval`,
+          {
+            method: "POST",
+            headers: authHeaders(ready.key, true),
+            body: JSON.stringify({ choice: decision, request_id: approvalId }),
+          },
+        );
+        if (!response.ok && response.status !== 409)
+          return yield* Effect.fail(new Error(yield* readError(response)));
+        runs.pendingApprovals.delete(approvalId);
+        emit({ requestId, type: "approvalResolved", approvalId });
       });
-      if (!response.ok && response.status !== 409) throw new Error(await readError(response));
-      runs.pendingApprovals.delete(approvalId);
-      emit({ requestId, type: "approvalResolved", approvalId });
     },
 
     cancel(requestId) {
       const run = runs.following.get(requestId);
       if (run) {
-        void fetch(`${run.ready.root}/v1/runs/${encodeURIComponent(run.runId)}/stop`, {
-          method: "POST",
-          headers: authHeaders(run.ready.key),
-        }).catch(() => {});
-        run.stop.abort();
+        activity.run(
+          request(`${run.ready.root}/v1/runs/${encodeURIComponent(run.runId)}/stop`, {
+            method: "POST",
+            headers: authHeaders(run.ready.key),
+          }).pipe(Effect.ignore),
+        );
+        Deferred.doneUnsafe(
+          run.stop,
+          Effect.succeed({ requestId, type: "error", message: "cancelled" }),
+        );
       }
-      responding.get(requestId)?.abort();
+      const cancel = responding.get(requestId);
+      if (cancel) Deferred.doneUnsafe(cancel, Effect.void);
     },
 
     /**
      * POST /v1/runs/{id}/steer — lands after the current batch of tool calls.
      * Right after the run starts the agent may not accept steers yet: retry briefly.
      */
-    async steer(requestId, input) {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const run = runs.following.get(requestId);
-        if (!run) return false;
-        const response = await fetch(
-          `${run.ready.root}/v1/runs/${encodeURIComponent(run.runId)}/steer`,
-          {
-            method: "POST",
-            headers: authHeaders(run.ready.key, true),
-            body: JSON.stringify({ message: input }),
-            signal: AbortSignal.timeout(1_200),
-          },
-        ).catch(() => null);
-        if (response?.ok) return true;
-        if (response?.status !== 409) return false;
-        if (attempt === 2 || !(await activity.wait(300))) return false;
-      }
-      return false;
+    steer(requestId, input) {
+      return Effect.gen(function* () {
+        const steer = Effect.gen(function* () {
+          const run = runs.following.get(requestId);
+          if (!run) return false;
+          const response = yield* request(
+            `${run.ready.root}/v1/runs/${encodeURIComponent(run.runId)}/steer`,
+            {
+              method: "POST",
+              headers: authHeaders(run.ready.key, true),
+              body: JSON.stringify({ message: input }),
+            },
+          ).pipe(
+            Effect.timeout(1200),
+            Effect.orElseSucceed(() => null),
+          );
+          if (response?.status === 409) return undefined;
+          return response?.ok ?? false;
+        }).pipe(
+          Effect.repeat({
+            while: (result) => result === undefined,
+            times: 2,
+            schedule: Schedule.spaced(300),
+          }),
+        );
+        return (yield* Effect.raceFirst(steer, Deferred.await(closed))) ?? false;
+      });
     },
 
-    async listSkills(settings) {
-      const ready = await requireReady(settings, secrets).catch(() => null);
-      if (!ready) return [];
-      if (
-        skillsCache &&
-        skillsCache.baseUrl === ready.baseUrl &&
-        Date.now() - skillsCache.at < 300_000
-      )
-        return skillsCache.data;
-      try {
-        const response = await fetch(`${ready.baseUrl}/skills`, {
-          headers: authHeaders(ready.key),
-        });
-        if (!response.ok) return skillsCache?.data ?? [];
-        const body = (await response.json()) as { data?: Skill[] } | Skill[];
-        const raw = Array.isArray(body) ? body : (body.data ?? []);
-        const skills = raw.map((s) => ({
-          name: String(s.name ?? ""),
-          description: String(s.description ?? ""),
-          category: s.category ?? null,
-        }));
-        skillsCache = { at: Date.now(), baseUrl: ready.baseUrl, data: skills };
-        return skills;
-      } catch {
-        return skillsCache?.data ?? [];
-      }
+    listSkills(settings) {
+      return Effect.gen(function* () {
+        const ready = yield* requireReady(settings, secrets).pipe(Effect.orElseSucceed(() => null));
+        if (!ready) return [];
+        if (
+          skillsCache &&
+          skillsCache.baseUrl === ready.baseUrl &&
+          Date.now() - skillsCache.at < 300_000
+        )
+          return skillsCache.data;
+        return yield* Effect.gen(function* () {
+          const response = yield* request(`${ready.baseUrl}/skills`, {
+            headers: authHeaders(ready.key),
+          });
+          if (!response.ok) return skillsCache?.data ?? [];
+          const body = yield* answer(response, skillsSchema);
+          const raw = Array.isArray(body) ? body : (body.data ?? []);
+          const skills = raw.map((s) => ({
+            name: String(s.name ?? ""),
+            description: String(s.description ?? ""),
+            category: s.category ?? null,
+          }));
+          skillsCache = { at: Date.now(), baseUrl: ready.baseUrl, data: skills };
+          return skills;
+        }).pipe(Effect.orElseSucceed(() => skillsCache?.data ?? []));
+      });
     },
 
-    async listSessions(settings, limit, everywhere) {
-      const ready = await requireReady(settings, secrets);
-      const sessions = everywhere
-        ? await rawSessions(ready, limit)
-        : (
-            await Promise.all(OWN_SOURCES.map((source) => rawSessions(ready, limit, source)))
-          ).flat();
-      return sessions
-        .map(toSession)
-        .filter((s) => s.id)
-        .sort((a, b) => b.lastActive - a.lastActive)
-        .slice(0, limit);
+    listSessions(settings, limit, everywhere) {
+      return Effect.gen(function* () {
+        const ready = yield* requireReady(settings, secrets);
+        const sessions = everywhere
+          ? yield* rawSessions(ready, limit)
+          : (yield* Effect.forEach(OWN_SOURCES, (source) => rawSessions(ready, limit, source), {
+              concurrency: 2,
+            })).flat();
+        return sessions
+          .map(toSession)
+          .filter((s) => s.id)
+          .sort((a, b) => b.lastActive - a.lastActive)
+          .slice(0, limit);
+      });
     },
 
-    async readSession(settings, sessionId) {
-      return sessionMessages(await requireReady(settings, secrets), sessionId);
+    readSession(settings, sessionId) {
+      return Effect.gen(function* () {
+        return yield* sessionMessages(yield* requireReady(settings, secrets), sessionId);
+      });
     },
 
     /** A name you give the chat is the session's on Hermes too; asked again, Hermes's own name for it. */
-    async retitle(settings, sessionId, name) {
-      const ready = await requireReady(settings, secrets);
-      if ("title" in name) {
-        await patchSession(ready, sessionId, { title: name.title });
-        return name.title;
-      }
-      return (await sessionOf(ready, sessionId))?.title?.trim() || null;
+    retitle(settings, sessionId, name) {
+      return Effect.gen(function* () {
+        const ready = yield* requireReady(settings, secrets);
+        if ("title" in name) {
+          yield* patchSession(ready, sessionId, { title: name.title });
+          return name.title;
+        }
+        return (yield* sessionOf(ready, sessionId))?.title?.trim() || null;
+      });
     },
 
     schedules: hermesSchedules(agent),
 
-    async deleteSession(settings, sessionId) {
-      const ready = await requireReady(settings, secrets);
-      const response = await fetch(`${ready.root}/api/sessions/${encodeURIComponent(sessionId)}`, {
-        method: "DELETE",
-        headers: authHeaders(ready.key),
+    deleteSession(settings, sessionId) {
+      return Effect.gen(function* () {
+        const ready = yield* requireReady(settings, secrets);
+        const response = yield* request(
+          `${ready.root}/api/sessions/${encodeURIComponent(sessionId)}`,
+          {
+            method: "DELETE",
+            headers: authHeaders(ready.key),
+          },
+        );
+        if (!response.ok && response.status !== 404)
+          return yield* Effect.fail(new Error(yield* readError(response)));
       });
-      if (!response.ok && response.status !== 404) throw new Error(await readError(response));
     },
 
     shutdown() {
       stopWatching(deliveries);
       activity.close();
-      for (const run of runs.following.values()) run.stop.abort(LET_GO);
-      for (const controller of responding.values()) controller.abort();
+      Deferred.doneUnsafe(closed, Effect.void);
+      for (const run of runs.following.values())
+        Deferred.doneUnsafe(run.stop, Effect.succeed(undefined));
+      for (const cancel of responding.values()) Deferred.doneUnsafe(cancel, Effect.void);
     },
   };
 }

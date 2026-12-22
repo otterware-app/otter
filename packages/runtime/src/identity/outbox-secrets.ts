@@ -1,3 +1,5 @@
+import { attempt, evaluate } from "../effects.ts";
+import * as Effect from "effect/Effect";
 import type { AgentMutation } from "@otter/contracts/agent-sync";
 import { logger } from "../logger.ts";
 import { platform, type SqlDatabase } from "../platform.ts";
@@ -16,27 +18,34 @@ const PREFIX = "outbox-secret:";
 
 // The relay may already have applied this id. Retain the exact version, even if
 // the agent is reconnected before the acknowledgement arrives.
-export async function protectChanges(mutations: AgentMutation[], current: () => boolean) {
+export const protectChanges = Effect.fnUntraced(function* (
+  mutations: AgentMutation[],
+  current: () => boolean,
+) {
   const stored: StoredMutation[] = [];
   for (const change of mutations) {
     if (change.op !== "secret.set" || change.value === null) {
       stored.push(change);
       continue;
     }
-    if (!current()) throw new Error("The Otter account changed.");
+    if (!current()) return yield* Effect.fail(new Error("The Otter account changed."));
     const secretRef = PREFIX + crypto.randomUUID();
-    const { op, agent, name } = change;
-    setState(secretRef, { agent, name, copy: state("copy") });
-    await platform().secrets.set(secretRef, change.value);
+    const { value, ...fields } = change;
+    const { agent, name } = fields;
+    yield* evaluate(() => setState(secretRef, { agent, name, copy: state("copy") }));
+    yield* attempt(() => platform().secrets.set(secretRef, value));
     const bytes = new TextEncoder().encode(JSON.stringify(change)).byteLength;
-    stored.push({ op, agent, name, secretRef, bytes });
+    stored.push({ ...fields, secretRef, bytes });
   }
   return stored;
-}
+});
 
-export async function openChange(change: StoredMutation): Promise<AgentMutation> {
+export const openChange = Effect.fnUntraced(function* (
+  change: StoredMutation,
+): Effect.fn.Return<AgentMutation, Error> {
   if (!("secretRef" in change)) return change;
-  const { op, agent, name, secretRef } = change;
+  const { secretRef, bytes: _, ...fields } = change;
+  const { agent, name } = fields;
   const binding = state<{ agent: string; name: string; copy: string }>(secretRef);
   if (
     !secretRef.startsWith(PREFIX) ||
@@ -44,15 +53,15 @@ export async function openChange(change: StoredMutation): Promise<AgentMutation>
     binding.name !== name ||
     binding.copy !== state("copy")
   )
-    throw new Error("This queued credential belongs to another connection.");
-  const value = await platform().secrets.get(secretRef);
-  if (value === null) throw new Error("A queued credential is unavailable.");
-  return { op, agent, name, value };
-}
+    return yield* Effect.fail(new Error("This queued credential belongs to another connection."));
+  const value = yield* attempt(() => platform().secrets.get(secretRef));
+  if (value === null) return yield* Effect.fail(new Error("A queued credential is unavailable."));
+  return { ...fields, value };
+});
 
 // Reserve the reference before touching the keychain. A crash on either side
 // of the SQLite commit then leaves an identifiable orphan for the next cleanup.
-export async function clearUnusedSecrets(db: SqlDatabase) {
+export const clearUnusedSecrets = Effect.fnUntraced(function* (db: SqlDatabase) {
   const refs = db
     .prepare("SELECT key FROM agent_sync_state WHERE key GLOB 'outbox-secret:*'")
     .all();
@@ -68,11 +77,19 @@ export async function clearUnusedSecrets(db: SqlDatabase) {
   );
   for (const { key } of refs) {
     if (active.has(key)) continue;
-    try {
-      await platform().secrets.delete(String(key));
-      db.prepare("DELETE FROM agent_sync_state WHERE key = ?").run(String(key));
-    } catch (error) {
-      logger.failure("agent-sync", "Couldn't clear a queued credential", error, { phase: "sync" });
+    const outcome = yield* Effect.result(
+      Effect.gen(function* () {
+        yield* attempt(() => platform().secrets.delete(String(key)));
+        yield* evaluate(() =>
+          db.prepare("DELETE FROM agent_sync_state WHERE key = ?").run(String(key)),
+        );
+      }),
+    );
+    if (outcome._tag === "Failure") {
+      const error = outcome.failure;
+      logger.failure("agent-sync", "Couldn't clear a queued credential", error, {
+        phase: "sync",
+      });
     }
   }
-}
+});

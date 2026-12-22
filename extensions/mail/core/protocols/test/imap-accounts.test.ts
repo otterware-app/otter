@@ -46,7 +46,6 @@ setPlatform({
   broadcast: (channel) => broadcasts.push(channel),
   setUnreadCount: () => {},
   onResume: () => () => {},
-  asyncContext: () => ({ run: (_value, fn) => fn(), get: () => undefined }),
 } as Partial<Platform> as Platform);
 
 describe.skipIf(!docker)("IMAP accounts on GreenMail", () => {
@@ -72,7 +71,7 @@ describe.skipIf(!docker)("IMAP accounts on GreenMail", () => {
         addImapAccount({ email: "alice@example.com", password: "wrong", imap: settings }),
       ),
     ).rejects.toThrow(/didn't accept the password for alice@example.com/);
-    expect(await getAccount("alice@example.com")).toBeNull();
+    expect(await Effect.runPromise(getAccount("alice@example.com"))).toBeNull();
     expect(secrets.size).toBe(0);
   });
 
@@ -102,7 +101,9 @@ describe.skipIf(!docker)("IMAP accounts on GreenMail", () => {
       imap: settings,
       capabilities: { multipleLabels: false },
     });
-    expect(await getAccount("alice@example.com")).toMatchObject({ provider: "imap" });
+    expect(await Effect.runPromise(getAccount("alice@example.com"))).toMatchObject({
+      provider: "imap",
+    });
     expect(secrets.get("imap-password:alice@example.com")).toBe("secret");
     expect(JSON.stringify([...files.values()])).not.toContain("secret");
     expect(broadcasts).toContain("gmail:accounts-changed");
@@ -110,7 +111,7 @@ describe.skipIf(!docker)("IMAP accounts on GreenMail", () => {
 
   it("signs back in with the stored settings", async () => {
     secrets.clear();
-    await loadImapPasswords();
+    await Effect.runPromise(loadImapPasswords());
     expect(getImapPassword("alice@example.com")).toBeNull();
 
     await expect(
@@ -121,8 +122,8 @@ describe.skipIf(!docker)("IMAP accounts on GreenMail", () => {
   });
 
   it("removing the mailbox deletes its password", async () => {
-    await removeLocalAccount("alice@example.com");
-    expect(await getAccount("alice@example.com")).toBeNull();
+    await Effect.runPromise(removeLocalAccount("alice@example.com"));
+    expect(await Effect.runPromise(getAccount("alice@example.com"))).toBeNull();
     expect(secrets.has("imap-password:alice@example.com")).toBe(false);
     expect(getImapPassword("alice@example.com")).toBeNull();
   });

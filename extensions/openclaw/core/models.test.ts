@@ -1,3 +1,5 @@
+import { evaluate } from "@otter/core/extension-kit";
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -5,15 +7,15 @@ import {
   changeOpenClawSetup,
   openClawModels,
   setOpenClawIdentity,
-  type Request,
 } from "./models.ts";
 
 function fakeGateway(answer: (method: string, params: Record<string, unknown>) => unknown) {
   const calls: { method: string; params: { raw?: string } & Record<string, unknown> }[] = [];
-  const request: Request = async <T>(method: string, params: unknown) => {
-    calls.push({ method, params: params as { raw?: string } });
-    return answer(method, params as Record<string, unknown>) as T;
-  };
+  const request = (method: string, params: unknown) =>
+    evaluate(() => {
+      calls.push({ method, params: params as { raw?: string } });
+      return answer(method, params as Record<string, unknown>);
+    });
   const patches = () =>
     calls.filter((c) => c.method === "config.patch").map((c) => JSON.parse(c.params.raw!));
   return { request, calls, patches };
@@ -35,6 +37,7 @@ const answers = (method: string) =>
             },
             entries: {
               main: { name: "main" },
+              removed: null,
               research: { model: "anthropic/opus", fastModeDefault: "auto" },
             },
           },
@@ -70,7 +73,7 @@ const answers = (method: string) =>
 describe("openClawModels", () => {
   it("reads the defaults and each agent's own, not what it inherits", async () => {
     const { request } = fakeGateway(answers);
-    expect(await openClawModels(request)).toEqual({
+    expect(await Effect.runPromise(openClawModels(request))).toEqual({
       defaults: {
         model: "openai/gpt-6.1-sol",
         fallbacks: ["openai/gpt-6-luna"],
@@ -125,7 +128,7 @@ describe("openClawModels", () => {
 describe("changeOpenClawSetup", () => {
   it("changes only the default's primary model, against the config it read", async () => {
     const { request, calls } = fakeGateway(answers);
-    await changeOpenClawSetup(request, null, { model: "openai/gpt-6.2-sol" });
+    await Effect.runPromise(changeOpenClawSetup(request, null, { model: "openai/gpt-6.2-sol" }));
     expect(calls[1]).toEqual({
       method: "config.patch",
       params: {
@@ -138,9 +141,9 @@ describe("changeOpenClawSetup", () => {
 
   it("won't leave the defaults without a model", async () => {
     const { request } = fakeGateway(answers);
-    await expect(changeOpenClawSetup(request, null, { model: null })).rejects.toThrow(
-      "Choose a model.",
-    );
+    await expect(
+      Effect.runPromise(changeOpenClawSetup(request, null, { model: null })),
+    ).rejects.toThrow("Choose a model.");
   });
 
   const agents = (method: string) =>
@@ -164,10 +167,12 @@ describe("changeOpenClawSetup", () => {
 
   it("gives an agent a model of its own, or puts it back on the default, keeping its fallbacks", async () => {
     const { request, patches } = fakeGateway(agents);
-    await changeOpenClawSetup(request, "research", { model: "openai/gpt-6.2-sol" });
-    await changeOpenClawSetup(request, "research", { model: null });
-    await changeOpenClawSetup(request, "main", { model: null });
-    await changeOpenClawSetup(request, "strict", { model: null });
+    await Effect.runPromise(
+      changeOpenClawSetup(request, "research", { model: "openai/gpt-6.2-sol" }),
+    );
+    await Effect.runPromise(changeOpenClawSetup(request, "research", { model: null }));
+    await Effect.runPromise(changeOpenClawSetup(request, "main", { model: null }));
+    await Effect.runPromise(changeOpenClawSetup(request, "strict", { model: null }));
     expect(patches()).toEqual([
       { agents: { entries: { research: { model: { primary: "openai/gpt-6.2-sol" } } } } },
       { agents: { entries: { research: { model: { primary: null } } } } },
@@ -178,11 +183,15 @@ describe("changeOpenClawSetup", () => {
 
   it("changes fallbacks beside the primary, wherever the config keeps it", async () => {
     const { request, patches } = fakeGateway(agents);
-    await changeOpenClawSetup(request, "main", { fallbacks: ["openai/gpt-6-luna"] });
-    await changeOpenClawSetup(request, "main", { fallbacks: null });
-    await changeOpenClawSetup(request, "research", { fallbacks: [] });
-    await changeOpenClawSetup(request, "follower", { fallbacks: null });
-    await changeOpenClawSetup(request, "new", { fallbacks: ["openai/gpt-6-luna"] });
+    await Effect.runPromise(
+      changeOpenClawSetup(request, "main", { fallbacks: ["openai/gpt-6-luna"] }),
+    );
+    await Effect.runPromise(changeOpenClawSetup(request, "main", { fallbacks: null }));
+    await Effect.runPromise(changeOpenClawSetup(request, "research", { fallbacks: [] }));
+    await Effect.runPromise(changeOpenClawSetup(request, "follower", { fallbacks: null }));
+    await Effect.runPromise(
+      changeOpenClawSetup(request, "new", { fallbacks: ["openai/gpt-6-luna"] }),
+    );
     expect(patches()).toEqual([
       {
         agents: {
@@ -199,8 +208,10 @@ describe("changeOpenClawSetup", () => {
 
   it("lets the gateway take models out of the list", async () => {
     const { request, calls } = fakeGateway(agents);
-    await changeOpenClawSetup(request, "research", { fallbacks: [] });
-    await changeOpenClawSetup(request, null, { fallbacks: ["openai/gpt-6-luna"] });
+    await Effect.runPromise(changeOpenClawSetup(request, "research", { fallbacks: [] }));
+    await Effect.runPromise(
+      changeOpenClawSetup(request, null, { fallbacks: ["openai/gpt-6-luna"] }),
+    );
     expect(
       calls.filter((c) => c.method === "config.patch").map((c) => c.params.replacePaths),
     ).toEqual([["agents.entries.research.model.fallbacks"], ["agents.defaults.model.fallbacks"]]);
@@ -208,8 +219,12 @@ describe("changeOpenClawSetup", () => {
 
   it("sets thinking, fast mode and the utility model, or clears them", async () => {
     const { request, patches } = fakeGateway(agents);
-    await changeOpenClawSetup(request, null, { thinking: "high", fast: true, utilityModel: "" });
-    await changeOpenClawSetup(request, "main", { thinking: null, fast: null, utilityModel: null });
+    await Effect.runPromise(
+      changeOpenClawSetup(request, null, { thinking: "high", fast: true, utilityModel: "" }),
+    );
+    await Effect.runPromise(
+      changeOpenClawSetup(request, "main", { thinking: null, fast: null, utilityModel: null }),
+    );
     expect(patches()).toEqual([
       {
         agents: { defaults: { thinkingDefault: "high", fastModeDefault: true, utilityModel: "" } },
@@ -241,8 +256,8 @@ describe("setOpenClawIdentity", () => {
 
   it("renames an agent and changes its picture through agents.update", async () => {
     const { request, calls } = fakeGateway(identity(true));
-    await setOpenClawIdentity(request, "main", { name: "Robin" });
-    await setOpenClawIdentity(request, "main", { avatar: PICTURE });
+    await Effect.runPromise(setOpenClawIdentity(request, "main", { name: "Robin" }));
+    await Effect.runPromise(setOpenClawIdentity(request, "main", { avatar: PICTURE }));
     expect(calls.filter((c) => c.method !== "config.get")).toEqual([
       { method: "agents.update", params: { agentId: "main", name: "Robin" } },
       { method: "agents.update", params: { agentId: "main", avatar: PICTURE } },
@@ -251,7 +266,7 @@ describe("setOpenClawIdentity", () => {
 
   it("lists a gateway's only agent first, which agents.update needs", async () => {
     const { request, calls, patches } = fakeGateway(identity(false));
-    await setOpenClawIdentity(request, "main", { name: "Robin" });
+    await Effect.runPromise(setOpenClawIdentity(request, "main", { name: "Robin" }));
     expect(patches()).toEqual([{ agents: { entries: { main: {} } } }]);
     expect(calls.at(-1)).toEqual({
       method: "agents.update",
@@ -261,7 +276,7 @@ describe("setOpenClawIdentity", () => {
 
   it("removes a picture from the config and from IDENTITY.md", async () => {
     const { request, calls, patches } = fakeGateway(identity(true));
-    await setOpenClawIdentity(request, "main", { avatar: null });
+    await Effect.runPromise(setOpenClawIdentity(request, "main", { avatar: null }));
     expect(patches()).toEqual([{ agents: { entries: { main: { identity: { avatar: null } } } } }]);
     expect(calls.at(-1)).toEqual({
       method: "agents.files.set",
@@ -279,7 +294,7 @@ describe("setOpenClawIdentity", () => {
 describe("changeOpenClaw", () => {
   it("sends a name or picture to the agent and the rest to the config", async () => {
     const { request, calls } = fakeGateway(answers);
-    await changeOpenClaw(request, "main", { name: "Robin", thinking: "low" });
+    await Effect.runPromise(changeOpenClaw(request, "main", { name: "Robin", thinking: "low" }));
     expect(calls.map((c) => c.method)).toEqual([
       "config.get",
       "agents.update",

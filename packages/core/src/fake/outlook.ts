@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 /**
  * The made-up Outlook (index.ts): a pretend Microsoft Graph in the backend,
  * beside the pretend Gmail (gmail.ts).
@@ -1759,8 +1760,8 @@ export function demoMicrosoftAuth(): MicrosoftAuth {
       if (state.introduced) return;
       state.introduced = true;
       save();
-      if (!(await accountStore.getAccount(seed.email))) {
-        await accountStore.addAccount(demoAccount(seed));
+      if (!(await Effect.runPromise(accountStore.getAccount(seed.email)))) {
+        await Effect.runPromise(accountStore.addAccount(demoAccount(seed)));
       }
     },
     async addAccount(_hint, _services, _origin, sharedMail) {

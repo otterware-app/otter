@@ -86,10 +86,12 @@ beforeEach(() => {
 it("keeps a turned-off mailbox out of explicitly addressed tool calls", async () => {
   updateVisibility(JSON.stringify({ off: ["home"] }));
   try {
-    const result = await runAgentTool(caller, "save_draft", {
-      account: "me@home.example",
-      subject: "Private",
-    });
+    const result = await Effect.runPromise(
+      runAgentTool(caller, "save_draft", {
+        account: "me@home.example",
+        subject: "Private",
+      }),
+    );
     expect(result).toMatchObject({ isError: true, text: expect.stringContaining("No mailbox") });
     expect(state.saved).toEqual([]);
   } finally {
@@ -101,8 +103,10 @@ it("replies where the sender's Reply-To asks", async () => {
   state.messages = [
     detail("asked", { replyTo: "Help desk <help@desk.example>", cc: "Sam <sam@home.example>" }),
   ];
-  await runAgentTool(caller, "save_draft", { replyTo: "asked", body: "Thanks" });
-  await runAgentTool(caller, "save_draft", { replyTo: "asked", replyAll: true, body: "Thanks" });
+  await Effect.runPromise(runAgentTool(caller, "save_draft", { replyTo: "asked", body: "Thanks" }));
+  await Effect.runPromise(
+    runAgentTool(caller, "save_draft", { replyTo: "asked", replyAll: true, body: "Thanks" }),
+  );
   expect(state.saved.map(({ to, cc }) => ({ to, cc }))).toEqual([
     { to: "Help desk <help@desk.example>", cc: undefined },
     { to: "Help desk <help@desk.example>", cc: "Sam <sam@home.example>" },
@@ -118,8 +122,8 @@ it("drafts and sends a reply with the address the original reached and excludes 
     }),
   ];
   const args = { replyTo: "asked", replyAll: true, body: "Thanks" };
-  await runAgentTool(caller, "save_draft", args);
-  await runAgentTool(caller, "send_email", args);
+  await Effect.runPromise(runAgentTool(caller, "save_draft", args));
+  await Effect.runPromise(runAgentTool(caller, "send_email", args));
   const expected = {
     from: "alias@home.example",
     to: '"Rose, Julian" <julian@example.com>',
@@ -133,7 +137,7 @@ it("replies to the original recipients of mail sent from an alias", async () => 
   state.messages = [
     detail("own", { fromEmail: "Alias@home.example", to: "Friend <friend@example.com>" }),
   ];
-  await runAgentTool(caller, "save_draft", { replyTo: "own", body: "Update" });
+  await Effect.runPromise(runAgentTool(caller, "save_draft", { replyTo: "own", body: "Update" }));
   expect(state.saved[0]).toMatchObject({
     from: "alias@home.example",
     to: "Friend <friend@example.com>",
@@ -146,7 +150,9 @@ it("leaves a draft discarded to Trash out of the conversation", async () => {
     detail("discarded", { labelIds: ["DRAFT", "TRASH"] }),
     detail("pending", { labelIds: ["DRAFT"] }),
   ];
-  const result = await runAgentTool(caller, "get_thread", { threadId: "thread-1" });
+  const result = await Effect.runPromise(
+    runAgentTool(caller, "get_thread", { threadId: "thread-1" }),
+  );
   const text = JSON.stringify(result);
   expect(text).not.toContain("discarded");
   expect(text).toContain("draft-of-pending");
@@ -156,12 +162,14 @@ it.each(["pending", "uncertain", "sent"])(
   "reports a %s send and lets Mail own the draft",
   async (status) => {
     state.status = status;
-    const result = await runAgentTool(caller, "send_email", {
-      draftId: "draft-1",
-      to: "team@home.example",
-      subject: "News",
-      body: "Thanks",
-    });
+    const result = await Effect.runPromise(
+      runAgentTool(caller, "send_email", {
+        draftId: "draft-1",
+        to: "team@home.example",
+        subject: "News",
+        body: "Thanks",
+      }),
+    );
     expect(result.isError).toBeFalsy();
     const reply = JSON.parse(result.text);
     if (status === "sent") expect(reply.sent).toBe(true);

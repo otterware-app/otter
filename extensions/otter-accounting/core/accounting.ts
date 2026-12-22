@@ -1,7 +1,11 @@
+import * as Data from "effect/Data";
+import { z } from "zod";
+import * as api from "@otter/contracts/accounting";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import {
   attempt,
+  evaluate,
   backendCache,
   broadcast,
   selectMailFile,
@@ -22,34 +26,12 @@ import {
   API_VERSION,
   DEFAULT_API_URL,
   MAX_PROOF_BYTES,
-  type Account,
-  type ApiChanged,
-  type ApiError,
-  type ApiSuccess,
-  type Bank,
-  type BankApplication,
-  type Batch,
-  type Category,
-  type ConnectBankResponse,
   type CreateEntry,
-  type Entry,
-  type EntryDetail,
-  type EntryList,
-  type Feed,
-  type Import,
-  type ImportPreview,
-  type Overview,
-  type Forecast,
   type Proof,
-  type ProofMatch,
-  type Tab,
-  type Rule,
-  type RulePreview,
-  type TransferSuggestion,
-  type Workspace,
+  type ApiSuccess,
 } from "@otter/contracts/accounting";
 import type { AccountingSessionResponse } from "@otter/contracts/relay";
-import type { SavedList } from "../shared/operations.ts";
+
 import * as local from "./local.ts";
 
 const API = `/api/${API_VERSION}`;
@@ -57,7 +39,22 @@ const SECRET = "otter-accounting";
 const SIGN_IN = "Sign in to Otter to use Otter Accounting.";
 
 /** Accounting didn't answer at all: what's kept here is shown, and a cash entry waits. */
-class Unreachable extends Error {}
+class Unreachable extends Data.TaggedError("Unreachable")<{ message: string }> {}
+const offline = () =>
+  new Unreachable({
+    message: "Could not reach Otter Accounting. Check your connection and try again.",
+  });
+const success = <T>(data: z.ZodType<T>) => z.object({ data });
+const changed = <T>(data: z.ZodType<T>) => z.object({ data, batch: z.string().nullable() });
+const changedEntry = changed(api.entrySchema);
+const refusal = z.object({ error: z.object({ message: z.string() }) });
+const refused = (status: number, body?: unknown) =>
+  new Error(
+    status === 401
+      ? "Otter Accounting didn't accept your Otter account. Try again."
+      : (refusal.safeParse(body).data?.error.message ?? `Otter Accounting answered ${status}.`),
+  );
+const signedOut = () => Effect.fail(new Error(SIGN_IN));
 
 const state = backendCache(() => ({
   online: undefined as (() => void) | undefined,
@@ -70,91 +67,106 @@ const state = backendCache(() => ({
   }),
 }));
 
-export async function accountChanged(): Promise<void> {
+export const accountChanged = Effect.fnUntraced(function* () {
   const host = state();
-  if (!(await Effect.runPromise(host.credentials.clearIfChanged)) || host !== state()) return;
+  if (!(yield* host.credentials.clearIfChanged) || host !== state()) return;
   broadcast("otterAccounting:account", null);
-  await local.forgetLists();
-}
+  yield* local.forgetLists();
+});
 
 /** `type`: what a body that isn't JSON is (a proof's file). */
-async function call<T>(
+const call = Effect.fnUntraced(function* <T>(
   path: string,
   init: RequestInit & { type?: string },
-  decode: (response: Response) => Promise<T> = (response) => response.json(),
+  decode: (response: Response) => Effect.Effect<T, Error>,
   renewed?: { user: string; token: string },
-): Promise<T> {
+): Effect.fn.Return<T, Error | Unreachable> {
   const host = state();
   const user = getOtterUser()?.id;
-  const auth = renewed ?? (await Effect.runPromise(host.credentials.get()));
+  const auth = renewed ?? (yield* host.credentials.get());
   const current = () => host === state() && auth.user === user && getOtterUser()?.id === user;
-  if (!current()) throw new Error(SIGN_IN);
-  let response: Response;
-  try {
-    response = await fetch(`${DEFAULT_API_URL}${path}`, {
-      ...init,
-      headers: {
-        accept: "application/json",
-        authorization: `Bearer ${auth.token}`,
-        ...(init.body ? { "content-type": init.type ?? "application/json" } : {}),
+  if (!current()) return yield* signedOut();
+  let received: Response | undefined;
+  const exchange = Effect.gen(function* () {
+    const signal = yield* Effect.abortSignal;
+    const response = yield* attempt(() =>
+      fetch(`${DEFAULT_API_URL}${path}`, {
+        ...init,
+        headers: {
+          accept: "application/json",
+          authorization: `Bearer ${auth.token}`,
+          ...(init.body ? { "content-type": init.type ?? "application/json" } : {}),
+        },
+        credentials: "omit",
+        redirect: "error",
+        signal,
+      }),
+    ).pipe(Effect.mapError(() => (current() ? offline() : new Error(SIGN_IN))));
+    received = response;
+    if (!current() || (response.status === 401 && !renewed)) {
+      if (response.body) yield* attempt(() => response.body!.cancel());
+      if (!current()) return yield* signedOut();
+      return { renew: true as const };
+    }
+    if (!response.ok) {
+      const body = yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null));
+      if (!current()) return yield* signedOut();
+      return yield* Effect.fail(refused(response.status, body));
+    }
+    const value = yield* decode(response);
+    if (!current()) return yield* signedOut();
+    if (!init.method) host.online?.();
+    return { renew: false as const, value };
+  });
+  const result = yield* exchange.pipe(
+    Effect.scoped,
+    Effect.timeoutOrElse({
+      duration: 60_000,
+      orElse: () => {
+        if (!current()) return signedOut();
+        if (!received) return Effect.fail(offline());
+        return Effect.fail(
+          received.ok
+            ? new DOMException("The operation was aborted due to timeout", "TimeoutError")
+            : refused(received.status),
+        );
       },
-      credentials: "omit",
-      redirect: "error",
-      signal: AbortSignal.timeout(60_000),
-    });
-  } catch {
-    if (!current()) throw new Error(SIGN_IN);
-    throw new Unreachable("Could not reach Otter Accounting. Check your connection and try again.");
-  }
-  if (!current()) {
-    await response.body?.cancel();
-    throw new Error(SIGN_IN);
-  }
-  if (response.status === 401 && !renewed) {
-    await response.body?.cancel();
-    if (!current()) throw new Error(SIGN_IN);
-    const fresh = await Effect.runPromise(host.credentials.get(auth.token));
-    if (!current() || fresh.user !== auth.user) throw new Error(SIGN_IN);
-    return call(path, init, decode, fresh);
-  }
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as ApiError | null;
-    if (!current()) throw new Error(SIGN_IN);
-    if (response.status === 401)
-      throw new Error("Otter Accounting didn't accept your Otter account. Try again.");
-    throw new Error(body?.error?.message ?? `Otter Accounting answered ${response.status}.`);
-  }
-  const value = await decode(response);
-  if (!current()) throw new Error(SIGN_IN);
-  if (!init.method) host.online?.();
-  return value;
-}
+    }),
+  );
+  if (!result.renew) return result.value;
+  const fresh = yield* host.credentials.get(auth.token);
+  if (!current() || fresh.user !== auth.user) return yield* signedOut();
+  return yield* call(path, init, decode, fresh);
+});
+
+const json = (response: Response): Effect.Effect<unknown, Error> => attempt(() => response.json());
 
 /** What a list is kept under: its own path. A search isn't kept: there's no end of them. */
-async function read<T>(path: string): Promise<T> {
+const read = Effect.fnUntraced(function* <T>(schema: z.ZodType<T>, path: string) {
   const user = getOtterUser()?.id;
-  const body = await call<T>(path, {});
-  if (user !== getOtterUser()?.id) throw new Error(SIGN_IN);
-  if (user && !/[?&](q|cursor)=/.test(path)) local.saveList(user, path, body);
+  const value = yield* call(path, {}, json);
+  if (user !== getOtterUser()?.id) return yield* signedOut();
+  const body = yield* evaluate(() => schema.parse(value));
+  if (user && !/[?&](q|cursor)=/.test(path)) yield* local.saveList(user, path, value);
   return body;
-}
+});
 
-async function change<T>(
+const change = Effect.fnUntraced(function* <T>(
+  schema: z.ZodType<T>,
   method: string,
   path: string,
   body?: unknown,
   fromOutbox = false,
-): Promise<T> {
+): Effect.fn.Return<T, Error | Unreachable> {
   const host = state();
-  const result = await call<T>(path, {
-    method,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const encoded = yield* evaluate(() => (body === undefined ? undefined : JSON.stringify(body)));
+  const result = yield* call(path, { method, body: encoded }, json);
+  const decoded = yield* evaluate(() => schema.parse(result));
   if (!fromOutbox) host.online?.();
-  return result;
-}
+  return decoded;
+}, Effect.uninterruptible);
 
-const data = async <T>(answer: Promise<ApiSuccess<T>>) => (await answer).data;
+const data = <T>(answer: Effect.Effect<ApiSuccess<T>, Error>) => Effect.map(answer, (v) => v.data);
 const within = (workspace: string, rest: string) => `${API}/workspaces/${workspace}/${rest}`;
 
 function search(query: Record<string, unknown> = {}): string {
@@ -173,75 +185,121 @@ const PATHS = {
   entries: (workspace: string, query?: Record<string, unknown>) =>
     within(workspace, `entries${search(query)}`),
 };
+const records = <T>(item: z.ZodType<T>) =>
+  z.array(z.unknown()).transform((values) =>
+    values.flatMap((value) => {
+      const parsed = item.safeParse(value);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  );
+// Ledger sums can exceed the limit for an individual entry.
+const sum = z.number().int();
+const account = api.accountSchema.extend({ balanceMinor: sum });
+const balances = z.array(z.object({ currency: api.currencySchema, balanceMinor: sum }));
+const tab = api.tabSchema.extend({ balances });
+const forecastAnswer = api.forecastSchema.extend({
+  expected: api.expectedSchema.extend({ balanceMinor: sum }).array(),
+  accounts: api.accountForecastSchema
+    .extend({
+      balanceMinor: sum,
+      lowestMinor: sum,
+      leftMinor: sum.nullable(),
+    })
+    .array(),
+  month: api.monthExpectedSchema
+    .extend({
+      seenInMinor: sum,
+      seenOutMinor: sum,
+      expectedInMinor: sum,
+      expectedOutMinor: sum,
+    })
+    .array(),
+});
+const lists = {
+  workspaces: success(records(api.workspaceSchema.loose())),
+  categories: success(records(api.categorySchema.loose())),
+  overview: success(api.overviewSchema.extend({ accounts: records(account.loose()), balances })),
+  entries: api.entryListSchema.extend({
+    data: records(api.entrySchema.loose()),
+    totals: api.currencyTotalSchema.extend({ inMinor: sum, outMinor: sum }).array(),
+  }),
+};
 export type Kept = keyof typeof PATHS;
 
 /** The list as it was last seen here, for before Accounting answers and when it can't. */
-export async function saved(
+export const saved = Effect.fnUntraced(function* (
   what: Kept,
   workspace: string,
   query?: Record<string, unknown>,
-): Promise<{ at: number; data: SavedList } | null> {
+) {
   const user = getOtterUser()?.id;
   if (!user) return null;
-  const saved = await local.savedList<SavedList>(user, PATHS[what](workspace, query));
+  const value = yield* local.savedList(user, PATHS[what](workspace, query));
+  const saved = z.object({ at: z.number(), data: lists[what] }).safeParse(value).data ?? null;
   return getOtterUser()?.id === user ? saved : null;
-}
+});
 
 /** Accounting is there while you're signed in to Otter. */
 export const status = () => ({ connected: getOtterUser() !== null });
 
-export const workspaces = () => data(read<ApiSuccess<Workspace[]>>(PATHS.workspaces()));
+export const workspaces = () => data(read(lists.workspaces, PATHS.workspaces()));
 export const createWorkspace = (input: unknown) =>
-  data(change<ApiSuccess<Workspace>>("POST", PATHS.workspaces(), input));
+  data(change(success(api.workspaceSchema), "POST", PATHS.workspaces(), input));
 export const renameWorkspace = (workspace: string, name: string) =>
-  data(change<ApiSuccess<Workspace>>("PATCH", `${API}/workspaces/${workspace}`, { name }));
+  data(change(success(api.workspaceSchema), "PATCH", `${API}/workspaces/${workspace}`, { name }));
 export const deleteWorkspace = (workspace: string) =>
-  data(change<ApiSuccess<null>>("DELETE", `${API}/workspaces/${workspace}`));
+  data(change(success(z.null()), "DELETE", `${API}/workspaces/${workspace}`));
 
 export const overview = (workspace: string) =>
-  data(read<ApiSuccess<Overview>>(PATHS.overview(workspace)));
+  data(read(lists.overview, PATHS.overview(workspace)));
 export const categories = (workspace: string) =>
-  data(read<ApiSuccess<Category[]>>(PATHS.categories(workspace)));
+  data(read(lists.categories, PATHS.categories(workspace)));
 export const entries = (workspace: string, query: Record<string, unknown>) =>
-  read<EntryList>(PATHS.entries(workspace, query));
+  read(lists.entries, PATHS.entries(workspace, query));
 export const entry = (workspace: string, id: string) =>
-  data(read<ApiSuccess<EntryDetail>>(within(workspace, `entries/${id}`)));
+  data(read(success(api.entryDetailSchema), within(workspace, `entries/${id}`)));
 export const imports = (workspace: string) =>
-  data(read<ApiSuccess<Import[]>>(within(workspace, "imports")));
+  data(read(success(records(api.importSchema.loose())), within(workspace, "imports")));
 export const history = (workspace: string) =>
-  data(read<ApiSuccess<Batch[]>>(within(workspace, "history")));
+  data(read(success(records(api.batchSchema.loose())), within(workspace, "history")));
 
 export const createAccount = (workspace: string, input: unknown) =>
-  change<ApiChanged<Account>>("POST", within(workspace, "accounts"), input);
+  change(changed(account), "POST", within(workspace, "accounts"), input);
 export const updateAccount = (workspace: string, id: string, patch: unknown) =>
-  change<ApiChanged<Account>>("PATCH", within(workspace, `accounts/${id}`), patch);
+  change(changed(account), "PATCH", within(workspace, `accounts/${id}`), patch);
 export const createCategory = (workspace: string, input: unknown) =>
-  change<ApiChanged<Category>>("POST", within(workspace, "categories"), input);
+  change(changed(api.categorySchema), "POST", within(workspace, "categories"), input);
 export const updateCategory = (workspace: string, id: string, patch: unknown) =>
-  change<ApiChanged<Category>>("PATCH", within(workspace, `categories/${id}`), patch);
+  change(changed(api.categorySchema), "PATCH", within(workspace, `categories/${id}`), patch);
 
 export const amendEntry = (workspace: string, id: string, patch: unknown) =>
-  change<ApiChanged<Entry>>("PATCH", within(workspace, `entries/${id}`), patch);
+  change(changedEntry, "PATCH", within(workspace, `entries/${id}`), patch);
 export const removeEntry = (workspace: string, id: string) =>
-  change<ApiChanged<null>>("DELETE", within(workspace, `entries/${id}`));
+  change(changed(z.null()), "DELETE", within(workspace, `entries/${id}`));
 export const annotate = (workspace: string, ids: string[], set: unknown) =>
-  change<ApiChanged<{ changed: number }>>("PATCH", within(workspace, "entries"), { ids, set });
+  change(changed(z.object({ changed: z.number().int() })), "PATCH", within(workspace, "entries"), {
+    ids,
+    set,
+  });
 
 export const previewImport = (workspace: string, input: unknown) =>
-  data(change<ApiSuccess<ImportPreview>>("POST", within(workspace, "imports/preview"), input));
+  data(
+    change(success(api.importPreviewSchema), "POST", within(workspace, "imports/preview"), input),
+  );
 export const importLines = (workspace: string, input: unknown) =>
-  change<ApiChanged<Import>>("POST", within(workspace, "imports"), input);
+  change(changed(api.importSchema), "POST", within(workspace, "imports"), input);
 
 type ProofFile = { name: string; type: string; bytes: Uint8Array };
 
 /** Keeps a file as proof, attached to `entryId` or waiting to be matched. The same file again is the same proof. */
-export async function addProof(
+export const addProof = Effect.fnUntraced(function* (
   workspace: string,
   file: ProofFile,
   more: { entryId?: string; source?: Proof["source"]; origin?: Record<string, string> } = {},
-): Promise<ApiChanged<Proof>> {
-  if (file.bytes.length > MAX_PROOF_BYTES) throw new Error(`${file.name} is over 25 MB.`);
-  return call<ApiChanged<Proof>>(
+) {
+  if (file.bytes.length > MAX_PROOF_BYTES)
+    return yield* Effect.fail(new Error(`${file.name} is over 25 MB.`));
+  return yield* call(
     within(
       workspace,
       `proofs${search({
@@ -256,8 +314,12 @@ export async function addProof(
       body: file.bytes as BodyInit,
       type: file.type || "application/octet-stream",
     },
+    json,
+  ).pipe(
+    Effect.flatMap((value) => evaluate(() => changed(api.proofSchema).parse(value))),
+    Effect.uninterruptible,
   );
-}
+});
 
 const escaped = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -265,19 +327,19 @@ const escaped = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCode
  * An email's attachment, or the email itself as a page, as proof. Only that leaves the mailbox,
  * with where it came from, so the message can be found again.
  */
-export async function proofFromMessage(
+export const proofFromMessage = Effect.fnUntraced(function* (
   workspace: string,
   from: { accountId: string; messageId: string; attachmentId?: string },
   entryId?: string,
-): Promise<ApiChanged<Proof>> {
+) {
   const host = state();
   const user = getOtterUser()?.id;
-  const read = selectMailFile(from);
-  const message = await read();
-  if (!user || user !== getOtterUser()?.id || host !== state()) throw new Error(SIGN_IN);
+  const message = yield* Effect.flatten(evaluate(() => selectMailFile(from)));
+  if (!user || user !== getOtterUser()?.id || host !== state())
+    return yield* Effect.fail(new Error(SIGN_IN));
   const origin = { accountId: from.accountId, messageId: from.messageId, subject: message.subject };
   if (!message.attachment)
-    return addProof(
+    return yield* addProof(
       workspace,
       {
         name: `${
@@ -297,132 +359,167 @@ export async function proofFromMessage(
       { entryId, source: "mail", origin },
     );
   const { filename, mimeType, bytes } = message.attachment;
-  return addProof(
+  return yield* addProof(
     workspace,
     { name: filename, type: mimeType, bytes },
     { entryId, source: "mail", origin },
   );
-}
+});
 
 export const proofs = (workspace: string, unmatched = false) =>
-  data(read<ApiSuccess<Proof[]>>(within(workspace, `proofs${unmatched ? "?unmatched=1" : ""}`)));
+  data(
+    read(
+      success(records(api.proofSchema.loose())),
+      within(workspace, `proofs${unmatched ? "?unmatched=1" : ""}`),
+    ),
+  );
 export const removeProof = (workspace: string, id: string) =>
-  change<ApiChanged<null>>("DELETE", within(workspace, `proofs/${id}`));
+  change(changed(z.null()), "DELETE", within(workspace, `proofs/${id}`));
 /** Notes what a proof says (its total, day and issuer), or with null that nothing is known. */
 export const describeProof = (workspace: string, id: string, says: unknown) =>
-  change<ApiChanged<Proof>>("PATCH", within(workspace, `proofs/${id}`), { says });
+  change(changed(api.proofSchema), "PATCH", within(workspace, `proofs/${id}`), { says });
 /** Each waiting proof that has been read, with the one entry it looks to be for. */
 export const proofMatches = (workspace: string) =>
-  data(read<ApiSuccess<ProofMatch[]>>(within(workspace, "proof-matches")));
+  data(read(success(records(api.proofMatchSchema.loose())), within(workspace, "proof-matches")));
 export const matchProofs = (workspace: string, pairs: unknown) =>
-  change<ApiChanged<{ matched: number }>>("POST", within(workspace, "proof-matches"), { pairs });
+  change(
+    changed(z.object({ matched: z.number().int() })),
+    "POST",
+    within(workspace, "proof-matches"),
+    { pairs },
+  );
 
 /** Money owed between the workspace and someone, each with what its entries add up to. */
-export const tabs = (workspace: string) => data(read<ApiSuccess<Tab[]>>(within(workspace, "tabs")));
+export const tabs = (workspace: string) =>
+  data(read(success(records(tab.loose())), within(workspace, "tabs")));
 export const createTab = (workspace: string, input: unknown) =>
-  change<ApiChanged<Tab>>("POST", within(workspace, "tabs"), input);
+  change(changed(tab), "POST", within(workspace, "tabs"), input);
 export const updateTab = (workspace: string, id: string, patch: unknown) =>
-  change<ApiChanged<Tab>>("PATCH", within(workspace, `tabs/${id}`), patch);
+  change(changed(tab), "PATCH", within(workspace, `tabs/${id}`), patch);
 
 /** What recurs in the ledger, and where it takes each account over the next `days`. */
 export const forecast = (workspace: string, days = 60) =>
-  data(read<ApiSuccess<Forecast>>(within(workspace, `forecast?days=${days}`)));
+  data(read(success(forecastAnswer), within(workspace, `forecast?days=${days}`)));
 /** `off`: this series isn't one to expect. */
 export const setRecurring = (workspace: string, id: string, off: boolean) =>
-  change<ApiChanged<null>>("PATCH", within(workspace, `recurring/${id}`), { off });
+  change(changed(z.null()), "PATCH", within(workspace, `recurring/${id}`), { off });
 
-export async function proofBytes(workspace: string, id: string): Promise<Uint8Array> {
-  return call(
-    within(workspace, `proofs/${id}/content`),
-    {},
-    async (response) => new Uint8Array(await response.arrayBuffer()),
+export const proofBytes = Effect.fnUntraced(function* (workspace: string, id: string) {
+  return yield* call(within(workspace, `proofs/${id}/content`), {}, (response) =>
+    attempt(() => response.arrayBuffer()).pipe(Effect.map((bytes) => new Uint8Array(bytes))),
   );
-}
+});
 
 /** Opens a proof's file, as the app opens an attachment. */
-export async function openProof(
+export const openProof = Effect.fnUntraced(function* (
   workspace: string,
   id: string,
   name: string,
-  files = platform().userFiles,
-): Promise<void> {
-  await files.open(name, await proofBytes(workspace, id));
-}
+  files: ReturnType<typeof platform>["userFiles"] = platform().userFiles,
+) {
+  const bytes = yield* proofBytes(workspace, id);
+  yield* attempt(() => files.open(name, bytes));
+});
 
 /** The account's own Enable Banking application: one, for every workspace it owns. */
-export const bankApplication = () => data(read<ApiSuccess<BankApplication>>(`${API}/bank`));
+export const bankApplication = () => data(read(success(api.bankApplicationSchema), `${API}/bank`));
 /** The key goes to Accounting, which seals it, and is never read back. */
 export const setBankApplication = (input: unknown) =>
-  data(change<ApiSuccess<BankApplication>>("PUT", `${API}/bank`, input));
+  data(change(success(api.bankApplicationSchema), "PUT", `${API}/bank`, input));
 export const removeBankApplication = () =>
-  data(change<ApiSuccess<BankApplication>>("DELETE", `${API}/bank`));
+  data(change(success(api.bankApplicationSchema), "DELETE", `${API}/bank`));
 export const banks = (workspace: string, country: string) =>
-  data(read<ApiSuccess<Bank[]>>(within(workspace, `banks?country=${country}`)));
+  data(
+    read(success(records(api.bankSchema.loose())), within(workspace, `banks?country=${country}`)),
+  );
 export const feeds = (workspace: string) =>
-  data(read<ApiSuccess<Feed[]>>(within(workspace, "feeds")));
+  data(read(success(records(api.feedSchema.loose())), within(workspace, "feeds")));
 export const connectBank = (workspace: string, input: unknown) =>
-  data(change<ApiSuccess<ConnectBankResponse>>("POST", within(workspace, "feeds"), input));
+  data(change(success(api.connectBankResponseSchema), "POST", within(workspace, "feeds"), input));
 export const syncFeeds = (workspace: string, id?: string) =>
-  data(change<ApiSuccess<Feed[]>>("POST", within(workspace, "feeds/sync"), id ? { id } : {}));
+  data(
+    change(
+      success(records(api.feedSchema.loose())),
+      "POST",
+      within(workspace, "feeds/sync"),
+      id ? { id } : {},
+    ),
+  );
 export const disconnectBank = (workspace: string, id: string) =>
-  data(change<ApiSuccess<Feed[]>>("DELETE", within(workspace, `feeds/${id}`)));
+  data(
+    change(success(records(api.feedSchema.loose())), "DELETE", within(workspace, `feeds/${id}`)),
+  );
 
 export const rules = (workspace: string) =>
-  data(read<ApiSuccess<Rule[]>>(within(workspace, "rules")));
+  data(read(success(records(api.ruleSchema.loose())), within(workspace, "rules")));
 export const previewRule = (workspace: string, match: unknown) =>
-  data(change<ApiSuccess<RulePreview>>("POST", within(workspace, "rules/preview"), match));
+  data(change(success(api.rulePreviewSchema), "POST", within(workspace, "rules/preview"), match));
 export const createRule = (workspace: string, input: unknown) =>
-  change<ApiChanged<{ rule: Rule; applied: number }>>("POST", within(workspace, "rules"), input);
+  change(
+    changed(z.object({ rule: api.ruleSchema, applied: z.number().int() })),
+    "POST",
+    within(workspace, "rules"),
+    input,
+  );
 export const removeRule = (workspace: string, id: string) =>
-  change<ApiChanged<null>>("DELETE", within(workspace, `rules/${id}`));
+  change(changed(z.null()), "DELETE", within(workspace, `rules/${id}`));
 
 export const transfers = (workspace: string) =>
-  data(read<ApiSuccess<TransferSuggestion[]>>(within(workspace, "transfers")));
+  data(
+    read(success(records(api.transferSuggestionSchema.loose())), within(workspace, "transfers")),
+  );
 export const pairTransfers = (workspace: string, pairs: [string, string][]) =>
-  change<ApiChanged<{ paired: number }>>("POST", within(workspace, "transfers"), { pairs });
+  change(changed(z.object({ paired: z.number().int() })), "POST", within(workspace, "transfers"), {
+    pairs,
+  });
 export const unpairTransfer = (workspace: string, id: string) =>
-  change<ApiChanged<null>>("DELETE", within(workspace, `transfers/${id}`));
+  change(changed(z.null()), "DELETE", within(workspace, `transfers/${id}`));
 export const addCounterpart = (workspace: string, entryId: string, accountId: string) =>
-  change<ApiChanged<Entry>>("POST", within(workspace, "transfers/counterpart"), {
+  change(changedEntry, "POST", within(workspace, "transfers/counterpart"), {
     entryId,
     accountId,
   });
 
 export const undo = (workspace: string, batch: string) =>
-  change<ApiChanged<{ reverted: number; skipped: number }>>("POST", within(workspace, "undo"), {
-    batch,
-  });
+  change(
+    changed(z.object({ reverted: z.number().int(), skipped: z.number().int() })),
+    "POST",
+    within(workspace, "undo"),
+    {
+      batch,
+    },
+  );
 
 /**
  * Adds an entry. When Accounting can't be reached it waits here and `waiting` says so: its key
  * is what makes the later send add it once, however often it's tried.
  */
-export async function addEntry(
-  workspace: string,
-  input: CreateEntry,
-): Promise<{ entry: Entry | null; batch: string | null; waiting: boolean }> {
+export const addEntry = Effect.fnUntraced(function* (workspace: string, input: CreateEntry) {
   const user = getOtterUser()?.id;
-  try {
-    const done = await change<ApiChanged<Entry>>("POST", within(workspace, "entries"), input);
-    return { entry: done.data, batch: done.batch, waiting: false };
-  } catch (error) {
-    if (!(error instanceof Unreachable) || !user || getOtterUser()?.id !== user) throw error;
-    await Effect.runPromise(local.keepWaiting({ user, workspace, input, at: Date.now() }));
-    if (getOtterUser()?.id !== user) throw new Error(SIGN_IN, { cause: error });
-    return { entry: null, batch: null, waiting: true };
-  }
-}
+  return yield* change(changedEntry, "POST", within(workspace, "entries"), input).pipe(
+    Effect.map((done) => ({ entry: done.data, batch: done.batch, waiting: false })),
+    Effect.catchTag("Unreachable", (error) =>
+      Effect.gen(function* () {
+        if (!user || getOtterUser()?.id !== user) return yield* Effect.fail(error);
+        yield* local.keepWaiting({ user, workspace, input, at: Date.now() });
+        if (getOtterUser()?.id !== user)
+          return yield* Effect.fail(new Error(SIGN_IN, { cause: error }));
+        return { entry: null, batch: null, waiting: true };
+      }),
+    ),
+  );
+}, Effect.uninterruptible);
 
-export async function waiting(workspace: string): Promise<local.Waiting[]> {
+export const waiting = Effect.fnUntraced(function* (workspace: string) {
   const user = getOtterUser()?.id;
   if (!user) return [];
-  const items = await Effect.runPromise(local.waiting(user));
+  const items = yield* local.waiting(user);
   return user === getOtterUser()?.id ? items.filter((w) => w.workspace === workspace) : [];
-}
+});
 
 export const discardWaiting = (key: string) => {
   const user = getOtterUser()?.id;
-  return user ? Effect.runPromise(local.stopWaiting(user, key)) : Promise.resolve();
+  return user ? local.stopWaiting(user, key) : Effect.void;
 };
 
 export function onOnline(listener: () => void) {
@@ -441,37 +538,46 @@ export const flush = Effect.suspend(() =>
         const user = getOtterUser()?.id;
         if (!user) return;
         const waiting = yield* local.waiting(user);
-        let changed = false;
+        let sent = false;
         for (const item of waiting) {
           if (getOtterUser()?.id !== user) return;
           if (item.error) continue;
-          const result = yield* Effect.result(
-            attempt(() => change("POST", within(item.workspace, "entries"), item.input, true)),
+          const result = yield* change(
+            changedEntry,
+            "POST",
+            within(item.workspace, "entries"),
+            item.input,
+            true,
+          ).pipe(
+            Effect.as("sent" as const),
+            Effect.catchTag("Unreachable", () => Effect.succeed("offline" as const)),
+            Effect.catch((error) => Effect.succeed(error)),
           );
           if (getOtterUser()?.id !== user) return;
-          if (result._tag === "Failure") {
-            if (result.failure instanceof Unreachable) break;
-            yield* local.keepWaiting({ ...item, error: result.failure.message });
-          } else yield* local.stopWaiting(user, item.input.key);
-          changed = true;
+          if (result === "offline") break;
+          if (result === "sent") yield* local.stopWaiting(user, item.input.key);
+          else yield* local.keepWaiting({ ...item, error: result.message });
+          sent = true;
         }
-        if (changed && getOtterUser()?.id === user) broadcast("otterAccounting:changed", null);
-      }),
+        if (sent && getOtterUser()?.id === user) broadcast("otterAccounting:changed", null);
+      }).pipe(Effect.uninterruptible),
     )
     .pipe(Effect.asVoid),
 );
 
 /** Saves the export where the user chooses. False: they chose nowhere. */
-export async function exportFile(
+export const exportFile = Effect.fnUntraced(function* (
   workspace: string,
   query: Record<string, unknown>,
-  files = platform().userFiles,
-): Promise<boolean> {
-  const file = await call(within(workspace, `export${search(query)}`), {}, async (response) => {
-    const name =
-      /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ??
-      `accounting.${query.format === "json" ? "json" : "csv"}`;
-    return { name, bytes: utf8Encode(await response.text()) };
-  });
-  return files.save(file.name, file.bytes);
-}
+  files: ReturnType<typeof platform>["userFiles"] = platform().userFiles,
+) {
+  const file = yield* call(within(workspace, `export${search(query)}`), {}, (response) =>
+    Effect.gen(function* () {
+      const name =
+        /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ??
+        `accounting.${query.format === "json" ? "json" : "csv"}`;
+      return { name, bytes: utf8Encode(yield* attempt(() => response.text())) };
+    }),
+  );
+  return yield* attempt(() => files.save(file.name, file.bytes));
+});

@@ -1,7 +1,7 @@
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import { attempt } from "../effects.ts";
+import { evaluate } from "../effects.ts";
 import {
   applyMutation,
   prefixEnd,
@@ -30,7 +30,7 @@ import {
   maskSecrets,
 } from "./agent-secrets.ts";
 export { accountDb, transaction } from "./account-store.ts";
-export { readAgentSecret, writeDeviceSecret } from "./agent-secrets.ts";
+export { readAgentSecret, commitSecrets } from "./agent-secrets.ts";
 import { logger } from "../logger.ts";
 import type { SqlDatabase } from "../platform.ts";
 import { getOtterUser, RelayError } from "./otter-account.ts";
@@ -95,7 +95,11 @@ function idsOf(keys: string[], kinds: ReadonlySet<string>): Set<string> {
   return new Set(parts.filter(([kind]) => kinds.has(kind!)).map(([, id]) => id!));
 }
 
-async function announceChanges(db: SqlDatabase, touched: Touched, remote: boolean): Promise<void> {
+const announceChanges = Effect.fnUntraced(function* (
+  db: SqlDatabase,
+  touched: Touched,
+  remote: boolean,
+): Effect.fn.Return<void, Error> {
   const keys = reallyChangedKeys(db, touched);
   const chats = idsOf(keys, CHAT_KINDS);
   const agents = idsOf(keys, AGENT_KINDS);
@@ -104,14 +108,14 @@ async function announceChanges(db: SqlDatabase, touched: Touched, remote: boolea
   let stored = true;
   if (touched.secrets.size) {
     const owner = getOtterUser();
-    stored = await saveRemoteSecrets(touched.secrets, agents);
+    stored = yield* saveRemoteSecrets(touched.secrets, agents);
     if (getOtterUser() !== owner || coordinator().stopped) return;
   }
   if (chats.size > 0) broadcast(CHATS_CHANGED, { ids: [...chats] });
   if (!remote) return;
   if (agents.size > 0 || selected) agentsChanged.notify({ agents, selected });
-  if (!stored) throw new Error("The agent keychain is unavailable.");
-}
+  if (!stored) return yield* Effect.fail(new Error("The agent keychain is unavailable."));
+});
 
 type MutationOptions = {
   current?: () => boolean;
@@ -119,11 +123,11 @@ type MutationOptions = {
 };
 
 /** Local entries and relay mutations become visible together, after any keychain changes. */
-export async function mutate(
+export const mutate = Effect.fnUntraced(function* (
   given: AgentMutation[],
   delay = 300,
   options: MutationOptions = {},
-): Promise<void> {
+): Effect.fn.Return<void, Error> {
   const mutations = given.flatMap(parts);
   const credentials = new Map(options.deviceSecrets);
   for (const change of mutations) {
@@ -134,11 +138,11 @@ export async function mutate(
   const user = getOtterUser();
   const owner = state<string>("user");
   if (owner && owner !== user?.id) {
-    if (options.current) throw new Error("The Otter account changed.");
+    if (options.current) return yield* Effect.fail(new Error("The Otter account changed."));
     return;
   }
   const current = options.current ?? (() => true);
-  if (!current()) throw new Error("The agent connection changed.");
+  if (!current()) return yield* Effect.fail(new Error("The agent connection changed."));
   const db = accountDb();
   const touched = touching();
   const apply = (queued: StoredMutation[] = mutations) => {
@@ -150,18 +154,20 @@ export async function mutate(
     return connections;
   };
   if (credentials.size) {
-    await commitSecrets(credentials, current, apply, mutations);
+    yield* commitSecrets(credentials, current, apply, mutations);
     for (const [key, value] of credentials)
       if (touched.secrets.get(key) === value) touched.secrets.delete(key);
-  } else transaction(db, apply);
+  } else yield* evaluate(() => transaction(db, apply));
   if (getOtterUser() !== user) return;
   if (touched.secrets.size)
-    await withSecretWrite(async () => {
-      if (getOtterUser() === user) await announceChanges(db, touched, false);
-    });
-  else await announceChanges(db, touched, false);
+    yield* withSecretWrite(
+      Effect.gen(function* () {
+        if (getOtterUser() === user) yield* announceChanges(db, touched, false);
+      }),
+    );
+  else yield* announceChanges(db, touched, false);
   if (getOtterUser() === user) requestSync(delay);
-}
+});
 
 export function ownsAccountData(): boolean {
   const owner = state<string>("user");
@@ -188,60 +194,71 @@ export function entries<T>(prefix: string): { key: string; value: T }[] {
 }
 
 /** A refused session hides the copy for a reconnect. Only a different owner or sign-out erases it. */
-export async function selectAccountData(user: string | null, discard = false): Promise<void> {
-  if (discard) return clearAccountData();
+export const selectAccountData = Effect.fnUntraced(function* (
+  user: string | null,
+  discard = false,
+): Effect.fn.Return<void, Error> {
+  if (discard) return yield* clearAccountData();
   if (!user) {
     resetSync();
     bindAccountEvents(state("user") ? ownId("copy") : undefined, false);
     return;
   }
   const owner = state<string>("user");
-  if (!owner) setState("user", user);
-  else if (owner !== user) await clearAccountData(user);
+  if (!owner) yield* evaluate(() => setState("user", user));
+  else if (owner !== user) yield* clearAccountData(user);
   const copy = ownId("copy");
-  await prepareOutbox(copy).catch((error) =>
-    logger.failure("agent-sync", "Couldn't move queued credentials to the keychain", error, {
-      phase: "sync",
-    }),
+  yield* prepareOutbox(copy).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() =>
+        logger.failure("agent-sync", "Couldn't move queued credentials to the keychain", error, {
+          phase: "sync",
+        }),
+      ),
+    ),
   );
   bindAccountEvents(copy);
-}
+});
 
-export async function clearAccountData(next?: string): Promise<void> {
+export const clearAccountData = Effect.fnUntraced(function* (
+  next?: string,
+): Effect.fn.Return<void, Error> {
   bindAccountEvents();
   resetSync();
   const db = accountDb();
   const secrets = new Map<string, null>();
-  transaction(db, () => {
-    const owner = state<string>("user");
-    if (owner && !state("local-agents")) setState("local-agents", owner);
-    setState("account-cleared", true);
-    clearCatalog();
-    for (const { key } of db
-      .prepare(`
+  yield* evaluate(() =>
+    transaction(db, () => {
+      const owner = state<string>("user");
+      if (owner && !state("local-agents")) setState("local-agents", owner);
+      setState("account-cleared", true);
+      clearCatalog();
+      for (const { key } of db
+        .prepare(`
       SELECT key FROM agent_entries WHERE key GLOB 'secret/*'
       UNION SELECT key FROM agent_sync_state WHERE key GLOB 'secret/*'
     `)
-      .all())
-      secrets.set(String(key), null);
-    db.exec(
-      "DELETE FROM agent_entries; DELETE FROM agent_unconfirmed; DELETE FROM agent_outbox; DELETE FROM agent_outbox_groups;",
-    );
-    db.prepare(
-      "DELETE FROM agent_sync_state WHERE key IN ('version', 'client', 'user', 'sent', 'copy') OR key GLOB 'secret/*'",
-    ).run();
-    if (next) setState("user", next);
-  });
-  await clearSecrets(secrets.keys());
-}
+        .all())
+        secrets.set(String(key), null);
+      db.exec(
+        "DELETE FROM agent_entries; DELETE FROM agent_unconfirmed; DELETE FROM agent_outbox; DELETE FROM agent_outbox_groups;",
+      );
+      db.prepare(
+        "DELETE FROM agent_sync_state WHERE key IN ('version', 'client', 'user', 'sent', 'copy') OR key GLOB 'secret/*'",
+      ).run();
+      if (next) setState("user", next);
+    }),
+  );
+  yield* clearSecrets(secrets.keys());
+});
 
-async function prepareOutbox(copy: string) {
+const prepareOutbox = Effect.fnUntraced(function* (copy: string) {
   const { cycle } = coordinator();
   cycle.ready = false;
   const current = () => coordinator().cycle === cycle && state("copy") === copy;
-  await withSecretWrite(() => protectInstalledChanges(accountDb(), current));
+  yield* withSecretWrite(protectInstalledChanges(accountDb(), current));
   if (current()) cycle.ready = true;
-}
+});
 
 type Cycle = {
   ready: boolean;
@@ -271,12 +288,13 @@ export function openAccountSync(readOutbox?: ReadOutbox) {
   const host = coordinator();
   host.stopped = false;
   host.readOutbox = readOutbox;
-  return async () => {
-    host.stopped = true;
-    const running = host.cycle.running;
-    resetSync();
-    if (running) await Effect.runPromise(Fiber.await(running));
-  };
+  return () =>
+    Effect.gen(function* () {
+      host.stopped = true;
+      const running = host.cycle.running;
+      resetSync();
+      if (running) yield* Fiber.await(running);
+    });
 }
 
 function resetSync() {
@@ -299,7 +317,7 @@ export function requestSync(delay = 0): void {
     Effect.gen(function* () {
       yield* Effect.sleep(delay);
       cycle.timer = undefined;
-      if (host.cycle === cycle) yield* Effect.promise(syncAccountData);
+      if (host.cycle === cycle) yield* syncAccountData();
     }),
   );
 }
@@ -309,11 +327,11 @@ function sync(cycle: Cycle) {
   const current = () => coordinator().cycle === cycle && getOtterUser() === user;
   return Effect.gen(function* () {
     if (!user || !current()) return;
-    if (state("user") !== user.id) yield* attempt(() => selectAccountData(user.id));
-    if (current() && !cycle.ready) yield* attempt(() => prepareOutbox(ownId("copy")));
+    if (state("user") !== user.id) yield* selectAccountData(user.id);
+    if (current() && !cycle.ready) yield* prepareOutbox(ownId("copy"));
     const { readOutbox } = coordinator();
     if (readOutbox && current() && !state("client")) {
-      yield* attempt(() => restoreAgentOutbox(user.id, readOutbox, current));
+      yield* restoreAgentOutbox(user.id, readOutbox, current);
     }
     do {
       cycle.again = false;
@@ -342,21 +360,22 @@ function sync(cycle: Cycle) {
 }
 
 /** Share the in-flight exchange, then check for changes that arrived during it. */
-export function syncAccountData(): Promise<void> {
+export const syncAccountData = Effect.fnUntraced(function* () {
   const host = coordinator();
-  if (host.stopped || !getOtterUser()) return Promise.resolve();
+  if (host.stopped || !getOtterUser()) return;
   const { cycle } = host;
   if (cycle.running) {
     cycle.again = true;
-    return Effect.runPromise(Effect.asVoid(Fiber.await(cycle.running)));
+    yield* Fiber.await(cycle.running);
+    return;
   }
   cycle.timer?.interruptUnsafe();
   cycle.timer = undefined;
-  const job = Effect.runFork(sync(cycle));
+  const job = yield* Effect.forkDetach(sync(cycle), { startImmediately: true });
   cycle.running = job;
   job.addObserver(() => {
     cycle.running = undefined;
     if (cycle.again && host.cycle === cycle) requestSync();
   });
-  return Effect.runPromise(Effect.asVoid(Fiber.await(job)));
-}
+  yield* Fiber.await(job);
+});

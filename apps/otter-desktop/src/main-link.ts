@@ -1,3 +1,6 @@
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import { evaluate } from "@otter/shared/effects";
 import type { FromBackend, MainEffect, MainRequests } from "./backend-protocol.ts";
 
 export function postToMain(message: FromBackend): void {
@@ -6,27 +9,30 @@ export function postToMain(message: FromBackend): void {
 }
 
 let nextRequestId = 1;
-const pending = new Map<
-  number,
-  { resolve: (value: unknown) => void; reject: (error: Error) => void }
->();
+const pending = new Map<number, Deferred.Deferred<unknown, Error>>();
 
 export function requestMain<K extends keyof MainRequests>(
   kind: K,
   params: MainRequests[K]["params"],
 ): Promise<MainRequests[K]["result"]> {
   const id = nextRequestId++;
-  postToMain({ type: "request", id, kind, params });
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
-  });
+  const reply = Deferred.makeUnsafe<unknown, Error>();
+  pending.set(id, reply);
+  return Effect.runPromise(
+    evaluate(() => postToMain({ type: "request", id, kind, params })).pipe(
+      Effect.andThen(Deferred.await(reply)),
+      Effect.ensuring(Effect.sync(() => pending.delete(id))),
+    ),
+  ) as Promise<MainRequests[K]["result"]>;
 }
 
 export function settleRequest(id: number, result: unknown, error?: string): void {
   const request = pending.get(id);
-  pending.delete(id);
-  if (error !== undefined) request?.reject(new Error(error));
-  else request?.resolve(result);
+  if (request)
+    Deferred.doneUnsafe(
+      request,
+      error === undefined ? Effect.succeed(result) : Effect.fail(new Error(error)),
+    );
 }
 
 export function tellMain(effect: MainEffect): void {

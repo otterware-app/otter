@@ -1,8 +1,6 @@
 import * as Effect from "effect/Effect";
 import { backendCache } from "@otter/runtime/cache";
 import { evaluate } from "@otter/runtime/effects";
-import { platform } from "@otter/runtime/platform";
-import { throwIfAborted, unlessAborted } from "@otter/runtime/pool";
 import { CurrentLane, type Lane } from "@otter/runtime/connections/requests";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
 
@@ -52,7 +50,6 @@ function record(accountId: string, units: number): void {
   if (list.length > 2000) list.splice(0, list.length - 1000);
   spent().set(accountId, list);
 }
-const tier = backendCache(() => platform().asyncContext<Lane>());
 
 function bucketFor(accountId: string): Bucket {
   let bucket = buckets().get(accountId);
@@ -79,10 +76,6 @@ function unitsPerSecond(bucket: Bucket): number {
   return Math.max(1, (bucket.budget - CAPACITY) / 60);
 }
 
-export function inTier<T>(lane: Lane, fn: () => Promise<T>): Promise<T> {
-  return tier().run(lane, fn);
-}
-
 export function isCoolingDown(accountId: string): boolean {
   return Date.now() < bucketFor(accountId).cooldownUntil;
 }
@@ -100,19 +93,17 @@ export const takeQuota = Effect.fnUntraced(function* (
   accountId: string,
   units: number,
   opened = false,
-  signal?: AbortSignal,
 ) {
   const owner = mailboxSession(accountId);
-  yield* evaluate(() => throwIfAborted(signal));
   const lane = yield* CurrentLane;
-  if (lane && !opened) return yield* takeInTurn(owner, lane, units, signal);
+  if (lane && !opened) return yield* takeInTurn(owner, lane, units);
 
   const now = bucketFor(accountId);
   if (opened || now.tokens >= units) return spend(accountId, now, units);
   const enough = Effect.gen(function* () {
     let bucket = now;
     while (bucket.tokens < units) {
-      yield* wait(refill(bucket, units), signal);
+      yield* Effect.sleep(refill(bucket, units));
       yield* evaluate(owner.assertActive);
       bucket = bucketFor(accountId);
     }
@@ -122,12 +113,7 @@ export const takeQuota = Effect.fnUntraced(function* (
   yield* enough.pipe(Effect.ensuring(Effect.sync(() => (now.foregroundWaiting -= 1))));
 });
 
-const takeInTurn = (
-  owner: MailboxSession,
-  lane: Lane,
-  units: number,
-  signal: AbortSignal | undefined,
-) => {
+const takeInTurn = (owner: MailboxSession, lane: Lane, units: number) => {
   const { accountId } = owner;
   const ahead = TIERS.slice(0, TIERS.indexOf(lane));
   const needed = units + RESERVE[lane];
@@ -137,13 +123,13 @@ const takeInTurn = (
       const bucket = bucketFor(accountId);
       const cooldown = bucket.cooldownUntil - Date.now();
       if (cooldown > 0) {
-        yield* wait(cooldown, signal);
+        yield* Effect.sleep(cooldown);
         continue;
       }
       const yielding =
         bucket.foregroundWaiting > 0 || ahead.some((other) => bucket.waiting[other] > 0);
       if (!yielding && bucket.tokens >= needed) return spend(accountId, bucket, units);
-      yield* wait(Math.max(50, refill(bucket, needed)), signal);
+      yield* Effect.sleep(Math.max(50, refill(bucket, needed)));
     }
   });
   return Effect.suspend(() => {
@@ -152,16 +138,6 @@ const takeInTurn = (
     return turn.pipe(Effect.ensuring(Effect.sync(() => (waiting[lane] -= 1))));
   });
 };
-
-const wait = (ms: number, signal: AbortSignal | undefined) =>
-  unlessAborted(Effect.sleep(ms), signal);
-
-export const acquireQuota = (...params: Parameters<typeof takeQuota>) =>
-  inCallersLane(takeQuota(...params));
-
-/** Runs what a Promise caller asked for in the lane `inTier` put it in. */
-export const inCallersLane = <A>(work: Effect.Effect<A, Error>) =>
-  Effect.runPromise(Effect.provideService(work, CurrentLane, tier().get()));
 
 /**
  * Gmail said the quota is exhausted: drain the bucket so everyone slows down,

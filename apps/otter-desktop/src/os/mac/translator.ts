@@ -1,12 +1,22 @@
+import * as Effect from "effect/Effect";
+import { z } from "zod";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "path";
 
-import type { TranslationStatus, Translator } from "@otter/core";
+import type { Translator } from "@otter/core";
 
 import { appInfo } from "../../backend-protocol.ts";
 
-const STATUSES: ReadonlySet<string> = new Set(["ok", "notInstalled", "unsupported", "unavailable"]);
+const detection = z
+  .object({ language: z.string().nullable().catch(null), confidence: z.number().catch(0) })
+  .catch({ language: null, confidence: 0 });
+const translation = z
+  .object({
+    status: z.enum(["ok", "notInstalled", "unsupported", "unavailable"]).catch("unsupported"),
+    texts: z.array(z.coerce.string()).catch([]),
+  })
+  .catch({ status: "unsupported", texts: [] });
 
 const HELPER_TIMEOUT_MS = 60_000;
 
@@ -31,8 +41,8 @@ export function helperInput(request: unknown): string {
   );
 }
 
-function runHelper(command: "detect" | "translate", request: unknown): Promise<unknown> {
-  return new Promise((resolve, reject) => {
+function runHelper(command: "detect" | "translate", request: unknown) {
+  return Effect.callback<unknown, Error>((resume) => {
     const child = execFile(
       helperPath(),
       [command],
@@ -40,47 +50,41 @@ function runHelper(command: "detect" | "translate", request: unknown): Promise<u
       (error, stdout, stderr) => {
         if (error) {
           const detail = stderr.trim() || error.message;
-          reject(new Error(`The translator failed: ${detail}`));
+          resume(Effect.fail(new Error(`The translator failed: ${detail}`)));
           return;
         }
         try {
-          resolve(JSON.parse(stdout));
+          resume(Effect.succeed(JSON.parse(stdout)));
         } catch {
-          reject(new Error("The translator returned malformed output."));
+          resume(Effect.fail(new Error("The translator returned malformed output.")));
         }
       },
     );
     child.stdin?.end(helperInput(request));
+    return Effect.sync(() => child.kill());
   });
 }
 
 export const appleTranslator: Translator = {
-  async detect(text) {
-    const raw = (await runHelper("detect", { text })) as {
-      language?: unknown;
-      confidence?: unknown;
-    } | null;
-    return {
-      language: typeof raw?.language === "string" ? raw.language : null,
-      confidence: typeof raw?.confidence === "number" ? raw.confidence : 0,
-    };
-  },
-  async translate(texts, source, target) {
-    const startedAt = Date.now();
-    const raw = (await runHelper("translate", { texts, source, target })) as {
-      status?: unknown;
-      texts?: unknown;
-    } | null;
-    const status = (
-      STATUSES.has(String(raw?.status)) ? raw!.status : "unsupported"
-    ) as TranslationStatus;
-    console.log("[translator:translate]", {
-      source,
-      target,
-      segments: texts.length,
-      status,
-      ms: Date.now() - startedAt,
-    });
-    return { status, texts: Array.isArray(raw?.texts) ? raw.texts.map(String) : [] };
-  },
+  detect: (text) =>
+    Effect.runPromise(
+      runHelper("detect", { text }).pipe(Effect.map((raw) => detection.parse(raw))),
+    ),
+  translate: (texts, source, target) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const startedAt = Date.now();
+        const raw = yield* runHelper("translate", { texts, source, target });
+        const result = translation.parse(raw);
+        const { status } = result;
+        console.log("[translator:translate]", {
+          source,
+          target,
+          segments: texts.length,
+          status,
+          ms: Date.now() - startedAt,
+        });
+        return result;
+      }),
+    ),
 };

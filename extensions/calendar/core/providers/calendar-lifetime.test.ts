@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
@@ -52,13 +53,13 @@ beforeEach(() => {
   setPlatform({
     google: { getAccessToken: token },
     microsoft: { getAccessToken: token },
-    asyncContext: () => ({ get: () => undefined }),
+
     log,
   } as unknown as Platform);
 });
 afterEach(async () => {
   vi.unstubAllGlobals();
-  await closeMailbox(accountId);
+  await Effect.runPromise(closeMailbox(accountId));
 });
 
 const providers: { name: string; calendar: Calendar; key: string; next: object }[] = [
@@ -78,7 +79,8 @@ const providers: { name: string; calendar: Calendar; key: string; next: object }
 const created = (id: string) => ({ id, resourceId: "resource-" + id });
 
 describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) => {
-  const watch = (check?: () => void) => calendar.watchEvents(accountId, ["primary"], target, check);
+  const watch = (check?: () => void) =>
+    Effect.runPromise(calendar.watchEvents(accountId, ["primary"], target, check));
   const stored = () => kv.get(key + accountId);
 
   it("reuses a healthy watch and forgets it on shutdown", async () => {
@@ -86,7 +88,7 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     expect(await watch()).toBe(true);
     expect(await watch()).toBe(true);
     expect(fetcher).toHaveBeenCalledOnce();
-    await calendar.stopWatchingEvents(accountId);
+    await Effect.runPromise(calendar.stopWatchingEvents(accountId));
     expect(stored()).toBe("");
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
@@ -96,7 +98,7 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     fetcher
       .mockResolvedValueOnce(Response.json({ ...page("first"), ...next }))
       .mockResolvedValueOnce(Response.json(page("second")));
-    const calendars = await calendar.listCalendars(accountId);
+    const calendars = await Effect.runPromise(calendar.listCalendars(accountId));
     expect(calendars.map((c) => c.id)).toEqual(["first", "second"]);
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
@@ -105,7 +107,7 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     const request = delayed(created("old"));
     const result = watch();
     await request.started;
-    await closeMailbox(accountId);
+    await Effect.runPromise(closeMailbox(accountId));
     mailboxSession(accountId);
     kv.set(key + accountId, "replacement");
     request.release();
@@ -120,7 +122,7 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     const old = watch(owner.check);
     await request.started;
     owner.close();
-    await calendar.stopWatchingEvents(accountId);
+    await Effect.runPromise(calendar.stopWatchingEvents(accountId));
     fetcher.mockResolvedValueOnce(Response.json(created("new")));
     expect(await watch()).toBe(true);
     const saved = stored();
@@ -168,9 +170,9 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     fetcher.mockResolvedValueOnce(Response.json(created("old")));
     await watch();
     const request = delayed({}, 401);
-    const stop = calendar.stopWatchingEvents(accountId);
+    const stop = Effect.runPromise(calendar.stopWatchingEvents(accountId));
     await request.started;
-    await closeMailbox(accountId);
+    await Effect.runPromise(closeMailbox(accountId));
     mailboxSession(accountId);
     kv.set(key + accountId, "replacement");
     request.release();
@@ -185,7 +187,7 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     await watch();
     const owner = scope();
     const request = delayed({}, 401);
-    const stop = calendar.stopWatchingEvents(accountId, owner.check);
+    const stop = Effect.runPromise(calendar.stopWatchingEvents(accountId, owner.check));
     await request.started;
     owner.close();
     kv.set(key + accountId, "replacement");
@@ -200,9 +202,9 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     const owner = scope();
     owner.close();
     kv.set(key + accountId, "replacement");
-    await expect(calendar.stopWatchingEvents(accountId, owner.check)).rejects.toThrow(
-      "Calendar was turned off",
-    );
+    await expect(
+      Effect.runPromise(calendar.stopWatchingEvents(accountId, owner.check)),
+    ).rejects.toThrow("Calendar was turned off");
     expect(stored()).toBe("replacement");
     expect(fetcher).not.toHaveBeenCalled();
   });
@@ -214,8 +216,8 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
       const request = delayed(next);
       const result =
         kind === "events"
-          ? calendar.syncEvents(accountId, "primary", range, owner.check)
-          : calendar.listCalendars(accountId, owner.check);
+          ? Effect.runPromise(calendar.syncEvents(accountId, "primary", range, owner.check))
+          : Effect.runPromise(calendar.listCalendars(accountId, owner.check));
       await request.started;
       owner.close();
       request.release();
@@ -226,9 +228,9 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
 
   it("doesn't follow an old sync cursor after reconnect", async () => {
     const request = delayed(next);
-    const result = calendar.syncEvents(accountId, "primary", range);
+    const result = Effect.runPromise(calendar.syncEvents(accountId, "primary", range));
     await request.started;
-    await closeMailbox(accountId);
+    await Effect.runPromise(closeMailbox(accountId));
     mailboxSession(accountId);
     request.release();
     await expect(result).rejects.toThrow();
@@ -242,7 +244,9 @@ it("retires only the uncommitted Google channels after a multi-calendar request 
   kv.set(key, JSON.stringify({ old: created("previous") }));
   fetcher.mockResolvedValueOnce(Response.json(created("first")));
   const request = delayed(created("second"));
-  const result = google.watchEvents(accountId, ["a", "b", "c"], target, owner.check);
+  const result = Effect.runPromise(
+    google.watchEvents(accountId, ["a", "b", "c"], target, owner.check),
+  );
   await request.started;
   owner.close();
   kv.set(key, "replacement");
@@ -265,7 +269,7 @@ it("doesn't replace a refused Outlook renewal once the watch is superseded", asy
     JSON.stringify({ id: "old", notificationUrl: target.notificationUrl, expiration: 0 }),
   );
   const request = delayed({}, 404);
-  const result = outlook.watchEvents(accountId, ["a"], target, owner.check);
+  const result = Effect.runPromise(outlook.watchEvents(accountId, ["a"], target, owner.check));
   await request.started;
   owner.close();
   kv.set(key, "replacement");
@@ -286,12 +290,12 @@ describe("an Outlook calendar subscription Graph can't validate", () => {
 
   it("polls when Microsoft can't resolve the relay, and subscribes on the next sync", async () => {
     refused("Failed to resolve domain relay.otterware.app: No such host is known");
-    expect(await outlook.watchEvents(accountId, ["a"], target)).toBe(false);
+    expect(await Effect.runPromise(outlook.watchEvents(accountId, ["a"], target))).toBe(false);
     expect(kv.get(key)).toBeUndefined();
     expect(levels()).toEqual(["warn"]);
 
     fetcher.mockResolvedValueOnce(Response.json(created("live")));
-    expect(await outlook.watchEvents(accountId, ["a"], target)).toBe(true);
+    expect(await Effect.runPromise(outlook.watchEvents(accountId, ["a"], target))).toBe(true);
     expect(kv.get(key)).toContain('"live"');
     expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "POST"]);
   });
@@ -300,7 +304,51 @@ describe("an Outlook calendar subscription Graph can't validate", () => {
     refused(
       "Subscription validation request failed. Response must exactly match validationToken query parameter.",
     );
-    expect(await outlook.watchEvents(accountId, ["a"], target)).toBe(false);
+    expect(await Effect.runPromise(outlook.watchEvents(accountId, ["a"], target))).toBe(false);
     expect(levels()).toEqual(["error"]);
   });
+});
+
+it("doesn't submit an Outlook RSVP again after an uncertain response", async () => {
+  fetcher
+    .mockResolvedValueOnce(Response.json({ id: "invite" }))
+    .mockResolvedValueOnce(
+      Response.json({ error: { message: "Lost confirmation" } }, { status: 503 }),
+    );
+  await expect(
+    Effect.runPromise(outlook.respondToEvent(accountId, "invite", "accepted")),
+  ).rejects.toThrow("Lost confirmation");
+  expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+});
+
+it("retries a throttled Outlook RSVP before reading the updated event", async () => {
+  fetcher
+    .mockResolvedValueOnce(Response.json({ id: "invite" }))
+    .mockResolvedValueOnce(Response.json({}, { status: 429 }))
+    .mockResolvedValueOnce(new Response(null, { status: 202 }))
+    .mockResolvedValueOnce(
+      Response.json({ id: "invite", responseStatus: { response: "accepted" } }),
+    );
+  const event = await Effect.runPromise(outlook.respondToEvent(accountId, "invite", "accepted"));
+  expect(event.response).toBe("accepted");
+  expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual([
+    "GET",
+    "POST",
+    "POST",
+    "GET",
+  ]);
+});
+
+it("keeps a healthy Google channel when another stored channel is unreadable", async () => {
+  const key = "googleCalendarChannels:" + accountId;
+  const live = {
+    ...created("live"),
+    address: target.notificationUrl,
+    expiration: Date.now() + 172_800_000,
+    metadata: "keep",
+  };
+  kv.set(key, JSON.stringify({ primary: live, other: null }));
+  expect(await Effect.runPromise(google.watchEvents(accountId, ["primary"], target))).toBe(true);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(JSON.parse(kv.get(key)!)).toEqual({ primary: live });
 });

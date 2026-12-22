@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import { broadcast } from "../events.ts";
 import { mailboxSession, mailboxState } from "./session.ts";
 import { runs } from "../modules.ts";
-import { attempt, evaluate } from "../effects.ts";
+import { evaluate } from "../effects.ts";
 import {
   captureMailbox,
   grantsService,
@@ -77,7 +77,7 @@ function providerCapabilitiesOf(account: MailAccount | string): MailCapabilities
 export const accountViews = Effect.fn("Connections.accountViews")(function* () {
   if (!runs("mail") && !runs("calendar")) return [];
   const owner = captureMailbox();
-  const accounts = yield* attempt(listAccounts);
+  const accounts = yield* listAccounts();
   yield* evaluate(owner.assertActive);
   return accounts.map((account) => ({
     ...account,

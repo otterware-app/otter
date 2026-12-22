@@ -1,6 +1,8 @@
+import * as Effect from "effect/Effect";
+import { z } from "zod";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import type { MailOperations } from "@otter/contracts/mail-operations";
-import { attempt, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { UserError } from "@otter/runtime/logger";
 import {
@@ -13,23 +15,36 @@ import {
   listAccounts,
 } from "@otter/runtime/connections/account-store";
 import { capabilitiesOf } from "@otter/runtime/connections/account-view";
-import { graph, graphBatch, GraphError, ok, type Page } from "@otter/runtime/connections/graph";
+import {
+  askGraph,
+  graphBatch,
+  GraphError,
+  ok,
+  pageOf,
+  tellGraph,
+  type BatchResponse,
+} from "@otter/runtime/connections/graph";
 import { isSignedIn } from "@otter/runtime/connections/sign-in-state";
-import { withImap } from "../providers/imap/connection.ts";
+import { useImapClient } from "../providers/imap/connection.ts";
 import { forgetFolders } from "../providers/imap/folders.ts";
 import { captureMailActivity } from "../activity.ts";
 import { syncAccount } from "../sync/mail-sync.ts";
-import { assertMailbox, assertString } from "./input.ts";
+import { assertMailbox, requiredMailbox, requiredString } from "./input.ts";
 
-type DirectoryEntry = { id: string; mail?: string | null; displayName?: string | null };
+const directoryEntry = z.object({
+  id: z.string(),
+  mail: z.string().nullish(),
+  displayName: z.string().nullish(),
+});
 const directoryFields = "id,mail,displayName";
 const address = (value: string) => value.trim().toLowerCase();
 const valid = (email: string) => /^[^\s@/\\?#]+@[^\s@/\\?#]+\.[^\s@/\\?#]+$/.test(email);
 const inbox = (id: string) => `/users/${encodeURIComponent(id)}/mailFolders/inbox?$select=id`;
 
-async function connection(id: string) {
-  const owner = captureMailActivity(assertMailbox(id))!;
-  const account = await getAccount(id);
+const connection = Effect.fnUntraced(function* (accountId: unknown) {
+  const id = yield* requiredMailbox(accountId);
+  const owner = captureMailActivity(id)!;
+  const account = yield* getAccount(id);
   const check = () => {
     owner.assertActive();
     assertMailbox(id);
@@ -38,92 +53,100 @@ async function connection(id: string) {
     if (!account.sharedMail)
       throw new UserError("Allow shared mailboxes for this Microsoft account first.");
   };
-  check();
-  return { check, directory: account?.sharedMail === "directory" };
-}
+  yield* evaluate(check);
+  return { id, check, directory: account?.sharedMail === "directory" };
+});
 
-async function discoverFolders(id: string) {
-  return withImap(id, async (client) => {
-    const shared = await client.sharedFolders();
-    if (!shared.length) return [];
-    const listed = new Set((await client.list()).filter((f) => f.selectable).map((f) => f.path));
-    return shared.map(({ path }) => ({ path, included: listed.has(path) }));
-  });
-}
+const discoverFolders = (id: string) =>
+  useImapClient(id, (client) =>
+    Effect.gen(function* () {
+      const shared = yield* client.sharedFolders();
+      if (!shared.length) return [];
+      const listed = new Set((yield* client.list()).filter((f) => f.selectable).map((f) => f.path));
+      return shared.map(({ path }) => ({ path, included: listed.has(path) }));
+    }),
+  );
+
+const unanswered = (answer: BatchResponse | undefined) =>
+  !answer || answer.status === 401 || answer.status === 429 || answer.status >= 500;
+
+const refused = (email: string, via: string) => (error: Error) =>
+  error instanceof GraphError && [400, 403, 404].includes(error.status)
+    ? new UserError(
+        `Microsoft couldn’t open ${email}. Check the address and ask your administrator to grant ${via} Full Access.`,
+      )
+    : error;
 
 export const sharedMailboxes = {
   listSharedFolders: (p) =>
-    attempt(async () => {
-      const id = assertMailbox(p?.accountId);
+    Effect.gen(function* () {
+      const id = yield* requiredMailbox(p?.accountId);
       const owner = captureMailActivity(id)!;
-      const folders = await discoverFolders(id);
-      owner.assertActive();
+      const folders = yield* discoverFolders(id);
+      yield* evaluate(owner.assertActive);
       return folders;
     }),
   setSharedFolder: (p) =>
-    attempt(async () => {
-      const id = assertMailbox(p?.accountId);
+    Effect.gen(function* () {
+      const id = yield* requiredMailbox(p?.accountId);
       const owner = captureMailActivity(id)!;
-      const path = assertString(p.path, "path");
+      const path = yield* requiredString(p.path, "path");
       if (typeof p.enabled !== "boolean")
-        throw new UserError("Choose whether to sync this folder.");
+        return yield* Effect.fail(new UserError("Choose whether to sync this folder."));
       if (p.enabled) {
-        const folders = await discoverFolders(id);
-        owner.assertActive();
+        const folders = yield* discoverFolders(id);
+        yield* evaluate(owner.assertActive);
         if (!folders.some((f) => f.path === path && !f.included))
-          throw new UserError("This shared folder is no longer available to add.");
-        await withImap(id, (client) => client.status(path));
+          return yield* Effect.fail(
+            new UserError("This shared folder is no longer available to add."),
+          );
+        yield* useImapClient(id, (client) => client.status(path));
       }
-      await editAccount(
-        id,
-        (account) => {
-          if (!account.imap) throw new UserError("Choose an IMAP account.");
-          const paths = new Set(account.sharedFolders);
-          if (p.enabled) paths.add(path);
-          else paths.delete(path);
-          return { ...account, sharedFolders: [...paths] };
-        },
-        owner.assertActive,
+      yield* Effect.uninterruptible(
+        editAccount(
+          id,
+          (account) => {
+            if (!account.imap) throw new UserError("Choose an IMAP account.");
+            const paths = new Set(account.sharedFolders);
+            if (p.enabled) paths.add(path);
+            else paths.delete(path);
+            return { ...account, sharedFolders: [...paths] };
+          },
+          owner.assertActive,
+        ),
       );
-      owner.assertActive();
+      yield* evaluate(owner.assertActive);
       forgetFolders(id);
       broadcast("gmail:accounts-changed");
       syncAccount(id, { force: true });
     }),
   listSharedMailboxes: (p) =>
-    attempt(async (signal) => {
-      const id = p?.accountId;
-      const { check, directory } = await connection(id);
+    Effect.gen(function* () {
+      const { id, check, directory } = yield* connection(p?.accountId);
       if (!directory)
-        throw new UserError("Allow directory access to find mailboxes, or enter an address.");
+        return yield* Effect.fail(
+          new UserError("Allow directory access to find mailboxes, or enter an address."),
+        );
       const query = new URLSearchParams({ $select: directoryFields, $top: "20" });
-      if (p.pageToken) query.set("$skiptoken", assertString(p.pageToken, "pageToken"));
-      const page = await graph<Page<DirectoryEntry>>(id, `/users?${query}`, {
-        signal,
+      if (p.pageToken) query.set("$skiptoken", yield* requiredString(p.pageToken, "pageToken"));
+      const page = yield* askGraph(pageOf(directoryEntry), id, `/users?${query}`, {
         assertActive: check,
       });
-      check();
+      yield* evaluate(check);
       const candidates = (page.value ?? []).flatMap((user) => {
         const email = address(user.mail ?? "");
         if (!user.id || !valid(email) || isAccountId(email)) return [];
         return [{ email, name: user.displayName?.trim() || email, userId: user.id }];
       });
-      const results = await graphBatch(
+      const results = yield* graphBatch(
         id,
         candidates.map((user) => ({ method: "GET", url: inbox(user.userId) })),
-        { signal },
       );
-      check();
-      if (
-        candidates.some(
-          (_, i) =>
-            !results[i] ||
-            results[i].status === 401 ||
-            results[i].status === 429 ||
-            results[i].status >= 500,
-        )
-      )
-        throw new UserError("Microsoft couldn’t check all of these mailboxes. Try again.");
+      yield* evaluate(check);
+      if (candidates.some((_, i) => unanswered(results[i])))
+        return yield* Effect.fail(
+          new UserError("Microsoft couldn’t check all of these mailboxes. Try again."),
+        );
       const next = page["@odata.nextLink"];
       return {
         mailboxes: candidates.filter((user, i) => ok(results[i]) && !isAccountId(user.email)),
@@ -131,46 +154,42 @@ export const sharedMailboxes = {
       };
     }),
   addSharedMailbox: (p) =>
-    attempt(async (signal) => {
-      const id = p?.accountId;
-      const { check, directory } = await connection(id);
-      const email = address(assertString(p.email, "email"));
-      if (!valid(email)) throw new UserError("Enter the shared mailbox’s email address.");
-      if (isAccountId(email)) throw new UserError(`${email} is already added.`);
+    Effect.gen(function* () {
+      const { id, check, directory } = yield* connection(p?.accountId);
+      const email = address(yield* requiredString(p.email, "email"));
+      if (!valid(email))
+        return yield* Effect.fail(new UserError("Enter the shared mailbox’s email address."));
+      if (isAccountId(email))
+        return yield* Effect.fail(new UserError(`${email} is already added.`));
       const target = captureMailbox(email);
       const assertActive = () => {
         check();
         target.assertActive();
-        signal.throwIfAborted();
       };
-      let name = email;
-      let graphUserId: string | undefined;
-      try {
-        if (p.userId) {
-          if (!directory) throw new UserError("Allow directory access to choose a mailbox.");
-          const user = await graph<DirectoryEntry>(
-            id,
-            `/users/${encodeURIComponent(assertString(p.userId, "userId"))}?$select=${directoryFields}`,
-            { signal, assertActive },
+      const open = Effect.gen(function* () {
+        if (!p.userId) return { name: email, graphUserId: undefined };
+        if (!directory)
+          return yield* Effect.fail(new UserError("Allow directory access to choose a mailbox."));
+        const userId = yield* requiredString(p.userId, "userId");
+        const path = `/users/${encodeURIComponent(userId)}?$select=${directoryFields}`;
+        const user = yield* askGraph(directoryEntry, id, path, { assertActive });
+        if (!user.id || address(user.mail ?? "") !== email)
+          return yield* Effect.fail(
+            new UserError("The directory entry changed. Find the mailbox again."),
           );
-          if (!user.id || address(user.mail ?? "") !== email)
-            throw new UserError("The directory entry changed. Find the mailbox again.");
-          graphUserId = user.id;
-          name = user.displayName?.trim() || email;
-        }
-        const user = graphUserId ?? email;
-        await graph(id, inbox(user), { signal, assertActive });
-        await graph(id, `/users/${encodeURIComponent(user)}/mailFolders?$select=id&$top=1`, {
-          signal,
-          assertActive,
-        });
-      } catch (error) {
-        if (error instanceof GraphError && [400, 403, 404].includes(error.status))
-          throw new UserError(
-            `Microsoft couldn’t open ${email}. Check the address and ask your administrator to grant ${id} Full Access.`,
+        return { name: user.displayName?.trim() || email, graphUserId: user.id };
+      }).pipe(
+        Effect.tap(({ graphUserId }) => {
+          const user = graphUserId ?? email;
+          const folders = `/users/${encodeURIComponent(user)}/mailFolders?$select=id&$top=1`;
+          return Effect.andThen(
+            tellGraph(id, inbox(user), { assertActive }),
+            tellGraph(id, folders, { assertActive }),
           );
-        throw error;
-      }
+        }),
+        Effect.mapError(refused(email, id)),
+      );
+      const { name, graphUserId } = yield* open;
       const mailbox: MailAccount = {
         id: email,
         email,
@@ -180,14 +199,31 @@ export const sharedMailboxes = {
         provider: "outlook",
         services: ["mail"],
       };
-      await commitAuthorization(id, assertActive, async () => {
-        const accounts = await listAccounts();
-        assertActive();
-        if (accounts.some((a) => a.id === email || (graphUserId && a.graphUserId === graphUserId)))
-          throw new UserError(`${email} is already added.`);
-        await addAccount(mailbox, assertActive);
-      });
-      assertActive();
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const signal = yield* Effect.abortSignal;
+          const assertWanted = () => {
+            assertActive();
+            signal.throwIfAborted();
+          };
+          yield* commitAuthorization(
+            id,
+            assertWanted,
+            Effect.gen(function* () {
+              const accounts = yield* listAccounts();
+              yield* evaluate(assertWanted);
+              if (
+                accounts.some(
+                  (a) => a.id === email || (graphUserId && a.graphUserId === graphUserId),
+                )
+              )
+                return yield* Effect.fail(new UserError(`${email} is already added.`));
+              yield* addAccount(mailbox, assertWanted);
+            }),
+          );
+        }),
+      );
+      yield* evaluate(assertActive);
       broadcast("gmail:accounts-changed");
       syncAccount(email, { force: true });
       return { ...mailbox, capabilities: capabilitiesOf(mailbox) };

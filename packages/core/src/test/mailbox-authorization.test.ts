@@ -1,3 +1,4 @@
+import { mailProvider } from "./mail-provider.ts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -27,7 +28,7 @@ import {
   type Platform,
 } from "@otter/runtime/platform";
 import { drainWrites, writesUnderway } from "@otter/runtime/writes";
-import { gate } from "@otter/runtime/testing";
+import { answering, gate } from "@otter/runtime/testing";
 
 const actions = vi.hoisted(() => ({
   readProfile: vi.fn(),
@@ -44,24 +45,28 @@ const actions = vi.hoisted(() => ({
   connectSmtp: vi.fn(),
 }));
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  findProvider: () => ({
-    signatures: { get: actions.getSignature, set: actions.saveSignature },
-    sendAs: actions.sendAs,
-    removeAccount: actions.removeProvider,
-  }),
+  findProvider: () =>
+    mailProvider({
+      signatures: {
+        get: answering(actions.getSignature),
+        set: answering(actions.saveSignature),
+      },
+      sendAs: actions.sendAs,
+      removeAccount: actions.removeProvider,
+    }),
   isSignedIn: () => true,
   capabilitiesOf: () => null,
 }));
 vi.mock("@otter/runtime/connections/linked-accounts", () => ({
   accountAdded: actions.added,
   accountRemoved: actions.removed,
-  accountEdited: actions.edited,
+  accountEdited: (...args: unknown[]) => answering(actions.edited)(...args),
   recordOf: () => null,
 }));
 vi.mock("@otter/extension-mail/core/protocols/index", async (original) => ({
   ...(await original<typeof import("@otter/extension-mail/core/protocols/index")>()),
-  connectImap: actions.connectImap,
-  connectSmtp: actions.connectSmtp,
+  connectImap: (...args: unknown[]) => answering(actions.connectImap)(...args),
+  connectSmtp: (...args: unknown[]) => answering(actions.connectSmtp)(...args),
 }));
 vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
   forgetAccount: (id: string) => closeMailbox(id),
@@ -75,11 +80,11 @@ vi.mock("@otter/extension-mail/core/sync/mail-schedule", () => ({
   markMailboxSchedulesForReview: vi.fn(),
 }));
 vi.mock("@otter/extension-mail/core/providers/imap/index", () => ({
-  resetImapConnection: vi.fn(),
+  resetImapConnection: () => Effect.void,
 }));
 vi.mock("@otter/extension-mail/core/sync/live-paging", () => ({ forgetLiveCursors: vi.fn() }));
 vi.mock("@otter/extension-mail/core/storage/attachment-cache", () => ({
-  pruneAttachmentCache: vi.fn(),
+  pruneAttachmentCache: Effect.void,
 }));
 vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: vi.fn() }));
 vi.mock("@otter/extension-calendar/core/calendar-sync", () => ({ forgetCalendarAccount: vi.fn() }));
@@ -160,8 +165,8 @@ beforeEach(() => {
   actions.added.mockReturnValue(Effect.void);
   actions.removed.mockReturnValue(Effect.void);
   actions.edited.mockResolvedValue(undefined);
-  actions.connectImap.mockResolvedValue({ logout: async () => {} });
-  actions.connectSmtp.mockResolvedValue({ quit: async () => {} });
+  actions.connectImap.mockResolvedValue({ logout: () => Effect.void });
+  actions.connectSmtp.mockResolvedValue({ quit: () => Effect.void });
   actions.readProfile.mockResolvedValue({});
   vi.stubGlobal("fetch", async () => Response.json(await actions.readProfile()));
   actions.getSignature.mockResolvedValue("before");
@@ -174,7 +179,7 @@ describe("Mailbox authorization", () => {
     async (provider) => {
       const device = host();
       bindAccountEvents("A");
-      if (provider === "gmail") await addAccount(mailbox);
+      if (provider === "gmail") await Effect.runPromise(addAccount(mailbox));
       const pending = delayed({ ...mailbox, name: "stale", granted: ["mail" as const] });
       device.google.mockImplementation(pending.run);
       device.microsoft.mockImplementation(pending.run);
@@ -186,7 +191,9 @@ describe("Mailbox authorization", () => {
       bindAccountEvents("B");
       pending.release();
       await expect(signIn).rejects.toThrow("account changed");
-      expect(await getAccount(id)).toEqual(provider === "gmail" ? mailbox : null);
+      expect(await Effect.runPromise(getAccount(id))).toEqual(
+        provider === "gmail" ? mailbox : null,
+      );
       expect(actions.added).not.toHaveBeenCalled();
       expect(device.broadcast).not.toHaveBeenCalled();
       expect(actions.sync).not.toHaveBeenCalled();
@@ -195,22 +202,25 @@ describe("Mailbox authorization", () => {
 
   it("recognizes a replacement even when consent had no login hint", async () => {
     const device = host();
-    await addAccount(mailbox);
+    await Effect.runPromise(addAccount(mailbox));
     const pending = delayed({ ...mailbox, granted: ["calendar" as const] });
     device.google.mockImplementation(pending.run);
     const signIn = Effect.runPromise(accounts.addAccount({}));
     await pending.started;
-    await removeAccount(id);
-    await addAccount({ ...mailbox, name: "Replacement" });
+    await Effect.runPromise(removeAccount(id));
+    await Effect.runPromise(addAccount({ ...mailbox, name: "Replacement" }));
     pending.release();
     await expect(signIn).rejects.toThrow(/removed/);
-    expect(await getAccount(id)).toEqual({ ...mailbox, name: "Replacement" });
+    expect(await Effect.runPromise(getAccount(id))).toEqual({
+      ...mailbox,
+      name: "Replacement",
+    });
     expect(actions.added).not.toHaveBeenCalled();
   });
 
   it("rejects resumed profile edits and restores the previous file before the next owner edits", async () => {
     const device = host();
-    await addAccount(mailbox);
+    await Effect.runPromise(addAccount(mailbox));
     const pause = delayed(undefined);
     device.write.mockImplementationOnce(pause.run);
     const edit = Effect.runPromise(
@@ -218,11 +228,11 @@ describe("Mailbox authorization", () => {
     );
     await pause.started;
     bindAccountEvents("new");
-    const fresh = updateAccount(id, { color: "#fff" });
+    const fresh = Effect.runPromise(updateAccount(id, { color: "#fff" }));
     pause.release();
     await expect(edit).rejects.toThrow("account changed");
     await fresh;
-    expect((await getAccount(id))?.displayName).toBeUndefined();
+    expect((await Effect.runPromise(getAccount(id)))?.displayName).toBeUndefined();
     expect(JSON.parse(device.files.get("accounts.json")!)[0]).toMatchObject({
       name: "Owner",
       color: "#fff",
@@ -233,20 +243,23 @@ describe("Mailbox authorization", () => {
 
   it("leaves a replacement mailbox alone when a previous profile and signature finish", async () => {
     const device = host();
-    await addAccount(mailbox);
+    await Effect.runPromise(addAccount(mailbox));
     const profile = delayed({ name: "Old" }),
       signature = delayed("old");
     actions.readProfile.mockImplementation(profile.run);
     actions.getSignature.mockImplementation(signature.run);
-    const updates = Promise.all([refreshProfiles(), refreshSignatures()]);
+    const updates = Promise.all([
+      Effect.runPromise(refreshProfiles()),
+      Effect.runPromise(refreshSignatures()),
+    ]);
     await Promise.all([profile.started, signature.started]);
-    await removeAccount(id);
+    await Effect.runPromise(removeAccount(id));
     const next = { ...mailbox, name: "New", signature: "new" };
-    await addAccount(next);
+    await Effect.runPromise(addAccount(next));
     profile.release();
     signature.release();
     await updates;
-    expect(await getAccount(id)).toEqual(next);
+    expect(await Effect.runPromise(getAccount(id))).toEqual(next);
     expect(actions.edited).not.toHaveBeenCalled();
     expect(actions.sendAs).not.toHaveBeenCalled();
     expect(device.broadcast).not.toHaveBeenCalled();
@@ -254,18 +267,21 @@ describe("Mailbox authorization", () => {
 
   it("does not replace a new signature or profile edit with an earlier refresh", async () => {
     host();
-    await addAccount(mailbox);
+    await Effect.runPromise(addAccount(mailbox));
     const profile = delayed({ name: "Old", picture: "avatar" }),
       signature = delayed("old");
     actions.readProfile.mockImplementation(profile.run);
     actions.getSignature.mockImplementation(signature.run);
-    const updates = Promise.all([refreshProfiles(), refreshSignatures()]);
+    const updates = Promise.all([
+      Effect.runPromise(refreshProfiles()),
+      Effect.runPromise(refreshSignatures()),
+    ]);
     await Promise.all([profile.started, signature.started]);
-    await updateAccount(id, { name: "Manual", signature: "Manual" });
+    await Effect.runPromise(updateAccount(id, { name: "Manual", signature: "Manual" }));
     profile.release();
     signature.release();
     await updates;
-    expect(await getAccount(id)).toMatchObject({
+    expect(await Effect.runPromise(getAccount(id))).toMatchObject({
       name: "Manual",
       signature: "Manual",
       picture: "avatar",
@@ -277,7 +293,7 @@ describe("Mailbox authorization", () => {
 
   it("applies simultaneous alias picture edits to the latest mailbox state", async () => {
     host();
-    await addAccount(oldImap);
+    await Effect.runPromise(addAccount(oldImap));
     const picture = "data:image/png;base64,QQ==";
     const setPicture = (address: string) =>
       Effect.runPromise(
@@ -287,7 +303,7 @@ describe("Mailbox authorization", () => {
         }),
       );
     await Promise.all([setPicture("FIRST@example.test"), setPicture("second@example.test")]);
-    expect((await getAccount(id))?.aliasPictures).toEqual({
+    expect((await Effect.runPromise(getAccount(id)))?.aliasPictures).toEqual({
       "first@example.test": picture,
       "second@example.test": picture,
     });
@@ -295,54 +311,54 @@ describe("Mailbox authorization", () => {
 
   it("serializes signature writes and keeps the last requested value", async () => {
     host();
-    await addAccount(mailbox);
+    await Effect.runPromise(addAccount(mailbox));
     const pending = delayed("old");
     actions.saveSignature.mockImplementationOnce(pending.run).mockResolvedValueOnce("new");
-    const previous = saveSignature(mailbox, "old");
+    const previous = Effect.runPromise(saveSignature(mailbox, "old"));
     await pending.started;
-    const latest = saveSignature(mailbox, "new");
+    const latest = Effect.runPromise(saveSignature(mailbox, "new"));
     expect(actions.saveSignature).toHaveBeenCalledTimes(1);
     pending.release();
     await Promise.all([previous, latest]);
     expect(actions.saveSignature).toHaveBeenCalledTimes(2);
-    expect((await getAccount(id))?.signature).toBe("new");
+    expect((await Effect.runPromise(getAccount(id)))?.signature).toBe("new");
   });
 
   it("does not start a queued signature change after mailbox replacement", async () => {
     host();
-    await addAccount(mailbox);
+    await Effect.runPromise(addAccount(mailbox));
     const pending = delayed("old");
     actions.saveSignature.mockImplementation(pending.run);
-    const previous = saveSignature(mailbox, "old");
+    const previous = Effect.runPromise(saveSignature(mailbox, "old"));
     await pending.started;
-    const queued = saveSignature(mailbox, "queued");
-    await removeAccount(id);
-    await addAccount({ ...mailbox, signature: "replacement" });
+    const queued = Effect.runPromise(saveSignature(mailbox, "queued"));
+    await Effect.runPromise(removeAccount(id));
+    await Effect.runPromise(addAccount({ ...mailbox, signature: "replacement" }));
     pending.release();
     const writes = await Promise.allSettled([previous, queued]);
     expect(writes.map((item) => item.status)).toEqual(["rejected", "rejected"]);
     expect(actions.saveSignature).toHaveBeenCalledTimes(1);
-    expect((await getAccount(id))?.signature).toBe("replacement");
+    expect((await Effect.runPromise(getAccount(id)))?.signature).toBe("replacement");
   });
 
   it("a signature reply cannot write into another backend with the same address", async () => {
     host();
-    await addAccount(mailbox);
+    await Effect.runPromise(addAccount(mailbox));
     const waiting = delayed("old");
     actions.saveSignature.mockImplementation(waiting.run);
-    const save = saveSignature(mailbox, "old");
+    const save = Effect.runPromise(saveSignature(mailbox, "old"));
     await waiting.started;
     const second = host();
-    await addAccount({ ...mailbox, signature: "new" });
+    await Effect.runPromise(addAccount({ ...mailbox, signature: "new" }));
     waiting.release();
     await expect(save).rejects.toThrow("account changed");
-    expect((await getAccount(id))?.signature).toBe("new");
+    expect((await Effect.runPromise(getAccount(id)))?.signature).toBe("new");
     expect(second.write).toHaveBeenCalledOnce();
   });
 
   it("does not unlink a replacement user's mailbox after a delayed provider cleanup", async () => {
     host();
-    await addAccount(mailbox);
+    await Effect.runPromise(addAccount(mailbox));
     const pending = delayed(undefined);
     actions.removeProvider.mockImplementation(pending.run);
     const remove = Effect.runPromise(accounts.removeAccount({ accountId: id }));
@@ -350,7 +366,7 @@ describe("Mailbox authorization", () => {
     bindAccountEvents("B");
     pending.release();
     await expect(remove).rejects.toThrow("account changed");
-    expect(await getAccount(id)).toEqual(mailbox);
+    expect(await Effect.runPromise(getAccount(id))).toEqual(mailbox);
     expect(actions.removed).not.toHaveBeenCalled();
     expect(actions.removeData).not.toHaveBeenCalled();
   });
@@ -359,7 +375,7 @@ describe("Mailbox authorization", () => {
 describe("IMAP credential lifetime", () => {
   it("does not call SMTP after the initiating account changes during IMAP verification", async () => {
     const device = host();
-    const pending = delayed({ logout: async () => {} });
+    const pending = delayed({ logout: () => Effect.void });
     actions.connectImap.mockImplementation(pending.run);
     const adding = addImap();
     await pending.started;
@@ -368,19 +384,19 @@ describe("IMAP credential lifetime", () => {
     await expect(adding).rejects.toThrow("account changed");
     expect(actions.connectSmtp).not.toHaveBeenCalled();
     expect(device.vault.size).toBe(0);
-    expect(await getAccount(id)).toBeNull();
+    expect(await Effect.runPromise(getAccount(id))).toBeNull();
     expect(actions.added).not.toHaveBeenCalled();
   });
 
   it("does not sign in an address removed and added back during SMTP verification", async () => {
     const device = host();
-    await addAccount(oldImap);
-    const pending = delayed({ quit: async () => {} });
+    await Effect.runPromise(addAccount(oldImap));
+    const pending = delayed({ quit: () => Effect.void });
     actions.connectSmtp.mockImplementation(pending.run);
     const signingIn = Effect.runPromise(signInImap({ accountId: id, password: "before" }));
     await pending.started;
-    await removeAccount(id);
-    await addAccount({ ...oldImap, imap: replacement });
+    await Effect.runPromise(removeAccount(id));
+    await Effect.runPromise(addAccount({ ...oldImap, imap: replacement }));
     pending.release();
     await expect(signingIn).rejects.toThrow(/removed/);
     expect(device.vault.size).toBe(0);
@@ -389,15 +405,15 @@ describe("IMAP credential lifetime", () => {
 
   it("never exposes new credentials to the old server after a failed config write, even on reload", async () => {
     const device = host();
-    await addAccount(oldImap);
-    await setImapPassword(id, "old");
+    await Effect.runPromise(addAccount(oldImap));
+    await Effect.runPromise(setImapPassword(id, "old"));
     device.write.mockRejectedValueOnce(new Error("full"));
     await expect(addImap()).rejects.toThrow("full");
     expect(device.secrets.set).not.toHaveBeenCalledWith(key, "new");
     expect(device.vault.get(key)).toBe("old");
     expect(getImapPassword(id)).toBe("old");
-    expect((await getAccount(id))?.imap).toEqual(imap);
-    await loadImapPasswords();
+    expect((await Effect.runPromise(getAccount(id)))?.imap).toEqual(imap);
+    await Effect.runPromise(loadImapPasswords());
     expect(getImapPassword(id)).toBe("old");
     expect(actions.added).not.toHaveBeenCalled();
     expect(actions.sync).not.toHaveBeenCalled();
@@ -405,11 +421,11 @@ describe("IMAP credential lifetime", () => {
 
   it("restores prior settings and login on a failed password save", async () => {
     const device = host();
-    await addAccount(oldImap);
-    await setImapPassword(id, "old");
+    await Effect.runPromise(addAccount(oldImap));
+    await Effect.runPromise(setImapPassword(id, "old"));
     device.secrets.set.mockRejectedValueOnce(new Error("locked"));
     await expect(addImap()).rejects.toThrow("locked");
-    expect(await getAccount(id)).toEqual(oldImap);
+    expect(await Effect.runPromise(getAccount(id))).toEqual(oldImap);
     expect(getImapPassword(id)).toBe("old");
     expect(device.vault.get(key)).toBe("old");
     expect(actions.added).not.toHaveBeenCalled();
@@ -417,8 +433,8 @@ describe("IMAP credential lifetime", () => {
 
   it("keeps the original address key and does not pair credentials with old settings", async () => {
     const device = host();
-    await addAccount(oldImap);
-    await setImapPassword(id, "old");
+    await Effect.runPromise(addAccount(oldImap));
+    await Effect.runPromise(setImapPassword(id, "old"));
     const next = await addImap();
     expect(getImapPassword(id, imap)).toBeNull();
     expect(getImapPassword(id, next.imap)).toBe("new");
@@ -432,10 +448,10 @@ describe("IMAP credential lifetime", () => {
 
   it("finishes an accepted password write before shutdown releases the host", async () => {
     const device = host();
-    await addAccount(oldImap);
+    await Effect.runPromise(addAccount(oldImap));
     const delayedSet = delayed(undefined);
     device.secrets.set.mockImplementationOnce(delayedSet.run);
-    const writing = setImapPassword(id, "saved");
+    const writing = Effect.runPromise(setImapPassword(id, "saved"));
     await delayedSet.started;
     expect(writesUnderway()).toBe(true);
     let stopped = false;
@@ -452,14 +468,14 @@ describe("IMAP credential lifetime", () => {
 
   it("never puts a delayed secret into the new host's password cache", async () => {
     const first = host();
-    await addAccount(oldImap);
+    await Effect.runPromise(addAccount(oldImap));
     const delayedSet = delayed(undefined);
     first.secrets.set.mockImplementationOnce(delayedSet.run);
-    const writing = setImapPassword(id, "old");
+    const writing = Effect.runPromise(setImapPassword(id, "old"));
     await delayedSet.started;
     const second = host();
-    await addAccount(oldImap);
-    await setImapPassword(id, "new");
+    await Effect.runPromise(addAccount(oldImap));
+    await Effect.runPromise(setImapPassword(id, "new"));
     delayedSet.release();
     await expect(writing).rejects.toThrow("account changed");
     expect(getImapPassword(id)).toBe("new");
@@ -468,18 +484,18 @@ describe("IMAP credential lifetime", () => {
 
   it("never resumes cleanup against a replacement host after awaiting secret deletion", async () => {
     const first = host();
-    await addAccount(oldImap);
-    await setImapPassword(id, "old");
+    await Effect.runPromise(addAccount(oldImap));
+    await Effect.runPromise(setImapPassword(id, "old"));
     const delayedDelete = delayed(undefined);
     first.secrets.delete.mockImplementationOnce(delayedDelete.run);
-    const removing = removeLocalAccount(id);
+    const removing = Effect.runPromise(removeLocalAccount(id));
     await delayedDelete.started;
     const second = host();
-    await addAccount(oldImap);
-    await setImapPassword(id, "new");
+    await Effect.runPromise(addAccount(oldImap));
+    await Effect.runPromise(setImapPassword(id, "new"));
     delayedDelete.release();
     await expect(removing).rejects.toThrow("account changed");
-    expect(await getAccount(id)).toEqual(oldImap);
+    expect(await Effect.runPromise(getAccount(id))).toEqual(oldImap);
     expect(getImapPassword(id)).toBe("new");
     expect(second.write).toHaveBeenCalledOnce();
     expect(actions.removeData).not.toHaveBeenCalled();

@@ -1,3 +1,5 @@
+import { evaluate } from "@otter/core/extension-kit";
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 import {
   READ_ONLY,
@@ -65,12 +67,14 @@ function fakeGateway(
   const g: CronGateway = {
     scopes,
     otterChannel: true,
-    async request<T>(method: string, params: unknown) {
-      const p = params as Record<string, unknown>;
-      calls.push({ method, params: p });
-      const result = answer(method, p);
-      if (result instanceof Error) throw result;
-      return result as T;
+    request(method: string, params: unknown) {
+      return evaluate(() => {
+        const p = params as Record<string, unknown>;
+        calls.push({ method, params: p });
+        const result = answer(method, p);
+        if (result instanceof Error) throw result;
+        return result;
+      });
     },
   };
   return { g, calls };
@@ -319,7 +323,7 @@ describe("listTasks", () => {
             deliveryPreviews: { hb: { detail: "not requested" } },
           },
     );
-    const listed = await listTasks(g, "main");
+    const listed = await Effect.runPromise(listTasks(g, "main"));
     expect(calls.filter((c) => c.method === "cron.list").map((c) => c.params)).toEqual([
       expect.objectContaining({ includeDisabled: true, offset: 0 }),
       expect.objectContaining({ includeDisabled: true, offset: 1 }),
@@ -335,9 +339,15 @@ describe("listTasks", () => {
     });
   });
 
+  it("keeps readable jobs alongside an unfamiliar record", async () => {
+    const { g } = fakeGateway(() => ({ jobs: [brief, { id: "incomplete" }, heartbeat] }));
+    const listed = await Effect.runPromise(listTasks(g, "main"));
+    expect(listed.tasks.map((task) => task.id)).toEqual(["brief", "hb"]);
+  });
+
   it("is read-only without operator.admin", async () => {
     const { g } = fakeGateway(() => ({ jobs: [] }), ["operator.read"]);
-    const listed = await listTasks(g, "main");
+    const listed = await Effect.runPromise(listTasks(g, "main"));
     expect(listed.readOnly).toBe(READ_ONLY);
     expect(listed.can.create).toBe(false);
   });
@@ -346,13 +356,15 @@ describe("listTasks", () => {
 describe("saveTask", () => {
   it("adds an isolated agent turn, delivered to a new Otter chat", async () => {
     const { g, calls } = fakeGateway(() => ({ id: "new" }));
-    await saveTask(g, null, {
-      name: "Brief",
-      prompt: "Summarise",
-      agent: "rowan",
-      schedule: { kind: "cron", expr: "0 8 * * *", tz: "Europe/London" },
-      resultsTo: { kind: "new-chat" },
-    });
+    await Effect.runPromise(
+      saveTask(g, null, {
+        name: "Brief",
+        prompt: "Summarise",
+        agent: "rowan",
+        schedule: { kind: "cron", expr: "0 8 * * *", tz: "Europe/London" },
+        resultsTo: { kind: "new-chat" },
+      }),
+    );
     expect(calls).toEqual([
       {
         method: "cron.add",
@@ -371,11 +383,13 @@ describe("saveTask", () => {
 
   it("keeps a one-off's result nowhere but the gateway unless asked, and removes it after it runs", async () => {
     const { g, calls } = fakeGateway(() => ({}));
-    await saveTask(g, null, {
-      name: "Once",
-      prompt: "Do it",
-      schedule: { kind: "at", at: "2026-12-01T09:00:00.000Z" },
-    });
+    await Effect.runPromise(
+      saveTask(g, null, {
+        name: "Once",
+        prompt: "Do it",
+        schedule: { kind: "at", at: "2026-12-01T09:00:00.000Z" },
+      }),
+    );
     expect(calls[0].params).toMatchObject({
       schedule: { kind: "at", at: "2026-12-01T09:00:00.000Z" },
       deleteAfterRun: true,
@@ -385,12 +399,14 @@ describe("saveTask", () => {
 
   it("patches only what changed, against the version it read", async () => {
     const { g, calls } = fakeGateway((method) => (method === "cron.get" ? brief : {}));
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      prompt: "Summarise my inbox and calendar",
-      schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
-      resultsTo: { kind: "off" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        prompt: "Summarise my inbox and calendar",
+        schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
+        resultsTo: { kind: "off" },
+      }),
+    );
     expect(calls[1]).toEqual({
       method: "cron.update",
       params: {
@@ -418,17 +434,21 @@ describe("saveTask", () => {
   it("won't overwrite a change made on the gateway since the editor opened", async () => {
     const { g, calls } = fakeGateway((method) => (method === "cron.get" ? brief : {}));
     await expect(
+      Effect.runPromise(
+        saveTask(g, "brief", {
+          name: "Renamed",
+          schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
+          revision: "sha256:older",
+        }),
+      ),
+    ).rejects.toThrow(/changed on the gateway/);
+    await Effect.runPromise(
       saveTask(g, "brief", {
         name: "Renamed",
         schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
-        revision: "sha256:older",
+        revision: "sha256:rev",
       }),
-    ).rejects.toThrow(/changed on the gateway/);
-    await saveTask(g, "brief", {
-      name: "Renamed",
-      schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
-      revision: "sha256:rev",
-    });
+    );
     expect(calls.at(-1)?.params).toMatchObject({
       patch: { name: "Renamed" },
       expectedConfigRevision: "sha256:rev",
@@ -437,17 +457,21 @@ describe("saveTask", () => {
 
   it("keeps a one-off removing itself after it runs, and a repeating task staying", async () => {
     const { g, calls } = fakeGateway((method) => (method === "cron.get" ? brief : {}));
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      schedule: { kind: "at", at: "2026-12-01T09:00:00.000Z" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        schedule: { kind: "at", at: "2026-12-01T09:00:00.000Z" },
+      }),
+    );
     expect(calls[1].params.patch).toMatchObject({ deleteAfterRun: true });
     const once = { ...brief, schedule: { kind: "at", at: "2026-12-01T09:00:00.000Z" } };
     const later = fakeGateway((method) => (method === "cron.get" ? once : {}));
-    await saveTask(later.g, "brief", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 9 * * *" },
-    });
+    await Effect.runPromise(
+      saveTask(later.g, "brief", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 9 * * *" },
+      }),
+    );
     expect(later.calls[1].params.patch).toMatchObject({ deleteAfterRun: false });
   });
 
@@ -459,16 +483,20 @@ describe("saveTask", () => {
       delivery: { mode: "announce", channel: "otter", to: "chat:agent:main:abc" },
     };
     const { g, calls } = fakeGateway((method) => (method === "cron.get" ? inChat : {}));
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
+      }),
+    );
     expect(calls.map((c) => c.method)).toEqual(["cron.get"]);
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
-      resultsTo: { kind: "new-chat" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
+        resultsTo: { kind: "new-chat" },
+      }),
+    );
     expect(calls.at(-1)?.params.patch).toMatchObject({
       delivery: { channel: "otter", to: "chat:new" },
     });
@@ -477,20 +505,24 @@ describe("saveTask", () => {
   it("keeps a stagger of zero", async () => {
     const exact = { ...brief, schedule: { ...brief.schedule, staggerMs: 0 } };
     const { g, calls } = fakeGateway((method) => (method === "cron.get" ? exact : {}));
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 7 * * 1-5", tz: "Europe/Paris" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 7 * * 1-5", tz: "Europe/Paris" },
+      }),
+    );
     expect(calls[1].params.patch).toMatchObject({ schedule: { staggerMs: 0 } });
   });
 
   it("keeps a cron job's stagger when its time changes", async () => {
     const staggered = { ...brief, schedule: { ...brief.schedule, staggerMs: 30_000 } };
     const { g, calls } = fakeGateway((method) => (method === "cron.get" ? staggered : {}));
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 7 * * 1-5", tz: "Europe/Paris" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 7 * * 1-5", tz: "Europe/Paris" },
+      }),
+    );
     expect(calls[1].params.patch).toEqual({
       schedule: { kind: "cron", expr: "0 7 * * 1-5", tz: "Europe/Paris", staggerMs: 30_000 },
     });
@@ -508,11 +540,13 @@ describe("saveTask", () => {
       },
     };
     const { g, calls } = fakeGateway((method) => (method === "cron.get" ? telegram : {}));
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
-      resultsTo: { kind: "new-chat" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
+        resultsTo: { kind: "new-chat" },
+      }),
+    );
     expect(calls[1].params.patch).toEqual({
       delivery: {
         mode: "announce",
@@ -522,11 +556,13 @@ describe("saveTask", () => {
         threadId: null,
       },
     });
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
-      resultsTo: { kind: "channel", channel: "slack", to: "channel:C0123", accountId: "work" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
+        resultsTo: { kind: "channel", channel: "slack", to: "channel:C0123", accountId: "work" },
+      }),
+    );
     expect(calls.at(-1)?.params.patch).toEqual({
       delivery: {
         mode: "announce",
@@ -536,11 +572,13 @@ describe("saveTask", () => {
         threadId: null,
       },
     });
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
-      resultsTo: { kind: "webhook", url: "https://hooks.example.com/x" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
+        resultsTo: { kind: "webhook", url: "https://hooks.example.com/x" },
+      }),
+    );
     expect(calls.at(-1)?.params.patch).toEqual({
       delivery: {
         mode: "webhook",
@@ -565,11 +603,13 @@ describe("saveTask", () => {
       },
     };
     const { g, calls } = fakeGateway((method) => (method === "cron.get" ? topic : {}));
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
-      resultsTo: { kind: "channel", channel: "telegram", to: "-100123", accountId: "b" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
+        resultsTo: { kind: "channel", channel: "telegram", to: "-100123", accountId: "b" },
+      }),
+    );
     expect(calls[1].params.patch).toEqual({
       delivery: { mode: "announce", channel: "telegram", to: "-100123", accountId: "b" },
     });
@@ -581,59 +621,71 @@ describe("saveTask", () => {
       delivery: { mode: "announce", channel: "slack", to: "channel:C0123", accountId: "work" },
     };
     const { g, calls } = fakeGateway((method) => (method === "cron.get" ? slack : {}));
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
-      resultsTo: { kind: "channel", channel: "slack", to: "channel:C0123", accountId: "work" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
+        resultsTo: { kind: "channel", channel: "slack", to: "channel:C0123", accountId: "work" },
+      }),
+    );
     expect(calls.map((c) => c.method)).toEqual(["cron.get"]);
   });
 
   it("creates a job posting to a channel", async () => {
     const { g, calls } = fakeGateway(() => ({ id: "new" }));
-    await saveTask(g, null, {
-      name: "Brief",
-      prompt: "Go",
-      schedule: { kind: "every", everyMs: 3_600_000 },
-      resultsTo: { kind: "channel", channel: "telegram", to: "@me" },
-    });
+    await Effect.runPromise(
+      saveTask(g, null, {
+        name: "Brief",
+        prompt: "Go",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        resultsTo: { kind: "channel", channel: "telegram", to: "@me" },
+      }),
+    );
     expect(calls[0].params.delivery).toEqual({ mode: "announce", channel: "telegram", to: "@me" });
   });
 
   it("says the id of what it saved", async () => {
     const { g } = fakeGateway((method) => (method === "cron.add" ? { id: "made" } : brief));
     expect(
-      await saveTask(g, null, {
-        name: "x",
-        prompt: "y",
-        schedule: { kind: "every", everyMs: 60_000 },
-      }),
+      await Effect.runPromise(
+        saveTask(g, null, {
+          name: "x",
+          prompt: "y",
+          schedule: { kind: "every", everyMs: 60_000 },
+        }),
+      ),
     ).toBe("made");
     expect(
-      await saveTask(g, "brief", {
-        name: "Morning brief",
-        schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
-      }),
+      await Effect.runPromise(
+        saveTask(g, "brief", {
+          name: "Morning brief",
+          schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
+        }),
+      ),
     ).toBe("brief");
   });
 
   it("sends nothing when nothing changed", async () => {
     const { g, calls } = fakeGateway((method) => (method === "cron.get" ? brief : {}));
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      prompt: "Summarise my inbox",
-      schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
-      resultsTo: { kind: "new-chat" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        prompt: "Summarise my inbox",
+        schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Paris" },
+        resultsTo: { kind: "new-chat" },
+      }),
+    );
     expect(calls.map((c) => c.method)).toEqual(["cron.get"]);
   });
 
   it("changes the schedule when only its time zone changed", async () => {
     const { g, calls } = fakeGateway((method) => (method === "cron.get" ? brief : {}));
-    await saveTask(g, "brief", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "America/New_York" },
-    });
+    await Effect.runPromise(
+      saveTask(g, "brief", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "America/New_York" },
+      }),
+    );
     expect(calls[1].params.patch).toEqual({
       schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "America/New_York" },
     });
@@ -641,12 +693,14 @@ describe("saveTask", () => {
 
   it("gives a new job a model of its own", async () => {
     const { g, calls } = fakeGateway(() => ({ id: "new" }));
-    await saveTask(g, null, {
-      name: "Brief",
-      prompt: "Summarise",
-      schedule: { kind: "every", everyMs: 3_600_000 },
-      model: "openai/gpt-6.2-sol",
-    });
+    await Effect.runPromise(
+      saveTask(g, null, {
+        name: "Brief",
+        prompt: "Summarise",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        model: "openai/gpt-6.2-sol",
+      }),
+    );
     expect(calls[0].params.payload).toEqual({
       kind: "agentTurn",
       message: "Summarise",
@@ -659,22 +713,24 @@ describe("saveTask", () => {
     const edit = { name: "Morning brief", schedule: brief.schedule as never };
     let job: object = brief;
     const { g, calls } = fakeGateway((method) => (method === "cron.get" ? job : {}));
-    await saveTask(g, "brief", { ...edit, model: "openai/gpt-6.2-sol" });
+    await Effect.runPromise(saveTask(g, "brief", { ...edit, model: "openai/gpt-6.2-sol" }));
     expect(calls[1].params.patch).toEqual({ payload: own.payload });
     job = own;
-    await saveTask(g, "brief", { ...edit, model: null });
+    await Effect.runPromise(saveTask(g, "brief", { ...edit, model: null }));
     expect(calls[3].params.patch).toEqual({ payload: { ...own.payload, model: null } });
-    await saveTask(g, "brief", { ...edit, model: "openai/gpt-6.2-sol" });
-    await saveTask(g, "brief", edit);
+    await Effect.runPromise(saveTask(g, "brief", { ...edit, model: "openai/gpt-6.2-sol" }));
+    await Effect.runPromise(saveTask(g, "brief", edit));
     expect(calls.slice(4).map((c) => c.method)).toEqual(["cron.get", "cron.get"]);
   });
 
   it("won't change or delete OpenClaw's own jobs", async () => {
     const { g, calls } = fakeGateway(() => heartbeat);
     await expect(
-      saveTask(g, "hb", { name: "x", schedule: { kind: "every", everyMs: 60_000 } }),
+      Effect.runPromise(
+        saveTask(g, "hb", { name: "x", schedule: { kind: "every", everyMs: 60_000 } }),
+      ),
     ).rejects.toThrow(/paused or run/);
-    await expect(removeTask(g, "hb")).rejects.toThrow(/pause it instead/);
+    await expect(Effect.runPromise(removeTask(g, "hb"))).rejects.toThrow(/pause it instead/);
     expect(calls.every((c) => c.method === "cron.get")).toBe(true);
   });
 });
@@ -686,15 +742,15 @@ describe("a scheduled task's prompt, changed for an agent", () => {
     const { g, calls } = fakeGateway((method) =>
       method === "cron.list" ? list(heartbeat, brief) : {},
     );
-    const task = await promptedTask(g, "morning BRIEF");
+    const task = await Effect.runPromise(promptedTask(g, "morning BRIEF"));
     expect(task).toEqual({
       id: "brief",
       name: "Morning brief",
       payload: brief.payload,
       revision: "sha256:rev",
     });
-    expect(await promptedTask(g, "brief")).toEqual(task);
-    await setTaskPrompt(g, task, "Summarise my inbox and my calendar");
+    expect(await Effect.runPromise(promptedTask(g, "brief"))).toEqual(task);
+    await Effect.runPromise(setTaskPrompt(g, task, "Summarise my inbox and my calendar"));
     expect(calls.at(-1)).toEqual({
       method: "cron.update",
       params: {
@@ -708,19 +764,19 @@ describe("a scheduled task's prompt, changed for an agent", () => {
   it("asks which when two share the name, and says which there are when none has it", async () => {
     const twin = { ...brief, id: "brief-2" };
     await expect(
-      promptedTask(fakeGateway(() => list(brief, twin)).g, "Morning brief"),
+      Effect.runPromise(promptedTask(fakeGateway(() => list(brief, twin)).g, "Morning brief")),
     ).rejects.toThrow("Morning brief (brief), Morning brief (brief-2). Say which by its id.");
-    await expect(promptedTask(fakeGateway(() => list(brief)).g, "Evening brief")).rejects.toThrow(
-      'No scheduled task "Evening brief". There are: Morning brief (brief).',
-    );
+    await expect(
+      Effect.runPromise(promptedTask(fakeGateway(() => list(brief)).g, "Evening brief")),
+    ).rejects.toThrow('No scheduled task "Evening brief". There are: Morning brief (brief).');
   });
 
   it("won't change OpenClaw's own, or one without a prompt", async () => {
-    await expect(promptedTask(fakeGateway(() => list(heartbeat)).g, "hb")).rejects.toThrow(
-      /paused or run/,
-    );
+    await expect(
+      Effect.runPromise(promptedTask(fakeGateway(() => list(heartbeat)).g, "hb")),
+    ).rejects.toThrow(/paused or run/);
     const { g } = fakeGateway(() => list({ ...brief, payload: { kind: "heartbeat" } }));
-    await expect(promptedTask(g, "brief")).rejects.toThrow(/no prompt/);
+    await expect(Effect.runPromise(promptedTask(g, "brief"))).rejects.toThrow(/no prompt/);
   });
 
   it("looks again before writing when the task has no revision", async () => {
@@ -729,13 +785,13 @@ describe("a scheduled task's prompt, changed for an agent", () => {
     const { g, calls } = fakeGateway((method) =>
       method === "cron.list" ? list(unrevised) : method === "cron.get" ? now : {},
     );
-    const task = await promptedTask(g, "brief");
+    const task = await Effect.runPromise(promptedTask(g, "brief"));
     now = { ...unrevised, payload: { ...brief.payload, model: "openai/gpt-6.2-sol" } };
-    await expect(setTaskPrompt(g, task, "Something else")).rejects.toThrow(
+    await expect(Effect.runPromise(setTaskPrompt(g, task, "Something else"))).rejects.toThrow(
       /changed on the gateway/,
     );
     now = unrevised;
-    await setTaskPrompt(g, task, "Something else");
+    await Effect.runPromise(setTaskPrompt(g, task, "Something else"));
     expect(calls.at(-1)?.params).toEqual({
       id: "brief",
       patch: { payload: { ...brief.payload, message: "Something else" } },
@@ -788,7 +844,7 @@ describe("runs", () => {
         },
       ],
     }));
-    expect(await taskRuns(g, "brief", 20)).toEqual([
+    expect(await Effect.runPromise(taskRuns(g, "brief", 20))).toEqual([
       {
         id: "cron-request.1",
         at: 8,
@@ -825,7 +881,7 @@ describe("runs", () => {
         { role: "assistant", content: [{ type: "text", text: "Done" }] },
       ],
     }));
-    const rows = await runRows(g, "brief", "at:5");
+    const rows = await Effect.runPromise(runRows(g, "brief", "at:5"));
     expect(calls[0].params).toEqual({ id: "brief", runAtMs: 5, limit: 200 });
     expect(rows[0]).toMatchObject({ role: "user", content: "Summarise my inbox" });
     expect(rows[0]).not.toHaveProperty("provenance");
@@ -838,7 +894,7 @@ describe("runs", () => {
         ? { messages: [{ role: "assistant", content: "two" }] }
         : { messages: [{ role: "assistant", content: "one" }], nextCursor: "c2" },
     );
-    const rows = await runRows(g, "brief", "cron-request.1");
+    const rows = await Effect.runPromise(runRows(g, "brief", "cron-request.1"));
     expect(rows.map((r) => r.content)).toEqual(["one", "two"]);
     expect(calls[1].params).toMatchObject({ runId: "cron-request.1", cursor: "c2" });
   });
@@ -849,12 +905,14 @@ describe("runs", () => {
       () =>
         new Error("The recorded cron transcript is unavailable. Refresh the run and try again."),
     );
-    await expect(runRows(g, "brief", "at:5")).resolves.toEqual([]);
+    await expect(Effect.runPromise(runRows(g, "brief", "at:5"))).resolves.toEqual([]);
   });
 
   it("still fails when the gateway can't answer", async () => {
     const { g } = fakeGateway(() => new Error("cron.history unavailable during gateway restart"));
-    await expect(runRows(g, "brief", "at:5")).rejects.toThrow("during gateway restart");
+    await expect(Effect.runPromise(runRows(g, "brief", "at:5"))).rejects.toThrow(
+      "during gateway restart",
+    );
   });
 });
 
@@ -881,7 +939,7 @@ describe("channels", () => {
       },
       channelDefaultAccountId: { slack: "work", telegram: "default" },
     }));
-    const { channels, labels } = await deliveryChannels(g);
+    const { channels, labels } = await Effect.runPromise(deliveryChannels(g));
     expect(channels).toEqual([
       { id: "slack", label: "Slack", accounts: ["work", "home"], defaultAccount: "work" },
       { id: "telegram", label: "Telegram", accounts: ["default"], defaultAccount: "default" },
@@ -891,7 +949,7 @@ describe("channels", () => {
 
   it("has none when the gateway won't say", async () => {
     const { g } = fakeGateway(() => new Error("unknown method"));
-    expect((await deliveryChannels(g)).channels).toEqual([]);
+    expect((await Effect.runPromise(deliveryChannels(g))).channels).toEqual([]);
   });
 
   it("suggests who on a channel results could go to", async () => {
@@ -903,7 +961,7 @@ describe("channels", () => {
         { label: "no target" },
       ],
     }));
-    expect(await channelTargets(g, "rowan", "slack")).toEqual([
+    expect(await Effect.runPromise(channelTargets(g, "rowan", "slack"))).toEqual([
       { target: "channel:C1", label: "#ops", accountId: "work" },
       { target: "user:U2", accountId: "home" },
     ]);
@@ -927,7 +985,7 @@ describe("taskModels", () => {
           }
         : { agents: [{ id: "main", model: { primary: "openai/gpt-6.1-sol" } }, { id: "rowan" }] },
     );
-    expect(await taskModels(g, "main")).toEqual({
+    expect(await Effect.runPromise(taskModels(g, "main"))).toEqual({
       agentModel: "openai/gpt-6.1-sol",
       models: [
         { id: "openai/gpt-6.1-sol", name: "GPT-6.1-Sol" },
@@ -938,7 +996,7 @@ describe("taskModels", () => {
       method: "models.list",
       params: { agentId: "main", view: "default" },
     });
-    expect(await taskModels(g, "rowan")).not.toHaveProperty("agentModel");
+    expect(await Effect.runPromise(taskModels(g, "rowan"))).not.toHaveProperty("agentModel");
   });
 });
 

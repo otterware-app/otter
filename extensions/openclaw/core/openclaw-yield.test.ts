@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type { AgentRun, ChatEvent } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -85,10 +86,12 @@ const say = (runId: string, itemId: string, text: string) =>
 
 function send() {
   const events: ChatEvent[] = [];
-  const ended = openclaw.sendTurn(
-    { requestId: "req-1", input: "Watch the checks", sessionId: "s" },
-    settings,
-    (e) => events.push(e),
+  const ended = Effect.runPromise(
+    openclaw.sendTurn(
+      { requestId: "req-1", input: "Watch the checks", sessionId: "s" },
+      settings,
+      (e) => events.push(e),
+    ),
   );
   return { events, ended };
 }
@@ -131,7 +134,9 @@ it("asks again to stop only the run it was stopping, though it yielded meanwhile
   });
   const { events, ended } = send();
   await vi.waitFor(() =>
-    expect(fixture.request).toHaveBeenCalledWith("question.list", expect.anything()),
+    expect(fixture.request).toHaveBeenCalledWith("question.list", expect.anything(), {
+      signal: expect.any(AbortSignal),
+    }),
   );
   openclaw.cancel("req-1");
   event("chat", { runId: "req-1", state: "final", yielded: true, message: { content: "" } });
@@ -146,7 +151,9 @@ it("ignores streams, states and approvals it doesn't know, whatever their name",
   gateway();
   const { events, ended } = send();
   await vi.waitFor(() =>
-    expect(fixture.request).toHaveBeenCalledWith("question.list", expect.anything()),
+    expect(fixture.request).toHaveBeenCalledWith("question.list", expect.anything(), {
+      signal: expect.any(AbortSignal),
+    }),
   );
   await tick();
   const before = events.length;
@@ -257,7 +264,9 @@ describe("an OpenClaw turn that hands off with sessions_yield", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    void openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e));
+    void Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e)),
+    );
     await vi.waitFor(() =>
       expect(events.find((e) => e.type === "waiting")).toEqual({
         requestId: "req-1",
@@ -322,7 +331,7 @@ describe("an OpenClaw turn that hands off with sessions_yield", () => {
       ),
     );
     event("chat", { runId: "req-1", state: "final", yielded: true });
-    expect(await openclaw.steer("req-1", "and the docs?")).toBe(false);
+    expect(await Effect.runPromise(openclaw.steer("req-1", "and the docs?"))).toBe(false);
     await ended;
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "done", responseId: null });
   });
@@ -346,7 +355,7 @@ describe("an OpenClaw turn that hands off with sessions_yield", () => {
         expect.anything(),
       ),
     );
-    const steered = openclaw.steer("req-1", "and the docs?");
+    const steered = Effect.runPromise(openclaw.steer("req-1", "and the docs?"));
     await vi.waitFor(() => expect(steerKey).not.toBe(""));
     event("chat", { runId: "req-1", state: "final", yielded: true });
     event("session.message", {
@@ -401,7 +410,11 @@ describe("an OpenClaw turn that hands off with sessions_yield", () => {
     event("chat", { runId: "req-1", state: "final", yielded: true });
     openclaw.cancel("req-1");
     await ended;
-    expect(fixture.request).toHaveBeenCalledWith("chat.abort", { sessionKey: "s" });
+    expect(fixture.request).toHaveBeenCalledWith(
+      "chat.abort",
+      { sessionKey: "s" },
+      { signal: expect.any(AbortSignal) },
+    );
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "error", message: "cancelled" });
   });
 
@@ -412,8 +425,8 @@ describe("an OpenClaw turn that hands off with sessions_yield", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    const ended = openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) =>
-      events.push(e),
+    const ended = Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e)),
     );
     await vi.waitFor(() => expect(events.map((e) => e.type)).toEqual(["transcript", "waiting"]));
     expect(events[0]).toMatchObject({ messages: [] });
@@ -458,8 +471,8 @@ describe("a turn picked up again", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    const ended = openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) =>
-      events.push(e),
+    const ended = Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e)),
     );
     await vi.waitFor(() => expect(events.map((e) => e.type)).toEqual(["transcript"]));
     event("chat", { runId: "announce:1", state: "final" });
@@ -494,7 +507,9 @@ describe("a turn picked up again", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    await openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e));
+    await Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e)),
+    );
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "done", responseId: null });
   });
 
@@ -594,7 +609,13 @@ describe("runs the agent starts on its own", () => {
     gateway((method) => (method === "sessions.list" ? { sessions: [] } : undefined));
     const started: AgentRun[] = [];
     openclaw.watch!(settings, [{ id: "s", since: 0 }], (run) => started.push(run));
-    await vi.waitFor(() => expect(fixture.request).toHaveBeenCalledWith("sessions.subscribe", {}));
+    await vi.waitFor(() =>
+      expect(fixture.request).toHaveBeenCalledWith(
+        "sessions.subscribe",
+        {},
+        { signal: expect.any(AbortSignal) },
+      ),
+    );
     lifecycleStart("wake-1");
     lifecycleStart("wake-1");
     fixture.onEvent({
@@ -641,7 +662,11 @@ describe("runs the agent starts on its own", () => {
       started.push(run),
     );
     await vi.waitFor(() =>
-      expect(fixture.request).toHaveBeenCalledWith("sessions.list", { limit: 200 }),
+      expect(fixture.request).toHaveBeenCalledWith(
+        "sessions.list",
+        { limit: 200 },
+        { signal: expect.any(AbortSignal) },
+      ),
     );
     await tick();
     expect(started).toEqual([]);
@@ -661,8 +686,10 @@ describe("runs the agent starts on its own", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    await openclaw.resume!({ requestId: "run:wake-1", sessionId: "s" }, settings, (e) =>
-      events.push(e),
+    await Effect.runPromise(
+      openclaw.resume!({ requestId: "run:wake-1", sessionId: "s" }, settings, (e) =>
+        events.push(e),
+      ),
     );
     expect(events).toEqual([
       {
@@ -673,8 +700,8 @@ describe("runs the agent starts on its own", () => {
       { requestId: "run:wake-1", type: "done", responseId: null },
     ]);
     events.length = 0;
-    await openclaw.resume!({ requestId: "run:quiet", sessionId: "s" }, settings, (e) =>
-      events.push(e),
+    await Effect.runPromise(
+      openclaw.resume!({ requestId: "run:quiet", sessionId: "s" }, settings, (e) => events.push(e)),
     );
     expect(events).toEqual([{ requestId: "run:quiet", type: "done", responseId: null }]);
   });
@@ -758,8 +785,10 @@ describe("runs the agent starts on its own", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    await openclaw.resume!({ requestId: "run:wake-1", sessionId: "s" }, settings, (e) =>
-      events.push(e),
+    await Effect.runPromise(
+      openclaw.resume!({ requestId: "run:wake-1", sessionId: "s" }, settings, (e) =>
+        events.push(e),
+      ),
     );
     expect(events[0]).toEqual({
       requestId: "run:wake-1",
@@ -866,7 +895,11 @@ describe("what an agent delivers to Otter", () => {
     const started: AgentRun[] = [];
     openclaw.watch!(settings, [], (run) => started.push(run));
     await vi.waitFor(() =>
-      expect(fixture.request).toHaveBeenCalledWith("sessions.list", { limit: 200 }),
+      expect(fixture.request).toHaveBeenCalledWith(
+        "sessions.list",
+        { limit: 200 },
+        { signal: expect.any(AbortSignal) },
+      ),
     );
     await tick();
     expect(started).toEqual([]);
@@ -884,10 +917,14 @@ describe("what an agent delivers to Otter", () => {
         },
       ]),
     );
-    expect(fixture.request).not.toHaveBeenCalledWith("chat.history", {
-      sessionKey: "agent:main:main",
-      limit: 200,
-    });
+    expect(fixture.request).not.toHaveBeenCalledWith(
+      "chat.history",
+      {
+        sessionKey: "agent:main:main",
+        limit: 200,
+      },
+      { signal: expect.any(AbortSignal) },
+    );
 
     // Once the chat exists it's watched like any other, from its last turn.
     openclaw.watch!(settings, [{ id: "agent:main:otter-mail:n-1", since: now }], (run) =>
@@ -1132,7 +1169,11 @@ describe("what an agent delivers to Otter", () => {
     const started: AgentRun[] = [];
     openclaw.watch!(settings, [{ id: "s", since: now - 1 }], (run) => started.push(run));
     await vi.waitFor(() =>
-      expect(fixture.request).toHaveBeenCalledWith("sessions.list", { limit: 200 }),
+      expect(fixture.request).toHaveBeenCalledWith(
+        "sessions.list",
+        { limit: 200 },
+        { signal: expect.any(AbortSignal) },
+      ),
     );
     await tick();
     expect(started).toEqual([]);
@@ -1180,7 +1221,11 @@ describe("what an agent delivers to Otter", () => {
     const started: AgentRun[] = [];
     openclaw.watch!(settings, [], (run) => started.push(run));
     await vi.waitFor(() =>
-      expect(fixture.request).toHaveBeenCalledWith("sessions.list", { limit: 200 }),
+      expect(fixture.request).toHaveBeenCalledWith(
+        "sessions.list",
+        { limit: 200 },
+        { signal: expect.any(AbortSignal) },
+      ),
     );
     await tick();
     expect(started).toEqual([]);
@@ -1237,7 +1282,11 @@ describe("what an agent delivers to Otter", () => {
       const started: AgentRun[] = [];
       openclaw.watch!(settings, [], (run) => started.push(run));
       await vi.waitFor(() =>
-        expect(fixture.request).toHaveBeenCalledWith("sessions.list", { limit: 200 }),
+        expect(fixture.request).toHaveBeenCalledWith(
+          "sessions.list",
+          { limit: 200 },
+          { signal: expect.any(AbortSignal) },
+        ),
       );
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       openclaw.delivered!(settings, key, kind ?? undefined);
@@ -1249,7 +1298,9 @@ describe("what an agent delivers to Otter", () => {
       const started = await point(() => ({ messages }));
       await vi.waitFor(() => expect(reads()).toBe(1));
       await vi.advanceTimersByTimeAsync(10);
-      expect(fixture.request).toHaveBeenCalledWith("chat.history", read);
+      expect(fixture.request).toHaveBeenCalledWith("chat.history", read, {
+        signal: expect.any(AbortSignal),
+      });
       expect(started).toEqual([]);
 
       messages = [delivered("d-far", "Your report is ready.", now)];
@@ -1520,10 +1571,12 @@ describe("what an agent delivers to Otter", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    await openclaw.resume!(
-      { requestId: "run:delivery:d-1", sessionId: "agent:main:otter-mail:n-1" },
-      settings,
-      (e) => events.push(e),
+    await Effect.runPromise(
+      openclaw.resume!(
+        { requestId: "run:delivery:d-1", sessionId: "agent:main:otter-mail:n-1" },
+        settings,
+        (e) => events.push(e),
+      ),
     );
     expect(events).toEqual([
       {
@@ -1543,10 +1596,12 @@ describe("what an agent delivers to Otter", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    await openclaw.resume!(
-      { requestId: "run:delivery:d-1", sessionId: "agent:main:otter-mail:n-1" },
-      settings,
-      (e) => events.push(e),
+    await Effect.runPromise(
+      openclaw.resume!(
+        { requestId: "run:delivery:d-1", sessionId: "agent:main:otter-mail:n-1" },
+        settings,
+        (e) => events.push(e),
+      ),
     );
     expect(events[0]).toMatchObject({ messages: [{ role: "assistant", text: "Hi Chris." }] });
   });
@@ -1668,7 +1723,9 @@ describe("compaction in an OpenClaw turn", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    await openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e));
+    await Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e)),
+    );
     expect(events.find((e) => e.type === "transcript")).toMatchObject({
       messages: [
         { role: "assistant", text: "Looking." },

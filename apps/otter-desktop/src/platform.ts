@@ -1,12 +1,11 @@
 import { todoistSignIn } from "./services/todoist-oauth.ts";
 
-import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { type AsyncContext, type Platform, type SqlDatabase } from "@otter/core";
+import { type Platform, type SqlDatabase } from "@otter/core";
 import { releaseChannel } from "@otter/shared/release-channel";
 
 import { appInfo } from "./backend-protocol.ts";
@@ -191,10 +190,7 @@ export function desktopPlatform(): Platform {
       listener(currentPresence);
       return () => presenceListeners.delete(listener);
     },
-    asyncContext<T>(): AsyncContext<T> {
-      const storage = new AsyncLocalStorage<T>();
-      return { run: (value, fn) => storage.run(value, fn), get: () => storage.getStore() };
-    },
+
     offlineDownloads: true,
     translator: backendOS.translator,
   };

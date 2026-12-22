@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { watchExtension } from "@otter/runtime/extensions";
 import { registerResource } from "@otter/runtime/connections/resources";
 import { calendarResource } from "./resource.ts";
-import { onShutdown, supervised, subscribe } from "@otter/runtime/background";
+import { supervised, subscribe } from "@otter/runtime/background";
 import { manifest } from "../manifest.ts";
 import { runs, onExtensionChange } from "@otter/runtime/modules";
 import { startCalendarReminders } from "./calendar-reminders.ts";
@@ -19,7 +19,8 @@ const start = Effect.gen(function* () {
 export const openCalendar = Effect.gen(function* () {
   yield* subscribe(() => registerResource("calendar", calendarResource));
   if (!runs("calendar")) return;
-  yield* onShutdown(openCalendarSync());
+  const stop = openCalendarSync();
+  yield* Effect.addFinalizer(() => stop);
   yield* subscribe(() =>
     onUiPreferencesChanged((next) => followCalendarsOff(next["calendar:off"])),
   );

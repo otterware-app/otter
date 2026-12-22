@@ -1,12 +1,16 @@
+import { readableRows, rowSchema, ownValue } from "./rows.ts";
+import { read } from "./gateway.ts";
+import { z } from "zod";
+import * as Effect from "effect/Effect";
 import {
   logger,
+  type AgentActivity,
   type ApprovalRequest,
   type ChatProvider,
   type ChatQuestion,
   type Emit,
 } from "@otter/core/extension-kit";
 import { CHOICES, DECISIONS, descends, ownsRun, sessionName, type Turn } from "./run-state.ts";
-import { ownValue } from "./rows.ts";
 import type { OpenClawSettings } from "./settings.ts";
 
 type Provider = Required<ChatProvider<OpenClawSettings>>;
@@ -37,11 +41,11 @@ function pendingSessionApproval(
   snapshot: Payload,
 ): { kind: string; approval: ApprovalRequest } | undefined {
   if (typeof snapshot.id !== "string" || snapshot.status !== "pending") return undefined;
-  const presentation = (snapshot.presentation ?? {}) as Payload;
+  const presentation = rowSchema.safeParse(snapshot.presentation).data ?? {};
   const kind = String(presentation.kind);
   const presented = ownValue(PRESENTED_APPROVALS, kind)?.(presentation);
   if (!presented) return undefined;
-  const allowed = (presentation.allowedDecisions ?? []) as string[];
+  const allowed = z.array(z.string()).catch([]).parse(presentation.allowedDecisions);
   const choices = allowed.flatMap((decision) => CHOICES[decision] ?? []);
   return { kind, approval: { id: snapshot.id, ...presented, choices } };
 }
@@ -49,17 +53,25 @@ function pendingSessionApproval(
 function questionOf(id: string, record: Payload): ChatQuestion {
   return {
     id: id,
-    questions: ((record.questions ?? []) as Record<string, unknown>[]).map((q) => ({
-      id: String(q.questionId),
-      header: String(q.header ?? ""),
-      question: String(q.question ?? ""),
-      options: ((q.options ?? []) as { label: string; description?: string }[]).map((o) => ({
-        label: o.label,
-        ...(o.description ? { description: o.description } : {}),
+    questions: readableRows(rowSchema)
+      .catch([])
+      .parse(record.questions)
+      .map((q) => ({
+        id: String(q.questionId),
+        header: String(q.header ?? ""),
+        question: String(q.question ?? ""),
+        options: readableRows(
+          z.object({ label: z.string(), description: z.string().optional().catch(undefined) }),
+        )
+          .catch([])
+          .parse(q.options)
+          .map((o) => ({
+            label: o.label,
+            ...(o.description ? { description: o.description } : {}),
+          })),
+        multiSelect: q.multiSelect === true,
+        secret: q.isSecret === true,
       })),
-      multiSelect: q.multiSelect === true,
-      secret: q.isSecret === true,
-    })),
     expiresAt: Number(record.expiresAtMs) || 0,
   };
 }
@@ -71,15 +83,18 @@ const isPendingQuestion = (
   typeof record.sessionKey === "string" &&
   record.status === "pending";
 
-export function createAsks(turns: Map<string, Turn>) {
+export function createAsks(turns: Map<string, Turn>, activity: AgentActivity) {
   const approvals = new Map<
     string,
-    { requestId: string; approval: ApprovalRequest; kind?: string }
+    { requestId: string; approval: ApprovalRequest; answering?: boolean; kind?: string }
   >();
-  const questions = new Map<string, { requestId: string; question: ChatQuestion }>();
+  const questions = new Map<
+    string,
+    { requestId: string; question: ChatQuestion; answering?: boolean }
+  >();
 
   function askExecApproval(turn: Turn, payload: Payload): void {
-    const request = (payload.request ?? {}) as Payload;
+    const request = rowSchema.safeParse(payload.request).data ?? {};
     if (request.sessionKey !== turn.sessionKey || typeof payload.id !== "string") return;
     const approval: ApprovalRequest = {
       id: payload.id,
@@ -92,29 +107,36 @@ export function createAsks(turns: Map<string, Turn>) {
     turn.emit({ requestId: turn.requestId, type: "approval", approval });
   }
 
-  async function askSessionApproval(turn: Turn, snapshot: Payload, source: unknown): Promise<void> {
+  const askSessionApproval = Effect.fnUntraced(function* (
+    turn: Turn,
+    snapshot: Payload,
+    source: unknown,
+  ): Effect.fn.Return<void> {
     const pending = pendingSessionApproval(snapshot);
     if (!pending || approvals.has(pending.approval.id)) return;
     const { kind, approval } = pending;
     approvals.set(approval.id, { requestId: turn.requestId, approval, kind });
     if (typeof source === "string" && source !== turn.sessionKey) {
-      turn.descendants.set(source, Promise.resolve(true));
-      approval.reason = `Asked by ${await sessionName(turn, source)}`;
+      turn.descendants.set(source, Effect.succeed(true));
+      approval.reason = `Asked by ${yield* sessionName(turn, source)}`;
     }
     if (approvals.get(approval.id)?.approval !== approval) return;
     turn.emit({ requestId: turn.requestId, type: "approval", approval });
-  }
+  });
 
-  async function askQuestion(turn: Turn, record: Payload): Promise<void> {
+  const askQuestion = Effect.fnUntraced(function* (
+    turn: Turn,
+    record: Payload,
+  ): Effect.fn.Return<void> {
     if (!isPendingQuestion(record)) return;
     if (record.sessionKey === turn.sessionKey) {
       if (record.runId && !ownsRun(turn, record.runId)) return;
-    } else if (!(await descends(turn, record.sessionKey))) return;
-    if (questions.has(record.id)) return;
+    } else if (!(yield* descends(turn, record.sessionKey))) return;
+    if (turns.get(turn.requestId) !== turn || questions.has(record.id)) return;
     const question = questionOf(record.id, record);
     questions.set(question.id, { requestId: turn.requestId, question });
     turn.emit({ requestId: turn.requestId, type: "question", question });
-  }
+  });
 
   function approvalResolved({ requestId, emit }: Turn, id: unknown): void {
     if (typeof id === "string" && approvals.delete(id))
@@ -129,59 +151,87 @@ export function createAsks(turns: Map<string, Turn>) {
   const eventHandlers: Record<string, (turn: Turn, payload: Payload) => void> = {
     "session.approval"(turn, payload) {
       if (payload.sessionKey !== turn.sessionKey) return;
-      const snapshot = (payload.approval ?? {}) as Payload;
+      const snapshot = rowSchema.safeParse(payload.approval).data ?? {};
       if (payload.phase === "pending")
-        void askSessionApproval(turn, snapshot, payload.sourceSessionKey);
+        activity.run(askSessionApproval(turn, snapshot, payload.sourceSessionKey));
       else approvalResolved(turn, snapshot.id);
     },
     "exec.approval.requested"(turn, payload) {
       if (!turn.sessionApprovals) askExecApproval(turn, payload);
     },
     "exec.approval.resolved": (turn, payload) => approvalResolved(turn, payload.id),
-    "question.requested": (turn, payload) => void askQuestion(turn, payload),
+    "question.requested": (turn, payload) => activity.run(askQuestion(turn, payload)),
     "question.resolved": (turn, payload) => questionResolved(turn, payload.id),
   };
 
-  async function subscribeWithApprovals(turn: Turn): Promise<Payload[] | null> {
-    const subscribed = await turn.gateway.client
-      .request<{ approvalReplay?: { approvals?: Payload[] } }>("sessions.messages.subscribe", {
+  const subscribeWithApprovals = Effect.fnUntraced(function* (
+    turn: Turn,
+  ): Effect.fn.Return<Payload[] | null> {
+    const subscribed = yield* turn.gateway.client
+      .request("sessions.messages.subscribe", {
         key: turn.sessionKey,
         includeApprovals: true,
       })
-      .catch(() => null);
+      .pipe(
+        read(
+          z.object({
+            approvalReplay: z
+              .object({ approvals: readableRows(rowSchema).optional().catch(undefined) })
+              .optional()
+              .catch(undefined),
+          }),
+        ),
+      )
+      .pipe(Effect.catch(() => Effect.succeed(null)));
     return subscribed && (subscribed.approvalReplay?.approvals ?? []);
-  }
+  });
 
   function subscribeWithoutApprovals(turn: Turn): void {
-    void turn.gateway.client
-      .request("sessions.messages.subscribe", { key: turn.sessionKey })
-      .catch((error: unknown) =>
-        logger.info("agent", "openclaw transcript watch failed", { error: String(error) }),
-      );
+    activity.run(
+      turn.gateway.client
+        .request("sessions.messages.subscribe", { key: turn.sessionKey })
+        .pipe(
+          Effect.catch(() =>
+            Effect.sync(() => logger.info("agent", "openclaw transcript watch failed")),
+          ),
+        ),
+    );
   }
 
-  async function watchSession(turn: Turn): Promise<void> {
+  const watchSession = Effect.fnUntraced(function* (turn: Turn): Effect.fn.Return<void> {
     const { client } = turn.gateway;
-    const sessionApprovals = await subscribeWithApprovals(turn);
+    const sessionApprovals = yield* subscribeWithApprovals(turn);
+    if (turns.get(turn.requestId) !== turn || client !== turn.gateway.client) return;
     turn.sessionApprovals = sessionApprovals !== null;
     if (!sessionApprovals) subscribeWithoutApprovals(turn);
-    const [execApprovals, pendingQuestions] = await Promise.all([
-      sessionApprovals
-        ? []
-        : client.request<Payload[]>("exec.approval.list", {}).catch((): Payload[] => []),
-      client
-        .request<{ questions?: Payload[] }>("question.list", {})
-        .catch(() => ({ questions: [] })),
-    ]);
+    const [execApprovals, pendingQuestions] = yield* Effect.all(
+      [
+        sessionApprovals
+          ? Effect.succeed<Payload[]>([])
+          : client
+              .request("exec.approval.list", {})
+              .pipe(read(readableRows(rowSchema)))
+              .pipe(Effect.catch(() => Effect.succeed<Payload[]>([]))),
+        client
+          .request("question.list", {})
+          .pipe(read(z.object({ questions: readableRows(rowSchema).optional().catch(undefined) })))
+          .pipe(Effect.catch(() => Effect.succeed({ questions: [] }))),
+      ],
+      { concurrency: "unbounded" },
+    );
+    if (turns.get(turn.requestId) !== turn || client !== turn.gateway.client) return;
     for (const payload of execApprovals)
       if (!approvals.has(String(payload.id))) askExecApproval(turn, payload);
-    await Promise.all([
-      ...(sessionApprovals ?? []).map((snapshot) =>
-        askSessionApproval(turn, snapshot, snapshot.sourceSessionKey),
-      ),
-      ...(pendingQuestions.questions ?? []).map((record) => askQuestion(turn, record)),
-    ]);
-  }
+    yield* Effect.all(
+      [
+        ...(sessionApprovals ?? []).map((snapshot) =>
+          askSessionApproval(turn, snapshot, snapshot.sourceSessionKey),
+        ),
+        ...(pendingQuestions.questions ?? []).map((record) => askQuestion(turn, record)),
+      ],
+      { concurrency: "unbounded" },
+    );
+  });
 
   function repeat(requestId: string, emit: Emit): void {
     for (const { requestId: owner, approval } of approvals.values())
@@ -198,28 +248,44 @@ export function createAsks(turns: Map<string, Turn>) {
   }
 
   const methods: Pick<Provider, "respondApproval" | "answerQuestion"> = {
-    async respondApproval(requestId, approvalId, decision) {
-      const turn = turns.get(requestId);
-      const owner = approvals.get(approvalId);
-      if (!turn || owner?.requestId !== requestId) return;
-      await turn.gateway.client.request(owner.kind ? "approval.resolve" : "exec.approval.resolve", {
-        id: approvalId,
-        decision: DECISIONS[decision],
-        ...(owner.kind ? { kind: owner.kind } : {}),
+    respondApproval(requestId, approvalId, decision) {
+      return Effect.gen(function* () {
+        const turn = turns.get(requestId);
+        const owner = approvals.get(approvalId);
+        if (!turn || owner?.requestId !== requestId || owner.answering) return;
+        owner.answering = true;
+        try {
+          yield* turn.gateway.client.request(
+            owner.kind ? "approval.resolve" : "exec.approval.resolve",
+            {
+              id: approvalId,
+              decision: DECISIONS[decision],
+              ...(owner.kind ? { kind: owner.kind } : {}),
+            },
+          );
+          approvalResolved(turn, approvalId);
+        } finally {
+          owner.answering = false;
+        }
       });
-      approvals.delete(approvalId);
-      turn.emit({ requestId, type: "approvalResolved", approvalId });
     },
 
-    async answerQuestion(requestId, questionId, answers) {
-      const turn = turns.get(requestId);
-      if (!turn || questions.get(questionId)?.requestId !== requestId) return;
-      await turn.gateway.client.request(
-        "question.resolve",
-        answers ? { id: questionId, answers: { answers } } : { id: questionId, cancel: true },
-      );
-      questions.delete(questionId);
-      turn.emit({ requestId, type: "questionResolved", questionId });
+    answerQuestion(requestId, questionId, answers) {
+      return Effect.gen(function* () {
+        const turn = turns.get(requestId);
+        const owner = questions.get(questionId);
+        if (!turn || owner?.requestId !== requestId || owner.answering) return;
+        owner.answering = true;
+        try {
+          yield* turn.gateway.client.request(
+            "question.resolve",
+            answers ? { id: questionId, answers: { answers } } : { id: questionId, cancel: true },
+          );
+          questionResolved(turn, questionId);
+        } finally {
+          owner.answering = false;
+        }
+      });
     },
   };
 

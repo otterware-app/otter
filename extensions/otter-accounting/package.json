@@ -27,7 +27,8 @@
     "@tanstack/react-virtual": "^3.14.25",
     "effect": "catalog:",
     "lucide-react": "^0.542.0",
-    "react": "catalog:"
+    "react": "catalog:",
+    "zod": "^4.6.5"
   },
   "devDependencies": {
     "@types/node": "catalog:",

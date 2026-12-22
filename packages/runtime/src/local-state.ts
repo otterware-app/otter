@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as SynchronizedRef from "effect/SynchronizedRef";
-import { attempt, evaluate } from "./effects.ts";
+import { evaluate } from "./effects.ts";
 import { readJson, writeJson } from "./json-file.ts";
 import { backendCache, captureBackend } from "./cache.ts";
 
@@ -20,7 +20,7 @@ export function localState<A extends object>(
       Effect.gen(function* () {
         yield* check;
         if (cached !== undefined) return cached;
-        const stored = yield* attempt(() => readJson<A>(name));
+        const stored = yield* readJson<A>(name);
         yield* check;
         const value = yield* evaluate(() => initial(stored));
         publish?.(value);
@@ -51,14 +51,14 @@ export function localState<A extends object>(
             return edit(current);
           });
           if (next !== current) {
-            yield* attempt(() => writeJson(name, next));
+            yield* writeJson(name, next);
             yield* check;
             // The account can change while its device file is being written. Restore the
             // prior snapshot before the next writer gets the lock.
             if (assertActive)
               yield* evaluate(assertActive).pipe(
                 Effect.catch((error) =>
-                  attempt(() => writeJson(name, current)).pipe(Effect.andThen(Effect.fail(error))),
+                  writeJson(name, current).pipe(Effect.andThen(Effect.fail(error))),
                 ),
               );
             publish?.(next);

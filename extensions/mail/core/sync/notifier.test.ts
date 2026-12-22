@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import type { MailboxSession } from "@otter/runtime/connections/session";
 import type { MailAccount, MessageSummary } from "@otter/contracts/mail-model";
@@ -21,19 +22,20 @@ vi.mock("@otter/runtime/logger", () => ({
   logger: { failure: () => state.failures++, info: () => {} },
 }));
 vi.mock("@otter/runtime/preferences/settings-store", () => ({
-  getSettings: async () => ({ notificationsMode: state.mode }),
+  readSettings: Effect.sync(() => ({ notificationsMode: state.mode })),
 }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
-  getAccount: async () => state.account,
-  listAccounts: async () => [state.account],
+  getAccount: () => Effect.succeed(state.account),
+  listAccounts: () => Effect.succeed([state.account]),
   accountLabel: (account: MailAccount) => account.name,
 }));
 vi.mock("../providers/index.ts", () => ({
   providerFor: () => ({
-    getMessage: async (_account: string, id: string) => {
-      state.whileReadingBody();
-      return { id, bodyText: state.bodies[id] ?? "", bodyHtml: null };
-    },
+    getMessage: (_account: string, id: string) =>
+      Effect.sync(() => {
+        state.whileReadingBody();
+        return { id, bodyText: state.bodies[id] ?? "", bodyHtml: null };
+      }),
   }),
 }));
 vi.mock("../visibility.ts", () => ({
@@ -68,7 +70,7 @@ const mail = (id: string, patch: Partial<MessageSummary> = {}): MessageSummary =
 });
 const notify = async (...added: MessageSummary[]) => {
   state.notifications = [];
-  await notifyNewMail(session, added, LAST_SYNC);
+  await Effect.runPromise(notifyNewMail(session, added, LAST_SYNC));
   return state.notifications;
 };
 

@@ -1,11 +1,11 @@
 // Older Gmail grants lack gmail.settings.basic; keep signatures locally until the user grants it.
 
 import * as Effect from "effect/Effect";
-import { GMAIL_SETTINGS_PERMISSION, validAliasMailboxes } from "@otter/contracts";
+import { validAliasMailboxes } from "@otter/contracts";
 import { captureMailActivity } from "../activity.ts";
 import { refreshProfiles } from "@otter/runtime/connections/google-profile";
 import { backendCache } from "@otter/runtime/cache";
-import { attempt } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { serialBy } from "@otter/runtime/serial";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
 import { broadcast } from "@otter/runtime/events";
@@ -27,122 +27,120 @@ import type { MailAccount } from "@otter/contracts/mail-model";
 
 const signatureWrites = backendCache(() => serialBy<MailboxSession>());
 
-export function saveSignature(
+export const saveSignature = (
   account: MailAccount,
   html: string,
   assertActive = captureMailbox(account.id).assertActive,
-) {
-  return editSignature(account, html, assertActive, false);
-}
+) => editSignature(account, html, assertActive, false);
 
-function editSignature(
+const editSignature = (
   account: MailAccount,
   html: string,
   assertActive: () => void,
   fromRefresh: boolean,
-) {
+) => {
   const session = mailboxSession(account.id);
-  return Effect.runPromise(
-    signatureWrites()(
-      session,
-      attempt(async () => {
+  return signatureWrites()(
+    session,
+    Effect.gen(function* () {
+      yield* evaluate(() => {
         assertActive();
         session.assertActive();
-        if (fromRefresh) {
-          const current = await getAccount(account.id);
-          assertActive();
-          if (
-            !current ||
-            current.signature !== account.signature ||
-            current.signatureInGmail !== account.signatureInGmail
-          )
-            return current ?? account;
-        }
-        return writeSignature(account, html, assertActive);
-      }),
-    ),
+      });
+      if (fromRefresh) {
+        const current = yield* getAccount(account.id);
+        yield* evaluate(assertActive);
+        if (
+          !current ||
+          current.signature !== account.signature ||
+          current.signatureInGmail !== account.signatureInGmail
+        )
+          return current ?? account;
+      }
+      return yield* writeSignature(account, html, assertActive);
+    }),
   );
-}
+};
 
-async function writeSignature(
+const writeSignature = Effect.fnUntraced(function* (
   account: MailAccount,
   html: string,
   assertActive: () => void,
-): Promise<MailAccount> {
-  assertActive();
+) {
   const signatures = findProvider(account)?.signatures;
   if (!signatures) {
-    const updated = await updateAccount(account.id, { signature: html }, assertActive);
-    assertActive();
-    await accountEdited(updated, ["signature"]);
-    assertActive();
+    const updated = yield* updateAccount(account.id, { signature: html }, assertActive);
+    yield* evaluate(assertActive);
+    yield* accountEdited(updated, ["signature"]);
+    yield* evaluate(assertActive);
     return updated;
   }
-  try {
-    const saved = await signatures.set(account.id, account.email, html);
-    assertActive();
-    return updateAccount(account.id, { signature: saved, signatureInGmail: true }, assertActive);
-  } catch (err) {
-    assertActive();
-    if (!(err instanceof Error && err.message === GMAIL_SETTINGS_PERMISSION)) throw err;
-    return updateAccount(account.id, { signature: html, signatureInGmail: false }, assertActive);
-  }
-}
+  const saved = yield* signatures.set(account.id, account.email, html).pipe(
+    Effect.map((signature) => ({ signature, signatureInGmail: true })),
+    Effect.catchTag("SignatureNotAllowed", () =>
+      Effect.succeed({ signature: html, signatureInGmail: false }),
+    ),
+  );
+  yield* evaluate(assertActive);
+  return yield* updateAccount(account.id, saved, assertActive);
+}, Effect.uninterruptible);
 
-async function refreshSignature(account: MailAccount, assertActive: () => void): Promise<boolean> {
+const refreshSignature = Effect.fnUntraced(function* (
+  account: MailAccount,
+  assertActive: () => void,
+) {
   const signatures = findProvider(account)?.signatures;
   if (!signatures) return false;
   if (account.signatureInGmail === false) {
-    return (
-      (await editSignature(account, account.signature ?? "", assertActive, true))
-        .signatureInGmail === true
-    );
+    const saved = yield* editSignature(account, account.signature ?? "", assertActive, true);
+    return saved.signatureInGmail === true;
   }
-  const inGmail = await signatures.get(account.id, account.email);
-  assertActive();
+  const inGmail = yield* signatures.get(account.id, account.email);
+  yield* evaluate(assertActive);
   if (!account.signatureInGmail && !inGmail && account.signature) {
-    const saved = await editSignature(account, account.signature, assertActive, true);
+    const saved = yield* editSignature(account, account.signature, assertActive, true);
     return saved.signatureInGmail === true;
   }
   if (account.signatureInGmail && (account.signature ?? "") === inGmail) return false;
-  return editAccount(
-    account.id,
-    (current) =>
-      current.signature !== account.signature ||
-      current.signatureInGmail !== account.signatureInGmail
-        ? current
-        : { ...current, signature: inGmail || undefined, signatureInGmail: true },
-    assertActive,
+  return yield* Effect.uninterruptible(
+    editAccount(
+      account.id,
+      (current) =>
+        current.signature !== account.signature ||
+        current.signatureInGmail !== account.signatureInGmail
+          ? current
+          : { ...current, signature: inGmail || undefined, signatureInGmail: true },
+      assertActive,
+    ),
   );
-}
+});
 
 /**
  * The addresses an IMAP mailbox sends from besides its own, as entered in Settings: trimmed,
  * once each, never its own. The server must accept them (iCloud+ custom domains, aliases).
  */
-export async function saveSendAs(
+export const saveSendAs = Effect.fnUntraced(function* (
   account: MailAccount,
   entered: unknown[],
   assertActive = captureMailbox(account.id).assertActive,
-): Promise<MailAccount> {
-  assertActive();
+) {
+  yield* evaluate(assertActive);
   if (!keepsSendAsOnDevice(account))
-    throw new Error(`${account.email}'s addresses come from its server.`);
+    return yield* Effect.fail(new Error(`${account.email}'s addresses come from its server.`));
   const seen = new Set([account.email.toLowerCase()]);
   const addresses: string[] = [];
   for (const entry of entered) {
     const address = typeof entry === "string" ? entry.trim() : "";
     // One bare address, as it goes in the From header and the SMTP envelope: no delimiters.
-    if (!isSingleAddress(address)) {
-      throw new Error(`${String(entry)} isn't an email address.`);
-    }
+    if (!isSingleAddress(address))
+      return yield* Effect.fail(new Error(`${String(entry)} isn't an email address.`));
     if (seen.has(address.toLowerCase())) continue;
     seen.add(address.toLowerCase());
     addresses.push(address);
   }
   // An address it no longer sends from is no longer a mailbox of its own.
   const kept = new Set(addresses.map((a) => a.toLowerCase()));
-  const updated = await updateAccount(
+  const updated = yield* updateAccount(
     account.id,
     (current) => ({
       sendAs: addresses,
@@ -152,23 +150,25 @@ export async function saveSendAs(
     }),
     assertActive,
   );
-  assertActive();
-  await accountEdited(updated, ["sendAs", "aliasMailboxes"]);
-  assertActive();
+  yield* evaluate(assertActive);
+  yield* accountEdited(updated, ["sendAs", "aliasMailboxes"]);
+  yield* evaluate(assertActive);
   return updated;
-}
+}, Effect.uninterruptible);
 
-export async function saveAliasMailboxes(
+export const saveAliasMailboxes = Effect.fnUntraced(function* (
   account: MailAccount,
   entered: unknown,
   assertActive = captureMailbox(account.id).assertActive,
-): Promise<MailAccount> {
-  assertActive();
+) {
+  yield* evaluate(assertActive);
   if (!keepsSendAsOnDevice(account))
-    throw new Error(`${account.email}'s addresses can't be mailboxes of their own.`);
+    return yield* Effect.fail(
+      new Error(`${account.email}'s addresses can't be mailboxes of their own.`),
+    );
   // A stale entry (maybe from another device) is dropped, not refused: it would block every edit.
   const aliases = parseAliasMailboxes(entered);
-  const updated = await updateAccount(
+  const updated = yield* updateAccount(
     account.id,
     (current, accounts) => ({
       aliasMailboxes: validAliasMailboxes(
@@ -183,32 +183,37 @@ export async function saveAliasMailboxes(
     }),
     assertActive,
   );
-  assertActive();
-  await accountEdited(updated, ["aliasMailboxes"]);
-  assertActive();
+  yield* evaluate(assertActive);
+  yield* accountEdited(updated, ["aliasMailboxes"]);
+  yield* evaluate(assertActive);
   return updated;
-}
+}, Effect.uninterruptible);
 
-async function refreshSendAs(account: MailAccount, assertActive: () => void): Promise<boolean> {
+const refreshSendAs = Effect.fnUntraced(function* (account: MailAccount, assertActive: () => void) {
   const read = findProvider(account)?.sendAs;
   if (!read) return false;
-  const addresses = await read(account.id, account.email);
-  assertActive();
+  const addresses = yield* read(account.id, account.email);
+  yield* evaluate(assertActive);
   if ((account.sendAs ?? []).join() === addresses.join()) return false;
-  return editAccount(
-    account.id,
-    (current) => (current.sendAs === account.sendAs ? { ...current, sendAs: addresses } : current),
-    assertActive,
+  return yield* Effect.uninterruptible(
+    editAccount(
+      account.id,
+      (current) =>
+        current.sendAs === account.sendAs ? { ...current, sendAs: addresses } : current,
+      assertActive,
+    ),
   );
-}
+});
 
 export const refreshMailProfiles = (check?: () => void) =>
   refreshProfiles(check, captureMailActivity);
 
-export async function refreshSignatures(check?: () => void): Promise<void> {
-  check?.();
+export const refreshSignatures = Effect.fn("Mail.refreshSignatures")(function* (
+  check?: () => void,
+) {
+  if (check) yield* evaluate(check);
   const owner = captureMailbox();
-  const accounts = await listAccounts();
+  const accounts = yield* listAccounts();
   if (!owner.current()) return;
   const targets = accounts.map((account) => ({
     account,
@@ -217,19 +222,19 @@ export async function refreshSignatures(check?: () => void): Promise<void> {
   let changed = false;
   for (const { account, mailbox } of targets) {
     if (!mailbox?.current() || !isSignedIn(account) || !grantsService(account, "mail")) continue;
-    try {
-      changed = (await refreshSignature(account, mailbox.assertActive)) || changed;
-    } catch (err) {
-      if (!mailbox.current()) continue;
-      logger.info("signatures", `Couldn't read ${account.email}'s signature: ${String(err)}`);
-    }
+    const orUnchanged = (what: string, read: Effect.Effect<boolean, Error>) =>
+      Effect.catch(read, (error) =>
+        Effect.sync(() => {
+          if (mailbox.current())
+            logger.info("signatures", `Couldn't read ${account.email}'s ${what}: ${error}`);
+          return false;
+        }),
+      );
+    const signature = refreshSignature(account, mailbox.assertActive);
+    changed = (yield* orUnchanged("signature", signature)) || changed;
     if (!mailbox.current()) continue;
-    try {
-      changed = (await refreshSendAs(account, mailbox.assertActive)) || changed;
-    } catch (err) {
-      if (!mailbox.current()) continue;
-      logger.info("signatures", `Couldn't read ${account.email}'s addresses: ${String(err)}`);
-    }
+    const sendAs = refreshSendAs(account, mailbox.assertActive);
+    changed = (yield* orUnchanged("addresses", sendAs)) || changed;
   }
   if (changed && owner.current()) broadcast("gmail:accounts-changed");
-}
+});

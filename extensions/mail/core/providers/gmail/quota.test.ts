@@ -1,26 +1,12 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import {
-  acquireQuota,
-  budgetOf,
-  quotaCost,
-  reportQuotaExceeded,
-  spentLastMinute,
-} from "./quota.ts";
+import { takeQuota, budgetOf, quotaCost, reportQuotaExceeded, spentLastMinute } from "./quota.ts";
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-09-29T12:00:00Z") });
-  let current: unknown;
-  setPlatform({
-    asyncContext: () => ({
-      run: (value: unknown, fn: () => unknown) => {
-        current = value;
-        return fn();
-      },
-      get: () => current,
-    }),
-  } as unknown as Platform);
+  setPlatform({} as unknown as Platform);
 });
 
 afterEach(() => {
@@ -75,7 +61,7 @@ describe("Gmail quota", () => {
   it("brings a minute's budget down when Gmail refuses, then climbs back slowly", async () => {
     const account = "a@gmail.test";
     expect(budgetOf(account)).toBe(4800);
-    for (let i = 0; i < 12; i++) await acquireQuota(account, 50);
+    for (let i = 0; i < 12; i++) await Effect.runPromise(takeQuota(account, 50));
     expect(spentLastMinute(account)).toBe(600);
 
     expect(reportQuotaExceeded(account, 0)).toBe(true);
@@ -91,9 +77,9 @@ describe("Gmail quota", () => {
 
   it("never holds up what the user opened, though everything looks like the user's", async () => {
     const account = "c@gmail.test";
-    for (let i = 0; i < 12; i++) await acquireQuota(account, 50);
-    const queued = acquireQuota(account, 50).then(() => "queued");
-    const opened = acquireQuota(account, 50, true).then(() => "opened");
+    for (let i = 0; i < 12; i++) await Effect.runPromise(takeQuota(account, 50));
+    const queued = Effect.runPromise(takeQuota(account, 50)).then(() => "queued");
+    const opened = Effect.runPromise(takeQuota(account, 50, true)).then(() => "opened");
     expect(await Promise.race([queued, opened])).toBe("opened");
     expect(spentLastMinute(account)).toBe(650);
     vi.setSystemTime(Date.now() + 60_000);
@@ -103,7 +89,7 @@ describe("Gmail quota", () => {
   it("takes what was spent as the budget when that was most of it", async () => {
     const account = "b@gmail.test";
     for (let i = 0; i < 60; i++) {
-      await acquireQuota(account, 50);
+      await Effect.runPromise(takeQuota(account, 50));
       vi.setSystemTime(Date.now() + 900);
     }
     expect(spentLastMinute(account)).toBe(3000);

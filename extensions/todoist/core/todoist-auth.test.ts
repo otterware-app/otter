@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { bindAccountEvents, setPlatform } from "@otter/core/testing";
 import { canImportLocalPreferences, platform, type Platform } from "@otter/core/extension-kit";
 import { beforeEach, afterEach, it, expect, vi } from "vite-plus/test";
@@ -49,7 +50,7 @@ function ready() {
 }
 it("uses S256 PKCE without a client secret and keeps tokens in backend secrets", async () => {
   ready();
-  await signInTodoist();
+  await Effect.runPromise(signInTodoist());
   expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
   const form = fetchMock.mock.calls[1]![1]!.body as URLSearchParams;
   const verifier = form.get("code_verifier")!;
@@ -64,7 +65,7 @@ it("uses S256 PKCE without a client secret and keeps tokens in backend secrets",
   );
   expect(form.get("client_secret")).toBeNull();
   expect(form.get("redirect_uri")).toBe(redirect);
-  expect(await todoistAccessToken()).toBe("access");
+  expect(await Effect.runPromise(todoistAccessToken())).toBe("access");
   expect(fetchMock.mock.calls[0]![1]!.credentials).toBe("omit");
 });
 it.each(["wrong", "denied"] as const)(
@@ -72,56 +73,60 @@ it.each(["wrong", "denied"] as const)(
   async (value) => {
     callbackState = value;
     ready();
-    await expect(signInTodoist()).rejects.toThrow();
+    await expect(Effect.runPromise(signInTodoist())).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(secrets.has("todoist-oauth")).toBe(false);
   },
 );
 it("serializes concurrent refreshes and stores the rotated refresh token", async () => {
   ready();
-  await signInTodoist();
+  await Effect.runPromise(signInTodoist());
   const saved = JSON.parse(secrets.get("todoist-oauth")!);
   saved.expiresAt = 0;
+  saved.future = "keep";
   secrets.set("todoist-oauth", JSON.stringify(saved));
   fetchMock.mockResolvedValueOnce(
     Response.json({ access_token: "renewed", refresh_token: "rotated", expires_in: 3600 }),
   );
-  expect(await Promise.all([todoistAccessToken(), todoistAccessToken()])).toEqual([
-    "renewed",
-    "renewed",
-  ]);
+  expect(
+    await Promise.all([
+      Effect.runPromise(todoistAccessToken()),
+      Effect.runPromise(todoistAccessToken()),
+    ]),
+  ).toEqual(["renewed", "renewed"]);
   expect(fetchMock).toHaveBeenCalledTimes(3);
   expect(JSON.parse(secrets.get("todoist-oauth")!).refreshToken).toBe("rotated");
+  expect(JSON.parse(secrets.get("todoist-oauth")!).future).toBe("keep");
 });
 it("refreshes a rejected token even before its local expiry", async () => {
   ready();
-  await signInTodoist();
+  await Effect.runPromise(signInTodoist());
   fetchMock.mockResolvedValueOnce(
     Response.json({ access_token: "renewed", refresh_token: "rotated", expires_in: 3600 }),
   );
-  expect(await todoistAccessToken("access")).toBe("renewed");
+  expect(await Effect.runPromise(todoistAccessToken("access"))).toBe("renewed");
 });
 it("does not reconnect after the user disconnects during consent", async () => {
   fetchMock.mockResolvedValueOnce(Response.json({ client_id: "tdd_public" }));
   fetchMock.mockImplementationOnce(async () => {
-    await replaceCredential(null);
+    await Effect.runPromise(replaceCredential(null));
     return Response.json({ access_token: "access", refresh_token: "refresh" });
   });
-  await expect(signInTodoist()).rejects.toThrow("connection changed");
+  await expect(Effect.runPromise(signInTodoist())).rejects.toThrow("connection changed");
   expect(secrets.has("todoist-oauth")).toBe(false);
 });
 it("discards a consumed refresh token when its replacement cannot be recovered", async () => {
   ready();
-  await signInTodoist();
+  await Effect.runPromise(signInTodoist());
   fetchMock.mockResolvedValueOnce(Response.json({ access_token: "replacement", expires_in: 3600 }));
-  await expect(todoistAccessToken("access")).rejects.toThrow("reconnect");
-  expect(await todoistAccessToken()).toBeNull();
+  await expect(Effect.runPromise(todoistAccessToken("access"))).rejects.toThrow("reconnect");
+  expect(await Effect.runPromise(todoistAccessToken())).toBeNull();
   expect(fetchMock).toHaveBeenCalledTimes(3);
 });
 
 it("a late refresh cannot overwrite the next connection or block its own refresh", async () => {
   ready();
-  await signInTodoist();
+  await Effect.runPromise(signInTodoist());
   let start!: () => void;
   const started = new Promise<void>((resolve) => {
     start = resolve;
@@ -134,30 +139,30 @@ it("a late refresh cannot overwrite the next connection or block its own refresh
     start();
     return response;
   });
-  const old = todoistAccessToken("access");
+  const old = Effect.runPromise(todoistAccessToken("access"));
   await started;
-  await replaceCredential(null);
+  await Effect.runPromise(replaceCredential(null));
   fetchMock.mockResolvedValueOnce(
     Response.json({ access_token: "new", refresh_token: "new-refresh", expires_in: 3600 }),
   );
-  await signInTodoist();
+  await Effect.runPromise(signInTodoist());
   fetchMock.mockResolvedValueOnce(
     Response.json({ access_token: "updated", refresh_token: "newer", expires_in: 3600 }),
   );
-  const fresh = todoistAccessToken("new");
+  const fresh = Effect.runPromise(todoistAccessToken("new"));
   finish(Response.json({ access_token: "old", refresh_token: "old-refresh", expires_in: 3600 }));
   await expect(old).rejects.toThrow("connection changed");
   expect(await fresh).toBe("updated");
-  expect(await todoistAccessToken()).toBe("updated");
+  expect(await Effect.runPromise(todoistAccessToken())).toBe("updated");
 });
 
 it("a failed PKCE setup releases the sign-in lock", async () => {
   vi.spyOn(crypto.subtle, "digest").mockRejectedValueOnce(new Error("digest failed"));
   try {
-    await expect(signInTodoist()).rejects.toThrow("digest failed");
+    await expect(Effect.runPromise(signInTodoist())).rejects.toThrow("digest failed");
     ready();
-    await signInTodoist();
-    expect(await todoistAccessToken()).toBe("access");
+    await Effect.runPromise(signInTodoist());
+    expect(await Effect.runPromise(todoistAccessToken())).toBe("access");
   } finally {
     vi.restoreAllMocks();
   }
@@ -168,8 +173,8 @@ it("keeps the previous token if removing it after OAuth sign-in fails", async ()
   const owner = connection();
   vi.spyOn(platform().secrets, "delete").mockRejectedValueOnce(new Error("locked"));
   ready();
-  await expect(signInTodoist()).rejects.toThrow("locked");
-  expect(await todoistAccessToken()).toBe("old");
+  await expect(Effect.runPromise(signInTodoist())).rejects.toThrow("locked");
+  expect(await Effect.runPromise(todoistAccessToken())).toBe("old");
   expect(connection()).toBe(owner);
   expect(platform().broadcast).not.toHaveBeenCalled();
 });
@@ -190,37 +195,37 @@ it("releases the old sign-in lock on disconnect and ignores consent from the ear
     return oldConsent;
   });
   ready();
-  const old = signInTodoist();
+  const old = Effect.runPromise(signInTodoist());
   await waiting;
-  await replaceCredential(null);
-  await signInTodoist();
+  await Effect.runPromise(replaceCredential(null));
+  await Effect.runPromise(signInTodoist());
   answer(redirect + "?code=old&state=" + previousState);
   await expect(old).rejects.toThrow("connection changed");
-  expect(await todoistAccessToken()).toBe("access");
+  expect(await Effect.runPromise(todoistAccessToken())).toBe("access");
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it("retains the original credential on expiry and keeps it out of another account", async () => {
   bindAccountEvents("first");
   secrets.set("todoist-token", "installed");
-  expect(await todoistAccessToken()).toBe("installed");
+  expect(await Effect.runPromise(todoistAccessToken())).toBe("installed");
   bindAccountEvents("first", false);
-  expect(await todoistStatus()).toEqual({ connected: false });
-  await expect(todoistAccessToken()).rejects.toThrow("connection changed");
+  expect(await Effect.runPromise(todoistStatus())).toEqual({ connected: false });
+  await expect(Effect.runPromise(todoistAccessToken())).rejects.toThrow("connection changed");
   bindAccountEvents("first");
-  expect(await todoistAccessToken()).toBe("installed");
+  expect(await Effect.runPromise(todoistAccessToken())).toBe("installed");
 
   vi.mocked(canImportLocalPreferences).mockReturnValue(false);
   bindAccountEvents("second");
-  expect(await todoistAccessToken()).toBeNull();
-  await replaceCredential("new");
-  expect(await todoistAccessToken()).toBe("new");
+  expect(await Effect.runPromise(todoistAccessToken())).toBeNull();
+  await Effect.runPromise(replaceCredential("new"));
+  expect(await Effect.runPromise(todoistAccessToken())).toBe("new");
   bindAccountEvents();
-  expect(await todoistAccessToken()).toBeNull();
+  expect(await Effect.runPromise(todoistAccessToken())).toBeNull();
   bindAccountEvents("second");
-  expect(await todoistAccessToken()).toBe("new");
-  await replaceCredential(null);
-  expect(await todoistAccessToken()).toBeNull();
+  expect(await Effect.runPromise(todoistAccessToken())).toBe("new");
+  await Effect.runPromise(replaceCredential(null));
+  expect(await Effect.runPromise(todoistAccessToken())).toBeNull();
 });
 
 it("drops a pending token exchange at an account switch", async () => {
@@ -229,10 +234,24 @@ it("drops a pending token exchange at an account switch", async () => {
   fetchMock.mockImplementationOnce(async () => {
     vi.mocked(canImportLocalPreferences).mockReturnValue(false);
     bindAccountEvents("second");
-    await replaceCredential("another");
+    await Effect.runPromise(replaceCredential("another"));
     return Response.json({ access_token: "stale", refresh_token: "stale" });
   });
-  await expect(signInTodoist()).rejects.toThrow("connection changed");
-  expect(await todoistAccessToken()).toBe("another");
+  await expect(Effect.runPromise(signInTodoist())).rejects.toThrow("connection changed");
+  expect(await Effect.runPromise(todoistAccessToken())).toBe("another");
   expect([...secrets.values()].some((value) => value.includes("stale"))).toBe(false);
+});
+
+it("uses a still-valid stored token when the original exchange returned a null refresh token", async () => {
+  secrets.set(
+    "todoist-oauth",
+    JSON.stringify({
+      clientId: "client",
+      accessToken: "access",
+      refreshToken: null,
+      expiresAt: Date.now() + 3600_000,
+    }),
+  );
+  expect(await Effect.runPromise(todoistAccessToken())).toBe("access");
+  expect(fetchMock).not.toHaveBeenCalled();
 });

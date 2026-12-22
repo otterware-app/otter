@@ -1,3 +1,4 @@
+import { answering } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { MailAccount } from "@otter/contracts/mail-model";
@@ -9,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@otter/runtime/connections/account-store", () => ({
-  listAccounts: async () => mocks.accounts,
+  listAccounts: () => Effect.succeed(mocks.accounts),
   captureMailbox: () => ({ assertActive: () => {} }),
   grantsService: (a: MailAccount, service: string) =>
     !a.services || (a.services as string[]).includes(service),
@@ -18,7 +19,7 @@ vi.mock("@otter/runtime/events", () => ({ broadcast: mocks.broadcast }));
 vi.mock("@otter/runtime/logger", () => ({ logger: { info: () => {} } }));
 vi.mock("@otter/runtime/connections/sign-in-state", () => ({ isSignedIn: () => true }));
 vi.mock("@otter/extension-calendar/core/providers/index", () => ({
-  calendarProvider: () => ({ listCalendars: mocks.listCalendars }),
+  calendarProvider: () => ({ listCalendars: answering(mocks.listCalendars) }),
 }));
 
 const { NoCalendarAccess } = await import("@otter/extension-calendar/core/providers/provider");
@@ -50,6 +51,18 @@ beforeEach(() => {
 });
 
 describe("listConnections", () => {
+  it("records an immediate calendar refusal before returning the connection", async () => {
+    const probe = vi.spyOn(calendarResource, "probe").mockReturnValue(Effect.succeed(false));
+    try {
+      const [first] = await listConnections();
+      expect(first!.resources[1]!.needs.map((n) => n.allow)).toEqual(["Allow calendar access"]);
+      await listConnections();
+      expect(probe).toHaveBeenCalledOnce();
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
   it("derives a connection per mailbox, with a calendar only where there is one", async () => {
     mocks.listCalendars.mockResolvedValue([]);
     const connections = await listConnections();

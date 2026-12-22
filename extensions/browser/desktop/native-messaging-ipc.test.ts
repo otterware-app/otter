@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { EventEmitter } from "node:events";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -7,7 +8,9 @@ const mocks = vi.hoisted(() => ({
   connect: vi.fn(),
 }));
 vi.mock("electron", () => ({ ipcMain: { handle: mocks.handle }, app: { on: mocks.onQuit } }));
-vi.mock("./native-messaging.ts", () => ({ connectNativeHost: mocks.connect }));
+vi.mock("./native-messaging.ts", () => ({
+  connectNativeHost: (...args: unknown[]) => Effect.promise(() => mocks.connect(...args)),
+}));
 
 const ID = "aeblfdkhhhdcdjpifhhbdiojplfjncoa";
 const extension = { id: ID, manifest: { permissions: ["nativeMessaging"] } };

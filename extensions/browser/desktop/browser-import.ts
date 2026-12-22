@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/shared/effects";
+import { z } from "zod";
 import type { CookiesSetDetails } from "electron";
 import { installExtension } from "electron-chrome-web-store";
 import { createDecipheriv, createHash } from "node:crypto";
@@ -22,22 +25,29 @@ export type ImportResult = { cookies: number; extensions: number; failed: string
 
 type Profile = { browser: ChromiumBrowser; dir: string; name: string };
 
-type ExtensionSettings = {
-  location?: number;
-  from_webstore?: boolean;
-  was_installed_by_default?: boolean;
-  disable_reasons?: number[];
-  state?: number;
-  manifest?: { name?: string };
-};
-type LocalState = { profile?: { info_cache?: Record<string, { name?: string }> } };
-type Preferences = { extensions?: { settings?: Record<string, ExtensionSettings> } };
-type Manifest = { name?: string; default_locale?: string };
-type Messages = Record<string, { message?: string }>;
+const name = z.string().optional().catch(undefined);
+const extensionSettings = z
+  .object({
+    location: z.number().optional(),
+    from_webstore: z.boolean().optional(),
+    was_installed_by_default: z.boolean().nullish(),
+    disable_reasons: z.array(z.unknown()).nullish(),
+    state: z.number().nullish(),
+    manifest: z.object({ name }).optional().catch(undefined),
+  })
+  .catch({});
+const localState = z.object({
+  profile: z.object({ info_cache: z.record(z.string(), z.object({ name }).catch({})) }),
+});
+const preferences = z.object({
+  extensions: z.object({ settings: z.record(z.string(), extensionSettings) }),
+});
+const manifestFile = z.object({ name, default_locale: name });
+const messagesFile = z.record(z.string(), z.object({ message: name }).catch({}));
 
-const readJson = <T>(file: string): T | null => {
+const readJson = <T>(schema: z.ZodType<T>, file: string): T | null => {
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8")) as T;
+    return schema.parse(JSON.parse(fs.readFileSync(file, "utf8")));
   } catch {
     return null;
   }
@@ -46,7 +56,7 @@ const readJson = <T>(file: string): T | null => {
 function profiles(): Profile[] {
   return browserOS.chromiumBrowsers().flatMap((browser) => {
     const cache =
-      readJson<LocalState>(path.join(browser.dataDir, "Local State"))?.profile?.info_cache ?? {};
+      readJson(localState, path.join(browser.dataDir, "Local State"))?.profile?.info_cache ?? {};
     return Object.entries(cache)
       .filter(([dir]) => fs.existsSync(path.join(browser.dataDir, dir)))
       .map(([dir, info]) => ({ browser, dir, name: info.name || dir }));
@@ -64,8 +74,8 @@ function cookiesFile(profileDir: string): string | null {
 /** What the user installed from the Chrome Web Store and has on, without what the browser came with. */
 function storeExtensions(profileDir: string): { id: string; name: string }[] {
   const settings = {
-    ...readJson<Preferences>(path.join(profileDir, "Preferences"))?.extensions?.settings,
-    ...readJson<Preferences>(path.join(profileDir, "Secure Preferences"))?.extensions?.settings,
+    ...readJson(preferences, path.join(profileDir, "Preferences"))?.extensions?.settings,
+    ...readJson(preferences, path.join(profileDir, "Secure Preferences"))?.extensions?.settings,
   };
   return Object.entries(settings)
     .filter(
@@ -85,10 +95,11 @@ function extensionName(profileDir: string, id: string, name: string | undefined)
   const versions = path.join(profileDir, "Extensions", id);
   try {
     const dir = path.join(versions, fs.readdirSync(versions).toSorted().at(-1)!);
-    const manifest = readJson<Manifest>(path.join(dir, "manifest.json"));
+    const manifest = readJson(manifestFile, path.join(dir, "manifest.json"));
     const key = message ?? /^__MSG_(.+)__$/.exec(manifest?.name ?? "")?.[1];
     if (!key) return manifest?.name ?? id;
-    const messages = readJson<Messages>(
+    const messages = readJson(
+      messagesFile,
       path.join(dir, "_locales", manifest?.default_locale ?? "en", "messages.json"),
     );
     const entry = Object.entries(messages ?? {}).find(
@@ -159,19 +170,20 @@ export function decryptValue(
   }
 }
 
-type CookieRow = {
-  host_key: string;
-  top_frame_site_key: string;
-  name: string;
-  value: string;
-  encrypted_value: Uint8Array;
-  path: string;
-  expires_utc: number | bigint;
-  has_expires: number;
-  is_secure: number;
-  is_httponly: number;
-  samesite: number;
-};
+const cookieRow = z.object({
+  host_key: z.string(),
+  top_frame_site_key: z.string(),
+  name: z.string(),
+  value: z.string(),
+  encrypted_value: z.instanceof(Uint8Array),
+  path: z.string(),
+  expires_utc: z.union([z.number(), z.bigint()]),
+  has_expires: z.coerce.number(),
+  is_secure: z.coerce.number(),
+  is_httponly: z.coerce.number(),
+  samesite: z.coerce.number(),
+});
+type CookieRow = z.infer<typeof cookieRow>;
 
 const SAME_SITE: Record<number, CookiesSetDetails["sameSite"]> = {
   0: "no_restriction",
@@ -200,25 +212,30 @@ export function toCookie(row: CookieRow, value: string): CookiesSetDetails | nul
   };
 }
 
-async function importCookies(profileDir: string, browser: ChromiumBrowser): Promise<number> {
+const importCookies = Effect.fnUntraced(function* (profileDir: string, browser: ChromiumBrowser) {
   const file = cookiesFile(profileDir);
   if (!file) return 0;
-  const keys = await browserOS.chromiumKeys(browser);
-  const rows = readDatabase(file, (db) => {
-    // expires_utc counts microseconds from 1601: past what a Number holds exactly.
-    const select = db.prepare(
-      "SELECT host_key, top_frame_site_key, name, value, encrypted_value, path, expires_utc, has_expires, is_secure, is_httponly, samesite FROM cookies",
-    );
-    select.setReadBigInts(true);
-    return select.all() as unknown as CookieRow[];
-  });
+  const keys = yield* attempt(() => browserOS.chromiumKeys(browser));
+  const rows = yield* evaluate(() =>
+    readDatabase(file, (db) => {
+      // expires_utc counts microseconds from 1601: past what a Number holds exactly.
+      const select = db.prepare(
+        "SELECT host_key, top_frame_site_key, name, value, encrypted_value, path, expires_utc, has_expires, is_secure, is_httponly, samesite FROM cookies",
+      );
+      select.setReadBigInts(true);
+      return select.all();
+    }),
+  );
   const ses = getBrowserSession();
   let imported = 0;
   let unreadable = 0;
-  await Promise.all(
-    rows.map(async (row) => {
-      for (const field of ["is_secure", "is_httponly", "has_expires", "samesite"] as const) {
-        row[field] = Number(row[field]);
+  yield* Effect.forEach(
+    rows,
+    Effect.fnUntraced(function* (source) {
+      const row = cookieRow.safeParse(source).data;
+      if (!row) {
+        unreadable++;
+        return;
       }
       const value =
         row.encrypted_value.length > 0
@@ -230,38 +247,38 @@ async function importCookies(profileDir: string, browser: ChromiumBrowser): Prom
       }
       const cookie = toCookie(row, value);
       if (!cookie) return;
-      try {
-        await ses.cookies.set(cookie);
-        imported++;
-      } catch {
-        unreadable++;
-      }
+      const saved = yield* Effect.result(attempt(() => ses.cookies.set(cookie)));
+      if (saved._tag === "Success") imported++;
+      else unreadable++;
     }),
+    { concurrency: "unbounded", discard: true },
   );
-  await ses.cookies.flushStore();
+  yield* attempt(() => ses.cookies.flushStore());
   host().logger.info("browser", "Imported cookies", { browser: browser.id, imported, unreadable });
   return imported;
-}
+});
 
-export async function importFromBrowser(
+export const importFromBrowser = Effect.fnUntraced(function* (
   sourceId: string,
   what: { cookies: boolean; extensions: string[] },
-): Promise<ImportResult> {
-  const profile = profiles().find((p) => `${p.browser.id}/${p.dir}` === sourceId);
-  if (!profile) throw new Error("That browser profile is gone.");
+) {
+  const profile = (yield* evaluate(profiles)).find((p) => `${p.browser.id}/${p.dir}` === sourceId);
+  if (!profile) return yield* Effect.fail(new Error("That browser profile is gone."));
   const profileDir = path.join(profile.browser.dataDir, profile.dir);
   const result: ImportResult = { cookies: 0, extensions: 0, failed: [] };
-  if (what.cookies) result.cookies = await importCookies(profileDir, profile.browser);
+  if (what.cookies) result.cookies = yield* importCookies(profileDir, profile.browser);
   const offered = new Map(storeExtensions(profileDir).map((e) => [e.id, e.name]));
   for (const id of what.extensions) {
     if (!offered.has(id)) continue;
-    try {
-      await installExtension(id, { session: getBrowserSession() });
-      result.extensions++;
-    } catch (error) {
+    const installed = yield* Effect.result(
+      attempt(() => installExtension(id, { session: getBrowserSession() })),
+    );
+    if (installed._tag === "Success") result.extensions++;
+    else {
+      const error = installed.failure;
       host().logger.warn("browser", "Couldn't import an extension", { id, error: String(error) });
       result.failed.push(offered.get(id)!);
     }
   }
   return result;
-}
+});

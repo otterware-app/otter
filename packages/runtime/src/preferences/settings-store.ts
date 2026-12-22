@@ -3,7 +3,7 @@ import * as Semaphore from "effect/Semaphore";
 import { DEFAULT_SETTINGS, type AppSettings } from "@otter/contracts";
 import { getOtterUser } from "../identity/otter-account.ts";
 import { backendCache } from "../cache.ts";
-import { attempt, evaluate } from "../effects.ts";
+import { evaluate } from "../effects.ts";
 import { localState } from "../local-state.ts";
 import { accountPreferences, canImportPreferences, SETTING, share } from "./account.ts";
 import { preferenceSession } from "./session.ts";
@@ -60,7 +60,6 @@ export const readSettings = Effect.gen(function* () {
   yield* evaluate(session.assertActive);
   return resolveSettings(device);
 });
-export const getSettings = () => Effect.runPromise(readSettings);
 
 function notify(settings: AppSettings, patch: Partial<AppSettings>) {
   runtime().last = settings;
@@ -113,7 +112,7 @@ export const changeSettings = Effect.fn("Preferences.changeSettings")(function* 
     }, check);
     yield* evaluate(check);
     if (synced && session.user) {
-      yield* attempt(() => share(syncedSettings(patch)));
+      yield* share(syncedSettings(patch));
       yield* evaluate(check);
     }
     const updated = resolveSettings(device);
@@ -122,6 +121,3 @@ export const changeSettings = Effect.fn("Preferences.changeSettings")(function* 
   });
   return yield* Semaphore.withPermit(runtime().writes, commit.pipe(Effect.uninterruptible));
 });
-
-export const updateSettings = (change: Parameters<typeof changeSettings>[0]) =>
-  Effect.runPromise(changeSettings(change));

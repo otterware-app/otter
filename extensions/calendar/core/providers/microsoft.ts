@@ -6,6 +6,10 @@
  * services/calendar-invites.ts replies by email instead.
  */
 
+import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
+import { z } from "zod";
+import { evaluate, asError } from "@otter/runtime/effects";
 import {
   CalendarSyncExpired,
   NoCalendarAccess,
@@ -27,7 +31,8 @@ import { beginCalendarWatch, calendarGuard } from "./calendar-watch.ts";
 import * as state from "@otter/runtime/connections/state";
 import {
   GraphError,
-  graph,
+  askGraph,
+  tellGraph,
   isNotFound,
   isUnresolvedNotificationUrl,
   type GraphInit,
@@ -36,50 +41,68 @@ import {
 
 const UTC = 'outlook.timezone="UTC"';
 
-async function calendarGraph<T>(accountId: string, path: string, init: GraphInit = {}) {
-  try {
-    return await graph<T>(accountId, path, { ...init, prefer: [UTC, ...(init.prefer ?? [])] });
-  } catch (err) {
-    // Only a sign-in without calendar access; not a suspended account or the like.
-    if (
-      err instanceof GraphError &&
-      err.status === 403 &&
-      /AccessDenied|Authorization_RequestDenied|scope|privilege/i.test(`${err.code} ${err.message}`)
-    ) {
-      throw new NoCalendarAccess(err.message);
-    }
-    throw err;
-  }
-}
+const accessError = (err: Error): Error | NoCalendarAccess =>
+  err instanceof GraphError &&
+  err.status === 403 &&
+  /AccessDenied|Authorization_RequestDenied|scope|privilege/i.test(`${err.code} ${err.message}`)
+    ? new NoCalendarAccess(err.message)
+    : err;
+const calendarGraph = <A>(
+  answer: z.ZodType<A>,
+  accountId: string,
+  path: string,
+  init: GraphInit = {},
+) =>
+  askGraph(answer, accountId, path, { ...init, prefer: [UTC, ...(init.prefer ?? [])] }).pipe(
+    Effect.mapError(accessError),
+  );
+const eventWrite = { onUncertain: asError, retryOn429: true };
+const writeGraph = Effect.fnUntraced(function* (accountId: string, path: string, init: GraphInit) {
+  const owner = mailboxSession(accountId);
+  yield* tellGraph(accountId, path, { ...init, prefer: [UTC], ...eventWrite }).pipe(
+    Effect.mapError(accessError),
+  );
+  yield* evaluate(owner.assertActive);
+});
 
-type ApiTime = { dateTime: string; timeZone?: string };
-type ApiAttendee = {
-  emailAddress?: { address?: string; name?: string };
-  status?: { response?: string };
-};
-
-type ApiEvent = {
-  id: string;
-  subject?: string;
-  bodyPreview?: string;
-  start?: ApiTime;
-  end?: ApiTime;
-  isAllDay?: boolean;
-  isCancelled?: boolean;
-  isOrganizer?: boolean;
-  showAs?: string;
-  location?: { displayName?: string };
-  organizer?: { emailAddress?: { address?: string; name?: string } };
-  attendees?: ApiAttendee[];
-  responseStatus?: { response?: string };
-  onlineMeeting?: { joinUrl?: string } | null;
-  onlineMeetingUrl?: string | null;
-  webLink?: string;
-  type?: string;
-  seriesMasterId?: string | null;
-  isReminderOn?: boolean;
-  reminderMinutesBeforeStart?: number;
-};
+const str = z.string().optional().catch(undefined);
+const flag = z.boolean().optional().catch(undefined);
+const time = z.object({ dateTime: str, timeZone: str });
+type ApiTime = z.infer<typeof time>;
+const emailAddress = z.object({ address: str, name: str }).nullish();
+const status = z.object({ response: str }).nullish();
+const eventAnswer = z.object({
+  id: z.string(),
+  subject: str,
+  bodyPreview: str,
+  start: time.nullish(),
+  end: time.nullish(),
+  isAllDay: flag,
+  isCancelled: flag,
+  isOrganizer: flag,
+  showAs: str,
+  location: z.object({ displayName: str }).nullish(),
+  organizer: z.object({ emailAddress }).nullish(),
+  attendees: z.array(z.object({ emailAddress, status })).nullish(),
+  responseStatus: status,
+  onlineMeeting: z.object({ joinUrl: str }).nullish(),
+  onlineMeetingUrl: str,
+  webLink: str,
+  type: str,
+  seriesMasterId: str,
+  isReminderOn: flag,
+  reminderMinutesBeforeStart: z.number().optional().catch(undefined),
+  "@removed": z.unknown().optional(),
+});
+type ApiEvent = z.infer<typeof eventAnswer>;
+const eventPage = z.object({
+  value: z
+    .array(eventAnswer)
+    .nullish()
+    .transform((value) => value ?? []),
+  "@odata.nextLink": str,
+  "@odata.deltaLink": str,
+});
 
 const EVENT_FIELDS =
   "id,subject,bodyPreview,start,end,isAllDay,isCancelled,isOrganizer,showAs,location,organizer,attendees,responseStatus,onlineMeeting,onlineMeetingUrl,webLink,type,seriesMasterId,isReminderOn,reminderMinutesBeforeStart";
@@ -102,50 +125,57 @@ const ACTION: Record<RsvpResponse, string> = {
 
 const eventPath = (id: string) => `/me/events/${encodeURIComponent(id)}`;
 
-async function lookup(accountId: string, uid: string): Promise<ApiEvent | null> {
+const lookup = Effect.fnUntraced(function* (
+  accountId: string,
+  uid: string,
+): Effect.fn.Return<ApiEvent | null, Error | NoCalendarAccess> {
   const filter = encodeURIComponent(`iCalUId eq '${uid.replace(/'/g, "''")}'`);
-  const found = await calendarGraph<{ value?: ApiEvent[] }>(
+  const found = yield* calendarGraph(
+    eventPage,
     accountId,
     `/me/events?$filter=${filter}&$select=${EVENT_FIELDS}&$top=1`,
   );
   return found.value?.[0] ?? null;
-}
+});
 
-export async function findEvent(
+export const findEvent = Effect.fnUntraced(function* (
   accountId: string,
   uid: string,
-): Promise<{ response: RsvpResponse | "needsAction"; htmlLink: string | null } | null> {
-  const found = await lookup(accountId, uid);
+): Effect.fn.Return<
+  { response: RsvpResponse | "needsAction"; htmlLink: string | null } | null,
+  Error | NoCalendarAccess
+> {
+  const found = yield* lookup(accountId, uid);
   if (!found) return null;
   return { response: asResponse(found.responseStatus?.response), htmlLink: found.webLink ?? null };
-}
+});
 
-async function answer(
+const answer = Effect.fnUntraced(function* (
   accountId: string,
   eventId: string,
   response: RsvpResponse,
   comment?: string,
 ) {
-  await calendarGraph(accountId, `${eventPath(eventId)}/${ACTION[response]}`, {
+  yield* writeGraph(accountId, `${eventPath(eventId)}/${ACTION[response]}`, {
     method: "POST",
     body: { sendResponse: true, ...(comment ? { comment } : {}) },
   });
-}
+});
 
-export async function respond(
+export const respond = Effect.fnUntraced(function* (
   accountId: string,
   uid: string,
   response: RsvpResponse,
-): Promise<boolean> {
+): Effect.fn.Return<boolean, Error | NoCalendarAccess> {
   const owner = mailboxSession(accountId);
-  const found = await lookup(accountId, uid);
-  owner.assertActive();
+  const found = yield* lookup(accountId, uid);
+  yield* evaluate(owner.assertActive);
   if (!found) return false;
-  await answer(accountId, found.id, response);
+  yield* answer(accountId, found.id, response);
   return true;
-}
+});
 
-function isoTime(time: ApiTime | undefined, allDay: boolean): string {
+function isoTime(time: ApiTime | null | undefined, allDay: boolean): string {
   if (!time?.dateTime) return "";
   if (allDay) return time.dateTime.slice(0, 10);
   return new Date(`${time.dateTime.replace(/\.\d+$/, "")}Z`).toISOString();
@@ -266,15 +296,20 @@ function endAfter(start: string, allDay: boolean, current?: ApiEvent): string {
   return new Date(firstDay + length).toISOString().slice(0, 10);
 }
 
-async function fetchEvent(
+const fetchEvent = Effect.fnUntraced(function* (
   accountId: string,
   eventId: string,
   assertActive?: () => void,
-): Promise<ApiEvent> {
-  return calendarGraph<ApiEvent>(accountId, `${eventPath(eventId)}?$select=${EVENT_FIELDS}`, {
-    assertActive,
-  });
-}
+): Effect.fn.Return<ApiEvent, Error | NoCalendarAccess> {
+  return yield* calendarGraph(
+    eventAnswer,
+    accountId,
+    `${eventPath(eventId)}?$select=${EVENT_FIELDS}`,
+    {
+      assertActive,
+    },
+  );
+});
 
 // Outlook's named calendar colors, as Outlook shows them.
 const NAMED_COLORS: Record<string, string> = {
@@ -290,31 +325,38 @@ const NAMED_COLORS: Record<string, string> = {
   maxColor: "#7f7f7f",
 };
 
-type ApiCalendar = {
-  id: string;
-  name?: string;
-  hexColor?: string;
-  color?: string;
-  isDefaultCalendar?: boolean;
-  canEdit?: boolean;
-  owner?: { address?: string };
-  allowedOnlineMeetingProviders?: string[];
-};
-
-export async function listCalendars(
+const calendarAnswer = z.object({
+  id: z.string(),
+  name: str,
+  hexColor: str,
+  color: str,
+  isDefaultCalendar: flag,
+  canEdit: flag,
+  owner: z.object({ address: str }).nullish(),
+  allowedOnlineMeetingProviders: z.array(z.string()).nullish(),
+});
+type ApiCalendar = z.infer<typeof calendarAnswer>;
+const calendarPage = z.object({
+  value: z
+    .array(calendarAnswer)
+    .nullish()
+    .transform((value) => value ?? []),
+  "@odata.nextLink": str,
+});
+export const listCalendars = Effect.fnUntraced(function* (
   accountId: string,
   assertActive?: () => void,
-): Promise<CalendarInfo[]> {
+): Effect.fn.Return<CalendarInfo[], Error | NoCalendarAccess> {
   const check = calendarGuard(accountId, assertActive);
   const items: ApiCalendar[] = [];
   let next: string | undefined =
     "/me/calendars?$select=id,name,hexColor,color,isDefaultCalendar,canEdit,owner,allowedOnlineMeetingProviders&$top=100";
   while (next) {
-    check();
-    const page: Page<ApiCalendar> = await calendarGraph<Page<ApiCalendar>>(accountId, next, {
+    yield* evaluate(check);
+    const page: Page<ApiCalendar> = yield* calendarGraph(calendarPage, accountId, next, {
       assertActive: check,
     });
-    check();
+    yield* evaluate(check);
     items.push(...(page.value ?? []));
     next = page["@odata.nextLink"];
   }
@@ -336,107 +378,123 @@ export async function listCalendars(
       reminderLimit: 1,
     }))
     .sort((a, b) => Number(b.primary) - Number(a.primary));
-}
+});
 
-export async function listEvents(
+export const listEvents = Effect.fnUntraced(function* (
   accountId: string,
   range: { from: string; to: string; query?: string; limit: number; calendarId?: string },
-): Promise<CalendarEvent[]> {
-  const params = new URLSearchParams({
-    startDateTime: new Date(range.from).toISOString(),
-    endDateTime: new Date(range.to).toISOString(),
-    $orderby: "start/dateTime",
-    $select: EVENT_FIELDS,
-    // calendarView can't search: look through more, then keep the matches.
-    $top: String(range.query ? Math.max(range.limit, 250) : range.limit),
-  });
-  const data = await calendarGraph<{ value?: ApiEvent[] }>(
+): Effect.fn.Return<CalendarEvent[], Error | NoCalendarAccess> {
+  const params = yield* evaluate(
+    () =>
+      new URLSearchParams({
+        startDateTime: new Date(range.from).toISOString(),
+        endDateTime: new Date(range.to).toISOString(),
+        $orderby: "start/dateTime",
+        $select: EVENT_FIELDS,
+        // calendarView can't search: look through more, then keep the matches.
+        $top: String(range.query ? Math.max(range.limit, 250) : range.limit),
+      }),
+  );
+  const data = yield* calendarGraph(
+    eventPage,
     accountId,
     `${range.calendarId ? `/me/calendars/${encodeURIComponent(range.calendarId)}` : "/me"}/calendarView?${params.toString()}`,
   );
   const query = range.query?.toLowerCase();
-  return (data.value ?? [])
-    .filter(
-      (e) =>
-        !query ||
-        [e.subject, e.location?.displayName, e.bodyPreview].some((text) =>
-          text?.toLowerCase().includes(query),
-        ),
-    )
-    .slice(0, range.limit)
-    .map(toEvent);
-}
-
-type DeltaEvent = ApiEvent & { "@removed"?: unknown };
+  return yield* evaluate(() =>
+    (data.value ?? [])
+      .filter(
+        (e) =>
+          !query ||
+          [e.subject, e.location?.displayName, e.bodyPreview].some((text) =>
+            text?.toLowerCase().includes(query),
+          ),
+      )
+      .slice(0, range.limit)
+      .map(toEvent),
+  );
+});
 
 /** The calendar view's delta: the token is its deltaLink, which keeps the range. */
-export async function syncEvents(
+export const syncEvents = Effect.fnUntraced(function* (
   accountId: string,
   calendarId: string,
   request: { from: string; to: string; token: string | null },
   assertActive?: () => void,
-): Promise<CalendarChanges> {
+): Effect.fn.Return<CalendarChanges, Error | NoCalendarAccess | CalendarSyncExpired> {
   const check = calendarGuard(accountId, assertActive);
-  const params = new URLSearchParams({
-    startDateTime: new Date(request.from).toISOString(),
-    endDateTime: new Date(request.to).toISOString(),
-  });
+  const params = yield* evaluate(
+    () =>
+      new URLSearchParams({
+        startDateTime: new Date(request.from).toISOString(),
+        endDateTime: new Date(request.to).toISOString(),
+      }),
+  );
   let next: string | undefined =
     request.token ?? `/me/calendars/${encodeURIComponent(calendarId)}/calendarView/delta?${params}`;
   const changes: CalendarChanges = { events: [], removed: [], token: null };
   const masters = new Map<string, ApiEvent | null>();
-  const occurrences: DeltaEvent[] = [];
+  const occurrences: ApiEvent[] = [];
   while (next) {
-    check();
-    let page: Page<DeltaEvent>;
-    try {
-      page = await calendarGraph<Page<DeltaEvent>>(accountId, next, {
+    yield* evaluate(check);
+    const result: Result.Result<Page<ApiEvent>, Error> = yield* Effect.result(
+      calendarGraph(eventPage, accountId, next, {
         prefer: ["odata.maxpagesize=1000"],
         assertActive: check,
-      });
-    } catch (err) {
-      check();
+      }),
+    );
+    if (Result.isFailure(result)) {
+      const err = result.failure;
+      yield* evaluate(check);
       // An old delta is gone (410); one Graph can't read any more is "badly formed" (400).
       if (request.token && err instanceof GraphError && (err.status === 410 || err.status === 400))
-        throw new CalendarSyncExpired(err.message);
-      throw err;
+        return yield* Effect.fail(new CalendarSyncExpired(err.message));
+      return yield* Effect.fail(err);
     }
-    check();
+    const page: Page<ApiEvent> = result.success;
+    yield* evaluate(check);
     for (const item of page.value ?? []) {
       if (item["@removed"] || item.isCancelled) changes.removed.push(item.id);
       else if (item.type === "seriesMaster") masters.set(item.id, item);
       // The delta gives a series' plain occurrences only their times: the rest is the series'.
       else if (item.type === "occurrence" && item.subject === undefined) occurrences.push(item);
-      else changes.events.push(toEvent(item));
+      else changes.events.push(yield* evaluate(() => toEvent(item)));
     }
     next = page["@odata.nextLink"];
     changes.token = page["@odata.deltaLink"] ?? null;
   }
   for (const item of occurrences) {
-    check();
+    yield* evaluate(check);
     const masterId = item.seriesMasterId;
     if (!masterId) continue;
     if (!masters.has(masterId))
       masters.set(
         masterId,
-        await fetchEvent(accountId, masterId, check).catch((err) => {
-          if (isNotFound(err)) return null;
-          throw err;
-        }),
+        yield* fetchEvent(accountId, masterId, check).pipe(
+          Effect.catch((err) => (isNotFound(err) ? Effect.succeed(null) : Effect.fail(err))),
+        ),
       );
-    check();
+    yield* evaluate(check);
     const master = masters.get(masterId);
-    if (master) changes.events.push(toEvent({ ...master, webLink: undefined, ...item }));
+    if (master)
+      changes.events.push(
+        yield* evaluate(() => toEvent({ ...master, webLink: undefined, ...item })),
+      );
     else changes.removed.push(item.id);
   }
   return changes;
-}
+});
 
 /**
  * One Graph subscription to the mailbox's events, every calendar's, as mail's
  * (`watch.ts`): to the relay's calendar address, renewed a day before it lapses.
  */
-type Subscription = { id: string; notificationUrl: string; expiration: number };
+const subscription = z.looseObject({
+  id: z.string(),
+  notificationUrl: z.string(),
+  expiration: z.number(),
+});
+type Subscription = z.infer<typeof subscription>;
 
 const LIFETIME_MS = 70 * 60 * 60_000;
 const RENEW_BEFORE_MS = 24 * 60 * 60_000;
@@ -444,19 +502,19 @@ const subscriptionKey = (accountId: string) => `outlookCalendarSubscription:${ac
 
 function readSubscription(accountId: string): Subscription | null {
   try {
-    return JSON.parse(state.getKv(subscriptionKey(accountId)) || "null") as Subscription | null;
+    return subscription.parse(JSON.parse(state.getKv(subscriptionKey(accountId)) || "null"));
   } catch {
     return null;
   }
 }
 
-export async function watchEvents(
+export const watchEvents = Effect.fnUntraced(function* (
   accountId: string,
   _calendarIds: string[],
   target: CalendarPushTarget,
   assertActive?: () => void,
-): Promise<boolean> {
-  const { owner, check } = beginCalendarWatch(accountId, assertActive);
+): Effect.fn.Return<boolean, Error | NoCalendarAccess> {
+  const { owner, check } = yield* evaluate(() => beginCalendarWatch(accountId, assertActive));
   const current = readSubscription(accountId);
   if (
     current?.notificationUrl === target.notificationUrl &&
@@ -466,24 +524,23 @@ export async function watchEvents(
   const expiration = Date.now() + LIFETIME_MS;
   const expirationDateTime = new Date(expiration).toISOString();
   let created: string | undefined;
-  try {
-    let id: string | undefined;
-    if (current?.notificationUrl === target.notificationUrl) {
-      try {
-        await graph(accountId, `/subscriptions/${encodeURIComponent(current.id)}`, {
-          method: "PATCH",
-          body: { expirationDateTime },
-          assertActive: check,
-        });
-        id = current.id;
-      } catch (err) {
-        if (!isNotFound(err)) throw err;
+  const saved = yield* Effect.result(
+    Effect.gen(function* () {
+      let id: string | undefined;
+      if (current?.notificationUrl === target.notificationUrl) {
+        const renewed = yield* Effect.result(
+          tellGraph(accountId, `/subscriptions/${encodeURIComponent(current.id)}`, {
+            method: "PATCH",
+            body: { expirationDateTime },
+            assertActive: check,
+          }),
+        );
+        if (Result.isSuccess(renewed)) id = current.id;
+        else if (!isNotFound(renewed.failure)) return yield* Effect.fail(renewed.failure);
       }
-    }
-    check();
-    if (!id) {
-      created = (
-        await graph<{ id: string }>(accountId, "/subscriptions", {
+      yield* evaluate(check);
+      if (!id) {
+        created = (yield* askGraph(z.object({ id: z.string() }), accountId, "/subscriptions", {
           method: "POST",
           assertActive: check,
           body: {
@@ -493,23 +550,31 @@ export async function watchEvents(
             expirationDateTime,
             clientState: target.token,
           },
-        })
-      ).id;
-      check();
-      if (!created) throw new Error("Missing Outlook subscription id.");
-      id = created;
-    }
-    state.setKv(
-      subscriptionKey(accountId),
-      JSON.stringify({
-        id,
-        notificationUrl: target.notificationUrl,
-        expiration,
-      } satisfies Subscription),
-    );
-  } catch (err) {
-    if (created) await endSubscription(owner, created);
-    check();
+        })).id;
+        yield* evaluate(check);
+        if (!created) return yield* Effect.fail(new Error("Missing Outlook subscription id."));
+        id = created;
+      }
+      yield* evaluate(() =>
+        state.setKv(
+          subscriptionKey(accountId),
+          JSON.stringify({
+            ...(current?.id === id ? current : {}),
+            id,
+            notificationUrl: target.notificationUrl,
+            expiration,
+          } satisfies Subscription),
+        ),
+      );
+    }).pipe(
+      Effect.onError(() => (created ? endSubscription(owner, created) : Effect.void)),
+      Effect.uninterruptible,
+    ),
+  );
+  if (Result.isFailure(saved)) {
+    const err = saved.failure;
+
+    yield* evaluate(check);
     if (isUnresolvedNotificationUrl(err))
       logger.warn("calendar-watch", "Outlook couldn't reach the relay; polling the calendar", {
         accountId,
@@ -518,159 +583,186 @@ export async function watchEvents(
     else logger.failure("calendar-watch", `Couldn't watch ${accountId}'s calendar`, err);
     return false;
   }
-  if (current && created && current.id !== created) await endSubscription(owner, current.id, check);
-  check();
+  if (current && created && current.id !== created)
+    yield* endSubscription(owner, current.id, check);
+  yield* evaluate(check);
   return true;
-}
+});
 
-async function endSubscription(
+const endSubscription = Effect.fnUntraced(function* (
   owner: MailboxSession,
   id: string,
   assertActive = owner.assertActive,
 ) {
   if (!owner.current()) return;
-  await graph(owner.accountId, `/subscriptions/${encodeURIComponent(id)}`, {
+  yield* tellGraph(owner.accountId, `/subscriptions/${encodeURIComponent(id)}`, {
     method: "DELETE",
     assertActive,
-  }).catch(() => {});
-}
+  }).pipe(Effect.ignore);
+});
 
-export async function stopWatchingEvents(
+export const stopWatchingEvents = Effect.fnUntraced(function* (
   accountId: string,
   assertActive?: () => void,
-): Promise<void> {
-  const { owner, check } = beginCalendarWatch(accountId, assertActive);
+): Effect.fn.Return<void, Error | NoCalendarAccess> {
+  const { owner, check } = yield* evaluate(() => beginCalendarWatch(accountId, assertActive));
   const current = readSubscription(accountId);
-  state.setKv(subscriptionKey(accountId), "");
-  if (current) await endSubscription(owner, current.id, check);
-}
+  yield* evaluate(() => state.setKv(subscriptionKey(accountId), ""));
+  if (current) yield* endSubscription(owner, current.id, check);
+});
 
-export async function getEvent(accountId: string, eventId: string): Promise<CalendarEvent> {
-  return toEvent(await fetchEvent(accountId, eventId));
-}
+export const getEvent = Effect.fnUntraced(function* (
+  accountId: string,
+  eventId: string,
+): Effect.fn.Return<CalendarEvent, Error | NoCalendarAccess> {
+  const event = yield* fetchEvent(accountId, eventId);
+  return yield* evaluate(() => toEvent(event));
+});
 
-export async function createEvent(
+export const createEvent = Effect.fnUntraced(function* (
   accountId: string,
   input: EventInput,
   _notify: boolean,
   calendarId?: string,
-): Promise<CalendarEvent> {
+): Effect.fn.Return<CalendarEvent, Error | NoCalendarAccess> {
   const owner = mailboxSession(accountId);
-  const body = apiBody(input);
+  const body = yield* evaluate(() => apiBody(input));
   const path = calendarId ? `/me/calendars/${encodeURIComponent(calendarId)}/events` : "/me/events";
-  try {
-    return toEvent(await calendarGraph<ApiEvent>(accountId, path, { method: "POST", body }));
-  } catch (err) {
-    // Personal accounts can't make Teams meetings: the event without one.
-    if (!(err instanceof GraphError) || err.status !== 400 || !body.isOnlineMeeting) throw err;
-    owner.assertActive();
-    delete body.isOnlineMeeting;
-    delete body.onlineMeetingProvider;
-    return toEvent(await calendarGraph<ApiEvent>(accountId, path, { method: "POST", body }));
+  const create = calendarGraph(eventAnswer, accountId, path, {
+    method: "POST",
+    body,
+    ...eventWrite,
+  });
+  const result = yield* Effect.result(create);
+  if (Result.isSuccess(result)) {
+    yield* evaluate(owner.assertActive);
+    return yield* evaluate(() => toEvent(result.success));
   }
-}
+  const err = result.failure;
+  // Personal accounts can't make Teams meetings: the event without one.
+  if (!(err instanceof GraphError) || err.status !== 400 || !body.isOnlineMeeting)
+    return yield* Effect.fail(err);
+  yield* evaluate(owner.assertActive);
+  delete body.isOnlineMeeting;
+  delete body.onlineMeetingProvider;
+  const event = yield* create;
+  yield* evaluate(owner.assertActive);
+  return yield* evaluate(() => toEvent(event));
+});
 
-export async function updateEvent(
+export const updateEvent = Effect.fnUntraced(function* (
   accountId: string,
   eventId: string,
   patch: EventInput,
   _notify: boolean,
-): Promise<CalendarEvent> {
+): Effect.fn.Return<CalendarEvent, Error | NoCalendarAccess> {
   const owner = mailboxSession(accountId);
-  const current = patch.start || patch.end ? await fetchEvent(accountId, eventId) : undefined;
-  owner.assertActive();
-  await calendarGraph(accountId, eventPath(eventId), {
+  const current = patch.start || patch.end ? yield* fetchEvent(accountId, eventId) : undefined;
+  yield* evaluate(owner.assertActive);
+  yield* writeGraph(accountId, eventPath(eventId), {
     method: "PATCH",
-    body: apiBody(patch, current),
+    body: yield* evaluate(() => apiBody(patch, current)),
   });
-  owner.assertActive();
-  return getEvent(accountId, eventId);
-}
+  yield* evaluate(owner.assertActive);
+  return yield* getEvent(accountId, eventId);
+});
 
-export async function deleteEvent(
+export const deleteEvent = Effect.fnUntraced(function* (
   accountId: string,
   eventId: string,
   notify: boolean,
-): Promise<void> {
+): Effect.fn.Return<void, Error | NoCalendarAccess> {
   const owner = mailboxSession(accountId);
-  try {
-    const event = await fetchEvent(accountId, eventId);
-    owner.assertActive();
+  yield* Effect.gen(function* () {
+    const event = yield* fetchEvent(accountId, eventId);
+    yield* evaluate(owner.assertActive);
     if (notify && event.isOrganizer && (event.attendees?.length ?? 0) > 0) {
-      await calendarGraph(accountId, `${eventPath(eventId)}/cancel`, {
+      yield* writeGraph(accountId, `${eventPath(eventId)}/cancel`, {
         method: "POST",
         body: { comment: "" },
       });
       return;
     }
-    await calendarGraph(accountId, eventPath(eventId), { method: "DELETE" });
-  } catch (err) {
-    if (!isNotFound(err)) throw err;
-  }
-}
+    yield* writeGraph(accountId, eventPath(eventId), { method: "DELETE" });
+  }).pipe(Effect.catch((err) => (isNotFound(err) ? Effect.void : Effect.fail(err))));
+});
 
-export async function respondToEvent(
+export const respondToEvent = Effect.fnUntraced(function* (
   accountId: string,
   eventId: string,
   response: RsvpResponse,
   _calendarId?: string,
   options: RespondOptions = {},
-): Promise<CalendarEvent> {
+): Effect.fn.Return<CalendarEvent, Error | NoCalendarAccess> {
   const owner = mailboxSession(accountId);
-  const before = await fetchEvent(accountId, eventId);
-  owner.assertActive();
+  const before = yield* fetchEvent(accountId, eventId);
+  yield* evaluate(owner.assertActive);
   const target = options.allEvents && before.seriesMasterId ? before.seriesMasterId : eventId;
-  await answer(accountId, target, response, options.comment);
-  owner.assertActive();
-  try {
-    return await getEvent(accountId, eventId);
-  } catch (err) {
-    // Declining takes the invitation off the calendar: answered, and gone.
-    if (!isNotFound(err)) throw err;
-    return { ...toEvent(before), response };
-  }
-}
-
-type ScheduleItem = {
-  status?: string;
-  subject?: string;
-  isPrivate?: boolean;
-  start?: ApiTime;
-  end?: ApiTime;
-};
-
-const utc = (time: ApiTime | undefined) =>
+  yield* answer(accountId, target, response, options.comment);
+  yield* evaluate(owner.assertActive);
+  return yield* getEvent(accountId, eventId).pipe(
+    Effect.catch((err) =>
+      isNotFound(err) ? evaluate(() => ({ ...toEvent(before), response })) : Effect.fail(err),
+    ),
+  );
+});
+const scheduleAnswer = z.object({
+  value: z
+    .array(
+      z.object({
+        scheduleId: z.string(),
+        scheduleItems: z
+          .array(
+            z.object({
+              status: str,
+              subject: str,
+              isPrivate: flag,
+              start: time.nullish(),
+              end: time.nullish(),
+            }),
+          )
+          .nullish(),
+        error: z.unknown().optional(),
+      }),
+    )
+    .nullish(),
+});
+const utc = (time: ApiTime | null | undefined) =>
   time?.dateTime ? new Date(`${time.dateTime.replace(/Z$/, "")}Z`).toISOString() : "";
 
-export async function schedule(
+export const schedule = Effect.fnUntraced(function* (
   accountId: string,
   emails: string[],
   range: { from: string; to: string },
-): Promise<Record<string, BusyBlock[] | null>> {
+): Effect.fn.Return<Record<string, BusyBlock[] | null>, Error | NoCalendarAccess> {
   const at = (iso: string) => ({
     dateTime: new Date(iso).toISOString().slice(0, 19),
     timeZone: "UTC",
   });
-  const data = await calendarGraph<{
-    value?: { scheduleId: string; scheduleItems?: ScheduleItem[]; error?: unknown }[];
-  }>(accountId, "/me/calendar/getSchedule", {
+  const data = yield* calendarGraph(scheduleAnswer, accountId, "/me/calendar/getSchedule", {
     method: "POST",
-    body: { schedules: emails, startTime: at(range.from), endTime: at(range.to) },
+    body: yield* evaluate(() => ({
+      schedules: emails,
+      startTime: at(range.from),
+      endTime: at(range.to),
+    })),
   });
   const byEmail = new Map((data.value ?? []).map((s) => [s.scheduleId.toLowerCase(), s]));
-  return Object.fromEntries(
-    emails.map((email) => {
-      const found = byEmail.get(email.toLowerCase());
-      if (!found || found.error) return [email, null];
-      const items = (found.scheduleItems ?? []).filter((i) => i.status && i.status !== "free");
-      return [
-        email,
-        items.map((i) => ({
-          start: utc(i.start),
-          end: utc(i.end),
-          title: !i.isPrivate && i.subject ? i.subject : null,
-        })),
-      ];
-    }),
+  return yield* evaluate(() =>
+    Object.fromEntries(
+      emails.map((email) => {
+        const found = byEmail.get(email.toLowerCase());
+        if (!found || found.error) return [email, null];
+        const items = (found.scheduleItems ?? []).filter((i) => i.status && i.status !== "free");
+        return [
+          email,
+          items.map((i) => ({
+            start: utc(i.start),
+            end: utc(i.end),
+            title: !i.isPrivate && i.subject ? i.subject : null,
+          })),
+        ];
+      }),
+    ),
   );
-}
+});

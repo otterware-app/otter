@@ -1,6 +1,6 @@
 import type { AgentOperations } from "@otter/contracts/agent-operations";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 
 export type AgentHandlers = Partial<Operations<AgentOperations>>;
 
@@ -28,5 +28,7 @@ export function everyItem(value: unknown, valid: (item: unknown) => boolean) {
   return true;
 }
 
-export const command = (run: () => Promise<void>) => Effect.as(attempt(run), { ok: true });
+export const validated = <A>(run: () => Effect.Effect<A, Error>) => Effect.flatten(evaluate(run));
+export const command = (run: () => Effect.Effect<void, Error>) =>
+  Effect.as(validated(run), { ok: true });
 export const signal = (run: () => void) => Effect.as(evaluate(run), { ok: true });

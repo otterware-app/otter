@@ -29,10 +29,7 @@ const readJson = (path: string): Effect.Effect<unknown> =>
 
 /** A list's file: by the Otter account too, so another account's never shows. */
 const listPath = (user: string, key: string) =>
-  Effect.map(
-    attempt(() => sha256Hex(`${user}\n${key}`)),
-    (name) => `${LISTS}/${name}.json`,
-  );
+  Effect.map(sha256Hex(`${user}\n${key}`), (name) => `${LISTS}/${name}.json`);
 
 export const savedList = Effect.fnUntraced(function* <A>(
   list: z.ZodType<A>,
@@ -91,8 +88,7 @@ export const saveList = (user: string, key: string, data: unknown) =>
  */
 export type Kept = { user: string; folder: string | undefined; id: string; version: number };
 
-const keyOf = (k: Kept) =>
-  attempt(() => sha256Hex(`${k.user}\n${k.folder ?? ""}\n${k.id}\n${k.version}`));
+const keyOf = (k: Kept) => sha256Hex(`${k.user}\n${k.folder ?? ""}\n${k.id}\n${k.version}`);
 
 export const savedDocument = Effect.fnUntraced(function* (kept: Kept) {
   const saved = yield* readJson(`${DOCUMENTS}/${yield* keyOf(kept)}.json`);

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +22,7 @@ afterEach(async () => {
 
 describe("local agent images", () => {
   it("reads both relative Markdown images and encoded absolute file links from the agent workspace", async () => {
-    const workspace = await agentWorkspace();
+    const workspace = await Effect.runPromise(agentWorkspace);
     const name = "test image.png";
     const bytes = Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1XYAAAAASUVORK5CYII=",
@@ -30,7 +31,7 @@ describe("local agent images", () => {
     const file = path.join(workspace, name);
     await fs.writeFile(file, bytes);
     for (const href of ["./test%20image.png", `file://${file.replaceAll(" ", "%20")}`, file]) {
-      const result = await readAgentFile(href);
+      const result = await Effect.runPromise(readAgentFile(href));
       expect(result.name).toBe(name);
       expect(result.size).toBe(bytes.length);
       expect(Buffer.from(result.data, "base64")).toEqual(bytes);
@@ -38,10 +39,12 @@ describe("local agent images", () => {
   });
 
   it("reports missing files and rejects directories and remote file URLs", async () => {
-    await expect(readAgentFile("./missing.png")).rejects.toThrow();
-    await expect(readAgentFile(await agentWorkspace())).rejects.toThrow("doesn't point to a file");
-    await expect(readAgentFile("file://another-computer/image.png")).rejects.toThrow(
-      "another computer",
-    );
+    await expect(Effect.runPromise(readAgentFile("./missing.png"))).rejects.toThrow();
+    await expect(
+      Effect.runPromise(readAgentFile(await Effect.runPromise(agentWorkspace))),
+    ).rejects.toThrow("doesn't point to a file");
+    await expect(
+      Effect.runPromise(readAgentFile("file://another-computer/image.png")),
+    ).rejects.toThrow("another computer");
   });
 });

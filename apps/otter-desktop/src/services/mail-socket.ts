@@ -1,3 +1,7 @@
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import * as Cause from "effect/Cause";
+import { evaluate } from "@otter/shared/effects";
 import * as net from "node:net";
 import * as tls from "node:tls";
 
@@ -30,88 +34,91 @@ function describe(err: NodeJS.ErrnoException, host: string, port: number): Error
   return new Error(`Couldn't connect to ${host}: ${err.message}`);
 }
 
-function ready(socket: net.Socket, event: string, host: string, port: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      socket.destroy(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }));
-    }, CONNECT_TIMEOUT_MS);
-    const settle = (err?: Error) => {
-      clearTimeout(timer);
-      socket.off(event, onReady).off("error", settle);
-      if (err) reject(describe(err, host, port));
-      else resolve();
+function ready(socket: net.Socket, event: string, host: string, port: number) {
+  return Effect.callback<void, Error>((resume) => {
+    const finish = (error?: Error) => {
+      socket.off(event, onReady).off("error", finish);
+      resume(error ? Effect.fail(describe(error, host, port)) : Effect.void);
     };
-    const onReady = () => settle();
-    socket.once(event, onReady).once("error", settle);
-  });
+    const onReady = () => finish();
+    socket.once(event, onReady).once("error", finish);
+    return Effect.sync(() => socket.off(event, onReady).off("error", finish));
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: CONNECT_TIMEOUT_MS,
+      orElse: () => {
+        socket.destroy();
+        return Effect.fail(
+          describe(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }), host, port),
+        );
+      },
+    }),
+  );
 }
 
-export async function connectMailSocket(
+export function connectMailSocket(
   host: string,
   port: number,
   opts: { tls: boolean },
 ): Promise<ByteStream> {
-  let socket: net.Socket = opts.tls
-    ? tls.connect({ host, port, servername: host, ca: ca() })
-    : net.connect({ host, port });
-  await ready(socket, opts.tls ? "secureConnect" : "connect", host, port);
-
-  const chunks: Uint8Array[] = [];
-  let queued = 0;
-  let ended = false;
-  let failure: Error | null = null;
-  let wake: (() => void) | null = null;
-  const notify = () => {
-    wake?.();
-    wake = null;
-  };
-
-  const onData = (data: Buffer) => {
-    chunks.push(new Uint8Array(data));
-    queued += data.length;
-    if (queued > HIGH_WATER_BYTES) socket.pause();
-    notify();
-  };
-  const onClose = () => {
-    ended = true;
-    notify();
-  };
-  const onError = (err: Error) => {
-    failure ??= describe(err, host, port);
-    notify();
-  };
-  const listen = (s: net.Socket) => s.on("data", onData).on("close", onClose).on("error", onError);
-  listen(socket);
-
-  return {
-    async read() {
-      while (chunks.length === 0) {
-        if (failure) throw failure;
-        if (ended) return null;
-        await new Promise<void>((resolve) => (wake = resolve));
-      }
-      const chunk = chunks.shift()!;
-      queued -= chunk.length;
-      if (queued <= HIGH_WATER_BYTES && socket.isPaused()) socket.resume();
-      return chunk;
-    },
-    write(data) {
-      return new Promise((resolve, reject) =>
-        socket.write(data, (err) => (err ? reject(describe(err, host, port)) : resolve())),
+  return Effect.runPromise(
+    Effect.gen(function* (): Effect.fn.Return<ByteStream, Error> {
+      let socket: net.Socket = yield* evaluate(() =>
+        opts.tls
+          ? tls.connect({ host, port, servername: host, ca: ca() })
+          : net.connect({ host, port }),
       );
-    },
-    async startTls() {
-      // Anything the server sent after its go-ahead would be unencrypted
-      // bytes an attacker could have slipped in: refuse it.
-      if (chunks.length > 0) throw new Error(`${host} sent data before STARTTLS completed.`);
-      const plain = socket;
-      plain.off("data", onData).off("close", onClose).off("error", onError);
-      socket = tls.connect({ socket: plain, servername: host, ca: ca() });
+      yield* ready(socket, opts.tls ? "secureConnect" : "connect", host, port);
+
+      const chunks = yield* Queue.unbounded<Uint8Array, Error | null>();
+      let queued = 0;
+      const onData = (data: Buffer) => {
+        Queue.offerUnsafe(chunks, new Uint8Array(data));
+        queued += data.length;
+        if (queued > HIGH_WATER_BYTES) socket.pause();
+      };
+      const onClose = () => Queue.failCauseUnsafe(chunks, Cause.fail(null));
+      const onError = (err: Error) =>
+        Queue.failCauseUnsafe(chunks, Cause.fail(describe(err, host, port)));
+      const listen = (s: net.Socket) =>
+        s.on("data", onData).on("close", onClose).on("error", onError);
       listen(socket);
-      await ready(socket, "secureConnect", host, port);
-    },
-    close() {
-      socket.destroy();
-    },
-  };
+
+      return {
+        read: () =>
+          Effect.runPromise(
+            Queue.take(chunks).pipe(
+              Effect.map((chunk) => {
+                queued -= chunk.length;
+                if (queued <= HIGH_WATER_BYTES && socket.isPaused()) socket.resume();
+                return chunk;
+              }),
+              Effect.catch((error) => (error ? Effect.fail(error) : Effect.succeed(null))),
+            ),
+          ),
+        write: (data) =>
+          Effect.runPromise(
+            Effect.callback<void, Error>((resume) => {
+              socket.write(data, (err) =>
+                resume(err ? Effect.fail(describe(err, host, port)) : Effect.void),
+              );
+            }),
+          ),
+        async startTls() {
+          // Anything the server sent after its go-ahead would be unencrypted
+          // bytes an attacker could have slipped in: refuse it.
+          if (Queue.sizeUnsafe(chunks) > 0)
+            throw new Error(`${host} sent data before STARTTLS completed.`);
+          const plain = socket;
+          plain.off("data", onData).off("close", onClose).off("error", onError);
+          socket = tls.connect({ socket: plain, servername: host, ca: ca() });
+          listen(socket);
+          await Effect.runPromise(ready(socket, "secureConnect", host, port));
+        },
+        close() {
+          socket.destroy();
+        },
+      };
+    }),
+  );
 }

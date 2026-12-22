@@ -5,17 +5,21 @@
  * the app: a turn the app quit during is picked up again (`resume`).
  */
 
+import * as Effect from "effect/Effect";
+import type { CheckedStatus } from "@otter/contracts/agent-provider";
 import type { Varys } from "@generalpursuit/varys";
 import {
+  attempt,
+  evaluate,
+  agentActivity,
   getOtterUser,
   logger,
   readAttachment,
-  UserError,
+  TurnRefused,
   type AgentContext,
   type AgentType,
   type ChatAttachment,
   type ChatProvider,
-  type ChatSessionMessage,
   type Emit,
   type SendTurnInput,
 } from "@otter/core/extension-kit";
@@ -44,54 +48,59 @@ const SCOPES = ["threads:read", "threads:write", "inbox"];
 /** How far back a chat opened from varys's threads reads. */
 const READ_ITEMS = 500;
 
-async function upload(
+const upload = Effect.fnUntraced(function* (
   varys: Varys,
   threadId: string,
   draft: boolean,
   attachments: readonly ChatAttachment[],
-): Promise<string[]> {
+) {
   const ids: string[] = [];
   for (const attachment of attachments) {
-    const bytes = await readAttachment(attachment);
-    const file = new Blob([bytes.slice()], { type: attachment.mime });
-    const uploaded = await answered(
+    const bytes = yield* readAttachment(attachment);
+    const file = yield* evaluate(() => new Blob([bytes.slice()], { type: attachment.mime }));
+    const uploaded = yield* answered(() =>
       varys.threads.upload(threadId, file, { name: attachment.name, draft }),
     );
     ids.push(uploaded.attachmentId);
   }
   return ids;
-}
+});
 
 /** A thread's items, the older ones too, up to `READ_ITEMS`. */
-async function threadItems(varys: Varys, threadId: string) {
-  const { conversation } = await answered(varys.threads.read(threadId));
+const threadItems = Effect.fnUntraced(function* (varys: Varys, threadId: string) {
+  const { conversation } = yield* answered(() => varys.threads.read(threadId));
   const pages = [conversation.items];
   let count = conversation.items.length;
   let earlier = conversation.earlier;
   while (earlier && count < READ_ITEMS) {
     const before = pages[0][0]?.id;
     if (!before) break;
-    const page = await answered(varys.threads.older(threadId, { before, limit: 100 }));
+    const page = yield* answered(() => varys.threads.older(threadId, { before, limit: 100 }));
     if (page.items.length === 0) break;
     pages.unshift(page.items);
     count += page.items.length;
     earlier = page.earlier;
   }
   return pages.flat();
-}
+});
 
 /** A message picks a skill by naming it, as varys reads it. */
 const withSkill = ({ input, skill }: SendTurnInput) =>
   skill ? `Use the skill \`${skill.name}\`.${input ? `\n\n${input}` : ""}` : input;
 
-async function emitTitle(varys: Varys, threadId: string, requestId: string, emit: Emit) {
-  const view = await varys.threads.read(threadId);
+const emitTitle = Effect.fnUntraced(function* (
+  varys: Varys,
+  threadId: string,
+  requestId: string,
+  emit: Emit,
+) {
+  const view = yield* attempt(() => varys.threads.read(threadId));
   if (view.isOk()) emit({ requestId, type: "title", title: view.value.title });
-}
+});
 
 export type VarysProvider = ChatProvider<VarysSettings> & {
   /** The client for this device's grant; null while it isn't paired. */
-  client(settings: VarysSettings): Promise<Varys | null>;
+  client(settings: VarysSettings): Effect.Effect<Varys | null, Error>;
   reset(settings: VarysSettings): void;
 };
 
@@ -112,6 +121,7 @@ export const varysAgent = {
 
 export function createVarys(agent: AgentContext): VarysProvider {
   const connection = varysConnection(agent);
+  const activity = agentActivity();
   const catalog = varysModels();
   const turns = newTurns();
   const deliveries = newDeliveries(turns);
@@ -133,103 +143,122 @@ export function createVarys(agent: AgentContext): VarysProvider {
       connection.reset(settings);
     },
 
-    async settingsView(settings) {
-      return {
-        paired: (await agent.secrets.get(TOKEN)).length > 0,
-        relay: settings.relayChannel ? "on" : getOtterUser() ? "off" : "signedOut",
-      };
+    settingsView(settings) {
+      return Effect.gen(function* () {
+        return {
+          paired: (yield* agent.secrets.get(TOKEN)).length > 0,
+          relay: settings.relayChannel ? "on" : getOtterUser() ? "off" : "signedOut",
+        };
+      });
     },
 
-    async checkStatus(settings) {
-      const base = {
-        version: null,
-        models: [{ slug: "", name: "varys", isDefault: true }],
-        model: null,
-        sessions: true,
-      };
-      const varys = await connection.client(settings).catch(() => null);
-      if (!varys)
-        return {
-          ...base,
-          installed: false,
-          status: "warning",
-          auth: { status: "unknown" },
-          message: "Pair with an app code from varys to connect.",
+    checkStatus(settings) {
+      return Effect.gen(function* (): Effect.fn.Return<CheckedStatus, Error> {
+        const base = {
+          version: null,
+          models: [{ slug: "", name: "varys", isDefault: true }],
+          model: null,
+          sessions: true,
         };
-      const me = await varys.me();
-      if (me.isErr())
+        const varys = yield* connection.client(settings).pipe(Effect.orElseSucceed(() => null));
+        if (!varys)
+          return {
+            ...base,
+            installed: false,
+            status: "warning",
+            auth: { status: "unknown" },
+            message: "Pair with an app code from varys to connect.",
+          };
+        const me = yield* attempt(() => varys.me());
+        if (me.isErr())
+          return {
+            ...base,
+            installed: true,
+            status: "error",
+            auth: { status: me.error.code === "signed_out" ? "unauthenticated" : "unknown" },
+            message: me.error.message,
+          };
+        const host = yield* evaluate(() => new URL(settings.address).host);
+        const missing = SCOPES.filter(
+          (scope) => !me.value.scopes.some((granted) => granted === scope),
+        );
+        if (me.value.actsAs !== "client" || missing.length > 0)
+          return {
+            ...base,
+            installed: true,
+            status: "warning",
+            auth: { status: "authenticated", label: me.value.name },
+            message: `${host}: this app code doesn't work as you with chats and approvals. Make one with the Chat client preset, and pair again.`,
+          };
+        const listed = yield* catalog.list(varys);
+        const models = listed.models && listed.models.length > 0 ? listed.models : base.models;
         return {
           ...base,
           installed: true,
-          status: "error",
-          auth: { status: me.error.code === "signed_out" ? "unauthenticated" : "unknown" },
-          message: me.error.message,
-        };
-      const host = new URL(settings.address).host;
-      const missing = SCOPES.filter((scope) => !me.value.scopes.includes(scope as never));
-      if (me.value.actsAs !== "client" || missing.length > 0)
-        return {
-          ...base,
-          installed: true,
-          status: "warning",
+          status: "ready",
           auth: { status: "authenticated", label: me.value.name },
-          message: `${host}: this app code doesn't work as you with chats and approvals. Make one with the Chat client preset, and pair again.`,
+          models,
+          message:
+            "refused" in listed && listed.refused === "FORBIDDEN"
+              ? `${host} · Pair again to pick varys's models here.`
+              : host,
         };
-      const listed = await catalog.list(varys);
-      const models = "models" in listed && listed.models.length > 0 ? listed.models : base.models;
-      return {
-        ...base,
-        installed: true,
-        status: "ready",
-        auth: { status: "authenticated", label: me.value.name },
-        models,
-        message:
-          "refused" in listed && listed.refused === "FORBIDDEN"
-            ? `${host} · Pair again to pick varys's models here.`
-            : host,
-      };
+      });
     },
 
-    async sendTurn(turn, settings, emit) {
-      const { requestId } = turn;
-      const varys = await connection.client(settings).catch(() => null);
-      if (!varys) return emit({ requestId, type: "error", message: "not_configured" });
-      const first = !turn.sessionId;
-      const threadId = turn.sessionId ?? crypto.randomUUID();
-      let sent;
-      try {
-        const [attachments, choice] = await Promise.all([
-          upload(varys, threadId, first, turn.attachments ?? []),
-          catalog.choiceOf(varys, settings),
-        ]);
-        const message = {
-          requestId,
-          text: withSkill(turn),
-          ...(attachments.length > 0 && { attachments }),
-        };
-        if (!first && choice) {
-          const { model } = await answered(varys.threads.read(threadId));
-          if (!sameChoice(model, choice)) await answered(varys.threads.setModel(threadId, choice));
+    sendTurn(turn, settings, emit) {
+      return Effect.gen(function* () {
+        const { requestId } = turn;
+        const varys = yield* connection.client(settings).pipe(Effect.orElseSucceed(() => null));
+        if (!varys) return emit({ requestId, type: "error", message: "not_configured" });
+        const first = !turn.sessionId;
+        const threadId = turn.sessionId ?? crypto.randomUUID();
+        const sent = yield* Effect.gen(function* () {
+          const [attachments, choice] = yield* Effect.all(
+            [
+              upload(varys, threadId, first, turn.attachments ?? []),
+              catalog.choiceOf(varys, settings),
+            ],
+            { concurrency: 2 },
+          );
+          const message = {
+            requestId,
+            text: withSkill(turn),
+            ...(attachments.length > 0 && { attachments }),
+          };
+          if (!first && choice) {
+            const { model } = yield* answered(() => varys.threads.read(threadId));
+            if (!sameChoice(model, choice))
+              yield* answered(() => varys.threads.setModel(threadId, choice));
+          }
+          return first
+            ? yield* attempt(() =>
+                varys.threads.start({
+                  id: threadId,
+                  ...message,
+                  ...(choice && { model: choice }),
+                }),
+              )
+            : yield* attempt(() => varys.threads.send(threadId, message));
+        }).pipe(
+          Effect.catch((error) =>
+            error instanceof TurnRefused
+              ? Effect.fail(error)
+              : Effect.sync(() => {
+                  emit({ requestId, type: "error", message: failed(error) });
+                  return null;
+                }),
+          ),
+        );
+        if (!sent) return;
+        if (sent.isErr()) {
+          logger.info("agent", "varys message not taken", { requestId, code: sent.error.code });
+          return emit({ requestId, type: "error", message: failed(sent.error) });
         }
-        sent = first
-          ? await varys.threads.start({
-              id: threadId,
-              ...message,
-              ...(choice && { model: choice }),
-            })
-          : await varys.threads.send(threadId, message);
-      } catch (error) {
-        if (error instanceof UserError) throw error;
-        const message = error instanceof Error ? error.message : String(error);
-        return emit({ requestId, type: "error", message: failed({ message }) });
-      }
-      if (sent.isErr()) {
-        logger.info("agent", "varys message not taken", { requestId, code: sent.error.code });
-        return emit({ requestId, type: "error", message: failed(sent.error) });
-      }
-      if (first) emit({ requestId, type: "session", sessionId: threadId });
-      await followTurn(newTurn(turns, requestId, threadId, varys, emit));
-      if (first) await emitTitle(varys, threadId, requestId, emit);
+        if (first) emit({ requestId, type: "session", sessionId: threadId });
+        yield* followTurn(newTurn(turns, requestId, threadId, varys, emit));
+        if (first) yield* emitTitle(varys, threadId, requestId, emit);
+      });
     },
 
     /**
@@ -237,53 +266,64 @@ export function createVarys(agent: AgentContext): VarysProvider {
      * from its start (the run so far, then the rest). A run the agent started, or what it wrote
      * while no run was followed, shows as its chat follows it.
      */
-    async resume({ requestId, sessionId }, settings, emit) {
-      const current = turns.following.get(requestId);
-      if (current) {
-        for (const { requestId: owner, ask } of turns.asks.values()) {
-          if (owner !== requestId) continue;
-          emit(
-            "approval" in ask
-              ? { requestId, type: "approval", approval: ask.approval }
-              : { requestId, type: "question", question: ask.question },
-          );
+    resume({ requestId, sessionId }, settings, emit) {
+      return Effect.gen(function* () {
+        const current = turns.following.get(requestId);
+        if (current) {
+          for (const { requestId: owner, ask } of turns.asks.values()) {
+            if (owner !== requestId) continue;
+            emit(
+              "approval" in ask
+                ? { requestId, type: "approval", approval: ask.approval }
+                : { requestId, type: "question", question: ask.question },
+            );
+          }
+          return;
         }
-        return;
-      }
-      const varys = await connection.client(settings).catch(() => null);
-      if (!varys) return emit({ requestId, type: "error", message: DETACHED });
-      try {
+        const varys = yield* connection.client(settings).pipe(Effect.orElseSucceed(() => null));
+        if (!varys) return emit({ requestId, type: "error", message: DETACHED });
+        const detached = () => {
+          logger.info("agent", "varys resume failed", { requestId });
+          emit({ requestId, type: "error", message: DETACHED });
+        };
         if (requestId.startsWith(AGENT_RUN))
-          return await resumeAgentRun(deliveries, varys, requestId, sessionId, emit);
+          return yield* resumeAgentRun(deliveries, varys, requestId, sessionId, emit).pipe(
+            Effect.orElseSucceed(detached),
+          );
         if (requestId.startsWith(DELIVERED)) {
-          emit({ requestId, type: "transcript", messages: await deliveredReply(varys, requestId) });
+          const messages = yield* deliveredReply(varys, requestId).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (!messages) return detached();
+          emit({ requestId, type: "transcript", messages });
           return emit({ requestId, type: "done", responseId: null });
         }
-      } catch (error) {
-        logger.info("agent", "varys resume failed", { requestId, error: String(error) });
-        return emit({ requestId, type: "error", message: DETACHED });
-      }
-      const receipt = await varys.receipt(requestId);
-      if (receipt.isErr())
-        return emit({
-          requestId,
-          type: "error",
-          message: receipt.error.code === "RECEIPT_NOT_FOUND" ? "not_received" : DETACHED,
-        });
-      logger.info("agent", "varys resume", { requestId });
-      emit({ requestId, type: "transcript", messages: [] });
-      await followTurn(newTurn(turns, requestId, sessionId, varys, emit));
+        const missing = yield* answered(() => varys.receipt(requestId)).pipe(
+          Effect.as(undefined),
+          Effect.catchTag("VarysRefused", ({ code }) =>
+            Effect.succeed(code === "RECEIPT_NOT_FOUND" ? "not_received" : DETACHED),
+          ),
+          Effect.orElseSucceed(() => DETACHED),
+        );
+        if (missing) return emit({ requestId, type: "error", message: missing });
+        if (turns.following.has(requestId)) return;
+        logger.info("agent", "varys resume", { requestId });
+        emit({ requestId, type: "transcript", messages: [] });
+        yield* followTurn(newTurn(turns, requestId, sessionId, varys, emit));
+      });
     },
 
     watch(settings, sessions, started, read) {
-      void connection
-        .client(settings)
-        .then(
-          (varys) => varys && watchDeliveries(deliveries, varys, settings, sessions, started, read),
-        )
-        .catch((error: unknown) =>
-          logger.info("agent", "varys watch failed", { error: String(error) }),
-        );
+      activity.run(
+        connection.client(settings).pipe(
+          Effect.flatMap((varys) =>
+            varys
+              ? watchDeliveries(deliveries, varys, settings, sessions, started, read)
+              : Effect.void,
+          ),
+          Effect.orElseSucceed(() => logger.info("agent", "varys watch failed")),
+        ),
+      );
     },
 
     delivered(_settings, sessionKey) {
@@ -295,105 +335,144 @@ export function createVarys(agent: AgentContext): VarysProvider {
       if (!turn) return;
       // The chat stops at once; varys stops the run, or its wait for your answer.
       turns.following.get(requestId)?.end({ requestId, type: "error", message: "cancelled" });
-      void turn.varys.threads.stop(turn.threadId).then((stopped) => {
-        if (stopped.isErr())
-          logger.info("agent", "varys didn't stop", { requestId, code: stopped.error.code });
-      });
+      activity.run(
+        attempt(() => turn.varys.threads.stop(turn.threadId)).pipe(
+          Effect.map((stopped) => {
+            if (stopped.isErr())
+              logger.info("agent", "varys didn't stop", { requestId, code: stopped.error.code });
+          }),
+          Effect.ignore,
+        ),
+      );
     },
 
     /** Joins the run after its current step. */
-    async steer(requestId, input) {
-      const turn = turnOf(requestId);
-      if (!turn) return false;
-      return (await turn.varys.threads.steer(turn.threadId, { text: input })).isOk();
+    steer(requestId, input) {
+      return Effect.gen(function* () {
+        const turn = turnOf(requestId);
+        if (!turn) return false;
+        return (yield* attempt(() =>
+          turn.varys.threads.steer(turn.threadId, { text: input }),
+        )).isOk();
+      });
     },
 
-    async respondApproval(requestId, approvalId, decision) {
-      const turn = turnOf(requestId);
-      if (!turn || turns.asks.get(approvalId)?.requestId !== requestId) return;
-      const decided = await turn.varys.inbox.decide(approvalId, {
-        approve: decision !== "deny",
-        ...(decision === "session" && { inThread: true }),
+    respondApproval(requestId, approvalId, decision) {
+      return Effect.gen(function* () {
+        const turn = turnOf(requestId);
+        if (!turn || turns.asks.get(approvalId)?.requestId !== requestId) return;
+        yield* answered(() =>
+          turn.varys.inbox.decide(approvalId, {
+            approve: decision !== "deny",
+            ...(decision === "session" && { inThread: true }),
+          }),
+        ).pipe(
+          Effect.catchTag("VarysRefused", (error) =>
+            error.code === "INBOX_ITEM_CLOSED" ? Effect.void : Effect.fail(error),
+          ),
+        );
+        turns.asks.delete(approvalId);
+        turn.emit({ requestId, type: "approvalResolved", approvalId });
       });
-      // Answered already: here, on another device, or in varys.
-      if (decided.isErr() && decided.error.code !== "INBOX_ITEM_CLOSED")
-        throw new Error(decided.error.message);
-      turns.asks.delete(approvalId);
-      turn.emit({ requestId, type: "approvalResolved", approvalId });
     },
 
     /** Skipped, a question stays in varys's inbox, to answer there. */
-    async answerQuestion(requestId, questionId, answers) {
-      const turn = turnOf(requestId);
-      if (!turn || turns.asks.get(questionId)?.requestId !== requestId) return;
-      const text = answers?.[questionId]?.join(", ").trim();
-      if (text) {
-        const sent = await turn.varys.inbox.answer(questionId, text);
-        if (sent.isErr() && sent.error.code !== "INBOX_ITEM_CLOSED")
-          throw new Error(sent.error.message);
-      }
-      turns.asks.delete(questionId);
-      turn.emit({ requestId, type: "questionResolved", questionId });
+    answerQuestion(requestId, questionId, answers) {
+      return Effect.gen(function* () {
+        const turn = turnOf(requestId);
+        if (!turn || turns.asks.get(questionId)?.requestId !== requestId) return;
+        const text = answers?.[questionId]?.join(", ").trim();
+        if (text) {
+          yield* answered(() => turn.varys.inbox.answer(questionId, text)).pipe(
+            Effect.catchTag("VarysRefused", (error) =>
+              error.code === "INBOX_ITEM_CLOSED" ? Effect.void : Effect.fail(error),
+            ),
+          );
+        }
+        turns.asks.delete(questionId);
+        turn.emit({ requestId, type: "questionResolved", questionId });
+      });
     },
 
-    async listSkills(settings) {
-      const varys = await connection.client(settings).catch(() => null);
-      if (!varys) return [];
-      const skills = await varys.skills.list();
-      if (skills.isErr()) {
-        logger.info("agent", "varys skills unavailable", { code: skills.error.code });
-        return [];
-      }
-      return skills.value.map(({ name, description }) => ({ name, description, category: null }));
+    listSkills(settings) {
+      return Effect.gen(function* () {
+        const varys = yield* connection.client(settings).pipe(Effect.orElseSucceed(() => null));
+        if (!varys) return [];
+        const skills = yield* attempt(() => varys.skills.list());
+        if (skills.isErr()) {
+          logger.info("agent", "varys skills unavailable", { code: skills.error.code });
+          return [];
+        }
+        return skills.value.map(({ name, description }) => ({
+          name,
+          description,
+          category: null,
+        }));
+      });
     },
 
-    async listSessions(settings, limit) {
-      const varys = await connection.client(settings);
-      if (!varys) return [];
-      const { threads } = await answered(varys.threads.list());
-      return threads.slice(0, limit).map((thread) => ({
-        id: thread.id,
-        title: thread.title,
-        // A routine's threads say so, as its chats on Scheduled do.
-        source: thread.routine ? `Scheduled · ${thread.routine.title}` : "varys",
-        lastActive: Date.parse(thread.updatedAt),
-        // varys doesn't count a thread's messages: one with none has no preview.
-        messageCount: thread.preview ? 1 : 0,
-        preview: thread.preview?.text ?? null,
-      }));
+    listSessions(settings, limit) {
+      return Effect.gen(function* () {
+        const varys = yield* connection.client(settings);
+        if (!varys) return [];
+        const { threads } = yield* answered(() => varys.threads.list());
+        return threads.slice(0, limit).map((thread) => ({
+          id: thread.id,
+          title: thread.title,
+          // A routine's threads say so, as its chats on Scheduled do.
+          source: thread.routine ? `Scheduled · ${thread.routine.title}` : "varys",
+          lastActive: Date.parse(thread.updatedAt),
+          // varys doesn't count a thread's messages: one with none has no preview.
+          messageCount: thread.preview ? 1 : 0,
+          preview: thread.preview?.text ?? null,
+        }));
+      });
     },
 
-    async readSession(settings, sessionId): Promise<ChatSessionMessage[]> {
-      const varys = await connection.client(settings);
-      if (!varys) throw new Error("Connect varys in Settings first.");
-      return messagesOf(await threadItems(varys, sessionId));
+    readSession(settings, sessionId) {
+      return Effect.gen(function* () {
+        const varys = yield* connection.client(settings);
+        if (!varys) return yield* Effect.fail(new Error("Connect varys in Settings first."));
+        return messagesOf(yield* threadItems(varys, sessionId));
+      });
     },
 
     /** A name you give the chat is the thread's in varys too; asked again, varys's own name for it. */
-    async retitle(settings, sessionId, name) {
-      const varys = await connection.client(settings);
-      if (!varys) throw new Error("Connect varys in Settings first.");
-      if ("title" in name) {
-        await answered(varys.threads.rename(sessionId, name.title));
-        return name.title;
-      }
-      return (await answered(varys.threads.read(sessionId))).title;
+    retitle(settings, sessionId, name) {
+      return Effect.gen(function* () {
+        const varys = yield* connection.client(settings);
+        if (!varys) return yield* Effect.fail(new Error("Connect varys in Settings first."));
+        if ("title" in name) {
+          yield* answered(() => varys.threads.rename(sessionId, name.title));
+          return name.title;
+        }
+        return (yield* answered(() => varys.threads.read(sessionId))).title;
+      });
     },
 
     // Deleting a thread is for your own devices in varys: the chat goes, the thread stays.
-    async deleteSession() {},
+    deleteSession() {
+      return Effect.void;
+    },
 
     schedules: varysSchedules(agent.id, connection),
 
-    async remove(settings) {
-      const owner = getOtterUser();
-      const version = connection.version;
-      const current = () => owner === getOtterUser() && version === connection.version;
-      await revokeGrant(current, await connection.client(settings).catch(() => null), settings);
+    remove(settings) {
+      return Effect.gen(function* () {
+        const owner = getOtterUser();
+        const version = connection.version;
+        const current = () => owner === getOtterUser() && version === connection.version;
+        yield* revokeGrant(
+          current,
+          yield* connection.client(settings).pipe(Effect.orElseSucceed(() => null)),
+          settings,
+        );
+      });
     },
 
     shutdown() {
       detach();
+      activity.close();
       connection.close();
     },
   };

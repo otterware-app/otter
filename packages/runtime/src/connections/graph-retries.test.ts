@@ -1,9 +1,13 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { platform, setPlatform, type Platform } from "../platform.ts";
 import { closeMailbox, mailboxSession } from "./session.ts";
-import { forgetGraph, graph, isCoolingDown, type GraphInit } from "./graph.ts";
+import { forgetGraph, askGraph, isCoolingDown, type GraphInit } from "./graph.ts";
 
+import { z } from "zod";
+const graph = (id: string, path: string, init?: GraphInit) =>
+  Effect.runPromise(askGraph(z.unknown(), id, path, init));
 const ME = "me@contoso.test";
 type Answer = Response | Error;
 let tokens: unknown[][];
@@ -26,7 +30,6 @@ beforeEach(() => {
         return `token-${tokens.length}`;
       },
     },
-    asyncContext: () => ({ run: (_: unknown, fn: () => unknown) => fn(), get: () => undefined }),
   } as unknown as Platform);
 });
 
@@ -171,7 +174,7 @@ it("never starts a request once its mailbox has closed, however late in signing 
     platform().microsoft!.getAccessToken = async () => {
       void (async () => {
         for (let turn = 0; turn < turns; turn++) await Promise.resolve();
-        closeMailbox(ME);
+        Effect.runPromise(closeMailbox(ME));
       })();
       return "token";
     };

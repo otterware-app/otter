@@ -1,3 +1,31 @@
+import { z } from "zod";
+export const rowSchema = z.record(z.string(), z.unknown());
+export const readableRows = <A>(schema: z.ZodType<A>) =>
+  z.array(z.unknown()).transform((rows) =>
+    rows.flatMap((row) => {
+      const parsed = schema.safeParse(row);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  );
+export const rowList = readableRows(rowSchema);
+export const historySchema = z.object({
+  sessionId: z.string().optional().catch(undefined),
+  messages: rowList.nullish(),
+  sessionInfo: z
+    .looseObject({
+      activeRunIds: readableRows(z.string()).optional().catch(undefined),
+      hasActiveRun: z.boolean().optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
+});
+export const sessionsSchema = z.object({ sessions: rowList.catch([]) });
+export const eventSchema = z.object({
+  event: z.string(),
+  payload: rowSchema.optional().catch(undefined),
+});
+export type GatewayEvent = z.infer<typeof eventSchema>;
+
 export function sendKeyOf(row: Record<string, unknown>): string | undefined {
   const meta = row.__openclaw as
     | { idempotencyKey?: unknown; transport?: { channel?: unknown; messageId?: unknown } }

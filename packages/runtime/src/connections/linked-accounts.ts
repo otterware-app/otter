@@ -1,11 +1,12 @@
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
-import { attempt } from "../effects.ts";
+import { z } from "zod";
+import { attempt, evaluate } from "../effects.ts";
 import { backendCache } from "../cache.ts";
 import { AccountChanged, captureAccount } from "../account-copy.ts";
 import { ACCOUNT_SERVICES, type ImapSettings, type ResourceKind } from "@otter/contracts";
 import { mailboxKey, type MailboxFields, type MailboxRecord } from "@otter/contracts/agent-sync";
-import type { ListAccountsResponse, PutAccountRequest } from "@otter/contracts/relay";
+import type { PutAccountRequest } from "@otter/contracts/relay";
 
 import { logger } from "../logger.ts";
 import { broadcast } from "../events.ts";
@@ -104,7 +105,12 @@ const LINKED_KEY = "otter:linkedAccounts";
 /** The mailboxes the relay has linked, as last heard. */
 export function linkedAccountIds(): Set<string> {
   try {
-    return new Set(JSON.parse(getKv(LINKED_KEY) || "[]") as string[]);
+    return new Set(
+      z
+        .array(z.string().nullable().catch(null))
+        .parse(JSON.parse(getKv(LINKED_KEY) || "[]"))
+        .filter((item) => item !== null),
+    );
   } catch {
     return new Set();
   }
@@ -127,28 +133,26 @@ const accountRoute = (email: string) =>
  * Outlook with a Microsoft one; IMAP sends its server settings (never the
  * password).
  */
-export async function linkRequest(
+export const linkRequest = Effect.fnUntraced(function* (
   account: MailAccount,
   idToken: (accountId: string) => Promise<string>,
-): Promise<PutAccountRequest> {
+): Effect.fn.Return<PutAccountRequest, Error> {
   if (account.provider === "imap") return { provider: "imap", imap: account.imap };
   if (account.provider === "outlook")
-    return { provider: "outlook", idToken: await idToken(account.id) };
-  return { idToken: await idToken(account.id) };
-}
+    return { provider: "outlook", idToken: yield* attempt(() => idToken(account.id)) };
+  return { idToken: yield* attempt(() => idToken(account.id)) };
+});
 
 const link = Effect.fn("Identity.linkMailbox")(function* (account: MailAccount) {
   const owner = getOtterUser();
   if (!owner) return;
-  const body = yield* attempt(() =>
-    linkRequest(account, (id) => {
-      const auth = account.provider === "outlook" ? platform().microsoft : platform().google;
-      if (!auth) throw new Error("This app can't sign in to Outlook.");
-      return auth.getIdToken(id);
-    }),
-  );
+  const body = yield* linkRequest(account, (id) => {
+    const auth = account.provider === "outlook" ? platform().microsoft : platform().google;
+    if (!auth) throw new Error("This app can't sign in to Outlook.");
+    return auth.getIdToken(id);
+  });
   if (owner !== getOtterUser()) return;
-  yield* attempt(() => relayRequest("PUT", accountRoute(account.email), body));
+  yield* relayRequest("PUT", accountRoute(account.email), body);
 });
 
 // Background fibers can start after a sign-out or a new login. Capture at the call site.
@@ -174,9 +178,9 @@ const addMailbox = Effect.fn("Identity.mailboxAdded")(function* (
 ) {
   if (!owner.current()) return;
   const email = key(account.email);
-  yield* attempt(() =>
-    mutate([{ op: "mailbox.add", mailbox: { ...shared(account), email, addedAt: Date.now() } }]),
-  );
+  yield* mutate([
+    { op: "mailbox.add", mailbox: { ...shared(account), email, addedAt: Date.now() } },
+  ]);
   if (!owner.current()) return;
   const result = yield* Effect.result(link(account));
   if (!owner.current()) return;
@@ -194,9 +198,9 @@ const removeMailbox = Effect.fn("Identity.mailboxRemoved")(function* (
   owner: MailboxOwner,
 ) {
   if (!owner.current()) return;
-  yield* attempt(() => mutate([{ op: "mailbox.remove", email: key(email) }]));
+  yield* mutate([{ op: "mailbox.remove", email: key(email) }]);
   if (!owner.current()) return;
-  const result = yield* Effect.result(attempt(() => relayRequest("DELETE", accountRoute(email))));
+  const result = yield* Effect.result(relayRequest("DELETE", accountRoute(email)));
   if (!owner.current()) return;
   if (result._tag === "Failure") {
     logger.failure("linked-accounts", "Couldn't unlink mailbox", result.failure);
@@ -207,11 +211,8 @@ const removeMailbox = Effect.fn("Identity.mailboxRemoved")(function* (
   writeLinked(linked);
 });
 
-export function accountEdited(
-  account: MailAccount,
-  fields: (keyof MailboxFields)[],
-): Promise<void> {
-  if (account.sharedVia) return Promise.resolve();
+export function accountEdited(account: MailAccount, fields: (keyof MailboxFields)[]) {
+  if (account.sharedVia) return Effect.void;
   const all = shared(account);
   return mutate([
     {
@@ -229,12 +230,19 @@ export function accountEdited(
 export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
   const owner = getOtterUser();
   if (!owner) return;
-  const { accounts } = yield* attempt(() =>
-    relayRequest<ListAccountsResponse>("GET", "/v1/accounts" + PROVIDERS),
-  );
+  const raw = yield* relayRequest<unknown>("GET", "/v1/accounts" + PROVIDERS);
   if (getOtterUser() !== owner) return;
+  const { accounts } = yield* evaluate(() =>
+    z
+      .object({
+        accounts: z
+          .array(z.object({ email: z.string() }).nullable().catch(null))
+          .transform((items) => items.filter((item) => item !== null)),
+      })
+      .parse(raw),
+  );
   const linked = new Set(accounts.map((account) => key(account.email)));
-  const local = yield* attempt(accountStore.listSignIns);
+  const local = yield* accountStore.listSignIns();
   for (const account of local) {
     if (getOtterUser() !== owner) return;
     const email = key(account.email);
@@ -248,7 +256,7 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
   for (const email of linked) {
     if (getOtterUser() !== owner) return;
     if (recordOf(email) !== null) continue;
-    yield* attempt(() => relayRequest("DELETE", accountRoute(email)));
+    yield* relayRequest("DELETE", accountRoute(email));
     linked.delete(email);
   }
   if (getOtterUser() === owner) writeLinked(linked);
@@ -257,7 +265,7 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
 const following = backendCache(() => Semaphore.makeUnsafe(1));
 
 type MailboxOwner = ReturnType<typeof mailboxOwner>;
-type RemoveLocal = (accountId: string, assertActive: () => void) => Promise<void>;
+type RemoveLocal = (accountId: string, assertActive: () => void) => Effect.Effect<void, Error>;
 
 /**
  * Makes this device's mailboxes the account's: adds those added elsewhere (signed out here),
@@ -269,7 +277,7 @@ export function followMailboxes(removeLocal: RemoveLocal) {
     following(),
     Effect.gen(function* () {
       if (!owner.current() || !(runs("mail") || runs("calendar"))) return;
-      const accounts = yield* attempt(accountStore.listSignIns);
+      const accounts = yield* accountStore.listSignIns();
       if (!owner.current()) return;
       let changed = yield* addMailboxesFromElsewhere(accounts, owner);
       const missing: MailAccount[] = [];
@@ -301,7 +309,7 @@ const addMailboxesFromElsewhere = Effect.fn("Identity.addMailboxesFromElsewhere"
     if (!owner.current()) break;
     const id = key(record.email);
     if (accountStore.sharedMailbox(id) || here.has(id) || lacksServers(record)) continue;
-    yield* attempt(() => accountStore.addAccount(accountFromRecord(record), owner.assertActive));
+    yield* accountStore.addAccount(accountFromRecord(record), owner.assertActive);
     added = true;
   }
   return added;
@@ -317,19 +325,17 @@ const followRecord = Effect.fn("Identity.followRecord")(function* (
   const record = recordOf(account.email);
   const signedIn = isSignedIn(account);
   if (record === null) {
-    yield* attempt(() => removeLocal(account.id, owner.assertActive));
+    yield* removeLocal(account.id, owner.assertActive);
     return { changed: true, unknownToAccount: null };
   }
   if (record === undefined)
     return { changed: false, unknownToAccount: signedIn ? ("mailbox" as const) : null };
 
   if (signedIn) setAsidePasswordForOtherServers(account, record);
-  const changed = yield* attempt(() =>
-    accountStore.editAccount(
-      account.id,
-      (current) => followed(current, record, signedIn),
-      owner.assertActive,
-    ),
+  const changed = yield* accountStore.editAccount(
+    account.id,
+    (current) => followed(current, record, signedIn),
+    owner.assertActive,
   );
   const recordPredatesGrants = !record.services;
   const onlyHereKnowsGrant = signedIn && account.services && recordPredatesGrants;
@@ -358,5 +364,5 @@ const tellAccount = Effect.fn("Identity.tellAccount")(function* (
     fields: { services: account.services },
     missing: true as const,
   }));
-  yield* attempt(() => mutate(grantsUnlessSetElsewhereSince));
+  yield* mutate(grantsUnlessSetElsewhereSince);
 });

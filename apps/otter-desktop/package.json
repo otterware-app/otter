@@ -35,7 +35,8 @@
     "@sentry/electron": "8.3.0",
     "effect": "catalog:",
     "electron": "44.4.2",
-    "electron-updater": "^6.8.9"
+    "electron-updater": "^6.8.9",
+    "zod": "^4.6.5"
   },
   "devDependencies": {
     "@types/node": "catalog:",

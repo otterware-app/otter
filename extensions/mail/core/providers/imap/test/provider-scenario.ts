@@ -1,9 +1,13 @@
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+
 import * as Effect from "effect/Effect";
 import type { ImapSettings } from "@otter/contracts";
 import { afterAll, beforeAll, expect, it, vi } from "vite-plus/test";
 
 import { searchMail } from "../../../operations/search.ts";
-import { connectImap, ImapClient, SmtpClient, SmtpError } from "../../../protocols/index.ts";
+import { openImap } from "../../../protocols/imap/client.ts";
+import { ImapClient, SmtpClient, SmtpError } from "../../../protocols/index.ts";
 import { nodeConnect } from "../../../protocols/test/node-stream.ts";
 import * as accounts from "@otter/runtime/connections/account-store";
 import { setImapPassword } from "@otter/runtime/connections/imap-passwords";
@@ -13,6 +17,11 @@ import { SendUncertain, type SyncContext } from "../../provider.ts";
 import { imapProvider } from "../index.ts";
 import { threadIdOf } from "../messages.ts";
 import { connectionCount, resumeNow, useNodePlatform } from "./node-platform.ts";
+
+const scope = Scope.makeUnsafe();
+afterAll(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+const runProtocol = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) =>
+  Effect.runPromise(Scope.provide(effect, scope));
 
 useNodePlatform();
 const provider = imapProvider;
@@ -68,11 +77,9 @@ async function sync(accountId: string): Promise<MessageSummary[]> {
     update: () => {},
     bumpRevision: () => {},
     assertActive: () => {},
-    newMail: async (messages) => {
-      newMail.push(...messages);
-    },
+    newMail: (messages) => Effect.sync(() => void newMail.push(...messages)),
   };
-  await provider.sync(accountId, ctx);
+  await Effect.runPromise(provider.sync(accountId, ctx));
   return newMail;
 }
 
@@ -108,36 +115,41 @@ export function providerScenario(
   const lunch = threadIdOf(undefined, null, a.id, "Lunch?")!;
 
   const serverSearch = async (path: string, header: string) => {
-    await seed.select(path);
-    return seed.search({ messageId: header, deleted: false });
+    await runProtocol(seed.select(path));
+    return runProtocol(seed.search({ messageId: header, deleted: false }));
   };
 
   beforeAll(async () => {
     const { settings, password } = server();
     accountId = server().accountId;
-    await accounts.addAccount({
-      id: accountId,
-      email: accountId,
-      name: "Me",
-      provider: "imap",
-      imap: settings,
-    });
-    await setImapPassword(accountId, password);
-    seed = await connectImap({
-      ...settings.imap,
-      auth: { user: settings.username, pass: password },
-      connect: nodeConnect,
-    });
-    for (const path of ["Sent", "Work"]) await seed.createMailbox(path).catch(() => {});
-    await seed.append("INBOX", a.raw);
-    await seed.append("Sent", b.raw, { flags: ["\\Seen"] });
-    await seed.append("Work", w1.raw, { flags: ["\\Seen"] });
-    await seed.append("Work", w2.raw, { flags: ["\\Seen"] });
+    await Effect.runPromise(
+      accounts.addAccount({
+        id: accountId,
+        email: accountId,
+        name: "Me",
+        provider: "imap",
+        imap: settings,
+      }),
+    );
+    await Effect.runPromise(setImapPassword(accountId, password));
+    seed = await runProtocol(
+      openImap({
+        ...settings.imap,
+        auth: { user: settings.username, pass: password },
+        connect: nodeConnect,
+      }),
+    );
+    for (const path of ["Sent", "Work"])
+      await runProtocol(seed.createMailbox(path)).catch(() => {});
+    await runProtocol(seed.append("INBOX", a.raw));
+    await runProtocol(seed.append("Sent", b.raw, { flags: ["\\Seen"] }));
+    await runProtocol(seed.append("Work", w1.raw, { flags: ["\\Seen"] }));
+    await runProtocol(seed.append("Work", w2.raw, { flags: ["\\Seen"] }));
   });
 
   afterAll(async () => {
-    await seed?.logout();
-    await provider.removeAccount(accountId);
+    if (seed) await runProtocol(seed.logout());
+    await Effect.runPromise(provider.removeAccount(accountId));
   });
 
   it("isn't signed in without a password", () => {
@@ -180,15 +192,17 @@ export function providerScenario(
 
   it("reads a message and its attachment", async () => {
     const { id } = cachedByHeader(accountId, a.id)!;
-    const detail = await provider.getMessage(accountId, id);
+    const detail = await Effect.runPromise(provider.getMessage(accountId, id));
     expect(detail.bodyText).toContain("Hello, this is Lunch?.");
     expect(detail.attachments).toMatchObject([{ id: "0", filename: "data.bin", size: 4 }]);
-    expect([...(await provider.fetchAttachment(accountId, id, "0"))]).toEqual([0, 1, 2, 3]);
-    expect(await provider.getReplyHeaders(accountId, id)).toEqual({
+    expect([...(await Effect.runPromise(provider.fetchAttachment(accountId, id, "0")))]).toEqual([
+      0, 1, 2, 3,
+    ]);
+    expect(await Effect.runPromise(provider.getReplyHeaders(accountId, id))).toEqual({
       messageIdHeader: a.id,
       referencesHeader: null,
     });
-    expect((await provider.getSummaries(accountId, [id]))[0]!.unread).toBe(true);
+    expect((await Effect.runPromise(provider.getSummaries(accountId, [id])))[0]!.unread).toBe(true);
   });
 
   it("searches the local index with Gmail's operators", async () => {
@@ -205,14 +219,14 @@ export function providerScenario(
   });
 
   it("catches up with another device: flags, new mail, expunged mail", async () => {
-    await seed.select("INBOX");
-    const [uid] = await seed.search({ messageId: a.id });
-    await seed.store([uid!], { add: ["\\Seen", "\\Flagged"] });
-    await seed.append("INBOX", c.raw);
-    await seed.select("Work");
-    const [old] = await seed.search({ messageId: w2.id });
-    await seed.store([old!], { add: ["\\Deleted"] });
-    await seed.expunge([old!]);
+    await runProtocol(seed.select("INBOX"));
+    const [uid] = await runProtocol(seed.search({ messageId: a.id }));
+    await runProtocol(seed.store([uid!], { add: ["\\Seen", "\\Flagged"] }));
+    await runProtocol(seed.append("INBOX", c.raw));
+    await runProtocol(seed.select("Work"));
+    const [old] = await runProtocol(seed.search({ messageId: w2.id }));
+    await runProtocol(seed.store([old!], { add: ["\\Deleted"] }));
+    await runProtocol(seed.expunge([old!]));
 
     const added = await sync(accountId);
     expect(added.map((m) => m.subject)).toEqual(["Tickets"]);
@@ -225,23 +239,26 @@ export function providerScenario(
   it("counts a folder by the mail it shows, not mail marked deleted elsewhere", async () => {
     const inbox = (labels: { id: string }[]) => labels.find((l) => l.id === "INBOX");
     const marked = mail({ subject: "Deleted elsewhere" });
-    await seed.append("INBOX", marked.raw, { flags: ["\\Deleted"] });
-    expect((await seed.status("INBOX")).unseen).toBe(2);
+    await runProtocol(seed.append("INBOX", marked.raw, { flags: ["\\Deleted"] }));
+    expect((await runProtocol(seed.status("INBOX"))).unseen).toBe(2);
 
     await sync(accountId);
     expect(cachedByHeader(accountId, marked.id)).toBeNull();
     expect(inbox(store.getLabels(accountId))).toMatchObject({ total: 2, unread: 1 });
-    expect(inbox(await provider.listLabels(accountId))).toMatchObject({ total: 2, unread: 1 });
+    expect(inbox(await Effect.runPromise(provider.listLabels(accountId)))).toMatchObject({
+      total: 2,
+      unread: 1,
+    });
 
-    await seed.select("INBOX");
-    const [uid] = await seed.search({ messageId: c.id });
-    await seed.store([uid!], { add: ["\\Seen"] });
-    expect((await seed.status("INBOX")).unseen).toBe(1);
+    await runProtocol(seed.select("INBOX"));
+    const [uid] = await runProtocol(seed.search({ messageId: c.id }));
+    await runProtocol(seed.store([uid!], { add: ["\\Seen"] }));
+    expect((await runProtocol(seed.status("INBOX"))).unseen).toBe(1);
     await sync(accountId);
     expect(inbox(store.getLabels(accountId))).toMatchObject({ total: 2, unread: 0 });
 
-    await seed.store([uid!], { remove: ["\\Seen"] });
-    await seed.expunge();
+    await runProtocol(seed.store([uid!], { remove: ["\\Seen"] }));
+    await runProtocol(seed.expunge());
     await sync(accountId);
     expect(inbox(store.getLabels(accountId))).toMatchObject({ total: 2, unread: 1 });
   });
@@ -249,45 +266,55 @@ export function providerScenario(
   it("keeps a stranger naming the conversation out of it, and junks only what's shown", async () => {
     const stranger = mail({ subject: "You won!", from: "Spam <spam@x.com>", inReplyTo: a.id });
     const lookalike = mail({ subject: "RE: lunch?", from: "Spam <spam@x.com>", inReplyTo: a.id });
-    await seed.append("INBOX", stranger.raw);
-    await seed.append("Work", lookalike.raw);
+    await runProtocol(seed.append("INBOX", stranger.raw));
+    await runProtocol(seed.append("Work", lookalike.raw));
     await sync(accountId);
     const thread = () => store.getThreadMessages(accountId, lunch).map((m) => m.id);
     expect(thread()).not.toContain(cachedByHeader(accountId, stranger.id)!.id);
     expect(thread()).toContain(cachedByHeader(accountId, lookalike.id)!.id);
 
-    await provider.modifyThread(accountId, lunch, {
-      addLabelIds: ["SPAM"],
-      removeLabelIds: ["INBOX"],
-    });
+    await Effect.runPromise(
+      provider.modifyThread(accountId, lunch, {
+        addLabelIds: ["SPAM"],
+        removeLabelIds: ["INBOX"],
+      }),
+    );
     expect(pathOf(cachedByHeader(accountId, lookalike.id)!.id)).toBe("Work");
     expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
     const junked = cachedByHeader(accountId, a.id)!;
     expect(junked.labels).toContain("SPAM");
-    await provider.modifyThread(accountId, lunch, {
-      addLabelIds: ["INBOX"],
-      removeLabelIds: ["SPAM"],
-    });
+    await Effect.runPromise(
+      provider.modifyThread(accountId, lunch, {
+        addLabelIds: ["INBOX"],
+        removeLabelIds: ["SPAM"],
+      }),
+    );
     expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("INBOX");
     expect(pathOf(cachedByHeader(accountId, lookalike.id)!.id)).toBe("Work");
-    await provider.deleteForever(accountId, [
-      cachedByHeader(accountId, stranger.id)!.id,
-      cachedByHeader(accountId, lookalike.id)!.id,
-    ]);
+    await Effect.runPromise(
+      provider.deleteForever(accountId, [
+        cachedByHeader(accountId, stranger.id)!.id,
+        cachedByHeader(accountId, lookalike.id)!.id,
+      ]),
+    );
     await sync(accountId);
   });
 
   it("marks read and unread", async () => {
     const { id } = cachedByHeader(accountId, c.id)!;
-    await provider.modifyMessage(accountId, id, { removeLabelIds: ["UNREAD"] });
+    await Effect.runPromise(provider.modifyMessage(accountId, id, { removeLabelIds: ["UNREAD"] }));
     expect(
-      await seed.select("INBOX").then(() => seed.search({ messageId: c.id, seen: true })),
+      await runProtocol(seed.select("INBOX")).then(() =>
+        runProtocol(seed.search({ messageId: c.id, seen: true })),
+      ),
     ).toHaveLength(1);
   });
 
   it("archives a conversation, leaving your reply in Sent", async () => {
     const threadId = lunch;
-    await provider.modifyThread(accountId, threadId, { removeLabelIds: ["INBOX"] });
+    await Effect.runPromise(
+      provider.modifyThread(accountId, threadId, { removeLabelIds: ["INBOX"] }),
+    );
     const original = cachedByHeader(accountId, a.id)!;
     expect(pathOf(original.id)).toBe("Archive");
     expect(original.labels.sort()).toEqual(["ARCHIVE", "STARRED"]);
@@ -318,28 +345,30 @@ export function providerScenario(
 
   it("moves to a folder, and back to the inbox", async () => {
     const threadId = lunch;
-    await provider.modifyThread(accountId, threadId, { addLabelIds: ["Work"] });
+    await Effect.runPromise(provider.modifyThread(accountId, threadId, { addLabelIds: ["Work"] }));
     const moved = cachedByHeader(accountId, a.id)!;
     expect(pathOf(moved.id)).toBe("Work");
     expect(moved.labels.sort()).toEqual(["STARRED", "Work"]);
     expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
 
-    await provider.modifyMessage(accountId, moved.id, {
-      addLabelIds: ["INBOX"],
-      removeLabelIds: ["Work"],
-    });
+    await Effect.runPromise(
+      provider.modifyMessage(accountId, moved.id, {
+        addLabelIds: ["INBOX"],
+        removeLabelIds: ["Work"],
+      }),
+    );
     expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("INBOX");
     expect(await serverSearch("INBOX", a.id)).toHaveLength(1);
   });
 
   it("trashes a conversation and restores it where it was", async () => {
     const threadId = lunch;
-    await provider.trashThread(accountId, threadId);
+    await Effect.runPromise(provider.trashThread(accountId, threadId));
     expect(cachedByHeader(accountId, a.id)!.labels).toContain("TRASH");
     expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe(
       pathOf(cachedByHeader(accountId, a.id)!.id),
     );
-    const restored = await provider.untrashThread(accountId, threadId);
+    const restored = await Effect.runPromise(provider.untrashThread(accountId, threadId));
     expect(restored.map((m) => pathOf(m.id)).sort()).toEqual(["INBOX", "Sent"]);
     expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("INBOX");
     expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
@@ -347,34 +376,34 @@ export function providerScenario(
 
   it("deletes from the Inbox only what's in it, leaving your reply in Sent", async () => {
     const threadId = lunch;
-    await provider.trashThread(accountId, threadId, "INBOX");
+    await Effect.runPromise(provider.trashThread(accountId, threadId, "INBOX"));
     expect(cachedByHeader(accountId, a.id)!.labels).toContain("TRASH");
     expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
-    await provider.untrashThread(accountId, threadId);
+    await Effect.runPromise(provider.untrashThread(accountId, threadId));
     expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("INBOX");
   });
 
   it("remembers where trashed mail came from across restarts", async () => {
-    await provider.trashMessage(accountId, cachedByHeader(accountId, w1.id)!.id);
+    await Effect.runPromise(provider.trashMessage(accountId, cachedByHeader(accountId, w1.id)!.id));
     const trashed = cachedByHeader(accountId, w1.id)!.id;
     expect(JSON.parse(store.getKv(`imapTrashedFrom:${accountId}`)!)).toEqual({ [trashed]: "Work" });
-    const restored = await provider.untrashMessage(accountId, trashed);
+    const restored = await Effect.runPromise(provider.untrashMessage(accountId, trashed));
     expect(restored.map((m) => pathOf(m.id))).toEqual(["Work"]);
     expect(JSON.parse(store.getKv(`imapTrashedFrom:${accountId}`)!)).toEqual({});
   });
 
   it("deletes forever, and empties the trash", async () => {
-    await provider.trashMessage(accountId, cachedByHeader(accountId, c.id)!.id);
+    await Effect.runPromise(provider.trashMessage(accountId, cachedByHeader(accountId, c.id)!.id));
     const trashed = cachedByHeader(accountId, c.id)!;
     const trash = pathOf(trashed.id);
-    await provider.deleteForever(accountId, [trashed.id]);
+    await Effect.runPromise(provider.deleteForever(accountId, [trashed.id]));
     expect(await serverSearch(trash, c.id)).toEqual([]);
 
-    await provider.trashMessage(accountId, cachedByHeader(accountId, w1.id)!.id);
+    await Effect.runPromise(provider.trashMessage(accountId, cachedByHeader(accountId, w1.id)!.id));
     const w1Id = cachedByHeader(accountId, w1.id)!.id;
-    const deleted = await provider.emptyFolder(accountId, "TRASH", [w1Id]);
+    const deleted = await Effect.runPromise(provider.emptyFolder(accountId, "TRASH", [w1Id]));
     expect(deleted).toContain(w1Id);
-    expect((await seed.status(trash)).messages).toBe(0);
+    expect((await runProtocol(seed.status(trash))).messages).toBe(0);
   });
 
   it("saves drafts, replacing each version, and deletes them", async () => {
@@ -399,15 +428,19 @@ export function providerScenario(
       }),
     );
     expect(second.draftId).toBe(first.draftId);
-    expect(await provider.getReplyHeaders(accountId, second.messageId!)).toEqual({
-      messageIdHeader: first.draftId,
-      referencesHeader: null,
-    });
+    expect(await Effect.runPromise(provider.getReplyHeaders(accountId, second.messageId!))).toEqual(
+      {
+        messageIdHeader: first.draftId,
+        referencesHeader: null,
+      },
+    );
     expect(second.messageId).not.toBe(first.messageId);
     expect(await Effect.runPromise(provider.getDraftVersion(accountId, first.draftId))).toBe(
       second.messageId,
     );
-    expect((await provider.getMessage(accountId, second.messageId!)).bodyText).toContain("Two");
+    expect(
+      (await Effect.runPromise(provider.getMessage(accountId, second.messageId!))).bodyText,
+    ).toContain("Two");
 
     await sync(accountId);
     const cached = cachedByHeader(accountId, first.draftId)!;
@@ -430,7 +463,7 @@ export function providerScenario(
       this: ImapClient,
       criteria,
     ) {
-      if (typeof criteria !== "string" && criteria.messageId) return Promise.resolve([]);
+      if (typeof criteria !== "string" && criteria.messageId) return Effect.succeed([]);
       return search.call(this, criteria);
     });
     try {
@@ -450,8 +483,10 @@ export function providerScenario(
     } finally {
       lagging.mockRestore();
     }
-    await seed.select(pathOf(first.messageId!));
-    expect(await seed.search({ header: { name: "Subject", value: "Lagging" } })).toEqual([]);
+    await runProtocol(seed.select(pathOf(first.messageId!)));
+    expect(
+      await runProtocol(seed.search({ header: { name: "Subject", value: "Lagging" } })),
+    ).toEqual([]);
   });
 
   it("replaces only the draft's own versions, whatever else mentions its id", async () => {
@@ -463,7 +498,7 @@ export function providerScenario(
       /^Message-ID: .*$/m,
       `Message-ID: ${saved.draftId}x`,
     );
-    await seed.append(drafts, decoy);
+    await runProtocol(seed.append(drafts, decoy));
     await Effect.runPromise(
       provider.saveDraft(accountId, {
         to: "",
@@ -472,10 +507,14 @@ export function providerScenario(
         draftId: saved.draftId,
       }),
     );
-    await seed.select(drafts);
-    expect(await seed.search({ header: { name: "Subject", value: "Decoy" } })).toHaveLength(1);
+    await runProtocol(seed.select(drafts));
+    expect(
+      await runProtocol(seed.search({ header: { name: "Subject", value: "Decoy" } })),
+    ).toHaveLength(1);
     await Effect.runPromise(provider.deleteDraft(accountId, saved.draftId));
-    expect(await seed.search({ header: { name: "Subject", value: "Decoy" } })).toHaveLength(1);
+    expect(
+      await runProtocol(seed.search({ header: { name: "Subject", value: "Decoy" } })),
+    ).toHaveLength(1);
     expect(await Effect.runPromise(provider.getDraftVersion(accountId, ""))).toBeNull();
     expect(
       await Effect.runPromise(provider.getDraftVersion(accountId, saved.draftId.slice(1, -1))),
@@ -483,24 +522,30 @@ export function providerScenario(
   });
 
   it("creates, renames and deletes folders, keeping their mail", async () => {
-    const label = await provider.createLabel(accountId, "Projects/2026");
+    const label = await Effect.runPromise(provider.createLabel(accountId, "Projects/2026"));
     expect(label).toMatchObject({ name: "Projects/2026", type: "user" });
     const { id } = cachedByHeader(accountId, a.id)!;
-    await provider.modifyMessage(accountId, id, {
-      addLabelIds: [label.id],
-      removeLabelIds: ["INBOX"],
-    });
+    await Effect.runPromise(
+      provider.modifyMessage(accountId, id, {
+        addLabelIds: [label.id],
+        removeLabelIds: ["INBOX"],
+      }),
+    );
     await sync(accountId);
 
-    await provider.updateLabel(accountId, { labelId: label.id, name: "Projects/Now" });
-    const labels = await provider.listLabels(accountId);
+    await Effect.runPromise(
+      provider.updateLabel(accountId, { labelId: label.id, name: "Projects/Now" }),
+    );
+    const labels = await Effect.runPromise(provider.listLabels(accountId));
     const renamed = labels.find((l) => l.name === "Projects/Now")!;
     expect(renamed).toBeTruthy();
     expect(cachedByHeader(accountId, a.id)!.labels).toContain(renamed.id);
 
-    await provider.deleteLabel(accountId, renamed.id);
+    await Effect.runPromise(provider.deleteLabel(accountId, renamed.id));
     expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("Archive");
-    expect((await provider.listLabels(accountId)).some((l) => l.id === renamed.id)).toBe(false);
+    expect(
+      (await Effect.runPromise(provider.listLabels(accountId))).some((l) => l.id === renamed.id),
+    ).toBe(false);
   });
 
   it("hears new mail while idling", async () => {
@@ -509,7 +554,7 @@ export function providerScenario(
     try {
       await waitFor(() => (changes > 0 ? true : undefined));
       changes = 0;
-      await seed.append("INBOX", mail({ subject: "While idling" }).raw);
+      await runProtocol(seed.append("INBOX", mail({ subject: "While idling" }).raw));
       await waitFor(() => (changes > 0 ? true : undefined));
 
       changes = 0;
@@ -518,20 +563,20 @@ export function providerScenario(
       await waitFor(() => (changes > 0 ? true : undefined));
       expect(connectionCount()).toBe(connections);
       changes = 0;
-      await seed.append("INBOX", mail({ subject: "After waking" }).raw);
+      await runProtocol(seed.append("INBOX", mail({ subject: "After waking" }).raw));
       await waitFor(() => (changes > 0 ? true : undefined));
     } finally {
-      await stop();
+      await Effect.runPromise(stop());
     }
   }, 20_000);
 
   it("starts a folder over when its UIDVALIDITY changes", async () => {
-    await seed.select("INBOX");
-    await seed.deleteMailbox("Work");
-    await seed.createMailbox("Work");
+    await runProtocol(seed.select("INBOX"));
+    await runProtocol(seed.deleteMailbox("Work"));
+    await runProtocol(seed.createMailbox("Work"));
     const w3 = mail({ subject: "Fresh report" });
-    await seed.append("Work", w3.raw);
-    const { uidValidity } = await seed.status("Work");
+    await runProtocol(seed.append("Work", w3.raw));
+    const { uidValidity } = await runProtocol(seed.status("Work"));
 
     await sync(accountId);
     const work = store.getMessageIdsWithPrefix(accountId, "").filter((id) => pathOf(id) === "Work");
@@ -540,8 +585,10 @@ export function providerScenario(
   });
 
   const inSent = async (subject: string) => {
-    await seed.select("Sent");
-    return seed.search({ header: { name: "Subject", value: subject }, deleted: false });
+    await runProtocol(seed.select("Sent"));
+    return runProtocol(
+      seed.search({ header: { name: "Subject", value: subject }, deleted: false }),
+    );
   };
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   /** Sent's copies, once filing (checks at 1 and 4 seconds after the send, then an APPEND) is surely done. */
@@ -572,12 +619,16 @@ export function providerScenario(
     const bcc = `<bcc${counter++}@example.com>`;
     for (const to of ["mail@riverbank.example", "me@riverbank.example"]) {
       const delivery = [`Original-Recipient: rfc822;${to}`, `Delivered-To: ${accountId}`];
-      await seed.append("INBOX", message("Saturday", bcc, delivery), { flags: ["\\Seen"] });
+      await runProtocol(
+        seed.append("INBOX", message("Saturday", bcc, delivery), { flags: ["\\Seen"] }),
+      );
     }
     // Postfix delivers an alias's mail to the mailbox's own address, the alias in X-Original-To.
     const postfix = `<postfix${counter++}@example.com>`;
     const delivery = [`Delivered-To: ${accountId}`, "X-Original-To: me@riverbank.example"];
-    await seed.append("INBOX", message("Sunday", postfix, delivery), { flags: ["\\Seen"] });
+    await runProtocol(
+      seed.append("INBOX", message("Sunday", postfix, delivery), { flags: ["\\Seen"] }),
+    );
     await sync(accountId);
 
     const cached = (header: string) =>
@@ -614,12 +665,14 @@ export function providerScenario(
     expect(inbox("me@riverbank.example")).toEqual([]);
     expect(inbox("mail@riverbank.example")).toEqual(["Saturday", "Sunday"]);
     expect(provider.needsBackfill!(accountId)).toBe(true);
-    await provider.backfill!(accountId, {
-      update: () => {},
-      bumpRevision: () => {},
-      assertActive: () => {},
-      newMail: async () => {},
-    });
+    await Effect.runPromise(
+      provider.backfill!(accountId, {
+        update: () => {},
+        bumpRevision: () => {},
+        assertActive: () => {},
+        newMail: () => Effect.void,
+      }),
+    );
     expect(provider.needsBackfill!(accountId)).toBe(false);
     expect(inbox("me@riverbank.example")).toEqual(["Saturday", "Sunday"]);
     expect(inbox("mail@riverbank.example")).toEqual(["Saturday"]);
@@ -641,11 +694,13 @@ export function providerScenario(
     const inSentIds = store
       .getMessageIdsWithPrefix(accountId, "")
       .filter((id) => pathOf(id) === "Sent");
-    const sent = (await provider.getSummaries(accountId, inSentIds)).find(
+    const sent = (await Effect.runPromise(provider.getSummaries(accountId, inSentIds))).find(
       (m) => m.subject === subject,
     );
     expect(sent).toMatchObject({ subject, unread: false, labelIds: ["SENT"] });
-    expect((await provider.getMessage(accountId, sent!.id)).bcc).toBe("bob@example.com");
+    expect((await Effect.runPromise(provider.getMessage(accountId, sent!.id))).bcc).toBe(
+      "bob@example.com",
+    );
 
     let arrived: MessageSummary | undefined;
     for (let i = 0; i < 50 && !arrived; i++) {
@@ -662,14 +717,14 @@ export function providerScenario(
     if (!server().smtp) skip();
     const subject = `Filed by the server ${counter++}`;
     const send = SmtpClient.prototype.send;
-    const filing = vi.spyOn(SmtpClient.prototype, "send").mockImplementation(async function (
+    const filing = vi.spyOn(SmtpClient.prototype, "send").mockImplementation(function (
       this: SmtpClient,
       envelope,
       raw,
     ) {
-      const result = await send.call(this, envelope, raw);
-      await seed.append("Sent", raw, { flags: ["\\Seen"] });
-      return result;
+      return send
+        .call(this, envelope, raw)
+        .pipe(Effect.tap(() => seed.append("Sent", raw, { flags: ["\\Seen"] }).pipe(Effect.orDie)));
     });
     try {
       await Effect.runPromise(
@@ -702,17 +757,21 @@ export function providerScenario(
     expect(await Effect.runPromise(provider.getDraftVersion(accountId, draft.draftId))).toBeNull();
     expect(store.getMessageLabelIds(accountId, draft.messageId!)).toBeNull();
     const [uid] = await filedOnce(subject);
-    const [filed] = await seed.fetch([uid!], { envelope: true });
+    const [filed] = await runProtocol(seed.fetch([uid!], { envelope: true }));
     expect(filed!.envelope!.messageId).not.toBe(draft.draftId);
   }, 30_000);
 
   it("calls a send whose answer was lost uncertain, unless it's in Sent", async ({ skip }) => {
     if (!server().smtp) skip();
     const lost = (file: boolean) =>
-      vi.spyOn(SmtpClient.prototype, "send").mockImplementation(async (_envelope, raw) => {
-        if (file) await seed.append("Sent", raw, { flags: ["\\Seen"] });
-        throw new SmtpError("smtp didn't answer in time.", "timeout", { uncertain: true });
-      });
+      vi.spyOn(SmtpClient.prototype, "send").mockImplementation((_envelope, raw) =>
+        Effect.gen(function* () {
+          if (file) yield* seed.append("Sent", raw, { flags: ["\\Seen"] }).pipe(Effect.orDie);
+          return yield* Effect.fail(
+            new SmtpError("smtp didn't answer in time.", "timeout", { uncertain: true }),
+          );
+        }),
+      );
     const subject = `Lost ${counter++}`;
     const draft = await Effect.runPromise(
       provider.saveDraft(accountId, {
@@ -773,15 +832,15 @@ export function providerScenario(
       ),
     );
     const [uid] = await filedOnce(subject);
-    const [filed] = await seed.fetch([uid!], { headers: true });
+    const [filed] = await runProtocol(seed.fetch([uid!], { headers: true }));
     expect(Object.keys(filed!.headers!)).not.toContain("bcc");
     expect(filed!.headers!.subject).toBe(subject);
   }, 30_000);
 
   it("says what's wrong with a wrong password", async () => {
     const { settings, password } = server();
-    await provider.removeAccount(accountId);
-    await setImapPassword(accountId, "nope");
+    await Effect.runPromise(provider.removeAccount(accountId));
+    await Effect.runPromise(setImapPassword(accountId, "nope"));
     try {
       const err = await sync(accountId).catch((e: unknown) => e);
       expect(provider.errorKind(err)).toBe("auth");
@@ -790,14 +849,14 @@ export function providerScenario(
       expect(provider.isSignedIn(accountId)).toBe(false);
       await expect(sync(accountId)).rejects.toThrow(/Enter the password/);
 
-      await setImapPassword(accountId, "nope");
+      await Effect.runPromise(setImapPassword(accountId, "nope"));
       let told = 0;
       const stop = provider.watch!(accountId, () => told++);
       await waitFor(() => (told > 0 ? true : undefined));
-      await stop();
+      await Effect.runPromise(stop());
       expect(provider.isSignedIn(accountId)).toBe(false);
     } finally {
-      await setImapPassword(accountId, password);
+      await Effect.runPromise(setImapPassword(accountId, password));
     }
   }, 30_000);
 }

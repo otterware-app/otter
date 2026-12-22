@@ -1,15 +1,13 @@
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import { captureMailbox } from "@otter/runtime/connections/account-store";
 import { mailEnabled } from "./visibility.ts";
 import { backendCache } from "@otter/runtime/cache";
 import { SyncCancelled } from "@otter/runtime/connections/requests";
-import {
-  mailboxSession,
-  mailboxState,
-  type MailboxSession,
-} from "@otter/runtime/connections/session";
+import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
 
 // Stopping Mail can retire reads and watchers without invalidating the connection
 // used by Calendar, credential updates or already accepted delivery.
@@ -50,24 +48,19 @@ export const currentActivity = (accountId: string) => work().get(accountId);
 
 export function stopMailActivity(accountId: string) {
   const session = work().get(accountId);
-  if (!session) return;
+  if (!session) return Effect.void;
   work().delete(accountId);
-  return Effect.runPromise(Scope.close(session.scope, Exit.void));
+  return Scope.close(session.scope, Exit.void);
 }
 
-const cancellation = mailboxState((): { signal?: AbortSignal } => ({}));
-
-export function requestSignal(owner: MailboxSession, signal?: AbortSignal) {
-  const state = cancellation(owner);
-  if (!state.signal) {
-    const controller = new AbortController();
-    Effect.runSync(
-      Scope.addFinalizer(
-        owner.scope,
-        Effect.sync(() => controller.abort(new SyncCancelled(owner.accountId))),
-      ),
-    );
-    state.signal = controller.signal;
-  }
-  return signal ? AbortSignal.any([signal, state.signal]) : state.signal;
-}
+/** A direct caller can outlive Mail. Either owner can stop the request. */
+export const duringActivity = Effect.fnUntraced(function* <A, E>(
+  owner: MailboxSession,
+  work: Effect.Effect<A, E>,
+) {
+  const fiber = yield* Effect.forkIn(work, owner.scope, { startImmediately: true });
+  const result = yield* Fiber.await(fiber).pipe(Effect.onInterrupt(() => Fiber.interrupt(fiber)));
+  if (Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause))
+    return yield* Effect.fail(new SyncCancelled(owner.accountId));
+  return yield* result;
+});

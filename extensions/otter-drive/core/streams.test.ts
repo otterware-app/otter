@@ -10,7 +10,7 @@ const run = Effect.runPromise;
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   getOtterUser: () => ({ id: "u1" }),
-  relayRequest: async () => ({ token: "t1", expiresAt: Date.now() + 3_600_000 }),
+  relayRequest: () => Effect.succeed({ token: "t1", expiresAt: Date.now() + 3_600_000 }),
 }));
 
 setPlatform({

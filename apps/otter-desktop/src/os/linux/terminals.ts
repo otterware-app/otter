@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/shared/effects";
 /**
  * Linux's terminal apps (HostOS.terminals): the installed apps in the
  * TerminalEmulator category, and Debian's x-terminal-emulator as the default.
@@ -41,13 +43,13 @@ function defaultTerminalBinary(): string | null {
   }
 }
 
-function launch(command: string[]): Promise<void> {
-  return new Promise((resolve, reject) => {
+function launch(command: string[]) {
+  return Effect.callback<void, Error>((resume) => {
     const child = spawn(command[0]!, command.slice(1), { detached: true, stdio: "ignore" });
-    child.once("error", reject);
+    child.once("error", (e) => resume(Effect.fail(e)));
     child.once("spawn", () => {
       child.unref();
-      resolve();
+      resume(Effect.void);
     });
   });
 }
@@ -64,15 +66,18 @@ export const linuxTerminals: HostOS["terminals"] = {
       defaultName: byDefault?.name ?? null,
     };
   },
-  async open(launcher, terminalId) {
-    const terminals = (await desktopEntries()).filter(isTerminal);
-    const chosen = terminalId ? terminals.find((entry) => entry.id === terminalId) : undefined;
-    if (chosen) return launch(terminalCommand(chosen.exec, launcher));
-    // Debian requires x-terminal-emulator to take `-e command args…`.
-    if (defaultTerminalBinary()) return launch([DEFAULT_TERMINAL, "-e", launcher]);
-    if (terminals[0]) return launch(terminalCommand(terminals[0].exec, launcher));
-    throw new Error("No terminal is installed.");
-  },
+  open: (launcher, terminalId) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const terminals = (yield* attempt(() => desktopEntries())).filter(isTerminal);
+        const chosen = terminalId ? terminals.find((entry) => entry.id === terminalId) : undefined;
+        if (chosen) return yield* launch(terminalCommand(chosen.exec, launcher));
+        // Debian requires x-terminal-emulator to take `-e command args…`.
+        if (defaultTerminalBinary()) return yield* launch([DEFAULT_TERMINAL, "-e", launcher]);
+        if (terminals[0]) return yield* launch(terminalCommand(terminals[0].exec, launcher));
+        return yield* Effect.fail(new Error("No terminal is installed."));
+      }),
+    ),
   // bash is on every Debian system; zsh may not be.
   launcher: { fileName: "investigate-otter.sh", shebang: "#!/bin/bash -l" },
 };

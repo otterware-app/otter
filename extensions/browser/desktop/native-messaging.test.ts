@@ -1,3 +1,5 @@
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
 import { mkdtemp, mkdir, writeFile, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -78,20 +80,24 @@ process.stdin.on('data', chunk => {
 describe("native host discovery", () => {
   it("finds the first installed host, including after a missing directory", async () => {
     const { directory, manifest } = await fixture();
-    expect(await findNativeHost([path.join(directory, "missing"), directory], HOST, ID)).toEqual(
-      manifest,
-    );
+    expect(
+      await Effect.runPromise(
+        findNativeHost([path.join(directory, "missing"), directory], HOST, ID),
+      ),
+    ).toEqual(manifest);
   });
 
   it("rejects traversal and unregistered extensions", async () => {
     const { directory } = await fixture();
-    await expect(findNativeHost([directory], "../com.otter.test", ID)).rejects.toThrow(
-      "Invalid native messaging host name",
+    await expect(
+      Effect.runPromise(findNativeHost([directory], "../com.otter.test", ID)),
+    ).rejects.toThrow("Invalid native messaging host name");
+    await expect(
+      Effect.runPromise(findNativeHost([directory], HOST, "another-extension")),
+    ).rejects.toThrow("forbidden");
+    await expect(Effect.runPromise(findNativeHost([directory], "com.missing", ID))).rejects.toThrow(
+      "not found",
     );
-    await expect(findNativeHost([directory], HOST, "another-extension")).rejects.toThrow(
-      "forbidden",
-    );
-    await expect(findNativeHost([directory], "com.missing", ID)).rejects.toThrow("not found");
   });
 
   it.each([
@@ -102,7 +108,7 @@ describe("native host discovery", () => {
   ])("refuses an invalid manifest: %j", async (override) => {
     const { directory, manifest, manifestPath } = await fixture();
     await writeFile(manifestPath, JSON.stringify({ ...manifest, ...override }));
-    await expect(findNativeHost([directory], HOST, ID)).rejects.toThrow(
+    await expect(Effect.runPromise(findNativeHost([directory], HOST, ID))).rejects.toThrow(
       "Invalid native messaging host manifest",
     );
   });
@@ -113,25 +119,29 @@ describe("native host discovery", () => {
     await mkdir(second);
     await writeFile(path.join(second, `${HOST}.json`), JSON.stringify(manifest));
     await writeFile(manifestPath, JSON.stringify({ ...manifest, allowed_origins: [] }));
-    await expect(findNativeHost([directory, second], HOST, ID)).rejects.toThrow("forbidden");
+    await expect(Effect.runPromise(findNativeHost([directory, second], HOST, ID))).rejects.toThrow(
+      "forbidden",
+    );
   });
 });
 
 describe("native host transport", () => {
   it("never starts a native host if its owner goes away during discovery", async () => {
     const { directory } = await fixture();
-    const owner = new AbortController();
-    const opening = connectNativeHost(
-      [directory],
-      HOST,
-      ID,
-      () => {},
-      () => {},
-      owner.signal,
+    const owner = Deferred.makeUnsafe<never, Error>();
+    const opening = Effect.runPromise(
+      connectNativeHost(
+        [directory],
+        HOST,
+        ID,
+        () => {},
+        () => {},
+        owner,
+      ),
     ).then((port) => {
       ports.push(port);
     });
-    owner.abort(new Error("extension unloaded"));
+    Deferred.doneUnsafe(owner, Effect.fail(new Error("extension unloaded")));
     await expect(opening).rejects.toThrow("extension unloaded");
   });
 
@@ -141,7 +151,9 @@ describe("native host transport", () => {
     const response = new Promise((resolve) => {
       received = resolve;
     });
-    const port = await connectNativeHost([directory], HOST, ID, received, () => {});
+    const port = await Effect.runPromise(
+      connectNativeHost([directory], HOST, ID, received, () => {}),
+    );
     ports.push(port);
     port.postMessage({ text: "🔑 café", nested: [1, true, null] });
     expect(await response).toEqual({
@@ -158,15 +170,17 @@ describe("native host transport", () => {
     const response = new Promise<void>((resolve) => {
       complete = resolve;
     });
-    const port = await connectNativeHost(
-      [directory],
-      HOST,
-      ID,
-      (message) => {
-        messages.push(message);
-        if (messages.length === 2) complete();
-      },
-      () => {},
+    const port = await Effect.runPromise(
+      connectNativeHost(
+        [directory],
+        HOST,
+        ID,
+        (message) => {
+          messages.push(message);
+          if (messages.length === 2) complete();
+        },
+        () => {},
+      ),
     );
     ports.push(port);
     port.postMessage({ mode: "multiple" });
@@ -185,7 +199,9 @@ describe("native host transport", () => {
     const disconnected = new Promise<string | undefined>((resolve) => {
       closed = resolve;
     });
-    const port = await connectNativeHost([directory], HOST, ID, () => {}, closed);
+    const port = await Effect.runPromise(
+      connectNativeHost([directory], HOST, ID, () => {}, closed),
+    );
     ports.push(port);
     port.postMessage({ mode });
     expect(await disconnected).toContain(error);
@@ -203,15 +219,17 @@ describe("native host transport", () => {
     const disconnected = new Promise<string | undefined>((resolve) => {
       closed = resolve;
     });
-    const port = await connectNativeHost(
-      [directory],
-      HOST,
-      ID,
-      () => {},
-      (error) => {
-        count++;
-        closed(error);
-      },
+    const port = await Effect.runPromise(
+      connectNativeHost(
+        [directory],
+        HOST,
+        ID,
+        () => {},
+        (error) => {
+          count++;
+          closed(error);
+        },
+      ),
     );
     ports.push(port);
     expect(await disconnected).toContain("Failed to start");

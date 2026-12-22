@@ -1,3 +1,5 @@
+import { answering } from "@otter/runtime/testing";
+import * as Effect from "effect/Effect";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import type { ChatRecord } from "@otter/contracts/agent-sync";
 import type { ChatSave, ChatTurn } from "@otter/contracts/chats";
@@ -22,7 +24,7 @@ vi.mock("@otter/runtime/identity/account-sync", () => ({
   }),
   deviceId: () => "mac",
   entry: (key: string) => kept.entries.get(key),
-  mutate: kept.mutate,
+  mutate: answering(kept.mutate),
   onSynced: vi.fn(),
   ownsAccountData: () => true,
 }));
@@ -30,7 +32,7 @@ vi.mock("./settings.ts", () => ({
   getProviderSettings: () => ({ agents: [{ id: "cc", kind: "claude" }] }),
 }));
 
-const { saveChat } = await import("./chats.ts");
+const { getChat, saveChat } = await import("./chats.ts");
 
 const record = (over: Partial<ChatRecord> = {}): ChatRecord => ({
   id: "c1",
@@ -60,7 +62,7 @@ const edit = (over: Partial<ChatSave> = {}): ChatSave => ({
   ...over,
 });
 const written = async (save: ChatSave, recovering = false) => {
-  await saveChat(save, "copy", recovering);
+  await Effect.runPromise(saveChat(save, "copy", recovering));
   return kept.mutate.mock.lastCall;
 };
 
@@ -97,7 +99,7 @@ it("writes only what changed, and nothing to a chat that was deleted", async () 
   ]);
   kept.mutate.mockClear();
   kept.entries.set("chat/c1", null);
-  await saveChat(edit({ chat: record({ title: "New" }) }), "copy");
+  await Effect.runPromise(saveChat(edit({ chat: record({ title: "New" }) }), "copy"));
   expect(kept.mutate).not.toHaveBeenCalled();
 });
 
@@ -164,4 +166,11 @@ it("only adds missing turns when what it recovers is older than the chat", async
     [],
     100,
   ]);
+});
+
+it("keeps what a newer Otter wrote in a message, unknown to this one", async () => {
+  kept.entries.set("chat/c1", record());
+  const newer = { ...turn("a-9", { text: "Hi" }), items: [{ kind: "chart", bars: [1, 2] }] };
+  kept.turns = [newer];
+  expect((await Effect.runPromise(getChat("c1")))?.turns).toEqual([newer]);
 });

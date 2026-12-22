@@ -154,7 +154,13 @@ describe("a refresh while Google's token endpoint is failing", () => {
   it("retries, and keeps the sign-in", async () => {
     failures = 2;
     const added = addDemoAccount(mailbox);
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(tokenCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tokenCalls).toBe(2);
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(tokenCalls).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
     await expect(added).resolves.toMatchObject({ id: "me@example.com" });
     expect(tokenCalls).toBe(3);
   });
@@ -243,3 +249,51 @@ it("opens other mail when the grant file can't be read and refuses to overwrite 
   expect(await fs.readFile(file, "utf-8")).toBe(damaged);
   expect(saved).toHaveLength(0);
 });
+
+it("never resubmits a spent authorization code on a server failure", async () => {
+  const request = globalThis.fetch;
+  let exchanges = 0;
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    if (String(input) !== "https://oauth2.googleapis.com/token") return request(input, init);
+    exchanges++;
+    return Response.json({ error: "server_error" }, { status: 500 });
+  });
+  await expect(googleAuth.addAccount("me@example.com")).rejects.toThrow(
+    `Google OAuth authorization failed: Error: ${GOOGLE_UNAVAILABLE_MESSAGE} (server_error)`,
+  );
+  expect(exchanges).toBe(1);
+  expect(saved).toHaveLength(0);
+});
+
+it.each(["refresh", null])(
+  "keeps unfamiliar grant and file fields with refresh token %s when another mailbox is removed",
+  async (refreshToken) => {
+    const grant = {
+      clientId: "client",
+      accessToken: "cached",
+      refreshToken,
+      ...(refreshToken === null ? { scope: null } : {}),
+      expiresAt: Date.now() + 3600_000,
+      future: { value: true },
+    };
+    const file = path.join(stateDir.path, "google-tokens.json");
+    const header = { version: 1, source: "newer" };
+    await fs.writeFile(
+      file,
+      JSON.stringify({
+        ...header,
+        accounts: { keep: JSON.stringify(grant), remove: JSON.stringify(grant) },
+      }),
+    );
+    requestMain.mockImplementation(
+      async (kind: string, params: { items?: string[]; text?: string }) =>
+        kind === "unsealMany" ? params.items : params.text,
+    );
+    await googleAuth.load();
+    await googleAuth.removeTokens("remove");
+    const stored = JSON.parse(await fs.readFile(file, "utf8"));
+    expect(stored).toMatchObject(header);
+    expect(Object.keys(stored.accounts)).toEqual(["keep"]);
+    expect(JSON.parse(stored.accounts.keep)).toEqual(grant);
+  },
+);

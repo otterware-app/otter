@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import type { CalendarOperations, TeammateSchedule } from "@otter/contracts/calendar";
-import { attempt, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import { calendarProvider } from "./providers/index.ts";
 import { NoCalendarAccess } from "./providers/provider.ts";
 import { accountCalendars, syncDueCalendars } from "./calendar-sync.ts";
@@ -52,10 +52,11 @@ export const calendar: Operations<CalendarOperations> = {
         batches,
         ({ session, group }) => {
           const { accountId } = session;
-          return attempt(async () => {
-            session.assertActive();
-            const found = await calendarOf(accountId).schedule(accountId, group, { from, to });
-            session.assertActive();
+          return Effect.gen(function* () {
+            yield* evaluate(session.assertActive);
+            const provider = yield* evaluate(() => calendarOf(accountId));
+            const found = yield* provider.schedule(accountId, group, { from, to });
+            yield* evaluate(session.assertActive);
             return found;
           }).pipe(
             Effect.match({
@@ -81,7 +82,7 @@ export const calendar: Operations<CalendarOperations> = {
       strings(params?.accountIds)
         .filter((id) => calendarProvider(id))
         .map(calendarSession),
-      (session) => attempt(() => accountCalendars(session)),
+      accountCalendars,
       {
         concurrency: 4,
       },
@@ -104,7 +105,7 @@ export const calendar: Operations<CalendarOperations> = {
       return eventsInRange(refs, from, to);
     }),
 
-  sync: () => attempt(() => syncDueCalendars("asked")),
+  sync: () => syncDueCalendars("asked"),
   createEvent: checkedCalendar(events.create),
   updateEvent: checkedCalendar(events.update),
   deleteEvent: checkedCalendar(events.remove),

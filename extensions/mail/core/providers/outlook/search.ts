@@ -7,11 +7,14 @@
  * `is:starred`, a category) is checked on each result.
  */
 
+import * as Effect from "effect/Effect";
 import { ARCHIVE_LABEL_ID, SNOOZED_LABEL_ID } from "@otter/contracts";
 
 import { categoryOf, folderOfLabel, isSyncedFolder, labelsFor } from "./folders.ts";
-import { graph, type Page } from "@otter/runtime/connections/graph";
-import { isRegularId, toImmutableIds, type ApiMessage } from "./messages.ts";
+import { askGraph, pageOf } from "@otter/runtime/connections/graph";
+import type { FoundMail } from "../provider.ts";
+import * as answers from "./answers.ts";
+import { isRegularId, toImmutableIds } from "./messages.ts";
 
 const quote = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
@@ -23,18 +26,23 @@ function filterFor(labelId: string): string | null {
   return category !== null ? `categories/any(c:c eq ${quote(category)})` : null;
 }
 
-async function scope(accountId: string, labelIds: string[]) {
-  for (const labelId of labelIds) {
-    const folder = await folderOfLabel(accountId, labelId);
-    if (folder) return `/me/mailFolders/${encodeURIComponent(folder)}/messages`;
-  }
-  return "/me/messages";
-}
+const messagesIn = (folder: string | null) =>
+  folder ? `/me/mailFolders/${encodeURIComponent(folder)}/messages` : "/me/messages";
 
-export async function listIds(
+const folderAmong = Effect.fnUntraced(function* (accountId: string, labelIds: string[]) {
+  for (const labelId of labelIds) {
+    const folder = yield* folderOfLabel(accountId, labelId);
+    if (folder) return folder;
+  }
+  return null;
+});
+
+const listing = pageOf(answers.message);
+
+export const listIds = Effect.fnUntraced(function* (
   accountId: string,
   params: { labelIds?: string[]; pageToken?: string; maxResults?: number },
-): Promise<{ ids: string[]; nextPageToken?: string }> {
+) {
   let url = params.pageToken;
   if (!url) {
     const labelIds = params.labelIds ?? [];
@@ -49,16 +57,16 @@ export async function listIds(
         "$orderby",
         labelIds.includes("DRAFT") ? "lastModifiedDateTime desc" : "receivedDateTime desc",
       );
-    url = `${await scope(accountId, labelIds)}?${query.toString()}`;
+    url = `${messagesIn(yield* folderAmong(accountId, labelIds))}?${query.toString()}`;
   }
-  const page = await graph<Page<{ id: string; parentFolderId?: string }>>(accountId, url);
+  const page = yield* askGraph(listing, accountId, url);
   return {
     ids: (page.value ?? [])
       .filter((m) => isSyncedFolder(accountId, m.parentFolderId))
       .map((m) => m.id),
     nextPageToken: page["@odata.nextLink"],
   };
-}
+});
 
 type Operator = { key: string; value: string; negated: boolean };
 
@@ -146,53 +154,54 @@ function labelOf(op: Operator, labels: { id: string; name: string }[]): string |
   );
 }
 
-export async function search(
+type Wanted = { op: Operator; label: string };
+
+function searchUrl(
+  accountId: string,
+  { ops, text }: ReturnType<typeof parse>,
+  wanted: Wanted[],
+  folder: string | null,
+  maxResults: number,
+): string {
+  const terms = [
+    ...text.split(" ").filter(Boolean).map(term),
+    ...ops.flatMap((op) => {
+      const t = kql(accountId, op);
+      return t ? [op.negated ? `NOT ${t}` : t] : [];
+    }),
+  ];
+  const query = new URLSearchParams({
+    $select: "id,conversationId,parentFolderId,isRead,flag,importance,categories",
+    $top: String(maxResults),
+  });
+  const filters = wanted.flatMap(({ op, label }) => {
+    const f = op.negated ? null : filterFor(label);
+    return f ? [f] : [];
+  });
+  if (terms.length > 0) query.set("$search", `"${terms.join(" ").replace(/"/g, '\\"')}"`);
+  // Graph can't search and filter at once: filter only when there's nothing to search.
+  else if (filters.length > 0) query.set("$filter", filters.join(" and "));
+  else query.set("$orderby", "receivedDateTime desc");
+  return `${messagesIn(folder)}?${query.toString()}`;
+}
+
+export const search = Effect.fnUntraced(function* (
   accountId: string,
   q: string,
   pageToken: string | undefined,
   maxResults: number,
   labels: { id: string; name: string }[],
-): Promise<{
-  refs: { id: string; threadId: string }[];
-  nextPageToken?: string;
-  resultSizeEstimate: number;
-}> {
-  const { ops, text } = parse(q);
-  const wanted = ops
+): Effect.fn.Return<FoundMail, Error> {
+  const parsed = parse(q);
+  const wanted = parsed.ops
     .map((op) => ({ op, label: labelOf(op, labels) }))
-    .filter((x): x is { op: Operator; label: string } => x.label !== null);
-  let folder: string | null = null;
-  for (const { op, label } of wanted) {
-    if (op.negated) continue;
-    folder = await folderOfLabel(accountId, label);
-    if (folder) break;
-  }
-
-  let url = pageToken;
-  if (!url) {
-    const terms = [
-      ...text.split(" ").filter(Boolean).map(term),
-      ...ops.flatMap((op) => {
-        const t = kql(accountId, op);
-        return t ? [op.negated ? `NOT ${t}` : t] : [];
-      }),
-    ];
-    const query = new URLSearchParams({
-      $select: "id,conversationId,parentFolderId,isRead,flag,importance,categories",
-      $top: String(maxResults),
-    });
-    const filters = wanted.flatMap(({ op, label }) => {
-      const f = op.negated ? null : filterFor(label);
-      return f ? [f] : [];
-    });
-    if (terms.length > 0) query.set("$search", `"${terms.join(" ").replace(/"/g, '\\"')}"`);
-    // Graph can't search and filter at once: filter only when there's nothing to search.
-    else if (filters.length > 0) query.set("$filter", filters.join(" and "));
-    else query.set("$orderby", "receivedDateTime desc");
-    url = `${folder ? `/me/mailFolders/${encodeURIComponent(folder)}/messages` : "/me/messages"}?${query.toString()}`;
-  }
-
-  const page = await graph<Page<ApiMessage>>(accountId, url);
+    .filter((x): x is Wanted => x.label !== null);
+  const folder = yield* folderAmong(
+    accountId,
+    wanted.filter(({ op }) => !op.negated).map(({ label }) => label),
+  );
+  const url = pageToken || searchUrl(accountId, parsed, wanted, folder, maxResults);
+  const page = yield* askGraph(listing, accountId, url);
   let refs = (page.value ?? [])
     .filter((message) => {
       if (!isSyncedFolder(accountId, message.parentFolderId)) return false;
@@ -205,7 +214,7 @@ export async function search(
     .map((message) => ({ id: message.id, threadId: message.conversationId || message.id }));
   const regular = refs.filter((r) => isRegularId(r.id)).map((r) => r.id);
   if (regular.length > 0) {
-    const immutable = await toImmutableIds(accountId, regular);
+    const immutable = yield* toImmutableIds(accountId, regular);
     refs = refs.flatMap((r) => {
       if (!isRegularId(r.id)) return [r];
       const id = immutable.get(r.id);
@@ -218,4 +227,4 @@ export async function search(
     nextPageToken: next,
     resultSizeEstimate: refs.length + (next ? maxResults : 0),
   };
-}
+});

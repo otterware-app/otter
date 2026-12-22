@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/runtime/effects";
 import { splitAddressList } from "@otter/shared/mail-address";
 import { fromBase64, randomHex, sha256Hex, toBase64, utf8Encode } from "@otter/shared/bytes";
 import { platform } from "@otter/runtime/platform";
@@ -202,24 +204,26 @@ export function buildMime(params: OutgoingMessage): string {
 }
 
 /** Bound temporary byte buffers when hashing a draft with large attachments on the phone. */
-export async function attachmentFingerprint(attachments: readonly ComposeAttachment[] = []) {
-  const parts = [];
+export const attachmentFingerprint = Effect.fnUntraced(function* (
+  attachments: readonly ComposeAttachment[] = [],
+) {
+  const parts: [string, string, string[]][] = [];
   const chunkSize = 1024 * 1024;
   for (const { name, mimeType, base64 } of attachments) {
     const chunks: string[] = [];
     for (let offset = 0; offset < base64.length; offset += chunkSize) {
-      chunks.push(await sha256Hex(base64.slice(offset, offset + chunkSize)));
+      chunks.push(yield* sha256Hex(base64.slice(offset, offset + chunkSize)));
     }
     parts.push([name, mimeType, chunks]);
   }
-  return sha256Hex(JSON.stringify(parts));
-}
+  return yield* sha256Hex(JSON.stringify(parts));
+});
 
-export async function pickComposeAttachments(
+export const pickComposeAttachments = Effect.fnUntraced(function* (
   existingBytes: number,
-  files = platform().userFiles,
-): Promise<{ attachments: ComposeAttachment[]; error?: string }> {
-  const picked = await files.pick();
+  files: ReturnType<typeof platform>["userFiles"] = platform().userFiles,
+): Effect.fn.Return<{ attachments: ComposeAttachment[]; error?: string }, Error> {
+  const picked = yield* attempt(() => files.pick());
   const total = picked.reduce((sum, file) => sum + file.bytes.length, existingBytes);
   if (total > MAX_ATTACHMENT_TOTAL_BYTES) {
     return { attachments: [], error: "Attachments can total at most 25 MB." };
@@ -232,4 +236,4 @@ export async function pickComposeAttachments(
       base64: toBase64(file.bytes),
     })),
   };
-}
+});

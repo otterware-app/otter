@@ -1,9 +1,10 @@
 import { otterState } from "./session.ts";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate, type Operations } from "../effects.ts";
+import { evaluate, type Operations } from "../effects.ts";
 import type { AccountOperations } from "@otter/contracts/operations";
-import { type NotificationConnection, type PutPushDeviceRequest } from "@otter/contracts/relay";
-import { SignInCancelledError } from "./google.ts";
+import { z } from "zod";
+import { type PutPushDeviceRequest } from "@otter/contracts/relay";
+
 import { platform } from "../platform.ts";
 import { getAccount } from "../connections/account-store.ts";
 import { getImapPassword } from "../connections/imap-passwords.ts";
@@ -34,8 +35,7 @@ export const identity: Operations<AccountOperations> = {
       const user = getOtterUser();
       if (!user || p?.userId !== user.id)
         return yield* Effect.fail(new Error("The Otter account changed."));
-      if (p.device === null)
-        return yield* attempt(() => relayRequest<void>("DELETE", "/v1/push/device"));
+      if (p.device === null) return yield* relayRequest<void>("DELETE", "/v1/push/device");
       const { token, topic, environment, mode, mailboxes } = p.device ?? {};
       if (
         typeof token !== "string" ||
@@ -47,15 +47,13 @@ export const identity: Operations<AccountOperations> = {
         !mailboxes.every((email) => typeof email === "string")
       )
         return yield* Effect.fail(new Error("Invalid APNs device."));
-      return yield* attempt(() =>
-        relayRequest<void>("PUT", "/v1/push/device", {
-          token,
-          topic,
-          environment,
-          mode,
-          mailboxes,
-        } satisfies PutPushDeviceRequest),
-      );
+      return yield* relayRequest<void>("PUT", "/v1/push/device", {
+        token,
+        topic,
+        environment,
+        mode,
+        mailboxes,
+      } satisfies PutPushDeviceRequest);
     }),
 
   setAgentPushDevice: (params) =>
@@ -67,8 +65,7 @@ export const identity: Operations<AccountOperations> = {
       if (!user || p?.userId !== user.id)
         return yield* Effect.fail(new Error("The Otter account changed."));
       const device = p.device;
-      if (device === null)
-        return yield* attempt(() => relayRequest<void>("DELETE", "/v1/push/device"));
+      if (device === null) return yield* relayRequest<void>("DELETE", "/v1/push/device");
       const { token, topic, environment } = device ?? {};
       if (
         typeof token !== "string" ||
@@ -78,33 +75,46 @@ export const identity: Operations<AccountOperations> = {
         (environment !== "sandbox" && environment !== "production")
       )
         return yield* Effect.fail(new Error("Invalid APNs device."));
-      return yield* attempt(() =>
-        relayRequest<void>("PUT", "/v1/push/device", {
-          token,
-          topic,
-          environment,
-          mode: "all",
-          mailboxes: [],
-        } satisfies PutPushDeviceRequest),
-      );
+      return yield* relayRequest<void>("PUT", "/v1/push/device", {
+        token,
+        topic,
+        environment,
+        mode: "all",
+        mailboxes: [],
+      } satisfies PutPushDeviceRequest);
     }),
 
   notificationConnections: () =>
     Effect.gen(function* () {
       if (!getOtterUser())
         return { connections: [], providers: { gmail: false, outlook: false, imap: false } };
-      return yield* attempt(() =>
-        relayRequest<{
-          connections: NotificationConnection[];
-          providers: Record<string, boolean>;
-        }>("GET", "/v1/notification-connections"),
+      const raw = yield* relayRequest<unknown>("GET", "/v1/notification-connections");
+      return yield* evaluate(() =>
+        z
+          .object({
+            connections: z
+              .array(
+                z
+                  .object({
+                    email: z.string(),
+                    provider: z.enum(["gmail", "outlook", "imap"]),
+                    status: z.enum(["connecting", "ready", "reauthorize", "retry"]),
+                    updatedAt: z.number(),
+                  })
+                  .nullable()
+                  .catch(null),
+              )
+              .transform((items) => items.filter((item) => item !== null)),
+            providers: z.record(z.string(), z.boolean()),
+          })
+          .parse(raw),
       );
     }),
 
   connectNotifications: (params) =>
     Effect.gen(function* () {
       const { accountId } = params as { accountId: string };
-      const account = yield* attempt(() => getAccount(accountId));
+      const account = yield* getAccount(accountId);
       if (!account || !getOtterUser())
         return yield* Effect.fail(new Error("Sign in to your Otter account first."));
       if (!isSignedIn(account))
@@ -113,30 +123,32 @@ export const identity: Operations<AccountOperations> = {
         const password = getImapPassword(accountId);
         if (!password || !account.imap)
           return yield* Effect.fail(new Error("Reconnect this IMAP mailbox first."));
-        yield* attempt(() =>
-          relayRequest("PUT", "/v1/notification-connections/imap", {
-            email: account.email,
-            password,
-            settings: account.imap,
-          }),
-        );
+        yield* relayRequest("PUT", "/v1/notification-connections/imap", {
+          email: account.email,
+          password,
+          settings: account.imap,
+        });
         return { connected: true as const };
       }
-      return yield* attempt(() =>
-        relayRequest<{ url: string }>("POST", "/v1/notification-connections/authorize", {
+      const answer = yield* relayRequest<unknown>(
+        "POST",
+        "/v1/notification-connections/authorize",
+        {
           email: account.email,
           returnTo: RETURN_TO[platform().kind],
-        }),
+        },
       );
+      return yield* evaluate(() => z.object({ url: z.string() }).parse(answer));
     }),
 
   disconnectNotifications: (params) =>
     Effect.gen(function* () {
       const { accountId } = params as { accountId: string };
-      const account = yield* attempt(() => getAccount(accountId));
+      const account = yield* getAccount(accountId);
       if (!account) return;
-      yield* attempt(() =>
-        relayRequest("DELETE", "/v1/notification-connections/" + encodeURIComponent(account.email)),
+      yield* relayRequest(
+        "DELETE",
+        "/v1/notification-connections/" + encodeURIComponent(account.email),
       );
     }),
 
@@ -145,38 +157,34 @@ export const identity: Operations<AccountOperations> = {
       const google = platform().google;
       if (!google.signInForIdToken) {
         const callback = typeof params?.callbackURL === "string" ? params.callbackURL : "";
-        return { redirectTo: yield* attempt(() => signInRedirect(callback)) };
+        return { redirectTo: yield* signInRedirect(callback) };
       }
       const authorize = google.signInForIdToken.bind(google);
-      yield* attempt(() => signIn(authorize));
+      yield* signIn(authorize);
       return otterState();
-    }).pipe(
-      Effect.catch((error) =>
-        error instanceof SignInCancelledError ? Effect.succeed(null) : Effect.fail(error),
-      ),
-    ),
+    }).pipe(Effect.catchTag("SignInCancelledError", () => Effect.succeed(null))),
 
   cancelSignIn: () => evaluate(cancelSignIn),
 
   signOut: () =>
     Effect.gen(function* () {
-      yield* attempt(() => signOut());
+      yield* signOut();
       return otterState();
     }),
 
-  listDevices: () => attempt(() => listDevices()),
+  listDevices: () => listDevices(),
 
   signOutDevice: (params) =>
     Effect.gen(function* () {
       const token = (params as { token?: unknown } | undefined)?.token;
       if (typeof token !== "string")
         return yield* Effect.fail(new Error('Invalid parameter: "token".'));
-      yield* attempt(() => signOutDevice(token));
+      yield* signOutDevice(token);
     }),
 
   deleteAccount: () =>
     Effect.gen(function* () {
-      yield* attempt(() => deleteOtterAccount());
+      yield* deleteOtterAccount();
       return otterState();
     }),
 };

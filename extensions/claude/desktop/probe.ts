@@ -1,6 +1,9 @@
+import * as Fiber from "effect/Fiber";
+import * as Exit from "effect/Exit";
+import { z } from "zod";
 import * as Effect from "effect/Effect";
 import { promisify } from "node:util";
-import { execFile, type ExecFileException } from "node:child_process";
+import { execFile } from "node:child_process";
 import { agentWorkspace } from "@otter/otter-desktop/extension-kit";
 import { attempt, evaluate } from "@otter/core/extension-kit";
 import type {
@@ -16,23 +19,40 @@ const VERSION_TIMEOUT_MS = 10_000;
 
 const runFile = promisify(execFile);
 
-export async function claudeVersion(settings: ClaudeSettings, activity: AgentActivity) {
-  const check = () =>
-    runFile(claudeBinary(settings), ["--version"], {
-      timeout: VERSION_TIMEOUT_MS,
-      env: claudeEnv(settings),
-      signal: activity.signal,
-    });
-  const { stdout, stderr } = await check().catch(async (error: ExecFileException) => {
-    const interrupted =
-      error.signal === "SIGTERM" || error.signal === "SIGKILL" || error.signal === "SIGHUP";
-    const busy = error.code === "EAGAIN" || error.code === "ETXTBSY";
-    if ((!interrupted && !busy) || !(await activity.wait(250))) throw error;
-    activity.signal.throwIfAborted();
-    return check();
-  });
-  return `${stdout}${stderr}`.match(/\d+\.\d+\.\d+/)?.[0] ?? "";
-}
+const transient = z.union([
+  z.object({ signal: z.enum(["SIGTERM", "SIGKILL", "SIGHUP"]) }),
+  z.object({ code: z.enum(["EAGAIN", "ETXTBSY"]) }),
+]);
+export const claudeVersion = Effect.fnUntraced(function* (
+  settings: ClaudeSettings,
+  activity: AgentActivity,
+) {
+  const check = Effect.tryPromise({
+    try: (signal) =>
+      runFile(claudeBinary(settings), ["--version"], { env: claudeEnv(settings), signal }),
+    catch: (error) => error,
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: VERSION_TIMEOUT_MS,
+      orElse: () =>
+        Effect.fail(
+          Object.assign(new Error("Claude version check timed out."), { signal: "SIGTERM" }),
+        ),
+    }),
+  );
+  const output = yield* check.pipe(
+    Effect.retry({
+      times: 1,
+      while: (error) => {
+        if (!transient.safeParse(error).success || activity.closed) return false;
+        return Fiber.await(activity.run(Effect.sleep(250))).pipe(
+          Effect.map((exit) => Exit.isSuccess(exit) && !activity.closed),
+        );
+      },
+    }),
+  );
+  return `${output.stdout}${output.stderr}`.match(/\d+\.\d+\.\d+/)?.[0] ?? "";
+});
 
 function authLabel(account: {
   subscriptionType?: string;
@@ -57,12 +77,21 @@ const EFFORT_LABELS: Record<string, string> = {
   max: "Max",
 };
 
-type ModelInfo = {
-  value: string;
-  displayName: string;
-  supportedEffortLevels?: string[];
-  supportsFastMode?: boolean;
-};
+const text = z.string().optional().catch(undefined);
+const model = z.object({
+  value: z.string(),
+  displayName: z.string(),
+  supportedEffortLevels: z.array(z.string()).catch([]),
+  supportsFastMode: z.boolean().catch(false),
+});
+type ModelInfo = z.infer<typeof model>;
+const initialization = z.object({
+  models: z.array(model),
+  commands: z.array(z.object({ name: z.string(), description: text })).catch([]),
+  account: z
+    .object({ subscriptionType: text, tokenSource: text, apiProvider: text, email: text })
+    .nullish(),
+});
 
 function modelOptions(m: ModelInfo): ProviderModelOption[] {
   const options: ProviderModelOption[] = [];
@@ -108,9 +137,11 @@ type ProbeResult = {
 
 export const probe = Effect.fn("Claude.probe")(function* (settings: ClaudeSettings) {
   const { query } = yield* attempt(loadClaudeSdk);
-  const cwd = yield* attempt(agentWorkspace);
-  const abort = new AbortController();
-  const prompts = promptQueue();
+  const cwd = yield* agentWorkspace;
+
+  const prompts = yield* Effect.acquireRelease(Effect.sync(promptQueue), (q) =>
+    Effect.sync(() => q.close()),
+  );
   const q = yield* Effect.acquireRelease(
     evaluate(() =>
       query({
@@ -118,7 +149,6 @@ export const probe = Effect.fn("Claude.probe")(function* (settings: ClaudeSettin
         options: {
           persistSession: false,
           pathToClaudeCodeExecutable: claudeBinary(settings),
-          abortController: abort,
           settingSources: ["user", "project", "local"],
           settings: { disableAllHooks: true },
           allowedTools: [],
@@ -135,21 +165,17 @@ export const probe = Effect.fn("Claude.probe")(function* (settings: ClaudeSettin
         },
       }),
     ),
-    (query) =>
-      Effect.sync(() => {
-        prompts.close();
-        abort.abort();
-        query.close();
-      }),
+    (query) => evaluate(() => query.close()).pipe(Effect.ignore),
   );
-  const init = yield* attempt(() => q.initializationResult());
-  const models = (init.models as ModelInfo[]).map((m) => ({
+  const value = yield* attempt(() => q.initializationResult());
+  const init = yield* evaluate(() => initialization.parse(value));
+  const models = init.models.map((m) => ({
     slug: m.value,
     name: m.displayName,
     ...(m.value === "default" ? { isDefault: true } : {}),
     options: modelOptions(m),
   }));
-  const skills = (init.commands ?? []).map((c: { name: string; description?: string }) => ({
+  const skills = init.commands.map((c) => ({
     name: c.name,
     description: c.description ?? "",
     category: null,

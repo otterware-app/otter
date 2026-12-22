@@ -1,3 +1,6 @@
+import { z } from "zod";
+import { attempt, evaluate } from "../effects.ts";
+import * as Effect from "effect/Effect";
 import { broadcast } from "../events.ts";
 import { logger } from "../logger.ts";
 import { platform } from "../platform.ts";
@@ -10,32 +13,39 @@ import type { MailAccount } from "@otter/contracts/mail-model";
 const USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
 const FETCH_TIMEOUT_MS = 10_000;
 
-async function googleProfile(
+const googleProfile = Effect.fnUntraced(function* (
   account: MailAccount,
   assertActive: () => void,
-): Promise<{ name?: string; picture?: string }> {
-  const token = await platform().google.getAccessToken(account.id);
-  assertActive();
-  const response = await fetch(USERINFO_URL, {
-    headers: { Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  if (!response.ok) return {};
-  return (await response.json()) as { name?: string; picture?: string };
-}
+): Effect.fn.Return<{ name?: string; picture?: string }, Error> {
+  const token = yield* attempt(() => platform().google.getAccessToken(account.id));
+  yield* evaluate(() => assertActive());
+  return yield* Effect.gen(function* () {
+    const signal = yield* Effect.abortSignal;
+    const response = yield* attempt(() =>
+      fetch(USERINFO_URL, { headers: { Authorization: `Bearer ${token}` }, signal }),
+    );
+    if (!response.ok) return {};
+    const value: unknown = yield* attempt(() => response.json());
+    const field = z.string().optional().catch(undefined);
+    return z.object({ name: field, picture: field }).safeParse(value).data ?? {};
+  }).pipe(Effect.scoped, Effect.timeout(FETCH_TIMEOUT_MS));
+});
 
-async function refreshProfile(account: MailAccount, assertActive: () => void): Promise<boolean> {
+const refreshProfile = Effect.fnUntraced(function* (
+  account: MailAccount,
+  assertActive: () => void,
+): Effect.fn.Return<boolean, Error> {
   const { name, picture } =
     account.provider === "outlook"
-      ? await microsoftProfile(account.id, assertActive)
-      : await googleProfile(account, assertActive);
-  assertActive();
+      ? yield* microsoftProfile(account.id, assertActive)
+      : yield* googleProfile(account, assertActive);
+  yield* evaluate(() => assertActive());
   const newName = name && name !== account.name ? name : undefined;
   const newPicture = picture && picture !== account.picture ? picture : undefined;
   if (!newName && !newPicture) return false;
   let updated = account;
   const edited: ("name" | "picture")[] = [];
-  const changed = await editAccount(
+  const changed = yield* editAccount(
     account.id,
     (current) => {
       updated = { ...current };
@@ -52,29 +62,30 @@ async function refreshProfile(account: MailAccount, assertActive: () => void): P
     assertActive,
   );
   if (!changed) return false;
-  assertActive();
-  await accountEdited(updated, edited);
+  yield* evaluate(() => assertActive());
+  yield* accountEdited(updated, edited);
   return true;
-}
+});
 
-export async function refreshProfiles(
+export const refreshProfiles = Effect.fnUntraced(function* (
   check?: () => void,
   capture: (id: string) => ReturnType<typeof captureMailbox> | undefined = captureMailbox,
-): Promise<void> {
-  check?.();
+): Effect.fn.Return<void, Error> {
+  yield* evaluate(() => check?.());
   const owner = captureMailbox();
-  const accounts = await listSignIns();
+  const accounts = yield* listSignIns();
   if (!owner.current()) return;
   const targets = accounts.map((account) => ({ account, mailbox: capture(account.id) }));
   let changed = false;
   for (const { account, mailbox } of targets) {
     if (!mailbox?.current() || account.provider === "imap" || !isSignedIn(account)) continue;
-    try {
-      changed = (await refreshProfile(account, mailbox.assertActive)) || changed;
-    } catch (err) {
-      if (mailbox.current())
-        logger.info("google-profile", `Couldn't read ${account.email}'s profile: ${String(err)}`);
-    }
+    const result = yield* Effect.result(refreshProfile(account, mailbox.assertActive));
+    if (result._tag === "Success") changed = result.success || changed;
+    else if (mailbox.current())
+      logger.info(
+        "google-profile",
+        `Couldn't read ${account.email}'s profile: ${String(result.failure)}`,
+      );
   }
   if (changed && owner.current()) broadcast("gmail:accounts-changed");
-}
+});

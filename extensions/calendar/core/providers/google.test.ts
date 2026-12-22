@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
@@ -56,11 +57,13 @@ describe("Google Calendar events", () => {
       },
     } as unknown as Platform);
     replies.push({ status: 401, body: {} }, { body: { items: [event] } });
-    const read = await listEvents(ME, {
-      from: "2026-10-01T00:00:00Z",
-      to: "2026-10-08T00:00:00Z",
-      limit: 50,
-    });
+    const read = await Effect.runPromise(
+      listEvents(ME, {
+        from: "2026-10-01T00:00:00Z",
+        to: "2026-10-08T00:00:00Z",
+        limit: 50,
+      }),
+    );
     expect(calls).toHaveLength(2);
     expect(tokens).toContainEqual({ forceRefresh: true });
     expect(read).toHaveLength(1);
@@ -69,19 +72,23 @@ describe("Google Calendar events", () => {
   it("gives up when the refreshed token is refused too", async () => {
     replies.push({ status: 401, body: {} }, { status: 401, body: {} });
     await expect(
-      listEvents(ME, { from: "2026-10-01T00:00:00Z", to: "2026-10-08T00:00:00Z", limit: 50 }),
+      Effect.runPromise(
+        listEvents(ME, { from: "2026-10-01T00:00:00Z", to: "2026-10-08T00:00:00Z", limit: 50 }),
+      ),
     ).rejects.toThrow("Calendar API error: 401");
     expect(calls).toHaveLength(2);
   });
 
   it("reads events as the tools show them", async () => {
     replies.push({ body: { items: [event] } });
-    const [read] = await listEvents(ME, {
-      from: "2026-10-01T00:00:00Z",
-      to: "2026-10-08T00:00:00Z",
-      query: "standup",
-      limit: 50,
-    });
+    const [read] = await Effect.runPromise(
+      listEvents(ME, {
+        from: "2026-10-01T00:00:00Z",
+        to: "2026-10-08T00:00:00Z",
+        query: "standup",
+        limit: 50,
+      }),
+    );
     const url = calls[0].url;
     expect(url.pathname).toBe("/calendar/v3/calendars/primary/events");
     expect(url.searchParams.get("singleEvents")).toBe("true");
@@ -98,16 +105,18 @@ describe("Google Calendar events", () => {
 
   it("creates an hour-long event with a video call, telling attendees", async () => {
     replies.push({ body: event });
-    await createEvent(
-      ME,
-      {
-        title: "Review",
-        start: "2026-10-02T14:00:00Z",
-        timeZone: "Europe/Paris",
-        attendees: ["ada@example.com"],
-        videoCall: true,
-      },
-      true,
+    await Effect.runPromise(
+      createEvent(
+        ME,
+        {
+          title: "Review",
+          start: "2026-10-02T14:00:00Z",
+          timeZone: "Europe/Paris",
+          attendees: ["ada@example.com"],
+          videoCall: true,
+        },
+        true,
+      ),
     );
     const { method, url, body } = calls[0];
     expect(method).toBe("POST");
@@ -124,7 +133,7 @@ describe("Google Calendar events", () => {
 
   it("takes Google Meet off an event", async () => {
     replies.push({ body: event });
-    await updateEvent(ME, "ev1", { videoCall: false }, false);
+    await Effect.runPromise(updateEvent(ME, "ev1", { videoCall: false }, false));
     expect(calls[0].method).toBe("PATCH");
     expect(calls[0].url.searchParams.get("conferenceDataVersion")).toBe("1");
     expect(calls[0].body).toEqual({ conferenceData: null });
@@ -162,14 +171,16 @@ describe("Google Calendar events", () => {
         ],
       },
     });
-    const [usual, own] = await listEvents(ME, {
-      from: "2026-10-01T00:00:00Z",
-      to: "2026-10-08T00:00:00Z",
-      limit: 5,
-    });
+    const [usual, own] = await Effect.runPromise(
+      listEvents(ME, {
+        from: "2026-10-01T00:00:00Z",
+        to: "2026-10-08T00:00:00Z",
+        limit: 5,
+      }),
+    );
     expect(usual.reminders).toBeNull();
     expect(own.reminders).toEqual([5, 30]);
-    const [calendar] = await listCalendars(ME);
+    const [calendar] = await Effect.runPromise(listCalendars(ME));
     expect(calendar).toMatchObject({ reminders: [10], reminderLimit: 5 });
   });
 
@@ -179,12 +190,12 @@ describe("Google Calendar events", () => {
       body: {
         defaultReminders: [
           { method: "popup", minutes: 10 },
-          { method: "email", minutes: 30 },
+          { method: "email", minutes: 30, extra: { policy: "keep" } },
         ],
       },
     });
     replies.push({ body: event });
-    await updateEvent(ME, "ev1", { reminders: [0, 15] }, false);
+    await Effect.runPromise(updateEvent(ME, "ev1", { reminders: [0, 15] }, false));
     expect(calls[1].url.pathname).toBe("/calendar/v3/users/me/calendarList/primary");
     const patch = calls[2];
     expect(patch.method).toBe("PATCH");
@@ -195,7 +206,7 @@ describe("Google Calendar events", () => {
         overrides: [
           { method: "popup", minutes: 0 },
           { method: "popup", minutes: 15 },
-          { method: "email", minutes: 30 },
+          { method: "email", minutes: 30, extra: { policy: "keep" } },
         ],
       },
     });
@@ -222,17 +233,21 @@ describe("Google Calendar events", () => {
         ],
       },
     });
-    const read = await listEvents(ME, {
-      from: "2026-10-01T00:00:00Z",
-      to: "2026-10-08T00:00:00Z",
-      limit: 50,
-    });
+    const read = await Effect.runPromise(
+      listEvents(ME, {
+        from: "2026-10-01T00:00:00Z",
+        to: "2026-10-08T00:00:00Z",
+        limit: 50,
+      }),
+    );
     expect(read.map((e) => e.meetingLink)).toEqual([teams, "https://acme.zoom.us/j/123"]);
   });
 
   it("ends an all-day event the next day", async () => {
     replies.push({ body: event });
-    await createEvent(ME, { title: "Off", start: "2026-10-05", allDay: true }, false);
+    await Effect.runPromise(
+      createEvent(ME, { title: "Off", start: "2026-10-05", allDay: true }, false),
+    );
     expect(calls[0].url.searchParams.get("sendUpdates")).toBe("none");
     expect(calls[0].body).toMatchObject({
       start: { date: "2026-10-05" },
@@ -242,22 +257,24 @@ describe("Google Calendar events", () => {
 
   it("repeats on the day it starts in its zone", async () => {
     replies.push({ body: event });
-    await createEvent(
-      ME,
-      {
-        title: "Late",
-        start: "2026-11-03T04:30:00Z",
-        repeat: "weekly",
-        timeZone: "America/New_York",
-      },
-      false,
+    await Effect.runPromise(
+      createEvent(
+        ME,
+        {
+          title: "Late",
+          start: "2026-11-03T04:30:00Z",
+          repeat: "weekly",
+          timeZone: "America/New_York",
+        },
+        false,
+      ),
     );
     expect(calls[0].body).toMatchObject({ recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO"] });
   });
 
   it("keeps an event's length when it moves", async () => {
     replies.push({ body: event }, { body: event });
-    await updateEvent(ME, "ev1", { start: "2026-10-01T10:00:00Z" }, true);
+    await Effect.runPromise(updateEvent(ME, "ev1", { start: "2026-10-01T10:00:00Z" }, true));
     expect(calls.map((c) => c.method)).toEqual(["GET", "PATCH"]);
     expect(calls[1].body).toMatchObject({
       start: { dateTime: "2026-10-01T10:00:00.000Z" },
@@ -267,14 +284,18 @@ describe("Google Calendar events", () => {
   });
 
   it("answers an invitation as you, keeping the other attendees", async () => {
-    replies.push({ body: event }, { body: event });
-    await respondToEvent(ME, "ev1", "accepted");
+    const attendees = event.attendees.map((a) => ({ ...a, extra: { key: a.email } }));
+    replies.push(
+      { body: { ...event, attendees, recurrence: ["RRULE:FREQ=DAILY"] } },
+      { body: event },
+    );
+    await Effect.runPromise(respondToEvent(ME, "ev1", "accepted"));
     expect(calls[1].method).toBe("PATCH");
     expect(calls[1].url.searchParams.get("sendUpdates")).toBe("all");
     expect(calls[1].body).toEqual({
       attendees: [
-        { email: "ada@example.com", responseStatus: "accepted" },
-        { email: ME, self: true, responseStatus: "accepted" },
+        { email: "ada@example.com", responseStatus: "accepted", extra: { key: "ada@example.com" } },
+        { email: ME, self: true, responseStatus: "accepted", extra: { key: ME } },
       ],
     });
   });
@@ -282,7 +303,7 @@ describe("Google Calendar events", () => {
   it("says when the sign-in may not use the calendar", async () => {
     replies.push({ status: 403, body: { error: { message: "Request had insufficient scopes" } } });
     await expect(
-      listEvents(ME, { from: "2026-10-01", to: "2026-10-02", limit: 5 }),
+      Effect.runPromise(listEvents(ME, { from: "2026-10-01", to: "2026-10-02", limit: 5 })),
     ).rejects.toBeInstanceOf(NoCalendarAccess);
   });
 });

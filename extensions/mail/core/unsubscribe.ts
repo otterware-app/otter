@@ -33,8 +33,9 @@ const lookup = Effect.fnUntraced(function* (owner: MailboxSession, messageId: st
   yield* evaluate(() => assertMailboxActive(accountId));
   const cache = headers(owner);
   if (cache.has(messageId)) return cache.get(messageId)!;
-  const { listUnsubscribe, oneClick } = yield* attempt(() =>
-    providerFor(accountId).getUnsubscribeHeaders(accountId, messageId),
+  const { listUnsubscribe, oneClick } = yield* providerFor(accountId).getUnsubscribeHeaders(
+    accountId,
+    messageId,
   );
   yield* evaluate(owner.assertActive);
   const parsed = listUnsubscribe ? parse(listUnsubscribe, oneClick) : null;
@@ -75,7 +76,7 @@ export function unsubscribeEmail(
 
 const sendUnsubscribeEmail = Effect.fnUntraced(function* (owner: MailboxSession, mailto: string) {
   const { accountId } = owner;
-  const account = yield* attempt(() => getAccount(accountId));
+  const account = yield* getAccount(accountId);
   yield* evaluate(owner.assertActive);
   if (!account) return yield* Effect.fail(new Error("This mailbox no longer exists."));
   const { raw } = yield* evaluate(() =>

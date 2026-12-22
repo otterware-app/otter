@@ -1,3 +1,7 @@
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Schedule from "effect/Schedule";
+import { attempt } from "@otter/shared/effects";
 import {
   BrowserWindow,
   app,
@@ -27,25 +31,38 @@ import { BROWSER_PARTITION, getBrowserSession } from "./session.ts";
 import { setupThumbnails } from "./thumbnails.ts";
 
 let webStoreStarted = false;
-let webStoreTimer: ReturnType<typeof setTimeout> | null = null;
+let webStoreTimer: Fiber.Fiber<void> | null = null;
 
 function ensureWebStore(ses: Session): void {
   if (webStoreStarted) return;
   webStoreStarted = true;
   if (webStoreTimer) {
-    clearTimeout(webStoreTimer);
+    webStoreTimer.interruptUnsafe();
     webStoreTimer = null;
   }
   // The library's own updater leaves its update check's rejection unhandled.
-  installChromeWebStore({ session: ses, beforeInstall: confirmInstall, autoUpdate: false }).then(
-    () => {
-      keepExtensionsUpdated(ses);
-      app.on("browser-window-focus", () => keepExtensionsUpdated(ses));
-      setInterval(() => keepExtensionsUpdated(ses), 60 * 60_000).unref();
-    },
-    (error: unknown) =>
-      host().logger.error("browser", "Chrome Web Store setup failed", { error: String(error) }),
+  const updates = Effect.runFork(
+    Effect.gen(function* () {
+      const installed = yield* Effect.result(
+        attempt(() =>
+          installChromeWebStore({ session: ses, beforeInstall: confirmInstall, autoUpdate: false }),
+        ),
+      );
+      if (installed._tag === "Failure") {
+        host().logger.error("browser", "Chrome Web Store setup failed", {
+          error: String(installed.failure),
+        });
+        return;
+      }
+      const check = () => keepExtensionsUpdated(ses);
+      app.on("browser-window-focus", check);
+      yield* Effect.sync(check).pipe(
+        Effect.repeat(Schedule.fixed("1 hour")),
+        Effect.ensuring(Effect.sync(() => app.off("browser-window-focus", check))),
+      );
+    }),
   );
+  app.once("will-quit", () => updates.interruptUnsafe());
 }
 
 /** `preloadPath`: the built `@otter/extension-browser/preload/extensions`, beside the app's main. */
@@ -97,8 +114,12 @@ export function setupBrowser(browserHost: BrowserHost, preloadPath: string): voi
   setupExtensions(preloadPath);
   // Defer Chrome Web Store & extension worker startup until after initial app launch settles,
   // or immediately when the first browser webview attaches.
-  webStoreTimer = setTimeout(() => ensureWebStore(ses), 1_500);
-  webStoreTimer.unref();
+  webStoreTimer = Effect.runFork(
+    Effect.sync(() => {
+      webStoreTimer = null;
+      ensureWebStore(ses);
+    }).pipe(Effect.delay(1500)),
+  );
 }
 
 const EXTENSION_UPDATE_INTERVAL_MS = 3 * 60 * 60_000;
@@ -107,16 +128,22 @@ let lastExtensionUpdate = 0;
 export function keepExtensionsUpdated(ses: Session): void {
   if (Date.now() - lastExtensionUpdate < EXTENSION_UPDATE_INTERVAL_MS) return;
   lastExtensionUpdate = Date.now();
-  updateExtensions(ses).catch((error: unknown) => {
-    // Undici's fetch rejects with this when the network does: offline, a connect timeout.
-    if (error instanceof TypeError && error.message === "fetch failed") {
-      host().logger.warn("browser", "Couldn't check for extension updates", {
-        error: String(error.cause ?? error),
-      });
-    } else {
-      host().logger.error("browser", "Extension update failed", error);
-    }
-  });
+  Effect.runFork(
+    attempt(() => updateExtensions(ses)).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          // Undici's fetch rejects with this when the network does: offline, a connect timeout.
+          if (error instanceof TypeError && error.message === "fetch failed") {
+            host().logger.warn("browser", "Couldn't check for extension updates", {
+              error: String(error.cause ?? error),
+            });
+          } else {
+            host().logger.error("browser", "Extension update failed", error);
+          }
+        }),
+      ),
+    ),
+  );
 }
 
 async function openOutside(page: WebContents, url: string): Promise<void> {

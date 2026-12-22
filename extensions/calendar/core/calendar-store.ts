@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { SqlDatabase } from "@otter/runtime/platform";
 import { databaseFor, stmt, transaction as sqliteTransaction } from "@otter/runtime/sqlite";
 import type { CalendarEvent, CalendarInfo } from "./providers/provider.ts";
@@ -95,7 +96,24 @@ export function timesOf(event: CalendarEvent): { startMs: number; endMs: number 
   return { startMs, endMs };
 }
 
-const parse = (row: Record<string, unknown>) => JSON.parse(String(row.event)) as CalendarEvent;
+const eventFields = z.object({
+  id: z.string(),
+  title: z.string(),
+  start: z.string(),
+  end: z.string(),
+  allDay: z.boolean(),
+  attendees: z.array(z.object({ email: z.string() })),
+  reminders: z.array(z.number()).nullish(),
+});
+const storedEvent = z.custom<CalendarEvent>((value) => eventFields.safeParse(value).success);
+
+function parse(row: Record<string, unknown>): CalendarEvent | null {
+  try {
+    return storedEvent.safeParse(JSON.parse(String(row.event))).data ?? null;
+  } catch {
+    return null;
+  }
+}
 
 function put(d: SqlDatabase, accountId: string, calendarId: string, event: CalendarEvent): void {
   const { startMs, endMs } = timesOf(event);
@@ -141,7 +159,8 @@ export function seriesEvents(
       "SELECT event FROM calendar_events WHERE accountId = ? AND calendarId = ? AND seriesId = ?",
     )
     .all(accountId, calendarId, seriesId)
-    .map(parse);
+    .map(parse)
+    .filter((event) => event !== null);
 }
 
 /** The events in [fromMs, toMs); all-day ones as their dates fall in this time zone. */
@@ -163,7 +182,8 @@ export function eventsIn(
   }[];
   const out: CalendarEvent[] = [];
   for (const row of rows) {
-    const event = JSON.parse(row.event) as CalendarEvent;
+    const event = parse(row);
+    if (!event) continue;
     if (event.allDay) {
       const { startMs, endMs } = timesOf(event);
       if (startMs < toMs && endMs > fromMs) out.push(event);
@@ -240,9 +260,28 @@ export function windowOf(accountId: string, calendarId: string): Window | null {
     : null;
 }
 
+const calendarFields = z.object({
+  id: z.string(),
+  name: z.string(),
+  reminders: z.array(z.number()).nullish(),
+});
+const storedCalendar = z.custom<CalendarInfo>((value) => calendarFields.safeParse(value).success);
+const storedList = z.looseObject({
+  calendars: z
+    .array(storedCalendar.nullable().catch(null))
+    .transform((items) => items.filter((item) => item !== null)),
+  needsAccess: z.boolean().optional(),
+  syncedAt: z.number(),
+});
+
 export function getList(accountId: string): StoredList | null {
   const row = getDb().prepare("SELECT list FROM calendar_lists WHERE accountId = ?").get(accountId);
-  return row ? (JSON.parse(String(row.list)) as StoredList) : null;
+  if (!row) return null;
+  try {
+    return storedList.parse(JSON.parse(String(row.list)));
+  } catch {
+    return null;
+  }
 }
 
 /**

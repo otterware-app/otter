@@ -1,7 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import type { CalendarEvent } from "@otter/contracts/calendar";
 import * as Effect from "effect/Effect";
-import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import * as Fiber from "effect/Fiber";
+import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 import {
   CalendarSyncExpired,
@@ -9,7 +10,7 @@ import {
   type CalendarProvider as Provider,
 } from "@otter/extension-calendar/core/providers/provider";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { gate } from "@otter/runtime/testing";
+import { gate, type Promised } from "@otter/runtime/testing";
 import * as store from "@otter/extension-calendar/core/calendar-store";
 import { forgetCalendarAccount } from "@otter/extension-calendar/core/calendar-sync";
 import { invitations } from "@otter/extension-calendar/core/invitations";
@@ -22,17 +23,24 @@ import {
 import { syncCalendar } from "@otter/extension-calendar/core/windows";
 
 const provider = vi.hoisted(() => ({
-  syncEvents: vi.fn<Provider["syncEvents"]>(),
-  createEvent: vi.fn<Provider["createEvent"]>(),
-  updateEvent: vi.fn<Provider["updateEvent"]>(),
-  respond: vi.fn<Provider["respond"]>(),
-  stopWatchingEvents: vi.fn<Provider["stopWatchingEvents"]>(),
+  syncEvents: vi.fn<Promised<Provider["syncEvents"]>>(),
+  createEvent: vi.fn<Promised<Provider["createEvent"]>>(),
+  updateEvent: vi.fn<Promised<Provider["updateEvent"]>>(),
+  respond: vi.fn<Promised<Provider["respond"]>>(),
+  stopWatchingEvents: vi.fn<Promised<Provider["stopWatchingEvents"]>>(),
 }));
 
-vi.mock("@otter/extension-calendar/core/providers/index", () => ({
-  calendarProvider: () => provider,
-  providerForAccount: () => provider,
-}));
+vi.mock("@otter/extension-calendar/core/providers/index", async () => {
+  const { answering } = await import("@otter/runtime/testing");
+  const calendarProvider = () => ({
+    syncEvents: answering(provider.syncEvents),
+    createEvent: answering(provider.createEvent),
+    updateEvent: answering(provider.updateEvent),
+    respond: answering(provider.respond),
+    stopWatchingEvents: answering(provider.stopWatchingEvents),
+  });
+  return { calendarProvider, providerForAccount: calendarProvider };
+});
 
 const accountId = "work@example.test";
 const calendarId = "primary";
@@ -73,20 +81,18 @@ const edit = (title: string) =>
       patch: { title },
     }),
   );
-let stop: () => Promise<void>;
 let db: DatabaseSync;
 
 beforeEach(() => {
   vi.resetAllMocks();
   db = new DatabaseSync(":memory:");
   setPlatform({ database: () => db, broadcast, log: vi.fn() } as unknown as Platform);
-  stop = openCalendarSync();
+  const stop = openCalendarSync();
   provider.stopWatchingEvents.mockResolvedValue(undefined);
-});
-
-afterEach(async () => {
-  await stop();
-  db.close();
+  return async () => {
+    await Effect.runPromise(stop);
+    db.close();
+  };
 });
 
 it("limits range fetches, preserves order and isolates one calendar's refusal", async () => {
@@ -185,8 +191,8 @@ it("drops a stale delta and its token if a user edit finished during the request
       await release.promise;
       return { token: "v2", events: [], removed: [original.id] };
     });
-  await syncCalendar(session, calendarId);
-  const delta = syncCalendar(session, calendarId);
+  await Effect.runPromise(syncCalendar(session, calendarId));
+  const delta = Effect.runPromise(syncCalendar(session, calendarId));
   await started.promise;
   provider.updateEvent.mockResolvedValueOnce({ ...original, title: "Edited" });
   await edit("Edited");
@@ -202,8 +208,8 @@ it("re-lists an expired delta window exactly once", async () => {
     .mockResolvedValueOnce({ token: "v1", events: [], removed: [] })
     .mockRejectedValueOnce(new CalendarSyncExpired())
     .mockResolvedValueOnce({ token: "v2", events: [original], removed: [] });
-  await syncCalendar(session, calendarId);
-  await syncCalendar(session, calendarId);
+  await Effect.runPromise(syncCalendar(session, calendarId));
+  await Effect.runPromise(syncCalendar(session, calendarId));
   expect(provider.syncEvents.mock.calls.map(([, , request]) => request.token)).toEqual([
     null,
     "v1",
@@ -222,16 +228,18 @@ it.each(["work@example.test", "other@example.test"])(
       await release.promise;
       return original;
     });
-    const adding = invite.add("uid", {
-      title: original.title,
-      start: original.start,
-      end: original.end,
-    });
+    const adding = Effect.runPromise(
+      invite.add("uid", {
+        title: original.title,
+        start: original.start,
+        end: original.end,
+      }),
+    );
     forgetCalendarAccount(removed);
     release.resolve();
     await expect(adding).rejects.toThrow(Superseded);
     expect(invitations(accountId).added("uid")).toBeNull();
-    await expect(invite.respond("uid", "accepted")).rejects.toThrow(Superseded);
+    await expect(Effect.runPromise(invite.respond("uid", "accepted"))).rejects.toThrow(Superseded);
     expect(provider.respond).not.toHaveBeenCalled();
   },
 );
@@ -256,4 +264,55 @@ it("reopens the calendar schema and statements when a database bridge is reused 
   } finally {
     first.close();
   }
+});
+
+it("commits an accepted edit once when the caller stops waiting", async () => {
+  const started = gate(),
+    release = gate();
+  store.putEvent(accountId, calendarId, original);
+  provider.updateEvent.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return { ...original, title: "Confirmed" };
+  });
+  const editing = Effect.runFork(
+    calendar.updateEvent({
+      accountId,
+      calendarId,
+      eventId: original.id,
+      patch: { title: "Preview" },
+    }),
+  );
+  await started.promise;
+  editing.interruptUnsafe();
+  release.resolve();
+  await Effect.runPromise(Fiber.await(editing));
+  expect(provider.updateEvent).toHaveBeenCalledOnce();
+  expect(read()?.title).toBe("Confirmed");
+});
+
+it("keeps unfamiliar calendar and event fields and skips unreadable neighbors", () => {
+  const event = {
+    ...original,
+    seriesId: "series",
+    extra: { key: 1 },
+    attendees: [{ email: accountId, response: "accepted" as const, extra: 2 }],
+  };
+  store.putEvent(accountId, calendarId, event);
+  store.putEvent(accountId, calendarId, { ...event, id: "broken" });
+  db.prepare("UPDATE calendar_events SET event = ? WHERE id = ?").run("{", "broken");
+  expect(store.eventsIn(accountId, calendarId, 0, Date.parse("2030-01-01"))).toEqual([event]);
+  expect(store.seriesEvents(accountId, calendarId, "series")).toEqual([event]);
+  const item = { id: calendarId, name: "Work", meetings: "other", extra: 3 };
+  db.prepare("INSERT INTO calendar_lists (accountId,list) VALUES (?,?)").run(
+    accountId,
+    JSON.stringify({ syncedAt: 1, calendars: [null, item], extra: 4 }),
+  );
+  expect(store.getList(accountId)).toEqual({ syncedAt: 1, calendars: [item], extra: 4 });
+});
+
+it("keeps an unchanged list identical for the sync change check", () => {
+  const saved = { calendars: [], syncedAt: 123 };
+  store.saveList(accountId, saved);
+  expect(JSON.stringify(store.getList(accountId))).toEqual(JSON.stringify(saved));
 });

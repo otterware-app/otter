@@ -14,9 +14,9 @@ import { stopPaging } from "./sync/live-paging.ts";
 import * as Effect from "effect/Effect";
 import * as FiberHandle from "effect/FiberHandle";
 import { followMailPreferences } from "./preferences.ts";
-import { getSettings, onSettingsChanged } from "@otter/runtime/preferences/settings-store";
+import { readSettings, onSettingsChanged } from "@otter/runtime/preferences/settings-store";
 import { periodic, subscribe, supervised, onShutdown } from "@otter/runtime/background";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { refreshMailProfiles, refreshSignatures } from "./accounts/signatures.ts";
 import { pruneAttachmentCache } from "./storage/attachment-cache.ts";
 import { recoverSchedules, startMailSchedule } from "./sync/mail-schedule.ts";
@@ -24,12 +24,12 @@ import { syncAllAccounts, openMailSync, pauseMail } from "./sync/mail-sync.ts";
 
 const autoSync = Effect.gen(function* () {
   const replace = yield* FiberHandle.makeRuntime<never>();
-  const sync = attempt(() => syncAllAccounts({ force: true, trigger: "timer" }));
+  const sync = syncAllAccounts({ force: true, trigger: "timer" });
   const configure = (seconds: number) => {
     const ms = seconds * 1000;
     replace(ms > 0 ? periodic("Mail.autoSync", ms, sync).pipe(Effect.delay(ms)) : Effect.void);
   };
-  const settings = yield* attempt(getSettings);
+  const settings = yield* readSettings;
   configure(settings.syncIntervalSeconds);
   yield* subscribe(() =>
     onSettingsChanged((next, patch) => {
@@ -41,39 +41,20 @@ const autoSync = Effect.gen(function* () {
 const startMail = Effect.gen(function* () {
   yield* autoSync;
   yield* startMailSchedule;
-  yield* Effect.forkScoped(
-    supervised(
-      "Mail.sync",
-      attempt(() => syncAllAccounts({ force: true })),
-    ),
-  );
-  yield* Effect.forkScoped(
-    supervised(
-      "Mail.prune",
-      attempt(() => pruneAttachmentCache()),
-    ),
-  );
-  yield* Effect.forkScoped(
-    supervised(
-      "Mail.signatures",
-      attempt(() => refreshSignatures()),
-    ),
-  );
-  yield* Effect.forkScoped(
-    supervised(
-      "Mail.profiles",
-      attempt(() => refreshMailProfiles()),
-    ),
-  );
+  yield* Effect.forkScoped(supervised("Mail.sync", syncAllAccounts({ force: true })));
+  yield* Effect.forkScoped(supervised("Mail.prune", pruneAttachmentCache));
+  yield* Effect.forkScoped(supervised("Mail.signatures", refreshSignatures()));
+  yield* Effect.forkScoped(supervised("Mail.profiles", refreshMailProfiles()));
 });
 
 const openMail = Effect.gen(function* () {
   yield* subscribe(() => registerResource("mail", mailResource));
   if (!runs("mail")) return;
-  yield* onShutdown(closeImapConnections);
+  yield* Effect.addFinalizer(closeImapConnections);
   yield* onShutdown(forgetPendingLabels);
   yield* onShutdown(forgetDeletions);
-  yield* onShutdown(openMailSync());
+  const shutdown = openMailSync();
+  yield* Effect.addFinalizer(() => Effect.orDie(shutdown));
   yield* onShutdown(stopPaging);
   yield* subscribe(followMailPreferences);
   yield* subscribe(() =>

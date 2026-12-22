@@ -15,7 +15,12 @@ const fixture = vi.hoisted(() => ({
 }));
 
 vi.mock("electron", () => ({
-  app: { isPackaged: true, getVersion: () => fixture.version, getPath: () => fixture.directory },
+  app: {
+    once: vi.fn(),
+    isPackaged: true,
+    getVersion: () => fixture.version,
+    getPath: () => fixture.directory,
+  },
   ipcMain: {
     handle: (name: string, handler: (...args: any[]) => any) => fixture.ipc.set(name, handler),
   },

@@ -1,10 +1,6 @@
-/**
- * Files attached to an agent chat turn (pasted, dropped, or picked).
- * Each is copied into the app's assistant-attachments folder, so the agent
- * reads a stable copy that outlives the original (a dragged Downloads file, a
- * pasted screenshot that only ever existed in memory).
- */
-
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { toBase64 } from "@otter/shared/bytes";
 import { UserError } from "@otter/runtime/logger";
 import { platform } from "@otter/runtime/platform";
@@ -59,29 +55,35 @@ const fileName = (id: string, name: string) => `${id}-${safeName(name)}`;
  * (a `file:` URL), while it keeps it; null on another device, once it's gone, or where files
  * have no URL.
  */
-export async function stagedAttachmentUri(id: string, name: string): Promise<string | null> {
+export const stagedAttachmentUri = Effect.fnUntraced(function* (
+  id: string,
+  name: string,
+): Effect.fn.Return<string | null, Error> {
   const { files } = platform();
   if (!files.uri || !UUID.test(id)) return null;
   const file = fileName(id, name);
-  const kept = (await files.list(ATTACHMENTS_DIR)).some((info) => info.name === file);
-  return kept ? files.uri(`${ATTACHMENTS_DIR}/${file}`) : null;
-}
+  const kept = (yield* attempt(() => files.list(ATTACHMENTS_DIR))).some(
+    (info) => info.name === file,
+  );
+  return kept ? yield* evaluate(() => files.uri!(`${ATTACHMENTS_DIR}/${file}`)) : null;
+});
 
-export async function stageAttachment(
+export const stageAttachment = Effect.fnUntraced(function* (
   name: string,
   mime: string,
   bytes: Uint8Array,
-): Promise<ChatAttachment> {
+): Effect.fn.Return<ChatAttachment, Error> {
   const type = mimeFor(name, mime);
-  if (bytes.byteLength === 0) throw new UserError(`'${name}' is empty or could not be read.`);
+  if (bytes.byteLength === 0)
+    return yield* Effect.fail(new UserError(`'${name}' is empty or could not be read.`));
   if (bytes.byteLength > limitFor(type)) {
-    throw new UserError(
-      `'${name}' exceeds the ${limitFor(type) / 1024 / 1024} MB attachment limit.`,
+    return yield* Effect.fail(
+      new UserError(`'${name}' exceeds the ${limitFor(type) / 1024 / 1024} MB attachment limit.`),
     );
   }
   const id = crypto.randomUUID();
   const file = `${ATTACHMENTS_DIR}/${fileName(id, name)}`;
-  await platform().files.write(file, bytes);
+  yield* attempt(() => platform().files.write(file, bytes)).pipe(Effect.uninterruptible);
   return {
     id,
     name,
@@ -90,19 +92,26 @@ export async function stageAttachment(
     path: file,
     kind: type.startsWith("image/") ? "image" : "file",
   };
-}
+});
 
-export async function readAttachment(attachment: ChatAttachment): Promise<Uint8Array> {
-  let bytes: Uint8Array | null;
-  try {
-    bytes = await platform().files.read(attachment.path);
-  } catch {
-    throw new UserError(`Couldn't read '${attachment.name}'.`, "Couldn't read a chat attachment.");
+export class TurnRefused extends Data.TaggedError("TurnRefused")<{ error: UserError }> {
+  constructor(message: string, reported?: string) {
+    super({ error: new UserError(message, reported) });
   }
-  if (!bytes) throw new UserError(`'${attachment.name}' is no longer attached.`);
-  return bytes;
 }
 
-export async function dataUrl(attachment: ChatAttachment): Promise<string> {
-  return `data:${attachment.mime};base64,${toBase64(await readAttachment(attachment))}`;
-}
+export const readAttachment = Effect.fnUntraced(function* (attachment: ChatAttachment) {
+  const bytes = yield* attempt(() => platform().files.read(attachment.path)).pipe(
+    Effect.mapError(
+      () =>
+        new TurnRefused(`Couldn't read '${attachment.name}'.`, "Couldn't read a chat attachment."),
+    ),
+  );
+  if (!bytes)
+    return yield* Effect.fail(new TurnRefused(`'${attachment.name}' is no longer attached.`));
+  return bytes;
+});
+export const dataUrl = (attachment: ChatAttachment) =>
+  Effect.flatMap(readAttachment(attachment), (bytes) =>
+    evaluate(() => `data:${attachment.mime};base64,${toBase64(bytes)}`),
+  );

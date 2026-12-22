@@ -10,6 +10,8 @@ import * as Deferred from "effect/Deferred";
 
 import type { Approval, Question, TranscriptItem, TurnEvent, Varys } from "@generalpursuit/varys";
 import {
+  evaluate,
+  attempt,
   TextStream,
   TOOL_OUTPUT_CHARS,
   logger,
@@ -219,7 +221,7 @@ const follow = Effect.fn("Varys.follow")(function* (turn: Turn, source: "message
     if (end) done(end);
   };
   return yield* Effect.acquireUseRelease(
-    Effect.sync(() =>
+    evaluate(() =>
       source === "message"
         ? varys.threads.turn(threadId, requestId, receive)
         : varys.threads.follow(threadId, receive),
@@ -228,7 +230,9 @@ const follow = Effect.fn("Varys.follow")(function* (turn: Turn, source: "message
       Effect.gen(function* () {
         following.set(requestId, { turn, end: done });
         const closed = Effect.gen(function* () {
-          const stopped = yield* Effect.promise(async () => await subscription.ended);
+          const stopped = yield* attempt<Awaited<typeof subscription.ended>>(
+            () => subscription.ended,
+          );
           if (stopped.isOk()) return { requestId, type: "error", message: DETACHED } as const;
           const { code } = stopped.error;
           logger.info("agent", "varys turn not followed", { requestId, code });
@@ -245,12 +249,12 @@ const follow = Effect.fn("Varys.follow")(function* (turn: Turn, source: "message
   );
 });
 
-export async function followTurn(
+export const followTurn = Effect.fnUntraced(function* (
   turn: Turn,
   source: "message" | "agent" = "message",
-): Promise<void> {
-  endTurn(turn, await Effect.runPromise(follow(turn, source)));
-}
+) {
+  endTurn(turn, yield* follow(turn, source));
+});
 
 /** A thread's items as a chat's messages: your messages, its replies with their tool steps. */
 export function messagesOf(items: readonly TranscriptItem[]): ChatSessionMessage[] {

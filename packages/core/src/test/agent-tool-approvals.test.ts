@@ -14,8 +14,9 @@ vi.mock("@otter/runtime/platform", () => {
   return { platform: () => host };
 });
 vi.mock("@otter/runtime/json-file", () => ({
-  readJson: async (name: string) => structuredClone(files.get(name) ?? null),
-  writeJson: async (name: string, value: unknown) => void files.set(name, structuredClone(value)),
+  readJson: (name: string) => Effect.sync(() => structuredClone(files.get(name) ?? null)),
+  writeJson: (name: string, value: unknown) =>
+    Effect.sync(() => void files.set(name, structuredClone(value))),
 }));
 
 const { runAgentTool, answerToolApproval } =
@@ -49,7 +50,7 @@ function inChat(chatId: string, answer: "session" | "deny", mode = "approval-req
   return {
     asked,
     caller: {
-      mode: async () => mode as "approval-required" | "full-access",
+      mode: () => Effect.succeed(mode as "approval-required" | "full-access"),
       turn: () => ({ requestId, emit }),
     },
   };
@@ -58,44 +59,52 @@ function inChat(chatId: string, answer: "session" | "deny", mode = "approval-req
 describe("tool approvals", () => {
   it("allows the whole browser for a chat, after a restart too, and only for that chat", async () => {
     const first = inChat("chat-1", "session");
-    await runAgentTool(first.caller, "browser_click", { tabId: 1, ref: "s1" });
-    await runAgentTool(first.caller, "browser_type", { tabId: 1, text: "hi" });
+    await Effect.runPromise(runAgentTool(first.caller, "browser_click", { tabId: 1, ref: "s1" }));
+    await Effect.runPromise(runAgentTool(first.caller, "browser_type", { tabId: 1, text: "hi" }));
     expect(first.asked).toEqual(["Click in a page"]);
 
     const restarted = inChat("chat-1", "deny");
-    const result = await runAgentTool(restarted.caller, "browser_navigate", {
-      tabId: 1,
-      url: "https://example.com",
-    });
+    const result = await Effect.runPromise(
+      runAgentTool(restarted.caller, "browser_navigate", {
+        tabId: 1,
+        url: "https://example.com",
+      }),
+    );
     expect(result.isError).toBe(false);
     expect(restarted.asked).toEqual([]);
 
     const other = inChat("chat-2", "deny");
-    expect((await runAgentTool(other.caller, "browser_open", { url: "https://a.b" })).isError).toBe(
-      true,
-    );
+    expect(
+      (await Effect.runPromise(runAgentTool(other.caller, "browser_open", { url: "https://a.b" })))
+        .isError,
+    ).toBe(true);
     expect(other.asked).toEqual(["Open a page"]);
   });
 
   it("keeps what two chats allow at once", async () => {
     const [a, b] = [inChat("chat-4", "session"), inChat("chat-5", "session")];
     await Promise.all([
-      runAgentTool(a.caller, "browser_open", { url: "https://a.b" }),
-      runAgentTool(b.caller, "browser_open", { url: "https://a.b" }),
+      Effect.runPromise(runAgentTool(a.caller, "browser_open", { url: "https://a.b" })),
+      Effect.runPromise(runAgentTool(b.caller, "browser_open", { url: "https://a.b" })),
     ]);
     for (const chatId of ["chat-4", "chat-5"]) {
       const again = inChat(chatId, "deny");
       expect(
-        (await runAgentTool(again.caller, "browser_open", { url: "https://a.b" })).isError,
+        (
+          await Effect.runPromise(
+            runAgentTool(again.caller, "browser_open", { url: "https://a.b" }),
+          )
+        ).isError,
       ).toBe(false);
     }
   });
 
   it("asks nothing in full access", async () => {
     const chat = inChat("chat-3", "deny", "full-access");
-    expect((await runAgentTool(chat.caller, "browser_open", { url: "https://a.b" })).isError).toBe(
-      false,
-    );
+    expect(
+      (await Effect.runPromise(runAgentTool(chat.caller, "browser_open", { url: "https://a.b" })))
+        .isError,
+    ).toBe(false);
     expect(chat.asked).toEqual([]);
   });
 });
@@ -104,15 +113,19 @@ it("remembers a chat's permissions only for the same account copy", async () => 
   const request = { url: "https://example.test" };
   bindAccountEvents("first");
   const a = inChat("shared", "session");
-  await runAgentTool(a.caller, "browser_open", request);
+  await Effect.runPromise(runAgentTool(a.caller, "browser_open", request));
   expect(a.asked).toHaveLength(1);
   bindAccountEvents("second");
   const b = inChat("shared", "deny");
-  expect((await runAgentTool(b.caller, "browser_open", request)).isError).toBe(true);
+  expect((await Effect.runPromise(runAgentTool(b.caller, "browser_open", request))).isError).toBe(
+    true,
+  );
   expect(b.asked).toHaveLength(1);
   bindAccountEvents("first");
   const again = inChat("shared", "deny");
-  expect((await runAgentTool(again.caller, "browser_open", request)).isError).toBe(false);
+  expect(
+    (await Effect.runPromise(runAgentTool(again.caller, "browser_open", request))).isError,
+  ).toBe(false);
   expect(again.asked).toEqual([]);
   bindAccountEvents();
 });
@@ -122,15 +135,16 @@ it("drops a queued change and a pending permission check when the login changes"
   const { caller, asked } = inChat("outgoing", "session");
   const reading = gate();
   const finish = gate();
-  caller.mode = async () => {
-    reading.resolve();
-    await finish.promise;
-    return "approval-required";
-  };
+  caller.mode = () =>
+    Effect.promise(async () => {
+      reading.resolve();
+      await finish.promise;
+      return "approval-required" as const;
+    });
   const request = { url: "https://example.test" };
-  const check = runAgentTool(caller, "browser_open", request);
+  const check = Effect.runPromise(runAgentTool(caller, "browser_open", request));
   await reading.promise;
-  const queued = runAgentTool(caller, "browser_open", request);
+  const queued = Effect.runPromise(runAgentTool(caller, "browser_open", request));
   bindAccountEvents("second");
   finish.resolve();
   const results = await Promise.all([check, queued]);
@@ -170,10 +184,14 @@ function connectedTool() {
 it("allows only the approved connection in a chat", async () => {
   const { committed } = connectedTool();
   const a = inChat("per-connection", "session");
-  await runAgentTool(a.caller, "write_task", { connection: "one" });
+  await Effect.runPromise(runAgentTool(a.caller, "write_task", { connection: "one" }));
   const b = inChat("per-connection", "deny");
-  expect((await runAgentTool(b.caller, "write_task", { connection: "one" })).isError).toBe(false);
-  expect((await runAgentTool(b.caller, "write_task", { connection: "two" })).isError).toBe(true);
+  expect(
+    (await Effect.runPromise(runAgentTool(b.caller, "write_task", { connection: "one" }))).isError,
+  ).toBe(false);
+  expect(
+    (await Effect.runPromise(runAgentTool(b.caller, "write_task", { connection: "two" }))).isError,
+  ).toBe(true);
   expect(b.asked).toEqual(["Write task"]);
   expect(committed).toEqual(["one", "one"]);
 });
@@ -196,9 +214,9 @@ it("retires queued and pending tools when the same name is registered again", as
       },
     }),
   };
-  const pending = runAgentTool(caller, "write_task", { connection: "one" });
+  const pending = Effect.runPromise(runAgentTool(caller, "write_task", { connection: "one" }));
   await question.promise;
-  const queued = runAgentTool(caller, "write_task", { connection: "two" });
+  const queued = Effect.runPromise(runAgentTool(caller, "write_task", { connection: "two" }));
   replace();
   expect(answerToolApproval(approvalId, "session")).toBe(false);
   const responses = await Promise.all([pending, queued]);
@@ -207,9 +225,10 @@ it("retires queued and pending tools when the same name is registered again", as
   expect(started).toEqual(["one"]);
   expect(committed).toEqual([]);
   const again = inChat("retired-tool", "deny");
-  expect((await runAgentTool(again.caller, "write_task", { connection: "one" })).isError).toBe(
-    true,
-  );
+  expect(
+    (await Effect.runPromise(runAgentTool(again.caller, "write_task", { connection: "one" })))
+      .isError,
+  ).toBe(true);
   expect(again.asked).toEqual(["Write task"]);
 });
 
@@ -229,7 +248,8 @@ it("a package restart invalidates both a queued write and an unanswered approval
       },
     }),
   };
-  const submit = () => runAgentTool(caller, "browser_open", { url: "https://example.test" });
+  const submit = () =>
+    Effect.runPromise(runAgentTool(caller, "browser_open", { url: "https://example.test" }));
   const pending = submit();
   await question.promise;
   const queued = submit();

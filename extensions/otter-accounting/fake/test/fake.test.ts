@@ -13,7 +13,8 @@ let online = true;
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   getOtterUser: () => ({ id: "demo-user", name: "Robin Otter", email: "demo@otter.example" }),
-  relayRequest: async () => ({ token: "demo-accounting", expiresAt: Date.now() + 3_600_000 }),
+  relayRequest: () =>
+    Effect.succeed({ token: "demo-accounting", expiresAt: Date.now() + 3_600_000 }),
 }));
 
 const files = new Map<string, Uint8Array>();
@@ -58,11 +59,13 @@ const PERSONAL = "ws-personal";
 
 describe("the made-up Otter Accounting", () => {
   it("has a Personal and a Holding workspace, each with its own accounts", async () => {
-    expect((await accounting.workspaces()).map((w) => [w.name, w.kind, w.role])).toEqual([
+    expect(
+      (await Effect.runPromise(accounting.workspaces())).map((w) => [w.name, w.kind, w.role]),
+    ).toEqual([
       ["Personal", "personal", "owner"],
       ["Holding", "holding", "owner"],
     ]);
-    const personal = await accounting.overview(PERSONAL);
+    const personal = await Effect.runPromise(accounting.overview(PERSONAL));
     expect(personal.accounts.map((a) => [a.name, a.kind])).toEqual([
       ["Main account", "bank"],
       ["Savings", "savings"],
@@ -71,42 +74,55 @@ describe("the made-up Otter Accounting", () => {
     ]);
     expect(personal.uncategorized).toBeGreaterThan(0);
     expect(personal.transfersToPair).toBeGreaterThan(0);
-    const paired = await accounting.entries(PERSONAL, { transfers: "only", limit: 1 });
+    const paired = await Effect.runPromise(
+      accounting.entries(PERSONAL, { transfers: "only", limit: 1 }),
+    );
     expect(paired.totals[0]!.transfers).toBeGreaterThan(20);
-    const holding = await accounting.overview("ws-holding");
+    const holding = await Effect.runPromise(accounting.overview("ws-holding"));
     expect(holding.accounts.map((a) => a.institution)).toEqual(["KBC"]);
   });
 
   it("answers the ledger's own queries", async () => {
-    const salary = await accounting.entries(PERSONAL, { q: "salary", limit: 3 });
+    const salary = await Effect.runPromise(accounting.entries(PERSONAL, { q: "salary", limit: 3 }));
     expect(salary.data).toHaveLength(3);
     expect(salary.totals[0]).toMatchObject({ currency: "EUR", outMinor: 0 });
     expect(salary.data[0]).toMatchObject({ amountMinor: 3_450_00, merchant: "Acme" });
-    const detail = await accounting.entry(PERSONAL, salary.data[0]!.id);
+    const detail = await Effect.runPromise(accounting.entry(PERSONAL, salary.data[0]!.id));
     expect(detail.importName).toMatch(/^n26-\d{4}-\d{2}\.csv$/);
   });
 
   it("keeps the lists it saw, and not the searches", async () => {
-    await accounting.overview(PERSONAL);
+    await Effect.runPromise(accounting.overview(PERSONAL));
     await Effect.runPromise(drainWrites);
-    expect(await accounting.saved("overview", PERSONAL)).toMatchObject({
+    expect(await Effect.runPromise(accounting.saved("overview", PERSONAL))).toMatchObject({
       data: { data: { accounts: expect.any(Array) } },
     });
-    expect(await accounting.saved("entries", PERSONAL, { q: "salary", limit: 3 })).toBeNull();
+    expect(
+      await Effect.runPromise(accounting.saved("entries", PERSONAL, { q: "salary", limit: 3 })),
+    ).toBeNull();
   });
 
   it("categorizes, and takes it back", async () => {
-    const before = (await accounting.overview(PERSONAL)).uncategorized;
-    const [first] = (await accounting.entries(PERSONAL, { category: "none", limit: 1 })).data;
-    const groceries = (await accounting.categories(PERSONAL)).find((c) => c.name === "Groceries")!;
-    const done = await accounting.annotate(PERSONAL, [first!.id], { categoryId: groceries.id });
-    expect((await accounting.overview(PERSONAL)).uncategorized).toBe(before - 1);
-    await accounting.undo(PERSONAL, done.batch);
-    expect((await accounting.overview(PERSONAL)).uncategorized).toBe(before);
+    const before = (await Effect.runPromise(accounting.overview(PERSONAL))).uncategorized;
+    const [first] = (
+      await Effect.runPromise(accounting.entries(PERSONAL, { category: "none", limit: 1 }))
+    ).data;
+    const groceries = (await Effect.runPromise(accounting.categories(PERSONAL))).find(
+      (c) => c.name === "Groceries",
+    )!;
+    const done = await Effect.runPromise(
+      accounting.annotate(PERSONAL, [first!.id], { categoryId: groceries.id }),
+    );
+    expect((await Effect.runPromise(accounting.overview(PERSONAL))).uncategorized).toBe(before - 1);
+    if (!done.batch) throw new Error("The edit must provide an undo batch.");
+    await Effect.runPromise(accounting.undo(PERSONAL, done.batch));
+    expect((await Effect.runPromise(accounting.overview(PERSONAL))).uncategorized).toBe(before);
   });
 
   it("holds a cash entry made offline, and sends it once when it's back", async () => {
-    const wallet = (await accounting.overview(PERSONAL)).accounts.find((a) => a.kind === "cash")!;
+    const wallet = (await Effect.runPromise(accounting.overview(PERSONAL))).accounts.find(
+      (a) => a.kind === "cash",
+    )!;
     const input = {
       accountId: wallet.id,
       bookedOn: "2026-12-01",
@@ -115,35 +131,49 @@ describe("the made-up Otter Accounting", () => {
       key: "offline-waffle-1",
     };
     online = false;
-    expect(await accounting.addEntry(PERSONAL, input)).toMatchObject({ waiting: true });
-    expect(await accounting.addEntry(PERSONAL, input)).toMatchObject({ waiting: true });
-    expect((await accounting.waiting(PERSONAL)).map((w) => w.input.description)).toEqual([
-      "Waffle",
-    ]);
+    expect(await Effect.runPromise(accounting.addEntry(PERSONAL, input))).toMatchObject({
+      waiting: true,
+    });
+    expect(await Effect.runPromise(accounting.addEntry(PERSONAL, input))).toMatchObject({
+      waiting: true,
+    });
+    expect(
+      (await Effect.runPromise(accounting.waiting(PERSONAL))).map((w) => w.input.description),
+    ).toEqual(["Waffle"]);
     online = true;
     await Effect.runPromise(accounting.flush);
-    expect(await accounting.waiting(PERSONAL)).toEqual([]);
-    expect((await accounting.entries(PERSONAL, { q: "waffle" })).data).toHaveLength(1);
+    expect(await Effect.runPromise(accounting.waiting(PERSONAL))).toEqual([]);
+    expect(
+      (await Effect.runPromise(accounting.entries(PERSONAL, { q: "waffle" }))).data,
+    ).toHaveLength(1);
     // Sent again by a retry, it's still one entry.
-    expect((await accounting.addEntry(PERSONAL, input)).batch).toBeNull();
-    expect((await accounting.entries(PERSONAL, { q: "waffle" })).data).toHaveLength(1);
+    expect((await Effect.runPromise(accounting.addEntry(PERSONAL, input))).batch).toBeNull();
+    expect(
+      (await Effect.runPromise(accounting.entries(PERSONAL, { q: "waffle" }))).data,
+    ).toHaveLength(1);
   });
 
   it("connects a bank to the account it is the bank of, and brings today's lines once", async () => {
-    const before = (await accounting.overview(PERSONAL)).accounts.find(
+    const before = (await Effect.runPromise(accounting.overview(PERSONAL))).accounts.find(
       (a) => a.institution === "N26",
     )!;
-    await expect(accounting.banks(PERSONAL, "DE")).rejects.toThrow(
+    await expect(Effect.runPromise(accounting.banks(PERSONAL, "DE"))).rejects.toThrow(
       "Enable Banking application first",
     );
     expect(
-      await accounting.setBankApplication({
-        appId: "made-up-application",
-        privateKey: `-----BEGIN PRIVATE KEY-----${"k".repeat(300)}-----END PRIVATE KEY-----`,
-      }),
+      await Effect.runPromise(
+        accounting.setBankApplication({
+          appId: "made-up-application",
+          privateKey: `-----BEGIN PRIVATE KEY-----${"k".repeat(300)}-----END PRIVATE KEY-----`,
+        }),
+      ),
     ).toMatchObject({ appId: "made-up-application" });
-    expect((await accounting.banks(PERSONAL, "DE")).map((b) => b.name)).toContain("N26");
-    const made = await accounting.connectBank(PERSONAL, { bank: { name: "N26", country: "DE" } });
+    expect(
+      (await Effect.runPromise(accounting.banks(PERSONAL, "DE"))).map((b) => b.name),
+    ).toContain("N26");
+    const made = await Effect.runPromise(
+      accounting.connectBank(PERSONAL, { bank: { name: "N26", country: "DE" } }),
+    );
     expect(made.url).toBeNull();
     expect(made.feeds).toMatchObject([
       {
@@ -153,71 +183,97 @@ describe("the made-up Otter Accounting", () => {
       },
     ]);
     const after = async () =>
-      (await accounting.overview(PERSONAL)).accounts.find((a) => a.id === before.id)!.entryCount;
+      (await Effect.runPromise(accounting.overview(PERSONAL))).accounts.find(
+        (a) => a.id === before.id,
+      )!.entryCount;
     expect(await after()).toBe(before.entryCount + 2);
-    await accounting.syncFeeds(PERSONAL);
+    await Effect.runPromise(accounting.syncFeeds(PERSONAL));
     expect(await after()).toBe(before.entryCount + 2);
     // Brought once, it serves every workspace the account owns; taken away, its connections end.
-    expect((await accounting.banks("ws-holding", "BE")).length).toBeGreaterThan(0);
-    expect(await accounting.removeBankApplication()).toMatchObject({ appId: null });
-    expect(await accounting.feeds(PERSONAL)).toEqual([]);
-    await expect(accounting.banks("ws-holding", "BE")).rejects.toThrow("application first");
+    expect((await Effect.runPromise(accounting.banks("ws-holding", "BE"))).length).toBeGreaterThan(
+      0,
+    );
+    expect(await Effect.runPromise(accounting.removeBankApplication())).toMatchObject({
+      appId: null,
+    });
+    expect(await Effect.runPromise(accounting.feeds(PERSONAL))).toEqual([]);
+    await expect(Effect.runPromise(accounting.banks("ws-holding", "BE"))).rejects.toThrow(
+      "application first",
+    );
   });
 
   it("keeps a proof once, on its entry, and opens its file", async () => {
-    const [entry] = (await accounting.entries(PERSONAL, { q: "delhaize", limit: 1 })).data;
+    const [entry] = (
+      await Effect.runPromise(accounting.entries(PERSONAL, { q: "delhaize", limit: 1 }))
+    ).data;
     const file = {
       name: "receipt.pdf",
       type: "application/pdf",
       bytes: utf8Encode("%PDF a receipt"),
     };
-    const added = await accounting.addProof(PERSONAL, file, { entryId: entry!.id });
+    const added = await Effect.runPromise(
+      accounting.addProof(PERSONAL, file, { entryId: entry!.id }),
+    );
     expect(added.data).toMatchObject({
       name: "receipt.pdf",
       size: 14,
       entries: 1,
       source: "upload",
     });
-    expect((await accounting.entry(PERSONAL, entry!.id)).proofIds).toEqual([added.data.id]);
-    const again = await accounting.addProof(PERSONAL, { ...file, name: "again.pdf" });
+    expect((await Effect.runPromise(accounting.entry(PERSONAL, entry!.id))).proofIds).toEqual([
+      added.data.id,
+    ]);
+    const again = await Effect.runPromise(
+      accounting.addProof(PERSONAL, { ...file, name: "again.pdf" }),
+    );
     expect(again.data.id).toBe(added.data.id);
-    expect((await accounting.proofs(PERSONAL, true)).map((p) => p.id)).not.toContain(added.data.id);
+    expect(
+      (await Effect.runPromise(accounting.proofs(PERSONAL, true))).map((p) => p.id),
+    ).not.toContain(added.data.id);
 
     const opened: { name: string; text: string }[] = [];
     Object.assign(platform.userFiles, {
       open: async (name: string, bytes: Uint8Array) =>
         void opened.push({ name, text: utf8Decode(bytes) }),
     });
-    await accounting.openProof(PERSONAL, added.data.id, added.data.name);
+    await Effect.runPromise(accounting.openProof(PERSONAL, added.data.id, added.data.name));
     expect(opened).toEqual([{ name: "receipt.pdf", text: "%PDF a receipt" }]);
   });
 
   it("matches a waiting receipt, once read, to its entry", async () => {
-    const waiting = await accounting.proofs(PERSONAL, true);
+    const waiting = await Effect.runPromise(accounting.proofs(PERSONAL, true));
     expect(waiting.map((p) => Boolean(p.says))).toEqual([false, true]);
-    const [match] = await accounting.proofMatches(PERSONAL);
+    const [match] = await Effect.runPromise(accounting.proofMatches(PERSONAL));
     expect(match!.entry.amountMinor).toBe(-match!.proof.says!.amountMinor);
 
     const unread = waiting.find((p) => !p.says)!;
-    const [dinner] = (await accounting.entries(PERSONAL, { q: "chez leon", limit: 1 })).data;
-    await accounting.describeProof(PERSONAL, unread.id, {
-      amountMinor: -dinner!.amountMinor,
-      currency: "EUR",
-      issuedOn: dinner!.bookedOn,
-    });
-    const matches = await accounting.proofMatches(PERSONAL);
+    const [dinner] = (
+      await Effect.runPromise(accounting.entries(PERSONAL, { q: "chez leon", limit: 1 }))
+    ).data;
+    await Effect.runPromise(
+      accounting.describeProof(PERSONAL, unread.id, {
+        amountMinor: -dinner!.amountMinor,
+        currency: "EUR",
+        issuedOn: dinner!.bookedOn,
+      }),
+    );
+    const matches = await Effect.runPromise(accounting.proofMatches(PERSONAL));
     expect(matches.map((m) => m.entry.id)).toContain(dinner!.id);
-    const done = await accounting.matchProofs(
-      PERSONAL,
-      matches.map((m) => [m.proof.id, m.entry.id]),
+    const done = await Effect.runPromise(
+      accounting.matchProofs(
+        PERSONAL,
+        matches.map((m) => [m.proof.id, m.entry.id]),
+      ),
     );
     expect(done.data.matched).toBe(2);
-    expect((await accounting.overview(PERSONAL)).proofsToMatch).toBe(0);
-    expect((await accounting.entry(PERSONAL, dinner!.id)).proofIds).toEqual([unread.id]);
+    expect((await Effect.runPromise(accounting.overview(PERSONAL))).proofsToMatch).toBe(0);
+    expect((await Effect.runPromise(accounting.entry(PERSONAL, dinner!.id))).proofIds).toEqual([
+      unread.id,
+    ]);
   });
 
   it("forecasts from what recurs in the made-up ledger", async () => {
-    const forecast = await accounting.forecast(PERSONAL);
+    const forecast = await Effect.runPromise(accounting.forecast(PERSONAL));
     const names = forecast.recurring.map((r) => r.name);
     expect(names).toEqual(expect.arrayContaining(["Acme", "Netflix", "Spotify"]));
     const salary = forecast.recurring.find((r) => r.name === "Acme")!;
@@ -225,49 +281,60 @@ describe("the made-up Otter Accounting", () => {
     expect(main.payday).toMatchObject({ name: "Acme", amountMinor: salary.amountMinor });
     expect(main.shortOn).toBeNull();
 
-    await accounting.setRecurring(PERSONAL, salary.id, true);
-    const without = await accounting.forecast(PERSONAL);
+    await Effect.runPromise(accounting.setRecurring(PERSONAL, salary.id, true));
+    const without = await Effect.runPromise(accounting.forecast(PERSONAL));
     expect(without.expected.some((e) => e.recurringId === salary.id)).toBe(false);
-    await accounting.setRecurring(PERSONAL, salary.id, false);
+    await Effect.runPromise(accounting.setRecurring(PERSONAL, salary.id, false));
   });
 
   it("keeps what is owed, and takes an entry on and off a tab", async () => {
-    const [acme] = await accounting.tabs(PERSONAL);
+    const [acme] = await Effect.runPromise(accounting.tabs(PERSONAL));
     expect(acme).toMatchObject({
       name: "Acme",
       kind: "reimbursement",
       balances: [{ currency: "EUR", balanceMinor: 396_60 }],
       entryCount: 4,
     });
-    const [holding] = await accounting.tabs("ws-holding");
+    const [holding] = await Effect.runPromise(accounting.tabs("ws-holding"));
     expect(holding!.balances[0]!.balanceMinor).toBeGreaterThan(0);
 
-    const [ticket] = (await accounting.entries(PERSONAL, { q: "sncb", limit: 1 })).data;
-    await accounting.annotate(PERSONAL, [ticket!.id], { tabId: acme!.id });
-    expect((await accounting.tabs(PERSONAL))[0]!.balances[0]!.balanceMinor).toBe(
+    const [ticket] = (
+      await Effect.runPromise(accounting.entries(PERSONAL, { q: "sncb", limit: 1 }))
+    ).data;
+    await Effect.runPromise(accounting.annotate(PERSONAL, [ticket!.id], { tabId: acme!.id }));
+    expect((await Effect.runPromise(accounting.tabs(PERSONAL)))[0]!.balances[0]!.balanceMinor).toBe(
       396_60 - ticket!.amountMinor,
     );
     expect(
-      (await accounting.entries(PERSONAL, { tab: acme!.id, limit: 50 })).data.map((e) => e.id),
+      (
+        await Effect.runPromise(accounting.entries(PERSONAL, { tab: acme!.id, limit: 50 }))
+      ).data.map((e) => e.id),
     ).toContain(ticket!.id);
-    await accounting.annotate(PERSONAL, [ticket!.id], { tabId: null });
-    const friend = await accounting.createTab(PERSONAL, { name: "Sam", kind: "other" });
+    await Effect.runPromise(accounting.annotate(PERSONAL, [ticket!.id], { tabId: null }));
+    const friend = await Effect.runPromise(
+      accounting.createTab(PERSONAL, { name: "Sam", kind: "other" }),
+    );
     expect(
-      (await accounting.updateTab(PERSONAL, friend.data.id, { archived: true })).data,
+      (await Effect.runPromise(accounting.updateTab(PERSONAL, friend.data.id, { archived: true })))
+        .data,
     ).toMatchObject({ name: "Sam", archived: true });
   });
 
   it("saves an export where the user chooses", async () => {
-    expect(await accounting.exportFile("ws-holding", { format: "csv" })).toBe(true);
+    expect(await Effect.runPromise(accounting.exportFile("ws-holding", { format: "csv" }))).toBe(
+      true,
+    );
     expect(saved[0]!.name).toBe("holding.csv");
     expect(saved[0]!.text).toContain("KBC BUSINESS PACK MONTHLY FEE");
   });
 
   it("makes a workspace and deletes it with its ledger", async () => {
-    const made = await accounting.createWorkspace({ name: "Flat", kind: "personal" });
-    expect((await accounting.overview(made.id)).accounts).toEqual([]);
-    await accounting.deleteWorkspace(made.id);
-    await expect(accounting.overview(made.id)).rejects.toThrow("isn't there");
+    const made = await Effect.runPromise(
+      accounting.createWorkspace({ name: "Flat", kind: "personal" }),
+    );
+    expect((await Effect.runPromise(accounting.overview(made.id))).accounts).toEqual([]);
+    await Effect.runPromise(accounting.deleteWorkspace(made.id));
+    await expect(Effect.runPromise(accounting.overview(made.id))).rejects.toThrow("isn't there");
     expect(
       db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE 'fake_ledger_3_%'").get(),
     ).toEqual({ n: 0 });

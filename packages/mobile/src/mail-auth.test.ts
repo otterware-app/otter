@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { outlookScopes } from "@otter/contracts";
 import * as accountStore from "@otter/runtime/connections/account-store";
 import { SignInCancelledError } from "@otter/runtime/identity/google";
@@ -6,11 +7,11 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const bridge = vi.hoisted(() => ({
   mailSignIn: vi.fn(),
-  mailForget: vi.fn(),
+  mailForget: vi.fn(async () => {}),
   mailSignedInAddresses: vi.fn(),
   mailToken: vi.fn(),
   prepareMailSignIn: vi.fn(),
-  commitMailSignIn: vi.fn(),
+  commitMailSignIn: vi.fn(async () => {}),
   finishMailSignIn: vi.fn(),
 }));
 vi.mock("./native.ts", () => ({ native: bridge }));
@@ -69,16 +70,20 @@ describe.each(["gmail", "outlook"])("iPhone %s", (provider) => {
   });
 
   it("rejects a grant returned for a removed and re-added address", async () => {
-    await accountStore.addAccount({ ...profile, id: email });
+    await Effect.runPromise(accountStore.addAccount({ ...profile, id: email }));
     bridge.prepareMailSignIn.mockImplementationOnce(async () => {
-      await accountStore.removeAccount(email);
-      await accountStore.addAccount({ ...profile, id: email, name: "Replacement" });
+      await Effect.runPromise(accountStore.removeAccount(email));
+      await Effect.runPromise(
+        accountStore.addAccount({ ...profile, id: email, name: "Replacement" }),
+      );
       return staged;
     });
     await expect(auth.addAccount()).rejects.toThrow();
     expect(bridge.commitMailSignIn).not.toHaveBeenCalled();
     expect(bridge.finishMailSignIn).toHaveBeenCalledExactlyOnceWith("opaque", false);
-    expect(await accountStore.getAccount(email)).toMatchObject({ name: "Replacement" });
+    expect(await Effect.runPromise(accountStore.getAccount(email))).toMatchObject({
+      name: "Replacement",
+    });
   });
 
   it("undoes a grant if the host closes while the keychain is locked", async () => {
@@ -144,7 +149,7 @@ it("restores the previous iPhone Google grant if metadata cannot be saved", asyn
   expect(bridge.finishMailSignIn).toHaveBeenCalledExactlyOnceWith("opaque", false);
   expect(bridge.mailForget).not.toHaveBeenCalled();
   expect(auth.isSignedIn(email)).toBe(true);
-  expect(await accountStore.getAccount(email)).toBeNull();
+  expect(await Effect.runPromise(accountStore.getAccount(email))).toBeNull();
 });
 
 it.each(["address", "directory"] as const)(
@@ -183,12 +188,14 @@ it("discards incomplete Microsoft consent without replacing the existing sign-in
 });
 
 it("never commits an independent sign-in for a shared address", async () => {
-  await accountStore.addAccount({
-    ...profile,
-    provider: "outlook",
-    id: email,
-    sharedVia: "owner@example.test",
-  });
+  await Effect.runPromise(
+    accountStore.addAccount({
+      ...profile,
+      provider: "outlook",
+      id: email,
+      sharedVia: "owner@example.test",
+    }),
+  );
   await expect(mailMicrosoftAuth().addAccount()).rejects.toThrow("already added");
   expect(bridge.commitMailSignIn).not.toHaveBeenCalled();
   expect(bridge.finishMailSignIn).toHaveBeenCalledExactlyOnceWith("opaque", false);

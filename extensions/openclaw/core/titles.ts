@@ -1,47 +1,59 @@
+import { read, listAgents, type Gateway } from "./gateway.ts";
+import { z } from "zod";
+import * as Effect from "effect/Effect";
 import { logger } from "@otter/core/extension-kit";
-import { type Gateway } from "./gateway.ts";
 import { runOf } from "./transcript.ts";
 
 /**
  * The gateway titles only its own apps' chats (`dashboard:`, `ios-`, `node-`
  * keys) with its model; ours ask the same model.
  */
-export async function writeTitle(g: Gateway, sessionKey: string, message: string) {
-  const { title } = await g.client.request<{ title?: string | null }>(
-    "sessions.title.prepare",
-    {
-      agentId: sessionKey.split(":")[1],
-      message: message.slice(0, 1000),
-    },
-    { timeoutMs: 90_000 },
-  );
+export const writeTitle = Effect.fnUntraced(function* (
+  g: Gateway,
+  sessionKey: string,
+  message: string,
+) {
+  const { title } = yield* g.client
+    .request(
+      "sessions.title.prepare",
+      {
+        agentId: sessionKey.split(":")[1],
+        message: message.slice(0, 1000),
+      },
+      { timeoutMs: 90_000 },
+    )
+    .pipe(read(z.object({ title: z.string().nullish().catch(undefined) })));
   return title || null;
-}
+});
 
 /** The session's label, so the gateway's screens show the title too; labels are unique there. */
-export async function keepTitle(g: Gateway, sessionKey: string, title: string): Promise<void> {
-  try {
-    await g.client.request("sessions.patch", { key: sessionKey, label: title });
-  } catch (error) {
-    logger.info("agent", "openclaw label failed", { error: String(error) });
-  }
-}
-
-export async function nameSession(
+export const keepTitle = Effect.fnUntraced(function* (
+  g: Gateway,
+  sessionKey: string,
+  title: string,
+): Effect.fn.Return<void, never> {
+  yield* g.client
+    .request("sessions.patch", { key: sessionKey, label: title })
+    .pipe(Effect.catch(() => Effect.sync(() => logger.info("agent", "openclaw label failed"))));
+});
+export const nameSession = Effect.fnUntraced(function* (
   g: Gateway,
   sessionKey: string,
   message: string,
   named: (title: string) => void,
-): Promise<void> {
-  try {
-    const title = await writeTitle(g, sessionKey, message);
-    if (!title) return;
-    named(title);
-    await keepTitle(g, sessionKey, title);
-  } catch (error) {
-    logger.info("agent", "openclaw title failed", { error: String(error) });
-  }
-}
+): Effect.fn.Return<void, never> {
+  const title = yield* writeTitle(g, sessionKey, message).pipe(
+    Effect.catch(() =>
+      Effect.sync(() => {
+        logger.info("agent", "openclaw title failed");
+        return null;
+      }),
+    ),
+  );
+  if (!title) return;
+  named(title);
+  yield* keepTitle(g, sessionKey, title);
+});
 
 export const agentOf = (sessionKey: string) => sessionKey.split(":")[1] ?? "";
 
@@ -55,7 +67,14 @@ export function sessionTitle(row: Record<string, unknown>): string | undefined {
 export const shortDate = (at: number) =>
   new Date(at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
 
-export type Job = { name?: string; schedule?: string } | null;
+const jobSchema = z.union([
+  z.object({
+    name: z.string().optional().catch(undefined),
+    schedule: z.string().optional().catch(undefined),
+  }),
+  z.null(),
+]);
+export type Job = z.infer<typeof jobSchema>;
 
 export const JOB_CACHE_MS = 10 * 60 * 1000;
 
@@ -89,17 +108,14 @@ export function deliveredAt(
 }
 
 /** The gateway's agents' names (an agent's identity: Rowan), by id. */
-export async function agentNames(g: Gateway): Promise<Map<string, string>> {
-  const { agents } = await g.client
-    .request<{ agents?: { id: string; name?: string; identity?: { name?: string } }[] }>(
-      "agents.list",
-      {},
-    )
-    .catch(() => ({ agents: [] }));
+export const agentNames = Effect.fnUntraced(function* (
+  g: Gateway,
+): Effect.fn.Return<Map<string, string>, never> {
+  const { agents } = yield* listAgents(g).pipe(Effect.catch(() => Effect.succeed({ agents: [] })));
   return new Map(
     (agents ?? []).flatMap((a) => {
       const name = a.identity?.name ?? a.name;
       return name ? [[a.id, name] as const] : [];
     }),
   );
-}
+});

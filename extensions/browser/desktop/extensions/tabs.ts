@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { asError } from "@otter/shared/effects";
 import { webFrameMain, type WebContents, type WebFrameMain } from "electron";
 
 import { isPageUrl } from "../navigation-policy.ts";
@@ -186,27 +188,24 @@ const creating = new Map<string, (tabId: number | null) => void>();
 export function createTab(url: string, active = true, chatId?: string): Promise<number | null> {
   if (!isPageUrl(url)) return Promise.resolve(null);
   const requestId = crypto.randomUUID();
-  return new Promise((resolve) => {
-    const finish = (tabId: number | null) => {
-      clearTimeout(timer);
-      creating.delete(requestId);
-      resolve(tabId);
-    };
-    const timer = setTimeout(() => finish(null), 10_000);
-    creating.set(requestId, finish);
-    try {
-      host().broadcast("browser:openTab", {
-        url,
-        background: !active,
-        requestId,
-        ...(chatId && { chatId }),
-      });
-    } catch (error) {
-      clearTimeout(timer);
-      creating.delete(requestId);
-      throw error;
-    }
-  });
+  return Effect.runPromise(
+    Effect.callback<number | null, Error>((resume) => {
+      creating.set(requestId, (id) => resume(Effect.succeed(id)));
+      try {
+        host().broadcast("browser:openTab", {
+          url,
+          background: !active,
+          requestId,
+          ...(chatId && { chatId }),
+        });
+      } catch (error) {
+        resume(Effect.fail(asError(error)));
+      }
+    }).pipe(
+      Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.succeed(null) }),
+      Effect.ensuring(Effect.sync(() => creating.delete(requestId))),
+    ),
+  );
 }
 
 export function tabCreated(requestId: string, id: number) {

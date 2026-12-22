@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { removeCalendarLinks } from "@otter/runtime/connections/state";
 import { hasTable } from "@otter/runtime/sqlite";
 import { removeAccount } from "./calendar-store.ts";
@@ -13,7 +14,7 @@ import {
   turnedOffCalendars,
 } from "./calendar-sync.ts";
 import { calendarProvider } from "./providers/index.ts";
-import { NoCalendarAccess } from "./providers/provider.ts";
+
 import { calendarSession, closeCalendarAccount } from "./session.ts";
 
 const available = () => isUserExtensionEnabled(manifest);
@@ -27,22 +28,26 @@ export const calendarResource: AccountResource = {
       closeCalendarAccount(id);
       syncAccountSoon(calendarSession(id), 0);
     }),
-  stop: forgetCalendarAccount,
-  removeData(id, running) {
-    if (!running && hasTable("calendar_events")) removeAccount(id);
-    removeCalendarLinks(id);
-  },
+  stop: (id) => evaluate(() => forgetCalendarAccount(id)),
+  removeData: (id, running) =>
+    evaluate(() => {
+      if (!running && hasTable("calendar_events")) removeAccount(id);
+      removeCalendarLinks(id);
+    }),
   onGrantLost: forgetCalendarAccount,
-  async probe(account) {
+  probe(account) {
     const session = calendarSession(account.id);
-    try {
-      await calendarProvider(account)?.listCalendars(account.id, session.assertActive);
-      session.assertActive();
-      return true;
-    } catch (error) {
-      session.assertActive();
-      if (error instanceof NoCalendarAccess) return false;
-      throw error;
-    }
+    const provider = calendarProvider(account);
+    return Effect.gen(function* () {
+      if (!provider) return true;
+      const result = yield* Effect.exit(
+        provider.listCalendars(account.id, session.assertActive).pipe(
+          Effect.as(true),
+          Effect.catchTag("NoCalendarAccess", () => Effect.succeed(false)),
+        ),
+      );
+      yield* evaluate(session.assertActive);
+      return yield* result;
+    });
   },
 };

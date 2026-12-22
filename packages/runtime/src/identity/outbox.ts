@@ -1,3 +1,5 @@
+import { z } from "zod";
+import * as Effect from "effect/Effect";
 import {
   AGENT_SYNC_BATCH,
   AGENT_SYNC_TURNS,
@@ -10,6 +12,18 @@ import type { SqlDatabase } from "../platform.ts";
 import { state } from "./account-store.ts";
 import { openChange, type StoredMutation } from "./outbox-secrets.ts";
 
+const operation = z.object({ op: z.string() });
+const secret = z.looseObject({ op: z.literal("secret.set"), agent: z.string(), name: z.string() });
+const credential = secret.extend({ value: z.string().nullable() });
+// Re-send the original mutation even if another version wrote fields or operations we don't know.
+export const mutationSchema = z.custom<AgentMutation>((value) => {
+  const parsed = operation.safeParse(value);
+  return parsed.success && (parsed.data.op !== "secret.set" || credential.safeParse(value).success);
+});
+export const storedMutation: z.ZodType<StoredMutation> = z.union([
+  mutationSchema,
+  secret.extend({ secretRef: z.string(), bytes: z.number() }),
+]);
 type Queued = AgentSyncRequest["mutations"][number];
 const PART_BYTES = 1_000_000;
 const utf8 = new TextEncoder();
@@ -68,7 +82,7 @@ function joinable(db: SqlDatabase, mutation: AgentMutation): Queued | undefined 
     )
     .get(since, mutation.op, key);
   if (row)
-    return { id: Number(row.id), mutation: JSON.parse(String(row.mutation)) as AgentMutation };
+    return { id: Number(row.id), mutation: mutationSchema.parse(JSON.parse(String(row.mutation))) };
 }
 
 function joined(queued: AgentMutation, mutation: AgentMutation): AgentMutation {
@@ -173,15 +187,17 @@ export function nextBatch(db: SqlDatabase, isolate: boolean, client: string, sin
         .all(count)
         .map((row) => ({
           id: Number(row.id),
-          mutation: JSON.parse(String(row.mutation)) as StoredMutation,
+          mutation: storedMutation.parse(JSON.parse(String(row.mutation))),
         }))
     : [];
   return { mutations, groups };
 }
 
-export async function openBatch(batch: ReturnType<typeof nextBatch>["mutations"]) {
+export const openBatch = Effect.fnUntraced(function* (
+  batch: ReturnType<typeof nextBatch>["mutations"],
+) {
   const opened: Queued[] = [];
   for (const { id, mutation } of batch)
-    opened.push({ id, mutation: "secretRef" in mutation ? await openChange(mutation) : mutation });
+    opened.push({ id, mutation: "secretRef" in mutation ? yield* openChange(mutation) : mutation });
   return opened;
-}
+});

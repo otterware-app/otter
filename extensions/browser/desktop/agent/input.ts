@@ -1,14 +1,20 @@
+import { z } from "zod";
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/shared/effects";
 import { send, type Attached, type Session } from "./session.ts";
 
 /** A ref's element as a remote object in its frame. */
-async function element(state: Attached, ref: unknown) {
+const element = Effect.fnUntraced(function* (state: Attached, ref: unknown) {
   const match = typeof ref === "string" ? /^s(\d+)f(\d+)e\d+$/.exec(ref) : null;
   if (match && Number(match[1]) !== state.snapshot) {
-    throw new Error(`Element ${String(ref)} is from an older snapshot: take a new one.`);
+    return yield* Effect.fail(
+      new Error(`Element ${String(ref)} is from an older snapshot: take a new one.`),
+    );
   }
   const frame = match ? state.frames[Number(match[2])] : undefined;
-  if (!frame) throw new Error(`No element ${String(ref)}: take a new snapshot.`);
-  const { result } = await send(
+  if (!frame)
+    return yield* Effect.fail(new Error(`No element ${String(ref)}: take a new snapshot.`));
+  const { result } = yield* send(
     state,
     "Runtime.evaluate",
     {
@@ -16,10 +22,11 @@ async function element(state: Attached, ref: unknown) {
       contextId: frame.contextId,
     },
     frame.session,
-  ).catch(() => ({ result: {} }));
-  if (!result?.objectId) throw new Error(`Element ${String(ref)} is gone: take a new snapshot.`);
-  return { frame, objectId: result.objectId as string };
-}
+  ).pipe(Effect.orElseSucceed(() => ({ result: {} })));
+  if (typeof result?.objectId !== "string" || !result.objectId)
+    return yield* Effect.fail(new Error(`Element ${String(ref)} is gone: take a new snapshot.`));
+  return { frame, objectId: result.objectId };
+});
 
 const centerOf = (quad: number[]) => ({
   x: (quad[0]! + quad[2]! + quad[4]! + quad[6]!) / 4,
@@ -27,39 +34,46 @@ const centerOf = (quad: number[]) => ({
 });
 
 /** Where a frame's own viewport starts in the tab's, through the iframes it sits in across processes. */
-async function offsetOf(state: Attached, session: Session): Promise<{ x: number; y: number }> {
+const offsetOf = Effect.fnUntraced(function* (
+  state: Attached,
+  session: Session,
+): Effect.fn.Return<{ x: number; y: number }, Error> {
   if (!session) return { x: 0, y: 0 };
   const entry = [...state.frameSessions].find(([, s]) => s.session === session);
   if (!entry) return { x: 0, y: 0 };
   const [frameId, { parent }] = entry;
-  await send(state, "DOM.getDocument", { depth: 0 }, parent);
-  const { backendNodeId } = await send(state, "DOM.getFrameOwner", { frameId }, parent);
-  const { model } = await send(state, "DOM.getBoxModel", { backendNodeId }, parent);
-  const above = await offsetOf(state, parent);
+  yield* send(state, "DOM.getDocument", { depth: 0 }, parent);
+  const { backendNodeId } = yield* send(state, "DOM.getFrameOwner", { frameId }, parent);
+  const { model } = yield* send(state, "DOM.getBoxModel", { backendNodeId }, parent);
+  const above = yield* offsetOf(state, parent);
   return { x: above.x + model.content[0], y: above.y + model.content[1] };
-}
+});
 
-async function pointAt(state: Attached, ref: unknown) {
-  const { frame, objectId } = await element(state, ref);
-  await send(state, "DOM.getDocument", { depth: 0 }, frame.session);
-  await send(state, "DOM.scrollIntoViewIfNeeded", { objectId }, frame.session).catch(() => {});
-  const { quads } = await send(state, "DOM.getContentQuads", { objectId }, frame.session);
-  if (!quads?.length) throw new Error(`Element ${String(ref)} isn't on screen.`);
+const pointAt = Effect.fnUntraced(function* (state: Attached, ref: unknown) {
+  const { frame, objectId } = yield* element(state, ref);
+  yield* send(state, "DOM.getDocument", { depth: 0 }, frame.session);
+  yield* send(state, "DOM.scrollIntoViewIfNeeded", { objectId }, frame.session).pipe(Effect.ignore);
+  const { quads } = yield* send(state, "DOM.getContentQuads", { objectId }, frame.session);
+  if (!quads?.length)
+    return yield* Effect.fail(new Error(`Element ${String(ref)} isn't on screen.`));
   const local = centerOf(quads[0]);
-  const offset = await offsetOf(state, frame.session);
+  const offset = yield* offsetOf(state, frame.session);
   return { x: local.x + offset.x, y: local.y + offset.y };
-}
+});
 
-export async function click(state: Attached, args: Record<string, unknown>): Promise<void> {
+export const click = Effect.fnUntraced(function* (
+  state: Attached,
+  args: Record<string, unknown>,
+): Effect.fn.Return<void, Error> {
   const { x, y } =
     typeof args.x === "number" && typeof args.y === "number"
       ? { x: args.x, y: args.y }
-      : await pointAt(state, args.ref);
-  await send(state, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+      : yield* pointAt(state, args.ref);
+  yield* send(state, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
   for (const type of ["mousePressed", "mouseReleased"]) {
-    await send(state, "Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+    yield* send(state, "Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
   }
-}
+});
 
 const KEYS: Record<string, { code: string; keyCode: number; text?: string }> = {
   Enter: { code: "Enter", keyCode: 13, text: "\r" },
@@ -78,25 +92,34 @@ const KEYS: Record<string, { code: string; keyCode: number; text?: string }> = {
   Space: { code: "Space", keyCode: 32, text: " " },
 };
 
-export async function press(state: Attached, key: unknown): Promise<void> {
+export const press = Effect.fnUntraced(function* (
+  state: Attached,
+  key: unknown,
+): Effect.fn.Return<void, Error> {
   const spec = typeof key === "string" ? KEYS[key] : undefined;
-  if (!spec) throw new Error(`Unknown key: use one of ${Object.keys(KEYS).join(", ")}.`);
+  if (!spec)
+    return yield* Effect.fail(
+      new Error(`Unknown key: use one of ${Object.keys(KEYS).join(", ")}.`),
+    );
   const name = key === "Space" ? " " : (key as string);
   const base = { key: name, code: spec.code, windowsVirtualKeyCode: spec.keyCode };
-  await send(state, "Input.dispatchKeyEvent", {
+  yield* send(state, "Input.dispatchKeyEvent", {
     type: spec.text ? "keyDown" : "rawKeyDown",
     ...base,
     ...(spec.text ? { text: spec.text, unmodifiedText: spec.text } : {}),
   });
-  await send(state, "Input.dispatchKeyEvent", { type: "keyUp", ...base });
-}
+  yield* send(state, "Input.dispatchKeyEvent", { type: "keyUp", ...base });
+});
 
-export async function type(state: Attached, args: Record<string, unknown>): Promise<void> {
+export const type = Effect.fnUntraced(function* (
+  state: Attached,
+  args: Record<string, unknown>,
+): Effect.fn.Return<void, Error> {
   if (args.ref !== undefined) {
-    await click(state, { ref: args.ref });
-    const { frame, objectId } = await element(state, args.ref);
+    yield* click(state, { ref: args.ref });
+    const { frame, objectId } = yield* element(state, args.ref);
     if (args.replace !== false) {
-      await send(
+      yield* send(
         state,
         "Runtime.callFunctionOn",
         {
@@ -108,21 +131,27 @@ export async function type(state: Attached, args: Record<string, unknown>): Prom
       );
     }
   }
-  if (typeof args.text !== "string") throw new Error('"text" is required.');
-  await send(state, "Input.insertText", { text: args.text });
-  if (args.submit === true) await press(state, "Enter");
-}
+  if (typeof args.text !== "string") return yield* Effect.fail(new Error('"text" is required.'));
+  yield* send(state, "Input.insertText", { text: args.text });
+  if (args.submit === true) yield* press(state, "Enter");
+});
 
-export async function scroll(state: Attached, args: Record<string, unknown>): Promise<void> {
-  const [width, height] = (await state.contents.executeJavaScript(
-    "[innerWidth, innerHeight]",
-  )) as number[];
+export const scroll = Effect.fnUntraced(function* (
+  state: Attached,
+  args: Record<string, unknown>,
+): Effect.fn.Return<void, Error> {
+  const dimensions: unknown = yield* attempt(() =>
+    state.contents.executeJavaScript("[innerWidth, innerHeight]"),
+  );
+  const [width, height] = yield* evaluate(() =>
+    z.tuple([z.number(), z.number()]).parse(dimensions),
+  );
   const down = args.direction !== "up";
-  await send(state, "Input.dispatchMouseEvent", {
+  yield* send(state, "Input.dispatchMouseEvent", {
     type: "mouseWheel",
-    x: width! / 2,
-    y: height! / 2,
+    x: width / 2,
+    y: height / 2,
     deltaX: 0,
-    deltaY: (down ? 1 : -1) * height! * 0.8,
+    deltaY: (down ? 1 : -1) * height * 0.8,
   });
-}
+});

@@ -1,4 +1,5 @@
-import { attempt, type Operations } from "@otter/runtime/effects";
+import { validated } from "./operations/input.ts";
+import type { Operations } from "@otter/runtime/effects";
 import type { ChatOperations } from "@otter/contracts/agent-operations";
 
 import type { ChatSave } from "@otter/contracts/chats";
@@ -30,17 +31,16 @@ function save(value: unknown): ChatSave {
 }
 
 export const chatsApi: Operations<ChatOperations> = {
-  list: (p) => attempt(() => chats.listChats(p?.owner)),
+  list: (p) => chats.listChats(p?.owner),
 
-  get: (p) => attempt(() => chats.getChat(str(p?.id, "id"), p?.owner)),
+  get: (p) => validated(() => chats.getChat(str(p?.id, "id"), p?.owner)),
 
-  search: (p) =>
-    attempt(() => chats.searchChats(typeof p?.query === "string" ? p.query : "", p?.owner)),
+  search: (p) => chats.searchChats(typeof p?.query === "string" ? p.query : "", p?.owner),
 
-  save: (p) => attempt(() => chats.saveChat(save(p), p?.owner, p?.recovering === true)),
+  save: (p) => validated(() => chats.saveChat(save(p), p?.owner, p?.recovering === true)),
 
   adopt: (p) =>
-    attempt(() => chats.adoptChat(str(p?.from, "from"), str(p?.into, "into"), p?.owner)),
+    validated(() => chats.adoptChat(str(p?.from, "from"), str(p?.into, "into"), p?.owner)),
 
-  delete: (p) => attempt(() => chats.deleteChat(str(p?.id, "id"), p?.owner)),
+  delete: (p) => validated(() => chats.deleteChat(str(p?.id, "id"), p?.owner)),
 };

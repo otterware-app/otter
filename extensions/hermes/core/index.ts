@@ -1,6 +1,5 @@
 import * as Effect from "effect/Effect";
 import {
-  attempt,
   background,
   evaluate,
   extensionAgent,
@@ -44,7 +43,7 @@ const operations = {
         { key: apiKey },
       );
       logger.info("agent", "Hermes connected", { sessions });
-      yield* background("Hermes.refresh", attempt(connection.refresh));
+      yield* background("Hermes.refresh", Effect.suspend(connection.refresh));
       return yield* connection.run(() => providersState(false));
     }),
 } satisfies ExtensionOperations<HermesCalls>;

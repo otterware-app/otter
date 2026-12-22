@@ -1,11 +1,22 @@
 import { backendCache } from "@otter/runtime/cache";
 import { ARCHIVE_LABEL_ID, SNOOZED_LABEL_ID } from "@otter/contracts";
 
-import { throwIfAborted } from "@otter/runtime/pool";
+import * as Effect from "effect/Effect";
+import { z } from "zod";
+import { evaluate } from "@otter/runtime/effects";
 import * as store from "../../storage/mail-store.ts";
 import type { MailLabel } from "@otter/contracts/mail-model";
-import type { Lane, Opened } from "../provider.ts";
-import { graph, graphAll, graphBatch, isAccessDenied, ok } from "@otter/runtime/connections/graph";
+import type { Opened } from "../provider.ts";
+import {
+  askGraph,
+  askGraphAll,
+  graphBatch,
+  isAccessDenied,
+  ok,
+  type BatchResponse,
+} from "@otter/runtime/connections/graph";
+import * as answers from "./answers.ts";
+import type { ApiFolder } from "./answers.ts";
 
 export const FOLDER_PREFIX = "folder:";
 export const CATEGORY_PREFIX = "category:";
@@ -46,60 +57,50 @@ const RECOVERABLE: WellKnown[] = [
 // Deleted mail Graph can still read: a message found there was deleted, not moved.
 const SKIPPED: WellKnown[] = ["outbox", "conversationhistory", "syncissues", ...RECOVERABLE];
 
+export const MASTER_CATEGORIES = "/me/outlook/masterCategories";
 export const FLAG_LABELS = ["UNREAD", "STARRED", "IMPORTANT"];
 
-export interface Folder {
-  id: string;
-  name: string;
-  parentId: string | null;
-  unread: number;
-  total: number;
-  labelId: string | null;
-}
+const folder = z.object({
+  id: z.string(),
+  name: z.string(),
+  parentId: z.string().nullable(),
+  unread: z.number(),
+  total: z.number(),
+  labelId: z.string().nullable(),
+});
+export type Folder = z.infer<typeof folder>;
 
-export interface Category {
-  name: string;
-  color: string;
-}
+const mailbox = z.object({
+  wellKnown: z.partialRecord(z.enum(WELL_KNOWN), z.string()),
+  folders: z.array(folder),
+  categories: z.array(z.object({ name: z.string(), color: z.string() })),
+});
+export type Mailbox = z.infer<typeof mailbox>;
 
-export interface Mailbox {
-  wellKnown: Partial<Record<WellKnown, string>>;
-  folders: Folder[];
-  categories: Category[];
+function savedMailbox(saved: string): Mailbox | null {
+  try {
+    return mailbox.parse(JSON.parse(saved));
+  } catch {
+    return null; // read again
+  }
 }
 
 const mailboxes = backendCache(() => new Map<string, Mailbox>());
 const key = (accountId: string) => `outlookMailbox:${accountId}`;
 
 export function mailboxOf(accountId: string): Mailbox | null {
-  let mailbox = mailboxes().get(accountId) ?? null;
-  if (!mailbox) {
-    const saved = store.getKv(key(accountId));
-    if (saved) {
-      try {
-        mailbox = JSON.parse(saved) as Mailbox;
-        mailboxes().set(accountId, mailbox);
-      } catch {
-        // read again
-      }
-    }
-  }
-  return mailbox;
+  const known = mailboxes().get(accountId);
+  if (known) return known;
+  const saved = store.getKv(key(accountId));
+  const read = saved ? savedMailbox(saved) : null;
+  if (read) mailboxes().set(accountId, read);
+  return read;
 }
 
 export function forgetFolders(accountId: string): void {
   mailboxes().delete(accountId);
   recoverableRetry().delete(accountId);
 }
-
-type ApiFolder = {
-  id: string;
-  displayName: string;
-  parentFolderId?: string;
-  childFolderCount?: number;
-  unreadItemCount?: number;
-  totalItemCount?: number;
-};
 
 const FOLDER_FIELDS =
   "id,displayName,parentFolderId,childFolderCount,unreadItemCount,totalItemCount";
@@ -131,79 +132,85 @@ function lastListed(accountId: string, mailbox: Mailbox | null, parent: string):
 
 const recoverableRetry = backendCache(() => new Map<string, number>());
 
-export async function readMailbox(
-  accountId: string,
-  opened?: Opened,
-  lane?: Lane,
-): Promise<Mailbox> {
-  const previous = mailboxOf(accountId);
-  const known = previous?.wellKnown;
-  const wellKnown: Mailbox["wellKnown"] = {};
-  const init = opened || lane ? { opened, lane } : undefined;
-  let triedRecoverable = false;
-  if (known?.inbox) {
-    Object.assign(wellKnown, known);
-    // A mailbox without an Archive gets one when mail is first archived (by Outlook too).
-    if (!known.archive) {
-      const archive = await graph<{ id?: string }>(
-        accountId,
-        "/me/mailFolders/archive?$select=id",
-        init,
-      ).catch((err: unknown) => {
-        if (opened?.signal.aborted) throw err;
-        return null;
-      });
-      if (archive?.id) wellKnown.archive = archive.id;
-    }
-    const missing = RECOVERABLE.filter((name) => !known[name]);
-    if (missing.length > 0 && Date.now() >= (recoverableRetry().get(accountId) ?? 0)) {
-      const answers = await graphBatch(
-        accountId,
-        missing.map((name) => ({ method: "GET", url: `/me/mailFolders/${name}?$select=id` })),
-        init,
-      ).catch((err: unknown) => {
-        if (opened?.signal.aborted) throw err;
-        return [];
-      });
-      throwIfAborted(opened?.signal);
-      triedRecoverable = true;
-      missing.forEach((name, i) => {
-        const id = ok(answers[i]) ? (answers[i]!.body as { id?: string }).id : undefined;
-        if (id) wellKnown[name] = id;
-      });
-    }
-  } else {
-    const answers = await graphBatch(
-      accountId,
-      WELL_KNOWN.map((name) => ({ method: "GET", url: `/me/mailFolders/${name}?$select=id` })),
-      init,
+type Asked = { accountId: string; opened?: Opened };
+const RECOVERABLE_RETRY_MS = 60 * 60_000;
+
+const idIn = (answer: BatchResponse | undefined) =>
+  answer && ok(answer) ? answers.withId.safeParse(answer.body).data?.id : undefined;
+
+const findWellKnown = Effect.fnUntraced(function* (
+  { accountId, opened }: Asked,
+  names: readonly WellKnown[],
+) {
+  const answered = yield* graphBatch(
+    accountId,
+    names.map((name) => ({ method: "GET", url: `/me/mailFolders/${name}?$select=id` })),
+    { opened },
+  );
+  const found: Mailbox["wellKnown"] = {};
+  names.forEach((name, i) => {
+    const id = idIn(answered[i]);
+    if (id) found[name] = id;
+  });
+  return found;
+});
+
+/** The well-known folders this mailbox had, and those it may have gained since. */
+const wellKnownSince = Effect.fnUntraced(function* (asked: Asked, known: Mailbox["wellKnown"]) {
+  const { accountId, opened } = asked;
+  const wellKnown = { ...known };
+  // A mailbox without an Archive gets one when mail is first archived (by Outlook too).
+  if (!known.archive) {
+    const path = "/me/mailFolders/archive?$select=id";
+    const archive = yield* askGraph(answers.withId, accountId, path, { opened }).pipe(
+      Effect.orElseSucceed(() => null),
     );
-    WELL_KNOWN.forEach((name, i) => {
-      const id = ok(answers[i]) ? (answers[i]!.body as { id?: string }).id : undefined;
-      if (id) wellKnown[name] = id;
-    });
-    if (!wellKnown.inbox) throw new Error("Outlook didn't say where this mailbox's inbox is.");
+    if (archive) wellKnown.archive = archive.id;
   }
+  const missing = RECOVERABLE.filter((name) => !known[name]);
+  const looksForMissing =
+    missing.length > 0 && Date.now() >= (recoverableRetry().get(accountId) ?? 0);
+  if (looksForMissing) {
+    Object.assign(
+      wellKnown,
+      yield* findWellKnown(asked, missing).pipe(Effect.orElseSucceed(() => ({}))),
+    );
+  }
+  return { wellKnown, triedRecoverable: looksForMissing };
+});
 
+const listFolders = Effect.fnUntraced(function* (
+  { accountId, opened }: Asked,
+  previous: Mailbox | null,
+  wellKnown: Mailbox["wellKnown"],
+) {
   const roleOf = new Map<string, WellKnown>();
-  for (const [name, id] of Object.entries(wellKnown)) roleOf.set(id, name as WellKnown);
-
+  for (const name of WELL_KNOWN) {
+    const id = wellKnown[name];
+    if (id) roleOf.set(id, name);
+  }
+  const childrenOf = (parent: string | null) =>
+    askGraphAll(
+      answers.folder,
+      accountId,
+      parent
+        ? `/me/mailFolders/${parent}/childFolders?$top=100&$select=${FOLDER_FIELDS}`
+        : `/me/mailFolders?$top=100&$select=${FOLDER_FIELDS}`,
+      { opened },
+    ).pipe(
+      Effect.catch((error) =>
+        !parent || !isAccessDenied(error)
+          ? Effect.fail(error)
+          : Effect.sync(() => lastListed(accountId, previous, parent)),
+      ),
+    );
   const folders: Folder[] = [];
-  const visit = async (parent: string | null, parentPath: string, inherited: string | null) => {
-    let children: ApiFolder[];
-    try {
-      children = await graphAll<ApiFolder>(
-        accountId,
-        parent
-          ? `/me/mailFolders/${parent}/childFolders?$top=100&$select=${FOLDER_FIELDS}`
-          : `/me/mailFolders?$top=100&$select=${FOLDER_FIELDS}`,
-        init,
-      );
-    } catch (err) {
-      if (opened?.signal.aborted || !parent || !isAccessDenied(err)) throw err;
-      children = lastListed(accountId, previous, parent);
-    }
-    for (const child of children) {
+  const visit = Effect.fnUntraced(function* (
+    parent: string | null,
+    parentPath: string,
+    inherited: string | null,
+  ): Effect.fn.Return<void, Error> {
+    for (const child of yield* childrenOf(parent)) {
       const role = roleOf.get(child.id);
       if (role && SKIPPED.includes(role)) continue;
       const path = parentPath ? `${parentPath}/${child.displayName}` : child.displayName;
@@ -219,48 +226,55 @@ export async function readMailbox(
       });
       if ((child.childFolderCount ?? 0) > 0) {
         const keep = labelId === "TRASH" || labelId === "SPAM" ? labelId : null;
-        await visit(child.id, path, keep);
+        yield* visit(child.id, path, keep);
       }
     }
-  };
-  await visit(null, "", null);
+  });
+  yield* visit(null, "", null);
   const order = (f: Folder) =>
     f.id === wellKnown.inbox ? 0 : f.labelId === "SPAM" ? 2 : f.labelId === "TRASH" ? 3 : 1;
-  folders.sort((a, b) => order(a) - order(b));
+  return folders.sort((a, b) => order(a) - order(b));
+});
 
-  const categories =
-    (
-      await graph<{ value?: { displayName: string; color?: string }[] }>(
-        accountId,
-        "/me/outlook/masterCategories",
-        init,
-      ).catch((err: unknown) => {
-        if (opened?.signal.aborted) throw err;
-        return { value: [] };
-      })
-    ).value?.map((c) => ({ name: c.displayName, color: c.color ?? "none" })) ?? [];
-  throwIfAborted(opened?.signal);
+export const readMailbox = Effect.fnUntraced(function* (
+  accountId: string,
+  opened?: Opened,
+  assertActive?: () => void,
+): Effect.fn.Return<Mailbox, Error> {
+  const asked = { accountId, opened };
+  const previous = mailboxOf(accountId);
+  const { wellKnown, triedRecoverable } = previous?.wellKnown.inbox
+    ? yield* wellKnownSince(asked, previous.wellKnown)
+    : { wellKnown: yield* findWellKnown(asked, WELL_KNOWN), triedRecoverable: false };
+  if (!wellKnown.inbox)
+    return yield* Effect.fail(new Error("Outlook didn't say where this mailbox's inbox is."));
+  const folders = yield* listFolders(asked, previous, wellKnown);
+  const { value = [] } = yield* askGraph(answers.categories, accountId, MASTER_CATEGORIES, {
+    opened,
+  }).pipe(Effect.orElseSucceed(() => ({ value: [] })));
+  if (assertActive) yield* evaluate(assertActive);
 
+  const categories = value.map((c) => ({ name: c.displayName, color: c.color ?? "none" }));
   const mailbox: Mailbox = { wellKnown, folders, categories };
   mailboxes().set(accountId, mailbox);
   store.setKv(key(accountId), JSON.stringify(mailbox));
-  if (triedRecoverable) recoverableRetry().set(accountId, Date.now() + 60 * 60_000);
+  if (triedRecoverable) recoverableRetry().set(accountId, Date.now() + RECOVERABLE_RETRY_MS);
   return mailbox;
-}
+});
 
-export async function ensureMailbox(accountId: string): Promise<Mailbox> {
-  return mailboxOf(accountId) ?? readMailbox(accountId);
-}
+export const ensureMailbox = (accountId: string): Effect.Effect<Mailbox, Error> =>
+  Effect.suspend(() => {
+    const known = mailboxOf(accountId);
+    return known ? Effect.succeed(known) : readMailbox(accountId);
+  });
 
 export function folderById(accountId: string, id: string): Folder | undefined {
   return mailboxOf(accountId)?.folders.find((f) => f.id === id);
 }
 
-export async function wellKnownId(accountId: string, name: WellKnown): Promise<string> {
-  const id = (await ensureMailbox(accountId)).wellKnown[name];
-  // Mailboxes without an Archive folder yet: Graph makes it on first use.
-  return id ?? name;
-}
+/** Mailboxes without an Archive folder yet: Graph makes it on first use, by its name. */
+export const wellKnownId = (accountId: string, name: WellKnown) =>
+  Effect.map(ensureMailbox(accountId), ({ wellKnown }) => wellKnown[name] ?? name);
 
 export function folderLabel(accountId: string, folderId: string | undefined): string | null {
   if (!folderId) return null;
@@ -294,23 +308,24 @@ export function inMailbox(accountId: string, folderId: string | undefined): bool
 }
 
 /** inMailbox, listing the folders again first for one made since the last listing. */
-export async function stillInMailbox(
+export const stillInMailbox = (
   accountId: string,
   folderId: string | undefined,
   opened?: Opened,
-  lane?: Lane,
-) {
-  if (inMailbox(accountId, folderId)) return true;
-  await readMailbox(accountId, opened, lane);
-  return inMailbox(accountId, folderId);
-}
+): Effect.Effect<boolean, Error> =>
+  Effect.suspend(() =>
+    inMailbox(accountId, folderId)
+      ? Effect.succeed(true)
+      : Effect.map(readMailbox(accountId, opened), () => inMailbox(accountId, folderId)),
+  );
 
-export async function folderOfLabel(accountId: string, labelId: string): Promise<string | null> {
-  if (labelId.startsWith(FOLDER_PREFIX)) return labelId.slice(FOLDER_PREFIX.length);
-  const role = (Object.entries(SYSTEM_LABEL) as [WellKnown, string][]).find(
-    ([, label]) => label === labelId,
-  )?.[0];
-  return role ? wellKnownId(accountId, role) : null;
+export function folderOfLabel(
+  accountId: string,
+  labelId: string,
+): Effect.Effect<string | null, Error> {
+  if (labelId.startsWith(FOLDER_PREFIX)) return Effect.succeed(labelId.slice(FOLDER_PREFIX.length));
+  const role = WELL_KNOWN.find((name) => SYSTEM_LABEL[name] === labelId);
+  return role ? wellKnownId(accountId, role) : Effect.succeed(null);
 }
 
 export const categoryLabel = (name: string) => `${CATEGORY_PREFIX}${name}`;

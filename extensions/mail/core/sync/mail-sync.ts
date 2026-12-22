@@ -1,24 +1,26 @@
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
+import * as Result from "effect/Result";
 
-import { measure } from "@otter/shared/error-reports";
 import { supervised } from "@otter/runtime/background";
 import { backendCache } from "@otter/runtime/cache";
-import { attempt } from "@otter/runtime/effects";
+import { measure } from "@otter/shared/error-reports";
+import { asError, evaluate } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { jobsByKey } from "@otter/runtime/jobs";
 import { logger } from "@otter/runtime/logger";
-import { mapPool } from "@otter/runtime/pool";
+import { CurrentLane } from "@otter/runtime/connections/requests";
 import { findProvider, isSignedIn, providerFor, signedOutMessage } from "../providers/index.ts";
-import { SyncCancelled, type MailProvider } from "../providers/provider.ts";
+import { SyncCancelled, type ErrorKind, type MailProvider } from "../providers/provider.ts";
 import {
   closeMailbox,
   closeMailboxes,
   mailboxState,
   type MailboxSession,
 } from "@otter/runtime/connections/session";
-import { getAttachmentData, hasCachedAttachment } from "../storage/attachment-cache.ts";
+import { getAttachmentBytes, hasCachedAttachment } from "../storage/attachment-cache.ts";
 import { mailAvailable, mailEnabled, updateVisibility } from "../visibility.ts";
 import { activeMailboxes, currentActivity, mailActivity, stopMailActivity } from "../activity.ts";
 import { suspendImap, suspendImapConnections } from "../providers/imap/connection.ts";
@@ -39,7 +41,7 @@ const jobs = backendCache(() => ({
   running: jobsByKey<MailboxSession>(),
   backfilling: jobsByKey<MailboxSession, void, Error>(),
   downloading: jobsByKey<MailboxSession>(),
-  watches: new Map<MailboxSession, () => void | Promise<void>>(),
+  watches: new Map<MailboxSession, () => Effect.Effect<void>>(),
   pushedAccounts: new Set<string>(),
   stopping: false,
 }));
@@ -135,7 +137,7 @@ function stopWatch(session: MailboxSession) {
   const close = watches.get(session);
   watches.delete(session);
   progress(session).watched = false;
-  return close?.();
+  return close?.() ?? Effect.void;
 }
 
 export function followMailboxArrangement(value: string | undefined) {
@@ -164,7 +166,7 @@ export function syncAccount(
     return;
   }
   if (!isSignedIn(accountId)) {
-    stopWatch(session);
+    Effect.runFork(stopWatch(session));
     update(session, { syncing: false, error: signedOutMessage(accountId), signInNeeded: true });
     return;
   }
@@ -183,7 +185,7 @@ export function syncAccount(
     session,
     supervised(
       "Mail.sync",
-      attempt(() => runSync(session)).pipe(
+      runSync(session).pipe(
         Effect.catchIf(
           (error) => error instanceof SyncCancelled,
           () => Effect.void,
@@ -191,6 +193,7 @@ export function syncAccount(
       ),
     ),
   );
+  Fiber.runIn(job, session.scope);
   broadcast("gmail:sync-started");
   job.addObserver(() => {
     if (!session.current()) return;
@@ -202,52 +205,68 @@ export function syncAccount(
   });
 }
 
-export async function syncAllAccounts(opts?: {
+type SyncOptions = {
   force?: boolean;
   trigger?: "timer" | "push";
   wait?: boolean;
-}): Promise<void> {
+};
+export const syncAllAccounts = Effect.fnUntraced(function* (opts?: SyncOptions) {
   const active = jobs();
   if (!mailAvailable()) return;
-  try {
-    const accounts = await listAccounts();
-    if (active.stopping || active !== jobs()) return;
-    for (const account of accounts) syncAccount(account.id, opts);
-    if (opts?.wait) await Effect.runPromise(active.running.settled);
-  } catch (err) {
-    if (!active.stopping) logger.error("mail-sync", `syncAllAccounts failed: ${String(err)}`, err);
-  }
-}
+  const result = yield* Effect.result(
+    Effect.gen(function* () {
+      const accounts = yield* listAccounts();
+      if (active.stopping || active !== jobs()) return;
+      yield* evaluate(() => {
+        for (const account of accounts) syncAccount(account.id, opts);
+      });
+      if (opts?.wait) yield* active.running.settled;
+    }),
+  );
+  if (Result.isFailure(result) && !active.stopping)
+    logger.error("mail-sync", `syncAllAccounts failed: ${String(result.failure)}`, result.failure);
+});
 
 export function openMailSync() {
   const active = jobs();
   active.stopping = false;
-  return async () => {
+  return Effect.gen(function* () {
     if (active.stopping) return;
     active.stopping = true;
-    await Promise.all([closeMailboxes(), ...[...active.watches.keys()].map(stopWatch)]);
-    // Provider promises may be between await points. Their final cache access must precede host release.
-    await Effect.runPromise(
-      Effect.all([active.running.settled, active.backfilling.settled, active.downloading.settled], {
+    yield* Effect.all([closeMailboxes, ...[...active.watches.keys()].map(stopWatch)], {
+      concurrency: "unbounded",
+      discard: true,
+    });
+    yield* Effect.all(
+      [active.running.settled, active.backfilling.settled, active.downloading.settled],
+      {
         discard: true,
-      }),
+      },
     );
     active.pushedAccounts.clear();
     updateVisibility(undefined);
-  };
+  });
 }
 
-async function retireMailbox(accountId: string) {
+const retireMailbox = Effect.fnUntraced(function* (accountId: string) {
   const session = currentActivity(accountId);
   jobs().pushedAccounts.delete(accountId);
   forgetLiveCursors(accountId);
   const closed = stopMailActivity(accountId);
-  await Promise.all([closed, session && stopWatch(session)]);
-}
+  if (session)
+    yield* Effect.all([closed, stopWatch(session)], {
+      concurrency: "unbounded",
+      discard: true,
+    });
+});
 
 export function pauseMailbox(accountId: string) {
-  void retireMailbox(accountId).catch((error: unknown) =>
-    logger.failure("mail-sync", "Couldn't stop mailbox sync", error),
+  Effect.runFork(
+    retireMailbox(accountId).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => logger.failure("mail-sync", "Couldn't stop mailbox sync", error)),
+      ),
+    ),
   );
   suspendImap(accountId);
 }
@@ -259,10 +278,13 @@ export function pauseMail() {
   updateDockBadge();
 }
 
-export async function forgetAccount(accountId: string) {
+export const forgetAccount = Effect.fnUntraced(function* (accountId: string) {
   forgetSyncHealth(accountId);
-  await Promise.all([retireMailbox(accountId), closeMailbox(accountId)]);
-}
+  yield* Effect.all([retireMailbox(accountId), closeMailbox(accountId)], {
+    concurrency: "unbounded",
+    discard: true,
+  });
+});
 
 function describeSyncError(accountId: string, err: unknown): string {
   const provider = findProvider(accountId);
@@ -279,19 +301,6 @@ function needsSignIn(accountId: string, provider: MailProvider, err: unknown): b
   return !isSignedIn(accountId) || provider.errorKind(err) === "auth";
 }
 
-function runSync(session: MailboxSession): Promise<void> {
-  session.assertActive();
-  const { accountId } = session;
-  const provider = providerFor(accountId);
-  const full = !store.getSyncState(accountId).fullSyncDone;
-  return provider.background("sync", () =>
-    measure(`${provider.kind} sync`, "mail.sync", () => runSyncNow(session, provider), {
-      provider: provider.kind,
-      full,
-    }),
-  );
-}
-
 function laneStatus(
   session: MailboxSession,
   syncRunning = jobs().running.has(session),
@@ -302,11 +311,41 @@ function laneStatus(
     : { syncing: false, phase: "idle" };
 }
 
-async function runSyncNow(session: MailboxSession, provider: MailProvider): Promise<void> {
-  session.assertActive();
+function measured(
+  provider: MailProvider,
+  lane: "sync" | "backfill",
+  full: boolean,
+  work: Effect.Effect<void, Error>,
+) {
+  return Effect.callback<void, Error>((resume, signal) => {
+    const done = measure(
+      `${provider.kind} ${lane}`,
+      "mail.sync",
+      () => Effect.runPromise(work.pipe(Effect.provideService(CurrentLane, lane)), { signal }),
+      { provider: provider.kind, full },
+    ).then(
+      () => resume(Effect.void),
+      (error) => resume(Effect.fail(asError(error))),
+    );
+    // Wait for interrupted provider finalizers before releasing mailbox storage.
+    return Effect.promise(() => done);
+  });
+}
+
+const runSync = Effect.fnUntraced(function* (session: MailboxSession) {
+  yield* evaluate(session.assertActive);
+  const provider = yield* evaluate(() => providerFor(session.accountId));
+  const { lastSyncAt, fullSyncDone } = yield* evaluate(() => store.getSyncState(session.accountId));
+  yield* measured(provider, "sync", !fullSyncDone, runSyncNow(session, provider, lastSyncAt));
+});
+
+const runSyncNow = Effect.fnUntraced(function* (
+  session: MailboxSession,
+  provider: MailProvider,
+  lastSyncAt: number | null,
+) {
   const { accountId } = session;
   const state = progress(session);
-  const { lastSyncAt } = store.getSyncState(accountId);
   const startedAt = Date.now();
   const shown = (patch: Partial<SyncStatus>) => {
     if (!jobs().backfilling.has(session)) return patch;
@@ -315,27 +354,30 @@ async function runSyncNow(session: MailboxSession, provider: MailProvider): Prom
   };
   update(session, shown({ syncing: true, error: null, synced: 0, total: null }));
 
-  let synced = false;
-  try {
-    await provider.sync(accountId, {
-      update: (patch) => update(session, shown(patch)),
-      bumpRevision: () => bumpRevision(session),
-      assertActive: session.assertActive,
-      newMail: (messages) => notifyNewMail(session, messages, lastSyncAt),
-    });
+  const result = yield* Effect.exit(
+    Effect.gen(function* () {
+      yield* provider.sync(accountId, {
+        update: (patch) => update(session, shown(patch)),
+        bumpRevision: () => bumpRevision(session),
+        assertActive: session.assertActive,
+        newMail: (messages) => notifyNewMail(session, messages, lastSyncAt),
+      });
 
-    session.assertActive();
-    store.setSyncState(accountId, { lastSyncAt: startedAt });
-    state.syncFailure = undefined;
-    syncSucceeded("mail", accountId);
-    synced = true;
-    update(session, {
-      ...laneStatus(session, false),
-      signInNeeded: false,
-      lastSyncAt: startedAt,
-      fullSyncDone: store.getSyncState(accountId).fullSyncDone,
-    });
-  } catch (err) {
+      session.assertActive();
+      store.setSyncState(accountId, { lastSyncAt: startedAt });
+      state.syncFailure = undefined;
+      syncSucceeded("mail", accountId);
+
+      update(session, {
+        ...laneStatus(session, false),
+        signInNeeded: false,
+        lastSyncAt: startedAt,
+        fullSyncDone: store.getSyncState(accountId).fullSyncDone,
+      });
+    }),
+  );
+  if (Exit.isFailure(result)) {
+    const err = Cause.squash(result.cause);
     if (!session.current() || err instanceof SyncCancelled) return;
     state.syncFailure = backoff(state.syncFailure);
     syncFailed("mail", accountId, err, provider.errorKind(err));
@@ -349,17 +391,17 @@ async function runSyncNow(session: MailboxSession, provider: MailProvider): Prom
       error: describeSyncError(accountId, err),
       signInNeeded: needsSignIn(accountId, provider, err),
     });
-    if (!isSignedIn(accountId)) stopWatch(session);
+    if (!isSignedIn(accountId)) Effect.runFork(stopWatch(session));
   }
 
   updateDockBadge();
   if (!isSignedIn(accountId)) return;
   if (provider.needsBackfill?.(accountId)) {
-    if (synced) startBackfill(session, provider);
+    if (Exit.isSuccess(result)) startBackfill(session, provider);
   } else {
     startDownloads(session, provider);
   }
-}
+});
 
 // The provider's long work (Gmail: the first sync of the whole mailbox, the
 // refresh after its history feed expired), in its own lane and quota tier:
@@ -373,24 +415,18 @@ function startBackfill(session: MailboxSession, provider: MailProvider): void {
   if (!session.current() || backfilling.has(session) || !provider.backfill) return;
   if (Date.now() < (state.backfillFailure?.retryAt ?? 0)) return;
   const backfill = provider.backfill.bind(provider);
-  const work = attempt(() => {
-    session.assertActive();
-    return provider.background("backfill", () =>
-      measure(
-        `${provider.kind} backfill`,
-        "mail.sync",
-        () =>
-          backfill(accountId, {
-            update: (patch) => update(session, patch),
-            bumpRevision: () => bumpRevision(session),
-            assertActive: session.assertActive,
-            newMail: async () => {},
-          }),
-        { provider: provider.kind, full: true },
-      ),
-    );
-  }).pipe(Effect.withSpan("Mail.backfill"));
-  const job = backfilling.start(session, work);
+  const work = evaluate(session.assertActive).pipe(
+    Effect.andThen(() =>
+      backfill(accountId, {
+        update: (patch) => update(session, patch),
+        bumpRevision: () => bumpRevision(session),
+        assertActive: session.assertActive,
+        newMail: () => Effect.void,
+      }),
+    ),
+    (task) => measured(provider, "backfill", true, task),
+  );
+  const job = Fiber.runIn(backfilling.start(session, work), session.scope);
   job.addObserver((exit) => {
     if (!session.current()) return;
     if (Exit.isSuccess(exit)) {
@@ -431,36 +467,42 @@ const PREFETCH_MAX_FILE_BYTES = 15 * 1024 * 1024;
  * save). Other mail keeps fetching attachments lazily — getAttachmentData
  * write-through means anything opened once is cached from then on.
  */
-async function prefetchDraftAttachments(
+const prefetchDraftAttachments = Effect.fnUntraced(function* (
   session: MailboxSession,
   provider: MailProvider,
-): Promise<void> {
-  session.assertActive();
+) {
   const { accountId } = session;
-  for (const id of store.getMessageIdsForLabel(accountId, "DRAFT")) {
-    session.assertActive();
-    try {
-      let detail = store.getMessageDetail(accountId, id);
-      if (!detail) {
-        detail = await provider.getMessage(accountId, id);
+  const assertActive = evaluate(session.assertActive);
+  const prefetch = Effect.fnUntraced(function* (id: string) {
+    let detail = yield* evaluate(() => store.getMessageDetail(accountId, id));
+    if (!detail) {
+      const fetched = yield* provider.getMessage(accountId, id);
+      yield* evaluate(() => {
         session.assertActive();
-        store.upsertMessageDetail(accountId, detail);
-      }
-      for (const att of detail.attachments) {
-        if (att.size > PREFETCH_MAX_FILE_BYTES) continue;
-        if (await hasCachedAttachment(accountId, id, att.id)) continue;
-        session.assertActive();
-        await getAttachmentData(accountId, id, att.id);
-      }
-    } catch (err) {
-      if (err instanceof SyncCancelled) throw err;
-      logger.info(
-        "mail-sync",
-        `draft attachment prefetch skipped ${id}: ${describeSyncError(accountId, err)}`,
-      );
+        store.upsertMessageDetail(accountId, fetched);
+      });
+      detail = fetched;
     }
+    for (const { id: attachmentId, size } of detail.attachments) {
+      if (size > PREFETCH_MAX_FILE_BYTES) continue;
+      if (yield* hasCachedAttachment(accountId, id, attachmentId)) continue;
+      yield* assertActive;
+      yield* getAttachmentBytes(accountId, id, attachmentId);
+    }
+  });
+  yield* assertActive;
+  for (const id of store.getMessageIdsForLabel(accountId, "DRAFT")) {
+    yield* assertActive;
+    yield* prefetch(id).pipe(
+      Effect.catch((error) => {
+        if (error instanceof SyncCancelled) return Effect.fail(error);
+        const reason = describeSyncError(accountId, error);
+        logger.info("mail-sync", `draft attachment prefetch skipped ${id}: ${reason}`);
+        return Effect.void;
+      }),
+    );
   }
-}
+});
 
 // Full bodies for every message, newest first, so the whole mailbox reads
 // offline. Runs as prefetch work (after the user and sync in the quota
@@ -475,10 +517,10 @@ function startDownloads(session: MailboxSession, provider: MailProvider): void {
   const { accountId } = session;
   const { downloading } = jobs();
   if (!session.current() || downloading.has(session)) return;
-  const work = attempt(() => {
-    session.assertActive();
-    return provider.background("prefetch", () => downloadBodies(session, provider));
-  }).pipe(
+  const work = evaluate(session.assertActive).pipe(
+    Effect.andThen(downloadBodies(session, provider)),
+    Effect.andThen(prefetchDraftAttachments(session, provider)),
+    Effect.provideService(CurrentLane, "prefetch"),
     Effect.withSpan("Mail.prefetch"),
     Effect.catch((error) =>
       Effect.sync(() => {
@@ -495,73 +537,108 @@ function startDownloads(session: MailboxSession, provider: MailProvider): void {
       }),
     ),
   );
-  downloading.start(session, work);
+  Fiber.runIn(downloading.start(session, work), session.scope);
 }
 
-async function downloadBodies(session: MailboxSession, provider: MailProvider): Promise<void> {
-  session.assertActive();
+type Download = { threadId: string | null; ids: string[] };
+type Downloading = {
+  session: MailboxSession;
+  provider: MailProvider;
+  attempted: Set<string>;
+  /** Messages whose conversation couldn't be read whole: one by one, then. */
+  singly: Set<string>;
+};
+
+const PUSHED_BACK = new Set<ErrorKind | null>(["rateLimit", "network", "auth"]);
+
+/** The messages one download brought, or "pushedBack" when the server wants us to wait. */
+const downloadOne = Effect.fnUntraced(function* (
+  { session, provider, attempted, singly }: Downloading,
+  { threadId, ids }: Download,
+): Effect.fn.Return<MessageDetail[] | "pushedBack" | "singly", Error> {
+  const { accountId } = session;
+  const id = ids[0]!;
+  const read =
+    threadId && provider.getThread
+      ? provider.getThread(accountId, threadId)
+      : Effect.map(provider.getMessage(accountId, id), (detail) => [detail]);
+  for (const each of ids) attempted.add(each);
+  const result = yield* Effect.result(read);
+  if (Result.isSuccess(result)) return result.success;
+
+  const error = result.failure;
+  yield* evaluate(session.assertActive);
+  if (error instanceof SyncCancelled) return yield* Effect.fail(error);
+  const kind = provider.errorKind(error);
+  if (PUSHED_BACK.has(kind) || !isSignedIn(accountId)) {
+    for (const each of ids) attempted.delete(each);
+    return "pushedBack";
+  }
+  if (threadId) {
+    for (const each of ids) {
+      attempted.delete(each);
+      singly.add(each);
+    }
+    return "singly";
+  }
+  if (kind === "notFound") {
+    yield* evaluate(() => forgetMessage(accountId, id));
+  } else {
+    logger.info("mail-sync", `body fetch failed for ${id}: ${describeSyncError(accountId, error)}`);
+    yield* evaluate(() => store.markBodyFetchFailed(accountId, id));
+  }
+  return [];
+});
+
+function nextDownloads({ session, provider, attempted, singly }: Downloading): Download[] {
+  const threads = new Map<string, string[]>();
+  for (const m of store.getUndownloadedMessages(session.accountId, DOWNLOAD_CHUNK)) {
+    if (attempted.has(m.id)) continue;
+    const key = provider.getThread && !singly.has(m.id) ? m.threadId : m.id;
+    threads.set(key, [...(threads.get(key) ?? []), m.id]);
+  }
+  return [...threads].map(([threadId, ids]) => ({
+    threadId: ids.length > 1 ? threadId : null,
+    ids,
+  }));
+}
+
+const downloadBodies = Effect.fnUntraced(function* (
+  session: MailboxSession,
+  provider: MailProvider,
+) {
   const { accountId } = session;
   const total = platform().offlineDownloads ? store.countUndownloaded(accountId) : 0;
-  if (total > 0) {
-    let done = 0;
-    const attempted = new Set<string>();
-    const singly = new Set<string>();
-    update(session, { download: { done, total } });
-    for (;;) {
-      session.assertActive();
-      if (provider.isCoolingDown?.(accountId)) break;
-      const batch = store
-        .getUndownloadedMessages(accountId, DOWNLOAD_CHUNK)
-        .filter((m) => !attempted.has(m.id));
-      if (batch.length === 0) break;
-      const threads = new Map<string, string[]>();
-      for (const m of batch) {
-        const key = provider.getThread && !singly.has(m.id) ? m.threadId : m.id;
-        threads.set(key, [...(threads.get(key) ?? []), m.id]);
-      }
-      const jobs: { threadId: string | null; ids: string[] }[] = [...threads].map(
-        ([threadId, ids]) => ({ threadId: ids.length > 1 ? threadId : null, ids }),
-      );
-      let pushedBack = false;
-      const details: MessageDetail[] = [];
-      await mapPool(jobs, DOWNLOAD_CONCURRENCY, async ({ threadId, ids }) => {
+  if (total === 0) return;
+  const downloading = {
+    session,
+    provider,
+    attempted: new Set<string>(),
+    singly: new Set<string>(),
+  };
+  let done = 0;
+  update(session, { download: { done, total } });
+  for (;;) {
+    let pushedBack = false;
+    yield* evaluate(session.assertActive);
+    if (provider.isCoolingDown?.(accountId)) break;
+    const batch = yield* evaluate(() => nextDownloads(downloading));
+    if (batch.length === 0) break;
+    const details: MessageDetail[] = [];
+    yield* Effect.forEach(
+      batch,
+      Effect.fnUntraced(function* (download) {
         if (pushedBack || !session.current()) return;
-        for (const id of ids) attempted.add(id);
-        const id = ids[0]!;
-        try {
-          if (threadId) details.push(...(await provider.getThread!(accountId, threadId)));
-          else details.push(await provider.getMessage(accountId, id));
-        } catch (err) {
-          session.assertActive();
-          if (err instanceof SyncCancelled) throw err;
-          const kind = provider.errorKind(err);
-          if (
-            kind === "rateLimit" ||
-            kind === "network" ||
-            kind === "auth" ||
-            !isSignedIn(accountId)
-          ) {
-            for (const each of ids) attempted.delete(each);
-            pushedBack = true;
-          } else if (threadId) {
-            for (const each of ids) {
-              attempted.delete(each);
-              singly.add(each);
-            }
-            return;
-          } else if (kind === "notFound") {
-            forgetMessage(accountId, id);
-          } else {
-            logger.info(
-              "mail-sync",
-              `body fetch failed for ${id}: ${describeSyncError(accountId, err)}`,
-            );
-            store.markBodyFetchFailed(accountId, id);
-          }
-        }
-        done += ids.length;
+        const read = yield* downloadOne(downloading, download);
+        if (read === "singly") return;
+        if (read === "pushedBack") pushedBack = true;
+        else details.push(...read);
+        done += download.ids.length;
         update(session, { download: { done: Math.min(done, total), total } });
-      });
+      }),
+      { concurrency: DOWNLOAD_CONCURRENCY, discard: true },
+    );
+    yield* evaluate(() => {
       session.assertActive();
       const gone = new Set(
         store.filterUnknownIds(
@@ -573,9 +650,7 @@ async function downloadBodies(session: MailboxSession, provider: MailProvider): 
         accountId,
         details.filter((m) => !gone.has(m.id)),
       );
-      if (pushedBack) break;
-    }
+    });
+    if (pushedBack) return;
   }
-
-  await prefetchDraftAttachments(session, provider);
-}
+});

@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
+import type * as Scope from "effect/Scope";
 import { toBase64, utf8Decode, utf8Encode } from "@otter/shared/bytes";
 import type { ByteStream } from "@otter/runtime/platform";
 import {
@@ -23,6 +26,7 @@ const DATA_TIMEOUT_MS = 10 * 60_000;
 const END_OF_DATA_LENGTH = "\r\n.\r\n".length;
 
 export class SmtpError extends MailProtocolError {
+  readonly _tag = "SmtpError";
   readonly code?: number;
   /** RFC 3463's status, when the server gives one: "5.7.8". */
   readonly enhancedCode?: string;
@@ -59,35 +63,29 @@ export interface SmtpSendResult {
   response: string;
 }
 
-export async function connectSmtp(options: SmtpOptions): Promise<SmtpClient> {
-  let stream: ByteStream;
-  try {
-    stream = await openStream(options);
-  } catch (err) {
-    throw asSmtpError(err);
-  }
-  const client = new SmtpClient(stream, options);
-  try {
-    await client.start();
-  } catch (err) {
-    client.close();
-    throw err;
-  }
+export const connectSmtp = Effect.fnUntraced(function* (
+  options: SmtpOptions,
+): Effect.fn.Return<SmtpClient, SmtpError, Scope.Scope> {
+  const client = yield* Effect.acquireRelease(
+    openStream(options).pipe(
+      Effect.mapError(asSmtpError),
+      Effect.map((stream) => new SmtpClient(stream, options)),
+    ),
+    (client) => Effect.sync(() => client.close()),
+    { interruptible: true },
+  );
+  yield* client.start().pipe(Effect.onError(() => Effect.sync(() => client.close())));
   return client;
-}
+});
 
-export async function sendMail(
+export const sendMail = Effect.fnUntraced(function* (
   options: SmtpOptions,
   envelope: SmtpEnvelope,
   message: Uint8Array | string,
-): Promise<SmtpSendResult> {
-  const client = await connectSmtp(options);
-  try {
-    return await client.send(envelope, message);
-  } finally {
-    await client.quit();
-  }
-}
+) {
+  const client = yield* connectSmtp(options);
+  return yield* client.send(envelope, message).pipe(Effect.ensuring(client.quit()));
+}, Effect.scoped);
 
 /** Replies are short (RFC 5321 allows 512 bytes a line): anything far beyond is a broken server. */
 const MAX_LINE = 64 * 1024;
@@ -99,7 +97,7 @@ export class SmtpClient {
 
   private buffer = new Uint8Array(0);
   private readonly timeoutMs: number;
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly queue = Semaphore.makeUnsafe(1);
   private closed = false;
 
   constructor(
@@ -109,84 +107,108 @@ export class SmtpClient {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  async start(): Promise<void> {
-    await this.expect(await this.reply(), [220], "Connecting");
-    await this.hello();
+  readonly start = Effect.fnUntraced({ self: this }, function* (): Effect.fn.Return<
+    void,
+    SmtpError
+  > {
+    yield* this.expect(yield* this.reply(), [220], "Connecting");
+    yield* this.hello();
     if (this.options.security === "starttls") {
       if (!this.extensions.has("STARTTLS")) {
-        throw new SmtpError(`${this.options.host} doesn't offer STARTTLS.`, "protocol");
+        return yield* Effect.fail(
+          new SmtpError(`${this.options.host} doesn't offer STARTTLS.`, "protocol"),
+        );
       }
-      await this.command("STARTTLS", [220]);
+      yield* this.command("STARTTLS", [220]);
       if (this.buffer.length > 0) {
-        throw new SmtpError(`${this.options.host} sent data before TLS.`, "protocol");
+        return yield* Effect.fail(
+          new SmtpError(`${this.options.host} sent data before TLS.`, "protocol"),
+        );
       }
-      try {
-        await this.stream.startTls();
-      } catch (err) {
-        throw new SmtpError(`TLS with ${this.options.host} failed: ${errorText(err)}`, "network", {
-          cause: err,
-        });
-      }
-      await this.hello();
+      yield* Effect.tryPromise({
+        try: () => this.stream.startTls(),
+        catch: (cause) =>
+          new SmtpError(`TLS with ${this.options.host} failed: ${errorText(cause)}`, "network", {
+            cause,
+          }),
+      });
+      yield* this.hello();
     }
-    await this.login();
-  }
+    yield* this.login();
+  });
 
-  private async hello(): Promise<void> {
+  private readonly hello = Effect.fnUntraced({ self: this }, function* (): Effect.fn.Return<
+    void,
+    SmtpError
+  > {
     const name = this.options.clientName ?? "[127.0.0.1]";
-    await this.write(`EHLO ${name}\r\n`);
-    let reply = await this.reply();
-    if (reply.code >= 500) reply = await this.command(`HELO ${name}`, [250]);
-    else await this.expect(reply, [250], "EHLO");
+    yield* this.write(`EHLO ${name}\r\n`);
+    let reply = yield* this.reply();
+    if (reply.code >= 500) reply = yield* this.command(`HELO ${name}`, [250]);
+    else yield* this.expect(reply, [250], "EHLO");
     this.extensions.clear();
     for (const line of reply.text.split("\n").slice(1)) {
       const [keyword = "", ...rest] = line.trim().split(/\s+/);
       const [extension = "", value] = keyword.split("=", 2);
       this.extensions.set(extension.toUpperCase(), [value, ...rest].filter(Boolean).join(" "));
     }
-  }
+  });
 
-  private async login(): Promise<void> {
+  private readonly login = Effect.fnUntraced({ self: this }, function* (): Effect.fn.Return<
+    void,
+    SmtpError
+  > {
     const { auth } = this.options;
     const mechanisms = new Set((this.extensions.get("AUTH") ?? "").toUpperCase().split(/\s+/));
     const kind: MailErrorKind = "auth";
     if ("accessToken" in auth) {
       const initial = saslXoauth2(auth.user, auth.accessToken);
-      const reply = await this.command(`AUTH XOAUTH2 ${initial}`, [235, 334], kind);
-      if (reply.code === 334) await this.command("", [235], kind);
+      const reply = yield* this.command(`AUTH XOAUTH2 ${initial}`, [235, 334], kind);
+      if (reply.code === 334) yield* this.command("", [235], kind);
     } else if (mechanisms.has("PLAIN")) {
-      await this.command(`AUTH PLAIN ${saslPlain(auth.user, auth.pass)}`, [235], kind);
+      yield* this.command(`AUTH PLAIN ${saslPlain(auth.user, auth.pass)}`, [235], kind);
     } else if (mechanisms.has("LOGIN")) {
-      await this.command("AUTH LOGIN", [334], kind);
-      await this.command(toBase64(utf8Encode(auth.user)), [334], kind);
-      await this.command(toBase64(utf8Encode(auth.pass)), [235], kind);
+      yield* this.command("AUTH LOGIN", [334], kind);
+      yield* this.command(toBase64(utf8Encode(auth.user)), [334], kind);
+      yield* this.command(toBase64(utf8Encode(auth.pass)), [235], kind);
     } else {
-      throw new SmtpError(`${this.options.host} doesn't offer a way to log in.`, "auth");
+      return yield* Effect.fail(
+        new SmtpError(`${this.options.host} doesn't offer a way to log in.`, "auth"),
+      );
     }
+  });
+
+  send(envelope: SmtpEnvelope, message: Uint8Array | string) {
+    return this.queue.withPermit(
+      this.transaction(envelope, message).pipe(
+        Effect.onInterrupt(() => Effect.sync(() => this.close())),
+      ),
+    );
   }
 
-  send(envelope: SmtpEnvelope, message: Uint8Array | string): Promise<SmtpSendResult> {
-    const run = this.queue.then(() => this.transaction(envelope, message));
-    this.queue = run.catch(() => {});
-    return run;
-  }
-
-  private async transaction(
-    envelope: SmtpEnvelope,
-    message: Uint8Array | string,
-  ): Promise<SmtpSendResult> {
-    const raw = typeof message === "string" ? utf8Encode(message) : message;
-    const parameters = this.mailParameters(envelope, raw);
-    try {
-      await this.nameEnvelope(envelope, parameters);
-      await this.command("DATA", [354]);
-      const reply = await this.submit(raw);
-      return { accepted: envelope.to, response: reply.text };
-    } catch (err) {
-      if (!this.closed) await this.command("RSET", [250]).catch(() => {});
-      throw err;
-    }
-  }
+  private readonly transaction = Effect.fnUntraced(
+    { self: this },
+    function* (
+      envelope: SmtpEnvelope,
+      message: Uint8Array | string,
+    ): Effect.fn.Return<SmtpSendResult, SmtpError> {
+      const raw = typeof message === "string" ? utf8Encode(message) : message;
+      const parameters = yield* Effect.try({
+        try: () => this.mailParameters(envelope, raw),
+        catch: asSmtpError,
+      });
+      return yield* Effect.gen({ self: this }, function* () {
+        yield* this.nameEnvelope(envelope, parameters);
+        yield* this.command("DATA", [354]);
+        const reply = yield* this.submit(raw);
+        return { accepted: envelope.to, response: reply.text };
+      }).pipe(
+        Effect.tapError(() =>
+          this.closed ? Effect.void : Effect.ignore(this.command("RSET", [250])),
+        ),
+      );
+    },
+  );
 
   private mailParameters(envelope: SmtpEnvelope, raw: Uint8Array): string[] {
     const international = [envelope.from, ...envelope.to].some((address) =>
@@ -208,38 +230,54 @@ export class SmtpClient {
     return parameters;
   }
 
-  private async nameEnvelope({ from, to }: SmtpEnvelope, parameters: string[]): Promise<void> {
-    await this.command([`MAIL FROM:<${from}>`, ...parameters].join(" "), [250]).catch(
-      this.sizeRefused,
-    );
-    if (to.length === 0) throw new SmtpError("The message has no recipients.", "protocol");
-    for (const address of to) {
-      try {
-        await this.command(`RCPT TO:<${address}>`, [250, 251]);
-      } catch (err) {
-        if (!(err instanceof SmtpError) || err.code === undefined) throw err;
-        throw new SmtpError(`Couldn't send: ${address} was rejected`, "server", {
-          reply: { code: err.code, text: err.serverText ?? "" },
-        });
+  private readonly nameEnvelope = Effect.fnUntraced(
+    { self: this },
+    function* (
+      { from, to }: SmtpEnvelope,
+      parameters: string[],
+    ): Effect.fn.Return<void, SmtpError> {
+      yield* this.command([`MAIL FROM:<${from}>`, ...parameters].join(" "), [250]).pipe(
+        Effect.mapError(this.sizeRefused),
+      );
+      if (to.length === 0)
+        return yield* Effect.fail(new SmtpError("The message has no recipients.", "protocol"));
+      for (const address of to) {
+        yield* this.command(`RCPT TO:<${address}>`, [250, 251]).pipe(
+          Effect.mapError((err) =>
+            err.code === undefined
+              ? err
+              : new SmtpError(`Couldn't send: ${address} was rejected`, "server", {
+                  reply: { code: err.code, text: err.serverText ?? "" },
+                }),
+          ),
+        );
       }
-    }
-  }
+    },
+  );
 
-  private async submit(raw: Uint8Array): Promise<SmtpReply> {
-    const data = encodeData(raw);
-    const beforeEnd = Math.max(0, data.length - END_OF_DATA_LENGTH);
-    await this.write(data.subarray(0, beforeEnd));
-    const answer = await this.endData(data.subarray(beforeEnd)).catch((err) => {
-      const lost = asSmtpError(err);
-      throw new SmtpError(lost.message, lost.kind, { cause: lost, uncertain: true });
-    });
-    return this.expect(answer, [250], "Sending").catch(this.sizeRefused);
-  }
+  private readonly submit = Effect.fnUntraced(
+    { self: this },
+    function* (raw: Uint8Array): Effect.fn.Return<SmtpReply, SmtpError> {
+      const data = encodeData(raw);
+      const beforeEnd = Math.max(0, data.length - END_OF_DATA_LENGTH);
+      yield* this.write(data.subarray(0, beforeEnd));
+      const answer = yield* this.endData(data.subarray(beforeEnd)).pipe(
+        Effect.uninterruptible,
+        Effect.mapError(
+          (lost) => new SmtpError(lost.message, lost.kind, { cause: lost, uncertain: true }),
+        ),
+      );
+      return yield* this.expect(answer, [250], "Sending").pipe(Effect.mapError(this.sizeRefused));
+    },
+  );
 
-  private async endData(marker: Uint8Array): Promise<SmtpReply> {
-    await this.write(marker);
-    return this.reply(this.options.dataTimeoutMs ?? DATA_TIMEOUT_MS);
-  }
+  private readonly endData = Effect.fnUntraced(
+    { self: this },
+    function* (marker: Uint8Array): Effect.fn.Return<SmtpReply, SmtpError> {
+      yield* this.write(marker);
+      return yield* this.reply(this.options.dataTimeoutMs ?? DATA_TIMEOUT_MS);
+    },
+  );
 
   private tooLarge(cause?: SmtpError): SmtpError {
     return new SmtpError(`The message is larger than ${this.options.host} accepts.`, "tooLarge", {
@@ -249,20 +287,19 @@ export class SmtpClient {
   }
 
   /** RFC 1870: 552 to MAIL FROM (with SIZE) or to the message itself refuses its size. */
-  private sizeRefused = (err: unknown): never => {
-    throw err instanceof SmtpError && err.code === 552 ? this.tooLarge(err) : err;
-  };
+  private sizeRefused = (err: SmtpError) => (err.code === 552 ? this.tooLarge(err) : err);
 
-  async quit(): Promise<void> {
-    if (this.closed) return;
-    await this.queue;
-    try {
-      await this.command("QUIT", [221]);
-    } catch {
-      // Closing anyway.
-    } finally {
-      this.close();
-    }
+  quit() {
+    return this.queue.withPermit(
+      Effect.suspend(() =>
+        this.closed
+          ? Effect.void
+          : this.command("QUIT", [221]).pipe(
+              Effect.ignore,
+              Effect.ensuring(Effect.sync(() => this.close())),
+            ),
+      ),
+    );
   }
 
   close(): void {
@@ -271,86 +308,109 @@ export class SmtpClient {
     this.stream.close();
   }
 
-  private async command(
-    line: string,
-    expected: number[],
-    kind: MailErrorKind = "server",
-  ): Promise<SmtpReply> {
-    await this.write(`${line}\r\n`);
-    // Never echo credentials into an error.
-    const name = /^AUTH\b/i.test(line) || kind === "auth" ? "Logging in" : line.split(/[\s:]/)[0]!;
-    return this.expect(await this.reply(), expected, name, kind);
-  }
+  private readonly command = Effect.fnUntraced(
+    { self: this },
+    function* (
+      line: string,
+      expected: number[],
+      kind: MailErrorKind = "server",
+    ): Effect.fn.Return<SmtpReply, SmtpError> {
+      yield* this.write(`${line}\r\n`);
+      // Never echo credentials into an error.
+      const name =
+        /^AUTH\b/i.test(line) || kind === "auth" ? "Logging in" : line.split(/[\s:]/)[0]!;
+      return yield* this.expect(yield* this.reply(), expected, name, kind);
+    },
+  );
 
-  private async expect(
-    reply: SmtpReply,
-    expected: number[],
-    name: string,
-    kind: MailErrorKind = "server",
-  ): Promise<SmtpReply> {
-    if (expected.includes(reply.code)) return reply;
-    const errorKind = kind === "auth" && reply.code < 500 ? "server" : kind;
-    throw new SmtpError(`${name} failed: ${reply.code} ${reply.text}`, errorKind, { reply });
-  }
+  private readonly expect = Effect.fnUntraced(
+    { self: this },
+    function* (
+      reply: SmtpReply,
+      expected: number[],
+      name: string,
+      kind: MailErrorKind = "server",
+    ): Effect.fn.Return<SmtpReply, SmtpError> {
+      if (expected.includes(reply.code)) return reply;
+      const errorKind = kind === "auth" && reply.code < 500 ? "server" : kind;
+      return yield* Effect.fail(
+        new SmtpError(`${name} failed: ${reply.code} ${reply.text}`, errorKind, { reply }),
+      );
+    },
+  );
 
-  private async reply(timeoutMs = this.timeoutMs): Promise<SmtpReply> {
-    const lines: string[] = [];
-    for (;;) {
-      const line = await this.readLine(timeoutMs);
-      if (lines.length >= MAX_REPLY_LINES) {
-        this.close();
-        throw new SmtpError(`${this.options.host} sent a reply that never ends.`, "protocol");
+  private readonly reply = Effect.fnUntraced(
+    { self: this },
+    function* (timeoutMs?: number): Effect.fn.Return<SmtpReply, SmtpError> {
+      const lines: string[] = [];
+      for (;;) {
+        const line = yield* this.readLine(timeoutMs ?? this.timeoutMs);
+        if (lines.length >= MAX_REPLY_LINES) {
+          this.close();
+          return yield* Effect.fail(
+            new SmtpError(`${this.options.host} sent a reply that never ends.`, "protocol"),
+          );
+        }
+        const match = /^(\d{3})([ -]?)(.*)$/.exec(line);
+        if (!match) {
+          this.close();
+          return yield* Effect.fail(
+            new SmtpError(`${this.options.host} sent something unexpected: ${line}`, "protocol"),
+          );
+        }
+        lines.push(match[3]!);
+        if (match[2] !== "-") return { code: Number(match[1]), text: lines.join("\n") };
       }
-      const match = /^(\d{3})([ -]?)(.*)$/.exec(line);
-      if (!match) {
-        this.close();
-        throw new SmtpError(`${this.options.host} sent something unexpected: ${line}`, "protocol");
-      }
-      lines.push(match[3]!);
-      if (match[2] !== "-") return { code: Number(match[1]), text: lines.join("\n") };
-    }
-  }
+    },
+  );
 
-  private async readLine(timeoutMs: number): Promise<string> {
-    for (;;) {
-      const lf = this.buffer.indexOf(10);
-      if (lf >= 0) {
-        const line = utf8Decode(this.buffer.subarray(0, lf)).replace(/\r$/, "");
-        this.buffer = this.buffer.slice(lf + 1);
-        return line;
+  private readonly readLine = Effect.fnUntraced(
+    { self: this },
+    function* (timeoutMs: number): Effect.fn.Return<string, SmtpError> {
+      for (;;) {
+        const lf = this.buffer.indexOf(10);
+        if (lf >= 0) {
+          const line = utf8Decode(this.buffer.subarray(0, lf)).replace(/\r$/, "");
+          this.buffer = this.buffer.slice(lf + 1);
+          return line;
+        }
+        if (this.buffer.length > MAX_LINE) {
+          this.close();
+          return yield* Effect.fail(
+            new SmtpError(`${this.options.host} sent a line that never ends.`, "protocol"),
+          );
+        }
+        const chunk = yield* readChunk(this.stream, timeoutMs, this.options.host).pipe(
+          Effect.mapError(asSmtpError),
+          Effect.tapError(() => Effect.sync(() => this.close())),
+        );
+        if (!chunk) {
+          this.close();
+          return yield* Effect.fail(
+            new SmtpError(`${this.options.host} closed the connection.`, "network"),
+          );
+        }
+        const joined = new Uint8Array(this.buffer.length + chunk.length);
+        joined.set(this.buffer);
+        joined.set(chunk, this.buffer.length);
+        this.buffer = joined;
       }
-      if (this.buffer.length > MAX_LINE) {
-        this.close();
-        throw new SmtpError(`${this.options.host} sent a line that never ends.`, "protocol");
-      }
-      let chunk: Uint8Array | null;
-      try {
-        chunk = await readChunk(this.stream, timeoutMs, this.options.host);
-      } catch (err) {
-        this.close();
-        throw asSmtpError(err);
-      }
-      if (!chunk) {
-        this.close();
-        throw new SmtpError(`${this.options.host} closed the connection.`, "network");
-      }
-      const joined = new Uint8Array(this.buffer.length + chunk.length);
-      joined.set(this.buffer);
-      joined.set(chunk, this.buffer.length);
-      this.buffer = joined;
-    }
-  }
+    },
+  );
 
-  private async write(data: string | Uint8Array): Promise<void> {
-    if (this.closed)
-      throw new SmtpError(`The connection to ${this.options.host} is closed.`, "network");
-    try {
-      await writeBytes(this.stream, data, this.options.host);
-    } catch (err) {
-      this.close();
-      throw asSmtpError(err);
-    }
-  }
+  private readonly write = Effect.fnUntraced(
+    { self: this },
+    function* (data: string | Uint8Array): Effect.fn.Return<void, SmtpError> {
+      if (this.closed)
+        return yield* Effect.fail(
+          new SmtpError(`The connection to ${this.options.host} is closed.`, "network"),
+        );
+      yield* writeBytes(this.stream, data, this.options.host).pipe(
+        Effect.mapError(asSmtpError),
+        Effect.tapError(() => Effect.sync(() => this.close())),
+      );
+    },
+  );
 }
 
 export function encodeData(message: Uint8Array): Uint8Array {

@@ -23,8 +23,8 @@ vi.mock("@otter/runtime/connections/graph", async (original) => {
 vi.mock("./folders.ts", () => ({
   folderLabel: () => "DRAFT",
   isSyncedFolder: () => true,
-  stillInMailbox: async () => true,
-  wellKnownId: async (_account: string, id: string) => id,
+  stillInMailbox: () => Effect.succeed(true),
+  wellKnownId: (_account: string, id: string) => Effect.succeed(id),
 }));
 vi.mock("../../storage/mail-store.ts", () => ({ deleteMessage: vi.fn() }));
 
@@ -178,7 +178,7 @@ it("never submits or deletes a delayed Outlook draft after removal", async () =>
   });
   const result = Effect.runPromise(send(ME, mail));
   await started.promise;
-  await closeMailbox(ME);
+  await Effect.runPromise(closeMailbox(ME));
   release.resolve();
   await expect(result).rejects.toThrow();
   expect(graph).toHaveBeenCalledOnce();

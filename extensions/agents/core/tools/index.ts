@@ -57,11 +57,11 @@ export function runAgentTool(
   name: string,
   args: ToolArgs,
   signal?: AbortSignal,
-): Promise<ToolResult> {
+): Effect.Effect<ToolResult, Error> {
   const tool = agentTools(caller).find((t) => t.name === name);
-  if (!tool) return Promise.resolve({ text: `No tool "${name}".`, isError: true });
+  if (!tool) return Effect.succeed({ text: `No tool "${name}".`, isError: true });
   const action = run(tool, caller, args, caller.turn(), captureAccount(), signal);
-  return Effect.runPromise(tool.readOnly ? action : changes()(caller, action));
+  return tool.readOnly ? action : Effect.uninterruptible(changes()(caller, action));
 }
 
 const run = Effect.fn("Agents.tool")(function* (

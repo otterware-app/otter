@@ -17,7 +17,7 @@ type SessionSource = {
   key: string;
   signInMessage: string;
   user: () => { id: string } | null;
-  exchange: () => Promise<Omit<Session, "user">>;
+  exchange: () => Effect.Effect<Omit<Session, "user">, Error>;
 };
 
 /** A 401 invalidates only the token that was refused. Concurrent callers share the exchange. */
@@ -40,7 +40,7 @@ export function serviceSession({ key, signInMessage, user, exchange }: SessionSo
     const current = () => version === generation && user()?.id === owner && platform() === host;
     const renew = Effect.gen(function* () {
       if (!current()) return yield* signedOut();
-      const { token, expiresAt } = yield* attempt(exchange);
+      const { token, expiresAt } = yield* Effect.uninterruptible(exchange());
       const next = { user: owner, token, expiresAt };
       if (!Schema.is(Session)(next)) return yield* signedOut();
       return yield* Semaphore.withPermit(

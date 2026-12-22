@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type {
@@ -48,69 +49,70 @@ class Server {
   readonly client = {
     mailbox: null,
     enabled: { has: (name: string) => name === this.extension },
-    status: async () => ({
-      messages: this.mail.size,
-      uidNext: this.uidNext,
-      uidValidity: FIRST_VALIDITY,
-      unseen: [...this.mail.values()].filter(({ flags }) => !flags.includes("\\Seen")).length,
-      highestModseq: this.extension === "none" ? null : this.modseq,
-    }),
-    select: async (
-      path: string,
-      { qresync }: { qresync?: { modseq: bigint } } = {},
-    ): Promise<SelectedMailbox> => {
-      const since = this.extension === "QRESYNC" ? qresync?.modseq : undefined;
-      return {
-        path,
-        readOnly: false,
-        exists: this.mail.size,
-        uidValidity: FIRST_VALIDITY,
+    status: () =>
+      Effect.succeed({
+        messages: this.mail.size,
         uidNext: this.uidNext,
+        uidValidity: FIRST_VALIDITY,
+        unseen: [...this.mail.values()].filter(({ flags }) => !flags.includes("\\Seen")).length,
         highestModseq: this.extension === "none" ? null : this.modseq,
-        flags: [],
-        permanentFlags: [],
-        vanished:
-          since === undefined
-            ? []
-            : this.expunged.filter((e) => e.modseq > since).map(({ uid }) => [uid, uid]),
-        changed: since === undefined ? [] : this.fetched((_uid, modseq) => modseq > since),
-      };
-    },
-    fetch: async (
+      }),
+    select: (path: string, { qresync }: { qresync?: { modseq: bigint } } = {}) =>
+      Effect.sync((): SelectedMailbox => {
+        const since = this.extension === "QRESYNC" ? qresync?.modseq : undefined;
+        return {
+          path,
+          readOnly: false,
+          exists: this.mail.size,
+          uidValidity: FIRST_VALIDITY,
+          uidNext: this.uidNext,
+          highestModseq: this.extension === "none" ? null : this.modseq,
+          flags: [],
+          permanentFlags: [],
+          vanished:
+            since === undefined
+              ? []
+              : this.expunged.filter((e) => e.modseq > since).map(({ uid }) => [uid, uid]),
+          changed: since === undefined ? [] : this.fetched((_uid, modseq) => modseq > since),
+        };
+      }),
+    fetch: (
       uids: number[] | string,
       _query: unknown,
       { changedSince }: { changedSince?: bigint } = {},
-    ) => {
-      this.calls.push(`fetch ${String(uids)}${changedSince ? ` since ${changedSince}` : ""}`);
-      if (typeof uids === "string")
-        return this.fetched((_uid, modseq) => modseq > (changedSince ?? 0n));
-      return this.fetched((uid) => uids.includes(uid));
-    },
-    search: async ({ uids, deleted }: SearchCriteria) => {
-      this.calls.push(`search ${deleted ? "deleted" : String(uids ?? "all")}`);
-      const [from = 1, to = "*"] = String(uids ?? "1:*").split(":");
-      const listed = [...this.mail.keys()].filter(
-        (uid) =>
-          uid >= Number(from) &&
-          (to === "*" || uid <= Number(to)) &&
-          (deleted === undefined || deleted === this.mail.get(uid)!.flags.includes("\\Deleted")),
-      );
-      const lastUid = Math.max(0, ...this.mail.keys());
-      const openRangeNamesLastMessage = to === "*" && uids !== undefined && lastUid > 0;
-      return listed.length === 0 && openRangeNamesLastMessage ? [lastUid] : listed;
-    },
+    ) =>
+      Effect.sync(() => {
+        this.calls.push(`fetch ${String(uids)}${changedSince ? ` since ${changedSince}` : ""}`);
+        if (typeof uids === "string")
+          return this.fetched((_uid, modseq) => modseq > (changedSince ?? 0n));
+        return this.fetched((uid) => uids.includes(uid));
+      }),
+    search: ({ uids, deleted }: SearchCriteria) =>
+      Effect.sync(() => {
+        this.calls.push(`search ${deleted ? "deleted" : String(uids ?? "all")}`);
+        const [from = 1, to = "*"] = String(uids ?? "1:*").split(":");
+        const listed = [...this.mail.keys()].filter(
+          (uid) =>
+            uid >= Number(from) &&
+            (to === "*" || uid <= Number(to)) &&
+            (deleted === undefined || deleted === this.mail.get(uid)!.flags.includes("\\Deleted")),
+        );
+        const lastUid = Math.max(0, ...this.mail.keys());
+        const openRangeNamesLastMessage = to === "*" && uids !== undefined && lastUid > 0;
+        return listed.length === 0 && openRangeNamesLastMessage ? [lastUid] : listed;
+      }),
   };
 }
 
 let server: Server;
 vi.mock("../connection.ts", async (original) => ({
   ...(await original<typeof import("../connection.ts")>()),
-  withImap: async (_account: string, use: (client: unknown) => unknown) => use(server.client),
-  inFolder: async (
+  useImapClient: (_account: string, use: (client: unknown) => unknown) => use(server.client),
+  inFolder: (
     _account: string,
     path: string,
-    use: (client: unknown, mailbox: unknown) => unknown,
-  ) => use(server.client, await server.client.select(path)),
+    use: (client: unknown, mailbox: unknown) => Effect.Effect<unknown, Error>,
+  ) => server.client.select(path).pipe(Effect.flatMap((box) => use(server.client, box))),
 }));
 const folder: ImapFolder = {
   path: "INBOX",
@@ -122,22 +124,24 @@ const folder: ImapFolder = {
 };
 vi.mock("../folders.ts", async (original) => ({
   ...(await original<typeof import("../folders.ts")>()),
-  listFolders: async (_account: string, _client: ImapClient) => new Folders([folder]),
+  listFolders: (_account: string, _client: ImapClient) => Effect.sync(() => new Folders([folder])),
 }));
 
 useNodePlatform();
 let account = "";
 let accounts = 0;
-const newMail = vi.fn<SyncContext["newMail"]>(async () => {});
+const newMail = vi.fn<SyncContext["newMail"]>(() => Effect.void);
 const sync = async () => {
   newMail.mockClear();
   server.calls.length = 0;
-  await syncImap(account, {
-    update() {},
-    bumpRevision() {},
-    assertActive() {},
-    newMail,
-  });
+  await Effect.runPromise(
+    syncImap(account, {
+      update() {},
+      bumpRevision() {},
+      assertActive() {},
+      newMail,
+    }),
+  );
 };
 
 const uidOf = (id: string) => Number(id.split(":")[1]);
@@ -291,3 +295,27 @@ it.each([
     writes.mockRestore();
   },
 );
+
+it("keeps unfamiliar cursor fields and valid folders when another cursor is unreadable", async () => {
+  server = new Server("none");
+  server.deliver();
+  await sync();
+  const key = `imapSync:${account}`;
+  store.setKv(
+    key,
+    JSON.stringify({
+      INBOX: {
+        uidValidity: FIRST_VALIDITY,
+        uidNext: 2,
+        below: 0,
+        label: "INBOX",
+        extra: "preserved",
+      },
+      broken: null,
+    }),
+  );
+  server.deliver();
+  await sync();
+  expect(announced()).toEqual([2]);
+  expect(store.getKv(key)).toContain('"extra":"preserved"');
+});

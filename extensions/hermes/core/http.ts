@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/core/extension-kit";
-import { hermesStep } from "@otter/core/extension-kit";
+import { z } from "zod";
+import * as Stream from "effect/Stream";
+import * as Data from "effect/Data";
+import { evaluate, attempt, hermesStep } from "@otter/core/extension-kit";
 import type { AgentSecrets, ChatSession, ChatSessionMessage } from "@otter/core/extension-kit";
 
 import type { HermesSettings } from "./settings.ts";
@@ -24,103 +26,111 @@ export function authHeaders(key: string, json = false): Record<string, string> {
 }
 
 export type Ready = {
-  signal?: AbortSignal;
   baseUrl: string;
   root: string;
   key: string;
   agentModel: string;
 };
 
-export function request<A>(ready: Ready, ms: number, work: (signal: AbortSignal) => Promise<A>) {
-  return Effect.runPromise(attempt(work).pipe(Effect.timeout(ms)), { signal: ready.signal });
-}
-
-export async function requireReady(
-  settings: HermesSettings,
+export const requireReady = Effect.fnUntraced(function* (
+  settings: Pick<HermesSettings, "baseUrl" | "agentModel">,
   secrets: AgentSecrets,
-): Promise<Ready> {
-  const key = await secrets.get("key");
+) {
+  const key = yield* secrets.get("key");
   const { baseUrl, agentModel } = settings;
-  if (!baseUrl || !key) throw new Error("not_configured");
+  if (!baseUrl || !key) return yield* Effect.fail(new Error("not_configured"));
   return { baseUrl, root: apiRoot(baseUrl), key, agentModel };
+});
+
+export const request = (url: string, init: RequestInit) =>
+  attempt((signal) => fetch(url, { ...init, signal })).pipe(
+    Effect.mapError((error) =>
+      error.message.includes("Bearer ") ? new Error("Invalid authorization header.") : error,
+    ),
+  );
+
+export const answer = <A>(response: Response, schema: z.ZodType<A>) =>
+  attempt((): Promise<unknown> => response.json()).pipe(
+    Effect.flatMap((value) => evaluate(() => schema.parse(value))),
+  );
+
+export const field = z.string().optional().catch(undefined);
+const failure = z.object({ error: z.union([z.string(), z.object({ message: field })]).optional() });
+export const readError = (response: Response, fallback = `HTTP ${response.status}`) =>
+  answer(response, failure).pipe(
+    Effect.map(({ error }) => (typeof error === "string" ? error : error?.message) ?? fallback),
+    Effect.orElseSucceed(() => fallback),
+  );
+
+class Silent extends Data.TaggedError("Silent") {}
+class StreamRefused extends Data.TaggedError("StreamRefused")<{ status: number }> {}
+
+export function readSse<A>(
+  open: Effect.Effect<Response, Error>,
+  ms: number,
+  schema: z.ZodType<A>,
+): Stream.Stream<A, Error | Silent | StreamRefused> {
+  return Stream.fromEffect(open).pipe(
+    Stream.flatMap((response) => {
+      const body = response.body;
+      if (!response.ok || !body) return Stream.fail(new StreamRefused({ status: response.status }));
+      return Stream.fromReadableStream({
+        evaluate: () => body,
+        onError: () => new Error("Stream closed"),
+      });
+    }),
+    Stream.timeoutOrElse({ duration: ms, orElse: () => Stream.fail(new Silent()) }),
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.mapAccum(
+      (): string[] => [],
+      (data, line) => {
+        if (line.startsWith("data:")) data.push(line.slice(5).trim());
+        if (line || !data.length) return [data, []];
+        const json = data.join("\n");
+        if (json === "[DONE]") return [[], []];
+        try {
+          const frame = schema.safeParse(JSON.parse(json));
+          return [[], frame.success ? [frame.data] : []];
+        } catch {
+          return [[], []];
+        }
+      },
+    ),
+  );
 }
 
-export async function readError(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { error?: { message?: string } | string };
-    const error = body.error;
-    return (typeof error === "string" ? error : error?.message) ?? `HTTP ${response.status}`;
-  } catch {
-    return `HTTP ${response.status}`;
-  }
-}
-
-export async function readSse(
-  body: ReadableStream<Uint8Array>,
-  onFrame: (event: string | null, data: string) => void,
-  onActivity: () => void,
-): Promise<void> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    onActivity();
-    buffer += decoder.decode(value, { stream: true });
-    for (;;) {
-      const sep = buffer.indexOf("\n\n");
-      if (sep === -1) break;
-      const frame = buffer.slice(0, sep);
-      buffer = buffer.slice(sep + 2);
-      let event: string | null = null;
-      const data: string[] = [];
-      for (const line of frame.split("\n")) {
-        if (line.startsWith("event:")) event = line.slice(6).trim();
-        else if (line.startsWith("data:")) data.push(line.slice(5).trim());
-      }
-      if (data.length > 0) onFrame(event, data.join("\n"));
-    }
-  }
-}
-
-export function parseJson(json: string): Record<string, unknown> | null {
-  try {
-    return JSON.parse(json) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
+const part = z.object({ type: field, text: field });
+const contentSchema = z.union([z.string(), part, z.array(z.union([z.string(), part]).catch(""))]);
 export function contentText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => {
-        if (typeof part === "string") return part;
-        const p = part as { type?: string; text?: string };
-        return p.type === "text" || p.type === "output_text" || p.type === "input_text"
+  const value = contentSchema.safeParse(content).data;
+  if (typeof value === "string") return value;
+  if (!Array.isArray(value)) return value?.text ?? "";
+  return value
+    .map((p) =>
+      typeof p === "string"
+        ? p
+        : p.type === "text" || p.type === "output_text" || p.type === "input_text"
           ? (p.text ?? "")
-          : "";
-      })
-      .join("");
-  }
-  if (content && typeof content === "object") return (content as { text?: string }).text ?? "";
-  return "";
+          : "",
+    )
+    .join("");
 }
 
-export type RawSession = {
-  id?: string;
-  title?: string | null;
-  source?: string;
-  last_active?: number | string | null;
-  started_at?: number | string | null;
-  ended_at?: number | string | null;
-  end_reason?: string | null;
-  message_count?: number | null;
-  preview?: string | null;
-  model?: string | null;
-};
+const time = z.union([z.number(), z.string()]).optional().catch(undefined);
+const rawSession = z.object({
+  id: z.union([z.string(), z.number()]).optional().catch(undefined),
+  title: field,
+  source: field,
+  last_active: time,
+  started_at: time,
+  ended_at: time,
+  end_reason: field,
+  message_count: time,
+  preview: field,
+  model: field,
+});
+export type RawSession = z.infer<typeof rawSession>;
 
 export function toMillis(value: number | string | null | undefined): number {
   if (value == null) return 0;
@@ -141,16 +151,19 @@ export function toSession(raw: RawSession): ChatSession {
   };
 }
 
-export type RawMessage = {
-  id?: number;
-  timestamp?: number;
-  role?: string;
-  content?: unknown;
-  tool_name?: string | null;
-  tool_calls?:
-    | { function?: { name?: string; arguments?: string }; name?: string; arguments?: string }[]
-    | null;
-};
+const tool = z.object({ name: field, arguments: field });
+const rawMessage = z.object({
+  id: z.number().optional().catch(undefined),
+  timestamp: time,
+  role: field,
+  content: z.unknown().optional(),
+  tool_name: field,
+  tool_calls: z
+    .array(tool.extend({ function: tool.optional().catch(undefined) }).catch({}))
+    .optional()
+    .catch(undefined),
+});
+export type RawMessage = z.infer<typeof rawMessage>;
 
 export function toMessage(m: RawMessage): ChatSessionMessage {
   const role = m.role === "user" || m.role === "assistant" || m.role === "tool" ? m.role : "system";
@@ -170,72 +183,65 @@ export function toMessage(m: RawMessage): ChatSessionMessage {
   };
 }
 
+const read = Effect.fnUntraced(function* <A>(ready: Ready, path: string, schema: z.ZodType<A>) {
+  const response = yield* request(ready.root + path, { headers: authHeaders(ready.key) });
+  if (!response.ok) return yield* Effect.fail(new Error(yield* readError(response)));
+  return yield* answer(response, schema);
+});
+
+const messages = z.object({ data: z.array(rawMessage.catch({})).nullish() });
+const sessions = z.object({ data: z.array(rawSession.catch({})).nullish() });
+
 /** Oldest first: the whole session, or (`latest`) its last messages. */
-export async function rawMessages(
-  ready: Ready,
-  sessionId: string,
-  latest?: number,
-): Promise<RawMessage[]> {
+export function rawMessages(ready: Ready, sessionId: string, latest?: number) {
   const page = latest ? `order=latest&limit=${latest}` : "order=oldest&limit=500";
-  return request(ready, 10_000, async (signal) => {
-    const response = await fetch(
-      `${ready.root}/api/sessions/${encodeURIComponent(sessionId)}/messages?${page}`,
-      { headers: authHeaders(ready.key), signal },
-    );
-    if (!response.ok) throw new Error(await readError(response));
-    return ((await response.json()) as { data?: RawMessage[] }).data ?? [];
-  });
+  return read(
+    ready,
+    `/api/sessions/${encodeURIComponent(sessionId)}/messages?${page}`,
+    messages,
+  ).pipe(
+    Effect.timeout(10_000),
+    Effect.map((body) => body.data ?? []),
+  );
 }
 
-export async function sessionMessages(
-  ready: Ready,
-  sessionId: string,
-): Promise<ChatSessionMessage[]> {
-  return (await rawMessages(ready, sessionId)).map(toMessage);
+export const sessionMessages = (ready: Ready, sessionId: string) =>
+  rawMessages(ready, sessionId).pipe(Effect.map((rows) => rows.map(toMessage)));
+
+export function listSessions(ready: Ready, limit: number, source?: string) {
+  return read(
+    ready,
+    `/api/sessions?${source ? `source=${source}&` : ""}limit=${limit}`,
+    sessions,
+  ).pipe(
+    Effect.timeout(10_000),
+    Effect.map((body) => body.data ?? []),
+  );
 }
 
-/** GET /api/sessions, most recently active first; of one source (`cron`, `otter`) or all. */
-export async function listSessions(
-  ready: Ready,
-  limit: number,
-  source?: string,
-): Promise<RawSession[]> {
-  return request(ready, 10_000, async (signal) => {
-    const response = await fetch(
-      `${ready.root}/api/sessions?${source ? `source=${source}&` : ""}limit=${limit}`,
-      { headers: authHeaders(ready.key), signal },
-    );
-    if (!response.ok) throw new Error(await readError(response));
-    return ((await response.json()) as { data?: RawSession[] }).data ?? [];
+const health = z.object({
+  platforms: z.record(z.string(), z.object({ state: field }).catch({})).nullish(),
+});
+export const connectedPlatforms = Effect.fnUntraced(function* (ready: Ready) {
+  const response = yield* request(ready.root + "/health/detailed", {
+    headers: authHeaders(ready.key),
   });
-}
+  if (!response.ok) return [];
+  const body = yield* answer(response, health);
+  return Object.entries(body.platforms ?? {})
+    .filter(([, p]) => p.state === "connected")
+    .map(([name]) => name);
+}, Effect.timeout(PROBE_TIMEOUT_MS));
 
-/** The gateway's platforms (GET /health/detailed): Otter's plugin, Telegram…, by name. */
-export async function connectedPlatforms(ready: Ready): Promise<string[]> {
-  return request(ready, PROBE_TIMEOUT_MS, async (signal) => {
-    const response = await fetch(`${ready.root}/health/detailed`, {
-      headers: authHeaders(ready.key),
-      signal,
-    });
-    if (!response.ok) return [];
-    const body = (await response.json()) as { platforms?: Record<string, { state?: string }> };
-    return Object.entries(body.platforms ?? {})
-      .filter(([, p]) => p.state === "connected")
-      .map(([name]) => name);
+export const sessionAnswer = z.object({ session: rawSession.nullish() });
+export const sessionOf = Effect.fnUntraced(function* (ready: Ready, sessionId: string) {
+  const response = yield* request(`${ready.root}/api/sessions/${encodeURIComponent(sessionId)}`, {
+    headers: authHeaders(ready.key),
   });
-}
-
-export async function sessionOf(ready: Ready, sessionId: string): Promise<RawSession | null> {
-  return request(ready, PROBE_TIMEOUT_MS, async (signal) => {
-    const response = await fetch(`${ready.root}/api/sessions/${encodeURIComponent(sessionId)}`, {
-      headers: authHeaders(ready.key),
-      signal,
-    });
-    if (response.status === 404) return null;
-    if (!response.ok) throw new Error(await readError(response));
-    return ((await response.json()) as { session?: RawSession }).session ?? null;
-  });
-}
+  if (response.status === 404) return null;
+  if (!response.ok) return yield* Effect.fail(new Error(yield* readError(response)));
+  return (yield* answer(response, sessionAnswer)).session ?? null;
+}, Effect.timeout(PROBE_TIMEOUT_MS));
 
 /** What follows the last message of yours: the reply to it, so far. */
 export function lastReply(messages: ChatSessionMessage[]): ChatSessionMessage[] {

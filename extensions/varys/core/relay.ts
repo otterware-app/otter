@@ -6,8 +6,10 @@
  * followed only while Otter is open.
  */
 
+import * as Effect from "effect/Effect";
 import type { Varys } from "@generalpursuit/varys";
 import {
+  attempt,
   deleteAgentChannel,
   getOtterUser,
   logger,
@@ -17,55 +19,70 @@ import {
 import type { VarysSettings } from "./settings.ts";
 
 /** Names this device's grant a channel of the account's; nothing without the Otter account. */
-export async function registerRelay(
+export const registerRelay = Effect.fnUntraced(function* (
   current: () => boolean,
   varys: Varys,
   name: string,
-): Promise<string | undefined> {
+) {
   const owner = getOtterUser();
   if (!owner || !current()) return;
-  const { channel, token, relayUrl } = await makeAgentChannel(`varys · ${name}`);
-  const set = current() ? await varys.relay.set({ address: relayUrl, token }) : null;
-  if (!set || set.isErr() || !current()) {
-    if (getOtterUser() === owner) await deleteAgentChannel(channel.id).catch(() => {});
-    if (set?.isErr()) throw new Error(set.error.message);
+  const { channel, token, relayUrl } = yield* makeAgentChannel(`varys · ${name}`);
+  const discard = Effect.suspend(() =>
+    getOtterUser() === owner ? deleteAgentChannel(channel.id).pipe(Effect.ignore) : Effect.void,
+  );
+  if (!current()) return yield* discard;
+  const set = yield* attempt(() => varys.relay.set({ address: relayUrl, token })).pipe(
+    Effect.onError(() => discard),
+    Effect.mapError((error) => new Error(error.message.replaceAll(token, "[redacted]"))),
+  );
+  if (set.isErr() || !current()) {
+    yield* discard;
+    if (set.isErr())
+      return yield* Effect.fail(new Error(set.error.message.replaceAll(token, "[redacted]")));
     return;
   }
-  logger.info("agent", "varys relay set", { address: set.value.address });
+  logger.info("agent", "varys relay set");
   return channel.id;
-}
+}, Effect.uninterruptible);
 
 /** Stops varys telling the relay, and deletes the channel; each is done as far as it can be. */
-export async function removeRelay(
+export const removeRelay = Effect.fnUntraced(function* (
   current: () => boolean,
   varys: Varys | null,
   settings: VarysSettings,
-): Promise<void> {
+) {
   if (!current()) return;
-  const removed = await varys?.relay.remove();
+  const removed = varys
+    ? yield* attempt(() => varys.relay.remove()).pipe(Effect.orElseSucceed(() => null))
+    : undefined;
   if (!current()) return;
-  if (removed?.isErr())
+  if (removed === null) logger.info("agent", "varys relay not removed");
+  else if (removed?.isErr())
     logger.info("agent", "varys relay not removed", { code: removed.error.code });
-  if (!settings.relayChannel) return;
-  await deleteAgentChannel(settings.relayChannel).catch((error: unknown) =>
-    logger.info("agent", "varys channel not deleted", { error: String(error) }),
+  const channel = settings.relayChannel;
+  if (!channel) return;
+  yield* deleteAgentChannel(channel).pipe(
+    Effect.orElseSucceed(() => logger.info("agent", "varys channel not deleted")),
   );
-}
+}, Effect.uninterruptible);
 
 /**
  * Ends this device's grant in varys, which takes its relay with it, and deletes the channel.
  * False when varys couldn't be asked; a grant that's gone already is as good as ended.
  */
-export async function revokeGrant(
+export const revokeGrant = Effect.fnUntraced(function* (
   current: () => boolean,
   varys: Varys | null,
   settings: VarysSettings,
-): Promise<boolean> {
+) {
   if (!current()) return false;
-  const revoked = await varys?.revoke();
+  const revoked = varys
+    ? yield* attempt(() => varys.revoke()).pipe(Effect.orElseSucceed(() => null))
+    : undefined;
   if (!current()) return false;
   const failure = revoked?.isErr() && revoked.error.code !== "UNAUTHORIZED" ? revoked.error : null;
-  if (failure) logger.info("agent", "varys grant not revoked", { code: failure.code });
-  await removeRelay(current, null, settings);
-  return !failure;
-}
+  if (revoked === null) logger.info("agent", "varys grant not revoked");
+  else if (failure) logger.info("agent", "varys grant not revoked", { code: failure.code });
+  yield* removeRelay(current, null, settings);
+  return revoked !== null && !failure;
+}, Effect.uninterruptible);

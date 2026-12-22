@@ -1,8 +1,9 @@
+import { z } from "zod";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { AccountChanged, activeAccountDataId } from "@otter/runtime/account-copy";
 import { backendCache } from "@otter/runtime/cache";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { localState } from "@otter/runtime/local-state";
 import { logger } from "@otter/runtime/logger";
 import { toolChanges } from "@otter/runtime/observers";
@@ -18,9 +19,9 @@ type Permission = { chat?: string; current: () => boolean; tools: Set<string> };
 const allowed = new WeakMap<ToolCaller, Permission>();
 
 const KEPT_CHATS = 500;
-const approvals = localState<Record<string, string[]>>(
-  "tool-approvals.json",
-  (value) => value ?? {},
+const permissions = z.record(z.string(), z.array(z.string())).catch({});
+const approvals = localState<Record<string, string[]>>("tool-approvals.json", (value) =>
+  permissions.parse(value),
 );
 
 function allowForChat(chatId: string, key: string, check: () => void) {
@@ -74,7 +75,8 @@ export const confirm = Effect.fn("Agents.confirm")(function* (
   const stillActive = evaluate(check);
   yield* stillActive;
   const key = tool.approval ?? tool.name;
-  const mode = yield* attempt(async () => caller.mode());
+  const configured = yield* evaluate(() => caller.mode());
+  const mode = typeof configured === "string" ? configured : yield* configured;
   yield* stillActive;
   if (mode === "full-access") return;
   if (!turn) return yield* Effect.fail(new Error("No one is there to approve this."));

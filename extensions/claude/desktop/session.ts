@@ -1,7 +1,8 @@
+import type * as Scope from "effect/Scope";
 import * as Deferred from "effect/Deferred";
 import type * as Fiber from "effect/Fiber";
 import type { Query } from "@anthropic-ai/claude-agent-sdk";
-import { type ToolAccess } from "@otter/otter-desktop/extension-kit";
+
 import { type AgentActivity, TextStream } from "@otter/core/extension-kit";
 import type { ApprovalDecision, Emit, RuntimeMode } from "@otter/core/extension-kit";
 import { promptQueue } from "./sdk.ts";
@@ -30,7 +31,7 @@ export type Session = {
   model: string;
   idleTimer: Fiber.Fiber<void> | null;
   closed: boolean;
-  tools: ToolAccess;
+  scope: Scope.Closeable;
   /** Tool uses the chat doesn't show (Claude's own bookkeeping), so their results aren't shown either. */
   hiddenTools: Set<string>;
 };

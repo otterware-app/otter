@@ -1,3 +1,4 @@
+import { z } from "zod";
 export function normalizeOpenClawUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
   if (/^wss?:\/\//i.test(trimmed)) return trimmed;
@@ -6,20 +7,15 @@ export function normalizeOpenClawUrl(raw: string): string {
 }
 
 /** A setup code (`openclaw qr --setup-code-only`): base64url JSON of the address and a bootstrap token. */
-export type OpenClawSetupCode = { url: string; bootstrapToken: string; expiresAtMs?: number };
-
+const setupCode = z.object({
+  url: z.string(),
+  bootstrapToken: z.string(),
+  expiresAtMs: z.number().optional().catch(undefined),
+});
+export type OpenClawSetupCode = z.infer<typeof setupCode>;
 export function parseOpenClawSetupCode(code: string): OpenClawSetupCode | null {
   try {
-    const json = JSON.parse(atob(code.trim().replace(/-/g, "+").replace(/_/g, "/"))) as Record<
-      string,
-      unknown
-    >;
-    if (typeof json.url !== "string" || typeof json.bootstrapToken !== "string") return null;
-    return {
-      url: json.url,
-      bootstrapToken: json.bootstrapToken,
-      ...(typeof json.expiresAtMs === "number" ? { expiresAtMs: json.expiresAtMs } : {}),
-    };
+    return setupCode.parse(JSON.parse(atob(code.trim().replace(/-/g, "+").replace(/_/g, "/"))));
   } catch {
     return null;
   }

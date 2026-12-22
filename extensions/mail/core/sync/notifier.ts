@@ -1,3 +1,6 @@
+import * as Cause from "effect/Cause";
+import * as Exit from "effect/Exit";
+import * as Effect from "effect/Effect";
 import { backendCache } from "@otter/runtime/cache";
 /**
  * notifier.ts
@@ -19,12 +22,13 @@ import type { NotificationsMode } from "@otter/contracts/settings";
 
 import { findVerificationCode, mentionsVerificationCode } from "@otter/shared/verification-code";
 import { logger } from "@otter/runtime/logger";
+import { CurrentLane } from "@otter/runtime/connections/requests";
 import { platform } from "@otter/runtime/platform";
 import { providerFor } from "../providers/index.ts";
 import { accountLabel, getAccount, listAccounts } from "@otter/runtime/connections/account-store";
 import { aliasMailboxFor } from "../accounts/alias-mailboxes.ts";
 import { mailAvailable, turnedOffMailboxes } from "../visibility.ts";
-import { getSettings } from "@otter/runtime/preferences/settings-store";
+import { readSettings } from "@otter/runtime/preferences/settings-store";
 import * as mailStore from "../storage/mail-store.ts";
 import type { MailboxSession } from "@otter/runtime/connections/session";
 import { bodyText } from "../text.ts";
@@ -45,17 +49,23 @@ export function firstCopy(accountId: string, m: MessageSummary, now = Date.now()
   return true;
 }
 
-async function codeIn(session: MailboxSession, m: MessageSummary): Promise<string | undefined> {
+const codeIn = Effect.fnUntraced(function* (
+  session: MailboxSession,
+  m: MessageSummary,
+): Effect.fn.Return<string | undefined, Error> {
   const { accountId } = session;
   let detail = mailStore.getMessageDetail(accountId, m.id);
   if (!detail && mentionsVerificationCode(`${m.subject}\n${m.snippet}`)) {
-    detail = await providerFor(accountId)
+    detail = yield* providerFor(accountId)
       .getMessage(accountId, m.id)
-      .catch(() => null);
+      .pipe(
+        Effect.provideService(CurrentLane, "sync"),
+        Effect.orElseSucceed(() => null),
+      );
     if (detail && session.current()) mailStore.upsertMessageDetail(accountId, detail);
   }
   return findVerificationCode(m.subject, detail ? bodyText(detail) : m.snippet) ?? undefined;
-}
+});
 
 function worthNotifying(
   account: MailAccount,
@@ -84,15 +94,15 @@ function notifyOfAll(account: MailAccount, messages: MessageSummary[]): void {
   });
 }
 
-async function notifyOfEach(
+const notifyOfEach = Effect.fnUntraced(function* (
   session: MailboxSession,
   account: MailAccount,
   messages: MessageSummary[],
   aliases: AliasMailbox[],
-): Promise<void> {
+): Effect.fn.Return<void, Error> {
   for (const m of messages) {
     const about = m.subject || m.snippet;
-    const code = await codeIn(session, m);
+    const code = yield* codeIn(session, m);
     if (!session.current()) return;
     const alias = aliasMailboxFor(aliases, m);
     platform().notify({
@@ -108,33 +118,35 @@ async function notifyOfEach(
       code,
     });
   }
-}
+});
 
-export async function notifyNewMail(
+export const notifyNewMail = Effect.fnUntraced(function* (
   session: MailboxSession,
   added: MessageSummary[],
   prevLastSyncAt: number | null,
-): Promise<void> {
-  try {
-    if (added.length === 0 || !session.current()) return;
-    const { notificationsMode } = await getSettings();
-    if (notificationsMode === "off" || !session.current()) return;
-    const account = await getAccount(session.accountId);
-    if (!account || !session.current()) return;
-    const fresh = worthNotifying(account, added, prevLastSyncAt ?? 0, notificationsMode);
-    if (fresh.length === 0) return;
-    const off = turnedOffMailboxes();
-    const addresses = (await listAccounts()).map((a) => a.email);
-    const aliases = validAliasMailboxes(account, addresses).filter(
-      (alias) => !off.has(alias.address.toLowerCase()),
-    );
-    if (!session.current()) return;
-    if (fresh.length > MAX_INDIVIDUAL_NOTIFICATIONS) notifyOfAll(account, fresh);
-    else await notifyOfEach(session, account, fresh, aliases);
-  } catch (err) {
-    if (session.current()) logger.failure("notifier", "notifyNewMail failed", err);
-  }
-}
+): Effect.fn.Return<void, Error> {
+  const exit = yield* Effect.exit(
+    Effect.gen(function* () {
+      if (added.length === 0 || !session.current()) return;
+      const { notificationsMode } = yield* readSettings;
+      if (notificationsMode === "off" || !session.current()) return;
+      const account = yield* getAccount(session.accountId);
+      if (!account || !session.current()) return;
+      const fresh = worthNotifying(account, added, prevLastSyncAt ?? 0, notificationsMode);
+      if (fresh.length === 0) return;
+      const off = turnedOffMailboxes();
+      const addresses = (yield* listAccounts()).map((a) => a.email);
+      const aliases = validAliasMailboxes(account, addresses).filter(
+        (alias) => !off.has(alias.address.toLowerCase()),
+      );
+      if (!session.current()) return;
+      if (fresh.length > MAX_INDIVIDUAL_NOTIFICATIONS) notifyOfAll(account, fresh);
+      else yield* notifyOfEach(session, account, fresh, aliases);
+    }),
+  );
+  if (Exit.isFailure(exit) && session.current())
+    logger.failure("notifier", "notifyNewMail failed", Cause.squash(exit.cause));
+});
 
 export function updateDockBadge(): void {
   try {

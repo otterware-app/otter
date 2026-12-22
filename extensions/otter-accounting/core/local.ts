@@ -1,3 +1,4 @@
+import { z } from "zod";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 /**
@@ -6,7 +7,7 @@ import * as Semaphore from "effect/Semaphore";
  * Otter account, so another account's never shows.
  */
 
-import type { CreateEntry } from "@otter/contracts/accounting";
+import { createEntrySchema, type CreateEntry } from "@otter/contracts/accounting";
 import {
   attempt,
   backendCache,
@@ -14,7 +15,7 @@ import {
   localState,
   platform,
   readJson,
-  runCommit,
+  commit,
   sha256Hex,
 } from "@otter/core/extension-kit";
 
@@ -25,48 +26,50 @@ const MAX_LISTS = 300;
 /** Raised when what a list holds changes shape: a copy kept before isn't shown as if it were whole. */
 const SHAPE = 3;
 
-const listPath = async (user: string, key: string) =>
-  `${LISTS}/${await sha256Hex(`${SHAPE}\n${user}\n${key}`)}.json`;
+const listPath = (user: string, key: string) =>
+  sha256Hex(`${SHAPE}\n${user}\n${key}`).pipe(Effect.map((hash) => `${LISTS}/${hash}.json`));
 
 const cache = backendCache(() => ({ files: platform().files, lock: Semaphore.makeUnsafe(1) }));
 
-export async function savedList<T>(
-  user: string,
-  key: string,
-): Promise<{ at: number; data: T } | null> {
+export const savedList = Effect.fnUntraced(function* (user: string, key: string) {
   const owner = cache();
-  const path = await listPath(user, key);
+  const path = yield* listPath(user, key);
   if (owner !== cache() || getOtterUser()?.id !== user) return null;
-  return readJson(path);
-}
+  return yield* readJson<unknown>(path);
+});
 
 // Finish accepted writes before clearing the old account's lists.
 function updateLists(item?: { user: string; key: string; data: unknown }) {
   const host = cache();
-  return runCommit(
+  return commit(
     Semaphore.withPermit(
       host.lock,
-      attempt(async () => {
+      Effect.gen(function* () {
         if (host !== cache()) return;
         if (item) {
           const { user } = item;
-          const path = await listPath(user, item.key);
+          const path = yield* listPath(user, item.key);
           if (host !== cache() || getOtterUser()?.id !== user) return;
-          await host.files.write(path, JSON.stringify({ at: Date.now(), data: item.data }));
+          yield* attempt(() =>
+            host.files.write(path, JSON.stringify({ at: Date.now(), data: item.data })),
+          );
         }
-        const files = await host.files.list(LISTS);
+        const files = yield* attempt(() => host.files.list(LISTS));
         const keep = item ? MAX_LISTS : 0;
         if (files.length <= keep) return;
         if (keep) files.sort((a, b) => a.modifiedAt - b.modifiedAt);
         for (const file of files.slice(0, files.length - keep))
-          await host.files.remove(`${LISTS}/${file.name}`).catch(() => {});
+          yield* attempt(() => host.files.remove(`${LISTS}/${file.name}`)).pipe(Effect.ignore);
       }),
     ),
-  ).catch(() => {});
+  ).pipe(Effect.ignore);
 }
 
-export function saveList(user: string, key: string, data: unknown): void {
-  void updateLists({ user, key, data });
+export function saveList(user: string, key: string, data: unknown) {
+  return updateLists({ user, key, data }).pipe(
+    Effect.forkDetach({ startImmediately: true }),
+    Effect.asVoid,
+  );
 }
 
 export const forgetLists = () => updateLists();
@@ -80,16 +83,40 @@ export type Waiting = {
   error?: string;
 };
 
-const outbox = localState<Waiting[]>(OUTBOX, (saved) => saved ?? []);
+export const entryInput = createEntrySchema.loose().extend({
+  description: z.string(),
+  key: z.string().min(1).max(64),
+  counterparty: z.string().nullable().optional(),
+  categoryId: z.string().nullable().optional(),
+  note: z.string().optional(),
+});
+const pending = z.looseObject({
+  user: z.string(),
+  workspace: z.string(),
+  input: entryInput,
+  at: z.number(),
+  error: z.string().optional(),
+});
+const outbox = localState<unknown[]>(OUTBOX, (saved) => z.array(z.unknown()).parse(saved ?? []));
 
 export const waiting = (user: string) =>
-  Effect.map(outbox.read, (list) => list.filter((w) => w.user === user));
+  Effect.map(outbox.read, (list) =>
+    list.flatMap((value) => {
+      const item = pending.safeParse(value).data;
+      return item?.user === user ? [item] : [];
+    }),
+  );
+
+// Keep unreadable entries for the version that understands them.
+function without(list: unknown[], user: string, key: string) {
+  return list.filter((value) => {
+    const item = pending.safeParse(value).data;
+    return item?.user !== user || item.input.key !== key;
+  });
+}
 
 export const keepWaiting = (item: Waiting) =>
-  outbox.modify((list) => [
-    undefined,
-    [...list.filter((w) => w.user !== item.user || w.input.key !== item.input.key), item],
-  ]);
+  outbox.modify((list) => [undefined, [...without(list, item.user, item.input.key), item]]);
 
 export const stopWaiting = (user: string, key: string) =>
-  outbox.modify((list) => [undefined, list.filter((w) => w.user !== user || w.input.key !== key)]);
+  outbox.modify((list) => [undefined, without(list, user, key)]);

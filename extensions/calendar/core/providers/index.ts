@@ -3,7 +3,7 @@ import {
   isAccountId,
   providerKindOf,
 } from "@otter/runtime/connections/account-store";
-import { errorKind, isNetworkError, tier } from "@otter/runtime/connections/graph";
+import { errorKind, isNetworkError } from "@otter/runtime/connections/graph";
 import { SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/google";
 import type { ErrorKind } from "@otter/runtime/connections/requests";
 import type { MailAccount } from "@otter/contracts/mail-model";
@@ -30,11 +30,6 @@ export function providerForAccount(account: MailAccount | string): CalendarProvi
   const kind = typeof account === "string" ? providerKindOf(account) : account.provider;
   if (kind === "imap") return;
   return kind === "outlook" ? microsoft : google;
-}
-
-// Outlook shares its Graph budget with Mail. Google Calendar has its own quota.
-export function runInBackground<T>(accountId: string, run: () => Promise<T>): Promise<T> {
-  return providerKindOf(accountId) === "outlook" ? tier().run("sync", run) : run();
 }
 
 export function calendarErrorKind(accountId: string, error: unknown): ErrorKind | null {

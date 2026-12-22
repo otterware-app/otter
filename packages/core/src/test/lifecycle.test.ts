@@ -2,7 +2,7 @@ import { mailboxPrincipal, type ImapSettings } from "@otter/contracts/mail";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import { reconfigureMailbox } from "@otter/runtime/connections/account-store";
 import { bindAccountEvents } from "@otter/runtime/account-copy";
-import { gate as makeGate } from "@otter/runtime/testing";
+import { answering, gate as makeGate } from "@otter/runtime/testing";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, expect, it, vi } from "vite-plus/test";
@@ -14,7 +14,7 @@ import { platform, type Platform, type SqlDatabase } from "@otter/runtime/platfo
 import { withinBudget, writesUnderway } from "@otter/runtime/writes";
 import { getOtterUser, SESSION_SECRET } from "@otter/runtime/identity/otter-account";
 import { accountDb } from "@otter/runtime/identity/account-sync";
-import { getSettings, updateSettings } from "@otter/runtime/preferences/settings-store";
+import { readSettings, changeSettings } from "@otter/runtime/preferences/settings-store";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -108,7 +108,7 @@ it("owns its extensions, operation table, timers, subscriptions and database for
   expect(accountDb()).toBe(first.database);
   await vi.advanceTimersByTimeAsync(200);
   expect(first.resume.size).toBe(1);
-  await updateSettings({ syncIntervalSeconds: 10 });
+  await Effect.runPromise(changeSettings({ syncIntervalSeconds: 10 }));
   expect(first.broadcast).toHaveBeenCalledWith("settings:changed", expect.anything());
   await live.shutdown();
   await live.shutdown();
@@ -120,7 +120,7 @@ it("owns its extensions, operation table, timers, subscriptions and database for
   expect(accountDb()).toBe(second.database);
   await expect(live.invoke("settings:get")).rejects.toThrow("stopped");
   expect(reopened.channels()).not.toContain("example:origin");
-  await updateSettings({ syncIntervalSeconds: 20 });
+  await Effect.runPromise(changeSettings({ syncIntervalSeconds: 20 }));
   expect(second.broadcast.mock.calls.filter(([name]) => name === "settings:changed")).toHaveLength(
     1,
   );
@@ -228,14 +228,14 @@ it("answers requests that shutdown interrupts as stopped and reports every other
 it("reloads local state when the same host object opens a new backend", async () => {
   const { host } = fixture();
   const live = await own(startCore(host, [], { modules: [] }));
-  const original = await getSettings();
+  const original = await Effect.runPromise(readSettings);
   const value = !original.usageAnalytics;
-  await updateSettings({ usageAnalytics: value });
-  expect((await getSettings()).usageAnalytics).toBe(value);
+  await Effect.runPromise(changeSettings({ usageAnalytics: value }));
+  expect((await Effect.runPromise(readSettings)).usageAnalytics).toBe(value);
   await live.shutdown();
   // The test host discards writes. A fresh read must see the defaults.
   await own(startCore(host, [], { modules: [] }));
-  expect(await getSettings()).toEqual(original);
+  expect(await Effect.runPromise(readSettings)).toEqual(original);
 });
 
 it("drains a preference commit in its original host before closing", async () => {
@@ -335,10 +335,10 @@ it("never rolls back a late calendar edit into a new backend", async () => {
     changeEvent(
       { accountId: account, calendarId: "primary", eventId: original.id },
       () => null,
-      async () => {
+      answering(async () => {
         await finish.promise;
         throw new Error("Update refused");
-      },
+      }),
     ),
   );
   expect(getEvent(account, "primary", original.id)).toBeNull();
@@ -397,11 +397,16 @@ it("checks the originating account copy and IMAP mailbox before accepting compos
     await expect(live.invoke("gmail:" + op, { ...payload, principal })).rejects.toThrow(
       "The mailbox changed",
     );
-    await reconfigureMailbox(id, async () => {
-      await expect(
-        live.invoke("gmail:" + op, { ...payload, principal: mailboxPrincipal(mailbox) }),
-      ).rejects.toThrow("being reconfigured");
-    });
+    await Effect.runPromise(
+      reconfigureMailbox(
+        id,
+        Effect.promise(async () => {
+          await expect(
+            live.invoke("gmail:" + op, { ...payload, principal: mailboxPrincipal(mailbox) }),
+          ).rejects.toThrow("being reconfigured");
+        }),
+      ),
+    );
   }
 });
 

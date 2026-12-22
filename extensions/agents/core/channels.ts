@@ -1,33 +1,28 @@
-/**
- * Agent channels: an agent tells the account's devices through Otter's relay that it has
- * something for the user (`POST <relay>/channel/v1/pointers`, with a channel's token). Each is
- * the account's, so it needs the Otter account.
- */
-
-import type { AgentChannel } from "@otter/contracts/relay";
+import * as Effect from "effect/Effect";
+import { evaluate } from "@otter/runtime/effects";
+import { z } from "zod";
 import { platform } from "@otter/runtime/platform";
 import { relayRequest } from "@otter/runtime/identity/otter-account";
 
-export async function agentChannels(): Promise<{ channels: AgentChannel[]; relayUrl: string }> {
-  const { channels } = await relayRequest<{ channels: AgentChannel[] }>(
-    "GET",
-    "/v1/agent-channels",
-  );
+const channel = z.object({
+  id: z.string(),
+  label: z.string().catch(""),
+  createdAt: z.number().catch(0),
+  lastUsedAt: z.number().nullable().catch(null),
+});
+const listing = z.object({ channels: z.array(channel) });
+const created = z.object({ channel, token: z.string() });
+export const agentChannels = Effect.gen(function* () {
+  const response = yield* relayRequest<unknown>("GET", "/v1/agent-channels", undefined);
+  const { channels } = yield* evaluate(() => listing.parse(response));
   return { channels, relayUrl: platform().relayUrl };
-}
-
-/** A new channel, with its token, shown only now. */
-export async function makeAgentChannel(
-  label: string,
-): Promise<{ channel: AgentChannel; token: string; relayUrl: string }> {
-  const made = await relayRequest<{ channel: AgentChannel; token: string }>(
-    "POST",
-    "/v1/agent-channels",
-    { label },
-  );
+});
+export const makeAgentChannel = Effect.fnUntraced(function* (label: string) {
+  const response = yield* relayRequest<unknown>("POST", "/v1/agent-channels", { label });
+  const made = yield* evaluate(() => created.parse(response));
   return { ...made, relayUrl: platform().relayUrl };
-}
-
-export async function deleteAgentChannel(id: string): Promise<void> {
-  await relayRequest("DELETE", `/v1/agent-channels/${encodeURIComponent(id)}`);
-}
+});
+export const deleteAgentChannel = (id: string) =>
+  relayRequest("DELETE", `/v1/agent-channels/${encodeURIComponent(id)}`, undefined).pipe(
+    Effect.asVoid,
+  );

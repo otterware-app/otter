@@ -1,7 +1,8 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { errorKind, forgetGraph, graph } from "@otter/runtime/connections/graph";
+import { errorKind, forgetGraph, tellGraph } from "@otter/runtime/connections/graph";
 import { getMessage } from "./messages.ts";
 
 vi.mock("../../storage/mail-store.ts", () => ({
@@ -27,10 +28,7 @@ afterEach(() => {
 describe("Outlook getMessage parallel fetch cancellation", () => {
   it("cancels a stalled MIME sibling and frees its Graph slot when metadata returns 404", async () => {
     let tokenCalls = 0;
-    const asyncContext = () => ({
-      run: (_v: unknown, fn: () => unknown) => fn(),
-      get: () => undefined,
-    });
+
     setPlatform({
       microsoft: {
         getAccessToken: () => {
@@ -39,7 +37,6 @@ describe("Outlook getMessage parallel fetch cancellation", () => {
           return tokenCalls === 1 ? Promise.resolve("token") : new Promise<string>(() => {});
         },
       },
-      asyncContext,
     } as unknown as Platform);
 
     vi.stubGlobal(
@@ -53,11 +50,11 @@ describe("Outlook getMessage parallel fetch cancellation", () => {
         ),
     );
 
-    const deadline = new AbortController();
-    const failed = await getMessage(ME, "m1", {
-      signal: deadline.signal,
-      mark: () => {},
-    }).catch((err: unknown) => err);
+    const failed = await Effect.runPromise(
+      getMessage(ME, "m1", {
+        mark: () => {},
+      }),
+    ).catch((err: unknown) => err);
 
     expect(errorKind(failed)).toBe("notFound");
     expect(tokenCalls).toBe(2);
@@ -65,7 +62,6 @@ describe("Outlook getMessage parallel fetch cancellation", () => {
     // Restore normal auth/fetch and verify all 4 Graph slots are immediately free.
     setPlatform({
       microsoft: { getAccessToken: async () => "token" },
-      asyncContext,
     } as unknown as Platform);
     vi.stubGlobal(
       "fetch",
@@ -75,7 +71,9 @@ describe("Outlook getMessage parallel fetch cancellation", () => {
         ),
     );
 
-    const allFour = Array.from({ length: 4 }, (_, i) => graph(ME, `/after/${i}`));
+    const allFour = Array.from({ length: 4 }, (_, i) =>
+      Effect.runPromise(tellGraph(ME, `/after/${i}`)),
+    );
     await settle();
     expect(pending).toHaveLength(4);
     for (const p of pending) p.answer();

@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/shared/effects";
 import { handleShell } from "./ipc.ts";
 import { app, shell } from "electron";
 import * as fs from "node:fs/promises";
@@ -35,17 +37,21 @@ export function requestSupportReport(): void {
   reportRequested = true;
 }
 
-async function launchAgents() {
-  const [, state] = await Promise.all([ensureShellPath(), invokeBackend("agent:providers")]);
-  const agents = await Promise.all(
-    (["claude", "codex"] as const).map(async (id) => {
+const launchAgents = Effect.gen(function* () {
+  const [, state] = yield* Effect.all(
+    [ensureShellPath(), attempt(() => invokeBackend("agent:providers"))],
+    { concurrency: "unbounded" },
+  );
+  const agents = yield* Effect.forEach(
+    ["claude", "codex"] as const,
+    Effect.fnUntraced(function* (id) {
       // The first one added, else the CLI on PATH as it comes.
       const settings = (state.providers.find((p) => p.kind === id)?.settings ?? {}) as {
         binaryPath?: string;
         homePath?: string;
         model?: string;
       };
-      const binary = await supportBinary(settings.binaryPath ?? "", id);
+      const binary = yield* supportBinary(settings.binaryPath ?? "", id);
       return binary
         ? {
             id,
@@ -56,31 +62,40 @@ async function launchAgents() {
           }
         : null;
     }),
+    { concurrency: "unbounded" },
   );
   return agents.filter((agent) => agent !== null);
-}
+});
 
 export function registerSupportHandlers(): void {
   handleShell("support:terminals", () =>
-    getSupportTerminals(app.getPath("userData"), hostOS.terminals),
+    Effect.runPromise(getSupportTerminals(app.getPath("userData"), hostOS.terminals)),
   );
   handleShell("support:setTerminal", (_event, params: unknown) =>
-    setSupportTerminal(
-      app.getPath("userData"),
-      hostOS.terminals,
-      (params as { id?: unknown } | undefined)?.id,
+    Effect.runPromise(
+      setSupportTerminal(
+        app.getPath("userData"),
+        hostOS.terminals,
+        (params as { id?: unknown } | undefined)?.id,
+      ),
     ),
   );
-  handleShell("support:resumeSession", () => resumeSupportSession(app.getPath("userData")));
+  handleShell("support:resumeSession", () =>
+    Effect.runPromise(resumeSupportSession(app.getPath("userData"))),
+  );
   handleShell("support:readDraft", (_event, params: unknown) =>
-    readSupportDraft(app.getPath("userData"), (params as { id?: unknown } | undefined)?.id),
+    Effect.runPromise(
+      readSupportDraft(app.getPath("userData"), (params as { id?: unknown } | undefined)?.id),
+    ),
   );
   handleShell("support:forgetSession", (_event, params: unknown) =>
-    forgetSupportSession(app.getPath("userData"), (params as { id?: unknown } | undefined)?.id),
+    Effect.runPromise(
+      forgetSupportSession(app.getPath("userData"), (params as { id?: unknown } | undefined)?.id),
+    ),
   );
   handleShell("support:showFiles", async (_event, params: unknown) => {
     const id = (params as { id?: unknown } | undefined)?.id;
-    const session = await resumeSupportSession(app.getPath("userData"));
+    const session = await Effect.runPromise(resumeSupportSession(app.getPath("userData")));
     if (!session || session.id !== id) throw new Error("Invalid support session.");
     shell.showItemInFolder(path.join(supportDirectory(app.getPath("userData"), id), "report.md"));
   });
@@ -90,45 +105,58 @@ export function registerSupportHandlers(): void {
     return requested;
   });
   handleShell("support:agents", async (): Promise<SupportAgent[]> =>
-    (await launchAgents()).map(({ id, label }) => ({ id, label })),
+    (await Effect.runPromise(launchAgents)).map(({ id, label }) => ({ id, label })),
   );
 
-  handleShell("support:launchAgent", (_event, params: unknown) => launchSupportAgent(params));
+  handleShell("support:launchAgent", (_event, params: unknown) =>
+    Effect.runPromise(launchSupportAgent(params)),
+  );
 }
 
-async function launchSupportAgent(params: unknown): Promise<SupportSession> {
-  const request = parseSupportRequest(params);
-  const agent = (await launchAgents()).find((item) => item.id === request.agent);
+const launchSupportAgent = Effect.fnUntraced(function* (params: unknown) {
+  const request = yield* evaluate(() => parseSupportRequest(params));
+  const agent = (yield* launchAgents).find((item) => item.id === request.agent);
   if (!agent)
-    throw new Error(
-      "This agent is no longer available. Download the report or check its path in Settings → Agents.",
+    return yield* Effect.fail(
+      new Error(
+        "This agent is no longer available. Download the report or check its path in Settings → Agents.",
+      ),
     );
-  const screenshot = request.screenshot ? screenshotEvidence(request.screenshot) : null;
-  const diagnostics = request.diagnostics ? diagnosticsEvidence(request.diagnostics) : null;
+  const screenshot = yield* evaluate(() =>
+    request.screenshot ? screenshotEvidence(request.screenshot) : null,
+  );
+  const diagnostics = yield* evaluate(() =>
+    request.diagnostics ? diagnosticsEvidence(request.diagnostics) : null,
+  );
   const id = randomUUID();
   const directory = supportDirectory(app.getPath("userData"), id);
-  await writeSupportFiles(
+  yield* writeSupportFiles(
     directory,
     request,
     [diagnostics, screenshot].filter((item) => item !== null),
   );
   const launcher = path.join(directory, hostOS.terminals.launcher.fileName);
-  await fs.writeFile(
-    launcher,
-    buildSupportLauncher({
-      ...agent,
-      agent: agent.id,
-      directory,
-      searchPath: process.env.PATH ?? "/usr/bin:/bin",
-      shebang: hostOS.terminals.launcher.shebang,
-    }),
-    { mode: 0o700 },
+  yield* attempt(() =>
+    fs.writeFile(
+      launcher,
+      buildSupportLauncher({
+        ...agent,
+        agent: agent.id,
+        directory,
+        searchPath: process.env.PATH ?? "/usr/bin:/bin",
+        shebang: hostOS.terminals.launcher.shebang,
+      }),
+      { mode: 0o700 },
+    ),
   );
-  await openSupportTerminal(app.getPath("userData"), hostOS.terminals, launcher).catch(() => {
-    throw new Error(
-      "Couldn't open your terminal. Choose another terminal in the report actions menu, or download the report.",
-    );
-  });
+  yield* openSupportTerminal(app.getPath("userData"), hostOS.terminals, launcher).pipe(
+    Effect.mapError(
+      () =>
+        new Error(
+          "Couldn't open your terminal. Choose another terminal in the report actions menu, or download the report.",
+        ),
+    ),
+  );
   const session: SupportSession = {
     id,
     agent: request.agent,
@@ -137,20 +165,20 @@ async function launchSupportAgent(params: unknown): Promise<SupportSession> {
     diagnostics: request.diagnostics ?? null,
     hasScreenshot: screenshot !== null,
   };
-  await rememberSupportSession(app.getPath("userData"), session);
+  yield* rememberSupportSession(app.getPath("userData"), session);
   return session;
-}
+});
 
-async function writeSupportFiles(
+const writeSupportFiles = Effect.fnUntraced(function* (
   directory: string,
   { report, body }: SupportRequest,
   evidence: SupportEvidence[],
 ) {
   const write = (filename: string, contents: string | Uint8Array) =>
-    fs.writeFile(path.join(directory, filename), contents, { mode: 0o600 });
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  for (const { filename, contents } of evidence) await write(filename, contents);
+    attempt(() => fs.writeFile(path.join(directory, filename), contents, { mode: 0o600 }));
+  yield* attempt(() => fs.mkdir(directory, { recursive: true, mode: 0o700 }));
+  for (const { filename, contents } of evidence) yield* write(filename, contents);
   const prompt = buildSupportPrompt(`# ${report.title}\n\n${body}`, true, report);
-  await write("prompt.md", prompt + evidence.map((item) => item.instruction).join(""));
-  await write("report.md", body);
-}
+  yield* write("prompt.md", prompt + evidence.map((item) => item.instruction).join(""));
+  yield* write("report.md", body);
+});

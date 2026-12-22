@@ -4,10 +4,11 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const ui = vi.hoisted(() => ({ values: {} as Record<string, string> }));
 
 vi.mock("@otter/runtime/preferences/preferences", () => ({
-  getUiPreferences: async () => ({ ...ui.values }),
-  setUiPreference: async (key: string, value: string) => {
-    ui.values[key] = value;
-  },
+  readUiPreferences: () => Effect.sync(() => ({ ...ui.values })),
+  changeUiPreference: (key: string, value: string) =>
+    Effect.sync(() => {
+      ui.values[key] = value;
+    }),
 }));
 
 const { themeTools } = await import("@otter/extension-agents/core/tools/themes");

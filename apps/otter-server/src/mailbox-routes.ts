@@ -24,7 +24,7 @@ const tokenFailure = (err: Error) =>
     ? new Refused({ status: 401, message: `Invalid ID token (${err.message}).` })
     : err;
 const verifyIdToken = (env: Env, idToken: string) =>
-  attempt(() => verifyGoogleJwt(idToken, googleClientIds(env), googleKeys(env))).pipe(
+  verifyGoogleJwt(idToken, googleClientIds(env), googleKeys(env)).pipe(
     Effect.mapError(tokenFailure),
   );
 const provesOutlook = (env: Env, idToken: string, email: string) => {

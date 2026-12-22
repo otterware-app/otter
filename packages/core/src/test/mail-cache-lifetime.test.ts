@@ -1,3 +1,4 @@
+import { answering, gate } from "@otter/runtime/testing";
 import { DatabaseSync } from "node:sqlite";
 import type { MessageDetail } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
@@ -35,9 +36,8 @@ import {
 } from "@otter/extension-mail/core/unsubscribe";
 import { turnedOffMailboxes, updateVisibility } from "@otter/extension-mail/core/visibility";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { gate } from "@otter/runtime/testing";
 
-import { sendingWith } from "./sending.ts";
+import { mailProvider } from "./mail-provider.ts";
 
 const id = "me@example.test";
 const alias = "work@example.test";
@@ -78,14 +78,15 @@ const { getAccount, listAccounts, headers, sendRaw, listIds, getSummaries, searc
 );
 vi.mock("@otter/runtime/connections/account-store", () => ({
   grantsService: () => true,
-  getAccount,
-  listAccounts,
+  getAccount: answering(getAccount),
+  listAccounts: answering(listAccounts),
   maillessAccounts: () => [],
   assertMailboxActive: () => {},
 }));
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  providerFor: () => sendingWith({ getUnsubscribeHeaders: headers, sendRaw, getSummaries, search }),
-  findProvider: () => ({ listIds, getSummaries }),
+  providerFor: () =>
+    mailProvider({ getUnsubscribeHeaders: headers, sendRaw, getSummaries, search }),
+  findProvider: () => mailProvider({ listIds, getSummaries }),
   isSignedIn: () => true,
 }));
 
@@ -117,7 +118,7 @@ afterEach(async () => {
   forgetDeletions();
   updateVisibility(undefined);
   followAliasMailApart(undefined);
-  await closeMailboxes();
+  await Effect.runPromise(closeMailboxes);
   vi.unstubAllGlobals();
   for (const database of databases.splice(0)) database.close();
 });
@@ -125,10 +126,10 @@ afterEach(async () => {
 it("starts a new backend without the previous mailbox and alias visibility choices", async () => {
   followAliasMailApart(JSON.stringify([id]));
   updateVisibility(JSON.stringify({ off: ["other"] }));
-  expect(await restScope(id)).toMatchObject({ aliases: [alias] });
+  expect(await Effect.runPromise(restScope(id))).toMatchObject({ aliases: [alias] });
   open();
   expect([...turnedOffMailboxes()]).toEqual([]);
-  expect(await restScope(id)).toBeUndefined();
+  expect(await Effect.runPromise(restScope(id))).toBeUndefined();
 });
 
 it("does not return an old alias scope after a mailbox is replaced mid-read", async () => {
@@ -137,8 +138,8 @@ it("does not return an old alias scope after a mailbox is replaced mid-read", as
     await release.promise;
     return account;
   });
-  const result = aliasScope(id, alias);
-  await closeMailbox(id);
+  const result = Effect.runPromise(aliasScope(id, alias));
+  await Effect.runPromise(closeMailbox(id));
   release.resolve();
   await expect(result).rejects.toThrow();
 });
@@ -149,7 +150,7 @@ it("does not combine an old account list with a new backend's alias settings", a
     await release.promise;
     return [account];
   });
-  const result = resolveMailbox(id);
+  const result = Effect.runPromise(resolveMailbox(id));
   open();
   release.resolve();
   await expect(result).rejects.toThrow();
@@ -158,7 +159,7 @@ it("does not combine an old account list with a new backend's alias settings", a
 for (const mode of ["backend", "mailbox"]) {
   const replace = async () => {
     if (mode === "backend") open();
-    else await closeMailbox(id);
+    else await Effect.runPromise(closeMailbox(id));
   };
 
   it("isolates pending labels and deletion records after replacing the " + mode, async () => {
@@ -195,7 +196,7 @@ it("does not let a delayed unsubscribe header replace the new mailbox's cached l
     })
     .mockResolvedValueOnce({ listUnsubscribe: "<https://second.example.test/out>" });
   const previous = Effect.runPromise(getUnsubscribe(id, message.id));
-  await closeMailbox(id);
+  await Effect.runPromise(closeMailbox(id));
   const next = await Effect.runPromise(getUnsubscribe(id, message.id));
   release.resolve();
   await expect(previous).rejects.toThrow();
@@ -255,7 +256,7 @@ it("never sends mailto with a new mailbox's credentials after a delayed account 
   });
   const result = Effect.runPromise(unsubscribe(id, "delayed"));
   await started.promise;
-  await closeMailbox(id);
+  await Effect.runPromise(closeMailbox(id));
   release.resolve();
   await expect(result).rejects.toThrow();
   expect(sendRaw).not.toHaveBeenCalled();
@@ -301,7 +302,7 @@ it("never loads stale search hits with a replacement mailbox's credentials", asy
   });
   const result = Effect.runPromise(searchMail("Previous", [id]));
   await started.promise;
-  await closeMailbox(id);
+  await Effect.runPromise(closeMailbox(id));
   release.resolve();
   await expect(result).rejects.toThrow();
   expect(getSummaries).not.toHaveBeenCalled();
@@ -369,7 +370,7 @@ it("keeps live results if a different mailbox is removed after returning its row
   const result = Effect.runPromise(searchMail("Previous", [id, other]));
   await started.promise;
   await Effect.runPromise(Effect.yieldNow);
-  await closeMailbox(id);
+  await Effect.runPromise(closeMailbox(id));
   release.resolve();
   expect(await result).toMatchObject({
     messages: [{ accountId: other }],
@@ -389,7 +390,7 @@ it("discards a late unread reconciliation without consuming the new mailbox's co
   });
   reconcileUnread(id, "INBOX");
   await started.promise;
-  await closeMailbox(id);
+  await Effect.runPromise(closeMailbox(id));
   release.resolve();
   await Effect.runPromise(Effect.yieldNow);
   expect(getSummaries).not.toHaveBeenCalled();

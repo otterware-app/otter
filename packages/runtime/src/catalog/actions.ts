@@ -12,7 +12,7 @@ import {
   type CatalogSelection,
   type CatalogSnapshot,
 } from "@otterware/sdk/host";
-import { attempt, evaluate } from "../effects.ts";
+import { evaluate } from "../effects.ts";
 import { UserError } from "../logger.ts";
 import { changed, complete, create, list, matches, type Target } from "./store.ts";
 
@@ -23,7 +23,7 @@ export type Session = {
 
 export type SelectedSubject = (
   selection: Pick<CatalogSelection, "accountId" | "messageId">,
-) => Promise<string>;
+) => Effect.Effect<string, Error>;
 
 function denied() {
   return new UserError(
@@ -74,7 +74,7 @@ export const invoke = Effect.fn("Catalog.invoke")(function* (
     if (!selectedSubject || !contributes.messageActions?.some((action) => action.id === id))
       return yield* Effect.fail(denied());
     const { accountId, messageId, subject } = request.selection;
-    const current = yield* attempt(() => selectedSubject({ accountId, messageId }));
+    const current = yield* selectedSubject({ accountId, messageId });
     if (current !== subject)
       return yield* Effect.fail(
         new UserError("The subject changed. Review the message and try again."),

@@ -4,9 +4,9 @@ import { setPlatform, type Platform } from "@otter/core/testing";
 
 import { keepWaiting, stopWaiting, waiting, type Waiting } from "./local.ts";
 
-function setup() {
+function setup(stored?: unknown[]) {
   const files = {
-    read: async () => null,
+    read: async () => (stored ? new TextEncoder().encode(JSON.stringify(stored)) : null),
     write: vi.fn(async (_name: string, _data: string) => {}),
   };
   setPlatform({ files } as unknown as Platform);
@@ -45,4 +45,18 @@ it("never marks an entry as queued if it couldn't be saved", async () => {
   const next = entry("a", "entry456");
   await Effect.runPromise(keepWaiting(next));
   expect(await Effect.runPromise(waiting("a"))).toEqual([next]);
+});
+
+it("preserves unfamiliar outbox data through another entry's write", async () => {
+  const original = entry("a", "entry123");
+  const future = { ...original, tag: "new", input: { ...original.input, detail: "extra" } };
+  const other = { version: 42 };
+  const files = setup([future, other]);
+  const [first] = await Effect.runPromise(waiting("a"));
+  expect(first).toEqual(future);
+  await Effect.runPromise(keepWaiting({ ...first!, error: "refused" }));
+  expect(JSON.parse(files.write.mock.calls[0]![1])).toEqual([
+    other,
+    { ...future, error: "refused" },
+  ]);
 });

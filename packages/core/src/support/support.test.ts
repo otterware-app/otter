@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { answering } from "@otter/runtime/testing";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const fixtures = vi.hoisted(() => ({
@@ -9,8 +11,12 @@ const fixtures = vi.hoisted(() => ({
 vi.mock("@otter/runtime/platform", () => ({
   platform: () => ({ kind: "web", appVersion: "0.5.13", supportDiagnostics: fixtures.environment }),
 }));
-vi.mock("@otter/runtime/connections/account-store", () => ({ listAccounts: fixtures.accounts }));
-vi.mock("@otter/runtime/preferences/settings-store", () => ({ getSettings: fixtures.settings }));
+vi.mock("@otter/runtime/connections/account-store", () => ({
+  listAccounts: answering(fixtures.accounts),
+}));
+vi.mock("@otter/runtime/preferences/settings-store", () => ({
+  readSettings: answering(fixtures.settings)(),
+}));
 vi.mock("@otter/extension-mail/core/visibility", () => ({
   turnedOffMailboxes: () => new Set(["private-imap-id"]),
 }));
@@ -65,7 +71,7 @@ describe("support snapshot", () => {
       "sync failed for private@gmail.example: HTTP 429 SECRET_TOKEN",
       { body: "Private mail" },
     );
-    const snapshot = await collectSupportDiagnostics();
+    const snapshot = await Effect.runPromise(collectSupportDiagnostics);
     expect(
       snapshot.mailboxes.map(({ mailbox, provider, enabled }) => ({ mailbox, provider, enabled })),
     ).toEqual([
@@ -93,7 +99,9 @@ describe("support snapshot", () => {
       error: new Error("HTTP 503 from the server"),
       tags: { provider: "imap", server: "other" },
     });
-    expect((await collectSupportDiagnostics()).errors.at(-1)?.httpStatus).toBe(503);
+    expect((await Effect.runPromise(collectSupportDiagnostics)).errors.at(-1)?.httpStatus).toBe(
+      503,
+    );
   });
 
   it("still prepares app details when metadata or the cache cannot be read", async () => {
@@ -102,7 +110,7 @@ describe("support snapshot", () => {
     });
     fixtures.settings.mockRejectedValue(new Error("Private settings failure"));
     fixtures.environment.mockRejectedValue(new Error("Private environment failure"));
-    const snapshot = await collectSupportDiagnostics();
+    const snapshot = await Effect.runPromise(collectSupportDiagnostics);
     expect(snapshot.version).toBe("0.5.13");
     expect(snapshot.mailboxes.every((mailbox) => mailbox.sync === null)).toBe(true);
     expect(snapshot.unavailable).toContain("Mailbox 1 sync status");

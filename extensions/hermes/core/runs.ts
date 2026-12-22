@@ -1,5 +1,8 @@
 import * as Effect from "effect/Effect";
-import type * as Fiber from "effect/Fiber";
+import { z } from "zod";
+import * as Deferred from "effect/Deferred";
+import * as Stream from "effect/Stream";
+import * as Schedule from "effect/Schedule";
 import { forgetRun } from "./saved-runs.ts";
 /**
  * A turn is a run on the gateway (POST /v1/runs into the chat's session), followed over its event
@@ -11,7 +14,7 @@ import { forgetRun } from "./saved-runs.ts";
 import {
   hermesStep,
   logger,
-  attempt,
+  evaluate,
   agentActivity,
   type AgentActivity,
   TextStream,
@@ -22,14 +25,15 @@ import type {
   ApprovalDecision,
   ApprovalRequest,
   ChatEvent,
-  ChatSessionMessage,
   Emit,
 } from "@otter/core/extension-kit";
 
 import {
   authHeaders,
   lastReply,
-  parseJson,
+  answer,
+  field,
+  request,
   readError,
   readSse,
   sessionMessages,
@@ -49,9 +53,9 @@ export type Run = {
   /** The last event read: the stream is picked up after it. */
   seq: number;
   text: TextStream;
-  stop: AbortController;
+  stop: Deferred.Deferred<End | undefined>;
   /** Before the run's `done`: what to tell the chat once it has finished (its new title). */
-  finishing?: () => Promise<void>;
+  finishing?: Effect.Effect<void, Error>;
 };
 
 /** How a run ended, as its last event. */
@@ -83,17 +87,31 @@ export function dropApprovals(runs: Runs, requestId: string): void {
   }
 }
 
-/**
- * Why the app stops following a run that goes on (it quits, Hermes's address changed): the chat
- * picks it up again once it can.
- */
-export const LET_GO = "let go";
-
 const RESTARTED = "agent_error: Hermes restarted before it finished this reply.";
 
 const APPROVAL_CHOICES: ApprovalDecision[] = ["once", "session", "always", "deny"];
 
-type RunEvent = Record<string, unknown>;
+const runEvent = z.object({
+  event: field,
+  seq: z.number().optional().catch(undefined),
+  status: field,
+  tool_call_id: z.unknown().optional(),
+  preview: z.unknown().optional(),
+  request_id: z.unknown().optional(),
+  command: field,
+  description: field,
+  choices: z.unknown().optional(),
+  delta: field,
+  already_streamed: z.boolean().optional().catch(undefined),
+  text: field,
+  tool: field,
+  tool_name: field,
+  error: z.unknown().optional(),
+  output: field,
+  pending_steer: field,
+  turn_exit_reason: field,
+});
+type RunEvent = z.infer<typeof runEvent>;
 
 type EventHandler = (runs: Runs, run: Run, event: RunEvent) => End | void;
 
@@ -171,7 +189,7 @@ const EVENT_HANDLERS: Record<string, EventHandler> = {
   "run.completed": (_, { requestId, emit, text }, { output, pending_steer }) => {
     if (isWritten(output)) text.snapshot(output);
     if (isWritten(pending_steer)) emit({ requestId, type: "steerReturned", text: pending_steer });
-    return { requestId, type: "done", responseId: null };
+    return { requestId, type: "done", responseId: null } as const;
   },
   "run.failed": (_, run, { error, turn_exit_reason }) => {
     const reason = String(error || turn_exit_reason || "");
@@ -192,118 +210,92 @@ export function onRunEvent(runs: Runs, run: Run, event: RunEvent): End | undefin
  * The run as the gateway records it, once its stream is gone: how it ended, or nothing while it
  * goes on. A reply first read now (a run picked up again) comes from the session, tool steps and all.
  */
-async function settle(runs: Runs, run: Run): Promise<End | undefined> {
+const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
   const { requestId, ready, emit } = run;
-  const response = await fetch(`${ready.root}/v1/runs/${encodeURIComponent(run.runId)}`, {
-    headers: authHeaders(ready.key),
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!response.ok && response.status !== 404) throw new Error(await readError(response));
-  const status =
-    response.status === 404 ? null : ((await response.json()) as Record<string, unknown>);
+  const status = yield* Effect.gen(function* () {
+    const response = yield* request(`${ready.root}/v1/runs/${encodeURIComponent(run.runId)}`, {
+      headers: authHeaders(ready.key),
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) return yield* Effect.fail(new Error(yield* readError(response)));
+    return yield* answer(response, runEvent);
+  }).pipe(Effect.timeout(10_000));
   const state = String(status?.status ?? "");
   if (state === "queued" || state === "running" || state.startsWith("waiting")) return undefined;
   if (status && state !== "completed")
     return onRunEvent(runs, run, { ...status, event: `run.${state}` });
   if (status && run.seq >= 0) return onRunEvent(runs, run, { ...status, event: "run.completed" });
   // Forgotten by a gateway that restarted since, or never streamed here.
-  const reply = lastReply(await sessionMessages(ready, run.sessionId));
+  const reply = lastReply(yield* sessionMessages(ready, run.sessionId));
   if (!reply.some((m) => m.role === "assistant" && m.text.trim()))
-    return { requestId, type: "error", message: RESTARTED };
+    return { requestId, type: "error", message: RESTARTED } as const;
   emit({ requestId, type: "transcript", messages: reply });
-  return { requestId, type: "done", responseId: null };
-}
+  return { requestId, type: "done", responseId: null } as const;
+});
 
-function stream(runs: Runs, run: Run, received: () => void) {
-  return attempt(async (signal) => {
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    signal.addEventListener("abort", abort);
-    let silence: Fiber.Fiber<void> | undefined;
-    const alive = () => {
-      silence?.interruptUnsafe();
-      silence = runs.activity.after(SILENT_MS, abort);
-    };
-    try {
-      alive();
-      const response = await fetch(
-        `${run.ready.root}/v1/runs/${encodeURIComponent(run.runId)}/events?last_seq=${run.seq}`,
-        {
-          headers: { ...authHeaders(run.ready.key), Accept: "text/event-stream" },
-          signal: controller.signal,
-        },
-      );
-      if (response.status === 401)
-        return { requestId: run.requestId, type: "error", message: "unauthorized" } as const;
-      if (response.status === 404) return await settle(runs, run);
-      if (!response.ok || !response.body) throw new Error(`http_${response.status}`);
-      let end: End | undefined;
-      await readSse(
-        response.body,
-        (_name, json) => {
-          if (end || signal.aborted) return;
-          const frame = parseJson(json);
-          if (!frame) return;
-          received();
-          if (typeof frame.seq === "number") run.seq = frame.seq;
-          end = onRunEvent(runs, run, frame);
-        },
-        alive,
-      );
-      if (signal.aborted) return;
-      return end ?? (await settle(runs, run));
-    } finally {
-      silence?.interruptUnsafe();
-      signal.removeEventListener("abort", abort);
-    }
-  });
-}
+const stream = Effect.fnUntraced(function* (runs: Runs, run: Run, received: () => void) {
+  const open = request(
+    `${run.ready.root}/v1/runs/${encodeURIComponent(run.runId)}/events?last_seq=${run.seq}`,
+    { headers: { ...authHeaders(run.ready.key), Accept: "text/event-stream" } },
+  );
+  let end: End | undefined;
+  yield* readSse(open, SILENT_MS, runEvent).pipe(
+    Stream.runForEachWhile((frame) =>
+      evaluate(() => {
+        received();
+        if (frame.seq !== undefined) run.seq = frame.seq;
+        end = onRunEvent(runs, run, frame);
+        return !end;
+      }),
+    ),
+    Effect.catchTag("StreamRefused", ({ status }) => {
+      if (status === 404) return Effect.void;
+      if (status === 401) {
+        end = errorEnd(run, "unauthorized");
+        return Effect.void;
+      }
+      return Effect.fail(new Error(`http_${status}`));
+    }),
+  );
+  return end ?? (yield* settle(runs, run));
+});
 
 const watchRun = Effect.fn("Hermes.watchRun")(function* (runs: Runs, run: Run) {
   let failures = 0;
-  while (true) {
-    const end = yield* stream(runs, run, () => {
-      failures = 0;
-    }).pipe(
-      Effect.catch((error) =>
-        Effect.sync(() => {
-          logger.info("agent", "hermes run stream dropped", {
-            requestId: run.requestId,
-            error: String(error),
-          });
-          return undefined;
-        }),
-      ),
-    );
-    if (end) return end;
-    if (failures === RECONNECT_MS.length) return;
-    yield* Effect.sleep(RECONNECT_MS[failures++]);
-  }
+  const reconnect = Schedule.forever.pipe(
+    Schedule.while(() => failures < RECONNECT_MS.length),
+    Schedule.addDelay(() => Effect.sync(() => RECONNECT_MS[failures++])),
+  );
+  return yield* stream(runs, run, () => {
+    failures = 0;
+  }).pipe(
+    Effect.catch(() =>
+      Effect.sync(() => {
+        logger.info("agent", "hermes run stream dropped", { requestId: run.requestId });
+        return undefined;
+      }),
+    ),
+    Effect.repeat({ while: (end) => !end, schedule: reconnect }),
+  );
 });
 
 /** A detached run keeps its cursor on the device so the next launch can resume it. */
-export async function follow(runs: Runs, run: Run): Promise<void> {
+export const follow = Effect.fnUntraced(function* (runs: Runs, run: Run) {
   const { requestId, emit } = run;
-  const detached = { requestId, type: "error", message: "detached" } as const;
+  const detached = errorEnd(run, "detached");
   if (runs.activity.closed) return emit(detached);
   runs.following.set(requestId, run);
   try {
-    const { signal } = run.stop;
-    const end = await Effect.runPromise(watchRun(runs, run), { signal }).catch((error: unknown) => {
-      if (!signal.aborted) throw error;
-      return signal.reason === LET_GO
-        ? undefined
-        : ({ requestId, type: "error", message: "cancelled" } as const);
-    });
+    const end = yield* Effect.raceFirst(watchRun(runs, run), Deferred.await(run.stop));
     if (!end || runs.activity.closed) return emit(detached);
-    if (end.type === "done") await run.finishing?.().catch(() => {});
+    if (end.type === "done" && run.finishing) yield* run.finishing.pipe(Effect.ignore);
     emit(end);
-    await forgetRun(runs.agent, requestId);
+    yield* forgetRun(runs.agent, requestId);
   } finally {
     if (runs.following.get(requestId) === run) runs.following.delete(requestId);
     dropApprovals(runs, requestId);
   }
-}
+});
 
 export function newRun(
   requestId: string,
@@ -320,21 +312,20 @@ export function newRun(
     emit,
     seq: -1,
     text: new TextStream(requestId, emit),
-    stop: new AbortController(),
+    stop: Deferred.makeUnsafe<End | undefined>(),
   };
 }
 
 /** POST /v1/runs into the session; its id. The request id makes sending it twice start it once. */
-export async function startRun(
+export const startRun = Effect.fnUntraced(function* (
   ready: Ready,
   requestId: string,
   sessionId: string,
   input: string | unknown[],
   modelFields: Record<string, unknown>,
   instructions?: string,
-): Promise<{ runId: string } | { error: string }> {
-  const response = await fetch(`${ready.root}/v1/runs`, {
-    signal: ready.signal,
+) {
+  const response = yield* request(`${ready.root}/v1/runs`, {
     method: "POST",
     headers: { ...authHeaders(ready.key, true), "Idempotency-Key": requestId },
     body: JSON.stringify({
@@ -347,18 +338,18 @@ export async function startRun(
   if (response.status === 401) return { error: "unauthorized" };
   if (response.status === 404) return { error: "session_not_found" };
   if (!response.ok) {
-    const message = await readError(response);
-    logger.info("agent", "hermes run rejected", { requestId, status: response.status, message });
+    const message = yield* readError(response);
+    logger.info("agent", "hermes run rejected", { requestId, status: response.status });
     return {
       error: response.status === 429 ? `agent_error: ${message}` : `http_${response.status}`,
     };
   }
-  const body = (await response.json()) as { run_id?: string };
+  const body = yield* answer(response, z.object({ run_id: field }));
   if (!body.run_id) return { error: "agent_error: Hermes started no run." };
   return { runId: body.run_id };
-}
+});
 
 /** The reply so far, for a run another device started or one this device lost track of. */
-export async function replyOf(ready: Ready, sessionId: string): Promise<ChatSessionMessage[]> {
-  return lastReply(await sessionMessages(ready, sessionId));
-}
+export const replyOf = Effect.fnUntraced(function* (ready: Ready, sessionId: string) {
+  return lastReply(yield* sessionMessages(ready, sessionId));
+});

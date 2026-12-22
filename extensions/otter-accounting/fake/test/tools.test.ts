@@ -11,7 +11,8 @@ import { accountingTools } from "../../core/tools.ts";
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   getOtterUser: () => ({ id: "demo-user", name: "Robin Otter", email: "demo@otter.example" }),
-  relayRequest: async () => ({ token: "demo-accounting", expiresAt: Date.now() + 3_600_000 }),
+  relayRequest: () =>
+    Effect.succeed({ token: "demo-accounting", expiresAt: Date.now() + 3_600_000 }),
 }));
 
 const files = new Map<string, Uint8Array>();
@@ -46,13 +47,12 @@ const context = {
     mode: () => "approval-required",
     turn: () => null,
     files: {
-      save: async (name: string, bytes: Uint8Array) => {
-        kept.push({ name, text: utf8Decode(bytes) });
-        return `/tmp/${name}`;
-      },
-      read: async () => {
-        throw new Error("not read here");
-      },
+      save: (name: string, bytes: Uint8Array) =>
+        Effect.sync(() => {
+          kept.push({ name, text: utf8Decode(bytes) });
+          return `/tmp/${name}`;
+        }),
+      read: () => Effect.fail(new Error("not read here")),
     },
   },
   confirm: (detail: string) =>

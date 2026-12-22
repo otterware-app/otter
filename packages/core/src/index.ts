@@ -49,9 +49,9 @@ export { KEYBINDINGS_FILE } from "@otter/runtime/preferences/keybindings-store";
 export { turnedOffMailboxes } from "@otter/extension-mail/core/visibility";
 export { syncAllAccounts } from "@otter/extension-mail/core/sync/mail-sync";
 export {
-  getSettings,
+  readSettings,
   onSettingsChanged,
-  updateSettings,
+  changeSettings,
   type AppSettings,
 } from "@otter/runtime/preferences/settings-store";
 export type * from "@otter/contracts/mail-model";

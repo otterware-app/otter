@@ -3,7 +3,8 @@ import { periodic, subscribe, supervised } from "@otter/runtime/background";
 import { backendCache } from "@otter/runtime/cache";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { z } from "zod";
+import { evaluate } from "@otter/runtime/effects";
 import { cacheSent, sendNew } from "../delivery.ts";
 import { landLabelChange, type MailSchedule } from "@otter/contracts";
 import { imapMailboxKey, type ImapSettings } from "@otter/contracts/mail";
@@ -75,6 +76,9 @@ export function futureTime(value: unknown): number {
   return value;
 }
 
+/** The messages a snoozed conversation had in the inbox. */
+const snoozed = z.array(z.string());
+
 const RECONNECT_ORIGINAL = "Reconnect the original mailbox to recover this item.";
 
 export function markMailboxSchedulesForReview(accountId: string, previous: ImapSettings): void {
@@ -97,10 +101,43 @@ export function markMailboxSchedulesForReview(accountId: string, previous: ImapS
   broadcast("gmail:schedule-failed");
 }
 
-type ScheduleRow = Omit<MailSchedule, "onServer"> & {
-  serverId: string | null;
-  originalMailbox: string | null;
-};
+const scheduledMail = z.looseObject({
+  draftId: z.string().optional(),
+  from: z.string().optional(),
+  to: z.string(),
+  cc: z.string().optional(),
+  bcc: z.string().optional(),
+  subject: z.string(),
+  body: z.string(),
+  bodyHtml: z.string().optional(),
+  threadId: z.string().optional(),
+  inReplyTo: z.string().optional(),
+  references: z.string().optional(),
+  attachments: z
+    .array(
+      z.looseObject({
+        key: z.string().optional(),
+        name: z.string(),
+        mimeType: z.string(),
+        size: z.number(),
+        base64: z.string(),
+      }),
+    )
+    .optional(),
+});
+
+const scheduleRow = z.looseObject({
+  id: z.string(),
+  accountId: z.string(),
+  kind: z.enum(["send", "snooze"]),
+  dueAt: z.number(),
+  state: z.enum(["pending", "running", "failed"]),
+  subject: z.string(),
+  threadId: z.string().nullable(),
+  error: z.string().nullable(),
+  serverId: z.string().nullable(),
+  originalMailbox: z.string().nullable(),
+});
 
 function schedules() {
   const rows = stmt(
@@ -109,8 +146,11 @@ function schedules() {
               mailboxKey AS originalMailbox
          FROM mail_schedule LEFT JOIN mail_schedule_origins USING (id)
         ORDER BY dueAt`,
-  ).all() as unknown as ScheduleRow[];
-  return rows.map(({ originalMailbox, serverId, ...row }) => {
+  ).all();
+  return rows.flatMap((value): { entry: MailSchedule; blocked: boolean }[] => {
+    const parsed = scheduleRow.safeParse(value);
+    if (!parsed.success) return [];
+    const { originalMailbox, serverId, ...row } = parsed.data;
     const entry: MailSchedule = { ...row, onServer: serverId !== null };
     if (originalMailbox !== null) {
       const current = imapSettingsOf(entry.accountId);
@@ -119,10 +159,10 @@ function schedules() {
         entry.subject = entry.kind === "send" ? "Scheduled message" : "Snoozed conversation";
         entry.threadId = null;
         entry.error = RECONNECT_ORIGINAL;
-        return { entry, blocked: true };
+        return [{ entry, blocked: true }];
       }
     }
-    return { entry, blocked: false };
+    return [{ entry, blocked: false }];
   });
 }
 
@@ -205,16 +245,44 @@ function failed(id: string, error: unknown) {
   broadcast("gmail:schedule-failed");
 }
 
-export async function snoozeThread(
+export const snoozeThread = Effect.fn("Mail.snoozeThread")(function* (
   accountId: string,
   threadId: string,
   dueAt: number,
-): Promise<void> {
-  futureTime(dueAt);
-  assertMailboxActive(accountId);
-  const owner = mailboxSession(accountId);
-  if (!(await getAccount(accountId))) throw new Error("Mailbox no longer exists.");
-  owner.assertActive();
+) {
+  const owner = yield* evaluate(() => {
+    futureTime(dueAt);
+    assertMailboxActive(accountId);
+    return mailboxSession(accountId);
+  });
+  const account = yield* getAccount(accountId);
+  if (!account) return yield* Effect.fail(new Error("Mailbox no longer exists."));
+  const id = yield* evaluate(() => {
+    owner.assertActive();
+    return startSnooze(accountId, threadId, dueAt);
+  });
+  const archive = Effect.gen(function* () {
+    yield* evaluate(owner.assertActive);
+    yield* providerFor(accountId).modifyThread(accountId, threadId, { removeLabelIds: ["INBOX"] });
+    yield* evaluate(() => {
+      owner.assertActive();
+      for (const m of store.getThreadMessages(accountId, threadId))
+        mirror(accountId, m.id, [], ["INBOX"]);
+      db().prepare("UPDATE mail_schedule SET state = 'pending' WHERE id = ?").run(id);
+      changed();
+    });
+  });
+  // Stopping halfway would leave it "running".
+  yield* Effect.uninterruptible(archive).pipe(
+    Effect.tapError((error) =>
+      evaluate(() => {
+        if (owner.current()) failed(id, error);
+      }),
+    ),
+  );
+});
+
+function startSnooze(accountId: string, threadId: string, dueAt: number): string {
   if (
     listSchedules().some(
       (s) => s.accountId === accountId && s.threadId === threadId && s.kind === "snooze",
@@ -241,44 +309,39 @@ export async function snoozeThread(
       JSON.stringify(rows.filter((m) => m.labelIds.includes("INBOX")).map((m) => m.id)),
     );
   changed();
-  try {
-    owner.assertActive();
-    await providerFor(accountId).modifyThread(accountId, threadId, { removeLabelIds: ["INBOX"] });
-    owner.assertActive();
-    for (const m of store.getThreadMessages(accountId, threadId)) {
-      mirror(accountId, m.id, [], ["INBOX"]);
-    }
-    db().prepare("UPDATE mail_schedule SET state = 'pending' WHERE id = ?").run(id);
-    changed();
-  } catch (error) {
-    if (owner.current()) failed(id, error);
-    throw error;
-  }
+  return id;
 }
 
-async function wake(entry: MailSchedule, owner: MailboxSession): Promise<void> {
-  owner.assertActive();
-  const provider = providerFor(entry.accountId);
+const wake = Effect.fnUntraced(function* (entry: MailSchedule, owner: MailboxSession) {
+  const { accountId } = entry;
+  const { provider, cached } = yield* evaluate(() => {
+    owner.assertActive();
+    return {
+      provider: providerFor(accountId),
+      cached: store.getThreadMessages(accountId, entry.threadId!),
+    };
+  });
   // Read current metadata so trash/deletions elsewhere are never resurrected.
-  const cached = store.getThreadMessages(entry.accountId, entry.threadId!);
-  const fresh = await provider.getSummaries(
-    entry.accountId,
+  const fresh = yield* provider.getSummaries(
+    accountId,
     cached.map((m) => m.id),
   );
-  owner.assertActive();
-  store.upsertMessages(entry.accountId, fresh);
-  const payload = db()
-    .prepare("SELECT payload FROM mail_schedule WHERE id = ?")
-    .get(entry.id)?.payload;
-  const inboxIds = new Set<string>(payload ? (JSON.parse(String(payload)) as string[]) : []);
+  const inboxIds = yield* evaluate(() => {
+    owner.assertActive();
+    store.upsertMessages(accountId, fresh);
+    const row = db().prepare("SELECT payload FROM mail_schedule WHERE id = ?").get(entry.id);
+    return new Set(row?.payload ? snoozed.parse(JSON.parse(String(row.payload))) : []);
+  });
   for (const m of fresh) {
     if (m.labelIds.some((l) => ["TRASH", "SPAM", "DRAFT"].includes(l))) continue;
     if (m.labelIds.includes("SENT") && !inboxIds.has(m.id)) continue;
-    await provider.modifyMessage(entry.accountId, m.id, { addLabelIds: ["INBOX"] });
-    owner.assertActive();
-    mirror(entry.accountId, m.id, ["INBOX"], []);
+    yield* provider.modifyMessage(accountId, m.id, { addLabelIds: ["INBOX"] });
+    yield* evaluate(() => {
+      owner.assertActive();
+      mirror(accountId, m.id, ["INBOX"], []);
+    });
   }
-}
+});
 
 function claim(id: string) {
   const item = schedules().find((s) => s.entry.id === id);
@@ -320,7 +383,7 @@ const restoreDraft = Effect.fnUntraced(function* (
   const { messageId } = draft;
   if (!messageId) return;
   // The draft exists: if this fails, sync brings it into the cache.
-  yield* attempt(() => provider.getSummaries(accountId, [messageId])).pipe(
+  yield* provider.getSummaries(accountId, [messageId]).pipe(
     Effect.flatMap((rows) =>
       evaluate(() => {
         if (!owner.current()) return;
@@ -337,7 +400,7 @@ const cancelSend = Effect.fnUntraced(function* (id: string, owner: MailboxSessio
   const { mail, serverId } = yield* evaluate(() => {
     const row = db().prepare("SELECT payload, serverId FROM mail_schedule WHERE id = ?").get(id)!;
     return {
-      mail: JSON.parse(String(row.payload)) as OutgoingMail & { draftId?: string },
+      mail: scheduledMail.parse(JSON.parse(String(row.payload))),
       serverId: row.serverId == null ? null : String(row.serverId),
     };
   });
@@ -360,10 +423,7 @@ export const cancelSchedule = Effect.fn("Mail.cancelSchedule")(function* (id: st
     const outcome =
       entry.kind === "send"
         ? yield* cancelSend(id, owner)
-        : yield* Effect.as(
-            attempt(() => wake(entry, owner)),
-            undefined,
-          );
+        : yield* Effect.as(wake(entry, owner), undefined);
     yield* evaluate(() => {
       owner.assertActive();
       db().prepare("DELETE FROM mail_schedule WHERE id = ?").run(id);
@@ -397,7 +457,7 @@ const runSchedule = Effect.fn("Mail.runSchedule")(function* (
     const { mail, provider } = yield* evaluate(() => {
       const row = db().prepare("SELECT payload FROM mail_schedule WHERE id = ?").get(entry.id)!;
       return {
-        mail: JSON.parse(String(row.payload)) as OutgoingMail,
+        mail: scheduledMail.parse(JSON.parse(String(row.payload))),
         provider: providerFor(entry.accountId),
       };
     });
@@ -407,7 +467,7 @@ const runSchedule = Effect.fn("Mail.runSchedule")(function* (
     yield* evaluate(() => db().prepare("DELETE FROM mail_schedule WHERE id = ?").run(entry.id));
     yield* cacheSent(provider, owner, result.messageId);
   } else {
-    yield* attempt(() => wake(entry, owner));
+    yield* wake(entry, owner);
     if (!owner.current()) return;
     yield* evaluate(() => db().prepare("DELETE FROM mail_schedule WHERE id = ?").run(entry.id));
   }
@@ -428,7 +488,7 @@ const tick = Effect.gen(function* () {
       changed();
       continue;
     }
-    const account = yield* attempt(() => getAccount(item.accountId));
+    const account = yield* getAccount(item.accountId);
     if (!owner.current() || !mailEnabled(item.accountId)) continue;
     if (!account) {
       removeAccountSchedules(item.accountId);
@@ -451,10 +511,6 @@ const tick = Effect.gen(function* () {
 export const processDue = Effect.suspend(() =>
   tick.pipe(lock().withPermitsIfAvailable(1), Effect.asVoid),
 );
-
-export function processSchedules() {
-  return Effect.runPromise(processDue);
-}
 
 export function recoverSchedules() {
   db()

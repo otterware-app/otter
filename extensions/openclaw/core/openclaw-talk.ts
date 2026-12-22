@@ -1,16 +1,22 @@
+import { readableRows, rowSchema, ownValue } from "./rows.ts";
+import * as Deferred from "effect/Deferred";
+import { read, type Request } from "./gateway.ts";
+import { z } from "zod";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import * as Schedule from "effect/Schedule";
-import { ownValue } from "./rows.ts";
-import { attempt, logger, type TalkEvent, type TalkStart } from "@otter/core/extension-kit";
+import {
+  type AgentActivity,
+  logger,
+  type TalkEvent,
+  type TalkStart,
+} from "@otter/core/extension-kit";
+
+const optionalBoolean = z.boolean().optional().catch(undefined);
+
+const optionalString = z.string().optional().catch(undefined);
 
 /** Adapted from OpenClaw (github.com/openclaw/openclaw, the Control UI's Gateway-relay Talk client; MIT, see THIRD_PARTY_NOTICES.md). */
-
-type Request = <T>(
-  method: string,
-  params: unknown,
-  options?: { timeoutMs?: number | null },
-) => Promise<T>;
 
 /** The connection a call is on: the gateway ends its relay session when that connection goes. */
 export type TalkGateway = { connection: object; request: Request; detaches: boolean };
@@ -35,36 +41,58 @@ type Talk = {
   settled: Set<string>;
 };
 
-type RelayEvent = {
-  relaySessionId?: string;
-  type?: string;
-  audioBase64?: string;
-  markName?: string;
-  role?: string;
-  text?: string;
-  final?: boolean;
-  message?: string;
-  reason?: string;
-  callId?: string;
-  name?: string;
-  args?: unknown;
-  forced?: boolean;
-  talkEvent?: { type?: string; final?: boolean; turnId?: string };
-};
+const relayEventSchema = z.object({
+  relaySessionId: optionalString,
+  type: optionalString,
+  audioBase64: optionalString,
+  markName: optionalString,
+  role: optionalString,
+  text: optionalString,
+  final: optionalBoolean,
+  message: optionalString,
+  reason: optionalString,
+  callId: optionalString,
+  name: optionalString,
+  args: z.unknown().optional(),
+  forced: optionalBoolean,
+  talkEvent: z
+    .object({
+      type: optionalString,
+      final: optionalBoolean,
+      turnId: optionalString,
+    })
+    .optional()
+    .catch(undefined),
+});
+type RelayEvent = z.infer<typeof relayEventSchema>;
 
-type AgentFrame = {
-  sessionKey?: string;
-  runId?: string;
-  stream?: string;
-  data?: { phase?: string };
-};
+const agentFrameSchema = z.object({
+  sessionKey: optionalString,
+  runId: optionalString,
+  stream: optionalString,
+  data: z.object({ phase: optionalString }).optional().catch(undefined),
+});
+type AgentFrame = z.infer<typeof agentFrameSchema>;
 
-type ChatFrame = {
-  runId?: string;
-  state?: string;
-  errorMessage?: string;
-  message?: { content?: { type?: string; text?: string }[] };
-};
+const chatFrameSchema = z.object({
+  runId: optionalString,
+  state: optionalString,
+  errorMessage: optionalString,
+  message: z
+    .object({
+      content: readableRows(
+        z.object({
+          type: optionalString,
+          text: optionalString,
+        }),
+      )
+        .optional()
+        .catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
+});
+type ChatFrame = z.infer<typeof chatFrameSchema>;
 
 /** The voice hands the agent a request. */
 const CONSULT = "openclaw_agent_consult";
@@ -80,17 +108,29 @@ const SILENT_MS = 15_000;
 const plain = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).replace(/^Error: /, "");
 
-type Catalog = {
-  realtime?: {
-    ready?: boolean;
-    providers?: { configured?: boolean; transports?: string[]; brains?: string[] }[];
-  };
-};
+const catalogSchema = z.object({
+  realtime: z
+    .object({
+      ready: optionalBoolean,
+      providers: readableRows(
+        z.object({
+          configured: optionalBoolean,
+          transports: z.array(z.string()).optional().catch(undefined),
+          brains: z.array(z.string()).optional().catch(undefined),
+        }),
+      )
+        .optional()
+        .catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
+});
 
 /** Whether the gateway has a realtime voice set up that streams through it and asks the agent. */
-export function talkReady(g: TalkGateway, signal?: AbortSignal): Promise<boolean> {
+export function talkReady(g: TalkGateway) {
   // A gateway that just started is still finding its voices.
-  const catalog = attempt(() => g.request<Catalog>("talk.catalog", {})).pipe(
+  return g.request("talk.catalog", {}).pipe(
+    read(catalogSchema),
     Effect.retry({
       schedule: Schedule.spaced(500),
       times: 10,
@@ -107,27 +147,26 @@ export function talkReady(g: TalkGateway, signal?: AbortSignal): Promise<boolean
         ),
       ),
     ),
-    Effect.catch((error) =>
+    Effect.catch(() =>
       Effect.sync(() => {
-        logger.info("agent", "openclaw talk catalog failed", { error: String(error) });
+        logger.info("agent", "openclaw talk catalog failed");
         return false;
       }),
     ),
   );
-  return Effect.runPromise(catalog, { signal }).catch(() => false);
 }
 
 const parseArgs = (args: unknown): Record<string, unknown> => {
-  if (typeof args !== "string") return (args as Record<string, unknown>) ?? {};
+  if (typeof args !== "string") return rowSchema.safeParse(args).data ?? {};
   try {
-    return args.trim() ? (JSON.parse(args) as Record<string, unknown>) : {};
+    return args.trim() ? (rowSchema.safeParse(JSON.parse(args)).data ?? {}) : {};
   } catch {
     return { text: args.trim() };
   }
 };
 
 /** The calls with one agent: what its gateway relays goes to `onTalkFrame`. */
-export function createTalks() {
+export function createTalks(activity: AgentActivity) {
   const talks = new Map<string, Talk>();
   /**
    * Runs the agent started in a session while a call was on it (what the voice asked of it), until
@@ -139,36 +178,44 @@ export function createTalks() {
   const runs = new Map<string, (frame: ChatFrame) => void>();
   let watchdog: Fiber.Fiber<never> | undefined;
 
-  async function startTalk(
+  const startTalk = Effect.fnUntraced(function* (
     g: TalkGateway,
     sessionKey: string,
     emit: (event: TalkEvent) => void,
-  ): Promise<TalkStart> {
-    let created: {
-      relaySessionId?: string;
-      sessionId: string;
-      audio?: {
-        inputEncoding?: string;
-        inputSampleRateHz?: number;
-        outputEncoding?: string;
-        outputSampleRateHz?: number;
-      };
-    };
-    try {
-      created = await g.request("talk.session.create", {
+  ): Effect.fn.Return<TalkStart, Error> {
+    const created = yield* g
+      .request("talk.session.create", {
         sessionKey,
         mode: "realtime",
         transport: "gateway-relay",
         brain: "agent-consult",
-      });
-    } catch (error) {
-      throw new Error(`OpenClaw can't talk: ${plain(error)}`, { cause: error });
-    }
+      })
+      .pipe(
+        read(
+          z.object({
+            relaySessionId: optionalString,
+            sessionId: optionalString,
+            audio: z
+              .object({
+                inputEncoding: z.string(),
+                outputEncoding: z.string(),
+                inputSampleRateHz: z.number().optional().catch(undefined),
+                outputSampleRateHz: z.number().optional().catch(undefined),
+              })
+              .optional()
+              .catch(undefined),
+          }),
+        ),
+        Effect.mapError(
+          (error) => new Error(`OpenClaw can't talk: ${plain(error)}`, { cause: error }),
+        ),
+      );
     const talkId = created.relaySessionId ?? created.sessionId;
+    if (!talkId) return yield* Effect.fail(new Error("Invalid gateway response."));
     const { audio } = created;
     if (audio?.inputEncoding !== "pcm16" || audio.outputEncoding !== "pcm16") {
-      void g.request("talk.session.close", { sessionId: talkId }).catch(() => {});
-      throw new Error("OpenClaw's voice sends audio Otter can't play.");
+      activity.run(g.request("talk.session.close", { sessionId: talkId }).pipe(Effect.ignore));
+      return yield* Effect.fail(new Error("OpenClaw's voice sends audio Otter can't play."));
     }
     talks.set(talkId, {
       gateway: g,
@@ -181,13 +228,13 @@ export function createTalks() {
       calls: new Map(),
       settled: new Set(),
     });
-    watchdog ??= Effect.runFork(
+    watchdog ??= activity.run(
       Effect.forever(
         Effect.sync(() => {
           for (const [id, talk] of talks)
             if (Date.now() - talk.heardAt > SILENT_MS) {
               logger.info("agent", "openclaw talk went quiet", { talkId: id });
-              void endTalk(id);
+              activity.run(endTalk(id));
             }
         }).pipe(Effect.delay(SILENT_MS / 3)),
       ),
@@ -199,67 +246,81 @@ export function createTalks() {
       inputRate: audio.inputSampleRateHz ?? 24_000,
       outputRate: audio.outputSampleRateHz ?? 24_000,
     };
-  }
+  });
 
   /**
    * A request in a call. One that fails ends the call, as in OpenClaw's clients; one the gateway
    * answers after it closed the session, with its reason already given, is nothing more.
    */
-  async function relay(
+  const relay = Effect.fnUntraced(function* (
     talkId: string,
     talk: Talk,
     method: string,
     params: object,
     options?: { timeoutMs: number },
-  ): Promise<void> {
-    try {
-      await talk.gateway.request(method, { sessionId: talkId, ...params }, options);
-    } catch (error) {
+  ): Effect.fn.Return<void> {
+    const result = yield* Effect.result(
+      talk.gateway.request(method, { sessionId: talkId, ...params }, options),
+    );
+    if (result._tag === "Failure") {
+      const error = result.failure;
       if (!talks.has(talkId)) return;
-      logger.info("agent", `openclaw ${method} failed`, { talkId, error: String(error) });
+      logger.info("agent", `openclaw ${method} failed`, { talkId });
       if (/unknown talk session/i.test(plain(error)))
         closed(talkId, talk.error ?? "OpenClaw's voice stopped.");
-      else void endTalk(talkId, "Your gateway stopped taking the call. Start the call again.");
+      else
+        activity.run(
+          endTalk(talkId, "Your gateway stopped taking the call. Start the call again."),
+        );
     }
-  }
+  });
 
-  async function talkAudio(talkId: string, audio: string): Promise<void> {
+  const talkAudio = Effect.fnUntraced(function* (
+    talkId: string,
+    audio: string,
+  ): Effect.fn.Return<void> {
     const talk = talks.get(talkId);
     if (!talk) return;
     talk.heardAt = Date.now();
-    await relay(
+    yield* relay(
       talkId,
       talk,
       "talk.session.appendAudio",
       { audioBase64: audio, timestamp: Date.now() },
       { timeoutMs: AUDIO_ACK_MS },
     );
-  }
+  });
 
-  async function talkPlayed(talkId: string, mark: string): Promise<void> {
+  const talkPlayed = Effect.fnUntraced(function* (
+    talkId: string,
+    mark: string,
+  ): Effect.fn.Return<void> {
     const talk = talks.get(talkId);
     if (!talk || !mark) return;
     talk.marks.delete(mark);
-    await relay(talkId, talk, "talk.session.acknowledgeMark", { markName: mark });
+    yield* relay(talkId, talk, "talk.session.acknowledgeMark", { markName: mark });
     if (talk.marks.size === 0 && talks.has(talkId)) releaseHeld(talkId, talk);
-  }
+  });
 
   /** Ending a call leaves what the agent was asked going: its answer still comes to the chat. */
-  async function endTalk(talkId: string, error?: string): Promise<void> {
+  const endTalk = Effect.fnUntraced(function* (
+    talkId: string,
+    error?: string,
+  ): Effect.fn.Return<void> {
     const talk = talks.get(talkId);
     if (!talk) return;
     if (error) closed(talkId, error);
     else forget(talkId);
     logger.info("agent", "openclaw talk ended", { talkId });
-    await talk.gateway
+    yield* talk.gateway
       .request("talk.session.close", {
         sessionId: talkId,
         ...(talk.gateway.detaches ? { disposition: "detach" } : {}),
       })
-      .catch((error: unknown) =>
-        logger.info("agent", "openclaw talk close failed", { error: String(error) }),
+      .pipe(
+        Effect.catch(() => Effect.sync(() => logger.info("agent", "openclaw talk close failed"))),
       );
-  }
+  });
 
   function forget(talkId: string): Talk | undefined {
     const talk = talks.get(talkId);
@@ -285,7 +346,7 @@ export function createTalks() {
   }
 
   function endAllTalks(): void {
-    for (const talkId of talks.keys()) void endTalk(talkId);
+    for (const talkId of talks.keys()) activity.run(endTalk(talkId));
   }
 
   function trackCallWork({ sessionKey, runId, stream, data }: AgentFrame): void {
@@ -323,7 +384,7 @@ export function createTalks() {
       if ((role === "user" || role === "assistant") && text)
         talk.emit({ talkId, type: "transcript", role, text, final: Boolean(final) });
     },
-    toolCall: (talkId, talk, event) => void answer(talkId, talk, event),
+    toolCall: (talkId, talk, event) => activity.run(answer(talkId, talk, event)),
     toolCallCancelled: (_talkId, talk, { callId }) => settle(talk, callId, true),
     toolResult(_talkId, talk, { callId, talkEvent }) {
       const isFinal = talkEvent?.type !== "tool.progress" && talkEvent?.final !== false;
@@ -347,10 +408,10 @@ export function createTalks() {
   }
 
   function onTalkFrame(event: string, payload: unknown): void {
-    const frame = payload ?? {};
-    if (event === "agent") trackCallWork(frame);
-    if (event === "chat") answered(frame);
-    if (event === "talk.event") relayed(frame);
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
+    if (event === "agent") trackCallWork(agentFrameSchema.parse(payload));
+    if (event === "chat") answered(chatFrameSchema.parse(payload));
+    if (event === "talk.event") relayed(relayEventSchema.parse(payload));
   }
 
   /** Nothing more goes back for this call: the gateway cancelled or answered it. */
@@ -362,89 +423,94 @@ export function createTalks() {
     if (cancelled) talk.held.delete(callId);
   }
 
-  function submit(talkId: string, talk: Talk, callId: string, answer: ToolResult): Promise<void> {
-    if (talk.settled.has(callId) || !talks.has(talkId)) return Promise.resolve();
+  const submit = Effect.fnUntraced(function* (
+    talkId: string,
+    talk: Talk,
+    callId: string,
+    answer: ToolResult,
+  ) {
+    if (talk.settled.has(callId) || !talks.has(talkId)) return;
     // Said over the voice, an answer cuts it off: it waits until what's queued has played.
     if (!answer.willContinue && talk.marks.size > 0) {
       talk.held.set(callId, answer);
-      return Promise.resolve();
+      return;
     }
     if (!answer.willContinue) talk.settled.add(callId);
-    return talk.gateway
+    yield* talk.gateway
       .request("talk.session.submitToolResult", {
         sessionId: talkId,
         callId,
         result: answer.result,
         ...(answer.willContinue ? { options: { willContinue: true } } : {}),
       })
-      .then(() => {})
-      .catch((error: unknown) =>
-        logger.info("agent", "openclaw talk tool result failed", { error: String(error) }),
+
+      .pipe(
+        Effect.catch(() =>
+          Effect.sync(() => logger.info("agent", "openclaw talk tool result failed")),
+        ),
       );
-  }
+  });
 
   function releaseHeld(talkId: string, talk: Talk): void {
     const held = [...talk.held];
     talk.held.clear();
-    for (const [callId, answer] of held) void submit(talkId, talk, callId, answer);
+    for (const [callId, answer] of held) activity.run(submit(talkId, talk, callId, answer));
   }
 
-  async function answer(talkId: string, talk: Talk, call: RelayEvent): Promise<void> {
+  const answer = Effect.fnUntraced(function* (
+    talkId: string,
+    talk: Talk,
+    call: RelayEvent,
+  ): Effect.fn.Return<void> {
     const callId = call.callId?.trim();
     if (!callId) return;
-    if (call.name === CONSULT) return consult(talkId, talk, callId, call);
-    if (call.name === CONTROL) return control(talkId, talk, callId, call);
-    await submit(talkId, talk, callId, {
+    if (call.name === CONSULT) return yield* consult(talkId, talk, callId, call);
+    if (call.name === CONTROL) return yield* control(talkId, talk, callId, call);
+    yield* submit(talkId, talk, callId, {
       result: { error: `Otter's calls don't have ${call.name ?? "that tool"}.` },
     });
-  }
+  });
 
   /** "Is it done?", "stop that", "actually, do this instead": into the work this call started. */
-  async function control(
+  const control = Effect.fnUntraced(function* (
     talkId: string,
     talk: Talk,
     callId: string,
     call: RelayEvent,
-  ): Promise<void> {
+  ): Effect.fn.Return<void> {
     const args = parseArgs(call.args);
     const text = [args.text, args.message, args.request, args.query].find(
       (value): value is string => typeof value === "string" && value.trim() !== "",
     );
     const mode = typeof args.mode === "string" && CONTROL_MODES.has(args.mode) && args.mode;
-    let result: unknown;
-    try {
-      if (!text) throw new Error("text required");
-      result = await talk.gateway.request("talk.session.steer", {
-        sessionId: talkId,
-        sessionKey: talk.sessionKey,
-        text: text.trim(),
-        ...(mode ? { mode } : {}),
-      });
-    } catch (error) {
-      result = { error: plain(error) };
-    }
-    await submit(talkId, talk, callId, { result });
-  }
+    const result = text
+      ? yield* talk.gateway
+          .request("talk.session.steer", {
+            sessionId: talkId,
+            sessionKey: talk.sessionKey,
+            text: text.trim(),
+            ...(mode ? { mode } : {}),
+          })
+          .pipe(Effect.catch((error) => Effect.succeed({ error: plain(error) })))
+      : { error: "text required" };
+    yield* submit(talkId, talk, callId, { result });
+  });
 
   /**
    * What you asked, handed to the agent: it runs in the chat's session, and its answer goes back
    * to the voice to say.
    */
-  async function consult(
+  const consult = Effect.fnUntraced(function* (
     talkId: string,
     talk: Talk,
     callId: string,
     call: RelayEvent,
-  ): Promise<void> {
-    let report = false;
-    const controller = new AbortController();
-    talk.calls.set(callId, (tell) => {
-      report = tell;
-      controller.abort();
-    });
+  ): Effect.fn.Return<void> {
+    const cancelled = Deferred.makeUnsafe<boolean>();
+    talk.calls.set(callId, (report) => Deferred.doneUnsafe(cancelled, Effect.succeed(report)));
     try {
       if (call.forced)
-        await submit(talkId, talk, callId, {
+        yield* submit(talkId, talk, callId, {
           result: {
             status: "working",
             tool: CONSULT,
@@ -453,33 +519,36 @@ export function createTalks() {
           },
           willContinue: true,
         });
-      const text = await Effect.runPromise(
-        Effect.gen(function* () {
-          const ack = yield* attempt(() =>
-            talk.gateway.request<{ runId: string }>("talk.client.toolCall", {
-              sessionKey: talk.sessionKey,
-              callId,
-              name: CONSULT,
-              args: parseArgs(call.args),
-              relaySessionId: talkId,
-            }),
-          );
-          return yield* agentAnswer(talk, ack.runId);
-        }),
-        { signal: controller.signal },
-      );
-      await submit(talkId, talk, callId, { result: { result: text } });
-    } catch (error) {
-      if (!controller.signal.aborted)
-        await submit(talkId, talk, callId, { result: { error: plain(error) } });
-      else if (report)
-        await submit(talkId, talk, callId, {
-          result: { status: "cancelled", message: "Cancelled the active OpenClaw run." },
+      const response = Effect.gen(function* () {
+        if (Deferred.isDoneUnsafe(cancelled)) return yield* Effect.never;
+        const ack = yield* talk.gateway
+          .request("talk.client.toolCall", {
+            sessionKey: talk.sessionKey,
+            callId,
+            name: CONSULT,
+            args: parseArgs(call.args),
+            relaySessionId: talkId,
+          })
+          .pipe(read(z.object({ runId: z.string() })));
+        return yield* agentAnswer(talk, ack.runId);
+      });
+      const outcome = yield* Effect.raceFirst(Effect.result(response), Deferred.await(cancelled));
+      if (typeof outcome === "boolean") {
+        if (outcome)
+          yield* submit(talkId, talk, callId, {
+            result: { status: "cancelled", message: "Cancelled the active OpenClaw run." },
+          });
+      } else
+        yield* submit(talkId, talk, callId, {
+          result:
+            outcome._tag === "Success"
+              ? { result: outcome.success }
+              : { error: plain(outcome.failure) },
         });
     } finally {
       talk.calls.delete(callId);
     }
-  }
+  });
 
   /** The agent's answer to a consult: its run's final text, or why it has none. */
   function agentAnswer(talk: Talk, runId: string) {
@@ -498,12 +567,20 @@ export function createTalks() {
         // A final frame without text may have a failure reason on the gateway.
         resume(
           Effect.gen(function* () {
-            const ended = yield* attempt(() =>
-              talk.gateway.request<{ status?: string; error?: string }>("agent.wait", {
+            const ended = yield* talk.gateway
+              .request("agent.wait", {
                 runId,
                 timeoutMs: 0,
-              }),
-            ).pipe(Effect.catch(() => Effect.succeed(undefined)));
+              })
+              .pipe(
+                read(
+                  z.object({
+                    status: optionalString,
+                    error: optionalString,
+                  }),
+                ),
+              )
+              .pipe(Effect.catch(() => Effect.succeed(undefined)));
             if (ended?.status === "error")
               return yield* Effect.fail(new Error(ended.error?.trim() || "OpenClaw's run failed."));
             return "OpenClaw finished with no text.";

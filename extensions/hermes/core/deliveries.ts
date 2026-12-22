@@ -9,7 +9,8 @@ import type * as Fiber from "effect/Fiber";
  * Checked every minute, and at once when Otter's relay says Hermes delivered something.
  */
 
-import { agentSettings, logger, attempt } from "@otter/core/extension-kit";
+import { z } from "zod";
+import { agentSettings, logger } from "@otter/core/extension-kit";
 import type {
   AgentContext,
   AgentRun,
@@ -34,12 +35,16 @@ import {
   SILENT,
   finalReply,
   jobOf,
-  jobsRequest,
+  listJobs,
   runReply,
   toOtter,
   type HermesJob,
 } from "./schedules.ts";
-import type { HermesSettings } from "./settings.ts";
+const deliverySettings = z.object({
+  baseUrl: z.string(),
+  agentModel: z.string().catch(""),
+  mutedJobs: z.string().optional().catch(undefined),
+});
 
 /** A delivery's request id: `delivered:<session>`, or `delivered:<session>@<message>` for what follows a message. */
 export const DELIVERED = "delivered:";
@@ -105,13 +110,13 @@ function automation(job: HermesJob): ChatDelivery {
 }
 
 /** A session no chat has (a job's run, a delivery): it starts one. */
-async function newChats(
+const newChats = Effect.fnUntraced(function* (
   d: Deliveries,
   w: Watching,
   ready: Ready,
   sessions: RawSession[],
   deliveryOf: (session: RawSession) => ChatDelivery | null,
-): Promise<void> {
+) {
   const since = Date.now() - BACKLOG_MS;
   for (const session of sessions) {
     if (!d.watching) return;
@@ -126,7 +131,7 @@ async function newChats(
     }
     const delivery = deliveryOf(session);
     if (!delivery) continue;
-    const reply = runReply(await sessionMessages(ready, id));
+    const reply = runReply(yield* sessionMessages(ready, id));
     // The chats watched change as they're made: the session is shown if none has it yet.
     const now = d.watching;
     if (!now) return;
@@ -145,7 +150,7 @@ async function newChats(
       delivery,
     });
   }
-}
+});
 
 const NOTHING_READ = -1;
 
@@ -169,26 +174,26 @@ function isTurnGoing(d: Deliveries, id: string, chat: WatchedSession): boolean {
 }
 
 /** What Hermes wrote into a chat since it was last read, when no message of yours led to it. */
-async function inChats(
+const inChats = Effect.fnUntraced(function* (
   d: Deliveries,
   w: Watching,
   ready: Ready,
   recent: RawSession[],
-): Promise<void> {
+) {
   const active = new Map(recent.map((s) => [String(s.id), toMillis(s.last_active)]));
   for (const [id, chat] of w.sessions) {
     const lastActive = active.get(id);
     if (lastActive === undefined || isTurnGoing(d, id, chat)) continue;
     if (d.readAt.get(id) === lastActive) continue;
-    const rows = await rawMessages(ready, id, 50);
+    const rows = yield* rawMessages(ready, id, 50);
     if (w !== d.watching) {
       if (d.watching) check(d);
       return;
     }
-    d.readAt.set(id, lastActive);
     showNewRows(d, w, id, chat, rows);
+    d.readAt.set(id, lastActive);
   }
-}
+});
 
 function showNewRows(
   d: Deliveries,
@@ -202,16 +207,17 @@ function showNewRows(
   const readTo = Math.max(readUpTo(chat), d.ownTo.get(id) ?? -1);
   if (readTo >= last) return;
   const added = readTo >= 0 ? rowsAfter(rows, readTo) : lastExchangeSince(rows, chat.since);
+  if (isDelivery(added)) {
+    logger.info("agent", "hermes wrote in a chat", { session: id });
+    w.started({
+      sessionId: id,
+      requestId: `${DELIVERED}${id}@${(added[0].id ?? 1) - 1}`,
+      deliveredAt: toMillis(added.at(-1)?.timestamp) || Date.now(),
+      delivery: { kind: "message", from: "Hermes" },
+    });
+  }
   w.read?.(id, String(last));
   chat.cursor = String(last);
-  if (!isDelivery(added)) return;
-  logger.info("agent", "hermes wrote in a chat", { session: id });
-  w.started({
-    sessionId: id,
-    requestId: `${DELIVERED}${id}@${(added[0].id ?? 1) - 1}`,
-    deliveredAt: toMillis(added.at(-1)?.timestamp) || Date.now(),
-    delivery: { kind: "message", from: "Hermes" },
-  });
 }
 
 const rowsAfter = (rows: RawMessage[], id: number) => rows.filter((row) => (row.id ?? 0) > id);
@@ -229,32 +235,28 @@ const isDelivery = (rows: RawMessage[]) =>
 const checkDeliveries = Effect.fn("Hermes.checkDeliveries")(function* (d: Deliveries) {
   const w = d.watching;
   if (!w) return;
-  const settings = (yield* attempt(() => agentSettings(d.agent.id))) as HermesSettings;
-  const ready = yield* attempt(() => requireReady(settings, d.agent.secrets));
+  const settings = deliverySettings.safeParse(yield* agentSettings(d.agent.id)).data;
+  if (!settings) return;
+  const ready = yield* requireReady(settings, d.agent.secrets);
   const [cron, sent, recent, { jobs }] = yield* Effect.all(
     [
-      attempt((signal) => listSessions({ ...ready, signal }, 100, "cron")),
-      attempt((signal) => listSessions({ ...ready, signal }, 50, "otter")),
-      attempt((signal) => listSessions({ ...ready, signal }, 200)),
-      attempt((signal) =>
-        jobsRequest<{ jobs: HermesJob[] }>({ ...ready, signal }, "?include_disabled=true"),
-      ),
+      listSessions(ready, 100, "cron"),
+      listSessions(ready, 50, "otter"),
+      listSessions(ready, 200),
+      listJobs(ready),
     ],
     { concurrency: 4 },
   );
-  yield* attempt(async (signal) => {
-    const connected = { ...ready, signal };
-    await newChats(d, w, connected, sent, (session) => {
-      const name = untitled(session.title ?? "");
-      const job = jobs.find((j) => j.name && j.name === name);
-      return job ? automation(job) : { kind: "message", from: "Hermes" };
-    });
-    await newChats(d, w, connected, cron, (session) => {
-      const job = jobOf(session, jobs);
-      return job && toOtter(job, settings) ? automation(job) : null;
-    });
-    if (d.watching) await inChats(d, d.watching, connected, recent);
+  yield* newChats(d, w, ready, sent, (session) => {
+    const name = untitled(session.title ?? "");
+    const job = jobs.find((j) => j.name && j.name === name);
+    return job ? automation(job) : { kind: "message", from: "Hermes" };
   });
+  yield* newChats(d, w, ready, cron, (session) => {
+    const job = jobOf(session, jobs);
+    return job && toOtter(job, settings) ? automation(job) : null;
+  });
+  if (d.watching) yield* inChats(d, d.watching, ready, recent);
 });
 
 function check(d: Deliveries) {
@@ -274,10 +276,8 @@ function watch(d: Deliveries) {
         Effect.gen(function* () {
           yield* Queue.take(d.updates);
           yield* checkDeliveries(d).pipe(
-            Effect.catch((error) =>
-              Effect.sync(() =>
-                logger.info("agent", "hermes deliveries unavailable", { error: String(error) }),
-              ),
+            Effect.catch(() =>
+              Effect.sync(() => logger.info("agent", "hermes deliveries unavailable")),
             ),
           );
         }),
@@ -310,13 +310,10 @@ export function stopWatching(d: Deliveries): void {
 }
 
 /** A delivery, as its chat's turn: the session's replies, or what follows a message in it. */
-export async function deliveredReply(
-  ready: Ready,
-  requestId: string,
-): Promise<ChatSessionMessage[]> {
+export const deliveredReply = Effect.fnUntraced(function* (ready: Ready, requestId: string) {
   const [sessionId, after] = requestId.slice(DELIVERED.length).split("@");
-  if (after === undefined) return runReply(await sessionMessages(ready, sessionId));
-  const added = rowsAfter(await rawMessages(ready, sessionId, 50), Number(after));
+  if (after === undefined) return runReply(yield* sessionMessages(ready, sessionId));
+  const added = rowsAfter(yield* rawMessages(ready, sessionId, 50), Number(after));
   const yours = added.findIndex((m) => m.role === "user");
   return runReply((yours < 0 ? added : added.slice(0, yours)).map(toMessage));
-}
+});

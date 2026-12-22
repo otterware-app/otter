@@ -1,8 +1,8 @@
-import {
-  AGENT_SYNC_BATCH,
-  type AgentMutation,
-  type AgentSyncRequest,
-} from "@otter/contracts/agent-sync";
+import { attempt, evaluate } from "../effects.ts";
+import * as Effect from "effect/Effect";
+import { AGENT_SYNC_BATCH } from "@otter/contracts/agent-sync";
+import { z } from "zod";
+import { mutationSchema } from "./outbox.ts";
 import type { SqlDatabase } from "../platform.ts";
 import { accountDb, setState, state, transaction } from "./account-store.ts";
 import { withSecretWrite } from "./agent-secrets.ts";
@@ -51,11 +51,14 @@ function restoreGroups(db: SqlDatabase) {
 
 export type ReadOutbox = (user: string) => Promise<string | null>;
 
-type InstalledQueue = Pick<AgentSyncRequest, "client"> & {
-  sent: number;
-  nextId: number;
-  outbox: AgentSyncRequest["mutations"];
-};
+const installedQueue = z.object({
+  client: z.string(),
+  sent: z.number(),
+  nextId: z.number(),
+  outbox: z
+    .array(z.object({ id: z.number(), mutation: mutationSchema }).nullable().catch(null))
+    .transform((items) => items.filter((item) => item !== null)),
+});
 
 // The user can keep editing offline while the original queue is unavailable.
 // Only unsubmitted local IDs can move, and all must follow the Swift watermark.
@@ -72,7 +75,11 @@ function reserveIds(db: SqlDatabase, through: number) {
     WHERE key GLOB 'secret/*' AND json_type(value, '$.pending') = 'integer'`).run(through);
 }
 
-export async function restoreAgentOutbox(user: string, read: ReadOutbox, active: () => boolean) {
+export const restoreAgentOutbox = Effect.fnUntraced(function* (
+  user: string,
+  read: ReadOutbox,
+  active: () => boolean,
+) {
   const owner = getOtterUser();
   const current = () => active() && getOtterUser() === owner && state("user") === user;
   if (
@@ -83,41 +90,48 @@ export async function restoreAgentOutbox(user: string, read: ReadOutbox, active:
     state("account-cleared")
   )
     return;
-  const raw = await read(user);
+  const raw = yield* attempt(() => read(user));
   if (!raw || !current()) return;
-  const { client, sent, nextId, outbox } = JSON.parse(raw) as InstalledQueue;
+  const { client, sent, nextId, outbox } = yield* evaluate(() =>
+    installedQueue.parse(JSON.parse(raw)),
+  );
   if (!client || !Array.isArray(outbox) || !outbox.length) return;
   const newest = Math.max(outbox.at(-1)!.id, sent, nextId - 1);
-  await withSecretWrite(async () => {
-    if (!current() || state("client")) return;
-    const db = accountDb();
-    try {
-      const stored = await protectChanges(
-        outbox.map(({ mutation }) => mutation),
-        current,
-      );
+  yield* withSecretWrite(
+    Effect.gen(function* () {
       if (!current() || state("client")) return;
-      transaction(db, () => {
-        reserveIds(db, newest);
-        const insert = db.prepare("INSERT INTO agent_outbox (id, mutation) VALUES (?, ?)");
-        outbox.forEach(({ id }, index) => insert.run(id, JSON.stringify(stored[index])));
-        db.prepare(`UPDATE sqlite_sequence SET seq = max(seq, ?, (SELECT max(id) FROM agent_outbox))
+      const db = accountDb();
+      yield* Effect.gen(function* () {
+        const stored = yield* protectChanges(
+          outbox.map(({ mutation }) => mutation),
+          current,
+        );
+        if (!current() || state("client")) return;
+        yield* evaluate(() =>
+          transaction(db, () => {
+            reserveIds(db, newest);
+            const insert = db.prepare("INSERT INTO agent_outbox (id, mutation) VALUES (?, ?)");
+            outbox.forEach(({ id }, index) => insert.run(id, JSON.stringify(stored[index])));
+            db.prepare(`UPDATE sqlite_sequence SET seq = max(seq, ?, (SELECT max(id) FROM agent_outbox))
           WHERE name = 'agent_outbox'`).run(newest);
-        restoreGroups(db);
-        setState("client", client);
-        setState("sent", sent);
-        setState("swift-outbox", true);
-      });
-    } finally {
-      await clearUnusedSecrets(db);
-    }
-  });
-}
+            restoreGroups(db);
+            setState("client", client);
+            setState("sent", sent);
+            setState("swift-outbox", true);
+          }),
+        );
+      }).pipe(Effect.ensuring(Effect.orDie(clearUnusedSecrets(db))));
+    }),
+  );
+});
 
 // Older clients stored secret.set in the same form they sent it. Preserve the
 // mutation id and the relay's deduplication watermark on upgrade.
-export async function protectInstalledChanges(db: SqlDatabase, current: () => boolean) {
-  transaction(db, () => restoreGroups(db));
+export const protectInstalledChanges = Effect.fnUntraced(function* (
+  db: SqlDatabase,
+  current: () => boolean,
+) {
+  yield* evaluate(() => transaction(db, () => restoreGroups(db)));
   const rows = db
     .prepare(`
     SELECT id, mutation FROM agent_outbox
@@ -125,20 +139,22 @@ export async function protectInstalledChanges(db: SqlDatabase, current: () => bo
       AND json_type(mutation, '$.value') = 'text'
   `)
     .all();
-  try {
+  yield* Effect.gen(function* () {
     if (!rows.length) return;
-    const queued = rows.map((row) => JSON.parse(String(row.mutation)) as AgentMutation);
-    const stored = await protectChanges(queued, current);
+    const queued = yield* evaluate(() =>
+      rows.map((row) => mutationSchema.parse(JSON.parse(String(row.mutation)))),
+    );
+    const stored = yield* protectChanges(queued, current);
     if (!current()) return;
-    transaction(db, () => {
-      const update = db.prepare(
-        "UPDATE agent_outbox SET mutation = ? WHERE id = ? AND mutation = ?",
-      );
-      rows.forEach((row, i) =>
-        update.run(JSON.stringify(stored[i]), Number(row.id), String(row.mutation)),
-      );
-    });
-  } finally {
-    await clearUnusedSecrets(db);
-  }
-}
+    yield* evaluate(() =>
+      transaction(db, () => {
+        const update = db.prepare(
+          "UPDATE agent_outbox SET mutation = ? WHERE id = ? AND mutation = ?",
+        );
+        rows.forEach((row, i) =>
+          update.run(JSON.stringify(stored[i]), Number(row.id), String(row.mutation)),
+        );
+      }),
+    );
+  }).pipe(Effect.ensuring(Effect.orDie(clearUnusedSecrets(db))));
+});

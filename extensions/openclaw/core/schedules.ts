@@ -1,3 +1,7 @@
+import { readableRows, rowList } from "./rows.ts";
+import { read, type Request, gatewayCode, CONNECT_PROBLEMS } from "./gateway.ts";
+import { z } from "zod";
+import * as Effect from "effect/Effect";
 import type {
   AgentScheduledTasks,
   ChannelTarget,
@@ -11,64 +15,95 @@ import type {
   TaskSchedule,
 } from "@otter/contracts/scheduled";
 
-import { CONNECT_PROBLEMS } from "./gateway.ts";
 import { gatewayModels } from "./models.ts";
+
+const optionalNumber = z.number().optional().catch(undefined);
+
+const optionalBoolean = z.boolean().optional().catch(undefined);
+
+const optionalString = z.string().optional().catch(undefined);
 
 /** The gateway as the scheduler sees it: what it answers, what this device may do, its agents. */
 export type CronGateway = {
-  request<T>(method: string, params: unknown): Promise<T>;
+  request: Request;
   scopes: string[];
   /** The Otter plugin is on the gateway, so `otter` is a channel jobs can deliver to. */
   otterChannel: boolean;
 };
 
-type Job = {
-  id: string;
-  name: string;
-  displayName?: string | null;
-  declarationKey?: string | null;
-  description?: string | null;
-  agentId?: string | null;
-  sessionKey?: string | null;
-  sessionTarget?: string;
-  enabled: boolean;
-  configRevision?: string;
-  schedule: Record<string, unknown> & { kind: string };
-  payload: Record<string, unknown> & { kind: string };
-  delivery?: (Record<string, unknown> & { mode: string }) | null;
-  failureAlert?: false | Record<string, unknown> | null;
-  trigger?: unknown;
-  state?: {
-    nextRunAtMs?: number;
-    runningAtMs?: number;
-    lastRunAtMs?: number;
-    lastRunStatus?: "ok" | "error" | "skipped";
-    lastStatus?: "ok" | "error" | "skipped";
-    lastError?: string;
-    lastDiagnosticSummary?: string;
-    lastDurationMs?: number;
-    autoDisabled?: { reason: string; consecutiveErrors: number };
-  };
-  nextRunAtMs?: number;
-};
+const runStatus = z.enum(["ok", "error", "skipped"]).optional().catch(undefined);
+const jobSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  displayName: z.string().nullish().catch(undefined),
+  declarationKey: z.string().nullish().catch(undefined),
+  description: z.string().nullish().catch(undefined),
+  agentId: z.string().nullish().catch(undefined),
+  sessionKey: z.string().nullish().catch(undefined),
+  sessionTarget: optionalString,
+  enabled: z.boolean(),
+  configRevision: optionalString,
+  schedule: z.looseObject({ kind: z.string() }),
+  payload: z.looseObject({ kind: z.string() }),
+  delivery: z
+    .union([z.looseObject({ mode: z.string() }), z.null()])
+    .optional()
+    .catch(undefined),
+  failureAlert: z
+    .union([z.literal(false), z.record(z.string(), z.unknown()), z.null()])
+    .optional()
+    .catch(undefined),
+  trigger: z.unknown().optional(),
+  state: z
+    .object({
+      nextRunAtMs: optionalNumber,
+      runningAtMs: optionalNumber,
+      lastRunAtMs: optionalNumber,
+      lastRunStatus: runStatus,
+      lastStatus: runStatus,
+      lastError: optionalString,
+      lastDiagnosticSummary: optionalString,
+      lastDurationMs: optionalNumber,
+      autoDisabled: z
+        .object({ reason: z.string(), consecutiveErrors: z.number() })
+        .optional()
+        .catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
+  nextRunAtMs: optionalNumber,
+});
+type Job = z.infer<typeof jobSchema>;
 
-type RunEntry = {
-  ts: number;
-  runId?: string;
-  runAtMs?: number;
-  status?: "ok" | "error" | "skipped";
-  error?: string;
-  summary?: string;
-  diagnostics?: { summary?: string };
-  durationMs?: number;
-  model?: string;
-  delivered?: boolean;
-  deliveryStatus?: string;
-  deliverySuppressionReason?: string;
-  delivery?: {
-    resolved?: { channel?: string; to?: string | null; ok?: boolean; error?: string };
-  };
-};
+const runEntrySchema = z.object({
+  ts: z.number(),
+  runId: optionalString,
+  runAtMs: optionalNumber,
+  status: runStatus,
+  error: optionalString,
+  summary: optionalString,
+  diagnostics: z.object({ summary: optionalString }).optional().catch(undefined),
+  durationMs: optionalNumber,
+  model: optionalString,
+  delivered: optionalBoolean,
+  deliveryStatus: optionalString,
+  deliverySuppressionReason: optionalString,
+  delivery: z
+    .object({
+      resolved: z
+        .object({
+          channel: optionalString,
+          to: z.string().nullish().catch(undefined),
+          ok: optionalBoolean,
+          error: optionalString,
+        })
+        .optional()
+        .catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
+});
+type RunEntry = z.infer<typeof runEntrySchema>;
 
 /** What the scheduler's channels are called (`channels.status`), by id. */
 type ChannelLabels = Record<string, string>;
@@ -140,7 +175,11 @@ const str = (value: unknown) =>
       : undefined;
 
 /** The gateway's description of where a result would go: "announce -> telegram:123". */
-type Preview = { label?: string; detail?: string };
+const previewSchema = z.object({
+  label: optionalString,
+  detail: optionalString,
+});
+type Preview = z.infer<typeof previewSchema>;
 
 export function deliveryOf(job: Job, labels: ChannelLabels = {}, preview?: Preview): TaskDelivery {
   const delivery = job.delivery;
@@ -309,7 +348,7 @@ const CHANGED = "It changed on the gateway while you were editing it. Look again
 /** A gateway's refusal, said for people. */
 export function cronError(error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
-  const code = (error as { details?: { code?: string } } | null)?.details?.code;
+  const code = gatewayCode(error);
   if (/missing scope|operator\.admin/i.test(message)) return new Error(READ_ONLY);
   if (code === "CRON_JOB_NOT_FOUND" || message.startsWith("Automation not found"))
     return new Error("That task is gone from the gateway.");
@@ -323,43 +362,42 @@ export function cronError(error: unknown): Error {
   return new Error(message.replace(/^invalid cron\.\w+ params: /, ""));
 }
 
-async function call<T>(g: CronGateway, method: string, params: unknown): Promise<T> {
-  try {
-    return await g.request<T>(method, params);
-  } catch (error) {
-    throw cronError(error);
-  }
-}
+const call = (g: CronGateway, method: string, params: unknown) =>
+  g.request(method, params).pipe(Effect.mapError(cronError));
 
 const PAGE = 200;
 
-export async function listTasks(
+export const listTasks = Effect.fnUntraced(function* (
   g: CronGateway,
   defaultAgent: string,
-): Promise<Omit<AgentScheduledTasks, "provider">> {
+): Effect.fn.Return<Omit<AgentScheduledTasks, "provider">, Error> {
   const jobs: Job[] = [];
   const previews: Record<string, Preview> = {};
   for (let offset = 0; ;) {
-    const page = await call<{
-      jobs: Job[];
-      hasMore?: boolean;
-      nextOffset?: number | null;
-      deliveryPreviews?: Record<string, Preview>;
-    }>(g, "cron.list", {
+    const page = yield* call(g, "cron.list", {
       includeDisabled: true,
       sortBy: "nextRunAtMs",
       sortDir: "asc",
       limit: PAGE,
       offset,
       includeDeliveryPreviews: true,
-    });
+    }).pipe(
+      read(
+        z.object({
+          jobs: readableRows(jobSchema),
+          hasMore: optionalBoolean,
+          nextOffset: z.union([z.number(), z.null()]).optional().catch(undefined),
+          deliveryPreviews: z.record(z.string(), previewSchema).optional().catch(undefined),
+        }),
+      ),
+    );
     jobs.push(...page.jobs);
     Object.assign(previews, page.deliveryPreviews);
     if (!page.hasMore || typeof page.nextOffset !== "number" || page.nextOffset <= offset) break;
     offset = page.nextOffset;
   }
   const admin = g.scopes.includes(ADMIN);
-  const { channels, labels } = await deliveryChannels(g);
+  const { channels, labels } = yield* deliveryChannels(g);
   return {
     tasks: jobs.map((job) => taskOf(job, defaultAgent, previews[job.id], labels)),
     ...(admin ? {} : { readOnly: READ_ONLY }),
@@ -372,26 +410,39 @@ export async function listTasks(
       timeZones: true,
     },
   };
-}
+});
 
-type ChannelsStatus = {
-  channelOrder?: string[];
-  channelLabels?: Record<string, string>;
-  channelMeta?: { id: string; label: string }[];
-  channelAccounts?: Record<
-    string,
-    { accountId: string; enabled?: boolean; configured?: boolean }[]
-  >;
-  channelDefaultAccountId?: Record<string, string>;
-};
+const channelsStatusSchema = z.object({
+  channelOrder: z.array(z.string()).optional().catch(undefined),
+  channelLabels: z.record(z.string(), z.string()).optional().catch(undefined),
+  channelMeta: readableRows(z.object({ id: z.string(), label: z.string() }))
+    .optional()
+    .catch(undefined),
+  channelAccounts: z
+    .record(
+      z.string(),
+      readableRows(
+        z.object({
+          accountId: z.string(),
+          enabled: optionalBoolean,
+          configured: optionalBoolean,
+        }),
+      ),
+    )
+    .optional()
+    .catch(undefined),
+  channelDefaultAccountId: z.record(z.string(), z.string()).optional().catch(undefined),
+});
+type ChannelsStatus = z.infer<typeof channelsStatusSchema>;
 
 /** The chat apps the gateway has set up (not Otter, offered on its own), from its snapshot: no probe. */
-export async function deliveryChannels(
+export const deliveryChannels = Effect.fnUntraced(function* (
   g: CronGateway,
-): Promise<{ channels: DeliveryChannel[]; labels: ChannelLabels }> {
-  const status = await g
-    .request<ChannelsStatus>("channels.status", {})
-    .catch((): ChannelsStatus => ({}));
+): Effect.fn.Return<{ channels: DeliveryChannel[]; labels: ChannelLabels }, Error> {
+  const status = yield* g
+    .request("channels.status", {})
+    .pipe(read(channelsStatusSchema))
+    .pipe(Effect.catch(() => Effect.succeed<ChannelsStatus>({})));
   const labels: ChannelLabels = { ...status.channelLabels };
   for (const meta of status.channelMeta ?? []) labels[meta.id] = meta.label;
   const ids = status.channelMeta?.map((meta) => meta.id) ?? status.channelOrder ?? [];
@@ -412,19 +463,32 @@ export async function deliveryChannels(
     ];
   });
   return { channels, labels };
-}
+});
 
 /** Who results could go to on a channel: its directory and the conversations the agent has had there. */
-export async function channelTargets(
+export const channelTargets = Effect.fnUntraced(function* (
   g: CronGateway,
   agentId: string,
   channel: string,
-): Promise<ChannelTarget[]> {
-  const result = await g
-    .request<{
-      conversations?: { target?: string; label?: string; accountId?: string }[];
-    }>("conversations.list", { agentId, channel, limit: 100 })
-    .catch(() => ({ conversations: [] }));
+): Effect.fn.Return<ChannelTarget[], Error> {
+  const result = yield* g
+    .request("conversations.list", { agentId, channel, limit: 100 })
+    .pipe(
+      read(
+        z.object({
+          conversations: readableRows(
+            z.object({
+              target: optionalString,
+              label: optionalString,
+              accountId: optionalString,
+            }),
+          )
+            .optional()
+            .catch(undefined),
+        }),
+      ),
+    )
+    .pipe(Effect.catch(() => Effect.succeed({ conversations: [] })));
   const seen = new Set<string>();
   return (result.conversations ?? []).flatMap((row) => {
     if (!row.target || seen.has(`${row.accountId}|${row.target}`)) return [];
@@ -437,7 +501,7 @@ export async function channelTargets(
       },
     ];
   });
-}
+});
 
 function cronSchedule(schedule: ScheduledTaskInput["schedule"]): Record<string, unknown> {
   if (schedule.kind === "cron")
@@ -498,9 +562,13 @@ export function deliveryPatch(
   };
 }
 
-async function addTask(g: CronGateway, input: ScheduledTaskInput): Promise<string> {
-  if (input.prompt === undefined) throw new Error("Say what the agent should do.");
-  const added = await call<{ id?: string; job?: { id?: string } }>(g, "cron.add", {
+const addTask = Effect.fnUntraced(function* (
+  g: CronGateway,
+  input: ScheduledTaskInput,
+): Effect.fn.Return<string, Error> {
+  if (input.prompt === undefined)
+    return yield* Effect.fail(new Error("Say what the agent should do."));
+  const added = yield* call(g, "cron.add", {
     name: input.name,
     ...(input.agent ? { agentId: input.agent } : {}),
     sessionTarget: "isolated",
@@ -513,9 +581,16 @@ async function addTask(g: CronGateway, input: ScheduledTaskInput): Promise<strin
       ...(input.model ? { model: input.model } : {}),
     },
     delivery: deliveryFor(input.resultsTo ?? { kind: "off" }),
-  });
+  }).pipe(
+    read(
+      z.object({
+        id: optionalString,
+        job: z.object({ id: optionalString }).optional().catch(undefined),
+      }),
+    ),
+  );
   return added.id ?? added.job?.id ?? "";
-}
+});
 
 function namePatch(job: Job, name: string): Record<string, unknown> {
   if (name === (job.displayName || job.name)) return {};
@@ -560,12 +635,18 @@ function resultsPatch(job: Job, resultsTo: ResultsTo | undefined): Record<string
   return delivery ? { delivery } : {};
 }
 
-async function updateTask(g: CronGateway, id: string, input: ScheduledTaskInput): Promise<void> {
-  const job = await call<Job>(g, "cron.get", { id });
+const updateTask = Effect.fnUntraced(function* (
+  g: CronGateway,
+  id: string,
+  input: ScheduledTaskInput,
+): Effect.fn.Return<void, Error> {
+  const job = yield* call(g, "cron.get", { id }).pipe(read(jobSchema));
   if (job.declarationKey)
-    throw new Error("OpenClaw keeps this one itself: it can be paused or run, not changed.");
+    return yield* Effect.fail(
+      new Error("OpenClaw keeps this one itself: it can be paused or run, not changed."),
+    );
   if (input.revision && job.configRevision && input.revision !== job.configRevision)
-    throw new Error(CHANGED);
+    return yield* Effect.fail(new Error(CHANGED));
   const patch = {
     ...namePatch(job, input.name),
     ...schedulePatch(job, cronSchedule(input.schedule)),
@@ -575,37 +656,43 @@ async function updateTask(g: CronGateway, id: string, input: ScheduledTaskInput)
   };
   if (Object.keys(patch).length === 0) return;
   const revision = input.revision ?? job.configRevision;
-  await call(g, "cron.update", {
+  yield* call(g, "cron.update", {
     id,
     patch,
     ...(revision ? { expectedConfigRevision: revision } : {}),
   });
-}
+});
 
-export async function saveTask(
+export const saveTask = Effect.fnUntraced(function* (
   g: CronGateway,
   id: string | null,
   input: ScheduledTaskInput,
-): Promise<string> {
-  if (!id) return addTask(g, input);
-  await updateTask(g, id, input);
+): Effect.fn.Return<string, Error> {
+  if (!id) return yield* addTask(g, input);
+  yield* updateTask(g, id, input);
   return id;
-}
+});
 
-export async function setTaskEnabled(g: CronGateway, id: string, enabled: boolean) {
-  await call(g, "cron.update", { id, patch: { enabled } });
-}
+export const setTaskEnabled = Effect.fnUntraced(function* (
+  g: CronGateway,
+  id: string,
+  enabled: boolean,
+) {
+  yield* call(g, "cron.update", { id, patch: { enabled } });
+});
 
-export async function runTask(g: CronGateway, id: string) {
-  await call(g, "cron.run", { id, mode: "force" });
-}
+export const runTask = Effect.fnUntraced(function* (g: CronGateway, id: string) {
+  yield* call(g, "cron.run", { id, mode: "force" });
+});
 
-export async function removeTask(g: CronGateway, id: string) {
-  const job = await call<Job>(g, "cron.get", { id });
+export const removeTask = Effect.fnUntraced(function* (g: CronGateway, id: string) {
+  const job = yield* call(g, "cron.get", { id }).pipe(read(jobSchema));
   if (job.declarationKey)
-    throw new Error("OpenClaw keeps this one itself: pause it instead of deleting it.");
-  await call(g, "cron.remove", { id });
-}
+    return yield* Effect.fail(
+      new Error("OpenClaw keeps this one itself: pause it instead of deleting it."),
+    );
+  yield* call(g, "cron.remove", { id });
+});
 
 /** A task whose prompt can change: an agent's or a system event's, not one OpenClaw keeps itself. */
 export type PromptedTask = {
@@ -616,14 +703,21 @@ export type PromptedTask = {
 };
 
 /** A task by its id, or by its name for an agent that knows it by that. */
-async function findJob(g: CronGateway, task: string): Promise<Job> {
+const findJob = Effect.fnUntraced(function* (
+  g: CronGateway,
+  task: string,
+): Effect.fn.Return<Job, Error> {
   const wanted = task.toLowerCase();
   const jobs: Job[] = [];
   for (let offset = 0; ;) {
-    const page = await call<{ jobs: Job[]; hasMore?: boolean; nextOffset?: number | null }>(
-      g,
-      "cron.list",
-      { includeDisabled: true, limit: PAGE, offset },
+    const page = yield* call(g, "cron.list", { includeDisabled: true, limit: PAGE, offset }).pipe(
+      read(
+        z.object({
+          jobs: readableRows(jobSchema),
+          hasMore: optionalBoolean,
+          nextOffset: z.union([z.number(), z.null()]).optional().catch(undefined),
+        }),
+      ),
     );
     jobs.push(...page.jobs);
     if (!page.hasMore || typeof page.nextOffset !== "number" || page.nextOffset <= offset) break;
@@ -635,53 +729,70 @@ async function findJob(g: CronGateway, task: string): Promise<Job> {
   const byName = jobs.filter((job) => (job.displayName || job.name).toLowerCase() === wanted);
   if (byName.length === 1) return byName[0];
   if (byName.length > 1)
-    throw new Error(
-      `More than one scheduled task is called "${task}": ${byName.map(named).join(", ")}. Say which by its id.`,
+    return yield* Effect.fail(
+      new Error(
+        `More than one scheduled task is called "${task}": ${byName.map(named).join(", ")}. Say which by its id.`,
+      ),
     );
-  throw new Error(
-    `No scheduled task "${task}". There are: ${jobs.map(named).join(", ") || "none"}.`,
+  return yield* Effect.fail(
+    new Error(`No scheduled task "${task}". There are: ${jobs.map(named).join(", ") || "none"}.`),
   );
-}
+});
 
-export async function promptedTask(g: CronGateway, task: string): Promise<PromptedTask> {
-  const job = await findJob(g, task);
+export const promptedTask = Effect.fnUntraced(function* (
+  g: CronGateway,
+  task: string,
+): Effect.fn.Return<PromptedTask, Error> {
+  const job = yield* findJob(g, task);
   if (job.declarationKey)
-    throw new Error("OpenClaw keeps this one itself: it can be paused or run, not changed.");
-  if (promptOf(job) === undefined) throw new Error("This scheduled task has no prompt to change.");
+    return yield* Effect.fail(
+      new Error("OpenClaw keeps this one itself: it can be paused or run, not changed."),
+    );
+  if (promptOf(job) === undefined)
+    return yield* Effect.fail(new Error("This scheduled task has no prompt to change."));
   return {
     id: job.id,
     name: job.displayName || job.name,
     payload: job.payload,
     ...(job.configRevision ? { revision: job.configRevision } : {}),
   };
-}
+});
 
 /** Replaces what the task asks, unless it changed since it was read. */
-export async function setTaskPrompt(g: CronGateway, task: PromptedTask, prompt: string) {
+export const setTaskPrompt = Effect.fnUntraced(function* (
+  g: CronGateway,
+  task: PromptedTask,
+  prompt: string,
+) {
   // Without a revision to name, the gateway can't refuse a stale write: look again first.
   if (!task.revision) {
-    const now = await call<Job>(g, "cron.get", { id: task.id });
-    if (JSON.stringify(now.payload) !== JSON.stringify(task.payload)) throw new Error(CHANGED);
+    const now = yield* call(g, "cron.get", { id: task.id }).pipe(read(jobSchema));
+    if (JSON.stringify(now.payload) !== JSON.stringify(task.payload))
+      return yield* Effect.fail(new Error(CHANGED));
   }
   const key = task.payload.kind === "agentTurn" ? "message" : "text";
-  await call(g, "cron.update", {
+  yield* call(g, "cron.update", {
     id: task.id,
     patch: { payload: { ...task.payload, [key]: prompt } },
     ...(task.revision ? { expectedConfigRevision: task.revision } : {}),
   });
-}
+});
 
 const HISTORY_PAGES = 5;
 
 /** A run's id for Otter: the gateway's run id, or when it ran for runs logged without one. */
 const runKey = (entry: RunEntry) => entry.runId ?? `at:${entry.runAtMs ?? entry.ts}`;
 
-export async function taskRuns(g: CronGateway, id: string, limit: number): Promise<TaskRun[]> {
-  const { entries } = await call<{ entries: RunEntry[] }>(g, "cron.runs", {
+export const taskRuns = Effect.fnUntraced(function* (
+  g: CronGateway,
+  id: string,
+  limit: number,
+): Effect.fn.Return<TaskRun[], Error> {
+  const { entries } = yield* call(g, "cron.runs", {
     id,
     limit,
     sortDir: "desc",
-  });
+  }).pipe(read(z.object({ entries: readableRows(runEntrySchema) })));
   return entries.map((entry) => ({
     id: runKey(entry),
     at: entry.runAtMs ?? entry.ts,
@@ -712,17 +823,36 @@ export async function taskRuns(g: CronGateway, id: string, limit: number): Promi
           ? { delivered: entry.delivery.resolved.ok }
           : {}),
   }));
-}
+});
 
 /** What the agent `agentId`'s tasks can run on: the models the gateway offers it, and its own. */
-export async function taskModels(g: CronGateway, agentId: string): Promise<TaskModels> {
-  const [models, { agents }] = await Promise.all([
-    gatewayModels(g.request, agentId),
-    g.request<{ agents?: { id: string; model?: { primary?: string } }[] }>("agents.list", {}),
-  ]);
+export const taskModels = Effect.fnUntraced(function* (
+  g: CronGateway,
+  agentId: string,
+): Effect.fn.Return<TaskModels, Error> {
+  const [models, { agents }] = yield* Effect.all(
+    [
+      gatewayModels(g.request, agentId),
+      g.request("agents.list", {}).pipe(
+        read(
+          z.object({
+            agents: readableRows(
+              z.object({
+                id: z.string(),
+                model: z.object({ primary: optionalString }).optional().catch(undefined),
+              }),
+            )
+              .optional()
+              .catch(undefined),
+          }),
+        ),
+      ),
+    ],
+    { concurrency: "unbounded" },
+  );
   const agentModel = agents?.find((agent) => agent.id === agentId)?.model?.primary;
   return { ...(agentModel ? { agentModel } : {}), models };
-}
+});
 
 const transcriptGone = (error: unknown) =>
   error instanceof Error && error.message.startsWith("The recorded cron transcript is unavailable");
@@ -731,11 +861,11 @@ const transcriptGone = (error: unknown) =>
  * The rows of one run (`cron.history`). The scheduler writes the job's message, with its own
  * preamble for unattended runs, as the run's first row: that's shown as what was asked.
  */
-export async function runRows(
+export const runRows = Effect.fnUntraced(function* (
   g: CronGateway,
   id: string,
   runId: string,
-): Promise<Record<string, unknown>[]> {
+): Effect.fn.Return<Record<string, unknown>[], Error> {
   const at = /^at:(\d+)$/.exec(runId)?.[1];
   const messages: Record<string, unknown>[] = [];
   let cursor: string | undefined;
@@ -746,15 +876,16 @@ export async function runRows(
       limit: 200,
       ...(cursor ? { cursor } : {}),
     };
-    let result: { messages: Record<string, unknown>[]; nextCursor?: string };
-    try {
-      result = await g.request("cron.history", params);
-    } catch (error) {
-      // A run the gateway kept no transcript for (a heartbeat, a pruned session): its summary
-      // stands in for it.
-      if (page === 0 && transcriptGone(error)) return [];
-      throw cronError(error);
+    const answer = yield* Effect.result(
+      g
+        .request("cron.history", params)
+        .pipe(read(z.object({ messages: rowList, nextCursor: optionalString }))),
+    );
+    if (answer._tag === "Failure") {
+      if (page === 0 && transcriptGone(answer.failure)) return [];
+      return yield* Effect.fail(cronError(answer.failure));
     }
+    const result = answer.success;
     messages.push(...result.messages);
     cursor = result.nextCursor;
     if (!cursor) break;
@@ -767,4 +898,4 @@ export async function runRows(
     const text = typeof row.content === "string" ? row.content : "";
     return { ...rest, role: "user", content: text.split(/\nCurrent time: /)[0] };
   });
-}
+});

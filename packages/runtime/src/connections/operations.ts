@@ -42,7 +42,7 @@ export const connections: Operations<ConnectionOperations> = {
       const providers = connectionProviders();
       const outlook =
         providers.some(({ id }) => id === "microsoft") &&
-        (yield* attempt(async () => (await platform().microsoft?.available()) ?? false).pipe(
+        (yield* attempt(() => platform().microsoft?.available() ?? Promise.resolve(false)).pipe(
           Effect.catch(() => Effect.succeed(false)),
         ));
       if (!live() || !current()) return yield* Effect.fail(new AccountChanged());

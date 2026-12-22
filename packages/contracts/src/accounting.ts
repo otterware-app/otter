@@ -694,8 +694,8 @@ export const apiErrorSchema = z.object({
 export type ApiError = z.infer<typeof apiErrorSchema>;
 
 export type ApiSuccess<T> = { data: T };
-/** What a change answers: `batch` is what Undo takes. */
-export type ApiChanged<T> = { data: T; batch: string };
+/** Undo takes the batch ID. A null batch means nothing changed and there is nothing to undo. */
+export type ApiChanged<T> = { data: T; batch: string | null };
 
 /** An Otter Accounting session for the Otter session that asked, until `expiresAt` (ms). */
 export const sessionResponseSchema = z.object({

@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+import { attempt } from "@otter/core/extension-kit";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type { ChatEvent, ToolCaller } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -26,10 +29,11 @@ setPlatform({
   onResume: () => () => {},
 } as unknown as Platform);
 vi.mock("./installed-tools.ts", () => ({
-  callGatewayTool: fixture.invoke,
+  callGatewayTool: (...args: unknown[]) => attempt(() => fixture.invoke(...args)),
   gatewayTools: () => [],
 }));
-vi.mock("@openclaw/gateway-client/browser", () => ({
+vi.mock("@openclaw/gateway-client/browser", async (original) => ({
+  ...(await original<typeof import("@openclaw/gateway-client/browser")>()),
   GatewayBrowserDeviceAuthLifecycle: class {
     buildPlan = vi.fn();
     acceptHello = vi.fn();
@@ -49,7 +53,7 @@ vi.mock("@openclaw/gateway-client/browser", () => ({
 const { createOpenClaw, agentRunsSince } = await import("./openclaw.ts");
 const settings = { url: "wss://gateway.test" } as OpenClawSettings;
 let openclaw = createOpenClaw(testAgent());
-const owner = async () => (await openclaw.settingsView!(settings)).owner;
+const owner = async () => (await Effect.runPromise(openclaw.settingsView!(settings))).owner;
 function reset() {
   openclaw.shutdown();
   openclaw = createOpenClaw(testAgent());
@@ -78,10 +82,12 @@ function answer(extra: (method: string, params: unknown) => unknown = () => unde
 
 function send() {
   const events: ChatEvent[] = [];
-  void openclaw.sendTurn(
-    { requestId: "req-1", input: "Get my check-ins automation", sessionId: "s" },
-    settings,
-    (e) => events.push(e),
+  void Effect.runPromise(
+    openclaw.sendTurn(
+      { requestId: "req-1", input: "Get my check-ins automation", sessionId: "s" },
+      settings,
+      (e) => events.push(e),
+    ),
   );
   return events;
 }
@@ -164,6 +170,7 @@ describe("device calls at the end of a run", () => {
       expect(fixture.request).toHaveBeenCalledWith(
         "otter.tools.result",
         expect.objectContaining({ callId: "call-1", isError: true, text: "Stopped" }),
+        { signal: expect.any(AbortSignal) },
       ),
     );
   });
@@ -177,6 +184,7 @@ describe("device calls at the end of a run", () => {
       expect(fixture.request).toHaveBeenCalledWith(
         "otter.tools.result",
         expect.objectContaining({ callId: "call-1", isError: true, text: "The turn ended." }),
+        { signal: expect.any(AbortSignal) },
       ),
     );
     expect(fixture.invoke).not.toHaveBeenCalled();
@@ -216,9 +224,28 @@ describe("what you send from Otter", () => {
 
   it("isn't sent twice when the plugin fails for another reason", async () => {
     connect(["chat.send", "otter.chat.send"]);
-    answer((method) => (method === "otter.chat.send" ? new Error("unreachable") : undefined));
+    answer((method) =>
+      method === "otter.chat.send"
+        ? new GatewayProtocolRequestError({ message: "unreachable" })
+        : undefined,
+    );
     const events = send();
     await vi.waitFor(() => expect(events.some((e) => e.type === "error")).toBe(true));
+    expect(methods()).not.toContain("chat.send");
+  });
+
+  it("checks history before retrying an owner send that lost confirmation", async () => {
+    connect(["chat.send", "otter.chat.send"]);
+    answer((method) => {
+      if (method === "otter.chat.send") return new Error("unreachable");
+      if (method === "chat.history")
+        return { messages: [{ role: "user", __openclaw: { idempotencyKey: "req-1:user" } }] };
+    });
+    send();
+    await vi.waitFor(() => expect(methods()).toContain("sessions.messages.subscribe"), {
+      timeout: 3000,
+    });
+    expect(methods().filter((method) => method === "otter.chat.send")).toHaveLength(1);
     expect(methods()).not.toContain("chat.send");
   });
 
@@ -227,7 +254,9 @@ describe("what you send from Otter", () => {
     answer();
     send();
     await sendsWith("otter.chat.send");
-    expect(await openclaw.steer!("req-1", "Make sure to fix everything")).toBe(true);
+    expect(await Effect.runPromise(openclaw.steer!("req-1", "Make sure to fix everything"))).toBe(
+      true,
+    );
     expect(fixture.request).toHaveBeenCalledWith(
       "otter.chat.send",
       expect.objectContaining({ sessionKey: "s", message: "Make sure to fix everything" }),
@@ -278,13 +307,14 @@ describe("listing Otter as the gateway's owner", () => {
       }
       return undefined;
     });
-    await openclaw.checkStatus(settings);
+    await Effect.runPromise(openclaw.checkStatus(settings));
     expect(await owner()).toBe(false);
 
-    await openclaw.allowOwner(settings);
+    await Effect.runPromise(openclaw.allowOwner(settings));
     expect(fixture.request).toHaveBeenCalledWith(
       "config.patch",
       expect.objectContaining({ baseHash: "h-1", replacePaths: ["commands.ownerAllowFrom"] }),
+      { signal: expect.any(AbortSignal) },
     );
     expect(owners).toEqual(["telegram:111", "otter:owner"]);
     expect(briefed).toBe(true);
@@ -312,9 +342,9 @@ describe("listing Otter as the gateway's owner", () => {
       }
       return undefined;
     });
-    await openclaw.checkStatus(settings);
+    await Effect.runPromise(openclaw.checkStatus(settings));
     expect(await owner()).toBe(false);
-    await openclaw.allowOwner(settings);
+    await Effect.runPromise(openclaw.allowOwner(settings));
     expect(owners).toEqual(["otter:owner"]);
     expect(briefed).toBe(true);
   });
@@ -322,8 +352,10 @@ describe("listing Otter as the gateway's owner", () => {
   it("isn't asked about without the plugin", async () => {
     connect(["chat.send"]);
     answer();
-    await openclaw.checkStatus(settings);
+    await Effect.runPromise(openclaw.checkStatus(settings));
     expect(await owner()).toBe(null);
-    expect(fixture.request).not.toHaveBeenCalledWith("config.get", expect.anything());
+    expect(fixture.request).not.toHaveBeenCalledWith("config.get", expect.anything(), {
+      signal: expect.any(AbortSignal),
+    });
   });
 });

@@ -1,7 +1,7 @@
+import { z } from "zod";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import {
-  attempt,
   evaluate,
   fromBase64,
   interactionsFor,
@@ -13,7 +13,7 @@ import {
   type ExtensionOperations,
 } from "@otter/core/extension-kit";
 import type { AccountingCalls } from "../shared/operations.ts";
-import type { CreateEntry } from "@otter/contracts/accounting";
+import { entryInput } from "./local.ts";
 import { manifest } from "../manifest.ts";
 import * as accounting from "./accounting.ts";
 import { accountingTools } from "./tools.ts";
@@ -27,13 +27,15 @@ function ref(value: unknown, what = "request"): string {
   return value;
 }
 const workspace = (p: Params) => ref(p?.workspace, "workspace");
-const query = (p: Params) =>
-  p?.query && typeof p.query === "object" ? (p.query as Record<string, unknown>) : {};
+const querySchema = z.record(z.string(), z.unknown());
+const query = (p: Params) => querySchema.safeParse(p?.query).data ?? {};
+
+const validated = <A>(prepare: () => Effect.Effect<A, Error>) => Effect.flatten(evaluate(prepare));
 
 const operations = {
   "otterAccounting:status": () => evaluate(() => accounting.status()),
   "otterAccounting:saved": (p) =>
-    attempt(() => {
+    validated(() => {
       const what = p?.what;
       if (
         what !== "workspaces" &&
@@ -44,43 +46,44 @@ const operations = {
         throw new Error("Invalid Otter Accounting request.");
       return accounting.saved(what, what === "workspaces" ? "" : workspace(p), query(p));
     }),
-  "otterAccounting:waiting": (params) => attempt(() => accounting.waiting(workspace(params))),
+  "otterAccounting:waiting": (params) => validated(() => accounting.waiting(workspace(params))),
   "otterAccounting:discardWaiting": (params) =>
-    attempt(() => accounting.discardWaiting(ref(params?.key))),
-  "otterAccounting:workspaces": () => attempt(() => accounting.workspaces()),
-  "otterAccounting:createWorkspace": (p) => attempt(() => accounting.createWorkspace(p?.input)),
+    validated(() => accounting.discardWaiting(ref(params?.key))),
+  "otterAccounting:workspaces": () => accounting.workspaces(),
+  "otterAccounting:createWorkspace": (p) => validated(() => accounting.createWorkspace(p?.input)),
   "otterAccounting:renameWorkspace": (p) =>
-    attempt(() => {
+    validated(() => {
       if (typeof p?.name !== "string") throw new Error("Give it a name.");
       return accounting.renameWorkspace(workspace(p), p.name);
     }),
-  "otterAccounting:deleteWorkspace": (p) => attempt(() => accounting.deleteWorkspace(workspace(p))),
-  "otterAccounting:overview": (p) => attempt(() => accounting.overview(workspace(p))),
-  "otterAccounting:categories": (p) => attempt(() => accounting.categories(workspace(p))),
-  "otterAccounting:entries": (p) => attempt(() => accounting.entries(workspace(p), query(p))),
-  "otterAccounting:entry": (p) => attempt(() => accounting.entry(workspace(p), ref(p?.id))),
-  "otterAccounting:imports": (p) => attempt(() => accounting.imports(workspace(p))),
-  "otterAccounting:history": (p) => attempt(() => accounting.history(workspace(p))),
+  "otterAccounting:deleteWorkspace": (p) =>
+    validated(() => accounting.deleteWorkspace(workspace(p))),
+  "otterAccounting:overview": (p) => validated(() => accounting.overview(workspace(p))),
+  "otterAccounting:categories": (p) => validated(() => accounting.categories(workspace(p))),
+  "otterAccounting:entries": (p) => validated(() => accounting.entries(workspace(p), query(p))),
+  "otterAccounting:entry": (p) => validated(() => accounting.entry(workspace(p), ref(p?.id))),
+  "otterAccounting:imports": (p) => validated(() => accounting.imports(workspace(p))),
+  "otterAccounting:history": (p) => validated(() => accounting.history(workspace(p))),
   "otterAccounting:createAccount": (p) =>
-    attempt(() => accounting.createAccount(workspace(p), p?.input)),
+    validated(() => accounting.createAccount(workspace(p), p?.input)),
   "otterAccounting:updateAccount": (p) =>
-    attempt(() => accounting.updateAccount(workspace(p), ref(p?.id), p?.patch)),
+    validated(() => accounting.updateAccount(workspace(p), ref(p?.id), p?.patch)),
   "otterAccounting:createCategory": (p) =>
-    attempt(() => accounting.createCategory(workspace(p), p?.input)),
+    validated(() => accounting.createCategory(workspace(p), p?.input)),
   "otterAccounting:updateCategory": (p) =>
-    attempt(() => accounting.updateCategory(workspace(p), ref(p?.id), p?.patch)),
+    validated(() => accounting.updateCategory(workspace(p), ref(p?.id), p?.patch)),
   "otterAccounting:addEntry": (p) =>
-    attempt(() => {
-      const input = p?.input as CreateEntry | undefined;
-      ref(input?.key);
-      return accounting.addEntry(workspace(p), input!);
+    validated(() => {
+      const input = entryInput.parse(p?.input);
+      ref(input.key);
+      return accounting.addEntry(workspace(p), input);
     }),
   "otterAccounting:amendEntry": (p) =>
-    attempt(() => accounting.amendEntry(workspace(p), ref(p?.id), p?.patch)),
+    validated(() => accounting.amendEntry(workspace(p), ref(p?.id), p?.patch)),
   "otterAccounting:removeEntry": (p) =>
-    attempt(() => accounting.removeEntry(workspace(p), ref(p?.id))),
+    validated(() => accounting.removeEntry(workspace(p), ref(p?.id))),
   "otterAccounting:annotate": (p) =>
-    attempt(() => {
+    validated(() => {
       if (!Array.isArray(p?.ids)) throw new Error("Invalid Otter Accounting request.");
       return accounting.annotate(
         workspace(p),
@@ -89,13 +92,13 @@ const operations = {
       );
     }),
   "otterAccounting:previewImport": (p) =>
-    attempt(() => accounting.previewImport(workspace(p), p?.input)),
+    validated(() => accounting.previewImport(workspace(p), p?.input)),
   "otterAccounting:importLines": (p) =>
-    attempt(() => accounting.importLines(workspace(p), p?.input)),
+    validated(() => accounting.importLines(workspace(p), p?.input)),
   "otterAccounting:proofs": (p) =>
-    attempt(() => accounting.proofs(workspace(p), p?.unmatched === true)),
+    validated(() => accounting.proofs(workspace(p), p?.unmatched === true)),
   "otterAccounting:addProof": (p) =>
-    attempt(() => {
+    validated(() => {
       if (
         typeof p?.name !== "string" ||
         typeof p.base64 !== "string" ||
@@ -113,7 +116,7 @@ const operations = {
       );
     }),
   "otterAccounting:proofFromMessage": (p) =>
-    attempt(() => {
+    validated(() => {
       const text = (value: unknown) =>
         typeof value === "string" && value.length > 0 && value.length <= 2000 ? value : undefined;
       const accountId = text(p?.accountId);
@@ -128,7 +131,7 @@ const operations = {
       );
     }),
   "otterAccounting:openProof": (p, origin) =>
-    attempt(() =>
+    validated(() =>
       accounting.openProof(
         workspace(p),
         ref(p?.id),
@@ -137,45 +140,48 @@ const operations = {
       ),
     ),
   "otterAccounting:removeProof": (p) =>
-    attempt(() => accounting.removeProof(workspace(p), ref(p?.id))),
+    validated(() => accounting.removeProof(workspace(p), ref(p?.id))),
   "otterAccounting:describeProof": (p) =>
-    attempt(() => accounting.describeProof(workspace(p), ref(p?.id), p?.says)),
-  "otterAccounting:proofMatches": (p) => attempt(() => accounting.proofMatches(workspace(p))),
+    validated(() => accounting.describeProof(workspace(p), ref(p?.id), p?.says)),
+  "otterAccounting:proofMatches": (p) => validated(() => accounting.proofMatches(workspace(p))),
   "otterAccounting:matchProofs": (p) =>
-    attempt(() => accounting.matchProofs(workspace(p), p?.pairs)),
-  "otterAccounting:tabs": (p) => attempt(() => accounting.tabs(workspace(p))),
-  "otterAccounting:createTab": (p) => attempt(() => accounting.createTab(workspace(p), p?.input)),
+    validated(() => accounting.matchProofs(workspace(p), p?.pairs)),
+  "otterAccounting:tabs": (p) => validated(() => accounting.tabs(workspace(p))),
+  "otterAccounting:createTab": (p) => validated(() => accounting.createTab(workspace(p), p?.input)),
   "otterAccounting:updateTab": (p) =>
-    attempt(() => accounting.updateTab(workspace(p), ref(p?.id), p?.patch)),
-  "otterAccounting:forecast": (p) => attempt(() => accounting.forecast(workspace(p))),
+    validated(() => accounting.updateTab(workspace(p), ref(p?.id), p?.patch)),
+  "otterAccounting:forecast": (p) => validated(() => accounting.forecast(workspace(p))),
   "otterAccounting:setRecurring": (p) =>
-    attempt(() => accounting.setRecurring(workspace(p), ref(p?.id), p?.off === true)),
-  "otterAccounting:bankApplication": () => attempt(() => accounting.bankApplication()),
+    validated(() => accounting.setRecurring(workspace(p), ref(p?.id), p?.off === true)),
+  "otterAccounting:bankApplication": () => accounting.bankApplication(),
   "otterAccounting:setBankApplication": (p) =>
-    attempt(() => accounting.setBankApplication(p?.input)),
-  "otterAccounting:removeBankApplication": () => attempt(() => accounting.removeBankApplication()),
+    validated(() => accounting.setBankApplication(p?.input)),
+  "otterAccounting:removeBankApplication": () => accounting.removeBankApplication(),
   "otterAccounting:banks": (p) =>
-    attempt(() => {
+    validated(() => {
       if (typeof p?.country !== "string" || !/^[A-Z]{2}$/.test(p.country))
         throw new Error("Choose a country.");
       return accounting.banks(workspace(p), p.country);
     }),
-  "otterAccounting:feeds": (p) => attempt(() => accounting.feeds(workspace(p))),
+  "otterAccounting:feeds": (p) => validated(() => accounting.feeds(workspace(p))),
   "otterAccounting:connectBank": (p) =>
-    attempt(() => accounting.connectBank(workspace(p), p?.input)),
+    validated(() => accounting.connectBank(workspace(p), p?.input)),
   "otterAccounting:syncFeeds": (p) =>
-    attempt(() => accounting.syncFeeds(workspace(p), p?.id === undefined ? undefined : ref(p.id))),
+    validated(() =>
+      accounting.syncFeeds(workspace(p), p?.id === undefined ? undefined : ref(p.id)),
+    ),
   "otterAccounting:disconnectBank": (p) =>
-    attempt(() => accounting.disconnectBank(workspace(p), ref(p?.id))),
-  "otterAccounting:rules": (p) => attempt(() => accounting.rules(workspace(p))),
+    validated(() => accounting.disconnectBank(workspace(p), ref(p?.id))),
+  "otterAccounting:rules": (p) => validated(() => accounting.rules(workspace(p))),
   "otterAccounting:previewRule": (p) =>
-    attempt(() => accounting.previewRule(workspace(p), p?.match)),
-  "otterAccounting:createRule": (p) => attempt(() => accounting.createRule(workspace(p), p?.input)),
+    validated(() => accounting.previewRule(workspace(p), p?.match)),
+  "otterAccounting:createRule": (p) =>
+    validated(() => accounting.createRule(workspace(p), p?.input)),
   "otterAccounting:removeRule": (p) =>
-    attempt(() => accounting.removeRule(workspace(p), ref(p?.id))),
-  "otterAccounting:transfers": (p) => attempt(() => accounting.transfers(workspace(p))),
+    validated(() => accounting.removeRule(workspace(p), ref(p?.id))),
+  "otterAccounting:transfers": (p) => validated(() => accounting.transfers(workspace(p))),
   "otterAccounting:pairTransfers": (p) =>
-    attempt(() => {
+    validated(() => {
       if (!Array.isArray(p?.pairs)) throw new Error("Invalid Otter Accounting request.");
       return accounting.pairTransfers(
         workspace(p),
@@ -183,12 +189,14 @@ const operations = {
       );
     }),
   "otterAccounting:unpairTransfer": (p) =>
-    attempt(() => accounting.unpairTransfer(workspace(p), ref(p?.id))),
+    validated(() => accounting.unpairTransfer(workspace(p), ref(p?.id))),
   "otterAccounting:addCounterpart": (p) =>
-    attempt(() => accounting.addCounterpart(workspace(p), ref(p?.id), ref(p?.accountId))),
-  "otterAccounting:undo": (p) => attempt(() => accounting.undo(workspace(p), ref(p?.batch))),
+    validated(() => accounting.addCounterpart(workspace(p), ref(p?.id), ref(p?.accountId))),
+  "otterAccounting:undo": (p) => validated(() => accounting.undo(workspace(p), ref(p?.batch))),
   "otterAccounting:exportFile": (p, origin) =>
-    attempt(() => accounting.exportFile(workspace(p), query(p), interactionsFor(origin).userFiles)),
+    validated(() =>
+      accounting.exportFile(workspace(p), query(p), interactionsFor(origin).userFiles),
+    ),
 } satisfies ExtensionOperations<AccountingCalls>;
 
 export default {
@@ -200,7 +208,7 @@ export default {
       const run = yield* FiberSet.makeRuntime();
       yield* subscribe(() =>
         onOtterAccountChange(() =>
-          run(supervised("Accounting.account", attempt(accounting.accountChanged))),
+          run(supervised("Accounting.account", accounting.accountChanged())),
         ),
       );
     }),

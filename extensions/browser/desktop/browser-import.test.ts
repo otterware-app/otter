@@ -73,6 +73,7 @@ it("offers the profiles with cookies, and the store extensions the user added", 
       extensions: {
         settings: {
           mine: ext({ manifest: { name: "Mine" } }),
+          unnamed: ext({ manifest: null, disable_reasons: null }),
           already: ext({ manifest: { name: "Already" } }),
           builtIn: ext({ location: 5, from_webstore: false }),
           preinstalled: ext({ was_installed_by_default: true }),
@@ -82,6 +83,13 @@ it("offers the profiles with cookies, and the store extensions the user added", 
     }),
   );
   expect(importSources()).toEqual([
-    { id: "chrome/Default", name: "Google Chrome", extensions: [{ id: "mine", name: "Mine" }] },
+    {
+      id: "chrome/Default",
+      name: "Google Chrome",
+      extensions: [
+        { id: "mine", name: "Mine" },
+        { id: "unnamed", name: "unnamed" },
+      ],
+    },
   ]);
 });

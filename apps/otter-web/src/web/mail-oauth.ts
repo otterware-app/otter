@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import type { ResourceKind, SharedMailAccess } from "@otter/contracts";
 import type { DemoGmailMailbox, DemoOutlookMailbox } from "@otter/contracts/demo";
 import type { MeResponse, OutlookSignInResult, OutlookTokenResponse } from "@otter/contracts/relay";
@@ -58,18 +59,20 @@ function webMailOAuth(provider: "gmail" | "outlook", { relayUrl, page, files }: 
   });
 
   async function keep(result: SignIn, check: (id: string) => void) {
-    const account = await store.save(
-      {
-        email: result.email,
-        name: result.name,
-        picture: "picture" in result ? (result.picture ?? undefined) : undefined,
-      },
-      {
-        sealed: result.sealed,
-        accessToken: result.accessToken,
-        expiresAt: Date.now() + result.expiresIn * 1000,
-      },
-      check,
+    const account = await Effect.runPromise(
+      store.save(
+        {
+          email: result.email,
+          name: result.name,
+          picture: "picture" in result ? (result.picture ?? undefined) : undefined,
+        },
+        {
+          sealed: result.sealed,
+          accessToken: result.accessToken,
+          expiresAt: Date.now() + result.expiresIn * 1000,
+        },
+        check,
+      ),
     );
     return {
       ...account,

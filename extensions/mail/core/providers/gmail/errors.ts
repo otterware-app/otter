@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   GMAIL_ACCESS_MISSING_MESSAGE,
   GOOGLE_UNAVAILABLE_MESSAGE,
@@ -30,9 +31,11 @@ export function isSyncPreconditionFailure(path: string, status: number, body: st
   );
 }
 
+const refusal = z.object({ error: z.object({ message: z.string().nullish() }).nullish() });
+
 export function gmailErrorMessage(body: string): string {
   try {
-    return (JSON.parse(body) as { error?: { message?: string } }).error?.message?.trim() ?? "";
+    return refusal.parse(JSON.parse(body)).error?.message?.trim() ?? "";
   } catch {
     return body.trim().slice(0, 200);
   }
@@ -72,7 +75,7 @@ export function isNetworkError(err: unknown): boolean {
     err.name === "AbortError" ||
     // Expo's fetch on iOS: a body still being read when the timeout aborts it (the app slept through it).
     /fetch failed|request has been canceled|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|network/i.test(
-      `${err.message} ${String((err as { cause?: unknown }).cause ?? "")}`,
+      `${err.message} ${String(err.cause ?? "")}`,
     )
   );
 }

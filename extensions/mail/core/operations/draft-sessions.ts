@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import {
   mailboxSession,
   mailboxState,
@@ -77,9 +77,9 @@ export type DraftContent = {
 };
 
 export const draftFingerprint = (content: DraftContent) =>
-  attempt(async () => {
+  Effect.gen(function* () {
     const attachments = content.attachments?.length
-      ? await attachmentFingerprint(content.attachments)
+      ? yield* attachmentFingerprint(content.attachments)
       : "";
     const parts = [
       content.from ?? "",
@@ -91,7 +91,7 @@ export const draftFingerprint = (content: DraftContent) =>
       content.bodyHtml ?? "",
       attachments,
     ];
-    return sha256Hex(JSON.stringify(parts));
+    return yield* sha256Hex(JSON.stringify(parts));
   });
 
 /**
@@ -148,7 +148,7 @@ export const mirrorDraft = (
     mailStore.setDraftId(accountId, messageId, res.draftId, sessionKey);
     mailStore.deleteOlderDraftVersions(accountId, res.draftId, messageId);
   };
-  return attempt(() => getAccount(accountId)).pipe(
+  return getAccount(accountId).pipe(
     Effect.flatMap((account) => evaluate(() => mirror(account))),
     Effect.catch((error) =>
       Effect.sync(() => {

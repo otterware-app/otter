@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DEMO_AGENTS_ENV, DEMO_MAILBOXES_ENV } from "@otter/contracts/demo";
 import { devDataFrom } from "@otter/contracts/dev-data";
 import {
@@ -61,15 +62,18 @@ async function start(): Promise<Core> {
     );
   }
   postToMain({ type: "ready", channels: core.channels() });
-  const startup = setTimeout(() => {
-    serverUrl().catch((error: unknown) =>
-      logger.error("backend", "MCP server failed to start", error),
-    );
-  }, 500).unref();
+  const startup = Effect.runFork(
+    serverUrl.pipe(
+      Effect.delay(500),
+      Effect.catch((error) =>
+        Effect.sync(() => logger.error("backend", "MCP server failed to start", error)),
+      ),
+    ),
+  );
   return {
     ...core,
     shutdown: async () => {
-      clearTimeout(startup);
+      startup.interruptUnsafe();
       offSettings();
       try {
         await closeMcpServer();

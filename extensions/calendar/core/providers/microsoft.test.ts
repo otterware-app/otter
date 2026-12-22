@@ -1,9 +1,17 @@
+import type { z } from "zod";
+import { attempt } from "@otter/runtime/effects";
+import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createEvent, syncEvents, updateEvent } from "./microsoft.ts";
 
 const graph = vi.hoisted(() => vi.fn());
-vi.mock("@otter/runtime/connections/graph", async (original) => ({ ...(await original()), graph }));
+vi.mock("@otter/runtime/connections/graph", async (original) => ({
+  ...(await original()),
+  askGraph: (schema: z.ZodType, ...args: unknown[]) =>
+    attempt(async () => schema.parse(await graph(...args))),
+  tellGraph: (...args: unknown[]) => attempt(() => graph(...args)),
+}));
 
 const ME = "me@contoso.test";
 const sent = () => graph.mock.calls[0][2].body;
@@ -16,15 +24,17 @@ beforeEach(() => {
 describe("Outlook repeating events", () => {
   it("repeats on the day it starts in its zone, keeping the hour over DST", async () => {
     // 23:30 UTC on Sunday is 00:30 Monday in Berlin.
-    await createEvent(
-      ME,
-      {
-        title: "Late weekly",
-        start: "2026-11-08T23:30:00Z",
-        repeat: "weekly",
-        timeZone: "Europe/Berlin",
-      },
-      false,
+    await Effect.runPromise(
+      createEvent(
+        ME,
+        {
+          title: "Late weekly",
+          start: "2026-11-08T23:30:00Z",
+          repeat: "weekly",
+          timeZone: "Europe/Berlin",
+        },
+        false,
+      ),
     );
     expect(sent()).toMatchObject({
       start: { dateTime: "2026-11-09T00:30:00", timeZone: "Europe/Berlin" },
@@ -37,10 +47,12 @@ describe("Outlook repeating events", () => {
   });
 
   it("keeps a one-off event in UTC", async () => {
-    await createEvent(
-      ME,
-      { title: "Once", start: "2026-11-08T23:30:00Z", timeZone: "Europe/Berlin" },
-      false,
+    await Effect.runPromise(
+      createEvent(
+        ME,
+        { title: "Once", start: "2026-11-08T23:30:00Z", timeZone: "Europe/Berlin" },
+        false,
+      ),
     );
     expect(sent().start).toEqual({ dateTime: "2026-11-08T23:30:00", timeZone: "UTC" });
     expect(sent().recurrence).toBeUndefined();
@@ -56,20 +68,22 @@ describe("Outlook event notifications", () => {
       ],
       "@odata.deltaLink": "next",
     });
-    const { events } = await syncEvents(ME, "cal", {
-      from: "2026-10-01T00:00:00Z",
-      to: "2026-10-08T00:00:00Z",
-      token: null,
-    });
+    const { events } = await Effect.runPromise(
+      syncEvents(ME, "cal", {
+        from: "2026-10-01T00:00:00Z",
+        to: "2026-10-08T00:00:00Z",
+        token: null,
+      }),
+    );
     expect(events.map((e) => e.reminders)).toEqual([[30], []]);
   });
 
   it("turns it on at the time picked, or off", async () => {
     const patched = () => graph.mock.calls.findLast((call) => call[2]?.method === "PATCH")![2].body;
     graph.mockResolvedValue({ id: "ev1", subject: "Sync" });
-    await updateEvent(ME, "ev1", { reminders: [5] }, false);
+    await Effect.runPromise(updateEvent(ME, "ev1", { reminders: [5] }, false));
     expect(patched()).toEqual({ isReminderOn: true, reminderMinutesBeforeStart: 5 });
-    await updateEvent(ME, "ev1", { reminders: [] }, false);
+    await Effect.runPromise(updateEvent(ME, "ev1", { reminders: [] }, false));
     expect(patched()).toEqual({ isReminderOn: false });
   });
 });
@@ -79,7 +93,7 @@ describe("what Outlook is asked to change", () => {
     graph.mockImplementation(async (_account, _path, options) =>
       options?.method === "PATCH" ? undefined : { id: "ev1", ...current },
     );
-    await updateEvent(ME, "ev1", patch, false);
+    await Effect.runPromise(updateEvent(ME, "ev1", patch, false));
     return graph.mock.calls.findLast((call) => call[2]?.method === "PATCH")![2].body;
   };
   const twoHours = {
@@ -115,10 +129,12 @@ describe("what Outlook is asked to change", () => {
   });
 
   it("ends an all-day event a day after it starts", async () => {
-    await createEvent(
-      ME,
-      { title: "Off", start: "2026-12-31", allDay: true, timeZone: "Europe/Berlin" },
-      false,
+    await Effect.runPromise(
+      createEvent(
+        ME,
+        { title: "Off", start: "2026-12-31", allDay: true, timeZone: "Europe/Berlin" },
+        false,
+      ),
     );
     expect(sent()).toEqual({
       subject: "Off",
@@ -156,7 +172,7 @@ describe("Outlook's calendar delta", () => {
       value: [master, occurrence(23), occurrence(24)],
       "@odata.deltaLink": "next",
     });
-    const changes = await syncEvents(ME, "cal", range);
+    const changes = await Effect.runPromise(syncEvents(ME, "cal", range));
     expect(changes.events.map((e) => [e.id, e.title, e.start, e.response, e.seriesId])).toEqual([
       ["series-23", "Tech Daily", "2026-11-23T09:00:00.000Z", "accepted", "series"],
       ["series-24", "Tech Daily", "2026-11-24T09:00:00.000Z", "accepted", "series"],
@@ -172,7 +188,7 @@ describe("Outlook's calendar delta", () => {
         "@odata.deltaLink": "next",
       })
       .mockResolvedValueOnce(master);
-    const changes = await syncEvents(ME, "cal", { ...range, token: "/delta" });
+    const changes = await Effect.runPromise(syncEvents(ME, "cal", { ...range, token: "/delta" }));
     expect(changes.events.map((e) => e.title)).toEqual(["Tech Daily", "Tech Daily"]);
     expect(graph).toHaveBeenCalledTimes(2);
     expect(graph.mock.calls[1][1]).toMatch(/^\/me\/events\/series\?/);

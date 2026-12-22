@@ -1,5 +1,8 @@
+import * as Effect from "effect/Effect";
+import { z } from "zod";
 import { ARCHIVE_LABEL_ID } from "@otter/contracts";
 
+import { evaluate } from "@otter/runtime/effects";
 import { getAccount } from "@otter/runtime/connections/account-store";
 import { ownAddress } from "@otter/shared/mail-address";
 import type { ImapClient } from "../../protocols/index.ts";
@@ -20,18 +23,19 @@ type MoveRequest = {
 
 const trashedKey = (accountId: string) => `imapTrashedFrom:${accountId}`;
 
-function trashedFrom(accountId: string): Record<string, string> {
-  return JSON.parse(store.getKv(trashedKey(accountId)) ?? "{}") as Record<string, string>;
-}
+const origins = z.record(z.string(), z.string());
+
+const trashedFrom = (accountId: string) =>
+  origins.parse(JSON.parse(store.getKv(trashedKey(accountId)) ?? "{}"));
 
 export function editTrashedFrom(
   accountId: string,
   edit: (origins: Record<string, string>) => void,
 ) {
-  const origins = trashedFrom(accountId);
-  const before = JSON.stringify(origins);
-  edit(origins);
-  const after = JSON.stringify(origins);
+  const trashed = trashedFrom(accountId);
+  const before = JSON.stringify(trashed);
+  edit(trashed);
+  const after = JSON.stringify(trashed);
   if (after !== before) store.setKv(trashedKey(accountId), after);
 }
 
@@ -85,11 +89,14 @@ function threadRowsToFile(
   return shown.length > 0 ? shown : movable.slice(-1);
 }
 
-async function fileInto(request: MoveRequest, target: string): Promise<Moves> {
+const fileInto = Effect.fnUntraced(function* (
+  request: MoveRequest,
+  target: string,
+): Effect.fn.Return<Moves, Error> {
   const { accountId, client, folders, rows, wholeThread } = request;
   const madeWhenMissing = FOLDERS_MADE_WHEN_MISSING.get(target);
   const destination = madeWhenMissing
-    ? await ensureFolder(accountId, client, ...madeWhenMissing)
+    ? yield* ensureFolder(accountId, client, ...madeWhenMissing)
     : folders.forLabel(target);
   if (!destination) return new Map();
   const elsewhere = rows.filter((row) => pathOf(row) !== destination.path);
@@ -97,14 +104,14 @@ async function fileInto(request: MoveRequest, target: string): Promise<Moves> {
     wholeThread ? threadRowsToFile(request, elsewhere, target) : elsewhere,
     destination,
   );
-}
+});
 
-async function putBack(request: MoveRequest, roles: Role[]): Promise<Moves> {
+const putBack = Effect.fnUntraced(function* (request: MoveRequest, roles: Role[]) {
   const { accountId, folders, rows } = request;
-  const account = await getAccount(accountId);
-  const origins = trashedFrom(accountId);
+  const account = yield* getAccount(accountId);
+  const trashed = yield* evaluate(() => trashedFrom(accountId));
   const home = (row: Row, role: Role): Folder | undefined => {
-    const origin = role === "TRASH" ? folders.get(origins[row.id] ?? "") : undefined;
+    const origin = role === "TRASH" ? folders.get(trashed[row.id] ?? "") : undefined;
     if (origin) return origin;
     const sender = store.getMessageSender(accountId, row.id);
     const own = account && ownAddress(account, sender);
@@ -118,20 +125,22 @@ async function putBack(request: MoveRequest, roles: Role[]): Promise<Moves> {
     if (destination) moves.set(row.id, destination);
   }
   return moves;
-}
+});
 
-export async function planMoves(request: MoveRequest): Promise<Moves> {
+export const planMoves = Effect.fnUntraced(function* (
+  request: MoveRequest,
+): Effect.fn.Return<Moves, Error> {
   const { accountId, client, folders, rows, change } = request;
   const target = change.addLabelIds?.find((label) => isFolderLabel(folders, label));
-  if (target) return fileInto(request, target);
+  if (target) return yield* fileInto(request, target);
 
   const removed = change.removeLabelIds ?? [];
   const archived = removed.filter((label) => label === "INBOX" || isUserFolder(folders, label));
   if (archived.length > 0) {
-    const archive = await ensureFolder(accountId, client, "ARCHIVE", "Archive");
+    const archive = yield* ensureFolder(accountId, client, "ARCHIVE", "Archive");
     return moveAll(rowsShownIn(folders, rows, archived), archive);
   }
 
   const left = PUT_BACK_WHEN_REMOVED.filter((role) => removed.includes(role));
-  return left.length > 0 ? putBack(request, left) : new Map();
-}
+  return left.length > 0 ? yield* putBack(request, left) : new Map();
+});

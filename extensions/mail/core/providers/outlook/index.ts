@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { evaluate } from "@otter/runtime/effects";
 import { OUTLOOK_CAPABILITIES } from "@otter/contracts";
 
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/microsoft";
@@ -7,7 +9,7 @@ import * as mailStore from "../../storage/mail-store.ts";
 import type { MailProvider } from "../provider.ts";
 
 import { forgetFolders, labelsOf, readMailbox } from "./folders.ts";
-import { describeError, errorKind, isCoolingDown, tier } from "@otter/runtime/connections/graph";
+import { describeError, errorKind, isCoolingDown } from "@otter/runtime/connections/graph";
 import * as messages from "./messages.ts";
 
 import * as search from "./search.ts";
@@ -22,27 +24,25 @@ export const outlookProvider: MailProvider = {
 
   isSignedIn,
   signedOutMessage: OUTLOOK_SIGNED_OUT_MESSAGE,
-  async removeAccount(accountId) {
+  removeAccount: Effect.fnUntraced(function* (accountId: string) {
     const owner = captureMailbox(accountId);
-    if (!sharedMailbox(accountId)) await endSubscription(accountId);
-    owner.assertActive();
+    if (!sharedMailbox(accountId)) yield* endSubscription(accountId);
+    yield* evaluate(owner.assertActive);
     forgetOutlookSync(accountId);
     forgetFolders(accountId);
-  },
+  }),
 
   sync: syncOutlook,
   needsBackfill,
   backfill: backfillOutlook,
-  background: (lane, fn) => tier().run(lane, fn),
   isCoolingDown,
   errorKind,
   describeError,
 
   watchViaRelay: (accountId) => renewSubscription(accountId),
 
-  async listLabels(accountId) {
-    return labelsOf(accountId, await readMailbox(accountId));
-  },
+  listLabels: (accountId) =>
+    Effect.map(readMailbox(accountId), (mailbox) => labelsOf(accountId, mailbox)),
   getSummaries: messages.getSummaries,
   getMessage: messages.getMessage,
   webLink: (accountId, _threadId, messageId) => messages.getWebLink(accountId, messageId),

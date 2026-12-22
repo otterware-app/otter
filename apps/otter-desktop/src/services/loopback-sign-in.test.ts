@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { createHash } from "node:crypto";
 import { createConnection } from "node:net";
 import { afterEach, expect, it, vi } from "vite-plus/test";
@@ -9,7 +10,7 @@ import { loopbackSignIn } from "./loopback-sign-in.ts";
 const requestMain = vi.hoisted(() => vi.fn());
 vi.mock("../main-link.ts", () => ({ requestMain }));
 
-const parameters = async () => ({ client_id: "desktop", scope: "email" });
+const parameters = Effect.succeed({ client_id: "desktop", scope: "email" });
 const signIn = loopbackSignIn("Microsoft", "https://id.example.test/authorize");
 
 function nextConsent() {
@@ -35,7 +36,7 @@ afterEach(() => {
 });
 
 it("cancels while credentials are still loading, before opening a browser", async () => {
-  const result = signIn.authorize(() => new Promise(() => {}));
+  const result = Effect.runPromise(signIn.authorize(Effect.never));
   signIn.cancelSignIn();
   await expect(result).rejects.toBeInstanceOf(SignInCancelledError);
   expect(requestMain).not.toHaveBeenCalled();
@@ -46,7 +47,7 @@ it("keeps Google desktop clients on loopback when another client holds the regis
   const second = loopbackSignIn("Google", "https://id.example.test/authorize");
   const launch = async (client: typeof first) => {
     const opened = nextConsent();
-    const result = client.authorize(parameters);
+    const result = Effect.runPromise(client.authorize(parameters));
     const consent = await opened;
     const target = new URL(consent.get("redirect_uri")!);
     expect(target.hostname).toBe("127.0.0.1");
@@ -70,11 +71,11 @@ it("keeps Google desktop clients on loopback when another client holds the regis
 
 it("only accepts the latest of three overlapping authorizations", async () => {
   const opened = nextConsent();
-  const first = signIn.authorize(parameters);
+  const first = Effect.runPromise(signIn.authorize(parameters));
   const old = callback(await opened);
   const latest = nextConsent();
-  const second = signIn.authorize(parameters);
-  const third = signIn.authorize(parameters);
+  const second = Effect.runPromise(signIn.authorize(parameters));
+  const third = Effect.runPromise(signIn.authorize(parameters));
   await Promise.all(
     [first, second].map((attempt) => expect(attempt).rejects.toBeInstanceOf(SignInCancelledError)),
   );
@@ -98,7 +99,7 @@ it("only accepts the latest of three overlapping authorizations", async () => {
 
 it("closes half-open callback connections when cancelled", async () => {
   const opened = nextConsent();
-  const result = signIn.authorize(parameters);
+  const result = Effect.runPromise(signIn.authorize(parameters));
   const target = callback(await opened);
   const socket = createConnection(Number(target.port), target.hostname);
   try {
@@ -118,7 +119,9 @@ it("closes half-open callback connections when cancelled", async () => {
 
 it("releases the port on a browser-launch failure", async () => {
   requestMain.mockRejectedValueOnce(new Error("No default browser"));
-  await expect(signIn.authorize(parameters)).rejects.toThrow("No default browser");
+  await expect(Effect.runPromise(signIn.authorize(parameters))).rejects.toThrow(
+    "No default browser",
+  );
   const consent = new URL(requestMain.mock.calls[0]![1].url).searchParams;
   await expect(fetch(callback(consent))).rejects.toThrow();
 });
@@ -126,7 +129,9 @@ it("releases the port on a browser-launch failure", async () => {
 it("times out and closes the listener without a browser response", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const opened = nextConsent();
-  const failure = expect(signIn.authorize(parameters)).rejects.toBeInstanceOf(SignInTimedOutError);
+  const failure = expect(Effect.runPromise(signIn.authorize(parameters))).rejects.toBeInstanceOf(
+    SignInTimedOutError,
+  );
   const target = callback(await opened);
   await vi.advanceTimersByTimeAsync(5 * 60_000);
   await failure;
@@ -140,7 +145,7 @@ it.each([
   ["wrong_state", "Microsoft sign-in returned an unexpected state."],
 ])("rejects a callback with %s and closes its port", async (error, message) => {
   const opened = nextConsent();
-  const failure = expect(signIn.authorize(parameters)).rejects.toThrow(message);
+  const failure = expect(Effect.runPromise(signIn.authorize(parameters))).rejects.toThrow(message);
   const target = callback(await opened);
   target.searchParams.set("error", error);
   target.searchParams.set("error_description", "Choose another account");

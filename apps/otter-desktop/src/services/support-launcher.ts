@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/shared/effects";
 import { constants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -7,7 +9,7 @@ import type { SupportAgent } from "@otter/shared/support";
 export const expandSupportPath = (value: string): string =>
   value.startsWith("~/") ? path.join(os.homedir(), value.slice(2)) : value;
 
-export async function supportBinary(configured: string, fallback: string): Promise<string | null> {
+export const supportBinary = Effect.fnUntraced(function* (configured: string, fallback: string) {
   const binary = expandSupportPath(configured.trim()) || fallback;
   const candidates = binary.includes("/")
     ? [path.resolve(binary)]
@@ -16,15 +18,14 @@ export async function supportBinary(configured: string, fallback: string): Promi
         .filter(Boolean)
         .map((dir) => path.join(dir, binary));
   for (const file of candidates) {
-    try {
-      await fs.access(file, constants.X_OK);
-      if ((await fs.stat(file)).isFile()) return file;
-    } catch {
-      /* Try the next PATH entry. */
-    }
+    const stat = yield* attempt(() => fs.access(file, constants.X_OK)).pipe(
+      Effect.andThen(attempt(() => fs.stat(file))),
+      Effect.orElseSucceed(() => null),
+    );
+    if (stat?.isFile()) return file;
   }
   return null;
-}
+});
 
 export function buildSupportLauncher(input: {
   agent: SupportAgent["id"];

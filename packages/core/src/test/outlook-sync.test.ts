@@ -233,7 +233,6 @@ function handle(method: string, url: URL, body: unknown): Response {
     if (since < 0 && listing.pageSize) {
       const skip = Number(url.searchParams.get("skip") ?? 0);
       if (listing.failAt?.folder === folder && listing.failAt.skip === skip) {
-        listing.failAt = undefined;
         return json({ error: { code: "ErrorInternalServerError", message: "Test failure." } }, 500);
       }
       const all = [...messages.values()]
@@ -401,11 +400,22 @@ async function fakeFetch(input: string | URL | Request, init?: RequestInit): Pro
 }
 
 async function until(check: () => boolean, what: string): Promise<void> {
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < (vi.isFakeTimers() ? 800 : 400); i++) {
     if (check()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error(`Timed out waiting for ${what}`);
+}
+
+async function withRetries(sync: () => Promise<void>) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const running = sync();
+    await vi.advanceTimersByTimeAsync(8000);
+    await running;
+  } finally {
+    vi.useRealTimers();
+  }
 }
 
 async function boot() {
@@ -465,21 +475,7 @@ async function boot() {
     notify: ({ body }) => notified.push(body ?? ""),
     setUnreadCount: () => {},
     onResume: () => () => {},
-    asyncContext: () => {
-      let current: unknown;
-      return {
-        run: (value, fn) => {
-          const before = current;
-          current = value;
-          try {
-            return fn();
-          } finally {
-            current = before;
-          }
-        },
-        get: () => current as never,
-      };
-    },
+
     offlineDownloads: false,
   };
 
@@ -527,6 +523,23 @@ afterEach(() => {
 
 // Real background syncs: well under a second alone, seconds on a busy CI runner.
 describe("Outlook sync", { timeout: 15_000 }, () => {
+  it("keeps unfamiliar folder data while advancing readable deltas", async () => {
+    const { status, sync, mailStore, labelsOf } = await boot();
+    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    const key = `outlookDelta:${account.id}`;
+    const delta = JSON.parse(mailStore.getKv(key)!);
+    delta.inbox.extra = "kept";
+    delta.future = { version: 2 };
+    mailStore.setKv(key, JSON.stringify(delta));
+    deliver("next", "inbox");
+    await sync();
+    expect(labelsOf("next")).toContain("INBOX");
+    const updated = JSON.parse(mailStore.getKv(key)!);
+    expect(updated.inbox.link).not.toBe(delta.inbox.link);
+    expect(updated.inbox.extra).toBe("kept");
+    expect(updated.future).toEqual({ version: 2 });
+  });
+
   it("lists every folder of a new mailbox, as labels", async () => {
     deliver("a", "inbox", { flagged: true, categories: ["Finance"] });
     deliver("b", "archive", { isRead: true, importance: "high" });
@@ -645,7 +658,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
 
     denied.message = "x";
     await expect(
-      provider.modifyMessage(account.id, "x", { removeLabelIds: ["UNREAD"] }),
+      Effect.runPromise(provider.modifyMessage(account.id, "x", { removeLabelIds: ["UNREAD"] })),
     ).rejects.toThrow(/403/);
   });
 
@@ -784,8 +797,9 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       moveAll();
       remove("gone");
       listing = { pageSize: 1, failAt: { folder: "inbox", skip: 1 } };
-      await sync();
+      await withRetries(sync);
       await until(() => status().error != null && !status().syncing, "the interrupted listing");
+      listing.failAt = undefined;
 
       expect(labelsOf("gone")).toContain("INBOX");
       expect(labelsOf("k2")).toContain("INBOX");
@@ -895,7 +909,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       const before = status().lastSyncAt!;
       const clock = vi.spyOn(Date, "now").mockReturnValue(before);
       try {
-        await sync();
+        await withRetries(sync);
         expect(status().lastSyncAt).toBe(before);
       } finally {
         clock.mockRestore();
@@ -1007,7 +1021,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
 
       // A second folder read starts a one-hour cooldown for unnamed Recoverable Items.
       // Trigger it explicitly so background reads cannot change which retry we exercise.
-      await provider.listLabels(account.id);
+      await Effect.runPromise(provider.listLabels(account.id));
       recoverableKnown = true;
       const now = Date.now();
       const clock = vi.spyOn(Date, "now").mockReturnValue(now + 5 * 60_000);
@@ -1091,7 +1105,9 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       attachments: [],
     });
     sparseDeltas = true;
-    await provider.modifyThread(account.id, latest.conversationId, { removeLabelIds: ["UNREAD"] });
+    await Effect.runPromise(
+      provider.modifyThread(account.id, latest.conversationId, { removeLabelIds: ["UNREAD"] }),
+    );
     await sync();
     expect(mailStore.getMessageDetail(account.id, "latest")).toMatchObject({
       subject: before.subject,
@@ -1118,15 +1134,19 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     const before = mailStore.getThreadsPage(account.id, "INBOX", 0, 10).messages;
     const cursor = mailStore.getKv(`outlookDelta:${account.id}`);
     sparseDeltas = true;
-    await provider.modifyMessage(account.id, "a", { removeLabelIds: ["UNREAD"] });
+    await Effect.runPromise(
+      provider.modifyMessage(account.id, "a", { removeLabelIds: ["UNREAD"] }),
+    );
     failedReads = true;
     await expect(
-      provider.sync(account.id, {
-        update: () => {},
-        assertActive: () => {},
-        bumpRevision: () => {},
-        newMail: async () => {},
-      }),
+      Effect.runPromise(
+        provider.sync(account.id, {
+          update: () => {},
+          assertActive: () => {},
+          bumpRevision: () => {},
+          newMail: () => Effect.void,
+        }),
+      ),
     ).rejects.toThrow("Test failure");
     expect(mailStore.getKv(`outlookDelta:${account.id}`)).toBe(cursor);
     expect(mailStore.getThreadsPage(account.id, "INBOX", 0, 10).messages).toEqual(before);
@@ -1145,24 +1165,26 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     await until(() => status().fullSyncDone && !status().syncing, "the first sync");
     writes = [];
 
-    await provider.modifyThread(account.id, "t", { removeLabelIds: ["INBOX"] });
+    await Effect.runPromise(provider.modifyThread(account.id, "t", { removeLabelIds: ["INBOX"] }));
     expect(messages.get("in")?.folder).toBe("archive");
     expect(messages.get("sent")?.folder).toBe("sentitems");
 
-    await provider.modifyMessage(account.id, "in", {
-      addLabelIds: ["STARRED", "category:Finance"],
-      removeLabelIds: ["UNREAD"],
-    });
+    await Effect.runPromise(
+      provider.modifyMessage(account.id, "in", {
+        addLabelIds: ["STARRED", "category:Finance"],
+        removeLabelIds: ["UNREAD"],
+      }),
+    );
     expect(messages.get("in")).toMatchObject({
       flagged: true,
       isRead: true,
       categories: ["Finance"],
     });
 
-    await provider.trashThread(account.id, "t");
+    await Effect.runPromise(provider.trashThread(account.id, "t"));
     expect(messages.get("in")?.folder).toBe("deleteditems");
     expect(messages.get("sent")?.folder).toBe("deleteditems");
-    await provider.untrashThread(account.id, "t");
+    await Effect.runPromise(provider.untrashThread(account.id, "t"));
     expect(messages.get("in")?.folder).toBe("inbox");
     expect(messages.get("sent")?.folder).toBe("sentitems");
   });
@@ -1174,10 +1196,12 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     await until(() => status().fullSyncDone && !status().syncing, "the first sync");
     writes = [];
 
-    await provider.modifyThread(account.id, "t", {
-      addLabelIds: ["SPAM"],
-      removeLabelIds: ["INBOX"],
-    });
+    await Effect.runPromise(
+      provider.modifyThread(account.id, "t", {
+        addLabelIds: ["SPAM"],
+        removeLabelIds: ["INBOX"],
+      }),
+    );
     expect(writes).toEqual([
       { method: "POST", path: "/me/messages/in/markAsJunk", body: { moveToJunk: true } },
     ]);
@@ -1185,17 +1209,19 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     expect(messages.get("sent")?.folder).toBe("sentitems");
 
     writes = [];
-    await provider.modifyThread(account.id, "t", {
-      addLabelIds: ["INBOX"],
-      removeLabelIds: ["SPAM"],
-    });
+    await Effect.runPromise(
+      provider.modifyThread(account.id, "t", {
+        addLabelIds: ["INBOX"],
+        removeLabelIds: ["SPAM"],
+      }),
+    );
     expect(writes).toEqual([
       { method: "POST", path: "/me/messages/in/markAsNotJunk", body: { moveToInbox: true } },
     ]);
     expect(messages.get("in")?.folder).toBe("inbox");
 
     failures.push({ method: "POST", suffix: "/markAsJunk", status: 404 });
-    await provider.modifyMessage(account.id, "in", { addLabelIds: ["SPAM"] });
+    await Effect.runPromise(provider.modifyMessage(account.id, "in", { addLabelIds: ["SPAM"] }));
     expect(messages.get("in")?.folder).toBe("junkemail");
   });
 
@@ -1336,13 +1362,17 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     const { status, labelsOf, provider } = await boot();
     await until(() => status().fullSyncDone && !status().syncing, "the first sync");
 
-    expect((await provider.listIds!(account.id, { labelIds: ["ARCHIVE"] })).ids).toEqual(["old"]);
-    await provider.search!(account.id, "in:archive lunch", undefined, 50);
+    expect(
+      (await Effect.runPromise(provider.listIds!(account.id, { labelIds: ["ARCHIVE"] }))).ids,
+    ).toEqual(["old"]);
+    await Effect.runPromise(provider.search!(account.id, "in:archive lunch", undefined, 50));
     expect(searches).toEqual([{ path: "/me/mailFolders/archive/messages", search: '"lunch"' }]);
 
-    await provider.modifyThread(account.id, "o", { removeLabelIds: ["ARCHIVE"] });
+    await Effect.runPromise(
+      provider.modifyThread(account.id, "o", { removeLabelIds: ["ARCHIVE"] }),
+    );
     expect(messages.get("old")?.folder).toBe("inbox");
-    await provider.modifyThread(account.id, "o", { addLabelIds: ["ARCHIVE"] });
+    await Effect.runPromise(provider.modifyThread(account.id, "o", { addLabelIds: ["ARCHIVE"] }));
     expect(messages.get("old")?.folder).toBe("archive");
     expect(labelsOf("old")).toContain("ARCHIVE");
   });
@@ -1375,7 +1405,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       type: "system",
       total: 1,
     });
-    await provider.modifyThread(account.id, "s", { addLabelIds: ["INBOX"] });
+    await Effect.runPromise(provider.modifyThread(account.id, "s", { addLabelIds: ["INBOX"] }));
     expect(messages.get("later")?.folder).toBe("inbox");
   });
 
@@ -1503,11 +1533,13 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     const { status, provider } = await boot();
     await until(() => status().fullSyncDone && !status().syncing, "the first sync");
 
-    const page = await provider.search!(
-      account.id,
-      "invoice from:bob has:attachment in:inbox is:unread",
-      undefined,
-      50,
+    const page = await Effect.runPromise(
+      provider.search!(
+        account.id,
+        "invoice from:bob has:attachment in:inbox is:unread",
+        undefined,
+        50,
+      ),
     );
     expect(searches).toEqual([
       { path: "/me/mailFolders/inbox/messages", search: '"invoice from:bob hasattachments:true"' },
@@ -1519,7 +1551,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     const { status, provider } = await boot();
     await until(() => status().fullSyncDone && !status().syncing, "the first sync");
 
-    await provider.search!(account.id, "from:me to:Me -cc:me", undefined, 50);
+    await Effect.runPromise(provider.search!(account.id, "from:me to:Me -cc:me", undefined, 50));
     expect(searches).toEqual([
       {
         path: "/me/messages",

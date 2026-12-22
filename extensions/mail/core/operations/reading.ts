@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import type { MailOperations } from "@otter/contracts/mail-operations";
 import type { MailboxSession } from "@otter/runtime/connections/session";
 import { findProvider, providerFor } from "../providers/index.ts";
@@ -47,14 +47,13 @@ const fetchThread = Effect.fn("Mail.fetchThread")(function* (
   fetch: NonNullable<MailProvider["getThread"]>,
 ) {
   const { accountId, threadId, alias, provider, session, counted } = thread;
-  const response = yield* Effect.result(attempt(() => fetch(accountId, threadId)));
+  const response = yield* Effect.result(fetch(accountId, threadId));
   if (!session.current()) return [];
   if (Result.isFailure(response)) {
     if (provider.errorKind(response.failure) === "notFound") return [];
     return yield* keepCached(thread, response.failure);
   }
   const details = response.success;
-  if (details === null) return [];
   if (details.length > 0) {
     mailStore.upsertMessageDetails(accountId, details, { counted });
     updateDockBadge();
@@ -68,7 +67,7 @@ const fetchMessageOfThread = Effect.fn("Mail.fetchMessageOfThread")(function* (
   messageId: string,
 ) {
   const { accountId, threadId, alias, provider, session, counted } = thread;
-  const response = yield* Effect.result(attempt(() => provider.getMessage(accountId, messageId)));
+  const response = yield* Effect.result(provider.getMessage(accountId, messageId));
   if (!session.current()) return [];
   if (Result.isFailure(response) && provider.errorKind(response.failure) !== "notFound")
     return yield* keepCached(thread, response.failure);
@@ -152,11 +151,8 @@ export const reading = {
       const accountId = yield* requiredMailbox(p?.accountId);
       const threadId = yield* requiredString(p?.threadId, "threadId");
       const messageId = yield* requiredString(p?.messageId, "messageId");
-      return (
-        (yield* attempt(async () =>
-          providerFor(accountId).webLink?.(accountId, threadId, messageId),
-        )) ?? null
-      );
+      const { webLink } = yield* evaluate(() => providerFor(accountId));
+      return webLink ? yield* webLink(accountId, threadId, messageId) : null;
     }),
 
   getThread: (p) =>

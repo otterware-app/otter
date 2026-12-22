@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 import { utf8Decode } from "@otter/shared/bytes";
 import { parseMessage } from "./mime.ts";
@@ -33,7 +34,7 @@ const message = [
 
 describe("parseMessage", () => {
   it("gives the body, attachments with their bytes, and the headers", async () => {
-    const parsed = await parseMessage(message);
+    const parsed = await Effect.runPromise(parseMessage(message));
     expect(parsed.html).toContain('<img src="cid:logo@x">');
     expect(parsed.headers.find((h) => h.name === "subject")?.value).toBe("=?UTF-8?Q?Caf=C3=A9?=");
     expect(

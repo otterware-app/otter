@@ -229,7 +229,6 @@ config. Names are proposals.
 | `broadcast`              | the bridge's listeners                                                                                                                               |
 | `notify`, badge          | `expo-notifications` (local alerts, badge, the APNs device token for the relay)                                                                      |
 | `onResume`, `onPresence` | `AppState`                                                                                                                                           |
-| `asyncContext`           | the no-op the web uses                                                                                                                               |
 | `offlineDownloads`       | `false`, as the web                                                                                                                                  |
 | `translator`             | Apple's Translation through the module (`native/translator`'s `TranslationSession(installedSource:target:)`), which brings the Translation extension |
 | the demo                 | `@otter/core/fake` (`withFakeServices`, `withFakeAgents`), replacing `DemoMail.swift` and `Demo/DemoAgent.swift`                                     |

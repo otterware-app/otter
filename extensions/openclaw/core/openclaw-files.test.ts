@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { OpenClawSettings } from "./settings.ts";
@@ -9,7 +10,8 @@ setPlatform({
   appVersion: "test",
   onResume: () => () => {},
 } as unknown as Platform);
-vi.mock("@openclaw/gateway-client/browser", () => ({
+vi.mock("@openclaw/gateway-client/browser", async (original) => ({
+  ...(await original<typeof import("@openclaw/gateway-client/browser")>()),
   GatewayBrowserDeviceAuthLifecycle: class {
     buildPlan = vi.fn();
     acceptHello = vi.fn();
@@ -38,16 +40,18 @@ describe("OpenClaw image previews", () => {
     fixture.request.mockResolvedValue({
       assets: [{ content: btoa("pixels"), mimeType: "image/png" }],
     });
-    const file = await openclaw.readFile!(
-      settings,
-      "session",
-      "file:///home/agent/test%20image.png",
+    const file = await Effect.runPromise(
+      openclaw.readFile!(settings, "session", "file:///home/agent/test%20image.png"),
     );
-    expect(fixture.request).toHaveBeenCalledWith("sessions.files.assets", {
-      sessionKey: "session",
-      path: "/home/agent/test image.png",
-      refs: ["test%20image.png"],
-    });
+    expect(fixture.request).toHaveBeenCalledWith(
+      "sessions.files.assets",
+      {
+        sessionKey: "session",
+        path: "/home/agent/test image.png",
+        refs: ["test%20image.png"],
+      },
+      { signal: expect.any(AbortSignal) },
+    );
     expect(file).toEqual({
       name: "test image.png",
       mimeType: "image/png",
@@ -62,10 +66,8 @@ describe("OpenClaw image previews", () => {
       encoding: "base64",
       data: btoa("pixels"),
     });
-    const file = await openclaw.readFile!(
-      settings,
-      "session",
-      "otter-artifact:managed%3Aimage%3A123",
+    const file = await Effect.runPromise(
+      openclaw.readFile!(settings, "session", "otter-artifact:managed%3Aimage%3A123"),
     );
     expect(fixture.request).toHaveBeenCalledWith(
       "artifacts.download",
@@ -87,10 +89,8 @@ describe("OpenClaw image previews", () => {
       async () => new Response("pixels", { headers: { "Content-Type": "image/png" } }),
     );
     vi.stubGlobal("fetch", fetch);
-    const file = await openclaw.readFile!(
-      settings,
-      "session",
-      "otter-artifact:managed%3Aimage%3A123",
+    const file = await Effect.runPromise(
+      openclaw.readFile!(settings, "session", "otter-artifact:managed%3Aimage%3A123"),
     );
     expect(fetch).toHaveBeenCalledWith(
       "https://gateway.test/openclaw/api/chat/media/outgoing/image/id/full?ticket=one-use",
@@ -106,7 +106,9 @@ describe("OpenClaw image previews", () => {
         ? { file: { name: "lease.pdf", previewKind: "unsupported", mimeType: "application/pdf" } }
         : { file: { name: "lease.pdf", content: btoa("%PDF") } },
     );
-    const file = await openclaw.readFile!(settings, "session", "artifacts/lease.pdf");
+    const file = await Effect.runPromise(
+      openclaw.readFile!(settings, "session", "artifacts/lease.pdf"),
+    );
     expect(fixture.request).toHaveBeenLastCalledWith(
       "otter.files.get",
       {
@@ -125,15 +127,15 @@ describe("OpenClaw image previews", () => {
       if (method === "sessions.files.get") return { file: { name: "lease.pdf" } };
       throw new Error("unknown method: otter.files.get");
     });
-    await expect(openclaw.readFile!(settings, "session", "artifacts/lease.pdf")).rejects.toThrow(
-      "update the Otter plugin",
-    );
+    await expect(
+      Effect.runPromise(openclaw.readFile!(settings, "session", "artifacts/lease.pdf")),
+    ).rejects.toThrow("update the Otter plugin");
   });
 
   it("reports denied or unavailable media without treating a remote path as a local file", async () => {
     fixture.request.mockResolvedValue({ assets: [{ error: "outside_session_boundary" }] });
-    await expect(openclaw.readFile!(settings, "session", "/home/agent/image.png")).rejects.toThrow(
-      "couldn't read this image",
-    );
+    await expect(
+      Effect.runPromise(openclaw.readFile!(settings, "session", "/home/agent/image.png")),
+    ).rejects.toThrow("couldn't read this image");
   });
 });

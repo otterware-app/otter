@@ -1,9 +1,10 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/runtime/effects";
+
 import { setTurnChat } from "../turn-chats.ts";
 import * as turns from "../turns.ts";
 import { attachmentsOf } from "./attachments.ts";
 import {
+  validated,
   command,
   everyItem,
   isObject,
@@ -62,13 +63,15 @@ export const turnOperations = Effect.gen(function* () {
         });
       }),
     resume: (p) =>
-      attempt(async () => {
+      validated(() => {
         const provider = providerOf(p);
         const requestId = requestIdOf(p);
         const sessionId = sessionIdOf(p);
         const chatId = text(p.chatId);
         if (chatId) setTurnChat(requestId, chatId);
-        return { resumed: await running.resumeTurn(provider, { requestId, sessionId }) };
+        return Effect.map(running.resumeTurn(provider, { requestId, sessionId }), (resumed) => ({
+          resumed,
+        }));
       }),
     respondApproval: (p) =>
       command(() => {
@@ -92,9 +95,12 @@ export const turnOperations = Effect.gen(function* () {
         ),
       ),
     steer: (p) =>
-      attempt(async () => ({
-        accepted: await turns.steerTurn(providerOf(p), requestIdOf(p), message(p.input)),
-      })),
+      validated(() =>
+        Effect.map(
+          turns.steerTurn(providerOf(p), requestIdOf(p), message(p.input)),
+          (accepted) => ({ accepted }),
+        ),
+      ),
     cancel: (p) => command(() => turns.cancelTurn(providerOf(p), requestIdOf(p))),
   } satisfies AgentHandlers;
 });

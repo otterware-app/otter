@@ -1,11 +1,11 @@
-import { attempt, optInt, optStr, type AgentTool } from "@otter/core/extension-kit";
+import { evaluate, optInt, optStr, type AgentTool } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import { proofSaysSchema } from "@otter/contracts/accounting";
 import { formatMoney } from "../shared/money.ts";
 import * as accounting from "./accounting.ts";
 
-async function workspaceNamed(name: string | undefined) {
-  const all = await accounting.workspaces();
+const workspaceNamed = Effect.fnUntraced(function* (name: string | undefined) {
+  const all = yield* accounting.workspaces();
   const found = name
     ? all.find((w) => w.id === name || w.name.toLowerCase() === name.toLowerCase())
     : all.length === 1
@@ -13,16 +13,18 @@ async function workspaceNamed(name: string | undefined) {
       : undefined;
   if (found) return found;
   const known = all.map((w) => w.name).join(", ") || "none";
-  throw new Error(
-    name ? `No workspace "${name}". Workspaces: ${known}.` : `"workspace" is required: ${known}.`,
+  return yield* Effect.fail(
+    new Error(
+      name ? `No workspace "${name}". Workspaces: ${known}.` : `"workspace" is required: ${known}.`,
+    ),
   );
-}
+});
 
-async function receipt(workspace: string, id: string | undefined) {
-  const found = (await accounting.proofs(workspace)).find((proof) => proof.id === id);
-  if (!found) throw new Error(`No receipt "${id ?? ""}" in that workspace.`);
+const receipt = Effect.fnUntraced(function* (workspace: string, id: string | undefined) {
+  const found = (yield* accounting.proofs(workspace)).find((proof) => proof.id === id);
+  if (!found) return yield* Effect.fail(new Error(`No receipt "${id ?? ""}" in that workspace.`));
   return found;
-}
+});
 
 /** What the agents may read of the ledger, and note of its receipts. Amounts are in minor units (cents). */
 export const accountingTools: AgentTool[] = [
@@ -36,11 +38,11 @@ export const accountingTools: AgentTool[] = [
     run: () =>
       Effect.gen(function* () {
         return yield* Effect.forEach(
-          yield* attempt(() => accounting.workspaces()),
+          yield* accounting.workspaces(),
           (workspace) =>
             Effect.gen(function* () {
-              const { accounts, balances, uncategorized } = yield* attempt(() =>
-                accounting.overview(workspace.id),
+              const { accounts, balances, uncategorized } = yield* accounting.overview(
+                workspace.id,
               );
               return {
                 workspace: workspace.name,
@@ -57,10 +59,10 @@ export const accountingTools: AgentTool[] = [
                     balanceMinor,
                     lastBookedOn,
                   })),
-                categories: (yield* attempt(() => accounting.categories(workspace.id)))
+                categories: (yield* accounting.categories(workspace.id))
                   .filter((c) => !c.archived)
                   .map((c) => c.name),
-                moneyOwed: (yield* attempt(() => accounting.tabs(workspace.id)))
+                moneyOwed: (yield* accounting.tabs(workspace.id))
                   .filter((t) => !t.archived)
                   .map(({ name, kind, balances, lastOn }) => ({ name, kind, balances, lastOn })),
               };
@@ -103,12 +105,11 @@ export const accountingTools: AgentTool[] = [
     readOnly: true,
     run: (args) =>
       Effect.gen(function* () {
-        const workspace = yield* attempt(() => workspaceNamed(optStr(args, "workspace")));
+        const workspace = yield* Effect.flatten(
+          evaluate(() => workspaceNamed(optStr(args, "workspace"))),
+        );
         const [{ accounts }, categories] = yield* Effect.all(
-          [
-            attempt(() => accounting.overview(workspace.id)),
-            attempt(() => accounting.categories(workspace.id)),
-          ],
+          [accounting.overview(workspace.id), accounting.categories(workspace.id)],
           { concurrency: 4 },
         );
         const named = <T extends { id: string; name: string }>(list: T[], key: string) => {
@@ -119,22 +120,24 @@ export const accountingTools: AgentTool[] = [
             throw new Error(`No ${key} "${name}". Known: ${list.map((x) => x.name).join(", ")}.`);
           return found.id;
         };
-        const direction = optStr(args, "direction");
-        const tabs = yield* attempt(() => accounting.tabs(workspace.id));
-        const list = yield* attempt(() =>
-          accounting.entries(workspace.id, {
-            account: named(accounts, "account"),
-            category:
-              optStr(args, "category")?.toLowerCase() === "none"
-                ? "none"
-                : named(categories, "category"),
-            q: optStr(args, "query"),
-            tab: named(tabs, "owed"),
-            from: optStr(args, "from"),
-            to: optStr(args, "to"),
-            direction: direction === "in" || direction === "out" ? direction : undefined,
-            limit: optInt(args, "limit", 200) ?? 50,
-          }),
+        const direction = yield* evaluate(() => optStr(args, "direction"));
+        const tabs = yield* accounting.tabs(workspace.id);
+        const list = yield* Effect.flatten(
+          evaluate(() =>
+            accounting.entries(workspace.id, {
+              account: named(accounts, "account"),
+              category:
+                optStr(args, "category")?.toLowerCase() === "none"
+                  ? "none"
+                  : named(categories, "category"),
+              q: optStr(args, "query"),
+              tab: named(tabs, "owed"),
+              from: optStr(args, "from"),
+              to: optStr(args, "to"),
+              direction: direction === "in" || direction === "out" ? direction : undefined,
+              limit: optInt(args, "limit", 200) ?? 50,
+            }),
+          ),
         );
         const accountName = new Map(accounts.map((a) => [a.id, a.name]));
         const categoryName = new Map(categories.map((c) => [c.id, c.name]));
@@ -182,12 +185,11 @@ export const accountingTools: AgentTool[] = [
     readOnly: true,
     run: (args) =>
       Effect.gen(function* () {
-        const workspace = yield* attempt(() => workspaceNamed(optStr(args, "workspace")));
+        const workspace = yield* Effect.flatten(
+          evaluate(() => workspaceNamed(optStr(args, "workspace"))),
+        );
         const [{ accounts }, forecast] = yield* Effect.all(
-          [
-            attempt(() => accounting.overview(workspace.id)),
-            attempt(() => accounting.forecast(workspace.id)),
-          ],
+          [accounting.overview(workspace.id), accounting.forecast(workspace.id)],
           { concurrency: 4 },
         );
         const account = (id: string | null) => accounts.find((a) => a.id === id)?.name;
@@ -242,12 +244,11 @@ export const accountingTools: AgentTool[] = [
     readOnly: true,
     run: (args) =>
       Effect.gen(function* () {
-        const workspace = yield* attempt(() => workspaceNamed(optStr(args, "workspace")));
+        const workspace = yield* Effect.flatten(
+          evaluate(() => workspaceNamed(optStr(args, "workspace"))),
+        );
         const [waiting, matches] = yield* Effect.all(
-          [
-            attempt(() => accounting.proofs(workspace.id, true)),
-            attempt(() => accounting.proofMatches(workspace.id)),
-          ],
+          [accounting.proofs(workspace.id, true), accounting.proofMatches(workspace.id)],
           { concurrency: 4 },
         );
         return {
@@ -289,10 +290,14 @@ export const accountingTools: AgentTool[] = [
     needsFiles: true,
     run: (args, ctx) =>
       Effect.gen(function* () {
-        const workspace = yield* attempt(() => workspaceNamed(optStr(args, "workspace")));
-        const proof = yield* attempt(() => receipt(workspace.id, optStr(args, "receiptId")));
-        const bytes = yield* attempt(() => accounting.proofBytes(workspace.id, proof.id));
-        const path = yield* attempt(() => ctx.caller.files!.save(proof.name, bytes));
+        const workspace = yield* Effect.flatten(
+          evaluate(() => workspaceNamed(optStr(args, "workspace"))),
+        );
+        const proof = yield* Effect.flatten(
+          evaluate(() => receipt(workspace.id, optStr(args, "receiptId"))),
+        );
+        const bytes = yield* accounting.proofBytes(workspace.id, proof.id);
+        const path = yield* ctx.caller.files!.save(proof.name, bytes);
         return { path, filename: proof.name, mimeType: proof.contentType, size: bytes.length };
       }),
   },
@@ -315,14 +320,20 @@ export const accountingTools: AgentTool[] = [
     },
     run: (args, ctx) =>
       Effect.gen(function* () {
-        const workspace = yield* attempt(() => workspaceNamed(optStr(args, "workspace")));
-        const proof = yield* attempt(() => receipt(workspace.id, optStr(args, "receiptId")));
-        const says = proofSaysSchema.parse({
-          amountMinor: args.amountMinor,
-          currency: optStr(args, "currency")?.toUpperCase(),
-          issuedOn: optStr(args, "issuedOn") ?? null,
-          merchant: optStr(args, "merchant") ?? null,
-        });
+        const workspace = yield* Effect.flatten(
+          evaluate(() => workspaceNamed(optStr(args, "workspace"))),
+        );
+        const proof = yield* Effect.flatten(
+          evaluate(() => receipt(workspace.id, optStr(args, "receiptId"))),
+        );
+        const says = yield* evaluate(() =>
+          proofSaysSchema.parse({
+            amountMinor: args.amountMinor,
+            currency: optStr(args, "currency")?.toUpperCase(),
+            issuedOn: optStr(args, "issuedOn") ?? null,
+            merchant: optStr(args, "merchant") ?? null,
+          }),
+        );
         yield* ctx.confirm(
           `Note in ${workspace.name} that ${proof.name} says ${[
             formatMoney(says.amountMinor, says.currency),
@@ -332,10 +343,8 @@ export const accountingTools: AgentTool[] = [
             .filter(Boolean)
             .join(", ")}`,
         );
-        const { data } = yield* attempt(() =>
-          accounting.describeProof(workspace.id, proof.id, says),
-        );
-        const entry = (yield* attempt(() => accounting.proofMatches(workspace.id))).find(
+        const { data } = yield* accounting.describeProof(workspace.id, proof.id, says);
+        const entry = (yield* accounting.proofMatches(workspace.id)).find(
           (m) => m.proof.id === proof.id,
         )?.entry;
         return {

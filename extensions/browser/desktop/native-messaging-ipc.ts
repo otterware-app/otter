@@ -1,3 +1,5 @@
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
 import {
   app,
   ipcMain,
@@ -63,7 +65,7 @@ function watchPage(profile: Profile, contents: WebContents) {
   });
 }
 
-async function connect(
+const connect = Effect.fnUntraced(function* (
   profile: Profile,
   owner: Owner,
   extensionId: string,
@@ -71,14 +73,15 @@ async function connect(
   name: string,
 ) {
   const connections = profile.owners.get(owner) ?? new Map<string, Connection>();
-  if (connections.has(id)) throw new Error("Native messaging port already exists.");
+  if (connections.has(id))
+    return yield* Effect.fail(new Error("Native messaging port already exists."));
   const task = "startTask" in owner ? owner.startTask() : null;
-  const lifetime = new AbortController();
+  const stopped = Deferred.makeUnsafe<never, Error>();
   const connection: Connection = {
     extensionId,
     release() {
-      if (lifetime.signal.aborted) return;
-      lifetime.abort();
+      if (Deferred.isDoneUnsafe(stopped)) return;
+      Deferred.doneUnsafe(stopped, Effect.fail(new Error("Native messaging port disconnected.")));
       try {
         task?.end();
       } catch {
@@ -106,8 +109,8 @@ async function connect(
     connection.release();
     send("disconnect", error);
   };
-  try {
-    const port = await connectNativeHost(
+  const result = yield* Effect.result(
+    connectNativeHost(
       profile.directories,
       name,
       extensionId,
@@ -115,16 +118,13 @@ async function connect(
         if (connections.get(id) === connection) send("message", message);
       },
       close,
-      lifetime.signal,
-    );
-    if (connections.get(id) !== connection) port.disconnect();
-    else connection.port = port;
-  } catch (error) {
-    close(
-      error instanceof Error ? error.message : "Couldn't connect to the native messaging host.",
-    );
-  }
-}
+      stopped,
+    ),
+  );
+  if (result._tag === "Failure") close(result.failure.message);
+  else if (connections.get(id) !== connection) result.success.disconnect();
+  else connection.port = result.success;
+});
 
 const callSite = (event: CallEvent) =>
   event.type === "service-worker"
@@ -177,7 +177,7 @@ async function call(event: CallEvent, extensionId: unknown, method: unknown, arg
   if (method === "connect") {
     if (typeof value !== "string") throw new Error("Invalid native messaging host name specified.");
     if (event.type === "frame") watchPage(profile, event.sender);
-    return connect(profile, owner, caller.extensionId, id, value);
+    return Effect.runPromise(connect(profile, owner, caller.extensionId, id, value));
   }
   const connection = profile.owners.get(owner)?.get(id);
   if (connection?.extensionId !== caller.extensionId)

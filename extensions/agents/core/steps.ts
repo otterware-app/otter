@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { OTTER_TOOLS_SERVER, toolTitle } from "./tools/index.ts";
 import type { ToolStep } from "@otter/contracts/agent-provider";
 
@@ -27,10 +28,10 @@ function oneLine(text: string, max = 80): string {
 
 function argsDetail(args: unknown): string | undefined {
   if (args === undefined || args === null || args === "") return undefined;
-  let value = args;
+  let value: unknown = args;
   if (typeof args === "string") {
     try {
-      value = JSON.parse(args);
+      value = z.json().parse(JSON.parse(args));
     } catch {
       return args.slice(0, DETAIL_CHARS);
     }
@@ -103,7 +104,7 @@ function genericStep(name: string, args: unknown): ToolStep {
 }
 
 export function claudeStep(name: string, input: Record<string, unknown>): ToolStep | null {
-  const text = (key: string) => (typeof input[key] === "string" ? (input[key] as string) : "");
+  const text = textFieldsOf(input);
   switch (name) {
     case "Bash":
       return commandStep(text("command"));
@@ -135,17 +136,21 @@ export function claudeStep(name: string, input: Record<string, unknown>): ToolSt
   return mcp ? mcpStep(mcp[1], mcp[2], input) : genericStep(name, input);
 }
 
+const actionField = z.string().optional().catch(undefined);
+const commandActions = z
+  .array(
+    z
+      .object({ type: actionField, command: actionField, path: actionField, query: actionField })
+      .catch({}),
+  )
+  .catch([]);
+const fileChanges = z.array(z.object({ path: actionField }).catch({})).catch([]);
 type CodexItem = { type?: string } & Record<string, unknown>;
 
 export function codexStep(item: CodexItem): ToolStep | null {
   switch (item.type) {
     case "commandExecution": {
-      const actions = (item.commandActions ?? []) as {
-        type?: string;
-        command?: string;
-        path?: string;
-        query?: string;
-      }[];
+      const actions = commandActions.parse(item.commandActions);
       const [action] = actions;
       if (actions.length === 1 && action.type === "read" && action.path)
         return readStep(action.path);
@@ -162,10 +167,17 @@ export function codexStep(item: CodexItem): ToolStep | null {
       return webSearchStep(String(item.query ?? ""));
     case "fileChange":
       return editStep(
-        ((item.changes ?? []) as { path?: string }[]).map((c) => c.path ?? "").filter(Boolean),
+        fileChanges
+          .parse(item.changes)
+          .map((c) => c.path ?? "")
+          .filter(Boolean),
       );
     case "imageView":
-      return { kind: "read", title: "Viewed an image", ...withDetail(item.path as string) };
+      return {
+        kind: "read",
+        title: "Viewed an image",
+        ...withDetail(actionField.parse(item.path)),
+      };
     default:
       return null;
   }
@@ -176,7 +188,7 @@ type TextField = (key: string) => string;
 const textFieldsOf =
   (input: unknown): TextField =>
   (key) => {
-    const value = (input as Record<string, unknown> | null | undefined)?.[key];
+    const value = input && typeof input === "object" ? Reflect.get(input, key) : undefined;
     return typeof value === "string" ? value : "";
   };
 
@@ -194,7 +206,7 @@ function hermesInput(args: unknown): HermesInput {
 
 function parsedOrEmpty(json: string): object {
   try {
-    return (JSON.parse(json) as object | null) ?? {};
+    return z.record(z.string(), z.unknown()).parse(JSON.parse(json));
   } catch {
     return {};
   }
@@ -228,9 +240,11 @@ type ToolCall = { name: string; args: unknown };
 function unwrapOpenClawCall({ name, args }: ToolCall): ToolCall {
   const prefix = OPENCLAW_MCP_PREFIXES.find((pattern) => pattern.test(name));
   if (prefix) return unwrapOpenClawCall({ name: name.replace(prefix, ""), args });
-  const wrapped = args as { id?: unknown; args?: unknown } | null;
-  if (name === "tool_call" && typeof wrapped?.id === "string")
-    return unwrapOpenClawCall({ name: wrapped.id, args: wrapped.args });
+  if (name === "tool_call") {
+    const wrapped = z.object({ id: z.string(), args: z.unknown().optional() }).safeParse(args);
+    if (wrapped.success)
+      return unwrapOpenClawCall({ name: wrapped.data.id, args: wrapped.data.args });
+  }
   return { name: /^openclaw[._:-]browser$/i.test(name) ? "browser" : name, args };
 }
 

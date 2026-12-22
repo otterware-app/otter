@@ -9,12 +9,13 @@ import {
   type Emit,
 } from "@otter/core/extension-kit";
 import { OPENCLAW_DEFAULTS, type OpenClawSettings } from "./settings.ts";
-import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+
 import { OpenClawText } from "./openclaw-stream.ts";
 import {
   type Gateway,
   connectError,
-  isNotConfigured,
+  GatewayRefused,
+  NotConfigured,
   startingAgent,
   sendAsOwner,
 } from "./gateway.ts";
@@ -30,7 +31,7 @@ import {
 } from "./run-state.ts";
 import { remember } from "./deliveries.ts";
 import { nameSession } from "./titles.ts";
-import { type Session, type Methods, reconnectDelay } from "./session.ts";
+import { type Session, type Methods, reconnectSchedule, RECONNECT_DELAYS_MS } from "./session.ts";
 import type { createToolHost } from "./tools.ts";
 import type { createTalks } from "./openclaw-talk.ts";
 import { createAsks } from "./turn-asks.ts";
@@ -55,22 +56,22 @@ export function turnMethods(
 ): Methods<"sendTurn" | "resume" | "cancel" | "steer" | "respondApproval" | "answerQuestion"> {
   const { gateway } = connection;
 
-  const asks = createAsks(turns);
+  const asks = createAsks(turns, activity);
 
-  const waitToReconnect = (attempt: number): Promise<boolean> =>
-    activity.wait(reconnectDelay(attempt));
+  const transient = (error: Error) =>
+    !(error instanceof GatewayRefused || error instanceof NotConfigured);
 
-  async function follow(
+  const follow = Effect.fnUntraced(function* (
     turn: Turn,
     settings: OpenClawSettings,
-    start: (going: () => boolean) => Promise<void>,
-  ): Promise<void> {
+    start: (going: () => boolean) => Effect.Effect<void, Error>,
+  ): Effect.fn.Return<void> {
     const { requestId, sessionKey, emit } = turn;
     const finished = Deferred.makeUnsafe<void>();
     const active = () => !Deferred.isDoneUnsafe(finished);
     turn.finish = (event) => {
       if (!Deferred.doneUnsafe(finished, Effect.void)) return;
-      turn.toolCalls.abort();
+      Deferred.doneUnsafe(turn.toolCalls, Effect.void);
       emit(event);
     };
     turns.set(requestId, turn);
@@ -81,21 +82,17 @@ export function turnMethods(
     let started = false;
     let lastLostClient: Gateway["client"] | null = null;
 
-    async function emitTranscript(known?: RunState): Promise<void> {
-      try {
-        const state = known ?? (await runState(turn));
-        if (active() && state.found)
-          emit({ requestId, type: "transcript", messages: state.messages });
-      } catch (error) {
-        logger.info("agent", "openclaw transcript unavailable", { error: String(error) });
-      }
-    }
+    const emitTranscript = Effect.fnUntraced(function* (known?: RunState): Effect.fn.Return<void> {
+      const state = known ?? (yield* runState(turn).pipe(Effect.catch(() => Effect.succeed(null))));
+      if (active() && state?.found)
+        emit({ requestId, type: "transcript", messages: state.messages });
+    });
 
-    async function settle(state?: RunState): Promise<void> {
+    const settle = Effect.fnUntraced(function* (state?: RunState): Effect.fn.Return<void> {
       turn.ending = true;
-      if (turn.resynced || steps.needTranscript()) await emitTranscript(state);
+      if (turn.resynced || steps.needTranscript()) yield* emitTranscript(state);
       turn.finish({ requestId, type: "done", responseId: null });
-    }
+    });
 
     function adopt(runId: string): void {
       if (ownsRun(turn, runId) || sent.has(runId)) return;
@@ -110,7 +107,7 @@ export function turnMethods(
 
     function checkOnceQuiet(): void {
       quiet?.interruptUnsafe();
-      quiet = activity.after(QUIET_MS, () => void check());
+      if (active()) quiet = activity.run(check().pipe(Effect.delay(QUIET_MS)));
     }
 
     function followRunsIn(state: RunState): boolean {
@@ -119,32 +116,31 @@ export function turnMethods(
       return state.active.length > 0 || turn.yielded;
     }
 
-    async function check(): Promise<void> {
-      try {
-        const state = await runState(turn);
-        if (!active()) return;
-        if (followRunsIn(state)) return checkOnceQuiet();
-        turn.resynced = true;
-        await settle(state);
-      } catch {
-        checkOnceQuiet();
-      }
-    }
+    const check = Effect.fnUntraced(function* (): Effect.fn.Return<void> {
+      const state = yield* runState(turn).pipe(Effect.catch(() => Effect.succeed(null)));
+      if (!active()) return;
+      if (!state || followRunsIn(state)) return checkOnceQuiet();
+      turn.resynced = true;
+      yield* settle(state);
+    });
 
     function runEnded(yielded: boolean): void {
       quiet?.interruptUnsafe();
       if (yielded) {
         waitOn(turn, true);
         checkOnceQuiet();
-      } else if ([turn.runId, ...turn.steers].every((id) => turn.finals.has(id))) void settle();
-      else void check();
+      } else if ([turn.runId, ...turn.steers].every((id) => turn.finals.has(id)))
+        activity.run(settle());
+      else activity.run(check());
     }
 
-    async function pickUp(): Promise<"done" | "connection lost"> {
-      turn.gateway = await gateway(settings);
+    const pickUp = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error | NotConfigured> {
+      if (!active()) return;
+      turn.gateway = yield* gateway(settings);
+      if (!active()) return;
       turn.text = new OpenClawText(requestId, emit);
-      const state = await runState(turn);
-      if (!active()) return "done";
+      const state = yield* runState(turn);
+      if (!active()) return;
       logger.info("agent", "openclaw run picked up again", {
         requestId,
         active: state.active.length,
@@ -152,38 +148,37 @@ export function turnMethods(
       });
       turn.resynced = true;
       if (!followRunsIn(state)) {
-        await settle(state);
-        return "done";
+        yield* settle(state);
+        return;
       }
       catchUp(turn, state);
-      await asks.watchSession(turn);
-      if (lastLostClient === turn.gateway.client) return "connection lost";
+      yield* asks.watchSession(turn);
+      if (lastLostClient === turn.gateway.client)
+        return yield* Effect.fail(new Error("connection lost"));
       checkOnceQuiet();
-      return "done";
-    }
+      return;
+    });
 
-    async function pickUpOnceBack(): Promise<void> {
-      for (let attempt = 0; await waitToReconnect(attempt); attempt++) {
-        if (!active()) return;
-        try {
-          if ((await pickUp()) === "done") return;
-        } catch (error) {
-          if (isNotConfigured(error))
-            return turn.finish({ requestId, type: "error", message: "detached" });
-          logger.info("agent", "openclaw reconnect failed", { requestId, error: String(error) });
-        }
-      }
-    }
-
-    async function reconnect(): Promise<void> {
-      if (reconnecting) return;
+    function reconnect() {
+      if (reconnecting || !active()) return;
       reconnecting = true;
       quiet?.interruptUnsafe();
-      try {
-        await pickUpOnceBack();
-      } finally {
-        reconnecting = false;
-      }
+      activity.run(
+        pickUp().pipe(
+          Effect.catchTag("NotConfigured", () =>
+            Effect.sync(() => turn.finish({ requestId, type: "error", message: "detached" })),
+          ),
+          Effect.retry({ schedule: reconnectSchedule(1), while: active }),
+          Effect.delay(RECONNECT_DELAYS_MS[0]),
+          Effect.raceFirst(Deferred.await(finished)),
+          Effect.ensuring(
+            Effect.sync(() => {
+              reconnecting = false;
+            }),
+          ),
+          Effect.ignore,
+        ),
+      );
     }
 
     const onEvent = createTurnListener(turn, steps, asks.eventHandlers, {
@@ -193,71 +188,72 @@ export function turnMethods(
     });
     const onClose = (client: Gateway["client"]) => {
       lastLostClient = client;
-      if (started && client === turn.gateway.client) void reconnect();
+      if (started && client === turn.gateway.client) reconnect();
     };
     listeners.add(onEvent);
     closeListeners.add(onClose);
     try {
       checkOnceQuiet();
-      await start(active);
+      const result = yield* Effect.result(
+        start(active).pipe(Effect.raceFirst(Deferred.await(finished))),
+      );
+      if (result._tag === "Failure") {
+        logger.info("agent", "openclaw turn failed", { requestId });
+        turn.finish({
+          requestId,
+          type: "error",
+          message: `agent_error: ${result.failure.message}`,
+        });
+        return;
+      }
       started = true;
-      if (lastLostClient === turn.gateway.client) void reconnect();
-      await Effect.runPromise(Deferred.await(finished));
-    } catch (error) {
-      logger.info("agent", "openclaw turn failed", { requestId, error: String(error) });
-      turn.finish({
-        requestId,
-        type: "error",
-        message: `agent_error: ${error instanceof Error ? error.message : String(error)}`,
-      });
+      if (lastLostClient === turn.gateway.client) reconnect();
+      yield* Deferred.await(finished);
+      // Let the rest of the current batch of gateway frames reach the turn before unsubscribing.
+      yield* Effect.callback<void>((resume) => queueMicrotask(() => resume(Effect.void)));
     } finally {
       quiet?.interruptUnsafe();
       listeners.delete(onEvent);
       closeListeners.delete(onClose);
       if (turns.get(requestId) === turn) turns.delete(requestId);
       asks.withdraw(turn);
-      void turn.gateway.client
-        .request("sessions.messages.unsubscribe", { key: sessionKey })
-        .catch(() => {});
+      activity.run(
+        turn.gateway.client
+          .request("sessions.messages.unsubscribe", { key: sessionKey })
+          .pipe(Effect.ignore),
+      );
     }
-  }
+  });
 
-  async function sendUntilReceived(
+  const sendUntilReceived = Effect.fnUntraced(function* (
     turn: Turn,
     message: Parameters<typeof sendAsOwner>[1],
     settings: OpenClawSettings,
     going: () => boolean,
-  ): Promise<{ runId?: string } | "gave up"> {
-    const { requestId } = turn;
-    try {
-      return await sendAsOwner(turn.gateway, message, tools.device);
-    } catch (error) {
-      if (error instanceof GatewayProtocolRequestError) throw error;
-      logger.info("agent", "openclaw send lost its connection", { requestId });
-    }
-    for (let attempt = 0; await waitToReconnect(attempt); attempt++) {
+  ): Effect.fn.Return<{ runId?: string } | "gave up", Error> {
+    let retrying = false;
+    const send = Effect.gen(function* (): Effect.fn.Return<
+      { runId?: string } | "gave up",
+      Error | GatewayRefused | NotConfigured
+    > {
       if (!going()) return "gave up";
-      try {
-        turn.gateway = await gateway(settings);
-        const { found: alreadyReceived } = await runState(turn);
+      if (retrying) {
+        turn.gateway = yield* gateway(settings);
+        const state = yield* runState(turn);
         if (!going()) return "gave up";
-        return alreadyReceived ? {} : await sendAsOwner(turn.gateway, message, tools.device);
-      } catch (error) {
-        if (error instanceof GatewayProtocolRequestError || isNotConfigured(error)) throw error;
-        logger.info("agent", "openclaw send retry failed", { requestId, error: String(error) });
+        if (state.found) return {};
       }
-    }
-    return "gave up";
-  }
+      retrying = true;
+      return yield* sendAsOwner(turn.gateway, message, tools.device);
+    });
+    return yield* send.pipe(Effect.retry({ schedule: reconnectSchedule(), while: transient }));
+  });
 
-  async function showFollowed(turn: Turn, emit: Emit): Promise<void> {
-    try {
-      catchUp(turn, await runState(turn));
-    } catch (error) {
-      logger.info("agent", "openclaw transcript unavailable", { error: String(error) });
-    }
+  const showFollowed = Effect.fnUntraced(function* (turn: Turn, emit: Emit) {
+    const state = yield* runState(turn).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (state) catchUp(turn, state);
     asks.repeat(turn.requestId, emit);
-  }
+  });
 
   function takeOver(turn: Turn, state: RunState): void {
     catchUp(turn, state);
@@ -270,11 +266,7 @@ export function turnMethods(
     if (!state.active.includes(turn.runId)) turn.finals.add(turn.runId);
   }
 
-  function abortRun(
-    turn: Turn,
-    client: Gateway["client"],
-    waitingOnYield: boolean,
-  ): Promise<unknown> {
+  function abortRun(turn: Turn, client: Gateway["client"], waitingOnYield: boolean) {
     const isOnlyRun = turn.steers.size === 0 && !waitingOnYield;
     return client.request("chat.abort", {
       sessionKey: turn.sessionKey,
@@ -282,152 +274,177 @@ export function turnMethods(
     });
   }
 
-  async function abortOnceBack(
+  const abortOnceBack = Effect.fnUntraced(function* (
     turn: Turn,
     waitingOnYield: boolean,
     url: string,
     version: number,
-  ): Promise<void> {
-    const isSameConnection = () => version === connection.version;
-    for (let attempt = 0; attempt < MAX_ABORT_ATTEMPTS; attempt++) {
-      if (!(await waitToReconnect(attempt)) || !isSameConnection()) return;
-      try {
-        const g = await gateway({ ...OPENCLAW_DEFAULTS, url });
-        if (isSameConnection()) await abortRun(turn, g.client, waitingOnYield);
-        return;
-      } catch (error) {
-        if (error instanceof GatewayProtocolRequestError || isNotConfigured(error)) return;
-      }
-    }
-  }
+  ): Effect.fn.Return<void> {
+    const abort = Effect.gen(function* () {
+      if (version !== connection.version) return;
+      const g = yield* gateway({ ...OPENCLAW_DEFAULTS, url });
+      if (version === connection.version) yield* abortRun(turn, g.client, waitingOnYield);
+    });
+    yield* abort.pipe(
+      Effect.retry({
+        schedule: reconnectSchedule(1),
+        times: MAX_ABORT_ATTEMPTS - 1,
+        while: transient,
+      }),
+      Effect.delay(RECONNECT_DELAYS_MS[0]),
+      Effect.ignore,
+    );
+  });
 
   return {
-    async sendTurn(input, settings, emit) {
-      const { requestId } = input;
-      let g: Gateway;
-      try {
-        g = await gateway(settings);
-      } catch (error) {
-        return emit({ requestId, type: "error", message: connectError(error) });
-      }
+    sendTurn(input, settings, emit) {
+      return Effect.gen(function* () {
+        const { requestId } = input;
+        const opened = yield* Effect.result(gateway(settings));
+        if (opened._tag === "Failure")
+          return emit({ requestId, type: "error", message: connectError(opened.failure) });
+        const g = opened.success;
+        let sessionKey = input.sessionId;
+        if (!sessionKey) {
+          sessionKey = `agent:${yield* startingAgent(g, settings)}:otter-mail:${crypto.randomUUID()}`;
+          emit({ requestId, type: "session", sessionId: sessionKey });
+          activity.run(
+            nameSession(g, sessionKey, input.input, (title) =>
+              emit({ requestId, type: "title", title }),
+            ),
+          );
+        }
 
-      let sessionKey = input.sessionId;
-      if (!sessionKey) {
-        sessionKey = `agent:${await startingAgent(g, settings)}:otter-mail:${crypto.randomUUID()}`;
-        emit({ requestId, type: "session", sessionId: sessionKey });
-        void nameSession(g, sessionKey, input.input, (title) =>
-          emit({ requestId, type: "title", title }),
+        const attachments = yield* Effect.all(
+          (input.attachments ?? []).map((a) =>
+            readAttachment(a).pipe(
+              Effect.map((bytes) => ({
+                type: a.kind,
+                mimeType: a.mime,
+                fileName: a.name,
+                content: toBase64(bytes),
+              })),
+            ),
+          ),
+          { concurrency: "unbounded" },
         );
-      }
 
-      const attachments = await Promise.all(
-        (input.attachments ?? []).map(async (a) => ({
-          type: a.kind,
-          mimeType: a.mime,
-          fileName: a.name,
-          content: toBase64(await readAttachment(a)),
-        })),
-      );
-
-      const turn = newTurn(requestId, sessionKey, g, emit);
-      const message = {
-        sessionKey,
-        message: input.input,
-        idempotencyKey: requestId,
-        ...(attachments.length > 0 ? { attachments } : {}),
-      };
-      if (JSON.stringify(message).length > MAX_MESSAGE_BYTES)
-        return emit({
-          requestId,
-          type: "error",
-          message: "refused: Those files are too large for OpenClaw: about 18 MB per message.",
-        });
-      await follow(turn, settings, async (going) => {
-        const accepted = await sendUntilReceived(turn, message, settings, going);
-        if (accepted === "gave up") return;
-        turn.runId = accepted.runId ?? requestId;
-        await asks.watchSession(turn);
+        const turn = newTurn(requestId, sessionKey, g, emit);
+        const message = {
+          sessionKey,
+          message: input.input,
+          idempotencyKey: requestId,
+          ...(attachments.length > 0 ? { attachments } : {}),
+        };
+        if (JSON.stringify(message).length > MAX_MESSAGE_BYTES)
+          return emit({
+            requestId,
+            type: "error",
+            message: "refused: Those files are too large for OpenClaw: about 18 MB per message.",
+          });
+        yield* follow(turn, settings, (going) =>
+          Effect.gen(function* () {
+            const accepted = yield* sendUntilReceived(turn, message, settings, going);
+            if (accepted === "gave up") return;
+            turn.runId = accepted.runId ?? requestId;
+            yield* asks.watchSession(turn);
+          }),
+        );
       });
     },
 
-    async resume({ requestId, sessionId }, settings, emit) {
-      const following = turns.get(requestId);
-      if (following) return showFollowed(following, emit);
-      let turn: Turn;
-      let state: RunState;
-      try {
-        turn = newTurn(requestId, sessionId, await gateway(settings), emit);
-        state = await runState(turn);
-      } catch (error) {
-        logger.info("agent", "openclaw resume failed", { requestId, error: String(error) });
-        return emit({ requestId, type: "error", message: "detached" });
-      }
-      logger.info("agent", "openclaw resume", {
-        requestId,
-        found: state.found,
-        active: state.active.length,
-        waiting: state.waiting,
+    resume({ requestId, sessionId }, settings, emit) {
+      return Effect.gen(function* () {
+        const following = turns.get(requestId);
+        if (following) return yield* showFollowed(following, emit);
+        const resumed = yield* Effect.result(
+          Effect.gen(function* () {
+            const turn = newTurn(requestId, sessionId, yield* gateway(settings), emit);
+            return { turn, state: yield* runState(turn) };
+          }),
+        );
+        if (resumed._tag === "Failure")
+          return emit({ requestId, type: "error", message: "detached" });
+        const { turn, state } = resumed.success;
+        logger.info("agent", "openclaw resume", {
+          requestId,
+          found: state.found,
+          active: state.active.length,
+          waiting: state.waiting,
+        });
+        if (
+          requestId.startsWith(AGENT_RUN) &&
+          going.has(turn.runId) &&
+          !state.active.includes(turn.runId)
+        )
+          state.active.push(turn.runId);
+        if (!state.found && !state.active.includes(turn.runId)) return emit(unknownRun(requestId));
+        takeOver(turn, state);
+        if (state.active.length === 0 && !state.waiting)
+          return emit({ requestId, type: "done", responseId: null });
+        yield* follow(turn, settings, () => asks.watchSession(turn));
       });
-      if (
-        requestId.startsWith(AGENT_RUN) &&
-        going.has(turn.runId) &&
-        !state.active.includes(turn.runId)
-      )
-        state.active.push(turn.runId);
-      if (!state.found && !state.active.includes(turn.runId)) return emit(unknownRun(requestId));
-      takeOver(turn, state);
-      if (state.active.length === 0 && !state.waiting)
-        return emit({ requestId, type: "done", responseId: null });
-      await follow(turn, settings, () => asks.watchSession(turn));
     },
 
     cancel(requestId) {
       const turn = turns.get(requestId);
       if (!turn) return;
-      turn.toolCalls.abort();
+      Deferred.doneUnsafe(turn.toolCalls, Effect.void);
       const waitingOnYield = turn.yielded;
       if (waitingOnYield) continuing.delete(turn.sessionKey);
       const stopped = () => turn.finish({ requestId, type: "error", message: "cancelled" });
       const { url, client } = turn.gateway;
       const { version } = connection;
-      void abortRun(turn, client, waitingOnYield).then(
-        () => waitingOnYield && stopped(),
-        async (error: unknown) => {
+      activity.run(
+        Effect.gen(function* () {
+          const result = yield* Effect.result(abortRun(turn, client, waitingOnYield));
+          if (result._tag === "Success") {
+            if (waitingOnYield) stopped();
+            return;
+          }
           stopped();
-          if (!(error instanceof GatewayProtocolRequestError))
-            await abortOnceBack(turn, waitingOnYield, url, version);
-        },
+          if (!(result.failure instanceof GatewayRefused))
+            yield* abortOnceBack(turn, waitingOnYield, url, version);
+        }),
       );
     },
 
-    async steer(requestId, input) {
-      const turn = turns.get(requestId);
-      if (!turn) return false;
-      // What a call asked of the agent takes nothing once the call is over: the message waits for it.
-      if (calls.isCallWork(turn.runId)) return false;
-      // A message sent after a hand-off starts a turn of its own; the
-      // continuation, when it comes, is a run the agent started.
-      if (turn.yielded) {
-        continuing.delete(turn.sessionKey);
-        turn.finish({ requestId, type: "done", responseId: null });
-        return false;
-      }
-      // The gateway runs a send under its key: the turn owns it before its message
-      // row can arrive, which would otherwise read as one sent from elsewhere.
-      const key = crypto.randomUUID();
-      turn.steers.add(key);
-      try {
-        const sent = await sendAsOwner(
-          turn.gateway,
-          { sessionKey: turn.sessionKey, message: input, idempotencyKey: key, queueMode: "steer" },
-          tools.device,
+    steer(requestId, input) {
+      return Effect.gen(function* () {
+        const turn = turns.get(requestId);
+        if (!turn) return false;
+        // What a call asked of the agent takes nothing once the call is over: the message waits for it.
+        if (calls.isCallWork(turn.runId)) return false;
+        // A message sent after a hand-off starts a turn of its own; the
+        // continuation, when it comes, is a run the agent started.
+        if (turn.yielded) {
+          continuing.delete(turn.sessionKey);
+          turn.finish({ requestId, type: "done", responseId: null });
+          return false;
+        }
+        // The gateway runs a send under its key: the turn owns it before its message
+        // row can arrive, which would otherwise read as one sent from elsewhere.
+        const key = crypto.randomUUID();
+        turn.steers.add(key);
+        const result = yield* Effect.result(
+          sendAsOwner(
+            turn.gateway,
+            {
+              sessionKey: turn.sessionKey,
+              message: input,
+              idempotencyKey: key,
+              queueMode: "steer",
+            },
+            tools.device,
+          ),
         );
-        if (sent.runId) turn.steers.add(sent.runId);
+        if (result._tag === "Failure") {
+          turn.steers.delete(key);
+          return false;
+        }
+        if (result.success.runId) turn.steers.add(result.success.runId);
         return true;
-      } catch {
-        turn.steers.delete(key);
-        return false;
-      }
+      });
     },
 
     ...asks.methods,

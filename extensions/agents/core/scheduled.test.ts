@@ -1,3 +1,4 @@
+import { evaluate } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -11,7 +12,7 @@ const task = {
   delivery: { kind: "none" },
 };
 const can = { create: true, deliverToOtter: true, history: true, timeZones: true };
-const save = vi.fn(async () => "brief");
+const save = vi.fn(() => Effect.succeed("brief"));
 const kind = (name: string, provider: object, enabled = true) => ({
   kind: name,
   displayName: name,
@@ -21,19 +22,20 @@ const kind = (name: string, provider: object, enabled = true) => ({
 const types = new Map<string, unknown>([
   [
     "openclaw",
-    kind("openclaw", { schedules: { list: async () => ({ tasks: [task], can }), save } }),
+    kind("openclaw", { schedules: { list: () => evaluate(() => ({ tasks: [task], can })), save } }),
   ],
   [
     "hermes",
     kind("hermes", {
       schedules: {
-        list: async () => {
-          throw new Error("Can't reach Hermes.");
-        },
+        list: () =>
+          evaluate(() => {
+            throw new Error("Can't reach Hermes.");
+          }),
       },
     }),
   ],
-  ["unset", kind("unset", { schedules: { list: async () => null } })],
+  ["unset", kind("unset", { schedules: { list: () => evaluate(() => null) } })],
   ["off", kind("off", { schedules: { list: vi.fn() } }, false)],
   ["claude", kind("claude", {})],
 ]);
@@ -95,12 +97,14 @@ describe("scheduled tasks across agents", () => {
       prompt: "Go",
       schedule: { kind: "every", everyMs: 60_000 },
     } as const;
-    await saveScheduledTask("home", "brief", input);
+    await Effect.runPromise(saveScheduledTask("home", "brief", input));
     expect(save).toHaveBeenCalledWith({ enabled: true, model: "" }, "brief", input);
-    await expect(runScheduledTask("cc", "x")).rejects.toThrow(
+    await expect(Effect.runPromise(runScheduledTask("cc", "x"))).rejects.toThrow(
       "Claude Code doesn't run scheduled tasks.",
     );
-    await expect(runScheduledTask("gone", "x")).rejects.toThrow("isn't on this device");
+    await expect(Effect.runPromise(runScheduledTask("gone", "x"))).rejects.toThrow(
+      "isn't on this device",
+    );
   });
 });
 

@@ -1,3 +1,8 @@
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Schedule from "effect/Schedule";
+import { attempt, evaluate } from "@otter/shared/effects";
 import { runAgentBrowser } from "@otter/extension-browser/main";
 import {
   app,
@@ -34,21 +39,11 @@ import { dismissNotification, showNotification } from "./services/notifications.
 
 let backend: UtilityProcess | null = null;
 let stopping = false;
-function readiness() {
-  let signal!: () => void;
-  const waiting = new Promise<void>((resolve) => {
-    signal = resolve;
-  });
-  return { waiting, signal };
-}
-let ready = readiness();
+let ready = Deferred.makeUnsafe<void>();
 let serving = false;
-let restart: ReturnType<typeof setTimeout> | undefined;
+let restart: Fiber.Fiber<void> | undefined;
 let nextInvokeId = 1;
-const invoking = new Map<
-  number,
-  { resolve: (value: unknown) => void; reject: (error: Error) => void }
->();
+const invoking = new Map<number, Deferred.Deferred<unknown, Error>>();
 const forwarded = new Set<string>();
 reportedByBackend((channel) => forwarded.has(channel));
 
@@ -60,8 +55,9 @@ let restartDelay = RESTART_DELAY_MS;
 const send = (message: ToBackend) => backend?.postMessage(message);
 
 export function startBackend(): Promise<void> {
-  if (stopping || backend) return ready.waiting;
-  clearTimeout(restart);
+  if (stopping || backend) return Effect.runPromise(Deferred.await(ready));
+  restart?.interruptUnsafe();
+  restart = undefined;
   const child = utilityProcess.fork(path.join(__dirname, "backend.cjs"), [], {
     serviceName: "Otter Backend",
     env: {
@@ -84,7 +80,7 @@ export function startBackend(): Promise<void> {
       restartDelay = RESTART_DELAY_MS;
       send({ type: "presence", active: lastPresence });
       serving = true;
-      ready.signal();
+      Deferred.doneUnsafe(ready, Effect.void);
     } else {
       receive(message, child);
     }
@@ -95,31 +91,40 @@ export function startBackend(): Promise<void> {
     rejectInFlight();
     if (stopping) return;
     // Unsent calls survive a startup failure. Accepted writes are never replayed.
-    if (serving) ready = readiness();
+    if (serving) ready = Deferred.makeUnsafe<void>();
     serving = false;
     // During logout the OS can terminate the backend before Electron sees before-quit.
     if (code === constants.signals.SIGTERM)
       logger.warn("backend", `The mail backend was terminated (${code}). Starting it again.`);
     else logger.error("backend", `The mail backend exited (${code}). Starting it again.`);
-    restart = setTimeout(() => void startBackend(), restartDelay);
+    restart = Effect.runFork(
+      Effect.sleep(restartDelay).pipe(
+        Effect.map(() => {
+          restart = undefined;
+          void startBackend();
+        }),
+      ),
+    );
     restartDelay = Math.min(restartDelay * 2, RESTART_DELAY_MAX_MS);
   });
-  return ready.waiting;
+  return Effect.runPromise(Deferred.await(ready));
 }
 
 function rejectInFlight() {
-  for (const call of invoking.values()) call.reject(new Error("The mail backend stopped."));
+  for (const call of invoking.values())
+    Deferred.doneUnsafe(call, Effect.fail(new Error("The mail backend stopped.")));
   invoking.clear();
 }
 
 /** Settles once the backend serves its channels: the preload holds the page's invokes until then. */
-ipcMain.handle("backend:ready", () => ready.waiting);
+ipcMain.handle("backend:ready", () => Effect.runPromise(Deferred.await(ready)));
 
 export function stopBackend(): void {
   if (stopping) return;
   stopping = true;
-  clearTimeout(restart);
-  ready.signal();
+  restart?.interruptUnsafe();
+  restart = undefined;
+  Deferred.doneUnsafe(ready, Effect.void);
   rejectInFlight();
   send({ type: "shutdown" });
 }
@@ -130,31 +135,33 @@ export function invokeBackend<K extends keyof BackendCalls>(
   channel: K,
   ...args: Parameters<BackendCalls[K]>
 ): Promise<ReturnType<BackendCalls[K]>> {
-  return forward(channel, args[0]) as Promise<ReturnType<BackendCalls[K]>>;
+  return Effect.runPromise(forward(channel, args[0])) as Promise<ReturnType<BackendCalls[K]>>;
 }
 
-async function forward(channel: string, params?: unknown): Promise<unknown> {
-  await ready.waiting;
-  if (stopping || !backend || !serving) throw new Error("The mail backend stopped.");
+const forward = Effect.fnUntraced(function* (channel: string, params?: unknown) {
+  yield* Deferred.await(ready);
+  if (stopping || !backend || !serving)
+    return yield* Effect.fail(new Error("The mail backend stopped."));
   const child = backend;
   const id = nextInvokeId++;
-  return new Promise((resolve, reject) => {
-    invoking.set(id, { resolve, reject });
-    try {
-      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a process has none
-      child.postMessage({ type: "invoke", id, channel, params } satisfies ToBackend);
-    } catch (error) {
-      invoking.delete(id);
-      reject(error);
-    }
-  });
-}
+  const reply = Deferred.makeUnsafe<unknown, Error>();
+  invoking.set(id, reply);
+  return yield* evaluate(() => {
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a process has none
+    child.postMessage({ type: "invoke", id, channel, params } satisfies ToBackend);
+  }).pipe(
+    Effect.andThen(Deferred.await(reply)),
+    Effect.ensuring(Effect.sync(() => invoking.delete(id))),
+  );
+});
 
 function serve(channels: string[]): void {
   for (const channel of channels) {
     if (channel.startsWith("desktop:") || forwarded.has(channel)) continue;
     forwarded.add(channel);
-    ipcMain.handle(channel, (_event, params: unknown) => forward(channel, params));
+    ipcMain.handle(channel, (_event, params: unknown) =>
+      Effect.runPromise(forward(channel, params)),
+    );
   }
 }
 
@@ -163,7 +170,7 @@ const PRESENCE_POLL_MS = 15_000;
 let screenLocked = false;
 let systemSuspended = false;
 let lastPresence = false;
-let presencePoll: ReturnType<typeof setInterval> | null = null;
+let presencePoll: Fiber.Fiber<number> | null = null;
 
 function computePresence(): boolean {
   if (screenLocked || systemSuspended) return false;
@@ -182,8 +189,9 @@ function updatePresence(): void {
 }
 
 void app.whenReady().then(() => {
-  updatePresence();
-  presencePoll = setInterval(updatePresence, PRESENCE_POLL_MS);
+  presencePoll = Effect.runFork(
+    Effect.sync(updatePresence).pipe(Effect.repeat(Schedule.fixed(PRESENCE_POLL_MS))),
+  );
   powerMonitor.on("suspend", () => {
     systemSuspended = true;
     updatePresence();
@@ -204,7 +212,7 @@ void app.whenReady().then(() => {
   app.on("browser-window-focus", updatePresence);
   app.on("before-quit", () => {
     // Shut down the backend in parallel with windows closing, rather than waiting for will-quit.
-    if (presencePoll) clearInterval(presencePoll);
+    presencePoll?.interruptUnsafe();
     presencePoll = null;
     stopBackend();
   });
@@ -213,15 +221,19 @@ void app.whenReady().then(() => {
 function receive(message: Exclude<FromBackend, { type: "ready" }>, child: UtilityProcess): void {
   if (message.type === "result") {
     const call = invoking.get(message.id);
-    invoking.delete(message.id);
-    if (message.error !== undefined) call?.reject(new Error(message.error));
-    else call?.resolve(message.result);
+    if (call)
+      Deferred.doneUnsafe(
+        call,
+        message.error === undefined
+          ? Effect.succeed(message.result)
+          : Effect.fail(new Error(message.error)),
+      );
   } else if (message.type === "request") {
     const { id, kind, params } = message;
     const reply = (data: ToBackend) => {
       if (backend === child) send(data);
     };
-    answer(kind, params).then(
+    Effect.runPromise(answer(kind, params)).then(
       (result) => reply({ type: "reply", id, result }),
       (err: unknown) =>
         reply({ type: "reply", id, error: err instanceof Error ? err.message : String(err) }),
@@ -231,23 +243,25 @@ function receive(message: Exclude<FromBackend, { type: "ready" }>, child: Utilit
   }
 }
 
-async function answer(
+const answer = Effect.fnUntraced(function* (
   kind: keyof MainRequests,
   params: MainRequests[keyof MainRequests]["params"],
-): Promise<unknown> {
+): Effect.fn.Return<unknown, Error> {
   switch (kind) {
     case "seal": {
       const { text } = params as MainRequests["seal"]["params"];
       // The Keychain refused or couldn't be reached (a denied prompt, a locked keychain).
-      if (!safeStorage.isEncryptionAvailable()) throw new Error(SECRETS_UNAVAILABLE);
-      return safeStorage.encryptString(text).toString("base64");
+      if (!(yield* evaluate(() => safeStorage.isEncryptionAvailable())))
+        return yield* Effect.fail(new Error(SECRETS_UNAVAILABLE));
+      return yield* evaluate(() => safeStorage.encryptString(text).toString("base64"));
     }
     case "unseal": {
       const { sealed } = params as MainRequests["unseal"]["params"];
-      return safeStorage.decryptString(Buffer.from(sealed, "base64"));
+      return yield* evaluate(() => safeStorage.decryptString(Buffer.from(sealed, "base64")));
     }
     case "unsealMany": {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error(SECRETS_UNAVAILABLE);
+      if (!(yield* evaluate(() => safeStorage.isEncryptionAvailable())))
+        return yield* Effect.fail(new Error(SECRETS_UNAVAILABLE));
       const { items } = params as MainRequests["unsealMany"]["params"];
       return items.map((sealed) => {
         try {
@@ -258,40 +272,51 @@ async function answer(
       });
     }
     case "openExternal": {
-      await shell.openExternal((params as MainRequests["openExternal"]["params"]).url);
+      yield* attempt(() =>
+        shell.openExternal((params as MainRequests["openExternal"]["params"]).url),
+      );
       return;
     }
     case "openFile": {
       const { name, bytes } = params as MainRequests["openFile"]["params"];
-      const error = await shell.openPath(await tempFile(name, bytes));
-      if (error) throw new Error(error);
+      const file = yield* tempFile(name, bytes);
+      const error = yield* attempt(() => shell.openPath(file));
+      if (error) return yield* Effect.fail(new Error(error));
       return;
     }
     case "saveFile": {
       const { name, bytes } = params as MainRequests["saveFile"]["params"];
-      const result = await dialog.showSaveDialog({ defaultPath: name });
+      const result = yield* attempt(() => dialog.showSaveDialog({ defaultPath: name }));
       if (result.canceled || !result.filePath) return false;
-      await fs.writeFile(result.filePath, bytes);
+      yield* attempt(() => fs.writeFile(result.filePath, bytes));
       return true;
     }
     case "browser": {
       const { command, args } = params as MainRequests["browser"]["params"];
-      return runAgentBrowser(command, args);
+      return yield* attempt(() => runAgentBrowser(command, args));
     }
     case "pickFiles": {
-      const result = await dialog.showOpenDialog({ properties: ["openFile", "multiSelections"] });
+      const result = yield* attempt(() =>
+        dialog.showOpenDialog({ properties: ["openFile", "multiSelections"] }),
+      );
       if (result.canceled) return [];
-      return Promise.all(
-        result.filePaths.map(async (file) => ({
-          name: path.basename(file),
-          mimeType:
-            MIME_BY_EXT[path.extname(file).slice(1).toLowerCase()] ?? "application/octet-stream",
-          bytes: new Uint8Array(await fs.readFile(file)),
-        })),
+      return yield* Effect.forEach(
+        result.filePaths,
+        (file) =>
+          attempt(() => fs.readFile(file)).pipe(
+            Effect.map((bytes) => ({
+              name: path.basename(file),
+              mimeType:
+                MIME_BY_EXT[path.extname(file).slice(1).toLowerCase()] ??
+                "application/octet-stream",
+              bytes: new Uint8Array(bytes),
+            })),
+          ),
+        { concurrency: "unbounded" },
       );
     }
   }
-}
+});
 
 function carryOut(effect: MainEffect): void {
   switch (effect.kind) {
@@ -379,15 +404,15 @@ function sanitizeFilename(name: string): string {
   return cleaned || "attachment";
 }
 
-export async function tempFile(name: string, bytes: Uint8Array): Promise<string> {
+export const tempFile = Effect.fnUntraced(function* (name: string, bytes: Uint8Array) {
   const key = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
   const file = path.join(app.getPath("temp"), "otter-files", key, sanitizeFilename(name));
-  const existing = await fs.stat(file).catch(() => null);
+  const existing = yield* attempt(() => fs.stat(file)).pipe(Effect.orElseSucceed(() => null));
   if (!existing || existing.size !== bytes.length) {
-    await fs.mkdir(path.dirname(file), { recursive: true });
+    yield* attempt(() => fs.mkdir(path.dirname(file), { recursive: true }));
     const tmp = `${file}.${process.pid}.tmp`;
-    await fs.writeFile(tmp, bytes, { mode: 0o600 });
-    await fs.rename(tmp, file);
+    yield* attempt(() => fs.writeFile(tmp, bytes, { mode: 0o600 }));
+    yield* attempt(() => fs.rename(tmp, file));
   }
   return file;
-}
+});

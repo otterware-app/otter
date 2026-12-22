@@ -1,3 +1,4 @@
+import * as Data from "effect/Data";
 export const SIGNED_OUT_MESSAGE = "Signed out of Google. Sign in to this account again.";
 
 /** Google's consent screen lets people untick Gmail access; every Gmail call then fails. */
@@ -7,9 +8,11 @@ export const GMAIL_ACCESS_MISSING_MESSAGE =
 /** Google's token endpoint failed on its side; the sign-in itself is fine. */
 export const GOOGLE_UNAVAILABLE_MESSAGE = "Google sign-in is having trouble right now.";
 
-export class SignInCancelledError extends Error {
+export class SignInCancelledError extends Data.TaggedError("SignInCancelledError")<{
+  message: string;
+}> {
   constructor() {
-    super("Sign-in was cancelled.");
+    super({ message: "Sign-in was cancelled." });
   }
 }
 

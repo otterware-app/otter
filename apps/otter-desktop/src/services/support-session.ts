@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/shared/effects";
+import { z } from "zod";
 import { constants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -32,76 +35,93 @@ export function validSupportReport(value: unknown): value is SupportReport {
 }
 
 /** Bound reads and refuse links: agents can write drafts, never redirect reads elsewhere. */
-async function readFile(file: string, maxCharacters = MAX_SUPPORT_BODY): Promise<string> {
-  const handle = await fs.open(
-    file,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+const readFile = (file: string, maxCharacters = MAX_SUPPORT_BODY) =>
+  Effect.acquireUseRelease(
+    attempt(() => fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)),
+    Effect.fnUntraced(function* (handle) {
+      const stat = yield* attempt(() => handle.stat());
+      const limit = maxCharacters * 4 + 4_096;
+      if (!stat.isFile() || stat.size > limit)
+        return yield* Effect.fail(new Error("The support file is too large or invalid."));
+      const bytes = Buffer.alloc(limit + 1);
+      const { bytesRead } = yield* attempt(() => handle.read(bytes, 0, bytes.length, 0));
+      if (bytesRead > limit) return yield* Effect.fail(new Error("The support file is too large."));
+      return bytes.subarray(0, bytesRead).toString("utf8");
+    }),
+    (handle) => Effect.promise(() => handle.close()),
   );
-  try {
-    const stat = await handle.stat();
-    const limit = maxCharacters * 4 + 4_096;
-    if (!stat.isFile() || stat.size > limit)
-      throw new Error("The support file is too large or invalid.");
-    const bytes = Buffer.alloc(limit + 1);
-    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
-    if (bytesRead > limit) throw new Error("The support file is too large.");
-    return bytes.subarray(0, bytesRead).toString("utf8");
-  } finally {
-    await handle.close();
-  }
-}
 
-async function checkedDirectory(home: string, id: unknown): Promise<string> {
-  const directory = supportDirectory(home, id);
-  if (!(await fs.lstat(directory)).isDirectory()) throw new Error("Invalid support session.");
+const checkedDirectory = Effect.fnUntraced(function* (home: string, id: unknown) {
+  const directory = yield* evaluate(() => supportDirectory(home, id));
+  const stat = yield* attempt(() => fs.lstat(directory));
+  if (!stat.isDirectory()) return yield* Effect.fail(new Error("Invalid support session."));
   return directory;
-}
+});
 
-export async function rememberSupportSession(home: string, session: SupportSession): Promise<void> {
-  const directory = await checkedDirectory(home, session.id);
-  await fs.writeFile(path.join(directory, "session.json"), JSON.stringify(session), {
-    mode: 0o600,
-  });
-  await fs.writeFile(path.join(home, "support", "active.json"), JSON.stringify(session.id), {
-    mode: 0o600,
-  });
-}
+export const rememberSupportSession = Effect.fnUntraced(function* (
+  home: string,
+  session: SupportSession,
+) {
+  const directory = yield* checkedDirectory(home, session.id);
+  yield* attempt(() =>
+    fs.writeFile(path.join(directory, "session.json"), JSON.stringify(session), { mode: 0o600 }),
+  );
+  yield* attempt(() =>
+    fs.writeFile(path.join(home, "support", "active.json"), JSON.stringify(session.id), {
+      mode: 0o600,
+    }),
+  );
+});
 
-export async function resumeSupportSession(home: string): Promise<SupportSession | null> {
-  try {
-    const id: unknown = JSON.parse(await readFile(path.join(home, "support", "active.json")));
-    const directory = await checkedDirectory(home, id);
-    const session = JSON.parse(
-      await readFile(path.join(directory, "session.json"), MAX_SUPPORT_BODY * 2 + 15_000),
-    ) as SupportSession;
-    if (
-      session.id !== id ||
-      (session.agent !== "claude" && session.agent !== "codex") ||
-      !validSupportReport(session.report) ||
-      typeof session.body !== "string" ||
-      session.body.length > MAX_SUPPORT_BODY
+const sessionFile = z.looseObject({
+  id: z.string(),
+  agent: z.enum(["claude", "codex"]),
+  report: z.custom<SupportReport>(validSupportReport),
+  body: z.string().max(MAX_SUPPORT_BODY),
+  hasScreenshot: z.boolean().catch(false),
+  diagnostics: z
+    .custom<SupportSession["diagnostics"]>(
+      (value) =>
+        value === null ||
+        (typeof value === "object" &&
+          value !== null &&
+          "schemaVersion" in value &&
+          value.schemaVersion === 1),
     )
-      return null;
-    return session;
-  } catch {
-    return null;
-  }
-}
+    .catch(null),
+});
 
-export async function readSupportDraft(home: string, id: unknown): Promise<SupportDraft | null> {
-  const directory = await checkedDirectory(home, id);
+export const resumeSupportSession = (home: string) =>
+  Effect.gen(function* () {
+    const active = yield* readFile(path.join(home, "support", "active.json"));
+    const id = yield* evaluate(() => z.string().parse(JSON.parse(active)));
+    const directory = yield* checkedDirectory(home, id);
+    const text = yield* readFile(
+      path.join(directory, "session.json"),
+      MAX_SUPPORT_BODY * 2 + 15_000,
+    );
+    const session = yield* evaluate(() => sessionFile.parse(JSON.parse(text)));
+    return session.id === id ? session : null;
+  }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+export const readSupportDraft = Effect.fnUntraced(function* (
+  home: string,
+  id: unknown,
+): Effect.fn.Return<SupportDraft | null, Error> {
+  const directory = yield* checkedDirectory(home, id);
   for (const kind of ["issue", "findings"] as const) {
-    try {
-      return parseSupportDraft(await readFile(path.join(directory, `${kind}.md`)), kind);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
+    const file = yield* Effect.result(readFile(path.join(directory, `${kind}.md`)));
+    if (file._tag === "Success")
+      return yield* evaluate(() => parseSupportDraft(file.success, kind));
+    if (!("code" in file.failure) || file.failure.code !== "ENOENT")
+      return yield* Effect.fail(file.failure);
   }
   return null;
-}
+});
 
-export async function forgetSupportSession(home: string, id: unknown): Promise<void> {
-  supportDirectory(home, id);
-  const current = await resumeSupportSession(home);
-  if (current?.id === id) await fs.rm(path.join(home, "support", "active.json"), { force: true });
-}
+export const forgetSupportSession = Effect.fnUntraced(function* (home: string, id: unknown) {
+  yield* evaluate(() => supportDirectory(home, id));
+  const current = yield* resumeSupportSession(home);
+  if (current?.id === id)
+    yield* attempt(() => fs.rm(path.join(home, "support", "active.json"), { force: true }));
+});

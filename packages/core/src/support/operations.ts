@@ -6,11 +6,11 @@ import { errorReportsConfig } from "@otter/runtime/support/error-reports";
 import { collectSupportDiagnostics } from "./support.ts";
 
 export const reports: Operations<ErrorReportOperations> = {
-  config: () => attempt(errorReportsConfig),
+  config: () => errorReportsConfig,
 };
 
 export const support: Operations<SupportOperations> = {
-  diagnostics: () => attempt(collectSupportDiagnostics),
+  diagnostics: () => collectSupportDiagnostics,
   saveReport: (params) =>
     attempt(() => {
       if (typeof params?.contents !== "string" || params.contents.length > MAX_SUPPORT_BODY)

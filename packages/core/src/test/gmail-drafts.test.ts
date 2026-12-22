@@ -18,7 +18,7 @@ beforeEach(() => {
   setPlatform({
     database: () => database,
     google: { getAccessToken: async () => "token" },
-    asyncContext: () => ({ get: () => undefined }),
+
     log: vi.fn(),
     broadcast: vi.fn(),
   } as unknown as Platform);
@@ -50,12 +50,14 @@ it("retains unseen local draft rows if five short pages leave a continuation tok
   store.upsertMessages(account, [
     mapMessageSummary({ id: "old", threadId: "shared", labelIds: ["DRAFT"] }),
   ]);
-  await syncGmail(account, {
-    update: vi.fn(),
-    assertActive: vi.fn(),
-    bumpRevision: vi.fn(),
-    newMail: async () => {},
-  });
+  await Effect.runPromise(
+    syncGmail(account, {
+      update: vi.fn(),
+      assertActive: vi.fn(),
+      bumpRevision: vi.fn(),
+      newMail: () => Effect.void,
+    }),
+  );
   expect(pages).toBe(5);
   expect(store.getMessageIdsForLabel(account, "DRAFT")).toEqual(["old"]);
 });

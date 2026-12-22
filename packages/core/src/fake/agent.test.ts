@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ChatEvent } from "@otter/contracts/agent-provider";
@@ -7,8 +8,10 @@ import { DEMO_AGENTS, STUDIO_SESSIONS } from "./chats.ts";
 const turn = (kind: string, input: string, settings = {}) => {
   const provider = scriptedAgent(DEMO_AGENTS.studio, kind);
   const events: ChatEvent[] = [];
-  const done = provider.sendTurn({ requestId: "r1234567890", input }, settings as never, (e) =>
-    events.push(e),
+  const done = Effect.runPromise(
+    provider.sendTurn({ requestId: "r1234567890", input }, settings as never, (e) =>
+      events.push(e),
+    ),
   );
   return { provider, events, done };
 };
@@ -42,6 +45,6 @@ describe("the scripted agent", () => {
     });
     provider.shutdown();
     const [session] = Object.keys(STUDIO_SESSIONS);
-    expect(await provider.readSession({} as never, session!)).toHaveLength(2);
+    expect(await Effect.runPromise(provider.readSession({} as never, session!))).toHaveLength(2);
   });
 });

@@ -157,9 +157,7 @@ const sealSignIn = Effect.fnUntraced(function* (
   refreshToken: string,
   tokens: GoogleTokens,
 ): Effect.fn.Return<SignInResult, Error | GoogleTokenError> {
-  const claims = yield* attempt(() =>
-    verifyGoogleJwt(tokens.id_token!, clientId(env), googleKeys(env)),
-  );
+  const claims = yield* verifyGoogleJwt(tokens.id_token!, clientId(env), googleKeys(env));
   const secretKey = yield* key(env, "seal");
   const sealed = yield* attempt(() =>
     new EncryptJWT({

@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/runtime/effects";
 import PostalMime from "postal-mime";
 import { utf8Encode } from "@otter/shared/bytes";
 
@@ -18,8 +20,12 @@ export interface ParsedMessage {
   headers: { name: string; value: string }[];
 }
 
-export async function parseMessage(source: Uint8Array | string): Promise<ParsedMessage> {
-  const email = await PostalMime.parse(source, { attachmentEncoding: "arraybuffer" });
+export const parseMessage = Effect.fnUntraced(function* (
+  source: Uint8Array | string,
+): Effect.fn.Return<ParsedMessage, Error> {
+  const email = yield* attempt(() =>
+    PostalMime.parse(source, { attachmentEncoding: "arraybuffer" }),
+  );
   return {
     html: email.html ?? null,
     text: email.text ?? null,
@@ -40,4 +46,4 @@ export async function parseMessage(source: Uint8Array | string): Promise<ParsedM
     })),
     headers: email.headers.map((header) => ({ name: header.key, value: header.value })),
   };
-}
+});

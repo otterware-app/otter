@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type { ChatEvent } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -14,7 +15,8 @@ setPlatform({
   log: () => {},
   onResume: () => () => {},
 } as unknown as Platform);
-vi.mock("@openclaw/gateway-client/browser", () => ({
+vi.mock("@openclaw/gateway-client/browser", async (original) => ({
+  ...(await original<typeof import("@openclaw/gateway-client/browser")>()),
   GatewayBrowserDeviceAuthLifecycle: class {
     buildPlan = vi.fn();
     acceptHello = vi.fn();
@@ -50,10 +52,12 @@ function start(answer: (method: string, params: Record<string, unknown>) => unkn
     return {};
   });
   const events: ChatEvent[] = [];
-  const ended = openclaw.sendTurn(
-    { requestId: "req-1", input: "Should I split my work into separate inboxes?" },
-    settings,
-    (e) => events.push(e),
+  const ended = Effect.runPromise(
+    openclaw.sendTurn(
+      { requestId: "req-1", input: "Should I split my work into separate inboxes?" },
+      settings,
+      (e) => events.push(e),
+    ),
   );
   const end = async () => {
     await vi.waitFor(() =>
@@ -99,10 +103,14 @@ describe("a new OpenClaw chat's title", () => {
     );
     const session = events.find((e) => e.type === "session");
     await vi.waitFor(() =>
-      expect(fixture.request).toHaveBeenCalledWith("sessions.patch", {
-        key: session?.type === "session" && session.sessionId,
-        label: "Separate work inboxes",
-      }),
+      expect(fixture.request).toHaveBeenCalledWith(
+        "sessions.patch",
+        {
+          key: session?.type === "session" && session.sessionId,
+          label: "Separate work inboxes",
+        },
+        { signal: expect.any(AbortSignal) },
+      ),
     );
     await end();
   });
@@ -120,7 +128,9 @@ describe("a new OpenClaw chat's title", () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(events.some((e) => e.type === "title")).toBe(false);
-    expect(fixture.request).not.toHaveBeenCalledWith("sessions.patch", expect.anything());
+    expect(fixture.request).not.toHaveBeenCalledWith("sessions.patch", expect.anything(), {
+      signal: expect.any(AbortSignal),
+    });
     await end();
   });
 });
@@ -129,12 +139,18 @@ describe("retitling an OpenClaw chat", () => {
   it("keeps a name given by hand as the session's label", async () => {
     fixture.request.mockResolvedValue({});
     await expect(
-      openclaw.retitle!(settings, "agent:main:otter-mail:c-1", { title: "Inbox plan" }),
+      Effect.runPromise(
+        openclaw.retitle!(settings, "agent:main:otter-mail:c-1", { title: "Inbox plan" }),
+      ),
     ).resolves.toBe("Inbox plan");
-    expect(fixture.request).toHaveBeenCalledWith("sessions.patch", {
-      key: "agent:main:otter-mail:c-1",
-      label: "Inbox plan",
-    });
+    expect(fixture.request).toHaveBeenCalledWith(
+      "sessions.patch",
+      {
+        key: "agent:main:otter-mail:c-1",
+        label: "Inbox plan",
+      },
+      { signal: expect.any(AbortSignal) },
+    );
     expect(fixture.request).not.toHaveBeenCalledWith(
       "sessions.title.prepare",
       expect.anything(),
@@ -147,9 +163,11 @@ describe("retitling an OpenClaw chat", () => {
       method === "sessions.title.prepare" ? { title: "Separate work inboxes" } : {},
     );
     await expect(
-      openclaw.retitle!(settings, "agent:rowan:otter-mail:c-1", {
-        message: "Should I split my work into separate inboxes?",
-      }),
+      Effect.runPromise(
+        openclaw.retitle!(settings, "agent:rowan:otter-mail:c-1", {
+          message: "Should I split my work into separate inboxes?",
+        }),
+      ),
     ).resolves.toBe("Separate work inboxes");
     expect(fixture.request).toHaveBeenCalledWith(
       "sessions.title.prepare",
@@ -159,9 +177,13 @@ describe("retitling an OpenClaw chat", () => {
       },
       expect.anything(),
     );
-    expect(fixture.request).toHaveBeenCalledWith("sessions.patch", {
-      key: "agent:rowan:otter-mail:c-1",
-      label: "Separate work inboxes",
-    });
+    expect(fixture.request).toHaveBeenCalledWith(
+      "sessions.patch",
+      {
+        key: "agent:rowan:otter-mail:c-1",
+        label: "Separate work inboxes",
+      },
+      { signal: expect.any(AbortSignal) },
+    );
   });
 });

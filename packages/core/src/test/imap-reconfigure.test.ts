@@ -1,3 +1,4 @@
+import { mailProvider } from "./mail-provider.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { ImapSettings } from "@otter/contracts/mail";
 import type { MessageDetail } from "@otter/contracts/mail-model";
@@ -7,7 +8,10 @@ import { beforeEach, afterEach, expect, it, vi } from "vite-plus/test";
 import { addAccount, assertMailboxActive } from "@otter/runtime/connections/account-store";
 import { getImapPassword, setImapPassword } from "@otter/runtime/connections/imap-passwords";
 import { addImapAccount } from "@otter/extension-mail/core/operations/imap-accounts";
-import { accessFor, noteSignInFailure } from "@otter/extension-mail/core/providers/imap/connection";
+import {
+  imapAccess,
+  noteSignInFailure,
+} from "@otter/extension-mail/core/providers/imap/connection";
 import { MailProtocolError } from "@otter/extension-mail/core/protocols/index";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import {
@@ -23,7 +27,7 @@ import { gate } from "@otter/runtime/testing";
 const fetchAttachment = vi.hoisted(() => vi.fn<() => Promise<Uint8Array>>());
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
   capabilitiesOf: () => null,
-  providerFor: () => ({ fetchAttachment }),
+  providerFor: () => mailProvider({ fetchAttachment }),
 }));
 vi.mock("@otter/runtime/connections/linked-accounts", () => ({
   accountAdded: () => Effect.void,
@@ -31,8 +35,8 @@ vi.mock("@otter/runtime/connections/linked-accounts", () => ({
 }));
 vi.mock("@otter/extension-mail/core/protocols/index", async (original) => ({
   ...(await original<typeof import("@otter/extension-mail/core/protocols/index")>()),
-  connectImap: async () => ({ logout: async () => {} }),
-  connectSmtp: async () => ({ quit: async () => {} }),
+  connectImap: () => Effect.succeed({ logout: () => Effect.void }),
+  connectSmtp: () => Effect.succeed({ quit: () => Effect.void }),
 }));
 vi.mock("@otter/extension-mail/core/sync/mail-sync", async (original) => ({
   ...(await original<typeof import("@otter/extension-mail/core/sync/mail-sync")>()),
@@ -109,13 +113,15 @@ beforeEach(async () => {
     broadcast: vi.fn(),
     log: vi.fn(),
   } as unknown as Platform);
-  await addAccount({ id, email: id, name: "Owner", provider: "imap", imap: initial });
-  await setImapPassword(id, "old");
+  await Effect.runPromise(
+    addAccount({ id, email: id, name: "Owner", provider: "imap", imap: initial }),
+  );
+  await Effect.runPromise(setImapPassword(id, "old"));
   for (const accountId of [id, other]) {
     store.upsertMessageDetail(accountId, message);
     store.setKv("imapSync:" + accountId, "cursor");
     store.setKv(`unsubscribed:${accountId}:sender@example.test`, "1");
-    await bytes(accountId);
+    await Effect.runPromise(bytes(accountId));
   }
   claimDelivery(id, "sent", "draft", "digest");
   listSchedules();
@@ -131,15 +137,15 @@ it.each([
   { ...initial, smtp: { ...initial.smtp, port: 587 } },
 ])("isolates old IMAP provider data for a different endpoint (%#)", async (settings) => {
   const prior = mailboxSession(id);
-  const old = await accessFor(id);
+  const old = await Effect.runPromise(imapAccess(id));
   await configure(settings, "old");
   expect(prior.current()).toBe(false);
   expect(store.getMessageDetail(id, message.id)).toBeNull();
   expect(store.getKv("imapSync:" + id)).toBeNull();
-  expect(await hasCachedAttachment(id, message.id, "part")).toBe(false);
+  expect(await Effect.runPromise(hasCachedAttachment(id, message.id, "part"))).toBe(false);
   fetchAttachment.mockResolvedValue(Uint8Array.of(2));
-  expect(await bytes()).toEqual(Uint8Array.of(2));
-  expect(await bytes(other)).toEqual(Uint8Array.of(1));
+  expect(await Effect.runPromise(bytes())).toEqual(Uint8Array.of(2));
+  expect(await Effect.runPromise(bytes(other))).toEqual(Uint8Array.of(1));
   expect(store.getMessageDetail(other, message.id)?.subject).toBe("Original");
   expect(store.getKv("imapSync:" + other)).toBe("cursor");
   expect(store.getKv(`unsubscribed:${id}:sender@example.test`)).toBeNull();
@@ -161,7 +167,7 @@ it("retains cached mail and attachments for a password-only reconnect", async ()
   await configure({ ...initial, imap: { ...initial.imap, host: "OLD.EXAMPLE.TEST" } });
   expect(prior.current()).toBe(true);
   expect(store.getMessageDetail(id, message.id)?.subject).toBe("Original");
-  expect(await hasCachedAttachment(id, message.id, "part")).toBe(true);
+  expect(await Effect.runPromise(hasCachedAttachment(id, message.id, "part"))).toBe(true);
   expect(listSchedules()[0]?.state).toBe("pending");
   expect(store.getKv(`unsubscribed:${id}:sender@example.test`)).toBe("1");
   expect(getImapPassword(id)).toBe("new");
@@ -179,10 +185,13 @@ it("rejects mail I/O started while the new keychain entry is being committed", a
   await pending.promise;
   const interim = mailboxSession(id);
   expect(() => assertMailboxActive(id)).toThrow("being reconfigured");
-  await expect(accessFor(id)).rejects.toThrow("being reconfigured");
+  await expect(Effect.runPromise(imapAccess(id))).rejects.toThrow("being reconfigured");
   release.resolve();
   await changing;
   expect(interim.current()).toBe(false);
   expect(() => assertMailboxActive(id)).not.toThrow();
-  expect(await accessFor(id)).toMatchObject({ settings: { username: "second" }, password: "new" });
+  expect(await Effect.runPromise(imapAccess(id))).toMatchObject({
+    settings: { username: "second" },
+    password: "new",
+  });
 });

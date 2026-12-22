@@ -63,9 +63,10 @@ describe("agent changes", () => {
       turn: () => ({ requestId: "run-1", emit: (event: ChatEvent) => events.push(event) }),
     };
     const args = { body: "A".repeat(5000), subject: "Dinner Saturday", to: "maya@example.com" };
-    expect((await runAgentTool(caller, "save_draft", args)).isError).toBe(false);
+    expect((await Effect.runPromise(runAgentTool(caller, "save_draft", args))).isError).toBe(false);
     expect(
-      (await runAgentTool(caller, "save_draft", { ...args, draftId: "draft-1" })).isError,
+      (await Effect.runPromise(runAgentTool(caller, "save_draft", { ...args, draftId: "draft-1" })))
+        .isError,
     ).toBe(false);
     expect(events).toEqual([
       {
@@ -92,10 +93,12 @@ describe("agent changes", () => {
   it("doesn't claim a failed save created a draft", async () => {
     state.failDraft = true;
     const emit = vi.fn();
-    const result = await runAgentTool(
-      { mode: () => "full-access", turn: () => ({ requestId: "run-1", emit }) },
-      "save_draft",
-      { subject: "Dinner" },
+    const result = await Effect.runPromise(
+      runAgentTool(
+        { mode: () => "full-access", turn: () => ({ requestId: "run-1", emit }) },
+        "save_draft",
+        { subject: "Dinner" },
+      ),
     );
     expect(result.isError).toBe(true);
     expect(emit).not.toHaveBeenCalled();
@@ -104,10 +107,12 @@ describe("agent changes", () => {
   it("keeps confirmed changes when a later conversation in the batch fails", async () => {
     state.failThread = "second";
     const emit = vi.fn();
-    const result = await runAgentTool(
-      { mode: () => "full-access", turn: () => ({ requestId: "run-1", emit }) },
-      "update_threads",
-      { threadIds: ["first", "second"], read: true },
+    const result = await Effect.runPromise(
+      runAgentTool(
+        { mode: () => "full-access", turn: () => ({ requestId: "run-1", emit }) },
+        "update_threads",
+        { threadIds: ["first", "second"], read: true },
+      ),
     );
     expect(result.isError).toBe(true);
     expect(emit).toHaveBeenCalledExactlyOnceWith({
@@ -132,10 +137,12 @@ describe("agent changes", () => {
     { removeLabels: ["Receipts"] },
   ])("records conversation changes for %j", async (operation) => {
     const emit = vi.fn();
-    const result = await runAgentTool(
-      { mode: () => "full-access", turn: () => ({ requestId: "run-1", emit }) },
-      "update_threads",
-      { threadIds: ["first"], ...operation },
+    const result = await Effect.runPromise(
+      runAgentTool(
+        { mode: () => "full-access", turn: () => ({ requestId: "run-1", emit }) },
+        "update_threads",
+        { threadIds: ["first"], ...operation },
+      ),
     );
     expect(result.isError).toBe(false);
     expect(emit).toHaveBeenCalledExactlyOnceWith({
@@ -155,10 +162,12 @@ describe("agent changes", () => {
       events.push(event);
       if (event.type === "approval") answerToolApproval(event.approval.id, "deny");
     };
-    const result = await runAgentTool(
-      { mode: () => "approval-required", turn: () => ({ requestId: "run-1", emit }) },
-      "create_label",
-      { name: "Receipts" },
+    const result = await Effect.runPromise(
+      runAgentTool(
+        { mode: () => "approval-required", turn: () => ({ requestId: "run-1", emit }) },
+        "create_label",
+        { name: "Receipts" },
+      ),
     );
     expect(result.isError).toBe(true);
     expect(events.some((event) => event.type === "change")).toBe(false);
@@ -170,10 +179,10 @@ describe("agent changes", () => {
     state.onSave = () => {
       requestId = "run-2";
     };
-    await runAgentTool(
-      { mode: () => "full-access", turn: () => ({ requestId, emit }) },
-      "save_draft",
-      { subject: "Dinner" },
+    await Effect.runPromise(
+      runAgentTool({ mode: () => "full-access", turn: () => ({ requestId, emit }) }, "save_draft", {
+        subject: "Dinner",
+      }),
     );
     expect(emit.mock.calls[0][0].requestId).toBe("run-1");
   });
@@ -187,8 +196,10 @@ describe("agent changes", () => {
     const stop = new AbortController();
     const release = gate();
     state.wait = release.promise;
-    const first = runAgentTool(caller, "save_draft", { subject: "First" });
-    const second = runAgentTool(caller, "save_draft", { subject: "Second" }, stop.signal);
+    const first = Effect.runPromise(runAgentTool(caller, "save_draft", { subject: "First" }));
+    const second = Effect.runPromise(
+      runAgentTool(caller, "save_draft", { subject: "Second" }, stop.signal),
+    );
     stop.abort();
     release.resolve();
     expect((await first).isError).toBe(false);
@@ -201,8 +212,8 @@ describe("agent changes", () => {
     const caller = { mode: () => "full-access" as const, turn: () => ({ requestId, emit }) };
     const release = gate();
     state.wait = release.promise;
-    const first = runAgentTool(caller, "save_draft", { subject: "First" });
-    const second = runAgentTool(caller, "save_draft", { subject: "Second" });
+    const first = Effect.runPromise(runAgentTool(caller, "save_draft", { subject: "First" }));
+    const second = Effect.runPromise(runAgentTool(caller, "save_draft", { subject: "Second" }));
     requestId = "next";
     release.resolve();
     expect((await first).isError).toBe(false);

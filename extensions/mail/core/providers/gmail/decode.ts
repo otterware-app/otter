@@ -2,7 +2,7 @@ import type { MessageDetail, MessageSummary } from "@otter/contracts/mail-model"
 import { parseAddressEntry } from "@otter/shared/mail-address";
 import { fromBase64, utf8Decode } from "@otter/shared/bytes";
 
-interface MimePart {
+export interface MimePart {
   mimeType?: string;
   filename?: string;
   headers?: { name: string; value: string }[];

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type { ChatEvent } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -14,7 +15,8 @@ setPlatform({
   log: () => {},
   onResume: () => () => {},
 } as unknown as Platform);
-vi.mock("@openclaw/gateway-client/browser", () => ({
+vi.mock("@openclaw/gateway-client/browser", async (original) => ({
+  ...(await original<typeof import("@openclaw/gateway-client/browser")>()),
   GatewayBrowserDeviceAuthLifecycle: class {
     buildPlan = vi.fn();
     acceptHello = vi.fn();
@@ -66,8 +68,8 @@ function gateway(history: () => unknown, pending: unknown[] = []) {
 
 async function resume(requestId: string) {
   const events: ChatEvent[] = [];
-  const ended = openclaw.resume!({ requestId, sessionId: "s" }, settings, (event) =>
-    events.push(event),
+  const ended = Effect.runPromise(
+    openclaw.resume!({ requestId, sessionId: "s" }, settings, (event) => events.push(event)),
   );
   return { events, ended };
 }
@@ -188,7 +190,11 @@ describe("OpenClaw runs picked up again", () => {
         },
       },
     ]);
-    await openclaw.answerQuestion!("req-1", "ask_1", { target: ["Production"] });
+    await Promise.all([
+      Effect.runPromise(openclaw.answerQuestion!("req-1", "ask_1", { target: ["Production"] })),
+      Effect.runPromise(openclaw.answerQuestion!("req-1", "ask_1", { target: ["Production"] })),
+    ]);
+    expect(resolved).toHaveBeenCalledTimes(1);
     expect(resolved).toHaveBeenCalledWith({
       id: "ask_1",
       answers: { answers: { target: ["Production"] } },
@@ -302,14 +308,18 @@ describe("OpenClaw runs picked up again", () => {
         },
       }),
     );
-    await openclaw.respondApproval!("req-1", "system-agent:ap-4", "once");
+    await Promise.all([
+      Effect.runPromise(openclaw.respondApproval!("req-1", "system-agent:ap-4", "once")),
+      Effect.runPromise(openclaw.respondApproval!("req-1", "system-agent:ap-4", "once")),
+    ]);
+    expect(resolved).toHaveBeenCalledTimes(1);
     expect(resolved).toHaveBeenCalledWith({
       id: "system-agent:ap-4",
       kind: "system-agent",
       decision: "allow-once",
     });
 
-    await openclaw.respondApproval!("req-1", "ap-1", "once");
+    await Effect.runPromise(openclaw.respondApproval!("req-1", "ap-1", "once"));
     expect(resolved).toHaveBeenCalledWith({ id: "ap-1", kind: "exec", decision: "allow-once" });
     fixture.onEvent({
       event: "session.approval",
@@ -349,7 +359,13 @@ describe("OpenClaw runs picked up again", () => {
           questions: [{ questionId: "pick", header: "Pick", question: "Which?", options: [] }],
         },
       });
-    await vi.waitFor(() => expect(fixture.request).toHaveBeenCalledWith("question.list", {}));
+    await vi.waitFor(() =>
+      expect(fixture.request).toHaveBeenCalledWith(
+        "question.list",
+        {},
+        { signal: expect.any(AbortSignal) },
+      ),
+    );
     ask("ask-other", "elsewhere");
     ask("ask-deep", "s:grandchild");
     await vi.waitFor(() => expect(events.some((e) => e.type === "question")).toBe(true));
@@ -379,7 +395,9 @@ describe("OpenClaw runs picked up again", () => {
     const started: string[] = [];
     openclaw.watch!(settings, [{ id: "s", since: 0 }], (run) => started.push(run.requestId));
     await vi.waitFor(() =>
-      expect(fixture.request).toHaveBeenCalledWith("sessions.subscribe", expect.anything()),
+      expect(fixture.request).toHaveBeenCalledWith("sessions.subscribe", expect.anything(), {
+        signal: expect.any(AbortSignal),
+      }),
     );
     const run = { sessionKey: "s", runId: "talk-1" };
     fixture.onEvent({
@@ -405,7 +423,7 @@ describe("OpenClaw runs picked up again", () => {
     gateway(() =>
       started
         ? { messages: [...earlier, sent, reply], sessionInfo: { activeRunIds: [] } }
-        : { messages: earlier, sessionInfo: { activeRunIds: ["other", "req-1"] } },
+        : { messages: earlier, sessionInfo: { activeRunIds: ["other", null, "req-1"] } },
     );
     const { events, ended } = await resume("req-1");
     await new Promise((resolve) => setTimeout(resolve, 10));

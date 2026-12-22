@@ -1,7 +1,16 @@
+import * as Effect from "effect/Effect";
 import type { ResultsTo, ScheduledTaskInput } from "@otter/contracts/scheduled";
-import { attempt } from "@otter/runtime/effects";
+
 import * as scheduling from "../scheduling.ts";
-import { command, isObject, providerOf, required, text, type AgentHandlers } from "./input.ts";
+import {
+  validated,
+  command,
+  isObject,
+  providerOf,
+  required,
+  text,
+  type AgentHandlers,
+} from "./input.ts";
 
 const MAX_TASK_NAME = 200;
 const MAX_TASK_PROMPT = 5000;
@@ -93,11 +102,11 @@ export function scheduledTaskInputOf(raw: unknown, editing = false): ScheduledTa
 export const scheduledOperations = {
   scheduled: () => scheduling.listScheduledTasks,
   saveScheduled: (p) =>
-    attempt(async () => {
+    validated(() => {
       const provider = providerOf(p);
       const id = p.id === null ? null : taskId(p.id);
       const task = scheduledTaskInputOf(p.task, id !== null);
-      return { id: await scheduling.saveScheduledTask(provider, id, task) };
+      return Effect.map(scheduling.saveScheduledTask(provider, id, task), (id) => ({ id }));
     }),
   setScheduledEnabled: (p) =>
     command(() => {
@@ -110,7 +119,7 @@ export const scheduledOperations = {
   deleteScheduled: (p) =>
     command(() => scheduling.deleteScheduledTask(providerOf(p), taskId(p.id))),
   scheduledRuns: (p) =>
-    attempt(() => {
+    validated(() => {
       const provider = providerOf(p);
       const limit =
         Number.isFinite(p.limit) && p.limit !== 0
@@ -119,13 +128,15 @@ export const scheduledOperations = {
       return scheduling.scheduledTaskRuns(provider, taskId(p.id), limit);
     }),
   scheduledTargets: (p) =>
-    attempt(async () => {
+    validated(() => {
       const channel = text(p?.channel);
-      return channel ? scheduling.scheduledTargets(providerOf(p), text(p.agent), channel) : [];
+      return channel
+        ? scheduling.scheduledTargets(providerOf(p), text(p.agent), channel)
+        : Effect.succeed([]);
     }),
-  scheduledModels: (p) => attempt(() => scheduling.scheduledModels(providerOf(p), text(p.agent))),
+  scheduledModels: (p) => validated(() => scheduling.scheduledModels(providerOf(p), text(p.agent))),
   scheduledRunTranscript: (p) =>
-    attempt(() =>
+    validated(() =>
       scheduling.scheduledRunTranscript(
         providerOf(p),
         taskId(p.id),

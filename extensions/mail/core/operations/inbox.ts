@@ -2,7 +2,7 @@ import { mailEnabled, turnedOffMailboxes } from "../visibility.ts";
 import { background } from "@otter/runtime/background";
 import * as Effect from "effect/Effect";
 import { mailActivity } from "../activity.ts";
-import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import type { MailOperations } from "@otter/contracts/mail-operations";
 import * as mailStore from "../storage/mail-store.ts";
 import { pageWithLiveFill, reconcileUnread } from "../sync/live-paging.ts";
@@ -26,7 +26,7 @@ const parseRules = Effect.fn("Mail.parseRules")(function* (raw: unknown) {
       accountId,
       allOf: asStringArray(item.allOf) ?? [],
       noneOf: asStringArray(item.noneOf) ?? [],
-      ...(alias ? { alias, scope: yield* attempt(() => aliasScope(accountId, alias)) } : {}),
+      ...(alias ? { alias, scope: yield* aliasScope(accountId, alias) } : {}),
     });
   }
   return rules.filter((r) => mailEnabled(r.accountId));
@@ -39,9 +39,7 @@ export const inbox = {
       const owner = mailActivity(accountId);
       const labelIds = asStringArray(p?.labelIds);
       const aliasId = asString(p?.alias);
-      const scope = aliasId
-        ? yield* attempt(() => aliasScope(accountId, aliasId))
-        : yield* attempt(() => restScope(accountId));
+      const scope = aliasId ? yield* aliasScope(accountId, aliasId) : yield* restScope(accountId);
       yield* evaluate(owner.assertActive);
       const pageToken = asString(p?.pageToken);
       const maxResults = asNumber(p?.maxResults) ?? LOCAL_PAGE_SIZE;
@@ -70,7 +68,7 @@ export const inbox = {
       const q = asString(p?.q) ?? "";
       const mailbox = asString(p?.accountId);
       const { accountId, scope } = mailbox
-        ? yield* attempt(() => resolveMailbox(mailbox))
+        ? yield* resolveMailbox(mailbox)
         : { accountId: null, scope: undefined };
       const labelId = asString(p?.labelId);
       const rules = p?.rules === undefined ? undefined : yield* parseRules(p.rules);
@@ -103,10 +101,7 @@ export const inbox = {
       const maxResults = asNumber(p?.maxResults) ?? LOCAL_PAGE_SIZE;
       const offset = pageToken ? Number.parseInt(pageToken, 10) || 0 : 0;
 
-      yield* background(
-        "Mail.syncAll",
-        attempt(() => mailSync.syncAllAccounts()),
-      );
+      yield* background("Mail.syncAll", mailSync.syncAllAccounts());
 
       const sources = rules.map((r) => ({ accountId: r.accountId, labelId: r.allOf[0] ?? null }));
       const page = yield* pageWithLiveFill(sources, maxResults, () =>

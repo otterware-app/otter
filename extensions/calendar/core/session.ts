@@ -1,3 +1,4 @@
+import * as Data from "effect/Data";
 import type { CalendarWatchResponse } from "@otter/contracts/relay";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
@@ -7,9 +8,9 @@ import { broadcast } from "@otter/runtime/events";
 import { jobsByKey } from "@otter/runtime/jobs";
 import { serialBy } from "@otter/runtime/serial";
 
-export class Superseded extends Error {
+export class Superseded extends Data.TaggedError("Superseded")<{ message: string }> {
   constructor() {
-    super("The calendar changed while the request was running.");
+    super({ message: "The calendar changed while the request was running." });
   }
 }
 
@@ -104,7 +105,7 @@ export function closeCalendarAccount(accountId: string) {
 export function openCalendarSync() {
   const runtime = calendarRuntime();
   runtime.stopped = false;
-  return async () => {
+  return Effect.gen(function* () {
     runtime.stopped = true;
     runtime.reminders.generation++;
     runtime.reminders.fired.clear();
@@ -114,11 +115,9 @@ export function openCalendarSync() {
     }
     runtime.running.cancelAll();
     runtime.covering.cancelAll();
-    await Effect.runPromise(
-      Effect.all([runtime.running.settled, runtime.covering.settled], { discard: true }),
-    );
+    yield* Effect.all([runtime.running.settled, runtime.covering.settled], { discard: true });
     runtime.accounts.clear();
     runtime.listeners.clear();
     runtime.turnedOff.clear();
-  };
+  });
 }

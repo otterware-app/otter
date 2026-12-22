@@ -17,24 +17,24 @@ import { cancelSchedule, listSchedules } from "@otter/extension-mail/core/sync/m
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { drainWrites } from "@otter/runtime/writes";
 import { gate, type Promised } from "@otter/runtime/testing";
-import { sendingWith } from "./sending.ts";
+import { mailProvider } from "./mail-provider.ts";
 
 const provider = {
   send: vi.fn<Promised<MailProvider["send"]>>(),
   sendDraft: vi.fn<Promised<MailProvider["sendDraft"]>>(),
   getDraftVersion: vi.fn<Promised<MailProvider["getDraftVersion"]>>(),
   saveDraft: vi.fn<Promised<MailProvider["saveDraft"]>>(),
-  getSummaries: vi.fn<MailProvider["getSummaries"]>(),
+  getSummaries: vi.fn<Promised<MailProvider["getSummaries"]>>(),
   scheduleSend: undefined as Promised<NonNullable<MailProvider["scheduleSend"]>> | undefined,
   cancelScheduledSend: vi.fn<Promised<NonNullable<MailProvider["cancelScheduledSend"]>>>(),
   errorKind: () => null,
 };
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  providerFor: () => sendingWith(provider),
+  providerFor: () => mailProvider(provider),
 }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
   grantsService: () => true,
-  getAccount: async () => ({ id: "me" }),
+  getAccount: () => Effect.succeed({ id: "me" }),
   assertMailboxActive: () => {},
 }));
 vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: () => {} }));
@@ -72,7 +72,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await Effect.runPromise(drainWrites);
-  await closeMailboxes();
+  await Effect.runPromise(closeMailboxes);
   database.close();
 });
 
@@ -198,7 +198,7 @@ it("drops a late save before it can populate a reconnected mailbox", async () =>
   });
   const result = Effect.runPromiseExit(drafts.saveDraft(params));
   await started.promise;
-  await closeMailbox(params.accountId);
+  await Effect.runPromise(closeMailbox(params.accountId));
   removeAccountData(params.accountId);
   release.resolve();
   expect(Exit.isFailure(await result)).toBe(true);
@@ -216,7 +216,7 @@ it("never restores a stale review, receipt or draft when delivery outlives remov
   });
   const old = send();
   await started.promise;
-  await closeMailbox(params.accountId);
+  await Effect.runPromise(closeMailbox(params.accountId));
   removeAccountData(params.accountId);
   const next = await send();
   release.resolve();

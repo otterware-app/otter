@@ -1,3 +1,5 @@
+import { answering, gate } from "@otter/runtime/testing";
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -5,15 +7,14 @@ import type { MessageSummary } from "@otter/contracts/mail-model";
 import { accountDb, setState, state, transaction } from "@otter/runtime/identity/account-store";
 import { inTransaction } from "@otter/extension-mail/core/storage/database";
 import * as store from "@otter/extension-mail/core/storage/mail-store";
-import { listSchedules, processSchedules } from "@otter/extension-mail/core/sync/mail-schedule";
+import { listSchedules, processDue } from "@otter/extension-mail/core/sync/mail-schedule";
 import { claimPlatform, type Platform } from "@otter/runtime/platform";
 import { stmt } from "@otter/runtime/sqlite";
-import { gate } from "@otter/runtime/testing";
 
 const { getAccount } = vi.hoisted(() => ({ getAccount: vi.fn() }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
   grantsService: () => true,
-  getAccount,
+  getAccount: answering(getAccount),
   imapSettingsOf: () => undefined,
   assertMailboxActive: () => {},
 }));
@@ -182,13 +183,13 @@ it("does not suppress the next backend's scheduler while an earlier account look
       .run(id, server);
   };
   insert(null);
-  const first = processSchedules();
+  const first = Effect.runPromise(processDue);
   await started.promise;
   try {
     bridge = makeBridge();
     open();
     insert("already held by server");
-    await processSchedules();
+    await Effect.runPromise(processDue);
     expect(listSchedules()).toEqual([]);
   } finally {
     resume.resolve();

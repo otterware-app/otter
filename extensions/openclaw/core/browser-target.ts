@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { isNonEmptyString, nonEmptyStringOf, stringOf, TOOL_CALL_PART_TYPES } from "./rows.ts";
 
 export const NODE_BROWSER_UNSUPPORTED =
@@ -57,20 +58,13 @@ const isOpenClawBrowserTool = (name: unknown) =>
     name,
   );
 
-function argsObjectOf(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value === "string") {
-    try {
-      const parsed: unknown = JSON.parse(value);
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : undefined;
-    } catch {
-      return undefined;
-    }
+const browserArgs = z.record(z.string(), z.unknown());
+function argsObjectOf(value: unknown) {
+  try {
+    return browserArgs.safeParse(typeof value === "string" ? JSON.parse(value) : value).data;
+  } catch {
+    return undefined;
   }
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 const CLOSE_BROWSER_ACTIONS = new Set(["close", "close_tab"]);

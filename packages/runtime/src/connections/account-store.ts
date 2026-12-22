@@ -13,9 +13,9 @@ import * as Effect from "effect/Effect";
 import { captureBackend, backendCache } from "../cache.ts";
 import { AccountChanged, captureAccount } from "../account-copy.ts";
 import { getOtterUser } from "../identity/otter-account.ts";
-import { attempt } from "../effects.ts";
+import { evaluate } from "../effects.ts";
 import { serialBy } from "../serial.ts";
-import { runCommit } from "../writes.ts";
+import { commit } from "../writes.ts";
 import { mailboxSession, closeMailbox } from "./session.ts";
 import { localState } from "../local-state.ts";
 import type { MailAccount } from "@otter/contracts/mail-model";
@@ -137,38 +137,40 @@ export function assertMailboxActive(id: string) {
   if (isReconfiguringMailbox(id)) throw new Error("This mailbox is being reconfigured. Try again.");
 }
 
-export async function reconfigureMailbox<T>(id: string, work: () => Promise<T>) {
-  const active = changing();
-  assertMailboxActive(id);
-  active.add(id);
-  try {
-    return await work();
-  } finally {
-    active.delete(id);
-  }
+export function reconfigureMailbox<T>(id: string, work: Effect.Effect<T, Error>) {
+  return Effect.acquireUseRelease(
+    evaluate(() => {
+      const active = changing();
+      assertMailboxActive(id);
+      active.add(id);
+      return active;
+    }),
+    () => work,
+    (active) => Effect.sync(() => active.delete(id)),
+  );
 }
 
 // Keep device commits and removal in order. Never hold the slot while waiting for consent.
 export function commitAuthorization<T>(
   accountId: string,
   assertActive: () => void,
-  work: () => Promise<T>,
+  work: Effect.Effect<T, Error>,
 ) {
-  return runCommit(
+  return commit(
     credentials()(
       accountId,
-      attempt(async () => {
-        assertActive();
-        const result = await work();
-        assertActive();
+      Effect.gen(function* () {
+        yield* evaluate(() => assertActive());
+        const result = yield* work;
+        yield* evaluate(() => assertActive());
         return result;
       }),
     ),
   );
 }
 
-function change<T>(edit: (accounts: MailAccount[]) => T, assertActive: () => void): Promise<T> {
-  return runCommit(
+function change<T>(edit: (accounts: MailAccount[]) => T, assertActive: () => void) {
+  return commit(
     accountsFile.modify((current) => {
       const accounts = [...current];
       const changed = edit(accounts);
@@ -182,15 +184,18 @@ function change<T>(edit: (accounts: MailAccount[]) => T, assertActive: () => voi
   );
 }
 
-export const listAccounts = () => Effect.runPromise(accountsFile.read);
+export const listAccounts = () => accountsFile.read;
 
-export const listSignIns = async () =>
-  (await listAccounts()).filter((account) => !account.sharedVia);
+export const listSignIns = () =>
+  Effect.map(accountsFile.read, (accounts) => accounts.filter((account) => !account.sharedVia));
 
 export type OAuthProfile = Pick<MailAccount, "email" | "name" | "picture">;
 
-export async function saveGoogleProfile(profile: OAuthProfile, assertActive: () => void) {
-  return change((accounts) => {
+export const saveGoogleProfile = Effect.fnUntraced(function* (
+  profile: OAuthProfile,
+  assertActive: () => void,
+) {
+  return yield* change((accounts) => {
     const index = accounts.findIndex((account) => account.id === profile.email);
     const existing = accounts[index];
     if (existing?.provider && existing.provider !== "gmail") {
@@ -201,13 +206,13 @@ export async function saveGoogleProfile(profile: OAuthProfile, assertActive: () 
     else accounts.push(account);
     return account;
   }, assertActive);
-}
+});
 
-export async function addAccount(
+export const addAccount = Effect.fnUntraced(function* (
   account: MailAccount,
   assertActive = captureMailbox(account.id).assertActive,
-): Promise<void> {
-  await change((accounts) => {
+): Effect.fn.Return<void, Error> {
+  yield* change((accounts) => {
     const exists = accounts.findIndex((a) => a.id === account.id);
     if (exists >= 0 && (account.sharedVia || accounts[exists].sharedVia))
       throw new Error(`${account.email} is already added.`);
@@ -217,27 +222,27 @@ export async function addAccount(
       accounts.push(account);
     }
   }, assertActive);
-}
+});
 
-export async function removeAccount(
+export const removeAccount = Effect.fnUntraced(function* (
   accountId: string,
   assertActive = captureMailbox(accountId).assertActive,
-): Promise<void> {
-  await change((accounts) => {
+): Effect.fn.Return<void, Error> {
+  yield* change((accounts) => {
     const index = accounts.findIndex((a) => a.id === accountId);
     if (index >= 0) accounts.splice(index, 1);
   }, assertActive);
-  assertActive();
-  await closeMailbox(accountId);
-}
+  yield* evaluate(() => assertActive());
+  yield* closeMailbox(accountId);
+});
 
 /** Rewrites the account as `edit` makes it, in its turn; whether that changed it. */
-export async function editAccount(
+export const editAccount = Effect.fnUntraced(function* (
   accountId: string,
   edit: (account: MailAccount) => MailAccount,
   assertActive = captureMailbox(accountId).assertActive,
-): Promise<boolean> {
-  return change((accounts) => {
+): Effect.fn.Return<boolean, Error> {
+  return yield* change((accounts) => {
     const index = accounts.findIndex((a) => a.id === accountId);
     if (index < 0) return false;
     const next = edit(accounts[index]);
@@ -245,22 +250,24 @@ export async function editAccount(
     accounts[index] = next;
     return true;
   }, assertActive);
-}
+});
 
-export async function getAccount(accountId: string): Promise<MailAccount | null> {
-  const accounts = await listAccounts();
+export const getAccount = Effect.fnUntraced(function* (
+  accountId: string,
+): Effect.fn.Return<MailAccount | null, Error> {
+  const accounts = yield* listAccounts();
   return accounts.find((a) => a.id === accountId) ?? null;
-}
+});
 
 /**
  * What a sign-in asks for: the services chosen, with those the account (signing in again)
  * already has, so allowing one never drops another. None chosen: what it has. Undefined: all.
  */
-export async function servicesToAsk(
+export const servicesToAsk = Effect.fnUntraced(function* (
   email: string | undefined,
   chosen: unknown,
-): Promise<ResourceKind[] | undefined> {
-  const existing = email ? await getAccount(email.toLowerCase()) : null;
+): Effect.fn.Return<ResourceKind[] | undefined, Error> {
+  const existing = email ? yield* getAccount(email.toLowerCase()) : null;
   const asked = parseServices(chosen);
   if (!asked) return existing?.services;
   if (existing && !existing.services) return undefined;
@@ -268,7 +275,7 @@ export async function servicesToAsk(
     (s) => asked.includes(s) || existing?.services?.includes(s),
   );
   return services.length === ACCOUNT_SERVICES.length ? undefined : services;
-}
+});
 
 /**
  * Records what the account's new sign-in was granted: what its consent said (`granted`), else
@@ -287,20 +294,20 @@ export function grantedAccount(
   return next;
 }
 
-export async function setGrantedServices(
+export const setGrantedServices = Effect.fnUntraced(function* (
   accountId: string,
   asked: ResourceKind[] | undefined,
   granted?: ResourceKind[],
   assertActive = captureMailbox(accountId).assertActive,
-): Promise<MailAccount> {
-  return change((accounts) => {
+): Effect.fn.Return<MailAccount, Error> {
+  return yield* change((accounts) => {
     const index = accounts.findIndex((a) => a.id === accountId);
     if (index < 0) throw new Error(`Account not found: ${accountId}`);
     const account = grantedAccount(accounts[index], asked, granted);
     accounts[index] = account;
     return account;
   }, assertActive);
-}
+});
 
 type AccountPatch = {
   name?: string;
@@ -315,14 +322,14 @@ type AccountPatch = {
   aliasPictures?: AliasPictures;
 };
 
-export async function updateAccount(
+export const updateAccount = Effect.fnUntraced(function* (
   accountId: string,
   changes:
     | AccountPatch
     | ((current: MailAccount, accounts: readonly MailAccount[]) => AccountPatch),
   assertActive = captureMailbox(accountId).assertActive,
-): Promise<MailAccount> {
-  return change((accounts) => {
+): Effect.fn.Return<MailAccount, Error> {
+  return yield* change((accounts) => {
     const index = accounts.findIndex((a) => a.id === accountId);
     if (index < 0) {
       throw new Error(`Account not found: ${accountId}`);
@@ -359,7 +366,7 @@ export async function updateAccount(
     accounts[index] = updated;
     return updated;
   }, assertActive);
-}
+});
 
 export function accountLabel(account: MailAccount): string {
   return account.displayName?.trim() || account.name || account.email;

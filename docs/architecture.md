@@ -115,8 +115,7 @@ mail providers, including IMAP and Microsoft Graph.
 ## Effect and types
 
 Backend work is written in Effect from end to end, so its failures, cancellation and cleanup show
-in its types. Not all of it is yet. Write new work this way, and move a flow over when changing it:
-the whole flow, not a function in its middle.
+in its types. The apps' backend and the four servers all are. Write new work this way.
 
 - **Effect** for anything that waits, fails, retries, runs beside other work or holds a resource:
   operations, providers, sync, agents, the servers. Prefer what Effect has (`Schedule`, `Semaphore`,
@@ -139,6 +138,11 @@ A type has one owner:
   fields used, and don't refuse a whole message for one odd field the app can do without.
 - **A type one file uses** stays in that file. A shared one lives with its domain under a name that
   says which it is: `DriveFolder`, not `Folder`.
+- **What Otter keeps or syncs** (chats, accounts, preferences, saved state) may come from a newer or
+  older Otter. Check only the few fields the code needs and keep the value whole: `z.custom<Chat>`
+  over a minimal check, or `z.looseObject`. `z.object` drops the keys it doesn't list, so writing
+  back what it read loses them. In a list, skip the record that can't be read, not the list. The same
+  goes for a provider's object that is edited and sent back.
 - **No drawers.** Avoid `types.ts`, `utils.ts` and `helpers.ts`. When a folder gets crowded, group it
   by feature (reader, list, compose), never by kind (hooks, types).
 
@@ -150,6 +154,10 @@ boundaries.
 - Wrap throwing work in `evaluate` and Promise APIs in `attempt`. Pass the supplied abort signal
   when supported. An interrupted Promise can continue. Recheck the originating backend,
   account copy, connection, grant or activation before publishing, writing, reverting or retrying.
+- An interrupted Effect stops where it is. What must finish once begun (a change the server took, then
+  its local half) is `Effect.uninterruptible`, or a `commit` when it outlives its caller.
+- A plain throw inside `Effect.gen` is a defect, which `Effect.catch` doesn't see.
+- Background work says so with `CurrentLane`, so what the user does goes first on every platform.
 - Acquire resources with a release action. Use [scoped subscriptions and background jobs](../packages/runtime/src/background.ts)
   for work that ends with the backend. A request can end before a refresh. A component can
   unmount before a response. Give timers, listeners and cache entries an explicit owner.

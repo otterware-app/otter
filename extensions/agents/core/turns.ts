@@ -1,17 +1,20 @@
+import * as Fiber from "effect/Fiber";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import { getOtterUser, onOtterAccountChange } from "@otter/runtime/identity/otter-account";
 import { supervised, subscribe } from "@otter/runtime/background";
-import { attempt } from "@otter/runtime/effects";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { measure } from "@otter/shared/error-reports";
 import { broadcast } from "@otter/runtime/events";
-import { logger, UserError } from "@otter/runtime/logger";
+import { logger } from "@otter/runtime/logger";
 import { answerToolApproval } from "./tools/index.ts";
 import {
   type AgentId,
   type ApprovalDecision,
   type ChatEvent,
   type Emit,
+  type TurnRefused,
   type ResumeTurnInput,
   type SendTurnInput,
 } from "@otter/contracts/agent-provider";
@@ -93,11 +96,54 @@ export const makeTurns = Effect.gen(function* () {
   function runTurn(
     kind: string,
     requestId: string,
-    run: (emit: Emit) => Promise<void>,
+    run: (emit: Emit) => Effect.Effect<void, Error | TurnRefused>,
     crashed: string,
     endsWhenSettled = false,
   ): void {
     const account = getOtterUser()?.id;
+    const follow = (signal: AbortSignal) =>
+      Effect.gen(function* () {
+        const done = yield* Deferred.make<void>();
+        const onEvent: Emit = (event) => {
+          if (getOtterUser()?.id !== account || signal.aborted) return;
+          emit(event);
+          if (Deferred.isDoneUnsafe(done) || event.requestId !== requestId) return;
+          if (event.type === "error") reportTurnError(kind, event.message);
+          if (event.type === "done" || event.type === "error")
+            Deferred.doneUnsafe(done, Effect.void);
+        };
+        const current = () =>
+          !signal.aborted && getOtterUser()?.id === account && !Deferred.isDoneUnsafe(done);
+        // Following can end before the provider finishes its own cleanup.
+        const send = Effect.forkDetach(run(onEvent), { startImmediately: true }).pipe(
+          Effect.flatMap(Fiber.join),
+          Effect.andThen(endsWhenSettled ? Effect.void : Effect.never),
+          Effect.catchTag("TurnRefused", ({ error }) =>
+            Effect.sync(() => {
+              if (!current()) return;
+              if (error.reported !== undefined)
+                logger.failure("agent", "An agent's turn failed", error, {
+                  agent: kind,
+                  phase: "turn",
+                });
+              else reportTurnError(kind, "refused");
+              emit({ requestId, type: "error", message: `refused: ${error.message}` });
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              if (!current()) return;
+              logger.failure("agent", "An agent's turn crashed", turnCrash(error), {
+                agent: kind,
+                phase: "turn",
+              });
+              emit({ requestId, type: "error", message: crashed });
+            }),
+          ),
+        );
+        yield* Effect.raceFirst(send, Deferred.await(done));
+        Deferred.doneUnsafe(done, Effect.void);
+      });
     launch(
       supervised(
         "Agents.turn",
@@ -105,54 +151,7 @@ export const makeTurns = Effect.gen(function* () {
           measure(
             `${kind} turn`,
             "agent.turn",
-            () =>
-              new Promise<void>((end) => {
-                let open = true;
-                const close = () => {
-                  signal.removeEventListener("abort", close);
-                  open = false;
-                  end();
-                };
-                signal.addEventListener("abort", close, { once: true });
-                Promise.resolve()
-                  .then(() =>
-                    signal.aborted
-                      ? undefined
-                      : run((event) => {
-                          if (signal.aborted || getOtterUser()?.id !== account) return;
-                          emit(event);
-                          if (!open || event.requestId !== requestId) return;
-                          if (event.type === "error") reportTurnError(kind, event.message);
-                          if (event.type === "done" || event.type === "error") close();
-                        }),
-                  )
-                  .then(
-                    () => {
-                      if (endsWhenSettled && open) close();
-                    },
-                    (error: unknown) => {
-                      if (!open || signal.aborted) return;
-                      if (error instanceof UserError) {
-                        if (error.reported !== undefined) {
-                          logger.failure("agent", "An agent's turn failed", error, {
-                            agent: kind,
-                            phase: "turn",
-                          });
-                        } else {
-                          reportTurnError(kind, "refused");
-                        }
-                        emit({ requestId, type: "error", message: `refused: ${error.message}` });
-                      } else {
-                        logger.failure("agent", "An agent's turn crashed", turnCrash(error), {
-                          agent: kind,
-                          phase: "turn",
-                        });
-                        emit({ requestId, type: "error", message: crashed });
-                      }
-                      close();
-                    },
-                  );
-              }),
+            () => Effect.runPromise(follow(signal), { signal }),
             { agent: kind },
           ),
         ),
@@ -160,8 +159,11 @@ export const makeTurns = Effect.gen(function* () {
     );
   }
 
-  async function sendTurn(id: AgentId, turn: SendTurnInput): Promise<void> {
-    const { provider, settings, entry } = await agentOf(id);
+  const sendTurn = Effect.fnUntraced(function* (
+    id: AgentId,
+    turn: SendTurnInput,
+  ): Effect.fn.Return<void, Error> {
+    const { provider, settings, entry } = yield* agentOf(id);
     logger.info("agent", "send", {
       kind: entry.kind,
       id,
@@ -184,47 +186,62 @@ export const makeTurns = Effect.gen(function* () {
       (send) => provider.sendTurn(turn, settings, send),
       "unreachable",
     );
-  }
+  });
 
-  async function resumeTurn(id: AgentId, turn: ResumeTurnInput): Promise<boolean> {
-    const { provider, settings, entry } = await agentOf(id);
+  const resumeTurn = Effect.fnUntraced(function* (
+    id: AgentId,
+    turn: ResumeTurnInput,
+  ): Effect.fn.Return<boolean, Error> {
+    const { provider, settings, entry } = yield* agentOf(id);
     const resume = provider.resume?.bind(provider);
     if (!resume || !settings.enabled) return false;
     logger.info("agent", "resume", { id, requestId: turn.requestId });
     runTurn(entry.kind, turn.requestId, (send) => resume(turn, settings, send), "detached", true);
     return true;
-  }
+  });
 
   return { sendTurn, resumeTurn };
 });
 
-export async function answerQuestion(
+export const answerQuestion = Effect.fnUntraced(function* (
   id: AgentId,
   requestId: string,
   questionId: string,
   answers: Record<string, string[]> | null,
-): Promise<void> {
+): Effect.fn.Return<void, Error> {
   logger.info("agent", "question", { id, requestId, skipped: answers === null });
-  await (await agentOf(id)).provider.answerQuestion?.(requestId, questionId, answers);
-}
+  const { provider } = yield* agentOf(id);
+  if (provider.answerQuestion)
+    yield* Effect.uninterruptible(provider.answerQuestion(requestId, questionId, answers));
+});
 
-export async function respondApproval(
+export const respondApproval = Effect.fnUntraced(function* (
   id: AgentId,
   requestId: string,
   approvalId: string,
   decision: ApprovalDecision,
-): Promise<void> {
+): Effect.fn.Return<void, Error> {
   logger.info("agent", "approval", { id, requestId, decision });
   if (answerToolApproval(approvalId, decision, requestId)) return;
-  await (await agentOf(id)).provider.respondApproval(requestId, approvalId, decision);
-}
+  const { provider } = yield* agentOf(id);
+  yield* Effect.uninterruptible(provider.respondApproval(requestId, approvalId, decision));
+});
 
-export async function steerTurn(id: AgentId, requestId: string, input: string): Promise<boolean> {
-  const accepted = await (await agentOf(id)).provider.steer(requestId, input);
+export const steerTurn = Effect.fnUntraced(function* (
+  id: AgentId,
+  requestId: string,
+  input: string,
+): Effect.fn.Return<boolean, Error> {
+  const { provider } = yield* agentOf(id);
+  const accepted = yield* Effect.uninterruptible(provider.steer(requestId, input));
   logger.info("agent", "steer", { id, requestId, accepted });
   return accepted;
-}
+});
 
-export async function cancelTurn(id: AgentId, requestId: string): Promise<void> {
-  (await agentOf(id)).provider.cancel(requestId);
-}
+export const cancelTurn = Effect.fnUntraced(function* (
+  id: AgentId,
+  requestId: string,
+): Effect.fn.Return<void, Error> {
+  const { provider } = yield* agentOf(id);
+  yield* evaluate(() => provider.cancel(requestId));
+});

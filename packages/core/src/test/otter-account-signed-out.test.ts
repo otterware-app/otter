@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -46,18 +47,18 @@ describe("the Otter account, signed out", () => {
   beforeEach(async () => {
     relay.mockClear();
     vi.stubGlobal("fetch", relay);
-    await loadOtterAccount();
+    await Effect.runPromise(loadOtterAccount());
   });
 
   it("says so without asking the relay", async () => {
-    await expect(listDevices()).rejects.toThrow(OTTER_SIGNED_OUT_MESSAGE);
-    await expect(signOutDevice("t")).rejects.toThrow(OTTER_SIGNED_OUT_MESSAGE);
-    await expect(deleteOtterAccount()).rejects.toThrow(OTTER_SIGNED_OUT_MESSAGE);
+    await expect(Effect.runPromise(listDevices())).rejects.toThrow(OTTER_SIGNED_OUT_MESSAGE);
+    await expect(Effect.runPromise(signOutDevice("t"))).rejects.toThrow(OTTER_SIGNED_OUT_MESSAGE);
+    await expect(Effect.runPromise(deleteOtterAccount())).rejects.toThrow(OTTER_SIGNED_OUT_MESSAGE);
     expect(relay).not.toHaveBeenCalled();
   });
 
   it("isn't reported as a failure", async () => {
-    const error = await listDevices().catch((err: unknown) => err);
+    const error = await Effect.runPromise(listDevices()).catch((err: unknown) => err);
     logger.failure("handlers", "otter:listDevices failed", error);
     expect(log).toHaveBeenCalledWith("warn", "handlers", "otter:listDevices failed", error);
   });
@@ -73,7 +74,7 @@ describe("the Swift Otter Agents session", () => {
     const user = { id: "user", email: "fixture@example.test", name: null, picture: null };
     const fetch = vi.fn(async () => Response.json({ user }));
     vi.stubGlobal("fetch", fetch);
-    await loadOtterAccount();
+    await Effect.runPromise(loadOtterAccount());
     expect(fetch).toHaveBeenCalledWith(
       "https://relay.demo.invalid/v1/me",
       expect.objectContaining({ headers: { Authorization: "Bearer legacy-session-token" } }),
@@ -87,7 +88,7 @@ describe("the Swift Otter Agents session", () => {
 
   it("keeps the old token on a temporary relay failure", async () => {
     vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
-    await loadOtterAccount();
+    await Effect.runPromise(loadOtterAccount());
     expect(getOtterUser()).toBeNull();
     expect(secrets.delete).not.toHaveBeenCalled();
     expect(secrets.set).not.toHaveBeenCalled();

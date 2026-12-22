@@ -1,14 +1,9 @@
 import { providerFor } from "./providers/index.ts";
-import { attempt } from "@otter/runtime/effects";
-import { getAttachmentBytes } from "./storage/attachment-cache.ts";
 import { getThreadMessages } from "./storage/mail-store.ts";
 
 export function cachedSubject(accountId: string, threadId: string) {
   return getThreadMessages(accountId, threadId)[0]?.subject;
 }
-
-export const attachmentBytes = (accountId: string, messageId: string, attachmentId: string) =>
-  attempt(() => getAttachmentBytes(accountId, messageId, attachmentId));
 
 export {
   getMessageDetail as cachedMessage,

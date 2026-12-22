@@ -2,12 +2,13 @@ import { UserError } from "@otter/runtime/logger";
 import { supervised } from "@otter/runtime/background";
 import { ALL_MAIL_LABEL_ID, type MessageSummary } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import type { MailOperations } from "@otter/contracts/mail-operations";
 import { inThreadChange, isFolderLabel } from "@otter/contracts";
 import { capabilitiesOf, providerFor } from "../providers/index.ts";
 import { providerKindOf } from "@otter/runtime/connections/account-store";
 import * as mailStore from "../storage/mail-store.ts";
+import { commit } from "@otter/runtime/writes";
 import { settleLabelWrite } from "./label-writes.ts";
 import * as mailSync from "../sync/mail-sync.ts";
 import { updateDockBadge } from "../sync/notifier.ts";
@@ -30,8 +31,8 @@ function refreshMetadata(accountId: string, ids: string[]) {
   if (!ids.length) return Effect.void;
   return supervised(
     "Mail.refreshMetadata",
-    attempt(() => providerFor(accountId).getSummaries(accountId, ids)).pipe(
-      Effect.flatMap((fresh) => mirrorMessages(accountId, fresh)),
+    Effect.flatMap(providerFor(accountId).getSummaries(accountId, ids), (fresh) =>
+      mirrorMessages(accountId, fresh),
     ),
   );
 }
@@ -90,9 +91,9 @@ export const changes = {
         addLabelIds ?? [],
         removeLabelIds ?? [],
         (id) =>
-          attempt(() =>
-            providerFor(accountId).modifyMessage(accountId, id, { addLabelIds, removeLabelIds }),
-          ).pipe(Effect.catch((error) => evaluate(() => forgetIfGone(accountId, id, error)))),
+          providerFor(accountId)
+            .modifyMessage(accountId, id, { addLabelIds, removeLabelIds })
+            .pipe(Effect.catch((error) => evaluate(() => forgetIfGone(accountId, id, error)))),
       );
     }),
 
@@ -102,8 +103,9 @@ export const changes = {
       const messageId = yield* requiredString(p?.messageId, "messageId");
       const ids = copiesOf(accountId, messageId, true);
       return yield* settleLabelWrite("gmail:trashMessage", accountId, ids, ["TRASH"], [], (id) =>
-        attempt(() => providerFor(accountId).trashMessage(accountId, id)).pipe(
-          Effect.andThen(refreshMetadata(accountId, [id])),
+        Effect.andThen(
+          providerFor(accountId).trashMessage(accountId, id),
+          refreshMetadata(accountId, [id]),
         ),
       );
     }),
@@ -121,13 +123,11 @@ export const changes = {
         threadMessageIds(accountId, threadId, addLabelIds ?? [], removeLabelIds ?? [], from),
         addLabelIds ?? [],
         removeLabelIds ?? [],
-        attempt(() =>
-          providerFor(accountId).modifyThread(
-            accountId,
-            threadId,
-            { addLabelIds, removeLabelIds },
-            from,
-          ),
+        providerFor(accountId).modifyThread(
+          accountId,
+          threadId,
+          { addLabelIds, removeLabelIds },
+          from,
         ),
         { thread: !from },
       );
@@ -145,8 +145,9 @@ export const changes = {
         ids,
         ["TRASH"],
         [],
-        attempt(() => providerFor(accountId).trashThread(accountId, threadId, from)).pipe(
-          Effect.andThen(refreshMetadata(accountId, ids)),
+        Effect.andThen(
+          providerFor(accountId).trashThread(accountId, threadId, from),
+          refreshMetadata(accountId, ids),
         ),
       );
     }),
@@ -192,8 +193,8 @@ export const changes = {
         ids,
         [],
         ["TRASH"],
-        attempt(() => providerFor(accountId).untrashThread(accountId, threadId)).pipe(
-          Effect.flatMap((fresh) => mirrorMessages(accountId, fresh)),
+        Effect.flatMap(providerFor(accountId).untrashThread(accountId, threadId), (fresh) =>
+          mirrorMessages(accountId, fresh),
         ),
       );
     }),
@@ -204,8 +205,8 @@ export const changes = {
       const messageId = yield* requiredString(p?.messageId, "messageId");
       const ids = copiesOf(accountId, messageId, true);
       return yield* settleLabelWrite("gmail:untrashMessage", accountId, ids, [], ["TRASH"], (id) =>
-        attempt(() => providerFor(accountId).untrashMessage(accountId, id)).pipe(
-          Effect.flatMap((fresh) => mirrorMessages(accountId, fresh)),
+        Effect.flatMap(providerFor(accountId).untrashMessage(accountId, id), (fresh) =>
+          mirrorMessages(accountId, fresh),
         ),
       );
     }),
@@ -226,7 +227,7 @@ export const changes = {
       }
       const owner = mailboxSession(accountId);
       if (messageIds.length > 0)
-        yield* attempt(() => providerFor(accountId).deleteForever(accountId, messageIds));
+        yield* commit(providerFor(accountId).deleteForever(accountId, messageIds));
       yield* evaluate(owner.assertActive);
       for (const id of messageIds) mailStore.deleteMessage(accountId, id);
       updateDockBadge();
@@ -251,7 +252,7 @@ export const changes = {
         ids,
         [],
         ["UNREAD"],
-        attempt(() => providerFor(accountId).markRead(accountId, ids)),
+        providerFor(accountId).markRead(accountId, ids),
       );
       return { ...result, count: ids.length };
     }),
@@ -264,7 +265,7 @@ export const changes = {
         return yield* Effect.fail(new Error("Only Junk and Trash can be emptied."));
       }
       const owner = mailboxSession(accountId);
-      const messageIds = yield* attempt(() =>
+      const messageIds = yield* commit(
         providerFor(accountId).emptyFolder(
           accountId,
           labelId,

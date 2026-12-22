@@ -163,3 +163,50 @@ it("preserves the original encryption failure and can retry a Microsoft sign-in"
   await microsoftAuth.addDemoAccount!(mailbox);
   expect(microsoftAuth.isSignedIn(mailbox.email)).toBe(true);
 });
+
+it("shares a refused refresh and removes only that Microsoft grant", async () => {
+  const file = path.join(stateDir.path, "microsoft-tokens.json");
+  const cached = {
+    accessToken: "cached",
+    expiresAt: Date.now() + 3600_000,
+    refreshToken: null,
+    extra: true,
+  };
+  const expired = { accessToken: "old", expiresAt: 0, refreshToken: "refresh" };
+  await fs.writeFile(
+    file,
+    JSON.stringify({
+      version: 1,
+      source: "newer",
+      accounts: {
+        keep: JSON.stringify(cached),
+        refused: JSON.stringify(expired),
+      },
+    }),
+  );
+  requestMain.mockResolvedValueOnce([JSON.stringify(cached), JSON.stringify(expired)]);
+  const refresh = vi.fn(async () =>
+    Response.json({ error: "interaction_required" }, { status: 400 }),
+  );
+  vi.stubGlobal("fetch", refresh);
+  await microsoftAuth.load();
+  expect(await microsoftAuth.getAccessToken("keep")).toBe("cached");
+  const results = await Promise.allSettled([
+    microsoftAuth.getAccessToken("refused"),
+    microsoftAuth.getAccessToken("refused"),
+  ]);
+  expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(microsoftAuth.isSignedIn("refused")).toBe(false);
+  const stored = JSON.parse(await fs.readFile(file, "utf8"));
+  expect(stored.source).toBe("newer");
+  expect(Object.keys(stored.accounts)).toEqual(["keep"]);
+  expect(JSON.parse(stored.accounts.keep)).toEqual(cached);
+});
+
+it("keeps the sign-in error text when Microsoft refuses the code", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ error: "invalid_grant" }, { status: 400 }));
+  await expect(microsoftAuth.addAccount("me@contoso.test")).rejects.toThrow(
+    "Microsoft sign-in failed: Error: invalid_grant",
+  );
+});

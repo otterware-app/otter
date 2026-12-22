@@ -1,5 +1,5 @@
 import { SignInCancelledError } from "@otter/runtime/identity/google";
-import type { AsyncContext, GoogleAuth, Platform } from "@otter/runtime/platform";
+import type { GoogleAuth, Platform } from "@otter/runtime/platform";
 import { reportLog } from "@otter/shared/error-reports";
 import Constants from "expo-constants";
 
@@ -32,8 +32,6 @@ const google: GoogleAuth = {
   },
   removeTokens: async () => {},
 };
-
-const noContext = <T>(): AsyncContext<T> => ({ run: (_value, fn) => fn(), get: () => undefined });
 
 /**
  * `home`: where its files and database are, apart from another home's (the fake's).
@@ -78,7 +76,7 @@ export function phonePlatform(options: {
     ...localNotifications(),
     onResume,
     onPresence,
-    asyncContext: noContext,
+
     offlineDownloads: false,
   };
 }

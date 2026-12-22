@@ -1,3 +1,7 @@
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import { attempt } from "@otter/shared/effects";
+import { z } from "zod";
 import { handleBrowser } from "./ipc.ts";
 import { app, type WebContents } from "electron";
 import * as fs from "node:fs";
@@ -10,12 +14,19 @@ const MAX_VISITS = 5000;
 
 const file = () => path.join(app.getPath("userData"), "Browser History.json");
 let visits: Visit[] | null = null;
-let saving: NodeJS.Timeout | null = null;
+let saving: Fiber.Fiber<void> | null = null;
 
 function load(): Visit[] {
   if (visits) return visits;
   try {
-    visits = JSON.parse(fs.readFileSync(file(), "utf8")) as Visit[];
+    const visit = z.looseObject({ url: z.string(), title: z.string(), time: z.number() });
+    visits = z
+      .array(z.unknown())
+      .parse(JSON.parse(fs.readFileSync(file(), "utf8")))
+      .flatMap((value) => {
+        const row = visit.safeParse(value);
+        return row.success ? [row.data] : [];
+      });
   } catch {
     visits = [];
   }
@@ -23,15 +34,20 @@ function load(): Visit[] {
 }
 
 function save(): void {
-  saving ??= setTimeout(() => {
-    saving = null;
-    void fs.promises.writeFile(file(), JSON.stringify(load())).catch(() => {});
-  }, 2000);
+  saving ??= Effect.runFork(
+    Effect.gen(function* () {
+      yield* Effect.sleep(2000);
+      saving = null;
+      yield* attempt(() => fs.promises.writeFile(file(), JSON.stringify(load()))).pipe(
+        Effect.ignore,
+      );
+    }),
+  );
 }
 
 function flushHistory(): void {
   if (!saving) return;
-  clearTimeout(saving);
+  saving.interruptUnsafe();
   saving = null;
   try {
     fs.writeFileSync(file(), JSON.stringify(load()));
@@ -45,7 +61,7 @@ function visit(url: string, title: string): void {
   const all = load();
   // A reload or a title arriving: the same visit.
   if (all[0]?.url === url && Date.now() - all[0].time < 30 * 60_000) {
-    all[0] = { url, title: title || all[0].title, time: all[0].time };
+    all[0] = { ...all[0], url, title: title || all[0].title, time: all[0].time };
   } else {
     all.unshift({ url, title, time: Date.now() });
     if (all.length > MAX_VISITS) all.length = MAX_VISITS;

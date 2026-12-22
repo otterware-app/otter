@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { prefKey } from "@otter/contracts/agent-sync";
 import { UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
 import { canImportLocalPreferences, entries, entry, mutate } from "../identity/account-sync.ts";
@@ -19,14 +20,17 @@ export function canImportPreferences(): boolean {
   return !getOtterUser() || canImportLocalPreferences();
 }
 
-export async function share(values: Record<string, unknown>, missing = false): Promise<boolean> {
+export const share = Effect.fnUntraced(function* (
+  values: Record<string, unknown>,
+  missing = false,
+): Effect.fn.Return<boolean, Error> {
   if (!getOtterUser()) return false;
   const changed = Object.entries(values).filter(([name, value]) => {
     const saved = entry(prefKey(name));
     return missing ? saved === undefined : JSON.stringify(saved) !== JSON.stringify(value);
   });
   if (!changed.length) return false;
-  await mutate(
+  yield* mutate(
     changed.map(([name, value]) => ({
       op: "pref.set",
       name,
@@ -35,4 +39,4 @@ export async function share(values: Record<string, unknown>, missing = false): P
     })),
   );
   return true;
-}
+});

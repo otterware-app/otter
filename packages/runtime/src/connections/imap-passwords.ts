@@ -1,3 +1,5 @@
+import { attempt, evaluate } from "../effects.ts";
+import * as Effect from "effect/Effect";
 import { imapMailboxKey, type ImapSettings } from "@otter/contracts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import { backendCache, captureBackend } from "../cache.ts";
@@ -22,11 +24,11 @@ const passwords = backendCache(() => new Map<string, Credential>());
 // The iPhone notification extension reads the same raw value from the keychain.
 const secretName = (accountId: string) => `imap-password:${accountId}`;
 
-export async function loadImapPasswords(): Promise<void> {
+export const loadImapPasswords = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error> {
   const active = captureBackend();
   const { secrets } = platform();
   const cache = passwords();
-  const accounts = await listAccounts();
+  const accounts = yield* listAccounts();
   if (!active()) return;
   for (const account of accounts) {
     if (account.provider !== "imap") continue;
@@ -37,15 +39,17 @@ export async function loadImapPasswords(): Promise<void> {
       session.assertActive();
       if (imapSettingsOf(id) !== imap) throw new Error("The mailbox settings changed.");
     };
-    const password = await commitAuthorization(id, check, () => secrets.get(secretName(id))).catch(
-      () => null,
-    );
+    const password = yield* commitAuthorization(
+      id,
+      check,
+      attempt(() => secrets.get(secretName(id))),
+    ).pipe(Effect.catch(() => Effect.succeed(null)));
     if (!active()) return;
     if (!session.current() || imapSettingsOf(id) !== imap || cache.get(id) !== before) continue;
     if (password) cache.set(id, { password, settings: imap, session });
     else cache.delete(id);
   }
-}
+});
 
 export function getImapPassword(accountId: string, expected?: ImapSettings): string | null {
   if (isReconfiguringMailbox(accountId)) return null;
@@ -59,61 +63,78 @@ export function hasImapPassword(accountId: string): boolean {
   return getImapPassword(accountId) !== null;
 }
 
-async function writePassword(accountId: string, password: string, assertActive: () => void) {
+const writePassword = Effect.fnUntraced(function* (
+  accountId: string,
+  password: string,
+  assertActive: () => void,
+) {
   const { secrets } = platform();
   const cache = passwords();
   const session = mailboxSession(accountId);
   const settings = imapSettingsOf(accountId);
   const key = secretName(accountId);
-  const previous = await secrets.get(key);
-  assertActive();
-  if (settings !== imapSettingsOf(accountId)) throw new Error("The mailbox settings changed.");
-  try {
-    await secrets.set(key, password);
-    assertActive();
-    if (settings !== imapSettingsOf(accountId)) throw new Error("The mailbox settings changed.");
-    cache.set(accountId, { password, settings, session });
-  } catch (error) {
+  const previous = yield* attempt(() => secrets.get(key));
+  yield* evaluate(() => assertActive());
+  if (settings !== imapSettingsOf(accountId))
+    return yield* Effect.fail(new Error("The mailbox settings changed."));
+  const outcome = yield* Effect.result(
+    Effect.gen(function* () {
+      yield* attempt(() => secrets.set(key, password));
+      yield* evaluate(() => assertActive());
+      if (settings !== imapSettingsOf(accountId))
+        return yield* Effect.fail(new Error("The mailbox settings changed."));
+      cache.set(accountId, { password, settings, session });
+    }),
+  );
+  if (outcome._tag === "Failure") {
+    const error = outcome.failure;
     if (session.current()) {
-      if (previous && settings === imapSettingsOf(accountId)) await secrets.set(key, previous);
-      else await secrets.delete(key);
+      if (previous && settings === imapSettingsOf(accountId))
+        yield* attempt(() => secrets.set(key, previous));
+      else yield* attempt(() => secrets.delete(key));
     }
-    throw error;
+    return yield* Effect.fail(error);
   }
-}
+});
 
 export function setImapPassword(
   accountId: string,
   password: string,
   assertActive = captureMailbox(accountId).assertActive,
 ) {
-  return commitAuthorization(accountId, assertActive, () =>
+  return commitAuthorization(
+    accountId,
+    assertActive,
     writePassword(accountId, password, assertActive),
   );
 }
 
-export function retireImapSession(id: string, close: () => Promise<void>) {
+export const retireImapSession = Effect.fnUntraced(function* (
+  id: string,
+  close: Effect.Effect<void, Error>,
+) {
   const cache = passwords();
   const prior = cache.get(id);
   const keep = prior?.session.current() && prior.settings === imapSettingsOf(id);
-  const closing = close();
+  const closing = yield* Effect.forkChild(close, { startImmediately: true });
   if (prior && keep) cache.set(id, { ...prior, session: mailboxSession(id) });
   return closing;
-}
+});
 
 // Called inside the mailbox authorization slot, including any account switch.
-export async function saveImapLogin(
+export const saveImapLogin = Effect.fnUntraced(function* (
   requested: MailAccount,
   password: string,
   expected: ImapSettings | undefined,
   assertActive: () => void,
 ) {
   const { id } = requested;
-  const previous = await getAccount(id);
-  assertActive();
+  const previous = yield* getAccount(id);
+  yield* evaluate(() => assertActive());
   if (previous && previous.provider !== "imap")
-    throw new Error(`${requested.email} is already added.`);
-  if (previous?.imap !== expected) throw new Error("The mailbox settings changed.");
+    return yield* Effect.fail(new Error(`${requested.email} is already added.`));
+  if (previous?.imap !== expected)
+    return yield* Effect.fail(new Error("The mailbox settings changed."));
   const account = {
     ...requested,
     ...previous,
@@ -132,37 +153,41 @@ export async function saveImapLogin(
   const session = mailboxSession(id);
   const key = secretName(id);
   const prior = cache.get(id);
-  const oldPassword = await secrets.get(key);
-  assertActive();
+  const oldPassword = yield* attempt(() => secrets.get(key));
+  yield* evaluate(() => assertActive());
   // Never leave either password paired with the other server, even on a failed file write.
   cache.delete(id);
   let saved = false;
-  try {
-    await secrets.delete(key);
-    assertActive();
-    await addAccount(account, assertActive);
-    saved = true;
-    assertActive();
-    await writePassword(id, password, assertActive);
-    return account;
-  } catch (error) {
-    if (!session.current()) throw error;
-    if (saved && (await getAccount(id)) === account && session.current()) {
-      if (previous) await addAccount(previous, session.assertActive);
-      else await removeAccount(id, session.assertActive);
+  const outcome = yield* Effect.result(
+    Effect.gen(function* () {
+      yield* attempt(() => secrets.delete(key));
+      yield* evaluate(() => assertActive());
+      yield* addAccount(account, assertActive);
+      saved = true;
+      yield* evaluate(() => assertActive());
+      yield* writePassword(id, password, assertActive);
+      return account;
+    }),
+  );
+  if (outcome._tag === "Failure") {
+    const error = outcome.failure;
+    if (!session.current()) return yield* Effect.fail(error);
+    if (saved && (yield* getAccount(id)) === account && session.current()) {
+      if (previous) yield* addAccount(previous, session.assertActive);
+      else yield* removeAccount(id, session.assertActive);
     }
     if (session.current() && imapSettingsOf(id) === previous?.imap) {
-      if (oldPassword) await secrets.set(key, oldPassword);
+      if (oldPassword) yield* attempt(() => secrets.set(key, oldPassword));
       if (prior && session.current()) cache.set(id, prior);
     }
-    throw error;
-  }
-}
+    return yield* Effect.fail(error);
+  } else return outcome.success;
+});
 
-export async function deleteImapPassword(accountId: string) {
+export const deleteImapPassword = Effect.fnUntraced(function* (accountId: string) {
   passwords().delete(accountId);
-  await platform().secrets.delete(secretName(accountId));
-}
+  yield* attempt(() => platform().secrets.delete(secretName(accountId)));
+});
 
 /**
  * Stops using `password` until the user enters one again (gmail:signInImap):

@@ -4,12 +4,11 @@ import * as FiberSet from "effect/FiberSet";
 import * as Queue from "effect/Queue";
 
 import { OTTER_ACCOUNT_STATE_CHANNEL, type OtterAccountState } from "@otter/contracts";
-import type { RelayEvent } from "@otter/contracts/relay";
+
 import { activeResources, resourceFor } from "../connections/resources.ts";
 import { removeLocalAccount } from "../connections/accounts.ts";
 import { followPreferences } from "../preferences/preferences.ts";
 import { onShutdown, periodic, subscribe, supervised } from "../background.ts";
-import { attempt } from "../effects.ts";
 import { broadcast } from "../events.ts";
 import { runs } from "../modules.ts";
 import { platform } from "../platform.ts";
@@ -23,7 +22,7 @@ import {
   onOtterAccountFlagsChange,
   refreshOtterAccount,
 } from "./otter-account.ts";
-import { realtime } from "./realtime.ts";
+import { realtime, type RealtimeEvent } from "./realtime.ts";
 
 const REFRESH_EVERY_MS = 60 * 60_000;
 
@@ -41,33 +40,33 @@ export function otterState(): OtterAccountState {
 const publishState = () => broadcast(OTTER_ACCOUNT_STATE_CHANNEL, otterState());
 
 const refresh = Effect.fn("Identity.refresh")(function* () {
-  const { pushTopic } = yield* attempt(refreshOtterAccount);
+  const { pushTopic } = yield* refreshOtterAccount();
   if (!runs("mail") && !runs("calendar")) return;
   yield* linkMailboxes();
   for (const resource of activeResources())
     if (resource.onRelayRefresh) yield* resource.onRelayRefresh(pushTopic);
 });
 
-type AgentDelivery = (sessionKey?: string) => Promise<void>;
+type AgentDelivery = (sessionKey?: string) => Effect.Effect<void, Error>;
 
 const handleEvent = Effect.fn("Identity.event")(function* (
-  event: RelayEvent,
+  event: RealtimeEvent,
   agentDelivered: AgentDelivery,
 ) {
   switch (event.type) {
     case "drive":
       return driveChanged();
     case "agent-sync":
-      return yield* attempt(() => syncAccountData());
+      return yield* syncAccountData();
     case "agent": {
       const session =
         event.pointer.kind === "message" ? (event.pointer.sessionKey ?? undefined) : undefined;
-      return yield* attempt(() => agentDelivered(session));
+      return yield* agentDelivered(session);
     }
     case "calendar":
     case "mail": {
       const resource = resourceFor(event.type);
-      if (resource) yield* attempt(() => resource.onPush(event.email));
+      if (resource) yield* resource.onPush(event.email);
     }
   }
 });
@@ -96,10 +95,7 @@ const signedIn = (agentDelivered: AgentDelivery) =>
           Queue.take(updates).pipe(Effect.andThen(supervised("Identity.refresh", refresh()))),
         ),
       );
-      const syncData = supervised(
-        "Identity.sync",
-        attempt(() => syncAccountData()),
-      );
+      const syncData = supervised("Identity.sync", syncAccountData());
       if (platform().kind === "mobile") run(syncData);
       realtime().start({
         onConnected: () => {
@@ -107,12 +103,7 @@ const signedIn = (agentDelivered: AgentDelivery) =>
           run(syncData);
           driveChanged();
           for (const resource of activeResources())
-            run(
-              supervised(
-                "Connections.push",
-                attempt(() => resource.onPush()),
-              ),
-            );
+            run(supervised("Connections.push", resource.onPush()));
         },
         onEvent: (event) => {
           if (event.type === "accounts") requestRefresh();
@@ -123,7 +114,7 @@ const signedIn = (agentDelivered: AgentDelivery) =>
             for (const resource of activeResources()) resource.onRelayOffline?.();
           publishState();
         },
-        onRefused: () => run(attempt(refreshOtterAccount).pipe(Effect.ignore)),
+        onRefused: () => run(refreshOtterAccount().pipe(Effect.ignore)),
       });
       const update = Effect.sync(() => {
         if (realtime().state === "live") requestRefresh();

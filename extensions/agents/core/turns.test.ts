@@ -1,3 +1,4 @@
+import { evaluate } from "@otter/runtime/effects";
 import * as Deferred from "effect/Deferred";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
@@ -6,11 +7,12 @@ import { afterAll, describe, expect, it, vi } from "vite-plus/test";
 
 const outcomes: Record<string, unknown> = {};
 const provider = {
-  sendTurn: async (input: { requestId: string; input: string }, _: unknown, emit: Function) => {
-    const outcome = outcomes[input.input];
-    if (outcome instanceof Error) throw outcome;
-    emit({ requestId: input.requestId, ...(outcome as object) });
-  },
+  sendTurn: (input: { requestId: string; input: string }, _: unknown, emit: Function) =>
+    evaluate(() => {
+      const outcome = outcomes[input.input];
+      if (outcome instanceof Error) throw outcome;
+      emit({ requestId: input.requestId, ...(outcome as object) });
+    }),
 };
 const types = new Map([
   [
@@ -43,13 +45,14 @@ const scope = Scope.makeUnsafe();
 const { sendTurn } = await Effect.runPromise(Scope.provide(makeTurns, scope));
 afterAll(() => Effect.runPromise(Scope.close(scope, Exit.void)));
 const { UserError } = await import("@otter/runtime/logger");
+const { TurnRefused } = await import("./attachments.ts");
 
 async function send(input: string, outcome: unknown) {
   outcomes[input] = outcome;
   failure.mockClear();
   info.mockClear();
   broadcast.mockClear();
-  await sendTurn("home", { requestId: input, input } as never);
+  await Effect.runPromise(sendTurn("home", { requestId: input, input } as never));
   await new Promise((resolve) => setTimeout(resolve));
 }
 
@@ -94,7 +97,7 @@ describe("an agent's turn", () => {
   });
 
   it("tells the chat what it refused, naming the user's file, and reports nothing", async () => {
-    await send("f", new UserError("'Confidential-Board-Deck.xlsx' is no longer attached."));
+    await send("f", new TurnRefused("'Confidential-Board-Deck.xlsx' is no longer attached."));
     expect(failure).not.toHaveBeenCalled();
     expect(JSON.stringify(info.mock.calls)).not.toContain("Confidential");
     expect(broadcast).toHaveBeenCalledWith("agent:chatEvent", {
@@ -105,7 +108,7 @@ describe("an agent's turn", () => {
 
     await send(
       "f2",
-      new UserError(
+      new TurnRefused(
         "Couldn't read 'Confidential-Board-Deck.xlsx'.",
         "Couldn't read a chat attachment.",
       ),
@@ -156,19 +159,56 @@ describe("an agent's turn", () => {
 it("ignores an agent's late event after shutdown", async () => {
   const send = vi.spyOn(provider, "sendTurn");
   const started = Deferred.makeUnsafe<(event: unknown) => void>();
-  send.mockImplementationOnce(async (_input, _settings, emit) => {
-    Deferred.doneUnsafe(
-      started,
-      Effect.succeed((event: unknown) => emit(event)),
-    );
-  });
+  const finish = Deferred.makeUnsafe<void>();
+  const completed = Deferred.makeUnsafe<void>();
+  send.mockImplementationOnce((_input, _settings, emit) =>
+    Effect.gen(function* () {
+      Deferred.doneUnsafe(
+        started,
+        Effect.succeed((event: unknown) => emit(event)),
+      );
+      yield* Deferred.await(finish);
+      Deferred.doneUnsafe(completed, Effect.void);
+    }),
+  );
   const session = Scope.makeUnsafe();
   const running = await Effect.runPromise(Scope.provide(makeTurns, session));
-  await running.sendTurn("home", { requestId: "stopped", input: "hi" });
+  await Effect.runPromise(running.sendTurn("home", { requestId: "stopped", input: "hi" }));
   const emit = await Effect.runPromise(Deferred.await(started));
   await Effect.runPromise(Scope.close(session, Exit.void));
   broadcast.mockClear();
   emit({ requestId: "stopped", type: "done" });
   expect(broadcast).not.toHaveBeenCalled();
+  Deferred.doneUnsafe(finish, Effect.void);
+  await Effect.runPromise(Deferred.await(completed));
   send.mockRestore();
+});
+
+it("keeps a send open after the provider returns and reports its terminal event once", async () => {
+  const started = Deferred.makeUnsafe<(event: unknown) => void>();
+  const spy = vi.spyOn(provider, "sendTurn").mockImplementationOnce((_input, _settings, emit) =>
+    Effect.sync(() => {
+      Deferred.doneUnsafe(
+        started,
+        Effect.succeed((event: unknown) => emit(event)),
+      );
+    }),
+  );
+  const session = Scope.makeUnsafe();
+  try {
+    const running = await Effect.runPromise(Scope.provide(makeTurns, session));
+    await Effect.runPromise(running.sendTurn("home", { requestId: "stream", input: "hi" }));
+    const emit = await Effect.runPromise(Deferred.await(started));
+    await Effect.runPromise(Effect.yieldNow);
+    broadcast.mockClear();
+    failure.mockClear();
+    emit({ requestId: "stream", type: "delta", text: "first" });
+    emit({ requestId: "stream", type: "error", message: "timeout" });
+    expect(spy).toHaveBeenCalledOnce();
+    expect(broadcast.mock.calls.map(([, event]) => event.type)).toEqual(["delta", "error"]);
+    expect(failure).toHaveBeenCalledOnce();
+  } finally {
+    await Effect.runPromise(Scope.close(session, Exit.void));
+    spy.mockRestore();
+  }
 });

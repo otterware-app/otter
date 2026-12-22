@@ -1,7 +1,8 @@
 import * as Effect from "effect/Effect";
 import { captureBackend } from "@otter/runtime/cache";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { sha256Hex, toBase64 } from "@otter/shared/bytes";
-import { platform } from "@otter/runtime/platform";
+import { platform, type Platform } from "@otter/runtime/platform";
 import { mailActivity } from "../activity.ts";
 import { providerFor } from "../providers/index.ts";
 import { getDb } from "./database.ts";
@@ -24,106 +25,87 @@ function cacheId(accountId: string): string {
   return id;
 }
 
-async function pathFor(accountId: string, messageId: string, attachmentId: string) {
-  try {
-    const id = cacheId(accountId);
-    const revision = getStoredDraftRevision(accountId, messageId);
-    const hash = await sha256Hex(JSON.stringify([messageId, attachmentId, revision]));
+const pathFor = (accountId: string, messageId: string, attachmentId: string) =>
+  Effect.gen(function* () {
+    const id = yield* evaluate(() => cacheId(accountId));
+    const revision = yield* evaluate(() => getStoredDraftRevision(accountId, messageId));
+    const hash = yield* sha256Hex(JSON.stringify([messageId, attachmentId, revision]));
     return `${DIR}/${id}_${hash}`;
-  } catch {
-    return null;
-  }
-}
+  }).pipe(Effect.orElseSucceed(() => null));
 
-async function readAttachment(accountId: string, messageId: string, attachmentId: string) {
-  const owner = mailActivity(accountId);
+/** The cache is best-effort: a file it can't read or write is one it doesn't have. */
+const readAttachment = Effect.fnUntraced(function* (
+  accountId: string,
+  messageId: string,
+  attachmentId: string,
+) {
+  const assertActive = evaluate(mailActivity(accountId).assertActive);
   const { files } = platform();
-  const path = await pathFor(accountId, messageId, attachmentId);
-  owner.assertActive();
-  let cached: Uint8Array | null = null;
-  try {
-    if (path) cached = await files.read(path);
-  } catch {
-    /* Cache lookup is best-effort. */
-  }
-  owner.assertActive();
-  return { owner, files, path, cached };
-}
+  const path = yield* pathFor(accountId, messageId, attachmentId);
+  yield* assertActive;
+  const cached = path
+    ? yield* attempt(() => files.read(path)).pipe(Effect.orElseSucceed(() => null))
+    : null;
+  yield* assertActive;
+  return { assertActive, files, path, cached };
+});
 
-export async function hasCachedAttachment(
+export const hasCachedAttachment = (accountId: string, messageId: string, attachmentId: string) =>
+  Effect.map(readAttachment(accountId, messageId, attachmentId), ({ cached }) => cached !== null);
+
+export const getAttachmentBytes = Effect.fn("Mail.attachmentBytes")(function* (
   accountId: string,
   messageId: string,
   attachmentId: string,
-): Promise<boolean> {
-  const { cached } = await readAttachment(accountId, messageId, attachmentId);
-  return cached !== null;
-}
-
-export async function getAttachmentBytes(
-  accountId: string,
-  messageId: string,
-  attachmentId: string,
-): Promise<Uint8Array> {
-  const { owner, files, path, cached } = await readAttachment(accountId, messageId, attachmentId);
-  owner.assertActive();
-  if (cached) return cached;
-  const bytes = await providerFor(accountId).fetchAttachment(accountId, messageId, attachmentId);
-  owner.assertActive();
-  try {
-    if (path) await files.write(path, bytes);
-  } catch {
-    /* Cache writes are best-effort. */
-  }
-  owner.assertActive();
+) {
+  const found = yield* readAttachment(accountId, messageId, attachmentId);
+  if (found.cached) return found.cached;
+  const { assertActive, files, path } = found;
+  const provider = yield* evaluate(() => providerFor(accountId));
+  const bytes = yield* provider.fetchAttachment(accountId, messageId, attachmentId);
+  yield* assertActive;
+  if (path) yield* Effect.ignore(attempt(() => files.write(path, bytes)));
+  yield* assertActive;
   return bytes;
-}
+});
 
-export async function getAttachmentData(
-  accountId: string,
-  messageId: string,
-  attachmentId: string,
-): Promise<{ base64: string; size: number }> {
-  const bytes = await getAttachmentBytes(accountId, messageId, attachmentId);
-  return { base64: toBase64(bytes), size: bytes.length };
-}
+export const getAttachmentData = (accountId: string, messageId: string, attachmentId: string) =>
+  Effect.map(getAttachmentBytes(accountId, messageId, attachmentId), (bytes) => ({
+    base64: toBase64(bytes),
+    size: bytes.length,
+  }));
 
-export async function saveAttachment(
+export const saveAttachment = Effect.fnUntraced(function* (
   accountId: string,
   messageId: string,
   attachmentId: string,
   filename: string,
-  files = platform().userFiles,
-): Promise<{ saved: boolean }> {
-  const bytes = await getAttachmentBytes(accountId, messageId, attachmentId);
-  return { saved: await files.save(filename, bytes) };
-}
+  files: Platform["userFiles"] = platform().userFiles,
+) {
+  const bytes = yield* getAttachmentBytes(accountId, messageId, attachmentId);
+  return { saved: yield* attempt(() => files.save(filename, bytes)) };
+});
 
-export async function pruneAttachmentCache(): Promise<void> {
-  try {
-    const current = captureBackend();
-    const storage = platform().files;
-    const files = await storage.list(DIR);
-    if (!current() || !files.length) return;
-    const rows = getDb().prepare("SELECT value FROM kv WHERE instr(key, ?) = 1").all(PREFIX);
-    const active = new Set(rows.map((row) => row.value));
-    files.sort((a, b) => b.modifiedAt - a.modifiedAt);
-    let remaining = MAX_CACHE_BYTES;
-    const stale = files.filter(({ name, size }) => {
-      if (!active.has(name.split("_", 1)[0]) || size > remaining) return true;
-      remaining -= size;
-      return false;
-    });
-    await Effect.runPromise(
-      Effect.forEach(
-        stale,
-        ({ name }) =>
-          Effect.promise(async () => {
-            if (current()) await storage.remove(DIR + "/" + name).catch(() => {});
-          }),
-        { concurrency: 4, discard: true },
+export const pruneAttachmentCache = Effect.gen(function* () {
+  const current = captureBackend();
+  const storage = platform().files;
+  const files = yield* attempt(() => storage.list(DIR));
+  if (!current() || !files.length) return;
+  const rows = getDb().prepare("SELECT value FROM kv WHERE instr(key, ?) = 1").all(PREFIX);
+  const active = new Set(rows.map((row) => row.value));
+  files.sort((a, b) => b.modifiedAt - a.modifiedAt);
+  let remaining = MAX_CACHE_BYTES;
+  const stale = files.filter(({ name, size }) => {
+    if (!active.has(name.split("_", 1)[0]) || size > remaining) return true;
+    remaining -= size;
+    return false;
+  });
+  yield* Effect.forEach(
+    stale,
+    ({ name }) =>
+      Effect.suspend(() =>
+        current() ? Effect.ignore(attempt(() => storage.remove(DIR + "/" + name))) : Effect.void,
       ),
-    );
-  } catch {
-    // best-effort
-  }
-}
+    { concurrency: 4, discard: true },
+  );
+}).pipe(Effect.ignoreCause);

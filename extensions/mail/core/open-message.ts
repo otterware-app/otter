@@ -4,10 +4,11 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { providerFor } from "./providers/index.ts";
 import type { MailProvider, Opened } from "./providers/provider.ts";
+import { CurrentLane } from "@otter/runtime/connections/requests";
 import { mailboxState, type MailboxSession } from "@otter/runtime/connections/session";
 import { mailActivity } from "./activity.ts";
 import * as mailStore from "./storage/mail-store.ts";
@@ -59,11 +60,7 @@ const download = Effect.fn("Mail.downloadMessage")(function* (
 ) {
   const { accountId } = session;
   const request = prefetch
-    ? attempt(() =>
-        provider.background("prefetch", () =>
-          provider.getMessage(accountId, messageId, undefined, "prefetch"),
-        ),
-      )
+    ? Effect.provideService(provider.getMessage(accountId, messageId), CurrentLane, "prefetch")
     : explicitRead(provider, accountId, messageId);
   const result = yield* Effect.result(request);
   if (!session.current()) return null;
@@ -86,13 +83,10 @@ const explicitRead = Effect.fn("Mail.explicitRead")(function* (
 ) {
   const startedAt = Date.now();
   const steps: { [step in Parameters<Opened["mark"]>[0]]?: number } = {};
-  const request = new AbortController();
   const opened: Opened = {
-    signal: request.signal,
     mark: (step) => void (steps[step] ??= Date.now() - startedAt),
   };
-  const result = yield* attempt(() => provider.getMessage(accountId, messageId, opened)).pipe(
-    Effect.ensuring(Effect.sync(() => request.abort())),
+  const result = yield* provider.getMessage(accountId, messageId, opened).pipe(
     Effect.timeoutOrElse({
       duration: OPEN_TIMEOUT_MS,
       orElse: () => Effect.fail(new DOMException("The request timed out.", "TimeoutError")),

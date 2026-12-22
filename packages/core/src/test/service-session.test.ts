@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { serviceSession } from "@otter/runtime/identity/service-session";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { gate } from "@otter/runtime/testing";
+import { gate, answering } from "@otter/runtime/testing";
 
 function fixture() {
   let owner: string | null = "a";
@@ -24,7 +24,7 @@ function fixture() {
     key: "test",
     signInMessage: "Sign in",
     user: () => (owner ? { id: owner } : null),
-    exchange,
+    exchange: answering(exchange),
   });
   return {
     exchange,

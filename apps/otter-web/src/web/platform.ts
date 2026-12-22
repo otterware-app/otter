@@ -6,14 +6,7 @@
  */
 
 import sqlite3InitModule from "@sqlite.org/sqlite-wasm";
-import type {
-  AsyncContext,
-  FileInfo,
-  Interactions,
-  Platform,
-  SqlDatabase,
-  SqlValue,
-} from "@otter/core";
+import type { FileInfo, Interactions, Platform, SqlDatabase, SqlValue } from "@otter/core";
 import { SENTRY_DSN, type LogLevel } from "@otter/shared/error-reports";
 
 import { webGoogleAuth, webMicrosoftAuth } from "./mail-oauth";
@@ -121,8 +114,6 @@ const files: Platform["files"] = {
 
 const sendsErrorReports = Boolean(SENTRY_DSN.web) && __ERROR_REPORTS__;
 
-const noContext = <T>(): AsyncContext<T> => ({ run: (_value, fn) => fn(), get: () => undefined });
-
 export async function webPlatform(page: Page): Promise<Platform> {
   const database = await openDatabase();
   const platform: Platform = {
@@ -152,9 +143,7 @@ export async function webPlatform(page: Page): Promise<Platform> {
     dismissNotification: (match) => page.effect({ kind: "dismissNotification", ...match }),
     setUnreadCount: (count) => page.effect({ kind: "badge", count }),
     onResume: page.onResume,
-    // Browsers have no AsyncLocalStorage: all Gmail work shares one quota tier,
-    // which is fine without the offline body download.
-    asyncContext: noContext,
+
     offlineDownloads: false,
   };
   if (!__DEMO__) return platform;

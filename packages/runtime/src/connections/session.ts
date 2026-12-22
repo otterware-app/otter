@@ -42,13 +42,16 @@ export function mailboxState<A extends object>(create: () => A) {
   };
 }
 
-export function closeMailbox(accountId: string) {
+export const closeMailbox = Effect.fnUntraced(function* (accountId: string) {
   const session = sessions().get(accountId);
   if (!session) return;
   sessions().delete(accountId);
-  return Effect.runPromise(Scope.close(session.scope, Exit.void));
-}
+  yield* Scope.close(session.scope, Exit.void);
+});
 
-export async function closeMailboxes() {
-  await Promise.all([...sessions().keys()].map(closeMailbox));
-}
+export const closeMailboxes = Effect.suspend(() =>
+  Effect.forEach([...sessions().keys()], closeMailbox, {
+    concurrency: "unbounded",
+    discard: true,
+  }),
+);

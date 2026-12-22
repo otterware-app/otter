@@ -1,8 +1,10 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { platform, setPlatform, type Platform } from "@otter/runtime/platform";
 import {
   clearOtterSession,
+  deleteOtterAccount,
   followMe,
   forgetSession,
   getOtterAccountFlags,
@@ -13,7 +15,8 @@ import {
   signInWithSession,
 } from "@otter/runtime/identity/otter-account";
 import { retryPhoneSignOuts } from "@otter/runtime/identity/phone-sign-out";
-import { gate } from "@otter/runtime/testing";
+import { drainWrites } from "@otter/runtime/writes";
+import { answering, gate } from "@otter/runtime/testing";
 
 let database: DatabaseSync;
 const saved = new Map<string, string>();
@@ -41,7 +44,7 @@ beforeEach(async () => {
       },
     },
   } as unknown as Platform);
-  await clearOtterSession();
+  await Effect.runPromise(clearOtterSession());
 });
 afterEach(() => {
   database.close();
@@ -52,14 +55,14 @@ afterEach(() => {
 it("validates and stores a shared account credential before publishing its identity", async () => {
   const fetcher = vi.fn(async () => Response.json({ user }));
   vi.stubGlobal("fetch", fetcher);
-  expect(await signInWithSession("native-suite-token")).toEqual(user);
+  expect(await Effect.runPromise(signInWithSession("native-suite-token"))).toEqual(user);
   expect(fetcher).toHaveBeenCalledWith(
     "https://relay.mail.test/v1/me",
     expect.objectContaining({ headers: { Authorization: "Bearer native-suite-token" } }),
   );
   expect(getOtterUser()?.id).toBe(user.id);
   expect(JSON.parse(saved.get("otter-session")!)).toEqual({ token: "native-suite-token", user });
-  await clearOtterSession();
+  await Effect.runPromise(clearOtterSession());
   expect(getOtterUser()).toBeNull();
   expect(saved.has("otter-session")).toBe(false);
 });
@@ -69,18 +72,22 @@ it("does not adopt a credential refused by the relay", async () => {
     "fetch",
     vi.fn(async () => Response.json({ error: "Unauthenticated" }, { status: 401 })),
   );
-  await expect(signInWithSession("invalid-token")).rejects.toMatchObject({ status: 401 });
+  await expect(Effect.runPromise(signInWithSession("invalid-token"))).rejects.toMatchObject({
+    status: 401,
+  });
   expect(getOtterUser()).toBeNull();
   expect(saved.size).toBe(0);
 });
 
 it("keeps the active user's identity when refreshing flags", async () => {
   vi.stubGlobal("fetch", async () => Response.json({ user }));
-  const active = await signInWithSession("current");
-  await followMe({ user: { ...user }, pushTopic: "", flags: { lab: true } });
+  const active = await Effect.runPromise(signInWithSession("current"));
+  await Effect.runPromise(followMe({ user: { ...user }, pushTopic: "", flags: { lab: true } }));
   expect(getOtterUser()).toBe(active);
   expect(getOtterAccountFlags().flags).toEqual({ lab: true });
-  await followMe({ user: { ...user, id: "other" }, pushTopic: "", flags: { lab: false } });
+  await Effect.runPromise(
+    followMe({ user: { ...user, id: "other" }, pushTopic: "", flags: { lab: false } }),
+  );
   expect(getOtterUser()).toBe(active);
   expect(JSON.parse(saved.get("otter-session")!)).toEqual({
     token: "current",
@@ -89,10 +96,46 @@ it("keeps the active user's identity when refreshing flags", async () => {
   });
 });
 
+it("finishes local sign-out when the caller leaves during account deletion", async () => {
+  const started = gate();
+  const finish = gate();
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (String(url).endsWith("/v1/me")) return Response.json({ user });
+    started.resolve();
+    await finish.promise;
+    return Response.json({ success: true });
+  });
+  await Effect.runPromise(signInWithSession("current"));
+  const controller = new AbortController();
+  const deleting = Effect.runPromiseExit(deleteOtterAccount(), { signal: controller.signal });
+  await started.promise;
+  controller.abort();
+  await deleting;
+  finish.resolve();
+  await Effect.runPromise(drainWrites);
+  expect(getOtterUser()).toBeNull();
+  expect(saved.has("otter-session")).toBe(false);
+});
+
+it("keeps recognized flags and entitlements alongside unfamiliar values", async () => {
+  saved.set(
+    "otter-session",
+    JSON.stringify({
+      token: "current",
+      user,
+      flags: { lab: true, future: 1 },
+      entitlements: ["drive", null],
+    }),
+  );
+  await Effect.runPromise(loadOtterAccount());
+  expect(getOtterAccountFlags().flags.lab).toBe(true);
+  expect(getOtterAccountFlags().entitlements.has("drive")).toBe(true);
+});
+
 it("ignores an incomplete stored session without claiming the local copy", async () => {
   saved.set("otter-session", JSON.stringify({ token: "incomplete" }));
   const prepare = vi.fn(async () => {});
-  await loadOtterAccount(prepare);
+  await Effect.runPromise(loadOtterAccount(answering(prepare)));
   expect(getOtterUser()).toBeNull();
   expect(prepare).toHaveBeenCalledWith(null);
 });
@@ -109,8 +152,8 @@ it("doesn't replace a newer login with a delayed credential check", async () => 
       })
       .mockImplementationOnce(async () => Response.json({ user })),
   );
-  const old = signInWithSession("old");
-  await signInWithSession("new");
+  const old = Effect.runPromise(signInWithSession("old"));
+  await Effect.runPromise(signInWithSession("new"));
   finish.resolve();
   await expect(old).rejects.toThrow("The Otter account changed.");
   expect(getOtterUser()).toEqual(user);
@@ -132,7 +175,7 @@ it("keeps a pending sign-out on its original phone when the backend changes", as
     await finish.promise;
     return new Response(null, { status: 204 });
   });
-  const retry = retryPhoneSignOuts();
+  const retry = Effect.runPromise(retryPhoneSignOuts());
   await started.promise;
   forgetSession();
   const remove = vi.fn(async () => {});
@@ -162,7 +205,7 @@ it("removes finished retries while preserving outages and concurrent phone sign-
     }
     return new Response(null, { status: 204 });
   });
-  await retryPhoneSignOuts();
+  await Effect.runPromise(retryPhoneSignOuts());
   expect(revoked).toEqual(["ended", "busy", "active"]);
   expect(JSON.parse(saved.get(PENDING)!)).toEqual(["busy", "new"]);
 });
@@ -173,19 +216,23 @@ it("ignores an old 401 while preparing a new session for the same account", asyn
   const response = gate();
   const expired = gate();
   saved.set("otter-session", JSON.stringify({ token: "previous", user }));
-  await loadOtterAccount(async () => {
-    if (getSessionToken() !== "previous") return;
-    preparing.resolve();
-    await release.promise;
-  });
+  await Effect.runPromise(
+    loadOtterAccount(
+      answering(async () => {
+        if (getSessionToken() !== "previous") return;
+        preparing.resolve();
+        await release.promise;
+      }),
+    ),
+  );
   vi.stubGlobal("fetch", async (url: string) => {
     if (url.endsWith("/v1/me")) return Response.json({ user });
     await response.promise;
     expired.resolve();
     return Response.json({}, { status: 401 });
   });
-  const old = relayRequest("GET", "/old").catch((error: unknown) => error);
-  const next = signInWithSession("new");
+  const old = Effect.runPromise(relayRequest("GET", "/old")).catch((error: unknown) => error);
+  const next = Effect.runPromise(signInWithSession("new"));
   await preparing.promise;
   response.resolve();
   await expired.promise;
@@ -195,4 +242,16 @@ it("ignores an old 401 while preparing a new session for the same account", asyn
   expect(await old).toMatchObject({ status: 401 });
   expect(getSessionToken()).toBe("new");
   expect(JSON.parse(saved.get("otter-session")!).token).toBe("new");
+});
+
+it("keeps unfamiliar session and user fields when refreshing flags", async () => {
+  const session = {
+    token: "current",
+    user: { ...user, futureName: "unchanged", signInMethods: ["future"] },
+    future: 42,
+  };
+  saved.set("otter-session", JSON.stringify(session));
+  await Effect.runPromise(loadOtterAccount());
+  await Effect.runPromise(followMe({ user, pushTopic: "", flags: { lab: true } }));
+  expect(JSON.parse(saved.get("otter-session")!)).toEqual({ ...session, flags: { lab: true } });
 });

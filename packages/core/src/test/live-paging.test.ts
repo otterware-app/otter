@@ -1,3 +1,4 @@
+import { mailProvider } from "./mail-provider.ts";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
@@ -18,7 +19,7 @@ const { listIds, getSummaries } = vi.hoisted(() => ({
   getSummaries: vi.fn<() => Promise<MessageSummary[]>>(),
 }));
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  findProvider: () => ({ listIds, getSummaries }),
+  findProvider: () => mailProvider({ listIds, getSummaries }),
   isSignedIn: () => true,
 }));
 

@@ -1,3 +1,7 @@
+import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import { attempt, evaluate } from "@otter/shared/effects";
 import type { ServiceWorkerMain, Session, WebContents } from "electron";
 
 import { getBrowserSession } from "../session.ts";
@@ -6,7 +10,7 @@ import { manifestOf } from "./manifest.ts";
 
 type PageListener = { names: Set<string>; remove: () => void };
 type Waiter = {
-  worker: Promise<ServiceWorkerMain | null>;
+  worker: Effect.Effect<ServiceWorkerMain | null>;
   listen: () => void;
   cancel: () => void;
 };
@@ -14,7 +18,7 @@ type Listeners = {
   pages: Map<WebContents, PageListener>;
   worker: Set<string>;
   waiting: Map<string, Waiter>;
-  starting?: Promise<ServiceWorkerMain | null>;
+  starting?: Fiber.Fiber<ServiceWorkerMain | null>;
   failedAt?: number;
 };
 const listeners = new Map<string, Listeners>();
@@ -69,48 +73,54 @@ function runningWorker(ses: Session, id: string): ServiceWorkerMain | undefined 
 function waitForListener(
   state: Listeners,
   name: string,
-  starting: Promise<ServiceWorkerMain | null>,
+  starting: Fiber.Fiber<ServiceWorkerMain | null>,
 ) {
-  let resolve!: (worker: ServiceWorkerMain | null) => void;
-  const worker = new Promise<ServiceWorkerMain | null>((done) => {
-    resolve = done;
-  });
-  let running: ServiceWorkerMain | undefined;
-  let listening = false;
-  const finish = (target: ServiceWorkerMain | null) => {
-    if (state.waiting.get(name) !== waiter) return;
-    clearTimeout(timer);
-    state.waiting.delete(name);
-    resolve(target);
-  };
-  const listen = () => {
-    listening = true;
-    if (running) finish(running);
-  };
-  const timer = setTimeout(listen, 2000);
-  const waiter = { worker, listen, cancel: () => finish(null) };
-  state.waiting.set(name, waiter);
-  void starting.then((target) => {
+  const registered = Deferred.makeUnsafe<void>();
+  const ready = Deferred.makeUnsafe<ServiceWorkerMain | null>();
+  const wait = Effect.gen(function* () {
+    const listen = yield* Effect.forkChild(
+      Deferred.await(registered).pipe(
+        Effect.timeoutOrElse({ duration: 2000, orElse: () => Effect.void }),
+      ),
+      { startImmediately: true },
+    );
+    const target = yield* Fiber.join(starting);
     if (state.starting === starting) state.starting = undefined;
-    if (!target || listening) finish(target);
-    else running = target;
+    if (target) yield* Fiber.join(listen);
+    return target;
   });
+  const worker = Deferred.await(ready);
+  const fiber = Effect.runFork(Deferred.into(wait, ready));
+  const waiter = {
+    worker,
+    listen: () => Deferred.doneUnsafe(registered, Effect.void),
+    cancel: () => {
+      Deferred.doneUnsafe(ready, Effect.succeed(null));
+      fiber.interruptUnsafe();
+    },
+  };
+  state.waiting.set(name, waiter);
+  fiber.addObserver(() => state.waiting.delete(name));
   return worker;
 }
 
-async function startWorker(ses: Session, id: string, state: Listeners) {
-  try {
-    return await ses.serviceWorkers.startWorkerForScope("chrome-extension://" + id + "/");
-  } catch (error) {
-    if (listeners.get(id) === state) {
-      state.failedAt = Date.now();
-      host().logger.warn("extensions", "Couldn't start an extension's worker", {
-        extensionId: id,
-        error: String(error),
-      });
-    }
-    return null;
-  }
+function startWorker(ses: Session, id: string, state: Listeners) {
+  return Effect.runFork(
+    attempt(() => ses.serviceWorkers.startWorkerForScope("chrome-extension://" + id + "/")).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          if (listeners.get(id) === state) {
+            state.failedAt = Date.now();
+            host().logger.warn("extensions", "Couldn't start an extension's worker", {
+              extensionId: id,
+              error: String(error),
+            });
+          }
+          return null;
+        }),
+      ),
+    ),
+  );
 }
 
 function wakeWorker(id: string, state: Listeners, name: string) {
@@ -118,15 +128,16 @@ function wakeWorker(id: string, state: Listeners, name: string) {
   if (waiting) return waiting.worker;
   const ses = getBrowserSession();
   const running = runningWorker(ses, id);
-  if (running) return running;
-  if (state.failedAt !== undefined && Date.now() - state.failedAt < 60_000) return null;
+  if (running) return Effect.succeed(running);
+  if (state.failedAt !== undefined && Date.now() - state.failedAt < 60_000)
+    return Effect.succeed(null);
   const extension = ses.extensions.getExtension(id);
-  if (!extension || !manifestOf(extension).background?.service_worker) return null;
+  if (!extension || !manifestOf(extension).background?.service_worker) return Effect.succeed(null);
   const starting = (state.starting ??= startWorker(ses, id, state));
   return waitForListener(state, name, starting);
 }
 
-export async function deliver(id: string, name: string, args: unknown[]) {
+export function deliver(id: string, name: string, args: unknown[]) {
   const state = subscriptions(id);
   for (const [page, entry] of state.pages) {
     if (!entry.names.has(name)) continue;
@@ -140,16 +151,25 @@ export async function deliver(id: string, name: string, args: unknown[]) {
       entry.remove();
     }
   }
-  try {
-    const worker = await wakeWorker(id, state, name);
-    if (listeners.get(id) === state) worker?.send("crx:event", name, args);
-  } catch (error) {
-    if (listeners.get(id) === state)
-      host().logger.warn("extensions", "Couldn't deliver an event to an extension's worker", {
-        extensionId: id,
-        error: String(error),
-      });
-  }
+  Effect.runFork(
+    evaluate(() => wakeWorker(id, state, name)).pipe(
+      Effect.flatten,
+      Effect.flatMap((worker) =>
+        evaluate(() => {
+          if (listeners.get(id) === state) worker?.send("crx:event", name, args);
+        }),
+      ),
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          if (listeners.get(id) === state)
+            host().logger.warn("extensions", "Couldn't deliver an event to an extension's worker", {
+              extensionId: id,
+              error: String(error),
+            });
+        }),
+      ),
+    ),
+  );
 }
 
 export function emit(make: (id: string) => [string, unknown[]]) {

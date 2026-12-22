@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import { toBase64Url, utf8Encode } from "@otter/shared/bytes";
 import { getAccount } from "@otter/runtime/connections/account-store";
@@ -40,7 +40,7 @@ const deliver = Effect.fnUntraced(function* (
   draftId?: string,
 ): Effect.fn.Return<{ ok: true; messageId?: string }, Error | SendUncertain> {
   const owner = mailboxSession(accountId);
-  const account = yield* attempt(() => getAccount(accountId));
+  const account = yield* getAccount(accountId);
   yield* evaluate(owner.assertActive);
   const messageId = newMessageIdHeader(account?.email ?? accountId);
   const message = yield* evaluate(() => compose(accountId, account, params, messageId));
@@ -82,7 +82,7 @@ export const sendRawMessage = (accountId: string, raw: string, threadId?: string
 
 export const saveDraft = Effect.fnUntraced(function* (accountId: string, params: DraftSave) {
   const owner = mailboxSession(accountId);
-  const account = yield* attempt(() => getAccount(accountId));
+  const account = yield* getAccount(accountId);
   yield* evaluate(owner.assertActive);
   const message = yield* evaluate(() => compose(accountId, account, params));
   const { draftId } = params;

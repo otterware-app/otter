@@ -267,7 +267,7 @@ it("searches only list commands across live connections, with bounded literal Un
 });
 
 it("accepts only a confirmed selection and reads one subject from the host", async () => {
-  const selectedSubject = vi.fn(async () => "Planning\r\nmeeting");
+  const selectedSubject = vi.fn(() => Effect.succeed("Planning\r\nmeeting"));
   const { invoke, save, change, target } = await setup({ selectedSubject });
   for (const input of [
     { ...save, confirmed: false },
@@ -287,7 +287,9 @@ it("accepts only a confirmed selection and reads one subject from the host", asy
 });
 
 it("rejects a subject that changed after the user confirmed, even when it renders identically", async () => {
-  const { invoke, save, target } = await setup({ selectedSubject: async () => "Planning meeting" });
+  const { invoke, save, target } = await setup({
+    selectedSubject: () => Effect.succeed("Planning meeting"),
+  });
   await expect(invoke(save)).rejects.toThrow("subject changed");
   expect((await invoke({ ...target, action: "list" })).records).toHaveLength(0);
 });
@@ -298,11 +300,12 @@ it.each(["revoke", "expire", "switch", "shutdown"])(
     const started = gate();
     const release = gate();
     const { invoke, save, change } = await setup({
-      selectedSubject: async () => {
-        started.resolve();
-        await release.promise;
-        return "Planning\r\nmeeting";
-      },
+      selectedSubject: () =>
+        Effect.promise(async () => {
+          started.resolve();
+          await release.promise;
+          return "Planning\r\nmeeting";
+        }),
     });
     const result = invoke(save);
     await started.promise;
@@ -397,13 +400,15 @@ it("keeps the approval scope per connection and activation, with stable live too
 it("uses inventory IDs in agent tools and keeps queued requests alive across item changes", async () => {
   const { target, invoke } = await setup();
   const caller = { mode: () => "full-access" as const, turn: () => null };
-  const inventory = await runAgentTool(caller, "list_connections", {});
+  const inventory = await Effect.runPromise(runAgentTool(caller, "list_connections", {}));
   const [{ id: connectionId }] = JSON.parse(inventory.text);
   expect(connectionId).toBe(target.connectionId);
   const tool = catalogTools().find(({ readOnly }) => !readOnly)!;
   const titles = ["First", "Second"];
   const replies = await Promise.all(
-    titles.map((title) => runAgentTool(caller, tool.name, { connectionId, title })),
+    titles.map((title) =>
+      Effect.runPromise(runAgentTool(caller, tool.name, { connectionId, title })),
+    ),
   );
   expect(replies.every((reply) => !reply.isError)).toBe(true);
   const saved = await invoke({ ...target, action: "list" });
@@ -562,6 +567,7 @@ it("refreshes host-pinned catalogs, cancels pending approvals on withdrawal and 
   expect((await app.list()).entries[1].blocked).toContain("original catalog");
   const next = await open();
   await expect(run(app.replacePrivateCatalog(feed))).rejects.toThrow("changed");
+  expect((await run(Effect.result(app.replacePrivateCatalog(feed))))._tag).toBe("Failure");
   expect((await next.list()).entries[1].blocked).toContain("original catalog");
 });
 

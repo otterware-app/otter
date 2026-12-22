@@ -19,13 +19,14 @@ let relayAnswers: Promise<void> | null = null;
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   getOtterUser: () => (user ? { id: user } : null),
-  relayRequest: async (method: string, route: string) => {
-    await relayAnswers;
-    const token = crypto.randomUUID();
-    exchanged.push(`${method} ${route}`);
-    tokens.add(token);
-    return { token, expiresAt: Date.now() + 3_600_000 };
-  },
+  relayRequest: (method: string, route: string) =>
+    Effect.promise(async () => {
+      await relayAnswers;
+      const token = crypto.randomUUID();
+      exchanged.push(`${method} ${route}`);
+      tokens.add(token);
+      return { token, expiresAt: Date.now() + 3_600_000 };
+    }),
 }));
 /** The Drive sessions Drive still takes. */
 const tokens = new Set<string>();

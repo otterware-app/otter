@@ -1,7 +1,12 @@
+import { readableRows, rowSchema } from "./rows.ts";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+import { z } from "zod";
+import * as Deferred from "effect/Deferred";
+import * as Schedule from "effect/Schedule";
 import {
   REMOTE_TOOL_INSTRUCTIONS,
   agentSettings,
-  attempt,
   hostsTools,
   platform,
   logger,
@@ -10,25 +15,40 @@ import {
 } from "@otter/core/extension-kit";
 import { callGatewayTool, gatewayTools } from "./installed-tools.ts";
 import * as Effect from "effect/Effect";
-import { type OpenClawSettings } from "./settings.ts";
-import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+import { OPENCLAW_DEFAULTS, type OpenClawSettings } from "./settings.ts";
+
 import { type CronGateway, promptedTask, setTaskPrompt } from "./schedules.ts";
-import { type Gateway, holdsAll, TOOLS_NEXT, TOOLS_POLL_MS } from "./gateway.ts";
+import {
+  type Gateway,
+  read,
+  GatewayRefused,
+  holdsAll,
+  TOOLS_NEXT,
+  TOOLS_POLL_MS,
+} from "./gateway.ts";
 import { ownsRun } from "./run-state.ts";
-import { type Session, RECONNECT_DELAYS_MS } from "./session.ts";
+import { type Session, RECONNECT_DELAYS_MS, reconnectSchedule } from "./session.ts";
+const toolCall = z.object({
+  callId: z.string(),
+  name: z.string(),
+  args: rowSchema.catch({}),
+  sessionKey: z.string(),
+  runId: z.string().optional().catch(undefined),
+});
 export function createToolHost(
   { connection, activity, turns }: Session,
   id: string,
-  cronGateway: (settings: OpenClawSettings) => Promise<CronGateway>,
+  cronGateway: (settings: OpenClawSettings) => Effect.Effect<CronGateway, Error>,
 ) {
-  /** Still this connection: a new one lends the tools itself. */
-  async function isCurrent(g: Gateway): Promise<boolean> {
-    const now = await connection.current?.ready.catch(() => null);
-    return now?.client === g.client;
-  }
-
   /** This device, to the gateway's plugin: which of the user's devices runs a call. */
   const toolDevice = crypto.randomUUID();
+  const settings = agentSettings(id).pipe(
+    Effect.map((value) => ({
+      ...OPENCLAW_DEFAULTS,
+      ...value,
+      runtimeMode: value.runtimeMode ?? OPENCLAW_DEFAULTS.runtimeMode,
+    })),
+  );
 
   /** Each chat's caller: what it allowed for the chat holds for its next calls. */
   const toolCallers = new Map<string, ToolCaller>();
@@ -68,11 +88,10 @@ export function createToolHost(
         const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
         if (!task || !prompt)
           return yield* Effect.fail(new Error('"task" and "prompt" are required.'));
-        const current = yield* attempt(() => agentSettings(id));
-        const g = yield* attempt(() => cronGateway(current as OpenClawSettings));
-        const found = yield* attempt(() => promptedTask(g, task));
+        const g = yield* cronGateway(yield* settings);
+        const found = yield* promptedTask(g, task);
         yield* ctx.confirm(`Change what “${found.name}” asks to:\n\n${prompt}`);
-        yield* attempt(() => setTaskPrompt(g, found, prompt));
+        yield* setTaskPrompt(g, found, prompt);
         return { ok: true, task: found.id, name: found.name };
       }),
   });
@@ -82,7 +101,7 @@ export function createToolHost(
     if (!caller) {
       caller = {
         // A change asks in the chat first unless the agent has full access, as Claude's and Codex's do.
-        mode: async () => ((await agentSettings(id)) as OpenClawSettings).runtimeMode,
+        mode: () => Effect.map(settings, (value) => value.runtimeMode),
         tools: [updateScheduledTask(sessionKey)],
         turn: () => {
           const turn = turnFor(sessionKey, toolRuns.get(sessionKey));
@@ -94,7 +113,7 @@ export function createToolHost(
     return caller;
   }
 
-  let lifetime = new AbortController();
+  let lifetime = Deferred.makeUnsafe<void>();
 
   function turnFor(sessionKey: string, runId?: string) {
     const here = [...turns.values()].filter((turn) => turn.sessionKey === sessionKey);
@@ -106,17 +125,16 @@ export function createToolHost(
   const toolRuns = new Map<string, string | undefined>();
 
   /** On the connection to that gateway now: a call outlives the one it came on. */
-  async function onGateway(g: Gateway): Promise<Gateway> {
-    const now =
-      connection.current?.url === g.url ? await connection.current.ready.catch(() => null) : null;
-    return now ?? g;
-  }
+  const onGateway = (g: Gateway) =>
+    connection.current?.url === g.url
+      ? connection.current.ready.pipe(Effect.catch(() => Effect.succeed(g)))
+      : Effect.succeed(g);
 
   /**
    * Otter's tools (mail, calendars, the browser) for the gateway's agents: this device asks
    * the plugin for calls while it watches the gateway, runs each and answers.
    */
-  async function lendTools(g: Gateway): Promise<void> {
+  const lendTools = Effect.fnUntraced(function* (g: Gateway) {
     if (!g.methods.includes(TOOLS_NEXT) || !holdsAll(g.scopes)) return;
     if (!hostsTools() && platform().kind === "mobile") return;
     const caller: ToolCaller = {
@@ -124,17 +142,11 @@ export function createToolHost(
       turn: () => null,
       tools: [updateScheduledTask("")],
     };
-    while (await isCurrent(g)) {
-      let calls: {
-        callId: string;
-        name: string;
-        args: Record<string, unknown>;
-        sessionKey: string;
-        runId?: string;
-      }[];
-      try {
-        const available = hostsTools();
-        ({ calls } = await g.client.request<{ calls: typeof calls }>(
+    const poll = Effect.gen(function* () {
+      if (connection.current?.client !== g.client) return false;
+      const available = hostsTools();
+      const { calls } = yield* g.client
+        .request(
           TOOLS_NEXT,
           {
             device: toolDevice,
@@ -144,72 +156,75 @@ export function createToolHost(
             waitMs: TOOLS_POLL_MS,
           },
           { timeoutMs: TOOLS_POLL_MS + 15_000 },
-        ));
-      } catch (error) {
-        if (activity.closed) return;
-        // A dropped connection ends it (the next one lends them again); anything else, again soon.
-        logger.info("agent", "openclaw tools poll failed", { error: String(error) });
-        if (!(await activity.wait(RECONNECT_DELAYS_MS[2]))) return;
-        continue;
-      }
-      if (connection.current?.client !== g.client) return;
-      for (const call of calls) void runCall(g, call);
-    }
-  }
+        )
+        .pipe(read(z.object({ calls: readableRows(toolCall) })));
+      if (connection.current?.client !== g.client) return false;
+      for (const call of calls) activity.run(runCall(g, call));
+      return true;
+    });
+    yield* poll.pipe(
+      Effect.retry({
+        schedule: Schedule.spaced(RECONNECT_DELAYS_MS[2]),
+        while: () => connection.current?.client === g.client,
+      }),
+      Effect.repeat({ while: (again) => again }),
+      Effect.ignore,
+    );
+  });
 
-  /** Takes a call (another device may have it by now: then it isn't run), runs it and answers. */
-  async function runCall(
-    g: Gateway,
-    call: {
-      callId: string;
-      name: string;
-      args: Record<string, unknown>;
-      sessionKey: string;
-      runId?: string;
-    },
-  ): Promise<void> {
+  const runCall = Effect.fnUntraced(function* (g: Gateway, call: z.infer<typeof toolCall>) {
     // Over the connection there is now, a few times: a reconnect mustn't lose a change that's done.
     const version = connection.version;
     const expired = () => activity.closed || version !== connection.version;
-    const reply = async (params: Record<string, unknown>) => {
-      for (let attempt = 0; ; attempt++) {
-        try {
-          const active = await onGateway(g);
-          if (expired()) throw new Error("detached");
-          return await active.client.request<{ ok?: boolean }>("otter.tools.result", {
-            callId: call.callId,
-            device: toolDevice,
-            ...params,
-          });
-        } catch (error) {
-          if (expired() || error instanceof GatewayProtocolRequestError || attempt >= 3)
-            throw error;
-          if (!(await activity.wait(RECONNECT_DELAYS_MS[attempt + 1]))) throw error;
-        }
-      }
-    };
+    const reply = (params: Record<string, unknown>) =>
+      Effect.gen(function* () {
+        const active = yield* onGateway(g);
+        if (expired()) return yield* Effect.fail(new Error("detached"));
+        return yield* active.client
+          .request("otter.tools.result", { callId: call.callId, device: toolDevice, ...params })
+          .pipe(read(z.object({ ok: z.boolean().optional().catch(undefined) })));
+      }).pipe(
+        Effect.retry({
+          schedule: reconnectSchedule(1),
+          times: 3,
+          while: (error) => !expired() && !(error instanceof GatewayRefused),
+        }),
+      );
     // A timed-out gateway call can leave a local approval waiting after the agent moved
     // on. Tie it to the originating turn, including the time spent acknowledging pickup.
     const turn = turnFor(call.sessionKey, call.runId);
-    const signal = turn
-      ? AbortSignal.any([lifetime.signal, turn.toolCalls.signal])
-      : lifetime.signal;
-    try {
-      if (!(await reply({ taken: true })).ok || expired()) return;
-      if (signal.aborted || turn !== turnFor(call.sessionKey, call.runId)) {
-        await reply({ text: "The turn ended.", isError: true });
-        return;
-      }
-      toolRuns.set(call.sessionKey, call.runId);
-      const caller = toolCaller(call.sessionKey);
-      await reply(await callGatewayTool(caller, call.name, call.args ?? {}, signal));
-    } catch (error) {
-      logger.info("agent", "openclaw tool call failed", { tool: call.name, error: String(error) });
+    const ended = lifetime;
+    const picked = yield* Effect.result(reply({ taken: true }));
+    if (picked._tag === "Failure" || !picked.success.ok || expired()) return;
+    if (
+      (turn && Deferred.isDoneUnsafe(turn.toolCalls)) ||
+      turn !== turnFor(call.sessionKey, call.runId)
+    ) {
+      yield* reply({ text: "The turn ended.", isError: true }).pipe(Effect.ignore);
+      return;
     }
-  }
+    toolRuns.set(call.sessionKey, call.runId);
+    const caller = toolCaller(call.sessionKey);
+    const stop = turn
+      ? Effect.raceFirst(Deferred.await(ended), Deferred.await(turn.toolCalls))
+      : Deferred.await(ended);
+    const run = Effect.scoped(
+      Effect.gen(function* () {
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const signal = yield* Scope.provide(Effect.abortSignal, scope);
+        const release = Scope.close(scope, Exit.void);
+        yield* Effect.forkChild(Effect.andThen(stop, release), { startImmediately: true });
+        return yield* callGatewayTool(caller, call.name, call.args, signal);
+      }),
+    );
+    yield* run.pipe(
+      Effect.flatMap(reply),
+      Effect.catch(() => Effect.sync(() => logger.info("agent", "openclaw tool call failed"))),
+    );
+  });
   function close() {
-    lifetime.abort();
-    lifetime = new AbortController();
+    Deferred.doneUnsafe(lifetime, Effect.void);
+    lifetime = Deferred.makeUnsafe<void>();
     toolRuns.clear();
     toolCallers.clear();
   }

@@ -1,3 +1,5 @@
+import { attempt, evaluate } from "../effects.ts";
+import * as Effect from "effect/Effect";
 import {
   EXTENSION_API_VERSION,
   compareVersions,
@@ -29,24 +31,23 @@ export type CatalogOptions = {
 const releaseKey = (id: string, version: string) => id + "@" + version;
 const publisher = (id: string) => id.split(".")[0];
 
-async function damagedImports(installs: readonly Installation[]) {
+const damagedImports = Effect.fnUntraced(function* (installs: readonly Installation[]) {
   const damaged = new Set<string>();
   const files = installs
     .filter((item) => item.source === "developer")
     .flatMap(({ release, previous }) => (previous ? [release, previous] : [release]));
-  await Promise.all(
-    files.map(async (file) => {
-      try {
-        await verifyRelease(file);
-      } catch {
-        damaged.add(JSON.stringify(file));
-      }
-    }),
+  yield* Effect.forEach(
+    files,
+    (file) =>
+      attempt(() => verifyRelease(file)).pipe(
+        Effect.catch(() => Effect.sync(() => damaged.add(JSON.stringify(file)))),
+      ),
+    { concurrency: "unbounded", discard: true },
   );
   return damaged;
-}
+});
 
-export async function openDirectory(
+export const openDirectory = Effect.fnUntraced(function* (
   options: CatalogOptions,
   installs: readonly Installation[] = [],
 ) {
@@ -57,7 +58,7 @@ export async function openDirectory(
   const latest = new Map<string, ExtensionRelease>();
   const host = options.platform;
   const developerMode = options.developerMode === true && host !== "ios";
-  const damaged = await damagedImports(installs);
+  const damaged = yield* damagedImports(installs);
   let warning: string | undefined;
 
   function add(catalog: ExtensionCatalog, source: "directory" | "private") {
@@ -84,14 +85,19 @@ export async function openDirectory(
   }
 
   if (host !== "ios") {
-    add(await verifyCatalog(directory), "directory");
+    add(yield* attempt(() => verifyCatalog(directory)), "directory");
     if (options.privateCatalog === null) {
       warning = "The private catalog could not be opened. Its extensions are inactive.";
     } else if (options.privateCatalog) {
       const { json, sha256 } = options.privateCatalog;
-      try {
-        add(await readCatalog(json, sha256), "private");
-      } catch (error) {
+      const outcome = yield* Effect.result(
+        Effect.gen(function* () {
+          const catalog = yield* attempt(() => readCatalog(json, sha256));
+          yield* evaluate(() => add(catalog, "private"));
+        }),
+      );
+      if (outcome._tag === "Failure") {
+        const error = outcome.failure;
         const version = extensionApiError(error);
         warning = version
           ? `The private catalog is inactive. ${version}`
@@ -122,18 +128,22 @@ export async function openDirectory(
     }
   }
 
-  async function inspect(json: string) {
-    if (!developerMode) throw new UserError("Development extensions are disabled.");
-    const release = await readExtension(json).catch((error) => {
-      throw new UserError(
-        extensionApiError(error) ??
-          `Choose a valid extension for Otter API ${EXTENSION_API_VERSION} with a matching digest.`,
-      );
-    });
+  const inspect = Effect.fnUntraced(function* (json: string) {
+    if (!developerMode)
+      return yield* Effect.fail(new UserError("Development extensions are disabled."));
+    const release = yield* attempt(() => readExtension(json)).pipe(
+      Effect.mapError(
+        (error) =>
+          new UserError(
+            extensionApiError(error) ??
+              `Choose a valid extension for Otter API ${EXTENSION_API_VERSION} with a matching digest.`,
+          ),
+      ),
+    );
     const reason = blocked(release, "developer");
-    if (reason) throw new UserError(reason);
+    if (reason) return yield* Effect.fail(new UserError(reason));
     return release;
-  }
+  });
 
   function snapshot({ owner, revision, installs, unavailable }: CatalogState): CatalogSnapshot {
     const entries = new Map<string, CatalogEntry>();
@@ -177,6 +187,6 @@ export async function openDirectory(
   }
 
   return { snapshot, inspect, blocked };
-}
+});
 
-export type Directory = Awaited<ReturnType<typeof openDirectory>>;
+export type Directory = Effect.Success<ReturnType<typeof openDirectory>>;

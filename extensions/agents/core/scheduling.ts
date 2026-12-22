@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/runtime/effects";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { measure } from "@otter/shared/error-reports";
 import {
   type AgentScheduledTasks,
@@ -12,23 +12,24 @@ import { logger } from "@otter/runtime/logger";
 import { type AgentId, type ChatSessionMessage } from "@otter/contracts/agent-provider";
 import { captureAgent, runnable, agentOf } from "./providers.ts";
 
-async function scheduler(id: AgentId) {
-  const { provider, settings, entry } = await agentOf(id);
-  if (!provider.schedules) throw new Error(`${entry.name} doesn't run scheduled tasks.`);
+const scheduler = Effect.fnUntraced(function* (id: AgentId) {
+  const { provider, settings, entry } = yield* agentOf(id);
+  if (!provider.schedules)
+    return yield* Effect.fail(new Error(`${entry.name} doesn't run scheduled tasks.`));
   return { schedules: provider.schedules, settings, kind: entry.kind };
-}
+});
 
 /** Every enabled agent's scheduled tasks; one that can't be reached says so without hiding the rest. */
 export const listScheduledTasks = Effect.gen(function* () {
-  const available = runnable().map(captureAgent);
+  const available = yield* evaluate(() => runnable().map(captureAgent));
   const listed = yield* Effect.forEach(
     available,
     ({ entry, settings, start, current }) =>
       Effect.gen(function* () {
         if (!settings.enabled) return null;
-        const schedules = start()?.schedules;
+        const schedules = (yield* evaluate(start))?.schedules;
         if (!schedules) return null;
-        const result = yield* Effect.result(attempt(() => schedules.list(settings)));
+        const result = yield* Effect.result(schedules.list(settings));
         if (!current()) return null;
         if (result._tag === "Success") {
           const found = result.success;
@@ -63,60 +64,80 @@ export const listScheduledTasks = Effect.gen(function* () {
   return listed.flatMap((agent, index) => (agent && available[index]!.current() ? [agent] : []));
 });
 
-export async function saveScheduledTask(
+export const saveScheduledTask = Effect.fnUntraced(function* (
   agent: AgentId,
   id: string | null,
   input: ScheduledTaskInput,
-): Promise<string> {
-  const { schedules, settings } = await scheduler(agent);
-  return schedules.save(settings, id, input);
-}
+): Effect.fn.Return<string, Error> {
+  const { schedules, settings } = yield* scheduler(agent);
+  return yield* Effect.uninterruptible(schedules.save(settings, id, input));
+});
 
-export async function setScheduledTaskEnabled(agent: AgentId, id: string, enabled: boolean) {
-  const { schedules, settings } = await scheduler(agent);
-  await schedules.setEnabled(settings, id, enabled);
-}
+export const setScheduledTaskEnabled = Effect.fnUntraced(function* (
+  agent: AgentId,
+  id: string,
+  enabled: boolean,
+) {
+  const { schedules, settings } = yield* scheduler(agent);
+  yield* Effect.uninterruptible(schedules.setEnabled(settings, id, enabled));
+});
 
-export async function runScheduledTask(agent: AgentId, id: string): Promise<void> {
-  const { schedules, settings, kind } = await scheduler(agent);
-  await measure(`${kind} scheduled run`, "agent.scheduled", () => schedules.runNow(settings, id), {
-    agent: kind,
-  });
-}
+export const runScheduledTask = Effect.fnUntraced(function* (
+  agent: AgentId,
+  id: string,
+): Effect.fn.Return<void, Error> {
+  const { schedules, settings, kind } = yield* scheduler(agent);
+  yield* attempt(() =>
+    measure(
+      `${kind} scheduled run`,
+      "agent.scheduled",
+      () => Effect.runPromise(schedules.runNow(settings, id)),
+      {
+        agent: kind,
+      },
+    ),
+  );
+});
 
-export async function deleteScheduledTask(agent: AgentId, id: string): Promise<void> {
-  const { schedules, settings } = await scheduler(agent);
-  await schedules.remove(settings, id);
-}
+export const deleteScheduledTask = Effect.fnUntraced(function* (
+  agent: AgentId,
+  id: string,
+): Effect.fn.Return<void, Error> {
+  const { schedules, settings } = yield* scheduler(agent);
+  yield* Effect.uninterruptible(schedules.remove(settings, id));
+});
 
-export async function scheduledTaskRuns(
+export const scheduledTaskRuns = Effect.fnUntraced(function* (
   agent: AgentId,
   id: string,
   limit: number,
-): Promise<TaskRun[]> {
-  const { schedules, settings } = await scheduler(agent);
-  return schedules.runs ? schedules.runs(settings, id, limit) : [];
-}
+): Effect.fn.Return<TaskRun[], Error> {
+  const { schedules, settings } = yield* scheduler(agent);
+  return schedules.runs ? yield* schedules.runs(settings, id, limit) : [];
+});
 
-export async function scheduledTargets(
+export const scheduledTargets = Effect.fnUntraced(function* (
   agent: AgentId,
   ownAgent: string,
   channel: string,
-): Promise<ChannelTarget[]> {
-  const { schedules, settings } = await scheduler(agent);
-  return schedules.targets ? schedules.targets(settings, ownAgent, channel) : [];
-}
+): Effect.fn.Return<ChannelTarget[], Error> {
+  const { schedules, settings } = yield* scheduler(agent);
+  return schedules.targets ? yield* schedules.targets(settings, ownAgent, channel) : [];
+});
 
-export async function scheduledModels(agent: AgentId, ownAgent: string): Promise<TaskModels> {
-  const { schedules, settings } = await scheduler(agent);
-  return schedules.models ? schedules.models(settings, ownAgent) : { models: [] };
-}
+export const scheduledModels = Effect.fnUntraced(function* (
+  agent: AgentId,
+  ownAgent: string,
+): Effect.fn.Return<TaskModels, Error> {
+  const { schedules, settings } = yield* scheduler(agent);
+  return schedules.models ? yield* schedules.models(settings, ownAgent) : { models: [] };
+});
 
-export async function scheduledRunTranscript(
+export const scheduledRunTranscript = Effect.fnUntraced(function* (
   agent: AgentId,
   id: string,
   runId: string,
-): Promise<ChatSessionMessage[]> {
-  const { schedules, settings } = await scheduler(agent);
-  return schedules.runTranscript ? schedules.runTranscript(settings, id, runId) : [];
-}
+): Effect.fn.Return<ChatSessionMessage[], Error> {
+  const { schedules, settings } = yield* scheduler(agent);
+  return schedules.runTranscript ? yield* schedules.runTranscript(settings, id, runId) : [];
+});

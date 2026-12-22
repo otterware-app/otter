@@ -1,3 +1,4 @@
+import type * as Scope from "effect/Scope";
 import type * as Fiber from "effect/Fiber";
 import { CodexAppServer, type ServerRequest } from "./codex-app-server.ts";
 import { TextStream } from "@otter/core/extension-kit";
@@ -9,6 +10,7 @@ export type ActiveTurn = {
   emit: Emit;
   turnId: string | null;
   cancelRequested: boolean;
+  interruptSent?: boolean;
   text: TextStream;
   error: string | null;
   approvals: Map<string, ServerRequest>;
@@ -16,6 +18,7 @@ export type ActiveTurn = {
 };
 
 export type Session = {
+  scope: Scope.Closeable;
   server: CodexAppServer;
   threadId: string;
   turn: ActiveTurn | null;

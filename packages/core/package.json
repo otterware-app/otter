@@ -22,7 +22,8 @@
     "@otter/runtime": "workspace:*",
     "@otter/shared": "workspace:*",
     "@otterware/sdk": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "zod": "^4.6.5"
   },
   "devDependencies": {
     "@otter/extension-browser": "workspace:*",

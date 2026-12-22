@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import { backendCache, captureBackend } from "../cache.ts";
 import type { AccessNeed, ConnectionResource, ResourceKind } from "@otter/contracts";
 import { broadcast } from "../events.ts";
@@ -30,7 +32,7 @@ const refused = backendCache(() => new Map<string, Set<Operation>>());
 const generations = backendCache(() => new Map<string, number>());
 const known = backendCache(() => new Map<string, number>());
 const probes = backendCache(
-  () => new Map<string, { generation: number; promise: Promise<void>; failedAt?: number }>(),
+  () => new Map<string, { generation: number; fiber: Fiber.Fiber<void>; failedAt?: number }>(),
 );
 const RETRY_MS = 5 * 60_000;
 
@@ -70,35 +72,42 @@ export function forgetRefusals(accountId: string): void {
  * Asks the calendar whether it may list every calendar: once per sign-in, shared by whoever
  * asks while it runs; one that failed for another reason is retried after a while.
  */
-function probeCalendar(account: MailAccount): Promise<void> {
+const probeCalendar = Effect.fnUntraced(function* (account: MailAccount) {
   const live = captureBackend();
   const probeList = resourceFor("calendar")?.probe;
   const generation = generationOf(account.id);
-  if (!probeList || known().get(account.id) === generation) return Promise.resolve();
+  if (!probeList || known().get(account.id) === generation) return;
   const running = probes().get(account.id);
   if (
     running?.generation === generation &&
     (running.failedAt === undefined || Date.now() - running.failedAt < RETRY_MS)
   ) {
-    return running.promise;
+    return yield* Fiber.join(running.fiber);
   }
-  const probe: { generation: number; promise: Promise<void>; failedAt?: number } = {
+  const probe: { generation: number; fiber: Fiber.Fiber<void>; failedAt?: number } = {
     generation,
-    promise: probeList(account).then(
-      (allowed) => {
-        if (!live() || probes().get(account.id) !== probe) return;
-        (allowed ? noteAllowed : noteRefused)(account.id, "listCalendars", generation);
-      },
-      (error: unknown) => {
-        if (!live() || probes().get(account.id) !== probe) return;
-        probe.failedAt = Date.now();
-        logger.info("connections", `Couldn't check ${account.email}'s calendar: ${String(error)}`);
-      },
+    fiber: yield* Effect.forkDetach(
+      probeList(account).pipe(
+        Effect.match({
+          onSuccess: (allowed) => {
+            if (!live() || probes().get(account.id) !== probe) return;
+            (allowed ? noteAllowed : noteRefused)(account.id, "listCalendars", generation);
+          },
+          onFailure: (error: unknown) => {
+            if (!live() || probes().get(account.id) !== probe) return;
+            probe.failedAt = Date.now();
+            logger.info(
+              "connections",
+              `Couldn't check ${account.email}'s calendar: ${String(error)}`,
+            );
+          },
+        }),
+      ),
     ),
   };
   probes().set(account.id, probe);
-  return probe.promise;
-}
+  yield* Fiber.join(probe.fiber);
+});
 
 export function accountResources(account: MailAccount): ConnectionResource[] {
   const offered: ResourceKind[] = account.provider === "imap" ? ["mail"] : ["mail", "calendar"];
@@ -116,7 +125,7 @@ export function accountResources(account: MailAccount): ConnectionResource[] {
   });
 }
 
-export async function checkCalendarAccess(account: MailAccount) {
+export const checkCalendarAccess = Effect.fnUntraced(function* (account: MailAccount) {
   if (account.provider !== "imap" && isSignedIn(account) && resourceEnabled(account, "calendar"))
-    await probeCalendar(account);
-}
+    yield* probeCalendar(account);
+});

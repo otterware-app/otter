@@ -3,7 +3,7 @@ import { afterEach, expect, it } from "vite-plus/test";
 import { draftSession } from "./draft-sessions.ts";
 import { closeMailbox, closeMailboxes } from "@otter/runtime/connections/session";
 
-afterEach(closeMailboxes);
+afterEach(() => Effect.runPromise(closeMailboxes));
 
 it("doesn't reuse the version or message id of another mailbox's draft", async () => {
   const first = draftSession("first", "composer");
@@ -13,7 +13,7 @@ it("doesn't reuse the version or message id of another mailbox's draft", async (
   expect(first.saved("d")).toEqual({ fingerprint: "1", messageId: "m1" });
   first.forget("d");
   expect(second.saved("d")).toEqual({ fingerprint: "2", messageId: "m2" });
-  await closeMailbox("second");
+  await Effect.runPromise(closeMailbox("second"));
   const reopened = draftSession("second", "composer");
   expect(reopened.draftId).toBeUndefined();
   expect(reopened.saved("d")).toBeUndefined();

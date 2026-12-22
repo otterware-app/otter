@@ -1,3 +1,8 @@
+import { historySchema, rowList, rowSchema, sendKeyOf } from "./rows.ts";
+import * as Deferred from "effect/Deferred";
+import { read, type Gateway } from "./gateway.ts";
+import { z } from "zod";
+import * as Effect from "effect/Effect";
 import {
   type ApprovalDecision,
   type ChatEvent,
@@ -5,9 +10,7 @@ import {
   type Emit,
 } from "@otter/core/extension-kit";
 import { OpenClawText, openClawMessageText as textOf } from "./openclaw-stream.ts";
-import { type Gateway } from "./gateway.ts";
 import { runOf, isSpoken, isDelivery, transcript } from "./transcript.ts";
-import { sendKeyOf } from "./rows.ts";
 
 export type Turn = {
   requestId: string;
@@ -35,8 +38,8 @@ export type Turn = {
   text: OpenClawText;
   resynced: boolean;
   sessionApprovals: boolean;
-  descendants: Map<string, Promise<boolean>>;
-  toolCalls: AbortController;
+  descendants: Map<string, Effect.Effect<boolean>>;
+  toolCalls: Deferred.Deferred<void>;
   finish: (event: ChatEvent) => void;
 };
 
@@ -72,7 +75,7 @@ export function newTurn(requestId: string, sessionKey: string, gateway: Gateway,
     resynced: false,
     sessionApprovals: false,
     descendants: new Map(),
-    toolCalls: new AbortController(),
+    toolCalls: Deferred.makeUnsafe<void>(),
     finish: () => {},
   };
 }
@@ -103,7 +106,7 @@ export type RunState = {
 /** A subagent a tool call starts, by its label when it has one. */
 export const spawnedBy = (name: unknown, args: unknown): (string | null)[] => {
   if (name !== "sessions_spawn") return [];
-  const label = (args as { label?: unknown } | undefined)?.label;
+  const label = rowSchema.safeParse(args).data?.label;
   return [typeof label === "string" && label ? label : null];
 };
 
@@ -112,7 +115,7 @@ export function spawnedIn(rows: Record<string, unknown>[]): (string | null)[] {
   const run = rows.length > 0 ? runOf(rows[rows.length - 1]) : undefined;
   return rows
     .filter((m) => m.role === "assistant" && runOf(m) === run && Array.isArray(m.content))
-    .flatMap((m) => m.content as Record<string, unknown>[])
+    .flatMap((m) => rowList.catch([]).parse(m.content))
     .filter((part) => part.type === "toolCall")
     .flatMap((part) => spawnedBy(part.name, part.arguments));
 }
@@ -168,11 +171,12 @@ export function turnRows(
   return runChains(rows.slice(start))[0] ?? [];
 }
 
-export async function runState(turn: Turn): Promise<RunState> {
-  const result = await turn.gateway.client.request<{
-    messages?: Record<string, unknown>[];
-    sessionInfo?: { hasActiveRun?: boolean; activeRunIds?: string[] };
-  }>("chat.history", { sessionKey: turn.sessionKey, limit: 200 });
+export const runState = Effect.fnUntraced(function* (
+  turn: Turn,
+): Effect.fn.Return<RunState, Error> {
+  const result = yield* turn.gateway.client
+    .request("chat.history", { sessionKey: turn.sessionKey, limit: 200 })
+    .pipe(read(historySchema));
   const all = result.messages ?? [];
   const rows = turnRows(all, turn.requestId, turn.runId);
   const info = result.sessionInfo ?? {};
@@ -190,36 +194,55 @@ export async function runState(turn: Turn): Promise<RunState> {
     waiting,
     spawned: rows ? spawnedIn(rows) : [],
   };
-}
+});
 
-export async function sessionName(turn: Turn, key: string): Promise<string> {
-  const { session } = await turn.gateway.client
-    .request<{ session?: Record<string, unknown> }>("sessions.describe", { key })
-    .catch(() => ({ session: undefined }));
+export const sessionName = Effect.fnUntraced(function* (
+  turn: Turn,
+  key: string,
+): Effect.fn.Return<string> {
+  const { session } = yield* turn.gateway.client
+    .request("sessions.describe", { key })
+    .pipe(
+      read(z.object({ session: z.record(z.string(), z.unknown()).optional().catch(undefined) })),
+    )
+    .pipe(Effect.catch(() => Effect.succeed({ session: undefined })));
   const name = session?.label ?? session?.displayName ?? session?.derivedTitle;
   return typeof name === "string" && name ? name : "a subagent";
-}
+});
 
-export function descends(turn: Turn, key: string): Promise<boolean> {
-  let known = turn.descendants.get(key);
-  if (!known) {
-    known = (async () => {
+export const descends = Effect.fnUntraced(function* (turn: Turn, key: string) {
+  const cached = turn.descendants.get(key);
+  if (cached) return yield* cached;
+  const known = yield* Effect.cached(
+    Effect.gen(function* () {
       let current = key;
       for (let depth = 0; depth < 8; depth++) {
-        const { session } = await turn.gateway.client.request<{
-          session?: { parentSessionKey?: unknown; spawnedBy?: unknown };
-        }>("sessions.describe", { key: current });
+        const { session } = yield* turn.gateway.client
+          .request("sessions.describe", { key: current })
+          .pipe(
+            read(
+              z.object({
+                session: z
+                  .object({
+                    parentSessionKey: z.unknown().optional(),
+                    spawnedBy: z.unknown().optional(),
+                  })
+                  .optional()
+                  .catch(undefined),
+              }),
+            ),
+          );
         const parent = session?.parentSessionKey ?? session?.spawnedBy;
         if (typeof parent !== "string" || !parent) return false;
         if (parent === turn.sessionKey) return true;
         current = parent;
       }
       return false;
-    })().catch(() => false);
-    turn.descendants.set(key, known);
-  }
-  return known;
-}
+    }).pipe(Effect.catch(() => Effect.succeed(false))),
+  );
+  turn.descendants.set(key, known);
+  return yield* known;
+});
 
 export function catchUp(turn: Turn, state: RunState): void {
   turn.resynced = true;

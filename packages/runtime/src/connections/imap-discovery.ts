@@ -1,5 +1,7 @@
-// Domain autoconfig usually lacks CORS, so only desktop requests it; web uses ISPDB and DNS-over-HTTPS.
-
+import { z } from "zod";
+import * as Fiber from "effect/Fiber";
+import { attempt, evaluate } from "../effects.ts";
+import * as Effect from "effect/Effect";
 import type { ImapSettings, MailServer } from "@otter/contracts/mail";
 
 import { platform } from "../platform.ts";
@@ -251,39 +253,53 @@ export function parseAutoconfig(xml: string, email: string): ImapSettings | null
   return { username: fillUsername(imap.username, email), imap: server(imap), smtp: server(smtp) };
 }
 
-async function fetchText(url: string, init?: RequestInit): Promise<string | null> {
-  try {
-    const response = await fetch(url, { ...init, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    return response.ok ? await response.text() : null;
-  } catch {
-    return null;
-  }
-}
+const fetchText = Effect.fnUntraced(
+  function* (url: string, init?: RequestInit) {
+    const signal = yield* Effect.abortSignal;
+    const response = yield* attempt(() => fetch(url, { ...init, signal }));
+    return response.ok ? yield* attempt(() => response.text()) : null;
+  },
+  Effect.scoped,
+  Effect.timeout(FETCH_TIMEOUT_MS),
+  Effect.catch(() => Effect.succeed(null)),
+);
 
-async function autoconfig(domain: string, email: string): Promise<ImapSettings | null> {
-  const ispdb = await fetchText(
+const autoconfig = Effect.fnUntraced(function* (
+  domain: string,
+  email: string,
+): Effect.fn.Return<ImapSettings | null, Error> {
+  const ispdb = yield* fetchText(
     `https://autoconfig.thunderbird.net/v1.1/${encodeURIComponent(domain)}`,
   );
   const fromIspdb = ispdb && parseAutoconfig(ispdb, email);
   if (fromIspdb) return fromIspdb;
   // The domain's own file: its host rarely allows CORS, so not from the browser.
   if (platform().kind === "web") return null;
-  const own = await fetchText(
+  const own = yield* fetchText(
     `https://autoconfig.${domain}/mail/config-v1.1.xml?emailaddress=${encodeURIComponent(email)}`,
   );
   return own ? parseAutoconfig(own, email) : null;
-}
+});
 
 /** The domain's MX hosts, most preferred first (Cloudflare's DNS-over-HTTPS, which allows CORS). */
-export async function mxHosts(domain: string): Promise<string[]> {
-  const json = await fetchText(
+export const mxHosts = Effect.fnUntraced(function* (
+  domain: string,
+): Effect.fn.Return<string[], Error> {
+  const json = yield* fetchText(
     `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=MX`,
     { headers: { accept: "application/dns-json" } },
   );
   if (!json) return [];
   try {
-    const answers = (JSON.parse(json) as { Answer?: { type: number; data: string }[] }).Answer;
+    const answers = z
+      .object({
+        Answer: z
+          .array(z.object({ type: z.number(), data: z.string() }).nullable().catch(null))
+          .optional(),
+      })
+      .parse(JSON.parse(json)).Answer;
     return (answers ?? [])
+      .filter((answer) => answer !== null)
       .filter((answer) => answer.type === 15)
       .map((answer) => answer.data.split(/\s+/))
       .sort((a, b) => Number(a[0]) - Number(b[0]))
@@ -292,7 +308,7 @@ export async function mxHosts(domain: string): Promise<string[]> {
   } catch {
     return [];
   }
-}
+});
 
 const SUFFIXES = new Set(["co", "com", "net", "org", "ac", "gov", "edu", "ne", "or"]);
 
@@ -302,23 +318,20 @@ function baseDomain(host: string): string {
   return labels.slice(suffix ? -3 : -2).join(".");
 }
 
-export async function servesImap(host: string): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const stream = await Promise.race([
-      platform().connect(host, 993, { tls: true }),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("timed out")), PROBE_TIMEOUT_MS);
-      }),
-    ]);
-    stream.close();
-    return true;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
-}
+export const servesImap = Effect.fnUntraced(function* (
+  host: string,
+): Effect.fn.Return<boolean, Error> {
+  const connected = attempt(() => platform().connect(host, 993, { tls: true })).pipe(
+    Effect.flatMap((stream) => evaluate(() => stream.close())),
+    Effect.as(true),
+    Effect.uninterruptible,
+  );
+  const probe = yield* Effect.forkDetach(connected, { startImmediately: true });
+  return yield* Fiber.join(probe).pipe(
+    Effect.timeout(PROBE_TIMEOUT_MS),
+    Effect.catch(() => Effect.succeed(false)),
+  );
+});
 
 const onServer = (host: string, email: string): ImapSettings => ({
   username: email,
@@ -326,7 +339,9 @@ const onServer = (host: string, email: string): ImapSettings => ({
   smtp: tls(host, 465),
 });
 
-export async function discoverImap(address: string): Promise<ImapSettings | null> {
+export const discoverImap = Effect.fnUntraced(function* (
+  address: string,
+): Effect.fn.Return<ImapSettings | null, Error> {
   const email = address.trim();
   const domain = email.split("@")[1]?.toLowerCase();
   if (!domain || !domain.includes(".")) return null;
@@ -334,15 +349,15 @@ export async function discoverImap(address: string): Promise<ImapSettings | null
   const preset = PRESETS.find((p) => p.domains.includes(domain));
   if (preset) return fromPreset(preset, email);
 
-  const found = await autoconfig(domain, email);
+  const found = yield* autoconfig(domain, email);
   if (found) return found;
 
-  const [mx] = await mxHosts(domain);
+  const [mx] = yield* mxHosts(domain);
   if (!mx || NOT_IMAP_MX.some((d) => endsWithDomain(mx, d))) return null;
   const hoster = PRESETS.find((p) => p.mx?.some((d) => endsWithDomain(mx, d)));
   if (hoster) return fromPreset(hoster, email);
   const base = baseDomain(mx);
-  const fromBase = base === domain ? null : await autoconfig(base, email);
+  const fromBase = base === domain ? null : yield* autoconfig(base, email);
   if (fromBase) return fromBase;
-  return (await servesImap(mx)) ? onServer(mx, email) : null;
-}
+  return (yield* servesImap(mx)) ? onServer(mx, email) : null;
+});

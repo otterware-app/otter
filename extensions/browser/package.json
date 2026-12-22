@@ -33,10 +33,12 @@
     "@otter/client": "workspace:*",
     "@otter/contracts": "workspace:*",
     "@otter/runtime": "workspace:*",
+    "@otter/shared": "workspace:*",
     "@otter/ui": "workspace:*",
     "effect": "catalog:",
     "electron-chrome-web-store": "^0.13.0",
     "lucide-react": "^0.542.0",
+    "zod": "^4.6.5",
     "zustand": "catalog:"
   },
   "devDependencies": {

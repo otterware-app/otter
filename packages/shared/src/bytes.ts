@@ -1,3 +1,5 @@
+import { attempt } from "./effects.ts";
+import * as Effect from "effect/Effect";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -35,11 +37,13 @@ export function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function sha256Hex(data: string | Uint8Array): Promise<string> {
+export const sha256Hex = Effect.fnUntraced(function* (
+  data: string | Uint8Array,
+): Effect.fn.Return<string, Error> {
   const bytes = typeof data === "string" ? utf8Encode(data) : data;
   const input =
     bytes.buffer instanceof ArrayBuffer
       ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
       : bytes.slice();
-  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", input)));
-}
+  return toHex(new Uint8Array(yield* attempt(() => crypto.subtle.digest("SHA-256", input))));
+});

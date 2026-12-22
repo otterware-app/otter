@@ -1,3 +1,4 @@
+import { z } from "zod";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import {
@@ -28,7 +29,7 @@ const str = (value: unknown): string => (typeof value === "string" ? value.trim(
 
 /** The agent a call is for, by its id. */
 function agentOf(params: unknown): AgentId {
-  const agent = str((params as Record<string, unknown> | undefined)?.agent);
+  const agent = str(z.object({ agent: z.string() }).safeParse(params).data?.agent);
   if (!agent) throw new Error("Choose an agent.");
   return agent;
 }
@@ -47,20 +48,24 @@ const syncRelay = Effect.fn("Varys.relay")(function* (
   connection: Effect.Success<ReturnType<typeof agent>>,
 ) {
   const { provider, settings, current, run } = connection;
-  const client = yield* run(() => provider.client(settings).catch(() => null));
+  const client = yield* run(() => provider.client(settings).pipe(Effect.orElseSucceed(() => null)));
   if (!client) return;
-  if (getOtterUser() && !settings.relayChannel) {
-    const relayChannel = yield* run(() => registerRelay(current, client, appName()));
-    if (relayChannel) yield* connection.save({ relayChannel });
-  } else if (!getOtterUser() && settings.relayChannel) {
-    yield* run(() => removeRelay(current, client, settings));
-    yield* connection.save({ relayChannel: "" });
-  }
+  yield* Effect.uninterruptible(
+    Effect.gen(function* () {
+      if (getOtterUser() && !settings.relayChannel) {
+        const relayChannel = yield* run(() => registerRelay(current, client, appName()));
+        if (relayChannel) yield* connection.save({ relayChannel });
+      } else if (!getOtterUser() && settings.relayChannel) {
+        yield* run(() => removeRelay(current, client, settings));
+        yield* connection.save({ relayChannel: "" });
+      }
+    }),
+  );
 });
 
 const syncRelays = Effect.gen(function* () {
   const owner = getOtterUser();
-  const { providers } = yield* attempt(() => providersState());
+  const { providers } = yield* providersState();
   yield* Effect.forEach(
     providers.filter((p) => p.kind === varysAgent.kind),
     ({ id }) =>
@@ -76,7 +81,14 @@ const syncRelays = Effect.gen(function* () {
 });
 
 function credentials(params: unknown) {
-  const p = params as Record<string, unknown>;
+  const p = z
+    .object({
+      link: z.unknown().optional(),
+      address: z.unknown().optional(),
+      code: z.unknown().optional(),
+    })
+    .catch({})
+    .parse(params);
   const link = str(p.link);
   if (link) return { link };
   const address = str(p.address);
@@ -93,18 +105,24 @@ const operations = {
       const { settings, provider, run } = connection;
       const installation = settings.installation || crypto.randomUUID();
       const code = yield* evaluate(() => credentials(params));
-      const paired = yield* run(() => pair({ ...code, name: appName(), installation }));
-      if (paired.isErr()) return yield* Effect.fail(new Error(paired.error.message));
-      const { address, agentId, token } = paired.value;
-      yield* connection.save(
-        { address, agentId, installation, relayChannel: "" },
-        { [TOKEN]: token },
-        provider.reset,
+      yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const paired = yield* run(() =>
+            attempt(() => pair({ ...code, name: appName(), installation })),
+          );
+          if (paired.isErr()) return yield* Effect.fail(new Error(paired.error.message));
+          const { address, agentId, token } = paired.value;
+          yield* connection.save(
+            { address, agentId, installation, relayChannel: "" },
+            { [TOKEN]: token },
+            provider.reset,
+          );
+          yield* run(() => removeRelay(connection.current, null, settings));
+        }),
       );
-      yield* run(() => removeRelay(connection.current, null, settings));
       logger.info("agent", "varys paired");
       yield* supervised("Varys.relay", syncRelay(connection));
-      yield* background("Varys.refresh", attempt(connection.refresh));
+      yield* background("Varys.refresh", Effect.suspend(connection.refresh));
       return yield* run(() => providersState(false));
     }),
   "agent:disconnectVarys": (params) =>
@@ -112,14 +130,21 @@ const operations = {
       const id = yield* evaluate(() => agentOf(params));
       const connection = yield* agent(id);
       const { provider, settings, run } = connection;
-      const client = yield* run(() => provider.client(settings).catch(() => null));
-      const revoked = yield* run(() => revokeGrant(connection.current, client, settings));
-      yield* connection.save(
-        { address: "", agentId: "", relayChannel: "" },
-        { [TOKEN]: null },
-        provider.reset,
+      const client = yield* run(() =>
+        provider.client(settings).pipe(Effect.orElseSucceed(() => null)),
       );
-      yield* background("Varys.refresh", attempt(connection.refresh));
+      const revoked = yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const ended = yield* run(() => revokeGrant(connection.current, client, settings));
+          yield* connection.save(
+            { address: "", agentId: "", relayChannel: "" },
+            { [TOKEN]: null },
+            provider.reset,
+          );
+          return ended;
+        }),
+      );
+      yield* background("Varys.refresh", Effect.suspend(connection.refresh));
       const state = yield* run(() => providersState(false));
       return {
         state,

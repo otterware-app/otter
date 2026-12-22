@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
@@ -7,17 +8,9 @@ let replies: Map<string, { status: number; body: unknown }>;
 
 beforeEach(() => {
   replies = new Map();
-  let current: unknown;
   setPlatform({
     google: { getAccessToken: async () => "token" },
     log: () => {},
-    asyncContext: () => ({
-      run: (value: unknown, fn: () => unknown) => {
-        current = value;
-        return fn();
-      },
-      get: () => current,
-    }),
   } as unknown as Platform);
   vi.stubGlobal("fetch", async (url: string) => {
     const reply = replies.get(new URL(url).pathname.replace("/gmail/v1/users/me", ""));
@@ -53,7 +46,7 @@ describe("Gmail labels", () => {
     });
     replies.set("/labels/Label_2", { status: 404, body: { error: { code: 404 } } });
 
-    expect(await listLabels("me@example.com")).toEqual([
+    expect(await Effect.runPromise(listLabels("me@example.com"))).toEqual([
       { id: "INBOX", name: "INBOX", type: "system", unread: 3, total: 10, color: undefined },
       {
         id: "Label_1",
@@ -80,6 +73,6 @@ describe("Gmail labels", () => {
       body: { labels: [{ id: "Label_1", name: "A", type: "user" }] },
     });
     replies.set("/labels/Label_1", { status: 403, body: { error: { message: "Forbidden" } } });
-    await expect(listLabels("me@example.com")).rejects.toThrow("403");
+    await expect(Effect.runPromise(listLabels("me@example.com"))).rejects.toThrow("403");
   });
 });

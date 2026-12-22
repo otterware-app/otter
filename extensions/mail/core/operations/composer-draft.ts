@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import { providerFor } from "../providers/index.ts";
@@ -15,7 +15,7 @@ export const replyHeaders = Effect.fn("Mail.replyHeaders")(function* (
   let headers = yield* evaluate(() => mailStore.getStoredReplyHeaders(accountId, messageId));
   if (!headers.messageIdHeader) {
     const fetched = yield* Effect.result(
-      attempt(() => providerFor(accountId).getReplyHeaders(accountId, messageId)),
+      providerFor(accountId).getReplyHeaders(accountId, messageId),
     );
     yield* evaluate(owner.assertActive);
     if (fetched._tag === "Failure") return {};

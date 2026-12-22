@@ -188,3 +188,12 @@ it("ends a steered turn when nothing more comes, or at once with the next result
   expect(receive(success, success)).toEqual([done, ["finish"]]);
   expect(settleTimers[1]!.stopped).toBe(true);
 });
+
+it("cancels the pending success when a steer fails before the next answer", () => {
+  session.turn!.steers = 1;
+  expect(receive(success, { type: "result", subtype: "error" })).toEqual([
+    error("agent_error"),
+    ["finish"],
+  ]);
+  expect(settleTimers[0]!.stopped).toBe(true);
+});

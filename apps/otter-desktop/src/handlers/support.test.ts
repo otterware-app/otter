@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -35,7 +36,7 @@ vi.mock("../backend-host.ts", () => ({
     })),
   }),
 }));
-vi.mock("../services/agent/shell-path.ts", () => ({ ensureShellPath: async () => {} }));
+vi.mock("../services/agent/shell-path.ts", () => ({ ensureShellPath: () => Effect.void }));
 
 const { registerSupportHandlers } = await import("./support.ts");
 

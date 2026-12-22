@@ -14,7 +14,7 @@ import {
 import * as store from "@otter/extension-mail/core/storage/mail-store";
 import {
   listSchedules,
-  processSchedules,
+  processDue,
   scheduleSend,
 } from "@otter/extension-mail/core/sync/mail-schedule";
 import { mailboxSession } from "@otter/runtime/connections/session";
@@ -48,11 +48,11 @@ async function open(preferences: Record<string, string> = {}) {
   const close = vi.fn();
   const watch = vi.fn((_id: string, _change: () => void) => close);
   gmailProvider.watch = watch;
-  const sync = vi.spyOn(gmailProvider, "sync").mockResolvedValue();
+  const sync = vi.spyOn(gmailProvider, "sync").mockReturnValue(Effect.void);
   const send = vi.spyOn(gmailProvider, "send").mockReturnValue(Effect.succeed({}));
   vi.spyOn(gmailProvider, "needsBackfill").mockReturnValue(false);
-  vi.spyOn(gmailProvider.signatures!, "get").mockResolvedValue("");
-  vi.spyOn(gmailProvider, "sendAs").mockResolvedValue([]);
+  vi.spyOn(gmailProvider.signatures!, "get").mockReturnValue(Effect.succeed(""));
+  vi.spyOn(gmailProvider, "sendAs").mockReturnValue(Effect.succeed([]));
   const host = await boot([account], [], preferences, ["mail", "calendar"]);
   const setUi = (key: string, value: unknown) =>
     host.backend.invoke("preferences:setUi", { key, value: JSON.stringify(value) });
@@ -72,34 +72,44 @@ const receipt = { id: "file", filename: "receipt.pdf", mimeType: "application/pd
 
 it("shares only the requested fields of a selected message from an active mailbox", async () => {
   const { mailbox, packages } = await open();
-  await expect(selectedMessageLink(selection)).rejects.toThrow("no longer available");
+  await expect(Effect.runPromise(selectedMessageLink(selection))).rejects.toThrow(
+    "no longer available",
+  );
   store.upsertMessageDetails(accountId, [message]);
-  await expect(selectedSubject(selection)).resolves.toBe(message.subject);
-  await expect(selectedMessageLink(selection)).resolves.toBe(
+  await expect(Effect.runPromise(selectedSubject(selection))).resolves.toBe(message.subject);
+  await expect(Effect.runPromise(selectedMessageLink(selection))).resolves.toBe(
     "https://mail.otterware.app/one%40example.test/INBOX/message",
   );
   const read = selectMailFile(selection);
-  await expect(read()).resolves.toEqual({
+  await expect(Effect.runPromise(read)).resolves.toEqual({
     subject: message.subject,
     bodyHtml: null,
     bodyText: message.bodyText,
   });
   await mailbox(true);
   expect(() => selectMailFile(selection)).toThrow("no longer available");
-  await expect(selectedSubject(selection)).rejects.toThrow("no longer available");
-  await expect(selectedMessageLink(selection)).rejects.toThrow("no longer available");
+  await expect(Effect.runPromise(selectedSubject(selection))).rejects.toThrow(
+    "no longer available",
+  );
+  await expect(Effect.runPromise(selectedMessageLink(selection))).rejects.toThrow(
+    "no longer available",
+  );
   await mailbox(false);
-  await expect(read()).rejects.toThrow();
-  await expect(selectedSubject(selection)).resolves.toBe(message.subject);
+  await expect(Effect.runPromise(read)).rejects.toThrow();
+  await expect(Effect.runPromise(selectedSubject(selection))).resolves.toBe(message.subject);
   await packages({ "extension:mail": false });
   expect(() => selectMailFile(selection)).toThrow("no longer available");
-  await expect(selectedSubject(selection)).rejects.toThrow("no longer available");
+  await expect(Effect.runPromise(selectedSubject(selection))).rejects.toThrow(
+    "no longer available",
+  );
 });
 
 it("honors the host's choice to run Calendar alone even with a Mail grant", async () => {
   await boot([account], [], {}, ["calendar"]);
   expect(() => selectMailFile(selection)).toThrow("no longer available");
-  await expect(selectedMessageLink(selection)).rejects.toThrow("no longer available");
+  await expect(Effect.runPromise(selectedMessageLink(selection))).rejects.toThrow(
+    "no longer available",
+  );
 });
 
 it("reads only a matching attachment and never substitutes the email for a missing file", async () => {
@@ -108,24 +118,26 @@ it("reads only a matching attachment and never substitutes the email for a missi
     { ...message, hasAttachments: true, attachments: [receipt] },
   ]);
   const bytes = Uint8Array.of(1, 2, 3);
-  const fetch = vi.spyOn(gmailProvider, "fetchAttachment").mockResolvedValue(bytes);
+  const fetch = vi.spyOn(gmailProvider, "fetchAttachment").mockReturnValue(Effect.succeed(bytes));
   for (const attachmentId of ["", "other"]) {
-    await expect(selectMailFile({ ...selection, attachmentId })()).rejects.toThrow(
+    await expect(Effect.runPromise(selectMailFile({ ...selection, attachmentId }))).rejects.toThrow(
       "isn't on this email",
     );
   }
   expect(fetch).not.toHaveBeenCalled();
-  await expect(selectMailFile({ ...selection, attachmentId: receipt.id })()).resolves.toEqual({
+  await expect(
+    Effect.runPromise(selectMailFile({ ...selection, attachmentId: receipt.id })),
+  ).resolves.toEqual({
     subject: message.subject,
     attachment: { filename: receipt.filename, mimeType: receipt.mimeType, bytes },
   });
   expect(fetch).toHaveBeenCalledWith(accountId, message.id, receipt.id);
   await expect(
-    selectedAttachmentBytes({ ...selection, attachmentId: receipt.id }),
+    Effect.runPromise(selectedAttachmentBytes({ ...selection, attachmentId: receipt.id })),
   ).resolves.toEqual(bytes);
-  await expect(selectedAttachmentBytes({ ...selection, attachmentId: "other" })).rejects.toThrow(
-    "isn't on this email",
-  );
+  await expect(
+    Effect.runPromise(selectedAttachmentBytes({ ...selection, attachmentId: "other" })),
+  ).rejects.toThrow("isn't on this email");
 });
 
 it("retires an attachment read if the mailbox is switched off and back on", async () => {
@@ -135,12 +147,14 @@ it("retires an attachment read if the mailbox is switched off and back on", asyn
   ]);
   const started = gate();
   const release = gate();
-  vi.spyOn(gmailProvider, "fetchAttachment").mockImplementation(async () => {
-    started.resolve();
-    await release.promise;
-    return Uint8Array.of(1, 2, 3);
-  });
-  const pending = selectMailFile({ ...selection, attachmentId: receipt.id })();
+  vi.spyOn(gmailProvider, "fetchAttachment").mockImplementation(
+    answering(async () => {
+      started.resolve();
+      await release.promise;
+      return Uint8Array.of(1, 2, 3);
+    }),
+  );
+  const pending = Effect.runPromise(selectMailFile({ ...selection, attachmentId: receipt.id }));
   await started.promise;
   await mailbox(true);
   await mailbox(false);
@@ -230,7 +244,7 @@ it.each(["calendar", "mail"] as const)(
         services: ["mail", "calendar"],
       });
       db.exec("UPDATE mail_schedule SET dueAt=0");
-      await processSchedules();
+      await Effect.runPromise(processDue);
       expect(send).not.toHaveBeenCalled();
       expect(getEvent(accountId, "primary", "event")).toBeFalsy();
     } finally {
@@ -299,11 +313,13 @@ it("drops a Calendar result from before a resource switch while Mail remains act
   const old = getEvent(accountId, "primary", "event")!;
   const started = gate(),
     release = gate();
-  vi.spyOn(calendarProvider(accountId)!, "getEvent").mockImplementation(async () => {
-    started.resolve();
-    await release.promise;
-    return old;
-  });
+  vi.spyOn(calendarProvider(accountId)!, "getEvent").mockImplementation(
+    answering(async () => {
+      started.resolve();
+      await release.promise;
+      return old;
+    }),
+  );
   const result = Effect.runPromise(events.get({ accountId, eventId: "event" }));
   await started.promise;
   await setUi("calendar:off", [accountId]);
@@ -318,11 +334,13 @@ it("does not cache labels returned by a previously disabled mailbox", async () =
   const { backend, mailbox } = await open();
   const started = gate(),
     release = gate();
-  vi.spyOn(gmailProvider, "listLabels").mockImplementation(async () => {
-    started.resolve();
-    await release.promise;
-    return [{ id: "old", name: "Previous", type: "user" }];
-  });
+  vi.spyOn(gmailProvider, "listLabels").mockImplementation(
+    answering(async () => {
+      started.resolve();
+      await release.promise;
+      return [{ id: "old", name: "Previous", type: "user" }];
+    }),
+  );
   const result = backend.invoke("gmail:listLabels", { accountId });
   await started.promise;
   await mailbox(true);
@@ -407,15 +425,12 @@ it("cancels the old read and rejects stale sync callbacks across a rapid mailbox
   const { backend, mailbox, sync } = await open();
   const started = gate();
   const abort = vi.fn();
-  vi.spyOn(gmailProvider, "getMessage").mockImplementation(async (_id, _message, opened) => {
-    started.resolve();
-    return new Promise((_resolve, reject) =>
-      opened!.signal.addEventListener("abort", () => {
-        abort();
-        reject(opened!.signal.reason);
-      }),
-    );
-  });
+  vi.spyOn(gmailProvider, "getMessage").mockReturnValue(
+    Effect.sync(started.resolve).pipe(
+      Effect.andThen(Effect.never),
+      Effect.onInterrupt(() => Effect.sync(abort)),
+    ),
+  );
   await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce());
   const previous = sync.mock.calls[0]![1];
   const pending = backend.invoke("gmail:getMessage", { accountId, messageId: message.id });
@@ -436,12 +451,12 @@ it("leaves due local schedules pending while Mail or its resource is off", async
   await Effect.runPromise(scheduleSend(accountId, mail, Date.now() + 60_000));
   await mailbox(true);
   db.exec("UPDATE mail_schedule SET dueAt=0");
-  await processSchedules();
+  await Effect.runPromise(processDue);
   expect(send).not.toHaveBeenCalled();
   expect(await backend.invoke("gmail:listSchedules")).toEqual([]);
   await packages({ "extension:mail": false });
   await mailbox(false);
-  await processSchedules();
+  await Effect.runPromise(processDue);
   expect(send).not.toHaveBeenCalled();
   expect(listSchedules()).toMatchObject([{ state: "pending" }]);
   await packages({});
@@ -465,7 +480,7 @@ it.each(["manual", "resume"])(
     );
     await Effect.runPromise(scheduleSend(accountId, mail, Date.now() + 60_000));
     db.exec("UPDATE mail_schedule SET dueAt=0");
-    const pending = source === "manual" ? processSchedules() : undefined;
+    const pending = source === "manual" ? Effect.runPromise(processDue) : undefined;
     if (!pending) for (const resume of resumes) resume();
     await started.promise;
     try {

@@ -1,7 +1,16 @@
-import { describe, expect, it } from "vite-plus/test";
+import * as Effect from "effect/Effect";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+
+import { afterAll, describe, expect, it } from "vite-plus/test";
 import { utf8Decode, utf8Encode } from "@otter/shared/bytes";
 import { FakeStream } from "../test/fake-stream.ts";
 import { connectSmtp, encodeData, SmtpError, type SmtpOptions } from "./client.ts";
+
+const scope = Scope.makeUnsafe();
+afterAll(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+const runProtocol = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) =>
+  Effect.runPromise(Scope.provide(effect, scope));
 
 const options = (stream: FakeStream, extra: Partial<SmtpOptions> = {}): SmtpOptions => ({
   host: "smtp.example.com",
@@ -45,19 +54,18 @@ describe("SmtpClient against a pretend server", () => {
       if (text.startsWith("QUIT")) return "221 Bye\r\n";
       return undefined;
     });
-    const client = await connectSmtp(options(stream));
+    const client = await runProtocol(connectSmtp(options(stream)));
     expect(client.extensions.get("AUTH")).toBe("LOGIN");
     expect(client.extensions.get("SIZE")).toBe("1000");
 
-    const result = await client.send(
-      { from: "ann@example.com", to: ["bob@example.com"] },
-      "Subject: Café\n\n.dot\n",
+    const result = await runProtocol(
+      client.send({ from: "ann@example.com", to: ["bob@example.com"] }, "Subject: Café\n\n.dot\n"),
     );
     expect(result.accepted).toEqual(["bob@example.com"]);
     expect(result.response).toBe("2.0.0 Queued as 12345");
     expect(stream.written).toContain("MAIL FROM:<ann@example.com> SIZE=21 BODY=8BITMIME\r\n");
     expect(stream.written.join("")).toContain("Subject: Café\r\n\r\n..dot\r\n.\r\n");
-    await client.quit();
+    await runProtocol(client.quit());
     expect(stream.closed).toBe(true);
   });
 
@@ -68,10 +76,10 @@ describe("SmtpClient against a pretend server", () => {
       if (text.startsWith("RCPT TO:<nobody")) return "550 5.1.1 No such user\r\n";
       return "250 ok\r\n";
     });
-    const client = await connectSmtp(options(stream, { security: "tls" }));
-    const error = await client
-      .send({ from: "a@x.com", to: ["b@x.com", "nobody@x.com"] }, "Subject: x\r\n\r\nhi")
-      .catch((err: unknown) => err);
+    const client = await runProtocol(connectSmtp(options(stream, { security: "tls" })));
+    const error = await runProtocol(
+      client.send({ from: "a@x.com", to: ["b@x.com", "nobody@x.com"] }, "Subject: x\r\n\r\nhi"),
+    ).catch((err: unknown) => err);
     expect(error).toMatchObject({
       message: "Couldn't send: nobody@x.com was rejected",
       code: 550,
@@ -91,13 +99,13 @@ describe("SmtpClient against a pretend server", () => {
       if (text.endsWith("\r\n.\r\n")) return undefined;
       return "250 ok\r\n";
     });
-    const client = await connectSmtp(
-      options(stream, { security: "tls", timeoutMs: 20, dataTimeoutMs: 200 }),
+    const client = await runProtocol(
+      connectSmtp(options(stream, { security: "tls", timeoutMs: 20, dataTimeoutMs: 200 })),
     );
     const started = Date.now();
-    const error = await client
-      .send({ from: "a@x.com", to: ["b@x.com"] }, "Subject: x\r\n\r\nhi")
-      .catch((err: unknown) => err);
+    const error = await runProtocol(
+      client.send({ from: "a@x.com", to: ["b@x.com"] }, "Subject: x\r\n\r\nhi"),
+    ).catch((err: unknown) => err);
     expect(Date.now() - started).toBeGreaterThanOrEqual(150);
     expect(error).toBeInstanceOf(SmtpError);
     expect(error).toMatchObject({ kind: "timeout", uncertain: true });
@@ -112,9 +120,9 @@ describe("SmtpClient against a pretend server", () => {
       if (text.endsWith("\r\n.\r\n")) return "554 5.7.1 Spam\r\n";
       return "250 ok\r\n";
     });
-    const client = await connectSmtp(options(stream, { security: "tls" }));
+    const client = await runProtocol(connectSmtp(options(stream, { security: "tls" })));
     await expect(
-      client.send({ from: "a@x.com", to: ["b@x.com"] }, "Subject: x\r\n\r\nhi"),
+      runProtocol(client.send({ from: "a@x.com", to: ["b@x.com"] }, "Subject: x\r\n\r\nhi")),
     ).rejects.toMatchObject({ code: 554, uncertain: false });
   });
 
@@ -132,10 +140,10 @@ describe("SmtpClient against a pretend server", () => {
       }
       return "250 ok\r\n";
     });
-    const client = await connectSmtp(options(stream, { security: "tls" }));
-    const error = await client
-      .send({ from: "a@x.com", to: ["b@x.com"] }, "Subject: x\r\n\r\nhi")
-      .catch((err) => err);
+    const client = await runProtocol(connectSmtp(options(stream, { security: "tls" })));
+    const error = await runProtocol(
+      client.send({ from: "a@x.com", to: ["b@x.com"] }, "Subject: x\r\n\r\nhi"),
+    ).catch((err) => err);
     expect(error).toMatchObject({
       kind: "tooLarge",
       code: 552,
@@ -150,7 +158,9 @@ describe("SmtpClient against a pretend server", () => {
       if (text.startsWith("AUTH PLAIN")) return "535 5.7.8 Bad credentials\r\n";
       return undefined;
     });
-    const error = await connectSmtp(options(stream, { security: "tls" })).catch((err) => err);
+    const error = await runProtocol(connectSmtp(options(stream, { security: "tls" }))).catch(
+      (err) => err,
+    );
     expect(error).toBeInstanceOf(SmtpError);
     expect(error).toMatchObject({ kind: "auth", code: 535, enhancedCode: "5.7.8" });
     expect((error as Error).message).not.toContain("AUTH PLAIN");
@@ -163,9 +173,9 @@ describe("SmtpClient against a pretend server", () => {
       if (text.startsWith("RCPT")) return "550 no\r\n";
       return "250 ok\r\n";
     });
-    const client = await connectSmtp(options(stream, { security: "tls" }));
+    const client = await runProtocol(connectSmtp(options(stream, { security: "tls" })));
     await expect(
-      client.send({ from: "a@x.com", to: ["b@x.com"] }, "Subject: x\r\n\r\nhi"),
+      runProtocol(client.send({ from: "a@x.com", to: ["b@x.com"] }, "Subject: x\r\n\r\nhi")),
     ).rejects.toMatchObject({ kind: "server", code: 550 });
     expect(stream.written.at(-1)).toBe("RSET\r\n");
   });
@@ -176,7 +186,9 @@ describe("SmtpClient against a pretend server", () => {
       for (let i = 0; i < 20; i++) server.send(`250-${"x".repeat(8192)}`);
       return undefined;
     });
-    await expect(connectSmtp(options(stream, { security: "tls" }))).rejects.toMatchObject({
+    await expect(
+      runProtocol(connectSmtp(options(stream, { security: "tls" }))),
+    ).rejects.toMatchObject({
       kind: "protocol",
     });
     expect(stream.closed).toBe(true);
@@ -197,10 +209,10 @@ describe("SmtpClient against a pretend server", () => {
       [["SIZE 10"], { from: "a@x.com", to: ["b@x.com"] }, "x".repeat(11), "larger than"],
     ] as const) {
       const stream = accepting([...extensions]);
-      const client = await connectSmtp(options(stream, { security: "tls" }));
+      const client = await runProtocol(connectSmtp(options(stream, { security: "tls" })));
       const sent = stream.written.length;
       await expect(
-        client.send({ from: envelope.from, to: [...envelope.to] }, message),
+        runProtocol(client.send({ from: envelope.from, to: [...envelope.to] }, message)),
       ).rejects.toThrow(error);
       expect(stream.written).toHaveLength(sent);
     }
@@ -208,9 +220,9 @@ describe("SmtpClient against a pretend server", () => {
 
   it("asks for international addresses only when it has them", async () => {
     const stream = accepting(["SMTPUTF8", "8BITMIME", "SIZE"]);
-    const client = await connectSmtp(options(stream, { security: "tls" }));
-    await client.send({ from: "é@x.com", to: ["b@x.com"] }, "hi");
-    await client.send({ from: "a@x.com", to: ["b@x.com", "c@x.com"] }, "hi");
+    const client = await runProtocol(connectSmtp(options(stream, { security: "tls" })));
+    await runProtocol(client.send({ from: "é@x.com", to: ["b@x.com"] }, "hi"));
+    await runProtocol(client.send({ from: "a@x.com", to: ["b@x.com", "c@x.com"] }, "hi"));
     expect(stream.written.filter((line) => /^(MAIL|RCPT|DATA)/.test(line))).toEqual([
       "MAIL FROM:<é@x.com> SIZE=2 SMTPUTF8\r\n",
       "RCPT TO:<b@x.com>\r\n",
@@ -224,11 +236,13 @@ describe("SmtpClient against a pretend server", () => {
 
   it("resets instead of sending a message without recipients", async () => {
     const stream = accepting([]);
-    const client = await connectSmtp(options(stream, { security: "tls" }));
-    await expect(client.send({ from: "a@x.com", to: [] }, "hi")).rejects.toMatchObject({
-      kind: "protocol",
-      uncertain: false,
-    });
+    const client = await runProtocol(connectSmtp(options(stream, { security: "tls" })));
+    await expect(runProtocol(client.send({ from: "a@x.com", to: [] }, "hi"))).rejects.toMatchObject(
+      {
+        kind: "protocol",
+        uncertain: false,
+      },
+    );
     expect(stream.written.at(-1)).toBe("RSET\r\n");
   });
 
@@ -241,11 +255,11 @@ describe("SmtpClient against a pretend server", () => {
         if (lostWhile.test(utf8Decode(data))) throw new Error("socket hang up");
         await deliver(data);
       };
-      const client = await connectSmtp(options(stream, { security: "tls" }));
+      const client = await runProtocol(connectSmtp(options(stream, { security: "tls" })));
       outcomes.push(
-        await client
-          .send({ from: "a@x.com", to: ["b@x.com"] }, "Subject: x\r\n\r\nhi")
-          .catch((err: SmtpError) => [err.kind, err.uncertain]),
+        await runProtocol(
+          client.send({ from: "a@x.com", to: ["b@x.com"] }, "Subject: x\r\n\r\nhi"),
+        ).catch((err: SmtpError) => [err.kind, err.uncertain]),
       );
       expect(stream.closed).toBe(true);
     }

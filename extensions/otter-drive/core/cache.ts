@@ -9,23 +9,21 @@ type Link = { version: number; url: string; expiresAt: string; contentType: stri
 function recent<K, A>(ttl: number) {
   const values = new Map<K, { at: number; load: Effect.Effect<A, Error> }>();
   return {
-    get(key: K, read: Effect.Effect<A, Error>) {
+    get: Effect.fnUntraced(function* (key: K, read: Effect.Effect<A, Error>) {
       const current = values.get(key);
-      if (current && Date.now() - current.at < ttl) return current.load;
-      const load: Effect.Effect<A, Error> = Effect.runSync(
-        Effect.cached(
-          read.pipe(
-            Effect.onError(() =>
-              Effect.sync(() => {
-                if (values.get(key)?.load === load) values.delete(key);
-              }),
-            ),
+      if (current && Date.now() - current.at < ttl) return yield* current.load;
+      const load: Effect.Effect<A, Error> = yield* Effect.cached(
+        read.pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              if (values.get(key)?.load === load) values.delete(key);
+            }),
           ),
         ),
       );
       values.set(key, { at: Date.now(), load });
-      return load;
-    },
+      return yield* load;
+    }),
     set(key: K, value: A) {
       values.set(key, { at: Date.now(), load: Effect.succeed(value) });
     },

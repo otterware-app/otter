@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
+import { evaluate } from "@otter/runtime/effects";
 import { logger, UserError } from "@otter/runtime/logger";
 import { fromBase64, utf8Decode } from "@otter/shared/bytes";
 import { resourceFor } from "@otter/runtime/connections/resources";
@@ -20,49 +23,49 @@ function inviteSource(accountId: string, target?: Destination) {
 }
 type Source = ReturnType<typeof inviteSource>;
 
-async function load(source: Source, messageId: string, cachedOnly: boolean) {
+const load = Effect.fnUntraced(function* (source: Source, messageId: string, cachedOnly: boolean) {
   const { accountId, calendar, mail } = source;
-  calendar.assertActive();
+  yield* evaluate(calendar.assertActive);
   const detail =
-    mail.cachedMessage(accountId, messageId) ??
-    (cachedOnly ? null : await mail.fetchMessage(accountId, messageId));
-  calendar.assertActive();
+    (yield* evaluate(() => mail.cachedMessage(accountId, messageId))) ??
+    (cachedOnly ? null : yield* mail.fetchMessage(accountId, messageId));
+  yield* evaluate(calendar.assertActive);
   if (!detail) return null;
   const part = detail.attachments.find(
     (a) => /text\/calendar|application\/ics/i.test(a.mimeType) || /\.ics$/i.test(a.filename),
   );
   if (!part) return null;
   if (cachedOnly) {
-    const cached = await mail.hasCachedAttachment(accountId, messageId, part.id);
-    calendar.assertActive();
+    const cached = yield* mail.hasCachedAttachment(accountId, messageId, part.id);
+    yield* evaluate(calendar.assertActive);
     if (!cached) return null;
   }
-  const { base64 } = await mail.getAttachmentData(accountId, messageId, part.id);
-  calendar.assertActive();
-  const parsed = parseInvitation(utf8Decode(fromBase64(base64)), accountId);
+  const { base64 } = yield* mail.getAttachmentData(accountId, messageId, part.id);
+  yield* evaluate(calendar.assertActive);
+  const parsed = yield* evaluate(() => parseInvitation(utf8Decode(fromBase64(base64)), accountId));
   return parsed && { source, detail, parsed };
-}
+});
 
-type Loaded = NonNullable<Awaited<ReturnType<typeof load>>>;
+type Loaded = NonNullable<Effect.Success<ReturnType<typeof load>>>;
 type Version = Pick<InviteSummary, "start" | "end"> & { date: number };
 
-async function summarize(
+const summarize = Effect.fnUntraced(function* (
   { source, detail, parsed }: Loaded,
   cachedOnly: boolean,
-): Promise<InviteSummary> {
+): Effect.fn.Return<InviteSummary, Error> {
   const { accountId, calendar, mail } = source;
-  calendar.assertActive();
+  yield* evaluate(calendar.assertActive);
   const { invite } = parsed;
   let previous: Version | null = null;
   let superseded = false;
   if (invite.method !== "REPLY" && detail.threadId) {
-    for (const row of mail.cachedThread(accountId, detail.threadId)) {
+    for (const row of yield* evaluate(() => mail.cachedThread(accountId, detail.threadId))) {
       if (row.id === detail.id || row.labelIds.includes("DRAFT")) continue;
       // Exchange updates keep the subject. Other messages are only inspected from cache.
       const local = cachedOnly || row.subject !== detail.subject;
-      const sibling = await load(source, row.id, local).catch(() => null);
+      const sibling = yield* load(source, row.id, local).pipe(Effect.orElseSucceed(() => null));
       // An unavailable sibling is optional. Losing the mailbox invalidates the entire result.
-      calendar.assertActive();
+      yield* evaluate(calendar.assertActive);
       const other = sibling?.parsed.invite;
       if (!other || other.method === "REPLY" || other.uid !== invite.uid) continue;
       if (row.date > detail.date) superseded = true;
@@ -79,82 +82,88 @@ async function summarize(
         ? { start: previous.start, end: previous.end }
         : null,
   };
-}
+});
 
-async function lookup(loaded: Loaded): Promise<CalendarInvite> {
+const lookup = Effect.fnUntraced(function* (
+  loaded: Loaded,
+): Effect.fn.Return<CalendarInvite, Error> {
   const { calendar } = loaded.source;
-  const invite = await summarize(loaded, false);
-  calendar.assertActive();
-  const added = calendar.added(invite.uid);
+  const invite = yield* summarize(loaded, false);
+  yield* evaluate(calendar.assertActive);
+  const added = yield* evaluate(() => calendar.added(invite.uid));
   let response = loaded.parsed.response;
   let calendarAccess = calendar.available;
   let inCalendar = false;
   let htmlLink = added?.htmlLink ?? null;
   if (!invite.reply) {
-    try {
-      const found = await calendar.find(invite.uid);
-      calendar.assertActive();
+    const result = yield* Effect.result(calendar.find(invite.uid));
+    yield* evaluate(calendar.assertActive);
+    if (Result.isSuccess(result)) {
+      const found = result.success;
       if (found) {
         inCalendar = true;
         response = found.response;
         htmlLink = found.htmlLink;
       }
-    } catch (error) {
-      calendar.assertActive();
+    } else {
+      const error = result.failure;
       if (error instanceof NoCalendarAccess) calendarAccess = false;
       else logger.info("calendar", "event lookup failed", { error: String(error) });
     }
   }
   return { ...invite, response, calendarAccess, inCalendar, added: Boolean(added), htmlLink };
-}
+});
 
-export async function readInvite(
+export const readInvite = Effect.fnUntraced(function* (
   accountId: string,
   messageId: string,
   cachedOnly = false,
-): Promise<InviteSummary | null> {
-  const source = inviteSource(accountId);
-  const loaded = await load(source, messageId, cachedOnly);
-  source.calendar.assertActive();
-  return loaded ? summarize(loaded, cachedOnly) : null;
-}
+): Effect.fn.Return<InviteSummary | null, Error> {
+  const source = yield* evaluate(() => inviteSource(accountId));
+  const loaded = yield* load(source, messageId, cachedOnly);
+  yield* evaluate(source.calendar.assertActive);
+  return loaded ? yield* summarize(loaded, cachedOnly) : null;
+});
 
-export async function getInvite(
+export const getInvite = Effect.fnUntraced(function* (
   accountId: string,
   messageId: string,
-): Promise<CalendarInvite | null> {
-  const source = inviteSource(accountId);
-  const loaded = await load(source, messageId, false);
-  source.calendar.assertActive();
-  return loaded ? lookup(loaded) : null;
-}
+): Effect.fn.Return<CalendarInvite | null, Error> {
+  const source = yield* evaluate(() => inviteSource(accountId));
+  const loaded = yield* load(source, messageId, false);
+  yield* evaluate(source.calendar.assertActive);
+  return loaded ? yield* lookup(loaded) : null;
+});
 
-export async function respondToInvite(
+export const respondToInvite = Effect.fnUntraced(function* (
   accountId: string,
   messageId: string,
   response: RsvpResponse,
 ) {
-  const source = inviteSource(accountId);
-  const loaded = await load(source, messageId, false);
-  source.calendar.assertActive();
-  if (!loaded) throw new Error("This message has no calendar invitation.");
-  await source.calendar.respond(loaded.parsed.invite.uid, response);
-  source.calendar.assertActive();
+  const source = yield* evaluate(() => inviteSource(accountId));
+  const loaded = yield* load(source, messageId, false);
+  yield* evaluate(source.calendar.assertActive);
+  if (!loaded) return yield* Effect.fail(new Error("This message has no calendar invitation."));
+  yield* source.calendar.respond(loaded.parsed.invite.uid, response);
+  yield* evaluate(source.calendar.assertActive);
   logger.info("calendar", "rsvp", { response });
-  return lookup(loaded);
-}
+  return yield* lookup(loaded);
+});
 
-export async function addInviteToCalendar(
+export const addInviteToCalendar = Effect.fnUntraced(function* (
   accountId: string,
   messageId: string,
   target: Destination,
 ) {
-  const source = inviteSource(accountId, target);
-  const loaded = await load(source, messageId, false);
-  source.calendar.assertActive();
-  if (!loaded) throw new Error("This message has no calendar invitation.");
-  await source.calendar.add(loaded.parsed.invite.uid, eventInput(loaded.parsed));
-  source.calendar.assertActive();
+  const source = yield* evaluate(() => inviteSource(accountId, target));
+  const loaded = yield* load(source, messageId, false);
+  yield* evaluate(source.calendar.assertActive);
+  if (!loaded) return yield* Effect.fail(new Error("This message has no calendar invitation."));
+  yield* source.calendar.add(
+    loaded.parsed.invite.uid,
+    yield* evaluate(() => eventInput(loaded.parsed)),
+  );
+  yield* evaluate(source.calendar.assertActive);
   logger.info("calendar", "invite added");
-  return lookup(loaded);
-}
+  return yield* lookup(loaded);
+});

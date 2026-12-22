@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import type { MailOperations, MailSearchResult } from "@otter/contracts/mail-operations";
-import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { providerFor } from "../providers/index.ts";
 import { resolveMailbox } from "../accounts/alias-mailboxes.ts";
@@ -24,7 +24,7 @@ const searchAccount = Effect.fn("Mail.searchAccount")(function* (
   localOnly: boolean,
 ) {
   yield* evaluate(mailbox.assertActive);
-  const { accountId, scope } = yield* attempt(() => resolveMailbox(mailbox.accountId));
+  const { accountId, scope } = yield* resolveMailbox(mailbox.accountId);
   yield* evaluate(mailbox.assertActive);
   const owner = yield* evaluate(() => mailActivity(assertMailEnabled(accountId)));
   const alias = scope && "address" in scope ? scope : undefined;
@@ -32,14 +32,14 @@ const searchAccount = Effect.fn("Mail.searchAccount")(function* (
   if (localOnly || !provider.search || alias)
     return { owner, ...(yield* searchLocal(owner, q, alias, cursor)) };
 
-  const page = yield* attempt(() => provider.search!(accountId, q, cursor, PAGE_SIZE));
+  const page = yield* provider.search(accountId, q, cursor, PAGE_SIZE);
   yield* evaluate(owner.assertActive);
   const unknown = mailStore.filterUnknownIds(
     accountId,
     page.refs.map((r) => r.id),
   );
   if (unknown.length > 0) {
-    const fresh = yield* attempt(() => provider.getSummaries(accountId, unknown));
+    const fresh = yield* provider.getSummaries(accountId, unknown);
     yield* evaluate(owner.assertActive);
     const missing = new Set(mailStore.filterUnknownIds(accountId, unknown));
     mailStore.upsertMessages(

@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
+import { attempt, evaluate } from "@otter/shared/effects";
 import { app, ipcMain } from "electron";
 import electronUpdater from "electron-updater";
 import * as fs from "node:fs";
@@ -56,37 +59,37 @@ function describeError(err: Error): string {
   return firstLine.length > 160 ? `${firstLine.slice(0, 160)}…` : firstLine;
 }
 
-async function check(): Promise<UpdateState> {
+const check = Effect.gen(function* () {
   if (["disabled", "checking", "downloading"].includes(state.status)) return state;
   if (state.status === "downloaded" || state.manualDownloadUrl) return state;
   setState({ status: "checking", message: null });
-  try {
-    await autoUpdater.checkForUpdates();
-  } catch (err) {
-    if (state.status === "checking") {
-      logger.warn("updates", "Update check failed", err);
-      setState({ status: "error", message: describeError(asError(err)) });
-    }
-  }
+  yield* attempt(() => autoUpdater.checkForUpdates()).pipe(
+    Effect.catch((err) =>
+      Effect.sync(() => {
+        if (state.status === "checking") {
+          logger.warn("updates", "Update check failed", err);
+          setState({ status: "error", message: describeError(err) });
+        }
+      }),
+    ),
+  );
   return state;
-}
+});
 
-async function download(): Promise<UpdateState> {
+const download = Effect.gen(function* () {
   const failed = state.status === "error" && state.availableVersion && !state.manualDownloadUrl;
   if (state.status !== "available" && !failed) return state;
   setState({ status: "downloading", downloadPercent: 0, message: null });
-  try {
-    await autoUpdater.downloadUpdate();
-  } catch (err) {
-    logger.warn("updates", "Update download failed", err);
-    setState({ status: "error", message: describeError(asError(err)) });
-  }
+  yield* attempt(() => autoUpdater.downloadUpdate()).pipe(
+    Effect.catch((err) =>
+      Effect.sync(() => {
+        logger.warn("updates", "Update download failed", err);
+        setState({ status: "error", message: describeError(err) });
+      }),
+    ),
+  );
   return state;
-}
-
-function asError(err: unknown): Error {
-  return err instanceof Error ? err : new Error(String(err));
-}
+});
 
 function configureChannel(channel: UpdateChannel): void {
   // Setting channel also enables downgrades in electron-updater: set it back
@@ -98,15 +101,18 @@ function configureChannel(channel: UpdateChannel): void {
     channel === "nightly" || releaseChannel(app.getVersion()) !== channel;
 }
 
-async function setChannel(channel: unknown): Promise<UpdateState> {
-  if (channel !== "stable" && channel !== "nightly") throw new Error("Unknown update channel.");
+const setChannel = Effect.fnUntraced(function* (channel: unknown) {
+  if (channel !== "stable" && channel !== "nightly")
+    return yield* Effect.fail(new Error("Unknown update channel."));
   if (state.status === "disabled" || channel === state.channel) return state;
   if (["checking", "available", "downloading", "downloaded"].includes(state.status)) {
-    throw new Error("Finish the current update before changing channels.");
+    return yield* Effect.fail(new Error("Finish the current update before changing channels."));
   }
-  fs.writeFileSync(
-    path.join(app.getPath("userData"), "update-channel.json"),
-    JSON.stringify(channel),
+  yield* evaluate(() =>
+    fs.writeFileSync(
+      path.join(app.getPath("userData"), "update-channel.json"),
+      JSON.stringify(channel),
+    ),
   );
   configureChannel(channel);
   setState({
@@ -118,8 +124,8 @@ async function setChannel(channel: unknown): Promise<UpdateState> {
     message: null,
     manualDownloadUrl: null,
   });
-  return check();
-}
+  return yield* check;
+});
 
 export function initUpdates(): void {
   try {
@@ -131,9 +137,11 @@ export function initUpdates(): void {
     // First launch, or an invalid preference: follow the installed build.
   }
   ipcMain.handle("updates:getState", () => state);
-  ipcMain.handle("updates:check", () => check());
-  ipcMain.handle("updates:setChannel", (_event, channel: unknown) => setChannel(channel));
-  ipcMain.handle("updates:download", () => download());
+  ipcMain.handle("updates:check", () => Effect.runPromise(check));
+  ipcMain.handle("updates:setChannel", (_event, channel: unknown) =>
+    Effect.runPromise(setChannel(channel)),
+  );
+  ipcMain.handle("updates:download", () => Effect.runPromise(download));
   ipcMain.handle("updates:install", () => {
     if (
       state.status !== "downloaded" ||
@@ -173,7 +181,7 @@ export function initUpdates(): void {
       downloadPercent: 0,
       checkedAt: Date.now(),
     });
-    void download();
+    Effect.runFork(download);
   });
   autoUpdater.on("update-not-available", () => {
     setState({ status: "up-to-date", availableVersion: null, checkedAt: Date.now() });
@@ -204,6 +212,14 @@ export function initUpdates(): void {
     });
   });
 
-  setTimeout(() => void check(), STARTUP_DELAY_MS);
-  setInterval(() => void check(), POLL_INTERVAL_MS);
+  const startup = Effect.runFork(Effect.delay(check, STARTUP_DELAY_MS));
+  const polling = Effect.runFork(
+    Effect.sync(() => {
+      Effect.runFork(check);
+    }).pipe(Effect.repeat(Schedule.fixed(POLL_INTERVAL_MS)), Effect.delay(POLL_INTERVAL_MS)),
+  );
+  app.once("will-quit", () => {
+    startup.interruptUnsafe();
+    polling.interruptUnsafe();
+  });
 }

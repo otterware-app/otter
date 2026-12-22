@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { gate } from "@otter/runtime/testing";
+import { gate, answering } from "@otter/runtime/testing";
 import { closeMailbox, mailboxSession } from "@otter/runtime/connections/session";
 import { SmtpError } from "../../protocols/index.ts";
 import { DraftChanged, SendUncertain } from "../provider.ts";
@@ -20,10 +20,10 @@ const fake = vi.hoisted(() => ({
 }));
 vi.mock("../../protocols/index.ts", async (actual) => ({
   ...(await actual<object>()),
-  sendMail: fake.sendMail,
+  sendMail: answering(fake.sendMail),
 }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
-  getAccount: async () => ({ id: accountId, name: "Me", email: "me@example.test" }),
+  getAccount: () => Effect.succeed({ id: accountId, name: "Me", email: "me@example.test" }),
 }));
 vi.mock("../../storage/mail-store.ts", () => ({
   getMessageIdsByHeader: () => [],
@@ -33,41 +33,43 @@ vi.mock("./connection.ts", async (actual) => {
   const { answering } = await import("@otter/runtime/testing");
   return {
     ...(await actual<object>()),
-    accessFor: async () => ({ settings: { smtp: {} }, password: "fake", current: () => true }),
-    useImap: (id: string, use: (client: unknown) => Effect.Effect<unknown, Error>) =>
+    imapAccess: () =>
+      Effect.succeed({ settings: { smtp: {} }, password: "fake", current: () => true }),
+    useImapClient: (id: string, use: (client: unknown) => Effect.Effect<unknown, Error>) =>
       answering(fake.withImap)(id, (client) => Effect.runPromise(use(client))),
   };
 });
 vi.mock("./folders.ts", async (actual) => ({
   ...(await actual<object>()),
-  foldersOf: async () => ({ withRole: fake.withRole }),
-  ensureFolder: fake.ensureFolder,
+  foldersOf: () => Effect.succeed({ withRole: fake.withRole }),
+  ensureFolder: () => Effect.promise(() => fake.ensureFolder()),
 }));
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
-  fake.withImap.mockImplementation(async (_id, run) => run({ append: fake.append }));
+  fake.withImap.mockImplementation(async (_id, run) => run({ append: answering(fake.append) }));
   setPlatform({ log: vi.fn() } as unknown as Platform);
 });
 
 afterEach(async () => {
-  await closeMailbox(accountId);
+  await Effect.runPromise(closeMailbox(accountId));
   vi.useRealTimers();
 });
 
 function draftMailbox(versions: number[], uidValidity = 1) {
   const draftId = "<draft@example.test>";
-  const store = vi.fn();
+  const store = vi.fn(() => Effect.void);
   fake.withImap.mockImplementation(async (_id, run) =>
     run({
       mailbox: { path: "Drafts", uidValidity },
-      append: async () => ({ uidValidity: 1, uid: 2 }),
-      search: async () => versions,
-      fetch: async () => versions.map((uid) => ({ uid, envelope: { messageId: draftId } })),
+      append: () => Effect.succeed({ uidValidity: 1, uid: 2 }),
+      search: () => Effect.succeed(versions),
+      fetch: () =>
+        Effect.succeed(versions.map((uid) => ({ uid, envelope: { messageId: draftId } }))),
       store,
       has: () => true,
-      expunge: async () => {},
+      expunge: () => Effect.void,
     }),
   );
   return { draftId, store };
@@ -125,7 +127,7 @@ it("checks for the server copy twice before filing a sent message", async () => 
 
 it("removes pending checks before the same address reconnects", async () => {
   await Effect.runPromise(send(accountId, mail));
-  await closeMailbox(accountId);
+  await Effect.runPromise(closeMailbox(accountId));
   mailboxSession(accountId);
   await vi.advanceTimersByTimeAsync(5000);
   expect(fake.withImap).not.toHaveBeenCalled();
@@ -141,7 +143,7 @@ it("doesn't file into a replacement account after an SMTP reply arrives late", a
   });
   const result = Effect.runPromise(sendDraft(accountId, "<draft@example.test>", mail));
   await started.promise;
-  await closeMailbox(accountId);
+  await Effect.runPromise(closeMailbox(accountId));
   mailboxSession(accountId);
   release.resolve();
   await result;
@@ -159,7 +161,7 @@ it("stops an in-flight filing before APPEND when the mailbox is closed", async (
   await Effect.runPromise(send(accountId, mail));
   await vi.advanceTimersByTimeAsync(5000);
   expect(fake.ensureFolder).toHaveBeenCalledOnce();
-  await closeMailbox(accountId);
+  await Effect.runPromise(closeMailbox(accountId));
   ready.resolve();
   await vi.advanceTimersByTimeAsync(1);
   expect(fake.append).not.toHaveBeenCalled();

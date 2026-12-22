@@ -25,10 +25,10 @@ function track<A>(fiber: Fiber.Fiber<A, Error>) {
 }
 
 /** Device commits must settle before the host releases its keychain and database. */
-export const commit = <A>(work: Effect.Effect<A, Error>) =>
-  Effect.suspend(() => Fiber.join(track(Effect.runFork(work))));
-
-export const runCommit = <A>(work: Effect.Effect<A, Error>) => Effect.runPromise(commit(work));
+export const commit = Effect.fnUntraced(function* <A>(work: Effect.Effect<A, Error>) {
+  const fiber = yield* Effect.forkDetach(work, { startImmediately: true });
+  return yield* Fiber.join(track(fiber));
+});
 
 /** An accepted write belongs to the backend. A deadline or a closing window can stop waiting
  * for it, but cancelling delivery at that point risks a duplicate on retry. */

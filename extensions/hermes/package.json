@@ -21,7 +21,8 @@
     "@otter/extension-agents": "workspace:*",
     "@otter/ui": "workspace:*",
     "effect": "catalog:",
-    "react": "catalog:"
+    "react": "catalog:",
+    "zod": "^4.6.5"
   },
   "devDependencies": {
     "@otter/mobile": "workspace:*",

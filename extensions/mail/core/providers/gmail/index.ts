@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { GMAIL_CAPABILITIES } from "@otter/contracts";
 
 import { SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/google";
@@ -16,7 +17,7 @@ import {
   getThread,
   getUnsubscribeHeaders,
 } from "./messages.ts";
-import { inTier, isCoolingDown } from "./quota.ts";
+import { isCoolingDown } from "./quota.ts";
 import { saveDraft, sendDraft, sendMessage, sendRawMessage } from "./send.ts";
 import { getSendAs, getSignature, setSignature } from "./settings.ts";
 import { backfillGmail, needsBackfill, syncGmail } from "./sync.ts";
@@ -33,7 +34,6 @@ export const gmailProvider: MailProvider = {
   sync: syncGmail,
   needsBackfill,
   backfill: backfillGmail,
-  background: inTier,
   isCoolingDown,
   errorKind,
   describeError,
@@ -43,8 +43,10 @@ export const gmailProvider: MailProvider = {
   getSummaries: fetchMetadataForIds,
   getMessage,
   getThread,
-  webLink: async (accountId, threadId) =>
-    `https://mail.google.com/mail/u/${encodeURIComponent(accountId)}/#all/${threadId}`,
+  webLink: (accountId, threadId) =>
+    Effect.succeed(
+      `https://mail.google.com/mail/u/${encodeURIComponent(accountId)}/#all/${threadId}`,
+    ),
   fetchAttachment,
   getReplyHeaders: fetchReplyHeaders,
   getUnsubscribeHeaders,

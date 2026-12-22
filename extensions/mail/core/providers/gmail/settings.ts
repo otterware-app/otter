@@ -1,58 +1,51 @@
-import { GMAIL_SETTINGS_PERMISSION } from "@otter/contracts";
+import * as Effect from "effect/Effect";
+import { SignatureNotAllowed } from "../provider.ts";
+import * as answers from "./answers.ts";
 import { GmailApiError } from "./errors.ts";
-import { gmailFetch } from "./request.ts";
+import { askGmail } from "./request.ts";
 
-type SendAs = {
-  sendAsEmail: string;
-  isPrimary?: boolean;
-  signature?: string;
-  verificationStatus?: "accepted" | "pending";
-};
+const listSendAs = (accountId: string) =>
+  askGmail(answers.sendAsList, accountId, "/settings/sendAs").pipe(
+    Effect.map(({ sendAs = [] }) => sendAs),
+  );
 
-async function listSendAs(accountId: string): Promise<SendAs[]> {
-  const { sendAs = [] } = await gmailFetch<{ sendAs?: SendAs[] }>(accountId, "/settings/sendAs");
-  return sendAs;
-}
+export const getSendAs = (accountId: string, email: string) =>
+  listSendAs(accountId).pipe(
+    Effect.map((all) =>
+      all
+        .filter((s) => s.sendAsEmail.toLowerCase() !== email.toLowerCase())
+        .filter((s) => s.verificationStatus !== "pending")
+        .map((s) => s.sendAsEmail),
+    ),
+  );
 
-export async function getSendAs(accountId: string, email: string): Promise<string[]> {
-  return (await listSendAs(accountId))
-    .filter((s) => s.sendAsEmail.toLowerCase() !== email.toLowerCase())
-    .filter((s) => s.verificationStatus !== "pending")
-    .map((s) => s.sendAsEmail);
-}
+export const getSignature = (accountId: string, email: string) =>
+  listSendAs(accountId).pipe(
+    Effect.map((all) => {
+      const own =
+        all.find((s) => s.sendAsEmail.toLowerCase() === email.toLowerCase()) ??
+        all.find((s) => s.isPrimary);
+      return own?.signature ?? "";
+    }),
+  );
 
-export async function getSignature(accountId: string, email: string): Promise<string> {
-  const sendAs = await listSendAs(accountId);
-  const own =
-    sendAs.find((s) => s.sendAsEmail.toLowerCase() === email.toLowerCase()) ??
-    sendAs.find((s) => s.isPrimary);
-  return own?.signature ?? "";
-}
+const refusesSettings = (error: Error) =>
+  error instanceof GmailApiError &&
+  error.status === 403 &&
+  !error.rateLimited &&
+  /insufficient|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(error.body);
 
-export async function setSignature(
+export const setSignature = (
   accountId: string,
   email: string,
   html: string,
-): Promise<string> {
-  try {
-    const saved = await gmailFetch<SendAs>(
-      accountId,
-      `/settings/sendAs/${encodeURIComponent(email)}`,
-      {
-        method: "PATCH",
-        body: { signature: html },
-      },
-    );
-    return saved.signature ?? "";
-  } catch (error) {
-    if (
-      error instanceof GmailApiError &&
-      error.status === 403 &&
-      !error.rateLimited &&
-      /insufficient|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(error.body)
-    ) {
-      throw new Error(GMAIL_SETTINGS_PERMISSION, { cause: error });
-    }
-    throw error;
-  }
-}
+): Effect.Effect<string, Error | SignatureNotAllowed> =>
+  askGmail(answers.sendAs, accountId, `/settings/sendAs/${encodeURIComponent(email)}`, {
+    method: "PATCH",
+    body: { signature: html },
+  }).pipe(
+    Effect.map((saved) => saved.signature ?? ""),
+    Effect.mapError((error) =>
+      refusesSettings(error) ? new SignatureNotAllowed({ cause: error }) : error,
+    ),
+  );

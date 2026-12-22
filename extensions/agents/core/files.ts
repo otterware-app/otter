@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { toBase64 } from "@otter/shared/bytes";
 import type { ChatFile } from "@otter/contracts/agent-provider";
 
@@ -25,22 +27,25 @@ export function chatFile(name: string, bytes: Uint8Array, mimeType?: string): Ch
 }
 
 /** Downloads a provider-issued URL without forwarding the provider's credentials. */
-export async function downloadChatFile(url: string): Promise<ChatFile> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+const download = Effect.fnUntraced(function* (url: string) {
+  const response = yield* attempt((signal) => fetch(url, { signal }));
   if (!response.ok || !response.body)
-    throw new Error(`Couldn't load the file (HTTP ${response.status}).`);
+    return yield* Effect.fail(new Error(`Couldn't load the file (HTTP ${response.status}).`));
+  const body = response.body;
+  const reader = yield* Effect.acquireRelease(
+    evaluate(() => body.getReader()),
+    (reader) => attempt(() => reader.cancel()).pipe(Effect.ignore),
+  );
   if (Number(response.headers.get("content-length")) > MAX_CHAT_FILE_BYTES)
-    throw new Error("That file is too large to preview (50 MB max).");
-  const reader = response.body.getReader();
+    return yield* Effect.fail(new Error("That file is too large to preview (50 MB max)."));
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = yield* attempt(() => reader.read());
     if (done) break;
     size += value.length;
     if (size > MAX_CHAT_FILE_BYTES) {
-      await reader.cancel();
-      throw new Error("That file is too large to preview (50 MB max).");
+      return yield* Effect.fail(new Error("That file is too large to preview (50 MB max)."));
     }
     chunks.push(value);
   }
@@ -50,9 +55,20 @@ export async function downloadChatFile(url: string): Promise<ChatFile> {
     bytes.set(chunk, at);
     at += chunk.length;
   }
-  return chatFile(
-    decodeURIComponent(new URL(url).pathname.split("/").pop() || "Image"),
-    bytes,
-    response.headers.get("content-type") ?? undefined,
+  return yield* evaluate(() =>
+    chatFile(
+      decodeURIComponent(new URL(url).pathname.split("/").pop() || "Image"),
+      bytes,
+      response.headers.get("content-type") ?? undefined,
+    ),
   );
-}
+});
+export const downloadChatFile = (url: string) =>
+  download(url).pipe(
+    Effect.scoped,
+    Effect.timeoutOrElse({
+      duration: 30_000,
+      orElse: () =>
+        Effect.fail(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+    }),
+  );
