@@ -225,7 +225,8 @@ function restored(kept: ChatTurn, whole: ChatTurn): ChatTurn {
 export interface AgentStore<E = never> {
   get(key: string): Effect.Effect<unknown, E>;
   set(key: string, value: unknown): Effect.Effect<void, E>;
-  turnKeys(chat: string): Effect.Effect<string[], E>;
+  /** Every turn of a chat, the ones gone too (as null). Read at once: a chat can have thousands. */
+  turns(chat: string): Effect.Effect<unknown[], E>;
   removeTurns(chat: string): Effect.Effect<void, E>;
   deviceKeys(agent: string): Effect.Effect<string[], E>;
   secretKeys(agent: string): Effect.Effect<string[], E>;
@@ -234,10 +235,10 @@ export interface AgentStore<E = never> {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const turnRecords = Effect.fnUntraced(function* <E>(store: AgentStore<E>, chat: string) {
-  const records = yield* Effect.forEach(yield* store.turnKeys(chat), (key) => store.get(key));
-  return records.filter((record): record is TurnRecord => !!record);
-});
+const turnRecords = <E>(store: AgentStore<E>, chat: string) =>
+  Effect.map(store.turns(chat), (records) =>
+    records.filter((record): record is TurnRecord => !!record),
+  );
 
 /** The turns of `from` not in `known`, nor in `into`'s chat, go after that chat's. */
 const moveUnheard = Effect.fnUntraced(function* <E>(
