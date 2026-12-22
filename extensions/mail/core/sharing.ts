@@ -1,3 +1,4 @@
+import { atomic } from "./storage/database.ts";
 import { evaluate } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import { isAccountId } from "@otter/runtime/connections/account-store";
@@ -20,12 +21,14 @@ function mailbox(accountId: string) {
 }
 
 export const selectedSubject = ({ accountId, messageId }: Selection) =>
-  evaluate(() => {
-    mailbox(accountId);
-    const subject = getMessageSubject(accountId, messageId);
-    if (subject === undefined) throw unavailable();
-    return subject;
-  });
+  atomic(
+    Effect.gen(function* () {
+      mailbox(accountId);
+      const subject = yield* getMessageSubject(accountId, messageId);
+      if (subject === undefined) throw unavailable();
+      return subject;
+    }),
+  );
 
 export const selectedMessageLink = (selection: Selection) =>
   selectedSubject(selection).pipe(
@@ -44,10 +47,12 @@ export function selectMailFile({
 }: Selection & { attachmentId?: string }) {
   const owner = mailbox(accountId);
   return Effect.gen(function* () {
-    const message = yield* evaluate(() => {
-      owner.assertActive();
-      return getMessageDetail(accountId, messageId);
-    });
+    const message = yield* atomic(
+      Effect.gen(function* () {
+        owner.assertActive();
+        return yield* getMessageDetail(accountId, messageId);
+      }),
+    );
     if (!message) return yield* Effect.fail(unavailable());
     const { subject, bodyHtml, bodyText } = message;
     if (attachmentId === undefined) return { subject, bodyHtml, bodyText };

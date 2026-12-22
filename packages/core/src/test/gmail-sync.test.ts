@@ -382,10 +382,10 @@ function killableDatabase() {
       const statement = db.prepare(sql);
       return {
         get: (...params) => statement.get(...params) as never,
-        all: (...params) => statement.all(...params) as never,
-        run: (...params) => {
+        run: (...params) => statement.run(...params),
+        all: (...params) => {
           if (writes.test(sql) && left-- <= 0) throw new Error("Killed.");
-          return statement.run(...params);
+          return statement.all(...params) as never;
         },
       };
     },
@@ -399,9 +399,9 @@ function killableDatabase() {
   };
 }
 
-async function until(check: () => boolean, what: string): Promise<void> {
+async function until(check: () => boolean | Promise<boolean>, what: string): Promise<void> {
   for (let i = 0; i < 400; i++) {
-    if (check()) return;
+    if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error(`Timed out waiting for ${what}`);
@@ -461,11 +461,12 @@ async function boot(
   };
 
   setPlatform(platform);
-  seed?.(mailStore);
+  await seed?.(mailStore);
   const backend = await startCore(platform);
   onTestFinished(backend.shutdown);
-  const status = () => mailSync.getSyncStatus(account.id);
-  const labelsOf = (id: string) => mailStore.getAllMessageLabels(account.id).get(id);
+  const status = async () => await Effect.runPromise(mailSync.getSyncStatus(account.id));
+  const labelsOf = async (id: string) =>
+    (await Effect.runPromise(mailStore.getAllMessageLabels(account.id))).get(id);
   const { invoke } = backend;
   return { mailSync, mailStore, status, labelsOf, invoke, shutdown: backend.shutdown };
 }
@@ -505,7 +506,10 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
   it("waits for queued mailbox work before finishing a background refresh", async () => {
     deliver("old", ["INBOX"]);
     const { mailSync, mailStore, status } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     deliver("background", ["INBOX", "UNREAD"]);
     let release!: () => void;
@@ -519,14 +523,14 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     try {
       await until(() => held.has("background"), "the held refresh");
       expect(finished).toBe(false);
-      expect(status().syncing).toBe(true);
+      expect((await status()).syncing).toBe(true);
     } finally {
       release();
       await refresh;
     }
-    expect(mailStore.getMessageDetail(account.id, "background")?.bodyText).toBe(
-      "Body of background",
-    );
+    expect(
+      (await Effect.runPromise(mailStore.getMessageDetail(account.id, "background")))?.bodyText,
+    ).toBe("Body of background");
   });
 
   it("brings new mail while the first sync is still filling the mailbox", async () => {
@@ -536,25 +540,33 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
 
     const { mailSync, mailStore, status } = await boot();
     await until(() => fetches.length > 0, "the fill to start");
-    expect(status()).toMatchObject({ syncing: true, phase: "full", fullSyncDone: false });
+    expect(await status()).toMatchObject({ syncing: true, phase: "full", fullSyncDone: false });
 
-    const progress = status().total;
+    const progress = (await status()).total;
     for (const id of ["new1", "new2", "new3"]) {
       deliver(id, ["INBOX", "UNREAD"]);
       mailSync.syncAccount(account.id, { force: true, trigger: "push" });
-      await until(() => mailStore.getMessageDetail(account.id, id) !== null, `mail ${id}`);
-      expect(status()).toMatchObject({ syncing: true, phase: "full", total: progress });
+      await until(
+        async () => (await Effect.runPromise(mailStore.getMessageDetail(account.id, id))) !== null,
+        `mail ${id}`,
+      );
+      expect(await status()).toMatchObject({ syncing: true, phase: "full", total: progress });
     }
     expect(notified).toEqual(["Subject new1", "Subject new2", "Subject new3"]);
 
     release();
-    await until(() => status().fullSyncDone && !status().syncing, "the fill to finish");
-    await until(() => status().download === null, "the downloads to finish");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the fill to finish",
+    );
+    await until(async () => (await status()).download === null, "the downloads to finish");
     expect(listings).toEqual([null]);
-    expect(mailStore.countAllMessages(account.id)).toBe(11);
+    expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(11);
     expect(fetches.every((f) => f.format === "full")).toBe(true);
     expect(new Set(fetches.map((f) => f.id)).size).toBe(fetches.length);
-    expect(mailStore.getMessageDetail(account.id, "old8")?.bodyText).toBe("Body of old8");
+    expect(
+      (await Effect.runPromise(mailStore.getMessageDetail(account.id, "old8")))?.bodyText,
+    ).toBe("Body of old8");
   });
 
   it("picks a stopped first sync up where it was when new mail comes in, not from the start", async () => {
@@ -563,21 +575,30 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     refuse.add("old5");
 
     const { mailSync, mailStore, status } = await boot();
-    await until(() => status().error !== null && !status().syncing, "the fill to stop");
+    await until(
+      async () => (await status()).error !== null && !(await status()).syncing,
+      "the fill to stop",
+    );
     expect(listings).toEqual([null, "3"]);
-    expect(mailStore.countAllMessages(account.id)).toBe(3);
+    expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(3);
 
     deliver("new", ["INBOX", "UNREAD"]);
     mailSync.syncAccount(account.id, { force: true, trigger: "push" });
-    await until(() => mailStore.getMessageDetail(account.id, "new") !== null, "the new mail");
+    await until(
+      async () => (await Effect.runPromise(mailStore.getMessageDetail(account.id, "new"))) !== null,
+      "the new mail",
+    );
     expect(listings).toEqual([null, "3"]);
 
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_000 });
     deliver("later", ["INBOX", "UNREAD"]);
     mailSync.syncAccount(account.id, { force: true, trigger: "push" });
-    await until(() => status().fullSyncDone && !status().syncing, "the fill to finish");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the fill to finish",
+    );
     expect(listings).toEqual([null, "3", "3", "6"]);
-    expect(mailStore.countAllMessages(account.id)).toBe(9);
+    expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(9);
     expect(fetches.filter((f) => f.id === "old1")).toHaveLength(1);
   });
 
@@ -596,16 +617,21 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     relabel("c", ["STARRED"], []);
     mailSync.syncAccount(account.id, { force: true, trigger: "push" });
     await until(
-      () => mailStore.getSyncState(account.id).historyId === String(historyId),
+      async () =>
+        (await Effect.runPromise(mailStore.getSyncState(account.id))).historyId ===
+        String(historyId),
       "the push",
     );
 
     release();
-    await until(() => status().fullSyncDone && !status().syncing, "the fill and its replay");
-    await until(() => labelsOf("b") === undefined, "the replay");
-    expect(labelsOf("a")).toEqual(["INBOX"]);
-    expect(labelsOf("c")?.sort()).toEqual(["INBOX", "STARRED"]);
-    expect(mailStore.countAllMessages(account.id)).toBe(2);
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the fill and its replay",
+    );
+    await until(async () => (await labelsOf("b")) === undefined, "the replay");
+    expect(await labelsOf("a")).toEqual(["INBOX"]);
+    expect((await labelsOf("c"))?.sort()).toEqual(["INBOX", "STARRED"]);
+    expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(2);
   });
 
   it("picks a first sync killed between two writes up without fetching what it wrote", async () => {
@@ -614,14 +640,20 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     killable.killAfter(25);
 
     const first = await boot(undefined, { database: killable.database });
-    await until(() => first.status().error !== null && !first.status().syncing, "the kill");
-    expect(first.mailStore.countAllMessages(account.id)).toBe(25);
+    await until(
+      async () => (await first.status()).error !== null && !(await first.status()).syncing,
+      "the kill",
+    );
+    expect(await Effect.runPromise(first.mailStore.countAllMessages(account.id))).toBe(25);
 
     await first.shutdown();
     killable.killAfter(Infinity);
     const { mailStore, status } = await boot(undefined, { database: killable.database });
-    await until(() => status().fullSyncDone && !status().syncing, "the fill to finish");
-    expect(mailStore.countAllMessages(account.id)).toBe(30);
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the fill to finish",
+    );
+    expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(30);
     const fetched = (id: string) => fetches.filter((f) => f.id === id).length;
     expect(fetched("old1")).toBe(1);
     expect(fetched("old30")).toBe(2);
@@ -633,23 +665,36 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     const { mailSync, mailStore, status } = await boot(undefined, {
       database: killable.database,
     });
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
-    const inbox = () => mailStore.getLabels(account.id).find((l) => l.id === "INBOX");
-    expect(inbox()).toMatchObject({ total: 1, unread: 0 });
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
+    const inbox = async () =>
+      (await Effect.runPromise(mailStore.getLabels(account.id))).find((l) => l.id === "INBOX");
+    expect(await inbox()).toMatchObject({ total: 1, unread: 0 });
 
     for (let i = 1; i <= 30; i++) deliver(`new${i}`, ["INBOX", "UNREAD"]);
     killable.killAfter(25);
     mailSync.syncAccount(account.id, { force: true });
-    await until(() => status().error !== null && !status().syncing, "the kill");
-    expect(mailStore.countAllMessages(account.id)).toBe(26);
-    expect(inbox()).toMatchObject({ total: 26, unread: 25 });
+    await until(
+      async () => (await status()).error !== null && !(await status()).syncing,
+      "the kill",
+    );
+    expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(26);
+    expect(await inbox()).toMatchObject({ total: 26, unread: 25 });
 
     killable.killAfter(Infinity);
     mailSync.syncAccount(account.id, { force: true });
-    await until(() => status().error === null && !status().syncing, "the retry");
-    expect(mailStore.countAllMessages(account.id)).toBe(31);
-    expect(inbox()).toMatchObject({ total: 31, unread: 30 });
-    expect(mailStore.countLabel(account.id, "INBOX")).toEqual({ total: 31, unread: 30 });
+    await until(
+      async () => (await status()).error === null && !(await status()).syncing,
+      "the retry",
+    );
+    expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(31);
+    expect(await inbox()).toMatchObject({ total: 31, unread: 30 });
+    expect(await Effect.runPromise(mailStore.countLabel(account.id, "INBOX"))).toEqual({
+      total: 31,
+      unread: 30,
+    });
   });
 
   it("replays history after a partial write without applying its count deltas twice", async () => {
@@ -658,26 +703,46 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     const { mailSync, mailStore, status } = await boot(undefined, {
       database: killable.database,
     });
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
-    const originalHistoryId = mailStore.getSyncState(account.id).historyId;
-    const inbox = () => mailStore.getLabels(account.id).find((l) => l.id === "INBOX");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
+    const originalHistoryId = (await Effect.runPromise(mailStore.getSyncState(account.id)))
+      .historyId;
+    const inbox = async () =>
+      (await Effect.runPromise(mailStore.getLabels(account.id))).find((l) => l.id === "INBOX");
 
     relabel("old1", ["STARRED"], []);
     for (let i = 1; i <= 30; i++) relabel(`old${i}`, [], ["UNREAD"]);
     relabel("old1", [], ["STARRED"]);
     killable.killAfter(25, true);
     mailSync.syncAccount(account.id, { force: true });
-    await until(() => status().error !== null && !status().syncing, "the kill");
-    expect(mailStore.getSyncState(account.id).historyId).toBe(originalHistoryId);
-    expect(inbox()).toMatchObject({ total: 30, unread: 5 });
-    expect(mailStore.getMessageLabelIds(account.id, "old1")).toEqual(["INBOX"]);
+    await until(
+      async () => (await status()).error !== null && !(await status()).syncing,
+      "the kill",
+    );
+    expect((await Effect.runPromise(mailStore.getSyncState(account.id))).historyId).toBe(
+      originalHistoryId,
+    );
+    expect(await inbox()).toMatchObject({ total: 30, unread: 5 });
+    expect(await Effect.runPromise(mailStore.getMessageLabelIds(account.id, "old1"))).toEqual([
+      "INBOX",
+    ]);
 
     killable.killAfter(Infinity);
     mailSync.syncAccount(account.id, { force: true });
-    await until(() => status().error === null && !status().syncing, "the retry");
-    expect(mailStore.getSyncState(account.id).historyId).toBe(String(historyId));
-    expect(inbox()).toMatchObject({ total: 30, unread: 0 });
-    expect(mailStore.countLabel(account.id, "INBOX")).toEqual({ total: 30, unread: 0 });
+    await until(
+      async () => (await status()).error === null && !(await status()).syncing,
+      "the retry",
+    );
+    expect((await Effect.runPromise(mailStore.getSyncState(account.id))).historyId).toBe(
+      String(historyId),
+    );
+    expect(await inbox()).toMatchObject({ total: 30, unread: 0 });
+    expect(await Effect.runPromise(mailStore.countLabel(account.id, "INBOX"))).toEqual({
+      total: 30,
+      unread: 0,
+    });
   });
 
   it("catches up an expired history feed from Gmail's listings, fetching only what's missing", async () => {
@@ -692,39 +757,47 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     deliver("fresh", ["INBOX", "UNREAD"]);
     historyFloor = historyId;
 
-    const { mailStore, status, labelsOf } = await boot((store) => {
-      store.upsertMessageDetails(
-        account.id,
-        cached.map((m, i) => ({
-          id: m.id,
-          threadId: m.id,
-          fromName: "Sender",
-          fromEmail: "sender@example.test",
-          to: "",
-          subject: `Subject ${m.id}`,
-          snippet: "",
-          date: earlier - i,
-          unread: m.labelIds.includes("UNREAD"),
-          starred: false,
-          labelIds: m.labelIds,
-          hasAttachments: false,
-          bodyHtml: null,
-          bodyText: `Body of ${m.id}`,
-          attachments: [],
-        })),
+    const { mailStore, status, labelsOf } = await boot(async (store) => {
+      await Effect.runPromise(
+        store.upsertMessageDetails(
+          account.id,
+          cached.map((m, i) => ({
+            id: m.id,
+            threadId: m.id,
+            fromName: "Sender",
+            fromEmail: "sender@example.test",
+            to: "",
+            subject: `Subject ${m.id}`,
+            snippet: "",
+            date: earlier - i,
+            unread: m.labelIds.includes("UNREAD"),
+            starred: false,
+            labelIds: m.labelIds,
+            hasAttachments: false,
+            bodyHtml: null,
+            bodyText: `Body of ${m.id}`,
+            attachments: [],
+          })),
+        ),
       );
-      store.setSyncState(account.id, { fullSyncDone: true, historyId: "50" });
-      store.setKv(`spamTrashBackfilled:${account.id}`, "1");
+      await Effect.runPromise(
+        store.setSyncState(account.id, { fullSyncDone: true, historyId: "50" }),
+      );
+      await Effect.runPromise(store.setKv(`spamTrashBackfilled:${account.id}`, "1"));
     });
 
-    await until(() => labelsOf("fresh") !== undefined, "the missing mail");
-    await until(() => !status().syncing, "the refresh to finish");
-    expect(labelsOf("read")).toEqual(["INBOX"]);
-    expect(labelsOf("archived")).toEqual(["STARRED"]);
-    expect(labelsOf("deleted")).toBeUndefined();
-    expect(mailStore.getMessageDetail(account.id, "read")?.unread).toBe(false);
+    await until(async () => (await labelsOf("fresh")) !== undefined, "the missing mail");
+    await until(async () => !(await status()).syncing, "the refresh to finish");
+    expect(await labelsOf("read")).toEqual(["INBOX"]);
+    expect(await labelsOf("archived")).toEqual(["STARRED"]);
+    expect(await labelsOf("deleted")).toBeUndefined();
+    expect((await Effect.runPromise(mailStore.getMessageDetail(account.id, "read")))?.unread).toBe(
+      false,
+    );
     expect(fetches.map((f) => f.id)).toEqual(["fresh"]);
-    expect(mailStore.getSyncState(account.id).historyId).toBe(String(historyId));
+    expect((await Effect.runPromise(mailStore.getSyncState(account.id))).historyId).toBe(
+      String(historyId),
+    );
   });
 
   it("fills a new mailbox over IMAP at once, then brings bodies inbox first, whole threads together", async () => {
@@ -742,23 +815,31 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     deliver("e0", ["TRASH"], Date.now() - hour);
 
     const { mailStore, status, labelsOf } = await boot(undefined, { imap: true });
-    await until(() => status().fullSyncDone, "the fill");
+    await until(async () => (await status()).fullSyncDone, "the fill");
     expect(imapLogins).toBe(1);
-    expect(mailStore.countAllMessages(account.id)).toBe(6);
-    expect(labelsOf("a1")?.sort()).toEqual(["INBOX", "UNREAD"]);
-    expect(labelsOf("a2")).toEqual(["SENT"]);
-    expect(labelsOf("b0")?.sort()).toEqual(["CATEGORY_UPDATES", "Label_1", "STARRED"]);
-    expect(labelsOf("c0")?.sort()).toEqual(["CATEGORY_PROMOTIONS", "INBOX"]);
-    expect(labelsOf("d0")?.sort()).toEqual(["SPAM", "UNREAD"]);
-    expect(labelsOf("e0")).toEqual(["TRASH"]);
+    expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(6);
+    expect((await labelsOf("a1"))?.sort()).toEqual(["INBOX", "UNREAD"]);
+    expect(await labelsOf("a2")).toEqual(["SENT"]);
+    expect((await labelsOf("b0"))?.sort()).toEqual(["CATEGORY_UPDATES", "Label_1", "STARRED"]);
+    expect((await labelsOf("c0"))?.sort()).toEqual(["CATEGORY_PROMOTIONS", "INBOX"]);
+    expect((await labelsOf("d0"))?.sort()).toEqual(["SPAM", "UNREAD"]);
+    expect(await labelsOf("e0")).toEqual(["TRASH"]);
 
-    await until(() => status().download === null && threadFetches.length > 0, "the downloads");
-    await until(() => mailStore.countUndownloaded(account.id) === 0, "every body");
+    await until(
+      async () => (await status()).download === null && threadFetches.length > 0,
+      "the downloads",
+    );
+    await until(
+      async () => (await Effect.runPromise(mailStore.countUndownloaded(account.id))) === 0,
+      "every body",
+    );
     expect(threadFetches).toEqual(["a1"]);
     expect(fetches.map((f) => f.id).sort()).toEqual(["b0", "c0", "d0", "e0"]);
     expect(fetches.every((f) => f.format === "full")).toBe(true);
     expect(fetches[0]?.id).toBe("c0");
-    expect(mailStore.getMessageDetail(account.id, "b0")?.snippet).toBe("Subject b0");
+    expect((await Effect.runPromise(mailStore.getMessageDetail(account.id, "b0")))?.snippet).toBe(
+      "Subject b0",
+    );
   });
 
   it("fills through the API when Gmail won't let the account in over IMAP", async () => {
@@ -766,17 +847,20 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     deliver("f1", ["INBOX"], Date.now() - 60_000);
     deliver("f2", ["INBOX", "UNREAD"], Date.now() - 120_000);
     const { mailStore, status } = await boot(undefined, { imap: true });
-    await until(() => status().fullSyncDone && !status().syncing, "the fill");
+    await until(async () => (await status()).fullSyncDone && !(await status()).syncing, "the fill");
     expect(imapLogins).toBe(0);
-    expect(mailStore.countAllMessages(account.id)).toBe(2);
-    expect(status().error).toBeNull();
+    expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(2);
+    expect((await status()).error).toBeNull();
   });
 
   it("archives by taking INBOX off the conversation: into All Mail, no Archive folder", async () => {
     deliver("a", ["INBOX", "UNREAD"], Date.now() - 60_000, "t");
     deliver("b", ["SENT"], Date.now(), "t");
     const { mailStore, status, labelsOf, invoke } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     await invoke("gmail:modifyThread", {
       accountId: account.id,
@@ -786,13 +870,17 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     expect(modifies).toEqual([
       { threadId: "t", body: { addLabelIds: [], removeLabelIds: ["INBOX"] } },
     ]);
-    expect(labelsOf("a")).toEqual(["UNREAD"]);
-    expect(labelsOf("b")).toEqual(["SENT"]);
-    expect(mailStore.getLabels(account.id).map((l) => l.id)).not.toContain("ARCHIVE");
-    const listed = (labelId: string) =>
-      mailStore.getThreadsPage(account.id, labelId, 0, 10).messages.map((m) => m.threadId);
-    expect(listed("ALL_MAIL")).toEqual(["t"]);
-    expect(listed("INBOX")).toEqual([]);
+    expect(await labelsOf("a")).toEqual(["UNREAD"]);
+    expect(await labelsOf("b")).toEqual(["SENT"]);
+    expect(
+      (await Effect.runPromise(mailStore.getLabels(account.id))).map((l) => l.id),
+    ).not.toContain("ARCHIVE");
+    const listed = async (labelId: string) =>
+      (await Effect.runPromise(mailStore.getThreadsPage(account.id, labelId, 0, 10))).messages.map(
+        (m) => m.threadId,
+      );
+    expect(await listed("ALL_MAIL")).toEqual(["t"]);
+    expect(await listed("INBOX")).toEqual([]);
 
     await invoke("gmail:modifyThread", {
       accountId: account.id,
@@ -803,20 +891,23 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
       threadId: "t",
       body: { addLabelIds: ["INBOX"], removeLabelIds: [] },
     });
-    expect(listed("INBOX")).toEqual(["t"]);
+    expect(await listed("INBOX")).toEqual(["t"]);
   });
 
   it("empties Trash of what Gmail lists there, never mail restored elsewhere", async () => {
     deliver("trashed", ["TRASH"]);
     deliver("restored", ["TRASH"]);
     const { status, labelsOf, invoke } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     mail.get("restored")!.labelIds = ["INBOX"];
     await invoke("gmail:emptyFolder", { accountId: account.id, labelId: "TRASH" });
     expect(deletedForever).toEqual(["trashed"]);
     expect(mail.has("restored")).toBe(true);
-    expect(labelsOf("trashed")).toBeUndefined();
+    expect(await labelsOf("trashed")).toBeUndefined();
   });
 
   it("restores a missing sibling from the provider draft list after backfill", async () => {
@@ -827,22 +918,31 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
       ["r-two", "two"],
     ]);
     const { mailStore, status, mailSync, labelsOf } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
-    mailStore.deleteMessage(account.id, "two");
-    expect(labelsOf("two")).toBeUndefined();
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
+    await Effect.runPromise(mailStore.deleteMessage(account.id, "two"));
+    expect(await labelsOf("two")).toBeUndefined();
     deliver("next", ["INBOX"], Date.now(), "t");
     mailSync.syncAccount(account.id, { force: true, trigger: "push" });
-    await until(() => !!labelsOf("next") && !status().syncing, "an incremental sync");
-    expect(labelsOf("one")).toContain("DRAFT");
-    expect(labelsOf("two")).toContain("DRAFT");
-    expect(mailStore.getDraftId(account.id, "two")).toBe("r-two");
+    await until(
+      async () => !!(await labelsOf("next")) && !(await status()).syncing,
+      "an incremental sync",
+    );
+    expect(await labelsOf("one")).toContain("DRAFT");
+    expect(await labelsOf("two")).toContain("DRAFT");
+    expect(await Effect.runPromise(mailStore.getDraftId(account.id, "two"))).toBe("r-two");
   });
 
   it("never opens another draft of the same thread as the one asked for", async () => {
     deliver("mine", ["DRAFT"], Date.now(), "t");
     deliver("phone", ["DRAFT"], Date.now(), "t");
     const { status, invoke } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     drafts = new Map([["r-phone", "phone"]]);
     const draftFor = (messageId: string) =>
@@ -865,7 +965,10 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     deliver("first", ["INBOX"], Date.now() - 120_000, "t");
     deliver("answer", ["INBOX"], Date.now() - 60_000, "t");
     const { status, invoke } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     await invoke("gmail:saveDraft", {
       accountId: account.id,
@@ -883,7 +986,10 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     const compose = { accountId: account.id, to: "you@example.test", subject: "Plans", body: "Hi" };
     async function saved(sessionKey: string) {
       const booted = await boot();
-      await until(() => booted.status().fullSyncDone && !booted.status().syncing, "the sync");
+      await until(
+        async () => (await booted.status()).fullSyncDone && !(await booted.status()).syncing,
+        "the sync",
+      );
       const draft = (await booted.invoke("gmail:saveDraft", { ...compose, sessionKey })) as {
         draftId: string;
       };
@@ -905,7 +1011,10 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
 
     it("waits for the first autosave before sending the same composer", async () => {
       const { invoke, status } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the sync",
+      );
       const params = { ...compose, sessionKey: "save-and-send" };
       const [_, result] = await Promise.all([
         invoke("gmail:saveDraft", params),

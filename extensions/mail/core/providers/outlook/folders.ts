@@ -1,3 +1,4 @@
+import { atomic } from "../../storage/database.ts";
 import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import { backendCache } from "@otter/runtime/cache";
@@ -18,7 +19,6 @@ import {
   type BatchResponse,
 } from "@otter/runtime/connections/graph";
 import * as answers from "./answers.ts";
-import type { ApiFolder } from "./answers.ts";
 
 export const FOLDER_PREFIX = "folder:";
 export const CATEGORY_PREFIX = "category:";
@@ -97,13 +97,16 @@ const mailboxes = backendCache(() => new Map<string, Mailbox>());
 const key = (accountId: string) => `outlookMailbox:${accountId}`;
 
 export function mailboxOf(accountId: string): Mailbox | null {
+  return mailboxes().get(accountId) ?? null;
+}
+export const loadMailbox = Effect.fnUntraced(function* (accountId: string) {
   const known = mailboxes().get(accountId);
   if (known) return known;
-  const saved = store.getKv(key(accountId));
+  const saved = yield* store.getKv(key(accountId));
   const read = saved ? savedMailbox(saved) : null;
   if (read) mailboxes().set(accountId, read);
   return read;
-}
+});
 
 export function forgetFolders(accountId: string): void {
   mailboxes().delete(accountId);
@@ -119,11 +122,15 @@ const FOLDER_FIELDS =
  * the parent, and their counts are the cache's, which sync keeps current
  * (one in Trash or Junk shares the label's count, so it adds none).
  */
-function lastListed(accountId: string, mailbox: Mailbox | null, parent: string): ApiFolder[] {
+const lastListed = Effect.fnUntraced(function* (
+  accountId: string,
+  mailbox: Mailbox | null,
+  parent: string,
+) {
   const parentName = mailbox?.folders.find((f) => f.id === parent)?.name;
-  return (mailbox?.folders ?? [])
-    .filter((f) => f.parentId === parent)
-    .map((f) => {
+  return yield* Effect.forEach(
+    (mailbox?.folders ?? []).filter((f) => f.parentId === parent),
+    Effect.fnUntraced(function* (f: Folder) {
       const own = f.labelId?.startsWith(FOLDER_PREFIX);
       return {
         id: f.id,
@@ -132,11 +139,12 @@ function lastListed(accountId: string, mailbox: Mailbox | null, parent: string):
             ? f.name.slice(parentName.length + 1)
             : f.name,
         childFolderCount: mailbox!.folders.filter((c) => c.parentId === f.id).length,
-        unreadItemCount: own ? store.countUnreadForLabel(accountId, f.labelId!) : 0,
-        totalItemCount: own ? store.countMessagesForLabel(accountId, f.labelId!) : 0,
+        unreadItemCount: own ? yield* store.countUnreadForLabel(accountId, f.labelId!) : 0,
+        totalItemCount: own ? yield* store.countMessagesForLabel(accountId, f.labelId!) : 0,
       };
-    });
-}
+    }),
+  );
+});
 
 const recoverableRetry = backendCache(() => new Map<string, number>());
 
@@ -210,7 +218,7 @@ const listFolders = Effect.fnUntraced(function* (
       Effect.catch((error) =>
         !parent || !isAccessDenied(error)
           ? Effect.fail(error)
-          : Effect.sync(() => lastListed(accountId, previous, parent)),
+          : lastListed(accountId, previous, parent),
       ),
     );
   const folders: Folder[] = [];
@@ -251,7 +259,7 @@ export const readMailbox = Effect.fnUntraced(function* (
   assertActive?: () => void,
 ): Effect.fn.Return<Mailbox, Error> {
   const asked = { accountId, opened };
-  const previous = mailboxOf(accountId);
+  const previous = yield* loadMailbox(accountId);
   const { wellKnown, triedRecoverable } = previous?.wellKnown.inbox
     ? yield* wellKnownSince(asked, previous.wellKnown)
     : { wellKnown: yield* findWellKnown(asked, WELL_KNOWN), triedRecoverable: false };
@@ -261,20 +269,24 @@ export const readMailbox = Effect.fnUntraced(function* (
   const { value = [] } = yield* askGraph(answers.categories, accountId, MASTER_CATEGORIES, {
     opened,
   }).pipe(Effect.orElseSucceed(() => ({ value: [] })));
-  if (assertActive) yield* evaluate(assertActive);
+  return yield* atomic(
+    Effect.gen(function* () {
+      if (assertActive) yield* evaluate(assertActive);
 
-  const categories = value.map((c) => ({ name: c.displayName, color: c.color ?? "none" }));
-  const mailbox: Mailbox = { wellKnown, folders, categories };
-  mailboxes().set(accountId, mailbox);
-  store.setKv(key(accountId), JSON.stringify(mailbox));
-  if (triedRecoverable) recoverableRetry().set(accountId, Date.now() + RECOVERABLE_RETRY_MS);
-  return mailbox;
+      const categories = value.map((c) => ({ name: c.displayName, color: c.color ?? "none" }));
+      const mailbox: Mailbox = { wellKnown, folders, categories };
+      mailboxes().set(accountId, mailbox);
+      yield* store.setKv(key(accountId), JSON.stringify(mailbox));
+      if (triedRecoverable) recoverableRetry().set(accountId, Date.now() + RECOVERABLE_RETRY_MS);
+      return mailbox;
+    }),
+  );
 });
 
 export const ensureMailbox = (accountId: string): Effect.Effect<Mailbox, Error> =>
-  Effect.suspend(() => {
-    const known = mailboxOf(accountId);
-    return known ? Effect.succeed(known) : readMailbox(accountId);
+  Effect.gen(function* () {
+    const known = yield* loadMailbox(accountId);
+    return known ?? (yield* readMailbox(accountId));
   });
 
 export function folderById(accountId: string, id: string): Folder | undefined {
@@ -398,7 +410,7 @@ export function nearestPreset(hex: string): string {
   return best;
 }
 
-export function labelsOf(accountId: string, mailbox: Mailbox): MailLabel[] {
+export const labelsOf = Effect.fnUntraced(function* (accountId: string, mailbox: Mailbox) {
   const labels: MailLabel[] = [];
   const seen = new Set<string>();
   for (const folder of mailbox.folders) {
@@ -420,7 +432,7 @@ export function labelsOf(accountId: string, mailbox: Mailbox): MailLabel[] {
     });
   }
   for (const id of FLAG_LABELS) {
-    labels.push({ id, name: id, type: "system", ...store.countLabel(accountId, id) });
+    labels.push({ id, name: id, type: "system", ...(yield* store.countLabel(accountId, id)) });
   }
   for (const category of mailbox.categories) {
     const id = categoryLabel(category.name);
@@ -430,12 +442,12 @@ export function labelsOf(accountId: string, mailbox: Mailbox): MailLabel[] {
       id,
       name: category.name,
       type: "user",
-      ...store.countLabel(accountId, id),
+      ...(yield* store.countLabel(accountId, id)),
       color: presetColor(category.color),
     });
   }
   return labels;
-}
+});
 
 export function labelsFor(
   accountId: string,

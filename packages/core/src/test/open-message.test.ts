@@ -24,6 +24,7 @@ const cached = new Map<string, MessageDetail>();
 const logged: unknown[] = [];
 const lanes: (Lane | undefined)[] = [];
 
+vi.mock("@otter/extension-mail/core/storage/database", () => ({ atomic: <A>(work: A) => work }));
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
   providerFor: () => {
     const { getMessage, ...rest } = mailProvider(provider);
@@ -44,8 +45,9 @@ vi.mock("@otter/extension-mail/core/providers/index", () => ({
   },
 }));
 vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
-  getMessageDetail: (_accountId: string, id: string) => cached.get(id) ?? null,
-  upsertMessageDetail: (_accountId: string, detail: MessageDetail) => cached.set(detail.id, detail),
+  getMessageDetail: (_accountId: string, id: string) => Effect.sync(() => cached.get(id) ?? null),
+  upsertMessageDetail: (_accountId: string, detail: MessageDetail) =>
+    Effect.sync(() => cached.set(detail.id, detail)),
 }));
 vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({ forgetMessage }));
 
@@ -56,7 +58,7 @@ beforeEach(() => {
   signal = undefined;
   cached.clear();
   logged.length = 0;
-  forgetMessage.mockReset();
+  forgetMessage.mockReset().mockReturnValue(Effect.void);
   lanes.length = 0;
   provider.getMessage.mockReset();
   provider.currentMessageId.mockReset();

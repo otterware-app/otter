@@ -1,3 +1,5 @@
+import { atomic } from "../storage/database.ts";
+import * as FiberSet from "effect/FiberSet";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Effect from "effect/Effect";
@@ -54,7 +56,7 @@ const codeIn = Effect.fnUntraced(function* (
   m: MessageSummary,
 ): Effect.fn.Return<string | undefined, Error> {
   const { accountId } = session;
-  let detail = mailStore.getMessageDetail(accountId, m.id);
+  let detail = yield* mailStore.getMessageDetail(accountId, m.id);
   if (!detail && mentionsVerificationCode(`${m.subject}\n${m.snippet}`)) {
     detail = yield* providerFor(accountId)
       .getMessage(accountId, m.id)
@@ -62,7 +64,14 @@ const codeIn = Effect.fnUntraced(function* (
         Effect.provideService(CurrentLane, "sync"),
         Effect.orElseSucceed(() => null),
       );
-    if (detail && session.current()) mailStore.upsertMessageDetail(accountId, detail);
+    if (detail) {
+      const fetched = detail;
+      yield* atomic(
+        Effect.suspend(() =>
+          session.current() ? mailStore.upsertMessageDetail(accountId, fetched) : Effect.void,
+        ),
+      );
+    }
   }
   return findVerificationCode(m.subject, detail ? bodyText(detail) : m.snippet) ?? undefined;
 });
@@ -148,12 +157,18 @@ export const notifyNewMail = Effect.fnUntraced(function* (
     logger.failure("notifier", "notifyNewMail failed", Cause.squash(exit.cause));
 });
 
-export function updateDockBadge(): void {
-  try {
-    platform().setUnreadCount(
-      mailAvailable() ? mailStore.countInboxUnreadAll(turnedOffMailboxes()) : 0,
-    );
-  } catch (err) {
-    logger.failure("notifier", "badge update failed", err);
-  }
-}
+export const updateDockBadge = () =>
+  Effect.gen(function* () {
+    const unread = mailAvailable() ? yield* mailStore.countInboxUnreadAll(turnedOffMailboxes()) : 0;
+    platform().setUnreadCount(unread);
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() => logger.failure("notifier", "badge update failed", Cause.squash(cause))),
+    ),
+  );
+const badge = backendCache((): { refresh?: () => void } => ({}));
+export const openBadge = Effect.gen(function* () {
+  const run = yield* FiberSet.makeRuntime();
+  badge().refresh = () => run(updateDockBadge());
+});
+export const requestBadgeUpdate = () => badge().refresh?.();

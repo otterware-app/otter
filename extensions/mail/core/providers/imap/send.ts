@@ -1,3 +1,4 @@
+import { atomic } from "../../storage/database.ts";
 import * as Effect from "effect/Effect";
 import { utf8Encode } from "@otter/shared/bytes";
 import { evaluate } from "@otter/runtime/effects";
@@ -177,9 +178,11 @@ export const sendDraft = Effect.fnUntraced(function* (
   if (!owner.current()) return sent;
   yield* deleteDraft(accountId, draftId, context?.expectRevision).pipe(
     Effect.flatMap(({ messageId }) =>
-      evaluate(() => {
-        if (owner.current() && messageId) store.deleteMessage(accountId, messageId);
-      }),
+      atomic(
+        Effect.gen(function* () {
+          if (owner.current() && messageId) yield* store.deleteMessage(accountId, messageId);
+        }),
+      ),
     ),
     Effect.catchTag("DraftChanged", () => Effect.void),
     Effect.catch((error) =>
@@ -236,8 +239,7 @@ const versionUids = Effect.fnUntraced(function* (
   path: string,
   uidValidity: number,
 ) {
-  const cached = store
-    .getMessageIdsByHeader(accountId, draftId)
+  const cached = (yield* store.getMessageIdsByHeader(accountId, draftId))
     .map(parseMessageId)
     .filter((ref) => ref.path === path && ref.uidValidity === uidValidity)
     .map((ref) => ref.uid);
@@ -317,11 +319,13 @@ export const saveDraft = Effect.fnUntraced(function* (accountId: string, draft: 
     new Date(),
   );
   const saved = yield* fileDraft(owner, draftId, raw);
-  yield* evaluate(() => {
-    owner.assertActive();
-    for (const uid of saved.older)
-      store.deleteMessage(accountId, messageId(saved.uidValidity, uid, saved.path));
-  });
+  yield* atomic(
+    Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
+      for (const uid of saved.older)
+        yield* store.deleteMessage(accountId, messageId(saved.uidValidity, uid, saved.path));
+    }),
+  );
   return {
     draftId,
     messageId: saved.uid ? messageId(saved.uidValidity, saved.uid, saved.path) : undefined,
@@ -345,10 +349,12 @@ export const deleteDraft = Effect.fnUntraced(function* (
       Effect.andThen(removeUids(owner, client, found.uids)),
     ),
   );
-  yield* evaluate(() => {
-    owner.assertActive();
-    for (const id of ids.slice(0, -1)) store.deleteMessage(accountId, id);
-  });
+  yield* atomic(
+    Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
+      for (const id of ids.slice(0, -1)) yield* store.deleteMessage(accountId, id);
+    }),
+  );
   return { messageId: ids.at(-1) };
 });
 
@@ -359,8 +365,8 @@ export const getDraftVersion = (accountId: string, draftId: string) =>
   });
 
 export const findDraftId = Effect.fnUntraced(function* (accountId: string, id: string) {
-  const isDraft = store.getMessageLabelIds(accountId, id)?.includes("DRAFT");
-  const header = store.getStoredReplyHeaders(accountId, id).messageIdHeader;
+  const isDraft = (yield* store.getMessageLabelIds(accountId, id))?.includes("DRAFT");
+  const header = (yield* store.getStoredReplyHeaders(accountId, id)).messageIdHeader;
   if (isDraft && header) return header;
   const { path, uid, uidValidity } = parseMessageId(id);
   return yield* useImapClient(accountId, (client) =>

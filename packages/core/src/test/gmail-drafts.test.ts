@@ -46,10 +46,12 @@ afterEach(() => {
 });
 
 it("retains unseen local draft rows if five short pages leave a continuation token", async () => {
-  store.setSyncState(account, { historyId: "1" });
-  store.upsertMessages(account, [
-    mapMessageSummary({ id: "old", threadId: "shared", labelIds: ["DRAFT"] }),
-  ]);
+  await Effect.runPromise(store.setSyncState(account, { historyId: "1" }));
+  await Effect.runPromise(
+    store.upsertMessages(account, [
+      mapMessageSummary({ id: "old", threadId: "shared", labelIds: ["DRAFT"] }),
+    ]),
+  );
   await Effect.runPromise(
     syncGmail(account, {
       update: vi.fn(),
@@ -59,7 +61,7 @@ it("retains unseen local draft rows if five short pages leave a continuation tok
     }),
   );
   expect(pages).toBe(5);
-  expect(store.getMessageIdsForLabel(account, "DRAFT")).toEqual(["old"]);
+  expect(await Effect.runPromise(store.getMessageIdsForLabel(account, "DRAFT"))).toEqual(["old"]);
 });
 
 it("finds the exact draft beyond the background sync limit without guessing a sibling", async () => {

@@ -208,7 +208,7 @@ it("does not let a delayed unsubscribe header replace the new mailbox's cached l
 it.each([204, 405])(
   "records a successful unsubscribe in the active mailbox (%s)",
   async (status) => {
-    store.upsertMessageDetail(id, message);
+    await Effect.runPromise(store.upsertMessageDetail(id, message));
     headers.mockResolvedValueOnce({
       listUnsubscribe: "<https://sender.example.test/out>, <mailto:leave@example.test>",
       oneClick: true,
@@ -216,7 +216,7 @@ it.each([204, 405])(
     vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status }));
     expect(await Effect.runPromise(unsubscribe(id, message.id))).toEqual({ done: true });
     expect(sendRaw).toHaveBeenCalledTimes(status === 204 ? 0 : 1);
-    expect(isUnsubscribed(id, message.fromEmail)).toBe(true);
+    expect(await Effect.runPromise(isUnsubscribed(id, message.fromEmail))).toBe(true);
   },
 );
 
@@ -237,11 +237,11 @@ it.each([204, 405])(
     const result = Effect.runPromise(unsubscribe(id, message.id));
     await started.promise;
     open();
-    store.upsertMessageDetail(id, message);
+    await Effect.runPromise(store.upsertMessageDetail(id, message));
     release.resolve();
     await expect(result).rejects.toThrow();
     expect(sendRaw).not.toHaveBeenCalled();
-    expect(isUnsubscribed(id, message.fromEmail)).toBe(false);
+    expect(await Effect.runPromise(isUnsubscribed(id, message.fromEmail))).toBe(false);
   },
 );
 
@@ -286,7 +286,7 @@ it("does not write or reread a replacement backend's database when a live page r
   release.resolve();
   expect(await result).toEqual({ messages: [], more: false });
   expect(read).toHaveBeenCalledOnce();
-  expect(store.getMessageLabelIds(id, message.id)).toBeNull();
+  expect(await Effect.runPromise(store.getMessageLabelIds(id, message.id))).toBeNull();
   listIds.mockResolvedValueOnce({ ids: [] });
   expect(await page()).toEqual({ messages: [], more: false });
   expect(listIds).toHaveBeenCalledTimes(2);
@@ -321,7 +321,7 @@ it("drops a stale search page before it can populate a new backend's cache", asy
   open();
   release.resolve();
   await expect(result).rejects.toThrow();
-  expect(store.getMessageLabelIds(id, message.id)).toBeNull();
+  expect(await Effect.runPromise(store.getMessageLabelIds(id, message.id))).toBeNull();
 });
 
 it("does not retry a failed remote search in a new backend's local index", async () => {
@@ -335,7 +335,7 @@ it("does not retry a failed remote search in a new backend's local index", async
   const result = Effect.runPromise(searchMail("Previous", [id]));
   await started.promise;
   open();
-  store.upsertMessages(id, [message]);
+  await Effect.runPromise(store.upsertMessages(id, [message]));
   release.resolve();
   await expect(result).rejects.toThrow("sync cancelled");
 });
@@ -350,7 +350,7 @@ it("does not overwrite a newer copy from sync with a late search summary", async
   });
   const result = Effect.runPromise(searchMail("Previous", [id]));
   await started.promise;
-  store.upsertMessages(id, [{ ...message, subject: "Newer" }]);
+  await Effect.runPromise(store.upsertMessages(id, [{ ...message, subject: "Newer" }]));
   release.resolve();
   expect((await result).messages).toMatchObject([{ subject: "Newer" }]);
 });
@@ -359,7 +359,7 @@ it("keeps live results if a different mailbox is removed after returning its row
   const other = "other@example.test";
   const started = gate(),
     release = gate();
-  store.upsertMessages(id, [message]);
+  await Effect.runPromise(store.upsertMessages(id, [message]));
   search.mockImplementation(async (accountId: string) => {
     if (accountId === other) {
       started.resolve();
@@ -382,7 +382,9 @@ it("keeps live results if a different mailbox is removed after returning its row
 it("discards a late unread reconciliation without consuming the new mailbox's cooldown", async () => {
   const started = gate(),
     release = gate();
-  store.upsertLabels(id, [{ id: "INBOX", name: "Inbox", type: "system", unread: 2 }]);
+  await Effect.runPromise(
+    store.upsertLabels(id, [{ id: "INBOX", name: "Inbox", type: "system", unread: 2 }]),
+  );
   listIds.mockImplementationOnce(async () => {
     started.resolve();
     await release.promise;

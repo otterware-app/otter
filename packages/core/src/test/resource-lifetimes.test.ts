@@ -474,9 +474,9 @@ it("leaves due local schedules pending while Mail or its resource is off", async
   await mailbox(false);
   await Effect.runPromise(processDue);
   expect(send).not.toHaveBeenCalled();
-  expect(listSchedules()).toMatchObject([{ state: "pending" }]);
+  expect(Effect.runSync(listSchedules())).toMatchObject([{ state: "pending" }]);
   await packages({});
-  await vi.waitFor(() => expect(listSchedules()).toEqual([]));
+  await vi.waitFor(() => expect(Effect.runSync(listSchedules())).toEqual([]));
   expect(send).toHaveBeenCalledOnce();
 });
 
@@ -503,13 +503,13 @@ it.each(["manual", "resume"])(
       await packages({ "extension:mail": false });
       await packages({});
       if (pending) await vi.waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
-      expect(listSchedules()).toMatchObject([{ state: "running" }]);
+      expect(Effect.runSync(listSchedules())).toMatchObject([{ state: "running" }]);
     } finally {
       release.resolve();
     }
     await pending;
     await vi.waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(listSchedules()).toEqual([]));
+    await vi.waitFor(() => expect(Effect.runSync(listSchedules())).toEqual([]));
     expect(send).toHaveBeenCalledOnce();
   },
 );

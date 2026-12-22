@@ -88,7 +88,7 @@ it("keeps a concurrent sync's newer copy when the slow page arrives", async () =
   });
   const active = page();
   await started.promise;
-  store.upsertMessages(accountId, [{ ...row, subject: "Newer" }]);
+  await Effect.runPromise(store.upsertMessages(accountId, [{ ...row, subject: "Newer" }]));
   release.resolve();
   expect(await active).toMatchObject({ messages: [{ subject: "Newer" }] });
 });
@@ -109,13 +109,15 @@ it("drops a removed mailbox's fill and keeps the replacement's cursor independen
   expect(await page()).toEqual({ messages: [], more: false });
   release.resolve();
   await Effect.runPromise(Effect.yieldNow);
-  expect(read().messages).toEqual([]);
+  expect((await Effect.runPromise(read())).messages).toEqual([]);
 });
 
 it("cancels the unread correction before shutdown and does no late SQLite writes", async () => {
   const started = gate(),
     release = gate();
-  store.upsertLabels(accountId, [{ id: labelId, name: labelId, type: "system", unread: 2 }]);
+  await Effect.runPromise(
+    store.upsertLabels(accountId, [{ id: labelId, name: labelId, type: "system", unread: 2 }]),
+  );
   listIds.mockImplementationOnce(async () => {
     started.resolve();
     await release.promise;
@@ -129,7 +131,7 @@ it("cancels the unread correction before shutdown and does no late SQLite writes
   await Effect.runPromise(Effect.yieldNow);
   expect(listIds).toHaveBeenCalledOnce();
   expect(getSummaries).not.toHaveBeenCalled();
-  expect(read().messages).toEqual([]);
+  expect((await Effect.runPromise(read())).messages).toEqual([]);
 });
 
 it("stops a provider repeating its page token and leaves a failed request retryable", async () => {

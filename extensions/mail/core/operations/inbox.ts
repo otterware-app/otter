@@ -77,7 +77,7 @@ export const inbox = {
       const offset = pageToken ? Number.parseInt(pageToken, 10) || 0 : 0;
 
       if (accountId) yield* requiredMailbox(accountId);
-      const page = mailStore.searchMessages(q, accountId, offset, maxResults, {
+      const page = yield* mailStore.searchMessages(q, accountId, offset, maxResults, {
         excludeAccounts: accountId ? undefined : [...turnedOffMailboxes()],
         labelId,
         mailbox: scope,
@@ -115,6 +115,6 @@ export const inbox = {
 
   countCombinedMessages: (p) =>
     Effect.gen(function* () {
-      return mailStore.countCombinedByRules(yield* parseRules(p?.rules));
+      return yield* mailStore.countCombinedByRules(yield* parseRules(p?.rules));
     }),
 } satisfies Partial<Operations<MailOperations>>;

@@ -145,12 +145,19 @@ const sync = async () => {
 };
 
 const uidOf = (id: string) => Number(id.split(":")[1]);
-const cached = () =>
+const cached = async () =>
   Object.fromEntries(
-    store
-      .getMessageIdsWithPrefix(account, `${FIRST_VALIDITY}:`)
-      .sort((a, b) => uidOf(a) - uidOf(b))
-      .map((id) => [uidOf(id), store.getMessageLabelIds(account, id)!.toSorted()]),
+    await Promise.all(
+      (await Effect.runPromise(store.getMessageIdsWithPrefix(account, `${FIRST_VALIDITY}:`)))
+        .sort((a, b) => uidOf(a) - uidOf(b))
+        .map(
+          async (id) =>
+            [
+              uidOf(id),
+              (await Effect.runPromise(store.getMessageLabelIds(account, id)))!.toSorted(),
+            ] as const,
+        ),
+    ),
   );
 const announced = () =>
   newMail.mock.calls.flatMap(([messages]) => messages.map((m) => uidOf(m.id)));
@@ -166,7 +173,7 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
       server = new Server(extension);
       for (let i = 0; i < 4; i++) server.deliver();
       await sync();
-      expect(cached()).toEqual({
+      expect(await cached()).toEqual({
         1: ["INBOX", "UNREAD"],
         2: ["INBOX", "UNREAD"],
         3: ["INBOX", "UNREAD"],
@@ -180,7 +187,7 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
       server.deliver("\\Seen");
       server.deliver();
       await sync();
-      expect(cached()).toEqual({
+      expect(await cached()).toEqual({
         1: ["INBOX", "STARRED"],
         2: ["INBOX", "UNREAD"],
         4: ["INBOX", "UNREAD"],
@@ -194,9 +201,9 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
       server.flag(2, "\\Deleted");
       server.flag(3, "\\Seen");
       await sync();
-      expect(Object.keys(cached())).toEqual(["1", "3", "4"]);
+      expect(Object.keys(await cached())).toEqual(["1", "3", "4"]);
       await sync();
-      expect(Object.keys(cached())).toEqual(["1", "3", "4"]);
+      expect(Object.keys(await cached())).toEqual(["1", "3", "4"]);
     });
 
     it("notices an expunge that a message marked \\Deleted makes up for in the count", async () => {
@@ -204,16 +211,18 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
       server.expunge(3);
       server.deliver();
       await sync();
-      expect(Object.keys(cached())).toEqual(["1", "4", "5"]);
+      expect(Object.keys(await cached())).toEqual(["1", "4", "5"]);
       expect(announced()).toEqual([5]);
     });
 
     it("notices an expunge that a message the cache lost makes up for", async () => {
-      store.applyHistoryChanges(account, [{ kind: "deleted", id: `${FIRST_VALIDITY}:3:INBOX` }]);
+      await Effect.runPromise(
+        store.applyHistoryChanges(account, [{ kind: "deleted", id: `${FIRST_VALIDITY}:3:INBOX` }]),
+      );
       server.flag(1, "\\Deleted");
       server.expunge(2);
       await sync();
-      expect(Object.keys(cached())).toEqual(["3", "4"]);
+      expect(Object.keys(await cached())).toEqual(["3", "4"]);
     });
 
     it("notices an expunge that a message no longer marked \\Deleted makes up for", async () => {
@@ -223,7 +232,7 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
       server.flag(1);
       server.expunge(3);
       await sync();
-      expect(Object.keys(cached())).toEqual(["1", "4"]);
+      expect(Object.keys(await cached())).toEqual(["1", "4"]);
     });
 
     it("never lists the whole folder when the count adds up", async () => {
@@ -241,10 +250,12 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
     });
 
     it("fetches older mail the cache lost, without announcing it", async () => {
-      store.applyHistoryChanges(account, [{ kind: "deleted", id: `${FIRST_VALIDITY}:2:INBOX` }]);
+      await Effect.runPromise(
+        store.applyHistoryChanges(account, [{ kind: "deleted", id: `${FIRST_VALIDITY}:2:INBOX` }]),
+      );
       server.flag(1, "\\Seen");
       await sync();
-      expect(Object.keys(cached())).toEqual(["1", "2", "3", "4"]);
+      expect(Object.keys(await cached())).toEqual(["1", "2", "3", "4"]);
       expect(announced()).toEqual([]);
     });
 
@@ -274,7 +285,7 @@ it("leaves the cache's flags alone while label changes are still on their way ou
   server.flag(1, "\\Seen");
   server.deliver();
   await sync();
-  expect(cached()).toEqual({ 1: ["INBOX", "UNREAD"], 2: ["INBOX", "UNREAD"] });
+  expect(await cached()).toEqual({ 1: ["INBOX", "UNREAD"], 2: ["INBOX", "UNREAD"] });
   writes.mockRestore();
 });
 
@@ -291,7 +302,7 @@ it.each([
     server.flag(1);
     server.expunge(expunged);
     await sync();
-    expect(Object.keys(cached())).toEqual(left);
+    expect(Object.keys(await cached())).toEqual(left);
     writes.mockRestore();
   },
 );
@@ -301,21 +312,23 @@ it("keeps unfamiliar cursor fields and valid folders when another cursor is unre
   server.deliver();
   await sync();
   const key = `imapSync:${account}`;
-  store.setKv(
-    key,
-    JSON.stringify({
-      INBOX: {
-        uidValidity: FIRST_VALIDITY,
-        uidNext: 2,
-        below: 0,
-        label: "INBOX",
-        extra: "preserved",
-      },
-      broken: null,
-    }),
+  await Effect.runPromise(
+    store.setKv(
+      key,
+      JSON.stringify({
+        INBOX: {
+          uidValidity: FIRST_VALIDITY,
+          uidNext: 2,
+          below: 0,
+          label: "INBOX",
+          extra: "preserved",
+        },
+        broken: null,
+      }),
+    ),
   );
   server.deliver();
   await sync();
   expect(announced()).toEqual([2]);
-  expect(store.getKv(key)).toContain('"extra":"preserved"');
+  expect(await Effect.runPromise(store.getKv(key))).toContain('"extra":"preserved"');
 });

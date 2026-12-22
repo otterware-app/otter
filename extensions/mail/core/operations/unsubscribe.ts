@@ -13,7 +13,9 @@ export const unsubscribeOperations = {
       const messageId = str(p?.messageId);
       if (!messageId) return yield* Effect.fail(new Error("accountId and messageId are required."));
       const info = yield* getUnsubscribe(accountId, messageId);
-      return info ? { ...info, unsubscribed: isUnsubscribed(accountId, str(p?.fromEmail)) } : null;
+      return info
+        ? { ...info, unsubscribed: yield* isUnsubscribed(accountId, str(p?.fromEmail)) }
+        : null;
     }),
 
   unsubscribe: (p) =>

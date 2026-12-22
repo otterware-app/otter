@@ -1,56 +1,78 @@
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import type { MessageSummary, MessageDetail } from "@otter/contracts/mail-model";
 
 export const SUMMARY_COLUMNS =
   "m.accountId, m.id, m.threadId, m.fromName, m.fromEmail, m.toField, m.cc, m.subject, m.snippet, m.date, m.unread, m.starred, m.hasAttachments, m.labelIds";
 
-export interface MessageRow {
-  accountId: string;
-  id: string;
-  threadId: string;
-  fromName: string;
-  fromEmail: string;
-  toField: string;
-  subject: string;
-  snippet: string;
-  date: number;
-  unread: number;
-  starred: number;
-  hasAttachments: number;
-  labelIds: string;
-  cc: string | null;
-  bcc: string | null;
-  replyTo: string | null;
-  bodyHtml: string | null;
-  bodyText: string | null;
-  attachments: string | null;
-  detailFetched: number;
-  draftRevision: string | null;
-  messageIdHeader: string | null;
-  referencesHeader: string | null;
-  deliveredTo: string | null;
-}
-
+export const jsonList = S.fromJsonString(S.Array(S.Unknown)).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some([]))),
+);
+export const readIds = S.decodeUnknownEffect(S.Array(S.Struct({ id: S.String })));
+export const readCount = S.decodeUnknownEffect(S.Array(S.Struct({ n: S.Number })));
+export const readLabelState = S.decodeUnknownEffect(
+  S.Array(S.Struct({ labelIds: jsonList, unread: S.Number })),
+);
+export const readTotals = S.decodeUnknownEffect(
+  S.Array(S.Struct({ total: S.Number, unread: S.Number })),
+);
+const summary = S.Struct({
+  accountId: S.String,
+  id: S.String,
+  threadId: S.String,
+  fromName: S.String,
+  fromEmail: S.String,
+  toField: S.String,
+  subject: S.String,
+  snippet: S.String,
+  date: S.Number,
+  unread: S.Number,
+  starred: S.Number,
+  hasAttachments: S.Number,
+  labelIds: jsonList,
+  cc: S.NullOr(S.String),
+});
+const copy = S.Struct({
+  ...summary.fields,
+  deliveredTo: S.NullOr(S.String),
+  messageIdHeader: S.NullOr(S.String),
+});
+const detail = S.Struct({
+  ...summary.fields,
+  bcc: S.NullOr(S.String),
+  replyTo: S.NullOr(S.String),
+  bodyHtml: S.NullOr(S.String),
+  bodyText: S.NullOr(S.String),
+  attachments: jsonList,
+  detailFetched: S.Number,
+  draftRevision: S.NullOr(S.String),
+});
+const thread = S.Struct({
+  ...summary.fields,
+  sortDate: S.Number,
+  threadCount: S.Number,
+  threadUnread: S.Number,
+  threadStarred: S.Number,
+  threadLabels: S.NullOr(S.String),
+  threadSenders: jsonList,
+  threadSubject: S.NullOr(S.String),
+});
+export type MessageRow = typeof copy.Type;
+export const readCopies = S.decodeUnknownEffect(S.Array(copy));
+export const readSummaries = S.decodeUnknownEffect(S.Array(summary));
+export const readSearch = S.decodeUnknownEffect(
+  S.Array(S.Struct({ ...summary.fields, draftInThread: S.optional(S.Number) })),
+);
+export const readDetail = S.decodeUnknownEffect(S.Array(detail));
+export const readThreads = S.decodeUnknownEffect(S.Array(thread));
 const isSender = S.is(S.Struct({ name: S.String, email: S.String }));
 const isAttachment = S.is(
   S.Struct({ id: S.String, filename: S.String, mimeType: S.String, size: S.Finite }),
 );
-const isLabel = S.is(S.String);
+export const isLabel = S.is(S.String);
 
-function readList<A>(json: string, valid: (item: unknown) => item is A): A[] {
-  try {
-    const items: unknown = JSON.parse(json);
-    return Array.isArray(items) ? items.filter(valid) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function parseLabelIds(json: string): string[] {
-  return readList(json, isLabel);
-}
-
-export function rowToSummary(row: MessageRow): MessageSummary {
+export function rowToSummary(row: typeof summary.Type): MessageSummary {
   return {
     id: row.id,
     accountId: row.accountId,
@@ -64,22 +86,12 @@ export function rowToSummary(row: MessageRow): MessageSummary {
     date: row.date,
     unread: row.unread === 1,
     starred: row.starred === 1,
-    labelIds: parseLabelIds(row.labelIds),
+    labelIds: row.labelIds.filter(isLabel),
     hasAttachments: row.hasAttachments === 1,
   };
 }
 
-export interface ThreadRow extends MessageRow {
-  sortDate: number;
-  threadCount: number;
-  threadUnread: number;
-  threadStarred: number;
-  threadLabels: string | null;
-  threadSenders: string;
-  threadSubject: string | null;
-}
-
-export function rowToThreadSummary(row: ThreadRow): MessageSummary {
+export function rowToThreadSummary(row: typeof thread.Type): MessageSummary {
   return {
     ...rowToSummary(row),
     // What the conversation started as, not its latest message ("RE: …", "Accepted: …").
@@ -89,12 +101,12 @@ export function rowToThreadSummary(row: ThreadRow): MessageSummary {
     threadUnread: row.threadUnread === 1,
     threadStarred: row.threadStarred === 1,
     threadLabelIds: row.threadLabels ? row.threadLabels.split(",") : [],
-    threadSenders: readList(row.threadSenders, isSender),
+    threadSenders: row.threadSenders.filter(isSender),
   };
 }
 
-export function rowToDetail(row: MessageRow): MessageDetail {
-  const attachments = row.attachments ? readList(row.attachments, isAttachment) : [];
+export function rowToDetail(row: typeof detail.Type): MessageDetail {
+  const attachments = row.attachments.filter(isAttachment);
   return {
     ...rowToSummary(row),
     bcc: row.bcc ?? undefined,

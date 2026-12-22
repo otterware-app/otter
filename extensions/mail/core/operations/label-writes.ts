@@ -1,9 +1,11 @@
+import { evaluate } from "@otter/runtime/effects";
+import { atomic } from "../storage/database.ts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 
 import { landLabelChange, type Landing } from "@otter/contracts";
-import { evaluate } from "@otter/runtime/effects";
+
 import { serialByKeys } from "@otter/runtime/serial";
 import { settleWrite } from "@otter/runtime/writes";
 import {
@@ -19,47 +21,50 @@ import { updateDockBadge } from "../sync/notifier.ts";
 const afterEarlierWrites = mailboxState(() => serialByKeys<string>());
 type Write = Effect.Effect<unknown, Error>;
 
-function preview(
+const preview = Effect.fnUntraced(function* (
   owner: MailboxSession,
   ids: string[],
   add: string[],
   remove: string[],
   landing: Landing,
 ) {
-  owner.assertActive();
+  yield* evaluate(owner.assertActive);
   const { accountId } = owner;
-  const edits = ids.flatMap((id) => {
-    const prior = getMessageLabelIds(accountId, id);
-    if (!prior) return [];
-    const landed = landLabelChange(prior, add, remove, landing);
-    return [
-      {
-        next: { id, ...landed },
-        undo: {
-          id,
-          add: landed.remove.filter((l) => prior.includes(l)),
-          remove: landed.add.filter((l) => !prior.includes(l)),
+  const edits = (yield* Effect.forEach(
+    ids,
+    Effect.fnUntraced(function* (id: string) {
+      const prior = yield* getMessageLabelIds(accountId, id);
+      if (!prior) return [];
+      const landed = landLabelChange(prior, add, remove, landing);
+      return [
+        {
+          next: { id, ...landed },
+          undo: {
+            id,
+            add: landed.remove.filter((l) => prior.includes(l)),
+            remove: landed.add.filter((l) => !prior.includes(l)),
+          },
         },
-      },
-    ];
-  });
-  applyLabelChanges(
+      ];
+    }),
+  )).flat();
+  yield* applyLabelChanges(
     accountId,
     edits.map((e) => e.next),
   );
   const pending = trackLabelWrite(accountId, ids, add, remove, landing);
-  updateDockBadge();
-  return (committed: boolean) => {
+  yield* updateDockBadge();
+  return Effect.fnUntraced(function* (committed: boolean) {
     if (!owner.current()) return pending.dropped();
     if (committed) return pending.settled();
     pending.dropped();
-    applyLabelChanges(
+    yield* applyLabelChanges(
       accountId,
       edits.map((e) => e.undo),
     );
-    updateDockBadge();
-  };
-}
+    yield* updateDockBadge();
+  }, atomic);
+}, atomic);
 
 export function settleLabelWrite(
   channel: string,
@@ -77,9 +82,9 @@ export function settleLabelWrite(
   // see the first edit's outcome even when both were made before the first reply.
   const apply = (affected: string[], operation: Write) =>
     Effect.acquireUseRelease(
-      evaluate(() => preview(owner, affected, add, remove, landing)),
+      preview(owner, affected, add, remove, landing),
       () => operation,
-      (finish, exit) => Effect.sync(() => finish(Exit.isSuccess(exit))),
+      (finish, exit) => Effect.orDie(finish(Exit.isSuccess(exit))),
     );
 
   const work =

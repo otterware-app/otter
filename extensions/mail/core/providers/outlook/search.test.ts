@@ -8,7 +8,10 @@ vi.mock("@otter/runtime/connections/graph", async (original) => ({
   ...(await original()),
   askGraph: (_answer: unknown, account: string, path: string) => answering(graph)(account, path),
 }));
-vi.mock("../../storage/mail-store.ts", () => ({ getKv: () => null, setKv: () => {} }));
+vi.mock("../../storage/mail-store.ts", () => ({
+  getKv: () => Effect.sync(() => null),
+  setKv: () => Effect.sync(() => {}),
+}));
 
 it("searches the folder a query names, even one named after a built-in property", async () => {
   const labels = [{ id: "folder:f1", name: "Constructor" }];

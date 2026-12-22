@@ -1,3 +1,4 @@
+import { atomic } from "../../storage/database.ts";
 /**
  * Changing mail on the server. Read and starred are flags (\Seen,
  * \Flagged); every other label is a folder, so applying one moves the
@@ -36,22 +37,21 @@ import { editTrashedFrom, forgetTrashedFrom, planMoves, type Row } from "./move-
 import { currentId, getSummaries, rememberMove } from "./reads.ts";
 import { renameFolderState } from "./sync.ts";
 
-const rowOf = (accountId: string, id: string): Row => {
+const rowOf = Effect.fnUntraced(function* (accountId: string, id: string) {
   const current = currentId(accountId, id);
-  return { id: current, labelIds: store.getMessageLabelIds(accountId, current) ?? [] };
-};
+  return { id: current, labelIds: (yield* store.getMessageLabelIds(accountId, current)) ?? [] };
+});
 
-const threadRows = (
+const threadRows = Effect.fnUntraced(function* (
   accountId: string,
   threadId: string,
   change: LabelChange,
   from: string | undefined,
-): Row[] =>
-  store
-    .getThreadMessages(accountId, threadId)
-    .filter((r) =>
-      inThreadChange(r.labelIds, change.addLabelIds ?? [], change.removeLabelIds ?? [], from),
-    );
+) {
+  return (yield* store.getThreadMessages(accountId, threadId)).filter((r) =>
+    inThreadChange(r.labelIds, change.addLabelIds ?? [], change.removeLabelIds ?? [], from),
+  );
+});
 
 /** Removes \Deleted messages: only `uids` (UID EXPUNGE); without UIDPLUS, only when nothing else is marked. */
 export const expungeOnly = Effect.fnUntraced(function* (client: ImapClient, uids: number[]) {
@@ -127,18 +127,22 @@ const moveMessages = Effect.fnUntraced(function* (
     }
   }
   for (const { from, dest } of lost) {
-    const header = store.getStoredReplyHeaders(accountId, from).messageIdHeader;
+    const header = (yield* store.getStoredReplyHeaders(accountId, from)).messageIdHeader;
     const mailbox = yield* selectFolder(client, dest.path);
     const uids = header ? yield* findByMessageId(client, header) : [];
     if (uids.length > 0) moved.set(from, messageId(mailbox.uidValidity, uids.at(-1)!, dest.path));
-    else store.deleteMessage(accountId, from);
+    else yield* store.deleteMessage(accountId, from);
   }
-  for (const [from, to] of moved) {
-    const labels = store.getMessageLabelIds(accountId, from) ?? [];
-    const dest = folders.get(parseMessageId(to).path);
-    store.renameMessage(accountId, from, to, rowLabels(dest, labels));
-    rememberMove(accountId, from, to);
-  }
+  yield* atomic(
+    Effect.gen(function* () {
+      for (const [from, to] of moved) {
+        const labels = (yield* store.getMessageLabelIds(accountId, from)) ?? [];
+        const dest = folders.get(parseMessageId(to).path);
+        yield* store.renameMessage(accountId, from, to, rowLabels(dest, labels));
+        rememberMove(accountId, from, to);
+      }
+    }),
+  );
   return moved;
 });
 
@@ -147,17 +151,22 @@ function rowLabels(folder: Folder | undefined, labels: string[]): string[] {
   return folder?.labelId ? [folder.labelId, ...flags] : flags;
 }
 
-function settleRows(accountId: string, folders: Folders, rows: Row[], moved: Map<string, string>) {
+const settleRows = Effect.fnUntraced(function* (
+  accountId: string,
+  folders: Folders,
+  rows: Row[],
+  moved: Map<string, string>,
+) {
   for (const row of rows) {
     if (moved.has(row.id)) continue;
-    const current = store.getMessageLabelIds(accountId, row.id);
+    const current = yield* store.getMessageLabelIds(accountId, row.id);
     if (!current) continue;
     const want = rowLabels(folders.get(parseMessageId(row.id).path), current);
     const add = want.filter((l) => !current.includes(l));
     const remove = current.filter((l) => !want.includes(l));
-    if (add.length || remove.length) store.applyLabelChange(accountId, row.id, add, remove);
+    if (add.length || remove.length) yield* store.applyLabelChange(accountId, row.id, add, remove);
   }
-}
+}, atomic);
 
 const setFlags = Effect.fnUntraced(function* (
   client: ImapClient,
@@ -179,11 +188,11 @@ const setFlags = Effect.fnUntraced(function* (
 
 const changeLabels = Effect.fnUntraced(function* (
   accountId: string,
-  readRows: () => Row[],
+  readRows: () => Effect.Effect<Row[], Error>,
   change: LabelChange,
   wholeThread: boolean,
 ) {
-  const rows = yield* evaluate(readRows);
+  const rows = yield* readRows();
   return yield* useImapClient(accountId, (client) =>
     Effect.gen(function* () {
       const folders = yield* foldersOf(accountId, client);
@@ -192,23 +201,30 @@ const changeLabels = Effect.fnUntraced(function* (
       const moves = yield* planMoves({ accountId, client, folders, rows, change, wholeThread });
       const now = yield* foldersOf(accountId, client);
       const moved = yield* moveMessages(accountId, client, now, moves);
-      yield* evaluate(() => {
-        settleRows(accountId, folders, rows, moved);
-        editTrashedFrom(accountId, (origins) => {
-          for (const [from, to] of moved) {
-            const origin = origins[from] ?? parseMessageId(from).path;
-            delete origins[from];
-            if (change.addLabelIds?.includes("TRASH")) origins[to] = origin;
-          }
-        });
-      });
+      yield* atomic(
+        Effect.gen(function* () {
+          yield* settleRows(accountId, folders, rows, moved);
+          yield* editTrashedFrom(accountId, (origins) => {
+            for (const [from, to] of moved) {
+              const origin = origins[from] ?? parseMessageId(from).path;
+              delete origins[from];
+              if (change.addLabelIds?.includes("TRASH")) origins[to] = origin;
+            }
+          });
+        }),
+      );
       return moved;
     }),
   );
 });
 
 export const modifyMessage = (accountId: string, id: string, change: LabelChange) =>
-  changeLabels(accountId, () => [rowOf(accountId, id)], change, false).pipe(Effect.asVoid);
+  changeLabels(
+    accountId,
+    () => Effect.map(rowOf(accountId, id), (row) => [row]),
+    change,
+    false,
+  ).pipe(Effect.asVoid);
 
 export const modifyThread = (
   accountId: string,
@@ -227,13 +243,13 @@ export const trashThread = (accountId: string, threadId: string, from?: string) 
   modifyThread(accountId, threadId, { addLabelIds: ["TRASH"] }, from);
 
 const UNTRASH = { removeLabelIds: ["TRASH"] };
-const untrash = (accountId: string, rows: () => Row[]) =>
+const untrash = (accountId: string, rows: () => Effect.Effect<Row[], Error>) =>
   changeLabels(accountId, rows, UNTRASH, false).pipe(
     Effect.flatMap((moved) => getSummaries(accountId, [...moved.values()])),
   );
 
 export const untrashMessage = (accountId: string, id: string) =>
-  untrash(accountId, () => [rowOf(accountId, id)]);
+  untrash(accountId, () => Effect.map(rowOf(accountId, id), (row) => [row]));
 
 export const untrashThread = (accountId: string, threadId: string) =>
   untrash(accountId, () => threadRows(accountId, threadId, UNTRASH, undefined));
@@ -241,7 +257,7 @@ export const untrashThread = (accountId: string, threadId: string) =>
 export const markRead = (accountId: string, ids: string[]) =>
   changeLabels(
     accountId,
-    () => ids.map((id) => rowOf(accountId, id)),
+    () => Effect.forEach(ids, (id) => rowOf(accountId, id)),
     { removeLabelIds: ["UNREAD"] },
     false,
   ).pipe(Effect.asVoid);
@@ -258,11 +274,9 @@ export const deleteForever = Effect.fnUntraced(function* (accountId: string, ids
       }
     }),
   );
-  yield* evaluate(() =>
-    editTrashedFrom(accountId, (origins) => {
-      for (const id of ids) delete origins[currentId(accountId, id)];
-    }),
-  );
+  yield* editTrashedFrom(accountId, (origins) => {
+    for (const id of ids) delete origins[currentId(accountId, id)];
+  });
 });
 
 export const emptyFolder = Effect.fnUntraced(function* (
@@ -284,7 +298,7 @@ export const emptyFolder = Effect.fnUntraced(function* (
       yield* client.expunge();
     }),
   );
-  if (labelId === "TRASH") yield* evaluate(() => forgetTrashedFrom(accountId));
+  if (labelId === "TRASH") yield* forgetTrashedFrom(accountId);
   return [...ids];
 });
 
@@ -318,8 +332,7 @@ const renameFolder = (accountId: string, labelId: string, name: string) =>
       yield* client.renameMailbox(from.path, to);
       yield* listFolders(accountId, client);
       const { uidValidity } = yield* client.status(to);
-      if (uidValidity !== null)
-        yield* evaluate(() => renameFolderState(accountId, from.path, to, uidValidity));
+      if (uidValidity !== null) yield* renameFolderState(accountId, from.path, to, uidValidity);
     }),
   );
 

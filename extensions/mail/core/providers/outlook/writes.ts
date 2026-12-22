@@ -1,7 +1,7 @@
+import { atomic } from "../../storage/database.ts";
 import * as Effect from "effect/Effect";
 import { ARCHIVE_LABEL_ID, inThreadChange, SNOOZED_LABEL_ID } from "@otter/contracts";
 
-import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import * as store from "../../storage/mail-store.ts";
 import { renamePendingLabel } from "../../storage/pending-label-writes.ts";
@@ -324,16 +324,20 @@ function messagesInCategory(accountId: string, name: string) {
   );
 }
 
-function renameCachedLabel(accountId: string, from: string, to: string): void {
-  store.applyHistoryChanges(
+const renameCachedLabel = Effect.fnUntraced(function* (
+  accountId: string,
+  from: string,
+  to: string,
+) {
+  yield* store.applyHistoryChanges(
     accountId,
-    store.getMessageIdsForLabel(accountId, from).flatMap((id) => [
+    (yield* store.getMessageIdsForLabel(accountId, from)).flatMap((id) => [
       { kind: "labelsRemoved" as const, id, labelIds: [from] },
       { kind: "labelsAdded" as const, id, labelIds: [to] },
     ]),
   );
   renamePendingLabel(accountId, from, to);
-}
+});
 
 const retag = Effect.fnUntraced(function* (accountId: string, from: string, to: string | null) {
   const messages = yield* messagesInCategory(accountId, from);
@@ -369,8 +373,10 @@ const updateCategory = Effect.fnUntraced(function* (
         yield* tellGraph(accountId, MASTER_CATEGORIES, { method: "POST", body });
       }
       yield* retag(accountId, old.displayName, displayName);
-      yield* evaluate(() =>
-        renameCachedLabel(accountId, categoryLabel(old.displayName), categoryLabel(displayName)),
+      yield* renameCachedLabel(
+        accountId,
+        categoryLabel(old.displayName),
+        categoryLabel(displayName),
       );
       yield* tellGraph(accountId, categoryPath(old), { method: "DELETE" });
     }
@@ -409,14 +415,20 @@ const renameFolder = Effect.fnUntraced(function* (
   if (leaf !== before.leaf)
     yield* tellGraph(accountId, path, { method: "PATCH", body: { displayName: leaf } });
   const after = yield* readMailbox(accountId);
-  yield* evaluate(() => {
-    for (const old of folders.filter((f) => `${f.name}/`.startsWith(`${folder.name}/`))) {
-      const renamed = name + old.name.slice(folder.name.length);
-      const current = after.folders.find((f) => f.name === renamed) ?? old;
-      if (current.id !== old.id)
-        renameCachedLabel(accountId, `${FOLDER_PREFIX}${old.id}`, `${FOLDER_PREFIX}${current.id}`);
-    }
-  });
+  yield* atomic(
+    Effect.gen(function* () {
+      for (const old of folders.filter((f) => `${f.name}/`.startsWith(`${folder.name}/`))) {
+        const renamed = name + old.name.slice(folder.name.length);
+        const current = after.folders.find((f) => f.name === renamed) ?? old;
+        if (current.id !== old.id)
+          yield* renameCachedLabel(
+            accountId,
+            `${FOLDER_PREFIX}${old.id}`,
+            `${FOLDER_PREFIX}${current.id}`,
+          );
+      }
+    }),
+  );
 });
 
 export const updateLabel = Effect.fnUntraced(function* (accountId: string, edit: LabelEdit) {
@@ -439,10 +451,12 @@ const deleteFolder = Effect.fnUntraced(function* (accountId: string, folderId: s
   const folder = folders.find((f) => f.id === folderId);
   yield* tellGraph(accountId, folderPath(folderId), { method: "DELETE" });
   if (!folder) return;
-  yield* evaluate(() => {
-    for (const child of folders.filter((f) => `${f.name}/`.startsWith(`${folder.name}/`)))
-      renameCachedLabel(accountId, `${FOLDER_PREFIX}${child.id}`, "TRASH");
-  });
+  yield* atomic(
+    Effect.gen(function* () {
+      for (const child of folders.filter((f) => `${f.name}/`.startsWith(`${folder.name}/`)))
+        yield* renameCachedLabel(accountId, `${FOLDER_PREFIX}${child.id}`, "TRASH");
+    }),
+  );
 });
 
 export const deleteLabel = Effect.fnUntraced(function* (accountId: string, labelId: string) {

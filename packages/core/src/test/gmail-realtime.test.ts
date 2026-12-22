@@ -168,9 +168,9 @@ let broadcasts: { channel: string; params?: unknown }[];
 let imapWatch: { accountId: string; onChange: () => void; stopped: boolean } | null;
 let imapSyncs: string[];
 
-async function until(check: () => boolean, what: string): Promise<void> {
+async function until(check: () => boolean | Promise<boolean>, what: string): Promise<void> {
   for (let i = 0; i < 200; i++) {
-    if (check()) return;
+    if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   throw new Error(`Timed out waiting for ${what}`);
@@ -263,11 +263,15 @@ async function boot({
   };
 
   setPlatform(platform);
-  mailStore.setSyncState(gmail.id, { fullSyncDone: true, historyId: "50" });
-  mailStore.setKv(`spamTrashBackfilled:${gmail.id}`, "1");
-  mailStore.setKv(
-    "otter:linkedAccounts",
-    JSON.stringify([gmail, signedOut, imap].map((a) => a.email.toLowerCase())),
+  await Effect.runPromise(
+    mailStore.setSyncState(gmail.id, { fullSyncDone: true, historyId: "50" }),
+  );
+  await Effect.runPromise(mailStore.setKv(`spamTrashBackfilled:${gmail.id}`, "1"));
+  await Effect.runPromise(
+    mailStore.setKv(
+      "otter:linkedAccounts",
+      JSON.stringify([gmail, signedOut, imap].map((a) => a.email.toLowerCase())),
+    ),
   );
 
   const backend = await startCore(platform, [], options);
@@ -325,10 +329,9 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
     await boot();
     const state = await import("@otter/runtime/connections/state");
     const { renewWatch } = await import("@otter/extension-mail/core/providers/gmail/watch");
-    const error = new Error("Cannot read the watch");
-    const read = vi.spyOn(state, "getKv").mockImplementationOnce(() => {
-      throw error;
-    });
+    const { SqlError, classifySqliteError } = await import("effect/sql/SqlError");
+    const error = new SqlError({ reason: classifySqliteError(new Error("Cannot read the watch")) });
+    const read = vi.spyOn(state, "getKv").mockReturnValueOnce(Effect.fail(error));
     try {
       const result = await Effect.runPromise(Effect.result(renewWatch(gmail.id, TOPIC)));
       expect(result).toMatchObject({ _tag: "Failure", failure: error });
@@ -489,7 +492,7 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
     const { deviceId, syncAccountData } = await import("@otter/runtime/identity/account-sync");
     await Effect.runPromise(syncAccountData());
     expect(existingAgentOutbox).toHaveBeenCalledWith("u1");
-    expect(deviceId()).toBe("previous-device");
+    expect(await Effect.runPromise(deviceId)).toBe("previous-device");
     const exchanges = () => calls.filter((call) => call.path === "/v1/agent-sync");
     expect(exchanges()[0]?.body).toEqual({
       client: "previous-client",
@@ -504,7 +507,10 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
   it("loads the phone's agents before the event stream opens", async () => {
     await boot({ kind: "mobile", modules: [] });
     const { hasEntry } = await import("@otter/runtime/identity/account-sync");
-    await until(() => hasEntry(agentKey("gateway")), "the agent pulled over HTTP");
+    await until(
+      () => Effect.runPromise(hasEntry(agentKey("gateway"))),
+      "the agent pulled over HTTP",
+    );
     expect(socket().readyState).toBe(FakeSocket.CONNECTING);
   });
 

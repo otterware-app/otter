@@ -9,6 +9,7 @@ import { renewSubscription } from "./watch.ts";
 const graph = vi.hoisted(() => vi.fn());
 const logger = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), failure: vi.fn() }));
 const kv = vi.hoisted(() => new Map<string, string>());
+vi.mock("../../storage/database.ts", () => ({ atomic: <A>(work: A) => work }));
 vi.mock("@otter/runtime/connections/graph", async (original) => ({
   ...(await original()),
   askGraph: answering(graph),
@@ -22,8 +23,8 @@ vi.mock("@otter/runtime/identity/otter-account", () => ({
     }),
 }));
 vi.mock("../../storage/mail-store.ts", () => ({
-  getKv: (key: string) => kv.get(key) ?? null,
-  setKv: (key: string, value: string) => kv.set(key, value),
+  getKv: (key: string) => Effect.sync(() => kv.get(key) ?? null),
+  setKv: (key: string, value: string) => Effect.sync(() => kv.set(key, value)),
 }));
 
 const ME = "me@contoso.test";

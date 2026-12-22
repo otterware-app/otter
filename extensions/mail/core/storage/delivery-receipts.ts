@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { atomic } from "./database.ts";
 import * as S from "effect/Schema";
 import type { SendResult } from "@otter/contracts/mail-operations";
 import { UserError } from "@otter/runtime/logger";
@@ -37,23 +39,24 @@ const validReceipt = S.is(
   }),
 );
 const isReceipt = (value: unknown): value is Receipt => validReceipt(value);
-const readReceipts = S.decodeUnknownSync(S.mutable(S.Array(S.Unknown)));
+const readReceipts = S.decodeUnknownEffect(S.fromJsonString(S.mutable(S.Array(S.Unknown))));
 // Preserve unreadable entries. A matching claim from another version must still prevent a resend.
-const read = (accountId: string, session?: string, draftId?: string) => {
-  const items = readReceipts(JSON.parse(getKv(key(accountId)) ?? "[]"));
+const read = Effect.fnUntraced(function* (accountId: string, session?: string, draftId?: string) {
+  const items = yield* readReceipts((yield* getKv(key(accountId))) ?? "[]");
   for (const item of items) {
     if (!isClaim(item)) continue;
     const matchesSession =
       session && (item.session === session || item.observers?.includes(session));
     const matchesDraft = draftId && item.drafts?.includes(draftId);
-    if ((matchesSession || matchesDraft) && !isReceipt(item)) throw alreadySubmitted();
+    if ((matchesSession || matchesDraft) && !isReceipt(item))
+      return yield* Effect.fail(alreadySubmitted());
   }
   return items;
-};
+});
 const write = (accountId: string, receipts: unknown[]) =>
   setKv(key(accountId), JSON.stringify(receipts.slice(-MAX_RECENT_DELIVERIES)));
 
-function observe(
+const observe = Effect.fnUntraced(function* (
   accountId: string,
   receipts: unknown[],
   session?: string,
@@ -82,24 +85,30 @@ function observe(
   // An explicit id takes precedence when a draft has been restored from review.
   if (known && session && !known.observers?.includes(session)) {
     known.observers = [...(known.observers ?? []), session].slice(-8);
-    write(accountId, receipts);
+    yield* write(accountId, receipts);
   }
   return known;
-}
+});
 
-export function guardSubmittedDraft(
+export const guardSubmittedDraft = Effect.fnUntraced(function* (
   accountId: string,
   session?: string,
   draftId?: string,
   revision?: string,
 ) {
   if (!session && !draftId) return false;
-  return !!observe(accountId, read(accountId, session, draftId), session, draftId, revision);
-}
+  return !!(yield* observe(
+    accountId,
+    yield* read(accountId, session, draftId),
+    session,
+    draftId,
+    revision,
+  ));
+}, atomic);
 
 export type DeliveryClaim = {
-  linkDraft(draftId: string, sourceRevision?: string): void;
-  finish(result?: Delivery): void;
+  linkDraft(draftId: string, sourceRevision?: string): Effect.Effect<void, Error>;
+  finish(result?: Delivery): Effect.Effect<void, Error>;
 };
 
 const alreadySubmitted = () =>
@@ -109,17 +118,17 @@ const alreadySubmitted = () =>
 
 // Persist uncertainty *before* submitting. A process killed between sending and recording
 // the response must never treat the same composer or provider draft as another submission.
-export function claimDelivery(
+export const claimDelivery = Effect.fnUntraced(function* (
   accountId: string,
   session: string | undefined,
   draftId: string | undefined,
   digest: string,
   expectRevision?: string,
-): { prior: Delivery } | DeliveryClaim {
-  const receipts = read(accountId, session, draftId);
-  const known = observe(accountId, receipts, session, draftId, expectRevision);
+): Effect.fn.Return<{ prior: Delivery } | DeliveryClaim, Error> {
+  const receipts = yield* read(accountId, session, draftId);
+  const known = yield* observe(accountId, receipts, session, draftId, expectRevision);
   if (known) {
-    if (known.digest !== digest) throw alreadySubmitted();
+    if (known.digest !== digest) return yield* Effect.fail(alreadySubmitted());
     return { prior: known.result };
   }
   const id = crypto.randomUUID();
@@ -130,42 +139,45 @@ export function claimDelivery(
     digest,
     result: { status: "uncertain" },
   });
-  write(accountId, receipts);
+  yield* write(accountId, receipts);
   return {
     // Outlook can replace a deleted draft or create one as part of a send.
-    linkDraft(next, sourceRevision) {
+    linkDraft: Effect.fnUntraced(function* (next: string, sourceRevision?: string) {
       if (next === draftId) return;
-      const recent = read(accountId, undefined, next);
+      const recent = yield* read(accountId, undefined, next);
       const entries = recent.filter(isReceipt);
       const known = entries.findLast((r) => r.drafts.includes(next));
       if (known?.id === id) return;
-      if (known) throw alreadySubmitted();
+      if (known) return yield* Effect.fail(alreadySubmitted());
       const receipt = entries.find((r) => r.id === id);
-      if (!receipt) throw alreadySubmitted();
+      if (!receipt) return yield* Effect.fail(alreadySubmitted());
       if (draftId && sourceRevision) receipt.source = { id: draftId, revision: sourceRevision };
       receipt.drafts.push(next);
-      write(accountId, recent);
-    },
+      yield* write(accountId, recent);
+    }, atomic),
     // A refused submission releases its claim. A lost response keeps it.
-    finish(result) {
-      const recent = read(accountId);
+    finish: Effect.fnUntraced(function* (result?: Delivery) {
+      const recent = yield* read(accountId);
       const index = recent.findIndex((r) => isReceipt(r) && r.id === id);
       const receipt = recent[index];
       if (!isReceipt(receipt)) return;
       if (result) receipt.result = result;
       else recent.splice(index, 1);
-      write(accountId, recent);
-    },
+      yield* write(accountId, recent);
+    }, atomic),
   };
-}
+}, atomic);
 
 /** Restoring from review authorizes a new composer to send this draft. */
-export function restoreDeliveryDraft(accountId: string, draftId: string) {
-  const receipts = read(accountId);
+export const restoreDeliveryDraft = Effect.fnUntraced(function* (
+  accountId: string,
+  draftId: string,
+) {
+  const receipts = yield* read(accountId);
   const receipt = receipts
     .filter(isReceipt)
     .find((r) => r.drafts.includes(draftId) && r.result.status === "uncertain");
   if (!receipt) return;
   receipt.drafts = receipt.drafts.filter((id) => id !== draftId);
-  write(accountId, receipts);
-}
+  yield* write(accountId, receipts);
+}, atomic);

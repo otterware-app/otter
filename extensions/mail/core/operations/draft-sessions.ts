@@ -1,3 +1,4 @@
+import { atomic } from "../storage/database.ts";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import {
@@ -109,9 +110,9 @@ export const mirrorDraft = (
   const { messageId } = res;
   if (!messageId || !owner.current()) return Effect.void;
   const { accountId } = owner;
-  const mirror = (account: MailAccount | null) => {
+  const mirror = Effect.fnUntraced(function* (account: MailAccount | null) {
     if (!owner.current()) return;
-    const labels = mailStore.getMessageLabelIds(accountId, messageId);
+    const labels = yield* mailStore.getMessageLabelIds(accountId, messageId);
     const labelIds = labels?.includes("DRAFT") ? labels : ["DRAFT"];
     const summary: MessageSummary = {
       id: messageId,
@@ -130,10 +131,10 @@ export const mirrorDraft = (
       hasAttachments: (content.attachments?.length ?? 0) > 0,
     };
     if (summary.hasAttachments) {
-      mailStore.invalidateMessageDetail(accountId, messageId);
-      mailStore.upsertMessages(accountId, [summary], { counted: true });
+      yield* mailStore.invalidateMessageDetail(accountId, messageId);
+      yield* mailStore.upsertMessages(accountId, [summary], { counted: true });
     } else {
-      mailStore.upsertMessageDetail(
+      yield* mailStore.upsertMessageDetail(
         accountId,
         {
           ...summary,
@@ -145,11 +146,11 @@ export const mirrorDraft = (
         { counted: true },
       );
     }
-    mailStore.setDraftId(accountId, messageId, res.draftId, sessionKey);
-    mailStore.deleteOlderDraftVersions(accountId, res.draftId, messageId);
-  };
+    yield* mailStore.setDraftId(accountId, messageId, res.draftId, sessionKey);
+    yield* mailStore.deleteOlderDraftVersions(accountId, res.draftId, messageId);
+  }, atomic);
   return getAccount(accountId).pipe(
-    Effect.flatMap((account) => evaluate(() => mirror(account))),
+    Effect.flatMap((account) => mirror(account)),
     Effect.catch((error) =>
       Effect.sync(() => {
         if (owner.current())

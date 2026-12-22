@@ -1,3 +1,4 @@
+import { atomic } from "../storage/database.ts";
 import { recordKey } from "@otter/contracts/formats";
 import * as FiberSet from "effect/FiberSet";
 import { periodic, subscribe, supervised } from "@otter/runtime/background";
@@ -12,7 +13,7 @@ import { imapMailboxKey, type ImapSettings } from "@otter/contracts/mail";
 import { broadcast } from "@otter/runtime/events";
 import { UserError } from "@otter/runtime/logger";
 import { platform } from "@otter/runtime/platform";
-import { stmt, transaction } from "@otter/runtime/sqlite";
+
 import { getDb } from "../storage/database.ts";
 import { capabilitiesOf, providerFor } from "../providers/index.ts";
 import {
@@ -35,19 +36,24 @@ import { updateDockBadge } from "./notifier.ts";
 // The backend is single-owner (a utility process, or the elected web worker).
 // SQLite commits the claim before a send: a crash must never automatically resend it.
 
-function mirror(accountId: string, messageId: string, add: string[], remove: string[]): void {
-  const prior = store.getMessageLabelIds(accountId, messageId);
+const mirror = Effect.fnUntraced(function* (
+  accountId: string,
+  messageId: string,
+  add: string[],
+  remove: string[],
+) {
+  const prior = yield* store.getMessageLabelIds(accountId, messageId);
   if (!prior) return;
   const archiveFolder = capabilitiesOf(accountId)?.archiveFolder;
   const landed = landLabelChange(prior, add, remove, { archiveFolder });
-  store.applyLabelChange(accountId, messageId, landed.add, landed.remove);
-}
+  yield* store.applyLabelChange(accountId, messageId, landed.add, landed.remove);
+}, atomic);
 
-function changed() {
+const changed = Effect.fnUntraced(function* () {
   broadcast("gmail:schedule-changed");
   broadcast("gmail:mail-changed");
-  updateDockBadge();
-}
+  yield* updateDockBadge();
+});
 
 export function futureTime(value: unknown): number {
   if (
@@ -62,29 +68,28 @@ export function futureTime(value: unknown): number {
 
 /** The messages a snoozed conversation had in the inbox. */
 const snoozed = S.mutable(S.Array(S.String));
-const decodeSnoozed = S.decodeUnknownSync(snoozed);
+const readSnoozed = S.decodeUnknownEffect(
+  S.Array(S.Struct({ payload: S.NullOr(S.fromJsonString(snoozed)) })),
+);
 
 const RECONNECT_ORIGINAL = "Reconnect the original mailbox to recover this item.";
 
-export function markMailboxSchedulesForReview(accountId: string, previous: ImapSettings): void {
-  const storage = getDb();
-  const updated = transaction(storage, () => {
-    // Keep the first owner through successive switches, including interrupted restores.
-    const marked = storage
-      .prepare(`INSERT INTO mail_schedule_origins (id, mailboxKey)
-        SELECT id, ? FROM mail_schedule WHERE accountId = ?
-        ON CONFLICT(id) DO NOTHING`)
-      .run(imapMailboxKey(previous), accountId);
-    const paused = storage
-      .prepare(`UPDATE mail_schedule SET state = 'failed', error = 'Mailbox settings changed.'
-        WHERE accountId = ? AND state != 'failed'`)
-      .run(accountId);
-    return marked.changes || paused.changes;
-  });
+export const markMailboxSchedulesForReview = Effect.fnUntraced(function* (
+  accountId: string,
+  previous: ImapSettings,
+) {
+  // Keep the first owner through successive switches, including interrupted restores.
+  const marked = yield* (yield* getDb)`INSERT INTO mail_schedule_origins (id, mailboxKey)
+        SELECT id, ${imapMailboxKey(previous)} FROM mail_schedule WHERE accountId = ${accountId}
+        ON CONFLICT(id) DO NOTHING RETURNING 1`;
+  const paused =
+    yield* (yield* getDb)`UPDATE mail_schedule SET state = 'failed', error = 'Mailbox settings changed.'
+        WHERE accountId = ${accountId} AND state != 'failed' RETURNING 1`;
+  const updated = marked.length || paused.length;
   if (!updated) return;
   broadcast("gmail:schedule-changed");
   broadcast("gmail:schedule-failed");
-}
+}, atomic);
 
 const scheduledMail = S.StructWithRest(
   S.Struct({
@@ -118,7 +123,10 @@ const scheduledMail = S.StructWithRest(
   }),
   [S.Record(recordKey, S.Unknown)],
 );
-const decodeScheduledMail = S.decodeUnknownSync(scheduledMail);
+const readMail = S.decodeUnknownEffect(S.Struct({ payload: S.fromJsonString(scheduledMail) }));
+const readHeld = S.decodeUnknownEffect(
+  S.Struct({ payload: S.fromJsonString(scheduledMail), serverId: S.NullOr(S.String) }),
+);
 
 const scheduleRow = S.StructWithRest(
   S.Struct({
@@ -137,14 +145,12 @@ const scheduleRow = S.StructWithRest(
 );
 const decodeScheduleRow = S.decodeUnknownResult(scheduleRow);
 
-function schedules() {
-  const rows = stmt(
-    getDb(),
-    `SELECT id, accountId, kind, dueAt, state, subject, threadId, error, serverId,
+const schedules = Effect.fnUntraced(function* () {
+  const rows =
+    yield* (yield* getDb)`SELECT id, accountId, kind, dueAt, state, subject, threadId, error, serverId,
               mailboxKey AS originalMailbox
          FROM mail_schedule LEFT JOIN mail_schedule_origins USING (id)
-        ORDER BY dueAt`,
-  ).all();
+        ORDER BY dueAt`;
   return rows.flatMap((value): { entry: MailSchedule; blocked: boolean }[] => {
     const parsed = decodeScheduleRow(value);
     if (parsed._tag === "Failure") return [];
@@ -162,11 +168,11 @@ function schedules() {
     }
     return [{ entry, blocked: false }];
   });
-}
+});
 
-export function listSchedules(): MailSchedule[] {
-  return schedules().map(({ entry }) => entry);
-}
+export const listSchedules = Effect.fnUntraced(function* () {
+  return (yield* schedules()).map(({ entry }) => entry);
+});
 
 export class ScheduledOnServer extends SendUncertain {
   constructor(
@@ -193,55 +199,34 @@ export const scheduleSend = Effect.fnUntraced(function* (
   const held = provider.scheduleSend
     ? yield* provider.scheduleSend(accountId, mail, dueAt, draftId, ...submission)
     : null;
-  yield* evaluate(owner.assertActive);
-  yield* evaluate(() =>
-    getDb()
-      .prepare(`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload,serverId)
-        VALUES (?, ?, 'send', ?, 'pending', ?, ?, ?, ?)`)
-      .run(
-        crypto.randomUUID(),
-        accountId,
-        dueAt,
-        mail.subject,
-        mail.threadId ?? null,
-        JSON.stringify(mail),
-        held ? held.messageId : null,
-      ),
+  yield* atomic(
+    Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
+      yield* (yield* getDb)`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload,serverId)
+        VALUES (${crypto.randomUUID()}, ${accountId}, 'send', ${dueAt}, 'pending', ${mail.subject}, ${mail.threadId ?? null}, ${JSON.stringify(mail)}, ${held ? held.messageId : null})`;
+    }),
   ).pipe(Effect.mapError((error) => (held ? new ScheduledOnServer(held.messageId, error) : error)));
-  changed();
+  yield* changed();
   return !!held;
 });
 
 /** A send that may have gone out stays here for review, beside its draft (never a second one). */
-export function holdForReview(
+export const holdForReview = Effect.fnUntraced(function* (
   accountId: string,
   mail: OutgoingMail,
   draftId?: string,
   serverId?: string,
-): void {
-  getDb()
-    .prepare(`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload,error,serverId)
-      VALUES (?, ?, 'send', ?, 'failed', ?, ?, ?, ?, ?)`)
-    .run(
-      crypto.randomUUID(),
-      accountId,
-      Date.now(),
-      mail.subject,
-      mail.threadId ?? null,
-      JSON.stringify({ ...mail, draftId }),
-      new SendUncertain().message,
-      serverId ?? null,
-    );
-  changed();
-}
+) {
+  yield* (yield* getDb)`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload,error,serverId)
+      VALUES (${crypto.randomUUID()}, ${accountId}, 'send', ${Date.now()}, 'failed', ${mail.subject}, ${mail.threadId ?? null}, ${JSON.stringify({ ...mail, draftId })}, ${new SendUncertain().message}, ${serverId ?? null})`;
+  yield* changed();
+}, atomic);
 
-function failed(id: string, error: unknown) {
-  getDb()
-    .prepare("UPDATE mail_schedule SET state = 'failed', error = ? WHERE id = ?")
-    .run(error instanceof Error ? error.message : String(error), id);
-  changed();
+const failed = Effect.fnUntraced(function* (id: string, error: unknown) {
+  yield* (yield* getDb)`UPDATE mail_schedule SET state = 'failed', error = ${error instanceof Error ? error.message : String(error)} WHERE id = ${id}`;
+  yield* changed();
   broadcast("gmail:schedule-failed");
-}
+}, atomic);
 
 export const snoozeThread = Effect.fn("Mail.snoozeThread")(function* (
   accountId: string,
@@ -255,112 +240,121 @@ export const snoozeThread = Effect.fn("Mail.snoozeThread")(function* (
   });
   const account = yield* getAccount(accountId);
   if (!account) return yield* Effect.fail(new Error("Mailbox no longer exists."));
-  const id = yield* evaluate(() => {
-    owner.assertActive();
-    return startSnooze(accountId, threadId, dueAt);
-  });
+  const id = yield* atomic(
+    Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
+      return yield* startSnooze(accountId, threadId, dueAt);
+    }),
+  );
   const archive = Effect.gen(function* () {
     yield* evaluate(owner.assertActive);
     yield* providerFor(accountId).modifyThread(accountId, threadId, { removeLabelIds: ["INBOX"] });
-    yield* evaluate(() => {
-      owner.assertActive();
-      for (const m of store.getThreadMessages(accountId, threadId))
-        mirror(accountId, m.id, [], ["INBOX"]);
-      getDb().prepare("UPDATE mail_schedule SET state = 'pending' WHERE id = ?").run(id);
-      changed();
-    });
+    yield* atomic(
+      Effect.gen(function* () {
+        yield* evaluate(owner.assertActive);
+        for (const m of yield* store.getThreadMessages(accountId, threadId))
+          yield* mirror(accountId, m.id, [], ["INBOX"]);
+        yield* (yield* getDb)`UPDATE mail_schedule SET state = 'pending' WHERE id = ${id}`;
+        yield* changed();
+      }),
+    );
   });
   // Stopping halfway would leave it "running".
   yield* Effect.uninterruptible(archive).pipe(
     Effect.tapError((error) =>
-      evaluate(() => {
-        if (owner.current()) failed(id, error);
-      }),
+      atomic(
+        Effect.gen(function* () {
+          if (owner.current()) yield* failed(id, error);
+        }),
+      ),
     ),
   );
 });
 
-function startSnooze(accountId: string, threadId: string, dueAt: number): string {
+const startSnooze = Effect.fnUntraced(function* (
+  accountId: string,
+  threadId: string,
+  dueAt: number,
+) {
   if (
-    listSchedules().some(
+    (yield* listSchedules()).some(
       (s) => s.accountId === accountId && s.threadId === threadId && s.kind === "snooze",
     )
   ) {
-    throw new Error("This conversation is already snoozed. Manage it in Scheduled & snoozed.");
+    return yield* Effect.fail(
+      new Error("This conversation is already snoozed. Manage it in Scheduled & snoozed."),
+    );
   }
-  const rows = store.getThreadMessages(accountId, threadId);
+  const rows = yield* store.getThreadMessages(accountId, threadId);
   // What's in Trash or Junk isn't part of the conversation the inbox lists.
   const listed = rows.filter((m) => !m.labelIds.some((l) => l === "TRASH" || l === "SPAM"));
   if (!listed.some((m) => m.labelIds.includes("INBOX"))) {
-    throw new Error("Only conversations in the inbox can be snoozed.");
+    return yield* Effect.fail(new Error("Only conversations in the inbox can be snoozed."));
   }
   const id = crypto.randomUUID();
-  getDb()
-    .prepare(`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload)
-      VALUES (?, ?, 'snooze', ?, 'running', ?, ?, ?)`)
-    .run(
-      id,
-      accountId,
-      dueAt,
-      rows[0].subject,
-      threadId,
-      JSON.stringify(rows.filter((m) => m.labelIds.includes("INBOX")).map((m) => m.id)),
-    );
-  changed();
+  yield* (yield* getDb)`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload)
+      VALUES (${id}, ${accountId}, 'snooze', ${dueAt}, 'running', ${rows[0].subject}, ${threadId}, ${JSON.stringify(rows.filter((m) => m.labelIds.includes("INBOX")).map((m) => m.id))})`;
+  yield* changed();
   return id;
-}
+}, atomic);
 
 const wake = Effect.fnUntraced(function* (entry: MailSchedule, owner: MailboxSession) {
   const { accountId } = entry;
-  const { provider, cached } = yield* evaluate(() => {
-    owner.assertActive();
-    return {
-      provider: providerFor(accountId),
-      cached: store.getThreadMessages(accountId, entry.threadId!),
-    };
-  });
+  const { provider, cached } = yield* atomic(
+    Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
+      return {
+        provider: providerFor(accountId),
+        cached: yield* store.getThreadMessages(accountId, entry.threadId!),
+      };
+    }),
+  );
   // Read current metadata so trash/deletions elsewhere are never resurrected.
   const fresh = yield* provider.getSummaries(
     accountId,
     cached.map((m) => m.id),
   );
-  const inboxIds = yield* evaluate(() => {
-    owner.assertActive();
-    store.upsertMessages(accountId, fresh);
-    const row = getDb().prepare("SELECT payload FROM mail_schedule WHERE id = ?").get(entry.id);
-    return new Set(row?.payload ? decodeSnoozed(JSON.parse(String(row.payload))) : []);
-  });
+  const inboxIds = yield* atomic(
+    Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
+      yield* store.upsertMessages(accountId, fresh);
+      const [row] = yield* readSnoozed(
+        yield* (yield* getDb)`SELECT payload FROM mail_schedule WHERE id = ${entry.id}`,
+      );
+      return new Set(row?.payload ?? []);
+    }),
+  );
   for (const m of fresh) {
     if (m.labelIds.some((l) => ["TRASH", "SPAM", "DRAFT"].includes(l))) continue;
     if (m.labelIds.includes("SENT") && !inboxIds.has(m.id)) continue;
     yield* provider.modifyMessage(accountId, m.id, { addLabelIds: ["INBOX"] });
-    yield* evaluate(() => {
-      owner.assertActive();
-      mirror(accountId, m.id, ["INBOX"], []);
-    });
+    yield* atomic(
+      Effect.gen(function* () {
+        yield* evaluate(owner.assertActive);
+        yield* mirror(accountId, m.id, ["INBOX"], []);
+      }),
+    );
   }
 });
 
-function claim(id: string) {
-  const item = schedules().find((s) => s.entry.id === id);
-  if (!item) throw new Error("This item is no longer scheduled.");
-  if (item.blocked) throw new UserError(RECONNECT_ORIGINAL);
+const claim = Effect.fnUntraced(function* (id: string) {
+  const item = (yield* schedules()).find((s) => s.entry.id === id);
+  if (!item) return yield* Effect.fail(new Error("This item is no longer scheduled."));
+  if (item.blocked) return yield* Effect.fail(new UserError(RECONNECT_ORIGINAL));
   const { entry } = item;
-  assertMailboxActive(entry.accountId);
-  assertMailEnabled(entry.accountId);
+  yield* evaluate(() => {
+    assertMailboxActive(entry.accountId);
+    assertMailEnabled(entry.accountId);
+  });
   const owner = mailboxSession(entry.accountId);
   if (
-    !getDb()
-      .prepare(
-        "UPDATE mail_schedule SET state = 'running', error = NULL WHERE id = ? AND state != 'running'",
-      )
-      .run(id).changes
+    !(yield* (yield* getDb)`UPDATE mail_schedule SET state = 'running', error = NULL WHERE id = ${id} AND state != 'running' RETURNING 1`)
+      .length
   ) {
-    throw new Error("This item is already being processed.");
+    return yield* Effect.fail(new Error("This item is already being processed."));
   }
-  changed();
   return { entry, owner };
-}
+}, atomic);
 
 /** Puts a send that was called off back in Drafts, unless its draft is still there. */
 const restoreDraft = Effect.fnUntraced(function* (
@@ -372,22 +366,26 @@ const restoreDraft = Effect.fnUntraced(function* (
   const provider = providerFor(accountId);
   const kept = draftId ? (yield* provider.getDraftVersion(accountId, draftId)) !== null : false;
   yield* evaluate(owner.assertActive);
-  if (kept && draftId) return yield* evaluate(() => restoreDeliveryDraft(accountId, draftId));
+  if (kept && draftId) return yield* restoreDeliveryDraft(accountId, draftId);
   const draft = yield* provider.saveDraft(accountId, mail);
-  yield* evaluate(() => {
-    owner.assertActive();
-    getDb().prepare("DELETE FROM mail_schedule WHERE id = ?").run(id);
-  });
+  yield* atomic(
+    Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
+      yield* (yield* getDb)`DELETE FROM mail_schedule WHERE id = ${id}`;
+    }),
+  );
   const { messageId } = draft;
   if (!messageId) return;
   // The draft exists: if this fails, sync brings it into the cache.
   yield* provider.getSummaries(accountId, [messageId]).pipe(
     Effect.flatMap((rows) =>
-      evaluate(() => {
-        if (!owner.current()) return;
-        store.upsertMessages(accountId, rows, { counted: true });
-        store.setDraftId(accountId, messageId, draft.draftId);
-      }),
+      atomic(
+        Effect.gen(function* () {
+          if (!owner.current()) return;
+          yield* store.upsertMessages(accountId, rows, { counted: true });
+          yield* store.setDraftId(accountId, messageId, draft.draftId);
+        }),
+      ),
     ),
     Effect.ignore,
   );
@@ -395,56 +393,68 @@ const restoreDraft = Effect.fnUntraced(function* (
 
 const cancelSend = Effect.fnUntraced(function* (id: string, owner: MailboxSession) {
   const { accountId } = owner;
-  const { mail, serverId } = yield* evaluate(() => {
-    const row = getDb()
-      .prepare("SELECT payload, serverId FROM mail_schedule WHERE id = ?")
-      .get(id)!;
-    return {
-      mail: decodeScheduledMail(JSON.parse(String(row.payload))),
-      serverId: row.serverId == null ? null : String(row.serverId),
-    };
-  });
+  const { mail, serverId } = yield* atomic(
+    Effect.gen(function* () {
+      const row = yield* readHeld(
+        (yield* (yield* getDb)`SELECT payload, serverId FROM mail_schedule WHERE id = ${id}`)[0],
+      );
+      return {
+        mail: row.payload,
+        serverId: row.serverId,
+      };
+    }),
+  );
   let outcome: ScheduleOutcome = "cancelled";
   if (serverId !== null) {
     outcome = yield* providerFor(accountId).cancelScheduledSend!(accountId, serverId);
-    yield* evaluate(() => {
-      owner.assertActive();
-      getDb().prepare("UPDATE mail_schedule SET serverId = NULL WHERE id = ?").run(id);
-    });
+    yield* atomic(
+      Effect.gen(function* () {
+        yield* evaluate(owner.assertActive);
+        yield* (yield* getDb)`UPDATE mail_schedule SET serverId = NULL WHERE id = ${id}`;
+      }),
+    );
   }
   if (outcome === "cancelled") yield* restoreDraft(id, owner, mail);
   return outcome;
 });
 
 export const cancelSchedule = Effect.fn("Mail.cancelSchedule")(function* (id: string) {
-  const { entry, owner } = yield* evaluate(() => claim(id));
+  const { entry, owner } = yield* claim(id);
+  yield* changed();
   const cancel = Effect.gen(function* () {
     yield* evaluate(owner.assertActive);
     const outcome =
       entry.kind === "send"
         ? yield* cancelSend(id, owner)
         : yield* Effect.as(wake(entry, owner), undefined);
-    yield* evaluate(() => {
-      owner.assertActive();
-      getDb().prepare("DELETE FROM mail_schedule WHERE id = ?").run(id);
-      changed();
-    });
+    yield* atomic(
+      Effect.gen(function* () {
+        yield* evaluate(owner.assertActive);
+        yield* (yield* getDb)`DELETE FROM mail_schedule WHERE id = ${id}`;
+        yield* changed();
+      }),
+    );
     return outcome;
   });
   // Once claimed, it ends cancelled or failed: stopping halfway would leave it "running".
   return yield* Effect.uninterruptible(cancel).pipe(
     Effect.tapError((error) =>
-      evaluate(() => {
-        if (owner.current()) failed(id, error);
-      }),
+      atomic(
+        Effect.gen(function* () {
+          if (owner.current()) yield* failed(id, error);
+        }),
+      ),
     ),
   );
 });
 
-export function removeAccountSchedules(accountId: string, notify = true): void {
-  getDb().prepare("DELETE FROM mail_schedule WHERE accountId = ?").run(accountId);
-  if (notify) changed();
-}
+export const removeAccountSchedules = Effect.fnUntraced(function* (
+  accountId: string,
+  notify = true,
+) {
+  yield* (yield* getDb)`DELETE FROM mail_schedule WHERE accountId = ${accountId}`;
+  if (notify) yield* changed();
+}, atomic);
 
 const lock = backendCache(() => Semaphore.makeUnsafe(1));
 
@@ -454,54 +464,86 @@ const runSchedule = Effect.fn("Mail.runSchedule")(function* (
 ) {
   if (!owner.current()) return;
   if (entry.kind === "send") {
-    const { mail, provider } = yield* evaluate(() => {
-      const row = getDb().prepare("SELECT payload FROM mail_schedule WHERE id = ?").get(entry.id)!;
-      return {
-        mail: decodeScheduledMail(JSON.parse(String(row.payload))),
-        provider: providerFor(entry.accountId),
-      };
-    });
+    const { mail, provider } = yield* atomic(
+      Effect.gen(function* () {
+        const row = yield* readMail(
+          (yield* (yield* getDb)`SELECT payload FROM mail_schedule WHERE id = ${entry.id}`)[0],
+        );
+        return {
+          mail: row.payload,
+          provider: providerFor(entry.accountId),
+        };
+      }),
+    );
     const result = yield* sendNew(provider, entry.accountId, mail);
     if (!owner.current()) return;
     // Commit completion before best-effort cache work.
-    yield* evaluate(() => getDb().prepare("DELETE FROM mail_schedule WHERE id = ?").run(entry.id));
+    yield* atomic(
+      Effect.andThen(
+        evaluate(owner.assertActive),
+        Effect.flatMap(getDb, (sql) => sql`DELETE FROM mail_schedule WHERE id = ${entry.id}`),
+      ),
+    );
     yield* cacheSent(provider, owner, result.messageId);
   } else {
     yield* wake(entry, owner);
     if (!owner.current()) return;
-    yield* evaluate(() => getDb().prepare("DELETE FROM mail_schedule WHERE id = ?").run(entry.id));
+    yield* atomic(
+      Effect.andThen(
+        evaluate(owner.assertActive),
+        Effect.flatMap(getDb, (sql) => sql`DELETE FROM mail_schedule WHERE id = ${entry.id}`),
+      ),
+    );
   }
-  if (owner.current()) changed();
+  if (owner.current()) yield* changed();
 });
 
 const tick = Effect.gen(function* () {
   if (!mailAvailable()) return;
-  const due = yield* evaluate(() =>
-    listSchedules()
-      .filter((item) => item.state === "pending" && item.dueAt <= Date.now())
-      .map((item) => ({ item, owner: mailboxSession(item.accountId) })),
+  const due = yield* atomic(
+    Effect.gen(function* () {
+      return (yield* listSchedules())
+        .filter((item) => item.state === "pending" && item.dueAt <= Date.now())
+        .map((item) => ({ item, owner: mailboxSession(item.accountId) }));
+    }),
   );
   for (const { item, owner } of due) {
     if (!owner.current() || !mailEnabled(item.accountId)) continue;
     if (item.onServer) {
-      getDb().prepare("DELETE FROM mail_schedule WHERE id = ? AND state = 'pending'").run(item.id);
-      changed();
+      yield* atomic(
+        Effect.gen(function* () {
+          if (!owner.current() || !mailEnabled(item.accountId)) return;
+          yield* (yield* getDb)`DELETE FROM mail_schedule WHERE id = ${item.id} AND state = 'pending'`;
+          yield* changed();
+        }),
+      );
       continue;
     }
     const account = yield* getAccount(item.accountId);
     if (!owner.current() || !mailEnabled(item.accountId)) continue;
     if (!account) {
-      removeAccountSchedules(item.accountId);
+      yield* removeAccountSchedules(item.accountId);
       continue;
     }
-    if (!listSchedules().some((s) => s.id === item.id && s.state === "pending")) continue;
-    const { entry } = claim(item.id);
+    const claimed = yield* atomic(
+      Effect.gen(function* () {
+        if (!owner.current() || !mailEnabled(item.accountId)) return;
+        if (!(yield* listSchedules()).some((s) => s.id === item.id && s.state === "pending"))
+          return;
+        return yield* claim(item.id);
+      }),
+    );
+    if (!claimed) continue;
+    yield* changed();
+    const { entry } = claimed;
     // A remote server may already have accepted the send. Keep it for review.
     yield* runSchedule(entry, owner).pipe(
       Effect.catch((error) =>
-        evaluate(() => {
-          if (owner.current()) failed(entry.id, error);
-        }),
+        atomic(
+          Effect.gen(function* () {
+            if (owner.current()) yield* failed(entry.id, error);
+          }),
+        ),
       ),
       Effect.uninterruptible,
     );
@@ -512,13 +554,9 @@ export const processDue = Effect.suspend(() =>
   tick.pipe(lock().withPermitsIfAvailable(1), Effect.asVoid),
 );
 
-export function recoverSchedules() {
-  getDb()
-    .prepare("UPDATE mail_schedule SET state = 'failed', error = ? WHERE state = 'running'")
-    .run(
-      "Interrupted while processing. Check Sent before restoring a scheduled message to Drafts.",
-    );
-}
+export const recoverSchedules = Effect.fnUntraced(function* () {
+  yield* (yield* getDb)`UPDATE mail_schedule SET state = 'failed', error = ${"Interrupted while processing. Check Sent before restoring a scheduled message to Drafts."} WHERE state = 'running'`;
+}, atomic);
 
 export const startMailSchedule = Effect.gen(function* () {
   const resume = yield* FiberSet.makeRuntime();

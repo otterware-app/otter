@@ -60,7 +60,7 @@ it("retains a mailbox's downloads across restart and forgets only its own bytes 
   expect(await Effect.runPromise(get())).toEqual(Uint8Array.of(1));
   expect(fetchAttachment).toHaveBeenCalledTimes(2);
   await Effect.runPromise(closeMailbox(account));
-  removeAccountData(account);
+  await Effect.runPromise(removeAccountData(account));
   expect(await Effect.runPromise(hasCachedAttachment(account, "item", "part"))).toBe(false);
   await Effect.runPromise(pruneAttachmentCache);
   expect(contents.size).toBe(1);
@@ -81,7 +81,7 @@ it("doesn't expose stale bytes if a write finishes after a mailbox is reconnecte
   const old = Effect.runPromise(get());
   await started.promise;
   await Effect.runPromise(closeMailbox(account));
-  removeAccountData(account);
+  await Effect.runPromise(removeAccountData(account));
   fetchAttachment.mockResolvedValue(Uint8Array.of(42));
   expect(await Effect.runPromise(get())).toEqual(Uint8Array.of(42));
   release.resolve();

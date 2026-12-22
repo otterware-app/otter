@@ -25,7 +25,9 @@ vi.mock("@otter/extension-mail/core/providers/index", () => ({
   capabilitiesOf: () => ({}),
   providerFor: () => mailProvider(provider),
 }));
-vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: vi.fn() }));
+vi.mock("@otter/extension-mail/core/sync/notifier", () => ({
+  updateDockBadge: vi.fn().mockReturnValue(Effect.void),
+}));
 vi.mock("@otter/runtime/connections/account-store", () => ({
   grantsService: () => true,
   providerKindOf: () => "gmail",
@@ -33,25 +35,27 @@ vi.mock("@otter/runtime/connections/account-store", () => ({
 vi.mock("@otter/runtime/logger", () => ({ logger: { failure: vi.fn() } }));
 
 let db: DatabaseSync;
-beforeEach(() => {
+beforeEach(async () => {
   db = new DatabaseSync(":memory:");
   setPlatform({ database: () => db } as unknown as Platform);
-  upsertMessages(
-    "me",
-    ["a", "b"].map((id) => ({
-      id,
-      threadId: "same",
-      fromName: "",
-      fromEmail: "them@example.com",
-      to: "me@example.com",
-      subject: id,
-      date: 1,
-      snippet: "",
-      labelIds: ["UNREAD", "INBOX"],
-      unread: true,
-      starred: false,
-      hasAttachments: false,
-    })),
+  await Effect.runPromise(
+    upsertMessages(
+      "me",
+      ["a", "b"].map((id) => ({
+        id,
+        threadId: "same",
+        fromName: "",
+        fromEmail: "them@example.com",
+        to: "me@example.com",
+        subject: id,
+        date: 1,
+        snippet: "",
+        labelIds: ["UNREAD", "INBOX"],
+        unread: true,
+        starred: false,
+        hasAttachments: false,
+      })),
+    ),
   );
 });
 afterEach(async () => {
@@ -83,9 +87,9 @@ it("keeps a successful copy, reverts a refusal and waits for both before the nex
   release.resolve();
   expect(await first).toEqual(new Error("refused"));
   await second;
-  expect(getMessageLabelIds("me", "a")).toContain("UNREAD");
-  expect(getMessageLabelIds("me", "a")).toContain("STARRED");
-  expect(getMessageLabelIds("me", "b")).not.toContain("UNREAD");
+  expect(await Effect.runPromise(getMessageLabelIds("me", "a"))).toContain("UNREAD");
+  expect(await Effect.runPromise(getMessageLabelIds("me", "a"))).toContain("STARRED");
+  expect(await Effect.runPromise(getMessageLabelIds("me", "b"))).not.toContain("UNREAD");
 });
 it("takes the second snapshot after rolling back a failed earlier edit", async () => {
   const started = gate(),
@@ -104,7 +108,7 @@ it("takes the second snapshot after rolling back a failed earlier edit", async (
   release.resolve();
   await expect(first).rejects.toThrow("offline");
   await second;
-  expect(getMessageLabelIds("me", "a")).not.toContain("UNREAD");
+  expect(await Effect.runPromise(getMessageLabelIds("me", "a"))).not.toContain("UNREAD");
 });
 it("doesn't roll back a confirmed trash if the refresh went offline", async () => {
   provider.trashMessage.mockResolvedValueOnce(undefined);
@@ -112,22 +116,25 @@ it("doesn't roll back a confirmed trash if the refresh went offline", async () =
   await expect(
     Effect.runPromise(changes.trashMessage({ accountId: "me", messageId: "a" })),
   ).resolves.toMatchObject({ ok: true });
-  expect(getMessageLabelIds("me", "a")).toContain("TRASH");
+  expect(await Effect.runPromise(getMessageLabelIds("me", "a"))).toContain("TRASH");
   expect(hasPendingLabelWrites("me")).toBe(true);
-  removeAccountData("me");
+  await Effect.runPromise(removeAccountData("me"));
   expect(hasPendingLabelWrites("me")).toBe(false);
 });
-it("rolls back every message if SQLite cannot apply the entire change", () => {
+it("rolls back every message if SQLite cannot apply the entire change", async () => {
   db.exec(
     "CREATE TRIGGER refusal BEFORE UPDATE ON messages WHEN new.id='b' BEGIN SELECT RAISE(ABORT,'disk full'); END;",
   );
-  expect(() =>
-    applyLabelChanges(
-      "me",
-      ["a", "b"].map((id) => ({ id, add: ["STARRED"], remove: [] })),
+  await expect(
+    Effect.runPromise(
+      applyLabelChanges(
+        "me",
+        ["a", "b"].map((id) => ({ id, add: ["STARRED"], remove: [] })),
+      ),
     ),
-  ).toThrow("disk full");
-  for (const id of ["a", "b"]) expect(getMessageLabelIds("me", id)).not.toContain("STARRED");
+  ).rejects.toThrow("disk full");
+  for (const id of ["a", "b"])
+    expect(await Effect.runPromise(getMessageLabelIds("me", id))).not.toContain("STARRED");
 });
 
 it("discards old rollbacks and queued writes after the same address reconnects", async () => {
@@ -148,27 +155,29 @@ it("discards old rollbacks and queued writes after the same address reconnects",
   const queued = vi.fn();
   const second = edit(Effect.sync(queued));
   await Effect.runPromise(closeMailbox("me"));
-  removeAccountData("me");
-  upsertMessages("me", [
-    {
-      id: "a",
-      threadId: "other",
-      labelIds: ["INBOX"],
-      unread: false,
-      starred: false,
-      hasAttachments: false,
-      date: 2,
-      subject: "New",
-      snippet: "",
-      fromName: "",
-      fromEmail: "",
-      to: "",
-    },
-  ]);
+  await Effect.runPromise(removeAccountData("me"));
+  await Effect.runPromise(
+    upsertMessages("me", [
+      {
+        id: "a",
+        threadId: "other",
+        labelIds: ["INBOX"],
+        unread: false,
+        starred: false,
+        hasAttachments: false,
+        date: 2,
+        subject: "New",
+        snippet: "",
+        fromName: "",
+        fromEmail: "",
+        to: "",
+      },
+    ]),
+  );
   release.resolve();
   await Promise.all([first, second]);
   expect(queued).not.toHaveBeenCalled();
-  expect(getMessageLabelIds("me", "a")).toEqual(["INBOX"]);
+  expect(await Effect.runPromise(getMessageLabelIds("me", "a"))).toEqual(["INBOX"]);
   expect(hasPendingLabelWrites("me")).toBe(false);
 });
 

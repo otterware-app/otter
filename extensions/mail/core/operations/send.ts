@@ -1,3 +1,4 @@
+import { atomic } from "../storage/database.ts";
 import type { MailOperations, SendMessageParams } from "@otter/contracts/mail-operations";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -75,18 +76,24 @@ const review = (
   draftId?: string,
   serverId?: string,
 ) =>
-  evaluate(() => {
-    if (!session.owner.current()) return;
-    // Saving a review can fail independently of the small delivery receipt.
-    if (draftId && claim) {
-      try {
-        claim.linkDraft(draftId);
-      } catch (error) {
-        logger.failure("mail", "Could not record the provider draft", error);
+  atomic(
+    Effect.gen(function* () {
+      if (!session.owner.current()) return;
+      // Saving a review can fail independently of the small delivery receipt.
+      if (draftId && claim) {
+        yield* claim
+          .linkDraft(draftId)
+          .pipe(
+            Effect.catch((error) =>
+              Effect.sync(() =>
+                logger.failure("mail", "Could not record the provider draft", error),
+              ),
+            ),
+          );
       }
-    }
-    holdForReview(accountId, mail, draftId, serverId);
-  }).pipe(
+      yield* holdForReview(accountId, mail, draftId, serverId);
+    }),
+  ).pipe(
     Effect.catch((error) =>
       Effect.sync(() => logger.failure("mail", "Could not keep a send for review", error)),
     ),
@@ -166,7 +173,7 @@ const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?
           previous &&
           previous !== sent.success.messageId
         ) {
-          yield* evaluate(() => store.deleteMessage(accountId, previous)).pipe(Effect.ignore);
+          yield* store.deleteMessage(accountId, previous).pipe(Effect.ignore);
         }
         return sent.success;
       }
@@ -272,7 +279,7 @@ const sendPrepared = Effect.fn("Mail.sendPrepared")(function* (
         : undefined;
   }
   yield* evaluate(owner.assertActive);
-  if (draft && claim) yield* evaluate(() => claim.linkDraft(draft));
+  if (draft && claim) yield* claim.linkDraft(draft);
   return time === undefined
     ? yield* deliver(message, draft)
     : yield* schedule(message, time, draft);
@@ -289,9 +296,11 @@ const submit = Effect.fn("Mail.submit")(function* (
   if (key || draftId || provider.getDraftRevision) {
     const fingerprint = yield* draftFingerprint(mail);
     const digest = yield* sha256Hex(JSON.stringify([fingerprint, mail.threadId, replyTo, time]));
-    yield* evaluate(owner.assertActive);
-    const claim = yield* evaluate(() =>
-      claimDelivery(accountId, key, draftId, digest, message.expectRevision),
+    const claim = yield* atomic(
+      Effect.andThen(
+        evaluate(owner.assertActive),
+        claimDelivery(accountId, key, draftId, digest, message.expectRevision),
+      ),
     );
     if ("prior" in claim) return claim.prior;
     // Providers whose id survives edits submit a private copy and compare the source before cleanup.
@@ -307,8 +316,14 @@ const submit = Effect.fn("Mail.submit")(function* (
 
   const result = yield* Effect.result(sendPrepared(submission, replyTo, time));
   const { claim } = submission;
-  if (claim && owner.current()) {
-    yield* evaluate(() => claim.finish(Result.isSuccess(result) ? result.success : undefined)).pipe(
+  if (claim) {
+    yield* atomic(
+      Effect.suspend(() =>
+        owner.current()
+          ? claim.finish(Result.isSuccess(result) ? result.success : undefined)
+          : Effect.void,
+      ),
+    ).pipe(
       Effect.catch((error) =>
         Effect.sync(() => logger.failure("mail", "Could not record delivery", error)),
       ),

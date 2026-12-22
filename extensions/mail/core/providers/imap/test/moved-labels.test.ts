@@ -74,10 +74,16 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
     const preMoveId = "100:42:INBOX";
     const trashId = "200:7:Trash";
 
-    mailStore.upsertMessages(accountA, [summary(preMoveId, ["INBOX", "UNREAD"])]);
-    mailStore.upsertMessages(accountB, [summary(preMoveId, ["INBOX", "UNREAD"])]);
+    await Effect.runPromise(
+      mailStore.upsertMessages(accountA, [summary(preMoveId, ["INBOX", "UNREAD"])]),
+    );
+    await Effect.runPromise(
+      mailStore.upsertMessages(accountB, [summary(preMoveId, ["INBOX", "UNREAD"])]),
+    );
 
-    mailStore.renameMessage(accountA, preMoveId, trashId, ["TRASH", "UNREAD"]);
+    await Effect.runPromise(
+      mailStore.renameMessage(accountA, preMoveId, trashId, ["TRASH", "UNREAD"]),
+    );
     rememberMove(accountA, preMoveId, trashId);
 
     expect(getCachedLabelIds(accountA, preMoveId)).toEqual(["TRASH", "UNREAD"]);
@@ -90,11 +96,15 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
     const secondId = "100:42:Second";
     const thirdId = "100:42:Third";
 
-    mailStore.upsertMessages(account, [summary(firstId, ["folder:First", "UNREAD"])]);
+    await Effect.runPromise(
+      mailStore.upsertMessages(account, [summary(firstId, ["folder:First", "UNREAD"])]),
+    );
 
-    mailStore.renameMessage(account, firstId, secondId, ["folder:Second", "UNREAD"]);
+    await Effect.runPromise(
+      mailStore.renameMessage(account, firstId, secondId, ["folder:Second", "UNREAD"]),
+    );
     rememberMove(account, firstId, secondId);
-    mailStore.renameMessage(account, secondId, firstId, ["folder:First"]);
+    await Effect.runPromise(mailStore.renameMessage(account, secondId, firstId, ["folder:First"]));
     rememberMove(account, secondId, firstId);
 
     expect(currentId(account, firstId)).toBe(firstId);
@@ -114,9 +124,13 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
   it("broadcasts confirmed deletions and distinguishes them from uncached arrivals in getCachedLabelIds", async () => {
     const account = "me@gmail.test";
     await Effect.runPromise(addAccount({ id: account, email: account, name: "Me" }));
-    mailStore.upsertMessages(account, [summary("m-deleted", ["INBOX", "UNREAD"])]);
+    await Effect.runPromise(
+      mailStore.upsertMessages(account, [summary("m-deleted", ["INBOX", "UNREAD"])]),
+    );
 
-    mailStore.applyHistoryChanges(account, [{ kind: "deleted", id: "m-deleted" }]);
+    await Effect.runPromise(
+      mailStore.applyHistoryChanges(account, [{ kind: "deleted", id: "m-deleted" }]),
+    );
     expect(broadcasts).toContainEqual({
       channel: "gmail:messages-deleted",
       params: { accountId: account, messageIds: ["m-deleted"] },
@@ -131,7 +145,9 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
     await Effect.runPromise(addAccount({ id: account, email: account, name: "Me" }));
 
     // Opening an uncached message that the provider reports as notFound calls deleteMessage with no SQLite row.
-    expect(mailStore.deleteMessage(account, "m-uncached-gone")).toBe(false);
+    expect(await Effect.runPromise(mailStore.deleteMessage(account, "m-uncached-gone"))).toBe(
+      false,
+    );
     expect(mailStore.wasMessageDeleted(account, "m-uncached-gone")).toBe(true);
     expect(broadcasts).toEqual([
       {
@@ -140,12 +156,16 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
       },
     ]);
 
-    expect(mailStore.deleteMessage(account, "m-uncached-gone")).toBe(false);
+    expect(await Effect.runPromise(mailStore.deleteMessage(account, "m-uncached-gone"))).toBe(
+      false,
+    );
     expect(broadcasts).toHaveLength(1);
 
     expect(getCachedLabelIds(account, "m-uncached-gone")).toEqual([]);
 
-    mailStore.upsertMessages(account, [summary("m-uncached-gone", ["INBOX", "UNREAD"])]);
+    await Effect.runPromise(
+      mailStore.upsertMessages(account, [summary("m-uncached-gone", ["INBOX", "UNREAD"])]),
+    );
     expect(mailStore.wasMessageDeleted(account, "m-uncached-gone")).toBe(false);
     expect(getCachedLabelIds(account, "m-uncached-gone")).toEqual(["INBOX", "UNREAD"]);
   });

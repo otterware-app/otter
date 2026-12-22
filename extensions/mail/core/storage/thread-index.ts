@@ -1,8 +1,8 @@
-import { type SqlDatabase } from "@otter/runtime/platform";
+import * as Effect from "effect/Effect";
+import type { SqlClient } from "effect/sql/SqlClient";
 import { ALL_MAIL_LABEL_ID } from "@otter/contracts/mail-model";
 import { notInBins } from "./scope.ts";
 import { SUMMARY_COLUMNS } from "./rows.ts";
-import { stmt } from "@otter/runtime/sqlite";
 
 export const kept = (listed: boolean, alias: string) => (listed ? `AND ${notInBins(alias)}` : "");
 
@@ -83,8 +83,8 @@ export function matchedPage(matchedSql: string, listed: boolean): string {
   `;
 }
 
-export const hasStaleThreads = (d: SqlDatabase) =>
-  stmt(d, "SELECT 1 FROM stale_threads LIMIT 1").get() !== undefined;
+export const hasStaleThreads = (sql: SqlClient) =>
+  Effect.map(sql`SELECT 1 FROM stale_threads LIMIT 1`, (rows) => rows.length > 0);
 
 /**
  * Brings `thread_labels` up to date for the threads changed since: a row for each label a
@@ -93,9 +93,9 @@ export const hasStaleThreads = (d: SqlDatabase) =>
  * transaction runs it for what it changed, so no read waits on thousands of threads at once
  * (a sync writes in small batches); a read catches up on writes made outside one.
  */
-export function refreshThreads(d: SqlDatabase): void {
-  if (!hasStaleThreads(d)) return;
-  d.exec(`
+export const refreshThreads = Effect.fnUntraced(function* (sql: SqlClient) {
+  if (!(yield* hasStaleThreads(sql))) return;
+  yield* sql.unsafe(`
     DELETE FROM thread_labels
      WHERE (accountId, threadId) IN (SELECT accountId, threadId FROM stale_threads);
     WITH t AS (
@@ -124,5 +124,5 @@ export function refreshThreads(d: SqlDatabase): void {
     UNION ALL
     SELECT DISTINCT accountId, threadId, '${ALL_MAIL_LABEL_ID}', listed FROM dated WHERE listed IS NOT NULL;
     DELETE FROM stale_threads;
-  `);
-}
+  `).unprepared;
+});

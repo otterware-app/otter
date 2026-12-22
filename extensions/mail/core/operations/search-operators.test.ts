@@ -2,12 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import { freeText, labelOf, matches, operatorsOf } from "./search-operators.ts";
 
-vi.mock("../storage/mail-store.ts", () => ({
-  getLabels: () => [
-    { id: "INBOX", name: "Inbox" },
-    { id: "Label_7", name: "Work/Big Client" },
-  ],
-}));
+const labels = [
+  { id: "INBOX", name: "Inbox", type: "system" as const },
+  { id: "Label_7", name: "Work/Big Client", type: "user" as const },
+];
 
 const NOW = new Date("2026-06-15T12:00:00Z").getTime();
 const DAY = 86_400_000;
@@ -36,7 +34,7 @@ const message: MessageSummary = {
 };
 
 const found = (query: string, m: Partial<MessageSummary> = {}) =>
-  operatorsOf(query).every((op) => matches(me, { ...message, ...m }, op) !== op.negated);
+  operatorsOf(query).every((op) => matches(me, { ...message, ...m }, op, labels) !== op.negated);
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });

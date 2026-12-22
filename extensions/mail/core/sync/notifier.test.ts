@@ -14,6 +14,10 @@ const state = vi.hoisted(() => ({
   failures: 0,
 }));
 
+vi.mock("../storage/database.ts", async (original) => ({
+  ...(await original<object>()),
+  atomic: <A>(work: A) => work,
+}));
 vi.mock("@otter/runtime/platform", async (original) => ({
   ...(await original<typeof import("@otter/runtime/platform")>()),
   platform: () => ({ notify: (n: Record<string, unknown>) => state.notifications.push(n) }),
@@ -44,8 +48,8 @@ vi.mock("../visibility.ts", () => ({
 }));
 vi.mock("../storage/mail-store.ts", async (original) => ({
   ...(await original<typeof import("../storage/mail-store.ts")>()),
-  getMessageDetail: () => null,
-  upsertMessageDetail: () => {},
+  getMessageDetail: () => Effect.sync(() => null),
+  upsertMessageDetail: () => Effect.sync(() => {}),
 }));
 
 let open = true;

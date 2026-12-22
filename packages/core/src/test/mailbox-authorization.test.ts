@@ -61,7 +61,7 @@ vi.mock("@otter/runtime/connections/linked-accounts", () => ({
   accountAdded: actions.added,
   accountRemoved: actions.removed,
   accountEdited: (...args: unknown[]) => answering(actions.edited)(...args),
-  recordOf: () => null,
+  recordOf: () => Effect.succeed(null),
 }));
 vi.mock("@otter/extension-mail/core/protocols/index", async (original) => ({
   ...(await original<typeof import("@otter/extension-mail/core/protocols/index")>()),
@@ -72,12 +72,13 @@ vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
   forgetAccount: (id: string) => closeMailbox(id),
   syncAccount: actions.sync,
 }));
+vi.mock("@otter/extension-mail/core/storage/database", () => ({ atomic: <A>(work: A) => work }));
 vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
-  removeAccountData: actions.removeData,
+  removeAccountData: (...args: unknown[]) => Effect.sync(() => actions.removeData(...args)),
 }));
 vi.mock("@otter/extension-mail/core/sync/mail-schedule", () => ({
-  removeAccountSchedules: vi.fn(),
-  markMailboxSchedulesForReview: vi.fn(),
+  removeAccountSchedules: vi.fn(() => Effect.void),
+  markMailboxSchedulesForReview: vi.fn(() => Effect.void),
 }));
 vi.mock("@otter/extension-mail/core/providers/imap/index", () => ({
   resetImapConnection: () => Effect.void,
@@ -86,7 +87,9 @@ vi.mock("@otter/extension-mail/core/sync/live-paging", () => ({ forgetLiveCursor
 vi.mock("@otter/extension-mail/core/storage/attachment-cache", () => ({
   pruneAttachmentCache: Effect.void,
 }));
-vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: vi.fn() }));
+vi.mock("@otter/extension-mail/core/sync/notifier", () => ({
+  updateDockBadge: vi.fn(() => Effect.void),
+}));
 vi.mock("@otter/extension-calendar/core/calendar-sync", () => ({
   forgetCalendarAccount: vi.fn(() => Effect.void),
 }));

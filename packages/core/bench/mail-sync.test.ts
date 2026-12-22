@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 /**
  * How long Gmail's sync holds the JavaScript thread, for the phone's threading budget
  * (docs/expo-migration.md, gate 3): the made-up mailbox at 50,000 messages, core's real store on
@@ -252,11 +253,11 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
           },
           { gmailMessages: MESSAGES },
         );
-      const status = () => mailSync.getSyncStatus(seed.email);
-      const settled = () =>
-        status().fullSyncDone &&
-        !status().syncing &&
-        store.getKv(`spamTrashBackfilled:${seed.email}`) === "1";
+      const status = () => Effect.runPromise(mailSync.getSyncStatus(seed.email));
+      const settled = async () =>
+        (await status()).fullSyncDone &&
+        !(await status()).syncing &&
+        (await Effect.runPromise(store.getKv(`spamTrashBackfilled:${seed.email}`))) === "1";
 
       const profileEnabled = process.env.OTTER_BENCH_PROFILE === "1";
       const session = profileEnabled ? new Session() : null;
@@ -296,28 +297,30 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
           })
         | undefined;
       const listReads: { initial: number[]; steady: number[] } = { initial: [], steady: [] };
-      function readInbox(reads: number[], offset: number) {
+      async function readInbox(reads: number[], offset: number) {
         const startedAt = now();
-        const page = store.getThreadsPage(seed.email, "INBOX", offset, PAGE_SIZE);
+        const page = await Effect.runPromise(
+          store.getThreadsPage(seed.email, "INBOX", offset, PAGE_SIZE),
+        );
         reads.push(now() - startedAt);
         return page;
       }
 
       async function scrollUntil(
         reads: number[],
-        done: () => boolean,
+        done: () => Promise<boolean>,
         firstRow?: () => void,
       ): Promise<void> {
         let offset = 0;
         const startedAt = now();
         while (now() - startedAt <= 3_600_000) {
-          const page = readInbox(reads, offset);
+          const page = await readInbox(reads, offset);
           if (page.messages.length) {
             firstRow?.();
             firstRow = undefined;
           }
           offset = page.hasMore && offset < PAGE_SIZE * 5 ? offset + PAGE_SIZE : 0;
-          if (done()) return;
+          if (await done()) return;
           await new Promise((resolve) => setTimeout(resolve, LIST_EVERY_MS));
         }
         throw new Error("Timed out waiting for sync");
@@ -338,7 +341,7 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
         });
         expect(firstRowsMs).toBeGreaterThan(0);
       });
-      const cached = store.countAllMessages(seed.email);
+      const cached = await Effect.runPromise(store.countAllMessages(seed.email));
       const pages = (pragma: string) => Number(database.prepare(`PRAGMA ${pragma}`).get()![pragma]);
       const databaseMB = round((pages("page_count") * pages("page_size")) / 1_048_576);
       expect(cached).toBeGreaterThanOrEqual(MESSAGES);
@@ -347,13 +350,16 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
       const fixtureReplay = await measure(async () => {
         expectedCount += await stageLargeGmailChanges(seed.email, CHANGES);
       });
-      const before = status().revision;
+      const before = (await status()).revision;
       const steadyState = await measure(async () => {
         mailSync.syncAccount(seed.email, { force: true, trigger: "push" });
-        await scrollUntil(listReads.steady, () => status().revision > before && !status().syncing);
+        await scrollUntil(
+          listReads.steady,
+          async () => (await status()).revision > before && !(await status()).syncing,
+        );
       });
-      expect(status().error).toBeNull();
-      expect(store.countAllMessages(seed.email)).toBe(expectedCount);
+      expect((await status()).error).toBeNull();
+      expect(await Effect.runPromise(store.countAllMessages(seed.email))).toBe(expectedCount);
 
       const results = {
         messages: MESSAGES,

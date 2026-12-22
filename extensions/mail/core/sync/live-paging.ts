@@ -1,3 +1,4 @@
+import { atomic } from "../storage/database.ts";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -59,10 +60,12 @@ export function stopPaging() {
   for (const id of mailboxes().keys()) forgetLiveCursors(id);
 }
 
-function needsLive({ accountId, labelId, state }: LiveSource) {
+const needsLive = Effect.fnUntraced(function* ({ accountId, labelId, state }: LiveSource) {
   if (!current(state) || !isSignedIn(accountId) || !findProvider(accountId)?.listIds) return false;
-  return !store.getSyncState(accountId).fullSyncDone && !state.cursors.get(labelId)?.exhausted;
-}
+  return (
+    !(yield* store.getSyncState(accountId)).fullSyncDone && !state.cursors.get(labelId)?.exhausted
+  );
+});
 
 const fillPage = Effect.fn("Mail.fillPage")(function* ({ accountId, labelId, state }: LiveSource) {
   if (!current(state)) return;
@@ -75,17 +78,22 @@ const fillPage = Effect.fn("Mail.fillPage")(function* ({ accountId, labelId, sta
     maxResults: LIVE_PAGE_SIZE,
   });
   if (!current(state)) return;
-  const fresh = store.filterUnknownIds(accountId, page.ids);
+  const fresh = yield* store.filterUnknownIds(accountId, page.ids);
   if (fresh.length > 0) {
     const rows = yield* provider.getSummaries(accountId, fresh);
-    if (!current(state)) return;
-    // A concurrent sync may already have written a newer copy.
-    const missing = new Set(store.filterUnknownIds(accountId, fresh));
-    store.upsertMessages(
-      accountId,
-      rows.filter((message) => missing.has(message.id)),
+    yield* atomic(
+      Effect.gen(function* () {
+        if (!current(state)) return;
+        // A concurrent sync may already have written a newer copy.
+        const missing = new Set(yield* store.filterUnknownIds(accountId, fresh));
+        yield* store.upsertMessages(
+          accountId,
+          rows.filter((message) => missing.has(message.id)),
+        );
+      }),
     );
   }
+  if (!current(state)) return;
   state.cursors.set(labelId, {
     pageToken: page.nextPageToken,
     exhausted: !page.nextPageToken || page.nextPageToken === cursor?.pageToken,
@@ -102,23 +110,26 @@ function fill(source: LiveSource) {
 export const pageWithLiveFill = Effect.fn("Mail.pageWithLiveFill")(function* (
   sources: Source[],
   maxResults: number,
-  read: () => { messages: MessageSummary[]; hasMore: boolean },
+  read: () => Effect.Effect<{ messages: MessageSummary[]; hasMore: boolean }, Error>,
 ) {
   const deadline = Date.now() + LIVE_BUDGET_MS;
   const readers = sources.map((source) => ({ ...source, state: paging(source.accountId) }));
-  let page = read();
+  let page = yield* read();
   while (!page.hasMore && page.messages.length < maxResults) {
     const left = deadline - Date.now();
-    const pending = readers.filter(needsLive);
+    const pending = yield* Effect.filter(readers, needsLive);
     if (left <= 0 || !pending.length) break;
     const fills = yield* Effect.forEach(pending, fill, { concurrency: 4 }).pipe(
       Effect.timeoutOption(left),
     );
     if (readers.some(({ state }) => !current(state))) return { messages: [], more: false };
-    page = read();
+    page = yield* read();
     if (Option.isNone(fills) || !fills.value.every(Boolean)) break;
   }
-  return { messages: page.messages, more: page.hasMore || readers.some(needsLive) };
+  return {
+    messages: page.messages,
+    more: page.hasMore || (yield* Effect.filter(readers, needsLive)).length > 0,
+  };
 });
 
 const reconcile = Effect.fn("Mail.reconcileUnread")(function* (state: Paging, labelId: string) {
@@ -126,8 +137,8 @@ const reconcile = Effect.fn("Mail.reconcileUnread")(function* (state: Paging, la
   const { accountId } = state.owner;
   const provider = findProvider(accountId);
   if (!provider?.listIds) return;
-  const expected = store.getLabelUnread(accountId, labelId);
-  if (!expected || store.countUnreadForLabel(accountId, labelId) >= expected) return;
+  const expected = yield* store.getLabelUnread(accountId, labelId);
+  if (!expected || (yield* store.countUnreadForLabel(accountId, labelId)) >= expected) return;
   // While triaging, the cache can legitimately be ahead of the provider's unread counter.
   if (hasPendingLabelWrites(accountId)) return;
   const last = state.checked.get(labelId);
@@ -140,10 +151,14 @@ const reconcile = Effect.fn("Mail.reconcileUnread")(function* (state: Paging, la
   });
   if (!current(state) || !ids.length || hasPendingLabelWrites(accountId)) return;
   const rows = yield* provider.getSummaries(accountId, ids);
-  if (current(state) && rows.length && !hasPendingLabelWrites(accountId)) {
-    store.upsertMessages(accountId, rows);
-    broadcast("gmail:mail-changed");
-  }
+  yield* atomic(
+    Effect.gen(function* () {
+      if (current(state) && rows.length && !hasPendingLabelWrites(accountId)) {
+        yield* store.upsertMessages(accountId, rows);
+        broadcast("gmail:mail-changed");
+      }
+    }),
+  );
 });
 
 export function reconcileUnread(accountId: string, labelId: string) {

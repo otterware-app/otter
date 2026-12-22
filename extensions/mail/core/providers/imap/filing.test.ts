@@ -26,8 +26,8 @@ vi.mock("@otter/runtime/connections/account-store", () => ({
   getAccount: () => Effect.succeed({ id: accountId, name: "Me", email: "me@example.test" }),
 }));
 vi.mock("../../storage/mail-store.ts", () => ({
-  getMessageIdsByHeader: () => [],
-  deleteMessage: vi.fn(),
+  getMessageIdsByHeader: () => Effect.sync(() => []),
+  deleteMessage: vi.fn().mockReturnValue(Effect.void),
 }));
 vi.mock("./connection.ts", async (actual) => {
   const { answering } = await import("@otter/runtime/testing");

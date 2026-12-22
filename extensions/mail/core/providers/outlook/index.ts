@@ -42,7 +42,7 @@ export const outlookProvider: MailProvider = {
   watchViaRelay: (accountId) => renewSubscription(accountId),
 
   listLabels: (accountId) =>
-    Effect.map(readMailbox(accountId), (mailbox) => labelsOf(accountId, mailbox)),
+    Effect.flatMap(readMailbox(accountId), (mailbox) => labelsOf(accountId, mailbox)),
   getSummaries: messages.getSummaries,
   getMessage: messages.getMessage,
   webLink: (accountId, _threadId, messageId) => messages.getWebLink(accountId, messageId),
@@ -51,7 +51,9 @@ export const outlookProvider: MailProvider = {
   getUnsubscribeHeaders: messages.getUnsubscribeHeaders,
   listIds: search.listIds,
   search: (accountId, q, pageToken, maxResults) =>
-    search.search(accountId, q, pageToken, maxResults, mailStore.getLabels(accountId)),
+    Effect.flatMap(mailStore.getLabels(accountId), (labels) =>
+      search.search(accountId, q, pageToken, maxResults, labels),
+    ),
 
   modifyMessage: writes.modifyMessage,
   modifyThread: writes.modifyThread,

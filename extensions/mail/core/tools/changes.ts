@@ -12,23 +12,26 @@ import {
 } from "@otter/runtime/tool-input";
 import { ACCOUNT, labelsOf, labelId } from "./input.ts";
 
-function subjects(account: MailAccount, threadIds: string[]): string {
-  const shown = threadIds.slice(0, 5).map((id) => {
-    const subject = cachedSubject(account.id, id);
-    return subject !== undefined ? `“${subject || "(no subject)"}”` : id;
-  });
+const subjects = Effect.fnUntraced(function* (account: MailAccount, threadIds: string[]) {
+  const shown = yield* Effect.forEach(
+    threadIds.slice(0, 5),
+    Effect.fnUntraced(function* (id: string) {
+      const subject = yield* cachedSubject(account.id, id);
+      return subject !== undefined ? `“${subject || "(no subject)"}”` : id;
+    }),
+  );
   return shown.join(", ") + (threadIds.length > 5 ? ` and ${threadIds.length - 5} more` : "");
-}
+});
 
-function threads(args: ToolArgs, account: MailAccount): string[] {
+const threads = Effect.fnUntraced(function* (args: ToolArgs, account: MailAccount) {
   const ids = strList(args, "threadIds");
   if (!ids?.length) throw new Error(`"threadIds" is required.`);
   for (const id of ids) {
-    if (cachedSubject(account.id, id) === undefined)
+    if ((yield* cachedSubject(account.id, id)) === undefined)
       throw new Error(`No conversation ${id} in ${account.email} on this device.`);
   }
   return ids;
-}
+});
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -55,7 +58,7 @@ export const changeTools: AgentTool[] = [
     run: (args, ctx) =>
       Effect.gen(function* () {
         const account = yield* mailbox(args);
-        const ids = threads(args, account);
+        const ids = yield* threads(args, account);
         const labels = yield* labelsOf(account);
         const add = new Set<string>();
         const remove = new Set<string>();
@@ -96,10 +99,10 @@ export const changeTools: AgentTool[] = [
           return yield* Effect.fail(new Error("Nothing to change."));
         const action = done.join(", ");
         yield* ctx.confirm(
-          `${action[0].toUpperCase()}${action.slice(1)}: ${plural(ids.length, "conversation")} in ${account.email}\n${subjects(account, ids)}`,
+          `${action[0].toUpperCase()}${action.slice(1)}: ${plural(ids.length, "conversation")} in ${account.email}\n${yield* subjects(account, ids)}`,
         );
         for (const threadId of ids) {
-          const title = cachedSubject(account.id, threadId) || "(no subject)";
+          const title = (yield* cachedSubject(account.id, threadId)) || "(no subject)";
           yield* mailOperations.modifyThread({
             accountId: account.id,
             threadId,
@@ -128,12 +131,12 @@ export const changeTools: AgentTool[] = [
     run: (args, ctx) =>
       Effect.gen(function* () {
         const account = yield* mailbox(args);
-        const ids = threads(args, account);
+        const ids = yield* threads(args, account);
         yield* ctx.confirm(
-          `Move ${plural(ids.length, "conversation")} in ${account.email} to the Trash\n${subjects(account, ids)}`,
+          `Move ${plural(ids.length, "conversation")} in ${account.email} to the Trash\n${yield* subjects(account, ids)}`,
         );
         for (const threadId of ids) {
-          const title = cachedSubject(account.id, threadId) || "(no subject)";
+          const title = (yield* cachedSubject(account.id, threadId)) || "(no subject)";
           yield* mailOperations.trashThread({ accountId: account.id, threadId });
           ctx.changed?.({
             action: "trashed",
@@ -156,12 +159,12 @@ export const changeTools: AgentTool[] = [
     run: (args, ctx) =>
       Effect.gen(function* () {
         const account = yield* mailbox(args);
-        const ids = threads(args, account);
+        const ids = yield* threads(args, account);
         yield* ctx.confirm(
-          `Restore ${plural(ids.length, "conversation")} in ${account.email} from the Trash\n${subjects(account, ids)}`,
+          `Restore ${plural(ids.length, "conversation")} in ${account.email} from the Trash\n${yield* subjects(account, ids)}`,
         );
         for (const threadId of ids) {
-          const title = cachedSubject(account.id, threadId) || "(no subject)";
+          const title = (yield* cachedSubject(account.id, threadId)) || "(no subject)";
           yield* mailOperations.untrashThread({ accountId: account.id, threadId });
           ctx.changed?.({
             action: "restored",

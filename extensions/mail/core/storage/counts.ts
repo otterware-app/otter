@@ -1,26 +1,34 @@
+import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
 import type { MessageSummary } from "@otter/contracts/mail-model";
-import { getDb } from "./database.ts";
-import { parseLabelIds } from "./rows.ts";
+import { getDb, atomic } from "./database.ts";
 import { NOT_SPAM_TRASH } from "./scope.ts";
+import { readIds, isLabel, jsonList } from "./rows.ts";
 
-export function countedRows(
+const readCountedMessages = S.decodeUnknownEffect(
+  S.Array(S.Struct({ id: S.String, labelIds: jsonList, unread: S.Number })),
+);
+const readLabelCounts = S.decodeUnknownEffect(
+  S.Array(S.Struct({ labelId: S.String, total: S.Number, unread: S.NullOr(S.Number) })),
+);
+
+export const countedRows = Effect.fnUntraced(function* (
   accountId: string,
   messages: MessageSummary[],
-): Map<string, { labelIds: string[]; unread: boolean }> {
+) {
+  const sql = yield* getDb;
   const rows = new Map<string, { labelIds: string[]; unread: boolean }>();
   for (let i = 0; i < messages.length; i += 500) {
     const chunk = messages.slice(i, i + 500).map((m) => m.id);
-    const found = getDb()
-      .prepare(
-        `SELECT id, labelIds, unread FROM messages WHERE accountId = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
-      )
-      .all(accountId, ...chunk) as unknown as { id: string; labelIds: string; unread: number }[];
+    const found = yield* readCountedMessages(
+      yield* sql`SELECT id, labelIds, unread FROM messages WHERE accountId = ${accountId} AND ${sql.in("id", chunk)}`,
+    );
     for (const r of found) {
-      rows.set(r.id, { labelIds: parseLabelIds(r.labelIds), unread: r.unread === 1 });
+      rows.set(r.id, { labelIds: r.labelIds.filter(isLabel), unread: r.unread === 1 });
     }
   }
   return rows;
-}
+});
 
 export type LabelCounts = Map<string, { total: number; unread: number }>;
 
@@ -47,61 +55,58 @@ export function addCounts(
  * walks all its mail (tens of milliseconds for a category at 50,000 messages). A label still
  * without counts is counted whole.
  */
-export function moveCounts(accountId: string, counts: LabelCounts): void {
+export const moveCounts = Effect.fnUntraced(function* (accountId: string, counts: LabelCounts) {
+  const sql = yield* getDb;
   const moved = [...counts].filter(([, c]) => c.total !== 0 || c.unread !== 0);
   if (moved.length === 0) return;
-  const d = getDb();
-  const move = d.prepare(`
-    UPDATE labels SET total = MAX(0, total + ?), unread = MAX(0, unread + ?)
-     WHERE accountId = ? AND id = ? AND total IS NOT NULL AND unread IS NOT NULL
-  `);
+
   const uncounted: string[] = [];
   for (const [labelId, c] of moved) {
-    if (move.run(c.total, c.unread, accountId, labelId).changes === 0) uncounted.push(labelId);
+    if (
+      (yield* sql`
+    UPDATE labels SET total = MAX(0, total + ${c.total}), unread = MAX(0, unread + ${c.unread})
+     WHERE accountId = ${accountId} AND id = ${labelId} AND total IS NOT NULL AND unread IS NOT NULL
+   RETURNING 1`).length === 0
+    )
+      uncounted.push(labelId);
   }
   if (uncounted.length === 0) return;
-  const rows = d
-    .prepare("SELECT id FROM labels WHERE accountId = ? AND id IN (SELECT value FROM json_each(?))")
-    .all(accountId, JSON.stringify(uncounted)) as unknown as { id: string }[];
-  recomputeLabelCounts(
+  const rows = yield* readIds(
+    yield* sql`SELECT id FROM labels WHERE accountId = ${accountId} AND id IN (SELECT value FROM json_each(${JSON.stringify(uncounted)}))`,
+  );
+  yield* recomputeLabelCounts(
     accountId,
     rows.map((r) => r.id),
   );
-}
+});
 
-export function recountLabels(accountId: string, labelIds: string[]): void {
-  recomputeLabelCounts(accountId, [...new Set(labelIds)]);
-}
+export const recountLabels = Effect.fnUntraced(function* (accountId: string, labelIds: string[]) {
+  yield* recomputeLabelCounts(accountId, [...new Set(labelIds)]);
+}, atomic);
 
 /**
  * Recomputes and persists `labels.unread`/`total` for the given label ids from
  * the local message cache, as their lists show it (`countLabel`). Changes move
  * the counts instead (`moveCounts`); this is for mail written without them.
  */
-function recomputeLabelCounts(accountId: string, labelIds: string[]): void {
+const recomputeLabelCounts = Effect.fnUntraced(function* (accountId: string, labelIds: string[]) {
+  const sql = yield* getDb;
   if (labelIds.length === 0) return;
-  const d = getDb();
-  const placeholders = labelIds.map(() => "?").join(", ");
-  const rows = d
-    .prepare(`
+
+  const rows = yield* readLabelCounts(
+    yield* sql`
       SELECT ml.labelId AS labelId, COUNT(*) AS total, SUM(m.unread) AS unread
         FROM message_labels ml
         JOIN messages m ON m.accountId = ml.accountId AND m.id = ml.messageId
-       WHERE ml.accountId = ? AND ml.labelId IN (${placeholders})
-         AND (ml.labelId IN ('SPAM', 'TRASH') OR ${NOT_SPAM_TRASH})
+       WHERE ml.accountId = ${accountId} AND ml.labelId IN ${sql.in(labelIds)}
+         AND (ml.labelId IN ('SPAM', 'TRASH') OR ${sql.literal(NOT_SPAM_TRASH)})
        GROUP BY ml.labelId
-    `)
-    .all(accountId, ...labelIds) as unknown as {
-    labelId: string;
-    total: number;
-    unread: number | null;
-  }[];
-  const counts = new Map(rows.map((r) => [r.labelId, { total: r.total, unread: r.unread ?? 0 }]));
-  const update = d.prepare(
-    "UPDATE labels SET unread = ?, total = ? WHERE accountId = ? AND id = ?",
+    `,
   );
+  const counts = new Map(rows.map((r) => [r.labelId, { total: r.total, unread: r.unread ?? 0 }]));
+
   for (const labelId of labelIds) {
     const c = counts.get(labelId) ?? { total: 0, unread: 0 };
-    update.run(c.unread, c.total, accountId, labelId);
+    yield* sql`UPDATE labels SET unread = ${c.unread}, total = ${c.total} WHERE accountId = ${accountId} AND id = ${labelId}`;
   }
-}
+});

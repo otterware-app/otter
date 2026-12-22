@@ -70,7 +70,7 @@ export type DraftSave = OutgoingMail & {
 export type SubmissionContext = {
   expectRevision?: string;
   savedRevision?: string;
-  linkDraft?(id: string, sourceRevision?: string): void;
+  linkDraft?(id: string, sourceRevision?: string): Effect.Effect<void, Error>;
 };
 
 /** The provider's copy is no longer the one the caller edited. */
@@ -122,7 +122,7 @@ export interface MailProvider {
    * sync, or re-reading it after the history feed expired). The engine runs
    * `backfill` for it in its own lane, so syncs keep bringing new mail.
    */
-  needsBackfill?(accountId: string): boolean;
+  needsBackfill?(accountId: string): Effect.Effect<boolean, Error>;
   /** Does that work; resolves once there's none left. Safe to stop and run again. */
   backfill?(accountId: string, ctx: SyncContext): Effect.Effect<void, Error>;
   isCoolingDown?(accountId: string): boolean;

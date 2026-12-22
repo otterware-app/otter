@@ -1,9 +1,10 @@
+import * as Effect from "effect/Effect";
 import { providerFor } from "./providers/index.ts";
 import { getThreadMessages } from "./storage/mail-store.ts";
 
-export function cachedSubject(accountId: string, threadId: string) {
-  return getThreadMessages(accountId, threadId)[0]?.subject;
-}
+export const cachedSubject = Effect.fnUntraced(function* (accountId: string, threadId: string) {
+  return (yield* getThreadMessages(accountId, threadId))[0]?.subject;
+});
 
 export {
   getMessageDetail as cachedMessage,
