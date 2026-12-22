@@ -182,7 +182,7 @@ export function entry<T>(key: string): T | null | undefined {
   return row.value === null ? null : (JSON.parse(String(row.value)) as T);
 }
 
-/** The entries under `prefix` that are there (not gone). */
+/** The entries under `prefix` that are there (not gone) and readable: a damaged one hides only itself. */
 export function entries<T>(prefix: string): { key: string; value: T }[] {
   if (!ownsAccountData()) return [];
   return accountDb()
@@ -190,7 +190,15 @@ export function entries<T>(prefix: string): { key: string; value: T }[] {
       "SELECT key, value FROM agent_entries WHERE key >= ? AND key < ? AND value IS NOT NULL",
     )
     .all(prefix, prefixEnd(prefix))
-    .map((row) => ({ key: String(row.key), value: JSON.parse(String(row.value)) as T }));
+    .flatMap((row) => {
+      const key = String(row.key);
+      try {
+        return [{ key, value: JSON.parse(String(row.value)) as T }];
+      } catch {
+        logger.warn("agent-sync", "a saved entry can't be read", { key });
+        return [];
+      }
+    });
 }
 
 /** A refused session hides the copy for a reconnect. Only a different owner or sign-out erases it. */

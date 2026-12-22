@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import { recordKey } from "@otter/contracts/formats";
+import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { todoistSignIn } from "./services/todoist-oauth.ts";
 
@@ -32,7 +33,7 @@ async function writeFileAtomic(file: string, data: Uint8Array | string): Promise
   await fs.rename(tmp, file);
 }
 
-const readSecretFile = S.decodeUnknownSync(S.fromJsonString(S.Record(recordKey, S.Unknown)));
+const readSecretFile = S.decodeUnknownOption(S.fromJsonString(S.Record(recordKey, S.Unknown)));
 const SECRETS_FILE = "secrets.json";
 
 let secretsCache: Record<string, unknown> | null = null;
@@ -52,17 +53,25 @@ function changeSecrets(change: (secrets: Record<string, unknown>) => Promise<boo
   return next;
 }
 
+/** Fails when the file is there and can't be opened: taken for empty, the next change would erase it. */
+async function loadSecrets(): Promise<Record<string, unknown>> {
+  const file = path.join(home(), SECRETS_FILE);
+  const text = await fs.readFile(file, "utf-8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "{}";
+    throw error;
+  });
+  const secrets = readSecretFile(text);
+  if (Option.isSome(secrets)) return secrets.value;
+  logger.warn("secrets", "secrets.json is damaged, kept as secrets.damaged.json");
+  await fs.copyFile(file, path.join(home(), "secrets.damaged.json"));
+  return {};
+}
+
 async function readSecrets(): Promise<Record<string, unknown>> {
   if (secretsCache) return secretsCache;
-  secretsLoad ??= fs
-    .readFile(path.join(home(), SECRETS_FILE), "utf-8")
-    .then(readSecretFile)
-    .catch(() => ({}))
-    .then((loaded) => {
-      secretsCache = loaded;
-      secretsLoad = null;
-      return loaded;
-    });
+  secretsLoad ??= loadSecrets()
+    .then((loaded) => (secretsCache = loaded))
+    .finally(() => (secretsLoad = null));
   return secretsLoad;
 }
 
@@ -140,7 +149,11 @@ export function desktopPlatform(): Platform {
     },
     secrets: {
       async get(name) {
-        const sealed = (await readSecrets())[name];
+        const secrets = await readSecrets().catch((error: unknown) => {
+          logger.warn("secrets", "secrets can't be read", { error: String(error) });
+          return {} as Record<string, unknown>;
+        });
+        const sealed = secrets[name];
         if (typeof sealed !== "string" || !sealed) return null;
         try {
           return await requestMain("unseal", { sealed });

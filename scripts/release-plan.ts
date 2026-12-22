@@ -295,9 +295,10 @@ function main(): void {
   });
   if (values["ci-files"]) {
     const files: unknown = JSON.parse(NodeFS.readFileSync(values["ci-files"], "utf8"));
-    if (!Array.isArray(files) || files.some((file) => typeof file !== "string"))
+    const unknown = files === null;
+    if (!unknown && (!Array.isArray(files) || files.some((file) => typeof file !== "string")))
       throw new Error("Invalid CI file list.");
-    const outputs = Object.entries(ciPlan(files))
+    const outputs = Object.entries(ciPlan(unknown ? null : files))
       .map(([key, value]) => key + "=" + value)
       .join("\n");
     console.log(outputs);

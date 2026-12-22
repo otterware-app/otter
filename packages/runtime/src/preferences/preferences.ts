@@ -1,8 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
-import { prefKey } from "@otter/contracts/agent-sync";
 import { OLD_THEME_KEYS, previousTheme, UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
-import { entry, syncAccountData } from "../identity/account-sync.ts";
+import { syncAccountData } from "../identity/account-sync.ts";
 import { backendCache } from "../cache.ts";
 import { evaluate } from "../effects.ts";
 import { broadcast } from "../events.ts";
@@ -16,6 +15,7 @@ import {
   isUiKey,
   KEYBINDINGS,
   share,
+  accountPreference,
 } from "./account.ts";
 import {
   cleanKeybindings,
@@ -54,8 +54,8 @@ const deviceUi = Effect.map(uiFile.read, (stored) =>
 
 // Save the account's own pick before importing device choices or changing the appearance.
 const migrateAccountTheme = Effect.gen(function* () {
-  if (entry(prefKey("otter:theme")) !== undefined) return;
-  const theme = previousTheme((name) => entry(prefKey(name)));
+  if (accountPreference("otter:theme") !== undefined) return;
+  const theme = previousTheme(accountPreference);
   if (theme) yield* share({ "otter:theme": theme }, true);
 });
 
@@ -150,7 +150,7 @@ export function changeUiPreference(key: string, value: string, missing = false) 
 }
 
 function accountBindings(): KeybindingsFile | undefined {
-  const saved = entry(prefKey(KEYBINDINGS));
+  const saved = accountPreference(KEYBINDINGS);
   return Array.isArray(saved) ? { rules: cleanKeybindings(saved) } : undefined;
 }
 
