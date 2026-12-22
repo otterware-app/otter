@@ -1,22 +1,36 @@
-import type {
-  SDKMessage,
-  SDKPartialAssistantMessage,
-  SDKResultMessage,
-} from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
 import { contentBlocks, toolResultText, stepUnlessHidden, type Block } from "./blocks.ts";
 import type { ActiveTurn, Session } from "./session.ts";
 
 const STEER_SETTLE_MS = 2_000;
 
-export function handleMessage(session: Session, message: SDKMessage): void {
+const text = z.string().optional().catch(undefined);
+const part = z.object({ type: text, text }).optional().catch(undefined);
+const streamEvent = z.object({ type: text, content_block: part, delta: part });
+const frame = z.object({
+  type: z.string(),
+  parent_tool_use_id: text,
+  event: streamEvent.optional().catch(undefined),
+  message: z.unknown().optional(),
+  terminal_reason: text,
+  subtype: text,
+  is_error: z.boolean().catch(false),
+  errors: z.array(z.string()).optional().catch(undefined),
+  result: text,
+});
+type Message = z.infer<typeof frame>;
+export function handleMessage(session: Session, value: unknown): void {
   const { turn } = session;
   if (!turn || session.closed) return;
+  const message = frame.safeParse(value).data;
+  if (!message) return;
   const isAnswering = message.type === "stream_event" || message.type === "assistant";
   if (isAnswering) keepOpenForSteer(turn);
-  if (isFromSubagent(message)) return;
+  if (message.parent_tool_use_id) return;
   switch (message.type) {
     case "stream_event":
-      return streamText(turn, message.event);
+      if (message.event) streamText(turn, message.event);
+      return;
     case "assistant":
       return showAnswer(session, turn, contentBlocks(message.message));
     case "user":
@@ -26,9 +40,6 @@ export function handleMessage(session: Session, message: SDKMessage): void {
   }
 }
 
-const isFromSubagent = (message: SDKMessage) =>
-  "parent_tool_use_id" in message && Boolean(message.parent_tool_use_id);
-
 function keepOpenForSteer(turn: ActiveTurn) {
   if (!turn.settle) return;
   turn.settle.interruptUnsafe();
@@ -36,7 +47,7 @@ function keepOpenForSteer(turn: ActiveTurn) {
   turn.text.start();
 }
 
-function streamText({ text }: ActiveTurn, event: SDKPartialAssistantMessage["event"]) {
+function streamText({ text }: ActiveTurn, event: z.infer<typeof streamEvent>) {
   if (event.type === "message_start") text.start();
   else if (event.type === "content_block_start" && event.content_block?.type === "text")
     text.append(event.content_block.text ?? "");
@@ -69,11 +80,11 @@ function showToolResults({ hiddenTools }: Session, turn: ActiveTurn, blocks: Blo
   }
 }
 
-const abortedBySteer = (turn: ActiveTurn, { terminal_reason }: SDKResultMessage) =>
+const abortedBySteer = (turn: ActiveTurn, { terminal_reason }: Message) =>
   turn.steers > 0 &&
   (terminal_reason === "aborted_streaming" || terminal_reason === "aborted_tools");
 
-function handleResult(session: Session, turn: ActiveTurn, result: SDKResultMessage) {
+function handleResult(session: Session, turn: ActiveTurn, result: Message) {
   if (abortedBySteer(turn, result)) return;
   const succeeded = result.subtype === "success" && !result.is_error;
   if (!succeeded) return failTurn(turn, result);
@@ -96,7 +107,7 @@ function completeTurn(turn: ActiveTurn) {
   turn.finish();
 }
 
-function failTurn(turn: ActiveTurn, result: SDKResultMessage) {
+function failTurn(turn: ActiveTurn, result: Message) {
   turn.emit({ requestId: turn.requestId, type: "error", message: errorMessage(result) });
   turn.finish();
 }

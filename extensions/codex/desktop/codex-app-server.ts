@@ -5,6 +5,13 @@
  * response. Protocol types: `codex app-server generate-ts --out <dir>`.
  */
 
+import { z } from "zod";
+import * as Data from "effect/Data";
+import * as Cause from "effect/Cause";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import { attempt, evaluate, subscribe } from "@otter/core/extension-kit";
+import type { Readable } from "node:stream";
 import { once } from "node:events";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -20,7 +27,34 @@ import { REQUEST_TIMEOUT_MS } from "./timeouts.ts";
 export type Notification = { method: string; params: Record<string, unknown> };
 export type ServerRequest = Notification & { id: number | string };
 
-export class CodexSpawnError extends Error {}
+export class CodexSpawnError extends Data.TaggedError("CodexSpawnError")<{ message: string }> {}
+
+const frame = z.object({
+  id: z.union([z.number(), z.string()]).nullish(),
+  method: z.string().optional(),
+  params: z.record(z.string(), z.unknown()).nullish(),
+  result: z.unknown().optional(),
+  error: z.object({ message: z.string().optional().catch(undefined) }).nullish(),
+});
+function lines(pipe: Readable) {
+  return Stream.callback<string, Error>((queue) =>
+    subscribe(() => {
+      const accept = (chunk: string) => {
+        Queue.offerUnsafe(queue, chunk);
+      };
+      const end = () => {
+        Queue.endUnsafe(queue);
+      };
+      const fail = (error: Error) => {
+        Queue.failCauseUnsafe(queue, Cause.fail(error));
+      };
+      pipe.setEncoding("utf-8").on("data", accept).once("end", end).once("error", fail);
+      return () => {
+        pipe.off("data", accept).off("end", end).off("error", fail);
+      };
+    }),
+  ).pipe(Stream.splitLines);
+}
 
 function expandHome(p: string): string {
   return p.startsWith("~/") ? path.join(os.homedir(), p.slice(2)) : p;
@@ -38,7 +72,7 @@ export class CodexAppServer {
   private child: ChildProcessWithoutNullStreams;
   private nextId = 1;
   private pending = new Map<number, Deferred.Deferred<unknown, Error>>();
-  private buffer = "";
+
   private exited = false;
   version: string | null = null;
   onNotification: (message: Notification) => void = () => {};
@@ -48,22 +82,11 @@ export class CodexAppServer {
 
   private constructor(child: ChildProcessWithoutNullStreams) {
     this.child = child;
-    child.stdout.setEncoding("utf-8");
-    child.stdout.on("data", (chunk: string) => this.read(chunk));
-    child.stderr.setEncoding("utf-8");
-    child.stderr.on("data", (chunk: string) => {
-      for (const line of chunk.split("\n")) {
-        if (/\bERROR\b/.test(line))
-          logger.info("agent", "codex stderr", {
-            line: line.slice(0, 300),
-          });
-      }
-    });
     child.once("exit", (code) => this.disconnected(code));
     child.on("error", (error) => this.disconnected(null, error));
     child.stdin.on("error", (error) => {
       this.disconnected(null, error);
-      child.kill();
+      if (!child.killed) child.kill();
     });
   }
 
@@ -75,84 +98,100 @@ export class CodexAppServer {
     this.onExit(code);
   }
 
-  static async start(
-    settings: CodexSettings,
-    cwd: string,
-    signal?: AbortSignal,
-  ): Promise<CodexAppServer> {
-    await ensureShellPath();
-    signal?.throwIfAborted();
+  static start = Effect.fnUntraced(function* (settings: CodexSettings, cwd: string) {
+    yield* attempt(() => ensureShellPath());
     const binary = codexBinary(settings);
     const env = { ...process.env };
     if (settings.homePath.trim()) env.CODEX_HOME = expandHome(settings.homePath.trim());
-    const child = spawn(binary, ["app-server", ...tokenizeArgs(settings.launchArgs)], {
-      cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    const stop = () => child.kill();
-    signal?.addEventListener("abort", stop, { once: true });
-    try {
-      try {
-        await once(child, "spawn");
-      } catch (error) {
-        throw new CodexSpawnError(
-          `Could not start Codex CLI (\`${binary}\`): ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-      signal?.throwIfAborted();
-      const server = new CodexAppServer(child);
-      const init = await server.request<{ userAgent?: string }>(
-        "initialize",
-        {
-          clientInfo: { name: "otter", title: "Otter", version: "1.0.0" },
-          capabilities: { experimentalApi: true },
-        },
-        REQUEST_TIMEOUT_MS,
-      );
-      signal?.throwIfAborted();
-      server.version = init.userAgent?.match(/\/([^\s]+)/)?.[1] ?? null;
-      server.notify("initialized");
-      return server;
-    } catch (error) {
-      child.kill();
-      throw error;
-    } finally {
-      signal?.removeEventListener("abort", stop);
-    }
-  }
+    const child = yield* Effect.acquireRelease(
+      evaluate(() =>
+        spawn(binary, ["app-server", ...tokenizeArgs(settings.launchArgs)], {
+          cwd,
+          env,
+          stdio: ["pipe", "pipe", "pipe"],
+        }),
+      ),
+      (child) =>
+        Effect.sync(() => {
+          if (!child.killed && child.exitCode == null) child.kill();
+        }),
+    );
+    yield* attempt((signal) => once(child, "spawn", { signal })).pipe(
+      Effect.mapError(
+        (error) =>
+          new CodexSpawnError({
+            message: `Could not start Codex CLI (\`${binary}\`): ${error.message}`,
+          }),
+      ),
+    );
+    const server = new CodexAppServer(child);
+    yield* lines(child.stdout).pipe(
+      Stream.runForEach((line) => evaluate(() => server.dispatch(line))),
+      Effect.catch((error) => Effect.sync(() => server.disconnected(null, error))),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* lines(child.stderr).pipe(
+      Stream.runForEach((line) =>
+        Effect.sync(() => {
+          if (/\bERROR\b/.test(line))
+            logger.info("agent", "codex stderr", { line: line.slice(0, 300) });
+        }),
+      ),
+      Effect.ignore,
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => server.disconnected(null)));
+    const init = yield* server.request(
+      "initialize",
+      {
+        clientInfo: { name: "otter", title: "Otter", version: "1.0.0" },
+        capabilities: { experimentalApi: true },
+      },
+      REQUEST_TIMEOUT_MS,
+      z.object({ userAgent: z.string().optional().catch(undefined) }),
+    );
+    server.version = init.userAgent?.match(/\/([^\s]+)/)?.[1] ?? null;
+    yield* evaluate(() => server.notify("initialized"));
+    return server;
+  });
 
   get alive(): boolean {
     return !this.exited;
   }
 
-  request<T>(method: string, params: unknown = {}, timeoutMs = 0): Promise<T> {
-    if (this.exited) return Promise.reject(new Error("Codex app-server exited."));
-    const id = this.nextId++;
-    const waiting = Deferred.makeUnsafe<unknown, Error>();
-    this.pending.set(id, waiting);
-    const reply = Deferred.await(waiting);
-    const response =
-      timeoutMs > 0
-        ? reply.pipe(
-            Effect.timeoutOrElse({
-              duration: timeoutMs,
-              orElse: () => Effect.fail(new Error(`Timed out waiting for Codex (${method}).`)),
-            }),
-          )
-        : reply;
-    return Effect.runPromise(
-      Effect.try(() => this.write({ id, method, params })).pipe(
+  request<T>(
+    method: string,
+    params: unknown,
+    timeoutMs: number,
+    schema: z.ZodType<T>,
+  ): Effect.Effect<T, Error>;
+  request(method: string, params?: unknown, timeoutMs?: number): Effect.Effect<unknown, Error>;
+  request(method: string, params: unknown = {}, timeoutMs = 0, schema?: z.ZodType) {
+    return Effect.suspend(() => {
+      if (this.exited) return Effect.fail(new Error("Codex app-server exited."));
+      const id = this.nextId++;
+      const waiting = Deferred.makeUnsafe<unknown, Error>();
+      this.pending.set(id, waiting);
+      const reply = Deferred.await(waiting);
+      const response =
+        timeoutMs > 0
+          ? reply.pipe(
+              Effect.timeoutOrElse({
+                duration: timeoutMs,
+                orElse: () => Effect.fail(new Error(`Timed out waiting for Codex (${method}).`)),
+              }),
+            )
+          : reply;
+      return evaluate(() => this.write({ id, method, params })).pipe(
         Effect.andThen(response),
-        Effect.map((value) => value as T),
         Effect.ensuring(
           Effect.sync(() => {
             this.pending.delete(id);
           }),
         ),
         Effect.withSpan("Codex.request", { attributes: { method } }),
-      ),
-    );
+      );
+    }).pipe(Effect.flatMap((value) => evaluate(() => (schema ? schema.parse(value) : value))));
   }
 
   notify(method: string, params?: unknown): void {
@@ -163,41 +202,20 @@ export class CodexAppServer {
     this.write({ id, result });
   }
 
-  kill(): void {
-    if (this.exited) return;
-    this.child.kill();
-    this.disconnected(null);
-  }
-
   private write(message: unknown): void {
     if (!this.exited) this.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
 
-  private read(chunk: string): void {
-    if (this.exited) return;
-    this.buffer += chunk;
-    for (;;) {
-      const newline = this.buffer.indexOf("\n");
-      if (newline === -1) break;
-      const line = this.buffer.slice(0, newline).trim();
-      this.buffer = this.buffer.slice(newline + 1);
-      if (line) this.dispatch(line);
-    }
-  }
-
   private dispatch(line: string): void {
-    let message: {
-      id?: number | string;
-      method?: string;
-      params?: Record<string, unknown>;
-      result?: unknown;
-      error?: { message?: string };
-    };
+    if (this.exited || !line.trim()) return;
+    let value: unknown;
     try {
-      message = JSON.parse(line);
+      value = JSON.parse(line);
     } catch {
       return;
     }
+    const message = frame.safeParse(value).data;
+    if (!message) return;
     if (message.method && message.id != null) {
       this.onServerRequest({
         id: message.id,

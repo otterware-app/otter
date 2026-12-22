@@ -13,13 +13,13 @@ import { detectLanguage, translateSegments } from "./translation.ts";
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const LANGUAGE_CODE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 
-async function translationSettings() {
-  const { readLanguages, autoTranslate } = await getSettings();
+const translationSettings = Effect.fnUntraced(function* () {
+  const { readLanguages, autoTranslate } = yield* attempt(() => getSettings());
   return { readLanguages, autoTranslate };
-}
+});
 
 export const operations = {
-  "translation:getSettings": () => attempt(() => translationSettings()),
+  "translation:getSettings": () => translationSettings(),
   "translation:setSettings": (p) =>
     Effect.gen(function* () {
       const patch: Partial<AppSettings> = {};
@@ -32,7 +32,7 @@ export const operations = {
           return yield* Effect.fail(
             new Error('Invalid parameter: "readLanguages" must be a list of language codes.'),
           );
-        patch.readLanguages = [...new Set(list as string[])];
+        patch.readLanguages = [...new Set(list)];
       }
       if (p?.autoTranslate !== undefined) {
         if (typeof p.autoTranslate !== "boolean")
@@ -42,17 +42,17 @@ export const operations = {
         patch.autoTranslate = p.autoTranslate;
       }
       yield* attempt(() => updateSettings(patch));
-      const settings = yield* attempt(translationSettings);
+      const settings = yield* translationSettings();
       broadcast("translation:settingsChanged", settings);
       return settings;
-    }),
+    }).pipe(Effect.uninterruptible),
   "translation:detect": (params, origin) => {
     const text = str(params?.text);
     if (!text.trim()) return Effect.succeed({ language: null, confidence: 0 });
-    return attempt(() => detectLanguage(text.slice(0, 4000), origin));
+    return detectLanguage(text.slice(0, 4000), origin);
   },
   "translation:translate": (p, origin) =>
-    attempt(() => {
+    Effect.gen(function* () {
       const segments = p?.segments;
       const source = str(p?.source);
       const target = str(p?.target);
@@ -62,7 +62,7 @@ export const operations = {
         !LANGUAGE_CODE.test(source) ||
         !LANGUAGE_CODE.test(target)
       )
-        throw new Error("segments, source and target are required.");
-      return translateSegments(segments as string[], source, target, origin);
+        return yield* Effect.fail(new Error("segments, source and target are required."));
+      return yield* translateSegments(segments, source, target, origin);
     }),
 } satisfies ExtensionOperations<TranslationCalls>;

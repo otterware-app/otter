@@ -1,5 +1,5 @@
+import * as Effect from "effect/Effect";
 import {
-  attempt,
   broadcast,
   onOtterAccountChange,
   subscribe,
@@ -17,20 +17,16 @@ const instance = () => ({
   resources: [{ kind: "tasks", granted: true, enabled: true, needs: [] }],
 });
 
-const authorize = (origin?: number) =>
-  attempt(async () => {
-    await authorizeTodoist(origin);
-    return instance();
-  });
+const authorize = (origin?: number) => Effect.as(authorizeTodoist(origin), instance());
 
 const todoist: ConnectionProvider = {
   id: manifest.id,
   title: manifest.name,
   resources: ["tasks"],
-  list: () => attempt(async () => ((await todoistStatus()).connected ? [instance()] : [])),
+  list: () => Effect.map(todoistStatus(), (status) => (status.connected ? [instance()] : [])),
   connect: (_, origin) => authorize(origin),
   reauthorize: (_, _options, origin) => authorize(origin),
-  disconnect: () => attempt(disconnectTodoist),
+  disconnect: () => disconnectTodoist(),
 };
 
 export default {

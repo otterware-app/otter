@@ -1,3 +1,5 @@
+import { z } from "zod";
+import * as Effect from "effect/Effect";
 import { CodexAppServer } from "./codex-app-server.ts";
 import type { ProviderModel, ProviderModelOption } from "@otter/core/extension-kit";
 import { type CodexSettings } from "./settings.ts";
@@ -21,20 +23,30 @@ const REASONING_EFFORT_LABELS: Record<string, string> = {
 
 export const DEFAULT_SERVICE_TIER = "default";
 
-type RawModel = {
-  model: string;
-  displayName?: string;
-  isDefault?: boolean;
-  hidden?: boolean;
-  supportedReasoningEfforts?: {
-    reasoningEffort: string;
-    description?: string;
-  }[];
-  defaultReasoningEffort?: string;
-  serviceTiers?: { id: string; name: string; description?: string }[];
-  additionalSpeedTiers?: string[];
-  defaultServiceTier?: string | null;
-};
+const model = z.object({
+  model: z.string(),
+  displayName: z.string().optional().catch(undefined),
+  isDefault: z.boolean().catch(false),
+  hidden: z.boolean().catch(false),
+  supportedReasoningEfforts: z.array(z.object({ reasoningEffort: z.string() })).catch([]),
+  defaultReasoningEffort: z.string().optional().catch(undefined),
+  serviceTiers: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        description: z.string().optional().catch(undefined),
+      }),
+    )
+    .catch([]),
+  additionalSpeedTiers: z.array(z.string()).catch([]),
+  defaultServiceTier: z.string().nullish().catch(null),
+});
+type RawModel = z.infer<typeof model>;
+const modelPage = z.object({
+  data: model.array(),
+  nextCursor: z.string().nullable().default(null),
+});
 
 function modelOptions(m: RawModel): ProviderModelOption[] {
   const options: ProviderModelOption[] = [];
@@ -83,14 +95,15 @@ function modelOptions(m: RawModel): ProviderModelOption[] {
   return options;
 }
 
-export async function listModels(server: CodexAppServer): Promise<ProviderModel[]> {
+export const listModels = Effect.fnUntraced(function* (server: CodexAppServer) {
   const models: ProviderModel[] = [];
   let cursor: string | null = null;
   do {
-    const page: { data: RawModel[]; nextCursor: string | null } = await server.request(
+    const page: { data: RawModel[]; nextCursor: string | null } = yield* server.request(
       "model/list",
       cursor ? { cursor } : {},
       PROBE_TIMEOUT_MS,
+      modelPage,
     );
     for (const m of page.data) {
       if (m.hidden) continue;
@@ -104,7 +117,7 @@ export async function listModels(server: CodexAppServer): Promise<ProviderModel[
     cursor = page.nextCursor;
   } while (cursor);
   return models;
-}
+});
 
 /**
  * Effort + tier for a turn. Both persist on the thread once sent, so the

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 const DELIMITERS = [",", ";", "\t", "|"];
 
 /** Bytes of a text statement as text: UTF-8 (BOM stripped), or Windows-1252 when it isn't valid UTF-8. UTF-16 with a BOM too. */
@@ -80,20 +81,25 @@ function cellText(value: unknown): string {
 }
 
 /** A workbook's sheets as rows of text, first sheet first. Dates become YYYY-MM-DD, numbers plain decimals with "." (never scientific notation or locale formatting). */
-export async function readWorkbook(
-  bytes: Uint8Array,
-): Promise<{ name: string; rows: string[][] }[]> {
-  const XLSX = await import("@e965/xlsx");
-  const book = XLSX.read(bytes, { type: "array", cellDates: true });
-  return book.SheetNames.map((name) => ({
-    name,
-    rows: XLSX.utils
-      .sheet_to_json<unknown[]>(book.Sheets[name]!, {
-        header: 1,
-        defval: "",
-        blankrows: false,
-        raw: true,
-      })
-      .map((row) => row.map(cellText)),
-  }));
+export function readWorkbook(bytes: Uint8Array): Promise<{ name: string; rows: string[][] }[]> {
+  return Effect.runPromise(
+    Effect.tryPromise(() => import("@e965/xlsx")).pipe(
+      Effect.flatMap((XLSX) =>
+        Effect.try(() => {
+          const book = XLSX.read(bytes, { type: "array", cellDates: true });
+          return book.SheetNames.map((name) => ({
+            name,
+            rows: XLSX.utils
+              .sheet_to_json<unknown[]>(book.Sheets[name]!, {
+                header: 1,
+                defval: "",
+                blankrows: false,
+                raw: true,
+              })
+              .map((row) => row.map(cellText)),
+          }));
+        }),
+      ),
+    ),
+  );
 }

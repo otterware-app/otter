@@ -1,20 +1,22 @@
+import { z } from "zod";
 import { TOOL_OUTPUT_CHARS, claudeStep, type ToolStep } from "@otter/core/extension-kit";
 
-export type Block = {
-  type?: string;
-  text?: string;
-  id?: string;
-  name?: string;
-  input?: Record<string, unknown>;
-  tool_use_id?: string;
-  content?: unknown;
-  is_error?: boolean;
-};
-
+const text = z.string().optional().catch(undefined);
+const block = z.object({
+  type: text,
+  text,
+  id: text,
+  name: text,
+  input: z.record(z.string(), z.unknown()).optional().catch(undefined),
+  tool_use_id: text,
+  content: z.unknown().optional(),
+  is_error: z.boolean().optional().catch(undefined),
+});
+export type Block = z.infer<typeof block>;
+const body = z.object({ content: z.union([z.string(), z.array(block.catch({}))]) });
 export function contentBlocks(message: unknown): Block[] {
-  const content = (message as { content?: unknown } | undefined)?.content;
-  if (typeof content === "string") return [{ type: "text", text: content }];
-  return Array.isArray(content) ? content : [];
+  const content = body.safeParse(message).data?.content;
+  return typeof content === "string" ? [{ type: "text", text: content }] : (content ?? []);
 }
 
 export function stepUnlessHidden(block: Block, hiddenTools: Set<string>): ToolStep | null {

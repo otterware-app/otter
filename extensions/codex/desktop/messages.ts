@@ -1,8 +1,49 @@
+import { z } from "zod";
 import { type Notification } from "./codex-app-server.ts";
 import { TOOL_OUTPUT_CHARS, codexStep } from "@otter/core/extension-kit";
 import type { ActiveTurn, Session } from "./session.ts";
 
-export type Item = { type?: string; id?: string } & Record<string, unknown>;
+const text = z.string().optional().catch(undefined);
+const failure = z.object({ message: text }).nullish().catch(null);
+const parts = z
+  .array(z.object({ type: text, text }))
+  .nullish()
+  .catch(null);
+export const itemSchema = z.object({
+  type: text,
+  id: text,
+  text,
+  content: parts,
+  contentItems: parts,
+  aggregatedOutput: z.string().nullish().catch(null),
+  error: failure,
+  result: z.object({ content: parts }).nullish().catch(null),
+  command: text,
+  commandActions: z
+    .array(z.object({ type: text, command: text, path: text, query: text }))
+    .optional()
+    .catch(undefined),
+  server: text,
+  tool: text,
+  arguments: z.unknown().optional(),
+  path: text,
+  query: text,
+  changes: z
+    .array(z.object({ path: text }))
+    .optional()
+    .catch(undefined),
+});
+type Item = z.infer<typeof itemSchema>;
+const endedTurn = z.object({ id: text, status: text, error: failure });
+const notification = z.object({
+  turn: endedTurn.optional().catch(undefined),
+  item: itemSchema.optional().catch(undefined),
+  threadId: text,
+  delta: text,
+  error: failure,
+  willRetry: z.boolean().catch(false),
+});
+type Params = z.infer<typeof notification>;
 
 export function toolOutput(item: Item): string {
   return fullOutput(item).slice(0, TOOL_OUTPUT_CHARS) || "(done)";
@@ -13,14 +54,12 @@ function fullOutput(item: Item): string {
     case "commandExecution":
       return String(item.aggregatedOutput ?? "");
     case "mcpToolCall": {
-      const error = item.error as { message?: string } | null;
-      const result = item.result as { content?: { text?: string }[] } | null;
-      return error?.message ?? joinedText(result?.content);
+      return item.error?.message ?? joinedText(item.result?.content);
     }
     case "dynamicToolCall":
-      return joinedText(item.contentItems as { text?: string }[] | null);
+      return joinedText(item.contentItems);
     case "fileChange": {
-      const changes = item.changes as { path?: string }[] | undefined;
+      const changes = item.changes;
       return (changes ?? []).map((change) => change.path).join("\n");
     }
     default:
@@ -32,14 +71,15 @@ const joinedText = (parts: { text?: string }[] | null | undefined) =>
   (parts ?? []).map((part) => part?.text ?? "").join("\n");
 
 export function userText(item: Item): string {
-  const content = item.content as { type?: string; text?: string }[] | undefined;
+  const content = item.content;
   return (content ?? [])
     .filter((c) => c.type === "text")
     .map((c) => c.text ?? "")
     .join("\n");
 }
 
-export function handleNotification(session: Session, { method, params }: Notification): void {
+export function handleNotification(session: Session, { method, params: raw }: Notification): void {
+  const params = notification.parse(raw);
   const { turn } = session;
   if (!turn || isForAnotherThread(session, params)) return;
   switch (method) {
@@ -48,21 +88,21 @@ export function handleNotification(session: Session, { method, params }: Notific
     case "item/agentMessage/delta":
       return appendText(turn, String(params.delta ?? ""));
     case "item/started":
-      return startItem(turn, params.item as Item);
+      return startItem(turn, params.item ?? {});
     case "item/completed":
-      return completeItem(turn, params.item as Item);
+      return completeItem(turn, params.item ?? {});
     case "error":
       return rememberError(turn, params);
     case "turn/completed":
-      return endTurn(turn, params.turn as EndedTurn);
+      return endTurn(turn, params.turn ?? {});
   }
 }
 
-const isForAnotherThread = (session: Session, { threadId }: Notification["params"]) =>
+const isForAnotherThread = (session: Session, { threadId }: Params) =>
   Boolean(threadId) && threadId !== session.threadId;
 
-function rememberTurnId(turn: ActiveTurn, params: Notification["params"]) {
-  turn.turnId ??= (params.turn as { id?: string } | undefined)?.id ?? null;
+function rememberTurnId(turn: ActiveTurn, params: Params) {
+  turn.turnId ??= params.turn?.id ?? null;
 }
 
 function appendText({ text }: ActiveTurn, delta: string) {
@@ -81,16 +121,17 @@ function completeItem({ requestId, emit, text }: ActiveTurn, item: Item) {
   else if (item.type === "agentMessage" && typeof item.text === "string") text.snapshot(item.text);
 }
 
-function rememberError(turn: ActiveTurn, params: Notification["params"]) {
+function rememberError(turn: ActiveTurn, params: Params) {
   if (params.willRetry) return;
-  turn.error = (params.error as { message?: string } | undefined)?.message ?? "agent_error";
+  turn.error = params.error?.message ?? "agent_error";
 }
 
-type EndedTurn = { id?: string; status?: string; error?: { message?: string } };
+type EndedTurn = z.infer<typeof endedTurn>;
 
 function endTurn(turn: ActiveTurn, ended: EndedTurn) {
   const isAnotherTurn = turn.turnId && ended.id && ended.id !== turn.turnId;
   if (isAnotherTurn) return;
+  if (ended.status === "interrupted") turn.cancelRequested = true;
   const { requestId, emit } = turn;
   if (ended.status === "completed") emit({ requestId, type: "done", responseId: null });
   else emit({ requestId, type: "error", message: endReason(turn, ended) });

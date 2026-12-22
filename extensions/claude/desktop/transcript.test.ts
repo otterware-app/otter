@@ -202,3 +202,16 @@ it("reads a past session's messages and tool calls, without Claude's own bookkee
     { role: "user", text: "And now?" },
   ]);
 });
+
+it("cancels a turn before its SDK session opens", async () => {
+  const events: ChatEvent[] = [];
+  const sending = claudeProvider.sendTurn(
+    { requestId: "early", input: "Read" },
+    settings,
+    (event) => events.push(event),
+  );
+  claudeProvider.cancel("early");
+  await sending;
+  expect(fixture.started).not.toHaveBeenCalled();
+  expect(events).toEqual([{ requestId: "early", type: "error", message: "cancelled" }]);
+});

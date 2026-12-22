@@ -1,9 +1,12 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/core/extension-kit";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ChatEvent } from "@otter/core/extension-kit";
 
 const fixture = vi.hoisted(() => ({
   codex: [] as { method: string; params: Record<string, unknown> }[],
   readAccount: vi.fn(),
+  killed: vi.fn(),
 }));
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
@@ -25,20 +28,26 @@ vi.mock("./codex-app-server.ts", () => ({
   CodexAppServer: class {
     alive = true;
     onNotification?: (event: unknown) => void;
-    static async start() {
-      return new this();
+    static start() {
+      return Effect.acquireRelease(
+        Effect.sync(() => new this()),
+        (server) => Effect.sync(() => server.kill()),
+      );
     }
-    async request(method: string) {
-      if (method === "account/read") return fixture.readAccount(this);
-      if (method === "model/list") return { data: [], nextCursor: null };
-      if (method === "thread/start") return { thread: { id: "thread" } };
-      if (method === "turn/start") {
-        for (const event of fixture.codex) this.onNotification?.(event);
-        return { turn: { id: "turn" } };
-      }
-      return {};
+    request(method: string) {
+      return attempt(async () => {
+        if (method === "account/read") return fixture.readAccount(this);
+        if (method === "model/list") return { data: [], nextCursor: null };
+        if (method === "thread/start") return { thread: { id: "thread" } };
+        if (method === "turn/start") {
+          for (const event of fixture.codex) this.onNotification?.(event);
+          return { turn: { id: "turn" } };
+        }
+        return {};
+      });
     }
     kill() {
+      fixture.killed();
       this.alive = false;
     }
   },
@@ -50,6 +59,7 @@ const settings = CODEX_DEFAULTS;
 let codexProvider: ReturnType<typeof createCodex>;
 beforeEach(() => {
   fixture.readAccount.mockReset();
+  fixture.killed.mockReset();
   codexProvider = createCodex();
 });
 afterEach(() => codexProvider.shutdown());
@@ -167,4 +177,16 @@ describe("Codex transcripts", () => {
     expect(text(events)).toEqual(["I'll check.", "Done.\n[View screenshot](/tmp/image.png)"]);
     expect(events.at(-1)?.type).toBe("done");
   });
+});
+
+it("closes the process after an interrupted turn instead of keeping it idle", async () => {
+  fixture.codex = [
+    { method: "turn/completed", params: { turn: { id: "turn", status: "interrupted" } } },
+  ];
+  const events: ChatEvent[] = [];
+  await codexProvider.sendTurn({ requestId: "stopped", input: "Check" }, settings, (event) =>
+    events.push(event),
+  );
+  expect(events.at(-1)).toMatchObject({ type: "error", message: "cancelled" });
+  expect(fixture.killed).toHaveBeenCalledOnce();
 });

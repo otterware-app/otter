@@ -64,33 +64,37 @@ afterEach(() => vi.unstubAllGlobals());
 
 async function connect() {
   fetchMock.mockResolvedValueOnce(Response.json({ results: [], next_cursor: null }));
-  await connectTodoist(" test-token ");
+  await Effect.runPromise(connectTodoist(" test-token "));
   fetchMock.mockClear();
   broadcast.mockClear();
 }
 
 describe("Todoist connection", () => {
   it("verifies a token before saving it and never returns it in status", async () => {
-    expect(await todoistStatus()).toEqual({ connected: false });
+    expect(await Effect.runPromise(todoistStatus())).toEqual({ connected: false });
     await connect();
-    expect(await todoistStatus()).toEqual({ connected: true });
+    expect(await Effect.runPromise(todoistStatus())).toEqual({ connected: true });
     expect(secrets.get("todoist-token")).toBe("test-token");
-    await disconnectTodoist();
-    expect(await todoistStatus()).toEqual({ connected: false });
+    await Effect.runPromise(disconnectTodoist());
+    expect(await Effect.runPromise(todoistStatus())).toEqual({ connected: false });
     expect(broadcast).toHaveBeenCalledWith("todoist:changed", undefined);
   });
 
   it("keeps a working token if its replacement is rejected", async () => {
     await connect();
     fetchMock.mockResolvedValueOnce(new Response("secret upstream detail", { status: 401 }));
-    await expect(connectTodoist("invalid")).rejects.toThrow("Todoist rejected this token");
+    await expect(Effect.runPromise(connectTodoist("invalid"))).rejects.toThrow(
+      "Todoist rejected this token",
+    );
     expect(secrets.get("todoist-token")).toBe("test-token");
     expect(broadcast).not.toHaveBeenCalled();
   });
 
   it("rejects invalid tokens and disconnected requests without hitting the network", async () => {
-    await expect(connectTodoist("bad\ntoken")).rejects.toThrow("valid Todoist API token");
-    await expect(todoistTasks()).rejects.toThrow("Connect Todoist");
+    await expect(Effect.runPromise(connectTodoist("bad\ntoken"))).rejects.toThrow(
+      "valid Todoist API token",
+    );
+    await expect(Effect.runPromise(todoistTasks())).rejects.toThrow("Connect Todoist");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -99,14 +103,16 @@ describe("Todoist connection", () => {
     async (status) => {
       await connect();
       fetchMock.mockResolvedValueOnce(new Response("secret upstream detail", { status }));
-      await expect(todoistTasks()).rejects.toThrow(/Todoist/);
+      await expect(Effect.runPromise(todoistTasks())).rejects.toThrow(/Todoist/);
     },
   );
 
   it("reports network failure and does not automatically repeat a write", async () => {
     await connect();
     fetchMock.mockRejectedValueOnce(new TypeError("fetch failed"));
-    await expect(completeTodoistTask("one", requestId)).rejects.toThrow("Check your connection");
+    await expect(Effect.runPromise(completeTodoistTask("one", requestId))).rejects.toThrow(
+      "Check your connection",
+    );
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
@@ -120,7 +126,7 @@ describe("Todoist projects and tasks", () => {
     fetchMock.mockResolvedValueOnce(
       Response.json({ results: [{ id: "2", name: "Home" }], next_cursor: null }),
     );
-    expect(await todoistProjects()).toEqual([
+    expect(await Effect.runPromise(todoistProjects())).toEqual([
       { id: "1", name: "Work" },
       { id: "2", name: "Home" },
     ]);
@@ -130,7 +136,7 @@ describe("Todoist projects and tasks", () => {
   it("does not loop forever on a repeated cursor", async () => {
     await connect();
     fetchMock.mockImplementation(async () => Response.json({ results: [], next_cursor: "a.b" }));
-    await expect(todoistProjects()).rejects.toThrow("repeated page");
+    await expect(Effect.runPromise(todoistProjects())).rejects.toThrow("repeated page");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -138,7 +144,7 @@ describe("Todoist projects and tasks", () => {
     await connect();
     const page = { results: [{ id: "one", content: "Task" }], next_cursor: "next.page" };
     fetchMock.mockResolvedValueOnce(Response.json(page));
-    expect(await todoistTasks("a&b", "page.one")).toEqual(page);
+    expect(await Effect.runPromise(todoistTasks("a&b", "page.one"))).toEqual(page);
     const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
     expect(url.searchParams.get("project_id")).toBe("a&b");
     expect(url.searchParams.get("cursor")).toBe("page.one");
@@ -156,7 +162,7 @@ describe("Todoist projects and tasks", () => {
       requestId,
       email: { accountId: "me@example.com", messageId: "message-1" },
     };
-    await createTodoistTask(input);
+    await Effect.runPromise(createTodoistTask(input));
     const first = body();
     expect(first).toEqual({
       type: "item_add",
@@ -171,7 +177,7 @@ describe("Todoist projects and tasks", () => {
         priority: 4,
       },
     });
-    await createTodoistTask(input);
+    await Effect.runPromise(createTodoistTask(input));
     expect(body()).toEqual(first);
     const options = fetchMock.mock.calls[0]?.[1];
     expect(options?.headers).toEqual({
@@ -185,20 +191,26 @@ describe("Todoist projects and tasks", () => {
   it("supports standalone tasks with Todoist's Inbox and normal priority defaults", async () => {
     await connect();
     fetchMock.mockResolvedValueOnce(success());
-    await createTodoistTask({ content: "A task", requestId });
+    await Effect.runPromise(createTodoistTask({ content: "A task", requestId }));
     expect(body().args).toEqual({ content: "A task", description: "", priority: 1 });
   });
 
   it("rejects invalid input and missing source emails before creating anything", async () => {
     await connect();
-    await expect(createTodoistTask({ content: " ", requestId })).rejects.toThrow();
-    await expect(createTodoistTask({ content: "Task", priority: 5, requestId })).rejects.toThrow();
     await expect(
-      createTodoistTask({
-        content: "Task",
-        requestId,
-        email: { accountId: "me@example.com", messageId: "gone" },
-      }),
+      Effect.runPromise(createTodoistTask({ content: " ", requestId })),
+    ).rejects.toThrow();
+    await expect(
+      Effect.runPromise(createTodoistTask({ content: "Task", priority: 5, requestId })),
+    ).rejects.toThrow();
+    await expect(
+      Effect.runPromise(
+        createTodoistTask({
+          content: "Task",
+          requestId,
+          email: { accountId: "me@example.com", messageId: "gone" },
+        }),
+      ),
     ).rejects.toThrow("no longer available");
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -206,13 +218,15 @@ describe("Todoist projects and tasks", () => {
   it("closes tasks with item_close so recurring tasks advance, and rejects per-command errors", async () => {
     await connect();
     fetchMock.mockResolvedValueOnce(success());
-    await completeTodoistTask("recurring-task", requestId);
+    await Effect.runPromise(completeTodoistTask("recurring-task", requestId));
     expect(body()).toEqual({ type: "item_close", uuid: requestId, args: { id: "recurring-task" } });
     broadcast.mockClear();
     fetchMock.mockResolvedValueOnce(
       Response.json({ sync_status: { [requestId]: { error_code: 20 } } }),
     );
-    await expect(completeTodoistTask("gone", requestId)).rejects.toThrow("could not save");
+    await expect(Effect.runPromise(completeTodoistTask("gone", requestId))).rejects.toThrow(
+      "could not save",
+    );
     expect(broadcast).not.toHaveBeenCalled();
   });
 
@@ -237,7 +251,7 @@ describe("Todoist task management", () => {
   it("sends server-side filters and preserves them across pages", async () => {
     await connect();
     fetchMock.mockResolvedValueOnce(Response.json({ results: [], next_cursor: null }));
-    await todoistTasks(undefined, "a.b", "today | overdue");
+    await Effect.runPromise(todoistTasks(undefined, "a.b", "today | overdue"));
     const url = new URL(String(fetchMock.mock.calls[0]![0]));
     expect(url.pathname).toBe("/api/v1/tasks/filter");
     expect(url.searchParams.get("query")).toBe("today | overdue");
@@ -246,14 +260,16 @@ describe("Todoist task management", () => {
   it("creates task labels, section and assignee using Sync field names", async () => {
     await connect();
     fetchMock.mockResolvedValueOnce(success());
-    await createTodoistTask({
-      content: "Task",
-      projectId: "work",
-      sectionId: "planning",
-      assigneeId: "sam",
-      labels: ["followup"],
-      requestId,
-    });
+    await Effect.runPromise(
+      createTodoistTask({
+        content: "Task",
+        projectId: "work",
+        sectionId: "planning",
+        assigneeId: "sam",
+        labels: ["followup"],
+        requestId,
+      }),
+    );
     expect(body().args).toMatchObject({
       section_id: "planning",
       responsible_uid: "sam",
@@ -263,14 +279,16 @@ describe("Todoist task management", () => {
   it("edits without moving subtasks and leaves an unchanged due date alone", async () => {
     await connect();
     fetchMock.mockResolvedValueOnce(success());
-    await updateTodoistTask({
-      id: "child",
-      content: "Edited",
-      labels: [],
-      assigneeId: null,
-      requestId,
-      moveRequestId: crypto.randomUUID(),
-    });
+    await Effect.runPromise(
+      updateTodoistTask({
+        id: "child",
+        content: "Edited",
+        labels: [],
+        assigneeId: null,
+        requestId,
+        moveRequestId: crypto.randomUUID(),
+      }),
+    );
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(body().type).toBe("item_update");
     expect(body().args).toEqual({
@@ -295,7 +313,7 @@ describe("Todoist task management", () => {
       requestId,
       moveRequestId,
     };
-    await updateTodoistTask(input);
+    await Effect.runPromise(updateTodoistTask(input));
     const first = JSON.parse(
       (fetchMock.mock.calls[0]![1]!.body as URLSearchParams).get("commands")!,
     )[0];
@@ -305,7 +323,7 @@ describe("Todoist task management", () => {
       args: { id: "one", section_id: "planning" },
     });
     expect(body().args.due).toBeNull();
-    await updateTodoistTask(input);
+    await Effect.runPromise(updateTodoistTask(input));
     expect(
       JSON.parse((fetchMock.mock.calls[2]![1]!.body as URLSearchParams).get("commands")!)[0],
     ).toEqual(first);
@@ -313,20 +331,22 @@ describe("Todoist task management", () => {
   it("adds a timed reminder for the item, then removes it", async () => {
     await connect();
     fetchMock.mockImplementation(async () => success());
-    await addTodoistReminder({ itemId: "one", due: "tomorrow at 9am", requestId });
+    await Effect.runPromise(
+      addTodoistReminder({ itemId: "one", due: "tomorrow at 9am", requestId }),
+    );
     expect(body()).toMatchObject({
       type: "reminder_add",
       temp_id: requestId,
       args: { item_id: "one", type: "absolute", due: { string: "tomorrow at 9am" } },
     });
-    await deleteTodoistReminder("reminder", requestId);
+    await Effect.runPromise(deleteTodoistReminder("reminder", requestId));
     expect(body()).toEqual({ type: "reminder_delete", uuid: requestId, args: { id: "reminder" } });
   });
   it("loads project-specific sections and collaborators", async () => {
     await connect();
     fetchMock.mockImplementation(async () => Response.json({ results: [], next_cursor: null }));
-    await todoistSections("work");
-    await todoistCollaborators("a/b");
+    await Effect.runPromise(todoistSections("work"));
+    await Effect.runPromise(todoistCollaborators("a/b"));
     expect(String(fetchMock.mock.calls[0]![0])).toContain("project_id=work");
     expect(String(fetchMock.mock.calls[1]![0])).toContain("projects/a%2Fb/collaborators");
   });
@@ -337,18 +357,20 @@ describe("Todoist connection changes", () => {
     await connect();
     const moveRequestId = crypto.randomUUID();
     fetchMock.mockImplementationOnce(async () => {
-      await connectTodoist("replacement");
+      await Effect.runPromise(connectTodoist("replacement"));
       return Response.json({ sync_status: { [moveRequestId]: "ok" } });
     });
     fetchMock.mockResolvedValueOnce(Response.json({ results: [] }));
     await expect(
-      updateTodoistTask({
-        id: "task",
-        projectId: "elsewhere",
-        content: "private",
-        requestId,
-        moveRequestId,
-      }),
+      Effect.runPromise(
+        updateTodoistTask({
+          id: "task",
+          projectId: "elsewhere",
+          content: "private",
+          requestId,
+          moveRequestId,
+        }),
+      ),
     ).rejects.toThrow("connection changed");
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(broadcast.mock.calls.map(([channel]) => channel)).toEqual([
@@ -362,15 +384,17 @@ describe("Todoist connection changes", () => {
     await connect();
     fetchMock.mockResolvedValueOnce(Response.json({ results: [] }));
     vi.mocked(selectedMessageLink).mockImplementationOnce(async () => {
-      await connectTodoist("replacement");
+      await Effect.runPromise(connectTodoist("replacement"));
       return "https://mail.otterware.app/me%40example.com/INBOX/message-1";
     });
     await expect(
-      createTodoistTask({
-        content: "personal email",
-        requestId,
-        email: { accountId: "me@example.com", messageId: "message-1" },
-      }),
+      Effect.runPromise(
+        createTodoistTask({
+          content: "personal email",
+          requestId,
+          email: { accountId: "me@example.com", messageId: "message-1" },
+        }),
+      ),
     ).rejects.toThrow("connection changed");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("GET");
@@ -379,19 +403,36 @@ describe("Todoist connection changes", () => {
   it("keeps a disconnected response from contributing pages to a new project list", async () => {
     await connect();
     fetchMock.mockImplementationOnce(async () => {
-      await disconnectTodoist();
+      await Effect.runPromise(disconnectTodoist());
       return Response.json({ results: [{ id: "old", name: "Old" }], next_cursor: "next" });
     });
-    await expect(todoistProjects()).rejects.toThrow("connection changed");
+    await expect(Effect.runPromise(todoistProjects())).rejects.toThrow("connection changed");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("ignores an earlier successful verification after disconnect", async () => {
     fetchMock.mockImplementationOnce(async () => {
-      await disconnectTodoist();
+      await Effect.runPromise(disconnectTodoist());
       return Response.json({ results: [] });
     });
-    await expect(connectTodoist("stale")).rejects.toThrow("connection changed");
-    expect(await todoistStatus()).toEqual({ connected: false });
+    await expect(Effect.runPromise(connectTodoist("stale"))).rejects.toThrow("connection changed");
+    expect(await Effect.runPromise(todoistStatus())).toEqual({ connected: false });
   });
+});
+
+it("aborts an unanswered task write at its deadline without replaying it", async () => {
+  await connect();
+  vi.useFakeTimers();
+  try {
+    fetchMock.mockImplementationOnce(() => new Promise<Response>(() => {}));
+    const failed = expect(Effect.runPromise(completeTodoistTask("one", requestId))).rejects.toThrow(
+      "Check your connection",
+    );
+    await vi.advanceTimersByTimeAsync(20_001);
+    await failed;
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });

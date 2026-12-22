@@ -1,10 +1,16 @@
-import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
 import type { ChatSessionMessage } from "@otter/core/extension-kit";
 import { contentBlocks, toolResultText, stepUnlessHidden, type Block } from "./blocks.ts";
 
-export function chatHistory(messages: SessionMessage[]): ChatSessionMessage[] {
+const entry = z.object({
+  type: z.string(),
+  message: z.unknown().optional(),
+  parent_tool_use_id: z.string().nullish(),
+});
+export function chatHistory(messages: unknown[]): ChatSessionMessage[] {
   const hiddenTools = new Set<string>();
   return messages
+    .flatMap((value) => entry.safeParse(value).data ?? [])
     .filter((message) => !message.parent_tool_use_id)
     .flatMap(({ type, message }) => {
       const blocks = contentBlocks(message);

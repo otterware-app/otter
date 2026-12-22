@@ -57,11 +57,13 @@ it("rejects an empty attachment ID instead of saving the entire message as proof
 
 it("does not submit a proof fetched for another user's mail", async () => {
   await expect(
-    proofFromMessage("workspace", {
-      accountId: "account",
-      messageId: "message",
-      attachmentId: "file",
-    }),
+    Effect.runPromise(
+      proofFromMessage("workspace", {
+        accountId: "account",
+        messageId: "message",
+        attachmentId: "file",
+      }),
+    ),
   ).rejects.toThrow("Sign in");
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -75,7 +77,7 @@ it("drops a mutation result decoded after an account switch", async () => {
       },
     }),
   );
-  await expect(amendEntry("workspace", "entry", {})).rejects.toThrow("Sign in");
+  await expect(Effect.runPromise(amendEntry("workspace", "entry", {}))).rejects.toThrow("Sign in");
 });
 
 it("does not open a proof or offer to save an export after a switch during download", async () => {
@@ -87,7 +89,9 @@ it("does not open a proof or offer to save an export after a switch during downl
       },
     }),
   );
-  await expect(openProof("workspace", "proof", "proof.pdf")).rejects.toThrow("Sign in");
+  await expect(Effect.runPromise(openProof("workspace", "proof", "proof.pdf"))).rejects.toThrow(
+    "Sign in",
+  );
   expect(userFiles.open).not.toHaveBeenCalled();
   user = "first";
   fetch.mockResolvedValueOnce(
@@ -98,7 +102,7 @@ it("does not open a proof or offer to save an export after a switch during downl
       },
     }),
   );
-  await expect(exportFile("workspace", {})).rejects.toThrow("Sign in");
+  await expect(Effect.runPromise(exportFile("workspace", {}))).rejects.toThrow("Sign in");
   expect(userFiles.save).not.toHaveBeenCalled();
 });
 
@@ -107,7 +111,7 @@ it("drops an old saved list after account switch", async () => {
     user = "other";
     return JSON.stringify({ at: 1, data: { data: ["old"] } });
   });
-  expect(await saved("workspaces", "")).toBeNull();
+  expect(await Effect.runPromise(saved("workspaces", ""))).toBeNull();
   expect(files.read).toHaveBeenCalledOnce();
 });
 
@@ -127,11 +131,11 @@ it("clears saved lists after already accepted writes finish", async () => {
   files.list
     .mockResolvedValueOnce([{ name: "private.json" }])
     .mockResolvedValueOnce([{ name: "private.json" }]);
-  saveList(user, "workspaces", { data: [] });
+  Effect.runPromise(saveList(user, "workspaces", { data: [] }));
   await started;
   expect(writesUnderway()).toBe(true);
   user = "other";
-  const forgetting = forgetLists();
+  const forgetting = Effect.runPromise(forgetLists());
   await Promise.resolve();
   expect(files.list).not.toHaveBeenCalled();
   release();
