@@ -9,7 +9,8 @@ import type * as Fiber from "effect/Fiber";
  * Checked every minute, and at once when Otter's relay says Hermes delivered something.
  */
 
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import { agentSettings, logger } from "@otter/core/extension-kit";
 import type {
   AgentContext,
@@ -40,11 +41,18 @@ import {
   toOtter,
   type HermesJob,
 } from "./schedules.ts";
-const deliverySettings = z.object({
-  baseUrl: z.string(),
-  agentModel: z.string().catch(""),
-  mutedJobs: z.string().optional().catch(undefined),
+
+const deliverySettings = S.Struct({
+  baseUrl: S.String,
+  agentModel: S.String.pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(""))),
+    S.withDecodingDefault(Effect.succeed("")),
+  ),
+  mutedJobs: S.optional(S.String).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
 });
+const readDeliverySettings = S.decodeUnknownOption(deliverySettings);
 
 /** A delivery's request id: `delivered:<session>`, or `delivered:<session>@<message>` for what follows a message. */
 export const DELIVERED = "delivered:";
@@ -114,7 +122,7 @@ const newChats = Effect.fnUntraced(function* (
   d: Deliveries,
   w: Watching,
   ready: Ready,
-  sessions: RawSession[],
+  sessions: readonly RawSession[],
   deliveryOf: (session: RawSession) => ChatDelivery | null,
 ) {
   const since = Date.now() - BACKLOG_MS;
@@ -178,7 +186,7 @@ const inChats = Effect.fnUntraced(function* (
   d: Deliveries,
   w: Watching,
   ready: Ready,
-  recent: RawSession[],
+  recent: readonly RawSession[],
 ) {
   const active = new Map(recent.map((s) => [String(s.id), toMillis(s.last_active)]));
   for (const [id, chat] of w.sessions) {
@@ -200,7 +208,7 @@ function showNewRows(
   w: Watching,
   id: string,
   chat: WatchedSession,
-  rows: RawMessage[],
+  rows: readonly RawMessage[],
 ): void {
   const last = rows.at(-1)?.id;
   if (last === undefined) return;
@@ -220,22 +228,24 @@ function showNewRows(
   chat.cursor = String(last);
 }
 
-const rowsAfter = (rows: RawMessage[], id: number) => rows.filter((row) => (row.id ?? 0) > id);
+const rowsAfter = (rows: readonly RawMessage[], id: number) =>
+  rows.filter((row) => (row.id ?? 0) > id);
 
-function lastExchangeSince(rows: RawMessage[], since: number): RawMessage[] {
+function lastExchangeSince(rows: readonly RawMessage[], since: number): RawMessage[] {
   const yours = rows.findLastIndex((row) => row.role === "user");
   return rows.slice(Math.max(yours, 0)).filter((row) => toMillis(row.timestamp) > since);
 }
 
-const isTurnFromAnotherApp = (rows: RawMessage[]) => rows.some((row) => row.role === "user");
+const isTurnFromAnotherApp = (rows: readonly RawMessage[]) =>
+  rows.some((row) => row.role === "user");
 
-const isDelivery = (rows: RawMessage[]) =>
+const isDelivery = (rows: readonly RawMessage[]) =>
   rows.length > 0 && !isTurnFromAnotherApp(rows) && said(rows.map(toMessage));
 
 const checkDeliveries = Effect.fn("Hermes.checkDeliveries")(function* (d: Deliveries) {
   const w = d.watching;
   if (!w) return;
-  const settings = deliverySettings.safeParse(yield* agentSettings(d.agent.id)).data;
+  const settings = Option.getOrUndefined(readDeliverySettings(yield* agentSettings(d.agent.id)));
   if (!settings) return;
   const ready = yield* requireReady(settings, d.agent.secrets);
   const [cron, sent, recent, { jobs }] = yield* Effect.all(

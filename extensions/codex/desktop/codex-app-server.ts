@@ -5,7 +5,9 @@
  * response. Protocol types: `codex app-server generate-ts --out <dir>`.
  */
 
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
 import * as Data from "effect/Data";
 import * as Cause from "effect/Cause";
 import * as Queue from "effect/Queue";
@@ -24,18 +26,35 @@ import type { CodexSettings } from "./settings.ts";
 
 import { REQUEST_TIMEOUT_MS } from "./timeouts.ts";
 
+const initialized = S.Struct({
+  userAgent: S.optional(S.String).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+});
+const readInitialized = S.decodeUnknownEffect(initialized);
+
 export type Notification = { method: string; params: Record<string, unknown> };
 export type ServerRequest = Notification & { id: number | string };
 
 export class CodexSpawnError extends Data.TaggedError("CodexSpawnError")<{ message: string }> {}
 
-const frame = z.object({
-  id: z.union([z.number(), z.string()]).nullish(),
-  method: z.string().optional(),
-  params: z.record(z.string(), z.unknown()).nullish(),
-  result: z.unknown().optional(),
-  error: z.object({ message: z.string().optional().catch(undefined) }).nullish(),
+const frame = S.Struct({
+  id: S.optional(S.NullOr(S.Union([S.Finite, S.String]))),
+  method: S.optional(S.String),
+  params: S.optional(S.NullOr(S.Record(recordKey, S.Unknown))),
+  result: S.optional(S.Unknown),
+  error: S.optional(
+    S.NullOr(
+      S.Struct({
+        message: S.optional(S.String).pipe(
+          S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+        ),
+      }),
+    ),
+  ),
 });
+const readFrame = S.decodeUnknownOption(frame);
+
 function lines(pipe: Readable) {
   return Stream.callback<string, Error>((queue) =>
     subscribe(() => {
@@ -149,7 +168,7 @@ export class CodexAppServer {
         capabilities: { experimentalApi: true },
       },
       REQUEST_TIMEOUT_MS,
-      z.object({ userAgent: z.string().optional().catch(undefined) }),
+      readInitialized,
     );
     server.version = init.userAgent?.match(/\/([^\s]+)/)?.[1] ?? null;
     yield* evaluate(() => server.notify("initialized"));
@@ -164,10 +183,15 @@ export class CodexAppServer {
     method: string,
     params: unknown,
     timeoutMs: number,
-    schema: z.ZodType<T>,
+    decode: (value: unknown) => Effect.Effect<T, Error>,
   ): Effect.Effect<T, Error>;
   request(method: string, params?: unknown, timeoutMs?: number): Effect.Effect<unknown, Error>;
-  request(method: string, params: unknown = {}, timeoutMs = 0, schema?: z.ZodType) {
+  request(
+    method: string,
+    params: unknown = {},
+    timeoutMs = 0,
+    decode?: (value: unknown) => Effect.Effect<unknown, Error>,
+  ) {
     return Effect.suspend(() => {
       if (this.exited) return Effect.fail(new Error("Codex app-server exited."));
       const id = this.nextId++;
@@ -192,7 +216,7 @@ export class CodexAppServer {
         ),
         Effect.withSpan("Codex.request", { attributes: { method } }),
       );
-    }).pipe(Effect.flatMap((value) => evaluate(() => (schema ? schema.parse(value) : value))));
+    }).pipe(Effect.flatMap((value) => (decode ? decode(value) : Effect.succeed(value))));
   }
 
   notify(method: string, params?: unknown): void {
@@ -215,7 +239,7 @@ export class CodexAppServer {
     } catch {
       return;
     }
-    const message = frame.safeParse(value).data;
+    const message = Option.getOrUndefined(readFrame(value));
     if (!message) return;
     if (message.method && message.id != null) {
       this.onServerRequest({

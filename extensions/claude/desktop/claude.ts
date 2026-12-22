@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -25,6 +26,25 @@ import { claudeBinary, loadClaudeSdk } from "./sdk.ts";
 import { openSession, armIdle, closeSession } from "./sessions.ts";
 import { permissionMode } from "./permissions.ts";
 import { chatHistory } from "./history.ts";
+
+const missingBinary = S.Struct({ code: S.Literal("ENOENT") });
+const isMissingBinary = S.is(missingBinary);
+const sessionList = S.Array(
+  S.Struct({
+    sessionId: S.String,
+    customTitle: S.optional(S.NullOr(S.String)),
+    summary: S.String.pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(""))),
+      S.withDecodingDefault(Effect.succeed("")),
+    ),
+    lastModified: S.Finite.pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(0))),
+      S.withDecodingDefault(Effect.succeed(0)),
+    ),
+    firstPrompt: S.optional(S.NullOr(S.String)),
+  }),
+);
+const readSessionList = S.decodeUnknownEffect(sessionList);
 
 const PROBE_TIMEOUT_MS = 25_000;
 
@@ -68,9 +88,7 @@ export function createClaude(): ChatProvider<ClaudeSettings> {
           yield* ensureShellPath();
           const checked = yield* Effect.result(claudeVersion(settings, activity));
           if (checked._tag === "Failure") {
-            const missing = z
-              .object({ code: z.literal("ENOENT") })
-              .safeParse(checked.failure).success;
+            const missing = isMissingBinary(checked.failure);
             return {
               ...base,
               installed: !missing,
@@ -271,19 +289,7 @@ export function createClaude(): ChatProvider<ClaudeSettings> {
           const { listSessions } = yield* attempt(loadClaudeSdk);
           const dir = yield* agentWorkspace;
           const result = yield* attempt(() => listSessions({ dir, limit }));
-          const sessionsInfo = yield* evaluate(() =>
-            z
-              .array(
-                z.object({
-                  sessionId: z.string(),
-                  customTitle: z.string().nullish(),
-                  summary: z.string().catch(""),
-                  lastModified: z.number().catch(0),
-                  firstPrompt: z.string().nullish(),
-                }),
-              )
-              .parse(result),
-          );
+          const sessionsInfo = yield* readSessionList(result);
           return sessionsInfo.map((s) => ({
             id: s.sessionId,
             title: s.customTitle ?? (s.summary || null),

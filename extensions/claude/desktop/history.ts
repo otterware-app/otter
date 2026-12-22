@@ -1,16 +1,20 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+
 import type { ChatSessionMessage } from "@otter/core/extension-kit";
 import { contentBlocks, toolResultText, stepUnlessHidden, type Block } from "./blocks.ts";
 
-const entry = z.object({
-  type: z.string(),
-  message: z.unknown().optional(),
-  parent_tool_use_id: z.string().nullish(),
+const entry = S.Struct({
+  type: S.String,
+  message: S.optional(S.Unknown),
+  parent_tool_use_id: S.optional(S.NullOr(S.String)),
 });
+const readEntry = S.decodeUnknownOption(entry);
+
 export function chatHistory(messages: unknown[]): ChatSessionMessage[] {
   const hiddenTools = new Set<string>();
   return messages
-    .flatMap((value) => entry.safeParse(value).data ?? [])
+    .flatMap((value) => Option.getOrUndefined(readEntry(value)) ?? [])
     .filter((message) => !message.parent_tool_use_id)
     .flatMap(({ type, message }) => {
       const blocks = contentBlocks(message);

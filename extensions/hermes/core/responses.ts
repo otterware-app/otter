@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import {
   evaluate,
@@ -23,32 +24,42 @@ type ResponsesTurn = {
 
 type Reply = { requestId: string; emit: Emit; text: TextStream; responseId: string | null };
 
-const itemSchema = z.object({
+const itemSchema = S.Struct({
   type: field,
   id: field,
-  content: z.unknown().optional(),
+  content: S.optional(S.Unknown),
   name: field,
   arguments: field,
-  output: z
-    .union([z.array(z.object({ text: field }).catch({})), z.string()])
-    .optional()
-    .catch(undefined),
+  output: S.optional(
+    S.Union([
+      S.Array(
+        S.Struct({ text: field }).pipe(S.catchDecoding(() => Effect.succeed(Option.some({})))),
+      ),
+      S.String,
+    ]),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
 });
-type Item = z.infer<typeof itemSchema>;
-const responseEvent = z.object({
+type Item = typeof itemSchema.Type;
+const responseEvent = S.Struct({
   type: field,
   delta: field,
-  item: itemSchema.optional().catch(undefined),
-  response: z
-    .object({ id: field, error: z.object({ message: field }).optional().catch(undefined) })
-    .optional()
-    .catch(undefined),
+  item: S.optional(itemSchema).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  response: S.optional(
+    S.Struct({
+      id: field,
+      error: S.optional(S.Struct({ message: field })).pipe(
+        S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+      ),
+    }),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
 });
+const readResponseEvent = S.decodeUnknownOption(responseEvent);
+
 export const streamResponsesTurn = Effect.fnUntraced(function* (turn: ResponsesTurn) {
   const { requestId, emit } = turn;
   const reply: Reply = { requestId, emit, text: new TextStream(requestId, emit), responseId: null };
   let failure: string | undefined;
-  yield* readSse(postTurn(turn), turn.idle, responseEvent).pipe(
+  yield* readSse(postTurn(turn), turn.idle, readResponseEvent).pipe(
     Stream.runForEachWhile((event) =>
       evaluate(() => {
         if (event.type === "response.failed") {
@@ -91,7 +102,7 @@ function postTurn({ ready, modelFields, input, previousResponseId }: ResponsesTu
   });
 }
 
-function onResponsesEvent(reply: Reply, event: z.infer<typeof responseEvent>): void {
+function onResponsesEvent(reply: Reply, event: typeof responseEvent.Type): void {
   switch (event.type) {
     case "response.created":
     case "response.completed":

@@ -1,21 +1,37 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
 import { TOOL_OUTPUT_CHARS, claudeStep, type ToolStep } from "@otter/core/extension-kit";
 
-const text = z.string().optional().catch(undefined);
-const block = z.object({
+const text = S.optional(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const block = S.Struct({
   type: text,
   text,
   id: text,
   name: text,
-  input: z.record(z.string(), z.unknown()).optional().catch(undefined),
+  input: S.optional(S.Record(recordKey, S.Unknown)).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
   tool_use_id: text,
-  content: z.unknown().optional(),
-  is_error: z.boolean().optional().catch(undefined),
+  content: S.optional(S.Unknown),
+  is_error: S.optional(S.Boolean).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
 });
-export type Block = z.infer<typeof block>;
-const body = z.object({ content: z.union([z.string(), z.array(block.catch({}))]) });
-export function contentBlocks(message: unknown): Block[] {
-  const content = body.safeParse(message).data?.content;
+export type Block = typeof block.Type;
+const body = S.Struct({
+  content: S.Union([
+    S.String,
+    S.Array(block.pipe(S.catchDecoding(() => Effect.succeed(Option.some({}))))),
+  ]),
+});
+const readBody = S.decodeUnknownOption(body);
+
+export function contentBlocks(message: unknown): readonly Block[] {
+  const content = Option.getOrUndefined(readBody(message))?.content;
   return typeof content === "string" ? [{ type: "text", text: content }] : (content ?? []);
 }
 

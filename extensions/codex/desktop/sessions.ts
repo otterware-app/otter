@@ -1,9 +1,10 @@
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import * as Data from "effect/Data";
-import { z } from "zod";
+import * as S from "effect/Schema";
+
 import * as Effect from "effect/Effect";
-import { CodexAppServer } from "./codex-app-server.ts";
+import { CodexAppServer, type CodexSpawnError } from "./codex-app-server.ts";
 import {
   AGENT_INSTRUCTIONS,
   MCP_SERVER_NAME,
@@ -51,12 +52,14 @@ function isMissingThread(error: unknown): boolean {
 }
 
 class MissingThread extends Data.TaggedError("MissingThread") {}
-const thread = z.object({ thread: z.object({ id: z.string() }) });
+const thread = S.Struct({ thread: S.Struct({ id: S.String }) });
+const readThread = S.decodeUnknownEffect(thread);
+
 export const openSession = Effect.fnUntraced(function* (
   sessions: Sessions,
   settings: CodexSettings,
   sessionId: string | undefined,
-) {
+): Effect.fn.Return<Session, Error | CodexSpawnError> {
   const existing = sessionId ? sessions.get(sessionId) : undefined;
   if (existing?.server.alive) return existing;
   const scope = yield* Scope.make();
@@ -87,13 +90,13 @@ export const openSession = Effect.fnUntraced(function* (
         },
       },
     };
-    const start = server.request("thread/start", params, REQUEST_TIMEOUT_MS, thread);
+    const start = server.request("thread/start", params, REQUEST_TIMEOUT_MS, readThread);
     const resume = server
       .request(
         "thread/resume",
         { threadId: sessionId, ...params, excludeTurns: true },
         REQUEST_TIMEOUT_MS,
-        thread,
+        readThread,
       )
       .pipe(
         Effect.mapError((error): Error | MissingThread =>

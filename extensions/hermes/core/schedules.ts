@@ -7,7 +7,10 @@
  */
 
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
+import { readableItems } from "@otter/shared/schema";
+
 import { evaluate, attempt, saveAgentSettings } from "@otter/core/extension-kit";
 import type {
   AgentContext,
@@ -34,24 +37,28 @@ import {
   request,
   field,
   readError,
+  refusal,
 } from "./http.ts";
 import type { HermesSettings } from "./settings.ts";
 
-const flag = z.boolean().optional().catch(undefined);
-const jobSchema = z.object({
-  id: z.string(),
+const flag = S.optional(S.Boolean).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const jobSchema = S.Struct({
+  id: S.String,
   name: field,
   prompt: field,
-  schedule: z
-    .object({
+  schedule: S.optional(
+    S.Struct({
       kind: field,
       expr: field,
-      minutes: z.number().optional().catch(undefined),
+      minutes: S.optional(S.Finite).pipe(
+        S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+      ),
       run_at: field,
       display: field,
-    })
-    .optional()
-    .catch(undefined),
+    }),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
   schedule_display: field,
   timezone: field,
   enabled: flag,
@@ -63,14 +70,17 @@ const jobSchema = z.object({
   deliver: field,
   no_agent: flag,
 });
-export type HermesJob = z.infer<typeof jobSchema>;
-const oneJob = z.object({ job: jobSchema });
-const madeJob = z.object({ job: jobSchema.nullish().catch(undefined) });
-const jobsSchema = z.object({
-  jobs: z
-    .array(jobSchema.nullable().catch(null))
-    .transform((rows) => rows.filter((row) => row !== null)),
+export type HermesJob = typeof jobSchema.Type;
+const oneJob = S.Struct({ job: jobSchema });
+const readOneJob = S.decodeUnknownEffect(oneJob);
+const madeJob = S.Struct({
+  job: S.optional(S.NullOr(jobSchema)).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
 });
+const readMadeJob = S.decodeUnknownEffect(madeJob);
+const jobsSchema = S.Struct({ jobs: readableItems(jobSchema) });
+const readJobsSchema = S.decodeUnknownEffect(jobsSchema);
 
 const time = (iso: string | null | undefined) => {
   const at = iso ? Date.parse(iso) : NaN;
@@ -183,12 +193,13 @@ const jobsRequest = Effect.fnUntraced(function* (
   if (!response.ok) {
     const message = yield* readError(response, `Hermes answered ${response.status}.`);
     if (response.status === 404 && path.startsWith("/"))
-      return yield* Effect.fail(new Error("That task is gone from Hermes."));
+      return yield* refusal(response, "That task is gone from Hermes.");
     if (response.status === 404 || response.status === 501)
-      return yield* Effect.fail(
-        new Error("This Hermes doesn't run scheduled tasks. Update it to manage them here."),
+      return yield* refusal(
+        response,
+        "This Hermes doesn't run scheduled tasks. Update it to manage them here.",
       );
-    return yield* Effect.fail(new Error(message));
+    return yield* refusal(response, message);
   }
   return yield* attempt((): Promise<unknown> => response.json()).pipe(
     Effect.orElseSucceed(() => ({})),
@@ -196,13 +207,9 @@ const jobsRequest = Effect.fnUntraced(function* (
 }, Effect.timeout(JOBS_TIMEOUT_MS));
 
 export const listJobs = (ready: Ready) =>
-  jobsRequest(ready, "?include_disabled=true").pipe(
-    Effect.flatMap((value) => evaluate(() => jobsSchema.parse(value))),
-  );
+  jobsRequest(ready, "?include_disabled=true").pipe(Effect.flatMap(readJobsSchema));
 const jobOfId = (ready: Ready, id: string) =>
-  jobsRequest(ready, jobPath(id)).pipe(
-    Effect.flatMap((value) => evaluate(() => oneJob.parse(value))),
-  );
+  jobsRequest(ready, jobPath(id)).pipe(Effect.flatMap(readOneJob));
 
 const jobPath = (id: string) => `/${encodeURIComponent(id)}`;
 
@@ -322,7 +329,7 @@ export function hermesSchedules({
             method: "POST",
             body: { ...body, deliver: deliver ?? "local" },
           });
-          const made = yield* evaluate(() => madeJob.parse(value));
+          const made = yield* readMadeJob(value);
           saved = made.job?.id ?? "";
         }
         if (saved && input.resultsTo)

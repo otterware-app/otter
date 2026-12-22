@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import { CodexAppServer } from "./codex-app-server.ts";
 import type { ProviderModel, ProviderModelOption } from "@otter/core/extension-kit";
@@ -23,30 +24,52 @@ const REASONING_EFFORT_LABELS: Record<string, string> = {
 
 export const DEFAULT_SERVICE_TIER = "default";
 
-const model = z.object({
-  model: z.string(),
-  displayName: z.string().optional().catch(undefined),
-  isDefault: z.boolean().catch(false),
-  hidden: z.boolean().catch(false),
-  supportedReasoningEfforts: z.array(z.object({ reasoningEffort: z.string() })).catch([]),
-  defaultReasoningEffort: z.string().optional().catch(undefined),
-  serviceTiers: z
-    .array(
-      z.object({
-        id: z.string(),
-        name: z.string(),
-        description: z.string().optional().catch(undefined),
-      }),
-    )
-    .catch([]),
-  additionalSpeedTiers: z.array(z.string()).catch([]),
-  defaultServiceTier: z.string().nullish().catch(null),
+const model = S.Struct({
+  model: S.String,
+  displayName: S.optional(S.String).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  isDefault: S.Boolean.pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(false))),
+    S.withDecodingDefault(Effect.succeed(false)),
+  ),
+  hidden: S.Boolean.pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(false))),
+    S.withDecodingDefault(Effect.succeed(false)),
+  ),
+  supportedReasoningEfforts: S.Array(S.Struct({ reasoningEffort: S.String })).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some([]))),
+    S.withDecodingDefaultType(Effect.sync(() => [])),
+  ),
+  defaultReasoningEffort: S.optional(S.String).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  serviceTiers: S.Array(
+    S.Struct({
+      id: S.String,
+      name: S.String,
+      description: S.optional(S.String).pipe(
+        S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+      ),
+    }),
+  ).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some([]))),
+    S.withDecodingDefaultType(Effect.sync(() => [])),
+  ),
+  additionalSpeedTiers: S.Array(S.String).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some([]))),
+    S.withDecodingDefaultType(Effect.sync(() => [])),
+  ),
+  defaultServiceTier: S.optional(S.NullOr(S.String)).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(null))),
+  ),
 });
-type RawModel = z.infer<typeof model>;
-const modelPage = z.object({
-  data: model.array(),
-  nextCursor: z.string().nullable().default(null),
+type RawModel = typeof model.Type;
+const modelPage = S.Struct({
+  data: S.Array(model),
+  nextCursor: S.NullOr(S.String).pipe(S.withDecodingDefault(Effect.succeed(null))),
 });
+const readModelPage = S.decodeUnknownEffect(modelPage);
 
 function modelOptions(m: RawModel): ProviderModelOption[] {
   const options: ProviderModelOption[] = [];
@@ -99,11 +122,11 @@ export const listModels = Effect.fnUntraced(function* (server: CodexAppServer) {
   const models: ProviderModel[] = [];
   let cursor: string | null = null;
   do {
-    const page: { data: RawModel[]; nextCursor: string | null } = yield* server.request(
+    const page: { data: readonly RawModel[]; nextCursor: string | null } = yield* server.request(
       "model/list",
       cursor ? { cursor } : {},
       PROBE_TIMEOUT_MS,
-      modelPage,
+      readModelPage,
     );
     for (const m of page.data) {
       if (m.hidden) continue;

@@ -15,7 +15,7 @@ import {
   getOtterUser,
   logger,
   readAttachment,
-  TurnRefused,
+  type TurnRefused,
   type AgentContext,
   type AgentType,
   type ChatAttachment,
@@ -53,7 +53,7 @@ const upload = Effect.fnUntraced(function* (
   threadId: string,
   draft: boolean,
   attachments: readonly ChatAttachment[],
-) {
+): Effect.fn.Return<string[], Error | TurnRefused> {
   const ids: string[] = [];
   for (const attachment of attachments) {
     const bytes = yield* readAttachment(attachment);
@@ -213,7 +213,11 @@ export function createVarys(agent: AgentContext): VarysProvider {
         if (!varys) return emit({ requestId, type: "error", message: "not_configured" });
         const first = !turn.sessionId;
         const threadId = turn.sessionId ?? crypto.randomUUID();
-        const sent = yield* Effect.gen(function* () {
+        type Receipt = Awaited<ReturnType<Varys["threads"]["start" | "send"]>>;
+        const sent = yield* Effect.gen(function* (): Effect.fn.Return<
+          Receipt,
+          Error | TurnRefused
+        > {
           const [attachments, choice] = yield* Effect.all(
             [
               upload(varys, threadId, first, turn.attachments ?? []),
@@ -241,13 +245,14 @@ export function createVarys(agent: AgentContext): VarysProvider {
               )
             : yield* attempt(() => varys.threads.send(threadId, message));
         }).pipe(
-          Effect.catch((error) =>
-            error instanceof TurnRefused
-              ? Effect.fail(error)
-              : Effect.sync(() => {
-                  emit({ requestId, type: "error", message: failed(error) });
-                  return null;
-                }),
+          Effect.catchTag(
+            "TurnRefused",
+            (error) => Effect.fail(error),
+            (error) =>
+              Effect.sync(() => {
+                emit({ requestId, type: "error", message: failed(error) });
+                return null;
+              }),
           ),
         );
         if (!sent) return;

@@ -1,9 +1,11 @@
+import * as Predicate from "effect/Predicate";
 import * as Data from "effect/Data";
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { serverFor, utilityServer } from "./servers.ts";
-import { CodexSpawnError } from "./codex-app-server.ts";
+import type { CodexSpawnError } from "./codex-app-server.ts";
 import { agentActivity, evaluate, codexStep, dataUrl, TextStream } from "@otter/core/extension-kit";
 import {
   agentWorkspace,
@@ -51,38 +53,60 @@ export const codexAgent: AgentType<CodexSettings> = {
  * apart): seen while the computer was offline.
  */
 class RoutingFailed extends Data.TaggedError("RoutingFailed") {}
-const optionalText = z.string().optional().catch(undefined);
-const accountInfo = z.object({
-  account: z.object({ type: z.string(), email: optionalText, planType: optionalText }).nullish(),
-  requiresOpenaiAuth: z.boolean().catch(false),
+class AccessRevoked extends Data.TaggedError("AccessRevoked") {}
+const optionalText = S.optional(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const accountInfo = S.Struct({
+  account: S.optional(
+    S.NullOr(S.Struct({ type: S.String, email: optionalText, planType: optionalText })),
+  ),
+  requiresOpenaiAuth: S.Boolean.pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(false))),
+    S.withDecodingDefault(Effect.succeed(false)),
+  ),
 });
-const skills = z.object({
-  data: z.array(
-    z.object({
-      skills: z.array(
-        z.object({
-          name: z.string(),
-          description: z.string().catch(""),
+const readAccountInfo = S.decodeUnknownEffect(accountInfo);
+const skills = S.Struct({
+  data: S.Array(
+    S.Struct({
+      skills: S.Array(
+        S.Struct({
+          name: S.String,
+          description: S.String.pipe(
+            S.catchDecoding(() => Effect.succeed(Option.some(""))),
+            S.withDecodingDefault(Effect.succeed("")),
+          ),
           shortDescription: optionalText,
-          path: z.string(),
-          enabled: z.boolean().catch(false),
+          path: S.String,
+          enabled: S.Boolean.pipe(
+            S.catchDecoding(() => Effect.succeed(Option.some(false))),
+            S.withDecodingDefault(Effect.succeed(false)),
+          ),
         }),
       ),
     }),
   ),
 });
-const threads = z.object({
-  data: z.array(
-    z.object({
-      id: z.string(),
+const readSkills = S.decodeUnknownEffect(skills);
+const threads = S.Struct({
+  data: S.Array(
+    S.Struct({
+      id: S.String,
       name: optionalText,
       preview: optionalText,
-      updatedAt: z.number().catch(0),
+      updatedAt: S.Finite.pipe(
+        S.catchDecoding(() => Effect.succeed(Option.some(0))),
+        S.withDecodingDefault(Effect.succeed(0)),
+      ),
     }),
   ),
 });
-const history = z.object({ data: z.array(z.object({ items: itemSchema.array() })) });
-const startedTurn = z.object({ turn: z.object({ id: z.string() }) });
+const readThreads = S.decodeUnknownEffect(threads);
+const history = S.Struct({ data: S.Array(S.Struct({ items: S.Array(itemSchema) })) });
+const readHistory = S.decodeUnknownEffect(history);
+const startedTurn = S.Struct({ turn: S.Struct({ id: S.String }) });
+const readStartedTurn = S.decodeUnknownEffect(startedTurn);
 
 /** One Codex agent: its own app-servers, as it may run another binary or account (`homePath`). */
 export function createCodex(): ChatProvider<CodexSettings> {
@@ -104,14 +128,14 @@ export function createCodex(): ChatProvider<CodexSettings> {
         Effect.gen(function* () {
           const server = yield* serverFor(settings);
           const account = yield* server
-            .request("account/read", {}, PROBE_TIMEOUT_MS, accountInfo)
+            .request("account/read", {}, PROBE_TIMEOUT_MS, readAccountInfo)
             .pipe(
               Effect.mapError((error): Error | RoutingFailed =>
                 error.message === "workspace routing discovery failed"
                   ? new RoutingFailed()
                   : error,
               ),
-              Effect.retry({ times: 1, while: (error) => error instanceof RoutingFailed }),
+              Effect.retry({ times: 1, while: Predicate.isTagged("RoutingFailed") }),
               Effect.catchTag("RoutingFailed", () => Effect.succeed(null)),
             );
           if (!account) {
@@ -166,36 +190,39 @@ export function createCodex(): ChatProvider<CodexSettings> {
           orElse: () => Effect.fail(new Error("Timed out while checking Codex.")),
         }),
       );
+      const failed = (message: string, installed = true) => ({
+        ...base,
+        installed,
+        version: null,
+        status: "error" as const,
+        auth: { status: "unknown" as const },
+        message,
+      });
       return activity.owned(
         probe.pipe(
-          Effect.catch((error) =>
-            Effect.sync(() => {
-              const message = error instanceof Error ? error.message : String(error);
-              const missing = error instanceof CodexSpawnError;
-              if (
-                message.startsWith(
-                  "Your access token could not be refreshed because your refresh token was revoked.",
-                )
-              )
-                return {
-                  ...base,
-                  installed: true,
-                  version: null,
-                  status: "error" as const,
-                  auth: { status: "unauthenticated" as const },
-                  message: "Codex CLI is not authenticated. Run `codex login` and try again.",
-                };
-              return {
-                ...base,
-                installed: !missing,
-                version: null,
-                status: "error" as const,
-                auth: { status: "unknown" as const },
-                message: missing
-                  ? `${message}. Install it with \`npm i -g @openai/codex\` or set the binary path.`
-                  : `Codex app-server probe failed: ${message}`,
-              };
+          Effect.mapError((error): Error | CodexSpawnError | AccessRevoked =>
+            error.message.startsWith(
+              "Your access token could not be refreshed because your refresh token was revoked.",
+            )
+              ? new AccessRevoked()
+              : error,
+          ),
+          Effect.catchTag("AccessRevoked", () =>
+            Effect.succeed({
+              ...failed("Codex CLI is not authenticated. Run `codex login` and try again."),
+              auth: { status: "unauthenticated" as const },
             }),
+          ),
+          Effect.catchTag("CodexSpawnError", ({ message }) =>
+            Effect.succeed(
+              failed(
+                `${message}. Install it with \`npm i -g @openai/codex\` or set the binary path.`,
+                false,
+              ),
+            ),
+          ),
+          Effect.catch(({ message }) =>
+            Effect.succeed(failed(`Codex app-server probe failed: ${message}`)),
           ),
         ),
       );
@@ -215,19 +242,17 @@ export function createCodex(): ChatProvider<CodexSettings> {
                 (image) => dataUrl(image).pipe(Effect.map((url) => ({ type: "image", url }))),
                 { concurrency: "unbounded" },
               );
-              const opened = yield* Effect.result(openSession(sessions, settings, turn.sessionId));
-              if (opened._tag === "Failure") {
-                const error = opened.failure;
-                logger.info("agent", "codex session failed", {
-                  error: String(error),
-                });
-                const message =
-                  error instanceof CodexSpawnError
-                    ? "not_installed"
-                    : `agent_error: ${String(error instanceof Error ? error.message : error)}`;
-                return emit({ requestId, type: "error", message });
-              }
-              const session = opened.success;
+              const session = yield* openSession(sessions, settings, turn.sessionId).pipe(
+                Effect.tapError((error) =>
+                  Effect.sync(() =>
+                    logger.info("agent", "codex session failed", { error: String(error) }),
+                  ),
+                ),
+                Effect.catchTag("CodexSpawnError", () => Effect.succeed("not_installed")),
+                Effect.catch(({ message }) => Effect.succeed(`agent_error: ${message}`)),
+              );
+              if (typeof session === "string")
+                return emit({ requestId, type: "error", message: session });
               let interrupted = false;
               yield* Effect.addFinalizer((exit) =>
                 Effect.sync(() => {
@@ -285,7 +310,7 @@ export function createCodex(): ChatProvider<CodexSettings> {
                     ...turnPolicy(settings),
                   },
                   REQUEST_TIMEOUT_MS,
-                  startedTurn,
+                  readStartedTurn,
                 ),
               );
               if (result._tag === "Failure") {
@@ -408,7 +433,7 @@ export function createCodex(): ChatProvider<CodexSettings> {
         Effect.gen(function* () {
           const cwd = yield* agentWorkspace;
           const response = yield* utility.use(settings, (server) =>
-            server.request("skills/list", { cwds: [cwd] }, PROBE_TIMEOUT_MS, skills),
+            server.request("skills/list", { cwds: [cwd] }, PROBE_TIMEOUT_MS, readSkills),
           );
           const seen = new Set<string>();
           return response.data
@@ -440,7 +465,7 @@ export function createCodex(): ChatProvider<CodexSettings> {
               "thread/list",
               { cwd, limit, sortKey: "updated_at", useStateDbOnly: true },
               PROBE_TIMEOUT_MS,
-              threads,
+              readThreads,
             ),
           );
           return response.data.map((t) => ({
@@ -468,7 +493,7 @@ export function createCodex(): ChatProvider<CodexSettings> {
                 limit: 100,
               },
               PROBE_TIMEOUT_MS,
-              history,
+              readHistory,
             ),
           );
           const messages: ChatSessionMessage[] = [];

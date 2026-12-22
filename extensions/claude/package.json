@@ -19,8 +19,7 @@
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
     "effect": "catalog:",
-    "react": "catalog:",
-    "zod": "^4.6.5"
+    "react": "catalog:"
   },
   "devDependencies": {
     "@otter/mobile": "workspace:*",

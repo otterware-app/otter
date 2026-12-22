@@ -1,28 +1,42 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { contentBlocks, toolResultText, stepUnlessHidden, type Block } from "./blocks.ts";
 import type { ActiveTurn, Session } from "./session.ts";
 
 const STEER_SETTLE_MS = 2_000;
 
-const text = z.string().optional().catch(undefined);
-const part = z.object({ type: text, text }).optional().catch(undefined);
-const streamEvent = z.object({ type: text, content_block: part, delta: part });
-const frame = z.object({
-  type: z.string(),
+const text = S.optional(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const part = S.optional(S.Struct({ type: text, text })).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const streamEvent = S.Struct({ type: text, content_block: part, delta: part });
+const frame = S.Struct({
+  type: S.String,
   parent_tool_use_id: text,
-  event: streamEvent.optional().catch(undefined),
-  message: z.unknown().optional(),
+  event: S.optional(streamEvent).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  message: S.optional(S.Unknown),
   terminal_reason: text,
   subtype: text,
-  is_error: z.boolean().catch(false),
-  errors: z.array(z.string()).optional().catch(undefined),
+  is_error: S.Boolean.pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(false))),
+    S.withDecodingDefault(Effect.succeed(false)),
+  ),
+  errors: S.optional(S.Array(S.String)).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
   result: text,
 });
-type Message = z.infer<typeof frame>;
+const readFrame = S.decodeUnknownOption(frame);
+type Message = typeof frame.Type;
 export function handleMessage(session: Session, value: unknown): void {
   const { turn } = session;
   if (!turn || session.closed) return;
-  const message = frame.safeParse(value).data;
+  const message = Option.getOrUndefined(readFrame(value));
   if (!message) return;
   const isAnswering = message.type === "stream_event" || message.type === "assistant";
   if (isAnswering) keepOpenForSteer(turn);
@@ -47,7 +61,7 @@ function keepOpenForSteer(turn: ActiveTurn) {
   turn.text.start();
 }
 
-function streamText({ text }: ActiveTurn, event: z.infer<typeof streamEvent>) {
+function streamText({ text }: ActiveTurn, event: typeof streamEvent.Type) {
   if (event.type === "message_start") text.start();
   else if (event.type === "content_block_start" && event.content_block?.type === "text")
     text.append(event.content_block.text ?? "");
@@ -56,7 +70,7 @@ function streamText({ text }: ActiveTurn, event: z.infer<typeof streamEvent>) {
   }
 }
 
-function showAnswer({ hiddenTools }: Session, turn: ActiveTurn, blocks: Block[]) {
+function showAnswer({ hiddenTools }: Session, turn: ActiveTurn, blocks: readonly Block[]) {
   const texts = blocks.filter((block) => block.type === "text").map((block) => block.text ?? "");
   turn.text.snapshot(texts.join(""));
   for (const block of blocks) {
@@ -66,7 +80,7 @@ function showAnswer({ hiddenTools }: Session, turn: ActiveTurn, blocks: Block[])
   turn.text.start();
 }
 
-function showToolResults({ hiddenTools }: Session, turn: ActiveTurn, blocks: Block[]) {
+function showToolResults({ hiddenTools }: Session, turn: ActiveTurn, blocks: readonly Block[]) {
   for (const block of blocks) {
     if (block.type !== "tool_result") continue;
     const isHidden = block.tool_use_id && hiddenTools.delete(block.tool_use_id);
@@ -111,7 +125,7 @@ function failTurn(turn: ActiveTurn, result: Message) {
   turn.finish();
 }
 
-function errorMessage(result: { errors?: string[]; result?: string }): string {
+function errorMessage(result: { errors?: readonly string[]; result?: string }): string {
   const errors = (result.errors ?? []).filter((error) => !error.startsWith("[ede_diagnostic]"));
   const text = errors.join("\n") || result.result;
   if (!text) return "agent_error";
