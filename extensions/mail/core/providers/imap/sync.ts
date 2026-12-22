@@ -119,7 +119,7 @@ export const syncImap = Effect.fnUntraced(function* (
     "UNREAD",
   ]);
   if (first) store.setSyncState(accountId, { fullSyncDone: true });
-  yield* attempt(() => ctx.newMail(newMail));
+  yield* ctx.newMail(newMail);
 });
 
 export const needsDeliveredTo = (accountId: string): boolean =>
