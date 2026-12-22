@@ -1,35 +1,43 @@
-import { z } from "zod";
+import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
+import * as S from "effect/Schema";
 
-export const todoistTaskInput = z.object({
-  content: z.string().trim().min(1).max(500),
-  description: z.string().max(12000).default(""),
-  projectId: z.string().min(1).max(200).optional(),
-  sectionId: z.string().min(1).max(200).optional(),
-  assigneeId: z.string().max(200).nullable().optional(),
-  labels: z.array(z.string().trim().min(1).max(100)).max(100).optional(),
-  due: z.string().trim().max(200).optional(),
-  priority: z.number().int().min(1).max(4).default(1),
-  requestId: z.uuid(),
-  email: z.object({ accountId: z.string().min(1), messageId: z.string().min(1) }).optional(),
+const requestId = S.String.check(
+  S.isUUID(),
+  S.makeFilter((value) => !value.includes("F") || !/^[-f]+$/i.test(value)),
+);
+export const todoistTaskInput = S.Struct({
+  content: S.Trim.check(S.isBetweenLength(1, 500)),
+  description: S.String.check(S.isMaxLength(12000)).pipe(S.withDecodingDefault(Effect.succeed(""))),
+  projectId: S.optional(S.NonEmptyString.check(S.isMaxLength(200))),
+  sectionId: S.optional(S.NonEmptyString.check(S.isMaxLength(200))),
+  assigneeId: S.optional(S.NullOr(S.String.check(S.isMaxLength(200)))),
+  labels: S.optional(
+    S.mutable(S.Array(S.Trim.check(S.isBetweenLength(1, 100)))).check(S.isMaxLength(100)),
+  ),
+  due: S.optional(S.Trim.check(S.isMaxLength(200))),
+  priority: S.Int.check(S.isGreaterThanOrEqualTo(1), S.isLessThanOrEqualTo(4)).pipe(
+    S.withDecodingDefault(Effect.succeed(1)),
+  ),
+  requestId,
+  email: S.optional(S.Struct({ accountId: S.NonEmptyString, messageId: S.NonEmptyString })),
 });
-export const todoistTaskUpdate = todoistTaskInput
-  .omit({ email: true })
-  .partial()
-  .extend({
-    id: z.string().min(1).max(200),
-    description: z.string().max(12000).optional(),
-    priority: z.number().int().min(1).max(4).optional(),
-    requestId: z.uuid(),
-    moveRequestId: z.uuid(),
-    sectionId: z.string().min(1).max(200).nullable().optional(),
-  });
-export const todoistReminderInput = z.object({
-  itemId: z.string().min(1).max(200),
-  due: z.string().trim().min(1).max(200),
-  requestId: z.uuid(),
+export const todoistTaskUpdate = S.Struct({
+  ...todoistTaskInput.mapFields(Struct.omit(["email"])).mapFields(Struct.map(S.optional)).fields,
+  id: S.NonEmptyString.check(S.isMaxLength(200)),
+  description: S.optional(S.String.check(S.isMaxLength(12000))),
+  priority: S.optional(S.Int.check(S.isGreaterThanOrEqualTo(1), S.isLessThanOrEqualTo(4))),
+  requestId,
+  moveRequestId: requestId,
+  sectionId: S.optional(S.NullOr(S.NonEmptyString.check(S.isMaxLength(200)))),
 });
-export type TodoistTaskUpdate = z.input<typeof todoistTaskUpdate>;
-export type TodoistReminderInput = z.input<typeof todoistReminderInput>;
+export const todoistReminderInput = S.Struct({
+  itemId: S.NonEmptyString.check(S.isMaxLength(200)),
+  due: S.Trim.check(S.isBetweenLength(1, 200)),
+  requestId,
+});
+export type TodoistTaskUpdate = typeof todoistTaskUpdate.Encoded;
+export type TodoistReminderInput = typeof todoistReminderInput.Encoded;
 export type TodoistSection = { id: string; name: string; project_id: string };
 export type TodoistCollaborator = { id: string; name: string; email: string };
 export type TodoistReminder = {
@@ -38,7 +46,7 @@ export type TodoistReminder = {
   minute_offset: number;
   due: { date: string; string: string } | null;
 };
-export type TodoistTaskInput = z.input<typeof todoistTaskInput>;
+export type TodoistTaskInput = typeof todoistTaskInput.Encoded;
 export type TodoistProject = { id: string; name: string };
 export type TodoistTask = {
   id: string;

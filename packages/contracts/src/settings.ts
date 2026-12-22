@@ -1,24 +1,28 @@
-import { z } from "zod";
+import * as G from "effect/SchemaGetter";
+import * as Struct from "effect/Struct";
+import * as S from "effect/Schema";
 
-const writable = z.strictObject({
-  syncIntervalSeconds: z
-    .number()
-    .nonnegative()
-    .transform((value) => Math.min(Math.round(value), 24 * 60 * 60)),
-  notificationsMode: z.enum(["off", "inbox", "all"]),
-  agentNotificationsMode: z.enum(["off", "needs-you", "all"]),
-  calendarReminders: z.boolean(),
-  calendarMenuBar: z.boolean(),
-  calendarMenuBarHours: z.number().int().min(1).max(24),
-  launchAtLogin: z.boolean(),
-  dockBadgeEnabled: z.boolean(),
-  errorReports: z.boolean(),
-  usageAnalytics: z.boolean(),
+const writable = S.Struct({
+  syncIntervalSeconds: S.Finite.check(S.isGreaterThanOrEqualTo(0)).pipe(
+    S.decode({
+      decode: G.transform((value) => Math.min(Math.round(value), 24 * 60 * 60)),
+      encode: G.passthrough(),
+    }),
+  ),
+  notificationsMode: S.Literals(["off", "inbox", "all"]),
+  agentNotificationsMode: S.Literals(["off", "needs-you", "all"]),
+  calendarReminders: S.Boolean,
+  calendarMenuBar: S.Boolean,
+  calendarMenuBarHours: S.Int.check(S.isGreaterThanOrEqualTo(1), S.isLessThanOrEqualTo(24)),
+  launchAtLogin: S.Boolean,
+  dockBadgeEnabled: S.Boolean,
+  errorReports: S.Boolean,
+  usageAnalytics: S.Boolean,
 });
 
-export const settingsPatch = writable.partial();
-export type SettingsPatch = z.input<typeof settingsPatch>;
-export type SyncSettings = Omit<z.output<typeof writable>, "usageAnalytics"> & {
+export const settingsPatch = writable.mapFields(Struct.map(S.optional));
+export type SettingsPatch = typeof settingsPatch.Encoded;
+export type SyncSettings = Omit<typeof writable.Type, "usageAnalytics"> & {
   /** No decision yet. Only an explicit yes or no is writable. */
   usageAnalytics: boolean | null;
 };

@@ -1,7 +1,3 @@
-import * as Effect from "effect/Effect";
-import * as Result from "effect/Result";
-import { z } from "zod";
-import { backendCache } from "../cache.ts";
 /**
  * Microsoft Graph, for one Outlook mailbox at a time.
  *
@@ -16,6 +12,18 @@ import { backendCache } from "../cache.ts";
  * work waits out a 429; the user's own requests retry a few times, then fail.
  */
 
+import { recordKey } from "@otter/contracts/formats";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
+import {
+  ProviderRateLimited,
+  providerRefusal,
+  retryAt,
+  type ProviderFailure,
+} from "./provider-failure.ts";
+import { backendCache } from "../cache.ts";
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "../identity/microsoft.ts";
 import { attempt, evaluate } from "../effects.ts";
 import { platform } from "../platform.ts";
@@ -35,15 +43,23 @@ const BACKGROUND_TRANSIENT_RETRIES = 3;
 const COOLDOWN_MS = 30_000;
 
 export class GraphError extends Error {
+  readonly _tag = "GraphError";
+  readonly reason: ProviderFailure;
+
   constructor(
     readonly status: number,
     readonly code: string,
     detail: string,
+    retryAt: number | null = null,
   ) {
     super(
       `Microsoft Graph error: ${status}${code ? ` ${code}` : ""}${detail ? `: ${detail}` : ""}`,
     );
     this.name = "GraphError";
+    this.reason =
+      status === 503
+        ? new ProviderRateLimited({ status, code, message: this.message, retryAt })
+        : providerRefusal(status, this.message, retryAt, code);
   }
 
   get throttled(): boolean {
@@ -53,7 +69,7 @@ export class GraphError extends Error {
 
 function parseError(body: string): { code: string; message: string } {
   try {
-    const error = refusal.parse(JSON.parse(body)).error;
+    const error = readRefusalBody(JSON.parse(body)).error;
     return { code: error?.code ?? "", message: error?.message?.trim() ?? "" };
   } catch {
     return { code: "", message: body.trim().slice(0, 200) };
@@ -92,7 +108,7 @@ export const isAccessDenied = (err: unknown): boolean =>
   !/claims|token|authenticat|consent/i.test(err.message);
 
 export function errorKind(err: unknown): ErrorKind | null {
-  if (err instanceof GraphError && (err.throttled || err.status === 503)) return "rateLimit";
+  if (err instanceof GraphError && err.reason._tag === "ProviderRateLimited") return "rateLimit";
   // A gateway between us and the mailbox timed out or failed (Outlook's own retries spent).
   if (err instanceof GraphError && (err.status === 502 || err.status === 504)) return "network";
   if (isNetworkError(err)) return "network";
@@ -324,7 +340,7 @@ function send(call: Call, token: string, body: string | undefined, signal: Abort
 function readRefusal(response: Response, text: string): Refusal {
   const { status, headers } = response;
   const { code, message } = parseError(text);
-  const error = new GraphError(status, code, message);
+  const error = new GraphError(status, code, message, retryAt(headers.get("Retry-After")));
   const retryAfterMs = (parseInt(headers.get("Retry-After") ?? "", 10) || 0) * 1000;
   return { kind: "refused", error, retryAfterMs };
 }
@@ -345,15 +361,15 @@ const recoverFromRefusal = Effect.fnUntraced(function* (
   refusal: Refusal,
   retries: Retries,
 ) {
-  const { status } = refusal.error;
-  if (status === 401 && !retries.tokenRefreshed) {
+  const { status, reason } = refusal.error;
+  if (reason._tag === "ProviderSignedOut" && !retries.tokenRefreshed) {
     const { auth, login } = yield* evaluate(() => microsoftLogin(call.accountId));
     yield* attempt(() => auth.getAccessToken(login, { forceRefresh: true }));
     retries.tokenRefreshed = true;
     return true;
   }
-  const isThrottled = status === 429 || status === 503;
-  if (isThrottled && (yield* waitOutThrottle(call, refusal, retries))) return true;
+  if (reason._tag === "ProviderRateLimited" && (yield* waitOutThrottle(call, refusal, retries)))
+    return true;
   return status >= 500 && (yield* waitOutTransient(call, 1000, retries));
 });
 
@@ -384,29 +400,34 @@ const readJson = async (response: Response): Promise<unknown> => {
 
 /** Graph's answer, read by `answer`. */
 export const askGraph = <A>(
-  answer: z.ZodType<A>,
+  answer: S.ConstraintDecoder<A>,
   accountId: string,
   path: string,
   init: GraphInit = {},
-): Effect.Effect<A, Error> =>
+): Effect.Effect<A, Error | GraphError> =>
   request(accountId, path, init, readJson).pipe(
-    Effect.flatMap((value) => {
-      const read = answer.safeParse(value);
-      return read.success
-        ? Effect.succeed(read.data)
-        : Effect.fail(
-            new Error("Outlook answered in a way Otter doesn't understand.", {
-              cause: read.error,
-            }),
-          );
-    }),
+    Effect.flatMap((value) =>
+      S.decodeUnknownEffect(answer)(value).pipe(
+        Effect.mapError(
+          (cause) => new Error("Outlook answered in a way Otter doesn't understand.", { cause }),
+        ),
+      ),
+    ),
   );
 
 /** A request whose answer says nothing the caller needs. */
-export const tellGraph = (accountId: string, path: string, init: GraphInit = {}) =>
+export const tellGraph = (
+  accountId: string,
+  path: string,
+  init: GraphInit = {},
+): Effect.Effect<void, Error | GraphError> =>
   Effect.asVoid(request(accountId, path, init, readJson));
 
-export const askGraphBytes = (accountId: string, path: string, init: GraphInit = {}) =>
+export const askGraphBytes = (
+  accountId: string,
+  path: string,
+  init: GraphInit = {},
+): Effect.Effect<Uint8Array, Error | GraphError> =>
   request(accountId, path, init, async (response) => new Uint8Array(await response.arrayBuffer()));
 
 export type Page<T> = {
@@ -415,27 +436,26 @@ export type Page<T> = {
   "@odata.deltaLink"?: string;
 };
 
-export const pageOf = <A>(item: z.ZodType<A>) =>
-  z.object({ value: z.array(item).optional(), "@odata.nextLink": z.string().optional() });
+export const pageOf = <A>(item: S.ConstraintDecoder<A>) =>
+  S.Struct({
+    value: S.optional(S.mutable(S.Array(item))),
+    "@odata.nextLink": S.optional(S.String),
+  });
 
 /** Every item of a listing, page after page. */
 export const askGraphAll = Effect.fnUntraced(function* <A>(
-  item: z.ZodType<A>,
+  item: S.ConstraintDecoder<A>,
   accountId: string,
   path: string,
   init?: GraphInit,
 ): Effect.fn.Return<A[], Error> {
   const owner = mailboxSession(accountId);
   const items: A[] = [];
+  const pageSchema = pageOf(item);
   let next: string | undefined = path;
   while (next) {
     yield* evaluate(owner.assertActive);
-    const page: z.infer<ReturnType<typeof pageOf<A>>> = yield* askGraph(
-      pageOf(item),
-      accountId,
-      next,
-      init,
-    );
+    const page: Page<A> = yield* askGraph(pageSchema, accountId, next, init);
     items.push(...(page.value ?? []));
     next = page["@odata.nextLink"];
   }
@@ -452,17 +472,19 @@ export type BatchResponse = { status: number; body: unknown };
 
 const BATCH_SIZE = 20;
 
-const batchAnswer = z.object({
-  responses: z
-    .array(
-      z.object({
-        id: z.string(),
-        status: z.number(),
-        headers: z.record(z.string(), z.unknown()).nullish(),
-        body: z.unknown().optional(),
-      }),
-    )
-    .optional(),
+const batchAnswer = S.Struct({
+  responses: S.optional(
+    S.mutable(
+      S.Array(
+        S.Struct({
+          id: S.String,
+          status: S.Finite,
+          headers: S.optional(S.NullOr(S.Record(recordKey, S.Unknown))),
+          body: S.optional(S.Unknown),
+        }),
+      ),
+    ),
+  ),
 });
 
 const batchItem = (accountId: string, index: number, { method, url, body }: BatchRequest) => ({
@@ -518,12 +540,19 @@ export const graphBatch = Effect.fnUntraced(function* (
   return results;
 });
 
-const refusal = z.object({
-  error: z.object({ code: z.string().nullish(), message: z.string().nullish() }).nullish(),
+const refusal = S.Struct({
+  error: S.optional(
+    S.NullOr(
+      S.Struct({ code: S.optional(S.NullOr(S.String)), message: S.optional(S.NullOr(S.String)) }),
+    ),
+  ),
 });
+const readBatchRefusal = S.decodeUnknownOption(refusal);
+
+const readRefusalBody = S.decodeUnknownSync(refusal);
 
 export function batchError(response: BatchResponse): GraphError {
-  const error = refusal.safeParse(response.body).data?.error;
+  const error = Option.getOrUndefined(readBatchRefusal(response.body))?.error;
   return new GraphError(response.status, error?.code ?? "", error?.message ?? "");
 }
 

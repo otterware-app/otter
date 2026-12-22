@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import {
@@ -11,7 +12,7 @@ import {
   type UploadPart,
   type UploadSession,
 } from "@otter/contracts/drive";
-import { attempt, evaluate } from "./effects.ts";
+import { attempt } from "./effects.ts";
 
 type Transfer = {
   put: (range: {
@@ -25,6 +26,7 @@ type Transfer = {
   progress?: (part: number, count: number) => void;
   concurrency?: number;
 };
+const readPart = S.decodeUnknownResult(multipartUploadPartResponseSchema);
 
 export const uploadBytes = Effect.fn("Drive.uploadBytes")(function* (
   remote: UploadSession["files"][number],
@@ -53,11 +55,11 @@ export const uploadBytes = Effect.fn("Drive.uploadBytes")(function* (
           url.searchParams.set("part", String(partNumber));
           return transfer.put({ url: url.toString(), start, end, signal });
         });
-        const receipt = multipartUploadPartResponseSchema.safeParse(result);
-        if (!receipt.success || receipt.data.data.partNumber !== partNumber)
+        const receipt = readPart(result);
+        if (receipt._tag === "Failure" || receipt.success.data.partNumber !== partNumber)
           return yield* Effect.fail(new Error("Otter Drive didn't confirm part of the upload."));
         transfer.progress?.(partNumber, count);
-        return receipt.data.data;
+        return receipt.success.data;
       }),
     { concurrency: transfer.concurrency ?? 1 },
   );
@@ -69,6 +71,11 @@ export const uploadBytes = Effect.fn("Drive.uploadBytes")(function* (
 });
 
 const api = `/api/${API_VERSION}`;
+const readPublication = S.decodeUnknownEffect(completeUploadResponseSchema);
+
+const readUploadSession = S.decodeUnknownEffect(uploadSessionResponseSchema);
+
+const readManifest = S.decodeUnknownEffect(createUploadInputSchema);
 
 export function publishVersion<File extends ArtifactFile>(
   reference: string,
@@ -86,11 +93,11 @@ export function publishVersion<File extends ArtifactFile>(
       return yield* Effect.fail(
         new Error("The file manifest must include the entry and unique paths."),
       );
-    const manifest = yield* evaluate(() => createUploadInputSchema.parse(version));
+    const manifest = yield* readManifest(version);
     const result = yield* attempt((signal) =>
       transport.post(`${api}/artifacts/${encodeURIComponent(reference)}/uploads`, manifest, signal),
     );
-    const session = yield* evaluate(() => uploadSessionResponseSchema.parse(result).data);
+    const session = yield* readUploadSession(result).pipe(Effect.map((answer) => answer.data));
     const paths = new Set(session.files.map((file) => file.path));
     const targets = new Set(session.files.map((file) => file.uploadUrl));
     if (
@@ -124,7 +131,7 @@ export function publishVersion<File extends ArtifactFile>(
         signal,
       ),
     );
-    return yield* evaluate(() => completeUploadResponseSchema.parse(published));
+    return yield* readPublication(published);
   }).pipe(Effect.withSpan("Drive.publishVersion"));
 }
 

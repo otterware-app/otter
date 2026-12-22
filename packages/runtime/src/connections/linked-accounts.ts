@@ -1,7 +1,9 @@
+import { readableItems } from "@otter/shared/schema";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
-import { z } from "zod";
-import { attempt, evaluate } from "../effects.ts";
+import { attempt } from "../effects.ts";
 import { backendCache } from "../cache.ts";
 import { AccountChanged, captureAccount } from "../account-copy.ts";
 import { ACCOUNT_SERVICES, type ImapSettings, type ResourceKind } from "@otter/contracts";
@@ -101,15 +103,17 @@ export function followed(here: MailAccount, record: MailboxRecord, signedIn: boo
 }
 
 const LINKED_KEY = "otter:linkedAccounts";
+const readLinkedIds = S.decodeUnknownSync(
+  S.mutable(
+    S.Array(S.NullOr(S.String).pipe(S.catchDecoding(() => Effect.succeed(Option.some(null))))),
+  ),
+);
 
 /** The mailboxes the relay has linked, as last heard. */
 export function linkedAccountIds(): Set<string> {
   try {
     return new Set(
-      z
-        .array(z.string().nullable().catch(null))
-        .parse(JSON.parse(getKv(LINKED_KEY) || "[]"))
-        .filter((item) => item !== null),
+      readLinkedIds(JSON.parse(getKv(LINKED_KEY) || "[]")).filter((item) => item !== null),
     );
   } catch {
     return new Set();
@@ -222,6 +226,11 @@ export function accountEdited(account: MailAccount, fields: (keyof MailboxFields
     },
   ]);
 }
+const readAccounts = S.decodeUnknownEffect(
+  S.Struct({
+    accounts: readableItems(S.Struct({ email: S.String })),
+  }),
+);
 
 /**
  * Links the mailboxes signed in to here that the relay doesn't have yet (added before the Otter
@@ -232,15 +241,7 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
   if (!owner) return;
   const raw = yield* relayRequest<unknown>("GET", "/v1/accounts" + PROVIDERS);
   if (getOtterUser() !== owner) return;
-  const { accounts } = yield* evaluate(() =>
-    z
-      .object({
-        accounts: z
-          .array(z.object({ email: z.string() }).nullable().catch(null))
-          .transform((items) => items.filter((item) => item !== null)),
-      })
-      .parse(raw),
-  );
+  const { accounts } = yield* readAccounts(raw);
   const linked = new Set(accounts.map((account) => key(account.email)));
   const local = yield* accountStore.listSignIns();
   for (const account of local) {

@@ -1,8 +1,10 @@
+import { recordKey } from "@otter/contracts/formats";
+import { readableItems } from "@otter/shared/schema";
+import * as S from "effect/Schema";
 import { otterState } from "./session.ts";
 import * as Effect from "effect/Effect";
 import { evaluate, type Operations } from "../effects.ts";
 import type { AccountOperations } from "@otter/contracts/operations";
-import { z } from "zod";
 import { type PutPushDeviceRequest } from "@otter/contracts/relay";
 
 import { platform } from "../platform.ts";
@@ -23,6 +25,21 @@ import {
 
 /** Where the relay sends the browser after background-notification consent: "native" opens the phone app. */
 const RETURN_TO = { desktop: "desktop", web: "web", mobile: "native" } as const;
+const readUrl = S.decodeUnknownEffect(S.Struct({ url: S.String }));
+
+const readConnections = S.decodeUnknownEffect(
+  S.Struct({
+    connections: readableItems(
+      S.Struct({
+        email: S.String,
+        provider: S.Literals(["gmail", "outlook", "imap"]),
+        status: S.Literals(["connecting", "ready", "reauthorize", "retry"]),
+        updatedAt: S.Finite,
+      }),
+    ),
+    providers: S.Record(recordKey, S.Boolean),
+  }),
+);
 
 export const identity: Operations<AccountOperations> = {
   getState: () => evaluate(() => otterState()),
@@ -89,26 +106,7 @@ export const identity: Operations<AccountOperations> = {
       if (!getOtterUser())
         return { connections: [], providers: { gmail: false, outlook: false, imap: false } };
       const raw = yield* relayRequest<unknown>("GET", "/v1/notification-connections");
-      return yield* evaluate(() =>
-        z
-          .object({
-            connections: z
-              .array(
-                z
-                  .object({
-                    email: z.string(),
-                    provider: z.enum(["gmail", "outlook", "imap"]),
-                    status: z.enum(["connecting", "ready", "reauthorize", "retry"]),
-                    updatedAt: z.number(),
-                  })
-                  .nullable()
-                  .catch(null),
-              )
-              .transform((items) => items.filter((item) => item !== null)),
-            providers: z.record(z.string(), z.boolean()),
-          })
-          .parse(raw),
-      );
+      return yield* readConnections(raw);
     }),
 
   connectNotifications: (params) =>
@@ -138,7 +136,7 @@ export const identity: Operations<AccountOperations> = {
           returnTo: RETURN_TO[platform().kind],
         },
       );
-      return yield* evaluate(() => z.object({ url: z.string() }).parse(answer));
+      return yield* readUrl(answer);
     }),
 
   disconnectNotifications: (params) =>

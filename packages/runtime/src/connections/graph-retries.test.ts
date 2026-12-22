@@ -1,13 +1,14 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { platform, setPlatform, type Platform } from "../platform.ts";
 import { closeMailbox, mailboxSession } from "./session.ts";
-import { forgetGraph, askGraph, isCoolingDown, type GraphInit } from "./graph.ts";
+import { ProviderFailure, ProviderRateLimited } from "./provider-failure.ts";
+import { GraphError, forgetGraph, askGraph, isCoolingDown, type GraphInit } from "./graph.ts";
 
-import { z } from "zod";
 const graph = (id: string, path: string, init?: GraphInit) =>
-  Effect.runPromise(askGraph(z.unknown(), id, path, init));
+  Effect.runPromise(askGraph(S.Unknown, id, path, init));
 const ME = "me@contoso.test";
 type Answer = Response | Error;
 let tokens: unknown[][];
@@ -231,4 +232,19 @@ it("sends text as it is and anything else as JSON", async () => {
       },
     },
   ]);
+});
+
+it("keeps a rate limit and its retry deadline through a process boundary", async () => {
+  answers(() => refused(429, { "Retry-After": "45" }));
+  const failure = await outcome();
+  expect(failure).toBeInstanceOf(GraphError);
+  if (!(failure instanceof GraphError)) throw failure;
+  const decoded = S.decodeUnknownSync(ProviderFailure)(JSON.parse(JSON.stringify(failure.reason)));
+  expect(decoded).toBeInstanceOf(ProviderRateLimited);
+  expect(decoded).toMatchObject({
+    status: 429,
+    code: "Code",
+    message: failure.message,
+    retryAt: start + sentAt.at(-1)! + 45_000,
+  });
 });

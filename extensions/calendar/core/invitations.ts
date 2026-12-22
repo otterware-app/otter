@@ -1,5 +1,6 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import { evaluate } from "@otter/runtime/effects";
-import { z } from "zod";
 import type { EventInput, RsvpResponse } from "@otter/contracts/calendar";
 import * as Effect from "effect/Effect";
 import { calendarProvider } from "./providers/index.ts";
@@ -9,13 +10,17 @@ import { events } from "./events.ts";
 import { calendarSession } from "./session.ts";
 
 type Destination = { accountId: string; calendarId?: string };
-const addedEvent = z.looseObject({
-  accountId: z.string(),
-  calendarId: z.string().optional(),
-  eventId: z.string(),
-  htmlLink: z.string().nullable(),
-});
-type Added = z.infer<typeof addedEvent>;
+const addedEvent = S.StructWithRest(
+  S.Struct({
+    accountId: S.String,
+    calendarId: S.optional(S.String),
+    eventId: S.String,
+    htmlLink: S.NullOr(S.String),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+type Added = typeof addedEvent.Type;
+const readAddedEvent = S.decodeUnknownSync(addedEvent);
 
 // Capture both owners before the extension fetches the message and its ICS attachment.
 export function invitations(accountId: string, target?: Destination) {
@@ -47,7 +52,7 @@ export function invitations(accountId: string, target?: Destination) {
     added(uid: string) {
       assertActive();
       const value = getKv(addedKey(uid));
-      return value ? addedEvent.parse(JSON.parse(value)) : null;
+      return value ? readAddedEvent(JSON.parse(value)) : null;
     },
     add: Effect.fnUntraced(function* (uid: string, input: EventInput) {
       yield* evaluate(assertActive);

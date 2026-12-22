@@ -11,6 +11,7 @@
     "./palette-search": "./src/palette-search.ts",
     "./drive-upload": "./src/drive-upload.ts",
     "./effects": "./src/effects.ts",
+    "./schema": "./src/schema.ts",
     "./mail-address": "./src/mail-address.ts",
     "./release-channel": "./src/release-channel.ts",
     "./themes": "./src/theme-palettes.ts",
@@ -34,8 +35,7 @@
     "@otter/contracts": "workspace:*",
     "@sentry/core": "11.8.0",
     "effect": "catalog:",
-    "jose": "^6.2.12",
-    "zod": "^4.6.5"
+    "jose": "^6.2.12"
   },
   "devDependencies": {
     "@types/node": "catalog:",

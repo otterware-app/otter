@@ -34,7 +34,6 @@
     "effect": "catalog:",
     "lucide-react": "^0.542.0",
     "react": "catalog:",
-    "zod": "^4.6.5",
     "zustand": "catalog:"
   },
   "devDependencies": {

@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
@@ -5,7 +6,6 @@ import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import { evaluate } from "../effects.ts";
 import { supervised } from "../background.ts";
-import { z } from "zod";
 import { backendCache, captureBackend } from "../cache.ts";
 import { createPresence } from "./presence.ts";
 
@@ -13,21 +13,21 @@ import { logger } from "../logger.ts";
 import { platform } from "../platform.ts";
 import { getOtterUser, getSessionToken } from "./otter-account.ts";
 
-const eventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("mail"), email: z.string() }),
-  z.object({ type: z.literal("calendar"), email: z.string() }),
-  z.object({ type: z.literal("accounts") }),
-  z.object({ type: z.literal("agent-sync") }),
-  z.object({ type: z.literal("drive") }),
-  z.object({
-    type: z.literal("agent"),
-    pointer: z.object({
-      kind: z.enum(["message", "approval", "question", "finished"]),
-      sessionKey: z.string().nullish(),
+const eventSchema = S.Union([
+  S.Struct({ type: S.Literal("mail"), email: S.String }),
+  S.Struct({ type: S.Literal("calendar"), email: S.String }),
+  S.Struct({ type: S.Literal("accounts") }),
+  S.Struct({ type: S.Literal("agent-sync") }),
+  S.Struct({ type: S.Literal("drive") }),
+  S.Struct({
+    type: S.Literal("agent"),
+    pointer: S.Struct({
+      kind: S.Literals(["message", "approval", "question", "finished"]),
+      sessionKey: S.optional(S.NullOr(S.String)),
     }),
   }),
 ]);
-export type RealtimeEvent = z.infer<typeof eventSchema>;
+export type RealtimeEvent = typeof eventSchema.Type;
 export type RealtimeState = "off" | "connecting" | "live";
 
 export type RealtimeHandlers = {
@@ -67,6 +67,7 @@ function openSocket(): WebSocket {
       ? new (WebSocket as unknown as ReactNativeWebSocket)(url, undefined, { headers })
       : new WebSocket(url, { headers } as unknown as string[]);
 }
+const readEvent = S.decodeUnknownSync(eventSchema);
 
 export const realtime = backendCache(() => {
   let handlers: RealtimeHandlers | null = null;
@@ -118,7 +119,7 @@ export const realtime = backendCache(() => {
             return;
           }
           try {
-            handlers?.onEvent(eventSchema.parse(JSON.parse(text)));
+            handlers?.onEvent(readEvent(JSON.parse(text)));
           } catch (error) {
             logger.failure("realtime", "Bad event", error);
           }

@@ -1,8 +1,9 @@
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import { subscribe, supervised } from "../background.ts";
 import * as Fiber from "effect/Fiber";
-import { z } from "zod";
 import type { ErrorReportsConfig } from "@otter/contracts/support";
 export type { ErrorReportsConfig } from "@otter/contracts/support";
 
@@ -17,12 +18,11 @@ import { readSettings, onSettingsChanged } from "../preferences/settings-store.t
 const installation = backendCache(() => ({
   id: undefined as Fiber.Fiber<string, Error> | undefined,
 }));
+const readReport = S.decodeUnknownOption(S.Struct({ reportId: S.String }));
 
 const loadId = Effect.gen(function* () {
   const active = captureBackend();
-  const saved = z
-    .object({ reportId: z.string() })
-    .safeParse(yield* readJson("error-reports.json")).data;
+  const saved = Option.getOrUndefined(readReport(yield* readJson("error-reports.json")));
   if (saved?.reportId) return saved.reportId;
   if (!active()) return yield* Effect.fail(new Error("The Otter backend closed."));
   const reportId = crypto.randomUUID().replaceAll("-", "").slice(0, 12);

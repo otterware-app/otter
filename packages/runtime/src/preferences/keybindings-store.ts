@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "../effects.ts";
 import * as Effect from "effect/Effect";
 import type { KeybindingRule, KeybindingsFile } from "@otter/contracts/operations";
@@ -12,12 +13,14 @@ export const KEYBINDINGS_FILE = "keybindings.json";
 
 const MAX_RULES = 256;
 
-const rule = z.object({
-  key: z.string().trim().max(64),
-  command: z.string().trim().min(1).max(128),
+const rule = S.Struct({
+  key: S.Trim.check(S.isMaxLength(64)),
+  command: S.Trim.check(S.isBetweenLength(1, 128)),
 });
+const readRule = S.decodeUnknownOption(rule);
+
 function asRule(value: unknown): KeybindingRule | null {
-  return rule.safeParse(value).data ?? null;
+  return Option.getOrUndefined(readRule(value)) ?? null;
 }
 
 export const readKeybindings = Effect.fnUntraced(function* (): Effect.fn.Return<
