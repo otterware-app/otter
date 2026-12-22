@@ -60,6 +60,7 @@ Before handing off, run the workspace checks and the repository-level tests from
 ```sh
 pnpm typecheck
 pnpm lint
+pnpm health
 pnpm fmt
 pnpm test
 node --test scripts/architecture.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts
@@ -76,6 +77,31 @@ follow [the author guide](extension-authoring.md). For an installation smoke tes
 Check UI behavior at 1600×1000 in the app. For an iPhone change, build the affected app
 and check it in the simulator in light and dark. For a gateway or agent client change, use
 the [local gateways](#agent-gateways) for a turn, delivery, approval and relay check.
+
+## Keeping the code healthy
+
+CI refuses a change that makes the code worse in ways a tool can count. `pnpm lint` and
+`pnpm health` run the same checks:
+
+| Check                                                    | Limit          | Where                    |
+| -------------------------------------------------------- | -------------- | ------------------------ |
+| Branches in a function, as Oxlint counts them (`?.` too) | 30             | `vite.config.ts`         |
+| Lines in a file                                          | 1,000          | `vite.config.ts`         |
+| `any`, unexplained `@ts-` comments, lint warnings        | none           | `vite.config.ts`         |
+| Unused files, exports and dependencies (Knip)            | none           | `knip.jsonc`             |
+| Copied code (jscpd)                                      | 0.66% of lines | `.jscpd.json`            |
+| Suppressed rules, each with its reason                   | 73             | `scripts/health.test.ts` |
+
+Tests and made-up services are exempt from the first two and may use `any`. Limits only come down:
+simplify the code rather than raise one. Unused code can be a clue, so check whether something
+should have called it before deleting it.
+
+`pnpm hotspots` ranks files by how much they branch times how often they changed lately. It isn't a
+check: it says where complexity costs the most.
+
+Two agents run on a schedule in T3 Code. Each week the [`maintain`](../.agents/skills/maintain/SKILL.md)
+skill fixes at most one thing and opens a pull request for it. Each month
+[`review-architecture`](../.agents/skills/review-architecture/SKILL.md) proposes changes and makes none.
 
 ## What a dev run opens on
 

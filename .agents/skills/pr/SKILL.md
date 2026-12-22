@@ -8,7 +8,7 @@ description: Open or update an Otter pull request the house way - a branch off m
 ## Branch and check
 
 - Branch off `origin/main`, never commit to `main`. A stack goes through `gh stack`.
-- Before pushing, run and fix `pnpm typecheck`, `pnpm lint` and `pnpm fmt`, and the tests of the
+- Before pushing, run and fix `pnpm typecheck`, `pnpm lint`, `pnpm health` and `pnpm fmt`, and the tests of the
   packages you touched.
 - A gateway plugin or agent client change: driven on `pnpm agents-server` first (AGENTS.md,
   Verifying), and the PR says which paths.

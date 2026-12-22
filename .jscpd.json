@@ -1,0 +1,8 @@
+{
+  "path": ["apps", "packages", "extensions", "scripts"],
+  "pattern": "**/*.{ts,tsx}",
+  "ignore": ["**/node_modules/**", "**/dist/**", "**/*.test.*", "**/*.gen.ts", "**/generated/**"],
+  "minTokens": 70,
+  "threshold": 0.66,
+  "reporters": ["console"]
+}

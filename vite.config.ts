@@ -56,6 +56,11 @@ export default defineConfig({
       "eslint/no-shadow": "off",
       "eslint/no-await-in-loop": "off",
       "eslint/no-underscore-dangle": "off",
+      // Limits that only come down: simplify the code rather than raise one.
+      "eslint/complexity": ["error", 30],
+      "eslint/max-lines": ["error", 1000],
+      "typescript/no-explicit-any": "error",
+      "typescript/ban-ts-comment": "error",
       "eslint/no-restricted-imports": [
         "error",
         {
@@ -68,6 +73,20 @@ export default defineConfig({
       ],
     },
     overrides: [
+      {
+        files: [
+          "**/*.test.{ts,tsx}",
+          "**/test/**",
+          "**/fake/**",
+          "packages/shared/src/demo-mailboxes.ts",
+          "scripts/lib/third-party-licenses.ts",
+        ],
+        rules: {
+          "eslint/complexity": "off",
+          "eslint/max-lines": "off",
+          "typescript/no-explicit-any": "off",
+        },
+      },
       {
         files: ["extensions/**/*.{ts,tsx}"],
         rules: {

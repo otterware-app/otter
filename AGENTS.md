@@ -357,6 +357,8 @@ Before handing work back, run and fix:
 
 - `pnpm typecheck`
 - `pnpm lint`
+- `pnpm health` (unused code, copies, suppressions; [limits](docs/development.md#keeping-the-code-healthy)
+  only come down)
 - `pnpm fmt`
 - `pnpm test`
 - `node --test scripts/architecture.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts`

@@ -111,6 +111,10 @@ const RELEASE_EXCLUDES = [
   "scripts/gateway-companions.test.ts",
   "scripts/agents-server.ts",
   "scripts/agents-server/",
+  "scripts/health.test.ts",
+  "scripts/hotspots.ts",
+  "knip.jsonc",
+  ".jscpd.json",
 ];
 const GATEWAY = /^extensions\/[^/]+\/gateway\//;
 const README = /(^|\/)README\.md$/;
