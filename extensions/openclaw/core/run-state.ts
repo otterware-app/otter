@@ -1,7 +1,9 @@
-import { historySchema, rowList, rowSchema, sendKeyOf } from "./rows.ts";
+import { rowSchema, rowList, decodeRow, sendKeyOf } from "./rows.ts";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import * as Deferred from "effect/Deferred";
-import { read, type Gateway } from "./gateway.ts";
-import { z } from "zod";
+import { read, readChatHistory, type Gateway } from "./gateway.ts";
+
 import * as Effect from "effect/Effect";
 import {
   type ApprovalDecision,
@@ -106,16 +108,20 @@ export type RunState = {
 /** A subagent a tool call starts, by its label when it has one. */
 export const spawnedBy = (name: unknown, args: unknown): (string | null)[] => {
   if (name !== "sessions_spawn") return [];
-  const label = rowSchema.safeParse(args).data?.label;
+  const label = Option.getOrUndefined(decodeRow(args))?.label;
   return [typeof label === "string" && label ? label : null];
 };
+
+const decodeParts = S.decodeUnknownSync(
+  rowList.pipe(S.catchDecoding(() => Effect.succeed(Option.some([])))),
+);
 
 /** The subagents the last run in the rows started: what a turn that yielded there waits on. */
 export function spawnedIn(rows: Record<string, unknown>[]): (string | null)[] {
   const run = rows.length > 0 ? runOf(rows[rows.length - 1]) : undefined;
   return rows
     .filter((m) => m.role === "assistant" && runOf(m) === run && Array.isArray(m.content))
-    .flatMap((m) => rowList.catch([]).parse(m.content))
+    .flatMap((m) => decodeParts(m.content))
     .filter((part) => part.type === "toolCall")
     .flatMap((part) => spawnedBy(part.name, part.arguments));
 }
@@ -176,7 +182,7 @@ export const runState = Effect.fnUntraced(function* (
 ): Effect.fn.Return<RunState, Error> {
   const result = yield* turn.gateway.client
     .request("chat.history", { sessionKey: turn.sessionKey, limit: 200 })
-    .pipe(read(historySchema));
+    .pipe(readChatHistory);
   const all = result.messages ?? [];
   const rows = turnRows(all, turn.requestId, turn.runId);
   const info = result.sessionInfo ?? {};
@@ -196,19 +202,36 @@ export const runState = Effect.fnUntraced(function* (
   };
 });
 
+const readSession = read(
+  S.Struct({
+    session: S.optional(rowSchema).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
+
 export const sessionName = Effect.fnUntraced(function* (
   turn: Turn,
   key: string,
 ): Effect.fn.Return<string> {
   const { session } = yield* turn.gateway.client
     .request("sessions.describe", { key })
-    .pipe(
-      read(z.object({ session: z.record(z.string(), z.unknown()).optional().catch(undefined) })),
-    )
+    .pipe(readSession)
     .pipe(Effect.catch(() => Effect.succeed({ session: undefined })));
   const name = session?.label ?? session?.displayName ?? session?.derivedTitle;
   return typeof name === "string" && name ? name : "a subagent";
 });
+
+const readParent = read(
+  S.Struct({
+    session: S.optional(
+      S.Struct({
+        parentSessionKey: S.optional(S.Unknown),
+        spawnedBy: S.optional(S.Unknown),
+      }),
+    ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  }),
+);
 
 export const descends = Effect.fnUntraced(function* (turn: Turn, key: string) {
   const cached = turn.descendants.get(key);
@@ -219,19 +242,7 @@ export const descends = Effect.fnUntraced(function* (turn: Turn, key: string) {
       for (let depth = 0; depth < 8; depth++) {
         const { session } = yield* turn.gateway.client
           .request("sessions.describe", { key: current })
-          .pipe(
-            read(
-              z.object({
-                session: z
-                  .object({
-                    parentSessionKey: z.unknown().optional(),
-                    spawnedBy: z.unknown().optional(),
-                  })
-                  .optional()
-                  .catch(undefined),
-              }),
-            ),
-          );
+          .pipe(readParent);
         const parent = session?.parentSessionKey ?? session?.spawnedBy;
         if (typeof parent !== "string" || !parent) return false;
         if (parent === turn.sessionKey) return true;

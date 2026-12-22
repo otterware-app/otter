@@ -1,4 +1,6 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+
 import * as Effect from "effect/Effect";
 import {
   background,
@@ -18,8 +20,10 @@ import { normalizeOpenClawUrl, openClawAgent, parseOpenClawSetupCode } from "./o
 
 const str = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
+const decodeAgent = S.decodeUnknownOption(S.Struct({ agent: S.String }));
+
 function agentOf(params: unknown): AgentId {
-  const id = str(z.object({ agent: z.string() }).safeParse(params).data?.agent);
+  const id = str(Option.getOrUndefined(decodeAgent(params))?.agent);
   if (!id) throw new Error("Choose an agent.");
   return id;
 }

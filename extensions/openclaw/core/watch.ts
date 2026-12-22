@@ -1,15 +1,11 @@
+import { rowSchema, decodeRow, ownValue, sendKeyOf } from "./rows.ts";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
 import * as Semaphore from "effect/Semaphore";
-import {
-  readableRows,
-  historySchema,
-  sessionsSchema,
-  rowSchema,
-  ownValue,
-  sendKeyOf,
-} from "./rows.ts";
 import * as Schedule from "effect/Schedule";
-import { read, NotConfigured, type Gateway } from "./gateway.ts";
-import { z } from "zod";
+import { read, readChatHistory, readSessions, type Gateway } from "./gateway.ts";
+
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import { logger, type AgentRun } from "@otter/core/extension-kit";
@@ -65,6 +61,19 @@ const automationTitle = (delivery: AgentRun["delivery"], at?: number): string | 
   delivery?.kind === "automation" && delivery.name
     ? `${delivery.name} · ${shortDate(at ?? Date.now())}`
     : undefined;
+
+const decodeActive = S.decodeUnknownSync(
+  readableItems(S.String).pipe(S.catchDecoding(() => Effect.succeed(Option.some([])))),
+);
+
+const readJob = read(
+  S.Struct({
+    name: S.optional(S.Unknown),
+    schedule: S.optional(rowSchema).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
 
 export function createWatcher({ connection, activity, turns, listeners, closeListeners }: Session) {
   const { gateway } = connection;
@@ -123,7 +132,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   function onAgentEvent(sessionKey: string, payload: Record<string, unknown>): void {
     const { runId } = payload;
     if (payload.stream !== "lifecycle" || typeof runId !== "string") return;
-    const phase = rowSchema.safeParse(payload.data).data?.phase;
+    const phase = Option.getOrUndefined(decodeRow(payload.data))?.phase;
     if (phase === "end" || phase === "error") going.delete(runId);
     if (phase !== "start") return;
     remember(going, runId);
@@ -133,7 +142,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   }
 
   function onMessage(sessionKey: string, payload: Record<string, unknown>): void {
-    const row = rowSchema.safeParse(payload.message).data;
+    const row = Option.getOrUndefined(decodeRow(payload.message));
     const key = row?.role === "user" ? sendKeyOf(row) : undefined;
     if (!key) return;
     remember(sent, key);
@@ -187,8 +196,8 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
               Effect.succeed(Math.min((delay || 500) * 2 ** attempt, 60000)),
             ),
           ),
-          while: (error) => {
-            if (error instanceof NotConfigured || !watching) return false;
+          while: () => {
+            if (!watching) return false;
             rewatchPending = true;
             logger.info("agent", "openclaw watch failed");
             return true;
@@ -202,7 +211,10 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   const ensureWatching = Effect.gen(function* () {
     rewatchPending = false;
     if (!watching) return;
-    const g = yield* gateway(watching.settings);
+    const g = yield* gateway(watching.settings).pipe(
+      Effect.catchTag("NotConfigured", () => Effect.succeed(null)),
+    );
+    if (!g) return;
     if (
       activity.closed ||
       !watching ||
@@ -267,7 +279,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     const common = {
       key,
       backlog,
-      active: readableRows(z.string()).catch([]).parse(row.activeRunIds),
+      active: decodeActive(row.activeRunIds),
       changedAt: Math.max(Number(row.lastActivityAt) || 0, Number(row.updatedAt) || 0),
     };
     if (watchedSince === undefined)
@@ -286,7 +298,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   ) {
     const history = g.client
       .request("chat.history", { sessionKey: key, limit })
-      .pipe(read(historySchema));
+      .pipe(readChatHistory);
     return yield* isWatched ? history : history.pipe(Effect.catch(() => Effect.succeed(null)));
   });
 
@@ -327,7 +339,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   ): Effect.fn.Return<Record<string, unknown>[], Error> {
     const { sessions } = yield* g.client
       .request("sessions.list", { limit: 200 })
-      .pipe(read(sessionsSchema));
+      .pipe(readSessions);
     const listed = new Set(sessions.map((row) => String(row.key)));
     const unlisted = [...delivered.keys()].filter((key) => !listed.has(key));
     return [...sessions, ...unlisted.map((key) => ({ key }))];
@@ -406,14 +418,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     const job = yield* Effect.cached(
       g.client
         .request("cron.get", { id })
-        .pipe(
-          read(
-            z.object({
-              name: z.unknown().optional(),
-              schedule: z.record(z.string(), z.unknown()).optional().catch(undefined),
-            }),
-          ),
-        )
+        .pipe(readJob)
         .pipe(
           Effect.map((found) => ({
             ...(typeof found.name === "string" && found.name ? { name: found.name } : {}),
@@ -442,12 +447,12 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     const row = rows.find((m) => runOf(m) === runId);
     if (row?.model !== "automation-result") {
       // The message tool's copy of a reply a turn of this chat sent (`<run>:message-tool:…`): its answer.
-      const key = String(rowSchema.safeParse(row?.__openclaw).data?.idempotencyKey);
+      const key = String(Option.getOrUndefined(decodeRow(row?.__openclaw))?.idempotencyKey);
       const sender = /^(.+?):message-tool:/.exec(key)?.[1];
       if (sender && rows.some((m) => runOf(m) === sender)) return undefined;
       return { kind: "message", ...(agent && { from: agent }) };
     }
-    const jobId = rowSchema.safeParse(row.openclawAutomation).data?.jobId;
+    const jobId = Option.getOrUndefined(decodeRow(row.openclawAutomation))?.jobId;
     const job = typeof jobId === "string" ? yield* jobOf(g, jobId) : null;
     return { kind: "automation", ...(typeof jobId === "string" ? { jobId } : {}), ...job };
   });

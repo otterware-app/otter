@@ -1,6 +1,10 @@
-import { readableRows, historySchema, rowSchema } from "./rows.ts";
-import { read, pluginOutdated, type Gateway } from "./gateway.ts";
-import { z } from "zod";
+import * as Data from "effect/Data";
+import { rowSchema, optionalBoolean, optionalString } from "./rows.ts";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
+import { read, readChatHistory, pluginOutdated, type Gateway } from "./gateway.ts";
+
 import * as Effect from "effect/Effect";
 import { evaluate, type BrowserView } from "@otter/core/extension-kit";
 import {
@@ -31,7 +35,15 @@ const readHistory = (g: Gateway, sessionKey: string) =>
       sessionKey,
       limit: HISTORY_LIMIT,
     })
-    .pipe(read(historySchema));
+    .pipe(readChatHistory);
+
+const readSession = read(
+  S.Struct({
+    session: S.optional(S.Union([rowSchema, S.Null])).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
 
 const describeSession = Effect.fnUntraced(function* (
   g: Gateway,
@@ -39,7 +51,7 @@ const describeSession = Effect.fnUntraced(function* (
 ): Effect.fn.Return<Row | undefined, Error> {
   const described = yield* g.client
     .request("sessions.describe", { key })
-    .pipe(read(z.object({ session: z.union([rowSchema, z.null()]).optional().catch(undefined) })))
+    .pipe(readSession)
     .pipe(Effect.catch(() => Effect.succeed(undefined)));
   const session = described?.session;
   return session && typeof session === "object" && !Array.isArray(session) ? session : undefined;
@@ -74,61 +86,79 @@ const ownBrowserTarget = Effect.fnUntraced(function* (
   return sessionBrowserTargetOf(ownSessionRows(rows, lineage, yield* readParentRows(g, lineage)));
 });
 
+class ScreencastUnsupported extends Data.TaggedError("ScreencastUnsupported")<{
+  message: string;
+}> {}
+class BrowserTabGone extends Data.TaggedError("BrowserTabGone") {}
+
+const readView = read(
+  S.optional(
+    S.NullOr(
+      S.Struct({
+        wsPath: S.String,
+        targetId: optionalString,
+        url: optionalString,
+      }),
+    ),
+  ),
+);
+
 const hostTabView = Effect.fnUntraced(function* (
   g: Gateway,
   gatewayUrl: string,
   { targetId, profile, url }: HostTarget,
   size: { width: number; height: number },
 ): Effect.fn.Return<BrowserView | null, Error> {
-  const answer = yield* Effect.result(
-    g.client
-      .request("browser.request", {
-        method: "POST",
-        path: "/screencast",
-        target: "host",
-        ...(profile ? { query: { profile } } : {}),
-        body: { targetId, maxWidth: size.width, maxHeight: size.height, quality: 70 },
-      })
-      .pipe(
-        read(
-          z
-            .object({
-              wsPath: z.string(),
-              targetId: z.string().optional().catch(undefined),
-              url: z.string().optional().catch(undefined),
-            })
-            .nullish(),
-        ),
+  return yield* g.client
+    .request("browser.request", {
+      method: "POST",
+      path: "/screencast",
+      target: "host",
+      ...(profile ? { query: { profile } } : {}),
+      body: { targetId, maxWidth: size.width, maxHeight: size.height, quality: 70 },
+    })
+    .pipe(
+      readView,
+      Effect.mapError((error): Error | ScreencastUnsupported | BrowserTabGone => {
+        if (isScreencastUnsupported(error))
+          return new ScreencastUnsupported({ message: screencastUnsupportedMessage(error) });
+        return TAB_GONE.test(String(error)) ? new BrowserTabGone() : error;
+      }),
+      Effect.flatMap((view) => {
+        if (!view) return Effect.succeed(null);
+        return evaluate(() => ({
+          targetId: view.targetId ?? targetId,
+          url: new URL(view.wsPath.replace(/^\//, ""), `${gatewayUrl.replace(/\/$/, "")}/`).href,
+          page: view.url ?? url,
+          profile,
+        }));
+      }),
+      Effect.catchTag("BrowserTabGone", () => Effect.succeed(null)),
+      Effect.catchTag("ScreencastUnsupported", (error) =>
+        Effect.succeed({ url: null, page: url, profile, unsupported: error.message }),
       ),
-  );
-  if (answer._tag === "Failure") {
-    const error = answer.failure;
-    if (isScreencastUnsupported(error))
-      return { url: null, page: url, profile, unsupported: screencastUnsupportedMessage(error) };
-    if (TAB_GONE.test(String(error))) return null;
-    return yield* Effect.fail(error);
-  }
-  const view = answer.success;
-  if (!view) return null;
-  return {
-    targetId: view.targetId ?? targetId,
-    url: yield* evaluate(
-      () => new URL(view.wsPath.replace(/^\//, ""), `${gatewayUrl.replace(/\/$/, "")}/`).href,
-    ),
-    page: view.url ?? url,
-    profile,
-  };
+    );
 });
-const browserEvents = z.object({
-  run: z.string(),
-  seq: z.number(),
-  dialog: z
-    .object({ dialogType: z.string(), message: z.string(), defaultPrompt: z.string() })
-    .nullable()
-    .catch(null),
-  field: z.boolean().optional().catch(undefined),
-  events: readableRows(z.looseObject({ type: z.string(), seq: z.number() })).catch([]),
+const browserEvents = S.Struct({
+  run: S.String,
+  seq: S.Finite,
+  dialog: S.NullOr(
+    S.Struct({ dialogType: S.String, message: S.String, defaultPrompt: S.String }),
+  ).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(null))),
+    S.withDecodingDefaultType(Effect.succeed(null)),
+  ),
+  field: optionalBoolean,
+  events: readableItems(
+    S.StructWithRest(S.Struct({ type: S.String, seq: S.Finite }), [rowSchema]),
+  ).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some([]))),
+    S.withDecodingDefaultType(Effect.sync(() => [])),
+  ),
 });
+
+const readBrowserEvents = read(browserEvents);
+
 export function browserMethods(
   gateway: Session["connection"]["gateway"],
 ): Methods<"browserView" | "browserInput" | "browserEvents" | "browserUpload"> {
@@ -176,7 +206,7 @@ export function browserMethods(
             { targetId, profile, since, run, waitMs },
             { timeoutMs: waitMs + 15_000 },
           )
-          .pipe(read(browserEvents))
+          .pipe(readBrowserEvents)
           .pipe(Effect.mapError(pluginOutdated));
       });
     },

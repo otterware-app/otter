@@ -1,51 +1,63 @@
-import { readableRows } from "./rows.ts";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import { recordKey } from "@otter/contracts/formats";
+import { readableItems } from "@otter/shared/schema";
+import { optionalBoolean, optionalString } from "./rows.ts";
+
 import { read, gatewayAgentSchema, type GatewayAgent, type Request } from "./gateway.ts";
-import { z } from "zod";
+
 import * as Effect from "effect/Effect";
 import type { TaskModel } from "@otter/contracts/scheduled";
 
 import type { OpenClawSetup, OpenClawModels, OpenClawChange } from "../shared/setup.ts";
 
-const optionalString = z.string().optional().catch(undefined);
-
-const modelChoiceSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  provider: z.string(),
-  available: z.boolean().optional().catch(undefined),
-  thinkingLevels: readableRows(z.object({ id: z.string(), label: z.string() }))
-    .optional()
-    .catch(undefined),
+const modelChoiceSchema = S.Struct({
+  id: S.String,
+  name: S.String,
+  provider: S.String,
+  available: optionalBoolean,
+  thinkingLevels: S.optional(readableItems(S.Struct({ id: S.String, label: S.String }))).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
   thinkingDefault: optionalString,
-  supportsFastMode: z.boolean().optional().catch(undefined),
+  supportsFastMode: optionalBoolean,
 });
-type ModelChoice = z.infer<typeof modelChoiceSchema>;
+type ModelChoice = typeof modelChoiceSchema.Type;
 
-const modelConfigSchema = z.union([
-  z.string(),
-  z.object({
-    primary: z.string().nullish(),
-    fallbacks: z.array(z.string()).optional().catch(undefined),
+const modelConfigSchema = S.Union([
+  S.String,
+  S.Struct({
+    primary: S.optional(S.NullOr(S.String)),
+    fallbacks: S.optional(S.mutable(S.Array(S.String))).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
   }),
 ]);
-type ModelConfig = z.infer<typeof modelConfigSchema> | undefined;
-const setupConfigSchema = z.object({
-  model: modelConfigSchema.optional().catch(undefined),
+type ModelConfig = typeof modelConfigSchema.Type | undefined;
+const setupConfigSchema = S.Struct({
+  model: S.optional(modelConfigSchema).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
   thinkingDefault: optionalString,
-  fastModeDefault: z
-    .union([z.boolean(), z.enum(["auto", "ultrafast"])])
-    .optional()
-    .catch(undefined),
+  fastModeDefault: S.optional(S.Union([S.Boolean, S.Literals(["auto", "ultrafast"])])).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
   utilityModel: optionalString,
 });
-type SetupConfig = z.infer<typeof setupConfigSchema>;
+type SetupConfig = typeof setupConfigSchema.Type;
 
-const agentsConfigSchema = z.object({
-  defaults: setupConfigSchema.optional().catch(undefined),
-  entries: z
-    .record(z.string(), setupConfigSchema.optional().catch(undefined))
-    .optional()
-    .catch(undefined),
+const agentsConfigSchema = S.Struct({
+  defaults: S.optional(setupConfigSchema).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  entries: S.optional(
+    S.Record(
+      recordKey,
+      S.UndefinedOr(setupConfigSchema).pipe(
+        S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+      ),
+    ),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
 });
 
 const MAX_AVATAR_LENGTH = 512_000;
@@ -56,6 +68,14 @@ export function agentAvatar(agent: GatewayAgent): string | undefined {
   return /^(https:|data:image\/)/i.test(url) ? url : undefined;
 }
 
+const readModels = read(
+  S.Struct({
+    models: S.optional(readableItems(modelChoiceSchema)).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
+
 const catalog = Effect.fnUntraced(function* (
   request: Request,
   agentId?: string,
@@ -63,7 +83,7 @@ const catalog = Effect.fnUntraced(function* (
   const { models } = yield* request("models.list", {
     ...(agentId ? { agentId } : {}),
     view: "default",
-  }).pipe(read(z.object({ models: readableRows(modelChoiceSchema).optional().catch(undefined) })));
+  }).pipe(readModels);
   return (models ?? []).filter((m) => m.available !== false);
 });
 
@@ -88,18 +108,20 @@ function setupOf(config: SetupConfig | undefined): OpenClawSetup {
   };
 }
 
-const readConfig = (request: Request) =>
-  request("config.get", {}).pipe(
-    read(
-      z.object({
-        hash: z.string(),
-        sourceConfig: z
-          .object({ agents: agentsConfigSchema.optional().catch(undefined) })
-          .optional()
-          .catch(undefined),
+const readConfigResponse = read(
+  S.Struct({
+    hash: S.String,
+    sourceConfig: S.optional(
+      S.Struct({
+        agents: S.optional(agentsConfigSchema).pipe(
+          S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+        ),
       }),
-    ),
-  );
+    ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  }),
+);
+
+const readConfig = (request: Request) => request("config.get", {}).pipe(readConfigResponse);
 
 const patchAgents = (
   request: Request,
@@ -115,17 +137,19 @@ const patchAgents = (
     ...(replacePaths ? { replacePaths } : {}),
   });
 
+const readAgents = read(
+  S.Struct({
+    agents: S.optional(readableItems(gatewayAgentSchema)).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
+
 export const openClawModels = Effect.fnUntraced(function* (
   request: Request,
 ): Effect.fn.Return<OpenClawModels, Error> {
   const [{ sourceConfig }, { agents }, models] = yield* Effect.all(
-    [
-      readConfig(request),
-      request("agents.list", {}).pipe(
-        read(z.object({ agents: readableRows(gatewayAgentSchema).optional().catch(undefined) })),
-      ),
-      catalog(request),
-    ],
+    [readConfig(request), request("agents.list", {}).pipe(readAgents), catalog(request)],
     { concurrency: "unbounded" },
   );
   const config = sourceConfig?.agents;
@@ -206,6 +230,15 @@ const listAgent = Effect.fnUntraced(function* (
 // A picture as OpenClaw writes it in IDENTITY.md; the template's empty one is "- **Avatar:**".
 const AVATAR_LINE = /^- (?:\*\*Avatar:\*\*|Avatar:)[ \t]+\S.*$/m;
 
+const readFile = read(
+  S.Struct({
+    file: S.Struct({
+      content: optionalString,
+      hash: optionalString,
+    }),
+  }),
+);
+
 /**
  * Renames an agent, or changes its picture, through agents.update: it writes them to the agent's
  * IDENTITY.md too, which is how the agent knows its name, and which its prompt carries on every
@@ -230,14 +263,7 @@ export const setOpenClawIdentity = Effect.fnUntraced(function* (
     `Otter: ${agentId}'s picture`,
   );
   const { file } = yield* request("agents.files.get", { agentId, name: "IDENTITY.md" }).pipe(
-    read(
-      z.object({
-        file: z.object({
-          content: optionalString,
-          hash: optionalString,
-        }),
-      }),
-    ),
+    readFile,
   );
   if (!file.content || !AVATAR_LINE.test(file.content)) return;
   yield* request("agents.files.set", {

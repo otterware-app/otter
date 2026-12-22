@@ -1,6 +1,9 @@
-import { readableRows, rowSchema, ownValue } from "./rows.ts";
+import { rowList, decodeRow, optionalString, strings, ownValue } from "./rows.ts";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
 import { read } from "./gateway.ts";
-import { z } from "zod";
+
 import * as Effect from "effect/Effect";
 import {
   logger,
@@ -37,41 +40,45 @@ const PRESENTED_APPROVALS: Record<string, (presentation: Payload) => PresentedAp
   }),
 };
 
+const decodeAllowed = S.decodeUnknownSync(strings);
+
 function pendingSessionApproval(
   snapshot: Payload,
 ): { kind: string; approval: ApprovalRequest } | undefined {
   if (typeof snapshot.id !== "string" || snapshot.status !== "pending") return undefined;
-  const presentation = rowSchema.safeParse(snapshot.presentation).data ?? {};
+  const presentation = Option.getOrUndefined(decodeRow(snapshot.presentation)) ?? {};
   const kind = String(presentation.kind);
   const presented = ownValue(PRESENTED_APPROVALS, kind)?.(presentation);
   if (!presented) return undefined;
-  const allowed = z.array(z.string()).catch([]).parse(presentation.allowedDecisions);
+  const allowed = decodeAllowed(presentation.allowedDecisions);
   const choices = allowed.flatMap((decision) => CHOICES[decision] ?? []);
   return { kind, approval: { id: snapshot.id, ...presented, choices } };
 }
 
+const decodeQuestionRows = S.decodeUnknownSync(
+  rowList.pipe(S.catchDecoding(() => Effect.succeed(Option.some([])))),
+);
+
+const decodeOptions = S.decodeUnknownSync(
+  readableItems(S.Struct({ label: S.String, description: optionalString })).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some([]))),
+  ),
+);
+
 function questionOf(id: string, record: Payload): ChatQuestion {
   return {
     id: id,
-    questions: readableRows(rowSchema)
-      .catch([])
-      .parse(record.questions)
-      .map((q) => ({
-        id: String(q.questionId),
-        header: String(q.header ?? ""),
-        question: String(q.question ?? ""),
-        options: readableRows(
-          z.object({ label: z.string(), description: z.string().optional().catch(undefined) }),
-        )
-          .catch([])
-          .parse(q.options)
-          .map((o) => ({
-            label: o.label,
-            ...(o.description ? { description: o.description } : {}),
-          })),
-        multiSelect: q.multiSelect === true,
-        secret: q.isSecret === true,
+    questions: decodeQuestionRows(record.questions).map((q) => ({
+      id: String(q.questionId),
+      header: String(q.header ?? ""),
+      question: String(q.question ?? ""),
+      options: decodeOptions(q.options).map((o) => ({
+        label: o.label,
+        ...(o.description ? { description: o.description } : {}),
       })),
+      multiSelect: q.multiSelect === true,
+      secret: q.isSecret === true,
+    })),
     expiresAt: Number(record.expiresAtMs) || 0,
   };
 }
@@ -82,6 +89,28 @@ const isPendingQuestion = (
   typeof record.id === "string" &&
   typeof record.sessionKey === "string" &&
   record.status === "pending";
+
+const readApprovalReplay = read(
+  S.Struct({
+    approvalReplay: S.optional(
+      S.Struct({
+        approvals: S.optional(rowList).pipe(
+          S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+        ),
+      }),
+    ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  }),
+);
+
+const readApprovals = read(rowList);
+
+const readQuestions = read(
+  S.Struct({
+    questions: S.optional(rowList).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
 
 export function createAsks(turns: Map<string, Turn>, activity: AgentActivity) {
   const approvals = new Map<
@@ -94,7 +123,7 @@ export function createAsks(turns: Map<string, Turn>, activity: AgentActivity) {
   >();
 
   function askExecApproval(turn: Turn, payload: Payload): void {
-    const request = rowSchema.safeParse(payload.request).data ?? {};
+    const request = Option.getOrUndefined(decodeRow(payload.request)) ?? {};
     if (request.sessionKey !== turn.sessionKey || typeof payload.id !== "string") return;
     const approval: ApprovalRequest = {
       id: payload.id,
@@ -151,7 +180,7 @@ export function createAsks(turns: Map<string, Turn>, activity: AgentActivity) {
   const eventHandlers: Record<string, (turn: Turn, payload: Payload) => void> = {
     "session.approval"(turn, payload) {
       if (payload.sessionKey !== turn.sessionKey) return;
-      const snapshot = rowSchema.safeParse(payload.approval).data ?? {};
+      const snapshot = Option.getOrUndefined(decodeRow(payload.approval)) ?? {};
       if (payload.phase === "pending")
         activity.run(askSessionApproval(turn, snapshot, payload.sourceSessionKey));
       else approvalResolved(turn, snapshot.id);
@@ -172,16 +201,7 @@ export function createAsks(turns: Map<string, Turn>, activity: AgentActivity) {
         key: turn.sessionKey,
         includeApprovals: true,
       })
-      .pipe(
-        read(
-          z.object({
-            approvalReplay: z
-              .object({ approvals: readableRows(rowSchema).optional().catch(undefined) })
-              .optional()
-              .catch(undefined),
-          }),
-        ),
-      )
+      .pipe(readApprovalReplay)
       .pipe(Effect.catch(() => Effect.succeed(null)));
     return subscribed && (subscribed.approvalReplay?.approvals ?? []);
   });
@@ -210,11 +230,11 @@ export function createAsks(turns: Map<string, Turn>, activity: AgentActivity) {
           ? Effect.succeed<Payload[]>([])
           : client
               .request("exec.approval.list", {})
-              .pipe(read(readableRows(rowSchema)))
+              .pipe(readApprovals)
               .pipe(Effect.catch(() => Effect.succeed<Payload[]>([]))),
         client
           .request("question.list", {})
-          .pipe(read(z.object({ questions: readableRows(rowSchema).optional().catch(undefined) })))
+          .pipe(readQuestions)
           .pipe(Effect.catch(() => Effect.succeed({ questions: [] }))),
       ],
       { concurrency: "unbounded" },

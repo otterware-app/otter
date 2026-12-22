@@ -1,7 +1,12 @@
-import { readableRows, rowSchema } from "./rows.ts";
+import * as Predicate from "effect/Predicate";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
+import { rowSchema, optionalBoolean, optionalString } from "./rows.ts";
+
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
-import { z } from "zod";
+
 import * as Deferred from "effect/Deferred";
 import * as Schedule from "effect/Schedule";
 import {
@@ -18,23 +23,24 @@ import * as Effect from "effect/Effect";
 import { OPENCLAW_DEFAULTS, type OpenClawSettings } from "./settings.ts";
 
 import { type CronGateway, promptedTask, setTaskPrompt } from "./schedules.ts";
-import {
-  type Gateway,
-  read,
-  GatewayRefused,
-  holdsAll,
-  TOOLS_NEXT,
-  TOOLS_POLL_MS,
-} from "./gateway.ts";
+import { type Gateway, read, holdsAll, TOOLS_NEXT, TOOLS_POLL_MS } from "./gateway.ts";
 import { ownsRun } from "./run-state.ts";
 import { type Session, RECONNECT_DELAYS_MS, reconnectSchedule } from "./session.ts";
-const toolCall = z.object({
-  callId: z.string(),
-  name: z.string(),
-  args: rowSchema.catch({}),
-  sessionKey: z.string(),
-  runId: z.string().optional().catch(undefined),
+const toolCall = S.Struct({
+  callId: S.String,
+  name: S.String,
+  args: rowSchema.pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some({}))),
+    S.withDecodingDefaultType(Effect.sync(() => ({}))),
+  ),
+  sessionKey: S.String,
+  runId: optionalString,
 });
+
+const readCalls = read(S.Struct({ calls: readableItems(toolCall) }));
+
+const readCompletion = read(S.Struct({ ok: optionalBoolean }));
+
 export function createToolHost(
   { connection, activity, turns }: Session,
   id: string,
@@ -157,7 +163,7 @@ export function createToolHost(
           },
           { timeoutMs: TOOLS_POLL_MS + 15_000 },
         )
-        .pipe(read(z.object({ calls: readableRows(toolCall) })));
+        .pipe(readCalls);
       if (connection.current?.client !== g.client) return false;
       for (const call of calls) activity.run(runCall(g, call));
       return true;
@@ -172,7 +178,7 @@ export function createToolHost(
     );
   });
 
-  const runCall = Effect.fnUntraced(function* (g: Gateway, call: z.infer<typeof toolCall>) {
+  const runCall = Effect.fnUntraced(function* (g: Gateway, call: typeof toolCall.Type) {
     // Over the connection there is now, a few times: a reconnect mustn't lose a change that's done.
     const version = connection.version;
     const expired = () => activity.closed || version !== connection.version;
@@ -182,12 +188,12 @@ export function createToolHost(
         if (expired()) return yield* Effect.fail(new Error("detached"));
         return yield* active.client
           .request("otter.tools.result", { callId: call.callId, device: toolDevice, ...params })
-          .pipe(read(z.object({ ok: z.boolean().optional().catch(undefined) })));
+          .pipe(readCompletion);
       }).pipe(
         Effect.retry({
           schedule: reconnectSchedule(1),
           times: 3,
-          while: (error) => !expired() && !(error instanceof GatewayRefused),
+          while: (error) => !expired() && !Predicate.isTagged(error, "GatewayRefused"),
         }),
       );
     // A timed-out gateway call can leave a local approval waiting after the agent moved

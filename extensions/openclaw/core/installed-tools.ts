@@ -1,4 +1,6 @@
-import { rowSchema } from "./rows.ts";
+import * as Option from "effect/Option";
+import { decodeRow } from "./rows.ts";
+
 import * as Effect from "effect/Effect";
 import {
   evaluate,
@@ -80,10 +82,10 @@ export const callGatewayTool = Effect.fnUntraced(function* (
     return { text: JSON.stringify({ tools, next }), isError: false };
   }
   const { handle, parameters } = args;
-  const parsed = rowSchema.safeParse(parameters);
-  if (name !== "ext_run_tool" || typeof handle !== "string" || !parsed.success)
+  const parsed = decodeRow(parameters);
+  if (name !== "ext_run_tool" || typeof handle !== "string" || Option.isNone(parsed))
     return fail("Choose an extension tool and supply its parameters.");
   const tool = offered.find((item) => handles.get(caller)?.get(item) === handle);
   if (!tool) return fail("This tool changed or is unavailable. Check ext_list_tools again.");
-  return yield* runAgentTool(caller, tool.name, parsed.data, signal);
+  return yield* runAgentTool(caller, tool.name, parsed.value, signal);
 });

@@ -1,5 +1,11 @@
-import { z } from "zod";
-import { isNonEmptyString, nonEmptyStringOf, stringOf, TOOL_CALL_PART_TYPES } from "./rows.ts";
+import {
+  decodeRow,
+  isNonEmptyString,
+  nonEmptyStringOf,
+  stringOf,
+  TOOL_CALL_PART_TYPES,
+} from "./rows.ts";
+import * as Option from "effect/Option";
 
 export const NODE_BROWSER_UNSUPPORTED =
   "This chat used a browser on a connected device, not OpenClaw's gateway browser, so it can't be watched live here.";
@@ -58,10 +64,9 @@ const isOpenClawBrowserTool = (name: unknown) =>
     name,
   );
 
-const browserArgs = z.record(z.string(), z.unknown());
 function argsObjectOf(value: unknown) {
   try {
-    return browserArgs.safeParse(typeof value === "string" ? JSON.parse(value) : value).data;
+    return Option.getOrUndefined(decodeRow(typeof value === "string" ? JSON.parse(value) : value));
   } catch {
     return undefined;
   }

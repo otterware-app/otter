@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
+
 import { useEffect, useState } from "react";
 import {
   disabledAgents,
@@ -43,12 +44,12 @@ export const gatewayHost = (address: string) =>
     .replace(/^[a-z]+:\/\//i, "")
     .replace(/\/.*$/, "");
 
+const decodeSetupUrl = S.decodeUnknownSync(S.Struct({ url: S.String }));
+
 /** The gateway address a setup code holds, or "". */
 export function setupCodeUrl(code: string): string {
   try {
-    return z
-      .object({ url: z.string() })
-      .parse(JSON.parse(atob(code.trim().replace(/-/g, "+").replace(/_/g, "/")))).url;
+    return decodeSetupUrl(JSON.parse(atob(code.trim().replace(/-/g, "+").replace(/_/g, "/")))).url;
   } catch {
     return "";
   }

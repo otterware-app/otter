@@ -1,4 +1,6 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
+import { optionalNumber } from "./rows.ts";
+
 export function normalizeOpenClawUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
   if (/^wss?:\/\//i.test(trimmed)) return trimmed;
@@ -7,15 +9,18 @@ export function normalizeOpenClawUrl(raw: string): string {
 }
 
 /** A setup code (`openclaw qr --setup-code-only`): base64url JSON of the address and a bootstrap token. */
-const setupCode = z.object({
-  url: z.string(),
-  bootstrapToken: z.string(),
-  expiresAtMs: z.number().optional().catch(undefined),
+const setupCode = S.Struct({
+  url: S.String,
+  bootstrapToken: S.String,
+  expiresAtMs: optionalNumber,
 });
-export type OpenClawSetupCode = z.infer<typeof setupCode>;
+export type OpenClawSetupCode = typeof setupCode.Type;
+
+const decodeSetupCode = S.decodeUnknownSync(setupCode);
+
 export function parseOpenClawSetupCode(code: string): OpenClawSetupCode | null {
   try {
-    return setupCode.parse(JSON.parse(atob(code.trim().replace(/-/g, "+").replace(/_/g, "/"))));
+    return decodeSetupCode(JSON.parse(atob(code.trim().replace(/-/g, "+").replace(/_/g, "/"))));
   } catch {
     return null;
   }
