@@ -15,7 +15,7 @@ import {
   deviceId,
   finishLocalAgentImport,
   keepDeviceId,
-  mutateEffect,
+  mutate,
   ownsAccountData,
   transaction,
 } from "@otter/runtime/identity/account-sync";
@@ -131,7 +131,7 @@ export const importLocalAgentData = Effect.fnUntraced(function* (): Effect.fn.Re
   logger.info("agent-sync", "Sending this device's agents and chats to the account", {
     mutations: mutations.length,
   });
-  yield* mutateEffect(mutations).pipe(Effect.uninterruptible);
+  yield* mutate(mutations).pipe(Effect.uninterruptible);
   if (!current()) return;
   yield* evaluate(() =>
     transaction(db, () =>

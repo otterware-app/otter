@@ -50,9 +50,9 @@ export const currentActivity = (accountId: string) => work().get(accountId);
 
 export function stopMailActivity(accountId: string) {
   const session = work().get(accountId);
-  if (!session) return;
+  if (!session) return Effect.void;
   work().delete(accountId);
-  return Effect.runPromise(Scope.close(session.scope, Exit.void));
+  return Scope.close(session.scope, Exit.void);
 }
 
 const cancellation = mailboxState((): { signal?: AbortSignal } => ({}));

@@ -9,7 +9,7 @@ export type { ErrorReportsConfig } from "@otter/contracts/support";
 import { backendCache, captureBackend } from "../cache.ts";
 import { commit } from "../writes.ts";
 import { broadcast } from "../events.ts";
-import { readJsonEffect, writeJsonEffect } from "../json-file.ts";
+import { readJson, writeJson } from "../json-file.ts";
 import { platform } from "../platform.ts";
 import { getOtterUser, onOtterAccountChange } from "../identity/otter-account.ts";
 import { readSettings, onSettingsChanged } from "../preferences/settings-store.ts";
@@ -22,11 +22,11 @@ const loadId = Effect.gen(function* () {
   const active = captureBackend();
   const saved = z
     .object({ reportId: z.string() })
-    .safeParse(yield* readJsonEffect("error-reports.json")).data;
+    .safeParse(yield* readJson("error-reports.json")).data;
   if (saved?.reportId) return saved.reportId;
   if (!active()) return yield* Effect.fail(new Error("The Otter backend closed."));
   const reportId = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
-  yield* commit(writeJsonEffect("error-reports.json", { reportId }));
+  yield* commit(writeJson("error-reports.json", { reportId }));
   return reportId;
 });
 
@@ -41,7 +41,7 @@ const reportId = Effect.suspend(() => {
   return Fiber.join(id);
 });
 
-export const errorReportsConfigEffect = Effect.gen(function* (): Effect.fn.Return<
+export const errorReportsConfig = Effect.gen(function* (): Effect.fn.Return<
   ErrorReportsConfig,
   Error
 > {
@@ -59,7 +59,7 @@ export const errorReportsConfigEffect = Effect.gen(function* (): Effect.fn.Retur
       : { id: reportIdValue },
   };
 });
-export const errorReportsConfig = () => Effect.runPromise(errorReportsConfigEffect);
+
 export const followErrorReportsConfig = Effect.gen(function* () {
   if (!platform().errorReports) return;
   const run = yield* FiberSet.makeRuntime();
@@ -69,7 +69,7 @@ export const followErrorReportsConfig = Effect.gen(function* () {
     run(
       supervised(
         "Support.errorReports",
-        errorReportsConfigEffect.pipe(
+        errorReportsConfig.pipe(
           Effect.tap((config) =>
             Effect.sync(() => {
               if (revision === request) broadcast("errorReports:changed", config);

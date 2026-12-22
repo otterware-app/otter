@@ -12,7 +12,7 @@ import { manifest } from "../manifest.ts";
 import { platform } from "@otter/runtime/platform";
 import { captureBackend } from "@otter/runtime/cache";
 import { measure } from "@otter/shared/error-reports";
-import { asError, attempt, evaluate } from "@otter/runtime/effects";
+import { asError, evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { calendarProvider, providerForAccount, calendarErrorKind } from "./providers/index.ts";
 import { isSignedIn } from "@otter/runtime/connections/sign-in-state";
@@ -216,7 +216,7 @@ const watch = Effect.fnUntraced(function* (
     return;
   }
   if (!session.target) {
-    const target = yield* attempt(() =>
+    const target = yield* Effect.uninterruptible(
       relayRequest<unknown>("POST", "/v1/calendar/watch", { email }),
     ).pipe(
       Effect.flatMap((value) =>
@@ -300,7 +300,7 @@ export const calendarPushed = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, Error> {
   if (!isUserExtensionEnabled(manifest)) return;
   const current = captureBackend();
-  const accounts = yield* attempt(() => listAccounts());
+  const accounts = yield* listAccounts();
   if (!current() || calendarRuntime().stopped) return;
   for (const account of accounts)
     if (account.email.toLowerCase() === email.toLowerCase() && syncable(account))
@@ -314,7 +314,7 @@ export const syncDueCalendars = Effect.fnUntraced(function* (
   if (!isUserExtensionEnabled(manifest)) return;
   const current = captureBackend();
   const live = realtime().state === "live";
-  const accounts = yield* attempt(() => listAccounts());
+  const accounts = yield* listAccounts();
   if (!current() || calendarRuntime().stopped) return;
   for (const account of accounts) {
     if (!syncable(account)) continue;

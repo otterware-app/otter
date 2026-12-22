@@ -1,10 +1,9 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import {
-  getSettings,
+  readSettings,
   type AppSettings,
-  updateSettings,
+  changeSettings,
 } from "@otter/runtime/preferences/settings-store";
 import type { ExtensionOperations } from "@otter/runtime/extensions";
 import type { TranslationCalls } from "../shared/operations.ts";
@@ -14,7 +13,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : "");
 const LANGUAGE_CODE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 
 const translationSettings = Effect.fnUntraced(function* () {
-  const { readLanguages, autoTranslate } = yield* attempt(() => getSettings());
+  const { readLanguages, autoTranslate } = yield* readSettings;
   return { readLanguages, autoTranslate };
 });
 
@@ -41,7 +40,7 @@ export const operations = {
           );
         patch.autoTranslate = p.autoTranslate;
       }
-      yield* attempt(() => updateSettings(patch));
+      yield* changeSettings(patch);
       const settings = yield* translationSettings();
       broadcast("translation:settingsChanged", settings);
       return settings;

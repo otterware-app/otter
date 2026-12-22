@@ -17,7 +17,7 @@ export {
   OUTLOOK_SIGNED_OUT_MESSAGE,
   signInFromMe,
 } from "@otter/runtime/identity/microsoft";
-export { readJson, writeJson, readJsonEffect, writeJsonEffect } from "@otter/runtime/json-file";
+export { readJson, writeJson } from "@otter/runtime/json-file";
 export { logger, UserError } from "@otter/runtime/logger";
 export type * from "@otter/runtime/platform";
 export type { CoreModule } from "@otter/runtime/modules";
@@ -49,9 +49,9 @@ export { KEYBINDINGS_FILE } from "@otter/runtime/preferences/keybindings-store";
 export { turnedOffMailboxes } from "@otter/extension-mail/core/visibility";
 export { syncAllAccounts } from "@otter/extension-mail/core/sync/mail-sync";
 export {
-  getSettings,
+  readSettings,
   onSettingsChanged,
-  updateSettings,
+  changeSettings,
   type AppSettings,
 } from "@otter/runtime/preferences/settings-store";
 export type * from "@otter/contracts/mail-model";

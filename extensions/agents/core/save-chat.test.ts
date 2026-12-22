@@ -24,7 +24,7 @@ vi.mock("@otter/runtime/identity/account-sync", () => ({
   }),
   deviceId: () => "mac",
   entry: (key: string) => kept.entries.get(key),
-  mutateEffect: answering(kept.mutate),
+  mutate: answering(kept.mutate),
   onSynced: vi.fn(),
   ownsAccountData: () => true,
 }));

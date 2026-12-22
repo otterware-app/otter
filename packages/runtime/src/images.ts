@@ -5,7 +5,7 @@ import { toBase64 } from "@otter/shared/bytes";
 const MAX_IMAGE_BYTES = 300 * 1024;
 const FETCH_TIMEOUT_MS = 6_000;
 
-export const fetchImageAsDataUrlEffect = Effect.fnUntraced(
+export const fetchImageAsDataUrl = Effect.fnUntraced(
   function* (url: string) {
     const signal = yield* Effect.abortSignal;
     const response = yield* attempt(() => fetch(url, { signal }));
@@ -19,5 +19,3 @@ export const fetchImageAsDataUrlEffect = Effect.fnUntraced(
   Effect.scoped,
   Effect.timeout(FETCH_TIMEOUT_MS),
 );
-export const fetchImageAsDataUrl = (...args: Parameters<typeof fetchImageAsDataUrlEffect>) =>
-  Effect.runPromise(fetchImageAsDataUrlEffect(...args));

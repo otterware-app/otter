@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import type { ConnectionSummary, ResourceKind } from "@otter/contracts";
 import type { MailAccount } from "@otter/contracts/mail-model";
@@ -51,7 +52,7 @@ export async function boot(
   };
   const google = vi.fn(async (email = personal.email, services?: ResourceKind[]) => {
     authorized.add(email);
-    const profile = await saveGoogleProfile({ email, name: "One" }, () => {});
+    const profile = await Effect.runPromise(saveGoogleProfile({ email, name: "One" }, () => {}));
     return { ...profile, granted: grants.get(email) ?? services };
   });
   const microsoft = vi.fn(async (email = work.email, services?: ResourceKind[]) => {
@@ -102,7 +103,7 @@ export async function boot(
       return () => resumes.delete(listener);
     },
     showUpcoming: vi.fn(),
-    asyncContext: () => ({ run: (_, fn) => fn(), get: () => undefined }),
+
     offlineDownloads: false,
   };
   const network: string[] = [];

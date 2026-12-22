@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { prefKey } from "@otter/contracts/agent-sync";
 import { OLD_THEME_KEYS, previousTheme, UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
-import { entry, syncAccountDataEffect } from "../identity/account-sync.ts";
+import { entry, syncAccountData } from "../identity/account-sync.ts";
 import { backendCache } from "../cache.ts";
 import { evaluate } from "../effects.ts";
 import { broadcast } from "../events.ts";
@@ -83,7 +83,7 @@ export function readUiPreferences(initialize = false): Effect.Effect<UiPreferenc
       session.user &&
       Object.keys(cached).length === 0
     ) {
-      yield* syncAccountDataEffect();
+      yield* syncAccountData();
       yield* evaluate(session.assertActive);
       yield* followPreferences;
       yield* evaluate(session.assertActive);
@@ -92,9 +92,6 @@ export function readUiPreferences(initialize = false): Effect.Effect<UiPreferenc
     return cached;
   });
 }
-
-export const getUiPreferences = (initialize = false) =>
-  Effect.runPromise(readUiPreferences(initialize));
 
 export function uiSnapshot(ui: UiPreferences): UiPreferences {
   const owner = preferenceOwner();
@@ -151,9 +148,6 @@ export function changeUiPreference(key: string, value: string, missing = false) 
     }).pipe(Effect.uninterruptible),
   );
 }
-
-export const setUiPreference = (key: string, value: string) =>
-  Effect.runPromise(changeUiPreference(key, value));
 
 function accountBindings(): KeybindingsFile | undefined {
   const saved = entry(prefKey(KEYBINDINGS));

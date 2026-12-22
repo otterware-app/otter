@@ -282,7 +282,7 @@ const autoconfig = Effect.fnUntraced(function* (
 });
 
 /** The domain's MX hosts, most preferred first (Cloudflare's DNS-over-HTTPS, which allows CORS). */
-const mxHostsEffect = Effect.fnUntraced(function* (
+export const mxHosts = Effect.fnUntraced(function* (
   domain: string,
 ): Effect.fn.Return<string[], Error> {
   const json = yield* fetchText(
@@ -309,8 +309,6 @@ const mxHostsEffect = Effect.fnUntraced(function* (
     return [];
   }
 });
-export const mxHosts = (...args: Parameters<typeof mxHostsEffect>) =>
-  Effect.runPromise(mxHostsEffect(...args));
 
 const SUFFIXES = new Set(["co", "com", "net", "org", "ac", "gov", "edu", "ne", "or"]);
 
@@ -320,7 +318,7 @@ function baseDomain(host: string): string {
   return labels.slice(suffix ? -3 : -2).join(".");
 }
 
-const servesImapEffect = Effect.fnUntraced(function* (
+export const servesImap = Effect.fnUntraced(function* (
   host: string,
 ): Effect.fn.Return<boolean, Error> {
   const connected = attempt(() => platform().connect(host, 993, { tls: true })).pipe(
@@ -334,8 +332,6 @@ const servesImapEffect = Effect.fnUntraced(function* (
     Effect.catch(() => Effect.succeed(false)),
   );
 });
-export const servesImap = (...args: Parameters<typeof servesImapEffect>) =>
-  Effect.runPromise(servesImapEffect(...args));
 
 const onServer = (host: string, email: string): ImapSettings => ({
   username: email,
@@ -343,7 +339,7 @@ const onServer = (host: string, email: string): ImapSettings => ({
   smtp: tls(host, 465),
 });
 
-const discoverImapEffect = Effect.fnUntraced(function* (
+export const discoverImap = Effect.fnUntraced(function* (
   address: string,
 ): Effect.fn.Return<ImapSettings | null, Error> {
   const email = address.trim();
@@ -356,14 +352,12 @@ const discoverImapEffect = Effect.fnUntraced(function* (
   const found = yield* autoconfig(domain, email);
   if (found) return found;
 
-  const [mx] = yield* mxHostsEffect(domain);
+  const [mx] = yield* mxHosts(domain);
   if (!mx || NOT_IMAP_MX.some((d) => endsWithDomain(mx, d))) return null;
   const hoster = PRESETS.find((p) => p.mx?.some((d) => endsWithDomain(mx, d)));
   if (hoster) return fromPreset(hoster, email);
   const base = baseDomain(mx);
   const fromBase = base === domain ? null : yield* autoconfig(base, email);
   if (fromBase) return fromBase;
-  return (yield* servesImapEffect(mx)) ? onServer(mx, email) : null;
+  return (yield* servesImap(mx)) ? onServer(mx, email) : null;
 });
-export const discoverImap = (...args: Parameters<typeof discoverImapEffect>) =>
-  Effect.runPromise(discoverImapEffect(...args));

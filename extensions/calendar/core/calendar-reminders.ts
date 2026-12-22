@@ -3,7 +3,7 @@ import type * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as FiberHandle from "effect/FiberHandle";
 import { onShutdown, periodic, subscribe, supervised } from "@otter/runtime/background";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { accountDataId, captureAccount } from "@otter/runtime/account-copy";
 import { captureBackend } from "@otter/runtime/cache";
 import { mailboxSession } from "@otter/runtime/connections/session";
@@ -107,7 +107,7 @@ export const checkReminders = Effect.fnUntraced(function* (
   yield* Effect.gen(function* () {
     const reminding = (yield* readSettings).calendarReminders;
     if (!current()) return;
-    const accounts = yield* attempt(() => listAccounts());
+    const accounts = yield* listAccounts();
     if (!current()) return;
     const off = turnedOffCalendars();
     const sources = accounts

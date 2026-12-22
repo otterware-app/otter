@@ -1,3 +1,5 @@
+import { attempt, evaluate } from "@otter/runtime/effects";
+import * as Effect from "effect/Effect";
 import {
   assertSharedMailGranted,
   outlookScopes,
@@ -76,30 +78,35 @@ function mailboxAuth(provider: MailOAuthProvider, signedOutMessage: string) {
     };
     try {
       assertSharedMailGranted(sharedMail, profile.scope);
-      return await accountStore.commitAuthorization(email, assertActive, async () => {
-        try {
-          const existing = await accountStore.getAccount(email);
-          assertActive();
-          if (existing && (existing.sharedVia || (existing.provider ?? "gmail") !== provider)) {
-            if (!ticket) await native.mailForget(provider, email);
-            throw new Error(`${email} is already added.`);
-          }
-          if (ticket) await native.commitMailSignIn!(ticket);
-          assertActive();
-          const account =
-            provider === "gmail"
-              ? await accountStore.saveGoogleProfile({ email, name, picture }, assertActive)
-              : { id: email, email, name };
-          assertActive();
-          await finish(true);
-          assertActive();
-          signIns.set(email, Symbol());
-          return account;
-        } catch (error) {
-          await finish(false);
-          throw error;
-        }
-      });
+      return await Effect.runPromise(
+        accountStore.commitAuthorization(
+          email,
+          assertActive,
+          Effect.gen(function* () {
+            const existing = yield* accountStore.getAccount(email);
+            yield* evaluate(assertActive);
+            if (existing && (existing.sharedVia || (existing.provider ?? "gmail") !== provider)) {
+              if (!ticket) yield* attempt(() => native.mailForget(provider, email));
+              return yield* Effect.fail(new Error(`${email} is already added.`));
+            }
+            if (ticket) yield* attempt(() => native.commitMailSignIn!(ticket));
+            yield* evaluate(assertActive);
+            const account =
+              provider === "gmail"
+                ? yield* accountStore.saveGoogleProfile({ email, name, picture }, assertActive)
+                : { id: email, email, name };
+            yield* evaluate(assertActive);
+            yield* attempt(() => finish(true));
+            yield* evaluate(assertActive);
+            signIns.set(email, Symbol());
+            return account;
+          }).pipe(
+            Effect.catch((error) =>
+              attempt(() => finish(false)).pipe(Effect.andThen(Effect.fail(error))),
+            ),
+          ),
+        ),
+      );
     } finally {
       await finish(false);
     }

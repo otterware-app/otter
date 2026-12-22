@@ -9,8 +9,8 @@ const store = new Map<string, unknown>();
 const sync = vi.fn(async () => {});
 const mutate = vi.fn(async (_mutations: unknown) => {});
 vi.mock("../json-file.ts", () => ({
-  readJsonEffect: (name: string) => Effect.sync(() => files.get(name)),
-  writeJsonEffect: (name: string, value: unknown) => Effect.sync(() => void files.set(name, value)),
+  readJson: (name: string) => Effect.sync(() => files.get(name)),
+  writeJson: (name: string, value: unknown) => Effect.sync(() => void files.set(name, value)),
 }));
 vi.mock("../logger.ts", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), failure: vi.fn() },
@@ -21,8 +21,8 @@ const user = { id: "test-user" };
 vi.mock("../identity/otter-account.ts", () => ({ getOtterUser: () => user }));
 vi.mock("../identity/account-sync.ts", () => ({
   canImportLocalPreferences: () => true,
-  syncAccountDataEffect: answering(sync),
-  mutateEffect: answering(mutate),
+  syncAccountData: answering(sync),
+  mutate: answering(mutate),
   onArrived: () => {},
   entry: (key: string) => store.get(key),
   entries: (prefix: string) =>
@@ -40,13 +40,13 @@ beforeEach(() => {
   mutate.mockClear();
   setPlatform({ relaySession: "cookie" } as Platform);
 });
-const { getUiPreferences, setUiPreference } = await import("./preferences.ts");
+const { readUiPreferences, changeUiPreference } = await import("./preferences.ts");
 
 it("waits for a new browser's account appearance before returning it", async () => {
   let synced!: () => void;
   sync.mockReturnValue(new Promise<void>((done) => (synced = done)));
   let ready = false;
-  const loading = getUiPreferences(true).then((ui) => {
+  const loading = Effect.runPromise(readUiPreferences(true)).then((ui) => {
     ready = true;
     return ui;
   });
@@ -60,7 +60,7 @@ it("waits for a new browser's account appearance before returning it", async () 
 
 it("uses cached appearance without waiting for the network", async () => {
   files.set("ui-preferences.json", { "otter:theme": "ocean" });
-  expect(await getUiPreferences(true)).toEqual({ "otter:theme": "ocean" });
+  expect(await Effect.runPromise(readUiPreferences(true))).toEqual({ "otter:theme": "ocean" });
   expect(sync).not.toHaveBeenCalled();
 });
 
@@ -79,7 +79,7 @@ it.each([
       "otter:theme:light": light,
       "otter:theme:dark": dark,
     });
-    expect(await getUiPreferences()).toEqual({
+    expect(await Effect.runPromise(readUiPreferences())).toEqual({
       "otter:theme-source": source,
       "otter:theme": theme,
     });
@@ -87,7 +87,7 @@ it.each([
 );
 
 it("rejects per-appearance writes", async () => {
-  await expect(setUiPreference("otter:theme:light", "grove")).rejects.toThrow(
+  await expect(Effect.runPromise(changeUiPreference("otter:theme:light", "grove"))).rejects.toThrow(
     "Invalid UI preference",
   );
   expect(mutate).not.toHaveBeenCalled();
@@ -96,7 +96,7 @@ it("rejects per-appearance writes", async () => {
 it("sends only what changed, one preference at a time", async () => {
   files.set("ui-preferences.json", { "otter:theme": "ocean" });
   store.set("pref/otter:theme", "ocean");
-  await setUiPreference("otter:contrast", "more");
+  await Effect.runPromise(changeUiPreference("otter:contrast", "more"));
   expect(mutate).toHaveBeenLastCalledWith([
     { op: "pref.set", name: "otter:contrast", value: "more" },
   ]);

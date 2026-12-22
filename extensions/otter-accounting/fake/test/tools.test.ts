@@ -11,7 +11,8 @@ import { accountingTools } from "../../core/tools.ts";
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   getOtterUser: () => ({ id: "demo-user", name: "Robin Otter", email: "demo@otter.example" }),
-  relayRequest: async () => ({ token: "demo-accounting", expiresAt: Date.now() + 3_600_000 }),
+  relayRequest: () =>
+    Effect.succeed({ token: "demo-accounting", expiresAt: Date.now() + 3_600_000 }),
 }));
 
 const files = new Map<string, Uint8Array>();

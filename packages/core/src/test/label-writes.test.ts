@@ -55,7 +55,7 @@ beforeEach(() => {
   );
 });
 afterEach(async () => {
-  await closeMailboxes();
+  await Effect.runPromise(closeMailboxes);
   forgetPendingLabels();
   db.close();
 });
@@ -147,7 +147,7 @@ it("discards old rollbacks and queued writes after the same address reconnects",
   await started.promise;
   const queued = vi.fn();
   const second = edit(Effect.sync(queued));
-  await closeMailbox("me");
+  await Effect.runPromise(closeMailbox("me"));
   removeAccountData("me");
   upsertMessages("me", [
     {
@@ -182,7 +182,7 @@ it("doesn't refresh metadata from a replacement mailbox after trashing", async (
   provider.getSummaries.mockClear();
   const trash = Effect.runPromiseExit(changes.trashMessage({ accountId: "me", messageId: "a" }));
   await started.promise;
-  await closeMailbox("me");
+  await Effect.runPromise(closeMailbox("me"));
   release.resolve();
   await trash;
   expect(provider.getSummaries).not.toHaveBeenCalled();

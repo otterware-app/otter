@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { validAliasMailboxes, type AliasMailbox } from "@otter/contracts";
 
 import { backendCache } from "@otter/runtime/cache";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { getAccount, listAccounts } from "@otter/runtime/connections/account-store";
 import { mailboxSession } from "@otter/runtime/connections/session";
@@ -63,7 +63,7 @@ export function aliasScopeOf(parent: MailAccount | null, alias: string): AliasSc
 
 export const aliasScope = Effect.fnUntraced(function* (accountId: string, alias: string) {
   const owner = mailboxSession(accountId);
-  const account = yield* attempt(() => getAccount(accountId));
+  const account = yield* getAccount(accountId);
   yield* evaluate(owner.assertActive);
   return aliasScopeOf(account, alias);
 });
@@ -110,7 +110,7 @@ function restScopeOf(
 
 const accountsOf = Effect.fnUntraced(function* (id: string) {
   const owner = mailboxSession(id);
-  const accounts = yield* attempt(listAccounts);
+  const accounts = yield* listAccounts();
   yield* evaluate(owner.assertActive);
   return accounts;
 });

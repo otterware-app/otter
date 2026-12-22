@@ -72,34 +72,44 @@ const receipt = { id: "file", filename: "receipt.pdf", mimeType: "application/pd
 
 it("shares only the requested fields of a selected message from an active mailbox", async () => {
   const { mailbox, packages } = await open();
-  await expect(selectedMessageLink(selection)).rejects.toThrow("no longer available");
+  await expect(Effect.runPromise(selectedMessageLink(selection))).rejects.toThrow(
+    "no longer available",
+  );
   store.upsertMessageDetails(accountId, [message]);
-  await expect(selectedSubject(selection)).resolves.toBe(message.subject);
-  await expect(selectedMessageLink(selection)).resolves.toBe(
+  await expect(Effect.runPromise(selectedSubject(selection))).resolves.toBe(message.subject);
+  await expect(Effect.runPromise(selectedMessageLink(selection))).resolves.toBe(
     "https://mail.otterware.app/one%40example.test/INBOX/message",
   );
   const read = selectMailFile(selection);
-  await expect(read()).resolves.toEqual({
+  await expect(Effect.runPromise(read)).resolves.toEqual({
     subject: message.subject,
     bodyHtml: null,
     bodyText: message.bodyText,
   });
   await mailbox(true);
   expect(() => selectMailFile(selection)).toThrow("no longer available");
-  await expect(selectedSubject(selection)).rejects.toThrow("no longer available");
-  await expect(selectedMessageLink(selection)).rejects.toThrow("no longer available");
+  await expect(Effect.runPromise(selectedSubject(selection))).rejects.toThrow(
+    "no longer available",
+  );
+  await expect(Effect.runPromise(selectedMessageLink(selection))).rejects.toThrow(
+    "no longer available",
+  );
   await mailbox(false);
-  await expect(read()).rejects.toThrow();
-  await expect(selectedSubject(selection)).resolves.toBe(message.subject);
+  await expect(Effect.runPromise(read)).rejects.toThrow();
+  await expect(Effect.runPromise(selectedSubject(selection))).resolves.toBe(message.subject);
   await packages({ "extension:mail": false });
   expect(() => selectMailFile(selection)).toThrow("no longer available");
-  await expect(selectedSubject(selection)).rejects.toThrow("no longer available");
+  await expect(Effect.runPromise(selectedSubject(selection))).rejects.toThrow(
+    "no longer available",
+  );
 });
 
 it("honors the host's choice to run Calendar alone even with a Mail grant", async () => {
   await boot([account], [], {}, ["calendar"]);
   expect(() => selectMailFile(selection)).toThrow("no longer available");
-  await expect(selectedMessageLink(selection)).rejects.toThrow("no longer available");
+  await expect(Effect.runPromise(selectedMessageLink(selection))).rejects.toThrow(
+    "no longer available",
+  );
 });
 
 it("reads only a matching attachment and never substitutes the email for a missing file", async () => {
@@ -110,22 +120,24 @@ it("reads only a matching attachment and never substitutes the email for a missi
   const bytes = Uint8Array.of(1, 2, 3);
   const fetch = vi.spyOn(gmailProvider, "fetchAttachment").mockReturnValue(Effect.succeed(bytes));
   for (const attachmentId of ["", "other"]) {
-    await expect(selectMailFile({ ...selection, attachmentId })()).rejects.toThrow(
+    await expect(Effect.runPromise(selectMailFile({ ...selection, attachmentId }))).rejects.toThrow(
       "isn't on this email",
     );
   }
   expect(fetch).not.toHaveBeenCalled();
-  await expect(selectMailFile({ ...selection, attachmentId: receipt.id })()).resolves.toEqual({
+  await expect(
+    Effect.runPromise(selectMailFile({ ...selection, attachmentId: receipt.id })),
+  ).resolves.toEqual({
     subject: message.subject,
     attachment: { filename: receipt.filename, mimeType: receipt.mimeType, bytes },
   });
   expect(fetch).toHaveBeenCalledWith(accountId, message.id, receipt.id);
   await expect(
-    selectedAttachmentBytes({ ...selection, attachmentId: receipt.id }),
+    Effect.runPromise(selectedAttachmentBytes({ ...selection, attachmentId: receipt.id })),
   ).resolves.toEqual(bytes);
-  await expect(selectedAttachmentBytes({ ...selection, attachmentId: "other" })).rejects.toThrow(
-    "isn't on this email",
-  );
+  await expect(
+    Effect.runPromise(selectedAttachmentBytes({ ...selection, attachmentId: "other" })),
+  ).rejects.toThrow("isn't on this email");
 });
 
 it("retires an attachment read if the mailbox is switched off and back on", async () => {
@@ -142,7 +154,7 @@ it("retires an attachment read if the mailbox is switched off and back on", asyn
       return Uint8Array.of(1, 2, 3);
     }),
   );
-  const pending = selectMailFile({ ...selection, attachmentId: receipt.id })();
+  const pending = Effect.runPromise(selectMailFile({ ...selection, attachmentId: receipt.id }));
   await started.promise;
   await mailbox(true);
   await mailbox(false);

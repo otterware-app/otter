@@ -6,8 +6,8 @@ import { logger } from "../logger.ts";
 import { platform } from "../platform.ts";
 import { isSignedIn } from "./sign-in-state.ts";
 import { readProfile as microsoftProfile } from "./microsoft-profile.ts";
-import { captureMailbox, editAccountEffect, listSignInsEffect } from "./account-store.ts";
-import { accountEditedEffect } from "./linked-accounts.ts";
+import { captureMailbox, editAccount, listSignIns } from "./account-store.ts";
+import { accountEdited } from "./linked-accounts.ts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
 const USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
@@ -45,7 +45,7 @@ const refreshProfile = Effect.fnUntraced(function* (
   if (!newName && !newPicture) return false;
   let updated = account;
   const edited: ("name" | "picture")[] = [];
-  const changed = yield* editAccountEffect(
+  const changed = yield* editAccount(
     account.id,
     (current) => {
       updated = { ...current };
@@ -63,17 +63,17 @@ const refreshProfile = Effect.fnUntraced(function* (
   );
   if (!changed) return false;
   yield* evaluate(() => assertActive());
-  yield* accountEditedEffect(updated, edited);
+  yield* accountEdited(updated, edited);
   return true;
 });
 
-const refreshProfilesEffect = Effect.fnUntraced(function* (
+export const refreshProfiles = Effect.fnUntraced(function* (
   check?: () => void,
   capture: (id: string) => ReturnType<typeof captureMailbox> | undefined = captureMailbox,
 ): Effect.fn.Return<void, Error> {
   yield* evaluate(() => check?.());
   const owner = captureMailbox();
-  const accounts = yield* listSignInsEffect();
+  const accounts = yield* listSignIns();
   if (!owner.current()) return;
   const targets = accounts.map((account) => ({ account, mailbox: capture(account.id) }));
   let changed = false;
@@ -89,5 +89,3 @@ const refreshProfilesEffect = Effect.fnUntraced(function* (
   }
   if (changed && owner.current()) broadcast("gmail:accounts-changed");
 });
-export const refreshProfiles = (...args: Parameters<typeof refreshProfilesEffect>) =>
-  Effect.runPromise(refreshProfilesEffect(...args));

@@ -1,3 +1,4 @@
+import { answering, gate } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -9,12 +10,11 @@ import * as store from "@otter/extension-mail/core/storage/mail-store";
 import { listSchedules, processDue } from "@otter/extension-mail/core/sync/mail-schedule";
 import { claimPlatform, type Platform } from "@otter/runtime/platform";
 import { stmt } from "@otter/runtime/sqlite";
-import { gate } from "@otter/runtime/testing";
 
 const { getAccount } = vi.hoisted(() => ({ getAccount: vi.fn() }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
   grantsService: () => true,
-  getAccount,
+  getAccount: answering(getAccount),
   imapSettingsOf: () => undefined,
   assertMailboxActive: () => {},
 }));

@@ -18,7 +18,7 @@ beforeEach(() => {
   setPlatform({
     database: () => database,
     google: { getAccessToken: async () => "token" },
-    asyncContext: () => ({ get: () => undefined }),
+
     log: vi.fn(),
     broadcast: vi.fn(),
   } as unknown as Platform);

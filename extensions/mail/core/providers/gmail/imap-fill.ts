@@ -39,82 +39,79 @@ export const fillOverImap = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
 ): Effect.fn.Return<void, Error> {
-  const account = yield* attempt(() => getAccount(accountId));
+  const account = yield* getAccount(accountId);
   yield* evaluate(ctx.assertActive);
   const accessToken = yield* attempt(() => platform().google.getAccessToken(accountId));
   yield* evaluate(ctx.assertActive);
-  const connect = attempt(() =>
-    connectImap({
-      host: "imap.gmail.com",
-      port: 993,
-      security: "tls",
-      auth: {
-        user: account?.email ?? accountId,
-        accessToken,
-      },
-    }),
-  );
-  yield* Effect.acquireUseRelease(
-    connect,
-    (client) =>
-      Effect.gen(function* () {
-        yield* evaluate(ctx.assertActive);
-        const folders = yield* attempt(() => client.list());
-        yield* evaluate(ctx.assertActive);
-        const userLabels = new Map(
-          store
-            .getLabels(accountId)
-            .filter((l) => l.type === "user")
-            .map((l) => [l.name, l.id]),
-        );
-        let synced = 0;
-        let total = 0;
-        ctx.update({ phase: "full", synced, total: null });
-        for (const [use, folderLabel] of FOLDERS) {
-          const folder = folders.find((f) => f.specialUse === use);
-          if (!folder) {
-            if (use === "\\All")
-              return yield* Effect.fail(new Error("Gmail shows no All Mail folder over IMAP."));
-            continue;
-          }
-          yield* attempt(() => client.select(folder.path, { readOnly: true }));
+  const connect = connectImap({
+    host: "imap.gmail.com",
+    port: 993,
+    security: "tls",
+    auth: {
+      user: account?.email ?? accountId,
+      accessToken,
+    },
+  });
+  yield* Effect.scoped(
+    Effect.acquireUseRelease(
+      connect,
+      (client) =>
+        Effect.gen(function* () {
           yield* evaluate(ctx.assertActive);
-          const uids = (yield* attempt(() => client.search("ALL"))).sort((a, b) => b - a);
-          total += uids.length;
-          ctx.update({ total });
-          for (let i = 0; i < uids.length; i += ROWS_PER_FETCH) {
-            const fetched = yield* attempt(() =>
-              client.fetch(uids.slice(i, i + ROWS_PER_FETCH), {
+          const folders = yield* client.list();
+          yield* evaluate(ctx.assertActive);
+          const userLabels = new Map(
+            store
+              .getLabels(accountId)
+              .filter((l) => l.type === "user")
+              .map((l) => [l.name, l.id]),
+          );
+          let synced = 0;
+          let total = 0;
+          ctx.update({ phase: "full", synced, total: null });
+          for (const [use, folderLabel] of FOLDERS) {
+            const folder = folders.find((f) => f.specialUse === use);
+            if (!folder) {
+              if (use === "\\All")
+                return yield* Effect.fail(new Error("Gmail shows no All Mail folder over IMAP."));
+              continue;
+            }
+            yield* client.select(folder.path, { readOnly: true });
+            yield* evaluate(ctx.assertActive);
+            const uids = (yield* client.search("ALL")).sort((a, b) => b - a);
+            total += uids.length;
+            ctx.update({ total });
+            for (let i = 0; i < uids.length; i += ROWS_PER_FETCH) {
+              const fetched = yield* client.fetch(uids.slice(i, i + ROWS_PER_FETCH), {
                 flags: true,
                 internalDate: true,
                 headers: HEADERS,
                 gmail: true,
-              }),
-            );
-            yield* evaluate(() => {
-              ctx.assertActive();
-              const rows = fetched
-                .map((m) => rowOf(m, folderLabel, userLabels))
-                .filter((row): row is MessageSummary => row !== null);
-              const fresh = new Set(
-                store.filterUnknownIds(
+              });
+              yield* evaluate(() => {
+                ctx.assertActive();
+                const rows = fetched
+                  .map((m) => rowOf(m, folderLabel, userLabels))
+                  .filter((row): row is MessageSummary => row !== null);
+                const fresh = new Set(
+                  store.filterUnknownIds(
+                    accountId,
+                    rows.map((row) => row.id),
+                  ),
+                );
+                store.upsertMessages(
                   accountId,
-                  rows.map((row) => row.id),
-                ),
-              );
-              store.upsertMessages(
-                accountId,
-                rows.filter((row) => fresh.has(row.id)),
-              );
-              synced += rows.length;
-              ctx.update({ synced });
-              ctx.bumpRevision();
-            });
+                  rows.filter((row) => fresh.has(row.id)),
+                );
+                synced += rows.length;
+                ctx.update({ synced });
+                ctx.bumpRevision();
+              });
+            }
           }
-        }
-      }),
-    (client) =>
-      attempt(() => client.logout()).pipe(Effect.catch(() => Effect.sync(() => client.close()))),
+        }),
+      (client) => client.logout().pipe(Effect.catch(() => Effect.sync(() => client.close()))),
+    ),
   );
 });
 

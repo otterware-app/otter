@@ -101,7 +101,7 @@ export const inbox = {
       const maxResults = asNumber(p?.maxResults) ?? LOCAL_PAGE_SIZE;
       const offset = pageToken ? Number.parseInt(pageToken, 10) || 0 : 0;
 
-      yield* background("Mail.syncAll", mailSync.syncAll());
+      yield* background("Mail.syncAll", mailSync.syncAllAccounts());
 
       const sources = rules.map((r) => ({ accountId: r.accountId, labelId: r.allOf[0] ?? null }));
       const page = yield* pageWithLiveFill(sources, maxResults, () =>

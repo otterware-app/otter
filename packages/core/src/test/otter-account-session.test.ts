@@ -44,7 +44,7 @@ beforeEach(async () => {
       },
     },
   } as unknown as Platform);
-  await clearOtterSession();
+  await Effect.runPromise(clearOtterSession());
 });
 afterEach(() => {
   database.close();
@@ -55,14 +55,14 @@ afterEach(() => {
 it("validates and stores a shared account credential before publishing its identity", async () => {
   const fetcher = vi.fn(async () => Response.json({ user }));
   vi.stubGlobal("fetch", fetcher);
-  expect(await signInWithSession("native-suite-token")).toEqual(user);
+  expect(await Effect.runPromise(signInWithSession("native-suite-token"))).toEqual(user);
   expect(fetcher).toHaveBeenCalledWith(
     "https://relay.mail.test/v1/me",
     expect.objectContaining({ headers: { Authorization: "Bearer native-suite-token" } }),
   );
   expect(getOtterUser()?.id).toBe(user.id);
   expect(JSON.parse(saved.get("otter-session")!)).toEqual({ token: "native-suite-token", user });
-  await clearOtterSession();
+  await Effect.runPromise(clearOtterSession());
   expect(getOtterUser()).toBeNull();
   expect(saved.has("otter-session")).toBe(false);
 });
@@ -72,14 +72,16 @@ it("does not adopt a credential refused by the relay", async () => {
     "fetch",
     vi.fn(async () => Response.json({ error: "Unauthenticated" }, { status: 401 })),
   );
-  await expect(signInWithSession("invalid-token")).rejects.toMatchObject({ status: 401 });
+  await expect(Effect.runPromise(signInWithSession("invalid-token"))).rejects.toMatchObject({
+    status: 401,
+  });
   expect(getOtterUser()).toBeNull();
   expect(saved.size).toBe(0);
 });
 
 it("keeps the active user's identity when refreshing flags", async () => {
   vi.stubGlobal("fetch", async () => Response.json({ user }));
-  const active = await signInWithSession("current");
+  const active = await Effect.runPromise(signInWithSession("current"));
   await Effect.runPromise(followMe({ user: { ...user }, pushTopic: "", flags: { lab: true } }));
   expect(getOtterUser()).toBe(active);
   expect(getOtterAccountFlags().flags).toEqual({ lab: true });
@@ -103,7 +105,7 @@ it("finishes local sign-out when the caller leaves during account deletion", asy
     await finish.promise;
     return Response.json({ success: true });
   });
-  await signInWithSession("current");
+  await Effect.runPromise(signInWithSession("current"));
   const controller = new AbortController();
   const deleting = Effect.runPromiseExit(deleteOtterAccount(), { signal: controller.signal });
   await started.promise;
@@ -150,8 +152,8 @@ it("doesn't replace a newer login with a delayed credential check", async () => 
       })
       .mockImplementationOnce(async () => Response.json({ user })),
   );
-  const old = signInWithSession("old");
-  await signInWithSession("new");
+  const old = Effect.runPromise(signInWithSession("old"));
+  await Effect.runPromise(signInWithSession("new"));
   finish.resolve();
   await expect(old).rejects.toThrow("The Otter account changed.");
   expect(getOtterUser()).toEqual(user);
@@ -229,8 +231,8 @@ it("ignores an old 401 while preparing a new session for the same account", asyn
     expired.resolve();
     return Response.json({}, { status: 401 });
   });
-  const old = relayRequest("GET", "/old").catch((error: unknown) => error);
-  const next = signInWithSession("new");
+  const old = Effect.runPromise(relayRequest("GET", "/old")).catch((error: unknown) => error);
+  const next = Effect.runPromise(signInWithSession("new"));
   await preparing.promise;
   response.resolve();
   await expired.promise;

@@ -194,9 +194,10 @@ async function boot({
   imapProvider.watch = (accountId, onChange) => {
     imapWatch = { accountId, onChange, stopped: false };
     const watch = imapWatch;
-    return async () => {
-      watch.stopped = true;
-    };
+    return () =>
+      Effect.sync(() => {
+        watch.stopped = true;
+      });
   };
 
   const files = new Map<string, Uint8Array>([
@@ -254,21 +255,7 @@ async function boot({
     notify: () => {},
     setUnreadCount: () => {},
     onResume: () => () => {},
-    asyncContext: () => {
-      let current: unknown;
-      return {
-        run: (value, fn) => {
-          const before = current;
-          current = value;
-          try {
-            return fn();
-          } finally {
-            current = before;
-          }
-        },
-        get: () => current as never,
-      };
-    },
+
     offlineDownloads: false,
   };
 
@@ -417,7 +404,7 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
     await settle();
 
     const imapBefore = imapSyncs.length;
-    void mailSync.syncAllAccounts({ force: true, trigger: "timer" });
+    void Effect.runPromise(mailSync.syncAllAccounts({ force: true, trigger: "timer" }));
     await settle();
     expect(history()).toBe(before);
     expect(imapSyncs.length).toBe(imapBefore);
@@ -425,13 +412,13 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
     socket().event({ type: "accounts" });
     await until(() => relayCalls("GET /v1/accounts").length >= 2, "the refresh");
     await settle();
-    void mailSync.syncAllAccounts({ force: true, trigger: "timer" });
+    void Effect.runPromise(mailSync.syncAllAccounts({ force: true, trigger: "timer" }));
     await settle();
     expect(history()).toBe(before);
     expect(imapSyncs.length).toBe(imapBefore);
 
     vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
-    void mailSync.syncAllAccounts({ force: true, trigger: "timer" });
+    void Effect.runPromise(mailSync.syncAllAccounts({ force: true, trigger: "timer" }));
     await until(() => history() === before + 1, "the fallback poll");
     await until(() => imapSyncs.length === imapBefore + 1, "the IMAP fallback poll");
   });
@@ -453,7 +440,7 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
       .map((b) => (b.params as { realtime: string }).realtime);
     expect(states.at(-1)).toBe("connecting");
 
-    void mailSync.syncAllAccounts({ force: true, trigger: "timer" });
+    void Effect.runPromise(mailSync.syncAllAccounts({ force: true, trigger: "timer" }));
     await until(() => gmailCalls("/history", gmail.id).length === before + 1, "the poll");
     await settle();
     expect(imapSyncs.length).toBe(imapBefore);
@@ -475,7 +462,9 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
       "accounts-changed",
     );
     const { getAccount } = await import("@otter/runtime/connections/account-store");
-    expect(await getAccount("new@gmail.test")).toMatchObject({ name: "New" });
+    expect(await Effect.runPromise(getAccount("new@gmail.test"))).toMatchObject({
+      name: "New",
+    });
   });
 
   it("sends the previous iPhone install's queued edits under their original exchange IDs", async () => {
@@ -495,7 +484,7 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
       existingAgentOutbox,
     });
     const { deviceId, syncAccountData } = await import("@otter/runtime/identity/account-sync");
-    await syncAccountData();
+    await Effect.runPromise(syncAccountData());
     expect(existingAgentOutbox).toHaveBeenCalledWith("u1");
     expect(deviceId()).toBe("previous-device");
     const exchanges = () => calls.filter((call) => call.path === "/v1/agent-sync");
@@ -504,7 +493,7 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
       since: 0,
       mutations: [{ id: 13, mutation }],
     });
-    await syncAccountData();
+    await Effect.runPromise(syncAccountData());
     expect(existingAgentOutbox).toHaveBeenCalledTimes(1);
     expect(exchanges().at(-1)?.body).toMatchObject({ mutations: [] });
   });

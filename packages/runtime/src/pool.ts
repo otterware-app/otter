@@ -1,15 +1,5 @@
 import * as Effect from "effect/Effect";
-import { asError, attempt } from "./effects.ts";
-
-export function mapPool<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  fn: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  return Effect.runPromise(
-    Effect.forEach(items, (item, i) => attempt(() => fn(item, i)), { concurrency }),
-  );
-}
+import { asError } from "./effects.ts";
 
 /** Lets the rest of the thread run (on the phone, the interface) between stretches of work. */
 export const yieldThread = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -49,53 +39,6 @@ export function requestTimeout(
 /** React Native's AbortSignal has no `throwIfAborted`. */
 export function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw signal.reason ?? timedOut();
-}
-
-/** Rejects once `signal` aborts, with its reason. */
-export function whenAborted(signal: AbortSignal): Promise<never> {
-  return new Promise((_, reject) => {
-    const abort = () => reject(signal.reason ?? timedOut());
-    if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort, { once: true });
-  });
-}
-
-/**
- * Awaits `promise`, or rejects immediately if `signal` aborts (invoking `onAbort` once only when
- * the abort happens before the race settles). Always removes its `"abort"` listener in `finally`
- * so a later abort cannot fire stale callbacks on a handed-off connection or retain listeners.
- */
-export async function raceAbort<T>(
-  promise: Promise<T>,
-  signal: AbortSignal | undefined,
-  onAbort?: () => void,
-): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) {
-    void promise.catch(() => {});
-    onAbort?.();
-    throw signal.reason ?? timedOut();
-  }
-  let settled = false;
-  let listener: (() => void) | undefined;
-  const aborted = new Promise<never>((_, reject) => {
-    listener = () => {
-      if (settled) return;
-      settled = true;
-      onAbort?.();
-      reject(signal.reason ?? timedOut());
-    };
-    signal.addEventListener("abort", listener, { once: true });
-  });
-  void promise.catch(() => {});
-  try {
-    const value = await Promise.race([promise, aborted]);
-    settled = true;
-    return value;
-  } finally {
-    settled = true;
-    if (listener) signal.removeEventListener("abort", listener);
-  }
 }
 
 /** Lets an abort made in the turn a request starts win, before anything is asked of anyone. */

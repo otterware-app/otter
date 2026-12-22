@@ -19,7 +19,7 @@ function mailbox(accountId: string) {
   return active;
 }
 
-const subjectOf = ({ accountId, messageId }: Selection) =>
+export const selectedSubject = ({ accountId, messageId }: Selection) =>
   evaluate(() => {
     mailbox(accountId);
     const subject = getMessageSubject(accountId, messageId);
@@ -27,21 +27,17 @@ const subjectOf = ({ accountId, messageId }: Selection) =>
     return subject;
   });
 
-export const selectedSubject = (selection: Selection) => Effect.runPromise(subjectOf(selection));
-
 export const selectedMessageLink = (selection: Selection) =>
-  Effect.runPromise(
-    subjectOf(selection).pipe(
-      Effect.map(() => {
-        const { accountId, messageId } = selection;
-        // This address also opens in versions installed before the /mail route.
-        return `https://mail.otterware.app/${encodeURIComponent(accountId)}/INBOX/${encodeURIComponent(messageId)}`;
-      }),
-    ),
+  selectedSubject(selection).pipe(
+    Effect.map(() => {
+      const { accountId, messageId } = selection;
+      // This address also opens in versions installed before the /mail route.
+      return `https://mail.otterware.app/${encodeURIComponent(accountId)}/INBOX/${encodeURIComponent(messageId)}`;
+    }),
   );
 
 // Capture the mailbox before the destination service checks its own permissions.
-function selectedFile({
+export function selectMailFile({
   accountId,
   messageId,
   attachmentId,
@@ -71,16 +67,9 @@ function selectedFile({
   });
 }
 
-export function selectMailFile(selection: Selection & { attachmentId?: string }) {
-  const read = selectedFile(selection);
-  return () => Effect.runPromise(read);
-}
-
 export const selectedAttachmentBytes = (selection: Selection & { attachmentId: string }) =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const { attachment } = yield* selectedFile(selection);
-      if (!attachment) return yield* Effect.fail(unavailable());
-      return attachment.bytes;
-    }),
-  );
+  Effect.gen(function* () {
+    const { attachment } = yield* selectMailFile(selection);
+    if (!attachment) return yield* Effect.fail(unavailable());
+    return attachment.bytes;
+  });

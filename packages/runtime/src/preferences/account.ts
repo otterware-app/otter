@@ -1,12 +1,7 @@
 import * as Effect from "effect/Effect";
 import { prefKey } from "@otter/contracts/agent-sync";
 import { UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
-import {
-  canImportLocalPreferences,
-  entries,
-  entry,
-  mutateEffect,
-} from "../identity/account-sync.ts";
+import { canImportLocalPreferences, entries, entry, mutate } from "../identity/account-sync.ts";
 import { getOtterUser } from "../identity/otter-account.ts";
 
 export const SETTING = "settings:";
@@ -35,7 +30,7 @@ export const share = Effect.fnUntraced(function* (
     return missing ? saved === undefined : JSON.stringify(saved) !== JSON.stringify(value);
   });
   if (!changed.length) return false;
-  yield* mutateEffect(
+  yield* mutate(
     changed.map(([name, value]) => ({
       op: "pref.set",
       name,

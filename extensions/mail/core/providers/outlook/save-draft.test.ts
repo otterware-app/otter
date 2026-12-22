@@ -222,7 +222,7 @@ it("stops before the next write once the mailbox closes", async () => {
     saveDraft(ME, { ...mail, draftId: "d1", attachments: [file("a.txt")] }),
   );
   await started.promise;
-  await closeMailbox(ME);
+  await Effect.runPromise(closeMailbox(ME));
   release.resolve();
   await expect(saving).rejects.toThrow();
   expect(paths()).toEqual(["GET /me/messages/d1", "PATCH /me/messages/d1"]);

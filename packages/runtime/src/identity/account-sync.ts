@@ -30,12 +30,7 @@ import {
   maskSecrets,
 } from "./agent-secrets.ts";
 export { accountDb, transaction } from "./account-store.ts";
-export {
-  readAgentSecret,
-  writeDeviceSecret,
-  readAgentSecretEffect,
-  commitSecrets,
-} from "./agent-secrets.ts";
+export { readAgentSecret, writeDeviceSecret, commitSecrets } from "./agent-secrets.ts";
 import { logger } from "../logger.ts";
 import type { SqlDatabase } from "../platform.ts";
 import { getOtterUser, RelayError } from "./otter-account.ts";
@@ -128,7 +123,7 @@ type MutationOptions = {
 };
 
 /** Local entries and relay mutations become visible together, after any keychain changes. */
-export const mutateEffect = Effect.fnUntraced(function* (
+export const mutate = Effect.fnUntraced(function* (
   given: AgentMutation[],
   delay = 300,
   options: MutationOptions = {},
@@ -173,8 +168,6 @@ export const mutateEffect = Effect.fnUntraced(function* (
   else yield* announceChanges(db, touched, false);
   if (getOtterUser() === user) requestSync(delay);
 });
-export const mutate = (...args: Parameters<typeof mutateEffect>) =>
-  Effect.runPromise(mutateEffect(...args));
 
 export function ownsAccountData(): boolean {
   const owner = state<string>("user");
@@ -324,7 +317,7 @@ export function requestSync(delay = 0): void {
     Effect.gen(function* () {
       yield* Effect.sleep(delay);
       cycle.timer = undefined;
-      if (host.cycle === cycle) yield* syncAccountDataEffect();
+      if (host.cycle === cycle) yield* syncAccountData();
     }),
   );
 }
@@ -367,7 +360,7 @@ function sync(cycle: Cycle) {
 }
 
 /** Share the in-flight exchange, then check for changes that arrived during it. */
-export const syncAccountDataEffect = Effect.fnUntraced(function* () {
+export const syncAccountData = Effect.fnUntraced(function* () {
   const host = coordinator();
   if (host.stopped || !getOtterUser()) return;
   const { cycle } = host;
@@ -386,4 +379,3 @@ export const syncAccountDataEffect = Effect.fnUntraced(function* () {
   });
   yield* Fiber.await(job);
 });
-export const syncAccountData = () => Effect.runPromise(syncAccountDataEffect());

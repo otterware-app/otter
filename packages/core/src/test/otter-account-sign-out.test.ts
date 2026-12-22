@@ -43,8 +43,10 @@ function fakeRelay(url: string | URL | Request, init?: RequestInit): Promise<Res
 
 async function signInWithPush(): Promise<void> {
   relay.sessions.add("phone-session");
-  await signInWithSession("phone-session");
-  await relayRequest("PUT", "/v1/push/device", { token: "ab", mode: "all", mailboxes: [] });
+  await Effect.runPromise(signInWithSession("phone-session"));
+  await Effect.runPromise(
+    relayRequest("PUT", "/v1/push/device", { token: "ab", mode: "all", mailboxes: [] }),
+  );
   calls.length = 0;
 }
 

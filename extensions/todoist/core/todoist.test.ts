@@ -21,9 +21,10 @@ import {
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   canImportLocalPreferences: () => true,
-  selectedMessageLink: vi.fn(async ({ messageId }: { messageId: string }) => {
-    if (messageId !== "message-1") throw new Error("This email is no longer available.");
-    return "https://mail.otterware.app/me%40example.com/INBOX/message-1";
+  selectedMessageLink: vi.fn(({ messageId }: { messageId: string }) => {
+    if (messageId !== "message-1")
+      return Effect.fail(new Error("This email is no longer available."));
+    return Effect.succeed("https://mail.otterware.app/me%40example.com/INBOX/message-1");
   }),
 }));
 
@@ -383,10 +384,11 @@ describe("Todoist connection changes", () => {
   it("never sends an email link to a connection made during the mailbox lookup", async () => {
     await connect();
     fetchMock.mockResolvedValueOnce(Response.json({ results: [] }));
-    vi.mocked(selectedMessageLink).mockImplementationOnce(async () => {
-      await Effect.runPromise(connectTodoist("replacement"));
-      return "https://mail.otterware.app/me%40example.com/INBOX/message-1";
-    });
+    vi.mocked(selectedMessageLink).mockImplementationOnce(() =>
+      connectTodoist("replacement").pipe(
+        Effect.as("https://mail.otterware.app/me%40example.com/INBOX/message-1"),
+      ),
+    );
     await expect(
       Effect.runPromise(
         createTodoistTask({

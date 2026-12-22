@@ -32,7 +32,7 @@ function invalidate(key: string) {
   versions.set(key, (versions.get(key) ?? 0) + 1);
 }
 
-export const readAgentSecretEffect = Effect.fnUntraced(function* (
+export const readAgentSecret = Effect.fnUntraced(function* (
   key: string,
   current: () => boolean,
 ): Effect.fn.Return<string, Error> {
@@ -54,8 +54,6 @@ export const readAgentSecretEffect = Effect.fnUntraced(function* (
   if (recorded === null) yield* evaluate(() => setState(key, true));
   return value;
 });
-export const readAgentSecret = (...args: Parameters<typeof readAgentSecretEffect>) =>
-  Effect.runPromise(readAgentSecretEffect(...args));
 
 type Changes = ReadonlyMap<string, string | null>;
 

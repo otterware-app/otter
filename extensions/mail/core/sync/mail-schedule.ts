@@ -4,7 +4,7 @@ import { backendCache } from "@otter/runtime/cache";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { z } from "zod";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { cacheSent, sendNew } from "../delivery.ts";
 import { landLabelChange, type MailSchedule } from "@otter/contracts";
 import { imapMailboxKey, type ImapSettings } from "@otter/contracts/mail";
@@ -255,7 +255,7 @@ export const snoozeThread = Effect.fn("Mail.snoozeThread")(function* (
     assertMailboxActive(accountId);
     return mailboxSession(accountId);
   });
-  const account = yield* attempt(() => getAccount(accountId));
+  const account = yield* getAccount(accountId);
   if (!account) return yield* Effect.fail(new Error("Mailbox no longer exists."));
   const id = yield* evaluate(() => {
     owner.assertActive();
@@ -488,7 +488,7 @@ const tick = Effect.gen(function* () {
       changed();
       continue;
     }
-    const account = yield* attempt(() => getAccount(item.accountId));
+    const account = yield* getAccount(item.accountId);
     if (!owner.current() || !mailEnabled(item.accountId)) continue;
     if (!account) {
       removeAccountSchedules(item.accountId);

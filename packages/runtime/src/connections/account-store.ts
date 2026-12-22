@@ -13,10 +13,10 @@ import * as Effect from "effect/Effect";
 import { captureBackend, backendCache } from "../cache.ts";
 import { AccountChanged, captureAccount } from "../account-copy.ts";
 import { getOtterUser } from "../identity/otter-account.ts";
-import { attempt, evaluate } from "../effects.ts";
+import { evaluate } from "../effects.ts";
 import { serialBy } from "../serial.ts";
 import { commit } from "../writes.ts";
-import { mailboxSession, closeMailboxEffect } from "./session.ts";
+import { mailboxSession, closeMailbox } from "./session.ts";
 import { localState } from "../local-state.ts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
@@ -137,31 +137,21 @@ export function assertMailboxActive(id: string) {
   if (isReconfiguringMailbox(id)) throw new Error("This mailbox is being reconfigured. Try again.");
 }
 
-export function reconfigureMailbox<T>(id: string, work: () => Promise<T>) {
-  return Effect.runPromise(
-    Effect.acquireUseRelease(
-      evaluate(() => {
-        const active = changing();
-        assertMailboxActive(id);
-        active.add(id);
-        return active;
-      }),
-      () => attempt(work),
-      (active) => Effect.sync(() => active.delete(id)),
-    ),
+export function reconfigureMailbox<T>(id: string, work: Effect.Effect<T, Error>) {
+  return Effect.acquireUseRelease(
+    evaluate(() => {
+      const active = changing();
+      assertMailboxActive(id);
+      active.add(id);
+      return active;
+    }),
+    () => work,
+    (active) => Effect.sync(() => active.delete(id)),
   );
 }
 
-export function commitAuthorization<T>(
-  id: string,
-  assertActive: () => void,
-  work: () => Promise<T>,
-) {
-  return Effect.runPromise(commitAuthorizationEffect(id, assertActive, attempt(work)));
-}
-
 // Keep device commits and removal in order. Never hold the slot while waiting for consent.
-export function commitAuthorizationEffect<T>(
+export function commitAuthorization<T>(
   accountId: string,
   assertActive: () => void,
   work: Effect.Effect<T, Error>,
@@ -194,15 +184,14 @@ function change<T>(edit: (accounts: MailAccount[]) => T, assertActive: () => voi
   );
 }
 
-export const listAccountsEffect = () => accountsFile.read;
-export const listAccounts = () => Effect.runPromise(accountsFile.read);
-export const listSignInsEffect = () =>
+export const listAccounts = () => accountsFile.read;
+
+export const listSignIns = () =>
   Effect.map(accountsFile.read, (accounts) => accounts.filter((account) => !account.sharedVia));
-export const listSignIns = () => Effect.runPromise(listSignInsEffect());
 
 export type OAuthProfile = Pick<MailAccount, "email" | "name" | "picture">;
 
-export const saveGoogleProfileEffect = Effect.fnUntraced(function* (
+export const saveGoogleProfile = Effect.fnUntraced(function* (
   profile: OAuthProfile,
   assertActive: () => void,
 ) {
@@ -218,10 +207,8 @@ export const saveGoogleProfileEffect = Effect.fnUntraced(function* (
     return account;
   }, assertActive);
 });
-export const saveGoogleProfile = (...args: Parameters<typeof saveGoogleProfileEffect>) =>
-  Effect.runPromise(saveGoogleProfileEffect(...args));
 
-export const addAccountEffect = Effect.fnUntraced(function* (
+export const addAccount = Effect.fnUntraced(function* (
   account: MailAccount,
   assertActive = captureMailbox(account.id).assertActive,
 ): Effect.fn.Return<void, Error> {
@@ -236,10 +223,8 @@ export const addAccountEffect = Effect.fnUntraced(function* (
     }
   }, assertActive);
 });
-export const addAccount = (...args: Parameters<typeof addAccountEffect>) =>
-  Effect.runPromise(addAccountEffect(...args));
 
-export const removeAccountEffect = Effect.fnUntraced(function* (
+export const removeAccount = Effect.fnUntraced(function* (
   accountId: string,
   assertActive = captureMailbox(accountId).assertActive,
 ): Effect.fn.Return<void, Error> {
@@ -248,13 +233,11 @@ export const removeAccountEffect = Effect.fnUntraced(function* (
     if (index >= 0) accounts.splice(index, 1);
   }, assertActive);
   yield* evaluate(() => assertActive());
-  yield* closeMailboxEffect(accountId);
+  yield* closeMailbox(accountId);
 });
-export const removeAccount = (...args: Parameters<typeof removeAccountEffect>) =>
-  Effect.runPromise(removeAccountEffect(...args));
 
 /** Rewrites the account as `edit` makes it, in its turn; whether that changed it. */
-export const editAccountEffect = Effect.fnUntraced(function* (
+export const editAccount = Effect.fnUntraced(function* (
   accountId: string,
   edit: (account: MailAccount) => MailAccount,
   assertActive = captureMailbox(accountId).assertActive,
@@ -268,17 +251,13 @@ export const editAccountEffect = Effect.fnUntraced(function* (
     return true;
   }, assertActive);
 });
-export const editAccount = (...args: Parameters<typeof editAccountEffect>) =>
-  Effect.runPromise(editAccountEffect(...args));
 
-export const getAccountEffect = Effect.fnUntraced(function* (
+export const getAccount = Effect.fnUntraced(function* (
   accountId: string,
 ): Effect.fn.Return<MailAccount | null, Error> {
-  const accounts = yield* listAccountsEffect();
+  const accounts = yield* listAccounts();
   return accounts.find((a) => a.id === accountId) ?? null;
 });
-export const getAccount = (...args: Parameters<typeof getAccountEffect>) =>
-  Effect.runPromise(getAccountEffect(...args));
 
 /**
  * What a sign-in asks for: the services chosen, with those the account (signing in again)
@@ -288,7 +267,7 @@ export const servicesToAsk = Effect.fnUntraced(function* (
   email: string | undefined,
   chosen: unknown,
 ): Effect.fn.Return<ResourceKind[] | undefined, Error> {
-  const existing = email ? yield* getAccountEffect(email.toLowerCase()) : null;
+  const existing = email ? yield* getAccount(email.toLowerCase()) : null;
   const asked = parseServices(chosen);
   if (!asked) return existing?.services;
   if (existing && !existing.services) return undefined;
@@ -343,7 +322,7 @@ type AccountPatch = {
   aliasPictures?: AliasPictures;
 };
 
-const updateAccountEffect = Effect.fnUntraced(function* (
+export const updateAccount = Effect.fnUntraced(function* (
   accountId: string,
   changes:
     | AccountPatch
@@ -388,8 +367,6 @@ const updateAccountEffect = Effect.fnUntraced(function* (
     return updated;
   }, assertActive);
 });
-export const updateAccount = (...args: Parameters<typeof updateAccountEffect>) =>
-  Effect.runPromise(updateAccountEffect(...args));
 
 export function accountLabel(account: MailAccount): string {
   return account.displayName?.trim() || account.name || account.email;

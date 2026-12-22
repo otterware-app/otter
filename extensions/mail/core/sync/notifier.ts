@@ -1,6 +1,5 @@
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
-import { attempt } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import { backendCache } from "@otter/runtime/cache";
 /**
@@ -29,7 +28,7 @@ import { providerFor } from "../providers/index.ts";
 import { accountLabel, getAccount, listAccounts } from "@otter/runtime/connections/account-store";
 import { aliasMailboxFor } from "../accounts/alias-mailboxes.ts";
 import { mailAvailable, turnedOffMailboxes } from "../visibility.ts";
-import { getSettings } from "@otter/runtime/preferences/settings-store";
+import { readSettings } from "@otter/runtime/preferences/settings-store";
 import * as mailStore from "../storage/mail-store.ts";
 import type { MailboxSession } from "@otter/runtime/connections/session";
 import { bodyText } from "../text.ts";
@@ -129,14 +128,14 @@ export const notifyNewMail = Effect.fnUntraced(function* (
   const exit = yield* Effect.exit(
     Effect.gen(function* () {
       if (added.length === 0 || !session.current()) return;
-      const { notificationsMode } = yield* attempt(getSettings);
+      const { notificationsMode } = yield* readSettings;
       if (notificationsMode === "off" || !session.current()) return;
-      const account = yield* attempt(() => getAccount(session.accountId));
+      const account = yield* getAccount(session.accountId);
       if (!account || !session.current()) return;
       const fresh = worthNotifying(account, added, prevLastSyncAt ?? 0, notificationsMode);
       if (fresh.length === 0) return;
       const off = turnedOffMailboxes();
-      const addresses = (yield* attempt(listAccounts)).map((a) => a.email);
+      const addresses = (yield* listAccounts()).map((a) => a.email);
       const aliases = validAliasMailboxes(account, addresses).filter(
         (alias) => !off.has(alias.address.toLowerCase()),
       );

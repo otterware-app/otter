@@ -107,11 +107,6 @@ export interface Translator {
   translate(texts: string[], source: string, target: string): Promise<TranslationResult>;
 }
 
-export interface AsyncContext<T> {
-  run<R>(value: T, fn: () => R): R;
-  get(): T | undefined;
-}
-
 export type NotificationSpec = {
   id?: string;
   owner?: string;
@@ -218,7 +213,7 @@ export interface Platform {
   onResume(listener: () => void): () => void;
   /** Reports whether the user is actively using this computer (unlocked and not idle). */
   onPresence?(listener: (active: boolean) => void): () => void;
-  asyncContext<T>(): AsyncContext<T>;
+
   offlineDownloads: boolean;
   translator?: Translator;
   /** The built-in browser the agents drive (the desktop app's): a command and its arguments. */

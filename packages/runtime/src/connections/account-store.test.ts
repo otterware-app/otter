@@ -25,33 +25,41 @@ setPlatform({
 
 describe("account-store", () => {
   it("keeps every change made at once", async () => {
-    await addAccount({ id: "a", email: "a@x.com", name: "A" });
+    await Effect.runPromise(addAccount({ id: "a", email: "a@x.com", name: "A" }));
     await Promise.all([
-      updateAccount("a", { signature: "<div>A</div>", signatureInGmail: true }),
-      updateAccount("a", { name: "Ada", picture: "https://example.com/a.png" }),
-      addAccount({ id: "b", email: "b@x.com", name: "B" }),
+      Effect.runPromise(updateAccount("a", { signature: "<div>A</div>", signatureInGmail: true })),
+      Effect.runPromise(updateAccount("a", { name: "Ada", picture: "https://example.com/a.png" })),
+      Effect.runPromise(addAccount({ id: "b", email: "b@x.com", name: "B" })),
     ]);
-    expect(await getAccount("a")).toMatchObject({
+    expect(await Effect.runPromise(getAccount("a"))).toMatchObject({
       name: "Ada",
       picture: "https://example.com/a.png",
       signature: "<div>A</div>",
       signatureInGmail: true,
     });
-    expect(await getAccount("b")).toMatchObject({ email: "b@x.com" });
+    expect(await Effect.runPromise(getAccount("b"))).toMatchObject({ email: "b@x.com" });
   });
 
   it('keeps a chosen picture through Google\'s refresh; "" removes it', async () => {
     const picture = "data:image/webp;base64,UklGRg==";
-    await updateAccount("a", { customPicture: picture });
+    await Effect.runPromise(updateAccount("a", { customPicture: picture }));
     expect(
-      await updateAccount("a", { name: "Ada L", picture: "https://example.com/new.png" }),
+      await Effect.runPromise(
+        updateAccount("a", { name: "Ada L", picture: "https://example.com/new.png" }),
+      ),
     ).toMatchObject({ picture: "https://example.com/new.png", customPicture: picture });
-    expect((await updateAccount("a", { customPicture: "" })).customPicture).toBeUndefined();
+    expect(
+      (await Effect.runPromise(updateAccount("a", { customPicture: "" }))).customPicture,
+    ).toBeUndefined();
   });
 
   it("goes on after a change that fails", async () => {
-    await expect(updateAccount("missing", { name: "M" })).rejects.toThrow("Account not found");
-    expect(await updateAccount("a", { color: "#f00" })).toMatchObject({ color: "#f00" });
+    await expect(Effect.runPromise(updateAccount("missing", { name: "M" }))).rejects.toThrow(
+      "Account not found",
+    );
+    expect(await Effect.runPromise(updateAccount("a", { color: "#f00" }))).toMatchObject({
+      color: "#f00",
+    });
   });
 
   it("asks a sign-in for the services chosen, keeping those an account already has", async () => {
@@ -59,7 +67,7 @@ describe("account-store", () => {
     expect(await Effect.runPromise(servicesToAsk(undefined, ["calendar"]))).toEqual(["calendar"]);
     expect(await Effect.runPromise(servicesToAsk(undefined, ["mail", "calendar"]))).toBeUndefined();
 
-    await addAccount({ id: "cal@x.com", email: "cal@x.com", name: "Cal" });
+    await Effect.runPromise(addAccount({ id: "cal@x.com", email: "cal@x.com", name: "Cal" }));
     await Effect.runPromise(setGrantedServices("cal@x.com", ["calendar"]));
     expect(grantsService("cal@x.com", "mail")).toBe(false);
     expect(grantsService("cal@x.com", "calendar")).toBe(true);
@@ -72,7 +80,7 @@ describe("account-store", () => {
     expect(grantsService("cal@x.com", "calendar")).toBe(false);
 
     await Effect.runPromise(setGrantedServices("cal@x.com", ["calendar"], ["mail", "calendar"]));
-    expect(await getAccount("cal@x.com")).not.toHaveProperty("services");
+    expect(await Effect.runPromise(getAccount("cal@x.com"))).not.toHaveProperty("services");
     expect(grantsService("cal@x.com", "mail")).toBe(true);
     // An account that has every service keeps them, whatever is asked.
     expect(await Effect.runPromise(servicesToAsk("cal@x.com", ["calendar"]))).toBeUndefined();

@@ -236,8 +236,10 @@ const saveAccount = Effect.fnUntraced(function* (
   }
 
   const email = userInfo.email;
-  return yield* attempt(() =>
-    store.save({ email, name: userInfo.name ?? email, picture: userInfo.picture }, tokens, check),
+  return yield* store.save(
+    { email, name: userInfo.name ?? email, picture: userInfo.picture },
+    tokens,
+    check,
   );
 });
 

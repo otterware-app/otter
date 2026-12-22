@@ -8,34 +8,25 @@ import { setPlatform, platform, type Platform } from "../platform.ts";
 import {
   errorKind,
   forgetGraph,
-  graph,
+  askGraph,
   graphBatch,
   GraphError,
   isUnresolvedNotificationUrl,
-  tier,
+  type GraphInit,
 } from "./graph.ts";
 
+import { z } from "zod";
+import { CurrentLane } from "./requests.ts";
+const graph = (id: string, path: string, init?: GraphInit) =>
+  Effect.runPromise(askGraph(z.unknown(), id, path, init));
 const ME = "me@contoso.test";
-let lane: unknown;
+
 let pending: { path: string; answer: () => void }[];
 
 beforeEach(() => {
   pending = [];
   setPlatform({
     microsoft: { getAccessToken: async () => "token" },
-    // Graph reads the lane before its first await, so a synchronous one will do.
-    asyncContext: () => ({
-      run: (value: unknown, fn: () => unknown) => {
-        const before = lane;
-        lane = value;
-        try {
-          return fn();
-        } finally {
-          lane = before;
-        }
-      },
-      get: () => lane,
-    }),
   } as unknown as Platform);
   vi.stubGlobal(
     "fetch",
@@ -57,7 +48,9 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe("Graph's requests in flight", () => {
   it("keeps a slot for the user while sync fills the rest", async () => {
     const sync = Array.from({ length: 5 }, (_, i) =>
-      tier().run("sync", () => graph(ME, `/sync/${i}`)),
+      Effect.runPromise(
+        askGraph(z.unknown(), ME, `/sync/${i}`).pipe(Effect.provideService(CurrentLane, "sync")),
+      ),
     );
     await settle();
     expect(pending.map((p) => p.path)).toEqual(["/v1.0/sync/0", "/v1.0/sync/1", "/v1.0/sync/2"]);
@@ -136,10 +129,6 @@ describe("Graph's requests in flight", () => {
       microsoft: {
         getAccessToken: () => new Promise<string>(() => {}),
       },
-      asyncContext: () => ({
-        run: (_v: unknown, fn: () => unknown) => fn(),
-        get: () => undefined,
-      }),
     } as unknown as Platform);
 
     const deadline = new AbortController();
@@ -153,10 +142,6 @@ describe("Graph's requests in flight", () => {
     // Restore auth and confirm all 4 slots are free (none leaked by the aborted token wait).
     setPlatform({
       microsoft: { getAccessToken: async () => "token" },
-      asyncContext: () => ({
-        run: (_v: unknown, fn: () => unknown) => fn(),
-        get: () => undefined,
-      }),
     } as unknown as Platform);
     const allFour = Array.from({ length: 4 }, (_, i) => graph(ME, `/after/${i}`));
     await settle();
@@ -213,10 +198,6 @@ describe("Graph's requests in flight", () => {
     const getAccessToken = vi.fn(async () => "token");
     setPlatform({
       microsoft: { getAccessToken },
-      asyncContext: () => ({
-        run: (_v: unknown, fn: () => unknown) => fn(),
-        get: () => undefined,
-      }),
     } as unknown as Platform);
 
     const deadline = new AbortController();
@@ -239,10 +220,6 @@ describe("Graph's requests in flight", () => {
   it("honors explicit lane: 'prefetch' even without AsyncContext (Web Worker) so a foreground open keeps a free slot", async () => {
     setPlatform({
       microsoft: { getAccessToken: async () => "token" },
-      asyncContext: () => ({
-        run: (_v: unknown, fn: () => unknown) => fn(),
-        get: () => undefined,
-      }),
     } as unknown as Platform);
 
     const prefetches = Array.from({ length: 4 }, (_, i) =>
@@ -360,7 +337,7 @@ it("checks mailbox ownership before sending with a delayed access token", async 
     onUncertain: (cause) => new Uncertain("Unknown outcome", { cause }),
   });
   await started.promise;
-  await closeMailbox(ME);
+  await Effect.runPromise(closeMailbox(ME));
   release.resolve();
   await expect(result).rejects.toThrow();
   expect(post).not.toHaveBeenCalled();

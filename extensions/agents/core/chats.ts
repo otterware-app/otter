@@ -21,7 +21,7 @@ import {
   accountDb,
   deviceId,
   entry,
-  mutateEffect,
+  mutate,
   onSynced,
   ownsAccountData,
 } from "@otter/runtime/identity/account-sync";
@@ -236,7 +236,7 @@ export const saveChat = (
     const fields = recovers && isOutdated(before, chat) ? {} : changedFields(before, next);
     const changes = recovers ? recoverableTurns(before, stored, save) : save;
     const storedIds = stored.map((t) => t.id);
-    return mutateEffect(
+    return mutate(
       [
         ...(Object.keys(fields).length > 0
           ? [{ op: "chat.set" as const, chat: { ...fields, id: chat.id } }]
@@ -312,7 +312,7 @@ export const adoptChat = (
     const updatedAt = Math.max(into.updatedAt, from.updatedAt);
     const turns = [...kept.map((t) => merged.get(t.id) ?? t), ...added];
     const put = [...merged.values(), ...added];
-    return mutateEffect(
+    return mutate(
       [
         ...(updatedAt !== into.updatedAt
           ? [{ op: "chat.set" as const, chat: { id: intoId, updatedAt } }]
@@ -340,7 +340,7 @@ export const adoptChat = (
 export const deleteChat = (id: string, owner: string): Effect.Effect<void, Error> =>
   evaluate(() => {
     requireOwner(owner);
-    return mutateEffect([{ op: "chat.delete", id }], 0);
+    return mutate([{ op: "chat.delete", id }], 0);
   }).pipe(Effect.flatten, Effect.uninterruptible);
 
 /** Chats from before agents had ids name their kind ("openclaw"): they run on the account's agent of that kind. */
@@ -352,7 +352,7 @@ const relinkChats = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error
   for (const agent of agents) if (!ofKind.has(agent.kind)) ofKind.set(agent.kind, agent.id);
   const { chats } = yield* listChats();
   if (getOtterUser() !== owner) return;
-  yield* mutateEffect(
+  yield* mutate(
     chats.flatMap((chat) => {
       const provider = ofKind.get(chat.provider);
       return provider ? [{ op: "chat.set" as const, chat: { id: chat.id, provider } }] : [];

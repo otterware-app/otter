@@ -34,7 +34,7 @@ vi.mock("@otter/extension-mail/core/providers/index", () => ({
 }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
   grantsService: () => true,
-  getAccount: async () => ({ id: "me" }),
+  getAccount: () => Effect.succeed({ id: "me" }),
   assertMailboxActive: () => {},
 }));
 vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: () => {} }));
@@ -72,7 +72,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await Effect.runPromise(drainWrites);
-  await closeMailboxes();
+  await Effect.runPromise(closeMailboxes);
   database.close();
 });
 
@@ -198,7 +198,7 @@ it("drops a late save before it can populate a reconnected mailbox", async () =>
   });
   const result = Effect.runPromiseExit(drafts.saveDraft(params));
   await started.promise;
-  await closeMailbox(params.accountId);
+  await Effect.runPromise(closeMailbox(params.accountId));
   removeAccountData(params.accountId);
   release.resolve();
   expect(Exit.isFailure(await result)).toBe(true);
@@ -216,7 +216,7 @@ it("never restores a stale review, receipt or draft when delivery outlives remov
   });
   const old = send();
   await started.promise;
-  await closeMailbox(params.accountId);
+  await Effect.runPromise(closeMailbox(params.accountId));
   removeAccountData(params.accountId);
   const next = await send();
   release.resolve();

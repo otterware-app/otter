@@ -27,17 +27,9 @@ let logged: { level: string; message: string }[];
 
 beforeEach(() => {
   logged = [];
-  let current: unknown;
   setPlatform({
     google: { getAccessToken: async () => "token" },
     log: (level: string, _scope: string, message: string) => logged.push({ level, message }),
-    asyncContext: () => ({
-      run: (value: unknown, fn: () => unknown) => {
-        current = value;
-        return fn();
-      },
-      get: () => current,
-    }),
   } as unknown as Platform);
   vi.stubGlobal(
     "fetch",

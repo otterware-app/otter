@@ -60,7 +60,6 @@ export const readSettings = Effect.gen(function* () {
   yield* evaluate(session.assertActive);
   return resolveSettings(device);
 });
-export const getSettings = () => Effect.runPromise(readSettings);
 
 function notify(settings: AppSettings, patch: Partial<AppSettings>) {
   runtime().last = settings;
@@ -122,6 +121,3 @@ export const changeSettings = Effect.fn("Preferences.changeSettings")(function* 
   });
   return yield* Semaphore.withPermit(runtime().writes, commit.pipe(Effect.uninterruptible));
 });
-
-export const updateSettings = (change: Parameters<typeof changeSettings>[0]) =>
-  Effect.runPromise(changeSettings(change));

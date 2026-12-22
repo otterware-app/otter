@@ -9,8 +9,8 @@ import { broadcast } from "../events.ts";
 import { commit } from "../writes.ts";
 import {
   captureMailbox,
-  commitAuthorizationEffect,
-  saveGoogleProfileEffect,
+  commitAuthorization,
+  saveGoogleProfile,
   type OAuthProfile,
 } from "./account-store.ts";
 
@@ -106,25 +106,23 @@ export function oauthTokens<T extends Access>(
   function save(profile: OAuthProfile, tokens: T, check: (id: string) => void) {
     const id = profile.email;
     const assertActive = () => check(id);
-    return Effect.runPromise(
-      commitAuthorizationEffect(
-        id,
-        assertActive,
-        Effect.gen(function* () {
-          let account = { ...profile, id };
-          yield* replace(
-            id,
-            tokens,
-            assertActive,
-            provider === "gmail"
-              ? Effect.gen(function* () {
-                  account = yield* saveGoogleProfileEffect(profile, assertActive);
-                })
-              : undefined,
-          );
-          return account;
-        }),
-      ),
+    return commitAuthorization(
+      id,
+      assertActive,
+      Effect.gen(function* () {
+        let account = { ...profile, id };
+        yield* replace(
+          id,
+          tokens,
+          assertActive,
+          provider === "gmail"
+            ? Effect.gen(function* () {
+                account = yield* saveGoogleProfile(profile, assertActive);
+              })
+            : undefined,
+        );
+        return account;
+      }),
     );
   }
 

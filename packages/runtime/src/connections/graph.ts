@@ -119,7 +119,6 @@ export function describeError(err: unknown): string {
   return text.length > 240 ? `${text.slice(0, 240)}…` : text;
 }
 
-export const tier = backendCache(() => platform().asyncContext<Lane>());
 const RANK = { opened: 0, user: 1, sync: 2, backfill: 3, prefetch: 4 } as const;
 
 // Background work leaves one slot free, so what the user opens (a calendar, a message) never waits on sync.
@@ -481,21 +480,6 @@ export const tellGraph = (accountId: string, path: string, init: GraphInit = {})
 
 export const askGraphBytes = (accountId: string, path: string, init: GraphInit = {}) =>
   request(accountId, path, init, async (response) => new Uint8Array(await response.arrayBuffer()));
-
-/** Runs what a Promise caller asked for in the lane `tier` put it in. */
-export const inCallersLane = <A>(work: Effect.Effect<A, Error>) =>
-  Effect.runPromise(Effect.provideService(work, CurrentLane, tier().get()));
-
-export async function graph<T = unknown>(
-  accountId: string,
-  path: string,
-  init: GraphInit = {},
-): Promise<T> {
-  return inCallersLane(request(accountId, path, init, readJson)) as Promise<T>;
-}
-
-export const graphBytes = (accountId: string, path: string, init: GraphInit = {}) =>
-  inCallersLane(askGraphBytes(accountId, path, init));
 
 export type Page<T> = {
   value?: T[];

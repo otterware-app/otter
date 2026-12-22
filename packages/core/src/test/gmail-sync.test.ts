@@ -443,21 +443,7 @@ async function boot(
     notify: ({ body }) => notified.push(body ?? ""),
     setUnreadCount: () => {},
     onResume: () => () => {},
-    asyncContext: () => {
-      let current: unknown;
-      return {
-        run: (value, fn) => {
-          const before = current;
-          current = value;
-          try {
-            return fn();
-          } finally {
-            current = before;
-          }
-        },
-        get: () => current as never,
-      };
-    },
+
     offlineDownloads: true,
   };
 
@@ -512,11 +498,11 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     let release!: () => void;
     hold = { ids: ["background"], until: new Promise((resolve) => (release = resolve)) };
     let finished = false;
-    const refresh = mailSync
-      .syncAllAccounts({ force: true, trigger: "timer", wait: true })
-      .then(() => {
-        finished = true;
-      });
+    const refresh = Effect.runPromise(
+      mailSync.syncAllAccounts({ force: true, trigger: "timer", wait: true }),
+    ).then(() => {
+      finished = true;
+    });
     try {
       await until(() => held.has("background"), "the held refresh");
       expect(finished).toBe(false);

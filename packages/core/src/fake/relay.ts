@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 /**
  * The made-up relay: a pretend Otter account (the Personal mailbox's Robin) and its store, kept in
  * a file of the app's own the way the relay keeps it (contracts' agent-sync.ts): its preferences,
@@ -240,7 +241,7 @@ export async function answerRelay(url: URL, method: string, rawBody: unknown): P
     } satisfies AccountingSessionResponse);
   }
   if (route === "GET /v1/accounts") {
-    const accounts = (await accountStore.listSignIns()).map(relayAccount);
+    const accounts = (await Effect.runPromise(accountStore.listSignIns())).map(relayAccount);
     return json({ accounts } satisfies ListAccountsResponse);
   }
   if (url.pathname.startsWith("/v1/accounts/") && (method === "PUT" || method === "DELETE")) {

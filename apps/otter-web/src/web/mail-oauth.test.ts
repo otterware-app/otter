@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { SignInCancelledError } from "@otter/core";
 import { accountStore, setPlatform, type Platform } from "@otter/core/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -112,14 +113,14 @@ describe.each(["gmail", "outlook"])("web %s", (provider) => {
   it("drops a popup for a mailbox removed during authorization", async () => {
     const { host, saved, request } = setup();
     const auth = authFor(host);
-    await accountStore.addAccount({ id: email, email, name: "Old" });
+    await Effect.runPromise(accountStore.addAccount({ id: email, email, name: "Old" }));
     request.mockImplementationOnce(async () => {
-      await accountStore.removeAccount(email);
+      await Effect.runPromise(accountStore.removeAccount(email));
       return result;
     });
     await expect(auth.addAccount()).rejects.toThrow();
     expect(saved.has(file)).toBe(false);
-    expect(await accountStore.getAccount(email)).toBeNull();
+    expect(await Effect.runPromise(accountStore.getAccount(email))).toBeNull();
   });
 
   it("does not suppress popup cancellation", async () => {

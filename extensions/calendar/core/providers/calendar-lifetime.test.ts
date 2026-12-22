@@ -53,13 +53,13 @@ beforeEach(() => {
   setPlatform({
     google: { getAccessToken: token },
     microsoft: { getAccessToken: token },
-    asyncContext: () => ({ get: () => undefined }),
+
     log,
   } as unknown as Platform);
 });
 afterEach(async () => {
   vi.unstubAllGlobals();
-  await closeMailbox(accountId);
+  await Effect.runPromise(closeMailbox(accountId));
 });
 
 const providers: { name: string; calendar: Calendar; key: string; next: object }[] = [
@@ -107,7 +107,7 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     const request = delayed(created("old"));
     const result = watch();
     await request.started;
-    await closeMailbox(accountId);
+    await Effect.runPromise(closeMailbox(accountId));
     mailboxSession(accountId);
     kv.set(key + accountId, "replacement");
     request.release();
@@ -172,7 +172,7 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     const request = delayed({}, 401);
     const stop = Effect.runPromise(calendar.stopWatchingEvents(accountId));
     await request.started;
-    await closeMailbox(accountId);
+    await Effect.runPromise(closeMailbox(accountId));
     mailboxSession(accountId);
     kv.set(key + accountId, "replacement");
     request.release();
@@ -230,7 +230,7 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     const request = delayed(next);
     const result = Effect.runPromise(calendar.syncEvents(accountId, "primary", range));
     await request.started;
-    await closeMailbox(accountId);
+    await Effect.runPromise(closeMailbox(accountId));
     mailboxSession(accountId);
     request.release();
     await expect(result).rejects.toThrow();

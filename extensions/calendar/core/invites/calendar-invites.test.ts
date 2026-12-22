@@ -17,7 +17,15 @@ const kit = vi.hoisted(() => ({
 vi.mock("../invitations.ts", () => ({ invitations: kit.invitations }));
 vi.mock("@otter/runtime/logger", () => ({ logger: kit.logger, UserError: Error }));
 vi.mock("@otter/runtime/connections/resources", () => ({
-  resourceFor: () => ({ enabled: () => true, invitations: kit }),
+  resourceFor: () => ({
+    enabled: () => true,
+    invitations: {
+      ...kit,
+      fetchMessage: answering(kit.fetchMessage),
+      getAttachmentData: answering(kit.getAttachmentData),
+      hasCachedAttachment: answering(kit.hasCachedAttachment),
+    },
+  }),
 }));
 
 const source = { accountId: "guest@example.test", messageId: "current" };

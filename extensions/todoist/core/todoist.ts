@@ -198,7 +198,7 @@ export const createTodoistTask = Effect.fnUntraced(function* (input: unknown) {
   let description = p.description;
   const email = p.email;
   if (email) {
-    const link = yield* attempt(() => selectedMessageLink(email));
+    const link = yield* selectedMessageLink(email);
     yield* assertConnection(owner);
     description = `${description}${description ? "\n\n" : ""}[Open conversation in Otter](${link})`;
   }

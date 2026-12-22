@@ -8,17 +8,9 @@ let replies: Map<string, { status: number; body: unknown }>;
 
 beforeEach(() => {
   replies = new Map();
-  let current: unknown;
   setPlatform({
     google: { getAccessToken: async () => "token" },
     log: () => {},
-    asyncContext: () => ({
-      run: (value: unknown, fn: () => unknown) => {
-        current = value;
-        return fn();
-      },
-      get: () => current,
-    }),
   } as unknown as Platform);
   vi.stubGlobal("fetch", async (url: string) => {
     const reply = replies.get(new URL(url).pathname.replace("/gmail/v1/users/me", ""));

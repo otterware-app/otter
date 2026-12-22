@@ -122,14 +122,16 @@ export function providerScenario(
   beforeAll(async () => {
     const { settings, password } = server();
     accountId = server().accountId;
-    await accounts.addAccount({
-      id: accountId,
-      email: accountId,
-      name: "Me",
-      provider: "imap",
-      imap: settings,
-    });
-    await setImapPassword(accountId, password);
+    await Effect.runPromise(
+      accounts.addAccount({
+        id: accountId,
+        email: accountId,
+        name: "Me",
+        provider: "imap",
+        imap: settings,
+      }),
+    );
+    await Effect.runPromise(setImapPassword(accountId, password));
     seed = await runProtocol(
       openImap({
         ...settings.imap,
@@ -564,7 +566,7 @@ export function providerScenario(
       await runProtocol(seed.append("INBOX", mail({ subject: "After waking" }).raw));
       await waitFor(() => (changes > 0 ? true : undefined));
     } finally {
-      await stop();
+      await Effect.runPromise(stop());
     }
   }, 20_000);
 
@@ -838,7 +840,7 @@ export function providerScenario(
   it("says what's wrong with a wrong password", async () => {
     const { settings, password } = server();
     await Effect.runPromise(provider.removeAccount(accountId));
-    await setImapPassword(accountId, "nope");
+    await Effect.runPromise(setImapPassword(accountId, "nope"));
     try {
       const err = await sync(accountId).catch((e: unknown) => e);
       expect(provider.errorKind(err)).toBe("auth");
@@ -847,14 +849,14 @@ export function providerScenario(
       expect(provider.isSignedIn(accountId)).toBe(false);
       await expect(sync(accountId)).rejects.toThrow(/Enter the password/);
 
-      await setImapPassword(accountId, "nope");
+      await Effect.runPromise(setImapPassword(accountId, "nope"));
       let told = 0;
       const stop = provider.watch!(accountId, () => told++);
       await waitFor(() => (told > 0 ? true : undefined));
-      await stop();
+      await Effect.runPromise(stop());
       expect(provider.isSignedIn(accountId)).toBe(false);
     } finally {
-      await setImapPassword(accountId, password);
+      await Effect.runPromise(setImapPassword(accountId, password));
     }
   }, 30_000);
 }

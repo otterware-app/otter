@@ -95,7 +95,7 @@ export const accounts = {
         }
         aliasEdit = { address, picture };
       }
-      let updated = yield* attempt(() =>
+      let updated = yield* Effect.uninterruptible(
         storeUpdateAccount(
           accountId,
           (current) => {
@@ -129,7 +129,7 @@ export const accounts = {
         yield* background(
           "Identity.editMailbox",
           Effect.suspend(() =>
-            owner.current() ? attempt(() => accountEdited(updated, edited)) : Effect.void,
+            owner.current() ? Effect.uninterruptible(accountEdited(updated, edited)) : Effect.void,
           ),
         );
       yield* evaluate(owner.assertActive);
@@ -141,7 +141,7 @@ export const accounts = {
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
       const owner = captureMailActivity(accountId)!;
-      const account = yield* attempt(() => getAccount(accountId));
+      const account = yield* getAccount(accountId);
       yield* evaluate(owner.assertActive);
       if (!account || !keepsSendAsOnDevice(account)) return [];
       return suggestSendAs(

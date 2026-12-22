@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { gate } from "./testing.ts";
-import { getSettings, onSettingsChanged, updateSettings } from "./preferences/settings-store.ts";
+import { readSettings, onSettingsChanged, changeSettings } from "./preferences/settings-store.ts";
 import { setPlatform, type Platform } from "./platform.ts";
 import { localState } from "./local-state.ts";
 import { serialBy, serialByKeys } from "./serial.ts";
@@ -88,12 +88,14 @@ describe("local state", () => {
     const notice = vi.fn();
     const dispose = onSettingsChanged(notice);
     try {
-      const current = await getSettings();
+      const current = await Effect.runPromise(readSettings);
       files.write.mockRejectedValueOnce(new Error("Disk full"));
-      await expect(updateSettings({ usageAnalytics: true })).rejects.toThrow("Disk full");
-      expect(await getSettings()).toEqual(current);
+      await expect(Effect.runPromise(changeSettings({ usageAnalytics: true }))).rejects.toThrow(
+        "Disk full",
+      );
+      expect(await Effect.runPromise(readSettings)).toEqual(current);
       expect(notice).not.toHaveBeenCalled();
-      const saved = await updateSettings({ notificationsMode: "off" });
+      const saved = await Effect.runPromise(changeSettings({ notificationsMode: "off" }));
       expect(saved).toEqual({ ...current, notificationsMode: "off" });
       expect(notice).toHaveBeenCalledOnce();
     } finally {
@@ -103,18 +105,18 @@ describe("local state", () => {
 
   it("keeps a reader on the last committed version while a new one is being written", async () => {
     const files = host();
-    const current = await getSettings();
+    const current = await Effect.runPromise(readSettings);
     let finish!: () => void;
     const pending = new Promise<void>((resolve) => {
       finish = resolve;
     });
     files.write.mockImplementationOnce(() => pending);
-    const change = updateSettings({ usageAnalytics: true });
+    const change = Effect.runPromise(changeSettings({ usageAnalytics: true }));
     await vi.waitFor(() => expect(files.write).toHaveBeenCalledOnce());
-    expect(await getSettings()).toEqual(current);
+    expect(await Effect.runPromise(readSettings)).toEqual(current);
     finish();
     expect((await change).usageAnalytics).toBe(true);
-    expect((await getSettings()).usageAnalytics).toBe(true);
+    expect((await Effect.runPromise(readSettings)).usageAnalytics).toBe(true);
   });
 
   it("keeps independent keys moving after a failure or interruption", async () => {

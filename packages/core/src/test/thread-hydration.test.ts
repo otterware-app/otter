@@ -50,7 +50,7 @@ vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
     forgotten.push({ accountId, messageId });
   },
   forgetAccount: () => {},
-  syncAll: () => Effect.void,
+  syncAllAccounts: () => Effect.void,
   getSyncStatus: () => ({}),
 }));
 

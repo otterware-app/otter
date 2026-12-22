@@ -14,8 +14,8 @@ vi.mock("@otter/runtime/platform", () => {
   return { platform: () => host };
 });
 vi.mock("@otter/runtime/json-file", () => ({
-  readJsonEffect: (name: string) => Effect.sync(() => structuredClone(files.get(name) ?? null)),
-  writeJsonEffect: (name: string, value: unknown) =>
+  readJson: (name: string) => Effect.sync(() => structuredClone(files.get(name) ?? null)),
+  writeJson: (name: string, value: unknown) =>
     Effect.sync(() => void files.set(name, structuredClone(value))),
 }));
 

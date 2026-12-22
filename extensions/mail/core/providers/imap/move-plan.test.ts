@@ -6,7 +6,7 @@ import { ensureFolder, Folders } from "./folders.ts";
 import { planMoves } from "./move-plan.ts";
 
 vi.mock("@otter/runtime/connections/account-store", () => ({
-  getAccount: async () => ({ email: "Ann@example.test", sendAs: ["sales@example.test"] }),
+  getAccount: () => Effect.succeed({ email: "Ann@example.test", sendAs: ["sales@example.test"] }),
 }));
 let origins: Record<string, string> = {};
 let sender = "bob@example.test";

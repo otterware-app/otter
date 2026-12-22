@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   addAccount,
@@ -38,7 +39,7 @@ function device(provider: "gmail" | "outlook" = "gmail") {
   }));
   const store = oauthTokens<Grant>(provider, { read, write, refresh });
   const save = (value: string, email = id) =>
-    store.save(profile(email), grant(value), captureAuthorization(email));
+    Effect.runPromise(store.save(profile(email), grant(value), captureAuthorization(email)));
   return {
     save,
     store,
@@ -118,10 +119,15 @@ describe("OAuth token storage", () => {
     });
     const signingIn = host.save("new");
     await started.promise;
-    await addAccount({ id, ...profile(id), displayName: "Updated", signature: "Best" });
+    await Effect.runPromise(
+      addAccount({ id, ...profile(id), displayName: "Updated", signature: "Best" }),
+    );
     release.resolve();
     await expect(signingIn).resolves.toMatchObject({ displayName: "Updated", signature: "Best" });
-    expect(await getAccount(id)).toMatchObject({ displayName: "Updated", signature: "Best" });
+    expect(await Effect.runPromise(getAccount(id))).toMatchObject({
+      displayName: "Updated",
+      signature: "Best",
+    });
   });
 
   it("restores the device file if an owner changes during a write", async () => {
@@ -159,9 +165,11 @@ describe("OAuth token storage", () => {
     const host = device();
     await host.save("first");
     const check = captureAuthorization();
-    await removeAccount(id);
+    await Effect.runPromise(removeAccount(id));
     await host.save("replacement");
-    await expect(host.store.save(profile(id), grant("stale"), check)).rejects.toThrow();
+    await expect(
+      Effect.runPromise(host.store.save(profile(id), grant("stale"), check)),
+    ).rejects.toThrow();
     expect(await host.getAccessToken(id)).toBe("replacement");
   });
 });

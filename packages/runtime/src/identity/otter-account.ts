@@ -125,7 +125,7 @@ export const refreshOtterAccount = Effect.fnUntraced(function* (): Effect.fn.Ret
   MeResponse,
   Error
 > {
-  const raw = yield* relayRequestEffect<unknown>("GET", "/v1/me");
+  const raw = yield* relayRequest<unknown>("GET", "/v1/me");
   const me = yield* evaluate(() => meResponse.parse(raw));
   yield* followMe(me);
   return me;
@@ -248,7 +248,7 @@ export function getSessionToken(): string | null {
   return sessions().current?.token ?? null;
 }
 
-export const relayRequestEffect = Effect.fnUntraced(function* <T = null>(
+export const relayRequest = Effect.fnUntraced(function* <T = null>(
   method: string,
   route: string,
   body?: unknown,
@@ -277,8 +277,6 @@ export const relayRequestEffect = Effect.fnUntraced(function* <T = null>(
     return yield* Effect.fail(new Error("The Otter account changed."));
   return value;
 });
-export const relayRequest = <T = null>(...args: Parameters<typeof relayRequestEffect>) =>
-  Effect.runPromise(relayRequestEffect<T>(...args));
 
 function createClient(token: string | null) {
   const { relayUrl, deviceName, appVersion } = platform();
@@ -373,7 +371,7 @@ export const signIn = Effect.fnUntraced(function* (
   return relayUser;
 });
 
-const signInWithSessionEffect = Effect.fnUntraced(function* (
+export const signInWithSession = Effect.fnUntraced(function* (
   token: string,
 ): Effect.fn.Return<RelayUser, Error> {
   const started = beginSignIn();
@@ -381,15 +379,11 @@ const signInWithSessionEffect = Effect.fnUntraced(function* (
   yield* setSession({ token, ...fromMe(me) }, started);
   return me.user;
 });
-export const signInWithSession = (...args: Parameters<typeof signInWithSessionEffect>) =>
-  Effect.runPromise(signInWithSessionEffect(...args));
 
-const clearOtterSessionEffect = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error> {
+export const clearOtterSession = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error> {
   beginSignIn();
   yield* setSession(null, sessions().login);
 });
-export const clearOtterSession = (...args: Parameters<typeof clearOtterSessionEffect>) =>
-  Effect.runPromise(clearOtterSessionEffect(...args));
 
 export const signInRedirect = Effect.fnUntraced(function* (
   callbackURL: string,

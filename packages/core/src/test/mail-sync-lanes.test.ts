@@ -41,10 +41,6 @@ beforeEach(() => {
   database = new DatabaseSync(":memory:");
   const auth = { getAccessToken: async () => "token" };
   setPlatform({
-    asyncContext: () => ({
-      get: () => undefined,
-      run: (_value: unknown, fn: () => unknown) => fn(),
-    }),
     database: () => database,
     google: auth,
     microsoft: auth,

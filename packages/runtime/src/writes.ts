@@ -28,8 +28,6 @@ function track<A>(fiber: Fiber.Fiber<A, Error>) {
 export const commit = <A>(work: Effect.Effect<A, Error>) =>
   Effect.suspend(() => Fiber.join(track(Effect.runFork(work))));
 
-export const runCommit = <A>(work: Effect.Effect<A, Error>) => Effect.runPromise(commit(work));
-
 /** An accepted write belongs to the backend. A deadline or a closing window can stop waiting
  * for it, but cancelling delivery at that point risks a duplicate on retry. */
 export const withinBudget = Effect.fn("Writes.withinBudget")(function* <A>(

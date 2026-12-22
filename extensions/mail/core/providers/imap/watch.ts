@@ -69,5 +69,5 @@ const watch = Effect.fn("IMAP.watch")(function* (accountId: string, onChange: ()
 
 export function watchInbox(accountId: string, onChange: () => void) {
   const job = Effect.runFork(Effect.scoped(supervised("IMAP.watch", watch(accountId, onChange))));
-  return () => Effect.runPromise(Fiber.interrupt(job));
+  return () => Fiber.interrupt(job);
 }

@@ -191,7 +191,7 @@ const keepSignIn = Effect.fnUntraced(function* (
 
   if (expectedEmail && signIn.email !== expectedEmail.toLowerCase())
     return yield* Effect.fail(new Error(`Choose ${expectedEmail} when signing in.`));
-  yield* attempt(() => store.save(signIn, tokens, check));
+  yield* store.save(signIn, tokens, check);
   return signIn;
 });
 

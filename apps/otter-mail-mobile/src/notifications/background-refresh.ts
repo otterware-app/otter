@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { mailApi } from "@otter/extension-mail/client/api";
 import { otterApi } from "@otter/client/otter-account";
 import { syncAllAccounts, turnedOffMailboxes } from "@otter/core";
@@ -28,7 +29,7 @@ if (!fake) {
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          syncAllAccounts({ force: true, trigger: "timer", wait: true }),
+          Effect.runPromise(syncAllAccounts({ force: true, trigger: "timer", wait: true })),
           new Promise<never>((_, reject) => {
             timeout = setTimeout(() => reject(new Error("Mail refresh ran out of time.")), 25_000);
           }),

@@ -17,8 +17,8 @@ import { backendCache } from "@otter/runtime/cache";
  * sender costs at most one network cascade per TTL window.
  */
 
-import { fetchImageAsDataUrl } from "@otter/runtime/images";
-import { fromBase64, sha256Hex } from "@otter/shared/bytes";
+import { fetchImageAsDataUrl as fetchImage } from "@otter/runtime/images";
+import { fromBase64, sha256HexEffect } from "@otter/shared/bytes";
 import { logger } from "@otter/runtime/logger";
 import { platform } from "@otter/runtime/platform";
 import { findProvider } from "../providers/index.ts";
@@ -73,8 +73,6 @@ function photoFromPeopleResults(results: PeopleResults, email: string): string |
   return null;
 }
 
-const fetchImage = (url: string) => attempt(() => fetchImageAsDataUrl(url));
-
 const fromPeopleApi = Effect.fnUntraced(function* (accountId: string, email: string) {
   const token = yield* attempt(() => platform().google.getAccessToken(accountId));
   const headers = { Authorization: `Bearer ${token}` };
@@ -101,9 +99,8 @@ const fromPeopleApi = Effect.fnUntraced(function* (accountId: string, email: str
 });
 
 const fromGravatar = (email: string) =>
-  Effect.flatMap(
-    attempt(() => sha256Hex(email)),
-    (hash) => fetchImage(`https://www.gravatar.com/avatar/${hash}?s=128&d=404`),
+  Effect.flatMap(sha256HexEffect(email), (hash) =>
+    fetchImage(`https://www.gravatar.com/avatar/${hash}?s=128&d=404`),
   );
 
 function pngWidth(dataUrl: string): number {

@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { logger, UserError } from "@otter/runtime/logger";
 import { fromBase64, utf8Decode } from "@otter/shared/bytes";
 import { resourceFor } from "@otter/runtime/connections/resources";
@@ -28,7 +28,7 @@ const load = Effect.fnUntraced(function* (source: Source, messageId: string, cac
   yield* evaluate(calendar.assertActive);
   const detail =
     (yield* evaluate(() => mail.cachedMessage(accountId, messageId))) ??
-    (cachedOnly ? null : yield* attempt(() => mail.fetchMessage(accountId, messageId)));
+    (cachedOnly ? null : yield* mail.fetchMessage(accountId, messageId));
   yield* evaluate(calendar.assertActive);
   if (!detail) return null;
   const part = detail.attachments.find(
@@ -36,11 +36,11 @@ const load = Effect.fnUntraced(function* (source: Source, messageId: string, cac
   );
   if (!part) return null;
   if (cachedOnly) {
-    const cached = yield* attempt(() => mail.hasCachedAttachment(accountId, messageId, part.id));
+    const cached = yield* mail.hasCachedAttachment(accountId, messageId, part.id);
     yield* evaluate(calendar.assertActive);
     if (!cached) return null;
   }
-  const { base64 } = yield* attempt(() => mail.getAttachmentData(accountId, messageId, part.id));
+  const { base64 } = yield* mail.getAttachmentData(accountId, messageId, part.id);
   yield* evaluate(calendar.assertActive);
   const parsed = yield* evaluate(() => parseInvitation(utf8Decode(fromBase64(base64)), accountId));
   return parsed && { source, detail, parsed };

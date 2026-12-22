@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as accountStore from "@otter/runtime/connections/account-store";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
@@ -34,7 +35,7 @@ beforeEach(async () => {
     files: { read: async () => null, write: async () => {} },
     secrets,
   } as unknown as Platform);
-  await accountStore.addAccount(mailbox);
+  await Effect.runPromise(accountStore.addAccount(mailbox));
 });
 
 it("binds an installed raw password to the local IMAP settings on first load", async () => {
@@ -82,7 +83,7 @@ it("does not read credentials after changing the endpoint, username or connectio
     { ...imap, imap: { ...imap.imap, security: "starttls" as const } },
     { ...imap, smtp: { ...imap.smtp, port: 587 } },
   ]) {
-    await accountStore.addAccount({ ...mailbox, imap: settings });
+    await Effect.runPromise(accountStore.addAccount({ ...mailbox, imap: settings }));
     expect(await secrets.get(key)).toBeNull();
   }
   expect(bridge.keychainGet).not.toHaveBeenCalledWith(service, key);

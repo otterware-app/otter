@@ -15,10 +15,11 @@ vi.mock("@otter/runtime/connections/graph", async (original) => ({
 }));
 vi.mock("@otter/runtime/logger", () => ({ logger }));
 vi.mock("@otter/runtime/identity/otter-account", () => ({
-  relayRequest: async () => ({
-    notificationUrl: "https://relay.example.test/push/outlook/me",
-    clientState: "state",
-  }),
+  relayRequest: () =>
+    Effect.succeed({
+      notificationUrl: "https://relay.example.test/push/outlook/me",
+      clientState: "state",
+    }),
 }));
 vi.mock("../../storage/mail-store.ts", () => ({
   getKv: (key: string) => kv.get(key) ?? null,
@@ -32,7 +33,7 @@ beforeEach(() => {
   graph.mockReset();
   for (const log of Object.values(logger)) log.mockReset();
 });
-afterEach(() => closeMailbox(ME));
+afterEach(() => Effect.runPromise(closeMailbox(ME)));
 
 describe("an Outlook mail subscription Graph can't validate", () => {
   it("polls when Microsoft can't resolve the relay, and subscribes on the next try", async () => {

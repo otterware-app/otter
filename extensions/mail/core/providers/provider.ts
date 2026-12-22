@@ -1,12 +1,7 @@
 import * as Data from "effect/Data";
 import type * as Effect from "effect/Effect";
 import type { ErrorKind, Opened } from "@otter/runtime/connections/requests";
-export {
-  SyncCancelled,
-  type ErrorKind,
-  type Lane,
-  type Opened,
-} from "@otter/runtime/connections/requests";
+export { SyncCancelled, type ErrorKind, type Opened } from "@otter/runtime/connections/requests";
 /**
  * Where a mailbox's mail comes from. Handlers and the sync engine talk to a
  * MailProvider, never to Gmail, IMAP or Outlook themselves; everything above it (the
@@ -136,7 +131,7 @@ export interface MailProvider {
 
   watchViaRelay?(accountId: string, topic: string): Effect.Effect<boolean, Error>;
   /** Otherwise the device watches itself (IMAP IDLE): `onChange` on news; returns a stop. */
-  watch?(accountId: string, onChange: () => void): () => void | Promise<void>;
+  watch?(accountId: string, onChange: () => void): () => Effect.Effect<void>;
 
   listLabels(accountId: string): Effect.Effect<MailLabel[], Error>;
   /** Resolves a message's current id when moves change ids (IMAP). */

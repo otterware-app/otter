@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { z } from "zod";
 import { ARCHIVE_LABEL_ID } from "@otter/contracts";
 
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { getAccount } from "@otter/runtime/connections/account-store";
 import { ownAddress } from "@otter/shared/mail-address";
 import type { ImapClient } from "../../protocols/index.ts";
@@ -108,7 +108,7 @@ const fileInto = Effect.fnUntraced(function* (
 
 const putBack = Effect.fnUntraced(function* (request: MoveRequest, roles: Role[]) {
   const { accountId, folders, rows } = request;
-  const account = yield* attempt(() => getAccount(accountId));
+  const account = yield* getAccount(accountId);
   const trashed = yield* evaluate(() => trashedFrom(accountId));
   const home = (row: Row, role: Role): Folder | undefined => {
     const origin = role === "TRASH" ? folders.get(trashed[row.id] ?? "") : undefined;

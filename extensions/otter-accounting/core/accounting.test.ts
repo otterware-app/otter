@@ -17,13 +17,14 @@ const userFiles = { open: vi.fn(), save: vi.fn(), pick: vi.fn() };
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   getOtterUser: () => ({ id: user }),
-  selectMailFile: () => async () => {
-    user = "other";
-    return {
-      subject: "Receipt",
-      attachment: { filename: "file", mimeType: "text/plain", bytes: new Uint8Array([79, 75]) },
-    };
-  },
+  selectMailFile: () =>
+    Effect.sync(() => {
+      user = "other";
+      return {
+        subject: "Receipt",
+        attachment: { filename: "file", mimeType: "text/plain", bytes: new Uint8Array([79, 75]) },
+      };
+    }),
 }));
 
 beforeEach(() => {

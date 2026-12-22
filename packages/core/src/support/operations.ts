@@ -2,11 +2,11 @@ import type { ErrorReportOperations, SupportOperations } from "@otter/contracts/
 import { MAX_SUPPORT_BODY } from "@otter/shared/support";
 import { attempt, type Operations } from "@otter/runtime/effects";
 import { platform } from "@otter/runtime/platform";
-import { errorReportsConfigEffect } from "@otter/runtime/support/error-reports";
+import { errorReportsConfig } from "@otter/runtime/support/error-reports";
 import { collectSupportDiagnostics } from "./support.ts";
 
 export const reports: Operations<ErrorReportOperations> = {
-  config: () => errorReportsConfigEffect,
+  config: () => errorReportsConfig,
 };
 
 export const support: Operations<SupportOperations> = {

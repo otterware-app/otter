@@ -475,21 +475,7 @@ async function boot() {
     notify: ({ body }) => notified.push(body ?? ""),
     setUnreadCount: () => {},
     onResume: () => () => {},
-    asyncContext: () => {
-      let current: unknown;
-      return {
-        run: (value, fn) => {
-          const before = current;
-          current = value;
-          try {
-            return fn();
-          } finally {
-            current = before;
-          }
-        },
-        get: () => current as never,
-      };
-    },
+
     offlineDownloads: false,
   };
 

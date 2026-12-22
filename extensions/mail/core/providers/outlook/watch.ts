@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { z } from "zod";
 /**
  * Outlook push notifications: a Graph subscription to the mailbox's messages
@@ -53,7 +53,7 @@ export const renewSubscription = Effect.fnUntraced(function* (
   if (current && current.expiration - Date.now() > RENEW_BEFORE_MS) return true;
   const result = yield* Effect.result(
     Effect.gen(function* () {
-      const response = yield* attempt(() =>
+      const response = yield* Effect.uninterruptible(
         relayRequest<unknown>("POST", "/v1/outlook/watch", {
           email: accountId,
         }),

@@ -14,7 +14,7 @@ import {
   captureMailbox,
   grantsService,
   imapHostOf,
-  listAccountsEffect,
+  listAccounts,
   providerKindOf,
   sharedMailbox,
 } from "./account-store.ts";
@@ -77,7 +77,7 @@ function providerCapabilitiesOf(account: MailAccount | string): MailCapabilities
 export const accountViews = Effect.fn("Connections.accountViews")(function* () {
   if (!runs("mail") && !runs("calendar")) return [];
   const owner = captureMailbox();
-  const accounts = yield* listAccountsEffect();
+  const accounts = yield* listAccounts();
   yield* evaluate(owner.assertActive);
   return accounts.map((account) => ({
     ...account,

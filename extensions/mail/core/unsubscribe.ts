@@ -76,7 +76,7 @@ export function unsubscribeEmail(
 
 const sendUnsubscribeEmail = Effect.fnUntraced(function* (owner: MailboxSession, mailto: string) {
   const { accountId } = owner;
-  const account = yield* attempt(() => getAccount(accountId));
+  const account = yield* getAccount(accountId);
   yield* evaluate(owner.assertActive);
   if (!account) return yield* Effect.fail(new Error("This mailbox no longer exists."));
   const { raw } = yield* evaluate(() =>

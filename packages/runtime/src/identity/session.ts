@@ -6,14 +6,13 @@ import * as Queue from "effect/Queue";
 import { OTTER_ACCOUNT_STATE_CHANNEL, type OtterAccountState } from "@otter/contracts";
 
 import { activeResources, resourceFor } from "../connections/resources.ts";
-import { removeLocalAccountEffect } from "../connections/accounts.ts";
+import { removeLocalAccount } from "../connections/accounts.ts";
 import { followPreferences } from "../preferences/preferences.ts";
 import { onShutdown, periodic, subscribe, supervised } from "../background.ts";
-import { attempt } from "../effects.ts";
 import { broadcast } from "../events.ts";
 import { runs } from "../modules.ts";
 import { platform } from "../platform.ts";
-import { CHATS_CHANGED, accountDataId, onArrived, syncAccountDataEffect } from "./account-sync.ts";
+import { CHATS_CHANGED, accountDataId, onArrived, syncAccountData } from "./account-sync.ts";
 import { followMailboxes, forgetLinked, linkMailboxes } from "../connections/linked-accounts.ts";
 import {
   driveChanged,
@@ -58,7 +57,7 @@ const handleEvent = Effect.fn("Identity.event")(function* (
     case "drive":
       return driveChanged();
     case "agent-sync":
-      return yield* syncAccountDataEffect();
+      return yield* syncAccountData();
     case "agent": {
       const session =
         event.pointer.kind === "message" ? (event.pointer.sessionKey ?? undefined) : undefined;
@@ -67,7 +66,7 @@ const handleEvent = Effect.fn("Identity.event")(function* (
     case "calendar":
     case "mail": {
       const resource = resourceFor(event.type);
-      if (resource) yield* attempt(() => resource.onPush(event.email));
+      if (resource) yield* resource.onPush(event.email);
     }
   }
 });
@@ -82,7 +81,7 @@ const signedIn = (agentDelivered: AgentDelivery) =>
       if (runs("mail") || runs("calendar"))
         yield* subscribe(() =>
           onArrived("mailbox", () =>
-            run(supervised("Identity.mailboxes", followMailboxes(removeLocalAccountEffect))),
+            run(supervised("Identity.mailboxes", followMailboxes(removeLocalAccount))),
           ),
         );
 
@@ -96,7 +95,7 @@ const signedIn = (agentDelivered: AgentDelivery) =>
           Queue.take(updates).pipe(Effect.andThen(supervised("Identity.refresh", refresh()))),
         ),
       );
-      const syncData = supervised("Identity.sync", syncAccountDataEffect());
+      const syncData = supervised("Identity.sync", syncAccountData());
       if (platform().kind === "mobile") run(syncData);
       realtime().start({
         onConnected: () => {
@@ -104,12 +103,7 @@ const signedIn = (agentDelivered: AgentDelivery) =>
           run(syncData);
           driveChanged();
           for (const resource of activeResources())
-            run(
-              supervised(
-                "Connections.push",
-                attempt(() => resource.onPush()),
-              ),
-            );
+            run(supervised("Connections.push", resource.onPush()));
         },
         onEvent: (event) => {
           if (event.type === "accounts") requestRefresh();

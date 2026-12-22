@@ -7,7 +7,7 @@ import * as Result from "effect/Result";
 import { supervised } from "@otter/runtime/background";
 import { backendCache } from "@otter/runtime/cache";
 import { measure } from "@otter/shared/error-reports";
-import { asError, attempt, evaluate } from "@otter/runtime/effects";
+import { asError, evaluate } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { jobsByKey } from "@otter/runtime/jobs";
 import { logger } from "@otter/runtime/logger";
@@ -41,7 +41,7 @@ const jobs = backendCache(() => ({
   running: jobsByKey<MailboxSession>(),
   backfilling: jobsByKey<MailboxSession, void, Error>(),
   downloading: jobsByKey<MailboxSession>(),
-  watches: new Map<MailboxSession, () => void | Promise<void>>(),
+  watches: new Map<MailboxSession, () => Effect.Effect<void>>(),
   pushedAccounts: new Set<string>(),
   stopping: false,
 }));
@@ -137,7 +137,7 @@ function stopWatch(session: MailboxSession) {
   const close = watches.get(session);
   watches.delete(session);
   progress(session).watched = false;
-  return close?.();
+  return close?.() ?? Effect.void;
 }
 
 export function followMailboxArrangement(value: string | undefined) {
@@ -166,7 +166,7 @@ export function syncAccount(
     return;
   }
   if (!isSignedIn(accountId)) {
-    stopWatch(session);
+    Effect.runFork(stopWatch(session));
     update(session, { syncing: false, error: signedOutMessage(accountId), signInNeeded: true });
     return;
   }
@@ -210,12 +210,12 @@ type SyncOptions = {
   trigger?: "timer" | "push";
   wait?: boolean;
 };
-export const syncAll = Effect.fnUntraced(function* (opts?: SyncOptions) {
+export const syncAllAccounts = Effect.fnUntraced(function* (opts?: SyncOptions) {
   const active = jobs();
   if (!mailAvailable()) return;
   const result = yield* Effect.result(
     Effect.gen(function* () {
-      const accounts = yield* attempt(listAccounts);
+      const accounts = yield* listAccounts();
       if (active.stopping || active !== jobs()) return;
       yield* evaluate(() => {
         for (const account of accounts) syncAccount(account.id, opts);
@@ -227,17 +227,13 @@ export const syncAll = Effect.fnUntraced(function* (opts?: SyncOptions) {
     logger.error("mail-sync", `syncAllAccounts failed: ${String(result.failure)}`, result.failure);
 });
 
-export const syncAllAccounts = (opts?: SyncOptions) => Effect.runPromise(syncAll(opts));
-
-const closeWatch = (session: MailboxSession) => attempt(() => Promise.resolve(stopWatch(session)));
-
 export function openMailSync() {
   const active = jobs();
   active.stopping = false;
   return Effect.gen(function* () {
     if (active.stopping) return;
     active.stopping = true;
-    yield* Effect.all([attempt(closeMailboxes), ...[...active.watches.keys()].map(closeWatch)], {
+    yield* Effect.all([closeMailboxes, ...[...active.watches.keys()].map(stopWatch)], {
       concurrency: "unbounded",
       discard: true,
     });
@@ -258,7 +254,7 @@ const retireMailbox = Effect.fnUntraced(function* (accountId: string) {
   forgetLiveCursors(accountId);
   const closed = stopMailActivity(accountId);
   if (session)
-    yield* Effect.all([attempt(() => Promise.resolve(closed)), closeWatch(session)], {
+    yield* Effect.all([closed, stopWatch(session)], {
       concurrency: "unbounded",
       discard: true,
     });
@@ -284,10 +280,10 @@ export function pauseMail() {
 
 export const forgetAccount = Effect.fnUntraced(function* (accountId: string) {
   forgetSyncHealth(accountId);
-  yield* Effect.all(
-    [retireMailbox(accountId), attempt(() => Promise.resolve(closeMailbox(accountId)))],
-    { concurrency: "unbounded", discard: true },
-  );
+  yield* Effect.all([retireMailbox(accountId), closeMailbox(accountId)], {
+    concurrency: "unbounded",
+    discard: true,
+  });
 });
 
 function describeSyncError(accountId: string, err: unknown): string {
@@ -395,7 +391,7 @@ const runSyncNow = Effect.fnUntraced(function* (
       error: describeSyncError(accountId, err),
       signInNeeded: needsSignIn(accountId, provider, err),
     });
-    if (!isSignedIn(accountId)) stopWatch(session);
+    if (!isSignedIn(accountId)) Effect.runFork(stopWatch(session));
   }
 
   updateDockBadge();

@@ -13,9 +13,9 @@ export async function installMailTools() {
   const stop = registerResource("mail", {
     available: () => true,
     enabled: (id) => !turnedOffMailboxes().has(id),
-    onPush: async () => {},
+    onPush: () => Effect.void,
     onSignIn: () => Effect.void,
-    stop: () => {},
+    stop: () => Effect.void,
   });
   return async () => {
     stop();

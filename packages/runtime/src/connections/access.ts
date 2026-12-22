@@ -1,6 +1,5 @@
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import { attempt } from "../effects.ts";
 import { backendCache, captureBackend } from "../cache.ts";
 import type { AccessNeed, ConnectionResource, ResourceKind } from "@otter/contracts";
 import { broadcast } from "../events.ts";
@@ -87,8 +86,8 @@ const probeCalendar = Effect.fnUntraced(function* (account: MailAccount) {
   }
   const probe: { generation: number; fiber: Fiber.Fiber<void>; failedAt?: number } = {
     generation,
-    fiber: Effect.runFork(
-      attempt(() => probeList(account)).pipe(
+    fiber: yield* Effect.forkDetach(
+      probeList(account).pipe(
         Effect.match({
           onSuccess: (allowed) => {
             if (!live() || probes().get(account.id) !== probe) return;

@@ -73,7 +73,7 @@ export function useNodePlatform(): Platform {
       resumeListeners.add(listener);
       return () => resumeListeners.delete(listener);
     },
-    asyncContext: () => ({ run: (_value, fn) => fn(), get: () => undefined }),
+
     offlineDownloads: false,
   };
   setPlatform(platform);

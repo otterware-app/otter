@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import { utf8Encode } from "@otter/shared/bytes";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { sendMail, type SmtpError, type ImapClient } from "../../protocols/index.ts";
 import { parseHeaders } from "../../protocols/imap/structures.ts";
@@ -51,7 +51,7 @@ function addressesIn(...lists: (string | undefined)[]): string[] {
 const FILED_CHECKS_MS = [1000, 3000];
 
 const sender = Effect.fnUntraced(function* (accountId: string, from?: string, draft = false) {
-  const account = yield* attempt(() => getAccount(accountId));
+  const account = yield* getAccount(accountId);
   if (!account) return yield* Effect.fail(new Error(`Account not found: ${accountId}`));
   return yield* evaluate(() => senderOf(account, from, { draft }));
 });

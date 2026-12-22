@@ -1,7 +1,7 @@
+import { answering, gate } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { gate } from "@otter/runtime/testing";
 import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import type { ImapSettings } from "@otter/contracts/mail";
 import type { MessageSummary } from "@otter/contracts/mail-model";
@@ -29,7 +29,7 @@ vi.mock("@otter/extension-mail/core/providers/index", () => ({
 }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
   grantsService: () => true,
-  getAccount: mocks.getAccount,
+  getAccount: answering(mocks.getAccount),
   imapSettingsOf: mocks.imapSettingsOf,
   assertMailboxActive: mocks.assertMailboxActive,
 }));
@@ -369,7 +369,7 @@ describe("persistent mail scheduling", () => {
 async function reconnect(accountId: string) {
   const { closeMailbox, mailboxSession } = await import("@otter/runtime/connections/session");
   schedule.removeAccountSchedules(accountId);
-  await closeMailbox(accountId);
+  await Effect.runPromise(closeMailbox(accountId));
   store.removeAccountData(accountId);
   mailboxSession(accountId);
   mocks.broadcast.mockClear();
@@ -392,7 +392,7 @@ describe("replacing an IMAP mailbox at the same address", () => {
 
   async function replace(previous = first, next = second) {
     const { closeMailbox, mailboxSession } = await import("@otter/runtime/connections/session");
-    const closing = closeMailbox("me");
+    const closing = Effect.runPromise(closeMailbox("me"));
     schedule.markMailboxSchedulesForReview("me", previous);
     store.removeAccountData("me", { keepDeliveries: true });
     mocks.imapSettingsOf.mockReturnValue(next);
@@ -580,7 +580,7 @@ describe("replacing an IMAP mailbox at the same address", () => {
     const { closeMailbox } = await import("@otter/runtime/connections/session");
     await Effect.runPromise(schedule.scheduleSend("me", mail, Date.now() + 1));
     mocks.broadcast.mockImplementationOnce(() => {
-      void closeMailbox("me");
+      void Effect.runPromise(closeMailbox("me"));
       schedule.markMailboxSchedulesForReview("me", first);
       mocks.imapSettingsOf.mockReturnValue(second);
     });

@@ -120,18 +120,20 @@ platform.connect = async () => server.connect();
 let counter = 0;
 async function mailbox(sent: string) {
   const accountId = `me${++counter}@example.com`;
-  await accounts.addAccount({
-    id: accountId,
-    email: accountId,
-    name: "Me",
-    provider: "imap",
-    imap: {
-      username: accountId,
-      imap: { host: "imap.example.com", port: 993, security: "tls" },
-      smtp: { host: "smtp.example.com", port: 465, security: "tls" },
-    },
-  });
-  await setImapPassword(accountId, "secret");
+  await Effect.runPromise(
+    accounts.addAccount({
+      id: accountId,
+      email: accountId,
+      name: "Me",
+      provider: "imap",
+      imap: {
+        username: accountId,
+        imap: { host: "imap.example.com", port: 993, security: "tls" },
+        smtp: { host: "smtp.example.com", port: 465, security: "tls" },
+      },
+    }),
+  );
+  await Effect.runPromise(setImapPassword(accountId, "secret"));
   const row = (id: string, labelIds: string[], fromEmail: string) => ({
     id,
     threadId: "t",
@@ -162,9 +164,9 @@ const thread = (accountId: string) =>
     .sort((a, b) => a.path.localeCompare(b.path));
 
 afterEach(async () => {
-  for (const account of await accounts.listAccounts()) {
+  for (const account of await Effect.runPromise(accounts.listAccounts())) {
     await Effect.runPromise(provider.removeAccount(account.id));
-    await accounts.removeAccount(account.id);
+    await Effect.runPromise(accounts.removeAccount(account.id));
   }
 });
 
@@ -179,9 +181,13 @@ it("syncs a selected shared folder outside the personal listing without changing
   const ids = async () =>
     (await Effect.runPromise(provider.listLabels(accountId))).map((label) => label.id);
   expect(await ids()).not.toContain(path);
-  await accounts.editAccount(accountId, (account) => ({ ...account, sharedFolders: [path] }));
+  await Effect.runPromise(
+    accounts.editAccount(accountId, (account) => ({ ...account, sharedFolders: [path] })),
+  );
   expect(await ids()).toEqual(expect.arrayContaining(["SENT", path]));
-  await accounts.editAccount(accountId, (account) => ({ ...account, sharedFolders: [] }));
+  await Effect.runPromise(
+    accounts.editAccount(accountId, (account) => ({ ...account, sharedFolders: [] })),
+  );
   expect(await ids()).not.toContain(path);
 });
 

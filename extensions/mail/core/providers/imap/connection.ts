@@ -20,7 +20,7 @@ import type * as Fiber from "effect/Fiber";
 import type { ImapSettings } from "@otter/contracts";
 
 import { mailActivity, requestSignal } from "../../activity.ts";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { platform } from "@otter/runtime/platform";
 import { throwIfAborted, unlessAborted } from "@otter/runtime/pool";
 import { CurrentLane } from "@otter/runtime/connections/requests";
@@ -28,8 +28,6 @@ import {
   ImapClient,
   ImapError,
   MailProtocolError,
-  type ImapFolder,
-  type MailboxStatus,
   type ImapOptions,
   type SelectedMailbox,
   type SmtpOptions,
@@ -41,14 +39,13 @@ import {
 } from "@otter/runtime/connections/account-store";
 import { noteSharedFolders } from "@otter/runtime/connections/account-view";
 import { getImapPassword, setAsideImapPassword } from "@otter/runtime/connections/imap-passwords";
-import { SyncCancelled, type Lane, type Opened } from "../provider.ts";
+import { SyncCancelled, type Opened } from "../provider.ts";
 import { NeedsPassword } from "@otter/runtime/connections/protocol-errors";
 
 const IDLE_CLOSE_MS = 2 * 60_000;
 
 export type ImapAccess = { settings: ImapSettings; password: string; current(): boolean };
 
-export const tier = backendCache(() => platform().asyncContext<Lane>());
 const RANK = { opened: 0, user: 1, sync: 2, backfill: 3, prefetch: 4 } as const;
 
 type Connection = {
@@ -81,7 +78,7 @@ export const imapAccess = Effect.fnUntraced(function* (
 ): Effect.fn.Return<ImapAccess, Error | NeedsPassword> {
   yield* evaluate(() => assertMailboxActive(accountId));
   const owner = captureMailbox(accountId);
-  const account = yield* attempt(() => getAccount(accountId));
+  const account = yield* getAccount(accountId);
   return yield* evaluate(() => {
     owner.assertActive();
     assertMailboxActive(accountId);
@@ -95,7 +92,6 @@ export const imapAccess = Effect.fnUntraced(function* (
     };
   });
 });
-export const accessFor = (accountId: string) => Effect.runPromise(imapAccess(accountId));
 
 export function imapOptions({ settings, password }: ImapAccess): ImapOptions {
   return {
@@ -419,28 +415,11 @@ export const closeImap = Effect.fnUntraced(function* (accountId: string) {
   if (connection.command) yield* Deferred.await(connection.command);
 });
 
-export function closeImapConnections(): Promise<void> {
-  return Effect.runPromise(
+export function closeImapConnections() {
+  return Effect.suspend(() =>
     Effect.forEach([...sockets().connections.keys()], closeImap, {
       concurrency: "unbounded",
       discard: true,
-    }),
-  );
-}
-
-export function useImap<A>(
-  accountId: string,
-  use: (client: {
-    sharedFolders: () => Promise<ImapFolder[]>;
-    list: () => Promise<ImapFolder[]>;
-    status: (path: string) => Promise<MailboxStatus>;
-  }) => Effect.Effect<A, Error>,
-) {
-  return useImapClient(accountId, (client) =>
-    use({
-      sharedFolders: () => Effect.runPromise(client.sharedFolders()),
-      list: () => Effect.runPromise(client.list()),
-      status: (path) => Effect.runPromise(client.status(path)),
     }),
   );
 }

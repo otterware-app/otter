@@ -23,7 +23,7 @@ vi.mock("../../protocols/index.ts", async (actual) => ({
   sendMail: answering(fake.sendMail),
 }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
-  getAccount: async () => ({ id: accountId, name: "Me", email: "me@example.test" }),
+  getAccount: () => Effect.succeed({ id: accountId, name: "Me", email: "me@example.test" }),
 }));
 vi.mock("../../storage/mail-store.ts", () => ({
   getMessageIdsByHeader: () => [],
@@ -53,7 +53,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await closeMailbox(accountId);
+  await Effect.runPromise(closeMailbox(accountId));
   vi.useRealTimers();
 });
 
@@ -127,7 +127,7 @@ it("checks for the server copy twice before filing a sent message", async () => 
 
 it("removes pending checks before the same address reconnects", async () => {
   await Effect.runPromise(send(accountId, mail));
-  await closeMailbox(accountId);
+  await Effect.runPromise(closeMailbox(accountId));
   mailboxSession(accountId);
   await vi.advanceTimersByTimeAsync(5000);
   expect(fake.withImap).not.toHaveBeenCalled();
@@ -143,7 +143,7 @@ it("doesn't file into a replacement account after an SMTP reply arrives late", a
   });
   const result = Effect.runPromise(sendDraft(accountId, "<draft@example.test>", mail));
   await started.promise;
-  await closeMailbox(accountId);
+  await Effect.runPromise(closeMailbox(accountId));
   mailboxSession(accountId);
   release.resolve();
   await result;
@@ -161,7 +161,7 @@ it("stops an in-flight filing before APPEND when the mailbox is closed", async (
   await Effect.runPromise(send(accountId, mail));
   await vi.advanceTimersByTimeAsync(5000);
   expect(fake.ensureFolder).toHaveBeenCalledOnce();
-  await closeMailbox(accountId);
+  await Effect.runPromise(closeMailbox(accountId));
   ready.resolve();
   await vi.advanceTimersByTimeAsync(1);
   expect(fake.append).not.toHaveBeenCalled();

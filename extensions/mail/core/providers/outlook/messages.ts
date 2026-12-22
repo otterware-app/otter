@@ -3,7 +3,7 @@ import { parseMessage } from "../../protocols/index.ts";
 import { getMessageLabelIds } from "../../storage/mail-store.ts";
 import type { MessageDetail, MessageSummary } from "@otter/contracts/mail-model";
 import { attachmentName, formatAddresses, snippetOf } from "../imap/messages.ts";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import type { Opened, ReplyHeaders, UnsubscribeHeaders } from "../provider.ts";
 import * as answers from "./answers.ts";
 import { labelsFor, stillInMailbox } from "./folders.ts";
@@ -194,7 +194,7 @@ export const getWebLink = (accountId: string, id: string) =>
 /** Whole messages, by MIME source; the cache keeps no copy of it, so attachments re-read it. */
 const source = (accountId: string, id: string, init: Pick<GraphInit, "opened"> = {}) =>
   askGraphBytes(accountId, `${messagePath(id)}/$value`, init).pipe(
-    Effect.flatMap((bytes) => attempt(() => parseMessage(bytes))),
+    Effect.flatMap((bytes) => parseMessage(bytes)),
   );
 
 /**
@@ -252,7 +252,7 @@ export const getMessage = Effect.fnUntraced(function* (
 function detailOf(
   accountId: string,
   message: ApiMessage,
-  parsed: Awaited<ReturnType<typeof parseMessage>>,
+  parsed: Effect.Success<ReturnType<typeof parseMessage>>,
 ): MessageDetail {
   const summary = toSummary(accountId, message);
   const attachments = parsed.attachments.map((a, i) => ({

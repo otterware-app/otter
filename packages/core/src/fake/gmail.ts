@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { fakeTodoist } from "./todoist.ts";
 
 import * as accountStore from "@otter/runtime/connections/account-store";
@@ -1134,16 +1135,19 @@ export function demoGoogleAuth(): GoogleAuth {
   return {
     bypassGmailQuota: (accountId) => Boolean(state?.mailboxes[accountId]?.generated),
     async load() {
-      if ((await accountStore.listAccounts()).length > 0) return;
-      for (const seed of DEMO_ACCOUNTS) await accountStore.addAccount(demoAccount(seed));
+      if ((await Effect.runPromise(accountStore.listAccounts())).length > 0) return;
+      for (const seed of DEMO_ACCOUNTS)
+        await Effect.runPromise(accountStore.addAccount(demoAccount(seed)));
     },
     async addAccount(loginHint) {
-      const present = new Set((await accountStore.listAccounts()).map((a) => a.id));
+      const present = new Set(
+        (await Effect.runPromise(accountStore.listAccounts())).map((a) => a.id),
+      );
       const seed =
         SEEDS.find((s) => s.email === loginHint) ?? SEEDS.find((s) => !present.has(s.email));
       if (!seed) throw new Error("Every demo mailbox is already here.");
       const account = demoAccount(seed);
-      await accountStore.addAccount(account);
+      await Effect.runPromise(accountStore.addAccount(account));
       return account;
     },
     cancelSignIn() {},

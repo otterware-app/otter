@@ -4,8 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
-import { sha256Hex } from "@otter/shared/bytes";
-import { asError, attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { sha256HexEffect } from "@otter/shared/bytes";
+import { asError, evaluate, type Operations } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { logger, UserError } from "@otter/runtime/logger";
 import { withinBudget } from "@otter/runtime/writes";
@@ -241,7 +241,7 @@ const sendPrepared = Effect.fn("Mail.sendPrepared")(function* (
   const { owner } = session;
   if (time !== undefined) {
     yield* evaluate(() => futureTime(time));
-    if (!(yield* attempt(() => getAccount(accountId))))
+    if (!(yield* getAccount(accountId)))
       return yield* Effect.fail(new Error("Mailbox no longer exists."));
     yield* evaluate(owner.assertActive);
   }
@@ -288,8 +288,8 @@ const submit = Effect.fn("Mail.submit")(function* (
   const submission: Submission = { ...message };
   if (key || draftId || provider.getDraftRevision) {
     const fingerprint = yield* draftFingerprint(mail);
-    const digest = yield* attempt(() =>
-      sha256Hex(JSON.stringify([fingerprint, mail.threadId, replyTo, time])),
+    const digest = yield* sha256HexEffect(
+      JSON.stringify([fingerprint, mail.threadId, replyTo, time]),
     );
     yield* evaluate(owner.assertActive);
     const claim = yield* evaluate(() =>

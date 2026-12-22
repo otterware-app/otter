@@ -22,33 +22,32 @@ const available = () => isUserExtensionEnabled(manifest);
 export const calendarResource: AccountResource = {
   available,
   enabled: (id) => available() && !turnedOffCalendars().has(id),
-  onPush: (email) => Effect.runPromise(email ? calendarPushed(email) : syncDueCalendars("push")),
+  onPush: (email) => (email ? calendarPushed(email) : syncDueCalendars("push")),
   onSignIn: ({ id }) =>
     evaluate(() => {
       closeCalendarAccount(id);
       syncAccountSoon(calendarSession(id), 0);
     }),
-  stop: forgetCalendarAccount,
-  removeData(id, running) {
-    if (!running && hasTable("calendar_events")) removeAccount(id);
-    removeCalendarLinks(id);
-  },
+  stop: (id) => evaluate(() => forgetCalendarAccount(id)),
+  removeData: (id, running) =>
+    evaluate(() => {
+      if (!running && hasTable("calendar_events")) removeAccount(id);
+      removeCalendarLinks(id);
+    }),
   onGrantLost: forgetCalendarAccount,
   probe(account) {
     const session = calendarSession(account.id);
     const provider = calendarProvider(account);
-    return Effect.runPromise(
-      Effect.gen(function* () {
-        if (!provider) return true;
-        const result = yield* Effect.exit(
-          provider.listCalendars(account.id, session.assertActive).pipe(
-            Effect.as(true),
-            Effect.catchTag("NoCalendarAccess", () => Effect.succeed(false)),
-          ),
-        );
-        yield* evaluate(session.assertActive);
-        return yield* result;
-      }),
-    );
+    return Effect.gen(function* () {
+      if (!provider) return true;
+      const result = yield* Effect.exit(
+        provider.listCalendars(account.id, session.assertActive).pipe(
+          Effect.as(true),
+          Effect.catchTag("NoCalendarAccess", () => Effect.succeed(false)),
+        ),
+      );
+      yield* evaluate(session.assertActive);
+      return yield* result;
+    });
   },
 };

@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { getAccount } from "@otter/runtime/connections/account-store";
 import { backendCache } from "@otter/runtime/cache";
 import { mailboxSession } from "@otter/runtime/connections/session";
@@ -178,7 +178,7 @@ export const foldersOf = (accountId: string, client: ImapClient): Effect.Effect<
 
 export const listFolders = Effect.fnUntraced(function* (accountId: string, client: ImapClient) {
   const assertActive = evaluate(mailboxSession(accountId).assertActive);
-  const selected = (yield* attempt(() => getAccount(accountId)))?.sharedFolders ?? [];
+  const selected = (yield* getAccount(accountId))?.sharedFolders ?? [];
   yield* assertActive;
   const list = [...(yield* client.list())];
   for (const path of selected) {

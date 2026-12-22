@@ -6,7 +6,7 @@ import { subscribe, supervised } from "@otter/runtime/background";
 import { accountDataId } from "@otter/runtime/account-copy";
 import { broadcast } from "@otter/runtime/events";
 import { platform, type NotificationSpec } from "@otter/runtime/platform";
-import { fetchImageAsDataUrlEffect } from "@otter/runtime/images";
+import { fetchImageAsDataUrl } from "@otter/runtime/images";
 import { readSettings } from "@otter/runtime/preferences/settings-store";
 import { getProviderSettings } from "./settings.ts";
 import {
@@ -102,7 +102,7 @@ function senderOf(id: AgentId, ask: Ask, agents: AgentEntry[]) {
 
 const ownPicture = Effect.fn("Agents.noticePicture")(function* ({ avatar }: Sender) {
   if (!avatar?.startsWith("https:")) return avatar;
-  const fetched = yield* fetchImageAsDataUrlEffect(avatar).pipe(
+  const fetched = yield* fetchImageAsDataUrl(avatar).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   );
   return fetched ?? undefined;

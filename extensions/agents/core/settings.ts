@@ -15,8 +15,8 @@ import {
   deviceId,
   entries,
   entry,
-  mutateEffect,
-  readAgentSecretEffect,
+  mutate,
+  readAgentSecret,
   commitSecrets,
 } from "@otter/runtime/identity/account-sync";
 import { getOtterUser } from "@otter/runtime/identity/otter-account";
@@ -145,7 +145,7 @@ export const saveProviderSettings = (next: ProviderSettings) =>
       if (!next.agents.some((a) => a.id === agent.id))
         mutations.push({ op: "agent.remove", id: agent.id });
     if (next.selected !== current.selected) mutations.push({ op: "select", id: next.selected });
-    return mutateEffect(mutations);
+    return mutate(mutations);
   }).pipe(Effect.flatten);
 
 export const forgetAgentSettings = (
@@ -157,7 +157,7 @@ export const forgetAgentSettings = (
   evaluate(() => {
     // An older install may have device secrets with no corresponding entry in the copy.
     const deviceSecrets = new Map(names.map((name) => [secretKey(id, name), null] as const));
-    return mutateEffect(remote ? [] : [{ op: "agent.remove", id }], undefined, {
+    return mutate(remote ? [] : [{ op: "agent.remove", id }], undefined, {
       current,
       deviceSecrets,
     });
@@ -184,7 +184,7 @@ export const saveAgentConnection = (
       mutations.push({ op: "agent.set", id, kind: type.kind, settings: shared });
     if (Object.keys(device).length)
       mutations.push({ op: "agent.device", id, device: deviceId(), settings: device });
-    return mutateEffect(mutations, undefined, { current, deviceSecrets });
+    return mutate(mutations, undefined, { current, deviceSecrets });
   }).pipe(Effect.flatten);
 
 /** `deviceSecrets` stay on this device; the others are the account's, kept by the relay. */
@@ -200,7 +200,7 @@ export function agentSecrets(
     return evaluate(() => {
       if (own(name) || (value === null && entry(key) == null))
         return commitSecrets(new Map([[key, value]]), current, () => undefined);
-      return mutateEffect([{ op: "secret.set", agent: id, name, value }], undefined, { current });
+      return mutate([{ op: "secret.set", agent: id, name, value }], undefined, { current });
     }).pipe(
       Effect.flatten,
       Effect.when(Effect.sync(current)),
@@ -209,7 +209,7 @@ export function agentSecrets(
     );
   }
   return {
-    get: (name) => readAgentSecretEffect(secretKey(id, name), capture()),
+    get: (name) => readAgentSecret(secretKey(id, name), capture()),
     set: write,
     delete: (name) => write(name, null),
   };

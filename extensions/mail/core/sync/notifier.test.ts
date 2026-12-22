@@ -22,11 +22,11 @@ vi.mock("@otter/runtime/logger", () => ({
   logger: { failure: () => state.failures++, info: () => {} },
 }));
 vi.mock("@otter/runtime/preferences/settings-store", () => ({
-  getSettings: async () => ({ notificationsMode: state.mode }),
+  readSettings: Effect.sync(() => ({ notificationsMode: state.mode })),
 }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
-  getAccount: async () => state.account,
-  listAccounts: async () => [state.account],
+  getAccount: () => Effect.succeed(state.account),
+  listAccounts: () => Effect.succeed([state.account]),
   accountLabel: (account: MailAccount) => account.name,
 }));
 vi.mock("../providers/index.ts", () => ({

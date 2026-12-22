@@ -12,9 +12,9 @@ import {
   agentTools,
   backendCache,
   cancelToolApprovals,
-  readJsonEffect,
+  readJson,
   runAgentTool,
-  writeJsonEffect,
+  writeJson,
   type ToolCaller,
 } from "@otter/core";
 import { asError, attempt, evaluate } from "@otter/shared/effects";
@@ -231,7 +231,7 @@ function start(state: Host) {
   const lifetime = Effect.gen(function* () {
     const configuration = z
       .looseObject({ port: z.number().catch(0) })
-      .safeParse(yield* readJsonEffect<unknown>(PORT_FILE)).data;
+      .safeParse(yield* readJson<unknown>(PORT_FILE)).data;
     const saved = configuration?.port ?? 0;
     if (state !== host()) return yield* Effect.fail(new Error(CLOSED));
     const run = yield* FiberSet.makeRuntime();
@@ -255,7 +255,7 @@ function start(state: Host) {
       run(handle(req, res, chats, request), { signal: request.signal });
     });
     if (port !== saved)
-      yield* Effect.uninterruptible(writeJsonEffect(PORT_FILE, { ...configuration, port }));
+      yield* Effect.uninterruptible(writeJson(PORT_FILE, { ...configuration, port }));
     if (state !== host() || controller.signal.aborted) return yield* Effect.fail(new Error(CLOSED));
     active = true;
     logger.info("agent", "mcp server listening", { port });

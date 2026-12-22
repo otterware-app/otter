@@ -8,14 +8,14 @@ import { logger } from "../logger.ts";
 import { platform } from "../platform.ts";
 import { mailboxSession, type MailboxSession } from "./session.ts";
 import {
-  addAccountEffect,
+  addAccount,
   captureMailbox,
-  commitAuthorizationEffect,
-  getAccountEffect,
+  commitAuthorization,
+  getAccount,
   imapSettingsOf,
   isReconfiguringMailbox,
-  listAccountsEffect,
-  removeAccountEffect,
+  listAccounts,
+  removeAccount,
 } from "./account-store.ts";
 
 type Credential = { password: string; settings?: ImapSettings; session: MailboxSession };
@@ -24,14 +24,11 @@ const passwords = backendCache(() => new Map<string, Credential>());
 // The iPhone notification extension reads the same raw value from the keychain.
 const secretName = (accountId: string) => `imap-password:${accountId}`;
 
-export const loadImapPasswordsEffect = Effect.fnUntraced(function* (): Effect.fn.Return<
-  void,
-  Error
-> {
+export const loadImapPasswords = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error> {
   const active = captureBackend();
   const { secrets } = platform();
   const cache = passwords();
-  const accounts = yield* listAccountsEffect();
+  const accounts = yield* listAccounts();
   if (!active()) return;
   for (const account of accounts) {
     if (account.provider !== "imap") continue;
@@ -42,7 +39,7 @@ export const loadImapPasswordsEffect = Effect.fnUntraced(function* (): Effect.fn
       session.assertActive();
       if (imapSettingsOf(id) !== imap) throw new Error("The mailbox settings changed.");
     };
-    const password = yield* commitAuthorizationEffect(
+    const password = yield* commitAuthorization(
       id,
       check,
       attempt(() => secrets.get(secretName(id))),
@@ -53,8 +50,6 @@ export const loadImapPasswordsEffect = Effect.fnUntraced(function* (): Effect.fn
     else cache.delete(id);
   }
 });
-export const loadImapPasswords = (...args: Parameters<typeof loadImapPasswordsEffect>) =>
-  Effect.runPromise(loadImapPasswordsEffect(...args));
 
 export function getImapPassword(accountId: string, expected?: ImapSettings): string | null {
   if (isReconfiguringMailbox(accountId)) return null;
@@ -107,33 +102,34 @@ export function setImapPassword(
   password: string,
   assertActive = captureMailbox(accountId).assertActive,
 ) {
-  return Effect.runPromise(
-    commitAuthorizationEffect(
-      accountId,
-      assertActive,
-      writePassword(accountId, password, assertActive),
-    ),
+  return commitAuthorization(
+    accountId,
+    assertActive,
+    writePassword(accountId, password, assertActive),
   );
 }
 
-export function retireImapSession(id: string, close: () => Promise<void>) {
+export const retireImapSession = Effect.fnUntraced(function* (
+  id: string,
+  close: Effect.Effect<void, Error>,
+) {
   const cache = passwords();
   const prior = cache.get(id);
   const keep = prior?.session.current() && prior.settings === imapSettingsOf(id);
-  const closing = close();
+  const closing = yield* Effect.forkChild(close, { startImmediately: true });
   if (prior && keep) cache.set(id, { ...prior, session: mailboxSession(id) });
   return closing;
-}
+});
 
 // Called inside the mailbox authorization slot, including any account switch.
-const saveImapLoginEffect = Effect.fnUntraced(function* (
+export const saveImapLogin = Effect.fnUntraced(function* (
   requested: MailAccount,
   password: string,
   expected: ImapSettings | undefined,
   assertActive: () => void,
 ) {
   const { id } = requested;
-  const previous = yield* getAccountEffect(id);
+  const previous = yield* getAccount(id);
   yield* evaluate(() => assertActive());
   if (previous && previous.provider !== "imap")
     return yield* Effect.fail(new Error(`${requested.email} is already added.`));
@@ -166,7 +162,7 @@ const saveImapLoginEffect = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       yield* attempt(() => secrets.delete(key));
       yield* evaluate(() => assertActive());
-      yield* addAccountEffect(account, assertActive);
+      yield* addAccount(account, assertActive);
       saved = true;
       yield* evaluate(() => assertActive());
       yield* writePassword(id, password, assertActive);
@@ -176,9 +172,9 @@ const saveImapLoginEffect = Effect.fnUntraced(function* (
   if (outcome._tag === "Failure") {
     const error = outcome.failure;
     if (!session.current()) return yield* Effect.fail(error);
-    if (saved && (yield* getAccountEffect(id)) === account && session.current()) {
-      if (previous) yield* addAccountEffect(previous, session.assertActive);
-      else yield* removeAccountEffect(id, session.assertActive);
+    if (saved && (yield* getAccount(id)) === account && session.current()) {
+      if (previous) yield* addAccount(previous, session.assertActive);
+      else yield* removeAccount(id, session.assertActive);
     }
     if (session.current() && imapSettingsOf(id) === previous?.imap) {
       if (oldPassword) yield* attempt(() => secrets.set(key, oldPassword));
@@ -187,8 +183,6 @@ const saveImapLoginEffect = Effect.fnUntraced(function* (
     return yield* Effect.fail(error);
   } else return outcome.success;
 });
-export const saveImapLogin = (...args: Parameters<typeof saveImapLoginEffect>) =>
-  Effect.runPromise(saveImapLoginEffect(...args));
 
 export const deleteImapPassword = Effect.fnUntraced(function* (accountId: string) {
   passwords().delete(accountId);

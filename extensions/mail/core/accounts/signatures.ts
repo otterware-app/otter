@@ -5,7 +5,7 @@ import { validAliasMailboxes } from "@otter/contracts";
 import { captureMailActivity } from "../activity.ts";
 import { refreshProfiles } from "@otter/runtime/connections/google-profile";
 import { backendCache } from "@otter/runtime/cache";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { serialBy } from "@otter/runtime/serial";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
 import { broadcast } from "@otter/runtime/events";
@@ -48,7 +48,7 @@ const editSignature = (
         session.assertActive();
       });
       if (fromRefresh) {
-        const current = yield* attempt(() => getAccount(account.id));
+        const current = yield* getAccount(account.id);
         yield* evaluate(assertActive);
         if (
           !current ||
@@ -69,11 +69,9 @@ const writeSignature = Effect.fnUntraced(function* (
 ) {
   const signatures = findProvider(account)?.signatures;
   if (!signatures) {
-    const updated = yield* attempt(() =>
-      updateAccount(account.id, { signature: html }, assertActive),
-    );
+    const updated = yield* updateAccount(account.id, { signature: html }, assertActive);
     yield* evaluate(assertActive);
-    yield* attempt(() => accountEdited(updated, ["signature"]));
+    yield* accountEdited(updated, ["signature"]);
     yield* evaluate(assertActive);
     return updated;
   }
@@ -84,7 +82,7 @@ const writeSignature = Effect.fnUntraced(function* (
     ),
   );
   yield* evaluate(assertActive);
-  return yield* attempt(() => updateAccount(account.id, saved, assertActive));
+  return yield* updateAccount(account.id, saved, assertActive);
 }, Effect.uninterruptible);
 
 const refreshSignature = Effect.fnUntraced(function* (
@@ -104,7 +102,7 @@ const refreshSignature = Effect.fnUntraced(function* (
     return saved.signatureInGmail === true;
   }
   if (account.signatureInGmail && (account.signature ?? "") === inGmail) return false;
-  return yield* attempt(() =>
+  return yield* Effect.uninterruptible(
     editAccount(
       account.id,
       (current) =>
@@ -142,20 +140,18 @@ export const saveSendAs = Effect.fnUntraced(function* (
   }
   // An address it no longer sends from is no longer a mailbox of its own.
   const kept = new Set(addresses.map((a) => a.toLowerCase()));
-  const updated = yield* attempt(() =>
-    updateAccount(
-      account.id,
-      (current) => ({
-        sendAs: addresses,
-        aliasMailboxes: (current.aliasMailboxes ?? []).filter((alias) =>
-          kept.has(alias.address.toLowerCase()),
-        ),
-      }),
-      assertActive,
-    ),
+  const updated = yield* updateAccount(
+    account.id,
+    (current) => ({
+      sendAs: addresses,
+      aliasMailboxes: (current.aliasMailboxes ?? []).filter((alias) =>
+        kept.has(alias.address.toLowerCase()),
+      ),
+    }),
+    assertActive,
   );
   yield* evaluate(assertActive);
-  yield* attempt(() => accountEdited(updated, ["sendAs", "aliasMailboxes"]));
+  yield* accountEdited(updated, ["sendAs", "aliasMailboxes"]);
   yield* evaluate(assertActive);
   return updated;
 }, Effect.uninterruptible);
@@ -172,25 +168,23 @@ export const saveAliasMailboxes = Effect.fnUntraced(function* (
     );
   // A stale entry (maybe from another device) is dropped, not refused: it would block every edit.
   const aliases = parseAliasMailboxes(entered);
-  const updated = yield* attempt(() =>
-    updateAccount(
-      account.id,
-      (current, accounts) => ({
-        aliasMailboxes: validAliasMailboxes(
-          { ...current, aliasMailboxes: aliases },
-          accounts.map((item) => item.email),
-        ).map((alias) => ({
-          ...alias,
-          address: current.sendAs!.find(
-            (address) => address.toLowerCase() === alias.address.toLowerCase(),
-          )!,
-        })),
-      }),
-      assertActive,
-    ),
+  const updated = yield* updateAccount(
+    account.id,
+    (current, accounts) => ({
+      aliasMailboxes: validAliasMailboxes(
+        { ...current, aliasMailboxes: aliases },
+        accounts.map((item) => item.email),
+      ).map((alias) => ({
+        ...alias,
+        address: current.sendAs!.find(
+          (address) => address.toLowerCase() === alias.address.toLowerCase(),
+        )!,
+      })),
+    }),
+    assertActive,
   );
   yield* evaluate(assertActive);
-  yield* attempt(() => accountEdited(updated, ["aliasMailboxes"]));
+  yield* accountEdited(updated, ["aliasMailboxes"]);
   yield* evaluate(assertActive);
   return updated;
 }, Effect.uninterruptible);
@@ -201,7 +195,7 @@ const refreshSendAs = Effect.fnUntraced(function* (account: MailAccount, assertA
   const addresses = yield* read(account.id, account.email);
   yield* evaluate(assertActive);
   if ((account.sendAs ?? []).join() === addresses.join()) return false;
-  return yield* attempt(() =>
+  return yield* Effect.uninterruptible(
     editAccount(
       account.id,
       (current) =>
@@ -212,14 +206,14 @@ const refreshSendAs = Effect.fnUntraced(function* (account: MailAccount, assertA
 });
 
 export const refreshMailProfiles = (check?: () => void) =>
-  attempt(() => refreshProfiles(check, captureMailActivity));
+  refreshProfiles(check, captureMailActivity);
 
 export const refreshSignatures = Effect.fn("Mail.refreshSignatures")(function* (
   check?: () => void,
 ) {
   if (check) yield* evaluate(check);
   const owner = captureMailbox();
-  const accounts = yield* attempt(listAccounts);
+  const accounts = yield* listAccounts();
   if (!owner.current()) return;
   const targets = accounts.map((account) => ({
     account,

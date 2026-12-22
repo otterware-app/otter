@@ -24,7 +24,7 @@ const token = vi.fn(async (_id: string, options?: { forceRefresh?: boolean }) =>
 function host(bypassQuota = false) {
   setPlatform({
     google: { getAccessToken: token, bypassGmailQuota: () => bypassQuota },
-    asyncContext: () => ({ get: () => undefined }),
+
     log: vi.fn(),
   } as unknown as Platform);
 }
@@ -61,7 +61,7 @@ it("aborts a background Gmail fetch without closing the connection", async () =>
   );
   await started.promise;
   const rejected = expect(reading).rejects.toThrow();
-  await stopMailActivity(id);
+  await Effect.runPromise(stopMailActivity(id));
   await rejected;
   expect(aborted).toHaveBeenCalledOnce();
   expect(connection.current()).toBe(true);
@@ -81,7 +81,7 @@ it("stops a delayed retry before asking for the reconnected mailbox's token", as
   request.mockResolvedValueOnce(new Response("", { status: 429 }));
   const old = Effect.runPromise(getMessage(id, "old")).catch((error: unknown) => error);
   await vi.advanceTimersByTimeAsync(0);
-  await closeMailbox(id);
+  await Effect.runPromise(closeMailbox(id));
   expect(vi.getTimerCount()).toBe(0);
   expect(await old).toBeInstanceOf(Error);
   expect(token).toHaveBeenCalledOnce();
@@ -92,7 +92,7 @@ it("closes a quota wait without making shutdown wait for a refill", async () => 
   await Effect.runPromise(takeQuota(id, 600));
   const result = Effect.runPromise(getMessage(id, "old")).catch((error: unknown) => error);
   expect(vi.getTimerCount()).toBe(1);
-  await closeMailbox(id);
+  await Effect.runPromise(closeMailbox(id));
   expect(vi.getTimerCount()).toBe(0);
   expect(await result).toBeInstanceOf(Error);
   expect(token).not.toHaveBeenCalled();
@@ -109,7 +109,7 @@ it("aborts pending HTTP reads and releases their timer when a mailbox closes", a
   );
   const read = Effect.runPromise(getMessage(id, "old")).catch((error: unknown) => error);
   await started.promise;
-  await closeMailbox(id);
+  await Effect.runPromise(closeMailbox(id));
   expect(await read).toBeInstanceOf(Error);
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -184,7 +184,7 @@ it("cancels the label list retry when Mail stops without closing the connection"
   ).rejects.toThrow();
   await vi.advanceTimersByTimeAsync(0);
   expect(vi.getTimerCount()).toBe(1);
-  await stopMailActivity(id);
+  await Effect.runPromise(stopMailActivity(id));
   await failed;
   expect(vi.getTimerCount()).toBe(0);
   expect(connection.current()).toBe(true);
@@ -312,7 +312,7 @@ it("never starts a send once its mailbox has closed, however late in signing in"
     token.mockImplementationOnce(async () => {
       void (async () => {
         for (let turn = 0; turn < turns; turn++) await Promise.resolve();
-        closeMailbox(id);
+        Effect.runPromise(closeMailbox(id));
       })();
       return "token";
     });
@@ -335,7 +335,7 @@ it("confirms a send that was in flight when its mailbox closed", async () => {
   });
   const sending = submit();
   await started.promise;
-  const closed = closeMailbox(id);
+  const closed = Effect.runPromise(closeMailbox(id));
   release.resolve();
   expect(await sending).toEqual({ id: "sent" });
   await closed;

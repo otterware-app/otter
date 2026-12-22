@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@otter/runtime/connections/account-store", () => ({
-  listAccountsEffect: () => Effect.succeed(mocks.accounts),
+  listAccounts: () => Effect.succeed(mocks.accounts),
   captureMailbox: () => ({ assertActive: () => {} }),
   grantsService: (a: MailAccount, service: string) =>
     !a.services || (a.services as string[]).includes(service),
@@ -51,6 +51,18 @@ beforeEach(() => {
 });
 
 describe("listConnections", () => {
+  it("records an immediate calendar refusal before returning the connection", async () => {
+    const probe = vi.spyOn(calendarResource, "probe").mockReturnValue(Effect.succeed(false));
+    try {
+      const [first] = await listConnections();
+      expect(first!.resources[1]!.needs.map((n) => n.allow)).toEqual(["Allow calendar access"]);
+      await listConnections();
+      expect(probe).toHaveBeenCalledOnce();
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
   it("derives a connection per mailbox, with a calendar only where there is one", async () => {
     mocks.listCalendars.mockResolvedValue([]);
     const connections = await listConnections();

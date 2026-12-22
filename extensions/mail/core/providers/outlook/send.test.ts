@@ -178,7 +178,7 @@ it("never submits or deletes a delayed Outlook draft after removal", async () =>
   });
   const result = Effect.runPromise(send(ME, mail));
   await started.promise;
-  await closeMailbox(ME);
+  await Effect.runPromise(closeMailbox(ME));
   release.resolve();
   await expect(result).rejects.toThrow();
   expect(graph).toHaveBeenCalledOnce();

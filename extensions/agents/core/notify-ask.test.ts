@@ -42,7 +42,7 @@ vi.mock("./providers.ts", () => ({
   agentPersona: (_id: string, slug: string) => personas[slug],
 }));
 vi.mock("@otter/runtime/images", () => ({
-  fetchImageAsDataUrlEffect: (url: string) =>
+  fetchImageAsDataUrl: (url: string) =>
     evaluate(() => {
       if (url.endsWith("gone.png")) throw new Error("offline");
       return "data:fetched";

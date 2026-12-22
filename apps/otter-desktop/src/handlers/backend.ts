@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import type { AgentAccess } from "@otter/contracts/agent-tokens";
 import type { DesktopBackendCalls } from "@otter/contracts/operations";
 import { type Operations, selectedAttachmentBytes, syncAllAccounts } from "@otter/core";
-import { attempt, evaluate } from "@otter/shared/effects";
+import { evaluate } from "@otter/shared/effects";
 
 import {
   addAgent,
@@ -14,21 +14,18 @@ import { serverUrl } from "../services/agent/mcp-server.ts";
 
 export const backendOperations = {
   "desktop:syncAll": () =>
-    attempt(async () => {
-      await syncAllAccounts({ force: true });
-      return { ok: true as const };
-    }),
+    syncAllAccounts({ force: true }).pipe(Effect.uninterruptible, Effect.as({ ok: true as const })),
 
   "desktop:attachmentBytes": (params) =>
-    attempt(() => {
+    Effect.gen(function* () {
       const { accountId, messageId, attachmentId } = params ?? {};
       if (
         typeof accountId !== "string" ||
         typeof messageId !== "string" ||
         typeof attachmentId !== "string"
       )
-        throw new Error("Missing attachment details.");
-      return selectedAttachmentBytes({ accountId, messageId, attachmentId });
+        return yield* Effect.fail(new Error("Missing attachment details."));
+      return yield* selectedAttachmentBytes({ accountId, messageId, attachmentId });
     }),
 
   "mcp:listAgents": () =>

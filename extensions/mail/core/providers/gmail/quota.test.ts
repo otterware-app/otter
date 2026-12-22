@@ -6,9 +6,7 @@ import { takeQuota, budgetOf, quotaCost, reportQuotaExceeded, spentLastMinute } 
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-09-29T12:00:00Z") });
-  setPlatform({
-    asyncContext: () => ({ get: () => undefined }),
-  } as unknown as Platform);
+  setPlatform({} as unknown as Platform);
 });
 
 afterEach(() => {

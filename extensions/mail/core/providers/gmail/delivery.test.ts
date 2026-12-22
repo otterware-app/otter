@@ -11,13 +11,13 @@ const account = "me@example.test";
 const mail = { to: "team@example.test", subject: "Team", body: "Hello" };
 
 vi.mock("@otter/runtime/connections/account-store", () => ({
-  getAccount: async () => ({ id: account, email: account, name: "Me" }),
+  getAccount: () => Effect.succeed({ id: account, email: account, name: "Me" }),
 }));
 
 beforeEach(() => {
   setPlatform({
     google: { getAccessToken: async () => "token", bypassGmailQuota: () => true },
-    asyncContext: () => ({ get: () => "sync" }),
+
     log: vi.fn(),
   } as unknown as Platform);
   vi.useFakeTimers();
@@ -83,7 +83,7 @@ it("doesn't submit after the mailbox closes while authorizing", async () => {
   });
   const result = Effect.runPromise(sendMessage(account, mail));
   await started.promise;
-  await closeMailbox(account);
+  await Effect.runPromise(closeMailbox(account));
   release.resolve();
   await expect(result).rejects.toThrow();
   expect(post).not.toHaveBeenCalled();
@@ -100,7 +100,7 @@ it("doesn't look up a lost submission in a replacement mailbox", async () => {
   vi.stubGlobal("fetch", post);
   const result = Effect.runPromise(sendMessage(account, mail)).catch((error: unknown) => error);
   await started.promise;
-  await closeMailbox(account);
+  await Effect.runPromise(closeMailbox(account));
   release.resolve();
   await vi.runAllTimersAsync();
   expect(await result).toBeInstanceOf(SendUncertain);
@@ -119,7 +119,7 @@ it("retains a confirmed delivery when the mailbox closes after submission", asyn
   vi.stubGlobal("fetch", post);
   const result = Effect.runPromise(sendMessage(account, mail));
   await started.promise;
-  await closeMailbox(account);
+  await Effect.runPromise(closeMailbox(account));
   release.resolve();
   expect(await result).toEqual({ ok: true, messageId: "sent" });
   expect(post).toHaveBeenCalledOnce();

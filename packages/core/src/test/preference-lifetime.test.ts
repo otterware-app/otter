@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { keybindings, preferences, settingsApi } from "@otter/runtime/preferences/operations";
 import {
   followPreferences,
-  getUiPreferences,
+  readUiPreferences,
   onUiPreferencesChanged,
   selectPreferences,
 } from "@otter/runtime/preferences/preferences";
@@ -32,8 +32,8 @@ vi.mock("@otter/runtime/identity/otter-account", () => ({
 }));
 vi.mock("@otter/runtime/identity/account-sync", () => ({
   canImportLocalPreferences: () => account.canImport,
-  syncAccountDataEffect: answering(account.sync),
-  mutateEffect: answering(account.mutate),
+  syncAccountData: answering(account.sync),
+  mutate: answering(account.mutate),
   entry: (key: string) => account.prefs.get(key),
   entries: (prefix: string) =>
     Array.from(account.prefs, ([key, value]) => ({ key, value })).filter(({ key }) =>
@@ -92,7 +92,7 @@ const syncSetting = () => settingsApi.set({ notificationsMode: "off" });
 const uiKey = "otter:theme";
 const saveUi = () => preferences.setUi({ key: uiKey, value: "dark" });
 const saveKeys = (command: string) => keybindings.write({ rules: rules(command) });
-const readUi = () => getUiPreferences();
+const readUi = () => Effect.runPromise(readUiPreferences());
 const readSettings = () => Effect.runPromise(settingsApi.get());
 const readKeys = () => Effect.runPromise(keybindings.read());
 

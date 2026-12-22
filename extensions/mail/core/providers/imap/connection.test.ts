@@ -8,7 +8,7 @@ import { resetImapConnection } from "./index.ts";
 import { foldersOf } from "./folders.ts";
 import { ImapError, type ScopedImapClient as ImapClient } from "../../protocols/imap/client.ts";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { closeImap, closeImapConnections, suspendImap, tier, useImapClient } from "./connection.ts";
+import { closeImap, closeImapConnections, suspendImap, useImapClient } from "./connection.ts";
 
 const clients: { isOpen: boolean; close: () => void }[] = [];
 let nextConnect:
@@ -24,11 +24,10 @@ const runCommand = <A>(
   id: string,
   command: (client: ImapClient) => Promise<A>,
   options?: Parameters<typeof useImapClient>[2],
+  lane?: "sync" | "prefetch",
 ) =>
   Effect.runPromise(
-    useImapClient(id, answering(command), options).pipe(
-      Effect.provideService(CurrentLane, tier().get()),
-    ),
+    useImapClient(id, answering(command), options).pipe(Effect.provideService(CurrentLane, lane)),
   );
 
 vi.mock("../../protocols/imap/client.ts", async (actual) => ({
@@ -57,10 +56,11 @@ vi.mock("../../protocols/imap/client.ts", async (actual) => ({
 }));
 vi.mock("@otter/runtime/connections/account-store", async (actual) => ({
   ...(await actual<object>()),
-  getAccount: async () => ({
-    email: "me@example.test",
-    imap: { username: "me", imap: { host: "imap.example.test" }, smtp: {} },
-  }),
+  getAccount: () =>
+    Effect.succeed({
+      email: "me@example.test",
+      imap: { username: "me", imap: { host: "imap.example.test" }, smtp: {} },
+    }),
 }));
 vi.mock("@otter/runtime/connections/imap-passwords", () => ({
   hasImapPassword: () => true,
@@ -77,10 +77,6 @@ beforeEach(() => {
   clients.length = 0;
   nextConnect = null;
   setPlatform({
-    asyncContext: () => ({
-      run: (_value: unknown, fn: () => unknown) => fn(),
-      get: () => undefined,
-    }),
     onResume: (listener: () => void) => {
       resume = listener;
       return unsubscribe;
@@ -120,12 +116,11 @@ describe("an IMAP account's command connection", () => {
       await release.promise;
     });
     await started.promise;
-    const lane = vi.spyOn(tier(), "get").mockReturnValue("sync");
+
     const read = vi.fn(async () => {});
-    const waiting = runCommand(ME, read);
-    lane.mockRestore();
+    const waiting = runCommand(ME, read, undefined, "sync");
     const rejected = expect(waiting).rejects.toThrow();
-    await stopMailActivity(ME);
+    await Effect.runPromise(stopMailActivity(ME));
     suspendImap(ME);
     await rejected;
     expect(clients[0]!.isOpen).toBe(true);
@@ -164,7 +159,7 @@ describe("an IMAP account's command connection", () => {
     await settle();
     const waiting = runCommand(ME, next);
     const rejected = expect(waiting).rejects.toThrow();
-    closeImapConnections();
+    Effect.runPromise(closeImapConnections());
     await rejected;
     finish();
     await reading;
@@ -231,41 +226,21 @@ describe("an IMAP account's command connection", () => {
   });
 
   it("queues prefetch-lane reads behind opened, user, and sync work", async () => {
-    let current: ReturnType<ReturnType<typeof tier>["get"]>;
-    const origRun = tier().run;
-    const origGet = tier().get;
-    tier().run = (value, fn) => {
-      const prev = current;
-      current = value;
-      try {
-        return fn();
-      } finally {
-        current = prev;
-      }
-    };
-    tier().get = () => current;
-    try {
-      const order: string[] = [];
-      let finishFirst!: () => void;
-      const first = runCommand(ME, () => new Promise<void>((done) => (finishFirst = done)));
-      await settle();
+    const order: string[] = [];
+    let finishFirst!: () => void;
+    const first = runCommand(ME, () => new Promise<void>((done) => (finishFirst = done)));
+    await settle();
 
-      const prefetch = tier().run("prefetch", () =>
-        runCommand(ME, async () => void order.push("prefetch")),
-      );
-      const sync = tier().run("sync", () => runCommand(ME, async () => void order.push("sync")));
-      const user = runCommand(ME, async () => void order.push("user"));
-      const opened = runCommand(ME, async () => void order.push("opened"), {
-        opened: { signal: new AbortController().signal, mark: () => {} },
-      });
+    const prefetch = runCommand(ME, async () => void order.push("prefetch"), undefined, "prefetch");
+    const sync = runCommand(ME, async () => void order.push("sync"), undefined, "sync");
+    const user = runCommand(ME, async () => void order.push("user"));
+    const opened = runCommand(ME, async () => void order.push("opened"), {
+      opened: { signal: new AbortController().signal, mark: () => {} },
+    });
 
-      finishFirst();
-      await Promise.all([first, prefetch, sync, user, opened]);
-      expect(order).toEqual(["opened", "user", "sync", "prefetch"]);
-    } finally {
-      tier().run = origRun;
-      tier().get = origGet;
-    }
+    finishFirst();
+    await Promise.all([first, prefetch, sync, user, opened]);
+    expect(order).toEqual(["opened", "user", "sync", "prefetch"]);
   });
 
   it("reopens a dropped reused connection once, but never repeats APPEND", async () => {

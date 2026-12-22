@@ -3,10 +3,10 @@ import { attempt } from "@otter/runtime/effects";
 import { supportError, type SupportDiagnostics } from "@otter/shared/support";
 import { platform } from "@otter/runtime/platform";
 import { isSignedIn } from "@otter/extension-mail/core/providers/index";
-import { listAccountsEffect } from "@otter/runtime/connections/account-store";
+import { listAccounts } from "@otter/runtime/connections/account-store";
 import { turnedOffMailboxes } from "@otter/extension-mail/core/visibility";
 import { getSyncStatus } from "@otter/extension-mail/core/sync/mail-sync";
-import { errorReportsConfigEffect } from "@otter/runtime/support/error-reports";
+import { errorReportsConfig } from "@otter/runtime/support/error-reports";
 import { readSettings } from "@otter/runtime/preferences/settings-store";
 import { recentSupportErrors } from "@otter/runtime/support/support-errors";
 
@@ -22,12 +22,12 @@ export const collectSupportDiagnostics = Effect.gen(function* (): Effect.fn.Retu
     });
   const [accounts, settings, shell, reports] = yield* Effect.all(
     [
-      listAccountsEffect().pipe(Effect.catch(() => missing("Mailbox metadata", []))),
+      listAccounts().pipe(Effect.catch(() => missing("Mailbox metadata", []))),
       readSettings.pipe(Effect.catch(() => missing("Sync settings", null))),
       attempt(() => platform().supportDiagnostics?.() ?? Promise.resolve(null)).pipe(
         Effect.catch(() => missing("Environment / recent errors", null)),
       ),
-      errorReportsConfigEffect.pipe(Effect.catch(() => Effect.succeed(null))),
+      errorReportsConfig.pipe(Effect.catch(() => Effect.succeed(null))),
     ],
     { concurrency: "unbounded" },
   );

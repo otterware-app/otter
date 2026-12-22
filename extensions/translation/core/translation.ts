@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { z } from "zod";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { backendCache } from "@otter/runtime/cache";
-import { sha256Hex } from "@otter/shared/bytes";
+import { sha256HexEffect } from "@otter/shared/bytes";
 import {
   interactionsFor,
   platform,
@@ -21,7 +21,7 @@ function translator(origin?: number) {
 
 export const detectLanguage = Effect.fnUntraced(function* (text: string, origin?: number) {
   const detections = cache();
-  const key = yield* attempt(() => sha256Hex(text));
+  const key = yield* sha256HexEffect(text);
   const cached = detections.get(key);
   if (cached) return cached;
   const result = yield* attempt(() => translator(origin).detect(text));
@@ -39,7 +39,7 @@ export const translateSegments = Effect.fnUntraced(function* (
   target: string,
   origin?: number,
 ): Effect.fn.Return<TranslationResult, Error> {
-  const hash = yield* attempt(() => sha256Hex(JSON.stringify([source, target, segments])));
+  const hash = yield* sha256HexEffect(JSON.stringify([source, target, segments]));
   const cacheFile = `translation-cache/${hash}.json`;
   const files = platform().files;
   const texts = yield* attempt(() => files.read(cacheFile)).pipe(

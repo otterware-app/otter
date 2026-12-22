@@ -6,7 +6,7 @@ import { z } from "zod";
 import { type PutPushDeviceRequest } from "@otter/contracts/relay";
 
 import { platform } from "../platform.ts";
-import { getAccountEffect } from "../connections/account-store.ts";
+import { getAccount } from "../connections/account-store.ts";
 import { getImapPassword } from "../connections/imap-passwords.ts";
 import { isSignedIn } from "../connections/sign-in-state.ts";
 import {
@@ -14,7 +14,7 @@ import {
   deleteOtterAccount,
   getOtterUser,
   listDevices,
-  relayRequestEffect,
+  relayRequest,
   signIn,
   signInRedirect,
   signOut,
@@ -35,7 +35,7 @@ export const identity: Operations<AccountOperations> = {
       const user = getOtterUser();
       if (!user || p?.userId !== user.id)
         return yield* Effect.fail(new Error("The Otter account changed."));
-      if (p.device === null) return yield* relayRequestEffect<void>("DELETE", "/v1/push/device");
+      if (p.device === null) return yield* relayRequest<void>("DELETE", "/v1/push/device");
       const { token, topic, environment, mode, mailboxes } = p.device ?? {};
       if (
         typeof token !== "string" ||
@@ -47,7 +47,7 @@ export const identity: Operations<AccountOperations> = {
         !mailboxes.every((email) => typeof email === "string")
       )
         return yield* Effect.fail(new Error("Invalid APNs device."));
-      return yield* relayRequestEffect<void>("PUT", "/v1/push/device", {
+      return yield* relayRequest<void>("PUT", "/v1/push/device", {
         token,
         topic,
         environment,
@@ -65,7 +65,7 @@ export const identity: Operations<AccountOperations> = {
       if (!user || p?.userId !== user.id)
         return yield* Effect.fail(new Error("The Otter account changed."));
       const device = p.device;
-      if (device === null) return yield* relayRequestEffect<void>("DELETE", "/v1/push/device");
+      if (device === null) return yield* relayRequest<void>("DELETE", "/v1/push/device");
       const { token, topic, environment } = device ?? {};
       if (
         typeof token !== "string" ||
@@ -75,7 +75,7 @@ export const identity: Operations<AccountOperations> = {
         (environment !== "sandbox" && environment !== "production")
       )
         return yield* Effect.fail(new Error("Invalid APNs device."));
-      return yield* relayRequestEffect<void>("PUT", "/v1/push/device", {
+      return yield* relayRequest<void>("PUT", "/v1/push/device", {
         token,
         topic,
         environment,
@@ -88,7 +88,7 @@ export const identity: Operations<AccountOperations> = {
     Effect.gen(function* () {
       if (!getOtterUser())
         return { connections: [], providers: { gmail: false, outlook: false, imap: false } };
-      const raw = yield* relayRequestEffect<unknown>("GET", "/v1/notification-connections");
+      const raw = yield* relayRequest<unknown>("GET", "/v1/notification-connections");
       return yield* evaluate(() =>
         z
           .object({
@@ -114,7 +114,7 @@ export const identity: Operations<AccountOperations> = {
   connectNotifications: (params) =>
     Effect.gen(function* () {
       const { accountId } = params as { accountId: string };
-      const account = yield* getAccountEffect(accountId);
+      const account = yield* getAccount(accountId);
       if (!account || !getOtterUser())
         return yield* Effect.fail(new Error("Sign in to your Otter account first."));
       if (!isSignedIn(account))
@@ -123,14 +123,14 @@ export const identity: Operations<AccountOperations> = {
         const password = getImapPassword(accountId);
         if (!password || !account.imap)
           return yield* Effect.fail(new Error("Reconnect this IMAP mailbox first."));
-        yield* relayRequestEffect("PUT", "/v1/notification-connections/imap", {
+        yield* relayRequest("PUT", "/v1/notification-connections/imap", {
           email: account.email,
           password,
           settings: account.imap,
         });
         return { connected: true as const };
       }
-      const answer = yield* relayRequestEffect<unknown>(
+      const answer = yield* relayRequest<unknown>(
         "POST",
         "/v1/notification-connections/authorize",
         {
@@ -144,9 +144,9 @@ export const identity: Operations<AccountOperations> = {
   disconnectNotifications: (params) =>
     Effect.gen(function* () {
       const { accountId } = params as { accountId: string };
-      const account = yield* getAccountEffect(accountId);
+      const account = yield* getAccount(accountId);
       if (!account) return;
-      yield* relayRequestEffect(
+      yield* relayRequest(
         "DELETE",
         "/v1/notification-connections/" + encodeURIComponent(account.email),
       );

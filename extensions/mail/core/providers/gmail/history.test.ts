@@ -27,7 +27,6 @@ beforeEach(() => {
   setPlatform({
     google: { getAccessToken: async () => "token" },
     log: () => {},
-    asyncContext: () => ({ get: () => undefined }),
   } as unknown as Platform);
   vi.stubGlobal("fetch", async (url: string) => {
     calls.push(new URL(url).pathname.replace("/gmail/v1/users/me", ""));

@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { z } from "zod";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import type { MailOperations } from "@otter/contracts/mail-operations";
-import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { UserError } from "@otter/runtime/logger";
 import {
@@ -25,7 +25,7 @@ import {
   type BatchResponse,
 } from "@otter/runtime/connections/graph";
 import { isSignedIn } from "@otter/runtime/connections/sign-in-state";
-import { useImap } from "../providers/imap/connection.ts";
+import { useImapClient } from "../providers/imap/connection.ts";
 import { forgetFolders } from "../providers/imap/folders.ts";
 import { captureMailActivity } from "../activity.ts";
 import { syncAccount } from "../sync/mail-sync.ts";
@@ -44,7 +44,7 @@ const inbox = (id: string) => `/users/${encodeURIComponent(id)}/mailFolders/inbo
 const connection = Effect.fnUntraced(function* (accountId: unknown) {
   const id = yield* requiredMailbox(accountId);
   const owner = captureMailActivity(id)!;
-  const account = yield* attempt(() => getAccount(id));
+  const account = yield* getAccount(id);
   const check = () => {
     owner.assertActive();
     assertMailbox(id);
@@ -58,13 +58,11 @@ const connection = Effect.fnUntraced(function* (accountId: unknown) {
 });
 
 const discoverFolders = (id: string) =>
-  useImap(id, (client) =>
+  useImapClient(id, (client) =>
     Effect.gen(function* () {
-      const shared = yield* attempt(() => client.sharedFolders());
+      const shared = yield* client.sharedFolders();
       if (!shared.length) return [];
-      const listed = new Set(
-        (yield* attempt(() => client.list())).filter((f) => f.selectable).map((f) => f.path),
-      );
+      const listed = new Set((yield* client.list()).filter((f) => f.selectable).map((f) => f.path));
       return shared.map(({ path }) => ({ path, included: listed.has(path) }));
     }),
   );
@@ -102,9 +100,9 @@ export const sharedMailboxes = {
           return yield* Effect.fail(
             new UserError("This shared folder is no longer available to add."),
           );
-        yield* useImap(id, (client) => attempt(() => client.status(path)));
+        yield* useImapClient(id, (client) => client.status(path));
       }
-      yield* attempt(() =>
+      yield* Effect.uninterruptible(
         editAccount(
           id,
           (account) => {
@@ -201,15 +199,18 @@ export const sharedMailboxes = {
         provider: "outlook",
         services: ["mail"],
       };
-      yield* attempt((signal) => {
-        const assertWanted = () => {
-          assertActive();
-          signal.throwIfAborted();
-        };
-        return commitAuthorization(id, assertWanted, () =>
-          Effect.runPromise(
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const signal = yield* Effect.abortSignal;
+          const assertWanted = () => {
+            assertActive();
+            signal.throwIfAborted();
+          };
+          yield* commitAuthorization(
+            id,
+            assertWanted,
             Effect.gen(function* () {
-              const accounts = yield* attempt(listAccounts);
+              const accounts = yield* listAccounts();
               yield* evaluate(assertWanted);
               if (
                 accounts.some(
@@ -217,11 +218,11 @@ export const sharedMailboxes = {
                 )
               )
                 return yield* Effect.fail(new UserError(`${email} is already added.`));
-              yield* attempt(() => addAccount(mailbox, assertWanted));
+              yield* addAccount(mailbox, assertWanted);
             }),
-          ),
-        );
-      });
+          );
+        }),
+      );
       yield* evaluate(assertActive);
       broadcast("gmail:accounts-changed");
       syncAccount(email, { force: true });

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { gate } from "../testing.ts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -140,26 +141,28 @@ describe("discoverImap", () => {
   it("knows common providers without asking anyone", async () => {
     const asked = stubFetch({});
     setKind("web");
-    expect(await discoverImap("me@icloud.com")).toEqual({
+    expect(await Effect.runPromise(discoverImap("me@icloud.com"))).toEqual({
       username: "me@icloud.com",
       imap: { host: "imap.mail.me.com", port: 993, security: "tls" },
       smtp: { host: "smtp.mail.me.com", port: 587, security: "starttls" },
     });
-    expect((await discoverImap("jane@web.de"))?.username).toBe("jane");
+    expect((await Effect.runPromise(discoverImap("jane@web.de")))?.username).toBe("jane");
     expect(asked).toEqual([]);
   });
 
   it("leaves Gmail and Outlook to their own sign-in", async () => {
     stubFetch({});
     setKind("desktop");
-    expect(await discoverImap("a@gmail.com")).toBeNull();
-    expect(await discoverImap("a@hotmail.com")).toBeNull();
+    expect(await Effect.runPromise(discoverImap("a@gmail.com"))).toBeNull();
+    expect(await Effect.runPromise(discoverImap("a@hotmail.com"))).toBeNull();
   });
 
   it("asks the ISPDB", async () => {
     const asked = stubFetch({ "https://autoconfig.thunderbird.net/v1.1/gmx.info": GMX });
     setKind("web");
-    expect((await discoverImap("jane@gmx.info"))?.imap.host).toBe("imap.gmx.net");
+    expect((await Effect.runPromise(discoverImap("jane@gmx.info")))?.imap.host).toBe(
+      "imap.gmx.net",
+    );
     expect(asked).toEqual(["https://autoconfig.thunderbird.net/v1.1/gmx.info"]);
   });
 
@@ -167,12 +170,14 @@ describe("discoverImap", () => {
     const own = "https://autoconfig.example.org/mail/config-v1.1.xml";
     let asked = stubFetch({ [own]: GMX });
     setKind("desktop");
-    expect((await discoverImap("jane@example.org"))?.imap.host).toBe("imap.gmx.net");
+    expect((await Effect.runPromise(discoverImap("jane@example.org")))?.imap.host).toBe(
+      "imap.gmx.net",
+    );
     expect(asked).toContain(`${own}?emailaddress=jane%40example.org`);
 
     asked = stubFetch({ [own]: GMX });
     setKind("web");
-    expect(await discoverImap("jane@example.org")).toBeNull();
+    expect(await Effect.runPromise(discoverImap("jane@example.org"))).toBeNull();
     expect(asked.some((url) => url.startsWith(own))).toBe(false);
   });
 
@@ -186,14 +191,14 @@ describe("discoverImap", () => {
       ),
     });
     setKind("web");
-    expect(await discoverImap("me@jane.dev")).toEqual({
+    expect(await Effect.runPromise(discoverImap("me@jane.dev"))).toEqual({
       username: "me@jane.dev",
       imap: { host: "imap.fastmail.com", port: 993, security: "tls" },
       smtp: { host: "smtp.fastmail.com", port: 465, security: "tls" },
     });
 
     stubFetch({ "https://cloudflare-dns.com/dns-query?name=work.dev": mx("1 smtp.google.com.") });
-    expect(await discoverImap("me@work.dev")).toBeNull();
+    expect(await Effect.runPromise(discoverImap("me@work.dev"))).toBeNull();
   });
 
   it("looks the MX's domain up in the ISPDB", async () => {
@@ -204,7 +209,7 @@ describe("discoverImap", () => {
       "https://autoconfig.thunderbird.net/v1.1/gmx.info": GMX,
     });
     setKind("web");
-    expect((await discoverImap("me@jane.dev"))?.imap.host).toBe("imap.gmx.net");
+    expect((await Effect.runPromise(discoverImap("me@jane.dev")))?.imap.host).toBe("imap.gmx.net");
   });
 
   it("uses the mail server itself when it answers IMAP with its own certificate", async () => {
@@ -222,7 +227,7 @@ describe("discoverImap", () => {
         return { close() {} };
       },
     } as unknown as Platform);
-    expect(await discoverImap("sebastian@ternes.info")).toEqual({
+    expect(await Effect.runPromise(discoverImap("sebastian@ternes.info"))).toEqual({
       username: "sebastian@ternes.info",
       imap: { host: "w020d192.kasserver.com", port: 993, security: "tls" },
       smtp: { host: "w020d192.kasserver.com", port: 465, security: "tls" },
@@ -234,7 +239,7 @@ describe("discoverImap", () => {
         Answer: [{ type: 15, data: "10 mx.filter.example." }],
       }),
     });
-    expect(await discoverImap("me@spam.dev")).toBeNull();
+    expect(await Effect.runPromise(discoverImap("me@spam.dev"))).toBeNull();
   });
 });
 
@@ -257,7 +262,7 @@ it("closes a probe socket that connects after the timeout", async () => {
       kind: "web",
       connect: () => socket.promise.then(() => ({ close })),
     } as unknown as Platform);
-    const waiting = servesImap("delayed.example");
+    const waiting = Effect.runPromise(servesImap("delayed.example"));
     await vi.advanceTimersByTimeAsync(5000);
     expect(await waiting).toBe(false);
     socket.resolve();

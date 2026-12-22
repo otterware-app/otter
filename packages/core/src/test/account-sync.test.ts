@@ -64,7 +64,7 @@ vi.mock("@otter/runtime/identity/otter-account", () => ({
   OTTER_SIGNED_OUT_MESSAGE: "Signed out",
   getOtterUser: () => account.user,
   onOtterAccountChange: () => {},
-  relayRequestEffect: answering(async (method: string, route: string, body: unknown) => {
+  relayRequest: answering(async (method: string, route: string, body: unknown) => {
     if (relay.down) throw new RelayError(0, "offline");
     if (route === "/v1/agent-sync") return exchange(structuredClone(body as AgentSyncRequest));
     const email = decodeURIComponent(route.split("/")[3]?.split("?")[0] ?? "");
@@ -122,7 +122,7 @@ async function device(name: string) {
   const settings = await import("@otter/runtime/preferences/settings-store");
   const accounts = await import("@otter/runtime/connections/account-store");
   const mailboxes = await import("@otter/runtime/connections/linked-accounts");
-  const remove = (id: string) => accounts.removeAccountEffect(id);
+  const remove = (id: string) => accounts.removeAccount(id);
   sync.onArrived("mailbox", () => void Effect.runPromise(mailboxes.followMailboxes(remove)));
   const on = async <T>(work: () => Promise<T>): Promise<T> => {
     current = name;
@@ -141,13 +141,13 @@ async function device(name: string) {
     add: (mailbox: MailAccount) =>
       on(async () => {
         signedIn.get(name)!.add(mailbox.id);
-        await accounts.addAccount(mailbox);
+        await Effect.runPromise(accounts.addAccount(mailbox));
         await Effect.runPromise(mailboxes.accountAdded(mailbox));
       }),
     /** Exchanges with the relay, then lets what followed the copy settle. */
     catchUp: () =>
       on(async () => {
-        await sync.syncAccountData();
+        await Effect.runPromise(sync.syncAccountData());
         await vi.runAllTimersAsync();
         await Effect.runPromise(preferences.followPreferences);
         await Effect.runPromise(mailboxes.followMailboxes(remove));
@@ -174,12 +174,14 @@ describe("the account's preferences", () => {
     const mac = await device("mac");
     mac.files.set("ui-preferences.json", JSON.stringify({ "otter:theme": "device" }));
     await mac.catchUp();
-    await mac.on(() => mac.preferences.setUiPreference("otter:theme-source", "light"));
+    await mac.on(() =>
+      Effect.runPromise(mac.preferences.changeUiPreference("otter:theme-source", "light")),
+    );
     await mac.catchUp();
     expect(relayStore.get("pref/otter:theme")).toBe("ocean");
     const other = await device("other");
     await other.catchUp();
-    expect(await other.preferences.getUiPreferences()).toEqual({
+    expect(await Effect.runPromise(other.preferences.readUiPreferences())).toEqual({
       "otter:theme-source": "light",
       "otter:theme": "ocean",
     });
@@ -188,18 +190,26 @@ describe("the account's preferences", () => {
   it("follow the account to each device, one preference at a time", async () => {
     const mac = await device("mac");
     const rules = [{ key: "mod+p", command: "label.move:Projects" }];
-    await mac.on(() => mac.preferences.setUiPreference("otter:theme", "ocean"));
-    await mac.on(() => mac.settings.updateSettings({ notificationsMode: "off" }));
+    await mac.on(() =>
+      Effect.runPromise(mac.preferences.changeUiPreference("otter:theme", "ocean")),
+    );
+    await mac.on(() =>
+      Effect.runPromise(mac.settings.changeSettings({ notificationsMode: "off" })),
+    );
     await mac.on(() => Effect.runPromise(mac.preferences.changeKeybindings(rules)));
     await mac.catchUp();
 
     const iphone = await device("iphone");
     await iphone.catchUp();
     await iphone.catchUp();
-    expect(await iphone.on(() => iphone.preferences.getUiPreferences())).toMatchObject({
+    expect(
+      await iphone.on(() => Effect.runPromise(iphone.preferences.readUiPreferences())),
+    ).toMatchObject({
       "otter:theme": "ocean",
     });
-    expect((await iphone.on(() => iphone.settings.getSettings())).notificationsMode).toBe("off");
+    expect(
+      (await iphone.on(() => Effect.runPromise(iphone.settings.readSettings))).notificationsMode,
+    ).toBe("off");
     expect(await iphone.on(() => Effect.runPromise(iphone.preferences.readBindings))).toEqual({
       rules,
     });
@@ -207,22 +217,30 @@ describe("the account's preferences", () => {
 
   it("never lose another device's choice to one made offline", async () => {
     const mac = await device("mac");
-    await mac.on(() => mac.preferences.setUiPreference("otter:theme", "ocean"));
+    await mac.on(() =>
+      Effect.runPromise(mac.preferences.changeUiPreference("otter:theme", "ocean")),
+    );
     await mac.catchUp();
     const iphone = await device("iphone");
     await iphone.catchUp();
 
     // The Mac is offline while it changes the contrast; the iPhone changes the theme meanwhile.
     relay.down = true;
-    await mac.on(() => mac.preferences.setUiPreference("otter:contrast", "more"));
+    await mac.on(() =>
+      Effect.runPromise(mac.preferences.changeUiPreference("otter:contrast", "more")),
+    );
     relay.down = false;
-    await iphone.on(() => iphone.preferences.setUiPreference("otter:theme", "forest"));
+    await iphone.on(() =>
+      Effect.runPromise(iphone.preferences.changeUiPreference("otter:theme", "forest")),
+    );
     await iphone.catchUp();
     await mac.catchUp();
     await iphone.catchUp();
 
     for (const each of [mac, iphone])
-      expect(await each.on(() => each.preferences.getUiPreferences())).toMatchObject({
+      expect(
+        await each.on(() => Effect.runPromise(each.preferences.readUiPreferences())),
+      ).toMatchObject({
         "otter:theme": "forest",
         "otter:contrast": "more",
       });
@@ -246,7 +264,7 @@ describe("the account's mailboxes", () => {
 
     const iphone = await device("iphone");
     await iphone.catchUp();
-    const there = await iphone.on(() => iphone.accounts.listAccounts());
+    const there = await iphone.on(() => Effect.runPromise(iphone.accounts.listAccounts()));
     expect(there.map((a) => [a.email, a.color, a.services])).toEqual([
       ["me@gmail.test", "#f00", undefined],
       ["work@example.test", undefined, ["calendar"]],
@@ -264,14 +282,17 @@ describe("the account's mailboxes", () => {
     const mac = await device("mac");
     await mac.on(async () => {
       signedIn.get("mac")!.add("work@example.test");
-      await mac.accounts.addAccount(gmail("work@example.test", { services: ["calendar"] }));
+      await Effect.runPromise(
+        mac.accounts.addAccount(gmail("work@example.test", { services: ["calendar"] })),
+      );
     });
     await mac.catchUp();
     await mac.catchUp();
     const iphone = await device("iphone");
     await iphone.catchUp();
     const services = async () =>
-      (await iphone.on(() => iphone.accounts.getAccount("work@example.test")))?.services;
+      (await iphone.on(() => Effect.runPromise(iphone.accounts.getAccount("work@example.test"))))
+        ?.services;
     expect(await services()).toEqual(["calendar"]);
 
     // Mail allowed too: every service, which a device still signed in for less never narrows.
@@ -280,7 +301,9 @@ describe("the account's mailboxes", () => {
     const laptop = await device("laptop");
     await laptop.on(async () => {
       signedIn.get("laptop")!.add("work@example.test");
-      await laptop.accounts.addAccount(gmail("work@example.test", { services: ["calendar"] }));
+      await Effect.runPromise(
+        laptop.accounts.addAccount(gmail("work@example.test", { services: ["calendar"] })),
+      );
     });
     await laptop.catchUp();
     await laptop.catchUp();
@@ -308,7 +331,9 @@ describe("the account's mailboxes", () => {
     await mac.catchUp();
     const iphone = await device("iphone");
     await iphone.catchUp();
-    expect(await iphone.on(() => iphone.accounts.getAccount("me@fastmail.test"))).toMatchObject({
+    expect(
+      await iphone.on(() => Effect.runPromise(iphone.accounts.getAccount("me@fastmail.test"))),
+    ).toMatchObject({
       provider: "imap",
       imap,
       signature: "<p>Me</p>",
@@ -317,16 +342,19 @@ describe("the account's mailboxes", () => {
     });
 
     await iphone.on(async () => {
-      const updated = await iphone.accounts.updateAccount("me@fastmail.test", {
-        displayName: "Fastmail",
-      });
-      await iphone.mailboxes.accountEdited(updated, ["displayName"]);
+      const updated = await Effect.runPromise(
+        iphone.accounts.updateAccount("me@fastmail.test", {
+          displayName: "Fastmail",
+        }),
+      );
+      await Effect.runPromise(iphone.mailboxes.accountEdited(updated, ["displayName"]));
     });
     await iphone.catchUp();
     await mac.catchUp();
-    expect((await mac.on(() => mac.accounts.getAccount("me@fastmail.test")))?.displayName).toBe(
-      "Fastmail",
-    );
+    expect(
+      (await mac.on(() => Effect.runPromise(mac.accounts.getAccount("me@fastmail.test"))))
+        ?.displayName,
+    ).toBe("Fastmail");
   });
 
   it("leave every device when one removes it, and come back when one adds it again", async () => {
@@ -335,23 +363,25 @@ describe("the account's mailboxes", () => {
     await mac.catchUp();
     const iphone = await device("iphone");
     await iphone.catchUp();
-    expect(await iphone.on(() => iphone.accounts.listAccounts())).toHaveLength(1);
+    expect(await iphone.on(() => Effect.runPromise(iphone.accounts.listAccounts()))).toHaveLength(
+      1,
+    );
 
     await mac.on(async () => {
-      await mac.accounts.removeAccount("me@gmail.test");
+      await Effect.runPromise(mac.accounts.removeAccount("me@gmail.test"));
       await Effect.runPromise(mac.mailboxes.accountRemoved("me@gmail.test"));
     });
     await mac.catchUp();
     await iphone.catchUp();
-    expect(await iphone.on(() => iphone.accounts.listAccounts())).toEqual([]);
+    expect(await iphone.on(() => Effect.runPromise(iphone.accounts.listAccounts()))).toEqual([]);
     expect(relay.linked.size).toBe(0);
 
     await iphone.add(gmail("me@gmail.test"));
     await iphone.catchUp();
     await mac.catchUp();
-    expect((await mac.on(() => mac.accounts.listAccounts())).map((a) => a.email)).toEqual([
-      "me@gmail.test",
-    ]);
+    expect(
+      (await mac.on(() => Effect.runPromise(mac.accounts.listAccounts()))).map((a) => a.email),
+    ).toEqual(["me@gmail.test"]);
   });
 
   it("does not start a deferred mailbox link or removal under a replacement identity", async () => {

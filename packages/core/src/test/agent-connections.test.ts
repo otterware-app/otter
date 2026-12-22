@@ -100,17 +100,19 @@ async function fixture(count = 1) {
   const core = await startCore(host, [hermes, openclaw, varys], { modules: [] });
   cleanups.push(core.shutdown);
   const seed = async (id: string, name = id) => {
-    await mutate([
-      {
-        op: "agent.set",
-        id,
-        name,
-        kind: "hermes",
-        addedAt: Number(id),
-        settings: { baseUrl: `https://${name}.test/v1` },
-      },
-      { op: "secret.set", agent: id, name: "key", value: `key-${name}` },
-    ]);
+    await Effect.runPromise(
+      mutate([
+        {
+          op: "agent.set",
+          id,
+          name,
+          kind: "hermes",
+          addedAt: Number(id),
+          settings: { baseUrl: `https://${name}.test/v1` },
+        },
+        { op: "secret.set", agent: id, name: "key", value: `key-${name}` },
+      ]),
+    );
     await Effect.runPromise(agentOf(id));
   };
   for (let n = 1; n <= count; n++) await seed(String(n));
@@ -161,7 +163,9 @@ it.each(["reconnected", "removed", "restarted", "edited"])(
     if (change === "removed") await core.invoke("agent:remove", { provider: "5" });
     if (change === "restarted") await restart("5");
     if (change === "edited")
-      await mutate([{ op: "agent.set", id: "5", kind: "hermes", settings: { model: "changed" } }]);
+      await Effect.runPromise(
+        mutate([{ op: "agent.set", id: "5", kind: "hermes", settings: { model: "changed" } }]),
+      );
     const made = create.mock.calls.length;
     requests.length = 0;
     release.resolve();
@@ -222,7 +226,7 @@ it.each(["a", "b"])(
     });
     const listing = list();
     await blocked.promise;
-    await signInWithSession(account);
+    await Effect.runPromise(signInWithSession(account));
     if (account === "b") await seed("5", "replacement");
     await vi.advanceTimersByTimeAsync(1);
     requests.length = 0;
@@ -251,11 +255,13 @@ it.each(["restart", "other account", "same account", "edited", "newer key", "lat
     await probing.promise;
     await vi.advanceTimersByTimeAsync(0);
     if (change === "other account") {
-      await signInWithSession("b");
+      await Effect.runPromise(signInWithSession("b"));
       await seed("1", "other");
-    } else if (change === "same account") await signInWithSession("a");
+    } else if (change === "same account") await Effect.runPromise(signInWithSession("a"));
     else if (change === "edited")
-      await mutate([{ op: "agent.set", id: "1", kind: "hermes", settings: { model: "changed" } }]);
+      await Effect.runPromise(
+        mutate([{ op: "agent.set", id: "1", kind: "hermes", settings: { model: "changed" } }]),
+      );
     else if (change === "newer key") await connect();
     else await restart("1");
     await vi.advanceTimersByTimeAsync(0);
@@ -318,10 +324,12 @@ it("keeps a credential unreadable if the provider stops during persistence", asy
 
 it("replaces OpenClaw credentials with a device-only setup code and clears the old token", async () => {
   const { core, secrets, queued } = await fixture(0);
-  await mutate([
-    { op: "agent.set", id: "gateway", kind: "openclaw", name: "Gateway" },
-    { op: "secret.set", agent: "gateway", name: "token", value: "old" },
-  ]);
+  await Effect.runPromise(
+    mutate([
+      { op: "agent.set", id: "gateway", kind: "openclaw", name: "Gateway" },
+      { op: "secret.set", agent: "gateway", name: "token", value: "old" },
+    ]),
+  );
   secrets.set("agent:gateway:device-token", "paired");
   const code = btoa(JSON.stringify({ url: "wss://new.test", bootstrapToken: "device-only" }));
   await core.invoke("agent:connectOpenClaw", { agent: "gateway", code });
@@ -336,7 +344,9 @@ it.each(["restart", "failed write"])(
   "rejects an interrupted OpenClaw setup after %s",
   async (change) => {
     const { core, host, sockets, queued, restart } = await fixture(0);
-    await mutate([{ op: "agent.set", id: "gateway", kind: "openclaw", name: "Gateway" }]);
+    await Effect.runPromise(
+      mutate([{ op: "agent.set", id: "gateway", kind: "openclaw", name: "Gateway" }]),
+    );
     const writing = gate();
     const release = gate();
     vi.spyOn(host.secrets, "set").mockImplementationOnce(async () => {
@@ -364,7 +374,9 @@ it.each(["restart", "failed write", "paired"])(
   "keeps a varys grant with its device and provider after %s",
   async (change) => {
     const { core, host, intercept, requests, secrets, queued, restart } = await fixture(0);
-    await mutate([{ op: "agent.set", id: "grant", kind: "varys", name: "Grant" }]);
+    await Effect.runPromise(
+      mutate([{ op: "agent.set", id: "grant", kind: "varys", name: "Grant" }]),
+    );
     const pairing = gate();
     const release = gate();
     intercept.mockImplementation(async ({ pathname }) => {
@@ -432,9 +444,9 @@ it.each(["restart", "reconnect", "same account", "other account", "late error"])
     );
     await removing.promise;
     if (change === "reconnect") await connect();
-    else if (change === "same account") await signInWithSession("a");
+    else if (change === "same account") await Effect.runPromise(signInWithSession("a"));
     else if (change === "other account") {
-      await signInWithSession("b");
+      await Effect.runPromise(signInWithSession("b"));
       await seed("1", "other");
     } else await restart("1");
     await vi.advanceTimersByTimeAsync(0);
@@ -455,7 +467,9 @@ it.each(["restart", "reconnect", "same account", "other account", "late error"])
 
 it("forgets legacy device credentials with the removal and no extra outbox entries", async () => {
   const { core, secrets, queued, host } = await fixture(0);
-  await mutate([{ op: "agent.set", id: "gateway", kind: "openclaw", name: "Gateway" }]);
+  await Effect.runPromise(
+    mutate([{ op: "agent.set", id: "gateway", kind: "openclaw", name: "Gateway" }]),
+  );
   const names = ["token", "device-token", "device-key", "bootstrap-token"];
   for (const name of names) secrets.set(`agent:gateway:${name}`, "legacy");
   const deleted = vi.spyOn(host.secrets, "delete");
@@ -514,11 +528,11 @@ it("does not continue a remote removal in a new account with the same agent ids"
         ],
       });
   });
-  const sync = syncAccountData();
+  const sync = Effect.runPromise(syncAccountData());
   await vi.advanceTimersByTimeAsync(1);
   await sync;
   await removing.promise;
-  await signInWithSession("b");
+  await Effect.runPromise(signInWithSession("b"));
   await seed("1", "other");
   await seed("2", "another");
   await vi.advanceTimersByTimeAsync(1);
@@ -554,7 +568,7 @@ it.each(["edit", "sign-in"])(
     await reading.promise;
     if (change === "edit")
       await core.invoke("agent:updateSettings", { "1": { reasoningEffort: "high" } });
-    else await signInWithSession("a");
+    else await Effect.runPromise(signInWithSession("a"));
     await vi.advanceTimersByTimeAsync(1);
     vi.mocked(host.broadcast).mockClear();
     release.resolve();

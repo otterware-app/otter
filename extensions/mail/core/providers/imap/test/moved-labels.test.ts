@@ -33,17 +33,19 @@ beforeEach(() => {
 async function addImapAccount(username: string) {
   const email = `${username}@imap.test`;
   const id = `imap:${email}`;
-  await addAccount({
-    id,
-    email,
-    name: username,
-    provider: "imap",
-    imap: {
-      username,
-      imap: { host: "imap.example.test", port: 993, security: "tls" },
-      smtp: { host: "smtp.example.test", port: 465, security: "tls" },
-    },
-  });
+  await Effect.runPromise(
+    addAccount({
+      id,
+      email,
+      name: username,
+      provider: "imap",
+      imap: {
+        username,
+        imap: { host: "imap.example.test", port: 993, security: "tls" },
+        smtp: { host: "smtp.example.test", port: 465, security: "tls" },
+      },
+    }),
+  );
   return id;
 }
 
@@ -111,7 +113,7 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
 
   it("broadcasts confirmed deletions and distinguishes them from uncached arrivals in getCachedLabelIds", async () => {
     const account = "me@gmail.test";
-    await addAccount({ id: account, email: account, name: "Me" });
+    await Effect.runPromise(addAccount({ id: account, email: account, name: "Me" }));
     mailStore.upsertMessages(account, [summary("m-deleted", ["INBOX", "UNREAD"])]);
 
     mailStore.applyHistoryChanges(account, [{ kind: "deleted", id: "m-deleted" }]);
@@ -126,7 +128,7 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
 
   it("records confirmed deletions and broadcasts once even when no cached SQLite row existed", async () => {
     const account = "me@gmail.test";
-    await addAccount({ id: account, email: account, name: "Me" });
+    await Effect.runPromise(addAccount({ id: account, email: account, name: "Me" }));
 
     // Opening an uncached message that the provider reports as notFound calls deleteMessage with no SQLite row.
     expect(mailStore.deleteMessage(account, "m-uncached-gone")).toBe(false);
@@ -205,7 +207,7 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
 
     openImap.mockReturnValueOnce(Effect.succeed(fakeClient));
     const account = await addImapAccount("queued");
-    await setImapPassword(account, "secret");
+    await Effect.runPromise(setImapPassword(account, "secret"));
 
     try {
       const started = gate();

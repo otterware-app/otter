@@ -4,7 +4,7 @@ import { demoAgents } from "@otter/contracts/demo";
 
 import type { Core } from "../index.ts";
 import { logger } from "@otter/runtime/logger";
-import { syncAccountDataEffect } from "@otter/runtime/identity/account-sync";
+import { syncAccountData } from "@otter/runtime/identity/account-sync";
 import { addAgent } from "@otter/extension-agents/core/providers";
 import { getProviderSettings } from "@otter/extension-agents/core/settings";
 
@@ -18,7 +18,7 @@ export function addDemoAgents(core: Core, json: string): Promise<void> {
       const agents = yield* evaluate(() => demoAgents.parse(JSON.parse(json)));
       if (!agents.openclaw && !agents.hermes) return;
       // A new device has no copy of the account's agents yet.
-      yield* syncAccountDataEffect();
+      yield* syncAccountData();
       const connections = [
         ["openclaw", "agent:connectOpenClaw", agents.openclaw],
         ["hermes", "agent:connectHermes", agents.hermes],

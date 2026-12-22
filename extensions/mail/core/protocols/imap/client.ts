@@ -1,7 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
-import * as Exit from "effect/Exit";
-import { unlessAborted } from "@otter/runtime/pool";
+
 import * as Scope from "effect/Scope";
 /**
  * An IMAP client (RFC 9051, RFC 3501 and the extensions mail apps lean on:
@@ -1035,41 +1034,3 @@ function definedOnly<T extends object>(value: T): Partial<T> {
 }
 
 export { ImapClient as ScopedImapClient };
-type RelayClient = Awaited<ReturnType<typeof connectImap>>;
-export type { RelayClient as ImapClient };
-export function connectImap(options: ImapOptions, signal?: AbortSignal) {
-  const scope = Scope.makeUnsafe();
-  const release = Scope.close(scope, Exit.void);
-  return Effect.runPromise(
-    unlessAborted(openImap(options), signal).pipe(
-      Scope.provide(scope),
-      Effect.onError(() => release),
-      Effect.map((client) => ({
-        capabilities: client.capabilities,
-        status: (path: string) => Effect.runPromise(client.status(path)),
-        idle: (onUpdate: (update: ImapUpdate) => void) =>
-          Effect.runPromise(
-            client.idle(onUpdate).pipe(
-              Scope.provide(scope),
-              Effect.map((session) => ({
-                done: Effect.runPromise(session.done),
-                stop: () => Effect.runPromise(session.stop()),
-              })),
-            ),
-          ),
-        list: () => Effect.runPromise(client.list()),
-        select: (...args: Parameters<ImapClient["select"]>) =>
-          Effect.runPromise(client.select(...args)),
-        search: (...args: Parameters<ImapClient["search"]>) =>
-          Effect.runPromise(client.search(...args)),
-        fetch: (...args: Parameters<ImapClient["fetch"]>) =>
-          Effect.runPromise(client.fetch(...args)),
-        close: () => {
-          client.close();
-          Effect.runFork(release);
-        },
-        logout: () => Effect.runPromise(client.logout().pipe(Effect.ensuring(release))),
-      })),
-    ),
-  );
-}

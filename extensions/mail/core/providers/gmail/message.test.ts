@@ -9,17 +9,9 @@ import { getMessage } from "./messages.ts";
 let reply: { status: number; body: unknown };
 
 beforeEach(() => {
-  let current: unknown;
   setPlatform({
     google: { getAccessToken: async () => "token" },
     log: () => {},
-    asyncContext: () => ({
-      run: (value: unknown, fn: () => unknown) => {
-        current = value;
-        return fn();
-      },
-      get: () => current,
-    }),
   } as unknown as Platform);
   vi.stubGlobal(
     "fetch",
@@ -79,10 +71,6 @@ describe("Gmail getMessage", () => {
     setPlatform({
       google: { getAccessToken: () => new Promise<string>(() => {}) },
       log: () => {},
-      asyncContext: () => ({
-        run: (_value: unknown, fn: () => unknown) => fn(),
-        get: () => undefined,
-      }),
     } as unknown as Platform);
 
     const deadline = new AbortController();
@@ -103,10 +91,6 @@ describe("Gmail getMessage", () => {
     setPlatform({
       google: { getAccessToken },
       log: () => {},
-      asyncContext: () => ({
-        run: (_value: unknown, fn: () => unknown) => fn(),
-        get: () => undefined,
-      }),
     } as unknown as Platform);
 
     const deadline = new AbortController();
@@ -140,10 +124,6 @@ describe("Gmail getMessage", () => {
     setPlatform({
       google: { getAccessToken },
       log: () => {},
-      asyncContext: () => ({
-        run: (_value: unknown, fn: () => unknown) => fn(),
-        get: () => undefined,
-      }),
     } as unknown as Platform);
     reply = { status: 401, body: { error: { code: 401, message: "Invalid Credentials" } } };
 
@@ -195,10 +175,6 @@ describe("Gmail getMessage", () => {
     setPlatform({
       google: { getAccessToken },
       log: () => {},
-      asyncContext: () => ({
-        run: (_value: unknown, fn: () => unknown) => fn(),
-        get: () => undefined,
-      }),
     } as unknown as Platform);
 
     const deadline = new AbortController();

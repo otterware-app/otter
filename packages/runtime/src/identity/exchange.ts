@@ -15,7 +15,7 @@ import type { SqlDatabase } from "../platform.ts";
 import { applyPage, store, touching, type Touched } from "./account-replica.ts";
 import { accountDb, ownId, setState, state, transaction } from "./account-store.ts";
 import { withSecretWrite, maskSecrets } from "./agent-secrets.ts";
-import { relayRequestEffect, RelayError } from "./otter-account.ts";
+import { relayRequest, RelayError } from "./otter-account.ts";
 import { acknowledge, nextBatch, openBatch } from "./outbox.ts";
 import { clearUnusedSecrets } from "./outbox-secrets.ts";
 
@@ -76,7 +76,7 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
     const mutations = yield* openBatch(queued);
     if (!current()) return;
     const reply = yield* Effect.result(
-      relayRequestEffect<unknown>("POST", "/v1/agent-sync", { client, since, mutations }),
+      relayRequest<unknown>("POST", "/v1/agent-sync", { client, since, mutations }),
     );
     if (!current()) return;
     if (reply._tag === "Failure") {

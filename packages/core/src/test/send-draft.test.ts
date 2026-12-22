@@ -8,11 +8,10 @@ import { demoMicrosoftAuth, installFakeOutlook } from "../fake/outlook.ts";
 import { listAccounts } from "@otter/runtime/connections/account-store";
 import { drafts } from "@otter/extension-mail/core/operations/drafts";
 import { delivery } from "@otter/extension-mail/core/operations/send";
-import { graph } from "@otter/runtime/connections/graph";
-import {
-  messagePath,
-  type ApiMessage,
-} from "@otter/extension-mail/core/providers/outlook/messages";
+import { z } from "zod";
+import { message as messageSchema } from "@otter/extension-mail/core/providers/outlook/answers";
+import { askGraph, tellGraph } from "@otter/runtime/connections/graph";
+import { messagePath } from "@otter/extension-mail/core/providers/outlook/messages";
 import { outlookProvider } from "@otter/extension-mail/core/providers/outlook/index";
 import { gmailProvider } from "@otter/extension-mail/core/providers/gmail/index";
 import { imapProvider } from "@otter/extension-mail/core/providers/imap/index";
@@ -72,7 +71,6 @@ beforeEach(async () => {
     broadcast: vi.fn(),
     files,
     microsoft: demoMicrosoftAuth(),
-    asyncContext: () => ({ get: () => undefined }),
   } as unknown as Platform;
   setPlatform(host);
   vi.stubGlobal("fetch", async () => {
@@ -80,13 +78,13 @@ beforeEach(async () => {
   });
   await installFakeOutlook(files);
   fake = fetch;
-  await listAccounts();
+  await Effect.runPromise(listAccounts());
   await Effect.runPromise(outlookProvider.listLabels(accountId));
 });
 
 afterEach(async () => {
   await Effect.runPromise(drainWrites);
-  await closeMailboxes();
+  await Effect.runPromise(closeMailboxes);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   database.close();
@@ -100,12 +98,15 @@ async function save() {
 
 async function checkMessage(id: string, expected: typeof local) {
   const path = messagePath(id);
-  const message = await graph<ApiMessage>(accountId, path);
+  const message = await Effect.runPromise(askGraph(messageSchema, accountId, path));
   if (message.isDraft)
     expect(await Effect.runPromise(outlookProvider.getDraftVersion(accountId, id))).toBe(id);
-  const files = await graph<{ value: { name: string; contentBytes: string }[] }>(
-    accountId,
-    path + "/attachments",
+  const files = await Effect.runPromise(
+    askGraph(
+      z.object({ value: z.array(z.object({ name: z.string(), contentBytes: z.string() })) }),
+      accountId,
+      path + "/attachments",
+    ),
   );
   for (const [field, address] of [
     ["toRecipients", expected.to],
@@ -248,9 +249,9 @@ it("keeps the provider id protected across restart if SQLite cannot save the rev
   );
   expect(await send()).toEqual({ status: "uncertain" });
   expect(listSchedules()).toEqual([]);
-  await closeMailboxes();
+  await Effect.runPromise(closeMailboxes);
   setPlatform({ ...host });
-  await listAccounts();
+  await Effect.runPromise(listAccounts());
   const reopened = { sessionKey: "reopened", draftId: draft.draftId };
   expect(await Effect.runPromise(drafts.saveDraft({ ...local, ...reopened }))).toMatchObject({
     gone: true,
@@ -329,7 +330,9 @@ it("doesn't recreate an Outlook draft removed after the save preflight", async (
   const writes: string[] = [];
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
     if (init?.method === "PATCH")
-      await graph(accountId, messagePath(draftId) + "/permanentDelete", { method: "POST" });
+      await Effect.runPromise(
+        tellGraph(accountId, messagePath(draftId) + "/permanentDelete", { method: "POST" }),
+      );
     if (init?.method === "POST") writes.push(input);
     return fake(input, init);
   });
@@ -352,10 +355,12 @@ it.each([false, true])(
         if (replaceFiles)
           await Effect.runPromise(outlookProvider.saveDraft(accountId, { ...remote, draftId }));
         else
-          await graph(accountId, messagePath(draftId), {
-            method: "PATCH",
-            body: { subject: "Edited elsewhere" },
-          });
+          await Effect.runPromise(
+            tellGraph(accountId, messagePath(draftId), {
+              method: "PATCH",
+              body: { subject: "Edited elsewhere" },
+            }),
+          );
       }
       return response;
     });
@@ -386,10 +391,12 @@ it.each(["body", "attachment"])(
         if (change === "attachment")
           await Effect.runPromise(outlookProvider.saveDraft(accountId, { ...local, draftId }));
         else
-          await graph(accountId, messagePath(draftId), {
-            method: "PATCH",
-            body: { body: { contentType: "html", content: "Edited elsewhere" } },
-          });
+          await Effect.runPromise(
+            tellGraph(accountId, messagePath(draftId), {
+              method: "PATCH",
+              body: { body: { contentType: "html", content: "Edited elsewhere" } },
+            }),
+          );
       }
       return response;
     });
@@ -406,10 +413,12 @@ it.each(["receipt", "missing receipt", "replaced file"])(
   async (scenario) => {
     const { draftId } = await save();
     const path = messagePath(draftId) + "/attachments";
-    await graph(accountId, path, {
-      method: "POST",
-      body: { name: "logo.png", contentType: "image/png", contentBytes: "YWJj", isInline: true },
-    });
+    await Effect.runPromise(
+      tellGraph(accountId, path, {
+        method: "POST",
+        body: { name: "logo.png", contentType: "image/png", contentBytes: "YWJj", isInline: true },
+      }),
+    );
     const revision = await Effect.runPromise(outlookProvider.getDraftRevision!(accountId, draftId));
     const bytes = new Uint8Array(4 * 1024 * 1024);
     const file = {
@@ -426,21 +435,28 @@ it.each(["receipt", "missing receipt", "replaced file"])(
       if (init?.method !== "PUT" || response.status !== 201) return response;
       completed++;
       if (scenario === "missing receipt") return response;
-      const { value } = await graph<{ value: { id: string; name: string }[] }>(
-        accountId,
-        path + "?$select=id,name",
+      const { value } = await Effect.runPromise(
+        askGraph(
+          z.object({ value: z.array(z.object({ id: z.string(), name: z.string() })) }),
+          accountId,
+          path + "?$select=id,name",
+        ),
       );
       const id = value.find((entry) => entry.name === file.name)!.id;
       if (scenario === "receipt") {
         const location = `https://outlook.example.test/Messages('m')/Attachments('${encodeURIComponent(id)}')`;
         return new Response(null, { status: 201, headers: { Location: location } });
       }
-      await graph(accountId, path + "/" + encodeURIComponent(id), { method: "DELETE" });
+      await Effect.runPromise(
+        tellGraph(accountId, path + "/" + encodeURIComponent(id), { method: "DELETE" }),
+      );
       bytes[bytes.length - 1] = 1;
-      await graph(accountId, path, {
-        method: "POST",
-        body: { name: file.name, contentType: file.mimeType, contentBytes: toBase64(bytes) },
-      });
+      await Effect.runPromise(
+        tellGraph(accountId, path, {
+          method: "POST",
+          body: { name: file.name, contentType: file.mimeType, contentBytes: toBase64(bytes) },
+        }),
+      );
       return response;
     });
     const result = await Effect.runPromise(
@@ -454,9 +470,14 @@ it.each(["receipt", "missing receipt", "replaced file"])(
     expect(reads).toBe(scenario === "receipt" ? 0 : 1);
     expect(result).toMatchObject({ draftId, messageId: draftId });
     expect(result).not.toHaveProperty("conflict");
-    const { value } = await graph<{ value: { name: string; size: number; isInline: boolean }[] }>(
-      accountId,
-      path + "?$select=name,size,isInline",
+    const { value } = await Effect.runPromise(
+      askGraph(
+        z.object({
+          value: z.array(z.object({ name: z.string(), size: z.number(), isInline: z.boolean() })),
+        }),
+        accountId,
+        path + "?$select=name,size,isInline",
+      ),
     );
     expect(value).toMatchObject([
       { name: "logo.png", isInline: true },
@@ -489,7 +510,7 @@ it("recovers a minimized draft during its first save and after the mailbox resta
   const { draftId } = await saving;
   const pointer = { draftId, messageId: draftId };
   expect(await reading).toEqual(pointer);
-  await closeMailboxes();
+  await Effect.runPromise(closeMailboxes);
   expect(await recover()).toEqual(pointer);
   expect(write).toHaveBeenCalledTimes(1);
   expect(await Effect.runPromise(drafts.deleteDraft({ accountId, draftId }))).toEqual({ ok: true });

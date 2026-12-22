@@ -1,7 +1,7 @@
 import { attempt } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import { platform } from "@otter/runtime/platform";
-import { getUiPreferences } from "@otter/runtime/preferences/preferences";
+import { readUiPreferences } from "@otter/runtime/preferences/preferences";
 import type { AgentTool, ToolArgs } from "@otter/runtime/tools";
 
 const tabId = { type: "number", description: "The tab, from browser_tabs or the last snapshot." };
@@ -59,7 +59,7 @@ const tool = (
         run(name.replace(/^browser_/, ""), { ...args, ...(chatId && { chatId }) }),
       );
       return typeof result === "string" && name !== "browser_diagnostics" && CAPTCHA.test(result)
-        ? result + (yield* attempt(() => captchaNote()))
+        ? result + (yield* captchaNote)
         : result;
     }),
 });
@@ -67,14 +67,14 @@ const tool = (
 const CAPTCHA = /captcha|challenges\.cloudflare\.com|turnstile/i;
 
 /** What the user said in Settings › Browser about CAPTCHAs the agent meets (on by default, as ChatGPT's). */
-async function captchaNote(): Promise<string> {
-  const allowed = (await getUiPreferences())["browser:solve-captchas"] !== "false";
+const captchaNote = Effect.gen(function* () {
+  const allowed = (yield* readUiPreferences())["browser:solve-captchas"] !== "false";
   return allowed
     ? "\n\nThis page may show a CAPTCHA. The user lets you solve CAPTCHAs for their tasks: " +
         "solve it yourself (click its checkbox; for an image challenge, look with browser_screenshot)."
     : "\n\nThis page may show a CAPTCHA. The user solves CAPTCHAs themselves: ask them to, " +
         "then continue.";
-}
+});
 
 /** The built-in browser, the user's own (signed in, with their extensions), as Aside's agent has it. */
 export const browserTools: AgentTool[] = [

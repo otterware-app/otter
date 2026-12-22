@@ -34,7 +34,7 @@ vi.mock("@otter/runtime/preferences/settings-store", () => ({
   },
 }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
-  listAccounts: accounts,
+  listAccounts: answering(accounts),
   accountLabel: (a: { name: string }) => a.name,
 }));
 
@@ -335,7 +335,7 @@ describe("reminder ownership", () => {
       events = [event("Previous " + kind, 12)];
       await Effect.runPromise(checkReminders(NOW));
       if (kind === "calendar") closeCalendarAccount(account.id);
-      if (kind === "mailbox") await closeMailbox(account.id);
+      if (kind === "mailbox") await Effect.runPromise(closeMailbox(account.id));
       if (kind === "owner") bindAccountEvents("next");
       if (kind === "backend") forgetBackendCaches();
       calendarSession(account.id);

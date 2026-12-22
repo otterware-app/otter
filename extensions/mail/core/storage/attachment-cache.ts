@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import { captureBackend } from "@otter/runtime/cache";
 import { attempt, evaluate } from "@otter/runtime/effects";
-import { sha256Hex, toBase64 } from "@otter/shared/bytes";
+import { sha256HexEffect, toBase64 } from "@otter/shared/bytes";
 import { platform, type Platform } from "@otter/runtime/platform";
 import { mailActivity } from "../activity.ts";
 import { providerFor } from "../providers/index.ts";
@@ -29,9 +29,7 @@ const pathFor = (accountId: string, messageId: string, attachmentId: string) =>
   Effect.gen(function* () {
     const id = yield* evaluate(() => cacheId(accountId));
     const revision = yield* evaluate(() => getStoredDraftRevision(accountId, messageId));
-    const hash = yield* attempt(() =>
-      sha256Hex(JSON.stringify([messageId, attachmentId, revision])),
-    );
+    const hash = yield* sha256HexEffect(JSON.stringify([messageId, attachmentId, revision]));
     return `${DIR}/${id}_${hash}`;
   }).pipe(Effect.orElseSucceed(() => null));
 

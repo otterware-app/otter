@@ -12,7 +12,7 @@ vi.mock("@otter/runtime/platform", () => ({
   platform: () => ({ kind: "web", appVersion: "0.5.13", supportDiagnostics: fixtures.environment }),
 }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
-  listAccountsEffect: answering(fixtures.accounts),
+  listAccounts: answering(fixtures.accounts),
 }));
 vi.mock("@otter/runtime/preferences/settings-store", () => ({
   readSettings: answering(fixtures.settings)(),

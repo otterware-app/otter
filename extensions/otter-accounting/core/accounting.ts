@@ -334,7 +334,7 @@ export const proofFromMessage = Effect.fnUntraced(function* (
 ) {
   const host = state();
   const user = getOtterUser()?.id;
-  const message = yield* attempt(() => selectMailFile(from)());
+  const message = yield* Effect.flatten(evaluate(() => selectMailFile(from)));
   if (!user || user !== getOtterUser()?.id || host !== state())
     return yield* Effect.fail(new Error(SIGN_IN));
   const origin = { accountId: from.accountId, messageId: from.messageId, subject: message.subject };

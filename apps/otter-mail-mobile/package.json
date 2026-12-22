@@ -27,6 +27,7 @@
     "@sentry/react-native": "catalog:",
     "@shopify/flash-list": "2.3.2",
     "@tanstack/react-query": "catalog:",
+    "effect": "catalog:",
     "expo": "catalog:",
     "expo-background-task": "~58.0.13",
     "expo-constants": "~58.0.16",

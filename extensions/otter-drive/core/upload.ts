@@ -5,7 +5,7 @@ import {
   evaluate,
   fromBase64,
   type Platform,
-  sha256Hex,
+  sha256HexEffect,
 } from "@otter/core/extension-kit";
 import { publishDraft, publishVersion } from "@otter/shared/drive-upload";
 import { type Session, API } from "./account.ts";
@@ -23,7 +23,7 @@ const prepare = Effect.fn("Drive.prepare")(function* (file: LocalFile) {
   const size = file.bytes.length;
   if (size > 100 * 1024 * 1024)
     return yield* Effect.fail(new UserError(`${file.path} is over 100 MB.`));
-  const sha256 = yield* attempt(() => sha256Hex(file.bytes));
+  const sha256 = yield* sha256HexEffect(file.bytes);
   return { ...file, size, sha256 };
 });
 

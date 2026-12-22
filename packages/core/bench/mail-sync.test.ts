@@ -247,21 +247,7 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
             notify: () => {},
             setUnreadCount: () => {},
             onResume: () => () => {},
-            asyncContext: () => {
-              let current: unknown;
-              return {
-                run: (value, fn) => {
-                  const before = current;
-                  current = value;
-                  try {
-                    return fn();
-                  } finally {
-                    current = before;
-                  }
-                },
-                get: () => current as never,
-              };
-            },
+
             offlineDownloads: false,
           },
           { gmailMessages: MESSAGES },

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import * as Result from "effect/Result";
+import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import type { MailOperations } from "@otter/contracts/mail-operations";
 import {
   IMAP_CAPABILITIES,
@@ -59,8 +60,8 @@ const certificateHint = Effect.fnUntraced(function* (
 ): Effect.fn.Return<string, Error> {
   if (!/certificate/i.test(message)) return message;
   const domain = email.split("@")[1]?.toLowerCase();
-  const [mx] = domain ? yield* attempt(() => mxHosts(domain)) : [];
-  if (!mx || mx === host || !(yield* attempt(() => servesImap(mx)))) return message;
+  const [mx] = domain ? yield* mxHosts(domain) : [];
+  if (!mx || mx === host || !(yield* servesImap(mx))) return message;
   return `${message}. Your domain's mail server is ${mx}: use that as the server name, for incoming and outgoing mail.`;
 });
 
@@ -72,8 +73,9 @@ export const verifyLogin = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, Error> {
   const auth = { user: settings.username, pass: password };
   const imap = yield* Effect.result(
-    attempt(() => connectImap({ ...settings.imap, auth, timeoutMs: VERIFY_TIMEOUT_MS })).pipe(
-      Effect.flatMap((client) => attempt(() => client.logout())),
+    connectImap({ ...settings.imap, auth, timeoutMs: VERIFY_TIMEOUT_MS }).pipe(
+      Effect.flatMap((client) => client.logout()),
+      Effect.scoped,
       Effect.uninterruptible,
     ),
   );
@@ -83,8 +85,9 @@ export const verifyLogin = Effect.fnUntraced(function* (
     const hint = email ? yield* certificateHint(message, settings.imap.host, email) : message;
     return yield* Effect.fail(new Error(hint, { cause: imap.failure }));
   }
-  yield* attempt(() => connectSmtp({ ...settings.smtp, auth, timeoutMs: VERIFY_TIMEOUT_MS })).pipe(
-    Effect.flatMap((client) => attempt(() => client.quit())),
+  yield* connectSmtp({ ...settings.smtp, auth, timeoutMs: VERIFY_TIMEOUT_MS }).pipe(
+    Effect.flatMap((client) => client.quit()),
+    Effect.scoped,
     Effect.uninterruptible,
     Effect.mapError((cause) => new Error(describe(cause, settings.smtp, settings), { cause })),
   );
@@ -146,22 +149,22 @@ function imapLogin(id: string) {
     owner.assertActive();
   };
 
-  const retire = () => {
-    assertActive();
-    const closing = retireImapSession(id, () => Effect.runPromise(mailSync.forgetAccount(id)));
+  const retire = Effect.fnUntraced(function* () {
+    yield* evaluate(assertActive);
+    const closing = yield* retireImapSession(id, mailSync.forgetAccount(id));
     owner = accountStore.captureMailbox(id);
-    return closing;
-  };
+    return Fiber.join(closing);
+  });
 
   const detach = Effect.fnUntraced(function* (previous: ImapSettings) {
-    const closing = yield* evaluate(retire);
+    const closing = yield* retire();
     const marked = yield* Effect.result(
       evaluate(() => {
         forgetLiveCursors(id);
         markMailboxSchedulesForReview(id, previous);
       }),
     );
-    yield* Effect.all([attempt(() => closing), resetImapConnection(id)], {
+    yield* Effect.all([closing, resetImapConnection(id)], {
       concurrency: "unbounded",
     });
     if (Result.isFailure(marked)) return yield* Effect.fail(marked.failure);
@@ -174,7 +177,7 @@ function imapLogin(id: string) {
   const finish = Effect.gen(function* () {
     // Also detach work that arrived while the device files were changing.
     if (!owner.current()) return;
-    yield* attempt(retire);
+    yield* Effect.flatten(retire());
     if (!owner.current()) return;
     broadcast("gmail:schedule-changed");
     broadcast("gmail:mail-changed");
@@ -182,25 +185,24 @@ function imapLogin(id: string) {
   });
 
   function save(account: MailAccount, password: string, previous: ImapSettings | undefined) {
-    return attempt(() =>
-      accountStore.commitAuthorization(id, assertActive, () => {
-        const write = () => saveImapLogin(account, password, previous, assertActive);
+    return accountStore.commitAuthorization(
+      id,
+      assertActive,
+      Effect.gen(function* () {
+        const write = saveImapLogin(account, password, previous, assertActive);
         if (!previous || !account.imap || imapMailboxKey(previous) === imapMailboxKey(account.imap))
-          return write();
+          return yield* write;
         if (accountStore.imapSettingsOf(id) !== previous)
-          throw new Error("The mailbox settings changed.");
+          return yield* Effect.fail(new Error("The mailbox settings changed."));
 
         // Provider UIDs, drafts and attachment ids can all collide on the other server.
-        return accountStore.reconfigureMailbox(id, () =>
-          Effect.runPromise(
-            Effect.gen(function* () {
-              const saved = yield* Effect.exit(
-                detach(previous).pipe(Effect.andThen(attempt(write))),
-              );
-              yield* finish;
-              return yield* saved;
-            }),
-          ),
+        return yield* accountStore.reconfigureMailbox(
+          id,
+          Effect.gen(function* () {
+            const saved = yield* Effect.exit(detach(previous).pipe(Effect.andThen(write)));
+            yield* finish;
+            return yield* saved;
+          }),
         );
       }),
     );
@@ -219,7 +221,7 @@ export const addImapAccount = Effect.fn("Mail.addImap")(function* (params: unkno
   const id = email.toLowerCase();
   yield* evaluate(() => accountStore.assertMailboxActive(id));
   const owner = imapLogin(id);
-  const existing = yield* attempt(() => accountStore.getAccount(id));
+  const existing = yield* accountStore.getAccount(id);
   yield* evaluate(owner.assertActive);
   if (existing && existing.provider !== "imap")
     return yield* Effect.fail(new Error(`${email} is already added.`));
@@ -255,7 +257,7 @@ export const signInImap = Effect.fn("Mail.signInImap")(function* (params: unknow
   if (!password) return yield* Effect.fail(new Error("Password is required."));
   yield* evaluate(() => accountStore.assertMailboxActive(accountId));
   const owner = accountStore.captureMailbox(accountId);
-  const account = yield* attempt(() => accountStore.getAccount(accountId));
+  const account = yield* accountStore.getAccount(accountId);
   yield* evaluate(owner.assertActive);
   if (!account?.imap || account.provider !== "imap") {
     return yield* Effect.fail(new Error(`${accountId} isn't an IMAP mailbox.`));
@@ -268,7 +270,7 @@ export const signInImap = Effect.fn("Mail.signInImap")(function* (params: unknow
   };
   yield* verifyLogin(imap, password, account.email, assertActive);
   yield* evaluate(assertActive);
-  yield* attempt(() => setImapPassword(account.id, password, assertActive));
+  yield* setImapPassword(account.id, password, assertActive);
   yield* evaluate(assertActive);
   yield* accountAdded(account);
   yield* evaluate(assertActive);
@@ -278,7 +280,9 @@ export const signInImap = Effect.fn("Mail.signInImap")(function* (params: unknow
 
 export const imapAccountsOperations = {
   discoverImap: (params) =>
-    attempt(() => discoverImap(text(loginInput.safeParse(params).data?.email, "Email"))),
+    evaluate(() => text(loginInput.safeParse(params).data?.email, "Email")).pipe(
+      Effect.flatMap(discoverImap),
+    ),
 
   addImapAccount,
 

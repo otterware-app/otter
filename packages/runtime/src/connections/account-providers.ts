@@ -3,7 +3,7 @@ import type { MailAccount } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
 import { evaluate } from "../effects.ts";
 import { accountResources, checkCalendarAccess } from "./access.ts";
-import { captureMailbox, getAccountEffect, listAccountsEffect } from "./account-store.ts";
+import { captureMailbox, getAccount, listAccounts } from "./account-store.ts";
 import { removeConnection, signIn } from "./accounts.ts";
 import { isSignedIn } from "./sign-in-state.ts";
 import type { ConnectionInstance, ConnectionProvider } from "./registry.ts";
@@ -35,7 +35,7 @@ export function accountProvider(id: keyof typeof definitions): ConnectionProvide
     !account.sharedVia && (account.provider ?? "gmail") === kind;
   const selected = Effect.gen(function* () {
     const owner = captureMailbox();
-    const accounts = yield* listAccountsEffect();
+    const accounts = yield* listAccounts();
     yield* evaluate(owner.assertActive);
     return accounts.filter(matches);
   });
@@ -62,7 +62,7 @@ export function accountProvider(id: keyof typeof definitions): ConnectionProvide
     check: (accountId) =>
       Effect.gen(function* () {
         const owner = captureMailbox(accountId);
-        const account = yield* getAccountEffect(accountId);
+        const account = yield* getAccount(accountId);
         yield* evaluate(owner.assertActive);
         return account && matches(account) ? instance(account) : null;
       }),

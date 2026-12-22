@@ -16,7 +16,7 @@ import {
   platform,
   readJson,
   commit,
-  sha256Hex,
+  sha256HexEffect,
 } from "@otter/core/extension-kit";
 
 const LISTS = "otter-accounting/lists";
@@ -27,9 +27,7 @@ const MAX_LISTS = 300;
 const SHAPE = 3;
 
 const listPath = (user: string, key: string) =>
-  attempt(() => sha256Hex(`${SHAPE}\n${user}\n${key}`)).pipe(
-    Effect.map((hash) => `${LISTS}/${hash}.json`),
-  );
+  sha256HexEffect(`${SHAPE}\n${user}\n${key}`).pipe(Effect.map((hash) => `${LISTS}/${hash}.json`));
 
 const cache = backendCache(() => ({ files: platform().files, lock: Semaphore.makeUnsafe(1) }));
 
@@ -37,7 +35,7 @@ export const savedList = Effect.fnUntraced(function* (user: string, key: string)
   const owner = cache();
   const path = yield* listPath(user, key);
   if (owner !== cache() || getOtterUser()?.id !== user) return null;
-  return yield* attempt(() => readJson<unknown>(path));
+  return yield* readJson<unknown>(path);
 });
 
 // Finish accepted writes before clearing the old account's lists.

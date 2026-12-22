@@ -37,7 +37,7 @@ export function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-const sha256HexEffect = Effect.fnUntraced(function* (
+export const sha256HexEffect = Effect.fnUntraced(function* (
   data: string | Uint8Array,
 ): Effect.fn.Return<string, Error> {
   const bytes = typeof data === "string" ? utf8Encode(data) : data;
@@ -47,5 +47,3 @@ const sha256HexEffect = Effect.fnUntraced(function* (
       : bytes.slice();
   return toHex(new Uint8Array(yield* attempt(() => crypto.subtle.digest("SHA-256", input))));
 });
-export const sha256Hex = (...args: Parameters<typeof sha256HexEffect>) =>
-  Effect.runPromise(sha256HexEffect(...args));

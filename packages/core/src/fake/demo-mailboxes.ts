@@ -43,7 +43,9 @@ async function addDemoMailbox(mailbox: DemoMailbox): Promise<void> {
 
 export async function addDemoMailboxes(json: string): Promise<void> {
   const mailboxes = parseDemoMailboxes(json);
-  const here = new Set((await accountStore.listAccounts()).map((account) => account.id));
+  const here = new Set(
+    (await Effect.runPromise(accountStore.listAccounts())).map((account) => account.id),
+  );
   await Promise.all(
     mailboxes
       .filter((mailbox) => !here.has(mailbox.email.toLowerCase()))
