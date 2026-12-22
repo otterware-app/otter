@@ -87,7 +87,9 @@ vi.mock("@otter/extension-mail/core/storage/attachment-cache", () => ({
   pruneAttachmentCache: Effect.void,
 }));
 vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: vi.fn() }));
-vi.mock("@otter/extension-calendar/core/calendar-sync", () => ({ forgetCalendarAccount: vi.fn() }));
+vi.mock("@otter/extension-calendar/core/calendar-sync", () => ({
+  forgetCalendarAccount: vi.fn(() => Effect.void),
+}));
 vi.mock("@otter/runtime/connections/access", () => ({ forgetRefusals: vi.fn() }));
 
 const id = "mail@example.test";

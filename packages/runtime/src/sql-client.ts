@@ -80,7 +80,7 @@ export const makeSqlClient = (db: SqlDatabase): SqlClient.SqlClient =>
       Effect.map(({ client, withTransaction }) =>
         Object.assign(client, {
           withTransaction: <R, E, A>(work: Effect.Effect<A, E, R>) =>
-            undisturbed(withTransaction(work)),
+            undisturbed(withTransaction(work)).pipe(Effect.withTracerEnabled(false)),
         }),
       ),
       Effect.provide(Reactivity.layer),

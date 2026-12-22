@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vite-plus/test";
 
@@ -8,7 +9,7 @@ import * as mail from "@otter/extension-mail/core/storage/mail-store";
 import { readRevision } from "@otter/runtime/catalog/store";
 import { getKv } from "@otter/runtime/connections/state";
 import { accountDb, state } from "@otter/runtime/identity/account-store";
-import { migrate, script } from "@otter/runtime/sql-client";
+import { databaseOf, makeSqlClient, migrate, script } from "@otter/runtime/sql-client";
 import { claimPlatform, type Platform, type SqlDatabase } from "@otter/runtime/platform";
 
 const OWNERS = ["account", "calendar", "catalog", "connections", "mail"];
@@ -34,13 +35,12 @@ afterEach(() => {
   for (const db of opened.splice(0)) db.close();
 });
 
-function useEveryStore() {
-  getDb();
-  accountDb();
-  getKv("any");
-  readRevision("any");
-  getList("any");
-}
+const useEveryStore = () =>
+  Effect.runSync(
+    Effect.all([getDb, accountDb, getKv("any"), readRevision("any"), getList("any")], {
+      discard: true,
+    }),
+  );
 
 const tables = (db: DatabaseSync) =>
   db
@@ -67,14 +67,18 @@ it("opens a database from before numbered migrations with its contents, as a new
     INSERT INTO kv VALUES ('any', 'kept');`);
   useEveryStore();
 
-  expect(mail.getThreadsPage("me", "INBOX", 0, 10).messages).toMatchObject([{ id: "kept" }]);
-  expect(mail.searchMessages("quarterly", "me", 0, 10).messages).toMatchObject([{ id: "kept" }]);
+  expect(Effect.runSync(mail.getThreadsPage("me", "INBOX", 0, 10)).messages).toMatchObject([
+    { id: "kept" },
+  ]);
+  expect(Effect.runSync(mail.searchMessages("quarterly", "me", 0, 10)).messages).toMatchObject([
+    { id: "kept" },
+  ]);
   expect(db.prepare("SELECT detailFetched FROM messages").get()).toEqual({ detailFetched: 1 });
   expect(db.prepare("SELECT serverId FROM mail_schedule").get()).toEqual({ serverId: "held" });
-  expect(state("user")).toBe("someone");
-  expect(getList("me")).toMatchObject({ syncedAt: 5 });
-  expect(readRevision("any")).toBe(7);
-  expect(getKv("any")).toBe("kept");
+  expect(Effect.runSync(state("user"))).toBe("someone");
+  expect(Effect.runSync(getList("me"))).toMatchObject({ syncedAt: 5 });
+  expect(Effect.runSync(readRevision("any"))).toBe(7);
+  expect(Effect.runSync(getKv("any"))).toBe("kept");
 
   const upgraded = tables(db);
   const fresh = open();
@@ -94,14 +98,16 @@ it("leaves an app from before numbered migrations nothing to redo", () => {
 
 it("runs only the migrations a database hasn't had, in number order", () => {
   const db = open();
-  const sql = db as unknown as SqlDatabase;
+  const sql = makeSqlClient(db as unknown as SqlDatabase);
   const first = script("CREATE TABLE notes (id INTEGER); INSERT INTO notes VALUES (1);");
-  migrate(sql, "notes", { "001_initial": first });
-  migrate(sql, "notes", {
-    "010_second": script("INSERT INTO notes (id, body) VALUES (2, 'x');"),
-    "002_body": script("ALTER TABLE notes ADD COLUMN body TEXT;"),
-    "001_initial": first,
-  });
+  Effect.runSync(migrate(sql, "notes", { "001_initial": first }));
+  Effect.runSync(
+    migrate(sql, "notes", {
+      "010_second": script("INSERT INTO notes (id, body) VALUES (2, 'x');"),
+      "002_body": script("ALTER TABLE notes ADD COLUMN body TEXT;"),
+      "001_initial": first,
+    }),
+  );
   expect(ran(db, "notes")).toEqual(["1 initial", "2 body", "10 second"]);
   expect(db.prepare("SELECT * FROM notes").all()).toEqual([
     { id: 1, body: null },
@@ -111,13 +117,15 @@ it("runs only the migrations a database hasn't had, in number order", () => {
 
 it("undoes every migration of a run when one fails, and runs them again next time", () => {
   const db = open();
-  const sql = db as unknown as SqlDatabase;
+  const sql = makeSqlClient(db as unknown as SqlDatabase);
   const table = script("CREATE TABLE notes (id INTEGER);");
   expect(() =>
-    migrate(sql, "notes", {
-      "001_initial": table,
-      "002_broken": script("INSERT INTO nowhere VALUES (1);"),
-    }),
+    Effect.runSync(
+      migrate(sql, "notes", {
+        "001_initial": table,
+        "002_broken": script("INSERT INTO nowhere VALUES (1);"),
+      }),
+    ),
   ).toThrow("nowhere");
   expect(
     db
@@ -125,14 +133,13 @@ it("undoes every migration of a run when one fails, and runs them again next tim
       .all()
       .map((row) => row.name),
   ).toEqual(["notes_migrations"]);
-  migrate(sql, "notes", { "001_initial": table });
+  Effect.runSync(migrate(sql, "notes", { "001_initial": table }));
   expect(ran(db, "notes")).toEqual(["1 initial"]);
 });
 
 it("runs inside another store's transaction", () => {
   const db = open();
-  db.exec("BEGIN");
-  accountDb();
-  db.exec("COMMIT");
+  const other = databaseOf("notes", { "001_initial": script("CREATE TABLE notes (id INTEGER);") });
+  Effect.runSync(Effect.flatMap(other, (sql) => sql.withTransaction(accountDb)));
   expect(ran(db, "account")).toEqual(["1 initial"]);
 });

@@ -184,7 +184,8 @@ function store(): AgentStore {
       Effect.sync(() => {
         state.entries[key] = { value, version: ++state.head };
       }),
-    turnKeys: (chat) => Effect.sync(() => keysIn(`turn/${chat}/`)),
+    turns: (chat) =>
+      Effect.sync(() => keysIn(`turn/${chat}/`).map((key) => state.entries[key]!.value)),
     removeTurns: (chat) =>
       Effect.sync(() => {
         for (const key of keysIn(`turn/${chat}/`)) delete state.entries[key];

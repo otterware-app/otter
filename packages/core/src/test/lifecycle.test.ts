@@ -13,7 +13,6 @@ import { background } from "@otter/runtime/background";
 import { platform, type Platform, type SqlDatabase } from "@otter/runtime/platform";
 import { withinBudget, writesUnderway } from "@otter/runtime/writes";
 import { getOtterUser, SESSION_SECRET } from "@otter/runtime/identity/otter-account";
-import { accountDb } from "@otter/runtime/identity/account-sync";
 import { readSettings, changeSettings } from "@otter/runtime/preferences/settings-store";
 
 const cleanup: Array<() => void | Promise<void>> = [];
@@ -78,6 +77,10 @@ it("restores the account before mail adapters load local mailboxes", async () =>
   expect(owner).toBe(restored.id);
 });
 
+const migrated = (database: DatabaseSync) =>
+  database.prepare("SELECT 1 FROM sqlite_master WHERE name = 'account_migrations'").get() !==
+  undefined;
+
 it("owns its extensions, operation table, timers, subscriptions and database for exactly one lifetime", async () => {
   vi.useFakeTimers();
   const first = fixture();
@@ -105,7 +108,7 @@ it("owns its extensions, operation table, timers, subscriptions and database for
     ]),
   );
   expect(await live.invoke("example:origin", null, 37)).toBe(37);
-  expect(accountDb()).toBe(first.database);
+  expect(migrated(first.database)).toBe(true);
   await vi.advanceTimersByTimeAsync(200);
   expect(first.resume.size).toBe(1);
   await Effect.runPromise(changeSettings({ syncIntervalSeconds: 10 }));
@@ -117,7 +120,7 @@ it("owns its extensions, operation table, timers, subscriptions and database for
   expect(live.channels()).toEqual([]);
   expect(vi.getTimerCount()).toBe(0);
   const reopened = await own(startCore(second.host, [], { modules: [] }));
-  expect(accountDb()).toBe(second.database);
+  expect(migrated(second.database)).toBe(true);
   await expect(live.invoke("settings:get")).rejects.toThrow("stopped");
   expect(reopened.channels()).not.toContain("example:origin");
   await Effect.runPromise(changeSettings({ syncIntervalSeconds: 20 }));

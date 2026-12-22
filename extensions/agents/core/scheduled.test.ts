@@ -58,8 +58,9 @@ const failure = vi.fn();
 vi.mock("@otter/runtime/logger", () => ({ logger: { info: vi.fn(), failure } }));
 vi.mock("./settings.ts", () => ({
   agentSecrets: () => ({}),
-  getAgentEntry: (id: string) => agents.find((agent) => agent.id === id),
-  getProviderSettings: () => ({ selected: "home", agents }),
+  getAgentEntry: (id: string) => Effect.sync(() => agents.find((agent) => agent.id === id)),
+  agentNow: (id: string) => agents.find((agent) => agent.id === id),
+  getProviderSettings: Effect.sync(() => ({ selected: "home", agents })),
 }));
 
 const { listScheduledTasks, saveScheduledTask, runScheduledTask } = await import("./scheduling.ts");

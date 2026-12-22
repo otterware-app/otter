@@ -206,7 +206,9 @@ it("ignores an old calendar check after a newer sync succeeds", async () => {
   await setUi("calendar:off", [accountId]);
   await setUi("calendar:off", []);
   await backend.invoke("calendar:sync");
-  await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
+  await vi.waitFor(() =>
+    expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy(),
+  );
   release.resolve();
   expect((await pending)[0]?.resources[1]?.needs).toEqual([]);
   expect((await list())[0]?.resources[1]?.needs).toEqual([]);
@@ -216,7 +218,9 @@ it.each(["calendar", "mail"] as const)(
   "disconnecting from a %s-only host also clears the other resource before reconnect",
   async (kind) => {
     const { platform, db, send, backend } = await open();
-    await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
+    await vi.waitFor(() =>
+      expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy(),
+    );
     await Effect.runPromise(scheduleSend(accountId, mail, Date.now() + 60_000));
     await backend.shutdown();
 
@@ -269,7 +273,9 @@ it("starts from disabled packages without syncing and opens just the requested p
   expect(network).toEqual([]);
   await expect(backend.invoke("gmail:syncAccount", { accountId })).rejects.toThrow("disabled");
   await packages({ "extension:mail": false });
-  await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
+  await vi.waitFor(() =>
+    expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy(),
+  );
   expect(sync).not.toHaveBeenCalled();
   await packages({});
   await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce());
@@ -299,7 +305,9 @@ it("retires Mail reads when authorization loses Mail but keeps the shared sign-i
   await expect(
     backend.invoke("gmail:getMessage", { accountId, messageId: message.id }),
   ).rejects.toThrow("turned off");
-  await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
+  await vi.waitFor(() =>
+    expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy(),
+  );
   grants.set(accountId, ["mail", "calendar"]);
   await reauthorize();
   await vi.waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
@@ -309,8 +317,10 @@ it("retires Mail reads when authorization loses Mail but keeps the shared sign-i
 
 it("drops a Calendar result from before a resource switch while Mail remains active", async () => {
   const { setUi, sync, close } = await open();
-  await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
-  const old = getEvent(accountId, "primary", "event")!;
+  await vi.waitFor(() =>
+    expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy(),
+  );
+  const old = Effect.runSync(getEvent(accountId, "primary", "event"))!;
   const started = gate(),
     release = gate();
   vi.spyOn(calendarProvider(accountId)!, "getEvent").mockImplementation(
@@ -354,7 +364,7 @@ it("owns watches, pushes and reminders independently and keeps hidden workspaces
   const { backend, platform, sync, watch, close, resumes, packages } = await open();
   await vi.waitFor(() => {
     expect(sync).toHaveBeenCalledOnce();
-    expect(getEvent(accountId, "primary", "event")).toBeTruthy();
+    expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy();
   });
   const calendar = calendarSession(accountId);
   const connection = mailboxSession(accountId);
@@ -384,7 +394,9 @@ it("owns watches, pushes and reminders independently and keeps hidden workspaces
   expect(close).toHaveBeenCalledOnce();
   await expect(backend.invoke("calendar:sync")).rejects.toThrow("disabled");
   await packages({});
-  await vi.waitFor(() => expect(getEvent(accountId, "primary", "event")).toBeTruthy());
+  await vi.waitFor(() =>
+    expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeTruthy(),
+  );
   expect(calendarSession(accountId)).not.toBe(calendar);
   expect(watch).toHaveBeenCalledTimes(2);
   expect(resumes.size).toBe(initial);

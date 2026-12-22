@@ -35,6 +35,12 @@ const segments = (key: string) => key.split("/");
 
 const readKeys = S.decodeUnknownEffect(S.Array(S.Struct({ key: S.String })));
 const readValues = S.decodeUnknownEffect(S.Array(S.Struct({ value: S.NullOr(S.String) })));
+const readEntries = S.decodeUnknownEffect(
+  S.Array(S.Struct({ key: S.String, value: S.NullOr(S.String) })),
+);
+const readTurns = S.decodeUnknownEffect(
+  S.Array(S.Struct({ value: S.NullOr(S.fromJsonString(S.Unknown)) })),
+);
 const readJson = S.decodeUnknownEffect(S.fromJsonString(S.Unknown));
 
 export const store = Effect.fnUntraced(function* (touched: Touched) {
@@ -90,9 +96,18 @@ export const store = Effect.fnUntraced(function* (touched: Touched) {
           position = excluded.position, role = excluded.role, text = excluded.text,
           updated = excluded.updated`;
     }),
-    turnKeys: (chat) => keys(sql`SELECT key FROM agent_entries WHERE chat = ${chat}`),
+    turns: Effect.fnUntraced(function* (chat) {
+      const rows = yield* readTurns(
+        yield* sql`SELECT value FROM agent_entries WHERE chat = ${chat}`,
+      );
+      return rows.map(({ value }) => value);
+    }),
     removeTurns: Effect.fnUntraced(function* (chat) {
-      for (const key of yield* local.turnKeys(chat)) yield* touch(key);
+      const rows = yield* readEntries(
+        yield* sql`SELECT key, value FROM agent_entries WHERE chat = ${chat}`,
+      );
+      for (const { key, value } of rows)
+        if (!touched.before.has(key)) touched.before.set(key, value);
       yield* sql`DELETE FROM agent_entries WHERE chat = ${chat}`;
     }),
     deviceKeys: (agent) => keysIn(`agent-device/${agent}/`),

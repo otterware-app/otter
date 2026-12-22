@@ -31,7 +31,7 @@ vi.mock("@otter/runtime/identity/otter-account", () => ({
   onOtterAccountChange: () => () => {},
 }));
 vi.mock("@otter/runtime/identity/account-sync", () => ({
-  canImportLocalPreferences: () => account.canImport,
+  canImportLocalPreferences: Effect.sync(() => account.canImport),
   syncAccountData: answering(account.sync),
   mutate: answering(account.mutate),
   entry: (key: string) => account.prefs.get(key),

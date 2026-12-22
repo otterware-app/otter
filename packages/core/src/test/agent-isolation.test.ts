@@ -278,7 +278,7 @@ it("keeps local edits, secrets and exchange identity when the same account recon
   const { core, create, secrets, exchanges, queued } = await fixture();
   secrets.set("agent:first:pairing", "device-only");
   await Effect.runPromise(syncAccountData());
-  const device = deviceId();
+  const device = Effect.runSync(deviceId);
   await Effect.runPromise(mutate([{ op: "chat.set", chat: { id: "old", title: "Unsent" } }]));
   const pending = queued();
   await expect(Effect.runPromise(relayRequest("GET", "/expired"))).rejects.toMatchObject({
@@ -293,7 +293,7 @@ it("keeps local edits, secrets and exchange identity when the same account recon
   expect(await Effect.runPromise(create.mock.calls.at(-1)![0].secrets.get("pairing"))).toBe(
     "device-only",
   );
-  expect(deviceId()).toBe(device);
+  expect(Effect.runSync(deviceId)).toBe(device);
   await Effect.runPromise(syncAccountData());
   expect(exchanges.at(-1)).toMatchObject({ client: exchanges[0]!.client, since: 1 });
   expect(JSON.stringify(exchanges)).not.toContain("device-only");
@@ -303,7 +303,7 @@ it.each(["bearer", "cookie"] as const)(
   "checks the saved owner on %s startup even if the previous account never exchanged",
   async (mode) => {
     const { core, open, host, secrets, create, queued } = await fixture();
-    const device = deviceId();
+    const device = Effect.runSync(deviceId);
     await core.shutdown();
     host.relaySession = mode;
     if (mode === "cookie") host.kind = "web";
@@ -313,7 +313,7 @@ it.each(["bearer", "cookie"] as const)(
     await expectEmpty(reopened);
     expect(create).toHaveBeenCalledOnce();
     expect(queued()).toEqual([]);
-    expect(deviceId()).toBe(device);
+    expect(Effect.runSync(deviceId)).toBe(device);
   },
 );
 
@@ -698,7 +698,7 @@ it("waits for accepted device key writes and records their success across restar
     commitSecrets(
       new Map([[key, "saved-pairing"]]),
       () => true,
-      () => undefined,
+      () => Effect.undefined,
     ),
   );
   await started.promise;
@@ -735,7 +735,7 @@ it("removing an agent also removes its device-only pairing", async () => {
     commitSecrets(
       new Map([[key, "device-only"]]),
       () => true,
-      () => undefined,
+      () => Effect.undefined,
     ),
   );
   expect(secrets.get("agent:first:pairing")).toBe("device-only");
@@ -752,7 +752,7 @@ it("a late keychain read cannot return the key from before a credential rotation
     commitSecrets(
       new Map([[key, "old"]]),
       () => true,
-      () => undefined,
+      () => Effect.undefined,
     ),
   );
   const started = gate();
@@ -772,7 +772,7 @@ it("a late keychain read cannot return the key from before a credential rotation
     commitSecrets(
       new Map([[key, "new"]]),
       () => true,
-      () => undefined,
+      () => Effect.undefined,
     ),
   );
   finish.resolve();

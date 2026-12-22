@@ -27,7 +27,7 @@ const relayStore: AgentStore = {
     Effect.sync(
       () => void relay.entries.set(key, { version: ++relay.head, value: structuredClone(value) }),
     ),
-  turnKeys: () => Effect.sync(() => []),
+  turns: () => Effect.sync(() => []),
   removeTurns: () => Effect.sync(() => {}),
   deviceKeys: () => Effect.sync(() => []),
   secretKeys: () => Effect.sync(() => []),
@@ -425,7 +425,7 @@ describe("the account's mailboxes", () => {
     account.user = { id: "u2" };
     gate.resolve();
     await linking;
-    expect([...mac.mailboxes.linkedAccountIds()]).toEqual([]);
+    expect([...Effect.runSync(mac.mailboxes.linkedAccountIds)]).toEqual([]);
   });
 
   it("go to the account a device signs in to, when added before it", async () => {

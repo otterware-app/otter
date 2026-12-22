@@ -16,7 +16,7 @@ function copy() {
   const store: AgentStore = {
     get: (key) => Effect.sync(() => entries.get(key)),
     set: (key, value) => Effect.sync(() => void entries.set(key, structuredClone(value))),
-    turnKeys: (chat) => Effect.sync(() => under(`turn/${chat}/`)),
+    turns: (chat) => Effect.sync(() => under(`turn/${chat}/`).map((key) => entries.get(key))),
     removeTurns: (chat) =>
       Effect.sync(() => under(`turn/${chat}/`).forEach((key) => entries.delete(key))),
     deviceKeys: (agent) => Effect.sync(() => under(`agent-device/${agent}/`)),

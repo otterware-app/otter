@@ -268,13 +268,13 @@ it.each(["restart", "other account", "same account", "edited", "newer key", "lat
     else if (change === "newer key") await connect();
     else await restart("1");
     await vi.advanceTimersByTimeAsync(0);
-    const previous = getAgentEntry("1");
+    const previous = Effect.runSync(getAgentEntry("1"));
     const key = secrets.get("agent:1:key");
     const outbox = queued();
     requests.length = 0;
     release.resolve();
     await stale;
-    expect(getAgentEntry("1")).toEqual(previous);
+    expect(Effect.runSync(getAgentEntry("1"))).toEqual(previous);
     expect(secrets.get("agent:1:key")).toBe(key);
     expect(queued()).toEqual(outbox);
     expect(requests).toEqual([]);
@@ -286,7 +286,9 @@ it("keeps the previous URL and masks a key that could not be persisted", async (
   const before = queued();
   vi.spyOn(host.secrets, "set").mockRejectedValueOnce(new Error("locked"));
   await expect(connect()).rejects.toThrow(/locked/);
-  expect(getAgentEntry("1")?.settings).toMatchObject({ baseUrl: "https://1.test/v1" });
+  expect(Effect.runSync(getAgentEntry("1"))?.settings).toMatchObject({
+    baseUrl: "https://1.test/v1",
+  });
   expect(queued()).toEqual(before);
   expect(await list()).toEqual([]);
   expect(requests.filter(({ auth }) => auth === "Bearer key-1")).toEqual([]);
@@ -319,7 +321,9 @@ it("keeps a credential unreadable if the provider stops during persistence", asy
   const outbox = queued();
   release.resolve();
   await expect(pending).rejects.toThrow(/agent changed/i);
-  expect(getAgentEntry("1")?.settings).toMatchObject({ baseUrl: "https://1.test/v1" });
+  expect(Effect.runSync(getAgentEntry("1"))?.settings).toMatchObject({
+    baseUrl: "https://1.test/v1",
+  });
   expect(queued()).toEqual(outbox);
   expect(await list()).toEqual([]);
   expect(requests.filter(({ host }) => host === "1.test")).toEqual([]);
@@ -336,7 +340,9 @@ it("replaces OpenClaw credentials with a device-only setup code and clears the o
   secrets.set("agent:gateway:device-token", "paired");
   const code = btoa(JSON.stringify({ url: "wss://new.test", bootstrapToken: "device-only" }));
   await core.invoke("agent:connectOpenClaw", { agent: "gateway", code });
-  expect(getAgentEntry("gateway")?.settings).toMatchObject({ url: "wss://new.test" });
+  expect(Effect.runSync(getAgentEntry("gateway"))?.settings).toMatchObject({
+    url: "wss://new.test",
+  });
   expect(secrets.has("agent:gateway:token")).toBe(false);
   expect(secrets.has("agent:gateway:device-token")).toBe(false);
   expect(secrets.get("agent:gateway:bootstrap-token")).toBe("device-only");
@@ -367,7 +373,7 @@ it.each(["restart", "failed write"])(
     const outbox = queued();
     release.resolve();
     await expect(pending).rejects.toThrow(change === "restart" ? /agent changed/i : /locked/);
-    expect(getAgentEntry("gateway")?.settings).not.toHaveProperty("url");
+    expect(Effect.runSync(getAgentEntry("gateway"))?.settings).not.toHaveProperty("url");
     expect(queued()).toEqual(outbox);
     expect(sockets).not.toContain("wss://new.test");
   },
@@ -400,7 +406,7 @@ it.each(["restart", "failed write", "paired"])(
     release.resolve();
     if (change === "paired") {
       await pending;
-      expect(getAgentEntry("grant")?.settings).toMatchObject({
+      expect(Effect.runSync(getAgentEntry("grant"))?.settings).toMatchObject({
         address: "https://varys.test",
         agentId: "agent-1",
         relayChannel: "new-channel",
@@ -413,7 +419,7 @@ it.each(["restart", "failed write", "paired"])(
         auth: "Bearer private-grant",
       });
       await core.invoke("agent:disconnectVarys", { agent: "grant" });
-      expect(getAgentEntry("grant")?.settings).toMatchObject({
+      expect(Effect.runSync(getAgentEntry("grant"))?.settings).toMatchObject({
         address: "",
         agentId: "",
         relayChannel: "",
@@ -421,7 +427,7 @@ it.each(["restart", "failed write", "paired"])(
       expect(secrets.has("agent:grant:token")).toBe(false);
     } else {
       await expect(pending).rejects.toThrow(change === "restart" ? /agent changed/i : /locked/);
-      expect(getAgentEntry("grant")?.settings).not.toHaveProperty("address");
+      expect(Effect.runSync(getAgentEntry("grant"))?.settings).not.toHaveProperty("address");
       expect(secrets.has("agent:grant:token")).toBe(false);
       expect(queued()).toEqual(outbox);
       expect(requests.some(({ path }) => path === "/v1/agent-channels")).toBe(false);
@@ -454,14 +460,14 @@ it.each(["restart", "reconnect", "same account", "other account", "late error"])
     } else await restart("1");
     await vi.advanceTimersByTimeAsync(0);
     const replacement = await Effect.runPromise(agentOf("1"));
-    const previous = getAgentEntry("1");
+    const previous = Effect.runSync(getAgentEntry("1"));
     const key = secrets.get("agent:1:key");
     const outbox = queued();
     vi.mocked(host.broadcast).mockClear();
     release.resolve();
     await pending;
     expect((await Effect.runPromise(agentOf("1"))).provider).toBe(replacement.provider);
-    expect(getAgentEntry("1")).toEqual(previous);
+    expect(Effect.runSync(getAgentEntry("1"))).toEqual(previous);
     expect(secrets.get("agent:1:key")).toBe(key);
     expect(queued()).toEqual(outbox);
     expect(host.broadcast).not.toHaveBeenCalledWith("agent:providersChanged", expect.anything());
@@ -479,7 +485,7 @@ it("forgets legacy device credentials with the removal and no extra outbox entri
   const removing = core.invoke("agent:remove", { provider: "gateway" });
   await vi.advanceTimersByTimeAsync(1);
   await removing;
-  expect(getAgentEntry("gateway")).toBeUndefined();
+  expect(Effect.runSync(getAgentEntry("gateway"))).toBeUndefined();
   for (const name of names) expect(secrets.has(`agent:gateway:${name}`)).toBe(false);
   expect(deleted).toHaveBeenCalledTimes(names.length);
   expect(queued().map((mutation) => mutation.op)).toEqual(["agent.set", "agent.remove"]);
@@ -504,7 +510,9 @@ it("keeps a replacement connection when the old removal is inside a keychain del
   release.resolve();
   await vi.advanceTimersByTimeAsync(1);
   await Promise.all([removed, pending]);
-  expect(getAgentEntry("1")?.settings).toMatchObject({ baseUrl: "https://new.test/v1" });
+  expect(Effect.runSync(getAgentEntry("1"))?.settings).toMatchObject({
+    baseUrl: "https://new.test/v1",
+  });
   expect(secrets.get("agent:1:key")).toBe("replacement");
   expect(queued().some(({ op }) => op === "agent.remove")).toBe(false);
 });
@@ -580,7 +588,7 @@ it.each(["edit", "sign-in"])(
       expect(host.broadcast).not.toHaveBeenCalledWith("agent:providersChanged", expect.anything());
     } else {
       const settings = { model: "chosen", reasoningEffort: "high" };
-      expect(getAgentEntry("1")?.settings).toMatchObject(settings);
+      expect(Effect.runSync(getAgentEntry("1"))?.settings).toMatchObject(settings);
       expect(await first).toMatchObject({ providers: [{ settings }] });
       expect(queued().slice(-2)).toEqual([
         { op: "agent.set", id: "1", kind: "hermes", settings: { model: "chosen" } },

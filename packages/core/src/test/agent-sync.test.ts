@@ -35,8 +35,12 @@ const relayStore: AgentStore = {
     Effect.sync(
       () => void relay.entries.set(key, { version: ++relay.head, value: structuredClone(value) }),
     ),
-  turnKeys: (chat) =>
-    Effect.sync(() => [...relay.entries.keys()].filter((k) => k.startsWith(`turn/${chat}/`))),
+  turns: (chat) =>
+    Effect.sync(() =>
+      [...relay.entries]
+        .filter(([k]) => k.startsWith(`turn/${chat}/`))
+        .map(([, entry]) => structuredClone(entry.value)),
+    ),
   removeTurns: (chat) =>
     Effect.sync(() => {
       for (const key of relay.entries.keys())
@@ -206,7 +210,7 @@ async function view(on: Device) {
   const { chats } = await Effect.runPromise(on.chats.listChats());
   return {
     chats: await Promise.all(chats.map((c) => Effect.runPromise(on.chats.getChat(c.id)))),
-    agents: await on.settings.getProviderSettings(),
+    agents: Effect.runSync(on.settings.getProviderSettings),
   };
 }
 
@@ -565,7 +569,7 @@ describe("agent sync", () => {
     await Effect.runPromise(mac.sync.syncAccountData());
     await Effect.runPromise(web.sync.syncAccountData());
 
-    const { agents, selected } = await web.settings.getProviderSettings();
+    const { agents, selected } = Effect.runSync(web.settings.getProviderSettings);
     expect(selected).toBe("h1");
     expect(agents.map((a) => [a.id, a.name, a.settings])).toEqual([
       ["h1", "Brokk", { enabled: true, baseUrl: "x" }],
@@ -578,7 +582,7 @@ describe("agent sync", () => {
     expect(JSON.stringify([...relay.entries])).not.toContain("mac-only");
 
     // Removed on one, gone on both, with its keys.
-    const { agents: all } = await web.settings.getProviderSettings();
+    const { agents: all } = Effect.runSync(web.settings.getProviderSettings);
     await Effect.runPromise(
       web.settings.saveProviderSettings({
         selected: null,
@@ -587,12 +591,12 @@ describe("agent sync", () => {
     );
     await Effect.runPromise(web.sync.syncAccountData());
     await Effect.runPromise(mac.sync.syncAccountData());
-    expect((await mac.settings.getProviderSettings()).agents.map((a) => a.id)).toEqual([
+    expect(Effect.runSync(mac.settings.getProviderSettings).agents.map((a) => a.id)).toEqual([
       "cc",
       "oc",
     ]);
     expect(mac.secrets.has("agent:h1:key")).toBe(false);
-    expect((await mac.settings.getProviderSettings()).agents[0]?.settings).toEqual({
+    expect(Effect.runSync(mac.settings.getProviderSettings).agents[0]?.settings).toEqual({
       binaryPath: "/opt/claude",
     });
   });
@@ -620,7 +624,7 @@ describe("agent sync", () => {
     expect(await view(mac)).toEqual({ chats: [], agents: { selected: null, agents: [] } });
     expect(await Effect.runPromise(mac.chats.getChat("c1"))).toBeNull();
     expect(await Effect.runPromise(mac.chats.searchChats("venue"))).toEqual([]);
-    expect(mac.sync.entry("agent/h1", S.Json)).toBeUndefined();
+    expect(Effect.runSync(mac.sync.entry("agent/h1", S.Json))).toBeUndefined();
     await Effect.runPromise(mac.sync.syncAccountData());
     expect((await view(mac)).chats).toEqual([]);
     expect(mac.secrets.has("agent:h1:key")).toBe(false);
@@ -658,7 +662,7 @@ describe("agent sync", () => {
     await Effect.runPromise(mac.local.importLocalAgentData());
     await Effect.runPromise(mac.sync.syncAccountData());
 
-    expect(mac.sync.deviceId()).toBe("dev-1");
+    expect(Effect.runSync(mac.sync.deviceId)).toBe("dev-1");
     expect(files.has("agents.json")).toBe(false);
     expect(
       database
@@ -668,7 +672,7 @@ describe("agent sync", () => {
     const web = await device();
     await Effect.runPromise(web.sync.syncAccountData());
     expect((await Effect.runPromise(web.chats.getChat("old")))?.turns).toEqual(turns);
-    expect((await web.settings.getProviderSettings()).selected).toBe("cc");
+    expect(Effect.runSync(web.settings.getProviderSettings).selected).toBe("cc");
     expect(relay.entries.get("agent-device/cc/dev-1")?.value).toEqual({ binaryPath: "/x" });
     expect(relay.entries.get("agent/gone")?.value).toBeNull();
     await Effect.runPromise(mac.local.importLocalAgentData());
@@ -754,7 +758,7 @@ describe("agent sync", () => {
   it("drops the protected pending credentials on explicit discard", async () => {
     const { mac, change } = await connected();
     await change();
-    await Effect.runPromise(mac.sync.clearAccountData());
+    await Effect.runPromise(mac.sync.clearAccountData(undefined));
     expect([...mac.secrets]).toEqual([]);
     expect(mac.database.prepare("SELECT * FROM agent_outbox").all()).toEqual([]);
   });
@@ -786,7 +790,9 @@ describe("agent sync", () => {
     );
     await Effect.runPromise(mac.sync.syncAccountData());
     await Effect.runPromise(web.sync.syncAccountData());
-    expect(web.settings.getAgentEntry("claw")?.settings).toMatchObject({ url: "two" });
+    expect(Effect.runSync(web.settings.getAgentEntry("claw"))?.settings).toMatchObject({
+      url: "two",
+    });
     expect(await Effect.runPromise(keys.get("token"))).toBe("shared-two");
     expect(await Effect.runPromise(keys.get("device-key"))).toBe("");
   });
@@ -807,7 +813,9 @@ describe("agent sync", () => {
     );
     relay.refuses = "rejected";
     await Effect.runPromise(mac.sync.syncAccountData());
-    expect(mac.settings.getAgentEntry("h")?.settings).toMatchObject({ baseUrl: "one" });
+    expect(Effect.runSync(mac.settings.getAgentEntry("h"))?.settings).toMatchObject({
+      baseUrl: "one",
+    });
     expect(await Effect.runPromise(mac.settings.agentSecrets("h").get("key"))).toBe("");
   });
 
@@ -998,7 +1006,9 @@ describe("agent sync", () => {
     await Effect.runPromise(mac.sync.syncAccountData());
     expect(relay.entries.get("secret/h/key")?.value).toBe("old-key");
     expect(await Effect.runPromise(mac.settings.agentSecrets("h").get("key"))).toBe("old-key");
-    expect(mac.settings.getAgentEntry("h")?.settings).toMatchObject({ baseUrl: "old" });
+    expect(Effect.runSync(mac.settings.getAgentEntry("h"))?.settings).toMatchObject({
+      baseUrl: "old",
+    });
   });
 
   it("keeps the previous connection intact across an interrupted page boundary", async () => {
@@ -1014,13 +1024,17 @@ describe("agent sync", () => {
     };
     await Effect.runPromise(web.sync.syncAccountData());
     expect(await Effect.runPromise(web.settings.agentSecrets("h").get("key"))).toBe("old-key");
-    expect(web.settings.getAgentEntry("h")?.settings).toMatchObject({ baseUrl: "old" });
+    expect(Effect.runSync(web.settings.getAgentEntry("h"))?.settings).toMatchObject({
+      baseUrl: "old",
+    });
     expect(changed).not.toHaveBeenCalled();
     relay.hold = null;
     await Effect.runPromise(web.sync.syncAccountData());
     expect(changed).toHaveBeenCalledTimes(1);
     expect(await Effect.runPromise(web.settings.agentSecrets("h").get("key"))).toBe("new-key");
-    expect(web.settings.getAgentEntry("h")?.settings).toMatchObject({ baseUrl: "new" });
+    expect(Effect.runSync(web.settings.getAgentEntry("h"))?.settings).toMatchObject({
+      baseUrl: "new",
+    });
   });
 
   it("retries an interrupted keychain change without exposing the old key to the new gateway", async () => {
@@ -1034,7 +1048,9 @@ describe("agent sync", () => {
     expect(await Effect.runPromise(web.settings.agentSecrets("h").get("key"))).toBe("");
     await Effect.runPromise(web.sync.syncAccountData());
     expect(await Effect.runPromise(web.settings.agentSecrets("h").get("key"))).toBe("new-key");
-    expect(web.settings.getAgentEntry("h")?.settings).toMatchObject({ baseUrl: "new" });
+    expect(Effect.runSync(web.settings.getAgentEntry("h"))?.settings).toMatchObject({
+      baseUrl: "new",
+    });
   });
 
   it("sends a long chat in parts the relay takes, and every part arrives", async () => {
@@ -1076,7 +1092,7 @@ describe("agent sync", () => {
       old.resolve();
       await Promise.all([stale, fresh]);
     }
-    expect(mac.sync.entry("pref/theme", S.Json)).toBe("new");
+    expect(Effect.runSync(mac.sync.entry("pref/theme", S.Json))).toBe("new");
   });
 
   it("ignores an old account's refused batch after a different sign-in", async () => {
@@ -1097,13 +1113,13 @@ describe("agent sync", () => {
     const stale = Effect.runPromise(mac.sync.syncAccountData());
     await requested;
     account.user = null;
-    await Effect.runPromise(mac.sync.clearAccountData());
+    await Effect.runPromise(mac.sync.clearAccountData(undefined));
     account.user = { id: "u2" };
     await Effect.runPromise(mac.sync.mutate([{ op: "pref.set", name: "theme", value: "new" }]));
     relay.hold = null;
     release();
     await stale;
-    expect(mac.sync.entry("pref/theme", S.Json)).toBe("new");
+    expect(Effect.runSync(mac.sync.entry("pref/theme", S.Json))).toBe("new");
     await Effect.runPromise(mac.sync.syncAccountData());
     expect(relay.entries.get("pref/theme")?.value).toBe("new");
   });
@@ -1124,7 +1140,7 @@ describe("agent sync", () => {
     expect((await Effect.runPromise(mac.chats.getChat("cached")))?.title).toBe("Plan the offsite");
     relay.hold = null;
     await Effect.runPromise(mac.sync.syncAccountData());
-    expect(mac.sync.entry("pref/option", S.Json)).toBeUndefined();
+    expect(Effect.runSync(mac.sync.entry("pref/option", S.Json))).toBeUndefined();
     expect((await Effect.runPromise(mac.chats.getChat("cached")))?.title).toBe("Plan the offsite");
   });
 
@@ -1188,7 +1204,9 @@ describe("agent sync", () => {
     await Effect.runPromise(mac.sync.mutate([{ op: "pref.set", name: "bad", value: "refused" }]));
     relay.refuses = "refused";
     await Effect.runPromise(mac.sync.syncAccountData());
-    expect(mac.settings.getAgentEntry("c")?.settings).toMatchObject({ url: "second" });
+    expect(Effect.runSync(mac.settings.getAgentEntry("c"))?.settings).toMatchObject({
+      url: "second",
+    });
     expect(await Effect.runPromise(keys.get("device-key"))).toBe("");
   });
 
@@ -1211,7 +1229,9 @@ describe("agent sync", () => {
     }
     relay.refuses = "refused";
     await Effect.runPromise(mac.sync.syncAccountData());
-    expect(mac.settings.getAgentEntry("c")?.settings).toMatchObject({ url: "replacement" });
+    expect(Effect.runSync(mac.settings.getAgentEntry("c"))?.settings).toMatchObject({
+      url: "replacement",
+    });
     expect(
       await Effect.runPromise(
         mac.settings.agentSecrets("c", openclaw.deviceSecrets).get("device-key"),

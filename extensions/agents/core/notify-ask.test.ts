@@ -17,7 +17,7 @@ vi.mock("@otter/runtime/preferences/settings-store", () => ({
   readSettings: Effect.sync(() => mockSettings),
 }));
 vi.mock("./settings.ts", () => ({
-  getProviderSettings: () => ({
+  getProviderSettings: Effect.succeed({
     selected: "home",
     agents: [
       {

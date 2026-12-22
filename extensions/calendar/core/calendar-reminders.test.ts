@@ -59,20 +59,23 @@ vi.mock("@otter/runtime/preferences/preferences", () => ({
 }));
 vi.mock("./calendar-store.ts", async (original) => ({
   timesOf: (await original<typeof import("./calendar-store.ts")>()).timesOf,
-  getList: () => ({
-    calendars: [
-      { id: "primary", hiddenByDefault: false, owned: true, reminders: [10] },
-      { id: "colleague", hiddenByDefault: false, owned: false, reminders: [10] },
-      { id: "holidays", hiddenByDefault: true, owned: true, reminders: [10] },
-    ],
-    syncedAt: 0,
-  }),
+  getList: () =>
+    Effect.succeed({
+      calendars: [
+        { id: "primary", hiddenByDefault: false, owned: true, reminders: [10] },
+        { id: "colleague", hiddenByDefault: false, owned: false, reminders: [10] },
+        { id: "holidays", hiddenByDefault: true, owned: true, reminders: [10] },
+      ],
+      syncedAt: 0,
+    }),
   eventsIn: (_: string, calendarId: string) =>
-    calendarId === "holidays"
-      ? [event("Holiday", 12)]
-      : calendarId === "colleague"
-        ? shared
-        : events,
+    Effect.sync(() =>
+      calendarId === "holidays"
+        ? [event("Holiday", 12)]
+        : calendarId === "colleague"
+          ? shared
+          : events,
+    ),
 }));
 
 const { checkReminders, startCalendarReminders, whenText } =

@@ -91,11 +91,11 @@ describe("connection ownership", () => {
     });
     const source = "invite-added:" + personal.id + ":event";
     const destination = "invite-added:" + work.id + ":event";
-    setKv(source, JSON.stringify({ accountId: work.id }));
-    setKv(destination, JSON.stringify({ accountId: personal.id }));
+    Effect.runSync(setKv(source, JSON.stringify({ accountId: work.id })));
+    Effect.runSync(setKv(destination, JSON.stringify({ accountId: personal.id })));
     await backend.invoke("connections:disconnect", googleRef);
-    expect(getKv(source)).toBeNull();
-    expect(getKv(destination)).toBeNull();
+    expect(Effect.runSync(getKv(source))).toBeNull();
+    expect(Effect.runSync(getKv(destination))).toBeNull();
     await expect(
       backend.invoke("calendar:listCalendars", { accountIds: [personal.id] }),
     ).resolves.toEqual([]);

@@ -20,23 +20,22 @@ vi.mock("@otter/runtime/account-copy", () => ({
 vi.mock("@otter/runtime/identity/otter-account", () => ({ getOtterUser: () => ({ id: "u" }) }));
 vi.mock("@otter/runtime/identity/account-sync", () => ({
   CHATS_CHANGED: "chats:changed",
-  accountDb: () => ({
-    prepare: (sql: string) => ({
-      all: () =>
-        sql.includes("AS last")
-          ? kept.listings.map((value) => ({ value }))
-          : kept.turns.map((turn) => ({ value: JSON.stringify({ turn }) })),
-    }),
-  }),
-  deviceId: () => "mac",
-  entry: (key: string) => kept.entries.get(key),
-  entryRemoved: (key: string) => kept.entries.get(key) === null,
+  accountDb: Effect.succeed((sql: TemplateStringsArray) =>
+    Effect.sync(() =>
+      sql.join("").includes("AS last")
+        ? kept.listings.map((value) => ({ value, last: null }))
+        : kept.turns.map((turn) => ({ value: JSON.stringify({ turn }) })),
+    ),
+  ),
+  deviceId: Effect.succeed("mac"),
+  entry: (key: string) => Effect.sync(() => kept.entries.get(key)),
+  entryRemoved: (key: string) => Effect.sync(() => kept.entries.get(key) === null),
   mutate: answering(kept.mutate),
   onSynced: vi.fn(),
-  ownsAccountData: () => true,
+  ownsAccountData: Effect.succeed(true),
 }));
 vi.mock("./settings.ts", () => ({
-  getProviderSettings: () => ({ agents: [{ id: "cc", kind: "claude" }] }),
+  getProviderSettings: Effect.succeed({ agents: [{ id: "cc", kind: "claude" }] }),
 }));
 
 const { getChat, saveChat, listChats } = await import("./chats.ts");

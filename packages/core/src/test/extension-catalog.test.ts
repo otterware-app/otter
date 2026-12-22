@@ -132,7 +132,7 @@ it("discards accounts on hosts with no catalog without adding extension tables",
     broadcast,
     log: vi.fn(),
   } as unknown as Platform);
-  clearCatalog();
+  Effect.runSync(clearCatalog);
   expect(
     database.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'extension_%'").all(),
   ).toEqual([]);
@@ -145,7 +145,7 @@ it("discovers without installing, verifies consent against a specific release an
   Object.assign(exposed.otter, { name: "Changed in the caller" });
   expect((await app.list()).entries[0].latest).toEqual(app.release);
   expect(activeExtensions(await app.list())).toEqual([]);
-  expect(catalogTools()).toEqual([]);
+  expect(Effect.runSync(catalogTools)).toEqual([]);
   for (const change of [
     { op: "install", id, sha256: "f".repeat(64), grants: otter.permissions },
     { op: "install", id, sha256, grants: ["agent.write"] },
@@ -171,7 +171,10 @@ it("supports independent connections, commands and module actions across restart
   const { target, change, invoke } = await setup();
   const withTwo = await change({ op: "connect", id, name: "Personal" });
   const other = { ...target, connectionId: installed(withTwo).connections[1].id };
-  expect(catalogConnections().map((row) => row.label)).toEqual(["Work", "Personal"]);
+  expect(Effect.runSync(catalogConnections()).map((row) => row.label)).toEqual([
+    "Work",
+    "Personal",
+  ]);
   const {
     records: [issue],
   } = await invoke({
@@ -283,7 +286,7 @@ it("accepts only a confirmed selection and reads one subject from the host", asy
   await expect(invoke(save)).rejects.toThrow();
   expect(selectedSubject).toHaveBeenCalledTimes(1);
   expect((await invoke({ ...target, action: "list" })).records).toHaveLength(1);
-  expect(catalogTools()).toEqual([]);
+  expect(Effect.runSync(catalogTools)).toEqual([]);
 });
 
 it("rejects a subject that changed after the user confirmed, even when it renders identically", async () => {
@@ -324,8 +327,8 @@ it.each(["revoke", "expire", "switch", "shutdown"])(
 
 it("binds tools to the issuing account and requires approval with the exact destination", async () => {
   const { target, change, list } = await setup();
-  const write = () => catalogTools().find((tool) => !tool.readOnly)!;
-  const read = () => catalogTools().find((tool) => tool.readOnly)!;
+  const write = () => Effect.runSync(catalogTools).find((tool) => !tool.readOnly)!;
+  const read = () => Effect.runSync(catalogTools).find((tool) => tool.readOnly)!;
   const args = { title: "Follow up", connectionId: target.connectionId };
   const decline = vi.fn(() => Effect.fail(new Error("Declined")));
   await expect(run(write().run(args, { confirm: decline }))).rejects.toThrow("Declined");
@@ -348,7 +351,7 @@ it("binds tools to the issuing account and requires approval with the exact dest
   await expect(run(stale.run(args, { confirm }))).rejects.toThrow("changed");
   const lookup = read();
   bindAccountEvents("copy-b");
-  expect(catalogTools()).toEqual([]);
+  expect(Effect.runSync(catalogTools)).toEqual([]);
   await expect(run(lookup.run({ connectionId: target.connectionId }, { confirm }))).rejects.toThrow(
     "changed",
   );
@@ -357,7 +360,7 @@ it("binds tools to the issuing account and requires approval with the exact dest
 
 it("keeps the approval scope per connection and activation, with stable live tool references", async () => {
   const { target, change, invoke, release, list } = await setup();
-  const write = () => catalogTools().find((tool) => !tool.readOnly)!;
+  const write = () => Effect.runSync(catalogTools).find((tool) => !tool.readOnly)!;
   const scope = (connectionId = target.connectionId) => write().approval({ connectionId });
   const first = write();
   expect(write()).toBe(first);
@@ -403,7 +406,7 @@ it("uses inventory IDs in agent tools and keeps queued requests alive across ite
   const inventory = await Effect.runPromise(runAgentTool(caller, "list_connections", {}));
   const [{ id: connectionId }] = JSON.parse(inventory.text);
   expect(connectionId).toBe(target.connectionId);
-  const tool = catalogTools().find(({ readOnly }) => !readOnly)!;
+  const tool = Effect.runSync(catalogTools).find(({ readOnly }) => !readOnly)!;
   const titles = ["First", "Second"];
   const replies = await Promise.all(
     titles.map((title) =>
@@ -417,7 +420,7 @@ it("uses inventory IDs in agent tools and keeps queued requests alive across ite
 
 it("rechecks an approved destination using the latest count after another edit", async () => {
   const { target, invoke, list } = await setup();
-  const tool = catalogTools().find(({ readOnly }) => !readOnly)!;
+  const tool = Effect.runSync(catalogTools).find(({ readOnly }) => !readOnly)!;
   const confirmed = vi.fn(() =>
     Effect.promise(async () => {
       await invoke({ ...target, action: "create", title: "Typed by the user" });
@@ -437,7 +440,7 @@ it("stops an approved write if the connection changes during approval", async ()
   const { target, change } = await setup();
   const started = gate();
   const finish = gate();
-  const write = catalogTools().find((tool) => !tool.readOnly)!;
+  const write = Effect.runSync(catalogTools).find((tool) => !tool.readOnly)!;
   const submitted = run(
     write.run(
       { title: "Old", connectionId: target.connectionId },
@@ -463,13 +466,13 @@ it("retains same-user data through expiry, hides it on account switch and erases
   await invoke({ ...target, action: "create", title: "Private" });
   bindAccountEvents(owner, false);
   await expect(list()).rejects.toThrow("changed");
-  expect(catalogConnections()).toEqual([]);
+  expect(Effect.runSync(catalogConnections())).toEqual([]);
   bindAccountEvents(owner);
   expect((await invoke({ ...target, action: "list" })).records[0].title).toBe("Private");
   bindAccountEvents("copy-b");
   expect(activeExtensions(await run(operations.list({ owner: "copy-b" })))).toEqual([]);
-  expect(catalogConnections()).toEqual([]);
-  clearCatalog();
+  expect(Effect.runSync(catalogConnections())).toEqual([]);
+  Effect.runSync(clearCatalog);
   bindAccountEvents(owner);
   expect(activeExtensions(await list())).toEqual([]);
   expect(database.prepare("SELECT count(*) n FROM extension_items").get()?.n).toBe(0);
@@ -531,7 +534,7 @@ it("refreshes host-pinned catalogs, cancels pending approvals on withdrawal and 
     surface: "module" as const,
   };
   const { records } = await app.invoke({ ...target, action: "create", title: "A book" });
-  const write = catalogTools().find((tool) => !tool.readOnly)!;
+  const write = Effect.runSync(catalogTools).find((tool) => !tool.readOnly)!;
   const originalScope = write.approval({ connectionId });
   const started = gate();
   const release = gate();
@@ -552,18 +555,18 @@ it("refreshes host-pinned catalogs, cancels pending approvals on withdrawal and 
   await run(app.replacePrivateCatalog(await pin([], [version])));
   expect((await app.list()).revision).toBe(before + 1);
   expect((await app.list()).entries[1].blocked).toContain("withdrew");
-  expect(catalogTools()).toEqual([]);
+  expect(Effect.runSync(catalogTools)).toEqual([]);
   release.resolve();
   await expect(pending).rejects.toThrow("changed");
   await run(app.replacePrivateCatalog({ ...feed, sha256: "0".repeat(64) }));
   expect((await app.list()).warning).toContain("verified");
-  expect(catalogTools()).toEqual([]);
+  expect(Effect.runSync(catalogTools)).toEqual([]);
   await run(app.replacePrivateCatalog(feed));
   expect((await app.invoke({ ...target, action: "list" })).records).toEqual(records);
-  const current = catalogTools().find((tool) => !tool.readOnly)!;
+  const current = Effect.runSync(catalogTools).find((tool) => !tool.readOnly)!;
   expect(current.approval({ connectionId })).not.toBe(originalScope);
   await run(app.replacePrivateCatalog());
-  expect(catalogTools()).toEqual([]);
+  expect(Effect.runSync(catalogTools)).toEqual([]);
   expect((await app.list()).entries[1].blocked).toContain("original catalog");
   const next = await open();
   await expect(run(app.replacePrivateCatalog(feed))).rejects.toThrow("changed");
@@ -617,7 +620,7 @@ it("rejects a rewritten private version, ignores stale feeds and retains the old
     }),
   ).rejects.toThrow("disk full");
   expect(await app.list()).toEqual(before);
-  expect(catalogTools()).toEqual([]);
+  expect(Effect.runSync(catalogTools)).toEqual([]);
 });
 
 it("rejects a rewritten version after rollback and accepts the release originally reviewed", async () => {
@@ -716,12 +719,12 @@ it("requires explicit grants for new access, preserves data on upgrade and rollb
     grants: v1.otter.permissions,
   });
   expect(installed(updated, reading).release.version).toBe("2.0.0");
-  expect(catalogTools()).toEqual([]);
+  expect(Effect.runSync(catalogTools)).toEqual([]);
   expect(activeExtensions(updated)[0].manifest.contributes.messageActions).toBeUndefined();
   await host.change({ op: "grants", id: reading, grants: v2.otter.permissions });
-  expect(catalogTools()).toHaveLength(2);
+  expect(Effect.runSync(catalogTools)).toHaveLength(2);
   await host.change({ op: "enable", id: reading, enabled: false });
-  expect(catalogTools()).toEqual([]);
+  expect(Effect.runSync(catalogTools)).toEqual([]);
   await expect(host.invoke({ ...target, action: "list" })).rejects.toThrow();
   await host.change({ op: "enable", id: reading, enabled: true });
   await host.change({
@@ -730,13 +733,13 @@ it("requires explicit grants for new access, preserves data on upgrade and rollb
     sha256: v1.sha256,
     grants: v1.otter.permissions,
   });
-  expect(catalogTools()).toEqual([]);
+  expect(Effect.runSync(catalogTools)).toEqual([]);
   expect(installed(await host.list(), reading).previous).toBeNull();
   expect((await host.invoke({ ...target, action: "list" })).records).toEqual(records);
   await host.change({ op: "update", id: reading, sha256: v2.sha256, grants: v2.otter.permissions });
   host = await open({ privateCatalog: await pin([v1], [v2]) });
   expect((await host.list()).entries[1].blocked).toContain("withdrew");
-  expect(catalogTools()).toEqual([]);
+  expect(Effect.runSync(catalogTools)).toEqual([]);
   await expect(host.invoke({ ...target, action: "list" })).rejects.toThrow();
   await host.change({
     op: "rollback",
@@ -831,7 +834,7 @@ it("checks development files again on startup and isolates a damaged copy from t
     grants: file.otter.permissions,
   });
   await app.change({ op: "connect", id: reading, name: "For later" });
-  expect(catalogTools()).toHaveLength(4);
+  expect(Effect.runSync(catalogTools)).toHaveLength(4);
   database
     .prepare("UPDATE extension_catalog SET installs=replace(installs, ?, ?) WHERE owner=?")
     .run("Reading List", "Other title", owner);
@@ -839,7 +842,7 @@ it("checks development files again on startup and isolates a damaged copy from t
   const snapshot = await reopened.list();
   expect(snapshot.entries.find((entry) => entry.id === reading)?.blocked).toContain("digest");
   expect(activeExtensions(snapshot).map((active) => active.manifest.id)).toEqual([id]);
-  expect(catalogTools()).toHaveLength(2);
+  expect(Effect.runSync(catalogTools)).toHaveLength(2);
   await reopened.change({ op: "uninstall", id: reading });
   await reopened.change({
     op: "import",
@@ -889,7 +892,7 @@ it("isolates rejected installations without exposing their grants or discarding 
   const snapshot = await next.list();
   expect(snapshot.unavailable).toEqual([{ id: reading, count: 1 }]);
   expect(snapshot.entries.map((entry) => entry.id)).toEqual([id]);
-  expect(catalogTools()).toHaveLength(2);
+  expect(Effect.runSync(catalogTools)).toHaveLength(2);
   await expect(next.invoke({ ...target, action: "list" })).rejects.toThrow();
   await expect(next.change(add)).rejects.toThrow("unavailable installation");
   await next.invoke({ ...app.target, action: "create", title: "Still active" });
@@ -990,11 +993,11 @@ it("shares project names with an agent only while at least one of its tools is g
     );
   expect(await agent()).toMatchObject([{ provider: id, label: "Work" }]);
   await change({ op: "grants", id, grants: ["storage.local", "mail.readSelectedSubject"] });
-  expect(catalogConnections()).toMatchObject([{ provider: id, label: "Work" }]);
+  expect(Effect.runSync(catalogConnections())).toMatchObject([{ provider: id, label: "Work" }]);
   expect(await agent()).toEqual([]);
   await change({ op: "grants", id, grants: ["storage.local", "agent.write"] });
   expect(await agent()).toMatchObject([{ provider: id, label: "Work" }]);
-  expect(catalogTools().some((item) => item.readOnly)).toBe(false);
+  expect(Effect.runSync(catalogTools).some((item) => item.readOnly)).toBe(false);
   await change({ op: "enable", id, enabled: false });
   expect(await agent()).toEqual([]);
 });

@@ -42,9 +42,9 @@ it("ends the wait timer as soon as a write completes", async () => {
 it("reverts a refused write once and leaves failure reporting to its caller", async () => {
   const revert = vi.fn();
   const refused = new Error("Permission denied");
-  await expect(Effect.runPromise(settleWrite("label", Effect.fail(refused), revert))).rejects.toBe(
-    refused,
-  );
+  await expect(
+    Effect.runPromise(settleWrite("label", Effect.fail(refused), Effect.sync(revert))),
+  ).rejects.toBe(refused);
   expect(revert).toHaveBeenCalledOnce();
   expect(broadcast).not.toHaveBeenCalled();
 });
@@ -57,7 +57,7 @@ it("keeps a slow write alive, reverts a late failure once and drains before exit
     settleWrite(
       "label",
       attempt(() => work.promise),
-      revert,
+      Effect.sync(revert),
     ),
   );
   await vi.advanceTimersByTimeAsync(WRITE_BUDGET_MS);

@@ -29,7 +29,9 @@ vi.mock("@otter/runtime/extensions", () => ({ registeredAgents: () => types }));
 vi.mock("./settings.ts", () => ({
   agentSecrets: () => ({}),
   getAgentEntry: (id: string) =>
-    id === "home" ? { id, kind: "openclaw", name: "Home", settings: {} } : undefined,
+    Effect.succeed(
+      id === "home" ? { id, kind: "openclaw", name: "Home", settings: {} } : undefined,
+    ),
 }));
 const broadcast = vi.fn();
 vi.mock("@otter/runtime/events", () => ({ broadcast }));
