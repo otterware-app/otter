@@ -1,3 +1,5 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 /**
  * The web app's secrets (IMAP passwords above all), in the origin's private
  * files, each value encrypted with AES-GCM under a key made once per origin
@@ -9,6 +11,7 @@
 
 import type { Platform } from "@otter/core";
 
+const readSecrets = S.decodeUnknownSync(S.fromJsonString(S.Record(recordKey, S.Unknown)));
 const FILE = "secrets.json";
 const SEALED = "aes-gcm:";
 
@@ -76,14 +79,16 @@ export function webSecrets(files: Platform["files"]): Platform["secrets"] {
     }
   }
 
-  async function readAll(): Promise<Record<string, string>> {
+  async function readAll(): Promise<Record<string, unknown>> {
     const bytes = await files.read(FILE);
-    const stored = bytes
-      ? (JSON.parse(new TextDecoder().decode(bytes)) as Record<string, string>)
-      : {};
-    const values: Record<string, string> = {};
+    const stored = bytes ? readSecrets(new TextDecoder().decode(bytes)) : {};
+    const values: Record<string, unknown> = {};
     let plain = false;
     for (const [name, value] of Object.entries(stored)) {
+      if (typeof value !== "string") {
+        values[name] = value;
+        continue;
+      }
       if (!value.startsWith(SEALED)) plain = true;
       const text = value.startsWith(SEALED) ? await open(value) : value;
       if (text !== null) values[name] = text;
@@ -92,9 +97,10 @@ export function webSecrets(files: Platform["files"]): Platform["secrets"] {
     return values;
   }
 
-  async function writeAll(values: Record<string, string>): Promise<void> {
-    const sealed: Record<string, string> = {};
-    for (const [name, value] of Object.entries(values)) sealed[name] = await seal(value);
+  async function writeAll(values: Record<string, unknown>): Promise<void> {
+    const sealed: Record<string, unknown> = {};
+    for (const [name, value] of Object.entries(values))
+      sealed[name] = typeof value === "string" ? await seal(value) : value;
     await files.write(FILE, JSON.stringify(sealed));
   }
 
@@ -106,7 +112,11 @@ export function webSecrets(files: Platform["files"]): Platform["secrets"] {
   };
 
   return {
-    get: (name) => inTurn(async () => (await readAll())[name] ?? null),
+    get: (name) =>
+      inTurn(async () => {
+        const value = (await readAll())[name];
+        return typeof value === "string" ? value : null;
+      }),
     set: (name, value) => inTurn(async () => writeAll({ ...(await readAll()), [name]: value })),
     delete: (name) =>
       inTurn(async () => {

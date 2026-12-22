@@ -1,5 +1,20 @@
+import * as S from "effect/Schema";
 import { useQuery } from "@tanstack/react-query";
 
+import { readableItems } from "@otter/shared/schema";
+const readChanges = S.decodeUnknownSync(
+  S.Struct({
+    total_commits: S.Finite,
+    commits: readableItems(
+      S.Struct({
+        commit: S.Struct({
+          message: S.String,
+          committer: S.optional(S.NullOr(S.Struct({ date: S.String }))),
+        }),
+      }),
+    ),
+  }),
+);
 const REPO = "otterware-app/otter";
 
 // Areas this app doesn't ship: the iPhone apps, docs and CI (the `pr` skill's title prefixes).
@@ -38,10 +53,7 @@ async function fetchReleaseChanges(from: string, to: string): Promise<ReleaseCha
     headers: { Accept: "application/vnd.github+json" },
   });
   if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
-  const { total_commits, commits } = (await response.json()) as {
-    total_commits: number;
-    commits: { commit: { message: string; committer: { date: string } | null } }[];
-  };
+  const { total_commits, commits } = readChanges(await response.json());
   const landed = commits.at(-1)?.commit.committer?.date;
   return {
     titles: pullRequestTitles(commits.map((c) => c.commit.message)),

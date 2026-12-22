@@ -1,5 +1,20 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import type { BrowserTab } from "./store";
 
+import { readableItems } from "@otter/shared/schema";
+const readTabs = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      activeId: S.optional(S.Unknown),
+      tabs: readableItems(
+        S.StructWithRest(S.Struct({ id: S.String, url: S.String }), [
+          S.Record(recordKey, S.Unknown),
+        ]),
+      ),
+    }),
+  ),
+);
 type Tabs = { tabs: BrowserTab[]; activeId: string | null };
 
 const keys = {
@@ -38,21 +53,8 @@ function savedPinned(): string[] {
 
 function savedTabs(): Tabs {
   try {
-    const saved = JSON.parse(read("tabs") ?? "") as {
-      tabs?: {
-        id?: unknown;
-        url?: unknown;
-        title?: unknown;
-        favicon?: unknown;
-        chatId?: unknown;
-        chatTabId?: unknown;
-        pinned?: unknown;
-        pinnedUrl?: unknown;
-      }[];
-      activeId?: unknown;
-    };
-    const tabs = (saved.tabs ?? []).flatMap((tab) => {
-      if (typeof tab.id !== "string" || typeof tab.url !== "string") return [];
+    const saved = readTabs(read("tabs") ?? "");
+    const tabs = saved.tabs.map((tab) => {
       const chatId = typeof tab.chatId === "string" ? tab.chatId : undefined;
       const pinned = !chatId && tab.pinned === true;
       const pinnedUrl = pinned
@@ -60,19 +62,17 @@ function savedTabs(): Tabs {
           ? tab.pinnedUrl
           : tab.url || undefined
         : undefined;
-      return [
-        {
-          id: tab.id,
-          url: tab.url,
-          title: typeof tab.title === "string" ? tab.title : "",
-          favicon: typeof tab.favicon === "string" ? tab.favicon : null,
-          loading: false,
-          ...(chatId ? { chatId } : {}),
-          ...(typeof tab.chatTabId === "string" ? { chatTabId: tab.chatTabId } : {}),
-          ...(pinned ? { pinned: true } : {}),
-          ...(pinnedUrl ? { pinnedUrl } : {}),
-        },
-      ];
+      return {
+        id: tab.id,
+        url: tab.url,
+        title: typeof tab.title === "string" ? tab.title : "",
+        favicon: typeof tab.favicon === "string" ? tab.favicon : null,
+        loading: false,
+        ...(chatId ? { chatId } : {}),
+        ...(typeof tab.chatTabId === "string" ? { chatTabId: tab.chatTabId } : {}),
+        ...(pinned ? { pinned: true } : {}),
+        ...(pinnedUrl ? { pinnedUrl } : {}),
+      };
     });
     const activeId = tabs.find((tab) => tab.id === saved.activeId)?.id ?? null;
     return { tabs, activeId };

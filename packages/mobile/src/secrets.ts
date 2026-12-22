@@ -1,8 +1,23 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import type { Platform } from "@otter/runtime/platform";
 
 import { native } from "./native.ts";
 import { imapSecret } from "./imap-secret.ts";
 
+const readUser = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.StructWithRest(
+      S.Struct({
+        id: S.String,
+        email: S.String,
+        name: S.optional(S.NullOr(S.String)),
+        picture: S.optional(S.NullOr(S.String)),
+      }),
+      [S.Record(recordKey, S.Unknown)],
+    ),
+  ),
+);
 const base64url = (base64: string) =>
   base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
@@ -23,25 +38,17 @@ export function keychainSecrets(service: string): Platform["secrets"] {
           : native.existingMailSettings()["otter:user"];
         if (savedUser) {
           try {
-            const user = JSON.parse(savedUser) as {
-              id?: unknown;
-              email?: unknown;
-              name?: string | null;
-              picture?: string | null;
-            };
-            if (typeof user.id === "string" && typeof user.email === "string") {
-              const session = JSON.stringify({
-                token: value,
-                user: {
-                  id: user.id,
-                  email: user.email,
-                  name: user.name ?? null,
-                  picture: user.picture ?? null,
-                },
-              });
-              await native.keychainSet(service, name, session);
-              return session;
-            }
+            const user = readUser(savedUser);
+            const session = JSON.stringify({
+              token: value,
+              user: {
+                ...user,
+                name: user.name ?? null,
+                picture: user.picture ?? null,
+              },
+            });
+            await native.keychainSet(service, name, session);
+            return session;
           } catch {
             // Core can recover the user from the relay using the original token.
           }

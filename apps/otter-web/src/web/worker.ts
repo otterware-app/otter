@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import * as S from "effect/Schema";
 import { parseDemoMailboxes } from "@otter/contracts/demo";
 import { addDemoAgents, addDemoMailboxes, type Core, startCore, type Platform } from "@otter/core";
 import { serializeError, type ReportTags } from "@otter/shared/error-reports";
@@ -70,6 +71,8 @@ async function invoke(core: Core, id: number, channel: string, params: unknown):
   }
 }
 
+const readMe = S.decodeUnknownSync(S.Struct({ user: S.Struct({ email: S.String }) }));
+
 /**
  * `pnpm dev:demo`: this browser is signed in to the demo's Otter account (its
  * first mailbox's address) before core asks who's here, and its mailboxes are
@@ -79,7 +82,7 @@ async function startDemo(platform: Platform): Promise<Core> {
   const json = await (await fetch("/__dev/demo-mailboxes")).text();
   const email = parseDemoMailboxes(json)[0]?.email;
   const me = await fetch(`${platform.relayUrl}/v1/me`, { credentials: "include" });
-  const signedIn = me.ok && ((await me.json()) as { user: { email: string } }).user.email === email;
+  const signedIn = me.ok && readMe(await me.json()).user.email === email;
   if (email && !signedIn) {
     const response = await fetch(`${platform.relayUrl}/v1/dev/session`, {
       method: "POST",

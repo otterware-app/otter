@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import * as S from "effect/Schema";
 
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -72,10 +73,12 @@ interface Options {
   readonly verbose: boolean;
 }
 
-function readJson<T>(path: string): T {
-  return JSON.parse(NodeFS.readFileSync(path, "utf8")) as T;
+const readPackage = S.decodeUnknownSync(
+  S.fromJsonString(S.Struct({ version: S.String, description: S.optional(S.String) })),
+);
+function packageInfo(path: string) {
+  return readPackage(NodeFS.readFileSync(path, "utf8"));
 }
-
 function log(message: string): void {
   console.log(`[desktop-artifact] ${message}`);
 }
@@ -128,7 +131,7 @@ export function parseOptions(argv: readonly string[]): Options | null {
   }
   const version =
     values["build-version"]?.trim().replace(/^v/, "") ||
-    readJson<{ version: string }>(NodePath.join(desktopDir, "package.json")).version;
+    packageInfo(NodePath.join(desktopDir, "package.json")).version;
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
     throw new Error(`Invalid --build-version "${version}". Expected semver like 1.2.3.`);
   }
@@ -565,12 +568,10 @@ function writeStagedPackage(stageDir: string, options: Options, versions: Source
 type SourceVersions = ReturnType<typeof readSourceVersions>;
 
 function readSourceVersions() {
-  const electron = readJson<{ version: string }>(
+  const electron = packageInfo(
     NodePath.join(desktopDir, "node_modules", "electron", "package.json"),
   ).version;
-  const { description } = readJson<{ description?: string }>(
-    NodePath.join(desktopDir, "package.json"),
-  );
+  const { description } = packageInfo(NodePath.join(desktopDir, "package.json"));
   return { electron, description: description ?? "Your daily work, with your agents." };
 }
 

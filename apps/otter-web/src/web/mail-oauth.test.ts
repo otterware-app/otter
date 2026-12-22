@@ -63,12 +63,29 @@ describe.each(["gmail", "outlook"])("web %s", (provider) => {
     });
   });
 
+  it("does not restore unreadable credentials after replacing and removing a sign-in", async () => {
+    const { host, saved } = setup();
+    saved.set(file, JSON.stringify({ [email]: { format: 3 }, other: { format: 2 } }));
+    const auth = authFor(host);
+    await auth.load();
+    expect(auth.isSignedIn(email)).toBe(false);
+    await auth.addAccount(email);
+    await auth.removeTokens(email);
+    expect(JSON.parse(saved.get(file)!)).toEqual({ other: { format: 2 } });
+  });
+
   it("keeps an installed sign-in and persists only the provider's refresh format", async () => {
     const { host, saved, fetch } = setup();
     saved.set(
       file,
       JSON.stringify({
-        [email]: { sealed: "old", accessToken: "installed", expiresAt: Date.now() + 3600_000 },
+        newer: { format: 2 },
+        [email]: {
+          future: 1,
+          sealed: "old",
+          accessToken: "installed",
+          expiresAt: Date.now() + 3600_000,
+        },
       }),
     );
     const auth = authFor(host);
@@ -91,8 +108,10 @@ describe.each(["gmail", "outlook"])("web %s", (provider) => {
         body: JSON.stringify({ sealed: "old" }),
       }),
     );
+    expect(JSON.parse(saved.get(file)!).newer).toEqual({ format: 2 });
     expect(JSON.parse(saved.get(file)!)[email]).toEqual({
       sealed: provider === "outlook" ? "rotated" : "old",
+      future: 1,
       accessToken: "updated",
       expiresAt: expect.any(Number),
     });

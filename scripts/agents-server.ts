@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import * as S from "effect/Schema";
 // Real OpenClaw and Hermes gateways for development, a pair per checkout, running the Otter
 // plugins from this checkout's extensions/ (docs/development.md#agent-gateways).
 
@@ -69,6 +70,23 @@ function docker(offset: number, command: string[], input?: string): string {
   });
 }
 
+const readLogin = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      auth_mode: S.optional(S.String),
+      last_refresh: S.optional(S.String),
+      tokens: S.Struct({
+        access_token: S.String,
+        id_token: S.optional(S.String),
+        account_id: S.optional(S.String),
+      }),
+    }),
+  ),
+);
+const readClaims = S.decodeUnknownSync(S.fromJsonString(S.Struct({ exp: S.Finite })));
+const readDevices = S.decodeUnknownSync(
+  S.fromJsonString(S.Struct({ pending: S.Array(S.Struct({ requestId: S.String })) })),
+);
 type CodexLogin = {
   auth_mode?: string;
   last_refresh?: string;
@@ -82,19 +100,19 @@ type CodexLogin = {
  */
 function codexLogin(): CodexLogin {
   const home = process.env.CODEX_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".codex");
-  let login: Partial<CodexLogin>;
+  let login: ReturnType<typeof readLogin>;
   let expires: number;
   try {
-    login = JSON.parse(NodeFS.readFileSync(NodePath.join(home, "auth.json"), "utf8"));
-    const claims = Buffer.from(login.tokens!.access_token.split(".")[1]!, "base64url");
-    expires = (JSON.parse(claims.toString()) as { exp: number }).exp * 1000;
+    login = readLogin(NodeFS.readFileSync(NodePath.join(home, "auth.json"), "utf8"));
+    const claims = Buffer.from(login.tokens.access_token.split(".")[1]!, "base64url");
+    expires = readClaims(claims.toString()).exp * 1000;
   } catch {
     throw new Error("the gateways run on your Codex sign-in: run `codex login` first.");
   }
   if (!(expires > Date.now() + 60_000)) {
     throw new Error("your Codex sign-in has run out: start `codex` once to renew it.");
   }
-  const { access_token, id_token, account_id } = login.tokens!;
+  const { access_token, id_token, account_id } = login.tokens;
   return {
     auth_mode: login.auth_mode,
     last_refresh: login.last_refresh,
@@ -239,9 +257,7 @@ function approveDevices(offset: number): number {
   const openclaw = (...args: string[]) =>
     docker(offset, ["exec", "-T", "openclaw", "node", "openclaw.mjs", "devices", ...args]);
   const list = openclaw("list", "--json");
-  const { pending } = JSON.parse(list.slice(list.indexOf("{"))) as {
-    pending: { requestId: string }[];
-  };
+  const { pending } = readDevices(list.slice(list.indexOf("{")));
   for (const { requestId } of pending) openclaw("approve", requestId);
   return pending.length;
 }

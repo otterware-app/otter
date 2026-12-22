@@ -1,6 +1,6 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/shared/effects";
-import { z } from "zod";
+import { attempt } from "@otter/shared/effects";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { SupportTerminals } from "@otter/shared/support";
@@ -11,16 +11,11 @@ type Terminals = HostOS["terminals"];
 
 const preferenceFile = (home: string) => path.join(home, "support-terminal.json");
 
+const terminalId = S.String.check(S.isPattern(/^[\w.-]+$/));
+const readTerminal = S.decodeUnknownEffect(S.fromJsonString(terminalId));
 const selectedTerminal = (home: string) =>
   attempt(() => fs.readFile(preferenceFile(home), "utf8")).pipe(
-    Effect.flatMap((text) =>
-      evaluate(() =>
-        z
-          .string()
-          .regex(/^[\w.-]+$/)
-          .parse(JSON.parse(text)),
-      ),
-    ),
+    Effect.flatMap(readTerminal),
     Effect.orElseSucceed(() => null),
   );
 

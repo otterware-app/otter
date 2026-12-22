@@ -50,6 +50,7 @@
     "@babel/core": "^7.29.13",
     "@sentry/cli": "3.8.0",
     "@types/node": "catalog:",
+    "effect": "catalog:",
     "jscpd": "5.4.3",
     "knip": "6.54.0",
     "playwright-core": "1.60.0",

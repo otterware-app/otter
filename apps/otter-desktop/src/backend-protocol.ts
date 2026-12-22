@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import type { UpcomingEvent } from "@otter/contracts";
 import type { AppSettings, NotificationMatch, NotificationSpec, PickedFile } from "@otter/core";
 
@@ -45,14 +46,15 @@ export type FromBackend =
     }
   | ({ type: "effect" } & MainEffect);
 
-export type AppInfo = {
-  stateDir: string;
-  version: string;
-  packaged: boolean;
-  resourcesPath: string;
-  errorReports: boolean;
-};
-
+const appInfoSchema = S.Struct({
+  stateDir: S.String,
+  version: S.String,
+  packaged: S.Boolean,
+  resourcesPath: S.String,
+  errorReports: S.Boolean,
+});
+export type AppInfo = typeof appInfoSchema.Type;
+const readAppInfo = S.decodeUnknownSync(S.fromJsonString(appInfoSchema));
 const APP_INFO_ENV = "OTTER_APP_INFO";
 
 export const appInfoEnv = (info: AppInfo) => ({ [APP_INFO_ENV]: JSON.stringify(info) });
@@ -60,5 +62,5 @@ export const appInfoEnv = (info: AppInfo) => ({ [APP_INFO_ENV]: JSON.stringify(i
 let info: AppInfo | null = null;
 
 export function appInfo(): AppInfo {
-  return (info ??= JSON.parse(process.env[APP_INFO_ENV] ?? "null") as AppInfo);
+  return (info ??= readAppInfo(process.env[APP_INFO_ENV] ?? "null"));
 }

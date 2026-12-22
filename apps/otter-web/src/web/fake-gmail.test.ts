@@ -1,8 +1,10 @@
+import * as S from "effect/Schema";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Platform, SqlDatabase } from "@otter/core";
 import { DEMO_ACCOUNTS } from "@otter/shared/demo-mailboxes";
 
+const readLabels = S.decodeUnknownSync(S.Struct({ labelIds: S.Array(S.String) }));
 const EMAIL = DEMO_ACCOUNTS[0]!.email;
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
 
@@ -114,7 +116,7 @@ describe("core's Gmail provider on the made-up mailbox", { timeout: 60_000 }, ()
     expect(unread()).toEqual([]);
     // The write can still be on its way (pending) while the first syncs run.
     const labels = async () =>
-      ((await (await gmail(`/messages/${ids[0]}`)).json()) as { labelIds: string[] }).labelIds;
+      readLabels(await (await gmail(`/messages/${ids[0]}`)).json()).labelIds;
     await until(async () => !(await labels()).includes("UNREAD"), "the write to reach Gmail");
   });
 

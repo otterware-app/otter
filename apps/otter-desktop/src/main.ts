@@ -1,3 +1,5 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import { handleShell } from "./handlers/ipc.ts";
 import { app, BrowserWindow, Menu, ipcMain, nativeTheme, shell } from "electron";
 import * as fs from "node:fs";
@@ -75,19 +77,21 @@ app.on("second-instance", (_event, argv) => {
   else void focusMainWindow();
 });
 
+const readAppearance = S.decodeUnknownSync(S.fromJsonString(S.Record(recordKey, S.Unknown)));
+let appearance: Record<string, unknown> = {};
 function themeFile(): string {
   return path.join(app.getPath("userData"), "appearance.json");
 }
 
 function restoreThemeSource(): void {
   try {
-    const stored = JSON.parse(fs.readFileSync(themeFile(), "utf-8")) as { themeSource?: unknown };
+    appearance = readAppearance(fs.readFileSync(themeFile(), "utf-8"));
     if (
-      stored.themeSource === "light" ||
-      stored.themeSource === "dark" ||
-      stored.themeSource === "system"
+      appearance.themeSource === "light" ||
+      appearance.themeSource === "dark" ||
+      appearance.themeSource === "system"
     ) {
-      nativeTheme.themeSource = stored.themeSource;
+      nativeTheme.themeSource = appearance.themeSource;
     }
   } catch {
     // First launch: follow the system.
@@ -107,7 +111,7 @@ ipcMain.handle("nativeTheme:getInfo", () => themeInfo());
 ipcMain.handle("nativeTheme:setThemeSource", async (_event, source: unknown) => {
   if (source !== "light" && source !== "dark" && source !== "system") return;
   nativeTheme.themeSource = source as ThemeSource;
-  await fs.promises.writeFile(themeFile(), JSON.stringify({ themeSource: source }));
+  await fs.promises.writeFile(themeFile(), JSON.stringify({ ...appearance, themeSource: source }));
 });
 
 ipcMain.handle("app:region", () => app.getLocaleCountryCode() || undefined);

@@ -1,6 +1,8 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/shared/effects";
-import { z } from "zod";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type BrowserWindow, app, dialog, nativeImage } from "electron";
@@ -78,15 +80,23 @@ function describe(
   };
 }
 
-const disabledManifest = z.looseObject({
-  name: z.string().optional(),
-  version: z.string().optional(),
-  description: z.string().optional(),
-  icons: z.record(z.string(), z.string()).optional().catch(undefined),
-  permissions: z.array(z.string()).optional(),
-  host_permissions: z.array(z.string()).optional(),
-  content_scripts: z.array(z.object({ matches: z.array(z.string()).optional() })).optional(),
-});
+const disabledManifest = S.StructWithRest(
+  S.Struct({
+    name: S.optional(S.String),
+    version: S.optional(S.String),
+    description: S.optional(S.String),
+    icons: S.optional(S.Record(recordKey, S.String)).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+    permissions: S.optional(S.mutable(S.Array(S.String))),
+    host_permissions: S.optional(S.mutable(S.Array(S.String))),
+    content_scripts: S.optional(
+      S.mutable(S.Array(S.Struct({ matches: S.optional(S.mutable(S.Array(S.String))) }))),
+    ),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const readManifest = S.decodeUnknownSync(disabledManifest);
 
 export function listExtensions(): BrowserExtension[] {
   const loaded = getBrowserSession()
@@ -100,7 +110,7 @@ export function listExtensions(): BrowserExtension[] {
       const dir = installedVersion(disabledDir(), id);
       if (!dir) continue;
       try {
-        const manifest = disabledManifest.parse(
+        const manifest = readManifest(
           JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")),
         );
         off.push(describe(id, dir, manifest, false));

@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 // The user's installed desktop app, which `pnpm dev:desktop:real` runs a copy of
 // (docs/development.md#what-a-dev-run-opens-on). Data flows one way, out of it: nothing here
 // writes to the installed app's own data.
@@ -124,9 +125,10 @@ function copyMailCache(source: string, target: string): void {
   }
 }
 
+const readFileFields = S.decodeUnknownSync(S.fromJsonString(S.Record(S.String, S.Unknown)));
 function readJson(file: string): Record<string, unknown> | null {
   try {
-    return JSON.parse(NodeFS.readFileSync(file, "utf8"));
+    return readFileFields(NodeFS.readFileSync(file, "utf8"));
   } catch {
     return null;
   }

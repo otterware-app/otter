@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 // `pnpm dev:desktop:demo --login` (and `pnpm dev:demo --login`): signs the demo
 // Gmail mailboxes in to Google, and the demo Outlook mailboxes in to
 // Microsoft, once, as the app would, and saves each sign-in in .env.local's
@@ -20,6 +21,22 @@ import { GMAIL_SCOPES } from "../packages/contracts/src/google.ts";
 import { MICROSOFT_AUTHORITY, OUTLOOK_SCOPES } from "../packages/contracts/src/microsoft.ts";
 import { signInPage } from "../packages/shared/src/sign-in-page.ts";
 
+const readClaims = S.decodeUnknownSync(S.fromJsonString(S.Struct({ email: S.optional(S.String) })));
+const readTokens = S.decodeUnknownSync(
+  S.Struct({
+    id_token: S.optional(S.String),
+    access_token: S.optional(S.String),
+    refresh_token: S.optional(S.String),
+    error: S.optional(S.String),
+    error_description: S.optional(S.String),
+  }),
+);
+const readProfile = S.decodeUnknownSync(
+  S.Struct({
+    mail: S.optional(S.NullOr(S.String)),
+    userPrincipalName: S.optional(S.NullOr(S.String)),
+  }),
+);
 const AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 
@@ -85,9 +102,9 @@ async function signIn(client: GoogleClient, email: string): Promise<string> {
       redirect_uri: redirectUri,
       code_verifier: verifier,
     });
-    const claims = JSON.parse(
+    const claims = readClaims(
       Buffer.from(tokens.id_token?.split(".")[1] ?? "", "base64url").toString() || "{}",
-    ) as { email?: string };
+    );
     if (claims.email?.toLowerCase() !== email.toLowerCase()) {
       throw new Error(`That was ${claims.email ?? "an account without an address"}, not ${email}.`);
     }
@@ -107,12 +124,7 @@ async function tokenRequest(
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: client.id, client_secret: client.secret, ...params }),
   });
-  const json = (await response.json()) as {
-    id_token?: string;
-    refresh_token?: string;
-    error?: string;
-    error_description?: string;
-  };
+  const json = readTokens(await response.json());
   if (!response.ok) {
     throw new Error(`Google token request failed: ${json.error_description ?? json.error}`);
   }
@@ -184,22 +196,19 @@ async function signInMicrosoft(client: MicrosoftClient, email: string): Promise<
         scope: OUTLOOK_SCOPES.join(" "),
       }),
     });
-    const tokens = (await response.json()) as {
-      access_token?: string;
-      refresh_token?: string;
-      error?: string;
-      error_description?: string;
-    };
+    const tokens = readTokens(await response.json());
     if (!response.ok || !tokens.access_token) {
       throw new Error(
         `Microsoft token request failed: ${tokens.error_description ?? tokens.error}`,
       );
     }
-    const me = (await (
-      await fetch("https://graph.microsoft.com/v1.0/me?$select=mail,userPrincipalName", {
-        headers: { Authorization: `Bearer ${tokens.access_token}` },
-      })
-    ).json()) as { mail?: string | null; userPrincipalName?: string | null };
+    const me = readProfile(
+      await (
+        await fetch("https://graph.microsoft.com/v1.0/me?$select=mail,userPrincipalName", {
+          headers: { Authorization: `Bearer ${tokens.access_token}` },
+        })
+      ).json(),
+    );
     const signedIn = (me.mail || me.userPrincipalName || "").toLowerCase();
     if (signedIn !== email.toLowerCase()) {
       throw new Error(`That was ${signedIn || "an account without an address"}, not ${email}.`);

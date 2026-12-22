@@ -1,3 +1,6 @@
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import type { SitePermission, Request as Asked } from "../protocol.ts";
 import { handleBrowser } from "./ipc.ts";
 import { app, systemPreferences, type WebContents } from "electron";
@@ -10,8 +13,9 @@ import { host } from "./host.ts";
 /** What a site may ask for, Chrome's way: the user answers, once or for good. */
 export type { SitePermission } from "../protocol.ts";
 
-type Decisions = Record<string, Partial<Record<SitePermission, boolean>>>;
-
+const readDecisions = S.decodeUnknownSync(S.fromJsonString(S.Record(recordKey, S.Unknown)));
+type Decisions = Record<string, unknown>;
+const readSite = S.decodeUnknownOption(S.Record(recordKey, S.Unknown));
 /** Granted without asking (Chrome's too); anything not here or asked is refused. */
 const ALLOWED = new Set(["fullscreen", "clipboard-sanitized-write", "pointerLock"]);
 
@@ -21,7 +25,7 @@ let decisions: Decisions | null = null;
 function load(): Decisions {
   if (decisions) return decisions;
   try {
-    decisions = JSON.parse(fs.readFileSync(file(), "utf8")) as Decisions;
+    decisions = readDecisions(fs.readFileSync(file(), "utf8"));
   } catch {
     decisions = {};
   }
@@ -30,7 +34,10 @@ function load(): Decisions {
 
 function remember(origin: string, permissions: SitePermission[], allow: boolean): void {
   const all = load();
-  all[origin] = { ...all[origin], ...Object.fromEntries(permissions.map((p) => [p, allow])) };
+  all[origin] = {
+    ...sitePermissions(origin),
+    ...Object.fromEntries(permissions.map((p) => [p, allow])),
+  };
   fs.writeFileSync(file(), JSON.stringify(all));
 }
 
@@ -42,7 +49,7 @@ export function forgetPermissions(origin?: string): void {
 }
 
 export function sitePermissions(origin: string): Partial<Record<SitePermission, boolean>> {
-  return load()[origin] ?? {};
+  return Option.getOrElse(readSite(load()[origin]), () => ({}));
 }
 
 /** Chromium's names for what a page asks, as the sites' permissions Otter asks about. */

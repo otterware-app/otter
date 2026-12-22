@@ -1,13 +1,27 @@
+import * as S from "effect/Schema";
 import { imapMailboxKey, type ImapSettings } from "@otter/contracts/mail";
 import * as accountStore from "@otter/runtime/connections/account-store";
 
 import { native } from "./native.ts";
 
+const server = S.Struct({
+  host: S.String,
+  port: S.Finite,
+  security: S.Literals(["tls", "starttls"]),
+});
+const readBinding = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      generation: S.String,
+      settings: S.Struct({ username: S.String, imap: server, smtp: server }),
+    }),
+  ),
+);
 const PREFIX = "imap-password:";
 
 function matches(binding: string, settings: ImapSettings) {
   try {
-    const parsed = JSON.parse(binding) as { generation?: string; settings: ImapSettings };
+    const parsed = readBinding(binding);
     return (
       !!parsed.generation &&
       imapMailboxKey(parsed.settings) === imapMailboxKey(settings) &&

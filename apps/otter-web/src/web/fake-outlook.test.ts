@@ -1,3 +1,5 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Platform, SqlDatabase } from "@otter/core";
@@ -6,9 +8,23 @@ const GRAPH = "https://graph.microsoft.com/v1.0";
 const EMAIL = "jordan.lee@contoso.example";
 const AUTH = { Authorization: `Bearer outlook-demo:${EMAIL}` };
 
-type Item = Record<string, unknown> & { id: string };
-type Page = { value: Item[]; "@odata.nextLink"?: string; "@odata.deltaLink"?: string };
-
+const item = S.StructWithRest(S.Struct({ id: S.String }), [S.Record(recordKey, S.Unknown)]);
+type Item = typeof item.Type;
+const pageSchema = S.Struct({
+  value: S.Array(item),
+  "@odata.nextLink": S.optional(S.String),
+  "@odata.deltaLink": S.optional(S.String),
+});
+type Page = typeof pageSchema.Type;
+const readPage = S.decodeUnknownSync(pageSchema);
+const readItem = S.decodeUnknownSync(item);
+const readBatch = S.decodeUnknownSync(
+  S.Struct({
+    responses: S.Array(
+      S.Struct({ id: S.String, status: S.Finite, body: S.Record(recordKey, S.Unknown) }),
+    ),
+  }),
+);
 function memoryFiles(): Platform["files"] {
   const files = new Map<string, Uint8Array>();
   return {
@@ -35,15 +51,17 @@ async function install() {
   return fake;
 }
 
-async function graph<T = Page>(path: string, init: RequestInit = {}): Promise<T> {
+async function request(path: string, init: RequestInit = {}): Promise<unknown> {
   const response = await fetch(path.startsWith("https://") ? path : `${GRAPH}${path}`, {
     ...init,
     headers: { ...AUTH, "Content-Type": "application/json", ...init.headers },
   });
   if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
   const text = await response.text();
-  return (text ? JSON.parse(text) : {}) as T;
+  return text ? JSON.parse(text) : {};
 }
+const graph = async (path: string, init?: RequestInit) => readPage(await request(path, init));
+const graphItem = async (path: string, init?: RequestInit) => readItem(await request(path, init));
 
 async function followDelta(link: string, pageSize = 5) {
   const items: Item[] = [];
@@ -60,8 +78,7 @@ async function followDelta(link: string, pageSize = 5) {
   return { items, deltaLink, pages };
 }
 
-const folderId = async (name: string) =>
-  (await graph<{ id: string }>(`/me/mailFolders/${name}?$select=id`)).id;
+const folderId = async (name: string) => (await graphItem(`/me/mailFolders/${name}?$select=id`)).id;
 
 const select = "id,subject,isRead,parentFolderId,conversationId";
 
@@ -76,9 +93,8 @@ describe("the pretend Graph", () => {
   beforeEach(install);
 
   it("answers well-known folders in a $batch, and 404 for ones it doesn't have", async () => {
-    const answer = await graph<{ responses: { id: string; status: number; body: Item }[] }>(
-      "/$batch",
-      {
+    const answer = readBatch(
+      await request("/$batch", {
         method: "POST",
         body: JSON.stringify({
           requests: ["inbox", "archive", "syncissues"].map((name, i) => ({
@@ -87,7 +103,7 @@ describe("the pretend Graph", () => {
             url: `/me/mailFolders/${name}?$select=id`,
           })),
         }),
-      },
+      }),
     );
     const byId = new Map(answer.responses.map((r) => [r.id, r]));
     expect(byId.get("0")).toMatchObject({ status: 200, body: { id: expect.any(String) } });
@@ -109,16 +125,16 @@ describe("the pretend Graph", () => {
     expect(quiet.items).toEqual([]);
 
     const [read, moved, gone] = first.items;
-    await graph(`/me/messages/${read.id}`, {
+    await request(`/me/messages/${read.id}`, {
       method: "PATCH",
       body: JSON.stringify({ isRead: !read.isRead }),
     });
-    const movedTo = await graph<Item>(`/me/messages/${moved.id}/move`, {
+    const movedTo = await graphItem(`/me/messages/${moved.id}/move`, {
       method: "POST",
       body: JSON.stringify({ destinationId: "archive" }),
     });
     expect(movedTo).toMatchObject({ id: moved.id, parentFolderId: archive });
-    await graph(`/me/messages/${gone.id}/permanentDelete`, { method: "POST" });
+    await request(`/me/messages/${gone.id}/permanentDelete`, { method: "POST" });
 
     const changes = await followDelta(quiet.deltaLink);
     expect(changes.items).toEqual(
@@ -171,17 +187,17 @@ describe("the pretend Graph", () => {
       `/me/messages?$filter=${encodeURIComponent("isDraft eq false")}&$search=${encodeURIComponent('"subject:lunch"')}&$select=id,conversationId,internetMessageId`,
     );
     const lunch = value[0];
-    const reply = await graph<Item>(`/me/messages/${lunch.id}/createReply`, { method: "POST" });
+    const reply = await graphItem(`/me/messages/${lunch.id}/createReply`, { method: "POST" });
     expect(reply).toMatchObject({ isDraft: true, conversationId: lunch.conversationId });
-    await graph(`/me/messages/${reply.id}`, {
+    await request(`/me/messages/${reply.id}`, {
       method: "PATCH",
       body: JSON.stringify({
         toRecipients: [{ emailAddress: { address: EMAIL } }],
         body: { contentType: "html", content: "<p>See you there</p>" },
       }),
     });
-    await graph(`/me/messages/${reply.id}/send`, { method: "POST" });
-    const sent = await graph<Item>(`/me/messages/${reply.id}?$select=isDraft,parentFolderId`);
+    await request(`/me/messages/${reply.id}/send`, { method: "POST" });
+    const sent = await graphItem(`/me/messages/${reply.id}?$select=isDraft,parentFolderId`);
     expect(sent).toMatchObject({ isDraft: false, parentFolderId: await folderId("sentitems") });
     const thread = await graph(
       `/me/messages?$filter=${encodeURIComponent(`conversationId eq '${String(lunch.conversationId)}'`)}&$select=id,parentFolderId,isRead`,
@@ -215,11 +231,11 @@ describe("the pretend Graph", () => {
       `/me/events?$filter=${encodeURIComponent(`iCalUId eq '${uid}'`)}&$top=1`,
     );
     expect(found.value[0]).toMatchObject({ responseStatus: { response: "notResponded" } });
-    await graph(`/me/events/${found.value[0].id}/accept`, {
+    await request(`/me/events/${found.value[0].id}/accept`, {
       method: "POST",
       body: JSON.stringify({ sendResponse: true }),
     });
-    const event = await graph<Item>(`/me/events/${found.value[0].id}`);
+    const event = await graphItem(`/me/events/${found.value[0].id}`);
     expect(event).toMatchObject({ responseStatus: { response: "accepted" }, showAs: "busy" });
   });
 });
@@ -349,7 +365,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
       attachmentId: nextDetail.attachments[0].id,
     });
     expect(atob(newBytes.base64)).toBe("new");
-    const saved = await graph<Item>(`/me/messages/${second.messageId}`);
+    const saved = await graphItem(`/me/messages/${second.messageId}`);
     expect((saved.body as { content: string }).content).toContain("Second");
     await invoke("gmail:deleteDraft", { accountId: EMAIL, draftId: second.draftId });
     expect(
@@ -363,7 +379,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
       "gmail:saveDraft",
       { accountId: EMAIL, to: EMAIL, subject: "Shared draft", body: "Initial" },
     );
-    await graph(`/me/messages/${draft.messageId}`, {
+    await request(`/me/messages/${draft.messageId}`, {
       method: "PATCH",
       body: JSON.stringify({ body: { contentType: "html", content: "<p>Edited elsewhere</p>" } }),
     });
@@ -377,7 +393,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
       body: "My edit",
     });
     expect(result).toMatchObject({ conflict: true, messageId: draft.messageId });
-    expect((await graph<Item>(`/me/messages/${draft.messageId}`)).body).toMatchObject({
+    expect((await graphItem(`/me/messages/${draft.messageId}`)).body).toMatchObject({
       content: "<p>Edited elsewhere</p>",
     });
     const fresh = await invoke<{ draftRevision: string; bodyHtml: string }>(
@@ -418,7 +434,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
       }),
     ).toMatchObject({ conflict: true, messageId: draft.messageId });
     expect(raced).toBe(true);
-    expect((await graph<Item>(`/me/messages/${draft.messageId}`)).body).toMatchObject({
+    expect((await graphItem(`/me/messages/${draft.messageId}`)).body).toMatchObject({
       content: "<p>Other edit</p>",
     });
   });
@@ -431,9 +447,9 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
       subject: "Sent elsewhere",
       body: "Keep this",
     });
-    await graph(`/me/messages/${draft.messageId}/send`, { method: "POST" });
+    await request(`/me/messages/${draft.messageId}/send`, { method: "POST" });
     await invoke("gmail:deleteDraft", { accountId: EMAIL, draftId: draft.draftId });
-    expect(await graph<Item>(`/me/messages/${draft.messageId}`)).toMatchObject({
+    expect(await graphItem(`/me/messages/${draft.messageId}`)).toMatchObject({
       isDraft: false,
       subject: "Sent elsewhere",
     });
@@ -502,7 +518,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
     await invoke("gmail:markLabelRead", { accountId: EMAIL, labelId: "INBOX" });
     expect(unread()).toEqual([]);
     for (const id of ids) {
-      expect(await graph<Item>(`/me/messages/${id}`)).toMatchObject({ isRead: true });
+      expect(await graphItem(`/me/messages/${id}`)).toMatchObject({ isRead: true });
     }
   });
 
@@ -521,7 +537,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
       messageId: mail.id,
       addLabelIds: ["category:Finance"],
     });
-    expect(await graph<Item>(`/me/messages/${mail.id}`)).toMatchObject({
+    expect(await graphItem(`/me/messages/${mail.id}`)).toMatchObject({
       parentFolderId: originalFolder,
       categories: expect.arrayContaining(["Finance", "Urgent"]),
     });
@@ -531,7 +547,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
       addLabelIds: [target.id],
       removeLabelIds: ["INBOX"],
     });
-    expect(await graph<Item>(`/me/messages/${mail.id}`)).toMatchObject({
+    expect(await graphItem(`/me/messages/${mail.id}`)).toMatchObject({
       parentFolderId: target.id.slice("folder:".length),
       categories: expect.arrayContaining(["Finance", "Urgent"]),
     });
@@ -541,7 +557,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
       addLabelIds: ["INBOX"],
       removeLabelIds: [target.id],
     });
-    expect(await graph<Item>(`/me/messages/${mail.id}`)).toMatchObject({
+    expect(await graphItem(`/me/messages/${mail.id}`)).toMatchObject({
       parentFolderId: originalFolder,
       categories: expect.arrayContaining(["Finance", "Urgent"]),
     });
@@ -655,7 +671,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
     );
     expect(conversation.value.filter((m) => m.parentFolderId === archive)).toHaveLength(2);
     expect(
-      await graph<Item>(`/me/messages/${lunch.id}?$select=flag,categories,isRead`),
+      await graphItem(`/me/messages/${lunch.id}?$select=flag,categories,isRead`),
     ).toMatchObject({ flag: { flagStatus: "flagged" }, categories: ["Follow up"], isRead: true });
 
     await invoke("gmail:syncAccount", { accountId: EMAIL });
@@ -698,7 +714,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
     const uid = "sprint-review-demo@acme.example";
     const filter = `$filter=${encodeURIComponent(`iCalUId eq '${uid}'`)}`;
     const [event] = (await graph(`/me/events?${filter}`)).value;
-    await graph(`/me/events/${event!.id}`, { method: "DELETE" });
+    await request(`/me/events/${event!.id}`, { method: "DELETE" });
     const sent = async () =>
       (await graph(`/me/mailFolders/sentitems/messages?$select=id&$top=100`)).value.length;
     const sentBefore = await sent();

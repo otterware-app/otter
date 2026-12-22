@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 /**
  * Measures Otter Mail for iPhone over the 50,000-message fake Gmail mailbox: builds a simulator
  * Release with `EXPO_PUBLIC_OTTER_MAIL_BENCHMARK=auto`, installs it fresh on an iPhone simulator
@@ -53,27 +54,42 @@ function output(command: string, args: string[]): string {
   return result.stdout.trim();
 }
 
+const readDevices = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      devices: S.Record(
+        S.String,
+        S.Array(S.Struct({ udid: S.String, name: S.String, state: S.String })),
+      ),
+    }),
+  ),
+);
+const readRuntimes = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      runtimes: S.Array(
+        S.Struct({
+          identifier: S.String,
+          platform: S.String,
+          isAvailable: S.Boolean,
+          version: S.String,
+          supportedDeviceTypes: S.Array(S.Struct({ identifier: S.String })),
+        }),
+      ),
+    }),
+  ),
+);
 type Device = { udid: string; name: string; state: string };
 
 const IPHONE = "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro";
 
 function simulator(nameOrId: string): Device & { runtime: string } {
-  const list = JSON.parse(output("xcrun", ["simctl", "list", "devices", "available", "-j"])) as {
-    devices: Record<string, Device[]>;
-  };
+  const list = readDevices(output("xcrun", ["simctl", "list", "devices", "available", "-j"]));
   for (const [runtime, devices] of Object.entries(list.devices)) {
     const found = devices.find((d) => d.udid === nameOrId || d.name === nameOrId);
     if (found) return { ...found, runtime };
   }
-  const runtimes = JSON.parse(output("xcrun", ["simctl", "list", "runtimes", "-j"])) as {
-    runtimes: {
-      identifier: string;
-      platform: string;
-      isAvailable: boolean;
-      version: string;
-      supportedDeviceTypes: { identifier: string }[];
-    }[];
-  };
+  const runtimes = readRuntimes(output("xcrun", ["simctl", "list", "runtimes", "-j"]));
   const runtime = runtimes.runtimes
     .filter(
       (r) =>
@@ -152,22 +168,27 @@ while (!NodeFS.existsSync(resultFile)) {
 }
 spawnSync("xcrun", ["simctl", "terminate", device.udid, bundleId]);
 
-type Blocks = {
-  longest: number;
-  longestAt: number | null;
-  p95: number;
-  cpuAtLongest?: number;
-  longestCpu: number;
-  sqlite?: { operation: string; ms: number; at: number };
-};
-const result = JSON.parse(NodeFS.readFileSync(resultFile, "utf8")) as {
-  firstRowMs: number;
-  firstSync: Blocks;
-  rowsVisible: Blocks;
-  replay?: Blocks & { changes: number; ms: number };
-  error?: string;
-};
-
+const blocks = S.Struct({
+  longest: S.Finite,
+  longestAt: S.NullOr(S.Finite),
+  p95: S.Finite,
+  cpuAtLongest: S.optional(S.Finite),
+  longestCpu: S.Finite,
+  sqlite: S.optional(S.Struct({ operation: S.String, ms: S.Finite, at: S.Finite })),
+});
+type Blocks = typeof blocks.Type;
+const readResult = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      firstRowMs: S.Finite,
+      firstSync: blocks,
+      rowsVisible: blocks,
+      replay: S.optional(S.Struct({ ...blocks.fields, changes: S.Finite, ms: S.Finite })),
+      error: S.optional(S.String),
+    }),
+  ),
+);
+const result = readResult(NodeFS.readFileSync(resultFile, "utf8"));
 const ms = (n: number) => `${n.toLocaleString("en-US")} ms`;
 const passes = (b: Blocks) => b.longest <= GATE.longest && b.p95 <= GATE.p95;
 const line = (name: string, b: Blocks, gated: boolean) =>

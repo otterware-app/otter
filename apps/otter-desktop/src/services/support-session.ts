@@ -1,6 +1,8 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/shared/effects";
-import { z } from "zod";
 import { constants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -73,34 +75,43 @@ export const rememberSupportSession = Effect.fnUntraced(function* (
   );
 });
 
-const sessionFile = z.looseObject({
-  id: z.string(),
-  agent: z.enum(["claude", "codex"]),
-  report: z.custom<SupportReport>(validSupportReport),
-  body: z.string().max(MAX_SUPPORT_BODY),
-  hasScreenshot: z.boolean().catch(false),
-  diagnostics: z
-    .custom<SupportSession["diagnostics"]>(
-      (value) =>
+const readId = S.decodeUnknownEffect(S.fromJsonString(S.String));
+const sessionFile = S.StructWithRest(
+  S.Struct({
+    id: S.String,
+    agent: S.Literals(["claude", "codex"]),
+    report: S.declare(validSupportReport),
+    body: S.String.check(S.isMaxLength(MAX_SUPPORT_BODY)),
+    hasScreenshot: S.Boolean.pipe(
+      S.withDecodingDefault(Effect.succeed(false)),
+      S.catchDecoding(() => Effect.succeed(Option.some(false))),
+    ),
+    diagnostics: S.declare(
+      (value): value is SupportSession["diagnostics"] =>
         value === null ||
         (typeof value === "object" &&
           value !== null &&
           "schemaVersion" in value &&
           value.schemaVersion === 1),
-    )
-    .catch(null),
-});
+    ).pipe(
+      S.withDecodingDefault(Effect.succeed(null)),
+      S.catchDecoding(() => Effect.succeed(Option.some(null))),
+    ),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const readSession = S.decodeUnknownEffect(S.fromJsonString(sessionFile));
 
 export const resumeSupportSession = (home: string) =>
   Effect.gen(function* () {
     const active = yield* readFile(path.join(home, "support", "active.json"));
-    const id = yield* evaluate(() => z.string().parse(JSON.parse(active)));
+    const id = yield* readId(active);
     const directory = yield* checkedDirectory(home, id);
     const text = yield* readFile(
       path.join(directory, "session.json"),
       MAX_SUPPORT_BODY * 2 + 15_000,
     );
-    const session = yield* evaluate(() => sessionFile.parse(JSON.parse(text)));
+    const session = yield* readSession(text);
     return session.id === id ? session : null;
   }).pipe(Effect.catchCause(() => Effect.succeed(null)));
 

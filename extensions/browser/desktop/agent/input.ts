@@ -1,8 +1,10 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/shared/effects";
+import { attempt } from "@otter/shared/effects";
 import { send, type Attached, type Session } from "./session.ts";
 
+const dimensionsSchema = S.Tuple([S.Finite, S.Finite]);
+const readDimensions = S.decodeUnknownEffect(dimensionsSchema);
 /** A ref's element as a remote object in its frame. */
 const element = Effect.fnUntraced(function* (state: Attached, ref: unknown) {
   const match = typeof ref === "string" ? /^s(\d+)f(\d+)e\d+$/.exec(ref) : null;
@@ -143,9 +145,7 @@ export const scroll = Effect.fnUntraced(function* (
   const dimensions: unknown = yield* attempt(() =>
     state.contents.executeJavaScript("[innerWidth, innerHeight]"),
   );
-  const [width, height] = yield* evaluate(() =>
-    z.tuple([z.number(), z.number()]).parse(dimensions),
-  );
+  const [width, height] = yield* readDimensions(dimensions);
   const down = args.direction !== "up";
   yield* send(state, "Input.dispatchMouseEvent", {
     type: "mouseWheel",

@@ -1,9 +1,10 @@
+import * as Data from "effect/Data";
+import * as S from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import { attempt, evaluate } from "@otter/shared/effects";
-import { z } from "zod";
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { endianness } from "node:os";
@@ -14,13 +15,15 @@ const MAX_HOST_MESSAGE = 1024 * 1024;
 const MAX_BROWSER_MESSAGE = 64 * 1024 * 1024;
 const littleEndian = endianness() === "LE";
 
-const hostManifest = z.object({
-  name: z.string(),
-  path: z.string().refine(path.isAbsolute),
-  type: z.literal("stdio"),
-  allowed_origins: z.array(z.string()),
+const hostManifest = S.Struct({
+  name: S.String,
+  path: S.String.check(S.makeFilter(path.isAbsolute)),
+  type: S.Literal("stdio"),
+  allowed_origins: S.Array(S.String),
 });
+const readManifest = S.decodeUnknownEffect(S.fromJsonString(hostManifest));
 
+class ManifestMissing extends Data.TaggedError("ManifestMissing") {}
 export const findNativeHost = Effect.fnUntraced(function* (
   directories: readonly string[],
   name: string,
@@ -29,19 +32,18 @@ export const findNativeHost = Effect.fnUntraced(function* (
   if (!HOST_NAME.test(name))
     return yield* Effect.fail(new Error("Invalid native messaging host name specified."));
   for (const directory of directories) {
-    const source = yield* Effect.result(
-      attempt((signal) =>
-        readFile(path.join(directory, `${name}.json`), { encoding: "utf8", signal }),
+    const source = yield* attempt((signal) =>
+      readFile(path.join(directory, `${name}.json`), { encoding: "utf8", signal }),
+    ).pipe(
+      Effect.mapError((error): ManifestMissing | Error =>
+        "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")
+          ? new ManifestMissing()
+          : new Error("Couldn't read the native messaging host manifest.", { cause: error }),
       ),
+      Effect.catchTag("ManifestMissing", () => Effect.succeed(null)),
     );
-    if (source._tag === "Failure") {
-      const error = source.failure;
-      if ("code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) continue;
-      return yield* Effect.fail(
-        new Error("Couldn't read the native messaging host manifest.", { cause: error }),
-      );
-    }
-    const manifest = yield* evaluate(() => hostManifest.parse(JSON.parse(source.success))).pipe(
+    if (source === null) continue;
+    const manifest = yield* readManifest(source).pipe(
       Effect.mapError(() => new Error("Invalid native messaging host manifest.")),
     );
     if (manifest.name !== name)

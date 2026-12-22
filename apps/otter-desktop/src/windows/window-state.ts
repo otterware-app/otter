@@ -1,22 +1,34 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import { app, screen, type BrowserWindow, type Rectangle } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 type SavedFrame = Rectangle & { maximized?: boolean };
 
+const readFrames = S.decodeUnknownSync(S.fromJsonString(S.Record(recordKey, S.Unknown)));
+const isFrame = S.is(
+  S.Struct({
+    x: S.Finite,
+    y: S.Finite,
+    width: S.Finite,
+    height: S.Finite,
+    maximized: S.optional(S.Boolean),
+  }),
+);
 const SAVE_DELAY_MS = 400;
 
-let cachedFrames: Record<string, SavedFrame> | null = null;
+let cachedFrames: Record<string, unknown> | null = null;
 let cachedOpenWindows: number[] | null = null;
 
 function stateFile(): string {
   return path.join(app.getPath("userData"), "window-state.json");
 }
 
-function readAll(): Record<string, SavedFrame> {
+function readAll(): Record<string, unknown> {
   if (cachedFrames) return cachedFrames;
   try {
-    cachedFrames = JSON.parse(fs.readFileSync(stateFile(), "utf-8")) as Record<string, SavedFrame>;
+    cachedFrames = readFrames(fs.readFileSync(stateFile(), "utf-8"));
   } catch {
     cachedFrames = {};
   }
@@ -47,7 +59,7 @@ function isVisible(frame: Rectangle): boolean {
 
 export function savedFrame(key: string): SavedFrame | null {
   const frame = readAll()[key];
-  if (!frame || typeof frame.width !== "number" || !isVisible(frame)) return null;
+  if (!isFrame(frame) || !isVisible(frame)) return null;
   return frame;
 }
 
@@ -64,8 +76,9 @@ export function trackFrame(key: string, win: BrowserWindow): void {
     if (win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
     const all = readAll();
     const next: SavedFrame = { ...win.getNormalBounds(), maximized: win.isMaximized() };
-    if (sameFrame(all[key], next)) return;
-    all[key] = next;
+    const previous = all[key];
+    if (isFrame(previous) && sameFrame(previous, next)) return;
+    all[key] = isFrame(previous) ? { ...previous, ...next } : next;
     const body = JSON.stringify(all, null, 2);
     if (sync) {
       try {

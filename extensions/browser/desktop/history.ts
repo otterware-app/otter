@@ -1,13 +1,34 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { attempt } from "@otter/shared/effects";
-import { z } from "zod";
 import { handleBrowser } from "./ipc.ts";
 import { app, type WebContents } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 export type Visit = { url: string; title: string; time: number };
+
+const visitRecord = S.declare(
+  (v): v is Visit =>
+    typeof v === "object" &&
+    v !== null &&
+    "url" in v &&
+    typeof v.url === "string" &&
+    "title" in v &&
+    typeof v.title === "string" &&
+    "time" in v &&
+    typeof v.time === "number" &&
+    Number.isFinite(v.time),
+);
+const isVisit = S.is(visitRecord);
+const readVisits = S.decodeUnknownSync(S.fromJsonString(S.Array(S.Unknown)));
+function readHistory(text: string) {
+  const rows = readVisits(text).filter(isVisit);
+  for (const row of rows)
+    if (Object.hasOwn(row, "__proto__")) Reflect.deleteProperty(row, "__proto__");
+  return rows;
+}
 
 /** The pages visited in the browser, newest first: what History lists and the address bar suggests. */
 const MAX_VISITS = 5000;
@@ -19,14 +40,7 @@ let saving: Fiber.Fiber<void> | null = null;
 function load(): Visit[] {
   if (visits) return visits;
   try {
-    const visit = z.looseObject({ url: z.string(), title: z.string(), time: z.number() });
-    visits = z
-      .array(z.unknown())
-      .parse(JSON.parse(fs.readFileSync(file(), "utf8")))
-      .flatMap((value) => {
-        const row = visit.safeParse(value);
-        return row.success ? [row.data] : [];
-      });
+    visits = readHistory(fs.readFileSync(file(), "utf8"));
   } catch {
     visits = [];
   }

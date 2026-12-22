@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 /**
  * Measures the built desktop app (`pnpm build` first) on the made-up mailboxes, grown to a few
  * thousand messages: launch to mail on screen, the first sync, opening a message, switching
@@ -62,16 +63,29 @@ async function launch(home: string): Promise<{ app: ElectronApplication; page: P
   return { app, page, t0 };
 }
 
-type DemoMessage = {
-  id: string;
-  threadId: string;
-  labelIds: string[];
-  internalDate: number;
-  headers: { name: string; value: string }[];
-  html: string;
-  text: string;
-};
-
+const demoMessage = S.StructWithRest(
+  S.Struct({
+    id: S.String,
+    threadId: S.String,
+    labelIds: S.mutable(S.Array(S.String)),
+    internalDate: S.Finite,
+    headers: S.Array(S.Struct({ name: S.String, value: S.String })),
+    html: S.String,
+    text: S.String,
+  }),
+  [S.Record(S.String, S.Unknown)],
+);
+type DemoMessage = typeof demoMessage.Type;
+const readState = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      mailboxes: S.Record(
+        S.String,
+        S.Struct({ idPrefix: S.String, messages: S.Record(S.String, S.mutableKey(demoMessage)) }),
+      ),
+    }),
+  ),
+);
 /**
  * Caches `count` messages for the made-up Gmail mailbox, spread over the past two years, as a
  * finished sync would have (core's own mail store writes them). Only the cache: the made-up
@@ -81,11 +95,9 @@ type DemoMessage = {
  */
 function growMailbox(userData: string, count: number): void {
   const file = NodePath.join(userData, "demo-gmail.json");
-  const state = JSON.parse(NodeFS.readFileSync(file, "utf8"));
-  const box = state.mailboxes[MAILBOX];
-  const originals = (Object.values(box.messages) as DemoMessage[]).filter(
-    (m) => !m.labelIds.includes("DRAFT"),
-  );
+  const state = readState(NodeFS.readFileSync(file, "utf8"));
+  const box = state.mailboxes[MAILBOX]!;
+  const originals = Object.values(box.messages).filter((m) => !m.labelIds.includes("DRAFT"));
   const now = Date.now();
   const added: DemoMessage[] = [];
   for (let n = Object.keys(box.messages).length; n < count; n++) {

@@ -1,6 +1,8 @@
+import * as S from "effect/Schema";
 import type { DesktopBridge, UpdateChannel, UpdateState } from "@otter/contracts";
 import { releaseChannel } from "@otter/shared/release-channel";
 
+const readVersion = S.decodeUnknownSync(S.Struct({ version: S.String }));
 const CHECK_EVERY_MS = 30 * 60_000;
 
 const live = !import.meta.env.DEV && !__DEMO__;
@@ -28,7 +30,7 @@ async function check(): Promise<UpdateState> {
   set({ status: "checking" });
   try {
     const response = await fetch("/version.json", { cache: "no-store" });
-    const { version } = (await response.json()) as { version: string };
+    const { version } = readVersion(await response.json());
     return version === __APP_VERSION__
       ? set({ status: "up-to-date", availableVersion: null, checkedAt: Date.now(), message: null })
       : set({
