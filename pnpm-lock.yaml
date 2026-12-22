@@ -543,6 +543,9 @@ importers:
       '@otter/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@otter/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       '@tailwindcss/vite':
         specifier: 'catalog:'
         version: 4.3.3(@voidzero-dev/vite-plus-core@0.3.3(@types/node@24.12.4)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(typescript@5.9.3)(yaml@2.9.1))

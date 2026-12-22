@@ -89,7 +89,7 @@ CI refuses a change that makes the code worse in ways a tool can count. `pnpm li
 | Lines in a file                                          | 1,000          | `vite.config.ts`         |
 | `any`, unexplained `@ts-` comments, lint warnings        | none           | `vite.config.ts`         |
 | Unused files, exports and dependencies (Knip)            | none           | `knip.jsonc`             |
-| Copied code (jscpd)                                      | 0.66% of lines | `.jscpd.json`            |
+| Copied code (jscpd)                                      | 0.64% of lines | `.jscpd.json`            |
 | Suppressed rules, each with its reason                   | 73             | `scripts/health.test.ts` |
 
 Tests and made-up services are exempt from the first two and may use `any`. Limits only come down:

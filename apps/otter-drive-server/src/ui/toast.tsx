@@ -19,7 +19,7 @@ import {
   buildVisibleToastLayout,
   hasVisibleToastAction,
   shouldHideCollapsedToastContent,
-} from "./toast-layout";
+} from "@otter/ui/lib/toast-layout";
 
 /**
  * App toasts: Otter Mail's (Otter Code's toast system: Base UI toasts in a
