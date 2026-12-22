@@ -1,4 +1,6 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import type { PresenceDevice } from "@otter/contracts/relay";
 
 export type DeviceReport =
@@ -14,9 +16,10 @@ const nonEmpty = (value: unknown) => (typeof value === "string" && value ? value
 const finite = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
+const readMessage = S.decodeUnknownOption(S.Record(recordKey, S.Unknown));
 function parse(message: string): Record<string, unknown> | null {
   try {
-    return z.record(z.string(), z.unknown()).safeParse(JSON.parse(message)).data ?? null;
+    return Option.getOrNull(readMessage(JSON.parse(message)));
   } catch {
     return null;
   }

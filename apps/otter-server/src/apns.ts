@@ -1,5 +1,7 @@
-import { z } from "zod";
-import * as ResultValue from "effect/Result";
+import { transportFailure } from "./delivery.ts";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import * as Sentry from "@sentry/cloudflare";
@@ -238,52 +240,47 @@ const post = Effect.fnUntraced(function* (
     type,
   };
   // Errors and retries are handled by the durable alarm, never logged with tokens/payloads.
-  const sent = yield* Effect.result(
-    Effect.gen(function* () {
-      const token = yield* authorization(env);
-      return yield* attempt((signal) =>
-        transport(`${origin}/3/device/${device.token}`, {
-          method: "POST",
-          redirect: "manual",
-          headers: {
-            authorization: `bearer ${token}`,
-            "apns-topic": device.topic,
-            "apns-push-type": type,
-            "apns-priority": priority,
-            "apns-expiration": expiration,
-            "apns-collapse-id": collapse,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify(body),
-          signal,
-        }),
-      ).pipe(Effect.timeout(8000));
-    }),
+  const send = Effect.gen(function* () {
+    const token = yield* authorization(env);
+    return yield* attempt((signal) =>
+      transport(`${origin}/3/device/${device.token}`, {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          authorization: `bearer ${token}`,
+          "apns-topic": device.topic,
+          "apns-push-type": type,
+          "apns-priority": priority,
+          "apns-expiration": expiration,
+          "apns-collapse-id": collapse,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal,
+      }),
+    ).pipe(Effect.timeout(8000));
+  });
+  const response = yield* send.pipe(
+    Effect.mapError(transportFailure),
+    Effect.catchTag(
+      "TimeoutError",
+      () => failedRequest(),
+      (error) => failedRequest(error),
+    ),
   );
-  if (ResultValue.isFailure(sent)) {
-    const error = sent.failure;
-    const timeout = error instanceof Error && error.name === "TimeoutError";
-    log(
-      "apns.failed",
-      { ...fields, result: "retry", reason: timeout ? "timeout" : "error" },
-      "warn",
-    );
-    if (!timeout) Sentry.captureException(error, { tags: { provider: "apns" } });
-    return "retry";
+  function failedRequest(error?: Error) {
+    log("apns.failed", { ...fields, result: "retry", reason: error ? "error" : "timeout" }, "warn");
+    if (error) Sentry.captureException(error, { tags: { provider: "apns" } });
+    return Effect.succeed(null);
   }
-  const response = sent.success;
+  if (!response) return "retry";
   if (response.status === 200) {
     log("apns.sent", fields);
     return "sent";
   }
   const value = yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null));
-  const error =
-    z
-      .object({
-        reason: z.string().optional().catch(undefined),
-        timestamp: z.number().optional().catch(undefined),
-      })
-      .safeParse(value).data ?? null;
+
+  const error = Option.getOrNull(readFailure(value));
   const result = outcome(response.status, error, device);
   const failed = { ...fields, status: response.status, reason: error?.reason, result };
   log("apns.failed", failed, "warn");
@@ -318,3 +315,14 @@ function outcome(
 export function newer(historyId: string, previous?: string): boolean {
   return /^\d{1,20}$/.test(historyId) && (!previous || BigInt(historyId) > BigInt(previous));
 }
+
+const readFailure = S.decodeUnknownOption(
+  S.Struct({
+    reason: S.optional(S.String).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+    timestamp: S.optional(S.Finite).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);

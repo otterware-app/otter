@@ -1,4 +1,5 @@
-import { respond, Refused } from "./route-input.ts";
+import * as G from "effect/SchemaGetter";
+import { input, respond, Refused } from "./route-input.ts";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 /**
@@ -8,12 +9,11 @@ import * as Effect from "effect/Effect";
  * the devices read that from the gateway themselves. The relay passes pointers on and keeps none.
  */
 
-import { zValidator } from "@hono/zod-validator";
 import { and, count, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { agentTokenHash, newAgentToken } from "@otter/contracts/agent-tokens";
 import type { AgentChannel, AgentPointer } from "@otter/contracts/relay";
 
@@ -25,30 +25,31 @@ const MAX_CHANNELS = 20;
 /** How stale `lastUsedAt` may get before a pointer writes it again. */
 const LAST_USED_EVERY_MS = 60 * 60 * 1000;
 
-const id = z.string().max(200);
+const id = S.String.check(S.isMaxLength(200));
 /** Words for an alert, cut to fit rather than turned away: a long title shouldn't cost the push. */
 const shown = (limit: number) =>
-  z
-    .string()
-    .trim()
-    .transform((text) => Array.from(text).slice(0, limit).join(""));
-const pointer = z.strictObject({
-  kind: z.enum(["message", "question", "approval", "finished"]),
-  agentId: z.string().min(1).max(100),
-  sessionKey: z.string().max(300).nullable(),
-  approvalId: id.optional(),
-  approvalKind: z.enum(["exec", "plugin"]).optional(),
-  resolved: z.boolean().optional(),
-  questionId: id.optional(),
-  title: shown(200).optional(),
-  agentName: shown(100).optional(),
-  at: z.number().int().nonnegative(),
+  S.Trim.pipe(
+    S.decode({
+      decode: G.transform((text) => Array.from(text).slice(0, limit).join("")),
+      encode: G.passthrough(),
+    }),
+  );
+const pointer = S.Struct({
+  kind: S.Literals(["message", "question", "approval", "finished"]),
+  agentId: S.String.check(S.isMinLength(1), S.isMaxLength(100)),
+  sessionKey: S.NullOr(S.String.check(S.isMaxLength(300))),
+  approvalId: S.optional(id),
+  approvalKind: S.optional(S.Literals(["exec", "plugin"])),
+  resolved: S.optional(S.Boolean),
+  questionId: S.optional(id),
+  title: S.optional(shown(200)),
+  agentName: S.optional(shown(100)),
+  at: S.Natural,
 });
 
-const invalid = (result: { success: boolean }) => {
-  if (!result.success) throw new HTTPException(400, { message: "Invalid request." });
+const invalid = (): never => {
+  throw new HTTPException(400, { message: "Invalid request." });
 };
-
 /** The account's channels, behind the session check (worker.ts's `authed`). */
 export function routes(): Hono<App> {
   const app = new Hono<App>();
@@ -74,7 +75,9 @@ export function routes(): Hono<App> {
   );
   app.post(
     "/agent-channels",
-    zValidator("json", z.object({ label: z.string().trim().min(1).max(100) }), invalid),
+    input("json", S.Struct({ label: S.Trim.check(S.isMinLength(1), S.isMaxLength(100)) }), {
+      invalid,
+    }),
     (c) =>
       respond(
         Effect.gen(function* () {
@@ -155,7 +158,7 @@ export function gatewayRoutes(
           yield* attempt(() => next());
         }),
       ),
-    zValidator("json", pointer, invalid),
+    input("json", pointer, { invalid, strict: true }),
     (c) =>
       respond(
         Effect.gen(function* () {

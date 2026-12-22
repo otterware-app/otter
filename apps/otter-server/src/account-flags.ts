@@ -1,14 +1,16 @@
-import { z } from "zod";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import type { MeResponse } from "@otter/contracts/relay";
 
-const grants = z.record(
-  z.string(),
-  z.object({
-    flags: z.record(z.string(), z.union([z.boolean(), z.string()])).optional(),
-    entitlements: z.array(z.string()).optional(),
+const grants = S.Record(
+  recordKey,
+  S.Struct({
+    flags: S.optional(S.Record(recordKey, S.Union([S.Boolean, S.String]))),
+    entitlements: S.optional(S.Array(S.String)),
   }),
 );
 
+const read = S.decodeUnknownSync(grants);
 /**
  * What `OTTER_ACCOUNT_FLAGS` (JSON: an address, or "*" for everyone, to `{ flags, entitlements }`)
  * gives this account for `/v1/me`: nothing when it's unset, unreadable or names nobody here.
@@ -18,9 +20,9 @@ export function accountFlags(
   email: string,
 ): Pick<MeResponse, "flags" | "entitlements"> {
   if (!raw) return {};
-  let parsed: z.infer<typeof grants>;
+  let parsed: typeof grants.Type;
   try {
-    parsed = grants.parse(JSON.parse(raw));
+    parsed = read(JSON.parse(raw));
   } catch {
     return {};
   }

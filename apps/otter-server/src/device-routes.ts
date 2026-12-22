@@ -1,32 +1,29 @@
+import * as G from "effect/SchemaGetter";
 import * as Effect from "effect/Effect";
 import { Hono } from "hono";
 import type { App } from "./env.ts";
-import { zValidator } from "@hono/zod-validator";
 
-import { z } from "zod";
+import * as S from "effect/Schema";
 import * as push from "./push.ts";
 import * as notificationConnections from "./notification-connections.ts";
 import * as apns from "./apns.ts";
-import { respond, Refused, mailbox, rejectInvalid } from "./route-input.ts";
+import { input, respond, Refused, mailbox } from "./route-input.ts";
 export const deviceRoutes = new Hono<App>();
 
 deviceRoutes.put(
   "/push/device",
-  zValidator(
+  input(
     "json",
-    z
-      .object({
-        token: z
-          .string()
-          .regex(/^(?:[a-fA-F0-9]{2}){1,256}$/)
-          .transform((value) => value.toLowerCase()),
-        topic: z.string().min(1).max(255),
-        environment: z.enum(["sandbox", "production"]),
-        mode: z.enum(["off", "inbox", "all"]),
-        mailboxes: z.array(mailbox).max(32),
-      })
-      .strict(),
-    rejectInvalid,
+    S.Struct({
+      token: S.String.check(S.isPattern(/^(?:[a-fA-F0-9]{2}){1,256}$/)).pipe(
+        S.decode({ decode: G.transform((value) => value.toLowerCase()), encode: G.passthrough() }),
+      ),
+      topic: S.String.check(S.isMinLength(1), S.isMaxLength(255)),
+      environment: S.Literals(["sandbox", "production"]),
+      mode: S.Literals(["off", "inbox", "all"]),
+      mailboxes: S.mutable(S.Array(mailbox)).check(S.isMaxLength(32)),
+    }),
+    { strict: true },
   ),
   (c) =>
     respond(

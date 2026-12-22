@@ -62,29 +62,33 @@ export const renewWatch = Effect.fnUntraced(function* (
   renew: () => Effect.Effect<void, Error>,
 ) {
   const fields = { provider: row.provider, userId: row.user_id, email: row.email };
-  yield* attempt((signal) =>
+  const watch: Effect.Effect<void, Error | NotificationFailure> = attempt((signal) =>
     Sentry.startSpan(
       { name: "watch.renew", op: "watch.renew", attributes: { provider: row.provider } },
       () => Effect.runPromise(renew(), { signal }),
     ),
-  ).pipe(
-    Effect.tapError((error) =>
-      Effect.sync(() => {
-        const failure = error instanceof NotificationFailure ? error : undefined;
-        log(
-          "watch.failed",
-          { ...fields, reason: failure?.reason ?? "unexpected", detail: failure?.detail },
-          "warn",
-        );
-        // Revoked or missing consent is the user's to fix; the app asks them to reauthorize.
-        if (!failure?.reauthorize)
-          Sentry.captureException(error, {
-            tags: { provider: row.provider, reason: failure?.reason ?? "unexpected" },
-            extra: { detail: failure?.detail },
-            user: { id: row.user_id, email: row.email },
-          });
-      }),
+  );
+  yield* watch.pipe(
+    Effect.catchTag(
+      "NotificationFailure",
+      (error) => failed(error, error),
+      (error) => failed(error),
     ),
   );
+  function failed(error: Error, failure?: NotificationFailure) {
+    log(
+      "watch.failed",
+      { ...fields, reason: failure?.reason ?? "unexpected", detail: failure?.detail },
+      "warn",
+    );
+    // Revoked or missing consent is the user's to fix; the app asks them to reauthorize.
+    if (!failure?.reauthorize)
+      Sentry.captureException(error, {
+        tags: { provider: row.provider, reason: failure?.reason ?? "unexpected" },
+        extra: { detail: failure?.detail },
+        user: { id: row.user_id, email: row.email },
+      });
+    return Effect.fail(error);
+  }
   log("watch.renewed", { ...fields, until: cursor.watchedUntil });
 });

@@ -1,11 +1,13 @@
+import * as Option from "effect/Option";
+import * as G from "effect/SchemaGetter";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { deliverToAll } from "./delivery.ts";
 import { Hono, type MiddlewareHandler } from "hono";
-import { zValidator } from "@hono/zod-validator";
+
 import * as Sentry from "@sentry/cloudflare";
 import { bearerAuth } from "hono/bearer-auth";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { type RelayEvent } from "@otter/contracts/relay";
 import { googleKeys } from "./auth.ts";
 import { retryingReset } from "./durable-objects.ts";
@@ -17,7 +19,7 @@ import * as store from "./store.ts";
 import * as notificationConnections from "./notification-connections.ts";
 import { log } from "./log.ts";
 import { type Env, type App } from "./env.ts";
-import { respond, hub, mailbox } from "./route-input.ts";
+import { input, respond, hub, mailbox } from "./route-input.ts";
 export const pushRoutes = new Hono<App>();
 
 /** A provider's push, sent on to the devices of everyone who linked the mailbox; `then` runs after, per user. */
@@ -57,10 +59,15 @@ const fanOut = Effect.fnUntraced(function* (
  * shared…), signed with Drive's own key, published at its /api/auth/jwks: each of their devices
  * hears `drive` and refreshes what it shows. It says nothing of what changed.
  */
-const driveChange = z.object({
-  event: z.literal("otter.drive.changed"),
-  users: z.array(z.string().min(1).max(200)).min(1).max(1000),
+
+const driveChange = S.Struct({
+  event: S.Literal("otter.drive.changed"),
+  users: S.Array(S.String.check(S.isMinLength(1), S.isMaxLength(200))).check(
+    S.isMinLength(1),
+    S.isMaxLength(1000),
+  ),
 });
+const readDriveChange = S.decodeUnknownResult(driveChange);
 
 pushRoutes.post("/push/drive", (c) =>
   respond(
@@ -82,35 +89,52 @@ pushRoutes.post("/push/drive", (c) =>
         ),
       );
       if (!verified) return c.body(null, 401);
-      const parsed = driveChange.safeParse(verified.payload);
-      if (!parsed.success) return c.body(null, 400);
+      const parsed = readDriveChange(verified.payload);
+      if (parsed._tag === "Failure") return c.body(null, 400);
       const event = { type: "drive", email: "" } satisfies RelayEvent;
-      yield* deliverToAll([...new Set(parsed.data.users)], (userId) =>
+      yield* deliverToAll([...new Set(parsed.success.users)], (userId) =>
         retryingReset(
           () => hub(c.env, userId),
           (target) => target.publish(event),
         ),
       );
-      log("push.drive", { users: parsed.data.users.length });
+      log("push.drive", { users: parsed.success.users.length });
       return c.body(null, 204);
     }),
   ),
 );
 
-const graphNotifications = z.object({
-  value: z.preprocess(
-    (value) => (Array.isArray(value) ? value.slice(0, 100) : []),
-    z.array(z.object({ clientState: z.string() }).nullable().catch(null)),
+const graphNotifications = S.Struct({
+  value: S.Unknown.pipe(
+    S.decode({
+      decode: G.transform((value) => (Array.isArray(value) ? value.slice(0, 100) : [])),
+      encode: G.passthrough(),
+    }),
+    S.decodeTo(
+      S.Array(
+        S.NullOr(S.Struct({ clientState: S.String })).pipe(
+          S.catchDecoding(() => Effect.succeed(Option.some(null))),
+        ),
+      ),
+    ),
+    S.withDecodingDefaultType(Effect.sync(() => [])),
   ),
 });
-const pubsub = z.object({ message: z.object({ data: z.string() }) });
-const gmailNotification = z.object({
+const readGraphNotifications = S.decodeUnknownOption(graphNotifications);
+
+const pubsub = S.Struct({ message: S.Struct({ data: S.String }) });
+const readPubsub = S.decodeUnknownOption(pubsub);
+
+const gmailNotification = S.Struct({
   emailAddress: mailbox,
-  historyId: z
-    .union([z.string(), z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)])
-    .transform(String)
-    .pipe(z.string().regex(/^\d{1,20}$/)),
+  historyId: S.Union([S.String, S.Natural]).pipe(
+    S.decodeTo(S.String.check(S.isPattern(/^\d{1,20}$/)), {
+      decode: G.transform(String),
+      encode: G.passthroughSubtype(),
+    }),
+  ),
 });
+const readGmailNotification = S.decodeUnknownResult(gmailNotification);
 
 /**
  * Pub/Sub push of a Gmail notification (`{ emailAddress, historyId }`), sent
@@ -134,9 +158,9 @@ pushRoutes.post(
   (c) =>
     respond(
       Effect.gen(function* () {
-        const body = pubsub.safeParse(
-          yield* attempt(() => c.req.json()).pipe(Effect.orElseSucceed(() => null)),
-        ).data;
+        const body = Option.getOrUndefined(
+          readPubsub(yield* attempt(() => c.req.json()).pipe(Effect.orElseSucceed(() => null))),
+        );
         let data: unknown = null;
         try {
           data = JSON.parse(
@@ -145,20 +169,20 @@ pushRoutes.post(
         } catch {
           // not a Gmail notification
         }
-        const parsed = gmailNotification.safeParse(data);
-        if (!parsed.success) return c.body(null, 204);
+        const parsed = readGmailNotification(data);
+        if (parsed._tag === "Failure") return c.body(null, 204);
 
-        const email = parsed.data.emailAddress.toLowerCase();
+        const email = parsed.success.emailAddress.toLowerCase();
         const event = {
           type: "mail",
           email,
-          historyId: parsed.data.historyId,
+          historyId: parsed.success.historyId,
         } satisfies RelayEvent;
         const users = yield* store.usersWithMailbox(c.var.db, email, "gmail");
         yield* fanOut(c.env, "gmail", event, users, (userId) =>
           retryingReset(
             () => hub(c.env, userId),
-            (target) => target.queuePush(userId, email, parsed.data.historyId),
+            (target) => target.queuePush(userId, email, parsed.success.historyId),
           ),
         );
         return c.body(null, 204);
@@ -166,8 +190,8 @@ pushRoutes.post(
     ),
 );
 
-const pushMailbox = zValidator("param", z.object({ email: mailbox }), (result, c) => {
-  if (!result.success) return c.body(null, 202);
+const pushMailbox = input("param", S.Struct({ email: mailbox }), {
+  invalid: () => new Response(null, { status: 202 }),
 });
 const graphValidation: MiddlewareHandler<App> = async (c, next) => {
   const token = c.req.query("validationToken");
@@ -188,9 +212,11 @@ pushRoutes.post("/push/outlook/:email", pushMailbox, graphValidation, (c) =>
     Effect.gen(function* () {
       const { email } = c.req.valid("param");
       const notifications =
-        graphNotifications.safeParse(
-          yield* attempt(() => c.req.json()).pipe(Effect.orElseSucceed(() => null)),
-        ).data?.value ?? [];
+        Option.getOrUndefined(
+          readGraphNotifications(
+            yield* attempt(() => c.req.json()).pipe(Effect.orElseSucceed(() => null)),
+          ),
+        )?.value ?? [];
       let genuine = false;
       for (const note of notifications) {
         const state = note?.clientState;
@@ -236,9 +262,11 @@ pushRoutes.post("/push/calendar/:email", pushMailbox, graphValidation, (c) =>
           provider = "gmail";
       } else {
         const notifications =
-          graphNotifications.safeParse(
-            yield* attempt(() => c.req.json()).pipe(Effect.orElseSucceed(() => null)),
-          ).data?.value ?? [];
+          Option.getOrUndefined(
+            readGraphNotifications(
+              yield* attempt(() => c.req.json()).pipe(Effect.orElseSucceed(() => null)),
+            ),
+          )?.value ?? [];
         for (const note of notifications) {
           const state = note?.clientState;
           if (

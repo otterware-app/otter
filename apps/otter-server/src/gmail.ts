@@ -1,6 +1,8 @@
+import * as Option from "effect/Option";
+import { signInError } from "./input-errors.ts";
 import * as Data from "effect/Data";
-import { z } from "zod";
-import { attempt, evaluate } from "@otter/shared/effects";
+import * as S from "effect/Schema";
+import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 // Only the relay can unseal refresh tokens; the browser keeps the sealed value and the relay stores none.
 
@@ -61,21 +63,25 @@ export const stateUser = Effect.fnUntraced(function* (
   return payload.sub!;
 });
 
-const oauthTokens = z
-  .object({
-    access_token: z.string(),
-    expires_in: z.number(),
-    refresh_token: z.string().nullish(),
-    id_token: z.string().nullish(),
-    scope: z.string().nullish(),
-  })
-  .transform((t) => ({
+const oauthTokens = S.Struct({
+  access_token: S.String,
+  expires_in: S.Finite,
+  refresh_token: S.optional(S.NullOr(S.String)),
+  id_token: S.optional(S.NullOr(S.String)),
+  scope: S.optional(S.NullOr(S.String)),
+});
+const readTokens = S.decodeUnknownEffect(oauthTokens, { errors: "all" });
+const readError = S.decodeUnknownOption(S.Struct({ error: S.String }));
+const readRefreshToken = S.decodeUnknownEffect(S.String);
+function tokens(t: typeof oauthTokens.Type) {
+  return {
     ...t,
     refresh_token: t.refresh_token ?? undefined,
     id_token: t.id_token ?? undefined,
     scope: t.scope ?? undefined,
-  }));
-type GoogleTokens = z.infer<typeof oauthTokens>;
+  };
+}
+type GoogleTokens = ReturnType<typeof tokens>;
 export const requestTokens = Effect.fnUntraced(function* <E extends Error>(
   url: string,
   params: Record<string, string>,
@@ -90,9 +96,11 @@ export const requestTokens = Effect.fnUntraced(function* <E extends Error>(
     }),
   );
   const body = yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null));
-  const error = z.object({ error: z.string() }).safeParse(body).data?.error;
+  const error = Option.getOrUndefined(readError(body))?.error;
   if (!response.ok || error) return yield* Effect.fail(failure(error ?? `HTTP ${response.status}`));
-  return yield* evaluate(() => oauthTokens.parse(body));
+  return tokens(
+    yield* readTokens(body).pipe(Effect.mapError((error) => signInError(error.issue, body))),
+  );
 });
 const tokenRequest = (env: Env, params: Record<string, string>) =>
   requestTokens(
@@ -198,7 +206,7 @@ export const refresh = Effect.fnUntraced(function* (
   // A grant sealed for another client can't be refreshed: sign in again.
   if (payload.clientId !== clientId(env))
     return yield* Effect.fail(new GoogleTokenError("invalid_grant"));
-  const refreshToken = yield* evaluate(() => z.string().parse(payload.refreshToken));
+  const refreshToken = yield* readRefreshToken(payload.refreshToken);
   const tokens = yield* tokenRequest(env, {
     grant_type: "refresh_token",
     refresh_token: refreshToken,

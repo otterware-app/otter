@@ -13,7 +13,10 @@
 import { execFileSync } from "node:child_process";
 import * as NodeFS from "node:fs";
 
-import type { RelayEvent } from "@otter/contracts/relay";
+import * as S from "effect/Schema";
+const readEvent = S.decodeUnknownSync(
+  S.Struct({ type: S.String, historyId: S.optional(S.String) }),
+);
 
 const RELAY_URL = process.env.RELAY_URL ?? "https://relay.mail.otterware.app";
 const config = NodeFS.readFileSync(`${import.meta.dirname}/../wrangler.jsonc`, "utf8");
@@ -70,9 +73,9 @@ try {
   const socket = new WebSocket(`${RELAY_URL.replace(/^http/, "ws")}/v1/events`, {
     headers: { authorization: `Bearer ${session.token}` },
   } as unknown as string[]);
-  const events: RelayEvent[] = [];
+  const events: ReturnType<typeof readEvent>[] = [];
   socket.addEventListener("message", (e) => {
-    if (e.data !== "pong") events.push(JSON.parse(String(e.data)) as RelayEvent);
+    if (e.data !== "pong") events.push(readEvent(JSON.parse(String(e.data))));
   });
   await new Promise((resolve, reject) => {
     socket.addEventListener("open", resolve);

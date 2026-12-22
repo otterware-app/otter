@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/shared/effects";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { accessToken, NotificationFailure, type Connection } from "./notification-connections.ts";
 import * as outlook from "./outlook.ts";
 import type { Env } from "./env.ts";
@@ -19,22 +19,27 @@ const MESSAGE_PAGES = 5;
 const NEVER_ALERTING_FOLDERS = ["sentitems", "drafts", "junkemail", "deleteditems"];
 
 type Graph = <A>(
-  schema: z.ZodType<A>,
+  read: (value: unknown) => Effect.Effect<A, S.SchemaError>,
   path: string,
   options?: RequestInit,
 ) => Effect.Effect<A, ReadFailure>;
-const id = z.object({ id: z.string() });
-const messageSchema = id.extend({
-  parentFolderId: z.string(),
-  isRead: z.boolean().nullish(),
-  isDraft: z.boolean().nullish(),
-  receivedDateTime: z.string().nullish(),
+const id = S.Struct({ id: S.String });
+const messageSchema = S.Struct({
+  ...id.fields,
+  parentFolderId: S.String,
+  isRead: S.optional(S.NullOr(S.Boolean)),
+  isDraft: S.optional(S.NullOr(S.Boolean)),
+  receivedDateTime: S.optional(S.NullOr(S.String)),
 });
-type Message = z.infer<typeof messageSchema>;
-const messages = z.object({
-  value: z.array(messageSchema).nullish(),
-  "@odata.nextLink": z.string().nullish(),
+type Message = typeof messageSchema.Type;
+const readMessage = S.decodeUnknownEffect(messageSchema);
+const messages = S.Struct({
+  value: S.optional(S.NullOr(S.Array(messageSchema))),
+  "@odata.nextLink": S.optional(S.NullOr(S.String)),
 });
+const readEmpty = S.decodeUnknownEffect(S.Unknown);
+const readId = S.decodeUnknownEffect(id);
+const readMessages = S.decodeUnknownEffect(messages);
 type Folders = { inbox: string; neverAlerting: Set<string> };
 
 const isUnread = (message: Omit<Message, "receivedDateTime">, { neverAlerting }: Folders) =>
@@ -78,7 +83,7 @@ const subscribe = Effect.fnUntraced(function* (
   yield* deleteSubscriptionWithoutReads(graph, cursor);
   const subscription =
     (yield* extendSubscription(graph, cursor, expirationDateTime)) ??
-    (yield* graph(id, "/subscriptions", {
+    (yield* graph(readId, "/subscriptions", {
       method: "POST",
       body: JSON.stringify({
         changeType: OUTLOOK_CHANGES,
@@ -100,7 +105,7 @@ const deleteSubscriptionWithoutReads = Effect.fnUntraced(function* (
   cursor: MailCursor,
 ) {
   if (!cursor.subscriptionId || cursor.subscriptionChanges === OUTLOOK_CHANGES) return;
-  yield* graph(z.unknown(), subscriptionPath(cursor.subscriptionId), { method: "DELETE" }).pipe(
+  yield* graph(readEmpty, subscriptionPath(cursor.subscriptionId), { method: "DELETE" }).pipe(
     Effect.ignore,
   );
   cursor.subscriptionId = undefined;
@@ -110,10 +115,10 @@ const extendSubscription = Effect.fnUntraced(function* (
   graph: Graph,
   { subscriptionId }: MailCursor,
   expirationDateTime: string,
-): Effect.fn.Return<z.infer<typeof id> | undefined, Error> {
+): Effect.fn.Return<typeof id.Type | undefined, Error> {
   if (!subscriptionId) return undefined;
   const body = JSON.stringify({ expirationDateTime });
-  return yield* graph(id, subscriptionPath(subscriptionId), { method: "PATCH", body }).pipe(
+  return yield* graph(readId, subscriptionPath(subscriptionId), { method: "PATCH", body }).pipe(
     Effect.catchTag("MissingResource", () => Effect.succeed(undefined)),
   );
 });
@@ -128,7 +133,7 @@ const alertFolders = Effect.fnUntraced(function* (
   };
 });
 
-function nextPage(result: z.infer<typeof messages>, root: string): string | undefined {
+function nextPage(result: typeof messages.Type, root: string): string | undefined {
   const next = result["@odata.nextLink"];
   if (typeof next !== "string" || !next) return undefined;
   const { origin, pathname } = new URL(next);
@@ -154,7 +159,7 @@ const newMail = Effect.fnUntraced(function* (
   });
   let url: string | undefined = root + "/me/messages?" + params;
   for (let page = 0; page < MESSAGE_PAGES; page++) {
-    const result: z.infer<typeof messages> = yield* json(messages, url, token);
+    const result: typeof messages.Type = yield* json(readMessages, url, token);
     for (const message of result.value ?? []) {
       if (message.receivedDateTime && message.receivedDateTime > newest)
         newest = message.receivedDateTime;
@@ -177,7 +182,7 @@ const unreadSince = Effect.fnUntraced(function* (graph: Graph, since: number, fo
     $select: UNREAD_FIELDS,
     $top: "500",
   });
-  const result = yield* graph(messages, "/me/messages?" + params);
+  const result = yield* graph(readMessages, "/me/messages?" + params);
   const unread = (result.value ?? []).filter((m) => isUnread(m, folders));
   return { ids: new Set(unread.map((m) => m.id)), complete: !result["@odata.nextLink"] };
 });
@@ -188,7 +193,7 @@ const stillUnread = Effect.fnUntraced(function* (
   folders: Folders,
 ): Effect.fn.Return<boolean, ReadFailure> {
   return yield* graph(
-    messageSchema,
+    readMessage,
     `/me/messages/${encodeURIComponent(id)}?$select=${UNREAD_FIELDS}`,
   ).pipe(
     Effect.map((m) => isUnread(m, folders)),
@@ -205,7 +210,7 @@ export const outlookEligible = Effect.fnUntraced(function* (
   const root = `${env.MICROSOFT_GRAPH_URL ?? "https://graph.microsoft.com"}/v1.0`;
   return yield* Effect.gen(function* () {
     const current = yield* json(
-      messageSchema,
+      readMessage,
       `${root}/me/messages/${encodeURIComponent(message.messageId)}?$select=id,isRead,isDraft,parentFolderId`,
       token,
     );
@@ -219,7 +224,7 @@ export const outlookEligible = Effect.fnUntraced(function* (
 function folderIds(names: string[], root: string, token: string) {
   return Effect.forEach(
     names,
-    (name) => json(id, `${root}/me/mailFolders/${name}?$select=id`, token),
+    (name) => json(readId, `${root}/me/mailFolders/${name}?$select=id`, token),
     { concurrency: 4 },
   );
 }

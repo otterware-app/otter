@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { PreventSchedulerYield } from "effect/Scheduler";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
@@ -79,13 +80,14 @@ type SessionOrigin = {
 export const SESSION_HEADER = "x-otter-session";
 
 /** Kept with a device's socket: the agent session it has on screen, whether the computer is active, and when it said so. */
-const attachment = z.object({
-  session: z.string().optional(),
-  active: z.boolean().optional(),
-  device: z.enum(["web", "desktop", "ios"]).optional(),
-  at: z.number().optional(),
+const attachment = S.Struct({
+  session: S.optional(S.String),
+  active: S.optional(S.Boolean),
+  device: S.optional(S.Literals(["web", "desktop", "ios"])),
+  at: S.optional(S.Finite),
 });
-type Attachment = z.infer<typeof attachment>;
+const read = S.decodeUnknownOption(attachment);
+type Attachment = typeof attachment.Type;
 
 /** Sends an agent pointer to every eligible Otter Agents iPhone, respecting the account's mode. */
 export const deliverAgentPush = Effect.fnUntraced(function* (
@@ -622,7 +624,7 @@ export class UserHub extends DurableObject<Env> {
   watching(session: string): boolean {
     const since = Date.now() - WATCHING_FOR_MS;
     return this.ctx.getWebSockets().some((socket) => {
-      const said = attachment.safeParse(socket.deserializeAttachment()).data;
+      const said = Option.getOrUndefined(read(socket.deserializeAttachment()));
       return said?.session === session && (said.at ?? 0) > since;
     });
   }
@@ -631,7 +633,7 @@ export class UserHub extends DurableObject<Env> {
   computerActive(): boolean {
     const since = Date.now() - WATCHING_FOR_MS;
     return this.ctx.getWebSockets().some((socket) => {
-      const said = attachment.safeParse(socket.deserializeAttachment()).data;
+      const said = Option.getOrUndefined(read(socket.deserializeAttachment()));
       return (
         (said?.device === "desktop" || said?.device === "web") &&
         said.active === true &&

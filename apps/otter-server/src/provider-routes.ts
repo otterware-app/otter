@@ -1,9 +1,8 @@
 import * as Effect from "effect/Effect";
 import { Hono } from "hono";
 import type { App } from "./env.ts";
-import { zValidator } from "@hono/zod-validator";
 
-import { z } from "zod";
+import * as S from "effect/Schema";
 import {
   GMAIL_SIGN_IN_CANCELLED,
   type CalendarWatchResponse,
@@ -14,7 +13,7 @@ import * as gmail from "./gmail.ts";
 import * as outlook from "./outlook.ts";
 import * as calendarPush from "./calendar-push.ts";
 import * as store from "./store.ts";
-import { respond, Refused, rejectInvalid, demoOnly, mailbox } from "./route-input.ts";
+import { input, respond, Refused, demoOnly, mailbox } from "./route-input.ts";
 export const providerRoutes = new Hono<App>();
 
 providerRoutes.get("/gmail/authorize", (c) =>
@@ -55,32 +54,36 @@ providerRoutes.get("/gmail/callback", (c) =>
   ),
 );
 
-function refreshFailure(error: Error, provider: string) {
-  if (!(error instanceof gmail.GoogleTokenError || error instanceof outlook.MicrosoftTokenError))
-    return new Refused({ status: 400, message: "Invalid sealed token." });
+function refreshFailure(
+  error: gmail.GoogleTokenError | outlook.MicrosoftTokenError,
+  provider: string,
+) {
   return error.revoked
     ? new Refused({ status: 410, message: `${provider} revoked this sign-in.` })
     : new Refused({ status: 502, message: error.message });
 }
 
-providerRoutes.post(
-  "/gmail/token",
-  zValidator("json", z.object({ sealed: z.string() }), rejectInvalid),
-  (c) =>
-    respond(
-      Effect.gen(function* () {
-        const result = yield* gmail
-          .refresh(c.env, c.var.session.user.id, c.req.valid("json").sealed)
-          .pipe(Effect.mapError((error) => refreshFailure(error, "Google")));
-        return c.json(result);
-      }),
-    ),
+providerRoutes.post("/gmail/token", input("json", S.Struct({ sealed: S.String })), (c) =>
+  respond(
+    Effect.gen(function* () {
+      const result = yield* gmail
+        .refresh(c.env, c.var.session.user.id, c.req.valid("json").sealed)
+        .pipe(
+          Effect.catchTag(
+            "GoogleTokenError",
+            (error) => Effect.fail(refreshFailure(error, "Google")),
+            () => Effect.fail(new Refused({ status: 400, message: "Invalid sealed token." })),
+          ),
+        );
+      return c.json(result);
+    }),
+  ),
 );
 
 providerRoutes.post(
   "/dev/gmail",
   demoOnly,
-  zValidator("json", z.object({ refreshToken: z.string().min(1) }), rejectInvalid),
+  input("json", S.Struct({ refreshToken: S.String.check(S.isMinLength(1)) })),
   (c) =>
     respond(
       Effect.gen(function* () {
@@ -94,7 +97,7 @@ providerRoutes.post(
 providerRoutes.post(
   "/dev/outlook",
   demoOnly,
-  zValidator("json", z.object({ refreshToken: z.string().min(1) }), rejectInvalid),
+  input("json", S.Struct({ refreshToken: S.String.check(S.isMinLength(1)) })),
   (c) =>
     respond(
       Effect.gen(function* () {
@@ -149,53 +152,50 @@ providerRoutes.get("/outlook/callback", (c) =>
   ),
 );
 
-providerRoutes.post(
-  "/outlook/token",
-  zValidator("json", z.object({ sealed: z.string() }), rejectInvalid),
-  (c) =>
-    respond(
-      Effect.gen(function* () {
-        const result = yield* outlook
-          .refresh(c.env, c.var.session.user.id, c.req.valid("json").sealed)
-          .pipe(Effect.mapError((error) => refreshFailure(error, "Microsoft")));
-        return c.json(result);
-      }),
-    ),
+providerRoutes.post("/outlook/token", input("json", S.Struct({ sealed: S.String })), (c) =>
+  respond(
+    Effect.gen(function* () {
+      const result = yield* outlook
+        .refresh(c.env, c.var.session.user.id, c.req.valid("json").sealed)
+        .pipe(
+          Effect.catchTag(
+            "MicrosoftTokenError",
+            (error) => Effect.fail(refreshFailure(error, "Microsoft")),
+            () => Effect.fail(new Refused({ status: 400, message: "Invalid sealed token." })),
+          ),
+        );
+      return c.json(result);
+    }),
+  ),
 );
 
-providerRoutes.post(
-  "/outlook/watch",
-  zValidator("json", z.object({ email: mailbox }), rejectInvalid),
-  (c) =>
-    respond(
-      Effect.gen(function* () {
-        const { email } = c.req.valid("json");
-        if ((yield* store.linkedProvider(c.var.db, c.var.session.user.id, email)) !== "outlook") {
-          return yield* new Refused({ status: 404, message: "No such Outlook mailbox." });
-        }
-        return c.json({
-          notificationUrl: outlook.notificationUrl(c.env, email),
-          clientState: yield* outlook.clientState(c.env, email),
-        } satisfies OutlookWatchResponse);
-      }),
-    ),
+providerRoutes.post("/outlook/watch", input("json", S.Struct({ email: mailbox })), (c) =>
+  respond(
+    Effect.gen(function* () {
+      const { email } = c.req.valid("json");
+      if ((yield* store.linkedProvider(c.var.db, c.var.session.user.id, email)) !== "outlook") {
+        return yield* new Refused({ status: 404, message: "No such Outlook mailbox." });
+      }
+      return c.json({
+        notificationUrl: outlook.notificationUrl(c.env, email),
+        clientState: yield* outlook.clientState(c.env, email),
+      } satisfies OutlookWatchResponse);
+    }),
+  ),
 );
 
-providerRoutes.post(
-  "/calendar/watch",
-  zValidator("json", z.object({ email: mailbox }), rejectInvalid),
-  (c) =>
-    respond(
-      Effect.gen(function* () {
-        const { email } = c.req.valid("json");
-        const provider = yield* store.linkedProvider(c.var.db, c.var.session.user.id, email);
-        if (provider !== "gmail" && provider !== "outlook") {
-          return yield* new Refused({ status: 404, message: "No such Gmail or Outlook mailbox." });
-        }
-        return c.json({
-          notificationUrl: calendarPush.notificationUrl(c.env, email),
-          token: yield* calendarPush.calendarToken(c.env, provider, email),
-        } satisfies CalendarWatchResponse);
-      }),
-    ),
+providerRoutes.post("/calendar/watch", input("json", S.Struct({ email: mailbox })), (c) =>
+  respond(
+    Effect.gen(function* () {
+      const { email } = c.req.valid("json");
+      const provider = yield* store.linkedProvider(c.var.db, c.var.session.user.id, email);
+      if (provider !== "gmail" && provider !== "outlook") {
+        return yield* new Refused({ status: 404, message: "No such Gmail or Outlook mailbox." });
+      }
+      return c.json({
+        notificationUrl: calendarPush.notificationUrl(c.env, email),
+        token: yield* calendarPush.calendarToken(c.env, provider, email),
+      } satisfies CalendarWatchResponse);
+    }),
+  ),
 );

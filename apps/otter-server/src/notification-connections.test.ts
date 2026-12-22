@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -97,6 +98,7 @@ beforeEach(() => {
   app.route("/v1", routes());
 });
 afterEach(() => vi.unstubAllGlobals());
+const readAuthorization = S.decodeUnknownSync(S.Struct({ url: S.optional(S.String) }));
 async function authorize(address = mailbox) {
   const response = await app.request(
     "https://relay.example.com/v1/notification-connections/authorize",
@@ -107,7 +109,7 @@ async function authorize(address = mailbox) {
     },
     env,
   );
-  const body = (await response.json().catch(() => ({}))) as { url?: string };
+  const body = readAuthorization(await response.json().catch(() => ({})));
   return { response, url: body.url ? new URL(body.url) : undefined };
 }
 function oauth(scope = googleScope, address = mailbox) {
@@ -134,6 +136,59 @@ describe("verified notification credentials", () => {
     expect(url!.searchParams.get("redirect_uri")).toBe(
       "https://relay.example.com/v1/gmail/callback",
     );
+  });
+  it("returns all notification input issues in field order without echoing credentials", async () => {
+    const response = await app.request(
+      "https://relay.example.com/v1/notification-connections/imap",
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          email: mailbox,
+          password: "private",
+          settings: {
+            username: "a",
+            imap: { host: "a", port: 0, security: "tls", extra: true },
+            smtp: { host: "b", port: 587, security: "starttls" },
+          },
+          unknown: 1,
+        }),
+      },
+      env,
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      success: false,
+      error: {
+        name: "ZodError",
+        message: JSON.stringify(
+          [
+            {
+              origin: "number",
+              code: "too_small",
+              minimum: 1,
+              inclusive: true,
+              path: ["settings", "imap", "port"],
+              message: "Too small: expected number to be >=1",
+            },
+            {
+              code: "unrecognized_keys",
+              keys: ["extra"],
+              path: ["settings", "imap"],
+              message: 'Unrecognized key: "extra"',
+            },
+            {
+              code: "unrecognized_keys",
+              keys: ["unknown"],
+              path: [],
+              message: 'Unrecognized key: "unknown"',
+            },
+          ],
+          null,
+          2,
+        ),
+      },
+    });
   });
   it("does not authorize another user's mailbox", async () => {
     const { response } = await authorize("unlinked@example.com");

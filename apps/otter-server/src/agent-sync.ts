@@ -1,5 +1,7 @@
+import * as Option from "effect/Option";
+import { readableItems } from "@otter/shared/schema";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
 
 import { attempt, evaluate } from "@otter/shared/effects";
 /**
@@ -57,7 +59,7 @@ const open = Effect.fnUntraced(function* (
         subject: userId,
       }),
     );
-    return z.string().safeParse(payload.value).data ?? null;
+    return typeof payload.value === "string" ? payload.value : null;
   }).pipe(Effect.orElseSucceed(() => null));
 });
 
@@ -239,23 +241,23 @@ type OldMailbox = {
   linked_at: number;
 };
 
-const object = z.custom<Record<string, unknown>>(
-  (value) => typeof value === "object" && value !== null && !Array.isArray(value),
-);
-const record = (value: unknown) => object.safeParse(value).data ?? {};
+const object = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const record = (value: unknown) => (object(value) ? value : {});
 // Import these opaque fields once, including formats used by other app versions.
-const settings = z.custom<MailboxRecord["imap"]>((value) => object.safeParse(value).success);
-const pictures = z.custom<MailboxRecord["aliasPictures"]>(
-  (value) => object.safeParse(value).success,
+const settings = S.decodeUnknownOption(
+  S.declare((value): value is NonNullable<MailboxRecord["imap"]> => object(value)),
 );
-const readable = <T>(schema: z.ZodType<T>) =>
-  z
-    .array(schema.nullable().catch(null))
-    .transform((items) => items.filter((item) => item !== null));
-const senders = readable(z.string());
-const aliases = readable(
-  z.custom<NonNullable<MailboxRecord["aliasMailboxes"]>[number]>(
-    (value) => z.object({ address: z.string() }).safeParse(value).success,
+const pictures = S.decodeUnknownOption(
+  S.declare((value): value is NonNullable<MailboxRecord["aliasPictures"]> => object(value)),
+);
+const senders = S.decodeUnknownOption(readableItems(S.String));
+const hasAddress = S.is(S.Struct({ address: S.String }));
+const aliases = S.decodeUnknownOption(
+  readableItems(
+    S.declare((value): value is NonNullable<MailboxRecord["aliasMailboxes"]>[number] =>
+      hasAddress(value),
+    ),
   ),
 );
 /**
@@ -282,17 +284,17 @@ export function oldAccountData(preferences: unknown, mailboxes: OldMailbox[]): A
     const provider = row.provider === "imap" || row.provider === "outlook" ? row.provider : "gmail";
     const signature = signatures[email];
     const fields: Partial<MailboxRecord> = {
-      imap: settings.safeParse(json(row.imap)).data,
+      imap: Option.getOrUndefined(settings(json(row.imap))),
       name: row.name ?? undefined,
       picture: row.picture ?? undefined,
       displayName: row.display_name ?? undefined,
       color: row.color ?? undefined,
       customPicture: row.custom_picture ?? undefined,
-      aliasPictures: pictures.safeParse(json(row.alias_pictures)).data,
+      aliasPictures: Option.getOrUndefined(pictures(json(row.alias_pictures))),
       ...(provider !== "gmail" && typeof signature === "string" && signature && { signature }),
       ...(provider === "imap" && {
-        sendAs: senders.safeParse(sendAs[email]).data,
-        aliasMailboxes: aliases.safeParse(aliasMailboxes[email]).data,
+        sendAs: Option.getOrUndefined(senders(sendAs[email])),
+        aliasMailboxes: Option.getOrUndefined(aliases(aliasMailboxes[email])),
       }),
     };
     mutations.push({

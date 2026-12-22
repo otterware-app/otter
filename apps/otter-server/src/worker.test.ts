@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as http from "node:http";
@@ -20,26 +22,95 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { unstable_startWorker } from "wrangler";
 import { derivedKey } from "./keys.ts";
 import { localConfig } from "../scripts/local-config.ts";
-import type {
-  AgentMutation,
-  AgentSyncRequest,
-  AgentSyncResponse,
-} from "@otter/contracts/agent-sync";
+import type { AgentMutation, AgentSyncRequest } from "@otter/contracts/agent-sync";
 import { MICROSOFT_CONSUMER_TENANT } from "@otter/contracts";
 import type { Chat } from "@otter/contracts/chats";
-import type { ListAccountsResponse, MeResponse, RelayEvent } from "@otter/contracts/relay";
+
 import {
   ALIAS_PICTURES_MAX,
   MAILBOX_PICTURE_MAX_LENGTH,
   TUNNEL_CLOSE,
 } from "@otter/contracts/relay";
-import type {
-  OutlookSignInResult,
-  OutlookTokenResponse,
-  CalendarWatchResponse,
-  OutlookWatchResponse,
-} from "@otter/contracts/relay";
 
+const extra = [S.Record(recordKey, S.Unknown)] as const;
+const user = S.Struct({ id: S.String, email: S.String, name: S.String });
+const readBody = S.decodeUnknownSync(S.Record(recordKey, S.Unknown));
+const readMe = S.decodeUnknownSync(
+  S.Struct({ user, pushTopic: S.String, outlook: S.optional(S.Boolean) }),
+);
+const readUser = S.decodeUnknownSync(S.Struct({ user }));
+const readUrl = S.decodeUnknownSync(S.Struct({ url: S.String }));
+const readConnections = S.decodeUnknownSync(
+  S.Struct({ connections: S.Array(S.Struct({ email: S.String, status: S.String })) }),
+);
+const readAccounts = S.decodeUnknownSync(
+  S.Struct({
+    accounts: S.Array(S.StructWithRest(S.Struct({ email: S.String, provider: S.String }), extra)),
+  }),
+);
+const readEvent = S.decodeUnknownSync(S.StructWithRest(S.Struct({ type: S.String }), extra));
+const readSessions = S.decodeUnknownSync(S.Array(S.Struct({ token: S.String })));
+const readOutlookWatch = S.decodeUnknownSync(
+  S.Struct({ notificationUrl: S.String, clientState: S.String }),
+);
+const readCalendarWatch = S.decodeUnknownSync(
+  S.Struct({ notificationUrl: S.String, token: S.String }),
+);
+const readSync = S.decodeUnknownSync(
+  S.Struct({
+    version: S.Natural,
+    lastMutationId: S.Natural,
+    more: S.Boolean,
+    changes: S.Array(S.StructWithRest(S.Struct({ key: S.String, value: S.Unknown }), extra)),
+  }),
+);
+const readChannel = S.decodeUnknownSync(
+  S.Struct({ channel: S.Struct({ id: S.String }), token: S.String }),
+);
+const readChannels = S.decodeUnknownSync(
+  S.StructWithRest(
+    S.Struct({
+      channels: S.Array(
+        S.StructWithRest(
+          S.Struct({ id: S.String, label: S.String, lastUsedAt: S.NullOr(S.Finite) }),
+          extra,
+        ),
+      ),
+    }),
+    extra,
+  ),
+);
+const signInResult = S.Struct({ email: S.String, sealed: S.String, accessToken: S.String });
+const readGooglePopup = S.decodeUnknownSync(
+  S.Struct({ type: S.String, result: S.optional(signInResult), error: S.optional(S.String) }),
+);
+const readGoogleToken = S.decodeUnknownSync(S.Struct({ accessToken: S.String, idToken: S.String }));
+const readOutlookPopup = S.decodeUnknownSync(
+  S.Struct({
+    type: S.String,
+    result: S.optional(
+      S.Struct({ ...signInResult.fields, name: S.String, sharedMail: S.optional(S.String) }),
+    ),
+    error: S.optional(S.String),
+  }),
+);
+const readOutlookToken = S.decodeUnknownSync(
+  S.Struct({
+    accessToken: S.String,
+    expiresIn: S.Finite,
+    idToken: S.NullOr(S.String),
+    sealed: S.String,
+  }),
+);
+const readRedirect = S.decodeUnknownSync(
+  S.Struct({ redirect: S.optional(S.Boolean), url: S.optional(S.String) }),
+);
+const readTokens = S.decodeUnknownSync(
+  S.Struct({ id_token: S.String, access_token: S.String, error: S.optional(S.String) }),
+);
+const readKeys = S.decodeUnknownSync(
+  S.Struct({ keys: S.mutable(S.Array(S.StructWithRest(S.Struct({ kty: S.String }), extra))) }),
+);
 const CLIENT_ID = "test-client.apps.googleusercontent.com";
 const WEB_CLIENT_ID = "997327858649-test-web.apps.googleusercontent.com";
 const NOTIFICATION_CLIENT_ID = "notification-client.apps.googleusercontent.com";
@@ -115,7 +186,7 @@ beforeAll(async () => {
     req.on("end", () => {
       let body: Record<string, unknown>;
       try {
-        body = JSON.parse(data) as Record<string, unknown>;
+        body = readBody(JSON.parse(data));
       } catch {
         res.writeHead(400).end();
         return;
@@ -248,7 +319,7 @@ beforeAll(async () => {
       }
       const authorization = req.headers.authorization ?? "";
       void fetch(`${base}/v1/me`, { headers: { authorization } }).then(async (me) => {
-        const { user } = me.ok ? ((await me.json()) as MeResponse) : { user: null };
+        const { user } = me.ok ? readMe(await me.json()) : { user: null };
         if (!user || user.email.startsWith("drive-refused")) res.writeHead(401).end("{}");
         else
           res
@@ -261,7 +332,7 @@ beforeAll(async () => {
     if (req.url === "/accounting/api/auth/suite-session" && req.method === "POST") {
       const authorization = req.headers.authorization ?? "";
       void fetch(`${base}/v1/me`, { headers: { authorization } }).then(async (me) => {
-        const { user } = me.ok ? ((await me.json()) as MeResponse) : { user: null };
+        const { user } = me.ok ? readMe(await me.json()) : { user: null };
         if (!user) res.writeHead(401).end("{}");
         else
           res
@@ -527,6 +598,8 @@ async function googleToken(form: URLSearchParams): Promise<[number, unknown]> {
   if (!email || (grant === "refresh_token" && email.startsWith("revoked@"))) {
     return [400, { error: "invalid_grant" }];
   }
+  if (email === "malformed@example.com")
+    return [200, { access_token: "private", expires_in: "invalid" }];
   return [
     200,
     {
@@ -599,7 +672,7 @@ async function signIn(email: string, sub?: string) {
   expect(response.status).toBe(200);
   const token = response.headers.get("set-auth-token");
   expect(token).toBeTruthy();
-  const { user } = (await response.json()) as { user: { id: string; email: string; name: string } };
+  const { user } = readUser(await response.json());
   return { token: token!, user };
 }
 
@@ -631,14 +704,14 @@ async function connectNotificationMailbox(
     returnTo: "desktop",
   });
   expect(response.status).toBe(200);
-  const { url } = (await response.json()) as { url: string };
+  const { url } = readUrl(await response.json());
   const state = new URL(url).searchParams.get("state")!;
   const result = await fetch(
     `${base}${new URL(new URL(url).searchParams.get("redirect_uri")!).pathname}?state=${encodeURIComponent(state)}&code=${encodeURIComponent((provider === "gmail" ? "code:" : "mcode:") + email)}`,
   );
-  const status = (await (await call("GET", "/v1/notification-connections", token)).json()) as {
-    connections: { email: string; status: string }[];
-  };
+  const status = readConnections(
+    await (await call("GET", "/v1/notification-connections", token)).json(),
+  );
   expect(status.connections.find((c) => c.email === email)?.status).toBe("ready");
   expect(await result.text()).toContain("Background notifications connected");
 }
@@ -656,7 +729,7 @@ const frozen = {
 async function listAccounts(token: string, query = "?providers=gmail,imap") {
   const response = await call("GET", `/v1/accounts${query}`, token);
   expect(response.status).toBe(200);
-  return ((await response.json()) as ListAccountsResponse).accounts;
+  return readAccounts(await response.json()).accounts;
 }
 
 async function push(notification: unknown, opts: { email?: string; aud?: string } = {}) {
@@ -681,13 +754,13 @@ async function connect(token: string) {
   const socket = new WebSocket(`${base.replace(/^http/, "ws")}/v1/events`, {
     headers: { authorization: `Bearer ${token}` },
   } as unknown as string[]);
-  const events: (RelayEvent | string)[] = [];
+  const events: (ReturnType<typeof readEvent> | string)[] = [];
   const closed = new Promise<number>((resolve) =>
     socket.addEventListener("close", (e) => resolve(e.code)),
   );
   socket.addEventListener("message", (e) => {
     const text = String(e.data);
-    events.push(text === "pong" ? text : (JSON.parse(text) as RelayEvent));
+    events.push(text === "pong" ? text : readEvent(JSON.parse(text)));
   });
   await new Promise<void>((resolve, reject) => {
     socket.addEventListener("open", () => resolve());
@@ -709,7 +782,7 @@ describe("sign-in", () => {
     const { token, user } = await signIn("Owner@Example.com", "owner-sub");
     expect(user).toMatchObject({ email: "owner@example.com", name: "Test User" });
 
-    const me = (await (await call("GET", "/v1/me", token)).json()) as MeResponse;
+    const me = readMe(await (await call("GET", "/v1/me", token)).json());
     expect(me.user).toMatchObject({ id: user.id, email: "owner@example.com", name: "Test User" });
     expect(me.pushTopic).toBe("projects/otterware/topics/gmail-push");
     expect(me.outlook).toBe(true);
@@ -788,9 +861,9 @@ describe("devices", () => {
   it("lists each signed-in device", async () => {
     const mac1 = await signIn("devices@example.com", "devices-sub");
     await signIn("devices@example.com", "devices-sub");
-    const sessions = (await (
-      await call("GET", "/v1/auth/list-sessions", mac1.token)
-    ).json()) as unknown[];
+    const sessions = readSessions(
+      await (await call("GET", "/v1/auth/list-sessions", mac1.token)).json(),
+    );
     expect(sessions).toHaveLength(2);
   });
 
@@ -813,9 +886,9 @@ describe("devices", () => {
     const here = await signIn("revoker@example.com", "revoker-sub");
     const there = await signIn("revoker@example.com", "revoker-sub");
     const device = await connect(there.token);
-    const sessions = (await (await call("GET", "/v1/auth/list-sessions", here.token)).json()) as {
-      token: string;
-    }[];
+    const sessions = readSessions(
+      await (await call("GET", "/v1/auth/list-sessions", here.token)).json(),
+    );
     const other = sessions.find((s) => s.token !== here.token.split(".")[0])!;
     const revoke = await call("POST", "/v1/auth/revoke-session", here.token, {
       token: other.token,
@@ -908,7 +981,11 @@ describe("IMAP mailboxes", () => {
     expect(
       (await put(token, "me@fastmail.test", { provider: "imap", imap: settings })).status,
     ).toBe(204);
-    const moved = { ...settings, imap: { ...settings.imap, host: "mail.fastmail.test" } };
+    const moved = {
+      ...settings,
+      future: true,
+      imap: { ...settings.imap, host: "mail.fastmail.test", futureOption: 1 },
+    };
     expect((await put(token, "me@fastmail.test", { provider: "imap", imap: moved })).status).toBe(
       204,
     );
@@ -1101,15 +1178,13 @@ describe("Outlook mailboxes", () => {
 
     const response = await watch(token, "Watched@Contoso.test");
     expect(response.status).toBe(200);
-    const { notificationUrl, clientState } = (await response.json()) as OutlookWatchResponse;
+    const { notificationUrl, clientState } = readOutlookWatch(await response.json());
     expect(notificationUrl).toMatch(/\/push\/outlook\/watched%40contoso\.test$/);
     expect(clientState.length).toBeLessThanOrEqual(128);
-    const again = (await (
-      await watch(token, "watched@contoso.test")
-    ).json()) as OutlookWatchResponse;
+    const again = readOutlookWatch(await (await watch(token, "watched@contoso.test")).json());
     expect(again.clientState).toBe(clientState);
     await linkOutlook(token, "other@contoso.test");
-    const other = (await (await watch(token, "other@contoso.test")).json()) as OutlookWatchResponse;
+    const other = readOutlookWatch(await (await watch(token, "other@contoso.test")).json());
     expect(other.clientState).not.toBe(clientState);
   });
 
@@ -1139,12 +1214,12 @@ describe("Outlook mailboxes", () => {
       },
     });
     const devices = await Promise.all([alice, bob, mallory].map((u) => connect(u.token)));
-    const { clientState } = (await (
-      await watch(alice.token, "team@contoso.test")
-    ).json()) as OutlookWatchResponse;
-    const { clientState: mallorys } = (await (
-      await watch(mallory.token, "mallory@contoso.test")
-    ).json()) as OutlookWatchResponse;
+    const { clientState } = readOutlookWatch(
+      await (await watch(alice.token, "team@contoso.test")).json(),
+    );
+    const { clientState: mallorys } = readOutlookWatch(
+      await (await watch(mallory.token, "mallory@contoso.test")).json(),
+    );
 
     expect((await notify("team@contoso.test", "forged")).status).toBe(202);
     expect((await notify("team@contoso.test", mallorys)).status).toBe(202);
@@ -1172,7 +1247,7 @@ describe("calendar push", () => {
   const watch = (token: string, email: string) =>
     call("POST", "/v1/calendar/watch", token, { email });
   const tokenOf = async (token: string, email: string) =>
-    ((await (await watch(token, email)).json()) as CalendarWatchResponse).token;
+    readCalendarWatch(await (await watch(token, email)).json()).token;
   const fromGoogle = (email: string, channelToken: string, state = "exists") =>
     fetch(`${base}/push/calendar/${encodeURIComponent(email)}`, {
       method: "POST",
@@ -1200,7 +1275,7 @@ describe("calendar push", () => {
     ).toBe(401);
     const response = await watch(token, "Me@Gmail.test");
     expect(response.status).toBe(200);
-    const google = (await response.json()) as CalendarWatchResponse;
+    const google = readCalendarWatch(await response.json());
     expect(google.notificationUrl).toMatch(/\/push\/calendar\/me%40gmail\.test$/);
     expect(google.token.length).toBeLessThanOrEqual(128);
     expect(await tokenOf(token, "me@contoso.test")).not.toBe(google.token);
@@ -1325,7 +1400,7 @@ describe("agent sync", () => {
       mutations: mutations.map((mutation, i) => ({ id: ids?.[i] ?? ++next, mutation })),
     } satisfies AgentSyncRequest);
     expect(response.status).toBe(200);
-    return (await response.json()) as AgentSyncResponse;
+    return readSync(await response.json());
   }
   /** Every entry as a device that read them all would have them. */
   async function entries(token: string) {
@@ -1473,6 +1548,53 @@ describe("agent sync", () => {
     expect(await entries(other)).toEqual({});
   });
 
+  it("round trips fields from newer devices without letting a patch relink a mailbox", async () => {
+    const { token } = await signIn("sync-newer@example.com");
+    const email = "newer@example.com";
+    const future = { nested: [null, 1] };
+    const response = await call("POST", "/v1/agent-sync", token, {
+      client: "newer",
+      since: 0,
+      mutations: [
+        {
+          id: 1,
+          mutation: {
+            op: "chat.set",
+            chat: { ...chat, future, device: { id: "mac", name: "Mac", future } },
+          },
+        },
+        {
+          id: 2,
+          mutation: { op: "mailbox.add", mailbox: { email, provider: "imap", addedAt: 1, future } },
+        },
+        {
+          id: 3,
+          mutation: {
+            op: "mailbox.set",
+            email,
+            fields: {
+              provider: "gmail",
+              addedAt: 2,
+              another: future,
+              aliasMailboxes: [{ address: email, future }],
+            },
+          },
+        },
+      ],
+    });
+    expect(response.status).toBe(200);
+    const saved = await entries(token);
+    expect(saved[`chat/${chat.id}`]).toMatchObject({ future, device: { future } });
+    expect(saved[`mailbox/${email}`]).toMatchObject({
+      email,
+      provider: "imap",
+      addedAt: 1,
+      future,
+      another: future,
+      aliasMailboxes: [{ address: email, future }],
+    });
+  });
+
   it("refuses bad input", async () => {
     const { token } = await signIn("agent-sync-bad@example.com");
     const post = (mutation: unknown) =>
@@ -1481,6 +1603,15 @@ describe("agent sync", () => {
         since: 0,
         mutations: [{ id: 1, mutation }],
       });
+    expect(await (await post({ op: "mailbox.add", mailbox: {} })).json()).toEqual({
+      error: "Invalid request: mutations.0.mutation.mailbox.provider (invalid_value).",
+    });
+    const invalidTab = { id: "tab", title: "", ref: { kind: "future" }, addedAt: 1 };
+    expect(
+      await (await post({ op: "chat.set", chat: { id: "c", tabs: [invalidTab] } })).json(),
+    ).toEqual({
+      error: "Invalid request: mutations.0.mutation.chat.tabs.0.ref.kind (invalid_union).",
+    });
     expect((await post({ op: "nope" })).status).toBe(400);
     expect((await post({ op: "chat.delete", id: "a b" })).status).toBe(400);
     expect((await post({ ...agent, kind: "Not a kind!" })).status).toBe(400);
@@ -1679,7 +1810,7 @@ describe("agent channels", () => {
   async function channel(token: string, label = "OpenClaw") {
     const response = await call("POST", "/v1/agent-channels", token, { label });
     expect(response.status).toBe(200);
-    return (await response.json()) as { channel: { id: string }; token: string };
+    return readChannel(await response.json());
   }
 
   it("passes a gateway's pointer on to the account's devices, and keeps nothing", async () => {
@@ -1693,9 +1824,7 @@ describe("agent channels", () => {
       { type: "agent", email: "", pointer: { ...pointer, channel: made.channel.id } },
     ]);
     device.socket.close();
-    const listed = (await (await call("GET", "/v1/agent-channels", token)).json()) as {
-      channels: { id: string; label: string; lastUsedAt: number | null }[];
-    };
+    const listed = readChannels(await (await call("GET", "/v1/agent-channels", token)).json());
     expect(listed.channels).toEqual([
       expect.objectContaining({ id: made.channel.id, label: "OpenClaw" }),
     ]);
@@ -2179,9 +2308,7 @@ describe("agent channels", () => {
     const made = await channel(token);
     await call("DELETE", `/v1/agent-channels/${made.channel.id}`, other);
     expect((await send(made.token, pointer)).status).toBe(202);
-    const listed = (await (await call("GET", "/v1/agent-channels", other)).json()) as {
-      channels: unknown[];
-    };
+    const listed = readChannels(await (await call("GET", "/v1/agent-channels", other)).json());
     expect(listed.channels).toEqual([]);
     expect((await call("GET", "/v1/agent-channels")).status).toBe(401);
   });
@@ -2213,11 +2340,7 @@ describe("web app", () => {
     const json = /const message = (\{.*?\});\n/s.exec(html)?.[1];
     expect(html).toContain('postMessage(message, "http://app.test")');
     expect(json).toBeTruthy();
-    return JSON.parse(json!) as {
-      type: string;
-      result?: { email: string; sealed: string; accessToken: string };
-      error?: string;
-    };
+    return readGooglePopup(JSON.parse(json!));
   }
 
   async function authorize(token: string) {
@@ -2236,6 +2359,28 @@ describe("web app", () => {
 
   const callback = (token: string, query: string) =>
     fetch(`${base}/v1/gmail/callback?${query}`, { headers: { authorization: `Bearer ${token}` } });
+
+  it("keeps sign-in response errors readable without including token values", async () => {
+    const { token } = await signIn("malformed-owner@example.com");
+    const state = await authorize(token);
+    const message = await popupMessage(
+      await callback(token, `code=code:malformed@example.com&state=${state}`),
+    );
+    expect(message.error).toBe(
+      JSON.stringify(
+        [
+          {
+            expected: "number",
+            code: "invalid_type",
+            path: ["expires_in"],
+            message: "Invalid input: expected number, received string",
+          },
+        ],
+        null,
+        2,
+      ),
+    );
+  });
 
   it("asks Google only for the chosen services", async () => {
     const owner = await signIn("gmail-calendar@example.com");
@@ -2263,7 +2408,7 @@ describe("web app", () => {
       sealed: message.result!.sealed,
     });
     expect(refreshed.status).toBe(200);
-    const body = (await refreshed.json()) as { accessToken: string; idToken: string };
+    const body = readGoogleToken(await refreshed.json());
     expect(body.accessToken).toMatch(/^at:mail@example.com:/);
     expect(body.idToken).toBeTruthy();
 
@@ -2325,11 +2470,7 @@ describe("web app's Outlook", () => {
   async function popupMessage(response: Response) {
     const html = await response.text();
     expect(html).toContain("#outlook-sign-in=");
-    return JSON.parse(/const message = (\{.*?\});\n/s.exec(html)![1]!) as {
-      type: string;
-      result?: OutlookSignInResult;
-      error?: string;
-    };
+    return readOutlookPopup(JSON.parse(/const message = (\{.*?\});\n/s.exec(html)![1]!));
   }
 
   async function authorize(token: string) {
@@ -2369,7 +2510,7 @@ describe("web app's Outlook", () => {
     const refresh = async (sealed: string) => {
       const response = await call("POST", "/v1/outlook/token", owner.token, { sealed });
       expect(response.status).toBe(200);
-      return (await response.json()) as OutlookTokenResponse;
+      return readOutlookToken(await response.json());
     };
     const first = await refresh(message.result!.sealed);
     expect(first.accessToken).toMatch(/^mat:web@contoso.test:/);
@@ -2716,7 +2857,7 @@ describe("Gmail pushes next to IMAP mailboxes", () => {
   });
   const put = (token: string, email: string, body: unknown) =>
     call("PUT", `/v1/accounts/${encodeURIComponent(email)}`, token, body);
-  const mailEvents = (events: (RelayEvent | string)[]) =>
+  const mailEvents = (events: (ReturnType<typeof readEvent> | string)[]) =>
     events.filter((e) => typeof e !== "string" && e.type === "mail");
 
   it("reach everyone who linked the address as Gmail, and nobody who linked it over IMAP", async () => {
@@ -2789,7 +2930,7 @@ describe("Otter identity provider", () => {
     });
     // Node fetch sends Sec-Fetch-Mode: cors; the provider returns its redirect as JSON.
     if (response.status === 200) {
-      const data = (await response.json()) as { redirect?: boolean; url?: string };
+      const data = readRedirect(await response.json());
       expect(data.redirect).toBe(true);
       return Response.redirect(data.url!, 302);
     }
@@ -2829,18 +2970,13 @@ describe("Otter identity provider", () => {
     const code = redirect.searchParams.get("code")!;
     expect(code).toBeTruthy();
     const response = await exchange(code);
-    const tokens = (await response.json()) as {
-      id_token: string;
-      access_token: string;
-      error?: string;
-    };
+    const tokens = readTokens(await response.json());
     expect(response.status, JSON.stringify(tokens)).toBe(200);
     const keys = await (await call("GET", "/v1/auth/jwks")).json();
-    const { payload } = await jwtVerify(
-      tokens.id_token,
-      createLocalJWKSet(keys as Parameters<typeof createLocalJWKSet>[0]),
-      { issuer: "https://relay.mail.otterware.app/v1/auth", audience: "otter-drive" },
-    );
+    const { payload } = await jwtVerify(tokens.id_token, createLocalJWKSet(readKeys(keys)), {
+      issuer: "https://relay.mail.otterware.app/v1/auth",
+      audience: "otter-drive",
+    });
     expect(payload).toMatchObject({
       sub: user.id,
       email: user.email,
@@ -2928,7 +3064,7 @@ describe.concurrent("notification connection failures", () => {
       returnTo: "native",
     });
     expect(response.status).toBe(200);
-    const { url } = (await response.json()) as { url: string };
+    const { url } = readUrl(await response.json());
     const authorization = new URL(url);
     return fetch(
       base +
@@ -2941,9 +3077,9 @@ describe.concurrent("notification connection failures", () => {
     );
   }
   async function statusFor(token: string, email: string) {
-    const result = (await (await call("GET", "/v1/notification-connections", token)).json()) as {
-      connections: { email: string; status: string }[];
-    };
+    const result = readConnections(
+      await (await call("GET", "/v1/notification-connections", token)).json(),
+    );
     return result.connections.find((c) => c.email === email)?.status;
   }
   it("shows a setup error when the first refreshed grant has broader Gmail permissions", async ({
@@ -3065,9 +3201,9 @@ describe.concurrent("iPhone push registration and lifecycle", () => {
           })
         ).status,
       ).toBe(204);
-      const state = (await (
-        await call("GET", "/v1/notification-connections", owner.token)
-      ).json()) as { connections: { status: string }[] };
+      const state = readConnections(
+        await (await call("GET", "/v1/notification-connections", owner.token)).json(),
+      );
       expect(state.connections[0]?.status).toBe("ready");
       expect(
         (await call("PUT", "/v1/push/device", owner.token, pushRegistration(token, [address])))
@@ -3186,9 +3322,9 @@ describe.concurrent("iPhone push registration and lifecycle", () => {
           parentFolderId: "folder-inbox",
         },
       ]);
-      const target = (await (
-        await call("POST", "/v1/outlook/watch", owner.token, { email: address })
-      ).json()) as OutlookWatchResponse;
+      const target = readOutlookWatch(
+        await (await call("POST", "/v1/outlook/watch", owner.token, { email: address })).json(),
+      );
       await fetch(base + new URL(target.notificationUrl).pathname, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -3228,10 +3364,8 @@ describe.concurrent("iPhone push registration and lifecycle", () => {
         owner.token,
       );
       expect(
-        (
-          (await (await call("GET", "/v1/notification-connections", owner.token)).json()) as {
-            connections: unknown[];
-          }
+        readConnections(
+          await (await call("GET", "/v1/notification-connections", owner.token)).json(),
         ).connections,
       ).toHaveLength(0);
     },
@@ -3299,9 +3433,9 @@ describe.concurrent("iPhone push registration and lifecycle", () => {
         parentFolderId: "folder-inbox",
       };
       notificationOutlookMail.set(address, [message]);
-      const target = (await (
-        await call("POST", "/v1/outlook/watch", owner.token, { email: address })
-      ).json()) as OutlookWatchResponse;
+      const target = readOutlookWatch(
+        await (await call("POST", "/v1/outlook/watch", owner.token, { email: address })).json(),
+      );
       const notify = (changeType: string) =>
         fetch(base + new URL(target.notificationUrl).pathname, {
           method: "POST",
@@ -3411,11 +3545,9 @@ describe.concurrent("iPhone push registration and lifecycle", () => {
         other.token,
         pushRegistration("d".repeat(64), ["push-cleanup-mail@example.com"]),
       );
-      const sessions = (await (
-        await call("GET", "/v1/auth/list-sessions", owner.token)
-      ).json()) as {
-        token: string;
-      }[];
+      const sessions = readSessions(
+        await (await call("GET", "/v1/auth/list-sessions", owner.token)).json(),
+      );
       const target = sessions.find((s) => s.token !== owner.token.split(".")[0])!;
       expect(
         (await call("POST", "/v1/auth/revoke-session", owner.token, { token: target.token }))
