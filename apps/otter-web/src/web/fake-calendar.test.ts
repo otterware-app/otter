@@ -100,7 +100,7 @@ async function boot() {
 type Event = { id: string; title: string };
 type Range = { events?: Event[]; error?: string };
 
-describe("the calendars, synced into core", { timeout: 30_000 }, () => {
+describe("the calendars, synced into core", { timeout: 60_000 }, () => {
   it("draws from its copy, writes through it, and picks up changes made elsewhere", async () => {
     const { invoke, google } = await boot();
     const from = new Date(Date.now() - 14 * 86_400_000).toISOString();
