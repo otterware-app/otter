@@ -13,17 +13,17 @@ const nonEmpty = (value: unknown) => (typeof value === "string" && value ? value
 const finite = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
-function parse(message: string): Record<string, unknown> | undefined {
+function parse(message: string): Record<string, unknown> | null {
   try {
-    return JSON.parse(message) as Record<string, unknown>;
+    return JSON.parse(message) as Record<string, unknown> | null;
   } catch {
-    return undefined;
+    return null;
   }
 }
 
 export function deviceReport(message: string): DeviceReport | undefined {
   const said = parse(message);
-  if (said === undefined) return undefined;
+  if (said === null) return undefined;
   const session = nonEmpty(said.session);
   const device = isPresenceDevice(said.device) ? said.device : undefined;
   switch (said.type) {

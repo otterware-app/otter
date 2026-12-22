@@ -302,6 +302,7 @@ describe("what a device reports", () => {
     await say({ type: "watching", session: "x".repeat(600) });
     await say({ type: "other", session: "s" });
     await say("watching");
+    await say(null);
     expect(attached).not.toHaveBeenCalled();
   });
 
