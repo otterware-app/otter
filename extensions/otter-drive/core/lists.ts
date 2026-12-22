@@ -1,15 +1,12 @@
+import type { z } from "zod";
+import * as Effect from "effect/Effect";
 import { getOtterUser } from "@otter/core/extension-kit";
-import {
-  type ApiSuccess,
-  type Artifact,
-  type ArtifactListResponse,
-  type SharedItem,
-} from "@otter/contracts/drive";
+import * as answers from "./answers.ts";
 import type { DriveArtifact, DriveFolder } from "../shared/operations.ts";
 import * as local from "./local.ts";
 import { seen, type DriveCache } from "./cache.ts";
 import { reachable, allFolders, driveOf, refusal } from "./folders.ts";
-import { requestList } from "./transport.ts";
+import { askList } from "./transport.ts";
 import { assertCurrent, API, type Session, readHidden } from "./account.ts";
 import { artifact } from "./documents.ts";
 
@@ -26,16 +23,17 @@ function remember(cache: DriveCache, list: DriveArtifact[]): DriveArtifact[] {
   return list;
 }
 
-export async function artifacts(folderId: string, archived = false): Promise<DriveArtifact[]> {
-  const auth = await reachable(folderId);
-  const list: Artifact[] = [];
+export const artifacts = Effect.fnUntraced(function* (folderId: string, archived = false) {
+  const auth = yield* reachable(folderId);
+  const list: answers.Artifact[] = [];
   let cursor: string | null = null;
   const visited = new Set<string>();
   do {
     const query = new URLSearchParams({ limit: "100", preview: "true" });
     if (archived) query.set("archived", "only");
     if (cursor) query.set("cursor", cursor);
-    const page = await requestList<ArtifactListResponse>(
+    const page: z.infer<typeof answers.artifacts> = yield* askList(
+      answers.artifacts,
       `${API}/artifacts?${query}`,
       auth,
       folderId,
@@ -43,32 +41,32 @@ export async function artifacts(folderId: string, archived = false): Promise<Dri
     list.push(...page.data);
     cursor = page.pagination.nextCursor;
     if (cursor) {
-      if (visited.has(cursor)) throw new Error("Otter Drive repeated a page.");
+      if (visited.has(cursor)) return yield* Effect.fail(new Error("Otter Drive repeated a page."));
       visited.add(cursor);
     }
   } while (cursor && list.length < 500);
-  assertCurrent(auth);
+  yield* assertCurrent(auth);
   seen(auth.cache, list);
   const documents = list.map(artifact);
   if (!archived) {
-    local.saveList(auth.user, `artifacts\n${folderId}`, withoutGrants(documents));
+    yield* local.saveList(auth.user, `artifacts\n${folderId}`, withoutGrants(documents));
     auth.cache.lastListed.set(folderId, documents);
   }
   return remember(auth.cache, documents);
-}
+});
 
-export async function sharedWithMe(): Promise<DriveArtifact[]> {
-  const auth = await reachable(undefined);
-  const result = await requestList<ApiSuccess<SharedItem[]>>(`${API}/shared`, auth);
+export const sharedWithMe = Effect.fnUntraced(function* () {
+  const auth = yield* reachable(undefined);
+  const result = yield* askList(answers.shared, `${API}/shared`, auth);
   const raws = result.data.flatMap((item) =>
     item.type === "artifact" && item.artifact ? [item.artifact] : [],
   );
-  assertCurrent(auth);
+  yield* assertCurrent(auth);
   seen(auth.cache, raws);
   const documents = raws.map(artifact);
-  local.saveList(auth.user, "shared", withoutGrants(documents));
-  return remember(auth.cache, sharedShown(await allFolders(auth), auth, documents));
-}
+  yield* local.saveList(auth.user, "shared", withoutGrants(documents));
+  return remember(auth.cache, sharedShown(yield* allFolders(auth), auth, documents));
+});
 
 /** A document in a folder you can reach follows that folder's drive: off, it's left out. */
 function sharedShown(
@@ -83,15 +81,15 @@ function sharedShown(
   });
 }
 
-export async function saved(
+export const saved = Effect.fnUntraced(function* (
   what: "folders" | "artifacts" | "shared",
   folderId?: string,
-): Promise<{ at: number; data: DriveFolder[] | DriveArtifact[] } | null> {
+) {
   // From disk alone, with no session: they show before anything is asked of Drive or the relay.
   const user = getOtterUser()?.id;
   if (!user) return null;
-  const auth = { hidden: await readHidden() };
-  const folders = await local.savedList<DriveFolder[]>(user, "folders");
+  const auth = { hidden: yield* readHidden };
+  const folders = yield* local.savedList(answers.keptFolders, user, "folders");
   if (getOtterUser()?.id !== user) return null;
   const list = folders?.data ?? [];
   if (what === "folders") {
@@ -101,7 +99,8 @@ export async function saved(
   }
   if (what === "artifacts" && !folderId) return null;
   if (refusal(list, auth, what === "artifacts" ? folderId : undefined)) return null;
-  const documents = await local.savedList<DriveArtifact[]>(
+  const documents = yield* local.savedList(
+    answers.keptArtifacts,
     user,
     what === "artifacts" ? `artifacts\n${folderId}` : "shared",
   );
@@ -112,4 +111,4 @@ export async function saved(
       what === "shared" ? sharedShown(list, auth, documents.data) : documents.data,
     ),
   };
-}
+});

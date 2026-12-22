@@ -15,7 +15,7 @@ export type PublishInput = {
 export const publish = Effect.fn("Drive.publish")(function* (input: PublishInput) {
   if (!input.title.trim()) return yield* Effect.fail(new Error("Give it a title."));
   const read = yield* evaluate(() => selectMailFile(input));
-  const auth = yield* attempt(() => reachable(input.folderId));
+  const auth = yield* reachable(input.folderId);
   const message = yield* attempt(read);
   let file: LocalFile;
   if (message.attachment) {

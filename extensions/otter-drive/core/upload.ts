@@ -7,10 +7,10 @@ import {
   type Platform,
   sha256Hex,
 } from "@otter/core/extension-kit";
-import { artifactResponseSchema } from "@otter/contracts/drive";
 import { publishDraft, publishVersion } from "@otter/shared/drive-upload";
 import { type Session, API } from "./account.ts";
-import { request } from "./transport.ts";
+import * as answers from "./answers.ts";
+import { ask, request } from "./transport.ts";
 import { slugFor, safeName } from "./names.ts";
 import { ref, artifact } from "./documents.ts";
 import { forget } from "./cache.ts";
@@ -47,19 +47,27 @@ function transfer(
     },
     {
       post: (path, body, signal) =>
-        request(path, { method: "POST", body: JSON.stringify(body), signal }, auth, folderId),
+        Effect.runPromise(
+          request(path, {
+            init: { method: "POST", body: JSON.stringify(body) },
+            auth,
+            folder: folderId,
+          }),
+          { signal },
+        ),
       transfer: ({ bytes, sha256, contentType }) => ({
         put: ({ url, start, end, signal }) =>
-          request(
-            url,
-            {
-              method: "PUT",
-              headers: { "content-type": contentType, "x-content-sha256": sha256 },
-              body: bytes.subarray(start, end) as BodyInit,
-              signal,
-            },
-            auth,
-            folderId,
+          Effect.runPromise(
+            request(url, {
+              init: {
+                method: "PUT",
+                headers: { "content-type": contentType, "x-content-sha256": sha256 },
+                body: bytes.subarray(start, end) as BodyInit,
+              },
+              auth,
+              folder: folderId,
+            }),
+            { signal },
           ),
       }),
     },
@@ -81,11 +89,10 @@ export const publishFile = Effect.fn("Drive.publishFile")(function* (
   const title = meta.title.trim().slice(0, 200) || file.path;
   const label = "Saved from Otter";
   return yield* publishDraft(
-    async () =>
-      artifactResponseSchema.parse(
-        await request(
-          `${API}/artifacts`,
-          {
+    () =>
+      Effect.runPromise(
+        ask(answers.made, `${API}/artifacts`, {
+          init: {
             method: "POST",
             body: JSON.stringify({
               slug: slugFor(title),
@@ -96,11 +103,18 @@ export const publishFile = Effect.fn("Drive.publishFile")(function* (
             }),
           },
           auth,
-          folderId,
-        ),
-      ).data,
+          folder: folderId,
+        }),
+      ).then(({ data }) => data),
     ({ id }) => transfer(auth, folderId, id, prepared, label, 0),
-    ({ id }) => request(`${API}/artifacts/${ref(id)}/draft`, { method: "DELETE" }, auth, folderId),
+    ({ id }) =>
+      Effect.runPromise(
+        request(`${API}/artifacts/${ref(id)}/draft`, {
+          init: { method: "DELETE" },
+          auth,
+          folder: folderId,
+        }),
+      ),
   );
 });
 
@@ -122,7 +136,7 @@ export const uploadPicked = Effect.fn("Drive.uploadPicked")(function* (
   folderId: string,
   files: Platform["userFiles"],
 ) {
-  const auth = yield* attempt(() => reachable(folderId));
+  const auth = yield* reachable(folderId);
   const picked = yield* attempt(() => files.pick());
   return yield* Effect.forEach(picked, (f) =>
     publishFile(
@@ -142,7 +156,7 @@ export const uploadBytes = Effect.fn("Drive.uploadBytes")(function* (
   folderId: string,
   file: { name: string; type: string; base64: string },
 ) {
-  const auth = yield* attempt(() => reachable(folderId));
+  const auth = yield* reachable(folderId);
   const bytes = yield* evaluate(() => fromBase64(file.base64));
   return yield* publishFile(
     auth,
@@ -161,7 +175,7 @@ export const uploadNewVersion = Effect.fn("Drive.uploadNewVersion")(function* (
   folderId: string | undefined,
   files: Platform["userFiles"],
 ) {
-  const { auth, folder, raw } = yield* attempt(() => documentAccess(id, folderId));
+  const { auth, folder, raw } = yield* documentAccess(id, folderId);
   const [f] = yield* attempt(() => files.pick());
   if (!f) return null;
   return yield* uploadVersion(

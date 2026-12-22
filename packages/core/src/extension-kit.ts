@@ -13,7 +13,7 @@ export { logger, UserError } from "@otter/runtime/logger";
 export { backendCache } from "@otter/runtime/cache";
 export { localState } from "@otter/runtime/local-state";
 export { readJson } from "@otter/runtime/json-file";
-export { runCommit } from "@otter/runtime/writes";
+export { commit, runCommit } from "@otter/runtime/writes";
 export { fromBase64, sha256Hex, toBase64, utf8Decode, utf8Encode } from "@otter/shared/bytes";
 
 export { activeAccountDataId, accountDataId, captureAccount } from "@otter/runtime/account-copy";

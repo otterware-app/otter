@@ -1,7 +1,8 @@
-import type { Artifact } from "@otter/contracts/drive";
 import { backendCache, broadcast, getOtterUser } from "@otter/core/extension-kit";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type { DriveArtifact, DriveFolder } from "../shared/operations.ts";
+import type { Artifact } from "./answers.ts";
 
 type Link = { version: number; url: string; expiresAt: string; contentType: string };
 
@@ -47,7 +48,8 @@ function createCache(user: string) {
     thumbnails: new Map<string, string>(),
     lastListed: new Map<string, DriveArtifact[]>(),
     userId: undefined as string | undefined,
-    lifetime: new AbortController(),
+    /** Settles when this account's Drive ends here: signed out, or another signed in. */
+    ended: Deferred.makeUnsafe<void>(),
   };
 }
 
@@ -58,7 +60,7 @@ export function releaseCache() {
   const state = host();
   const old = state.cache;
   state.cache = undefined;
-  old?.lifetime.abort();
+  if (old) Deferred.doneUnsafe(old.ended, Effect.void);
 }
 
 export function cacheFor(user: string): DriveCache {
@@ -78,11 +80,7 @@ export function seen(cache: DriveCache, list: Artifact[]) {
   for (const raw of list) {
     cache.documents.set(raw.id, raw);
     if (raw.preview && raw.currentVersion)
-      cache.links.set(raw.id, {
-        ...raw.preview,
-        contentType: raw.preview.contentType ?? "",
-        version: raw.currentVersion.number,
-      });
+      cache.links.set(raw.id, { ...raw.preview, version: raw.currentVersion.number });
     else cache.links.delete(raw.id);
   }
 }

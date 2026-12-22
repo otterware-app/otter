@@ -1,8 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
-import { attempt } from "@otter/core/extension-kit";
 import { getOtterUser, platform } from "@otter/core/extension-kit";
-import type { DriveArtifact, DrivePreview } from "../shared/operations.ts";
+import type { DrivePreview } from "../shared/operations.ts";
+import { keptArtifacts } from "./answers.ts";
 import * as local from "./local.ts";
 import { cacheFor, current } from "./cache.ts";
 import { documentKind, keeps, kept, preview } from "./preview.ts";
@@ -23,7 +23,7 @@ const downloads = Semaphore.makeUnsafe(1);
  * ones only (text, tables, images, PDFs), one at a time, a few megabytes in all; pages and
  * videos open from Drive. Done when what was asked before it is too.
  */
-export const prefetchFolder = Effect.fn("Drive.prefetch")(function* (folderId: string) {
+export const prefetch = Effect.fn("Drive.prefetch")(function* (folderId: string) {
   const user = getOtterUser()?.id;
   if (!user || !platform().files.uri) return;
   const cache = cacheFor(user);
@@ -33,8 +33,7 @@ export const prefetchFolder = Effect.fn("Drive.prefetch")(function* (folderId: s
       if (!current(cache)) return;
       const documents =
         cache.lastListed.get(folderId) ??
-        (yield* attempt(() => local.savedList<DriveArtifact[]>(user, `artifacts\n${folderId}`)))
-          ?.data ??
+        (yield* local.savedList(keptArtifacts, user, `artifacts\n${folderId}`))?.data ??
         [];
       let budget = PREFETCH_ALL;
       for (const a of documents.slice(0, PREFETCH)) {
@@ -43,16 +42,11 @@ export const prefetchFolder = Effect.fn("Drive.prefetch")(function* (folderId: s
         const kind = documentKind("", v.entryPath);
         if (!TEXT_KINDS.has(kind) && !keeps(kind, v.entryPath, "", v.byteSize)) continue;
         if (!current(cache)) return;
-        if (yield* attempt(() => kept({ user, folder: folderId, id: a.id, version: v.number })))
-          continue;
+        if (yield* kept({ user, folder: folderId, id: a.id, version: v.number })) continue;
         if (!current(cache)) return;
         budget -= v.byteSize;
-        yield* Effect.ignore(attempt(() => preview(a.id, folderId, v.number)));
+        yield* Effect.ignore(preview(a.id, folderId, v.number));
       }
     }),
   );
 });
-
-export function prefetch(folderId: string) {
-  return Effect.runPromise(prefetchFolder(folderId));
-}

@@ -1,33 +1,25 @@
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { attempt, platform } from "@otter/core/extension-kit";
-import { type ApiSuccess, type Folder } from "@otter/contracts/drive";
 import type { DriveFolder } from "../shared/operations.ts";
+import * as answers from "./answers.ts";
 import * as local from "./local.ts";
 import { assertCurrent, type Session, API, signedIn, HIDDEN, SHARED } from "./account.ts";
-import { requestList } from "./transport.ts";
+import { askList } from "./transport.ts";
 
-export async function allFolders(auth: Session): Promise<DriveFolder[]> {
-  const folders = auth.cache.folders.get(
-    "folders",
-    attempt(async () => {
-      const result = await requestList<ApiSuccess<Folder[]>>(`${API}/folders`, auth);
-      const list = result.data.map(({ id, name, slug, parentId, kind, role, shared }) => ({
-        id,
-        name,
-        slug,
-        parentId,
-        kind,
-        role,
-        shared: shared === true,
-      }));
-      assertCurrent(auth);
-      local.saveList(auth.user, "folders", list);
-      return list;
-    }),
+export const allFolders = (auth: Session): Effect.Effect<DriveFolder[], Error> =>
+  Effect.suspend(() =>
+    auth.cache.folders.get(
+      "folders",
+      Effect.gen(function* () {
+        const { data } = yield* askList(answers.folders, `${API}/folders`, auth);
+        const list = data.map((folder) => ({ ...folder, shared: folder.shared === true }));
+        yield* assertCurrent(auth);
+        yield* local.saveList(auth.user, "folders", list);
+        return list;
+      }),
+    ),
   );
-  return Effect.runPromise(folders);
-}
 
 export function driveOf(list: DriveFolder[], folder: DriveFolder): DriveFolder {
   const byId = new Map(list.map((f) => [f.id, f]));
@@ -37,45 +29,42 @@ export function driveOf(list: DriveFolder[], folder: DriveFolder): DriveFolder {
   return current;
 }
 
-export async function drives(): Promise<DriveFolder[]> {
-  const list = await allFolders(await signedIn());
+export const drives = Effect.fnUntraced(function* () {
+  const list = yield* allFolders(yield* signedIn);
   return list.filter((f) => driveOf(list, f).id === f.id);
-}
+});
 
-export async function folders(): Promise<DriveFolder[]> {
-  const auth = await signedIn();
-  const hidden = new Set(auth.hidden ?? []);
-  const list = await allFolders(auth);
+export const folders = Effect.fnUntraced(function* () {
+  const auth = yield* signedIn;
+  const hidden = new Set(auth.hidden);
+  const list = yield* allFolders(auth);
   return list.filter((f) => !hidden.has(driveOf(list, f).id));
-}
+});
 
 const hiddenWrites = Semaphore.makeUnsafe(1);
 
-export function setDriveHidden(id: string, hidden: boolean): Promise<void> {
-  return Effect.runPromise(
-    Semaphore.withPermit(
-      hiddenWrites,
-      Effect.gen(function* () {
-        const auth = yield* attempt(() => signedIn());
-        const next = new Set(auth.hidden);
-        if (hidden) next.add(id);
-        else next.delete(id);
-        yield* attempt(() => platform().secrets.set(HIDDEN, JSON.stringify([...next])));
-      }),
-    ),
+export const setDriveHidden = (id: string, hidden: boolean) =>
+  Semaphore.withPermit(
+    hiddenWrites,
+    Effect.gen(function* () {
+      const auth = yield* signedIn;
+      const next = new Set(auth.hidden);
+      if (hidden) next.add(id);
+      else next.delete(id);
+      yield* attempt(() => platform().secrets.set(HIDDEN, JSON.stringify([...next])));
+    }),
   );
-}
 
 /**
  * The session, when the folder (or, with none, Shared with me) is in a drive
  * that's on; refused otherwise, so nothing here reaches a drive you turned off.
  */
-export async function reachable(folderId: string | undefined): Promise<Session> {
-  const auth = await signedIn();
-  const refused = refusal(folderId ? await allFolders(auth) : [], auth, folderId);
-  if (refused) throw new Error(refused);
+export const reachable = Effect.fnUntraced(function* (folderId: string | undefined) {
+  const auth = yield* signedIn;
+  const refused = refusal(folderId ? yield* allFolders(auth) : [], auth, folderId);
+  if (refused) return yield* Effect.fail(new Error(refused));
   return auth;
-}
+});
 
 export function refusal(
   list: DriveFolder[],

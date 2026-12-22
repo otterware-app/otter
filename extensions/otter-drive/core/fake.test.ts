@@ -7,6 +7,8 @@ import { installFakeDrive } from "@otter/core/fake";
 
 import * as drive from "./drive.ts";
 
+const run = Effect.runPromise;
+
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   getOtterUser: () => ({ id: "demo-user" }),
@@ -36,33 +38,33 @@ beforeAll(async () => {
 });
 
 const textOf = async (id: string, version?: number) => {
-  const shown = await drive.preview(id, undefined, version);
+  const shown = await run(drive.preview(id, undefined, version));
   return "text" in shown ? shown.text : "";
 };
 
 describe("the made-up Otter Drive", () => {
   it("is the Otter account's", async () => {
-    expect(await drive.driveStatus()).toMatchObject({ connected: true });
-    expect((await drive.me()).userId).toBe("demo-user");
+    expect(await run(drive.driveStatus())).toMatchObject({ connected: true });
+    expect((await run(drive.me())).userId).toBe("demo-user");
   });
 
   it("lists the drives, their folders and documents, and what's shared with you", async () => {
-    expect((await drive.drives()).map((d) => [d.name, d.kind, d.role])).toEqual([
+    expect((await run(drive.drives())).map((d) => [d.name, d.kind, d.role])).toEqual([
       ["My Drive", "personal", "owner"],
       ["Acme Team", "shared", "editor"],
       ["Board prep", "folder", "viewer"],
     ]);
-    expect((await drive.folders()).map((f) => f.name)).toContain("Research");
-    const reports = await drive.artifacts("folder-reports");
+    expect((await run(drive.folders())).map((f) => f.name)).toContain("Research");
+    const reports = await run(drive.artifacts("folder-reports"));
     expect(reports.map((a) => a.title)).toEqual([
       "Q3 board memo",
       "Northwind services agreement (signed)",
     ]);
     expect(reports[0]).toMatchObject({ versionCount: 3, shared: true, role: "owner" });
-    expect((await drive.artifacts("folder-reports", true)).map((a) => a.title)).toEqual([
+    expect((await run(drive.artifacts("folder-reports", true))).map((a) => a.title)).toEqual([
       "Q2 board memo",
     ]);
-    expect((await drive.sharedWithMe()).map((a) => a.title)).toEqual([
+    expect((await run(drive.sharedWithMe())).map((a) => a.title)).toEqual([
       "Hiring plan 2027",
       "Churn by cohort",
     ]);
@@ -71,22 +73,24 @@ describe("the made-up Otter Drive", () => {
   it("previews every kind, and an earlier version", async () => {
     expect(await textOf("doc-q3-board-memo")).toContain("## Hiring plan");
     expect(await textOf("doc-q3-board-memo", 1)).not.toContain("## Hiring plan");
-    expect((await drive.versions("doc-q3-board-memo")).map((v) => v.number)).toEqual([3, 2, 1]);
+    expect((await run(drive.versions("doc-q3-board-memo"))).map((v) => v.number)).toEqual([
+      3, 2, 1,
+    ]);
     expect((await textOf("doc-competitor-pricing")).trim().split("\n")).toHaveLength(31);
-    expect(await drive.preview("doc-weekly-signups")).toMatchObject({
+    expect(await run(drive.preview("doc-weekly-signups"))).toMatchObject({
       kind: "image",
       url: expect.stringMatching(/^data:image\/png;base64,iVBOR/),
     });
-    const pdf = await drive.preview("doc-northwind-agreement");
+    const pdf = await run(drive.preview("doc-northwind-agreement"));
     expect(pdf.kind).toBe("frame");
     const page = "url" in pdf ? atob(pdf.url.split(",")[1]!) : "";
     expect(page).toContain("Northwind services agreement</h1>");
-    expect(await drive.preview("doc-onboarding-config")).toMatchObject({ kind: "text" });
-    expect(await drive.preview("doc-churn-by-cohort")).toMatchObject({ kind: "table" });
+    expect(await run(drive.preview("doc-onboarding-config"))).toMatchObject({ kind: "text" });
+    expect(await run(drive.preview("doc-churn-by-cohort"))).toMatchObject({ kind: "table" });
   });
 
   it("saves an edit as a new version, and makes an earlier one current", async () => {
-    const edited = await Effect.runPromise(
+    const edited = await run(
       drive.saveEdit(
         "doc-launch-checklist",
         "folder-launch",
@@ -96,12 +100,12 @@ describe("the made-up Otter Drive", () => {
     );
     expect(edited.current).toMatchObject({ number: 3, label: "Edited in Otter" });
     expect(await textOf("doc-launch-checklist")).toContain("Everything");
-    const promoted = await drive.promoteVersion("doc-launch-checklist", undefined, 2);
+    const promoted = await run(drive.promoteVersion("doc-launch-checklist", undefined, 2));
     expect(promoted).toMatchObject({ versionCount: 3, current: { number: 2 } });
   });
 
   it("uploads, renames, moves, archives and deletes", async () => {
-    const made = await Effect.runPromise(
+    const made = await run(
       drive.uploadBytes("drive-robin", {
         name: "notes.txt",
         type: "text/plain",
@@ -110,32 +114,36 @@ describe("the made-up Otter Drive", () => {
     );
     expect(made).toMatchObject({ title: "notes", versionCount: 1 });
     expect(await textOf(made.id)).toBe("Hello");
-    await drive.rename(made.id, "drive-robin", "Call notes");
-    const moved = await drive.move(made.id, "drive-robin", "folder-research");
+    await run(drive.rename(made.id, "drive-robin", "Call notes"));
+    const moved = await run(drive.move(made.id, "drive-robin", "folder-research"));
     expect(moved).toMatchObject({ title: "Call notes", folderId: "folder-research" });
-    await drive.setArchived(made.id, "folder-research", true);
-    expect((await drive.artifacts("folder-research", true)).map((a) => a.id)).toEqual([made.id]);
-    await drive.deletePermanently(made.id, "folder-research");
-    expect(await drive.artifacts("folder-research", true)).toEqual([]);
-    await expect(drive.rename("doc-board-agenda", "folder-board-prep", "Mine now")).rejects.toThrow(
-      /only view/,
-    );
+    await run(drive.setArchived(made.id, "folder-research", true));
+    expect((await run(drive.artifacts("folder-research", true))).map((a) => a.id)).toEqual([
+      made.id,
+    ]);
+    await run(drive.deletePermanently(made.id, "folder-research"));
+    expect(await run(drive.artifacts("folder-research", true))).toEqual([]);
+    await expect(
+      run(drive.rename("doc-board-agenda", "folder-board-prep", "Mine now")),
+    ).rejects.toThrow(/only view/);
   });
 
   it("shares with people and by link", async () => {
     const target = { type: "artifact", id: "doc-q3-board-memo" } as const;
-    const before = (await drive.sharing(target)) as {
+    const before = (await run(drive.sharing(target))) as {
       people: { email: string }[];
       link: { url: string } | null;
     };
     expect(before.link?.url).toMatch(/\/s\//);
-    await drive.sharePeople(target, { emails: ["tom@acme.example"], role: "viewer", notify: true });
-    const after = (await drive.setShareLink(target, null)) as {
+    await run(
+      drive.sharePeople(target, { emails: ["tom@acme.example"], role: "viewer", notify: true }),
+    );
+    const after = (await run(drive.setShareLink(target, null))) as {
       data: { people: { email: string }[]; link: unknown };
     };
     expect(after.data.link).toBeNull();
     expect(after.data.people.map((p) => p.email)).toContain("tom@acme.example");
-    const folder = (await drive.sharing({ type: "folder", id: "folder-launch" })) as {
+    const folder = (await run(drive.sharing({ type: "folder", id: "folder-launch" }))) as {
       drive: { name: string; memberCount: number };
     };
     expect(folder.drive).toEqual({
@@ -144,7 +152,7 @@ describe("the made-up Otter Drive", () => {
       kind: "shared",
       memberCount: 4,
     });
-    expect(await drive.suggestPeople("pri")).toEqual([
+    expect(await run(drive.suggestPeople("pri"))).toEqual([
       {
         userId: expect.any(String),
         email: "priya@acme.example",
@@ -155,13 +163,13 @@ describe("the made-up Otter Drive", () => {
   });
 
   it("makes, renames and deletes folders", async () => {
-    const { id } = await drive.createFolder("drive-robin", "Scratch");
-    await drive.updateFolder(id, { name: "Scratch pad", parentId: "folder-reports" });
-    expect((await drive.folders()).find((f) => f.id === id)).toMatchObject({
+    const { id } = await run(drive.createFolder("drive-robin", "Scratch"));
+    await run(drive.updateFolder(id, { name: "Scratch pad", parentId: "folder-reports" }));
+    expect((await run(drive.folders())).find((f) => f.id === id)).toMatchObject({
       name: "Scratch pad",
       parentId: "folder-reports",
     });
-    await drive.deleteFolder(id);
-    expect((await drive.folders()).some((f) => f.id === id)).toBe(false);
+    await run(drive.deleteFolder(id));
+    expect((await run(drive.folders())).some((f) => f.id === id)).toBe(false);
   });
 });
