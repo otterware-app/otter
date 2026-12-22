@@ -548,7 +548,31 @@ describe("A run picked up again", () => {
     expect(JSON.parse(files.get("hermes-runs.json")!)).toEqual({ "hermes-1": { "req-8": other } });
   });
 
-  it("reads the session when the gateway has forgotten the run", async () => {
+  it("reports an interrupted run when only tool work survived", async () => {
+    serve({
+      ...started,
+      "GET /v1/runs/run-1": () => Response.json({ status: "unknown" }),
+      "GET /api/sessions/session-1/messages": () =>
+        Response.json({
+          data: [
+            { role: "assistant", content: "Previous answer" },
+            { role: "user", content: "Check" },
+            {
+              role: "assistant",
+              content: "Checking now",
+              tool_calls: [{ function: { name: "terminal" } }],
+            },
+          ],
+        }),
+    });
+    expect((await send()).at(-1)).toMatchObject({
+      type: "error",
+      message: expect.stringContaining("restarted"),
+    });
+    expect(calls.filter((c) => c.init.method === "POST")).toHaveLength(1);
+  });
+
+  it.each([404, 200])("reads the session for a forgotten run (%i)", async (status) => {
     files.set(
       "hermes-runs.json",
       JSON.stringify({
@@ -556,6 +580,7 @@ describe("A run picked up again", () => {
       }),
     );
     serve({
+      "GET /v1/runs/run-7": () => Response.json({ status: "unknown" }, { status }),
       "GET /api/sessions/session-1/messages": () =>
         Response.json({
           data: [
@@ -567,6 +592,9 @@ describe("A run picked up again", () => {
         }),
     });
     const events = await resume("req-7");
+    expect(
+      calls.find((c) => c.url.pathname.endsWith("/messages"))?.url.searchParams.get("order"),
+    ).toBe("latest");
     expect(events[1]).toMatchObject({ type: "transcript" });
     const transcript = events[1] as Extract<ChatEvent, { type: "transcript" }>;
     expect(transcript.messages.map((m) => m.role)).toEqual(["assistant", "tool", "assistant"]);

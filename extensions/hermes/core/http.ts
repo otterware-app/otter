@@ -205,8 +205,8 @@ export function rawMessages(ready: Ready, sessionId: string, latest?: number) {
   );
 }
 
-export const sessionMessages = (ready: Ready, sessionId: string) =>
-  rawMessages(ready, sessionId).pipe(Effect.map((rows) => rows.map(toMessage)));
+export const sessionMessages = (ready: Ready, sessionId: string, latest?: number) =>
+  rawMessages(ready, sessionId, latest).pipe(Effect.map((rows) => rows.map(toMessage)));
 
 export function listSessions(ready: Ready, limit: number, source?: string) {
   return read(

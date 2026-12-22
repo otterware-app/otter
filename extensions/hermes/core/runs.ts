@@ -222,12 +222,20 @@ const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
   }).pipe(Effect.timeout(10_000));
   const state = String(status?.status ?? "");
   if (state === "queued" || state === "running" || state.startsWith("waiting")) return undefined;
-  if (status && state !== "completed")
+  if (status && state !== "unknown" && state !== "completed")
     return onRunEvent(runs, run, { ...status, event: `run.${state}` });
-  if (status && run.seq >= 0) return onRunEvent(runs, run, { ...status, event: "run.completed" });
+  if (status && state === "completed" && run.seq >= 0)
+    return onRunEvent(runs, run, { ...status, event: "run.completed" });
   // Forgotten by a gateway that restarted since, or never streamed here.
-  const reply = lastReply(yield* sessionMessages(ready, run.sessionId));
-  if (!reply.some((m) => m.role === "assistant" && m.text.trim()))
+  const messages = yield* sessionMessages(ready, run.sessionId, 500);
+  const reply = lastReply(messages);
+  const last = reply.at(-1);
+  if (
+    !messages.some((m) => m.role === "user") ||
+    last?.role !== "assistant" ||
+    last.toolCalls?.length ||
+    !last.text.trim()
+  )
     return { requestId, type: "error", message: RESTARTED } as const;
   emit({ requestId, type: "transcript", messages: reply });
   return { requestId, type: "done", responseId: null } as const;
