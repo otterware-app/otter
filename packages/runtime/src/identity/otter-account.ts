@@ -31,10 +31,21 @@ const profile = z.looseObject({
     picture: z.string().nullable().catch(null),
   }),
   flags: z
-    .record(z.string(), z.union([z.boolean(), z.string()]))
+    .record(z.string(), z.union([z.boolean(), z.string()]).nullable().catch(null))
+    .transform((values) =>
+      Object.fromEntries(
+        Object.entries(values).filter(
+          (entry): entry is [string, string | boolean] => entry[1] !== null,
+        ),
+      ),
+    )
     .optional()
     .catch(undefined),
-  entitlements: z.array(z.string()).optional().catch(undefined),
+  entitlements: z
+    .array(z.string().nullable().catch(null))
+    .transform((items) => items.filter((item) => item !== null))
+    .optional()
+    .catch(undefined),
 });
 const sessionSchema = z.looseObject({ token: z.string().nullable(), ...profile.shape });
 type Session = Pick<MeResponse, "user" | "flags" | "entitlements"> & { token: string | null };
@@ -459,6 +470,9 @@ export const deleteOtterAccount = Effect.fnUntraced(function* (): Effect.fn.Retu
   yield* evaluate(() => signedIn());
   beginSignIn();
   const started = sessions().login;
-  yield* unwrap(() => auth().deleteUser({}));
-  yield* setSession(null, started, "sign-out");
+  yield* commit(
+    unwrap(() => auth().deleteUser({})).pipe(
+      Effect.andThen(() => setSession(null, started, "sign-out")),
+    ),
+  );
 });

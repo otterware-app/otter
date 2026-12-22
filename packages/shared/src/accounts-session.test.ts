@@ -44,12 +44,13 @@ it("preserves the distinction between an outage and an ended session", async () 
   await expect(read()).resolves.toBeNull();
 });
 
-it("aborts a hung session response", async () => {
+it.each(["headers", "body"])("aborts a session request stalled at the %s", async (stage) => {
   vi.useFakeTimers();
   let active: AbortSignal | undefined;
   vi.stubGlobal("fetch", (_: string, { signal }: { signal: AbortSignal }) => {
     active = signal;
-    return new Promise(() => {});
+    const stalled = new Promise(() => {});
+    return stage === "headers" ? stalled : Promise.resolve({ ok: true, json: () => stalled });
   });
   const result = expect(read()).rejects.toBeInstanceOf(AccountsUnavailable);
   await vi.advanceTimersByTimeAsync(10_001);

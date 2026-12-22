@@ -562,6 +562,7 @@ it("refreshes host-pinned catalogs, cancels pending approvals on withdrawal and 
   expect((await app.list()).entries[1].blocked).toContain("original catalog");
   const next = await open();
   await expect(run(app.replacePrivateCatalog(feed))).rejects.toThrow("changed");
+  expect((await run(Effect.result(app.replacePrivateCatalog(feed))))._tag).toBe("Failure");
   expect((await next.list()).entries[1].blocked).toContain("original catalog");
 });
 

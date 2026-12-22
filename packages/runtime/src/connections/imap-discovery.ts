@@ -255,9 +255,11 @@ export function parseAutoconfig(xml: string, email: string): ImapSettings | null
 
 const fetchText = Effect.fnUntraced(
   function* (url: string, init?: RequestInit) {
-    const response = yield* attempt((signal) => fetch(url, { ...init, signal }));
+    const signal = yield* Effect.abortSignal;
+    const response = yield* attempt(() => fetch(url, { ...init, signal }));
     return response.ok ? yield* attempt(() => response.text()) : null;
   },
+  Effect.scoped,
   Effect.timeout(FETCH_TIMEOUT_MS),
   Effect.catch(() => Effect.succeed(null)),
 );

@@ -23,7 +23,8 @@ export const accountsSession = Effect.fn("Accounts.session")(function* (
 ) {
   if (!authorization?.startsWith("Bearer ") || !authorization.slice(7).trim()) return null;
   const raw = yield* Effect.gen(function* () {
-    const response = yield* attempt((signal) =>
+    const signal = yield* Effect.abortSignal;
+    const response = yield* attempt(() =>
       fetch(authUrl + "/get-session", {
         headers: { authorization },
         redirect: "manual",
@@ -34,6 +35,7 @@ export const accountsSession = Effect.fn("Accounts.session")(function* (
     if (!response.ok) return yield* Effect.fail(new AccountsUnavailable());
     return yield* attempt(() => response.json());
   }).pipe(
+    Effect.scoped,
     Effect.timeout(10_000),
     Effect.mapError(() => new AccountsUnavailable()),
   );

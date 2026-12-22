@@ -58,7 +58,7 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
   const running = captureBackend();
   const { platform, developerMode, selectedSubject } = options;
   function loadDirectory(privateCatalog: CatalogHost["privateCatalog"]) {
-    if (!running()) throw new AccountChanged();
+    if (!running()) return Effect.fail(new AccountChanged());
     const owner = accountDataId();
     let installs: Installation[] = [];
     if (owner && developerMode && platform !== "ios") {

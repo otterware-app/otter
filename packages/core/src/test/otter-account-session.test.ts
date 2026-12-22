@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { platform, setPlatform, type Platform } from "@otter/runtime/platform";
 import {
   clearOtterSession,
+  deleteOtterAccount,
   followMe,
   forgetSession,
   getOtterAccountFlags,
@@ -14,6 +15,7 @@ import {
   signInWithSession,
 } from "@otter/runtime/identity/otter-account";
 import { retryPhoneSignOuts } from "@otter/runtime/identity/phone-sign-out";
+import { drainWrites } from "@otter/runtime/writes";
 import { answering, gate } from "@otter/runtime/testing";
 
 let database: DatabaseSync;
@@ -90,6 +92,42 @@ it("keeps the active user's identity when refreshing flags", async () => {
     user,
     flags: { lab: true },
   });
+});
+
+it("finishes local sign-out when the caller leaves during account deletion", async () => {
+  const started = gate();
+  const finish = gate();
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (String(url).endsWith("/v1/me")) return Response.json({ user });
+    started.resolve();
+    await finish.promise;
+    return Response.json({ success: true });
+  });
+  await signInWithSession("current");
+  const controller = new AbortController();
+  const deleting = Effect.runPromiseExit(deleteOtterAccount(), { signal: controller.signal });
+  await started.promise;
+  controller.abort();
+  await deleting;
+  finish.resolve();
+  await Effect.runPromise(drainWrites);
+  expect(getOtterUser()).toBeNull();
+  expect(saved.has("otter-session")).toBe(false);
+});
+
+it("keeps recognized flags and entitlements alongside unfamiliar values", async () => {
+  saved.set(
+    "otter-session",
+    JSON.stringify({
+      token: "current",
+      user,
+      flags: { lab: true, future: 1 },
+      entitlements: ["drive", null],
+    }),
+  );
+  await Effect.runPromise(loadOtterAccount());
+  expect(getOtterAccountFlags().flags.lab).toBe(true);
+  expect(getOtterAccountFlags().entitlements.has("drive")).toBe(true);
 });
 
 it("ignores an incomplete stored session without claiming the local copy", async () => {

@@ -20,14 +20,15 @@ const googleProfile = Effect.fnUntraced(function* (
   const token = yield* attempt(() => platform().google.getAccessToken(account.id));
   yield* evaluate(() => assertActive());
   return yield* Effect.gen(function* () {
-    const response = yield* attempt((signal) =>
+    const signal = yield* Effect.abortSignal;
+    const response = yield* attempt(() =>
       fetch(USERINFO_URL, { headers: { Authorization: `Bearer ${token}` }, signal }),
     );
     if (!response.ok) return {};
     const value: unknown = yield* attempt(() => response.json());
     const field = z.string().optional().catch(undefined);
     return z.object({ name: field, picture: field }).safeParse(value).data ?? {};
-  }).pipe(Effect.timeout(FETCH_TIMEOUT_MS));
+  }).pipe(Effect.scoped, Effect.timeout(FETCH_TIMEOUT_MS));
 });
 
 const refreshProfile = Effect.fnUntraced(function* (
