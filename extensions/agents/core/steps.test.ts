@@ -108,6 +108,9 @@ describe("hermesStep", () => {
   it("reads JSON, an object, or a preview of the input", () => {
     expect(hermesStep("terminal", { command: "ls" }).title).toBe("Ran ls");
     expect(hermesStep("terminal", "ls -la").title).toBe("Ran ls -la");
+    expect(hermesStep("web_search", "null")).toEqual({ kind: "web", title: "Searched the web" });
+    for (const name of ["patch", "write_file", "ask_oracle"])
+      expect(hermesStep(name, "null")).toEqual(hermesStep(name, "{}"));
     expect(hermesStep("read_file", "/srv/plan.md").title).toBe("Read plan.md");
     expect(hermesStep("read_file", '{"path":"/srv/a.md"}').title).toBe("Read a.md");
     expect(hermesStep("patch", { path: "src/app.ts" })).toEqual({

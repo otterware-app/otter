@@ -35,7 +35,8 @@ function argsDetail(args: unknown): string | undefined {
       return args.slice(0, DETAIL_CHARS);
     }
   }
-  if (typeof value === "object" && Object.keys(value as object).length === 0) return undefined;
+  const isEmpty = value === null || (typeof value === "object" && Object.keys(value).length === 0);
+  if (isEmpty) return undefined;
   return JSON.stringify(value).slice(0, DETAIL_CHARS);
 }
 
@@ -193,7 +194,7 @@ function hermesInput(args: unknown): HermesInput {
 
 function parsedOrEmpty(json: string): object {
   try {
-    return JSON.parse(json) as object;
+    return (JSON.parse(json) as object | null) ?? {};
   } catch {
     return {};
   }
