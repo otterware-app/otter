@@ -8,7 +8,7 @@ import { findProvider, providerFor } from "../providers/index.ts";
 import type { MailProvider } from "../providers/provider.ts";
 import { providerKindOf } from "@otter/runtime/connections/account-store";
 import { mailEnabled } from "../visibility.ts";
-import { mailActivity } from "../activity.ts";
+import { readFor, mailActivity } from "../activity.ts";
 import { openMessage } from "../open-message.ts";
 import * as mailStore from "../storage/mail-store.ts";
 import * as mailSync from "../sync/mail-sync.ts";
@@ -70,7 +70,7 @@ const fetchThread = Effect.fn("Mail.fetchThread")(function* (
     yield* updateDockBadge();
     syncNow(accountId);
   }
-  return yield* cachedThread(accountId, threadId, alias);
+  return yield* readFor(session, cachedThread(accountId, threadId, alias));
 });
 
 const fetchMessageOfThread = Effect.fn("Mail.fetchMessageOfThread")(function* (
@@ -84,8 +84,10 @@ const fetchMessageOfThread = Effect.fn("Mail.fetchMessageOfThread")(function* (
     return yield* keepCached(thread, response.failure);
   const detail = Result.isSuccess(response) ? response.success : null;
   if (!detail) {
-    yield* mailSync.forgetMessage(accountId, messageId);
-    return yield* cachedThread(accountId, threadId, alias);
+    yield* atomic(
+      Effect.andThen(evaluate(session.assertActive), mailSync.forgetMessage(accountId, messageId)),
+    );
+    return yield* readFor(session, cachedThread(accountId, threadId, alias));
   }
   yield* atomic(
     Effect.andThen(
@@ -95,8 +97,13 @@ const fetchMessageOfThread = Effect.fn("Mail.fetchMessageOfThread")(function* (
   );
   yield* updateDockBadge();
   syncNow(accountId);
-  const itsOwnThread = yield* cachedThread(accountId, detail.threadId || detail.id, alias);
-  return itsOwnThread.length > 0 ? itsOwnThread : yield* cachedThread(accountId, threadId, alias);
+  const itsOwnThread = yield* readFor(
+    session,
+    cachedThread(accountId, detail.threadId || detail.id, alias),
+  );
+  return itsOwnThread.length > 0
+    ? itsOwnThread
+    : yield* readFor(session, cachedThread(accountId, threadId, alias));
 });
 
 export const reading = {
@@ -180,7 +187,8 @@ export const reading = {
       const accountId = yield* requiredMailbox(p?.accountId);
       const threadId = yield* requiredString(p?.threadId, "threadId");
       const alias = asString(p?.alias)?.toLowerCase();
-      const cached = yield* cachedThread(accountId, threadId, alias);
+      const session = mailActivity(accountId);
+      const cached = yield* readFor(session, cachedThread(accountId, threadId, alias));
       if (p?.hydrate !== true) return cached;
 
       const provider = yield* evaluate(() => providerFor(accountId));
@@ -200,8 +208,8 @@ export const reading = {
         alias,
         cached,
         provider,
-        session: mailActivity(accountId),
-        counted: (yield* mailStore.getSyncState(accountId)).fullSyncDone,
+        session,
+        counted: (yield* readFor(session, mailStore.getSyncState(accountId))).fullSyncDone,
       };
       if (provider.getThread) return yield* fetchThread(thread, provider.getThread.bind(provider));
       if (messageId) return yield* fetchMessageOfThread(thread, messageId);

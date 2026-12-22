@@ -25,10 +25,10 @@ type MoveRequest = {
 const trashedKey = (accountId: string) => `imapTrashedFrom:${accountId}`;
 
 const origins = S.Record(recordKey, S.String);
-const decodeOrigins = S.decodeUnknownSync(origins);
+const decodeOrigins = S.decodeUnknownEffect(S.fromJsonString(origins));
 
 const trashedFrom = Effect.fnUntraced(function* (accountId: string) {
-  return decodeOrigins(JSON.parse((yield* store.getKv(trashedKey(accountId))) ?? "{}"));
+  return yield* decodeOrigins((yield* store.getKv(trashedKey(accountId))) ?? "{}");
 });
 
 export const editTrashedFrom = Effect.fnUntraced(function* (

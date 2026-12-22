@@ -21,7 +21,9 @@ let replies: { status: number; body: unknown }[];
 let calls: string[];
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   replies = [];
   calls = [];
   setPlatform({

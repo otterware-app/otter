@@ -20,7 +20,9 @@ beforeEach(() => {
 
     log: vi.fn(),
   } as unknown as Platform);
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
 });
 
 afterEach(() => {

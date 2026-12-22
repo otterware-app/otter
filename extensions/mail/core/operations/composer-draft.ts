@@ -21,9 +21,14 @@ export const replyHeaders = Effect.fn("Mail.replyHeaders")(function* (
     yield* evaluate(owner.assertActive);
     if (fetched._tag === "Failure") return {};
     headers = fetched.success;
-    yield* mailStore
-      .setReplyHeaders(accountId, messageId, headers.messageIdHeader, headers.referencesHeader)
-      .pipe(Effect.ignore);
+    yield* atomic(
+      Effect.andThen(
+        evaluate(owner.assertActive),
+        mailStore
+          .setReplyHeaders(accountId, messageId, headers.messageIdHeader, headers.referencesHeader)
+          .pipe(Effect.ignore),
+      ),
+    );
   }
   if (!headers.messageIdHeader) return {};
   return {

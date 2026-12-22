@@ -169,6 +169,12 @@ export const updateDockBadge = () =>
 const badge = backendCache((): { refresh?: () => void } => ({}));
 export const openBadge = Effect.gen(function* () {
   const run = yield* FiberSet.makeRuntime();
-  badge().refresh = () => run(updateDockBadge());
+  const state = badge();
+  state.refresh = () => run(updateDockBadge());
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      delete state.refresh;
+    }),
+  );
 });
 export const requestBadgeUpdate = () => badge().refresh?.();

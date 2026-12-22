@@ -2,7 +2,7 @@ import { atomic } from "../storage/database.ts";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { turnedOffMailboxes } from "../visibility.ts";
-import { captureMailActivity } from "../activity.ts";
+import { readFor, captureMailActivity } from "../activity.ts";
 import { platform } from "@otter/runtime/platform";
 import { background } from "@otter/runtime/background";
 import * as Effect from "effect/Effect";
@@ -150,7 +150,7 @@ export const accounts = {
       if (!account || !keepsSendAsOnDevice(account)) return [];
       return suggestSendAs(
         [account.email, ...(account.sendAs ?? [])],
-        yield* mailStore.getAddressEvidence(account.id),
+        yield* readFor(owner, mailStore.getAddressEvidence(account.id)),
       );
     }),
 

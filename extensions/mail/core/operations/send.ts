@@ -172,7 +172,11 @@ const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?
           previous &&
           previous !== sent.success.messageId
         ) {
-          yield* store.deleteMessage(accountId, previous).pipe(Effect.ignore);
+          yield* atomic(
+            Effect.suspend(() =>
+              owner.current() ? store.deleteMessage(accountId, previous) : Effect.void,
+            ),
+          ).pipe(Effect.ignore);
         }
         return sent.success;
       }

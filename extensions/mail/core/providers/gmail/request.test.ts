@@ -30,7 +30,9 @@ function host(bypassQuota = false) {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   request.mockReset().mockRejectedValue(new Error("Unexpected request"));
   token.mockClear();
   vi.stubGlobal("fetch", request);
