@@ -6,6 +6,9 @@
  * each known by the bank's own id, so a sync that overlaps the last adds nothing twice.
  */
 
+import { transaction } from "./sql.ts";
+import type { SqlClient } from "effect/sql/SqlClient";
+import { isSqlError, type SqlError } from "effect/sql/SqlError";
 import * as Data from "effect/Data";
 import { evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
@@ -91,10 +94,10 @@ export const endFeeds = Effect.fnUntraced(function* (
   application: StoredBankApplication,
 ) {
   const provider = yield* host.provider(application);
-  for (const feed of yield* evaluate(() => ledger.feeds())) {
-    const session = yield* evaluate(() => ledger.feedAccess(feed.id)!.session);
+  for (const feed of yield* ledger.feeds()) {
+    const session = (yield* ledger.feedAccess(feed.id))!.session;
     yield* Effect.ignore(provider.endConsent(session));
-    yield* evaluate(() => ledger.removeFeed(feed.id));
+    yield* ledger.removeFeed(feed.id);
   }
 });
 
@@ -144,15 +147,15 @@ export const syncFeed = Effect.fnUntraced(function* (
   actor: LedgerRequest["actor"],
   id: string,
   now: number,
-): Effect.fn.Return<void, Error | LedgerError> {
-  const feed = yield* evaluate(() => ledger.feedAccess(id));
+): Effect.fn.Return<void, Error | LedgerError | SqlError, SqlClient> {
+  const feed = yield* ledger.feedAccess(id);
   if (!feed) return yield* new LedgerError(404, "not_found", "The connection isn't there.");
   const first = feed.lastSyncedAt === null;
   const from = yield* evaluate(() =>
     day(first ? now - FIRST_HISTORY_MS : Date.parse(feed.lastSyncedAt!) - OVERLAP_MS),
   );
   const recordFailure = (error: Error, expired: boolean) =>
-    evaluate(() => ledger.feedSynced(id, { at: now, error: error.message, expired }));
+    ledger.feedSynced(id, { at: now, error: error.message, expired });
   yield* provider
     .lines({
       session: feed.session,
@@ -162,40 +165,43 @@ export const syncFeed = Effect.fnUntraced(function* (
       digits: minorDigits(feed.currency),
     })
     .pipe(
-      Effect.flatMap(({ booked, pending }): Effect.Effect<void, Error | LedgerError> =>
-        evaluate(() => {
-          for (let at = 0; at < booked.length; at += MAX_LINES)
-            ledger.importLines(actor, {
-              accountId: feed.accountId,
-              name: feed.bank.name,
-              format: "feed",
-              lines: booked.slice(at, at + MAX_LINES).map((line) => ({
-                valueOn: null,
-                counterparty: null,
-                counterpartyAccount: null,
-                reference: null,
-                externalId: null,
-                raw: null,
-                ...line,
-              })),
-              key: `feed-${id}-${now}-${at}`,
-            });
-          ledger.feedSynced(id, {
-            at: now,
-            pending,
-            historyFrom: booked.reduce<string | null>(
-              (min, line) => (min === null || line.bookedOn < min ? line.bookedOn : min),
-              null,
-            ),
-          });
-        }),
+      Effect.flatMap(
+        ({ booked, pending }): Effect.Effect<void, Error | LedgerError | SqlError, SqlClient> =>
+          transaction(
+            Effect.gen(function* () {
+              for (let at = 0; at < booked.length; at += MAX_LINES)
+                yield* ledger.importLines(actor, {
+                  accountId: feed.accountId,
+                  name: feed.bank.name,
+                  format: "feed",
+                  lines: booked.slice(at, at + MAX_LINES).map((line) => ({
+                    valueOn: null,
+                    counterparty: null,
+                    counterpartyAccount: null,
+                    reference: null,
+                    externalId: null,
+                    raw: null,
+                    ...line,
+                  })),
+                  key: `feed-${id}-${now}-${at}`,
+                });
+              yield* ledger.feedSynced(id, {
+                at: now,
+                pending,
+                historyFrom: booked.reduce<string | null>(
+                  (min, line) => (min === null || line.bookedOn < min ? line.bookedOn : min),
+                  null,
+                ),
+              });
+            }),
+          ),
       ),
       Effect.catchTags(
         {
           ConsentExpired: (error) => recordFailure(error, true),
           LedgerError: (error: LedgerError) => Effect.fail(error),
         },
-        (error) => recordFailure(error, false),
+        (error) => (isSqlError(error) ? Effect.fail(error) : recordFailure(error, false)),
       ),
     );
 });
@@ -207,10 +213,10 @@ export const syncFeeds = Effect.fnUntraced(function* (
   application: StoredBankApplication | null,
   actor: LedgerRequest["actor"],
   now: number,
-): Effect.fn.Return<void, Error | LedgerError> {
+): Effect.fn.Return<void, Error | LedgerError | SqlError, SqlClient> {
   if (!application) return;
   const provider = yield* host.provider(application);
-  for (const feed of yield* evaluate(() => ledger.feeds()))
+  for (const feed of yield* ledger.feeds())
     if (feed.status !== "expired") yield* syncFeed(ledger, provider, actor, feed.id, now);
 });
 
@@ -225,48 +231,54 @@ export const completeConsent = Effect.fnUntraced(function* (
   code: string,
   { bank, accountId }: ConnectBank,
   now: number,
-): Effect.fn.Return<Feed[], Error | LedgerError> {
+): Effect.fn.Return<Feed[], Error | LedgerError | SqlError, SqlClient> {
   const consent = yield* provider.finishConsent(code);
-  const feeds = yield* evaluate(() => {
-    const accounts = ledger.accounts();
-    // Each bank account's ledger account, where it has one: all checked before any is fed.
-    const theirs = consent.accounts.map((remote) => {
-      const id =
-        (consent.accounts.length === 1 ? accountId : undefined) ??
-        (remote.iban ? ledger.accountByNumber(remote.iban) : null);
-      const held = accounts.find((a) => a.id === id);
-      if (held && held.currency !== remote.currency)
-        throw new LedgerError(
-          400,
-          "invalid",
-          `${held.name} is in ${held.currency}, and the bank's account is in ${remote.currency}.`,
+  const feeds = yield* transaction(
+    Effect.gen(function* () {
+      const accounts = yield* ledger.accounts();
+      // Each bank account's ledger account, where it has one: all checked before any is fed.
+      const theirs = [];
+      for (const remote of consent.accounts) {
+        const id =
+          (consent.accounts.length === 1 ? accountId : undefined) ??
+          (remote.iban ? yield* ledger.accountByNumber(remote.iban) : null);
+        const held = accounts.find((a) => a.id === id);
+        if (held && held.currency !== remote.currency)
+          return yield* new LedgerError(
+            400,
+            "invalid",
+            `${held.name} is in ${held.currency}, and the bank's account is in ${remote.currency}.`,
+          );
+        theirs.push(id);
+      }
+      // Every account and feed is made before the first sync waits on the bank: another consent
+      // completing meanwhile finds them, and makes none of them twice.
+      const saved = [];
+      for (const [i, remote] of consent.accounts.entries())
+        saved.push(
+          yield* ledger.saveFeed({
+            accountId:
+              theirs[i] ??
+              (yield* ledger.createAccount(actor, {
+                name: remote.name ?? bank.name,
+                kind: remote.kind,
+                currency: remote.currency,
+                institution: bank.name,
+                number: remote.iban,
+                openingMinor: 0,
+              })).data.id,
+            bank,
+            session: consent.session,
+            remote: remote.uid,
+            remoteHash: remote.hash,
+            validUntil: consent.validUntil,
+          }),
         );
-      return id;
-    });
-    // Every account and feed is made before the first sync waits on the bank: another consent
-    // completing meanwhile finds them, and makes none of them twice.
-    return consent.accounts.map((remote, i) =>
-      ledger.saveFeed({
-        accountId:
-          theirs[i] ??
-          ledger.createAccount(actor, {
-            name: remote.name ?? bank.name,
-            kind: remote.kind,
-            currency: remote.currency,
-            institution: bank.name,
-            number: remote.iban,
-            openingMinor: 0,
-          }).data.id,
-        bank,
-        session: consent.session,
-        remote: remote.uid,
-        remoteHash: remote.hash,
-        validUntil: consent.validUntil,
-      }),
-    );
-  });
+      return saved;
+    }),
+  );
   for (const feed of feeds) yield* syncFeed(ledger, provider, actor, feed.id, now);
-  return yield* evaluate(() => ledger.feeds());
+  return yield* ledger.feeds();
 });
 
 export type FeedRequest = LedgerRequest & {
@@ -371,34 +383,39 @@ const syncConnections = Effect.fnUntraced(function* (call: FeedCall) {
   const { id: only } = yield* readSync(request.body ?? {});
   if (only) yield* syncFeed(ledger, yield* ownersProvider(call), actor, only, now);
   else yield* syncFeeds(ledger, host, application, actor, now);
-  return yield* evaluate(() => ok(ledger.feeds()));
+  return ok(yield* ledger.feeds());
 });
 
 const disconnect = Effect.fnUntraced(function* (call: FeedCall, id: string) {
   const { ledger } = call;
-  const { feed, consentStillFeeds } = yield* evaluate(() => {
-    const feed = ledger.feedAccess(id);
-    if (!feed) throw new LedgerError(404, "not_found", "The connection isn't there.");
-    ledger.removeFeed(feed.id);
-    const consentStillFeeds = ledger
-      .feeds()
-      .some((other) => ledger.feedAccess(other.id)?.session === feed.session);
-    return { feed, consentStillFeeds };
-  });
+  const { feed, consentStillFeeds } = yield* transaction(
+    Effect.gen(function* () {
+      const feed = yield* ledger.feedAccess(id);
+      if (!feed) return yield* new LedgerError(404, "not_found", "The connection isn't there.");
+      yield* ledger.removeFeed(feed.id);
+      for (const other of yield* ledger.feeds())
+        if ((yield* ledger.feedAccess(other.id))?.session === feed.session)
+          return { feed, consentStillFeeds: true };
+      return { feed, consentStillFeeds: false };
+    }),
+  );
   if (!consentStillFeeds)
     yield* ownersProvider(call).pipe(
       Effect.flatMap((provider) => provider.endConsent(feed.session)),
       Effect.ignore,
     );
-  return yield* evaluate(() => ok(ledger.feeds()));
+  return ok(yield* ledger.feeds());
 });
 
 const feedRoutes: Record<
   string,
-  (call: FeedCall, id: string) => Effect.Effect<LedgerResponse, Error | LedgerError | S.SchemaError>
+  (
+    call: FeedCall,
+    id: string,
+  ) => Effect.Effect<LedgerResponse, Error | LedgerError | S.SchemaError | SqlError, SqlClient>
 > = {
   "GET banks": listBanks,
-  "GET feeds": ({ ledger }) => evaluate(() => ok(ledger.feeds())),
+  "GET feeds": ({ ledger }) => Effect.map(ledger.feeds(), ok),
   "POST feeds": startConnection,
   "POST feeds/complete": completeConnection,
   "POST feeds/sync": syncConnections,
@@ -419,7 +436,7 @@ export const handleFeedRequest = Effect.fnUntraced(function* (
   if ((resource !== "feeds" && resource !== "banks") || rest.length) return null;
   if (method !== "GET" && request.role === "viewer")
     return fail(403, "forbidden", "You can view this workspace, not change it.");
-  yield* evaluate(() => ledger.seed(request.workspace.kind));
+  yield* ledger.seed(request.workspace.kind);
 
   const collection = `${method} ${resource}`;
   const answer = id
@@ -431,6 +448,8 @@ export const handleFeedRequest = Effect.fnUntraced(function* (
     Effect.catchTag("LedgerError", (error) =>
       Effect.succeed(fail(error.status, error.code, error.message)),
     ),
-    Effect.catch((error) => Effect.succeed(feedFailure(error))),
+    Effect.catch((error) =>
+      isSqlError(error) ? Effect.fail(error) : Effect.succeed(feedFailure(error)),
+    ),
   );
 });

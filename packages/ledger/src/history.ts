@@ -1,63 +1,68 @@
-import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
+import type { LedgerResult } from "./sql.ts";
+import { SqlClient } from "effect/sql/SqlClient";
+import * as Rows from "./rows.ts";
+
 import type { Batch, Change } from "@otter/contracts/accounting";
 
-import type { Sql, SqlRow } from "./sql.ts";
-import { int, text } from "./store.ts";
-
-const readSnapshot = S.decodeUnknownSync(S.fromJsonString(S.declare(S.is(S.Json))));
 const CHANGES =
   "SELECT c.*, b.at, b.actor_id, b.actor_name, b.undoes FROM ledger_changes c JOIN ledger_batches b ON b.id = c.batch";
 
-export type ChangeStep = Pick<Change, "kind" | "target" | "before" | "after">;
-
-export function changeStep(row: SqlRow): ChangeStep {
+function changeStep(row: Rows.Step): Rows.Step {
   return {
-    kind: row.kind as Change["kind"],
-    target: String(row.target),
-    before: row.before === null ? null : readSnapshot(String(row.before)),
-    after: row.after === null ? null : readSnapshot(String(row.after)),
+    kind: row.kind,
+    target: row.target,
+    before: row.before,
+    after: row.after,
   };
 }
 
-function toChange(row: SqlRow): Change {
+function toChange(row: Rows.Change): Change {
   return {
-    seq: int(row.seq),
-    batch: String(row.batch),
-    at: new Date(int(row.at)).toISOString(),
-    actor: { id: String(row.actor_id), name: String(row.actor_name) },
+    seq: row.seq,
+    batch: row.batch,
+    at: new Date(row.at).toISOString(),
+    actor: { id: row.actor_id, name: row.actor_name },
     ...changeStep(row),
-    undoes: text(row.undoes),
+    undoes: row.undoes,
   };
 }
 
-export function historyQueries(sql: Sql) {
+export function historyQueries() {
   /** The log from `since` on: what another device, a webhook or an audit reads. */
-  function changes(since: number, limit: number): Change[] {
-    return sql.all(`${CHANGES} WHERE c.seq > ? ORDER BY c.seq LIMIT ?`, since, limit).map(toChange);
-  }
+  const changes = Effect.fnUntraced(function* (
+    since: number,
+    limit: number,
+  ): LedgerResult<Change[]> {
+    const sql = yield* SqlClient;
+    return Rows.change(
+      yield* sql`${sql.literal(CHANGES)} WHERE c.seq > ${since} ORDER BY c.seq LIMIT ${limit}`,
+    ).map(toChange);
+  });
 
-  function entryHistory(id: string): Change[] {
-    return sql.all(`${CHANGES} WHERE c.target = ? ORDER BY c.seq DESC`, id).map(toChange);
-  }
+  const entryHistory = Effect.fnUntraced(function* (id: string): LedgerResult<Change[]> {
+    const sql = yield* SqlClient;
+    return Rows.change(
+      yield* sql`${sql.literal(CHANGES)} WHERE c.target = ${id} ORDER BY c.seq DESC`,
+    ).map(toChange);
+  });
 
-  function history(limit: number): Batch[] {
-    return sql
-      .all(
-        `SELECT b.*, (SELECT COUNT(*) FROM ledger_changes c WHERE c.batch = b.id) AS changes,
+  const history = Effect.fnUntraced(function* (limit: number): LedgerResult<Batch[]> {
+    const sql = yield* SqlClient;
+    return Rows.batch(
+      yield* sql`SELECT b.*, (SELECT COUNT(*) FROM ledger_changes c WHERE c.batch = b.id) AS changes,
            EXISTS (SELECT 1 FROM ledger_batches u WHERE u.undoes = b.id) AS undone
-         FROM ledger_batches b ORDER BY b.seq DESC LIMIT ?`,
-        limit,
-      )
-      .map((row) => ({
-        batch: String(row.id),
-        at: new Date(int(row.at)).toISOString(),
-        actor: { id: String(row.actor_id), name: String(row.actor_name) },
-        summary: String(row.summary),
-        changes: int(row.changes),
-        undoes: text(row.undoes),
-        undone: row.undone === 1,
-      }));
-  }
+         FROM ledger_batches b ORDER BY b.seq DESC LIMIT ${limit}`,
+    ).map((row) => ({
+      batch: row.id,
+      at: new Date(row.at).toISOString(),
+      actor: { id: row.actor_id, name: row.actor_name },
+      summary: row.summary,
+      changes: row.changes,
+      undoes: row.undoes,
+      undone: row.undone === 1,
+    }));
+  });
 
   return { changes, history, entryHistory };
 }

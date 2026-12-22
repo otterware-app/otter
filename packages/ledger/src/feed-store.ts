@@ -1,118 +1,101 @@
-import * as S from "effect/Schema";
-import { pendingLineSchema } from "@otter/contracts/accounting";
-import { readableItems } from "@otter/shared/schema";
+import * as Effect from "effect/Effect";
+import type { LedgerResult } from "./sql.ts";
+import { SqlClient } from "effect/sql/SqlClient";
+import * as Rows from "./rows.ts";
+
 import type { Feed, PendingLine } from "@otter/contracts/accounting";
 
 import type { Core } from "./core.ts";
-import { type SqlRow } from "./sql.ts";
-import { type FeedAccess, int, text } from "./store.ts";
 
-const readPending = S.decodeUnknownSync(
-  S.fromJsonString(readableItems(S.declare(S.is(pendingLineSchema)))),
-);
+import { type FeedAccess } from "./store.ts";
+
 /** What the ledger keeps of each bank connection. `feeds.ts` is what syncs them. */
 export function feedStore(core: Core) {
-  const { sql, newId, accountState, accounts, usable } = core;
+  const { newId, accountState, accounts, usable } = core;
 
-  function toFeed(row: SqlRow): Feed {
+  function toFeed(row: Rows.Feed): Feed {
     return {
-      id: String(row.id),
-      accountId: String(row.account_id),
-      bank: { name: String(row.bank_name), country: String(row.bank_country) },
-      status: row.status as Feed["status"],
-      error: text(row.error),
-      lastSyncedAt:
-        row.last_synced_at === null ? null : new Date(int(row.last_synced_at)).toISOString(),
-      validUntil: new Date(int(row.valid_until)).toISOString(),
-      historyFrom: text(row.history_from),
-      pending: readPending(String(row.pending)),
+      id: row.id,
+      accountId: row.account_id,
+      bank: { name: row.bank_name, country: row.bank_country },
+      status: row.status,
+      error: row.error,
+      lastSyncedAt: row.last_synced_at === null ? null : new Date(row.last_synced_at).toISOString(),
+      validUntil: new Date(row.valid_until).toISOString(),
+      historyFrom: row.history_from,
+      pending: row.pending,
     };
   }
 
-  function feeds(): Feed[] {
-    return sql.all("SELECT * FROM ledger_feeds ORDER BY rowid").map(toFeed);
-  }
+  const feeds = Effect.fnUntraced(function* (): LedgerResult<Feed[]> {
+    const sql = yield* SqlClient;
+    return Rows.feed(yield* sql`SELECT * FROM ledger_feeds ORDER BY rowid`).map(toFeed);
+  });
 
   /** What a sync needs of a connection: the provider's names for it, never sent to the app. */
-  function feedAccess(id: string): FeedAccess | null {
-    const row = sql.all("SELECT * FROM ledger_feeds WHERE id = ?", id)[0];
+  const feedAccess = Effect.fnUntraced(function* (id: string): LedgerResult<FeedAccess | null> {
+    const sql = yield* SqlClient;
+    const row = Rows.feed(yield* sql`SELECT * FROM ledger_feeds WHERE id = ${id}`)[0];
     return row
       ? {
           ...toFeed(row),
-          session: String(row.session),
-          remote: String(row.remote),
-          currency: accountState(String(row.account_id))?.currency ?? "EUR",
+          session: row.session,
+          remote: row.remote,
+          currency: (yield* accountState(row.account_id))?.currency ?? "EUR",
         }
       : null;
-  }
+  });
 
   /** A consent given: the bank account feeds this ledger account. Given again, it replaces the last. */
-  function saveFeed(input: {
+  const saveFeed = Effect.fnUntraced(function* (input: {
     accountId: string;
     bank: Feed["bank"];
     session: string;
     remote: string;
     remoteHash: string;
     validUntil: number;
-  }): Feed {
-    usable(input.accountId);
+  }): LedgerResult<Feed> {
+    const sql = yield* SqlClient;
+    yield* usable(input.accountId);
     const id = newId();
-    sql.run(
-      `INSERT INTO ledger_feeds (id, account_id, bank_name, bank_country, session, remote, remote_hash, valid_until, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'connected')
+    yield* sql`INSERT INTO ledger_feeds (id, account_id, bank_name, bank_country, session, remote, remote_hash, valid_until, status)
+       VALUES (${id}, ${input.accountId}, ${input.bank.name}, ${input.bank.country}, ${input.session}, ${input.remote}, ${input.remoteHash}, ${input.validUntil}, 'connected')
        ON CONFLICT (remote_hash) DO UPDATE SET account_id = excluded.account_id, session = excluded.session,
-         remote = excluded.remote, valid_until = excluded.valid_until, status = 'connected', error = NULL`,
-      id,
-      input.accountId,
-      input.bank.name,
-      input.bank.country,
-      input.session,
-      input.remote,
-      input.remoteHash,
-      input.validUntil,
-    );
+         remote = excluded.remote, valid_until = excluded.valid_until, status = 'connected', error = NULL`;
     return toFeed(
-      sql.all("SELECT * FROM ledger_feeds WHERE remote_hash = ?", input.remoteHash)[0]!,
+      Rows.feed(yield* sql`SELECT * FROM ledger_feeds WHERE remote_hash = ${input.remoteHash}`)[0]!,
     );
-  }
+  });
 
-  function feedSynced(
+  const feedSynced = Effect.fnUntraced(function* (
     id: string,
     result:
       | { at: number; pending: PendingLine[]; historyFrom: string | null }
       | { at: number; error: string; expired: boolean },
-  ): void {
+  ): LedgerResult<void> {
+    const sql = yield* SqlClient;
     if ("error" in result)
-      sql.run(
-        "UPDATE ledger_feeds SET status = ?, error = ? WHERE id = ?",
-        result.expired ? "expired" : "failed",
-        result.error,
-        id,
-      );
+      yield* sql`UPDATE ledger_feeds SET status = ${result.expired ? "expired" : "failed"}, error = ${result.error} WHERE id = ${id}`;
     else
-      sql.run(
-        `UPDATE ledger_feeds SET status = 'connected', error = NULL, last_synced_at = ?, pending = ?,
-           history_from = COALESCE(MIN(history_from, ?), history_from, ?) WHERE id = ?`,
-        result.at,
-        JSON.stringify(result.pending),
-        result.historyFrom,
-        result.historyFrom,
-        id,
-      );
-  }
+      yield* sql`UPDATE ledger_feeds SET status = 'connected', error = NULL, last_synced_at = ${result.at}, pending = ${JSON.stringify(result.pending)},
+           history_from = COALESCE(MIN(history_from, ${result.historyFrom}), history_from, ${result.historyFrom}) WHERE id = ${id}`;
+  });
 
-  function removeFeed(id: string): void {
-    sql.run("DELETE FROM ledger_feeds WHERE id = ?", id);
-  }
+  const removeFeed = Effect.fnUntraced(function* (id: string): LedgerResult<void> {
+    const sql = yield* SqlClient;
+    yield* sql`DELETE FROM ledger_feeds WHERE id = ${id}`;
+  });
 
   /** The account a bank account is, by its number, however either writes it. */
-  function accountByNumber(number: string): string | null {
+  const accountByNumber = Effect.fnUntraced(function* (
+    number: string,
+  ): LedgerResult<string | null> {
     const plain = (value: string | null) => (value ?? "").replace(/\W/g, "").toUpperCase();
     return (
-      accounts().find((a) => !a.archived && a.number && plain(a.number) === plain(number))?.id ??
-      null
+      (yield* accounts()).find((a) => !a.archived && a.number && plain(a.number) === plain(number))
+        ?.id ?? null
     );
-  }
+  });
 
   return {
     toFeed,

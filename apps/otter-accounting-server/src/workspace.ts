@@ -1,3 +1,7 @@
+import { isSqlError } from "effect/sql/SqlError";
+import type { SqlClient } from "effect/sql/SqlClient";
+import * as SqliteClient from "@effect/sql-sqlite-do/SqliteClient";
+import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Struct from "effect/Struct";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/shared/effects";
@@ -13,7 +17,7 @@ import {
   type BankHost,
   type BankProvider,
   type LedgerRequest,
-  type SqlRow,
+  migrate,
   type StoredBankApplication,
 } from "@otter/ledger";
 
@@ -73,23 +77,33 @@ export function bankHost(env: Env): BankHost {
 }
 
 export class WorkspaceLedger extends DurableObject<Env> {
-  private ledger;
+  private readonly runtime;
+  private readonly ledger = openLedger();
   private bank;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const { storage } = ctx;
-    this.ledger = openLedger({
-      all: (query, ...params) => storage.sql.exec(query, ...params).toArray() as SqlRow[],
-      run: (query, ...params) => void storage.sql.exec(query, ...params),
-      atomic: (work) => storage.transactionSync(work),
-    });
+    this.runtime = ManagedRuntime.make(SqliteClient.layer({ storage }));
+    void ctx.blockConcurrencyWhile(() => this.run(migrate));
     this.bank = bankHost(env);
+  }
+
+  private run<A, E>(effect: Effect.Effect<A, E, SqlClient>) {
+    return this.runtime.runPromise(
+      effect.pipe(
+        Effect.mapError((error) => {
+          if (!isSqlError(error)) return error;
+          console.error(error.reason.cause);
+          return new Error("Ledger storage failed.");
+        }),
+      ),
+    );
   }
 
   override fetch(request: Request): Promise<Response> {
     const { ledger, bank } = this;
-    return Effect.runPromise(
+    return this.run(
       Effect.gen(function* () {
         const context = yield* evaluate(() =>
           readContext(JSON.parse(decodeURIComponent(request.headers.get(CONTEXT_HEADER) ?? ""))),
@@ -110,7 +124,7 @@ export class WorkspaceLedger extends DurableObject<Env> {
             state: context.state ?? "",
             now: Date.now(),
             application: context.application ?? null,
-          })) ?? (yield* evaluate(() => handleLedgerRequest(ledger, asked)));
+          })) ?? (yield* handleLedgerRequest(ledger, asked));
         if ("file" in answer)
           return new Response(answer.file.text, {
             headers: {
@@ -129,7 +143,7 @@ export class WorkspaceLedger extends DurableObject<Env> {
 
   /** The schedule's sync of every connection here, through the owner's application. */
   syncFeeds(application: StoredBankApplication | null): Promise<void> {
-    return Effect.runPromise(
+    return this.run(
       syncFeeds(
         this.ledger,
         this.bank,
@@ -142,11 +156,11 @@ export class WorkspaceLedger extends DurableObject<Env> {
 
   /** The owner's application is going: its connections here end with it. */
   endFeeds(application: StoredBankApplication): Promise<void> {
-    return Effect.runPromise(endFeeds(this.ledger, this.bank, application));
+    return this.run(endFeeds(this.ledger, this.bank, application));
   }
 
   /** The workspace was deleted: its ledger goes, all of it. */
   destroy(): Promise<void> {
-    return Effect.runPromise(attempt(() => this.ctx.storage.deleteAll()));
+    return this.run(attempt(() => this.ctx.storage.deleteAll()));
   }
 }
