@@ -105,6 +105,18 @@ const loadUpload = Effect.fnUntraced(function* (
   return row;
 });
 
+const uploadedFile = Effect.fnUntraced(function* (
+  env: Env,
+  actor: AuthenticatedActor,
+  uploadId: string,
+  encodedPath: string,
+) {
+  const upload = yield* loadUpload(env, actor, uploadId);
+  const path = yield* evaluate(() => decodePath(encodedPath));
+  const files = yield* evaluate(() => uploadManifest(upload));
+  return files.find((file) => file.path === path);
+});
+
 export const createUpload = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
@@ -281,10 +293,7 @@ export const uploadFile = Effect.fnUntraced(function* (
   uploadId: string,
   encodedPath: string,
 ): Effect.fn.Return<Response, Error | HttpError> {
-  const upload = yield* loadUpload(env, actor, uploadId);
-  const path = yield* evaluate(() => decodePath(encodedPath));
-  const files = yield* evaluate(() => uploadManifest(upload));
-  const expected = files.find((file) => file.path === path);
+  const expected = yield* uploadedFile(env, actor, uploadId, encodedPath);
   if (!expected || expected.inherited)
     return yield* Effect.fail(new HttpError(404, "file_not_expected", "Unexpected file path."));
   if (!request.body && expected.size !== 0)
@@ -346,11 +355,7 @@ export const completeMultipartFile = Effect.fnUntraced(function* (
   uploadId: string,
   encodedPath: string,
 ): Effect.fn.Return<Response, Error | HttpError> {
-  const upload = yield* loadUpload(env, actor, uploadId);
-  const path = yield* evaluate(() => decodePath(encodedPath));
-  const expected = (yield* evaluate(() => uploadManifest(upload))).find(
-    (file) => file.path === path,
-  );
+  const expected = yield* uploadedFile(env, actor, uploadId, encodedPath);
   if (!expected?.multipartUploadId) {
     return yield* Effect.fail(
       new HttpError(404, "multipart_not_found", "Multipart upload not found."),

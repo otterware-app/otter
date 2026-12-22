@@ -1,8 +1,11 @@
 import { attempt } from "@otter/shared/effects";
+import { fromBase64, toBase64 } from "./credentials";
 import * as Effect from "effect/Effect";
 import {
   StorageError,
   deleteKeys,
+  described,
+  opened,
   sizedBody,
   type ByteRange,
   type ObjectInfo,
@@ -27,19 +30,6 @@ export type AzureCredentials =
 const VERSION = "2021-08-06";
 
 const encoder = new TextEncoder();
-
-function base64(bytes: ArrayBuffer | Uint8Array): string {
-  let binary = "";
-  for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
-function fromBase64(value: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  return bytes;
-}
 
 /**
  * The Shared Key signature (learn.microsoft.com/rest/api/storageservices/
@@ -95,7 +85,7 @@ export const sharedKeySignature = Effect.fnUntraced(function* (
       ["sign"],
     ),
   );
-  return base64(
+  return toBase64(
     yield* attempt(() => crypto.subtle.sign("HMAC", key, encoder.encode(stringToSign))),
   );
 });
@@ -220,18 +210,11 @@ export function azureDriver(location: AzureLocation, credentials: AzureCredentia
             : {},
         },
       );
-      if (response.status === 404) {
-        yield* attempt(async () => response.body?.cancel());
-        return null;
-      }
-      if (!response.ok || !response.body) return yield* failure(response, "read a file");
-      return { ...info(response), body: response.body };
+      return yield* opened(response, info, failure);
     }),
     head: Effect.fnUntraced(function* (key) {
       const response = yield* send("HEAD", key, {});
-      if (response.status === 404) return null;
-      if (!response.ok) return yield* failure(response, "describe a file");
-      return info(response);
+      return yield* described(response, info, failure);
     }),
     delete: Effect.fnUntraced(function* (keys) {
       yield* deleteKeys(

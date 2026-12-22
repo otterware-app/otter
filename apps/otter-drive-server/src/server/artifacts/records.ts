@@ -1,7 +1,7 @@
-import { attempt } from "@otter/shared/effects";
+import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { type Artifact, type ArtifactFile, type ArtifactVersion } from "@otter/contracts/drive";
-import { canReadWithKey } from "../actor";
+import { assertCanWrite, canReadWithKey } from "../actor";
 import { signContentGrant, signThumbnailGrant } from "../content";
 import { artifactAccess } from "../access";
 import { HttpError } from "../http";
@@ -315,6 +315,17 @@ export const artifactRow = Effect.fnUntraced(function* (
     return yield* Effect.fail(new HttpError(404, "artifact_not_found", "Document not found."));
   }
   return { ...row, role };
+});
+
+/** The document, once the actor may change its content. */
+export const editableArtifact = Effect.fnUntraced(function* (
+  env: Env,
+  actor: AuthenticatedActor,
+  reference: string,
+): Effect.fn.Return<AccessibleArtifactRow, Error | HttpError> {
+  const row = yield* artifactRow(env, actor, reference, { requireModify: true });
+  yield* evaluate(() => assertCanWrite(onDocument(actor, row), "update"));
+  return row;
 });
 
 export const audit = Effect.fnUntraced(function* (

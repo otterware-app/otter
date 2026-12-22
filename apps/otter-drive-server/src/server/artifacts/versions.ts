@@ -8,8 +8,7 @@ import {
   artifactVersionsResponseSchema,
 } from "@otter/contracts/drive";
 import { Zip, ZipPassThrough } from "fflate";
-import { assertCanWrite } from "../actor";
-import { requestedRange } from "../content";
+import { requestedRange, unsatisfiable } from "../content";
 import { HttpError, json, parse } from "../http";
 import { storageFor, storageResolver } from "../storage";
 import { generateThumbnail } from "../thumbnails";
@@ -18,7 +17,6 @@ import {
   type ArtifactRow,
   type VersionRow,
   type FileRow,
-  onDocument,
   mapVersion,
   mapFile,
   mapArtifactRecord,
@@ -26,6 +24,7 @@ import {
   isShared,
   folderSlug,
   artifactRow,
+  editableArtifact,
 } from "./records";
 
 export const listVersions = Effect.fnUntraced(function* (
@@ -124,15 +123,7 @@ export const versionFile = Effect.fnUntraced(function* (
   );
   if (!file) return yield* Effect.fail(new HttpError(404, "file_not_found", "File not found."));
   const range = requestedRange(rangeHeader, file.size);
-  if (range === "unsatisfiable") {
-    return new Response(null, {
-      status: 416,
-      headers: {
-        "content-range": `bytes */${file.size}`,
-        "accept-ranges": "bytes",
-      },
-    });
-  }
+  if (range === "unsatisfiable") return unsatisfiable(file.size);
   const object = yield* (yield* storageFor(env, file.storage_backend_id)).get(
     file.r2_key,
     range ?? undefined,
@@ -356,10 +347,7 @@ export const regenerateThumbnail = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   reference: string,
 ): Effect.fn.Return<Response, Error | HttpError> {
-  const artifact = yield* artifactRow(env, actor, reference, {
-    requireModify: true,
-  });
-  yield* evaluate(() => assertCanWrite(onDocument(actor, artifact), "update"));
+  const artifact = yield* editableArtifact(env, actor, reference);
   const version = yield* selectedVersion(request, env, artifact);
   const r2Key = yield* generateThumbnail(env, artifact.id, version.id, version.entry_path);
   return json({ data: { version: version.number, r2Key } });

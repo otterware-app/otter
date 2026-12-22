@@ -1,3 +1,4 @@
+import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import type { UploadPart } from "@otter/contracts/drive";
 import * as Data from "effect/Data";
@@ -100,3 +101,30 @@ export function deleteKeys(
 ) {
   return deleteAll(new Set(keys), remove, 8);
 }
+
+type Info = (response: Response) => ObjectInfo;
+type Failure = (response: Response, action: string) => Effect.Effect<never, Error | StorageError>;
+
+/** What a store answered to a read; null when it has no such object. */
+export const opened = Effect.fnUntraced(function* (
+  response: Response,
+  info: Info,
+  failure: Failure,
+): Effect.fn.Return<ObjectBody | null, Error | StorageError> {
+  if (response.status === 404) {
+    yield* attempt(async () => response.body?.cancel());
+    return null;
+  }
+  if (!response.ok || !response.body) return yield* failure(response, "read a file");
+  return { ...info(response), body: response.body };
+});
+
+export const described = Effect.fnUntraced(function* (
+  response: Response,
+  info: Info,
+  failure: Failure,
+): Effect.fn.Return<ObjectInfo | null, Error | StorageError> {
+  if (response.status === 404) return null;
+  if (!response.ok) return yield* failure(response, "describe a file");
+  return info(response);
+});

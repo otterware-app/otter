@@ -4,6 +4,8 @@ import { AwsClient } from "aws4fetch";
 import {
   StorageError,
   deleteKeys,
+  described,
+  opened,
   sizedBody,
   type ByteRange,
   type ObjectInfo,
@@ -143,18 +145,11 @@ export function s3Driver(location: S3Location, credentials: S3Credentials): Stor
             }
           : {},
       });
-      if (response.status === 404) {
-        yield* attempt(async () => response.body?.cancel());
-        return null;
-      }
-      if (!response.ok || !response.body) return yield* failure(response, "read a file");
-      return { ...info(response), body: response.body };
+      return yield* opened(response, info, failure);
     }),
     head: Effect.fnUntraced(function* (key) {
       const response = yield* send(url(key), { method: "HEAD" });
-      if (response.status === 404) return null;
-      if (!response.ok) return yield* failure(response, "describe a file");
-      return info(response);
+      return yield* described(response, info, failure);
     }),
     delete: Effect.fnUntraced(function* (keys) {
       // One DELETE per key: DeleteObjects needs Content-MD5, and GCS's XML

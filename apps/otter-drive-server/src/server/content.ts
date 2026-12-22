@@ -67,6 +67,35 @@ const signingKey = Effect.fnUntraced(function* (
   );
 });
 
+const signGrant = Effect.fnUntraced(function* (env: Env, payload: object) {
+  const body = base64Url(encoder.encode(JSON.stringify(payload)));
+  const signKey = yield* signingKey(env);
+  const signature = yield* attempt(() => crypto.subtle.sign("HMAC", signKey, encoder.encode(body)));
+  return `${body}.${base64Url(new Uint8Array(signature))}`;
+});
+
+/** The JSON a grant carries, once its signature is checked. */
+const openGrant = Effect.fnUntraced(function* (
+  env: Env,
+  token: string,
+  invalid: string,
+): Effect.fn.Return<string, Error | HttpError> {
+  const refused = new HttpError(401, "invalid_grant", invalid);
+  const [body, signature] = token.split(".");
+  if (!body || !signature) return yield* Effect.fail(refused);
+  const signKey = yield* signingKey(env);
+  const valid = yield* attempt(() =>
+    crypto.subtle.verify(
+      "HMAC",
+      signKey,
+      decodeBase64Url(signature) as unknown as BufferSource,
+      encoder.encode(body),
+    ),
+  );
+  if (!valid) return yield* Effect.fail(refused);
+  return new TextDecoder().decode(decodeBase64Url(body));
+});
+
 export const signContentGrant = Effect.fnUntraced(function* (
   env: Env,
   input: Omit<GrantPayload, "expiresAt" | "nonce">,
@@ -77,10 +106,7 @@ export const signContentGrant = Effect.fnUntraced(function* (
     expiresAt: Math.floor(Date.now() / 1_000) + seconds,
     nonce: crypto.randomUUID(),
   };
-  const body = base64Url(encoder.encode(JSON.stringify(payload)));
-  const signKey = yield* signingKey(env);
-  const signature = yield* attempt(() => crypto.subtle.sign("HMAC", signKey, encoder.encode(body)));
-  return `${body}.${base64Url(new Uint8Array(signature))}`;
+  return yield* signGrant(env, payload);
 });
 
 export const signThumbnailGrant = Effect.fnUntraced(function* (
@@ -91,35 +117,16 @@ export const signThumbnailGrant = Effect.fnUntraced(function* (
     r2Key,
     expiresAt: (Math.floor(Date.now() / 300_000) + 2) * 300,
   };
-  const body = base64Url(encoder.encode(JSON.stringify(payload)));
-  const signKey = yield* signingKey(env);
-  const signature = yield* attempt(() => crypto.subtle.sign("HMAC", signKey, encoder.encode(body)));
-  return `${body}.${base64Url(new Uint8Array(signature))}`;
+  return yield* signGrant(env, payload);
 });
 
 const verifyContentGrant = Effect.fnUntraced(function* (
   env: Env,
   token: string,
 ): Effect.fn.Return<GrantPayload, Error | HttpError> {
-  const [body, signature] = token.split(".");
-  if (!body || !signature) {
-    return yield* Effect.fail(new HttpError(401, "invalid_grant", "Invalid content grant."));
-  }
-  const signKey = yield* signingKey(env);
-  const valid = yield* attempt(() =>
-    crypto.subtle.verify(
-      "HMAC",
-      signKey,
-      decodeBase64Url(signature) as unknown as BufferSource,
-      encoder.encode(body),
-    ),
-  );
-  if (!valid)
-    return yield* Effect.fail(new HttpError(401, "invalid_grant", "Invalid content grant."));
+  const grant = yield* openGrant(env, token, "Invalid content grant.");
   const payload = yield* evaluate(() =>
-    grantSchema
-      .partial({ principal: true })
-      .parse(JSON.parse(new TextDecoder().decode(decodeBase64Url(body)))),
+    grantSchema.partial({ principal: true }).parse(JSON.parse(grant)),
   );
   if (payload.expiresAt < Math.floor(Date.now() / 1_000)) {
     return yield* Effect.fail(new HttpError(401, "expired_grant", "The content grant expired."));
@@ -185,24 +192,8 @@ const verifyThumbnailGrant = Effect.fnUntraced(function* (
   env: Env,
   token: string,
 ): Effect.fn.Return<ThumbnailGrantPayload, Error | HttpError> {
-  const [body, signature] = token.split(".");
-  if (!body || !signature) {
-    return yield* Effect.fail(new HttpError(401, "invalid_grant", "Invalid thumbnail grant."));
-  }
-  const signKey = yield* signingKey(env);
-  const valid = yield* attempt(() =>
-    crypto.subtle.verify(
-      "HMAC",
-      signKey,
-      decodeBase64Url(signature) as unknown as BufferSource,
-      encoder.encode(body),
-    ),
-  );
-  if (!valid)
-    return yield* Effect.fail(new HttpError(401, "invalid_grant", "Invalid thumbnail grant."));
-  const payload = yield* evaluate(() =>
-    thumbnailSchema.parse(JSON.parse(new TextDecoder().decode(decodeBase64Url(body)))),
-  );
+  const grant = yield* openGrant(env, token, "Invalid thumbnail grant.");
+  const payload = yield* evaluate(() => thumbnailSchema.parse(JSON.parse(grant)));
   if (payload.expiresAt < Math.floor(Date.now() / 1_000)) {
     return yield* Effect.fail(new HttpError(401, "expired_grant", "The thumbnail grant expired."));
   }
@@ -288,6 +279,12 @@ export function requestedRange(
   return { offset, length: Math.min(last, size - 1) - offset + 1 };
 }
 
+export const unsatisfiable = (size: number) =>
+  new Response(null, {
+    status: 416,
+    headers: { "content-range": `bytes */${size}`, "accept-ranges": "bytes" },
+  });
+
 export const serveRawContent = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
@@ -334,15 +331,7 @@ export const serveRawContent = Effect.fnUntraced(function* (
     });
   // Ranges let video and audio seek, and Safari won't play media without them.
   const range = requestedRange(request.headers.get("range"), file.size);
-  if (range === "unsatisfiable") {
-    return new Response(null, {
-      status: 416,
-      headers: {
-        "content-range": `bytes */${file.size}`,
-        "accept-ranges": "bytes",
-      },
-    });
-  }
+  if (range === "unsatisfiable") return unsatisfiable(file.size);
   const object = yield* (yield* storageFor(env, file.storage_backend_id)).get(
     file.r2_key,
     range ?? undefined,

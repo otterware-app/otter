@@ -26,6 +26,7 @@ import {
   thumbnailUrl,
   joinedCurrentVersion,
   artifactRow,
+  editableArtifact,
   audit,
 } from "./records";
 
@@ -274,8 +275,7 @@ export const updateArtifact = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   reference: string,
 ): Effect.fn.Return<Response, Error | HttpError> {
-  const row = yield* artifactRow(env, actor, reference, { requireModify: true });
-  yield* evaluate(() => assertCanWrite(onDocument(actor, row), "update"));
+  const row = yield* editableArtifact(env, actor, reference);
   const input = yield* parse(updateArtifactInputSchema, yield* parseJson(request));
   const fields: string[] = [];
   const values: unknown[] = [];
@@ -334,10 +334,7 @@ export const promoteVersion = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   reference: string,
 ): Effect.fn.Return<Response, Error | HttpError> {
-  const artifact = yield* artifactRow(env, actor, reference, {
-    requireModify: true,
-  });
-  yield* evaluate(() => assertCanWrite(onDocument(actor, artifact), "update"));
+  const artifact = yield* editableArtifact(env, actor, reference);
   const input = z.object({ version: z.unknown().optional() }).safeParse(yield* parseJson(request));
   const number = Number(input.data?.version);
   if (!Number.isInteger(number) || number < 1) {
