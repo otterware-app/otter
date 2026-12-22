@@ -43,6 +43,39 @@ describe("replyBubbles", () => {
     ]);
   });
 
+  it("tells what starts a block from text that only looks like it", () => {
+    const reply = [
+      "Text",
+      "# Not # after text",
+      "> quote",
+      "goes on",
+      "| no | table |",
+      "~~~",
+      "```",
+      "~~~",
+      "1. one",
+      "   more",
+      "  ## indented heading",
+      "2) two",
+      "not indented",
+      "***",
+      "| a |",
+      "|---|",
+      "\t* tab item",
+    ].join("\r\n");
+    expect(replyBubbles(reply)).toEqual([
+      "Text",
+      "# Not # after text\n\n> quote",
+      "goes on\n| no | table |",
+      "~~~\n```\n~~~",
+      "1. one\n   more",
+      "## indented heading\n\n2) two",
+      "not indented",
+      "| a |\n|---|",
+      "\t* tab item",
+    ]);
+  });
+
   it("keeps nested and task items in their list", () => {
     expect(replyBubbles("- [x] done\n  - nested\n- [ ] todo")).toEqual([
       "- [x] done\n  - nested\n- [ ] todo",

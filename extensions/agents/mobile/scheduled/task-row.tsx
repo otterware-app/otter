@@ -44,7 +44,31 @@ const WHEN_COLOR: Record<string, ColorToken> = {
   failed: "warningForeground",
 };
 
-/** A task's card (ScheduledScreen.swift's `card`): who runs it, what it asks, when; swipe or touch and hold to run, pause or delete it. */
+const ANNOUNCED_STATES = new Set(["running", "paused", "auto-paused"]);
+
+function useRowActions(task: ScheduledTask, agent: AgentScheduledTasks | undefined) {
+  const action = useTaskAction();
+  const locked = Boolean(agent?.readOnly);
+  const toggle = () => {
+    haptics.tap();
+    action.mutate(enableTask(task, !task.enabled));
+  };
+  return {
+    locked,
+    deletable: !locked && !task.managedBy,
+    run: () => action.mutate(runTaskNow(task)),
+    toggle: task.enabled
+      ? ({ title: "Pause", swipeIcon: "pause.fill", menuIcon: "pause", run: toggle } as const)
+      : ({
+          title: "Resume",
+          swipeIcon: "play.fill",
+          menuIcon: "play.circle",
+          run: toggle,
+        } as const),
+    remove: () => confirmDelete(task, () => action.mutate(deleteTask(task))),
+  };
+}
+
 export function TaskRow({
   task,
   agent,
@@ -55,47 +79,30 @@ export function TaskRow({
   now: number;
 }) {
   const theme = useTheme();
-  const agentName = useAgentName();
-  const action = useTaskAction();
   const when = taskWhen(task, now);
-  const problem = taskProblem(task);
-  const preview = task.prompt ?? task.description ?? task.runs;
-  const line = `${agentName(task.provider, task.agent)} · ${scheduleText(task.schedule)}`;
-  const announcesState =
-    when?.kind === "running" || when?.kind === "paused" || when?.kind === "auto-paused";
-  const locked = Boolean(agent?.readOnly);
-  const deletable = !locked && !task.managedBy;
-  const run = () => action.mutate(runTaskNow(task));
-  const toggle = () => {
-    haptics.tap();
-    action.mutate(enableTask(task, !task.enabled));
-  };
-  const remove = () => confirmDelete(task, () => action.mutate(deleteTask(task)));
+  const { locked, deletable, run, toggle, remove } = useRowActions(task, agent);
   const href = { pathname: "/scheduled/[id]" as const, params: { id: keyOf(task) } };
+  const activity = task.enabled ? "Active" : "Paused";
+
+  const runActions = task.running ? [] : [{ name: "Run now", run }];
+  const changeActions = locked ? [] : [...runActions, { name: toggle.title, run: toggle.run }];
+  const deleteActions = deletable ? [{ name: "Delete…", run: remove }] : [];
 
   return (
     <HeldRow
       open={() => router.push(href)}
-      value={announcesState ? undefined : task.enabled ? "Active" : "Paused"}
-      actions={[
-        ...(locked
-          ? []
-          : [
-              ...(task.running ? [] : [{ name: "Run now", run }]),
-              { name: task.enabled ? "Pause" : "Resume", run: toggle },
-            ]),
-        ...(deletable ? [{ name: "Delete…", run: remove }] : []),
-      ]}
+      value={when && ANNOUNCED_STATES.has(when.kind) ? undefined : activity}
+      actions={[...changeActions, ...deleteActions]}
     >
       <SwipeRow
         leading={
           locked
             ? undefined
             : {
-                title: task.enabled ? "Pause" : "Resume",
-                icon: task.enabled ? "pause.fill" : "play.fill",
+                title: toggle.title,
+                icon: toggle.swipeIcon,
                 tint: theme.colors.primary,
-                onPerform: toggle,
+                onPerform: toggle.run,
               }
         }
         trailing={
@@ -108,54 +115,7 @@ export function TaskRow({
           <Link href={href} asChild>
             <Link.Trigger>
               <Pressable accessibilityRole="button">
-                <View
-                  style={{
-                    gap: 6,
-                    paddingHorizontal: 16,
-                    paddingVertical: 13,
-                    borderRadius: 20,
-                    borderCurve: "continuous",
-                    backgroundColor: theme.colors.card,
-                  }}
-                >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    <AgentAvatar agent={task.provider} gatewayAgent={task.agent} size={18} />
-                    <Text
-                      size="base"
-                      weight="medium"
-                      color={task.enabled ? "foreground" : "mutedForeground"}
-                      numberOfLines={1}
-                      style={{ flex: 1 }}
-                    >
-                      {task.name}
-                    </Text>
-                    {problem ? (
-                      <View accessible accessibilityLabel="Needs attention">
-                        <Icon
-                          name="exclamationmark.circle"
-                          size={14}
-                          weight="semibold"
-                          color="warningForeground"
-                        />
-                      </View>
-                    ) : task.managedBy ? (
-                      <Icon name="lock" size={12} color="faintForeground" />
-                    ) : null}
-                  </View>
-                  {preview ? (
-                    <Text size="sm" color="mutedForeground" numberOfLines={2}>
-                      {preview}
-                    </Text>
-                  ) : null}
-                  <Text size="body" color="faintForeground" numberOfLines={1}>
-                    {line}
-                    {when ? (
-                      <Text size="body" color={WHEN_COLOR[when.kind] ?? "faintForeground"}>
-                        {` · ${when.text}`}
-                      </Text>
-                    ) : null}
-                  </Text>
-                </View>
+                <TaskCard task={task} when={when} />
               </Pressable>
             </Link.Trigger>
             <Link.Preview style={{ backgroundColor: theme.colors.canvas }} />
@@ -166,8 +126,8 @@ export function TaskRow({
                 </Link.MenuAction>
               )}
               {locked ? null : (
-                <Link.MenuAction icon={task.enabled ? "pause" : "play.circle"} onPress={toggle}>
-                  {task.enabled ? "Pause" : "Resume"}
+                <Link.MenuAction icon={toggle.menuIcon} onPress={toggle.run}>
+                  {toggle.title}
                 </Link.MenuAction>
               )}
               {deletable ? (
@@ -181,4 +141,59 @@ export function TaskRow({
       </SwipeRow>
     </HeldRow>
   );
+}
+
+function TaskCard({ task, when }: { task: ScheduledTask; when: ReturnType<typeof taskWhen> }) {
+  const theme = useTheme();
+  const agentName = useAgentName();
+  const preview = task.prompt ?? task.description ?? task.runs;
+  return (
+    <View
+      style={{
+        gap: 6,
+        paddingHorizontal: 16,
+        paddingVertical: 13,
+        borderRadius: 20,
+        borderCurve: "continuous",
+        backgroundColor: theme.colors.card,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <AgentAvatar agent={task.provider} gatewayAgent={task.agent} size={18} />
+        <Text
+          size="base"
+          weight="medium"
+          color={task.enabled ? "foreground" : "mutedForeground"}
+          numberOfLines={1}
+          style={{ flex: 1 }}
+        >
+          {task.name}
+        </Text>
+        <TaskMark task={task} />
+      </View>
+      {preview ? (
+        <Text size="sm" color="mutedForeground" numberOfLines={2}>
+          {preview}
+        </Text>
+      ) : null}
+      <Text size="body" color="faintForeground" numberOfLines={1}>
+        {`${agentName(task.provider, task.agent)} · ${scheduleText(task.schedule)}`}
+        {when ? (
+          <Text size="body" color={WHEN_COLOR[when.kind] ?? "faintForeground"}>
+            {` · ${when.text}`}
+          </Text>
+        ) : null}
+      </Text>
+    </View>
+  );
+}
+
+function TaskMark({ task }: { task: ScheduledTask }) {
+  if (taskProblem(task))
+    return (
+      <View accessible accessibilityLabel="Needs attention">
+        <Icon name="exclamationmark.circle" size={14} weight="semibold" color="warningForeground" />
+      </View>
+    );
+  return task.managedBy ? <Icon name="lock" size={12} color="faintForeground" /> : null;
 }

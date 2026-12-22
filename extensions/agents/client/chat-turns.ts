@@ -24,6 +24,7 @@ import {
   runStartedAt,
   localRuns,
   dismissAgentNotices,
+  forgetAsk,
   DELIVERY_NOTIFIES_MS,
   deliveries,
 } from "./run-notices.ts";
@@ -399,9 +400,7 @@ export async function respondApproval(
     if (!current() || !get().approvals.includes(pending)) return;
     track("approval_answered", { decision });
     set((s) => ({ approvals: s.approvals.filter((a) => a !== pending) }));
-    dismissAgentNotices({ id: `${provider}:${requestId}:approval:${approvalId}` });
-    const session = get().conversations.find((c) => c.id === owner.convoId)?.sessionId;
-    if (session) void agentApi.noteResolved(session, `approval:${approvalId}`).catch(() => {});
+    forgetAsk(owner, `approval:${approvalId}`);
   } catch (error) {
     if (!current() || !get().approvals.includes(pending)) return;
     host().notice({
@@ -432,9 +431,7 @@ export async function answerQuestion(
     if (!current() || !get().questions.includes(pending)) return;
     if (answers) track("question_answered");
     set((s) => ({ questions: s.questions.filter((q) => q !== pending) }));
-    dismissAgentNotices({ id: `${owner.provider}:${owner.requestId}:question:${questionId}` });
-    const session = get().conversations.find((c) => c.id === owner.convoId)?.sessionId;
-    if (session) void agentApi.noteResolved(session, `question:${questionId}`).catch(() => {});
+    forgetAsk(owner, `question:${questionId}`);
   } catch (error) {
     if (!current() || !get().questions.includes(pending)) return;
     host().notice({

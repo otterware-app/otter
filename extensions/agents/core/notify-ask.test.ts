@@ -31,6 +31,22 @@ vi.mock("./settings.ts", () => ({
   }),
 }));
 
+const personas: Record<string, object> = {
+  "with-emoji": { slug: "with-emoji", name: "Scout", emoji: "🦦" },
+  "with-picture": { slug: "with-picture", name: "Pip", avatar: "data:pip", emoji: "🐦" },
+  "on-the-web": { slug: "on-the-web", name: "Web", avatar: "https://example.test/a.png" },
+  offline: { slug: "offline", name: "Off", avatar: "https://example.test/gone.png" },
+};
+vi.mock("./providers.ts", () => ({
+  agentPersona: (_id: string, slug: string) => personas[slug],
+}));
+vi.mock("@otter/runtime/images", () => ({
+  fetchImageAsDataUrl: async (url: string) => {
+    if (url.endsWith("gone.png")) throw new Error("offline");
+    return "data:fetched";
+  },
+}));
+
 const { makeNotifications } = await import("./notifications.ts");
 const scope = Scope.makeUnsafe();
 const { notifyAsk, dismissNotification: dismiss } = await Effect.runPromise(
@@ -160,6 +176,61 @@ describe("what an agent asks of the user", () => {
       }),
     );
     expect(notify.mock.calls[0]?.[0]).not.toHaveProperty("icon");
+  });
+
+  it("shows a gateway's own agent by its picture, else its emoji, else the gateway's picture", async () => {
+    vi.useFakeTimers();
+    for (const persona of [...Object.keys(personas), "unknown"])
+      notifyAsk("home", {
+        key: persona,
+        kind: "message",
+        title: "Hi",
+        taskName: " Digest ",
+        session: "s1",
+        persona,
+        viewing: false,
+        appFocused: false,
+      });
+    await settle();
+    const shown = Object.fromEntries(
+      notify.mock.calls.map(([{ id, title, icon, agent, session }]) => [
+        id,
+        { title, icon, agent, session },
+      ]),
+    );
+    const session = { agentId: "home", sessionKey: "s1" };
+    const conversation = "Digest";
+    expect(shown).toEqual({
+      "with-emoji": {
+        title: "Scout · Digest",
+        agent: { id: "home:with-emoji", name: "Scout", emoji: "🦦", conversation },
+        session,
+      },
+      "with-picture": {
+        title: "Pip · Digest",
+        icon: "data:pip",
+        agent: { id: "home:with-picture", name: "Pip", emoji: "🐦", conversation },
+        session,
+      },
+      "on-the-web": {
+        title: "Web · Digest",
+        icon: "data:fetched",
+        agent: { id: "home:on-the-web", name: "Web", conversation },
+        session,
+      },
+      offline: {
+        title: "Off · Digest",
+        icon: "data:image/png;base64,abc",
+        agent: { id: "home:offline", name: "Off", conversation },
+        session,
+      },
+      unknown: {
+        title: "Rowan · Digest",
+        icon: "data:image/png;base64,abc",
+        agent: { id: "home", name: "Rowan", conversation },
+        session,
+      },
+    });
   });
 
   it("respects agentNotificationsMode needs-you and off", async () => {

@@ -43,37 +43,48 @@ function weekdays(field: string): number[] | null {
   return days.size > 0 ? [...days].sort() : null;
 }
 
-/** A cron expression in words, for the common shapes; null for the rest. */
-export function cronText(expr: string): string | null {
+const CRON_STEP = /^\*\/(\d+)$/;
+const NAMED_WEEKDAYS: Record<string, string> = { "1,2,3,4,5": "Weekdays", "0,6": "Weekends" };
+
+function anyMonthCron(expr: string) {
   const fields = expr.trim().split(/\s+/);
-  if (fields.length !== 5) return null;
-  const [minute, hour, dom, month, dow] = fields;
-  const step = /^\*\/(\d+)$/;
-  if (month !== "*" || (dom !== "*" && dow !== "*")) return null;
-  if (hour === "*" && dom === "*" && dow === "*") {
-    if (minute === "*") return "Every minute";
-    const m = step.exec(minute);
-    if (m) return `Every ${plural(Number(m[1]), "minute")}`;
-    if (NUMBER.test(minute))
-      return minute === "0" ? "Every hour" : `Hourly at :${minute.padStart(2, "0")}`;
-    return null;
-  }
-  const hours = step.exec(hour);
-  if (hours && NUMBER.test(minute) && dom === "*" && dow === "*")
-    return `Every ${plural(Number(hours[1]), "hour")}`;
-  if (!NUMBER.test(minute) || !NUMBER.test(hour)) return null;
-  const at = clock(Number(hour), Number(minute));
-  if (dom !== "*")
-    return NUMBER.test(dom) ? `Monthly on the ${ordinal(Number(dom))} at ${at}` : null;
-  if (dow === "*") return `Every day at ${at}`;
-  const days = weekdays(dow);
+  const [minute, hour, monthDay, month, weekday] = fields;
+  return fields.length === 5 && month === "*" ? { minute, hour, monthDay, weekday } : null;
+}
+
+function withinHourText(minute: string): string | null {
+  if (minute === "*") return "Every minute";
+  const step = CRON_STEP.exec(minute);
+  if (step) return `Every ${plural(Number(step[1]), "minute")}`;
+  if (minute === "0") return "Every hour";
+  return NUMBER.test(minute) ? `Hourly at :${minute.padStart(2, "0")}` : null;
+}
+
+function weekdaysText(field: string): string | null {
+  const days = weekdays(field);
   if (!days) return null;
-  const key = days.join(",");
-  if (key === "1,2,3,4,5") return `Weekdays at ${at}`;
-  if (key === "0,6") return `Weekends at ${at}`;
-  if (days.length === 7) return `Every day at ${at}`;
-  if (days.length === 1) return `Every ${DAYS[days[0]]} at ${at}`;
-  return `${days.map((d) => DAYS[d].slice(0, 3)).join(", ")} at ${at}`;
+  if (days.length === 7) return "Every day";
+  if (days.length === 1) return `Every ${DAYS[days[0]]}`;
+  return NAMED_WEEKDAYS[days.join(",")] ?? days.map((d) => DAYS[d].slice(0, 3)).join(", ");
+}
+
+function daysText(monthDay: string, weekday: string): string | null {
+  if (monthDay === "*") return weekday === "*" ? "Every day" : weekdaysText(weekday);
+  if (weekday !== "*" || !NUMBER.test(monthDay)) return null;
+  return `Monthly on the ${ordinal(Number(monthDay))}`;
+}
+
+export function cronText(expr: string): string | null {
+  const cron = anyMonthCron(expr);
+  if (!cron) return null;
+  const { minute, hour, monthDay, weekday } = cron;
+  const everyDay = monthDay === "*" && weekday === "*";
+  if (everyDay && hour === "*") return withinHourText(minute);
+  if (!NUMBER.test(minute)) return null;
+  const hours = everyDay && CRON_STEP.exec(hour);
+  if (hours) return `Every ${plural(Number(hours[1]), "hour")}`;
+  const days = NUMBER.test(hour) && daysText(monthDay, weekday);
+  return days ? `${days} at ${clock(Number(hour), Number(minute))}` : null;
 }
 
 const onceText = (at: string) => {
@@ -172,40 +183,56 @@ export function newWhenForm(now = new Date()): WhenForm {
   };
 }
 
-/** A schedule as the editor shows it; one it has no fields for is a cron expression, or can't be edited. */
+function onceForm(form: WhenForm, at: string): WhenForm | null {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
+  return { ...form, repeat: "once", once: localDateTime(date) };
+}
+
+function intervalForm(form: WhenForm, everyMs: number): WhenForm {
+  const wholeHours = everyMs % HOUR === 0;
+  return {
+    ...form,
+    repeat: "interval",
+    unit: wholeHours ? "hours" : "minutes",
+    every: Math.max(1, Math.round(everyMs / (wholeHours ? HOUR : MINUTE))),
+  };
+}
+
+function presetDays(monthDay: string, weekday: string): Partial<WhenForm> | null {
+  if (monthDay === "*") {
+    if (weekday === "*") return { repeat: "daily" };
+    if (weekday === "1-5") return { repeat: "weekdays" };
+    return /^[0-7]$/.test(weekday) ? { repeat: "weekly", weekday: Number(weekday) % 7 } : null;
+  }
+  const day = Number(monthDay);
+  const inMonth = NUMBER.test(monthDay) && day >= 1 && day <= 31;
+  return weekday === "*" && inMonth ? { repeat: "monthly", monthDay: day } : null;
+}
+
+function presetOfCron(expr: string): Partial<WhenForm> | null {
+  const cron = anyMonthCron(expr);
+  if (!cron || !NUMBER.test(cron.minute) || !NUMBER.test(cron.hour)) return null;
+  const days = presetDays(cron.monthDay, cron.weekday);
+  return days && { ...days, time: `${pad(Number(cron.hour))}:${pad(Number(cron.minute))}` };
+}
+
 export function whenFormOf(schedule: TaskSchedule, now = new Date()): WhenForm | null {
   const form = newWhenForm(now);
-  if (schedule.kind === "other") return null;
-  if (schedule.kind === "at") {
-    const date = new Date(schedule.at);
-    return Number.isNaN(date.getTime())
-      ? null
-      : { ...form, repeat: "once", once: localDateTime(date) };
+  switch (schedule.kind) {
+    case "other":
+      return null;
+    case "at":
+      return onceForm(form, schedule.at);
+    case "every":
+      return intervalForm(form, schedule.everyMs);
+    case "cron": {
+      const agentZone = "";
+      const zoned = { ...form, tz: schedule.tz ?? agentZone };
+      const preset = presetOfCron(schedule.expr);
+      return { ...zoned, ...(preset ?? { repeat: "cron", cron: schedule.expr }) };
+    }
   }
-  if (schedule.kind === "every") {
-    const hours = schedule.everyMs % HOUR === 0;
-    return {
-      ...form,
-      repeat: "interval",
-      unit: hours ? "hours" : "minutes",
-      every: Math.max(1, Math.round(schedule.everyMs / (hours ? HOUR : MINUTE))),
-    };
-  }
-  // No zone is the agent's own: kept, not replaced with this device's.
-  const tz = schedule.tz ?? "";
-  const custom = { ...form, repeat: "cron" as const, cron: schedule.expr, tz };
-  const fields = schedule.expr.trim().split(/\s+/);
-  const [minute, hour, dom, month, dow] = fields;
-  if (fields.length !== 5 || month !== "*" || !NUMBER.test(minute) || !NUMBER.test(hour))
-    return custom;
-  const timed = { ...form, tz, time: `${pad(Number(hour))}:${pad(Number(minute))}` };
-  if (dom === "*" && dow === "*") return { ...timed, repeat: "daily" };
-  if (dom === "*" && dow === "1-5") return { ...timed, repeat: "weekdays" };
-  if (dom === "*" && /^[0-7]$/.test(dow))
-    return { ...timed, repeat: "weekly", weekday: Number(dow) % 7 };
-  if (dow === "*" && NUMBER.test(dom) && Number(dom) >= 1 && Number(dom) <= 31)
-    return { ...timed, repeat: "monthly", monthDay: Number(dom) };
-  return custom;
 }
 
 export function scheduleOfForm(form: WhenForm): ScheduledTaskInput["schedule"] {

@@ -129,6 +129,8 @@ function Callout({ children }: { children: ReactNode }) {
   );
 }
 
+type AgentName = ReturnType<typeof useAgentName>;
+
 export function TaskDetails({
   task,
   agent,
@@ -145,11 +147,6 @@ export function TaskDetails({
   onSelectChat: (chatId: string) => void;
 }) {
   const agentName = useAgentName();
-  const action = useTaskAction();
-  const models = useTaskModels(task.provider, task.agent ?? "", Boolean(task.model));
-  const conversations = useChats((s) => s.conversations);
-  const results = taskResults(conversations, task);
-  const editable = taskEditable(task, agent);
   const when = taskNext(task, now);
   const callout = taskCallout(task, now);
   return (
@@ -168,44 +165,14 @@ export function TaskDetails({
           {task.description && task.prompt ? (
             <p className="pt-1 text-sm text-muted-foreground">{task.description}</p>
           ) : null}
-          {agent.readOnly ? null : task.managedBy ? (
-            <p className="flex items-center gap-1.5 pt-2 text-xs text-muted-foreground">
-              <LockIcon aria-hidden className="size-3.5 shrink-0" />
-              {task.managedBy} keeps this one: run or pause it here, and change it there.
-            </p>
-          ) : task.schedule.kind === "other" ? (
-            <p className="flex items-center gap-1.5 pt-2 text-xs text-muted-foreground">
-              <LockIcon aria-hidden className="size-3.5 shrink-0" />
-              Otter can't change this kind of schedule: change it in {agentName(task.provider)}.
-            </p>
-          ) : null}
+          {agent.readOnly ? null : <LockNote task={task} agentName={agentName} />}
         </div>
         {agent.readOnly ? null : (
-          <div className="flex shrink-0 items-center gap-3 pt-1">
-            <Button
-              size="sm"
-              disabled={action.isPending || task.running}
-              onClick={() => action.mutate(runTaskNow(task))}
-            >
-              <PlayIcon />
-              Run now
-            </Button>
-            {editable ? (
-              <Button size="sm" onClick={onEdit}>
-                <PencilIcon />
-                Edit
-              </Button>
-            ) : null}
-            <label className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
-              {task.enabled ? "Active" : "Paused"}
-              <Switch
-                checked={task.enabled}
-                disabled={action.isPending}
-                onCheckedChange={(enabled) => action.mutate(enableTask(task, enabled))}
-              />
-            </label>
-            <TaskMenu task={task} onDeleted={onDeleted} />
-          </div>
+          <TaskControls
+            task={task}
+            onEdit={taskEditable(task, agent) ? onEdit : null}
+            onDeleted={onDeleted}
+          />
         )}
       </div>
       {callout ? <Callout>{callout}</Callout> : null}
@@ -218,68 +185,146 @@ export function TaskDetails({
               {agentName(task.provider)} doesn't keep a history of runs Otter can show.
             </p>
           )}
-          {results.length > 0 ? (
-            <div className="flex flex-col gap-1">
-              <h2 className="pb-1 text-sm font-medium text-foreground">Results in Otter</h2>
-              {results.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => onSelectChat(c.id)}
-                  className="-mx-2 flex min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm text-foreground outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-focus-ring"
-                >
-                  <MessageSquareIcon
-                    aria-hidden
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                  <span className="min-w-0 flex-1 truncate">{c.title}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {agoText(c.updatedAt, now)}
-                  </span>
-                </button>
-              ))}
-            </div>
-          ) : null}
+          <TaskResults task={task} now={now} onSelectChat={onSelectChat} />
         </div>
-        <dl className="flex min-w-0 flex-col gap-5">
-          {task.prompt ? (
-            <Detail label="Instructions">
-              <LongText key={task.prompt} text={task.prompt} />
-            </Detail>
-          ) : task.runs ? (
-            <Detail label="What it runs">
-              <span className="block font-mono text-xs break-all">{task.runs}</span>
-            </Detail>
-          ) : task.description ? (
-            <Detail label="What it does">{task.description}</Detail>
-          ) : null}
-          <Detail label="Repeats">
-            {scheduleText(task.schedule)}
-            {task.conditional ? (
-              <span className="block pt-0.5 text-xs">Only when its own check says so</span>
-            ) : null}
-          </Detail>
-          <Detail label="Agent">
-            <span className="flex items-center gap-2">
-              <AgentAvatar id={task.provider} agent={task.agent} className="size-4" />
-              {agentName(task.provider, task.agent)}
-            </span>
-          </Detail>
-          {task.model ? <Detail label="Model">{modelName(models.data, task.model)}</Detail> : null}
-          <Detail label="Results">
-            {deliveryText(task.delivery)}
-            {task.deliveryProblem ? (
-              <span className="flex items-start gap-1.5 pt-1 text-xs text-warning-foreground">
-                <CircleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0" />
-                {task.deliveryProblem}
-              </span>
-            ) : null}
-          </Detail>
-          {task.failureAlerts ? (
-            <Detail label="Failures reported to">{task.failureAlerts}</Detail>
-          ) : null}
-        </dl>
+        <TaskFacts task={task} agentName={agentName} />
       </div>
     </div>
+  );
+}
+
+function LockNote({ task, agentName }: { task: ScheduledTask; agentName: AgentName }) {
+  if (!task.managedBy && task.schedule.kind !== "other") return null;
+  return (
+    <p className="flex items-center gap-1.5 pt-2 text-xs text-muted-foreground">
+      <LockIcon aria-hidden className="size-3.5 shrink-0" />
+      {task.managedBy ? (
+        <>{task.managedBy} keeps this one: run or pause it here, and change it there.</>
+      ) : (
+        <>Otter can't change this kind of schedule: change it in {agentName(task.provider)}.</>
+      )}
+    </p>
+  );
+}
+
+function TaskControls({
+  task,
+  onEdit,
+  onDeleted,
+}: {
+  task: ScheduledTask;
+  onEdit: (() => void) | null;
+  onDeleted: () => void;
+}) {
+  const action = useTaskAction();
+  return (
+    <div className="flex shrink-0 items-center gap-3 pt-1">
+      <Button
+        size="sm"
+        disabled={action.isPending || task.running}
+        onClick={() => action.mutate(runTaskNow(task))}
+      >
+        <PlayIcon />
+        Run now
+      </Button>
+      {onEdit ? (
+        <Button size="sm" onClick={onEdit}>
+          <PencilIcon />
+          Edit
+        </Button>
+      ) : null}
+      <label className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
+        {task.enabled ? "Active" : "Paused"}
+        <Switch
+          checked={task.enabled}
+          disabled={action.isPending}
+          onCheckedChange={(enabled) => action.mutate(enableTask(task, enabled))}
+        />
+      </label>
+      <TaskMenu task={task} onDeleted={onDeleted} />
+    </div>
+  );
+}
+
+function TaskResults({
+  task,
+  now,
+  onSelectChat,
+}: {
+  task: ScheduledTask;
+  now: number;
+  onSelectChat: (chatId: string) => void;
+}) {
+  const conversations = useChats((s) => s.conversations);
+  const results = taskResults(conversations, task);
+  if (results.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1">
+      <h2 className="pb-1 text-sm font-medium text-foreground">Results in Otter</h2>
+      {results.map((c) => (
+        <button
+          key={c.id}
+          type="button"
+          onClick={() => onSelectChat(c.id)}
+          className="-mx-2 flex min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm text-foreground outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-focus-ring"
+        >
+          <MessageSquareIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">{c.title}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">
+            {agoText(c.updatedAt, now)}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function WhatItDoes({ task: { prompt, runs, description } }: { task: ScheduledTask }) {
+  if (prompt)
+    return (
+      <Detail label="Instructions">
+        <LongText key={prompt} text={prompt} />
+      </Detail>
+    );
+  if (runs)
+    return (
+      <Detail label="What it runs">
+        <span className="block font-mono text-xs break-all">{runs}</span>
+      </Detail>
+    );
+  return description ? <Detail label="What it does">{description}</Detail> : null;
+}
+
+function TaskFacts({ task, agentName }: { task: ScheduledTask; agentName: AgentName }) {
+  const models = useTaskModels(task.provider, task.agent ?? "", Boolean(task.model));
+  return (
+    <dl className="flex min-w-0 flex-col gap-5">
+      <WhatItDoes task={task} />
+      <Detail label="Repeats">
+        {scheduleText(task.schedule)}
+        {task.conditional ? (
+          <span className="block pt-0.5 text-xs">Only when its own check says so</span>
+        ) : null}
+      </Detail>
+      <Detail label="Agent">
+        <span className="flex items-center gap-2">
+          <AgentAvatar id={task.provider} agent={task.agent} className="size-4" />
+          {agentName(task.provider, task.agent)}
+        </span>
+      </Detail>
+      {task.model ? <Detail label="Model">{modelName(models.data, task.model)}</Detail> : null}
+      <Detail label="Results">
+        {deliveryText(task.delivery)}
+        {task.deliveryProblem ? (
+          <span className="flex items-start gap-1.5 pt-1 text-xs text-warning-foreground">
+            <CircleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+            {task.deliveryProblem}
+          </span>
+        ) : null}
+      </Detail>
+      {task.failureAlerts ? (
+        <Detail label="Failures reported to">{task.failureAlerts}</Detail>
+      ) : null}
+    </dl>
   );
 }

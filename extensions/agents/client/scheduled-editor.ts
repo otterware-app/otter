@@ -4,7 +4,9 @@ import type {
   AgentScheduledTasks,
   ChannelTarget,
   DeliveryChannel,
+  ResultsTo,
   ScheduledTask,
+  ScheduledTaskInput,
   TaskModels,
 } from "@otter/contracts/scheduled";
 import { readableError } from "@otter/client/errors";
@@ -218,11 +220,95 @@ export function zoneOptions(tz: string, zones: string[]): Option[] {
   ];
 }
 
-/**
- * The task editor's state, a new task's or one's being changed: who runs it, its name, what it
- * asks, when (from daily to cron, in a time zone), on which model, and where results go. `save`
- * says what's missing instead (and throws), else saves it and says so.
- */
+type TaskFields = {
+  owner: string;
+  name: string;
+  prompt: string;
+  model: string;
+  when: WhenForm;
+  whenChanged: boolean;
+  destination: Destination;
+};
+
+function ownerOf(key: string) {
+  const [provider, agent = ""] = key.split("|");
+  return { provider, agent };
+}
+
+function initialFields(
+  task: ScheduledTask | null,
+  agents: AgentScheduledTasks[],
+  owners: Owner[],
+): TaskFields {
+  const runner = task ?? owners[0];
+  return {
+    owner: runner ? ownerKey(runner) : "",
+    name: task?.name ?? "",
+    prompt: task?.prompt ?? "",
+    model: task?.model ?? "",
+    when: (task && whenFormOf(task.schedule)) || newWhenForm(),
+    whenChanged: false,
+    destination: destinationOf(
+      task,
+      agents.find((a) => a.provider === (runner?.provider ?? "")),
+    ),
+  };
+}
+
+type EditedSchedule = { kept: ScheduledTaskInput["schedule"] | null; form: WhenForm };
+
+function editedSchedule(
+  task: ScheduledTask | null,
+  { when, whenChanged }: TaskFields,
+  zoned: boolean,
+): EditedSchedule {
+  const saved = whenChanged ? undefined : task?.schedule;
+  return {
+    kept: saved && saved.kind !== "other" ? saved : null,
+    form: zoned ? when : { ...when, tz: "" },
+  };
+}
+
+const scheduleProblem = ({ kept, form }: EditedSchedule) => (kept ? null : whenProblem(form));
+
+const scheduleToSave = ({ kept, form }: EditedSchedule) => kept ?? scheduleOfForm(form);
+
+const runsAgentTurn = (task: ScheduledTask | null) => !task || task.prompt !== undefined;
+
+function editorOptions(
+  task: ScheduledTask | null,
+  agent: AgentScheduledTasks | undefined,
+  kind: ProviderKind | undefined,
+  { repeat }: WhenForm,
+) {
+  const can = agent?.can;
+  return {
+    ownModel: runsAgentTurn(task) && !task?.undeliverable,
+    routes: Boolean(can?.deliverToOtter || can?.webhooks || agent?.channels.length),
+    zoned: Boolean(can?.timeZones) && (TIMED.has(repeat) || repeat === "cron"),
+    needsDeliveries: kind === "openclaw" && !can?.deliverToOtter && !task?.undeliverable,
+  };
+}
+
+function taskInput(
+  task: ScheduledTask | null,
+  { name, prompt, model, owner }: TaskFields,
+  schedule: EditedSchedule,
+  resultsTo: ResultsTo | undefined,
+): ScheduledTaskInput {
+  const newTaskAgent = task ? "" : ownerOf(owner).agent;
+  const modelChanged = model !== (task?.model ?? "");
+  return {
+    name: name.trim(),
+    ...(runsAgentTurn(task) && { prompt: prompt.trim() }),
+    schedule: scheduleToSave(schedule),
+    ...(newTaskAgent && { agent: newTaskAgent }),
+    ...(resultsTo && { resultsTo }),
+    ...(modelChanged && { model: model || null }),
+    ...(task?.revision && { revision: task.revision }),
+  };
+}
+
 export function useTaskEditor({
   task,
   agents,
@@ -234,141 +320,106 @@ export function useTaskEditor({
   agents: AgentScheduledTasks[];
   providers: ProviderSnapshot[];
   subAgents: (kind: ProviderKind) => boolean;
-  /** A new task was made: its key. */
   onCreated: (key: string) => void;
 }) {
-  const qc = useQueryClient();
-  const account = useChats((s) => s.owner);
-  const current = () => !!account && get().owner === account;
   const choices = taskOwners(agents, providers, subAgents);
-  const [owner, setOwnerKey] = useState(() =>
-    task ? ownerKey(task) : choices[0] ? ownerKey(choices[0]) : "",
-  );
-  const provider = task?.provider ?? owner.split("|")[0];
+  const [fields, setFields] = useState(() => initialFields(task, agents, choices));
+  const { owner, name, prompt, model, when, destination } = fields;
+  const { provider, agent: agentId = "" } = task ?? ownerOf(owner);
   const agentTasks = agents.find((a) => a.provider === provider);
   const ownerSnapshot = providers.find((p) => p.id === provider);
-  const can = agentTasks?.can;
-  const [name, setNameValue] = useState(task?.name ?? "");
-  const [prompt, setPromptValue] = useState(task?.prompt ?? "");
-  const [when, setWhen] = useState<WhenForm>(
-    () => (task && whenFormOf(task.schedule)) || newWhenForm(),
-  );
-  const [destination, setDestinationValue] = useState(() => destinationOf(task, agentTasks));
-  const [model, setModelValue] = useState(task?.model ?? "");
-  const routes = Boolean(can?.deliverToOtter || can?.webhooks || agentTasks?.channels.length);
+  const qc = useQueryClient();
+  const account = useChats((s) => s.owner);
+  const isCurrent = () => !!account && get().owner === account;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [whenChanged, setWhenChanged] = useState(false);
-  const asksPrompt = !task || task.prompt !== undefined;
-  // Only an agent turn in a session of its own runs on a model of its own (OpenClaw).
-  const ownModel = asksPrompt && !task?.undeliverable;
-  const agentId = task?.agent ?? owner.split("|")[1] ?? "";
+
+  const change = (patch: Partial<TaskFields>) => setFields((f) => ({ ...f, ...patch }));
+  const correct = (patch: Partial<TaskFields>) => {
+    setError(null);
+    change(patch);
+  };
+  const setWhen = (patch: Partial<WhenForm>) => {
+    setError(null);
+    setFields((f) => ({ ...f, whenChanged: true, when: { ...f.when, ...patch } }));
+  };
+
+  const asksPrompt = runsAgentTurn(task);
+  const { ownModel, routes, zoned, needsDeliveries } = editorOptions(
+    task,
+    agentTasks,
+    ownerSnapshot?.kind,
+    when,
+  );
   const models = useTaskModels(provider, agentId, ownModel).data;
-  const zoned = Boolean(can?.timeZones) && (TIMED.has(when.repeat) || when.repeat === "cron");
-  // An untouched "when" goes back exactly as it was, whatever the fields can't show.
-  const kept = task && !whenChanged && task.schedule.kind !== "other" ? task.schedule : null;
-  const schedule = () => kept ?? scheduleOfForm(zoned ? when : { ...when, tz: "" });
-  const summary = kept ? scheduleText(kept) : whenProblem(when) ? null : scheduleText(schedule());
+  const schedule = editedSchedule(task, fields, zoned);
+
+  const refuse = (problem: string) => {
+    setError(problem);
+    throw new Error(problem);
+  };
+
+  const send = async (input: ScheduledTaskInput) => {
+    const saved = await agentApi.saveScheduledTask(provider, task?.id ?? null, input);
+    if (!isCurrent()) return;
+    await qc.invalidateQueries({ queryKey: scheduledTasksKey(account) });
+    if (!isCurrent()) return;
+    host().notice({ tone: "success", title: task ? "Saved" : `${input.name} is scheduled` });
+    if (!task && saved.id) onCreated(keyOf({ provider, id: saved.id }));
+  };
 
   const save = async () => {
-    if (!current()) throw new Error("The Otter account changed.");
+    if (!isCurrent()) throw new Error("The Otter account changed.");
+    if (!name.trim()) return refuse("Give it a name.");
+    if (asksPrompt && !prompt.trim()) return refuse("Say what the agent should do.");
+    const problem = scheduleProblem(schedule);
+    if (problem) return refuse(problem);
     const results = routes ? resultsToOf(destination) : undefined;
-    const problem =
-      (!name.trim() && "Give it a name.") ||
-      (asksPrompt && !prompt.trim() && "Say what the agent should do.") ||
-      (kept ? null : whenProblem(when)) ||
-      (results && "problem" in results ? results.problem : null);
-    if (problem) {
-      setError(problem);
-      throw new Error(problem);
-    }
+    if (results && "problem" in results) return refuse(results.problem);
     setBusy(true);
     setError(null);
     try {
-      const agent = owner.split("|")[1] || undefined;
-      const saved = await agentApi.saveScheduledTask(provider, task?.id ?? null, {
-        name: name.trim(),
-        ...(asksPrompt ? { prompt: prompt.trim() } : {}),
-        schedule: schedule(),
-        ...(!task && agent ? { agent } : {}),
-        ...(results && !("problem" in results) ? { resultsTo: results } : {}),
-        ...(model !== (task?.model ?? "") ? { model: model || null } : {}),
-        ...(task?.revision ? { revision: task.revision } : {}),
-      });
-      if (!current()) return;
-      await qc.invalidateQueries({ queryKey: scheduledTasksKey(account) });
-      if (!current()) return;
-      host().notice({ tone: "success", title: task ? "Saved" : `${name.trim()} is scheduled` });
-      if (!task && saved.id) onCreated(keyOf({ provider, id: saved.id }));
+      await send(taskInput(task, fields, schedule, results));
     } catch (err) {
-      if (!current()) return;
+      if (!isCurrent()) return;
       setError(readableError(err));
       throw err;
     } finally {
-      if (current()) setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   };
 
   return {
     owners: choices.map((o) => ({ value: ownerKey(o), label: o.label })),
     owner,
-    /** A new task's agent: its model and where results go start over. */
     setOwner: (value: string) => {
-      setOwnerKey(value);
-      setModelValue("");
-      setDestinationValue(
-        destinationOf(
-          null,
-          agents.find((a) => a.provider === value.split("|")[0]),
-        ),
-      );
+      const newAgent = agents.find((a) => a.provider === ownerOf(value).provider);
+      change({ owner: value, model: "", destination: destinationOf(null, newAgent) });
     },
     ownerKind: ownerSnapshot?.kind,
     ownerName: ownerSnapshot?.name ?? "the agent",
     agentTasks,
     agentId,
     name,
-    setName: (value: string) => {
-      setError(null);
-      setNameValue(value);
-    },
+    setName: (value: string) => correct({ name: value }),
     asksPrompt,
     prompt,
-    setPrompt: (value: string) => {
-      setError(null);
-      setPromptValue(value);
-    },
-    /** The model field shows: the task can have one, and the agent offers some (or it has one). */
+    setPrompt: (value: string) => correct({ prompt: value }),
     picksModel: ownModel && Boolean(models?.models.length || task?.model),
     modelValue: model || AGENT_MODEL,
     modelOptions: modelOptions(models, model),
-    setModel: (value: string) => setModelValue(value === AGENT_MODEL ? "" : value),
+    setModel: (value: string) => change({ model: value === AGENT_MODEL ? "" : value }),
     when,
-    setWhen: (patch: Partial<WhenForm>) => {
-      setError(null);
-      setWhenChanged(true);
-      setWhen((w) => ({ ...w, ...patch }));
-    },
+    setWhen,
     zoned,
     zoneValue: when.tz || AGENT_ZONE,
     zoneOptions: zoneOptions(when.tz, Intl.supportedValuesOf?.("timeZone") ?? [localTimeZone()]),
-    setZone: (tz: string) => {
-      setError(null);
-      setWhenChanged(true);
-      setWhen((w) => ({ ...w, tz: tz === AGENT_ZONE ? "" : tz }));
-    },
-    /** How the schedule reads, once it's complete. */
-    summary,
-    /** Where results go can be chosen. */
+    setZone: (tz: string) => setWhen({ tz: tz === AGENT_ZONE ? "" : tz }),
+    summary: scheduleProblem(schedule) ? null : scheduleText(scheduleToSave(schedule)),
     routes,
     destination,
-    setDestination: (next: Destination) => {
-      setError(null);
-      setDestinationValue(next);
-    },
-    /** Results can't reach Otter until OpenClaw's Messages from your agents is set up. */
-    needsDeliveries:
-      ownerSnapshot?.kind === "openclaw" && !can?.deliverToOtter && !task?.undeliverable,
+    setDestination: (next: Destination) => correct({ destination: next }),
+    needsDeliveries,
     error,
     busy,
     save,

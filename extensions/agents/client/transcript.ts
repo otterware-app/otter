@@ -48,85 +48,88 @@ export type ReplyRow = {
 
 export type TranscriptRow = MessageRow | ReplyRow;
 
-/**
- * A chat's turns as the transcript shows them: each message with what ran before the agent read
- * it, and each reply with its work (folded or not), its answer and how it ended.
- */
+type TranscriptState = {
+  streaming: boolean;
+  detached: boolean;
+  retryable: boolean;
+  expanded: ReadonlySet<string>;
+};
+
 export function transcriptRows(
   turns: ChatTurn[],
   layouts: Map<string, ReplyLayout>,
-  {
-    streaming,
-    detached,
-    retryable,
-    expanded,
-  }: {
-    streaming: boolean;
-    /** The agent was lost mid-reply (the chat has a request still open). */
-    detached: boolean;
-    /** The last reply's error can be retried. */
-    retryable: boolean;
-    /** The folds opened. */
-    expanded: ReadonlySet<string>;
-  },
+  state: TranscriptState,
 ): TranscriptRow[] {
-  const isLive = (turn: ChatTurn | undefined) => Boolean(turn && layouts.get(turn.id)?.live);
   const runStartedAt = turns.find((turn) => layouts.get(turn.id)?.working)?.startedAt;
-  // What's said in a call after a reply doesn't make it any less the latest.
-  const lastId = turns.findLast((t) => !t.spoken)?.id;
+  const latestWrittenId = turns.findLast((t) => !t.spoken)?.id;
   return turns.map((turn, index): TranscriptRow => {
-    if (turn.role === "user") {
-      // A compaction before the run comes before the message, as in T3 Code: while it runs,
-      // the message waits under it, dashed, not read yet; once done, its divider stays above.
-      const reply = turns[index + 1];
-      const replyItems = reply?.role === "assistant" ? shownItems(reply) : [];
-      const opening = replyItems[openingCompactions(replyItems) - 1];
-      const waiting = opening?.kind === "step" && isLive(reply) && opening.output === undefined;
+    if (turn.role === "user")
       return {
         kind: "message",
         turn,
-        compaction: opening?.kind === "step" && !waiting ? opening : null,
-        waiting,
+        ...compactionBefore(turns[index + 1], layouts),
         runStartedAt,
-        steered:
-          (turn.intent === "steer" || turn.intent === "promoted") && !continuesSteer(turns, index)
-            ? turn.intent
-            : null,
+        steered: startedSteer(turns, index),
       };
-    }
-    const isLast = turn.id === lastId;
-    const layout = layouts.get(turn.id);
-    const live = Boolean(layout?.live);
-    const all = shownItems(turn);
-    const opening = turns[index - 1]?.role === "user" ? openingCompactions(all) : 0;
-    const items = all.slice(opening);
-    // Drawn above the message that waits on it.
-    const compactingFirst =
-      live &&
-      all.slice(0, opening).some((item) => item.kind === "step" && item.output === undefined);
-    const { work, answer: final } = splitAnswer(items);
-    // While it runs, everything shows where it was written: which text is the answer is known
-    // once it's done, and only the run's last answer stays out of its folds.
-    const answer = !live && layout?.answers ? final : "";
-    const body = answer ? work : items;
-    const folded = Boolean(layout?.foldedUnder && !expanded.has(layout.foldedUnder));
+    const answersMessage = turns[index - 1]?.role === "user";
+    const reply = replyRow(turn, layouts.get(turn.id), answersMessage, state.expanded);
+    const canRecover = turn.id === latestWrittenId && !state.streaming;
     return {
-      kind: "reply",
-      turn,
-      layout,
-      live,
-      working: Boolean(layout?.working) && !compactingFirst,
-      // A compaction never folds away: it stays between the fold and what follows.
-      work: folded
-        ? body.filter((item, i) => isCompaction(item) && !isCompaction(body[i + 1]))
-        : body,
-      answer,
-      detached: isLast && !streaming && detached,
-      retry: isLast && retryable && !streaming,
-      showsChanges: !live && Boolean(turn.changes?.length),
+      ...reply,
+      detached: canRecover && state.detached,
+      retry: canRecover && state.retryable,
     };
   });
 }
+
+function compactionBefore(
+  reply: ChatTurn | undefined,
+  layouts: Map<string, ReplyLayout>,
+): Pick<MessageRow, "compaction" | "waiting"> {
+  const items = reply?.role === "assistant" ? shownItems(reply) : [];
+  const last = items[openingCompactions(items) - 1];
+  if (last?.kind !== "step") return { compaction: null, waiting: false };
+  const live = Boolean(reply && layouts.get(reply.id)?.live);
+  const waiting = live && last.output === undefined;
+  return { compaction: waiting ? null : last, waiting };
+}
+
+function startedSteer(turns: ChatTurn[], index: number): MessageRow["steered"] {
+  const { intent } = turns[index];
+  if (intent !== "steer" && intent !== "promoted") return null;
+  return continuesSteer(turns, index) ? null : intent;
+}
+
+const isRunning = (item: ChatTurnItem) => item.kind === "step" && item.output === undefined;
+
+function replyRow(
+  turn: ChatTurn,
+  layout: ReplyLayout | undefined,
+  answersMessage: boolean,
+  expanded: ReadonlySet<string>,
+): Omit<ReplyRow, "detached" | "retry"> {
+  const live = Boolean(layout?.live);
+  const all = shownItems(turn);
+  const shownAboveMessage = answersMessage ? openingCompactions(all) : 0;
+  const compactingFirst = live && all.slice(0, shownAboveMessage).some(isRunning);
+  const items = all.slice(shownAboveMessage);
+  const { work, answer } =
+    !live && layout?.answers ? splitAnswer(items) : { work: items, answer: "" };
+  const folded = Boolean(layout?.foldedUnder && !expanded.has(layout.foldedUnder));
+  return {
+    kind: "reply",
+    turn,
+    layout,
+    live,
+    working: Boolean(layout?.working) && !compactingFirst,
+    work: folded ? lastOfEachCompactionRun(work) : work,
+    answer,
+    showsChanges: !live && Boolean(turn.changes?.length),
+  };
+}
+
+const lastOfEachCompactionRun = (items: ChatTurnItem[]) =>
+  items.filter((item, i) => isCompaction(item) && !isCompaction(items[i + 1]));
 
 /**
  * A chat's turns as its transcript shows them: what the voice said for one answer in a call, in

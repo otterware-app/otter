@@ -29,7 +29,7 @@ export const markerId = (marker: ListMarker) => `sidebar-marker-${marker}`;
 export const listItemId = (item: ListItem) =>
   item.kind === "chat" ? item.id : markerId(item.marker);
 
-const isCard = (shelf: ChatShelf) => shelf === "pinned" || shelf === "active";
+export const isCard = (shelf: ChatShelf) => shelf === "pinned" || shelf === "active";
 const isShelfHeader = (item: ListItem | undefined) =>
   item?.kind === "marker" && (item.marker === "snoozed-header" || item.marker === "settled-header");
 
@@ -186,49 +186,69 @@ export function restrictBelowLabel(
   return transform.y < minimumY ? { ...transform, y: minimumY } : transform;
 }
 
+type CollisionArgs = Parameters<CollisionDetection>[0];
+type Collisions = ReturnType<CollisionDetection>;
+type BoundarySide = "pinned" | "active";
+
+const markerNode = (args: CollisionArgs, marker: ListMarker) =>
+  args.droppableContainers.find((container) => container.id === markerId(marker))?.node;
+
+const boundaryLabelRect = (args: CollisionArgs) =>
+  markerNode(args, "pinned-divider")
+    ?.current?.querySelector(".sidebar-drag-boundary-label")
+    ?.getBoundingClientRect();
+
+function isAboveShelves(args: CollisionArgs, y: number): boolean {
+  const firstShelf = markerNode(args, "snoozed-header") ?? markerNode(args, "settled-header");
+  const top = firstShelf?.current?.getBoundingClientRect().top;
+  return top !== undefined && y < top;
+}
+
+function createBoundaryTracker(activationY: number | null | undefined) {
+  let previousY = activationY;
+  let side: BoundarySide | undefined;
+  return function sideAfterMovingTo(
+    pointer: { x: number; y: number },
+    boundary: DOMRect,
+    from: ChatShelf,
+  ): BoundarySide | null {
+    side ??= from === "pinned" ? "pinned" : "active";
+    const movement = pointer.y - (previousY ?? pointer.y);
+    previousY = pointer.y;
+    if (pointer.x < boundary.left || pointer.x > boundary.right) return null;
+    if (movement < 0 && pointer.y <= boundary.bottom) side = "pinned";
+    else if (movement > 0 && pointer.y >= boundary.top) side = "active";
+    return side;
+  };
+}
+
 export function createCollisionDetection(
   isValidTarget: (id: string) => boolean,
   options: { items?: readonly ListItem[]; activationY?: number | null } = {},
 ): CollisionDetection {
   const validity = new Map<string, boolean>();
   const shelves = new Map<string, DropShelf | null>();
-  let previousPointerY = options.activationY;
-  let boundaryShelf: "pinned" | "active" | undefined;
+  const sideAfterMovingTo = createBoundaryTracker(options.activationY);
+
+  const shelfUnder = (items: readonly ListItem[], activeId: string, id: string) => {
+    if (!shelves.has(id)) shelves.set(id, dropTarget(items, activeId, id)?.shelf ?? null);
+    return shelves.get(id);
+  };
+
+  const preferBoundarySide = (args: CollisionArgs, collisions: Collisions): Collisions => {
+    const { items } = options;
+    const { active, pointerCoordinates: pointer } = args;
+    const dragged = items?.find((item) => item.kind === "chat" && item.id === active.id);
+    if (!items || !pointer || dragged?.kind !== "chat") return collisions;
+    const boundary = boundaryLabelRect(args);
+    const side = boundary && sideAfterMovingTo(pointer, boundary, dragged.shelf);
+    if (!side || (side === "active" && !isAboveShelves(args, pointer.y))) return collisions;
+    const target = collisions.find(({ id }) => shelfUnder(items, dragged.id, String(id)) === side);
+    return target ? [target, ...collisions.filter((c) => c !== target)] : collisions;
+  };
+
   return (args) => {
-    let collisions = closestCenter(args);
-    const pointer = args.pointerCoordinates;
-    const items = options.items;
-    const source = items?.find((item) => item.kind === "chat" && item.id === args.active.id);
-    const boundary = args.droppableContainers
-      .find((container) => container.id === markerId("pinned-divider"))
-      ?.node.current?.querySelector(".sidebar-drag-boundary-label")
-      ?.getBoundingClientRect();
-    if (items && boundary && source?.kind === "chat" && pointer) {
-      boundaryShelf ??= source.shelf === "pinned" ? "pinned" : "active";
-      // Only pointer movement changes shelves; opening the destination moves rows under a still pointer.
-      const previousY = previousPointerY ?? pointer.y;
-      previousPointerY = pointer.y;
-      if (pointer.x >= boundary.left && pointer.x <= boundary.right) {
-        if (pointer.y < previousY && pointer.y <= boundary.bottom) boundaryShelf = "pinned";
-        else if (pointer.y > previousY && pointer.y >= boundary.top) boundaryShelf = "active";
-        const nextHeader = (["snoozed-header", "settled-header"] as const)
-          .map((marker) =>
-            args.droppableContainers.find((container) => container.id === markerId(marker)),
-          )
-          .find((container) => container !== undefined);
-        const activeBottom = nextHeader?.node.current?.getBoundingClientRect().top;
-        if (boundaryShelf === "pinned" || (activeBottom != null && pointer.y < activeBottom)) {
-          const target = collisions.find((collision) => {
-            const id = String(collision.id);
-            if (!shelves.has(id))
-              shelves.set(id, dropTarget(items, String(args.active.id), id)?.shelf ?? null);
-            return shelves.get(id) === boundaryShelf;
-          });
-          if (target)
-            collisions = [target, ...collisions.filter((collision) => collision !== target)];
-        }
-      }
-    }
+    const collisions = preferBoundarySide(args, closestCenter(args));
     const nearest = collisions[0];
     if (!nearest || nearest.id === args.active.id) return collisions;
     const id = String(nearest.id);
@@ -238,153 +258,168 @@ export function createCollisionDetection(
   };
 }
 
+const CARD_HEIGHT = 82;
+const SLIM_HEIGHT = 36;
+const HEADER_HEIGHT = 32;
+const ROW_GAP = 1;
+
 const stationary = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
 const hidden = { ...stationary, scaleY: 0 };
 type Layout = Parameters<SortingStrategy>[0];
+type Rects = Layout["rects"];
+type RowHeights = { card: number; slim: number; label: number };
 
-/**
- * Lays the rows out as they'll be after the drop: the chat moved to where its shelf sorts it, the
- * shelves it leaves or joins grown or shrunk, an empty shelf's placeholder shown.
- */
-export function createSortingStrategy(input: {
+type SortingInput = {
   items: readonly ListItem[];
-  /** Each shelf's order with the dragged chat dropped on it. */
   activeOrder: readonly string[];
   settledOrder: readonly string[];
   settledExpanded: boolean;
   settledVisibleCount: number;
-  /** The open chat, shown among the settled ones even past the first page. */
   openId: string | null;
   snoozedCount: number;
   boundaryLabelHeight: number;
-}): SortingStrategy {
+};
+
+function measureRowHeights({ items, boundaryLabelHeight }: SortingInput, rects: Rects): RowHeights {
+  const heightsOf = (matches: (item: ListItem) => boolean) =>
+    items.flatMap((item, index) => {
+      const rect = rects[index];
+      return matches(item) && rect ? [rect.height] : [];
+    });
+  const [card] = heightsOf((item) => item.kind === "chat" && isCard(item.shelf));
+  const [slim] = heightsOf((item) => item.kind === "chat" && !isCard(item.shelf));
+  const header = heightsOf(isShelfHeader).find((height) => height > 0);
+
+  const headerScale = header && header / HEADER_HEIGHT;
+  const scale =
+    slim !== undefined ? slim / SLIM_HEIGHT : (headerScale ?? (card ?? CARD_HEIGHT) / CARD_HEIGHT);
+  return {
+    card: card ?? CARD_HEIGHT * scale,
+    slim: slim ?? SLIM_HEIGHT * scale,
+    label: boundaryLabelHeight * scale,
+  };
+}
+
+function insertInOrder(rows: ChatItem[], dropped: ChatItem, order: readonly string[]) {
+  const ranks = new Map(order.map((id, index) => [id, index]));
+  const rankOf = (row: ChatItem) => ranks.get(row.id) ?? Number.POSITIVE_INFINITY;
+  const next = rows.findIndex((row) => rankOf(row) > rankOf(dropped));
+  const at = next < 0 ? rows.length : next;
+  return [...rows.slice(0, at), dropped, ...rows.slice(at)];
+}
+
+function visibleSettled(input: SortingInput, dragged: ChatItem, target: DropTarget): ChatItem[] {
+  if (!input.settledExpanded) return [];
+  const { openId } = input;
+  const order = input.settledOrder.filter((id) => id !== dragged.id || target.shelf === "settled");
+  const firstPage = order.slice(0, input.settledVisibleCount);
+  const openPastFirstPage = openId && order.includes(openId) && !firstPage.includes(openId);
+  const ids = openPastFirstPage ? [...firstPage, openId] : firstPage;
+  return ids.map((id) => ({ kind: "chat", id, shelf: "settled" }));
+}
+
+const markerItem = (marker: ListMarker): ListItem => ({ kind: "marker", marker });
+
+function itemsAfterDrop(input: SortingInput, dragged: ChatItem, target: DropTarget): ListItem[] {
+  const rowsOn = (shelf: ChatShelf) =>
+    input.items.filter(
+      (item): item is ChatItem =>
+        item.kind === "chat" && item.id !== dragged.id && item.shelf === shelf,
+    );
+  const rowsAfterDrop = (shelf: DropShelf, order: readonly string[]) =>
+    target.shelf === shelf
+      ? insertInOrder(rowsOn(shelf), { ...dragged, shelf }, order)
+      : rowsOn(shelf);
+  const orPlaceholder = (rows: ChatItem[], placeholder: ListMarker) =>
+    rows.length > 0 ? rows : [markerItem(placeholder)];
+
+  const snoozed = rowsOn("snoozed");
+  const showsSnoozedHeader = input.items.some(
+    (item) => item.kind === "marker" && item.marker === "snoozed-header",
+  );
+  const othersSnoozed = dragged.shelf !== "snoozed" || input.snoozedCount > 1;
+  const keepsSnoozedShelf = snoozed.length > 0 || (othersSnoozed && showsSnoozedHeader);
+
+  return [
+    markerItem("pinned-header"),
+    ...rowsAfterDrop("pinned", target.pinnedOrder),
+    markerItem("pinned-divider"),
+    ...orPlaceholder(rowsAfterDrop("active", input.activeOrder), "active-placeholder"),
+    ...(keepsSnoozedShelf ? [markerItem("snoozed-header"), ...snoozed] : []),
+    markerItem("settled-header"),
+    ...orPlaceholder(visibleSettled(input, dragged, target), "settled-placeholder"),
+  ];
+}
+
+function heightAfterDrop(
+  item: ListItem,
+  measured: number | undefined,
+  dragged: ChatItem,
+  heights: RowHeights,
+): number {
+  if (item.kind === "marker") {
+    if (item.marker === "pinned-header" || item.marker === "pinned-divider") return heights.label;
+    return isShelfHeader(item) ? (measured ?? heights.slim) : heights.slim;
+  }
+  const usual = isCard(item.shelf) ? heights.card : heights.slim;
+  const changesShape = item.id === dragged.id && isCard(item.shelf) !== isCard(dragged.shelf);
+  return changesShape ? usual : (measured ?? usual);
+}
+
+function spaceAboveBottomShelves(
+  items: readonly ListItem[],
+  rects: Rects,
+  heights: readonly number[],
+): number {
+  const firstShelf = items.findIndex(isShelfHeader);
+  const shelf = rects[firstShelf];
+  const above = rects[firstShelf - 1];
+  const last = rects.at(-1);
+  if (!shelf || !above || !last || shelf.top <= above.bottom + ROW_GAP) return 0;
+  const contentHeight = heights.reduce((sum, height) => sum + height + ROW_GAP, -ROW_GAP);
+  return Math.max(0, last.bottom - rects[0]!.top - contentHeight);
+}
+
+function transformsAfterDrop(
+  input: SortingInput,
+  indices: ReadonlyMap<string, number>,
+  { rects, activeIndex, overIndex }: Layout,
+): ReturnType<SortingStrategy>[] {
   const { items } = input;
-  const indices = new Map(items.map((item, index) => [listItemId(item), index]));
+  const dragged = items[activeIndex];
+  const over = items[overIndex] ?? dragged;
+  if (dragged?.kind !== "chat" || !over || !rects[0]) return [];
+  const target = dropTarget(items, dragged.id, listItemId(over));
+  if (!target) return [];
+
+  const projected = itemsAfterDrop(input, dragged, target);
+  const rowHeights = measureRowHeights(input, rects);
+  const rectOf = (item: ListItem) => rects[indices.get(listItemId(item)) ?? -1];
+  const heights = projected.map((item) =>
+    heightAfterDrop(item, rectOf(item)?.height, dragged, rowHeights),
+  );
+
+  const transforms = items.map(() => hidden);
+  let top = rects[0].top;
+  let shelfSpace = spaceAboveBottomShelves(items, rects, heights);
+  for (const [position, item] of projected.entries()) {
+    if (isShelfHeader(item)) {
+      top += shelfSpace;
+      shelfSpace = 0;
+    }
+    const index = indices.get(listItemId(item));
+    const rect = rectOf(item);
+    if (index !== undefined && rect) transforms[index] = { ...stationary, y: top - rect.top };
+    top += heights[position]! + ROW_GAP;
+  }
+  transforms[activeIndex] = stationary;
+  return transforms;
+}
+
+export function createSortingStrategy(input: SortingInput): SortingStrategy {
+  const indices = new Map(input.items.map((item, index) => [listItemId(item), index]));
   let previous: Pick<Layout, "rects" | "activeIndex" | "overIndex"> | undefined;
   let transforms: ReturnType<SortingStrategy>[] = [];
-
-  function project({ rects, activeIndex, overIndex }: Layout) {
-    const active = items[activeIndex];
-    const over = items[overIndex] ?? active;
-    if (active?.kind !== "chat" || !over || !rects[0]) return [];
-    const target = dropTarget(items, active.id, listItemId(over));
-    if (!target) return [];
-    const groups: Record<ChatShelf, ChatItem[]> = {
-      pinned: [],
-      active: [],
-      snoozed: [],
-      settled: [],
-    };
-    let cardHeight: number | undefined;
-    let slimHeight: number | undefined;
-    let headerScale: number | undefined;
-    for (const [index, item] of items.entries()) {
-      if (item.kind === "marker") {
-        if (isShelfHeader(item)) {
-          const height = rects[index]?.height;
-          if (height) headerScale ??= height / 32;
-        }
-        continue;
-      }
-      if (isCard(item.shelf)) cardHeight ??= rects[index]?.height;
-      else slimHeight ??= rects[index]?.height;
-      if (item.id !== active.id) groups[item.shelf].push(item);
-    }
-    const scale =
-      slimHeight !== undefined ? slimHeight / 36 : (headerScale ?? (cardHeight ?? 82) / 82);
-    cardHeight ??= 82 * scale;
-    slimHeight ??= 36 * scale;
-    const labelHeight = input.boundaryLabelHeight * scale;
-    const group = groups[target.shelf];
-    const order =
-      target.shelf === "pinned"
-        ? target.pinnedOrder
-        : target.shelf === "settled"
-          ? input.settledOrder
-          : input.activeOrder;
-    const ranks = new Map(order.map((id, index) => [id, index]));
-    const rank = ranks.get(active.id) ?? Number.POSITIVE_INFINITY;
-    const index = group.findIndex(
-      (item) => (ranks.get(item.id) ?? Number.POSITIVE_INFINITY) > rank,
-    );
-    group.splice(index < 0 ? group.length : index, 0, { ...active, shelf: target.shelf });
-    const settledOrder = input.settledOrder.filter(
-      (id) => id !== active.id || target.shelf === "settled",
-    );
-    const visible = input.settledExpanded ? settledOrder.slice(0, input.settledVisibleCount) : [];
-    if (
-      input.settledExpanded &&
-      input.openId &&
-      settledOrder.includes(input.openId) &&
-      !visible.includes(input.openId)
-    )
-      visible.push(input.openId);
-    groups.settled = visible.map((id) => ({ kind: "chat", id, shelf: "settled" }));
-    const projected: ListItem[] = [];
-    const marker = (name: ListMarker) => projected.push({ kind: "marker", marker: name });
-    const section = (name: "active" | "settled") => {
-      if (groups[name].length > 0) projected.push(...groups[name]);
-      else marker(`${name}-placeholder`);
-    };
-    marker("pinned-header");
-    projected.push(...groups.pinned);
-    marker("pinned-divider");
-    section("active");
-    if (
-      groups.snoozed.length > 0 ||
-      ((active.shelf !== "snoozed" || input.snoozedCount > 1) &&
-        items.some((item) => item.kind === "marker" && item.marker === "snoozed-header"))
-    ) {
-      marker("snoozed-header");
-      projected.push(...groups.snoozed);
-    }
-    marker("settled-header");
-    section("settled");
-    const heights = projected.map((item) => {
-      const index = indices.get(listItemId(item));
-      const rect = index === undefined ? undefined : rects[index];
-      const fallback = item.kind === "chat" && isCard(item.shelf) ? cardHeight : slimHeight;
-      // A row that turns from a card to a slim row, or back, takes the other's height.
-      const reshaped =
-        item.kind === "chat" &&
-        item.id === active.id &&
-        isCard(item.shelf) !== isCard(active.shelf);
-      return item.kind === "marker" &&
-        (item.marker === "pinned-header" || item.marker === "pinned-divider")
-        ? labelHeight
-        : item.kind === "marker" && item.marker.endsWith("placeholder")
-          ? slimHeight
-          : reshaped
-            ? fallback
-            : (rect?.height ?? fallback);
-    });
-    const firstShelf = items.findIndex(isShelfHeader);
-    const shelfRect = rects[firstShelf];
-    const beforeShelf = rects[firstShelf - 1];
-    const lastRect = rects.at(-1);
-    let shelfSpace =
-      shelfRect && beforeShelf && lastRect && shelfRect.top > beforeShelf.bottom + 1
-        ? Math.max(
-            0,
-            lastRect.bottom - rects[0].top - heights.reduce((sum, height) => sum + height + 1, -1),
-          )
-        : 0;
-    const result = items.map(() => hidden);
-    let top = rects[0].top;
-    for (const [projectedIndex, item] of projected.entries()) {
-      if (isShelfHeader(item)) {
-        top += shelfSpace;
-        shelfSpace = 0;
-      }
-      const index = indices.get(listItemId(item));
-      const rect = index === undefined ? undefined : rects[index];
-      if (index !== undefined && rect) result[index] = { ...stationary, y: top - rect.top };
-      top += heights[projectedIndex]! + 1;
-    }
-    result[activeIndex] = stationary;
-    return result;
-  }
-
   return (args) => {
     if (
       previous?.rects !== args.rects ||
@@ -392,7 +427,7 @@ export function createSortingStrategy(input: {
       previous.overIndex !== args.overIndex
     ) {
       previous = args;
-      transforms = project(args);
+      transforms = transformsAfterDrop(input, indices, args);
     }
     return transforms[args.index] ?? stationary;
   };

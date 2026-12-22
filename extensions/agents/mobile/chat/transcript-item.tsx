@@ -1,3 +1,4 @@
+import type { MessageRow, ReplyRow, TranscriptRow } from "../../client/transcript.ts";
 import { bubbleColors } from "@otter/ui-native/components/bubble";
 import { Text } from "@otter/ui-native/components/text";
 import { alpha, useTheme } from "@otter/ui-native/theme";
@@ -19,45 +20,40 @@ type ItemProps = {
   onFork?: (turnId: string) => Promise<void>;
 };
 
-/** Unchanged turns keep their row: a reply streaming in redraws only itself. */
-const unchanged = (a: ItemProps, b: ItemProps) => {
-  const [x, y] = [a.item, b.item];
-  const [r, s] = [x.row, y.row];
+const sameValues = <T,>(a: T, b: T, keys: readonly (keyof T)[]) =>
+  keys.every((key) => a[key] === b[key]);
+
+function sameMessage(a: MessageRow, b: MessageRow) {
+  return sameValues(a, b, ["waiting", "runStartedAt", "compaction", "steered"]);
+}
+
+function sameFold(a: ReplyRow["layout"], b: ReplyRow["layout"]) {
   return (
-    r.turn === s.turn &&
-    x.day === y.day &&
-    x.gap === y.gap &&
-    x.joinsAbove === y.joinsAbove &&
-    x.joinsBelow === y.joinsBelow &&
-    x.answered === y.answered &&
-    x.continued === y.continued &&
-    a.name === b.name &&
-    a.live === b.live &&
-    a.speaking === b.speaking &&
-    a.found === b.found &&
-    a.expanded === b.expanded &&
-    a.onToggleFold === b.onToggleFold &&
-    a.onFork === b.onFork &&
-    (r.kind === "message" && s.kind === "message"
-      ? r.waiting === s.waiting &&
-        r.runStartedAt === s.runStartedAt &&
-        r.compaction === s.compaction &&
-        r.steered === s.steered
-      : r.kind === "reply" &&
-        s.kind === "reply" &&
-        r.live === s.live &&
-        r.working === s.working &&
-        r.answer === s.answer &&
-        r.work.length === s.work.length &&
-        r.work.every((item, i) => item === s.work[i]) &&
-        r.detached === s.detached &&
-        r.retry === s.retry &&
-        r.showsChanges === s.showsChanges &&
-        r.layout?.fold?.id === s.layout?.fold?.id &&
-        r.layout?.fold?.label === s.layout?.fold?.label &&
-        r.layout?.foldedUnder === s.layout?.foldedUnder)
+    a?.fold?.id === b?.fold?.id &&
+    a?.fold?.label === b?.fold?.label &&
+    a?.foldedUnder === b?.foldedUnder
   );
-};
+}
+
+function sameReply(a: ReplyRow, b: ReplyRow) {
+  return (
+    sameValues(a, b, ["live", "working", "answer", "detached", "retry", "showsChanges"]) &&
+    a.work.length === b.work.length &&
+    a.work.every((item, i) => item === b.work[i]) &&
+    sameFold(a.layout, b.layout)
+  );
+}
+
+function sameRow(a: TranscriptRow, b: TranscriptRow) {
+  if (a.turn !== b.turn) return false;
+  if (a.kind === "message") return b.kind === "message" && sameMessage(a, b);
+  return b.kind === "reply" && sameReply(a, b);
+}
+
+const looksTheSame = (a: ItemProps, b: ItemProps) =>
+  sameValues(a, b, ["name", "live", "speaking", "found", "expanded", "onToggleFold", "onFork"]) &&
+  sameValues(a.item, b.item, ["day", "gap", "joinsAbove", "joinsBelow", "answered", "continued"]) &&
+  sameRow(a.item.row, b.item.row);
 
 export const TranscriptItem = memo(function TranscriptItem({
   item,
@@ -106,7 +102,7 @@ export const TranscriptItem = memo(function TranscriptItem({
       )}
     </View>
   );
-}, unchanged);
+}, looksTheSame);
 
 /** The day between messages, as WhatsApp marks it. */
 function DayPill({ text }: { text: string }) {

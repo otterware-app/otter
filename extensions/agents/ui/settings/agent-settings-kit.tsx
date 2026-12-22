@@ -27,7 +27,7 @@ import { Button, IconButton } from "@otter/ui/components/button";
 import { cn } from "@otter/ui/lib/utils";
 import { SettingsResetButton, SettingsRow, SettingsSection } from "@otter/ui/components/settings";
 import { DraftInput, Input } from "@otter/ui/components/input";
-import type { ProviderSnapshot, RuntimeMode } from "../../client/api";
+import type { ProviderModel, ProviderSnapshot, RuntimeMode } from "../../client/api";
 
 export function ModelsSection({
   provider,
@@ -40,7 +40,6 @@ export function ModelsSection({
 }) {
   const { favorites, hidden } = useModelPrefs();
   const [filter, setFilter] = useState("");
-  const key = (slug: string) => modelKey(provider.id, slug);
   const models = provider.models;
   const {
     query,
@@ -53,12 +52,6 @@ export function ModelsSection({
     allHidden,
     customized,
   } = modelsList(provider, { favorites, hidden }, filter, selectedModel);
-
-  const groupLabel = (label: string, isFirst: boolean) => (
-    <div className={cn("px-2 pb-1.5 text-2xs text-muted-foreground", isFirst ? "pt-1" : "pt-5")}>
-      {label}
-    </div>
-  );
 
   return (
     <SettingsSection
@@ -115,96 +108,120 @@ export function ModelsSection({
             const group = groupOf(m);
             const previous = visible[index - 1];
             const startsGroup = !previous || groupOf(previous) !== group;
-            const isHidden = hiddenModel(m);
-            const isFavorite = group === "favorite";
-            const isDefault = m.slug === provider.model;
-            const caps = modelCapabilities(m);
+            const separatesGroup = group === "hidden" || favoriteCount > 0;
             return (
               <div key={m.slug}>
-                {startsGroup && favoriteCount > 0 && group === "favorite"
-                  ? groupLabel("Favorites", index === 0)
-                  : null}
-                {startsGroup && favoriteCount > 0 && group === "visible"
-                  ? groupLabel("All", index === 0)
-                  : null}
-                {startsGroup && group === "hidden"
-                  ? groupLabel("Hidden from picker", index === 0)
-                  : null}
-                <div
-                  data-model-slug={m.slug}
-                  className={cn(
-                    "grid h-8 grid-cols-[1.5rem_minmax(0,1fr)_auto_auto] items-center gap-2 rounded-lg px-2 hover:bg-foreground/[0.04]",
-                    isHidden && "opacity-50",
-                  )}
-                >
-                  <IconButton
-                    label={`${isFavorite ? "Remove" : "Add"} ${m.name} ${isFavorite ? "from" : "to"} favorites`}
-                    title={isFavorite ? "Remove from favorites" : "Add to favorites"}
-                    size="icon-xs"
-                    className="size-5 rounded-sm"
-                    onClick={() => toggleFavorite(key(m.slug))}
+                {startsGroup && separatesGroup ? (
+                  <div
+                    className={cn(
+                      "px-2 pb-1.5 text-2xs text-muted-foreground",
+                      index === 0 ? "pt-1" : "pt-5",
+                    )}
                   >
-                    <StarIcon className={cn("size-3", isFavorite && "fill-current text-warning")} />
-                  </IconButton>
-                  <button
-                    type="button"
-                    disabled={!onPick}
-                    onClick={() => onPick?.(m.slug)}
-                    className="flex min-w-0 items-baseline gap-2 text-left enabled:cursor-pointer"
-                  >
-                    {m.avatar || m.emoji ? (
-                      <AgentAvatar
-                        id={provider.id}
-                        agent={m.slug}
-                        className="size-3.5 self-center"
-                      />
-                    ) : null}
-                    <span
-                      className={cn(
-                        "truncate text-xs",
-                        isHidden ? "text-muted-foreground" : "text-foreground/90",
-                      )}
-                    >
-                      {m.name}
-                    </span>
-                    {m.subProvider ? (
-                      <span className="truncate text-2xs text-faint-foreground">
-                        {m.subProvider}
-                      </span>
-                    ) : m.name !== m.slug && m.slug ? (
-                      <code className="truncate font-mono text-2xs text-faint-foreground">
-                        {m.slug}
-                      </code>
-                    ) : null}
-                    {isDefault ? (
-                      <span className="inline-flex shrink-0 items-center gap-0.5 text-2xs text-foreground/80">
-                        <CheckIcon className="size-3" />
-                        default
-                      </span>
-                    ) : null}
-                  </button>
-                  <span className="text-2xs text-faint-foreground">
-                    {caps.length > 0 ? (
-                      <span className="hidden sm:inline">{caps.join(" · ")}</span>
-                    ) : null}
-                  </span>
-                  <span
-                    className="flex shrink-0 items-center"
-                    title={isHidden ? "Hidden from the model picker" : "Shown in the model picker"}
-                  >
-                    <Switch
-                      checked={!isHidden}
-                      onCheckedChange={(checked: boolean) => setHidden(key(m.slug), !checked)}
-                      aria-label={`Show ${m.name} in the model picker`}
-                    />
-                  </span>
-                </div>
+                    {GROUP_LABELS[group]}
+                  </div>
+                ) : null}
+                <ModelRow
+                  model={m}
+                  provider={provider}
+                  hidden={hiddenModel(m)}
+                  favorite={group === "favorite"}
+                  onPick={onPick}
+                />
               </div>
             );
           })}
         </div>
       </div>
     </SettingsSection>
+  );
+}
+
+const GROUP_LABELS = { favorite: "Favorites", visible: "All", hidden: "Hidden from picker" };
+
+function ModelRow({
+  model,
+  provider,
+  hidden,
+  favorite,
+  onPick,
+}: {
+  model: ProviderModel;
+  provider: ProviderSnapshot;
+  hidden: boolean;
+  favorite: boolean;
+  onPick?: (slug: string) => void;
+}) {
+  const key = modelKey(provider.id, model.slug);
+  const capabilities = modelCapabilities(model);
+  return (
+    <div
+      data-model-slug={model.slug}
+      className={cn(
+        "grid h-8 grid-cols-[1.5rem_minmax(0,1fr)_auto_auto] items-center gap-2 rounded-lg px-2 hover:bg-foreground/[0.04]",
+        hidden && "opacity-50",
+      )}
+    >
+      <IconButton
+        label={favorite ? `Remove ${model.name} from favorites` : `Add ${model.name} to favorites`}
+        title={favorite ? "Remove from favorites" : "Add to favorites"}
+        size="icon-xs"
+        className="size-5 rounded-sm"
+        onClick={() => toggleFavorite(key)}
+      >
+        <StarIcon className={cn("size-3", favorite && "fill-current text-warning")} />
+      </IconButton>
+      <button
+        type="button"
+        disabled={!onPick}
+        onClick={() => onPick?.(model.slug)}
+        className="flex min-w-0 items-baseline gap-2 text-left enabled:cursor-pointer"
+      >
+        {model.avatar || model.emoji ? (
+          <AgentAvatar id={provider.id} agent={model.slug} className="size-3.5 self-center" />
+        ) : null}
+        <ModelName model={model} hidden={hidden} />
+        {model.slug === provider.model ? (
+          <span className="inline-flex shrink-0 items-center gap-0.5 text-2xs text-foreground/80">
+            <CheckIcon className="size-3" />
+            default
+          </span>
+        ) : null}
+      </button>
+      <span className="text-2xs text-faint-foreground">
+        {capabilities.length > 0 ? (
+          <span className="hidden sm:inline">{capabilities.join(" · ")}</span>
+        ) : null}
+      </span>
+      <span
+        className="flex shrink-0 items-center"
+        title={hidden ? "Hidden from the model picker" : "Shown in the model picker"}
+      >
+        <Switch
+          checked={!hidden}
+          onCheckedChange={(checked: boolean) => setHidden(key, !checked)}
+          aria-label={`Show ${model.name} in the model picker`}
+        />
+      </span>
+    </div>
+  );
+}
+
+function ModelName({ model, hidden }: { model: ProviderModel; hidden: boolean }) {
+  const { name, slug, subProvider } = model;
+  return (
+    <>
+      <span
+        className={cn("truncate text-xs", hidden ? "text-muted-foreground" : "text-foreground/90")}
+      >
+        {name}
+      </span>
+      {subProvider ? (
+        <span className="truncate text-2xs text-faint-foreground">{subProvider}</span>
+      ) : slug && slug !== name ? (
+        <code className="truncate font-mono text-2xs text-faint-foreground">{slug}</code>
+      ) : null}
+    </>
   );
 }
 

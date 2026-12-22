@@ -6,11 +6,15 @@ import { attempt } from "@otter/runtime/effects";
 import { subscribe, supervised } from "@otter/runtime/background";
 import { accountDataId } from "@otter/runtime/account-copy";
 import { broadcast } from "@otter/runtime/events";
-import { platform } from "@otter/runtime/platform";
+import { platform, type NotificationSpec } from "@otter/runtime/platform";
 import { fetchImageAsDataUrl } from "@otter/runtime/images";
 import { getSettings } from "@otter/runtime/preferences/settings-store";
 import { getProviderSettings } from "./settings.ts";
-import { type AgentId, type AgentNoticeKind } from "@otter/contracts/agent-provider";
+import {
+  type AgentEntry,
+  type AgentId,
+  type AgentNoticeKind,
+} from "@otter/contracts/agent-provider";
 import { agentPersona } from "./providers.ts";
 
 type Entry = {
@@ -23,13 +27,15 @@ type Entry = {
 /** How long every window (each web tab, the desktop window) gets to report an ask. */
 const ASK_SETTLE_MS = 500;
 
-/** Where it's from (the agent and its chat), then what happened, as mail says the mailbox, then who. */
+const conversationOf = (ask: { chatTitle?: string; taskName?: string }) =>
+  ask.chatTitle?.trim() || ask.taskName?.trim();
+
 function formatAgentNotice(
   kind: AgentNoticeKind,
   agentName: string,
   ask: { title: string; body?: string; chatTitle?: string; taskName?: string },
 ): { title: string; body?: string } {
-  const where = ask.chatTitle?.trim() || ask.taskName?.trim();
+  const where = conversationOf(ask);
   const title = where ? `${agentName} · ${where}` : agentName;
   const what = ask.body?.trim() || ask.title;
   switch (kind) {
@@ -81,6 +87,55 @@ type Ask = {
   appFocused: boolean;
 };
 
+type Sender = ReturnType<typeof senderOf>;
+
+function senderOf(id: AgentId, ask: Ask, agents: AgentEntry[]) {
+  const agent = agents.find((a) => a.id === id);
+  const persona = ask.persona ? agentPersona(id, ask.persona) : undefined;
+  return {
+    id: persona ? `${id}:${persona.slug}` : id,
+    name: persona?.name ?? agent?.name ?? "Your agent",
+    avatar: persona?.avatar,
+    emoji: persona?.emoji,
+    fallbackAvatar: agent?.avatar,
+  };
+}
+
+const ownPicture = Effect.fn("Agents.noticePicture")(function* ({ avatar }: Sender) {
+  if (!avatar?.startsWith("https:")) return avatar;
+  const fetched = yield* attempt(() => fetchImageAsDataUrl(avatar)).pipe(
+    Effect.catch(() => Effect.succeed(undefined)),
+  );
+  return fetched ?? undefined;
+});
+
+function osNotice(
+  provider: AgentId,
+  ask: Ask,
+  { id, name, emoji }: Sender,
+  icon: string | null | undefined,
+): NotificationSpec {
+  const conversation = conversationOf(ask);
+  return {
+    id: ask.key,
+    owner: accountDataId(),
+    category: "agent",
+    ...formatAgentNotice(ask.kind, name, ask),
+    ...noticeActions(ask.kind, name, ask.options),
+    ...(icon && { icon }),
+    agent: {
+      id,
+      name,
+      ...(emoji && { emoji }),
+      ...(ask.mark && { mark: ask.mark }),
+      ...(conversation && { conversation }),
+    },
+    ...(ask.kind === "finished" && { silent: true }),
+    chat: ask.chat,
+    ...(ask.session && { session: { agentId: provider, sessionKey: ask.session } }),
+  };
+}
+
 const deliver = Effect.fn("Agents.deliverNotice")(function* (id: AgentId, ask: Ask, entry: Entry) {
   yield* Effect.sleep(ASK_SETTLE_MS);
   if (entry.viewing) return;
@@ -88,51 +143,22 @@ const deliver = Effect.fn("Agents.deliverNotice")(function* (id: AgentId, ask: A
   const { agents } = getProviderSettings();
   if (entry.viewing) return;
   const mode = settings.agentNotificationsMode ?? "all";
-  if (mode === "off") return;
-  if (mode === "needs-you" && ask.kind === "finished") return;
-  const agent = agents.find((a) => a.id === id);
-  const persona = ask.persona ? agentPersona(id, ask.persona) : undefined;
-  const agentName = persona?.name ?? agent?.name ?? "Your agent";
-  const formatted = formatAgentNotice(ask.kind, agentName, ask);
+  if (mode === "off" || (mode === "needs-you" && ask.kind === "finished")) return;
+  const sender = senderOf(id, ask, agents);
   if (entry.appFocused) {
     broadcast("agent:inAppNotice", {
       id: ask.key,
       kind: ask.kind,
-      ...formatted,
+      ...formatAgentNotice(ask.kind, sender.name, ask),
       chat: ask.chat,
-      agentName,
+      agentName: sender.name,
     });
     return;
   }
-  // An OpenClaw agent's picture may be on the web.
-  // As the app shows it: its own picture (maybe on the web), else its emoji, else the agent's.
-  const own = persona?.avatar?.startsWith("https:")
-    ? ((yield* attempt(() => fetchImageAsDataUrl(persona.avatar!)).pipe(
-        Effect.catch(() => Effect.succeed(undefined)),
-      )) ?? undefined)
-    : persona?.avatar;
-  const emoji = persona?.emoji;
-  const icon = own ?? (emoji ? undefined : agent?.avatar);
+  const picture = yield* ownPicture(sender);
   if (entry.viewing) return;
-  const where = ask.chatTitle?.trim() || ask.taskName?.trim();
-  platform().notify({
-    id: ask.key,
-    owner: accountDataId(),
-    category: "agent",
-    ...formatted,
-    ...noticeActions(ask.kind, agentName, ask.options),
-    ...(icon ? { icon } : {}),
-    agent: {
-      id: persona ? `${id}:${persona.slug}` : id,
-      name: agentName,
-      ...(emoji ? { emoji } : {}),
-      ...(ask.mark ? { mark: ask.mark } : {}),
-      ...(where ? { conversation: where } : {}),
-    },
-    ...(ask.kind === "finished" ? { silent: true } : {}),
-    chat: ask.chat,
-    ...(ask.session ? { session: { agentId: id, sessionKey: ask.session } } : {}),
-  });
+  const icon = picture ?? (sender.emoji ? undefined : sender.fallbackAvatar);
+  platform().notify(osNotice(id, ask, sender, icon));
 });
 
 export const makeNotifications = Effect.gen(function* () {

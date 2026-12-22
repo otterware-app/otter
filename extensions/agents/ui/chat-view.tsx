@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useState, type ReactNode, type RefObject } from "react";
 import { MessageScroller } from "@shadcn/react/message-scroller";
 import { ArrowDownIcon, MailIcon } from "lucide-react";
 import { ScrollArea } from "@otter/ui/components/scroll-area";
@@ -21,6 +21,8 @@ import {
   removeQueued,
   steerQueued,
   useChats,
+  type ChatTurn,
+  type Conversation,
   type QueuedMessage,
 } from "../client/chat-store.ts";
 import { QueuedMessages } from "./chat-queue";
@@ -36,6 +38,7 @@ import {
   isProviderUsable,
   openClawAgentId,
   useChatProvider,
+  type ChatProvider,
 } from "../client/agent-providers.ts";
 import { appApi } from "@otter/otter-web/extension-kit/app-api";
 import { useUpdateAgents } from "../client/agent-settings.ts";
@@ -51,6 +54,37 @@ function useChatImageLoader(provider?: AgentId, sessionId?: string | null) {
     },
     [provider, sessionId],
   );
+}
+
+function useChatFilePreview(convo: Conversation | undefined) {
+  const [file, setFile] = useState<PreviewFile | null>(null);
+  const open = (href: string) => {
+    if (!convo) return;
+    void readChatFile(convo.provider, convo.sessionId, href)
+      .then((read) => setFile({ ...read, load: async () => read.data }))
+      .catch((error: unknown) =>
+        toast.error(error instanceof Error ? error.message : "Couldn't open the file."),
+      );
+  };
+  return { file, open, close: () => setFile(null) };
+}
+
+const toastFailure = (title: string) => (error: unknown) =>
+  toast.error(title, { description: error instanceof Error ? error.message : String(error) });
+
+function useShownChat(chatId: string) {
+  const convo = useChats((s) => s.conversations.find((c) => c.id === chatId));
+  const unloaded = convo !== undefined && !convo.loaded;
+  useEffect(() => {
+    if (unloaded) void loadChat(chatId);
+  }, [unloaded, chatId]);
+  const hydrating = useChats((s) => s.hydrating === chatId);
+  const turns = callTurns(convo?.turns ?? []);
+  const chat = useChatProvider(convo);
+  const empty = turns.length === 0;
+  const needsSetup = Boolean(chat.state) && !chat.usable && empty;
+  const isNew = empty && !hydrating && !unloaded;
+  return { convo, turns, chat, hydrating, needsSetup, isNew };
 }
 
 export function ChatView({
@@ -70,20 +104,11 @@ export function ChatView({
   inputRef: RefObject<HTMLTextAreaElement | null>;
   onOpenChange: (change: ChatChange) => Promise<void>;
   onOpenFile?: (href: string) => void;
-  /** Shows another chat (a fork) where the shown one is the route's. */
   onShowChat?: (chatId: string) => void;
   compact?: boolean;
-  /** A new chat over the backdrop: the composer waits mid-column, and glides down on send. */
   centered?: boolean;
 }) {
-  const convo = useChats((s) => s.conversations.find((c) => c.id === chatId));
-  const device = useChats((s) => s.device);
-  const unloaded = convo !== undefined && !convo.loaded;
-  useEffect(() => {
-    if (unloaded) void loadChat(chatId);
-  }, [unloaded, chatId]);
-  const streaming = useChats((s) => Boolean(s.runs[chatId]));
-  const waitingOn = useChats((s) => s.runs[chatId]?.waiting);
+  const { convo, turns, chat, hydrating, needsSetup, isNew } = useShownChat(chatId);
   const queue = useChats((s) =>
     s.queue.some((m) => m.convoId === chatId) ? s.queue : NO_QUEUE,
   ).filter((m) => m.convoId === chatId);
@@ -91,10 +116,6 @@ export function ChatView({
     s.editingQueued?.convoId === chatId ? s.editingQueued.id : null,
   );
   const canSendQueued = useChats((s) => canSteer(s, chatId));
-  const asking = useChats((s) => runAsking(s, chatId));
-  const hydrating = useChats((s) => s.hydrating === chatId);
-  const turns = callTurns(convo?.turns ?? []);
-  const chat = useChatProvider(convo);
   const updateSettings = useUpdateAgents();
 
   const files = useComposerAttachments();
@@ -102,70 +123,11 @@ export function ChatView({
     void files.add(dropped);
     inputRef.current?.focus();
   });
-
   const [transcript, setTranscript] = useState<HTMLDivElement | null>(null);
   const citing = useCitations(chatId, () => inputRef.current?.focus());
+  const preview = useChatFilePreview(convo);
 
-  const [previewFile, setPreviewFile] = useState<PreviewFile | null>(null);
-  const loadChatImage = useChatImageLoader(convo?.provider, convo?.sessionId);
-  const previewChatFile = (href: string) => {
-    if (!convo) return;
-    void readChatFile(convo.provider, convo.sessionId, href)
-      .then((file) => setPreviewFile({ ...file, load: async () => file.data }))
-      .catch((error: unknown) =>
-        toast.error(error instanceof Error ? error.message : "Couldn't open the file."),
-      );
-  };
-  const openContextItem = (item: { title: string; target: ChatChange["target"] }) => {
-    onOpenChange({ title: item.title, action: "updated", target: item.target }).catch(
-      (error: unknown) =>
-        toast.error("Couldn't open this item", {
-          description: error instanceof Error ? error.message : String(error),
-        }),
-    );
-  };
-
-  const openChatFile = onOpenFile ?? previewChatFile;
-  const needsSetup = Boolean(chat.state) && !chat.usable && turns.length === 0;
-  const elsewhere = convo && isElsewhere(convo, device) ? convo.device : null;
-  const hero = turns.length === 0 && !hydrating && !unloaded;
-  const started = convo && turns.length > 0 ? convo : null;
-  const removed =
-    started && chat.state && !chat.provider && !chat.state.others.some((o) => o.id === chat.id);
-  const agentOff =
-    started && isProviderUsable(chat.provider) && !canRunChat(chat.provider, started.sessionId);
-  const composer = elsewhere ? (
-    <p className="shrink-0 px-6 pb-4 pt-2 text-center text-body text-muted-foreground">
-      This chat ran in {chat.name} on {elsewhere.name}. Continue it there.
-    </p>
-  ) : removed ? (
-    <RemovedAgent convo={started} chat={chat} />
-  ) : agentOff ? (
-    <div className="flex shrink-0 flex-col items-center gap-2 px-6 pb-4 pt-2 text-center text-body text-muted-foreground">
-      {agentNameOf(chat.state, started.provider, openClawAgentId(started.sessionId))} is turned off.
-      <Button
-        size="sm"
-        onClick={() => void appApi.openSettings({ pane: "agents", item: started.provider })}
-      >
-        Open Settings
-      </Button>
-    </div>
-  ) : (
-    <ChatComposer
-      chatId={chatId}
-      convo={convo}
-      chat={chat}
-      context={context}
-      onClearQuote={onClearQuote}
-      files={files}
-      inputRef={inputRef}
-      onEditCitation={citing.edit}
-      onSent={citing.close}
-      updateSettings={updateSettings}
-      compact={compact}
-      centered={centered && hero}
-    />
-  );
+  const waitsMidColumn = centered && isNew;
 
   return (
     <div
@@ -180,7 +142,7 @@ export function ChatView({
           <MessageScroller.Root
             className={cn(
               "relative flex-1",
-              centered && hero ? "min-h-(--workspace-topbar-height)" : "min-h-0",
+              waitsMidColumn ? "min-h-(--workspace-topbar-height)" : "min-h-0",
             )}
           >
             <ScrollArea
@@ -196,34 +158,15 @@ export function ChatView({
                 ref={setTranscript}
                 className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2"
               >
-                {turns.length === 0 && hydrating ? (
-                  <div className="px-2 pt-6 text-center text-sm text-placeholder">
-                    Loading this session from {chat.name}…
-                  </div>
-                ) : null}
-                <ChatTranscript
+                <Transcript
+                  chatId={chatId}
+                  convo={convo}
                   turns={turns}
-                  streaming={streaming}
-                  waiting={waitingOn && waitingLabel(waitingOn)}
-                  asking={asking}
-                  detached={Boolean(convo?.openRequest)}
-                  providerName={chat.name}
-                  onOpenFile={openChatFile}
-                  loadImage={loadChatImage}
-                  onOpenContext={openContextItem}
+                  loading={hydrating && turns.length === 0}
+                  chat={chat}
+                  onOpenFile={onOpenFile ?? preview.open}
                   onOpenChange={onOpenChange}
-                  onFork={
-                    chat.provider?.forks && convo?.sessionId
-                      ? (turnId) =>
-                          forkChat(chatId, turnId).then(
-                            (forked) => forked && onShowChat?.(forked),
-                            (error: unknown) =>
-                              toast.error("Couldn't fork this chat", {
-                                description: error instanceof Error ? error.message : String(error),
-                              }),
-                          )
-                      : undefined
-                  }
+                  onShowChat={onShowChat}
                 />
                 <QueuedMessages
                   items={queue}
@@ -259,7 +202,7 @@ export function ChatView({
               onCite={(text, range) => citing.cite(text, range)}
             />
             {citing.editor}
-            {hero && !centered && !compact ? (
+            {isNew && !centered && !compact ? (
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-4 px-6">
                 <MailIcon
                   aria-hidden
@@ -272,20 +215,132 @@ export function ChatView({
               </div>
             ) : null}
           </MessageScroller.Root>
-          {composer}
+          <ComposerOrNotice convo={convo} started={turns.length > 0} chat={chat}>
+            <ChatComposer
+              chatId={chatId}
+              convo={convo}
+              chat={chat}
+              context={context}
+              onClearQuote={onClearQuote}
+              files={files}
+              inputRef={inputRef}
+              onEditCitation={citing.edit}
+              onSent={citing.close}
+              updateSettings={updateSettings}
+              compact={compact}
+              centered={waitsMidColumn}
+            />
+          </ComposerOrNotice>
           {compact ? null : (
             <div
               key={chatId}
               aria-hidden
               className={cn(
                 "transition-[height] duration-500 ease-[cubic-bezier(0.2,0.8,0.2,1)]",
-                centered && hero ? "h-[42%]" : "h-0",
+                waitsMidColumn ? "h-[42%]" : "h-0",
               )}
             />
           )}
         </MessageScroller.Provider>
       )}
-      <AttachmentPreview file={previewFile} onClose={() => setPreviewFile(null)} />
+      <AttachmentPreview file={preview.file} onClose={preview.close} />
+    </div>
+  );
+}
+
+function Transcript({
+  chatId,
+  convo,
+  turns,
+  loading,
+  chat,
+  onOpenFile,
+  onOpenChange,
+  onShowChat,
+}: {
+  chatId: string;
+  convo: Conversation | undefined;
+  turns: ChatTurn[];
+  loading: boolean;
+  chat: ChatProvider;
+  onOpenFile: (href: string) => void;
+  onOpenChange: (change: ChatChange) => Promise<void>;
+  onShowChat?: (chatId: string) => void;
+}) {
+  const streaming = useChats((s) => Boolean(s.runs[chatId]));
+  const waitingOn = useChats((s) => s.runs[chatId]?.waiting);
+  const asking = useChats((s) => runAsking(s, chatId));
+  const loadImage = useChatImageLoader(convo?.provider, convo?.sessionId);
+  const canFork = chat.provider?.forks && convo?.sessionId;
+  const fork = (turnId: string) =>
+    forkChat(chatId, turnId).then(
+      (forked) => forked && onShowChat?.(forked),
+      toastFailure("Couldn't fork this chat"),
+    );
+  return (
+    <>
+      {loading ? (
+        <div className="px-2 pt-6 text-center text-sm text-placeholder">
+          Loading this session from {chat.name}…
+        </div>
+      ) : null}
+      <ChatTranscript
+        turns={turns}
+        streaming={streaming}
+        waiting={waitingOn && waitingLabel(waitingOn)}
+        asking={asking}
+        detached={Boolean(convo?.openRequest)}
+        providerName={chat.name}
+        onOpenFile={onOpenFile}
+        loadImage={loadImage}
+        onOpenContext={({ title, target }) => {
+          onOpenChange({ title, action: "updated", target }).catch(
+            toastFailure("Couldn't open this item"),
+          );
+        }}
+        onOpenChange={onOpenChange}
+        onFork={canFork ? fork : undefined}
+      />
+    </>
+  );
+}
+
+const isAgentRemoved = ({ id, state, provider }: ChatProvider) =>
+  state && !provider && !state.others.some((other) => other.id === id);
+
+const isAgentOff = ({ provider }: ChatProvider, sessionId: string | null) =>
+  isProviderUsable(provider) && !canRunChat(provider, sessionId);
+
+function ComposerOrNotice({
+  convo,
+  started,
+  chat,
+  children: composer,
+}: {
+  convo: Conversation | undefined;
+  started: boolean;
+  chat: ChatProvider;
+  children: ReactNode;
+}) {
+  const device = useChats((s) => s.device);
+  if (convo?.device && isElsewhere(convo, device))
+    return (
+      <p className="shrink-0 px-6 pb-4 pt-2 text-center text-body text-muted-foreground">
+        This chat ran in {chat.name} on {convo.device.name}. Continue it there.
+      </p>
+    );
+  if (!convo || !started) return composer;
+  if (isAgentRemoved(chat)) return <RemovedAgent convo={convo} chat={chat} />;
+  if (!isAgentOff(chat, convo.sessionId)) return composer;
+  return (
+    <div className="flex shrink-0 flex-col items-center gap-2 px-6 pb-4 pt-2 text-center text-body text-muted-foreground">
+      {agentNameOf(chat.state, convo.provider, openClawAgentId(convo.sessionId))} is turned off.
+      <Button
+        size="sm"
+        onClick={() => void appApi.openSettings({ pane: "agents", item: convo.provider })}
+      >
+        Open Settings
+      </Button>
     </div>
   );
 }

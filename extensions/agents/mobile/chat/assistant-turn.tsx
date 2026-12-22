@@ -21,7 +21,31 @@ import { Shimmer, WorkLog } from "./work-log.tsx";
 /** What the agent was doing on its last turn, while it runs. */
 export type Live = "working" | "compacting" | "waiting";
 
-/** A reply: its work folded under a pill, its answer a bubble a paragraph, and how it ended (AssistantTurnView). */
+const LIVE_SUMMARY: Record<Live, string> = {
+  working: "Working…",
+  compacting: "Compacting…",
+  waiting: "Waiting…",
+};
+
+function doneSummary({ turn, work, layout }: ReplyRow, continued: boolean): string {
+  if (layout?.fold) return layout.fold.label;
+  const verb = continued ? "Continued" : "Worked";
+  const { startedAt, finishedAt } = turn;
+  if (startedAt && finishedAt && finishedAt > startedAt)
+    return `${verb} for ${formatDuration(finishedAt - startedAt)}`;
+  const steps = work.filter((item) => item.kind === "step").length;
+  return steps > 0 ? `Took ${steps} step${steps === 1 ? "" : "s"}` : verb;
+}
+
+function workVisibility({ work, layout }: ReplyRow, live: boolean, expanded: boolean) {
+  const hasWork = work.length > 0;
+  const inEarlierFold = Boolean(layout?.foldedUnder);
+  return {
+    showsFold: Boolean(layout?.fold) || (hasWork && (live || !inEarlierFold)),
+    showsWork: hasWork && (inEarlierFold || expanded),
+  };
+}
+
 export function AssistantTurn({
   row,
   name,
@@ -33,115 +57,32 @@ export function AssistantTurn({
   speaking = false,
 }: {
   row: ReplyRow;
-  /** The agent's name. */
   name: string;
-  /** What the run is doing, while this reply is being written. */
   live: Live | null;
-  /** The turn before it was a steer: its work continued the run. */
   continued: boolean;
-  /** Whether this reply's work fold is open. */
   expanded: boolean;
   onToggleFold: (foldId: string) => void;
   onFork?: () => void;
-  /** Being said in the call going on: its words light up as the voice reaches them. */
   speaking?: boolean;
 }) {
   const theme = useTheme();
-  const { turn, work, answer, layout } = row;
-  const { getMappingKey } = useMappingHelper();
-  const foldId = layout?.fold?.id ?? turn.id;
-  const hasFold =
-    Boolean(layout?.fold) || (live ? work.length > 0 : !layout?.foldedUnder && work.length > 0);
-  const showsWork = layout?.foldedUnder ? work.length > 0 : expanded && work.length > 0;
-  const bubbles = replyBubbles(answer);
-  const steps = work.filter((item) => item.kind === "step").length;
-  const summary = live
-    ? { working: "Working…", compacting: "Compacting…", waiting: "Waiting…" }[live]
-    : (layout?.fold?.label ??
-      (turn.startedAt && turn.finishedAt && turn.finishedAt > turn.startedAt
-        ? `${continued ? "Continued" : "Worked"} for ${formatDuration(turn.finishedAt - turn.startedAt)}`
-        : steps > 0
-          ? `Took ${steps} step${steps === 1 ? "" : "s"}`
-          : continued
-            ? "Continued"
-            : "Worked"));
-  const delivered = deliveryLabel(turn);
+  const { turn, work, layout } = row;
+  const isLive = live !== null;
+  const { showsFold, showsWork } = workVisibility(row, isLive, expanded);
   const changes = row.showsChanges ? mergeChatChanges(turn.changes ?? []) : [];
-  const time = !live && turn.finishedAt ? clockText(turn.finishedAt) : undefined;
-  const replies = bubbles.map((markdown, index) => (
-    <ReplyText
-      key={getMappingKey(`${turn.id}-${index}`, index)}
-      markdown={markdown}
-      last={index === bubbles.length - 1}
-      time={time}
-      answer={time && index === bubbles.length - 1 ? answer : ""}
-      onFork={onFork}
-    />
-  ));
+  const rule = (
+    <View style={{ flex: 1, height: 1, backgroundColor: alpha(theme.colors.border, 0.7) }} />
+  );
   return (
     <View style={{ gap: 3, alignItems: "flex-start" }}>
-      {delivered && turn.delivered ? (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 5,
-            height: 26,
-            paddingHorizontal: 10,
-            marginBottom: 3,
-            borderRadius: theme.radius.full,
-            backgroundColor: bubbleColors(theme).incoming,
-          }}
-        >
-          <Icon
-            name={turn.delivered.kind === "automation" ? "clock" : "paperplane"}
-            size={12}
-            color="mutedForeground"
-          />
-          <Text size="xs" weight="medium" color="mutedForeground">
-            {delivered}
-          </Text>
-        </View>
-      ) : null}
-      {hasFold ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={summary}
-          accessibilityState={{ expanded }}
-          onPress={() => {
-            haptics.tap();
-            onToggleFold(foldId);
-          }}
-          style={{
-            height: 28,
-            paddingHorizontal: 11,
-            marginBottom: 3,
-            justifyContent: "center",
-            borderRadius: theme.radius.full,
-            backgroundColor: bubbleColors(theme).incoming,
-          }}
-        >
-          <Shimmer active={Boolean(live)}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Icon
-                name={live ? "circle.dashed" : "gearshape.2"}
-                size={12}
-                weight="medium"
-                color="mutedForeground"
-              />
-              <Text size="body" weight="medium" color="mutedForeground">
-                {summary}
-              </Text>
-              <Icon
-                name="chevron.right"
-                size={10}
-                weight="semibold"
-                color="faintForeground"
-                style={{ transform: [{ rotate: expanded ? "90deg" : "0deg" }] }}
-              />
-            </View>
-          </Shimmer>
-        </Pressable>
+      <DeliveredPill turn={turn} />
+      {showsFold ? (
+        <WorkFold
+          summary={live ? LIVE_SUMMARY[live] : doneSummary(row, continued)}
+          live={isLive}
+          expanded={expanded}
+          onToggle={() => onToggleFold(layout?.fold?.id ?? turn.id)}
+        />
       ) : null}
       {showsWork ? (
         <View
@@ -154,16 +95,10 @@ export function AssistantTurn({
             backgroundColor: bubbleColors(theme).incoming,
           }}
         >
-          <WorkLog items={work} live={Boolean(live)} turnId={turn.id} />
+          <WorkLog items={work} live={isLive} turnId={turn.id} />
         </View>
       ) : null}
-      {speaking ? (
-        <SpokenWords text={answer} done={turn.finishedAt !== undefined}>
-          {replies}
-        </SpokenWords>
-      ) : (
-        replies
-      )}
+      <Answer row={row} live={isLive} speaking={speaking} onFork={onFork} />
       {row.working && !work.length ? <TypingBubble /> : null}
       {turn.error ? (
         <Failure error={turn.error} name={name} retry={row.retry} turnId={turn.id} />
@@ -184,15 +119,128 @@ export function AssistantTurn({
             paddingTop: 8,
           }}
         >
-          <View style={{ flex: 1, height: 1, backgroundColor: alpha(theme.colors.border, 0.7) }} />
+          {rule}
           <Icon name="arrow.triangle.branch" size={13} color="mutedForeground" />
           <Text size="body" color="mutedForeground">
             Forked from conversation
           </Text>
-          <View style={{ flex: 1, height: 1, backgroundColor: alpha(theme.colors.border, 0.7) }} />
+          {rule}
         </View>
       ) : null}
     </View>
+  );
+}
+
+function DeliveredPill({ turn }: { turn: ChatTurn }) {
+  const theme = useTheme();
+  const label = deliveryLabel(turn);
+  if (!label || !turn.delivered) return null;
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
+        height: 26,
+        paddingHorizontal: 10,
+        marginBottom: 3,
+        borderRadius: theme.radius.full,
+        backgroundColor: bubbleColors(theme).incoming,
+      }}
+    >
+      <Icon
+        name={turn.delivered.kind === "automation" ? "clock" : "paperplane"}
+        size={12}
+        color="mutedForeground"
+      />
+      <Text size="xs" weight="medium" color="mutedForeground">
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+function WorkFold({
+  summary,
+  live,
+  expanded,
+  onToggle,
+}: Record<"live" | "expanded", boolean> & { summary: string; onToggle: () => void }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={summary}
+      accessibilityState={{ expanded }}
+      onPress={() => {
+        haptics.tap();
+        onToggle();
+      }}
+      style={{
+        height: 28,
+        paddingHorizontal: 11,
+        marginBottom: 3,
+        justifyContent: "center",
+        borderRadius: theme.radius.full,
+        backgroundColor: bubbleColors(theme).incoming,
+      }}
+    >
+      <Shimmer active={live}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Icon
+            name={live ? "circle.dashed" : "gearshape.2"}
+            size={12}
+            weight="medium"
+            color="mutedForeground"
+          />
+          <Text size="body" weight="medium" color="mutedForeground">
+            {summary}
+          </Text>
+          <Icon
+            name="chevron.right"
+            size={10}
+            weight="semibold"
+            color="faintForeground"
+            style={{ transform: [{ rotate: expanded ? "90deg" : "0deg" }] }}
+          />
+        </View>
+      </Shimmer>
+    </Pressable>
+  );
+}
+
+function Answer({
+  row: { turn, answer },
+  live,
+  speaking,
+  onFork,
+}: {
+  row: ReplyRow;
+  live: boolean;
+  speaking: boolean;
+  onFork?: () => void;
+}) {
+  const { getMappingKey } = useMappingHelper();
+  const bubbles = replyBubbles(answer);
+  const time = !live && turn.finishedAt ? clockText(turn.finishedAt) : undefined;
+  const replies = bubbles.map((markdown, index) => {
+    const last = index === bubbles.length - 1;
+    return (
+      <ReplyText
+        key={getMappingKey(`${turn.id}-${index}`, index)}
+        markdown={markdown}
+        last={last}
+        time={time}
+        answer={time && last ? answer : ""}
+        onFork={onFork}
+      />
+    );
+  });
+  if (!speaking) return replies;
+  return (
+    <SpokenWords text={answer} done={turn.finishedAt !== undefined}>
+      {replies}
+    </SpokenWords>
   );
 }
 

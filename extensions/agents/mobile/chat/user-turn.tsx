@@ -52,27 +52,57 @@ const CONTEXT_ICONS: Record<string, IconName> = {
   sent: "paperplane",
 };
 
-/** One message of yours, in WhatsApp's bubble on the right: what it carried, the words, when, and whether the agent has it. */
-export function UserTurn({
-  row,
-  answered,
-  joinsAbove,
-  joinsBelow,
-}: {
+type Steer = "steer" | "promoted";
+
+function steerOf({ steered, turn: { intent } }: MessageRow): Steer | null {
+  return steered ?? (intent === "steer" || intent === "promoted" ? intent : null);
+}
+
+type UserTurnProps = {
   row: MessageRow;
-  /** 0: sent; 1: the agent is on it; 2: it answered. */
   answered: number;
   joinsAbove: boolean;
   joinsBelow: boolean;
-}) {
-  const theme = useTheme();
-  const { quote } = use(ChatTextContext);
+};
+
+export function UserTurn(props: UserTurnProps) {
+  const { row, answered } = props;
   const { turn } = row;
-  const steer =
-    row.steered ?? (turn.intent === "steer" || turn.intent === "promoted" ? turn.intent : null);
   const hasWords = Boolean(turn.text || turn.skill || turn.citations?.length);
-  const inlineStamp = Boolean(turn.text) && endsInText(turn.text);
-  const time = (
+  return (
+    <View style={{ gap: 6 }}>
+      {row.compaction ? <CompactionLine output={row.compaction.output} /> : null}
+      {row.waiting ? <CompactingPill /> : null}
+      <View style={{ alignItems: "flex-end", gap: 4, paddingLeft: 56 }}>
+        {turn.context ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+            <Icon
+              name={CONTEXT_ICONS[turn.context.kind] ?? "envelope"}
+              size={13}
+              color="mutedForeground"
+            />
+            <Text size="body" color="mutedForeground" numberOfLines={1}>
+              {contextLabel(turn.context)}
+            </Text>
+          </View>
+        ) : null}
+        {turn.attachments?.length ? <TurnAttachments turn={turn} /> : null}
+        {hasWords ? (
+          <MessageBubble {...props} />
+        ) : (
+          <View style={{ paddingRight: 4 }}>
+            <Stamp row={row} answered={answered} />
+          </View>
+        )}
+      </View>
+    </View>
+  );
+}
+
+function Stamp({ row, answered }: Pick<UserTurnProps, "row" | "answered">) {
+  const { turn } = row;
+  const steer = steerOf(row);
+  return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
       {steer ? (
         <View
@@ -105,128 +135,117 @@ export function UserTurn({
       )}
     </View>
   );
-  const stamp = turn.startedAt ? clockText(turn.startedAt) : "";
-  const room = useStampRoom(
-    inlineStamp ? `${steer ?? ""}${stamp}${turn.spoken ? "~" : "✓"}` : undefined,
-  );
+}
+
+function CompactionLine({ output }: { output: string | undefined }) {
+  const color = output ? "error" : "mutedForeground";
   return (
-    <View style={{ gap: 6 }}>
-      {row.compaction ? (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            alignSelf: "flex-start",
-            gap: 6,
-            paddingHorizontal: 4,
-            minHeight: 24,
-          }}
-        >
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        alignSelf: "flex-start",
+        gap: 6,
+        paddingHorizontal: 4,
+        minHeight: 24,
+      }}
+    >
+      <Icon name="rectangle.compress.vertical" size={12} weight="medium" color={color} />
+      <Text size="xs" color={color}>
+        {compactionLabel(output, false)}
+      </Text>
+    </View>
+  );
+}
+
+function CompactingPill() {
+  const theme = useTheme();
+  return (
+    <View
+      style={{
+        alignSelf: "flex-start",
+        height: 28,
+        paddingHorizontal: 11,
+        justifyContent: "center",
+        borderRadius: theme.radius.full,
+        backgroundColor: bubbleColors(theme).incoming,
+      }}
+    >
+      <Shimmer active>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Icon
             name="rectangle.compress.vertical"
             size={12}
             weight="medium"
-            color={row.compaction.output ? "error" : "mutedForeground"}
+            color="mutedForeground"
           />
-          <Text size="xs" color={row.compaction.output ? "error" : "mutedForeground"}>
-            {compactionLabel(row.compaction.output, false)}
+          <Text size="xs" weight="medium" color="mutedForeground">
+            {compactionLabel(undefined, true)}
           </Text>
         </View>
-      ) : null}
-      {row.waiting ? (
-        <View
-          style={{
-            alignSelf: "flex-start",
-            height: 28,
-            paddingHorizontal: 11,
-            justifyContent: "center",
-            borderRadius: theme.radius.full,
-            backgroundColor: bubbleColors(theme).incoming,
-          }}
-        >
-          <Shimmer active>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Icon
-                name="rectangle.compress.vertical"
-                size={12}
-                weight="medium"
-                color="mutedForeground"
-              />
-              <Text size="xs" weight="medium" color="mutedForeground">
-                {compactionLabel(undefined, true)}
-              </Text>
-            </View>
-          </Shimmer>
-        </View>
-      ) : null}
-      <View style={{ alignItems: "flex-end", gap: 4, paddingLeft: 56 }}>
-        {turn.context ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-            <Icon
-              name={CONTEXT_ICONS[turn.context.kind] ?? "envelope"}
-              size={13}
-              color="mutedForeground"
-            />
-            <Text size="body" color="mutedForeground" numberOfLines={1}>
-              {contextLabel(turn.context)}
-            </Text>
-          </View>
-        ) : null}
-        {turn.attachments?.length ? <TurnAttachments turn={turn} /> : null}
-        {hasWords ? (
-          <SwipeToReply
-            onReply={quote && turn.text ? () => quote(citationText(turn.text), "You") : undefined}
-          >
-            <Bubble
-              side="trailing"
-              joinsAbove={joinsAbove}
-              joinsBelow={joinsBelow}
-              style={[
-                { paddingHorizontal: 11, paddingTop: 6, paddingBottom: 7, gap: 6 },
-                row.waiting && {
-                  backgroundColor: "transparent",
-                  borderWidth: 1,
-                  borderStyle: "dashed",
-                  borderColor: alpha(theme.colors.mutedForeground, 0.4),
-                },
-              ]}
-            >
-              {turn.skill ? (
-                <Text
-                  size="body"
-                  weight="medium"
-                  color="mutedForeground"
-                  style={{ fontFamily: theme.fonts.mono }}
-                >
-                  /{turn.skill}
-                </Text>
-              ) : null}
-              {turn.citations?.map((citation) => (
-                <View key={citation.text} style={{ gap: 6 }}>
-                  <QuotedReply text={citation.text} />
-                  {citation.comment ? <Text size="base">{citation.comment}</Text> : null}
-                </View>
-              ))}
-              {turn.text ? (
-                <ChatMarkdown markdown={turn.text} reserve={room.reserve} source="You" />
-              ) : null}
-              <View
-                onLayout={room.onLayout}
-                style={
-                  inlineStamp
-                    ? { position: "absolute", right: 9, bottom: 5 }
-                    : { alignSelf: "flex-end" }
-                }
-              >
-                {time}
-              </View>
-            </Bubble>
-          </SwipeToReply>
-        ) : (
-          <View style={{ paddingRight: 4 }}>{time}</View>
-        )}
-      </View>
+      </Shimmer>
     </View>
+  );
+}
+
+function stampMeasureKey(row: MessageRow) {
+  const { startedAt, spoken } = row.turn;
+  return `${steerOf(row) ?? ""}${startedAt ? clockText(startedAt) : ""}${spoken ? "~" : "✓"}`;
+}
+
+function MessageBubble({ row, answered, joinsAbove, joinsBelow }: UserTurnProps) {
+  const { turn } = row;
+  const theme = useTheme();
+  const { quote } = use(ChatTextContext);
+  const inlineStamp = Boolean(turn.text) && endsInText(turn.text);
+  const room = useStampRoom(inlineStamp ? stampMeasureKey(row) : undefined);
+  return (
+    <SwipeToReply
+      onReply={quote && turn.text ? () => quote(citationText(turn.text), "You") : undefined}
+    >
+      <Bubble
+        side="trailing"
+        joinsAbove={joinsAbove}
+        joinsBelow={joinsBelow}
+        style={[
+          { paddingHorizontal: 11, paddingTop: 6, paddingBottom: 7, gap: 6 },
+          row.waiting && {
+            backgroundColor: "transparent",
+            borderWidth: 1,
+            borderStyle: "dashed",
+            borderColor: alpha(theme.colors.mutedForeground, 0.4),
+          },
+        ]}
+      >
+        {turn.skill ? (
+          <Text
+            size="body"
+            weight="medium"
+            color="mutedForeground"
+            style={{ fontFamily: theme.fonts.mono }}
+          >
+            /{turn.skill}
+          </Text>
+        ) : null}
+        {turn.citations?.map((citation) => (
+          <View key={citation.text} style={{ gap: 6 }}>
+            <QuotedReply text={citation.text} />
+            {citation.comment ? <Text size="base">{citation.comment}</Text> : null}
+          </View>
+        ))}
+        {turn.text ? (
+          <ChatMarkdown markdown={turn.text} reserve={room.reserve} source="You" />
+        ) : null}
+        <View
+          onLayout={room.onLayout}
+          style={
+            inlineStamp ? { position: "absolute", right: 9, bottom: 5 } : { alignSelf: "flex-end" }
+          }
+        >
+          <Stamp row={row} answered={answered} />
+        </View>
+      </Bubble>
+    </SwipeToReply>
   );
 }
 

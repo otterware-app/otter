@@ -7,71 +7,82 @@ const isItem = (line: string) => /^\s*([-*+]|\d{1,9}[.)]) /.test(line);
 const isDivider = (line: string) => /^\s*\|[\s|:-]*-[\s|:-]*$/.test(line);
 const indent = (line: string) => /^[ \t]*/.exec(line)![0].replace(/\t/g, "  ").length;
 
-/** A reply's Markdown as blocks, each with its own source: what parts bubbles, not how they look. */
+type ReadBlock = Block & { end: number };
+type BlockReader = (lines: string[], start: number) => ReadBlock | null;
+
+function endOfRun(lines: string[], from: number, goesOn: (line: string) => boolean): number {
+  let end = from;
+  while (end < lines.length && goesOn(lines[end])) end += 1;
+  return end;
+}
+
+const linesBlock = (
+  kind: Block["kind"],
+  lines: string[],
+  start: number,
+  end: number,
+): ReadBlock => ({ kind, source: lines.slice(start, end).join("\n"), end });
+
+const readFence: BlockReader = (lines, start) => {
+  const fence = fenceOf(lines[start]);
+  if (!fence) return null;
+  const closing = endOfRun(lines, start + 1, (line) => fenceOf(line) !== fence);
+  return linesBlock("other", lines, start, closing + 1);
+};
+
+const readHeading: BlockReader = (lines, start) =>
+  isHeading(lines[start]) ? { kind: "heading", source: lines[start].trim(), end: start + 1 } : null;
+
+const readRule: BlockReader = (lines, start) =>
+  isRule(lines[start]) ? { kind: "rule", source: lines[start].trim(), end: start + 1 } : null;
+
+const readQuote: BlockReader = (lines, start) => {
+  const end = endOfRun(lines, start, (line) => line.trim().startsWith(">"));
+  return end > start ? linesBlock("other", lines, start, end) : null;
+};
+
+const readTable: BlockReader = (lines, start) => {
+  const isRow = (line: string) => line.trim().startsWith("|");
+  if (!isRow(lines[start]) || !isDivider(lines[start + 1] ?? "")) return null;
+  return linesBlock("other", lines, start, endOfRun(lines, start + 2, isRow));
+};
+
+const readItem: BlockReader = (lines, start) => {
+  if (!isItem(lines[start])) return null;
+  const textIndent = indent(lines[start]) + 2;
+  const startsBlock = (line: string) => isItem(line) || Boolean(fenceOf(line)) || isHeading(line);
+  const continuesItem = (line: string) =>
+    Boolean(line.trim()) && indent(line) >= textIndent && !startsBlock(line);
+  return linesBlock("item", lines, start, endOfRun(lines, start + 1, continuesItem));
+};
+
+const BLOCK_READERS = [readFence, readHeading, readRule, readQuote, readTable, readItem];
+
+function readBlock(lines: string[], start: number): ReadBlock | null {
+  for (const read of BLOCK_READERS) {
+    const block = read(lines, start);
+    if (block) return block;
+  }
+  return null;
+}
+
 function blocksOf(source: string): Block[] {
   const lines = source.replace(/\r\n/g, "\n").split("\n");
   const blocks: Block[] = [];
   let paragraph: string[] = [];
-  const flush = () => {
+  const endParagraph = () => {
     if (paragraph.length) blocks.push({ kind: "paragraph", source: paragraph.join("\n") });
     paragraph = [];
   };
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    const fence = fenceOf(line);
-    if (fence) {
-      flush();
-      const start = i;
-      i += 1;
-      // An open fence takes what's left: the rest is still being written.
-      while (i < lines.length && fenceOf(lines[i]) !== fence) i += 1;
-      blocks.push({ kind: "other", source: lines.slice(start, i + 1).join("\n") });
-      i += 1;
-    } else if (!trimmed) {
-      flush();
-      i += 1;
-    } else if (isHeading(line)) {
-      flush();
-      blocks.push({ kind: "heading", source: trimmed });
-      i += 1;
-    } else if (isRule(line)) {
-      flush();
-      blocks.push({ kind: "rule", source: trimmed });
-      i += 1;
-    } else if (trimmed.startsWith(">")) {
-      flush();
-      const start = i;
-      while (i < lines.length && lines[i].trim().startsWith(">")) i += 1;
-      blocks.push({ kind: "other", source: lines.slice(start, i).join("\n") });
-    } else if (trimmed.startsWith("|") && isDivider(lines[i + 1] ?? "")) {
-      flush();
-      const start = i;
-      i += 2;
-      while (i < lines.length && lines[i].trim().startsWith("|")) i += 1;
-      blocks.push({ kind: "other", source: lines.slice(start, i).join("\n") });
-    } else if (isItem(line)) {
-      flush();
-      const start = i;
-      i += 1;
-      // A line under an item, indented past its marker, goes on with it.
-      while (
-        i < lines.length &&
-        lines[i].trim() &&
-        !isItem(lines[i]) &&
-        indent(lines[i]) >= indent(line) + 2 &&
-        !fenceOf(lines[i]) &&
-        !isHeading(lines[i])
-      )
-        i += 1;
-      blocks.push({ kind: "item", source: lines.slice(start, i).join("\n") });
-    } else {
-      paragraph.push(line);
-      i += 1;
-    }
+  let at = 0;
+  while (at < lines.length) {
+    const block = readBlock(lines, at);
+    if (block || !lines[at].trim()) endParagraph();
+    else paragraph.push(lines[at]);
+    if (block) blocks.push(block);
+    at = block?.end ?? at + 1;
   }
-  flush();
+  endParagraph();
   return blocks;
 }
 

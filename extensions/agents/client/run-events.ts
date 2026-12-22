@@ -1,4 +1,3 @@
-import { type ChatTabRef, type ChatTurn, type ChatTurnItem } from "@otter/contracts/chats";
 import { agentApi, type ChatEvent } from "./api.ts";
 import { mergeChatChanges } from "./chat-changes.ts";
 import { placeDelivered } from "./chat-order.ts";
@@ -6,308 +5,262 @@ import {
   get,
   patchConversation,
   clampTitle,
-  type Outgoing,
+  type Conversation,
+  type Run,
   set,
-  runReplyIds,
 } from "./chat-state.ts";
 import {
   notifyAsk,
-  dismissAgentNotices,
+  forgetAsk,
   notifyFinished,
   isSilentAgentTurn,
   localRuns,
 } from "./run-notices.ts";
 import { endRun, friendlyError, sent, resendable, FINAL, startQueued } from "./chat-turns.ts";
 import { withTranscript } from "./session-transcript.ts";
-import { changeTab, linkedFiles, basename, openChatTab, hostOf } from "./chat-tabs.ts";
+import { changeTab, openChatTab, hostOf } from "./chat-tabs.ts";
+import {
+  filesMentioned,
+  openReply,
+  type OpenReply,
+  withReply,
+  withRunFinished,
+  withStepResult,
+  writeText,
+} from "./run-reply.ts";
+
+type EventOf<Type extends ChatEvent["type"]> = Extract<ChatEvent, { type: Type }>;
+type RunEventType = Exclude<ChatEvent["type"], "title">;
+
+const onRunEvent: { [Type in RunEventType]: (run: Run, event: EventOf<Type>) => void } = {
+  session: linkSession,
+  delta: (run, { id, text }) => writeReplyText(run, { id, text, replaces: false }),
+  text: (run, { id, text }) => writeReplyText(run, { id, text, replaces: true }),
+  tool: startStep,
+  toolResult: finishStep,
+  change: recordChange,
+  approval: askApproval,
+  approvalResolved: resolveApproval,
+  question: askQuestion,
+  questionResolved: resolveQuestion,
+  transcript: takeTranscript,
+  steerReturned: queueReturnedSteer,
+  waiting: markWaiting,
+  done: completeRun,
+  error: failRun,
+};
 
 export function onChatEvent(event: ChatEvent): void {
-  if (event?.type === "title") {
-    const turnId = `a-${event.requestId}`;
-    const convo = get().conversations.find((c) => c.turns.some((t) => t.id === turnId));
-    if (convo)
-      patchConversation(convo.id, (c) => ({
-        ...c,
-        title: clampTitle(event.title),
-        updatedAt: Date.now(),
-      }));
-    return;
-  }
-  const s = event
-    ? Object.values(get().runs).find((r) => r.requestId === event.requestId)
-    : undefined;
-  if (!event || !s) return;
-  const opens: {
-    result: { ref: ChatTabRef; title: string; made: boolean } | null;
-    pages: string[];
-    files: { title: string; href: string }[];
-    retry: { turnId: string; msg: Outgoing } | null;
-  } = { result: null, pages: [], files: [], retry: null };
-  if (event.type === "approval") {
-    set((st) => ({
-      approvals: [
-        ...st.approvals.filter(
-          (a) => a.requestId !== event.requestId || a.approval.id !== event.approval.id,
-        ),
-        { requestId: event.requestId, approval: event.approval },
-      ],
-    }));
-    notifyAsk(
-      s,
-      "approval",
-      `approval:${event.approval.id}`,
-      event.approval.title,
-      event.approval.detail,
-    );
-    return;
-  }
-  if (event.type === "approvalResolved") {
-    set((st) => ({
-      approvals: st.approvals.filter(
-        (a) => a.requestId !== event.requestId || a.approval.id !== event.approvalId,
-      ),
-    }));
-    dismissAgentNotices({ id: `${s.provider}:${event.requestId}:approval:${event.approvalId}` });
-    const session = get().conversations.find((c) => c.id === s.convoId)?.sessionId;
-    if (session)
-      void agentApi.noteResolved(session, `approval:${event.approvalId}`).catch(() => {});
-    return;
-  }
-  if (event.type === "question") {
-    set((st) => ({
-      questions: [
-        ...st.questions.filter(
-          (q) => q.requestId !== event.requestId || q.question.id !== event.question.id,
-        ),
-        { requestId: event.requestId, question: event.question },
-      ],
-    }));
-    const [first, ...more] = event.question.questions;
-    // As the question card's one-tap answers: a single choice, nothing secret.
-    const quick = first && more.length === 0 && !first.multiSelect && !first.secret;
-    notifyAsk(
-      s,
-      "question",
-      `question:${event.question.id}`,
-      first?.header || "A question for you",
-      first?.question,
-      quick ? first.options.map((o) => o.label) : undefined,
-    );
-    return;
-  }
-  if (event.type === "waiting") {
-    set((st) => {
-      const run = st.runs[s.convoId];
-      if (run?.requestId !== event.requestId) return {};
-      return {
-        runs: { ...st.runs, [s.convoId]: { ...run, waiting: event.subagents ?? undefined } },
-      };
-    });
-    return;
-  }
-  if (event.type === "questionResolved") {
-    set((st) => ({
-      questions: st.questions.filter(
-        (q) => q.requestId !== event.requestId || q.question.id !== event.questionId,
-      ),
-    }));
-    dismissAgentNotices({ id: `${s.provider}:${event.requestId}:question:${event.questionId}` });
-    const session = get().conversations.find((c) => c.id === s.convoId)?.sessionId;
-    if (session)
-      void agentApi.noteResolved(session, `question:${event.questionId}`).catch(() => {});
-    return;
-  }
-  if (event.type === "done" || event.type === "error") {
-    set((st) => ({
-      approvals: st.approvals.filter((a) => a.requestId !== event.requestId),
-      questions: st.questions.filter((q) => q.requestId !== event.requestId),
-    }));
-  }
-  if (event.type === "error" && event.message === "detached") {
-    endRun(event.requestId);
-    return;
-  }
-  if (event.type === "transcript") {
-    // Its turn gone (the chat was replaced under it), it would land on another.
-    const turns = get().conversations.find((c) => c.id === s.convoId)?.turns ?? [];
-    if (!turns.some((t) => t.id === `a-${event.requestId}` || t.id === `u-${event.requestId}`))
-      return;
-    patchConversation(s.convoId, (c) => ({
-      ...c,
-      turns: withTranscript(c.turns, event.requestId, event.messages),
-      updatedAt: event.messages.length > 0 ? Date.now() : c.updatedAt,
-    }));
-    return;
-  }
-  if (event.type === "done") notifyFinished(s);
-  if (event.type === "done" && isSilentAgentTurn(s.convoId, event.requestId)) {
-    patchConversation(s.convoId, (c) => ({
-      ...c,
-      turns: c.turns.filter((t) => t.id !== `a-${event.requestId}`),
-      openRequest: c.openRequest === event.requestId ? null : c.openRequest,
-    }));
-    endRun(event.requestId);
-    return;
-  }
-  if (event.type === "session" && localRuns.has(event.requestId)) {
-    void agentApi.noteSent(event.sessionId).catch(() => {});
-  }
-  patchConversation(s.convoId, (c) => {
-    if (event.type === "session") return { ...c, sessionId: event.sessionId, sessionOwned: true };
-    const nextTurns = [...c.turns];
-    // What's said in a call meanwhile comes after the run's reply, and isn't part of it.
-    const at = nextTurns.findLastIndex((t) => !t.spoken);
-    const turn = nextTurns[at];
-    if (!turn || turn.role !== "assistant") return c;
-    const items = [...(turn.items ?? [])];
-    const updated: ChatTurn = { ...turn, items };
-    const last = items[items.length - 1];
-    if (event.type === "change") {
-      updated.changes = mergeChatChanges([...(turn.changes ?? []), event.change]);
-      opens.result = changeTab(event.change);
-    } else if (event.type === "delta" || event.type === "text") {
-      // Text continues the text before it; after a step it starts anew.
-      const index = event.id
-        ? items.findIndex((item) => item.kind === "text" && item.id === event.id)
-        : last?.kind === "text"
-          ? items.length - 1
-          : -1;
-      const previous = items[index];
-      if (previous?.kind === "text")
-        items[index] = {
-          ...previous,
-          text: event.type === "text" ? event.text : previous.text + event.text,
-        };
-      else items.push({ kind: "text", id: event.id, text: event.text });
-    } else if (event.type === "tool") {
-      items.push({ kind: "step", id: event.id, step: event.step });
-      const url = event.step.kind === "web" ? event.step.detail?.trim() : undefined;
-      if (url && /^https?:\/\//i.test(url)) opens.pages.push(url);
-    } else if (event.type === "toolResult") {
-      // A step with an id takes its latest result: a fuller one can follow a bare "done".
-      const byId = event.id
-        ? items.findLastIndex((t) => t.kind === "step" && t.id === event.id)
-        : -1;
-      const index =
-        byId >= 0
-          ? byId
-          : items.findLastIndex(
-              (t) =>
-                t.kind === "step" &&
-                t.output === undefined &&
-                !t.step.compaction &&
-                (event.id === undefined || t.id === undefined || t.id === event.id),
-            );
-      // A step from before a steer finishes in the reply it started in: by its id, or, for an
-      // agent without ids (Hermes takes a steer only after its running tools), the step still
-      // running there when none runs here.
-      const belongs = (item: ChatTurnItem) =>
-        item.kind === "step" &&
-        (event.id ? item.id === event.id : item.output === undefined && !item.step.compaction);
-      const earlier =
-        byId < 0 && (event.id || index < 0)
-          ? nextTurns.findLastIndex(
-              (t) =>
-                t !== turn && t.role === "assistant" && !t.finishedAt && t.items?.some(belongs),
-            )
-          : -1;
-      const step = items[index];
-      if (earlier >= 0) {
-        const before = nextTurns[earlier];
-        const at = before.items!.findIndex(belongs);
-        nextTurns[earlier] = {
-          ...before,
-          items: before.items!.map((item, i) =>
-            i === at ? { ...item, output: event.output } : item,
-          ),
-        };
-      } else if (step?.kind === "step") items[index] = { ...step, output: event.output };
-    } else if (event.type === "error") {
-      updated.error = friendlyError(event.message, s.provider);
-      const msg = sent.get(event.requestId) ?? resendable(c, event.requestId);
-      if (msg && updated.id === `a-${event.requestId}` && !FINAL.has(event.message))
-        opens.retry = { turnId: updated.id, msg };
-    }
-    if (event.type === "done" || event.type === "error") {
-      updated.finishedAt = Date.now();
-      // A step whose result never came isn't running any more.
-      items.forEach((item, i) => {
-        if (item.kind === "step" && item.output === undefined) items[i] = { ...item, output: "" };
-      });
-      const run = runReplyIds(nextTurns);
-      nextTurns.forEach((t, i) => {
-        if (t === turn || !run.has(t.id) || t.finishedAt) return;
-        nextTurns[i] = {
-          ...t,
-          finishedAt: updated.finishedAt,
-          items: t.items?.map((item) =>
-            item.kind === "step" && item.output === undefined ? { ...item, output: "" } : item,
-          ),
-        };
-      });
-      for (const item of items) {
-        if (item.kind === "text") opens.files.push(...linkedFiles(item.text));
-        else if (item.step.kind === "edit")
-          for (const path of (item.step.detail ?? "").split("\n").filter(Boolean))
-            opens.files.push({ title: basename(path), href: path });
-      }
-    }
-    nextTurns[at] = updated;
-    if (event.type === "done" && updated.delivered) placeDelivered(nextTurns);
-    const lastResponseId =
-      event.type === "done" && event.responseId ? event.responseId : c.lastResponseId;
-    const sessionId =
-      event.type === "error" && event.message === "session_not_found" ? null : c.sessionId;
-    const snoozedUntil = event.type === "done" || event.type === "error" ? null : c.snoozedUntil;
-    return {
-      ...c,
-      turns: nextTurns,
-      lastResponseId,
-      sessionId,
-      snoozedUntil,
-      updatedAt: Date.now(),
-    };
+  if (!event) return;
+  if (event.type === "title") return renameByTurn(event);
+  const run = Object.values(get().runs).find((r) => r.requestId === event.requestId);
+  if (!run) return;
+  const handle = onRunEvent[event.type] as (run: Run, event: ChatEvent) => void;
+  handle(run, event);
+}
+
+const conversationOf = (run: Run) => get().conversations.find((c) => c.id === run.convoId);
+
+function renameByTurn({ requestId, title }: EventOf<"title">) {
+  const turnId = `a-${requestId}`;
+  const convo = get().conversations.find((c) => c.turns.some((t) => t.id === turnId));
+  if (!convo) return;
+  patchConversation(convo.id, (c) => ({
+    ...c,
+    title: clampTitle(title),
+    updatedAt: Date.now(),
+  }));
+}
+
+function linkSession(run: Run, { sessionId }: EventOf<"session">) {
+  if (localRuns.has(run.requestId)) void agentApi.noteSent(sessionId).catch(() => {});
+  patchConversation(run.convoId, (c) => ({ ...c, sessionId, sessionOwned: true }));
+}
+
+function editReply(
+  run: Run,
+  edit: (open: OpenReply, convo: Conversation) => Partial<Conversation>,
+): OpenReply | null {
+  const open = openReply(conversationOf(run)?.turns ?? []);
+  if (!open) return null;
+  patchConversation(run.convoId, (c) => ({ ...c, ...edit(open, c), updatedAt: Date.now() }));
+  return open;
+}
+
+function writeReplyText(run: Run, write: Parameters<typeof writeText>[1]) {
+  editReply(run, (open) => ({
+    turns: withReply(open, { items: writeText(open.reply.items, write) }),
+  }));
+}
+
+function startStep(run: Run, { id, step }: EventOf<"tool">) {
+  const started = editReply(run, (open) => ({
+    turns: withReply(open, { items: [...open.reply.items, { kind: "step", id, step }] }),
+  }));
+  const page = step.kind === "web" ? step.detail?.trim() : undefined;
+  if (started && page && /^https?:\/\//i.test(page))
+    openChatTab(run.convoId, { kind: "page", url: page }, hostOf(page), { closed: true });
+}
+
+function finishStep(run: Run, { id, output }: EventOf<"toolResult">) {
+  editReply(run, (open) => ({ turns: withStepResult(open, id, output) }));
+}
+
+function recordChange(run: Run, { change }: EventOf<"change">) {
+  const recorded = editReply(run, (open) => ({
+    turns: withReply(open, {
+      changes: mergeChatChanges([...(open.reply.changes ?? []), change]),
+    }),
+  }));
+  const tab = changeTab(change);
+  if (recorded && tab)
+    openChatTab(run.convoId, tab.ref, tab.title, { made: tab.made, closed: true });
+}
+
+function askApproval(run: Run, { requestId, approval }: EventOf<"approval">) {
+  set((s) => ({
+    approvals: [
+      ...s.approvals.filter((a) => a.requestId !== requestId || a.approval.id !== approval.id),
+      { requestId, approval },
+    ],
+  }));
+  notifyAsk(run, "approval", `approval:${approval.id}`, approval.title, approval.detail);
+}
+
+function resolveApproval(run: Run, { requestId, approvalId }: EventOf<"approvalResolved">) {
+  set((s) => ({
+    approvals: s.approvals.filter((a) => a.requestId !== requestId || a.approval.id !== approvalId),
+  }));
+  forgetAsk(run, `approval:${approvalId}`);
+}
+
+function askQuestion(run: Run, { requestId, question }: EventOf<"question">) {
+  set((s) => ({
+    questions: [
+      ...s.questions.filter((q) => q.requestId !== requestId || q.question.id !== question.id),
+      { requestId, question },
+    ],
+  }));
+  const [first, ...more] = question.questions;
+  const answerableInOneTap = first && more.length === 0 && !first.multiSelect && !first.secret;
+  notifyAsk(
+    run,
+    "question",
+    `question:${question.id}`,
+    first?.header || "A question for you",
+    first?.question,
+    answerableInOneTap ? first.options.map((o) => o.label) : undefined,
+  );
+}
+
+function resolveQuestion(run: Run, { requestId, questionId }: EventOf<"questionResolved">) {
+  set((s) => ({
+    questions: s.questions.filter((q) => q.requestId !== requestId || q.question.id !== questionId),
+  }));
+  forgetAsk(run, `question:${questionId}`);
+}
+
+function markWaiting({ convoId }: Run, { requestId, subagents }: EventOf<"waiting">) {
+  set((s) => {
+    const run = s.runs[convoId];
+    if (run?.requestId !== requestId) return {};
+    return { runs: { ...s.runs, [convoId]: { ...run, waiting: subagents ?? undefined } } };
   });
-  // What a run made, visited or linked goes in the chat's details, opened only when clicked.
-  if (opens.result)
-    openChatTab(s.convoId, opens.result.ref, opens.result.title, {
-      made: opens.result.made,
-      closed: true,
-    });
-  for (const url of opens.pages)
-    openChatTab(s.convoId, { kind: "page", url }, hostOf(url), { closed: true });
-  for (const file of opens.files)
-    openChatTab(s.convoId, { kind: "file", href: file.href }, file.title, {
-      made: true,
-      closed: true,
-    });
-  if (opens.retry) {
-    const { turnId, msg } = opens.retry;
-    set((st) => ({ retries: { ...st.retries, [turnId]: msg } }));
-  }
-  if (event.type === "done" || event.type === "error") {
-    set((st) => ({
-      conversations: st.conversations.map((c) =>
-        c.openRequest === event.requestId ? { ...c, openRequest: null } : c,
-      ),
-      unseen: s.convoId === st.watched ? st.unseen : new Set(st.unseen).add(s.convoId),
-    }));
-    endRun(event.requestId);
-  }
-  if (event.type === "steerReturned") {
-    set((st) => ({
-      queue: [
-        {
-          id: crypto.randomUUID(),
-          convoId: s.convoId,
-          provider: s.provider,
-          question: event.text,
-          input: event.text,
-          title: clampTitle(event.text),
-        },
-        ...st.queue,
-      ],
-    }));
-    startQueued();
-  }
+}
+
+function takeTranscript(run: Run, { requestId, messages }: EventOf<"transcript">) {
+  const turns = conversationOf(run)?.turns ?? [];
+  const stillHasRun = turns.some((t) => t.id === `a-${requestId}` || t.id === `u-${requestId}`);
+  if (!stillHasRun) return;
+  patchConversation(run.convoId, (c) => ({
+    ...c,
+    turns: withTranscript(c.turns, requestId, messages),
+    updatedAt: messages.length > 0 ? Date.now() : c.updatedAt,
+  }));
+}
+
+function touchChat(run: Run) {
+  editReply(run, () => ({}));
+}
+
+function queueReturnedSteer(run: Run, { text }: EventOf<"steerReturned">) {
+  const { convoId, provider } = run;
+  touchChat(run);
+  set((s) => ({
+    queue: [
+      {
+        id: crypto.randomUUID(),
+        convoId,
+        provider,
+        question: text,
+        input: text,
+        title: clampTitle(text),
+      },
+      ...s.queue,
+    ],
+  }));
+  startQueued();
+}
+
+function completeRun(run: Run, { responseId }: EventOf<"done">) {
+  clearAsks(run);
+  notifyFinished(run);
+  if (isSilentAgentTurn(run.convoId, run.requestId)) return dropReply(run);
+  finishReply(run, (open, c) => {
+    const turns = withRunFinished(open);
+    if (open.reply.delivered) placeDelivered(turns);
+    return { turns, lastResponseId: responseId || c.lastResponseId };
+  });
+  closeRun(run);
+}
+
+function failRun(run: Run, { message }: EventOf<"error">) {
+  clearAsks(run);
+  if (message === "detached") return endRun(run.requestId);
+  finishReply(run, (open, c) => ({
+    turns: withRunFinished(open, friendlyError(message, run.provider)),
+    sessionId: message === "session_not_found" ? null : c.sessionId,
+  }));
+  if (!FINAL.has(message)) offerRetry(run);
+  closeRun(run);
+}
+
+function clearAsks({ requestId }: Run) {
+  set((s) => ({
+    approvals: s.approvals.filter((a) => a.requestId !== requestId),
+    questions: s.questions.filter((q) => q.requestId !== requestId),
+  }));
+}
+
+function dropReply({ convoId, requestId }: Run) {
+  patchConversation(convoId, (c) => ({
+    ...c,
+    turns: c.turns.filter((t) => t.id !== `a-${requestId}`),
+    openRequest: c.openRequest === requestId ? null : c.openRequest,
+  }));
+  endRun(requestId);
+}
+
+function finishReply(run: Run, finish: Parameters<typeof editReply>[1]) {
+  const open = editReply(run, (reply, c) => ({ ...finish(reply, c), snoozedUntil: null }));
+  for (const { href, title } of filesMentioned(open?.reply.items ?? []))
+    openChatTab(run.convoId, { kind: "file", href }, title, { made: true, closed: true });
+}
+
+function offerRetry(run: Run) {
+  const convo = conversationOf(run);
+  const turnId = `a-${run.requestId}`;
+  if (!convo || openReply(convo.turns)?.reply.id !== turnId) return;
+  const msg = sent.get(run.requestId) ?? resendable(convo, run.requestId);
+  if (msg) set((s) => ({ retries: { ...s.retries, [turnId]: msg } }));
+}
+
+function closeRun({ convoId, requestId }: Run) {
+  set((s) => ({
+    conversations: s.conversations.map((c) =>
+      c.openRequest === requestId ? { ...c, openRequest: null } : c,
+    ),
+    unseen: convoId === s.watched ? s.unseen : new Set(s.unseen).add(convoId),
+  }));
+  endRun(requestId);
 }

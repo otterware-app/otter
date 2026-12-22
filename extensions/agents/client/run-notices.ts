@@ -70,6 +70,12 @@ export function dismissAgentNotices(match: { id?: string; chat?: string }): void
   void agentApi.dismissNotification(match).catch(() => {});
 }
 
+export function forgetAsk(run: Run, askId: string): void {
+  dismissAgentNotices({ id: `${run.provider}:${run.requestId}:${askId}` });
+  const session = get().conversations.find((c) => c.id === run.convoId)?.sessionId;
+  if (session) void agentApi.noteResolved(session, askId).catch(() => {});
+}
+
 /** What an agent delivered recently enough to notify about once it's read (by request id). */
 export const deliveries = new Map<string, { title: string; taskName?: string }>();
 

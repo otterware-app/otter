@@ -16,17 +16,73 @@ function progress(animation: Animation) {
     : (animation.effect?.getComputedTiming().progress ?? 0);
 }
 
-/** Position the list so all direct children's offsetTop share an origin. */
-export function createSidebarListMotion(parent: HTMLUListElement) {
-  let positions: Map<HTMLElement, RowPosition> | null = null;
+type Positions = ReadonlyMap<HTMLElement, RowPosition>;
+
+const rowPosition = (node: HTMLElement): RowPosition => ({
+  top: node.offsetTop,
+  left: node.offsetLeft,
+  width: node.offsetWidth,
+  height: node.offsetHeight,
+});
+
+function rowsMissingFrom(other: Positions, rows: Positions) {
+  return [...rows].filter(([node]) => !other.has(node));
+}
+
+function countFades(before: Positions, after: Positions): number {
+  const changed = [...rowsMissingFrom(after, before), ...rowsMissingFrom(before, after)];
+  return changed.filter(([, position]) => position.height > 0).length;
+}
+
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
+function removeIdentity(root: HTMLElement) {
+  for (const element of [root, ...root.querySelectorAll("*")]) {
+    if (element.namespaceURI !== SVG_NAMESPACE) element.removeAttribute("id");
+    element.removeAttribute("data-chat-item");
+    element.removeAttribute("data-testid");
+  }
+}
+
+function ghostOf(node: HTMLElement, position: RowPosition, top: number): HTMLElement {
+  const ghost = node.cloneNode(true) as HTMLElement;
+  removeIdentity(ghost);
+  ghost.setAttribute("aria-hidden", "true");
+  ghost.inert = true;
+  Object.assign(ghost.style, {
+    position: "absolute",
+    top: `${top}px`,
+    left: `${position.left}px`,
+    width: `${position.width}px`,
+    height: `${position.height}px`,
+    margin: "0",
+    boxSizing: "border-box",
+    contentVisibility: "visible",
+    transform: "none",
+    transition: "none",
+    pointerEvents: "none",
+  });
+  return ghost;
+}
+
+const onFinish = (animation: Animation, finished: () => void) =>
+  animation.addEventListener("finish", finished, { once: true });
+
+export function createSidebarListMotion(positionedList: HTMLUListElement) {
+  let positions: Positions | null = null;
   let disposed = false;
-  const reducedMotion = parent.ownerDocument.defaultView?.matchMedia(
+  const reducedMotion = positionedList.ownerDocument.defaultView?.matchMedia(
     "(prefers-reduced-motion: reduce)",
   );
   const running = new Map<HTMLElement, { animation: Animation; offset: number }>();
   const entering = new Map<HTMLElement, { animation: Animation; travel: number }>();
   const exiting = new Map<HTMLElement, Animation>();
   let released: Map<HTMLElement, number> | null = null;
+
+  const liveRows = () =>
+    Array.from(positionedList.children).filter(
+      (node): node is HTMLElement => node instanceof HTMLElement && !exiting.has(node),
+    );
 
   const remainingOffset = (node: HTMLElement) => {
     const current = running.get(node);
@@ -44,52 +100,35 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
   };
   const fadeOut = (node: HTMLElement, position: RowPosition, travel: number) => {
     if (position.height === 0) return;
-    const clone = node.cloneNode(true) as HTMLElement;
-    for (const element of [clone, ...clone.querySelectorAll("*")]) {
-      for (const attribute of Array.from(element.attributes)) {
-        if (
-          (attribute.name === "id" && element.namespaceURI !== "http://www.w3.org/2000/svg") ||
-          attribute.name === "data-chat-item" ||
-          attribute.name === "data-testid"
-        ) {
-          element.removeAttribute(attribute.name);
-        }
-      }
-    }
-    clone.setAttribute("aria-hidden", "true");
-    clone.inert = true;
-    Object.assign(clone.style, {
-      position: "absolute",
-      top: `${position.top + remainingOffset(node)}px`,
-      left: `${position.left}px`,
-      width: `${position.width}px`,
-      height: `${position.height}px`,
-      margin: "0",
-      boxSizing: "border-box",
-      contentVisibility: "visible",
-      transform: "none",
-      transition: "none",
-      pointerEvents: "none",
-    });
-    parent.append(clone);
+    const ghost = ghostOf(node, position, position.top + remainingOffset(node));
+    positionedList.append(ghost);
     const entry = entering.get(node);
-    const entryProgress = entry ? progress(entry.animation) : 1;
-    const animation = clone.animate(
+    const opacity = entry ? progress(entry.animation) : 1;
+    const animation = ghost.animate(
       [
-        { opacity: entryProgress, transform: "translateY(0px)" },
+        { opacity, transform: "translateY(0px)" },
         { opacity: 0, transform: `translateY(${travel}px)` },
       ],
       motionTiming,
     );
-    exiting.set(clone, animation);
-    animation.addEventListener(
-      "finish",
-      () => {
-        clone.remove();
-        exiting.delete(clone);
-      },
-      { once: true },
+    exiting.set(ghost, animation);
+    onFinish(animation, () => {
+      ghost.remove();
+      exiting.delete(ghost);
+    });
+  };
+  const fadeIn = (node: HTMLElement, travel: number) => {
+    const animation = node.animate(
+      [
+        { opacity: 0, transform: `translateY(${travel}px)` },
+        { opacity: 1, transform: "translateY(0px)" },
+      ],
+      motionTiming,
     );
+    entering.set(node, { animation, travel });
+    onFinish(animation, () => {
+      if (entering.get(node)?.animation === animation) entering.delete(node);
+    });
   };
 
   const cancel = (node: HTMLElement) => {
@@ -112,139 +151,114 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
       motionTiming,
     );
     running.set(node, { animation, offset });
-    animation.addEventListener(
-      "finish",
-      () => {
-        if (running.get(node)?.animation === animation) running.delete(node);
-      },
-      { once: true },
-    );
+    onFinish(animation, () => {
+      if (running.get(node)?.animation === animation) running.delete(node);
+    });
   };
+
+  const shiftsBetween = (before: Positions, after: Positions) => {
+    const shifts = new Map<HTMLElement, number>();
+    for (const [node, position] of after) {
+      const previousTop = before.get(node)?.top;
+      if (previousTop === undefined || previousTop === position.top) continue;
+      shifts.set(node, previousTop + remainingOffset(node) - position.top);
+    }
+    return shifts;
+  };
+
+  const shiftOfRowAbove = (
+    node: HTMLElement,
+    order: readonly HTMLElement[],
+    shifts: ReadonlyMap<HTMLElement, number>,
+    stays: Positions,
+  ) => {
+    for (let above = order.indexOf(node) - 1; above >= 0; above--) {
+      const row = order[above]!;
+      const shift = shifts.get(row);
+      if (shift !== undefined) return shift;
+      if (stays.has(row)) return remainingOffset(row);
+    }
+    return undefined;
+  };
+
+  const fadeOutRemovedRows = (
+    before: Positions,
+    after: Positions,
+    shifts: ReadonlyMap<HTMLElement, number>,
+  ) => {
+    const order = [...before.keys()];
+    for (const [node, position] of rowsMissingFrom(after, before)) {
+      const shift = shiftOfRowAbove(node, order, shifts, after);
+      fadeOut(node, position, shift === undefined ? rowTravel(position.height) : -shift);
+    }
+  };
+
+  const glideAndFadeInRows = (
+    before: Positions,
+    after: Positions,
+    shifts: ReadonlyMap<HTMLElement, number>,
+  ) => {
+    const order = [...after.keys()];
+    for (const [node, position] of after) {
+      const shift = shifts.get(node);
+      if (shift !== undefined) move(node, shift);
+      if (before.has(node) || position.height <= 0) continue;
+      const shiftAbove = shiftOfRowAbove(node, order, shifts, before);
+      fadeIn(node, shiftAbove ?? -rowTravel(position.height));
+    }
+  };
+
+  const cancelEntriesOfRowsGone = (after: Positions) => {
+    for (const [node, entry] of entering) {
+      if (after.has(node)) continue;
+      entry.animation.cancel();
+      entering.delete(node);
+    }
+  };
+
+  const animateChange = (before: Positions, after: Positions) => {
+    const shifts = shiftsBetween(before, after);
+    fadeOutRemovedRows(before, after, shifts);
+    cancelEntriesOfRowsGone(after);
+    for (const node of running.keys()) if (!after.has(node)) cancel(node);
+    glideAndFadeInRows(before, after, shifts);
+  };
+
+  const stopAnimating = () => {
+    clearFades();
+    for (const node of running.keys()) cancel(node);
+  };
+
+  const glideReleasedRows = (after: Positions) => {
+    if (released !== null && !reducedMotion?.matches) {
+      for (const [node, position] of after) {
+        const top = released.get(node);
+        if (top !== undefined) move(node, top - position.top);
+      }
+    }
+    released = null;
+  };
+
+  const isHidden = () => positionedList.getClientRects().length === 0;
 
   return {
     update(animate: boolean) {
       if (disposed) return;
-      // A hidden list (the closed narrow sheet stays mounted) reports zero
-      // offsets, which would make the first pass after it opens animate every row.
-      if (parent.getClientRects().length === 0) {
-        suspend();
-        return;
-      }
-      const next = new Map(
-        Array.from(parent.children)
-          .filter((node): node is HTMLElement => node instanceof HTMLElement && !exiting.has(node))
-          .map((node) => [
-            node,
-            {
-              top: node.offsetTop,
-              left: node.offsetLeft,
-              width: node.offsetWidth,
-              height: node.offsetHeight,
-            },
-          ]),
-      );
-      let fadeCount = 0;
-      if (positions !== null) {
-        for (const [node, position] of positions) {
-          if (!next.has(node) && position.height > 0) fadeCount++;
-        }
-        for (const [node, position] of next) {
-          if (!positions.has(node) && position.height > 0) fadeCount++;
-        }
-      }
-      const shouldAnimate =
-        animate &&
-        positions !== null &&
-        !reducedMotion?.matches &&
-        fadeCount <= MAX_FADED_ROWS_PER_UPDATE;
-      const movedDelta = new Map<HTMLElement, number>();
-      const nextOrder = [...next.keys()];
-      const oldOrder = positions === null ? [] : [...positions.keys()];
-      const ridingDelta = (
-        order: readonly HTMLElement[],
-        index: number,
-        retained: (node: HTMLElement) => boolean,
-      ) => {
-        for (let cursor = index - 1; cursor >= 0; cursor--) {
-          const node = order[cursor]!;
-          const delta = movedDelta.get(node);
-          if (delta !== undefined) return delta;
-          if (retained(node)) return remainingOffset(node);
-        }
-        return undefined;
-      };
-      if (!shouldAnimate) clearFades();
-      else {
-        for (const [node, position] of next) {
-          const previousTop = positions!.get(node)?.top;
-          if (previousTop === undefined || previousTop === position.top) continue;
-          movedDelta.set(node, previousTop + remainingOffset(node) - position.top);
-        }
-        for (const [node, position] of positions!) {
-          if (next.has(node)) continue;
-          const delta = ridingDelta(oldOrder, oldOrder.indexOf(node), (n) => next.has(n));
-          fadeOut(node, position, delta === undefined ? rowTravel(position.height) : -delta);
-        }
-      }
-      for (const [node, entry] of entering) {
-        if (!next.has(node)) {
-          entry.animation.cancel();
-          entering.delete(node);
-        }
-      }
-      for (const node of running.keys()) {
-        if (!shouldAnimate || !next.has(node)) cancel(node);
-      }
-      if (shouldAnimate) {
-        for (const [index, node] of nextOrder.entries()) {
-          const position = next.get(node)!;
-          const previousTop = positions!.get(node)?.top;
-          if (previousTop === undefined) {
-            if (position.height > 0) {
-              const delta = ridingDelta(nextOrder, index, (n) => positions!.has(n));
-              const travel = delta === undefined ? -rowTravel(position.height) : delta;
-              const animation = node.animate(
-                [
-                  { opacity: 0, transform: `translateY(${travel}px)` },
-                  { opacity: 1, transform: "translateY(0px)" },
-                ],
-                motionTiming,
-              );
-              entering.set(node, { animation, travel });
-              animation.addEventListener(
-                "finish",
-                () => {
-                  if (entering.get(node)?.animation === animation) entering.delete(node);
-                },
-                { once: true },
-              );
-            }
-            continue;
-          }
-          const delta = movedDelta.get(node);
-          // Computed progress includes easing; carry forward only our translation, never dnd-kit's
-          // transforms.
-          if (delta !== undefined) move(node, delta);
-        }
-      }
-      if (released !== null) {
-        if (!reducedMotion?.matches) {
-          for (const [node, position] of next) {
-            const top = released.get(node);
-            if (top !== undefined) move(node, top - position.top);
-          }
-        }
-        released = null;
-      }
-      positions = next;
+      if (isHidden()) return suspend();
+      const before = positions;
+      const after = new Map(liveRows().map((node) => [node, rowPosition(node)]));
+      const canAnimate = animate && before !== null && !reducedMotion?.matches;
+      if (canAnimate && countFades(before, after) <= MAX_FADED_ROWS_PER_UPDATE)
+        animateChange(before, after);
+      else stopAnimating();
+      glideReleasedRows(after);
+      positions = after;
     },
     release() {
       suspend();
-      const origin = parent.getBoundingClientRect().top;
+      const origin = positionedList.getBoundingClientRect().top;
       released = new Map(
-        Array.from(parent.children)
-          .filter((node): node is HTMLElement => node instanceof HTMLElement && !exiting.has(node))
-          .map((node) => [node, node.getBoundingClientRect().top - origin]),
+        liveRows().map((node) => [node, node.getBoundingClientRect().top - origin]),
       );
     },
     suspend,
