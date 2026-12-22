@@ -2,6 +2,7 @@ import type {
   BrowserEvents,
   BrowserInput,
   ProviderKind,
+  ResumeTurnInput,
   AgentId,
   ProvidersState,
   ApprovalDecision,
@@ -85,6 +86,7 @@ export const agentApi = {
     provider: ProviderKind;
     requestId: string;
     sessionId: string;
+    resumeFrom?: ResumeTurnInput["resumeFrom"];
     chatId?: string;
   }): Promise<{ resumed: boolean }> => ipc("agent:resume", params),
 

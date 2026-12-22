@@ -36,12 +36,8 @@ export function resumeRuns(providers: ProviderSnapshot[]): void {
     void (async () => {
       // The run's turns stream after the chat's own, so those come first.
       if (!c.loaded) await loadChat(c.id);
-      if (
-        !current() ||
-        get().runs[c.id] ||
-        get().conversations.find((chat) => chat.id === c.id)?.openRequest !== requestId
-      )
-        return;
+      const chat = get().conversations.find((chat) => chat.id === c.id);
+      if (!current() || get().runs[c.id] || chat?.openRequest !== requestId) return;
       set((s) => ({
         runs: { ...s.runs, [c.id]: { requestId, convoId: c.id, provider: c.provider } },
       }));
@@ -50,6 +46,7 @@ export function resumeRuns(providers: ProviderSnapshot[]): void {
           provider: c.provider,
           requestId,
           sessionId,
+          resumeFrom: chat.turns.find((turn) => turn.id === `u-${requestId}`)?.resumeFrom,
           chatId: c.id,
         });
         if (current() && !resumed) giveUp();

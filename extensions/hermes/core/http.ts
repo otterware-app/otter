@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { z } from "zod";
 import * as Stream from "effect/Stream";
 import * as Data from "effect/Data";
-import { evaluate, attempt, hermesStep } from "@otter/core/extension-kit";
+import { evaluate, attempt, hermesStep, platform, UserError } from "@otter/core/extension-kit";
 import type { AgentSecrets, ChatSession, ChatSessionMessage } from "@otter/core/extension-kit";
 
 import type { HermesSettings } from "./settings.ts";
@@ -44,9 +44,14 @@ export const requireReady = Effect.fnUntraced(function* (
 
 export const request = (url: string, init: RequestInit) =>
   attempt((signal) => fetch(url, { ...init, signal })).pipe(
-    Effect.mapError((error) =>
-      error.message.includes("Bearer ") ? new Error("Invalid authorization header.") : error,
-    ),
+    Effect.mapError((error) => {
+      if (error.message.includes("Bearer ")) return new Error("Invalid authorization header.");
+      if (init.method === "PATCH" && error instanceof TypeError && platform().kind === "web")
+        return new UserError(
+          "Couldn't save this edit. Check that Hermes is online and allows PATCH requests from this site (CORS).",
+        );
+      return error;
+    }),
   );
 
 export const answer = <A>(response: Response, schema: z.ZodType<A>) =>
@@ -242,9 +247,3 @@ export const sessionOf = Effect.fnUntraced(function* (ready: Ready, sessionId: s
   if (!response.ok) return yield* Effect.fail(new Error(yield* readError(response)));
   return (yield* answer(response, sessionAnswer)).session ?? null;
 }, Effect.timeout(PROBE_TIMEOUT_MS));
-
-/** What follows the last message of yours: the reply to it, so far. */
-export function lastReply(messages: ChatSessionMessage[]): ChatSessionMessage[] {
-  const last = messages.findLastIndex((m) => m.role === "user");
-  return messages.slice(last + 1).filter((m) => m.role !== "system");
-}

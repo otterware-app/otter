@@ -2,7 +2,12 @@ import { localState, logger, type AgentId } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import { z } from "zod";
 
-const kept = z.looseObject({ runId: z.string(), sessionId: z.string(), at: z.number() });
+const kept = z.looseObject({
+  runId: z.string(),
+  sessionId: z.string(),
+  at: z.number(),
+  after: z.number().optional(),
+});
 type Kept = z.infer<typeof kept>;
 const agentRuns = z
   .record(z.string(), kept.nullable().catch(null))
