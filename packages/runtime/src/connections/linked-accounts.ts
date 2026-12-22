@@ -30,9 +30,7 @@ const named = S.is(S.Struct({ email: S.String }));
 const storedMailbox = S.declare((value): value is MailboxRecord => named(value));
 
 /** The mailbox as the account has it: undefined if never added, null once removed. */
-export function recordOf(email: string): MailboxRecord | null | undefined {
-  return entry(mailboxKey(email), storedMailbox);
-}
+export const recordOf = (email: string) => entry(mailboxKey(email), storedMailbox);
 
 /** What every device of the account knows of the mailbox. */
 export function shared(account: MailAccount): MailboxFields {
@@ -107,30 +105,18 @@ export function followed(here: MailAccount, record: MailboxRecord, signedIn: boo
 }
 
 const LINKED_KEY = "otter:linkedAccounts";
-const readLinkedIds = S.decodeUnknownSync(
-  S.mutable(
-    S.Array(S.NullOr(S.String).pipe(S.catchDecoding(() => Effect.succeed(Option.some(null))))),
-  ),
-);
+const readLinkedIds = S.decodeUnknownOption(S.fromJsonString(readableItems(S.String)));
 
 /** The mailboxes the relay has linked, as last heard. */
-export function linkedAccountIds(): Set<string> {
-  try {
-    return new Set(
-      readLinkedIds(JSON.parse(getKv(LINKED_KEY) || "[]")).filter((item) => item !== null),
-    );
-  } catch {
-    return new Set();
-  }
-}
+export const linkedAccountIds = Effect.map(
+  getKv(LINKED_KEY),
+  (saved) => new Set(Option.getOrElse(readLinkedIds(saved), () => [])),
+);
 
-function writeLinked(emails: Iterable<string>): void {
+const writeLinked = (emails: Iterable<string>) =>
   setKv(LINKED_KEY, JSON.stringify([...new Set([...emails].map(key))]));
-}
 
-export function forgetLinked(): void {
-  setKv(LINKED_KEY, "");
-}
+export const forgetLinked = setKv(LINKED_KEY, "");
 
 const PROVIDERS = "?providers=gmail,imap,outlook";
 const accountRoute = (email: string) =>
@@ -194,7 +180,7 @@ const addMailbox = Effect.fn("Identity.mailboxAdded")(function* (
   if (!owner.current()) return;
   if (result._tag === "Failure")
     logger.failure("linked-accounts", "Couldn't link mailbox", result.failure);
-  else writeLinked([...linkedAccountIds(), account.email]);
+  else yield* writeLinked([...(yield* linkedAccountIds), account.email]);
 });
 
 export function accountRemoved(email: string) {
@@ -214,9 +200,9 @@ const removeMailbox = Effect.fn("Identity.mailboxRemoved")(function* (
     logger.failure("linked-accounts", "Couldn't unlink mailbox", result.failure);
     return;
   }
-  const linked = linkedAccountIds();
+  const linked = yield* linkedAccountIds;
   linked.delete(key(email));
-  writeLinked(linked);
+  yield* writeLinked(linked);
 });
 
 export function accountEdited(account: MailAccount, fields: (keyof MailboxFields)[]) {
@@ -251,7 +237,7 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
   for (const account of local) {
     if (getOtterUser() !== owner) return;
     const email = key(account.email);
-    if (linked.has(email) || !isSignedIn(account) || recordOf(email) === null) continue;
+    if (linked.has(email) || !isSignedIn(account) || (yield* recordOf(email)) === null) continue;
     const result = yield* Effect.result(link(account));
     if (result._tag === "Success") linked.add(email);
     else if (result.failure instanceof RelayError && result.failure.status === 401)
@@ -260,11 +246,11 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
   }
   for (const email of linked) {
     if (getOtterUser() !== owner) return;
-    if (recordOf(email) !== null) continue;
+    if ((yield* recordOf(email)) !== null) continue;
     yield* relayRequest("DELETE", accountRoute(email));
     linked.delete(email);
   }
-  if (getOtterUser() === owner) writeLinked(linked);
+  if (getOtterUser() === owner) yield* writeLinked(linked);
 });
 
 const following = backendCache(() => Semaphore.makeUnsafe(1));
@@ -307,7 +293,7 @@ const addMailboxesFromElsewhere = Effect.fn("Identity.addMailboxesFromElsewhere"
 ) {
   const here = new Set(accounts.map((account) => key(account.email)));
   let added = false;
-  const records = entries("mailbox/", storedMailbox)
+  const records = (yield* entries("mailbox/", storedMailbox))
     .map(({ value }) => value)
     .sort((a, b) => a.addedAt - b.addedAt);
   for (const record of records) {
@@ -327,7 +313,7 @@ const followRecord = Effect.fn("Identity.followRecord")(function* (
   owner: MailboxOwner,
   removeLocal: RemoveLocal,
 ) {
-  const record = recordOf(account.email);
+  const record = yield* recordOf(account.email);
   const signedIn = isSignedIn(account);
   if (record === null) {
     yield* removeLocal(account.id, owner.assertActive);

@@ -9,7 +9,7 @@ import { attempt, evaluate } from "../effects.ts";
 import { logger } from "../logger.ts";
 import { platform } from "../platform.ts";
 import { commit } from "../writes.ts";
-import { accountDb, save, savedAs, state, transaction } from "./account-store.ts";
+import { accountDb, save, savedAs, state } from "./account-store.ts";
 import { protectChanges, clearUnusedSecrets, type StoredMutation } from "./outbox-secrets.ts";
 import { getOtterUser } from "./otter-account.ts";
 
@@ -45,11 +45,11 @@ export const readAgentSecret = Effect.fnUntraced(function* (
 ): Effect.fn.Return<string, Error> {
   const owner = getOtterUser();
   if (!owner || !current()) return "";
-  const user = state("user");
+  const user = yield* state("user");
   if (user && user !== owner.id) return "";
   // Only the original account may claim a pairing from an install that didn't track it.
-  const recorded = bindingOf(key);
-  if (recorded === false || (recorded === null && state("account-cleared"))) return "";
+  const recorded = yield* bindingOf(key);
+  if (recorded === false || (recorded === null && (yield* state("account-cleared")))) return "";
   const host = captureBackend();
   const { versions } = keychain();
   const version = versions.get(key);
@@ -58,7 +58,7 @@ export const readAgentSecret = Effect.fnUntraced(function* (
   );
   if (!host() || !value || !current() || getOtterUser() !== owner || versions.get(key) !== version)
     return "";
-  if (recorded === null) yield* evaluate(() => bind(key, true));
+  if (recorded === null) yield* bind(key, true);
   return value;
 });
 
@@ -69,7 +69,9 @@ type Changes = ReadonlyMap<string, string | null>;
 export function commitSecrets(
   changes: Changes,
   current: () => boolean,
-  apply: (queued: StoredMutation[]) => ReadonlyMap<string, number> | undefined,
+  apply: (
+    queued: StoredMutation[],
+  ) => Effect.Effect<ReadonlyMap<string, number> | undefined, Error>,
   mutations: AgentMutation[] = [],
 ) {
   const active = captureBackend();
@@ -82,8 +84,8 @@ export function commitSecrets(
   return withSecretWrite(
     Effect.gen(function* () {
       yield* evaluate(() => check());
-      const db = accountDb();
-      yield* evaluate(() => transaction(db, () => maskSecrets(changes.keys())));
+      const sql = yield* accountDb;
+      yield* sql.withTransaction(maskSecrets(changes.keys()));
       for (const [key, value] of changes) {
         yield* evaluate(() => check());
         if (value === null) yield* attempt(() => secrets.delete(secretName(key)));
@@ -92,14 +94,14 @@ export function commitSecrets(
       yield* evaluate(() => check());
       const outcome = yield* Effect.result(
         Effect.gen(function* () {
-          const queued = yield* protectChanges(mutations, valid);
+          const queued = yield* protectChanges(mutations, Effect.sync(valid));
           yield* evaluate(() => check());
-          yield* evaluate(() =>
-            transaction(db, () => {
-              const connections = apply(queued);
+          yield* sql.withTransaction(
+            Effect.gen(function* () {
+              const connections = yield* apply(queued);
               for (const [key, value] of changes) {
                 const pending = connections?.get(key.split("/")[1]!);
-                bind(key, value !== null && (pending ? { pending } : true));
+                yield* bind(key, value !== null && (pending ? { pending } : true));
               }
             }),
           );
@@ -107,23 +109,23 @@ export function commitSecrets(
       );
       if (outcome._tag === "Failure") {
         const error = outcome.failure;
-        yield* clearUnusedSecrets(db);
+        yield* clearUnusedSecrets;
         return yield* Effect.fail(error);
       }
     }),
   );
 }
 
-export function maskSecrets(keys: Iterable<string>, through?: number) {
+export const maskSecrets = Effect.fnUntraced(function* (keys: Iterable<string>, through?: number) {
   for (const key of keys) {
     if (through !== undefined) {
-      const binding = bindingOf(key);
+      const binding = yield* bindingOf(key);
       if (binding && typeof binding === "object" && binding.pending > through) continue;
     }
     invalidate(key);
-    bind(key, false);
+    yield* bind(key, false);
   }
-}
+});
 
 // Run under the same lock as applying a relay response, so pending local changes
 // are replayed over that response before any key reaches the keychain.
@@ -150,7 +152,7 @@ export const saveRemoteSecrets = Effect.fnUntraced(function* (
         if (value === null) yield* attempt(() => secrets.delete(name));
         else if (changed) yield* attempt(() => secrets.set(name, value));
         if (!current()) return false;
-        yield* evaluate(() => bind(key, value !== null));
+        yield* bind(key, value !== null);
         if (changed) agents.add(key.split("/")[1]!);
       }),
     );
@@ -168,7 +170,7 @@ export function clearSecrets(keys: Iterable<string>) {
   const { secrets } = platform();
   return withSecretWrite(
     Effect.gen(function* () {
-      yield* clearUnusedSecrets(accountDb());
+      yield* clearUnusedSecrets;
       for (const key of keys) {
         invalidate(key);
         const outcome = yield* Effect.result(attempt(() => secrets.delete(secretName(key))));

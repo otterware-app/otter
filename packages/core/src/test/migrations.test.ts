@@ -8,7 +8,7 @@ import * as mail from "@otter/extension-mail/core/storage/mail-store";
 import { readRevision } from "@otter/runtime/catalog/store";
 import { getKv } from "@otter/runtime/connections/state";
 import { accountDb, state } from "@otter/runtime/identity/account-store";
-import { migrate, script } from "@otter/runtime/migrations";
+import { migrate, script } from "@otter/runtime/sql-client";
 import { claimPlatform, type Platform, type SqlDatabase } from "@otter/runtime/platform";
 
 const OWNERS = ["account", "calendar", "catalog", "connections", "mail"];

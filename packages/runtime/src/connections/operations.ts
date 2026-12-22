@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import { ACCOUNT_SERVICES, type ConnectionOperations } from "@otter/contracts";
-import { attempt, evaluate, type Operations } from "../effects.ts";
+import { attempt, type Operations } from "../effects.ts";
 import {
   AccountChanged,
   activeAccountDataId,
@@ -19,13 +19,11 @@ export const listConnections = Effect.fn("Connections.inventory")(function* (
   audience: "agent" | "settings" = "settings",
 ) {
   const rows = yield* registeredConnections();
-  const installed = yield* evaluate(() =>
-    catalogConnections(audience).map((row) => ({
-      ...row,
-      source: "catalog" as const,
-      id: audience === "agent" ? row.id : row.provider + ":" + row.id,
-    })),
-  );
+  const installed = (yield* catalogConnections(audience)).map((row) => ({
+    ...row,
+    source: "catalog" as const,
+    id: audience === "agent" ? row.id : row.provider + ":" + row.id,
+  }));
   return [...rows, ...installed];
 });
 

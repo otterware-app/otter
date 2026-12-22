@@ -46,7 +46,7 @@ export const settingsApi: Operations<SettingsOperations> = {
 };
 
 export const preferences: Operations<PreferenceOperations> = {
-  getUi: (params) => Effect.map(readUiPreferences(params?.initialize === true), uiSnapshot),
+  getUi: (params) => Effect.flatMap(readUiPreferences(params?.initialize === true), uiSnapshot),
   setUi: (params) =>
     typeof params?.key === "string" && typeof params.value === "string"
       ? owned(params.owner, changeUiPreference(params.key, params.value, params.missing === true))

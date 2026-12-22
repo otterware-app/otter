@@ -78,7 +78,7 @@ export const saveOutlookAccount = Effect.fn("Connections.saveMicrosoft")(functio
           name: existing?.name && existing.name !== existing.email ? existing.name : signIn.name,
           provider: "outlook",
           sharedMail: signIn.sharedMail,
-          signature: existing?.signature ?? recordOf(signIn.email)?.signature,
+          signature: existing?.signature ?? (yield* recordOf(signIn.email))?.signature,
         },
         services,
         signIn.granted,

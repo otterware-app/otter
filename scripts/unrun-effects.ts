@@ -1,6 +1,6 @@
 /**
- * Effects nobody runs. Awaiting one, or calling for one and dropping it, is valid TypeScript and
- * does nothing: the mail isn't sent, and no error says so.
+ * Effects nobody runs. Awaiting one, calling for one and dropping it, or testing one instead of
+ * its answer (always true) is valid TypeScript: the mail isn't sent, and no error says so.
  */
 import { spawn } from "node:child_process";
 import { globSync, readFileSync } from "node:fs";
@@ -9,9 +9,21 @@ import { dirname, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
+const TESTS = new Set([
+  ts.SyntaxKind.AmpersandAmpersandToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.QuestionQuestionToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+]);
 const root = process.cwd();
 const typesOf = (type: ts.Type) => (type.isUnion() ? type.types : [type]);
 const named = (type: ts.Type) => type.aliasSymbol?.name ?? type.getSymbol()?.name;
+
+const isAssignment = (node: ts.Expression) =>
+  ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken;
 
 function unrun(project: string) {
   const config = ts.getParsedCommandLineOfConfigFile(
@@ -24,6 +36,9 @@ function unrun(project: string) {
   const checker = program.getTypeChecker();
   const isEffect = (node: ts.Expression) =>
     typesOf(checker.getTypeAtLocation(node)).some((type) => named(type) === "Effect");
+  // `effect && …` is a real question when there may be none.
+  const isOnlyEffect = (node: ts.Expression) =>
+    typesOf(checker.getTypeAtLocation(node)).every((type) => named(type) === "Effect");
   const own = dirname(project) + sep;
   const found: string[] = [];
   for (const source of program.getSourceFiles()) {
@@ -31,8 +46,22 @@ function unrun(project: string) {
     if (!file.startsWith(own) || file.includes("node_modules")) continue;
     const visit = (node: ts.Node) => {
       const ignoresResult =
-        ts.isAwaitExpression(node) || ts.isExpressionStatement(node) || ts.isVoidExpression(node);
-      if (ignoresResult && isEffect(node.expression)) {
+        ts.isAwaitExpression(node) ||
+        ts.isVoidExpression(node) ||
+        (ts.isExpressionStatement(node) && !isAssignment(node.expression));
+      const tested =
+        ts.isIfStatement(node) || ts.isWhileStatement(node)
+          ? node.expression
+          : ts.isConditionalExpression(node)
+            ? node.condition
+            : ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken
+              ? node.operand
+              : ts.isBinaryExpression(node) && TESTS.has(node.operatorToken.kind)
+                ? node.left
+                : undefined;
+      const unrun =
+        (ignoresResult && isEffect(node.expression)) || (tested && isOnlyEffect(tested));
+      if (unrun) {
         const { line } = source.getLineAndCharacterOfPosition(node.getStart());
         const text = node.getText().replace(/\s+/g, " ").slice(0, 80);
         found.push(`${file}:${line + 1} ${text}`);

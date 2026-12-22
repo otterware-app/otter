@@ -1,8 +1,8 @@
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Fiber from "effect/Fiber";
-import { evaluate } from "../effects.ts";
 import {
   applyMutation,
   prefixEnd,
@@ -22,7 +22,7 @@ import type { StoredMutation } from "./outbox-secrets.ts";
 import { broadcast } from "../events.ts";
 import { bindAccountEvents } from "../account-copy.ts";
 export { accountDataId } from "../account-copy.ts";
-import { accountDb, ownId, setState, state, transaction } from "./account-store.ts";
+import { accountDb, ownId, setState, state } from "./account-store.ts";
 import {
   commitSecrets,
   clearSecrets,
@@ -30,35 +30,31 @@ import {
   saveRemoteSecrets,
   maskSecrets,
 } from "./agent-secrets.ts";
-export { accountDb, transaction } from "./account-store.ts";
+export { accountDb } from "./account-store.ts";
 export { readAgentSecret, commitSecrets } from "./agent-secrets.ts";
 import { logger } from "../logger.ts";
-import type { SqlDatabase } from "../platform.ts";
 import { getOtterUser, RelayError } from "./otter-account.ts";
 
 export const CHATS_CHANGED = "chats:changed";
 
 /** This device, for the settings that are its own and the chats that run on it. */
-export const deviceId = () => ownId("device");
+export const deviceId = ownId("device");
 
 /** The id this device had before (its chats name it), kept. */
-export function keepDeviceId(id: string): void {
-  setState("device", id);
-}
+export const keepDeviceId = (id: string) => setState("device", id);
 
 /** Before the first import finishes, only the original account may resume it after a restart. */
-export function canImportLocalAgents(): boolean {
-  const owner = state("local-agents");
-  return owner === null || owner === getOtterUser()?.id;
-}
+export const canImportLocalAgents = Effect.map(
+  state("local-agents"),
+  (owner) => owner === null || owner === getOtterUser()?.id,
+);
 
-export function canImportLocalPreferences(): boolean {
-  return !state("account-cleared");
-}
+export const canImportLocalPreferences = Effect.map(
+  state("account-cleared"),
+  (cleared) => !cleared,
+);
 
-export function finishLocalAgentImport(): void {
-  setState("local-agents", true);
-}
+export const finishLocalAgentImport = setState("local-agents", true);
 
 const agentsChanged = observers<{ agents: Set<string>; selected: boolean }>("agents");
 const synced = observers<ReadonlySet<string>>("sync");
@@ -79,14 +75,22 @@ export function onArrived(kind: string, listener: () => void): () => void {
   });
 }
 
-function reallyChangedKeys(db: SqlDatabase, { before }: Touched): string[] {
-  const read = db.prepare("SELECT value FROM agent_entries WHERE key = ?");
-  const valueNow = (key: string) => {
-    const value = read.get(key)?.value ?? null;
-    return value === null ? null : String(value);
-  };
-  return [...before].filter(([key, was]) => valueNow(key) !== (was ?? null)).map(([key]) => key);
-}
+const readKeys = S.decodeUnknownEffect(S.Array(S.Struct({ key: S.String })));
+const readRows = S.decodeUnknownEffect(
+  S.Array(S.Struct({ key: S.String, value: S.NullOr(S.String) })),
+);
+
+const reallyChangedKeys = Effect.fnUntraced(function* ({ before }: Touched) {
+  const sql = yield* accountDb;
+  const changed: string[] = [];
+  for (const [key, was] of before) {
+    const [row] = yield* readRows(
+      yield* sql`SELECT key, value FROM agent_entries WHERE key = ${key}`,
+    );
+    if ((row?.value ?? null) !== (was ?? null)) changed.push(key);
+  }
+  return changed;
+});
 
 const CHAT_KINDS = new Set(["chat", "turn"]);
 const AGENT_KINDS = new Set(["agent", "agent-device", "secret"]);
@@ -97,11 +101,10 @@ function idsOf(keys: string[], kinds: ReadonlySet<string>): Set<string> {
 }
 
 const announceChanges = Effect.fnUntraced(function* (
-  db: SqlDatabase,
   touched: Touched,
   remote: boolean,
 ): Effect.fn.Return<void, Error> {
-  const keys = reallyChangedKeys(db, touched);
+  const keys = yield* reallyChangedKeys(touched);
   const chats = idsOf(keys, CHAT_KINDS);
   const agents = idsOf(keys, AGENT_KINDS);
   const selected = keys.includes(SELECTED_KEY);
@@ -137,82 +140,82 @@ export const mutate = Effect.fnUntraced(function* (
   }
   if (!mutations.length && !credentials.size) return;
   const user = getOtterUser();
-  const owner = state("user");
+  const owner = yield* state("user");
   if (owner && owner !== user?.id) {
     if (options.current) return yield* Effect.fail(new Error("The Otter account changed."));
     return;
   }
   const current = options.current ?? (() => true);
   if (!current()) return yield* Effect.fail(new Error("The agent connection changed."));
-  const db = accountDb();
+  const sql = yield* accountDb;
   const touched = touching();
-  const apply = (queued: StoredMutation[] = mutations) => {
-    if (user && !owner) setState("user", user.id);
-    const local = store(db, touched);
-    for (const mutation of mutations) applyMutation(local, mutation);
-    const connections = queueChanges(db, queued);
-    maskSecrets(touched.secrets.keys());
+  const apply = Effect.fnUntraced(function* (queued: StoredMutation[]) {
+    if (user && !owner) yield* setState("user", user.id);
+    const local = yield* store(touched);
+    for (const mutation of mutations) yield* applyMutation(local, mutation);
+    const connections = yield* queueChanges(queued);
+    yield* maskSecrets(touched.secrets.keys());
     return connections;
-  };
+  });
   if (credentials.size) {
     yield* commitSecrets(credentials, current, apply, mutations);
     for (const [key, value] of credentials)
       if (touched.secrets.get(key) === value) touched.secrets.delete(key);
-  } else yield* evaluate(() => transaction(db, apply));
+  } else yield* sql.withTransaction(apply(mutations));
   if (getOtterUser() !== user) return;
   if (touched.secrets.size)
     yield* withSecretWrite(
       Effect.gen(function* () {
-        if (getOtterUser() === user) yield* announceChanges(db, touched, false);
+        if (getOtterUser() === user) yield* announceChanges(touched, false);
       }),
     );
-  else yield* announceChanges(db, touched, false);
+  else yield* announceChanges(touched, false);
   if (getOtterUser() === user) requestSync(delay);
 });
 
-export function ownsAccountData(): boolean {
-  const owner = state("user");
-  return !owner || owner === getOtterUser()?.id;
-}
+export const ownsAccountData = Effect.map(
+  state("user"),
+  (owner) => !owner || owner === getOtterUser()?.id,
+);
 
 /** Reads one entry of the copy (never a secret's value). */
-function savedEntry(key: string) {
-  if (!ownsAccountData()) return undefined;
-  return accountDb().prepare("SELECT value FROM agent_entries WHERE key = ?").get(key);
-}
+const savedEntry = Effect.fnUntraced(function* (key: string) {
+  if (!(yield* ownsAccountData)) return undefined;
+  const sql = yield* accountDb;
+  const [row] = yield* readRows(
+    yield* sql`SELECT key, value FROM agent_entries WHERE key = ${key}`,
+  );
+  return row?.value;
+});
 
 /** Undefined when there never was one, null once it's removed. */
-export function entry<A>(key: string, schema: S.ConstraintDecoder<A>): A | null | undefined {
-  const row = savedEntry(key);
-  if (!row) return undefined;
-  return row.value === null ? null : S.decodeUnknownSync(schema)(JSON.parse(String(row.value)));
-}
+export const entry = Effect.fnUntraced(function* <A>(key: string, schema: S.ConstraintDecoder<A>) {
+  const value = yield* savedEntry(key);
+  return value == null ? value : yield* S.decodeUnknownEffect(S.fromJsonString(schema))(value);
+});
 
-export const hasEntry = (key: string) => savedEntry(key)?.value != null;
-export const entryRemoved = (key: string) => savedEntry(key)?.value === null;
+export const hasEntry = (key: string) => Effect.map(savedEntry(key), (value) => value != null);
+export const entryRemoved = (key: string) => Effect.map(savedEntry(key), (value) => value === null);
 
 /** The entries under `prefix` that are there and readable: a damaged one hides only itself. */
-export function entries<A>(
+export const entries = Effect.fnUntraced(function* <A>(
   prefix: string,
   schema: S.ConstraintDecoder<A>,
-): { key: string; value: A }[] {
-  if (!ownsAccountData()) return [];
-  const read = S.decodeUnknownSync(schema);
-  return accountDb()
-    .prepare(
-      "SELECT key, value FROM agent_entries WHERE key >= ? AND key < ? AND value IS NOT NULL",
-    )
-    .all(prefix, prefixEnd(prefix))
-    .flatMap((row) => {
-      const key = String(row.key);
-      try {
-        return [{ key, value: read(JSON.parse(String(row.value))) }];
-      } catch {
-        logger.warn("agent-sync", "a saved entry can't be read", { key });
-        return [];
-      }
-    });
-}
+) {
+  if (!(yield* ownsAccountData)) return [];
+  const sql = yield* accountDb;
+  const rows = yield* readRows(
+    yield* sql`SELECT key, value FROM agent_entries
+      WHERE key >= ${prefix} AND key < ${prefixEnd(prefix)} AND value IS NOT NULL`,
+  );
+  const read = S.decodeUnknownOption(S.fromJsonString(schema));
+  return rows.flatMap(({ key, value }) => {
+    const found = read(value);
+    if (Option.isSome(found)) return [{ key, value: found.value }];
+    logger.warn("agent-sync", "a saved entry can't be read", { key });
+    return [];
+  });
+});
 
 /** A refused session hides the copy for a reconnect. Only a different owner or sign-out erases it. */
 export const selectAccountData = Effect.fnUntraced(function* (
@@ -222,13 +225,13 @@ export const selectAccountData = Effect.fnUntraced(function* (
   if (discard) return yield* clearAccountData();
   if (!user) {
     resetSync();
-    bindAccountEvents(state("user") ? ownId("copy") : undefined, false);
+    bindAccountEvents((yield* state("user")) ? yield* ownId("copy") : undefined, false);
     return;
   }
-  const owner = state("user");
-  if (!owner) yield* evaluate(() => setState("user", user));
+  const owner = yield* state("user");
+  if (!owner) yield* setState("user", user);
   else if (owner !== user) yield* clearAccountData(user);
-  const copy = ownId("copy");
+  const copy = yield* ownId("copy");
   yield* prepareOutbox(copy).pipe(
     Effect.catch((error) =>
       Effect.sync(() =>
@@ -246,28 +249,28 @@ export const clearAccountData = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, Error> {
   bindAccountEvents();
   resetSync();
-  const db = accountDb();
+  const sql = yield* accountDb;
   const secrets = new Map<string, null>();
-  yield* evaluate(() =>
-    transaction(db, () => {
-      const owner = state("user");
-      if (owner && !state("local-agents")) setState("local-agents", owner);
-      setState("account-cleared", true);
-      clearCatalog();
-      for (const { key } of db
-        .prepare(`
-      SELECT key FROM agent_entries WHERE key GLOB 'secret/*'
-      UNION SELECT key FROM agent_sync_state WHERE key GLOB 'secret/*'
-    `)
-        .all())
-        secrets.set(String(key), null);
-      db.exec(
-        "DELETE FROM agent_entries; DELETE FROM agent_unconfirmed; DELETE FROM agent_outbox; DELETE FROM agent_outbox_groups;",
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const owner = yield* state("user");
+      if (owner && !(yield* state("local-agents"))) yield* setState("local-agents", owner);
+      yield* setState("account-cleared", true);
+      yield* clearCatalog;
+      const kept = yield* readKeys(
+        yield* sql`
+        SELECT key FROM agent_entries WHERE key GLOB 'secret/*'
+        UNION SELECT key FROM agent_sync_state WHERE key GLOB 'secret/*'
+      `,
       );
-      db.prepare(
-        "DELETE FROM agent_sync_state WHERE key IN ('version', 'client', 'user', 'sent', 'copy') OR key GLOB 'secret/*'",
-      ).run();
-      if (next) setState("user", next);
+      for (const { key } of kept) secrets.set(key, null);
+      yield* sql`DELETE FROM agent_entries`;
+      yield* sql`DELETE FROM agent_unconfirmed`;
+      yield* sql`DELETE FROM agent_outbox`;
+      yield* sql`DELETE FROM agent_outbox_groups`;
+      yield* sql`DELETE FROM agent_sync_state
+        WHERE key IN ('version', 'client', 'user', 'sent', 'copy') OR key GLOB 'secret/*'`;
+      if (next) yield* setState("user", next);
     }),
   );
   yield* clearSecrets(secrets.keys());
@@ -276,9 +279,12 @@ export const clearAccountData = Effect.fnUntraced(function* (
 const prepareOutbox = Effect.fnUntraced(function* (copy: string) {
   const { cycle } = coordinator();
   cycle.ready = false;
-  const current = () => coordinator().cycle === cycle && state("copy") === copy;
-  yield* withSecretWrite(protectInstalledChanges(accountDb(), current));
-  if (current()) cycle.ready = true;
+  const current = Effect.map(
+    state("copy"),
+    (kept) => coordinator().cycle === cycle && kept === copy,
+  );
+  yield* withSecretWrite(protectInstalledChanges(current));
+  if (yield* current) cycle.ready = true;
 });
 
 type Cycle = {
@@ -348,15 +354,18 @@ function sync(cycle: Cycle) {
   const current = () => coordinator().cycle === cycle && getOtterUser() === user;
   return Effect.gen(function* () {
     if (!user || !current()) return;
-    if (state("user") !== user.id) yield* selectAccountData(user.id);
-    if (current() && !cycle.ready) yield* prepareOutbox(ownId("copy"));
+    if ((yield* state("user")) !== user.id) yield* selectAccountData(user.id);
+    if (current() && !cycle.ready) yield* prepareOutbox(yield* ownId("copy"));
     const { readOutbox } = coordinator();
-    if (readOutbox && current() && !state("client")) {
+    if (readOutbox && current() && !(yield* state("client"))) {
       yield* restoreAgentOutbox(user.id, readOutbox, current);
     }
     do {
       cycle.again = false;
-      yield* exchange(() => current() && state("user") === user.id, announceChanges);
+      yield* exchange(
+        Effect.map(state("user"), (owner) => current() && owner === user.id),
+        announceChanges,
+      );
       if (!current()) return;
     } while (cycle.again);
     cycle.failures = 0;

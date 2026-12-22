@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { script } from "@otter/runtime/migrations";
+import { script } from "@otter/runtime/sql-client";
 
 /** `serverId`: the message a server holds and sends itself (Outlook). */
 export const schedule = Effect.gen(function* () {

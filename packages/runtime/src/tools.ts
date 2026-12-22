@@ -5,7 +5,7 @@ import type { Activation } from "./ipc.ts";
 import type { ChatChange } from "@otter/contracts";
 import type { AgentAccess } from "@otter/contracts/agent-tokens";
 import type { Emit, RuntimeMode } from "@otter/contracts/agent-model";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 
 export type ToolFiles = {
   save(name: string, bytes: Uint8Array): Effect.Effect<string, Error>;
@@ -54,10 +54,10 @@ export type AgentTool = {
 
 const contributed = backendCache(() => new Map<string, () => AgentTool | undefined>());
 
-export const contributedTools = (): AgentTool[] => [
+export const contributedTools = Effect.map(catalogTools, (catalog): AgentTool[] => [
   ...Array.from(contributed().values(), (get) => get()).filter((tool) => tool !== undefined),
-  ...catalogTools(),
-];
+  ...catalog,
+]);
 
 /** Otter's own tools' names (index.ts): an extension can't take one. */
 const reserved = new Set<string>();

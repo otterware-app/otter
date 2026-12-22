@@ -166,16 +166,16 @@ export const refreshOtterAccount = Effect.fnUntraced(function* (): Effect.fn.Ret
 const usesCookie = () => platform().relaySession === "cookie";
 
 // Record expiry before notifying listeners. Keychain deletion can fail while iOS is locked.
-function markSessionEnded() {
-  if (!usesCookie() && !state("session-ended")) setState("session-ended", true);
-}
+const markSessionEnded = Effect.gen(function* () {
+  if (!usesCookie() && !(yield* state("session-ended"))) yield* setState("session-ended", true);
+});
 
 const persist = Effect.fnUntraced(function* (session: Session | null) {
   if (usesCookie()) return;
   if (session) {
     yield* attempt(() => platform().secrets.set(SESSION_SECRET, JSON.stringify(session)));
   } else {
-    yield* evaluate(() => markSessionEnded());
+    yield* markSessionEnded;
     const outcome = yield* Effect.result(attempt(() => platform().secrets.delete(SESSION_SECRET)));
     if (outcome._tag === "Failure") {
       const error = outcome.failure;
@@ -183,7 +183,7 @@ const persist = Effect.fnUntraced(function* (session: Session | null) {
       return;
     }
   }
-  if (state("session-ended")) yield* evaluate(() => setState("session-ended", false));
+  if (yield* state("session-ended")) yield* setState("session-ended", false);
 });
 
 function setSession(next: Session | null, expected: symbol, end?: "expired" | "sign-out") {
@@ -205,7 +205,7 @@ function setSession(next: Session | null, expected: symbol, end?: "expired" | "s
           return yield* Effect.fail(new SignInCancelledError());
         }
       }
-      if (!next) yield* evaluate(() => markSessionEnded());
+      if (!next) yield* markSessionEnded;
       if (!next && end !== "expired") identity.login = Symbol();
       const detached = previous && previous.user.id !== next?.user.id;
       if (detached) identity.current = null;
@@ -235,7 +235,7 @@ const readSessionData = S.decodeUnknownEffect(sessionSchema);
 
 const savedSession = Effect.fnUntraced(function* (): Effect.fn.Return<Session | null, Error> {
   if (usesCookie()) return { token: null, ...fromMe(yield* readMe()) };
-  if (state("session-ended")) {
+  if (yield* state("session-ended")) {
     yield* persist(null);
     return null;
   }

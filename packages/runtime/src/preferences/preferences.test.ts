@@ -20,13 +20,15 @@ vi.mock("../modules.ts", () => ({ runs: () => false, followUiPreferences: () => 
 const user = { id: "test-user" };
 vi.mock("../identity/otter-account.ts", () => ({ getOtterUser: () => user }));
 vi.mock("../identity/account-sync.ts", () => ({
-  canImportLocalPreferences: () => true,
+  canImportLocalPreferences: Effect.succeed(true),
   syncAccountData: answering(sync),
   mutate: answering(mutate),
   onArrived: () => {},
-  entry: (key: string) => store.get(key),
+  entry: (key: string) => Effect.sync(() => store.get(key)),
   entries: (prefix: string) =>
-    [...store].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+    Effect.sync(() =>
+      [...store].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+    ),
 }));
 vi.mock("./keybindings-store.ts", () => ({
   readKeybindings: () => Effect.succeed({ rules: null }),

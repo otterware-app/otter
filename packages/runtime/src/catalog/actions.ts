@@ -13,13 +13,12 @@ import {
   type CatalogSelection,
   type CatalogSnapshot,
 } from "@otterware/sdk/host";
-import { evaluate } from "../effects.ts";
 import { UserError } from "../logger.ts";
 import { changed, complete, create, list, matches, type Target } from "./store.ts";
 
 export type Session = {
   snapshot: CatalogSnapshot;
-  save<A>(edit: () => A): A;
+  save<A>(edit: Effect.Effect<A, Error>): Effect.Effect<A, Error>;
 };
 
 export type SelectedSubject = (
@@ -33,13 +32,17 @@ function denied() {
 }
 
 function add(session: Session, target: Target, connection: CatalogConnection, title: string) {
-  return session.save(() => {
-    if (connection.count >= CATALOG_LIMITS.records)
-      throw new UserError(`This list has reached ${CATALOG_LIMITS.records} items.`);
-    const record = create(session.snapshot.owner, target, title);
-    connection.count++;
-    return [record];
-  });
+  return session.save(
+    Effect.gen(function* () {
+      if (connection.count >= CATALOG_LIMITS.records)
+        return yield* Effect.fail(
+          new UserError(`This list has reached ${CATALOG_LIMITS.records} items.`),
+        );
+      const record = yield* create(session.snapshot.owner, target, title);
+      connection.count++;
+      return [record];
+    }),
+  );
 }
 
 export function search(snapshot: CatalogSnapshot, request: CatalogSearch) {
@@ -49,7 +52,7 @@ export function search(snapshot: CatalogSnapshot, request: CatalogSearch) {
       (command) => command.id === request.contributionId && command.action === "list",
     )
   )
-    throw denied();
+    return Effect.fail(denied());
   return matches(
     snapshot.owner,
     request.id,
@@ -88,7 +91,7 @@ export const invoke = Effect.fn("Catalog.invoke")(function* (
       return yield* Effect.fail(
         new UserError(`Choose a message with a subject of 1–${CATALOG_LIMITS.title} characters.`),
       );
-    const records = yield* evaluate(() => add(session, request, connection, input.success.title));
+    const records = yield* add(session, request, connection, input.success.title);
     return { records, revision: snapshot.revision + 1 };
   }
 
@@ -99,27 +102,27 @@ export const invoke = Effect.fn("Catalog.invoke")(function* (
           (action) => action.id === id && action.action === request.action,
         );
   if (!allowed) return yield* Effect.fail(denied());
-  return yield* evaluate(() => {
-    switch (request.action) {
-      case "list":
-        return {
-          records: list(snapshot.owner, request, request.query),
-          revision: snapshot.revision,
-        };
-      case "create":
-        return {
-          records: add(session, request, connection, request.title),
-          revision: snapshot.revision + 1,
-        };
-      case "complete":
-        return {
-          records: session.save(() => [
+  switch (request.action) {
+    case "list":
+      return {
+        records: yield* list(snapshot.owner, request, request.query),
+        revision: snapshot.revision,
+      };
+    case "create":
+      return {
+        records: yield* add(session, request, connection, request.title),
+        revision: snapshot.revision + 1,
+      };
+    case "complete":
+      return {
+        records: [
+          yield* session.save(
             complete(snapshot.owner, request, request.recordId, request.completed),
-          ]),
-          revision: snapshot.revision + 1,
-        };
-    }
-  });
+          ),
+        ],
+        revision: snapshot.revision + 1,
+      };
+  }
 });
 
 type ToolContext = { confirm(detail: string): Effect.Effect<void, Error> };
@@ -135,7 +138,7 @@ export type CatalogTool = {
 
 export function toolsFor(
   { manifest, activation, version, connections }: ActiveExtension,
-  resume: () => Session,
+  resume: Effect.Effect<Session, Error>,
 ): CatalogTool[] {
   if (!connections.length) return [];
   return (manifest.contributes.tools ?? []).map(({ id, title, action }): CatalogTool => {
@@ -174,40 +177,38 @@ export function toolsFor(
           const destination = { id: manifest.id, connectionId: data.connectionId };
           if (!connections.some(({ id }) => id === data.connectionId))
             return yield* Effect.fail(denied());
-          const resolve = () => {
-            const session = resume();
+          const resolve = Effect.gen(function* () {
+            const session = yield* resume;
             const live = activeExtensions(session.snapshot).find(
               (item) => item.manifest.id === manifest.id,
             );
             const connection = live?.connections.find((item) => item.id === data.connectionId);
             if (!live || live.activation !== activation || live.version !== version)
-              throw changed();
-            if (!connection) throw changed();
+              return yield* Effect.fail(changed());
+            if (!connection) return yield* Effect.fail(changed());
             if (
               !live.manifest.contributes.tools?.some(
                 (tool) => tool.id === id && tool.action === action,
               )
             )
-              throw denied();
+              return yield* Effect.fail(denied());
             return { session, connection };
-          };
-          const { session, connection } = yield* evaluate(resolve);
+          });
+          const { session, connection } = yield* resolve;
           if ("title" in data) {
             yield* ctx.confirm(
               "Add “" + data.title + "” to " + connection.name + " (" + manifest.id + ")?",
             );
             // Approval can outlive unrelated edits. Commit against the latest item count
             // only if the approval still names this activation and destination.
-            return yield* evaluate(() => {
-              const approved = resolve();
-              const records = add(approved.session, destination, approved.connection, data.title);
-              return { records, revision: approved.session.snapshot.revision + 1 };
-            });
+            const approved = yield* resolve;
+            return {
+              records: yield* add(approved.session, destination, approved.connection, data.title),
+              revision: approved.session.snapshot.revision + 1,
+            };
           }
           const { owner, revision } = session.snapshot;
-          const records = yield* evaluate(() =>
-            list(owner, destination, data.query, CATALOG_LIMITS.matches),
-          );
+          const records = yield* list(owner, destination, data.query, CATALOG_LIMITS.matches);
           return { records, revision };
         }),
     };

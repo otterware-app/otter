@@ -9,12 +9,10 @@ import {
   type AgentSyncResponse,
 } from "@otter/contracts/agent-sync";
 import * as Effect from "effect/Effect";
-import { evaluate } from "../effects.ts";
 import { registeredAgents } from "../extensions.ts";
 import { logger } from "../logger.ts";
-import type { SqlDatabase } from "../platform.ts";
 import { applyPage, store, touching, type Touched } from "./account-replica.ts";
-import { accountDb, ownId, setState, state, transaction } from "./account-store.ts";
+import { accountDb, ownId, setState, state } from "./account-store.ts";
 import { withSecretWrite, maskSecrets } from "./agent-secrets.ts";
 import { relayRequest, RelayError } from "./otter-account.ts";
 import { acknowledge, nextBatch, openBatch } from "./outbox.ts";
@@ -43,42 +41,40 @@ function pageChanges(pending: Map<string, AgentChange>, response: AgentSyncRespo
   return ready;
 }
 
-function refusedSecrets(db: SqlDatabase, changes: AgentMutation[]) {
-  const local = store(db, touching());
+const refusedSecrets = Effect.fnUntraced(function* (changes: AgentMutation[]) {
+  const local = yield* store(touching());
   const keys = new Set<string>();
   for (const change of changes) {
     if (change.op === "secret.set") keys.add(secretKey(change.agent, change.name));
     if (change.op !== "agent.set" && change.op !== "agent.device") continue;
-    const agent = local.get(agentKey(change.id)) as AgentRecord | null;
+    const agent = (yield* local.get(agentKey(change.id))) as AgentRecord | null;
     const type = agent && registeredAgents("all").get(agent.kind);
     if (type?.restartFields?.some((field) => field in (change.settings ?? {})))
       for (const name of type.secrets ?? []) keys.add(secretKey(change.id, name));
   }
   return keys;
-}
+});
 const readSyncResponse = S.decodeUnknownEffect(syncResponse);
 
 export const exchange = Effect.fn("Identity.exchange")(function* (
-  current: () => boolean,
-  settle: (db: SqlDatabase, touched: Touched, remote: boolean) => Effect.Effect<void, Error>,
+  current: Effect.Effect<boolean, Error>,
+  settle: (touched: Touched, remote: boolean) => Effect.Effect<void, Error>,
 ) {
   let oneByOne = false;
-  const db = accountDb();
+  const sql = yield* accountDb;
   const pending = new Map<string, AgentChange>();
-  let since = state("version") ?? 0;
-  while (current()) {
-    const client = ownId("client");
-    const { mutations: queued, groups } = yield* evaluate(() =>
-      nextBatch(db, oneByOne, client, since),
-    );
+  let since = (yield* state("version")) ?? 0;
+  while (yield* current) {
+    const client = yield* ownId("client");
+    const { mutations: queued, groups } = yield* nextBatch(oneByOne, client, since);
     const sending = queued.at(-1)?.id ?? 0;
-    if (sending > (state("sent") ?? 0)) setState("sent", sending);
+    if (sending > ((yield* state("sent")) ?? 0)) yield* setState("sent", sending);
     const mutations = yield* openBatch(queued);
-    if (!current()) return;
+    if (!(yield* current)) return;
     const reply = yield* Effect.result(
       relayRequest<unknown>("POST", "/v1/agent-sync", { client, since, mutations }),
     );
-    if (!current()) return;
+    if (!(yield* current)) return;
     if (reply._tag === "Failure") {
       const err = reply.failure;
       if (!(err instanceof RelayError && [400, 413].includes(err.status)) || !groups)
@@ -91,20 +87,17 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
         // Rebuild the copy from the relay under the changes still waiting to go.
         yield* withSecretWrite(
           Effect.gen(function* () {
-            if (!current()) return;
-            const revoked = refusedSecrets(
-              db,
-              mutations.map((m) => m.mutation),
-            );
-            yield* evaluate(() =>
-              transaction(db, () => {
-                acknowledge(db, sending);
-                maskSecrets(revoked, sending);
-                db.exec("INSERT OR IGNORE INTO agent_unconfirmed SELECT key FROM agent_entries");
-                setState("version", 0);
+            if (!(yield* current)) return;
+            const revoked = yield* refusedSecrets(mutations.map((m) => m.mutation));
+            yield* sql.withTransaction(
+              Effect.gen(function* () {
+                yield* acknowledge(sending);
+                yield* maskSecrets(revoked, sending);
+                yield* sql`INSERT OR IGNORE INTO agent_unconfirmed SELECT key FROM agent_entries`;
+                yield* setState("version", 0);
               }),
             );
-            yield* clearUnusedSecrets(db);
+            yield* clearUnusedSecrets;
           }),
         );
         pending.clear();
@@ -118,16 +111,14 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
     const changes = pageChanges(pending, response);
     yield* withSecretWrite(
       Effect.gen(function* () {
-        if (!current()) return;
-        const touched = yield* evaluate(() =>
-          applyPage(db, changes, response.lastMutationId, !response.more),
-        );
-        yield* settle(db, touched, true);
-        if (current() && !pending.size) yield* evaluate(() => setState("version", since));
-        yield* clearUnusedSecrets(db);
+        if (!(yield* current)) return;
+        const touched = yield* applyPage(changes, response.lastMutationId, !response.more);
+        yield* settle(touched, true);
+        if ((yield* current) && !pending.size) yield* setState("version", since);
+        yield* clearUnusedSecrets;
       }),
     );
-    if (!current()) return;
-    if (!response.more && !db.prepare("SELECT 1 FROM agent_outbox LIMIT 1").get()) return;
+    if (!(yield* current)) return;
+    if (!response.more && !(yield* sql`SELECT 1 FROM agent_outbox LIMIT 1`).length) return;
   }
 });

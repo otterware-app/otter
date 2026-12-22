@@ -8,7 +8,7 @@ import { OTTER_ACCOUNT_STATE_CHANNEL, type OtterAccountState } from "@otter/cont
 import { activeResources, resourceFor } from "../connections/resources.ts";
 import { removeLocalAccount } from "../connections/accounts.ts";
 import { followPreferences } from "../preferences/preferences.ts";
-import { onShutdown, periodic, subscribe, supervised } from "../background.ts";
+import { periodic, subscribe, supervised } from "../background.ts";
 import { broadcast } from "../events.ts";
 import { runs } from "../modules.ts";
 import { platform } from "../platform.ts";
@@ -128,24 +128,26 @@ const signedIn = (agentDelivered: AgentDelivery) =>
 function stop() {
   realtime().stop();
   for (const resource of activeResources()) resource.onRelayOffline?.();
-  if (runs("mail") || runs("calendar")) forgetLinked();
 }
+
+const forgetMailboxes = Effect.suspend(() =>
+  runs("mail") || runs("calendar") ? forgetLinked : Effect.void,
+).pipe(Effect.ignore({ log: "Error" }));
 
 export const followIdentity = Effect.fn("Identity.follow")(function* (
   agentDelivered: AgentDelivery,
 ) {
-  yield* onShutdown(stop);
+  yield* Effect.addFinalizer(() => Effect.andThen(Effect.sync(stop), forgetMailboxes));
   const replace = yield* FiberHandle.makeRuntime<never>();
-  const start = () => replace(supervised("Identity.session", signedIn(agentDelivered)));
+  const start = supervised("Identity.session", signedIn(agentDelivered));
   yield* subscribe(() =>
     onOtterAccountChange(() => {
-      replace(Effect.void);
       stop();
+      replace(getOtterUser() ? Effect.andThen(forgetMailboxes, start) : forgetMailboxes);
       broadcast(CHATS_CHANGED, { ids: [] });
-      if (getOtterUser()) start();
       publishState();
     }),
   );
   yield* subscribe(() => onOtterAccountFlagsChange(publishState));
-  if (getOtterUser()) start();
+  if (getOtterUser()) replace(start);
 });

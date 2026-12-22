@@ -7,7 +7,7 @@ import {
   type CatalogEntry,
 } from "@otterware/sdk/host";
 import { UserError } from "../logger.ts";
-import { changed, removeItems, type CatalogState, type Installation } from "./store.ts";
+import { changed, type CatalogState, type Installation, type Removal } from "./store.ts";
 import type { Directory } from "./directory.ts";
 
 function validateGrants(release: ExtensionRelease, grants: ExtensionPermission[]) {
@@ -78,11 +78,11 @@ function install(
   });
 }
 
-function disconnect(owner: string, { connections, release }: Installation, connectionId: string) {
+function disconnect({ connections, release }: Installation, connectionId: string): Removal {
   const at = connections.findIndex((item) => item.id === connectionId);
   if (at < 0) throw changed();
-  removeItems(owner, release.otter.id, connectionId);
   connections.splice(at, 1);
+  return { id: release.otter.id, connectionId };
 }
 
 function setGrants(current: Installation, grants: ExtensionPermission[]) {
@@ -109,14 +109,13 @@ function changeInstalled(
   current: Installation,
   change: Exclude<CatalogChange, ReleaseChange>,
   blocked: string | undefined,
-) {
+): Removal | undefined {
   switch (change.op) {
     case "uninstall":
-      removeItems(state.owner, change.id);
       state.installs.splice(state.installs.indexOf(current), 1);
-      return;
+      return { id: change.id };
     case "disconnect":
-      return disconnect(state.owner, current, change.connectionId);
+      return disconnect(current, change.connectionId);
   }
   if (blocked) throw new UserError(blocked);
   switch (change.op) {
@@ -125,27 +124,29 @@ function changeInstalled(
       current.enabled = change.enabled;
       return;
     case "grants":
-      return setGrants(current, change.grants);
+      setGrants(current, change.grants);
+      return;
     case "connect":
-      return connect(current, change.name);
+      connect(current, change.name);
+      return;
   }
 }
 
+/** Edits `state`, and says which items go with it. */
 export function changeInstall(
   state: CatalogState,
   directory: Directory,
   change: CatalogChange,
   imported?: ExtensionRelease,
-) {
+): Removal | undefined {
   const id = change.op === "import" ? imported?.otter.id : change.id;
   if (!id) throw changed();
   const unavailable = state.unavailable.get(id);
   if (unavailable) {
     if (change.op !== "uninstall")
       throw new UserError("Remove the unavailable installation before installing this extension.");
-    removeItems(state.owner, unavailable.key);
     state.unavailable.delete(id);
-    return;
+    return { id: unavailable.key };
   }
   const current = state.installs.find((install) => install.release.otter.id === id);
   const entry =
@@ -155,8 +156,9 @@ export function changeInstall(
   if ("sha256" in change) {
     const release =
       change.op === "rollback" ? (entry.installed?.previous ?? null) : (imported ?? entry.latest);
-    return switchRelease(state, entry, current, release, change);
+    switchRelease(state, entry, current, release, change);
+    return;
   }
   if (!current) throw changed();
-  changeInstalled(state, current, change, entry.blocked);
+  return changeInstalled(state, current, change, entry.blocked);
 }

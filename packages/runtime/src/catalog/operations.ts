@@ -22,21 +22,28 @@ import { logger, UserError } from "../logger.ts";
 import { invoke, search, toolsFor, type CatalogTool, type SelectedSubject } from "./actions.ts";
 import { openDirectory, type CatalogOptions } from "./directory.ts";
 import { changeInstall } from "./lifecycle.ts";
-import { changed, commit, readRevision, readState, type Installation } from "./store.ts";
+import {
+  changed,
+  commit,
+  readRevision,
+  readState,
+  removeItems,
+  type Installation,
+} from "./store.ts";
 
 export type CatalogHost = CatalogOptions & { selectedSubject?: SelectedSubject };
 
 const current = backendCache<{
-  list?: () => CatalogSnapshot | undefined;
-  tools?: () => CatalogTool[];
+  list?: Effect.Effect<CatalogSnapshot | undefined>;
+  tools?: Effect.Effect<CatalogTool[]>;
 }>(() => ({}));
 
-export function catalogTools() {
-  return current().tools?.() ?? [];
-}
+export const catalogTools = Effect.suspend(() => current().tools ?? Effect.succeed([]));
 
-export function catalogConnections(audience: "settings" | "agent" = "settings") {
-  const snapshot = current().list?.();
+export const catalogConnections = Effect.fnUntraced(function* (
+  audience: "settings" | "agent" = "settings",
+) {
+  const snapshot = yield* current().list ?? Effect.undefined;
   if (!snapshot) return [];
   return activeExtensions(snapshot).flatMap(({ manifest, connections }) => {
     if (audience === "agent" && !manifest.contributes.tools?.length) return [];
@@ -49,7 +56,7 @@ export function catalogConnections(audience: "settings" | "agent" = "settings") 
       resources: [{ kind: "tasks" as const, granted: true, enabled: true, needs: [] }],
     }));
   });
-}
+});
 
 const readList = S.decodeUnknownOption(catalogRequest.list, { onExcessProperty: "error" });
 const readSearch = S.decodeUnknownOption(catalogRequest.search, { onExcessProperty: "error" });
@@ -64,19 +71,19 @@ function parse<A>(result: Option.Option<A>) {
 export const createCatalog = Effect.fn("Catalog.start")(function* (options: CatalogHost) {
   const running = captureBackend();
   const { platform, developerMode, selectedSubject } = options;
-  function loadDirectory(privateCatalog: CatalogHost["privateCatalog"]) {
-    if (!running()) return Effect.fail(new AccountChanged());
+  const loadDirectory = Effect.fnUntraced(function* (
+    privateCatalog: CatalogHost["privateCatalog"],
+  ) {
+    if (!running()) return yield* Effect.fail(new AccountChanged());
     const owner = accountDataId();
     let installs: Installation[] = [];
     if (owner && developerMode && platform !== "ios") {
-      try {
-        installs = readState(owner).installs;
-      } catch (error) {
-        logger.failure("catalog", "Couldn't check development files", error);
-      }
+      const stored = yield* Effect.result(readState(owner));
+      if (stored._tag === "Success") installs = stored.success.installs;
+      else logger.failure("catalog", "Couldn't check development files", stored.failure);
     }
-    return openDirectory({ platform, developerMode, privateCatalog }, installs);
-  }
+    return yield* openDirectory({ platform, developerMode, privateCatalog }, installs);
+  });
 
   let directory = yield* loadDirectory(options.privateCatalog);
   if (!running()) return yield* Effect.fail(new AccountChanged());
@@ -90,7 +97,13 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
     }
   }
 
-  function session({ owner, revision }: { owner: string; revision?: number }) {
+  const session = Effect.fnUntraced(function* ({
+    owner,
+    revision,
+  }: {
+    owner: string;
+    revision?: number;
+  }) {
     const sameAccount = captureAccount();
     const policy = directory;
     function check() {
@@ -98,30 +111,34 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
         throw new AccountChanged();
       if (policy !== directory) throw changed();
     }
-    check();
-    const state = readState(owner);
-    if (revision !== undefined && state.revision !== revision) throw changed();
+    yield* evaluate(check);
+    const state = yield* readState(owner);
+    if (revision !== undefined && state.revision !== revision) return yield* Effect.fail(changed());
     const snapshot = directory.snapshot(state);
-    function save<A>(edit: () => A) {
-      check();
-      const result = commit(state, edit);
-      notify(owner);
-      return result;
-    }
+    const save = <A>(edit: Effect.Effect<A, Error>) =>
+      evaluate(check).pipe(
+        Effect.andThen(commit(state, edit)),
+        Effect.tap(() => Effect.sync(() => notify(owner))),
+      );
     return { snapshot, save, state, check, sameAccount };
-  }
+  });
 
   const operations: Operations<CatalogOperations> = {
-    list: (input) => evaluate(() => structuredClone(session(parse(readList(input))).snapshot)),
+    list: (input) =>
+      evaluate(() => parse(readList(input))).pipe(
+        Effect.flatMap(session),
+        Effect.map(({ snapshot }) => structuredClone(snapshot)),
+      ),
     search: (input) =>
-      evaluate(() => {
-        const request = parse(readSearch(input));
-        return search(session(request).snapshot, request);
+      Effect.gen(function* () {
+        const request = yield* evaluate(() => parse(readSearch(input)));
+        const { snapshot } = yield* session(request);
+        return yield* search(snapshot, request);
       }),
     inspect: (input) =>
       Effect.gen(function* () {
         const request = yield* evaluate(() => parse(readInspect(input)));
-        const { check } = yield* evaluate(() => session(request));
+        const { check } = yield* session(request);
         const release = yield* directory.inspect(request.json);
         yield* evaluate(check);
         return release;
@@ -130,17 +147,22 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
       Effect.gen(function* () {
         const request = yield* evaluate(() => parse(readChange(input)));
         const { change } = request;
-        const { state, save } = yield* evaluate(() => session(request));
+        const { state, save } = yield* session(request);
         const imported = change.op === "import" ? yield* directory.inspect(change.json) : undefined;
-        return yield* evaluate(() => {
-          save(() => changeInstall(state, directory, change, imported));
-          return structuredClone(directory.snapshot(state));
-        });
+        yield* save(
+          Effect.gen(function* () {
+            const removal = yield* evaluate(() =>
+              changeInstall(state, directory, change, imported),
+            );
+            if (removal) yield* removeItems(state.owner, removal);
+          }),
+        );
+        return yield* evaluate(() => structuredClone(directory.snapshot(state)));
       }),
     invoke: (input) =>
       Effect.gen(function* () {
         const request = yield* evaluate(() => parse(readInvoke(input)));
-        const host = yield* evaluate(() => session(request));
+        const host = yield* session(request);
         return yield* invoke(host, request.invocation, selectedSubject);
       }),
   };
@@ -154,26 +176,23 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
       }
     | undefined;
 
-  function live() {
+  const live = Effect.gen(function* () {
     const owner = activeAccountDataId();
     if (!running() || !owner || platform === "ios") {
       cached = undefined;
       return;
     }
-    try {
+    return yield* Effect.gen(function* () {
       if (
         cached?.snapshot.owner === owner &&
         cached.sameAccount() &&
-        cached.snapshot.revision === readRevision(owner)
+        cached.snapshot.revision === (yield* readRevision(owner))
       )
         return cached;
-      const { snapshot, check, sameAccount } = session({ owner });
+      const { snapshot, check, sameAccount } = yield* session({ owner });
       const previous = cached?.sameAccount() ? cached.registered : undefined;
       const registered = new Map<string, CatalogTool[]>();
-      const resume = () => {
-        check();
-        return session({ owner });
-      };
+      const resume = Effect.andThen(evaluate(check), session({ owner }));
       const tools = activeExtensions(snapshot).flatMap((extension) => {
         const key = registrationKey(owner, extension);
         const group = previous?.get(key) ?? toolsFor(extension, resume);
@@ -182,11 +201,16 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
       });
       cached = { snapshot, sameAccount, registered, tools };
       return cached;
-    } catch (error) {
-      cached = undefined;
-      logger.failure("catalog", "Couldn't load extensions", error);
-    }
-  }
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          cached = undefined;
+          logger.failure("catalog", "Couldn't load extensions", error);
+          return undefined;
+        }),
+      ),
+    );
+  });
 
   let refresh = 0;
   const replacePrivateCatalog = Effect.fn("Catalog.replacePrivateCatalog")(function* (
@@ -194,27 +218,26 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
   ) {
     const generation = ++refresh;
     const next = yield* loadDirectory(privateCatalog);
-    yield* evaluate(() => {
-      if (!running()) throw new AccountChanged();
-      if (generation !== refresh) throw changed();
-      directory = next;
-      cached = undefined;
-      const owner = accountDataId();
-      if (!owner) return;
-      try {
-        const state = readState(owner);
-        commit(state, () => {
+    if (!running()) return yield* Effect.fail(new AccountChanged());
+    if (generation !== refresh) return yield* Effect.fail(changed());
+    directory = next;
+    cached = undefined;
+    const owner = accountDataId();
+    if (!owner) return;
+    yield* Effect.gen(function* () {
+      const state = yield* readState(owner);
+      yield* commit(
+        state,
+        Effect.sync(() => {
           for (const item of state.installs)
             if (next.blocked(item.release, item.source)) item.activation = crypto.randomUUID();
-        });
-      } finally {
-        notify(owner);
-      }
-    });
+        }),
+      );
+    }).pipe(Effect.ensuring(Effect.sync(() => notify(owner))));
   });
 
-  const tools = () => live()?.tools ?? [];
-  current().list = () => live()?.snapshot;
+  const tools = Effect.map(live, (found) => found?.tools ?? []);
+  current().list = Effect.map(live, (found) => found?.snapshot);
   current().tools = tools;
   return { operations, tools, replacePrivateCatalog };
 });

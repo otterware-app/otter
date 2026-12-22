@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { script } from "@otter/runtime/migrations";
+import { script } from "@otter/runtime/sql-client";
 
 // An app from before numbered migrations looks for this, on a computer moved back to it.
 const SCHEMA_VERSION = 3;
