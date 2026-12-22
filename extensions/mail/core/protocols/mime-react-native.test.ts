@@ -111,7 +111,7 @@ describe("parseMessage on React Native's Blob", () => {
     ]);
     const [binary, csv, notes] = parsed.attachments;
     expect(binary!.bytes).toEqual(everyByte);
-    expect(utf8Decode(csv!.bytes).trimEnd()).toBe("name,count\notters,3");
+    expect(utf8Decode(csv!.bytes)).toBe("name,count\r\notters,3");
     expect(utf8Decode(notes!.bytes).trimEnd()).toBe("naïve");
   });
 

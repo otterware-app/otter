@@ -51,7 +51,7 @@
     "@otter/runtime": "workspace:*",
     "@otter/shared": "workspace:*",
     "@otter/ui": "workspace:*",
-    "@shadcn/react": "^0.2.0",
+    "@shadcn/react": "^0.2.1",
     "@tanstack/react-query": "catalog:",
     "effect": "catalog:",
     "lucide-react": "^0.542.0",
