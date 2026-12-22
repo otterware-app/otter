@@ -9,7 +9,7 @@ export function useLatest<T>(value: T) {
   return ref;
 }
 
-type Handler = (...args: any[]) => unknown;
+type Handler = (...args: never[]) => unknown;
 
 /**
  * The handlers as functions that keep their identity and call the latest: passed down, they
