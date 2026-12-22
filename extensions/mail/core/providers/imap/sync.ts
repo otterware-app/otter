@@ -1,6 +1,6 @@
 import { z } from "zod";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import {
   ImapError,

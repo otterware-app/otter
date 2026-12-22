@@ -163,7 +163,7 @@ const thread = (accountId: string) =>
 
 afterEach(async () => {
   for (const account of await accounts.listAccounts()) {
-    await provider.removeAccount(account.id);
+    await Effect.runPromise(provider.removeAccount(account.id));
     await accounts.removeAccount(account.id);
   }
 });

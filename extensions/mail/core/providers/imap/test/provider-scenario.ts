@@ -81,7 +81,7 @@ async function sync(accountId: string): Promise<MessageSummary[]> {
       newMail.push(...messages);
     },
   };
-  await provider.sync(accountId, ctx);
+  await Effect.runPromise(provider.sync(accountId, ctx));
   return newMail;
 }
 
@@ -149,7 +149,7 @@ export function providerScenario(
 
   afterAll(async () => {
     if (seed) await runProtocol(seed.logout());
-    await provider.removeAccount(accountId);
+    await Effect.runPromise(provider.removeAccount(accountId));
   });
 
   it("isn't signed in without a password", () => {
@@ -665,12 +665,14 @@ export function providerScenario(
     expect(inbox("me@riverbank.example")).toEqual([]);
     expect(inbox("mail@riverbank.example")).toEqual(["Saturday", "Sunday"]);
     expect(provider.needsBackfill!(accountId)).toBe(true);
-    await provider.backfill!(accountId, {
-      update: () => {},
-      bumpRevision: () => {},
-      assertActive: () => {},
-      newMail: async () => {},
-    });
+    await Effect.runPromise(
+      provider.backfill!(accountId, {
+        update: () => {},
+        bumpRevision: () => {},
+        assertActive: () => {},
+        newMail: async () => {},
+      }),
+    );
     expect(provider.needsBackfill!(accountId)).toBe(false);
     expect(inbox("me@riverbank.example")).toEqual(["Saturday", "Sunday"]);
     expect(inbox("mail@riverbank.example")).toEqual(["Saturday"]);
@@ -837,7 +839,7 @@ export function providerScenario(
 
   it("says what's wrong with a wrong password", async () => {
     const { settings, password } = server();
-    await provider.removeAccount(accountId);
+    await Effect.runPromise(provider.removeAccount(accountId));
     await setImapPassword(accountId, "nope");
     try {
       const err = await sync(accountId).catch((e: unknown) => e);
