@@ -83,15 +83,16 @@ const readRows = S.decodeUnknownEffect(
 );
 
 const reallyChangedKeys = Effect.fnUntraced(function* ({ before }: Touched) {
+  if (!before.size) return [];
   const sql = yield* accountDb;
-  const changed: string[] = [];
-  for (const [key, was] of before) {
-    const [row] = yield* readRows(
-      yield* sql`SELECT key, value FROM agent_entries WHERE key = ${key}`,
-    );
-    if ((row?.value ?? null) !== (was ?? null)) changed.push(key);
-  }
-  return changed;
+  const rows = yield* readRows(
+    yield* sql`SELECT key, value FROM agent_entries
+      WHERE key IN (SELECT value FROM json_each(${JSON.stringify([...before.keys()])}))`,
+  );
+  const now = new Map(rows.map(({ key, value }) => [key, value]));
+  return [...before]
+    .filter(([key, was]) => (now.get(key) ?? null) !== (was ?? null))
+    .map(([key]) => key);
 });
 
 const CHAT_KINDS = new Set(["chat", "turn"]);

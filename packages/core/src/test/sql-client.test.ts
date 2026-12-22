@@ -48,15 +48,11 @@ it("keeps what undisturbed work read true until it writes", async () => {
 
 it("answers at once, outside an Effect, whatever else is using the database", async () => {
   const { read } = counter();
-  let busy = true;
-  const others = Effect.runPromise(together(Effect.repeat(read, { times: 500 }))).then(() => {
-    busy = false;
-  });
-  while (busy) {
+  const others = Effect.runFork(together(Effect.repeat(read, { times: 500 })));
+  while (!others.pollUnsafe()) {
     expect(Effect.runSync(read)).toBe(0);
     await new Promise((resolve) => setImmediate(resolve));
   }
-  await others;
 });
 
 it("undoes a failed or interrupted transaction, and only its own part inside another", async () => {

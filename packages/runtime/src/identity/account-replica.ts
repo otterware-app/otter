@@ -54,9 +54,6 @@ export const store = Effect.fnUntraced(function* (touched: Touched) {
     const [row] = yield* readValues(yield* sql`SELECT value FROM agent_entries WHERE key = ${key}`);
     return row?.value;
   });
-  const touch = Effect.fnUntraced(function* (key: string) {
-    if (!touched.before.has(key)) touched.before.set(key, yield* raw(key));
-  });
   const local: AgentStore<SqlError | S.SchemaError> = {
     get: Effect.fnUntraced(function* (key) {
       const value = yield* raw(key);
@@ -78,8 +75,9 @@ export const store = Effect.fnUntraced(function* (touched: Touched) {
         value = value === null ? null : true;
       }
       const json = value === null ? null : JSON.stringify(value);
-      if ((yield* raw(key)) === json) return;
-      yield* touch(key);
+      const before = yield* raw(key);
+      if (before === json) return;
+      if (!touched.before.has(key)) touched.before.set(key, before);
       const turn = kind === "turn" ? (value as TurnRecord | null) : null;
       const row = {
         key,
