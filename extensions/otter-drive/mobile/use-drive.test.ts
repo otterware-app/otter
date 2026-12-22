@@ -1,14 +1,52 @@
-import { beforeEach, expect, it, vi } from "vite-plus/test";
+// @vitest-environment jsdom
+import { useDriveStatus } from "@otter/extension-otter-drive/shared/hooks";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, renderHook } from "@testing-library/react";
+import { createElement, type PropsWithChildren } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { readDrive, runDriveChange, saveDrive } from "./use-drive.ts";
+import { readDrive, runDriveChange, saveDrive, useDriveChange } from "./use-drive.ts";
 
 const notice = vi.fn();
 const storage = new Map<string, string>();
 vi.mock("@otter/client/host", () => ({ host: () => ({ notice, storage }) }));
 
+const events = new Map<string, () => void>();
+
 beforeEach(() => {
   notice.mockClear();
   storage.clear();
+  events.clear();
+  vi.stubGlobal("desktopBridge", {
+    invoke: () => new Promise(() => {}),
+    on: (name: string, listener: () => void) => {
+      events.set(name, listener);
+      return () => events.delete(name);
+    },
+  });
+});
+afterEach(cleanup);
+
+it("runs a change from the first render, before the session began, until the account changes", async () => {
+  const client = new QueryClient();
+  const { result } = renderHook(
+    () => {
+      useDriveStatus();
+      return useDriveChange("my-drive");
+    },
+    {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(QueryClientProvider, { client }, children),
+    },
+  );
+  const write = vi.fn(async () => "created");
+  const startChange = result.current;
+  expect(await startChange()(write)).toEqual({ value: "created" });
+
+  const confirm = startChange();
+  events.get("otterDrive:account")!();
+  expect(await confirm(write)).toBeNull();
+  expect(write).toHaveBeenCalledOnce();
 });
 
 it("restores only the last drive belonging to the current account copy", () => {

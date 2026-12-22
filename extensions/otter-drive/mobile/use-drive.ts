@@ -33,7 +33,11 @@ export function saveDrive(owner: string | null, id: string) {
   }
 }
 
-/** Refresh the same account after a write, but only finish the action on its original screen or row. */
+/**
+ * Starts a change when its action is chosen, before any prompt: a native confirmation can outlive
+ * the account that presented it. The change refreshes that account after its write, but only
+ * finishes on its original screen or row.
+ */
 export function useDriveChange(id: string | undefined) {
   const client = useQueryClient();
   const refresh = useRefresh();
@@ -46,13 +50,16 @@ export function useDriveChange(id: string | undefined) {
     };
   }, [target]);
 
-  // A native confirmation can outlive the account that presented it.
-  const scope = {
-    sameSession: captureDriveSession(client),
-    sameTarget: () => !!id && active.current === target,
-    refresh,
+  return () => {
+    // Not while rendering: the session can start after the first render, and the React Compiler
+    // would keep what that render read.
+    const scope = {
+      sameSession: captureDriveSession(client),
+      sameTarget: () => !!id && active.current === target,
+      refresh,
+    };
+    return <T>(action: Change<T>, done?: string) => runDriveChange(scope, action, done);
   };
-  return <T>(action: Change<T>, done?: string) => runDriveChange(scope, action, done);
 }
 
 type Change<T> = (current: () => boolean) => Promise<T>;

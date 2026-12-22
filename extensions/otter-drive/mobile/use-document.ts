@@ -21,13 +21,13 @@ export function useDocument(ref: DocumentRef) {
   const version = selected === current ? null : selected;
   const choose = (number: number) => setSelected(number === current ? null : number);
 
-  const run = useDriveChange(ref.id);
+  const startChange = useDriveChange(ref.id);
   const promoting = useRef(false);
   async function promote() {
     if (version === null || promoting.current) return;
     promoting.current = true;
     try {
-      const ok = await run(
+      const ok = await startChange()(
         () => driveApi.promoteVersion(ref.id, ref.folderId, version),
         `Version ${version} is current again`,
       );
