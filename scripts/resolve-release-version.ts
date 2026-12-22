@@ -71,7 +71,14 @@ function stableTags(prefix: string): string[] {
     .filter((tag) => tag.startsWith(prefix) && /^\d+\.\d+\.\d+$/.test(tag.slice(prefix.length)));
 }
 
-function main(): void {
+function nightlyTags(): string[] {
+  const args = ["tag", "--list", "v*-nightly.*", "--sort=-v:refname"];
+  return NodeChildProcess.execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" })
+    .trim()
+    .split("\n");
+}
+
+function readArguments() {
   const { values } = parseArgs({
     options: {
       app: { type: "string", default: "mac" },
@@ -85,71 +92,69 @@ function main(): void {
       "github-output": { type: "boolean", default: false },
     },
   });
-  const app = APPS[values.app as App];
-  if (!app) throw new Error(`Unknown app: ${values.app}`);
-  if (values.channel !== "stable" && values.channel !== "nightly") {
-    throw new Error(`Unknown release channel: ${values.channel}`);
-  }
-  if (values.channel === "nightly" && (values.app !== "mac" || values.version || values.tag)) {
+  const { channel } = values;
+  if (!APPS[values.app as App]) throw new Error(`Unknown app: ${values.app}`);
+  if (channel !== "stable" && channel !== "nightly")
+    throw new Error(`Unknown release channel: ${channel}`);
+  const isDesktopWithoutVersion = values.app === "mac" && !values.version && !values.tag;
+  if (channel === "nightly" && !isDesktopWithoutVersion)
     throw new Error("Nightlies build the Mac/Linux app with an automatically derived version.");
-  }
-  const tags = stableTags(app.prefix);
-  const explicit = (values.version?.trim() || values.tag?.trim() || "").replace(
-    new RegExp(`^${app.prefix}`),
-    "",
-  );
-  let version: string;
-  const nightly =
-    values.channel === "nightly"
-      ? nightlyReleaseMetadata(
-          tags[0] ?? app.sourceVersion(),
-          values.date ?? "",
-          values["run-number"] ?? "",
-          values.sha ?? "",
-        )
-      : null;
-  if (nightly) {
-    version = nightly.version;
-  } else if (explicit) {
-    version = explicit;
-  } else if (tags[0]) {
-    const bump = values.bump as Bump;
-    if (!["patch", "minor", "major"].includes(bump)) throw new Error(`Unknown bump: ${bump}`);
-    version = bumpVersion(tags[0], bump);
-    if (values.app === "agents") {
-      const configured = app.sourceVersion();
-      if (configured.localeCompare(version, "en", { numeric: true }) > 0) version = configured;
-    }
-  } else {
-    version = app.sourceVersion();
-  }
-  if (!/^\d+\.\d+\.\d+$/.test(version) && !nightly)
-    throw new Error(`Invalid stable release version: ${version}`);
-  const tag = `${app.prefix}${version}`;
-  // A pushed tag already exists; a dispatched release must not reuse one.
-  if (!values.tag && tags.includes(tag)) throw new Error(`${tag} was already released.`);
+  return { ...values, app: values.app as App };
+}
 
-  const stable = !isNightlyVersion(version);
-  const nightlyTags = NodeChildProcess.execFileSync(
-    "git",
-    ["tag", "--list", "v*-nightly.*", "--sort=-v:refname"],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-    .trim()
-    .split("\n");
+type Arguments = ReturnType<typeof readArguments>;
+
+function nightlyRelease(args: Arguments, latestStable: string | undefined) {
+  const base = latestStable ?? APPS[args.app].sourceVersion();
+  return nightlyReleaseMetadata(base, args.date ?? "", args["run-number"] ?? "", args.sha ?? "");
+}
+
+function stableRelease(args: Arguments, latestStable: string | undefined) {
+  const { prefix, name } = APPS[args.app];
+  const requested = args.version?.trim() || args.tag?.trim() || "";
+  const version =
+    requested.replace(new RegExp(`^${prefix}`), "") || nextStableVersion(args, latestStable);
+  if (!/^\d+\.\d+\.\d+$/.test(version))
+    throw new Error(`Invalid stable release version: ${version}`);
+  return { version, tag: `${prefix}${version}`, name: `${name} ${version}` };
+}
+
+function nextStableVersion({ app, bump }: Arguments, latestStable: string | undefined): string {
+  const { sourceVersion } = APPS[app];
+  if (!latestStable) return sourceVersion();
+  if (!isBump(bump)) throw new Error(`Unknown bump: ${bump}`);
+  const bumped = bumpVersion(latestStable, bump);
+  if (app !== "agents") return bumped;
+  const configured = sourceVersion();
+  const isAhead = configured.localeCompare(bumped, "en", { numeric: true }) > 0;
+  return isAhead ? configured : bumped;
+}
+
+const isBump = (bump: string): bump is Bump => ["patch", "minor", "major"].includes(bump);
+
+function main(): void {
+  const args = readArguments();
+  const isNightly = args.channel === "nightly";
+  const tags = stableTags(APPS[args.app].prefix);
+  const release = isNightly ? nightlyRelease(args, tags[0]) : stableRelease(args, tags[0]);
+  const { version, tag, name } = release;
+  const isAlreadyPushed = Boolean(args.tag);
+  if (!isAlreadyPushed && tags.includes(tag)) throw new Error(`${tag} was already released.`);
+
+  const isStable = !isNightlyVersion(version);
+  const previousNightly = isNightly
+    ? nightlyTags().find((other) => other !== tag && isNightlyVersion(other.slice(1)))
+    : undefined;
   const outputs = {
     version,
     tag,
-    name: nightly?.name ?? `${app.name} ${version}`,
-    prerelease: String(!stable),
-    make_latest: String(stable),
-    previous_tag:
-      (nightly ? nightlyTags.find((t) => t !== tag && isNightlyVersion(t.slice(1))) : undefined) ??
-      tags.find((t) => t !== tag) ??
-      "",
+    name,
+    prerelease: String(!isStable),
+    make_latest: String(isStable),
+    previous_tag: previousNightly ?? tags.find((other) => other !== tag) ?? "",
   };
   const lines = Object.entries(outputs).map(([key, value]) => `${key}=${value}`);
-  if (values["github-output"] && process.env.GITHUB_OUTPUT) {
+  if (args["github-output"] && process.env.GITHUB_OUTPUT) {
     NodeFS.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
   }
   console.log(lines.join("\n"));

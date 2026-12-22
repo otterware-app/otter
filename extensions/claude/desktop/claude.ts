@@ -8,14 +8,7 @@ import {
   readAgentFile,
   withAttachmentPaths,
 } from "@otter/otter-desktop/extension-kit";
-import {
-  agentActivity,
-  TOOL_OUTPUT_CHARS,
-  claudeStep,
-  readAttachment,
-  TextStream,
-  toBase64,
-} from "@otter/core/extension-kit";
+import { agentActivity, readAttachment, TextStream, toBase64 } from "@otter/core/extension-kit";
 import type {
   AgentType,
   ChatProvider,
@@ -30,7 +23,7 @@ import { claudeVersion, probe } from "./probe.ts";
 import { claudeBinary, loadClaudeSdk } from "./sdk.ts";
 import { openSession, armIdle, closeSession } from "./sessions.ts";
 import { permissionMode } from "./permissions.ts";
-import { resultText } from "./messages.ts";
+import { chatHistory } from "./history.ts";
 
 const PROBE_TIMEOUT_MS = 25_000;
 
@@ -239,41 +232,7 @@ export function createClaude(): ChatProvider<ClaudeSettings> {
       const messages = await getSessionMessages(sessionId, {
         dir: await agentWorkspace(),
       });
-      const out: ChatSessionMessage[] = [];
-      const hidden = new Set<string>();
-      for (const m of messages) {
-        if (m.parent_tool_use_id) continue;
-        const content = (m.message as { content?: unknown })?.content;
-        const blocks =
-          typeof content === "string"
-            ? [{ type: "text", text: content }]
-            : Array.isArray(content)
-              ? content
-              : [];
-        for (const block of blocks as {
-          type?: string;
-          id?: string;
-          tool_use_id?: string;
-          text?: string;
-          name?: string;
-          input?: Record<string, unknown>;
-          content?: unknown;
-        }[]) {
-          if (m.type === "user" && block.type === "text" && block.text)
-            out.push({ role: "user", text: block.text });
-          else if (m.type === "user" && block.type === "tool_result") {
-            if (block.tool_use_id && hidden.has(block.tool_use_id)) continue;
-            out.push({ role: "tool", text: resultText(block.content).slice(0, TOOL_OUTPUT_CHARS) });
-          } else if (m.type === "assistant" && block.type === "text" && block.text)
-            out.push({ role: "assistant", text: block.text });
-          else if (m.type === "assistant" && block.type === "tool_use" && block.name) {
-            const step = claudeStep(block.name, block.input ?? {});
-            if (step) out.push({ role: "assistant", text: "", toolCalls: [step] });
-            else if (block.id) hidden.add(block.id);
-          }
-        }
-      }
-      return out;
+      return chatHistory(messages);
     },
 
     readFile: (_settings, _sessionId, href) => readAgentFile(href),

@@ -121,7 +121,7 @@ function ensureGlass(): void {
   }
 }
 
-function prepareRelay(wrangler: string): void {
+function prepareRelay(): void {
   const relayDir = NodePath.join(repoRoot, "apps/otter-server");
   const varsFile = NodePath.join(relayDir, ".dev.vars");
   const vars = NodeFS.existsSync(varsFile) ? parseEnv(NodeFS.readFileSync(varsFile, "utf8")) : {};
@@ -154,7 +154,12 @@ interface Task {
   readonly cwd: string;
 }
 
-async function main(): Promise<void> {
+const vp = NodePath.join(repoRoot, "node_modules", ".bin", "vp");
+const wrangler = NodePath.join(repoRoot, "apps/otter-server/node_modules/.bin/wrangler");
+// Beside wrangler.jsonc, so Wrangler still finds the relay's .dev.vars.
+const relayConfig = NodePath.join(repoRoot, "apps/otter-server/.wrangler.local.jsonc");
+
+function readCommand() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
@@ -166,149 +171,139 @@ async function main(): Promise<void> {
       help: { type: "boolean", short: "h", default: false },
     },
   });
-  if (values.help) {
-    console.log(HELP);
-    return;
-  }
+  if (values.help) return null;
   const mode = (positionals[0] ?? "dev") as Mode;
   if (!(mode in MODES)) throw new Error(`Unknown mode "${mode}".\n\n${HELP}`);
   const { app, data } = MODES[mode];
-  const desktop = app === "desktop";
   const agents = values.agents ? parseAgents(values.agents) : [];
   if (agents.length > 0 && data !== "demo" && data !== "fake") {
     throw new Error("--agents goes with a :demo or :fake run.");
   }
-  // The web app signs in through a relay; the made-up mailbox needs none.
-  const relay = app === "web" && data !== "fake";
+  const signsInThroughRelay = app === "web" && data !== "fake";
+  return { ...values, dryRun: values["dry-run"], app, data, agents, relay: signsInThroughRelay };
+}
 
-  const { offset, source } = resolvePortOffset(process.env, repoRoot);
-  const explicitPort = process.env.PORT?.trim();
-  let port: number;
-  let portSource: string;
-  if (explicitPort) {
-    port = Number(explicitPort);
-    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-      throw new Error(`PORT must be a valid port number; received "${explicitPort}".`);
-    }
-    portSource = `PORT=${port}`;
-  } else {
-    const preferred = BASE_WEB_PORT + offset;
-    port = values["dry-run"] ? preferred : await findFreePort(preferred);
-    portSource = port === preferred ? source : `${source}; ${preferred} was busy`;
+type Command = NonNullable<ReturnType<typeof readCommand>>;
+
+function exactPort(text: string): number {
+  const port = Number(text);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error(`PORT must be a valid port number; received "${text}".`);
   }
-  const devServerUrl = `http://localhost:${port}`;
+  return port;
+}
+
+const pickPort = (preferred: number, dryRun: boolean) =>
+  dryRun ? preferred : findFreePort(preferred);
+
+async function resolveWebPort(offset: number, source: string, dryRun: boolean) {
+  const explicitPort = process.env.PORT?.trim();
+  if (explicitPort) {
+    const port = exactPort(explicitPort);
+    return { port, portSource: `PORT=${port}` };
+  }
+  const preferred = BASE_WEB_PORT + offset;
+  const port = await pickPort(preferred, dryRun);
+  return { port, portSource: port === preferred ? source : `${source}; ${preferred} was busy` };
+}
+
+async function resolveDebugPort(port: number, dryRun: boolean): Promise<number> {
+  const configured = process.env.OTTER_REMOTE_DEBUGGING_PORT?.trim();
+  return configured ? Number(configured) : pickPort(port + 1000, dryRun);
+}
+
+async function resolveRun(command: Command) {
+  const { app, data, home, dryRun } = command;
+  const { offset, source } = resolvePortOffset(process.env, repoRoot);
+  const { port, portSource } = await resolveWebPort(offset, source, dryRun);
   // The relay's origin is baked into the web app's sign-in and its CORS, so it
   // doesn't move to a free port: a busy one fails loudly instead.
   const relayPort = BASE_RELAY_PORT + offset;
-  const relayUrl = `http://localhost:${relayPort}`;
+  const desktop = app === "desktop";
+  return {
+    ...command,
+    desktop,
+    offset,
+    port,
+    portSource,
+    devServerUrl: `http://localhost:${port}`,
+    relayPort,
+    relayUrl: `http://localhost:${relayPort}`,
+    dataHome: desktop ? desktopDataHome(data, home) : undefined,
+    debugPort: desktop ? await resolveDebugPort(port, dryRun) : 0,
+  };
+}
 
-  const vp = NodePath.join(repoRoot, "node_modules", ".bin", "vp");
-  const wrangler = NodePath.join(repoRoot, "apps/otter-server/node_modules/.bin/wrangler");
-  // Beside wrangler.jsonc, so Wrangler still finds the relay's .dev.vars.
-  const relayConfig = NodePath.join(repoRoot, "apps/otter-server/.wrangler.local.jsonc");
-  const tasks: Task[] = [
-    { name: "web", command: vp, args: ["dev"], cwd: NodePath.join(repoRoot, "apps/otter-web") },
+type Run = Awaited<ReturnType<typeof resolveRun>>;
+
+function relayTask({ data, relayPort, relayUrl, devServerUrl }: Run): Task {
+  const vars = [
+    `BETTER_AUTH_URL:${relayUrl}`,
+    `APP_ORIGIN:${devServerUrl}`,
+    "COOKIE_DOMAIN:",
+    "TUNNEL_ALLOW_PRIVATE:true",
+    ...(data === "demo" ? ["DEV_DEMO:true"] : []),
   ];
-  if (relay) {
-    tasks.push({
-      name: "relay",
-      command: wrangler,
-      args: [
-        "dev",
-        "--config",
-        relayConfig,
-        "--port",
-        String(relayPort),
-        "--local-upstream",
-        `localhost:${relayPort}`,
-        "--var",
-        `BETTER_AUTH_URL:${relayUrl}`,
-        "--var",
-        `APP_ORIGIN:${devServerUrl}`,
-        "--var",
-        "COOKIE_DOMAIN:",
-        "--var",
-        "TUNNEL_ALLOW_PRIVATE:true",
-        ...(data === "demo" ? ["--var", "DEV_DEMO:true"] : []),
-      ],
-      cwd: NodePath.join(repoRoot, "apps/otter-server"),
-    });
-  }
-  if (desktop) {
+  return {
+    name: "relay",
+    command: wrangler,
+    args: [
+      "dev",
+      "--config",
+      relayConfig,
+      "--port",
+      String(relayPort),
+      "--local-upstream",
+      `localhost:${relayPort}`,
+      ...vars.flatMap((value) => ["--var", value]),
+    ],
+    cwd: NodePath.join(repoRoot, "apps/otter-server"),
+  };
+}
+
+function tasksFor(run: Run): Task[] {
+  const web = NodePath.join(repoRoot, "apps/otter-web");
+  const desktop = NodePath.join(repoRoot, "apps/otter-desktop");
+  const tasks: Task[] = [{ name: "web", command: vp, args: ["dev"], cwd: web }];
+  if (run.relay) tasks.push(relayTask(run));
+  if (run.desktop) {
+    const electron = ["scripts/dev-electron.mjs"];
     tasks.push(
-      {
-        name: "pack",
-        command: vp,
-        args: ["pack", "--watch"],
-        cwd: NodePath.join(repoRoot, "apps/otter-desktop"),
-      },
-      {
-        name: "electron",
-        command: process.execPath,
-        args: ["scripts/dev-electron.mjs"],
-        cwd: NodePath.join(repoRoot, "apps/otter-desktop"),
-      },
+      { name: "pack", command: vp, args: ["pack", "--watch"], cwd: desktop },
+      { name: "electron", command: process.execPath, args: electron, cwd: desktop },
     );
   }
+  return tasks;
+}
 
-  const dataHome = desktop ? desktopDataHome(data, values.home) : undefined;
-  const configuredDebugPort = process.env.OTTER_REMOTE_DEBUGGING_PORT?.trim();
-  const debugPort = !desktop
-    ? 0
-    : configuredDebugPort !== undefined && configuredDebugPort !== ""
-      ? Number(configuredDebugPort)
-      : values["dry-run"]
-        ? port + 1000
-        : await findFreePort(port + 1000);
-  console.log(`[dev] ${devServerUrl} (${portSource})`);
+function announce(run: Run): void {
+  const { app, data, agents, debugPort } = run;
+  console.log(`[dev] ${run.devServerUrl} (${run.portSource})`);
   if (app === "web" && data === "fake") {
     console.log("[dev] Made-up mailbox (?reset-demo starts it over)");
   }
-  if (relay) console.log(`[dev] Relay: ${relayUrl}`);
+  if (run.relay) console.log(`[dev] Relay: ${run.relayUrl}`);
   if (agents.length > 0) console.log(`[dev] Agents: ${agents.join(", ")} (pnpm agents-server)`);
-  if (desktop) console.log(`[dev] Data (${data}): ${desktopStateDir(dataHome)}`);
+  if (run.desktop) console.log(`[dev] Data (${data}): ${desktopStateDir(run.dataHome)}`);
   if (debugPort > 0) console.log(`[dev] DevTools: http://127.0.0.1:${debugPort}`);
-  if (values["dry-run"]) {
-    for (const task of tasks) {
-      console.log(
-        `[dev] ${task.name}: (cd ${task.cwd} && ${[task.command, ...task.args].join(" ")})`,
-      );
-    }
-    return;
-  }
-  if (!NodeFS.existsSync(vp)) throw new Error("vite-plus is not installed. Run `pnpm install`.");
+}
 
-  stopLeftoverGroups();
-  if (relay) {
-    NodeFS.writeFileSync(relayConfig, localConfig());
-    prepareRelay(wrangler);
-  }
-  // The gateways start before the tasks whose shutdown stops them.
-  const stopStartingAgents = () => {
-    stopAgents(offset);
-    process.exit(130);
-  };
-  if (agents.length > 0) process.once("SIGINT", stopStartingAgents);
-  const dataEnv = await prepareData(app, data, {
-    home: values.home,
-    reset: values.reset,
-    login: values.login,
-    agents,
-    portOffset: offset,
+function prepareDesktopBuild(): void {
+  ensureTranslator();
+  ensureGlass();
+  // A stale bundle would let Electron start before the first fresh build.
+  NodeFS.rmSync(NodePath.join(repoRoot, "apps/otter-desktop/dist-electron"), {
+    recursive: true,
+    force: true,
   });
-  if (desktop) {
-    ensureTranslator();
-    ensureGlass();
-    // A stale bundle would let Electron start before the first fresh build.
-    NodeFS.rmSync(NodePath.join(repoRoot, "apps/otter-desktop/dist-electron"), {
-      recursive: true,
-      force: true,
-    });
-  }
+}
 
+function taskEnv(
+  { data, relay, port, devServerUrl, relayUrl, debugPort }: Run,
+  dataEnv: Record<string, string>,
+): NodeJS.ProcessEnv {
   const trustImapServer = data !== "fake" && NodeFS.existsSync(imapServerCa);
-
-  const env: NodeJS.ProcessEnv = {
+  return {
     ...process.env,
     // Only the data's own home: an inherited one could be the installed app's.
     OTTER_HOME: undefined,
@@ -326,43 +321,32 @@ async function main(): Promise<void> {
       : {}),
     FORCE_COLOR: process.env.FORCE_COLOR ?? (process.stdout.isTTY ? "1" : "0"),
   };
+}
 
-  const children = new Map<string, NodeChildProcess.ChildProcess>();
+function runUntilOneStops(tasks: Task[], env: NodeJS.ProcessEnv, afterwards: () => void) {
+  const children: NodeChildProcess.ChildProcess[] = [];
   let shuttingDown = false;
 
   const shutdown = async (exitCode: number): Promise<never> => {
     if (!shuttingDown) {
       shuttingDown = true;
-      const running = [...children.values()].filter((child) => child.exitCode === null);
+      const running = children.filter((child) => child.exitCode === null);
       const exited = running.map(
         (child) => new Promise<void>((resolve) => child.once("exit", () => resolve())),
       );
       for (const child of running) signalGroup(child, "SIGTERM");
       const timeout = new Promise<void>((resolve) => setTimeout(resolve, SHUTDOWN_GRACE_MS));
       await Promise.race([Promise.all(exited), timeout]);
-      for (const child of children.values()) signalGroup(child, "SIGKILL");
-      if (agents.length > 0) stopAgents(offset);
+      for (const child of children) signalGroup(child, "SIGKILL");
+      afterwards();
     }
     process.exit(exitCode);
   };
 
   tasks.forEach((task, index) => {
     const prefix = `${COLORS[index % COLORS.length]}[${task.name}]${RESET} `;
-    // Detached: each task gets its own process group, so the terminal's Ctrl-C
-    // reaches only this runner, which then stops every group in order.
-    const child = NodeChildProcess.spawn(task.command, task.args, {
-      cwd: task.cwd,
-      env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    children.set(task.name, child);
-    for (const stream of [child.stdout, child.stderr]) {
-      const target = stream === child.stderr ? process.stderr : process.stdout;
-      NodeReadline.createInterface({ input: stream }).on("line", (line) => {
-        target.write(`${prefix}${line}\n`);
-      });
-    }
+    const child = spawnTask(task, env, prefix);
+    children.push(child);
     child.once("error", (error) => {
       console.error(`${prefix}failed to start: ${error.message}`);
       void shutdown(1);
@@ -374,9 +358,69 @@ async function main(): Promise<void> {
     });
   });
 
-  recordGroups([...children.values()].flatMap((child) => (child.pid ? [child.pid] : [])));
+  recordGroups(children.flatMap((child) => (child.pid ? [child.pid] : [])));
+  return shutdown;
+}
 
-  process.off("SIGINT", stopStartingAgents);
+function spawnTask({ command, args, cwd }: Task, env: NodeJS.ProcessEnv, prefix: string) {
+  // Detached: each task gets its own process group, so the terminal's Ctrl-C
+  // reaches only this runner, which then stops every group in order.
+  const child = NodeChildProcess.spawn(command, args, {
+    cwd,
+    env,
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  for (const stream of [child.stdout, child.stderr]) {
+    const target = stream === child.stderr ? process.stderr : process.stdout;
+    NodeReadline.createInterface({ input: stream }).on("line", (line) => {
+      target.write(`${prefix}${line}\n`);
+    });
+  }
+  return child;
+}
+
+async function main(): Promise<void> {
+  const command = readCommand();
+  if (!command) {
+    console.log(HELP);
+    return;
+  }
+  const run = await resolveRun(command);
+  const { app, data, agents, offset } = run;
+  const tasks = tasksFor(run);
+  announce(run);
+  if (run.dryRun) {
+    for (const { name, cwd, command, args } of tasks)
+      console.log(`[dev] ${name}: (cd ${cwd} && ${[command, ...args].join(" ")})`);
+    return;
+  }
+  if (!NodeFS.existsSync(vp)) throw new Error("vite-plus is not installed. Run `pnpm install`.");
+
+  stopLeftoverGroups();
+  if (run.relay) {
+    NodeFS.writeFileSync(relayConfig, localConfig());
+    prepareRelay();
+  }
+  const stopOwnAgents = () => {
+    if (agents.length > 0) stopAgents(offset);
+  };
+  const abandonAgentsStart = () => {
+    stopOwnAgents();
+    process.exit(130);
+  };
+  if (agents.length > 0) process.once("SIGINT", abandonAgentsStart);
+  const dataEnv = await prepareData(app, data, {
+    home: run.home,
+    reset: run.reset,
+    login: run.login,
+    agents,
+    portOffset: offset,
+  });
+  if (run.desktop) prepareDesktopBuild();
+
+  const shutdown = runUntilOneStops(tasks, taskEnv(run, dataEnv), stopOwnAgents);
+  process.off("SIGINT", abandonAgentsStart);
   process.once("SIGINT", () => void shutdown(130));
   process.once("SIGTERM", () => void shutdown(143));
   process.once("SIGHUP", () => void shutdown(129));

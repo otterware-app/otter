@@ -166,57 +166,63 @@ export const registeredConnections = Effect.fn("Connections.list")(function* () 
 type Action = "check" | "connect" | "reauthorize" | "disconnect";
 type Request = Omit<ConnectionRef, "id"> & ConnectionOptions & { id?: string };
 
+function assertOwner(request: Request) {
+  const active = activeAccountDataId();
+  if (request?.owner !== (active ?? null) || accountDataId() !== active) throw new AccountChanged();
+}
+
+function localId(provider: ConnectionProvider, { id }: Request): string {
+  const prefix = provider.source === "account" ? "" : provider.id + ":";
+  if (typeof id !== "string" || !id.startsWith(prefix) || id.length === prefix.length)
+    throw new Error("Choose a connection.");
+  return id.slice(prefix.length);
+}
+
+function requestedEmail({ email }: Request): Pick<ConnectionOptions, "email"> {
+  if (email === undefined) return {};
+  if (typeof email !== "string" || !email.trim()) throw new Error("Enter an email address.");
+  return { email: email.trim() };
+}
+
+function requestedSharedMail(
+  provider: ConnectionProvider,
+  { sharedMail }: Request,
+): Pick<ConnectionOptions, "sharedMail"> {
+  const isKnown = sharedMail === "address" || sharedMail === "directory";
+  return provider.id === "microsoft" && isKnown ? { sharedMail } : {};
+}
+
+function requestedServices(
+  provider: ConnectionProvider,
+  { services }: Request,
+): Pick<ConnectionOptions, "services"> {
+  if (services === undefined) return {};
+  const isSupported = (kind: string) =>
+    (kind === "mail" || kind === "calendar") && provider.resources.includes(kind);
+  if (!Array.isArray(services) || !services.length || !services.every(isSupported))
+    throw new Error("Choose a supported service.");
+  return { services: [...new Set(services)] };
+}
+
 function resolve(request: Request, action: Action) {
-  if (
-    request?.owner !== (activeAccountDataId() ?? null) ||
-    accountDataId() !== activeAccountDataId()
-  )
-    throw new AccountChanged();
+  assertOwner(request);
   const entry = providers().get(request.provider);
   const activation = entry?.enabled();
   if (!entry || !activation) throw new Error("This connection provider isn't available.");
   const { provider } = entry;
-  const prefix = provider.source === "account" ? "" : provider.id + ":";
-  let id = "";
-  if (action !== "connect") {
-    if (
-      typeof request.id !== "string" ||
-      !request.id.startsWith(prefix) ||
-      request.id.length === prefix.length
-    )
-      throw new Error("Choose a connection.");
-    id = request.id.slice(prefix.length);
-  }
-  const options: ConnectionOptions = {};
-  if (
-    action === "reauthorize" &&
-    provider.id === "microsoft" &&
-    (request.sharedMail === "address" || request.sharedMail === "directory")
-  )
-    options.sharedMail = request.sharedMail;
-  if (action === "connect" && request.email !== undefined) {
-    if (typeof request.email !== "string" || !request.email.trim())
-      throw new Error("Enter an email address.");
-    options.email = request.email.trim();
-  }
-  if (request.services !== undefined) {
-    if (
-      !Array.isArray(request.services) ||
-      !request.services.length ||
-      request.services.some(
-        (kind) => (kind !== "mail" && kind !== "calendar") || !provider.resources.includes(kind),
-      )
-    )
-      throw new Error("Choose a supported service.");
-    options.services = [...new Set(request.services)];
-  }
-  const current = captureOwner();
+  const id = action === "connect" ? "" : localId(provider, request);
+  const options: ConnectionOptions = {
+    ...(action === "reauthorize" && requestedSharedMail(provider, request)),
+    ...(action === "connect" && requestedEmail(request)),
+    ...requestedServices(provider, request),
+  };
+  const assertSameOwner = captureOwner();
   return {
     provider,
     id,
     options,
     check() {
-      current();
+      assertSameOwner();
       if (providers().get(provider.id) !== entry || entry.enabled() !== activation)
         throw new Error("The connection provider changed.");
     },

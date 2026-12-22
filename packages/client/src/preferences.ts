@@ -156,43 +156,65 @@ function selectStorage(owner: string | null, canImport: boolean): void {
 
 const snapshotOwner = (ui: UiPreferences) => ui[UI_PREFERENCE_FIELDS.owner] ?? null;
 
-function apply(ui: UiPreferences, initial = false): void {
-  const owner = snapshotOwner(ui);
-  if (current.owner !== undefined && current.owner !== owner) return;
-  if (!initial && (current.owner === undefined || !ownsStorage())) {
+const isForAnotherOwner = (ui: UiPreferences) =>
+  current.owner !== undefined && current.owner !== snapshotOwner(ui);
+
+function take(key: SyncedKey, value: string): void {
+  current.settled.add(key);
+  current.writes.delete(key);
+  arrive(key, value);
+}
+
+function applyChanges(ui: UiPreferences): void {
+  if (isForAnotherOwner(ui)) return;
+  if (current.owner === undefined || !ownsStorage()) {
     current.arrived = ui;
     return;
   }
-  const canImport = ui[UI_PREFERENCE_FIELDS.canImport] !== "false";
-  if (initial) {
-    selectStorage(owner, canImport);
-    for (const [key, { marker, value }] of current.early) {
-      const sameOwner = marker ? marker === owner : canImport;
-      if (!sameOwner) notify(key);
-      else {
-        arrive(key, value);
-        save(key, value);
-      }
-    }
-    current.early.clear();
-    if (current.arrived && snapshotOwner(current.arrived) === owner)
-      ui = { ...ui, ...current.arrived };
-    current.arrived = undefined;
+  for (const key of SYNCED_KEYS) {
+    const value = ui[key];
+    if (value !== undefined && !current.writes.get(key)?.pending) take(key, value);
   }
+}
+
+function applySnapshot(snapshot: UiPreferences): void {
+  if (isForAnotherOwner(snapshot)) return;
+  const owner = snapshotOwner(snapshot);
+  const canImport = snapshot[UI_PREFERENCE_FIELDS.canImport] !== "false";
+  selectStorage(owner, canImport);
+  replayEarlyChoices(owner, canImport);
+  const ui = { ...snapshot, ...takeArrivedFor(owner) };
   if (!ownsStorage()) return;
   for (const key of SYNCED_KEYS) {
-    if (current.writes.get(key)?.pending || (initial && current.settled.has(key))) continue;
+    if (current.writes.get(key)?.pending || current.settled.has(key)) continue;
     const value = ui[key];
-    if (value !== undefined) {
-      current.settled.add(key);
-      current.writes.delete(key);
-      arrive(key, value);
-    } else if (initial) {
-      const here = getSyncedPreference(key);
-      if (here && canImport) save(key, here, true);
-      else if (here) arrive(key, "");
-    }
+    if (value !== undefined) take(key, value);
+    else fillGapFromHere(key, canImport);
   }
+}
+
+function replayEarlyChoices(owner: string | null, canImport: boolean): void {
+  for (const [key, { marker, value }] of current.early) {
+    const sameOwner = marker ? marker === owner : canImport;
+    if (sameOwner) {
+      arrive(key, value);
+      save(key, value);
+    } else notify(key);
+  }
+  current.early.clear();
+}
+
+function takeArrivedFor(owner: string | null): UiPreferences | undefined {
+  const { arrived } = current;
+  current.arrived = undefined;
+  return arrived && snapshotOwner(arrived) === owner ? arrived : undefined;
+}
+
+function fillGapFromHere(key: SyncedKey, canImport: boolean): void {
+  const here = getSyncedPreference(key);
+  if (!here) return;
+  if (canImport) save(key, here, true);
+  else arrive(key, "");
 }
 
 function load(initialize = false) {
@@ -211,7 +233,7 @@ function watch(initialize: boolean) {
     for (const key of SYNCED_KEYS) notify(key);
     load(initialize);
   });
-  const offUi = listen("preferences:uiChanged", (ui) => apply(ui));
+  const offUi = listen("preferences:uiChanged", applyChanges);
   return () => {
     offAccount();
     offUi();
@@ -229,7 +251,7 @@ export function loadSyncedPreferences(initialize = false): Promise<void> {
       if (current !== session) return current.loading;
       const stored = host().storage.get(OWNER_KEY);
       if (stored !== marker && stored !== (snapshotOwner(ui) ?? "")) return;
-      apply(ui, true);
+      applySnapshot(ui);
     })
     .catch((error) => {
       session.loading = undefined;

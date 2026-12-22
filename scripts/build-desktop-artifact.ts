@@ -357,8 +357,8 @@ function run(
   if (result.status !== 0) fail(`${label} failed with exit code ${result.status}.`);
 }
 
-// A command alongside what main() does next. Its output goes to a file, shown when it ends: the
-// two don't interleave, and main()'s blocking steps can't stall it on a full pipe.
+// A command alongside what buildAppAndTranslator() does next. Its output goes to a file, shown when it ends: the
+// two don't interleave, and buildAppAndTranslator()'s blocking steps can't stall it on a full pipe.
 function start(
   command: string,
   args: readonly string[],
@@ -425,74 +425,61 @@ function resolveTranslatorBinary(options: Options): string {
   return binary;
 }
 
-async function main(): Promise<void> {
-  let options: Options | null;
+function readOptions(): Options | null {
   try {
-    options = parseOptions(process.argv.slice(2));
+    return parseOptions(process.argv.slice(2));
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   }
-  if (!options) {
-    console.log(HELP);
-    return;
-  }
-  const mac = options.platform === "mac";
-  if (mac && process.platform !== "darwin") fail("macOS artifacts must be built on macOS.");
-  if (!mac && process.platform !== "linux") fail("Linux artifacts must be built on Linux.");
-  if (
-    !options.skipBuild &&
-    (!appEnv("OTTER_GOOGLE_CLIENT_ID") || !appEnv("OTTER_GOOGLE_CLIENT_SECRET"))
-  ) {
+}
+
+function assertCanBuild({ platform, skipBuild }: Options): void {
+  if (platform === "mac" && process.platform !== "darwin")
+    fail("macOS artifacts must be built on macOS.");
+  if (platform === "linux" && process.platform !== "linux")
+    fail("Linux artifacts must be built on Linux.");
+  const canSignIn = () => appEnv("OTTER_GOOGLE_CLIENT_ID") && appEnv("OTTER_GOOGLE_CLIENT_SECRET");
+  if (!skipBuild && !canSignIn()) {
     fail(
       "Set OTTER_GOOGLE_CLIENT_ID and OTTER_GOOGLE_CLIENT_SECRET (the environment or .env.local; " +
         "see .env.example): without them the app can't sign in to Google.",
     );
   }
+}
 
-  const electronVersion = readJson<{ version: string }>(
-    NodePath.join(desktopDir, "node_modules", "electron", "package.json"),
-  ).version;
-  const desktopPackage = readJson<{ description?: string }>(
-    NodePath.join(desktopDir, "package.json"),
-  );
-  log(
-    `Otter ${options.version} for ${options.platform}/${options.target} (arch=${options.arch}, ` +
-      `update feed=${resolvePublishConfig(options.version, process.env) ? "yes" : "none"}, signed=${options.signed})`,
-  );
-
+async function buildAppAndTranslator(options: Options): Promise<string | null> {
+  if (options.skipBuild) return buildNative(options);
+  const env = { ...process.env, OTTER_VERSION: options.version };
   // The renderer is the long build: the main process and the Mac's native helpers build
   // beside it.
-  const web = options.skipBuild
-    ? undefined
-    : start(vpBin, ["build"], {
-        cwd: webDir,
-        env: { ...process.env, OTTER_VERSION: options.version },
-        label: "(apps/otter-web) vp build",
-      });
-  if (!options.skipBuild) {
-    run(vpBin, ["pack"], {
-      cwd: desktopDir,
-      env: { ...process.env, OTTER_VERSION: options.version },
-      label: `(apps/otter-desktop) OTTER_VERSION=${options.version} vp pack`,
-    });
-  }
-  const translatorBinary = mac ? resolveTranslatorBinary(options) : null;
-  if (mac) {
-    for (const name of ADDONS) {
-      if (options.skipBuild && NodeFS.existsSync(addonPath(name))) continue;
-      log(`Building native/${name} (arm64)...`);
-      buildAddon(name);
-    }
-  }
-  if (web) {
-    await web;
-    // Before staging: it writes the debug ids that pair the bundles with their maps.
-    uploadSourcemaps(SENTRY_PROJECTS.desktop, [
-      NodePath.join(desktopDir, "dist-electron"),
-      NodePath.join(webDir, "dist"),
-    ]);
-  }
+  const web = start(vpBin, ["build"], { cwd: webDir, env, label: "(apps/otter-web) vp build" });
+  run(vpBin, ["pack"], {
+    cwd: desktopDir,
+    env,
+    label: `(apps/otter-desktop) OTTER_VERSION=${options.version} vp pack`,
+  });
+  const translatorBinary = buildNative(options);
+  await web;
+  // Before staging: it writes the debug ids that pair the bundles with their maps.
+  uploadSourcemaps(SENTRY_PROJECTS.desktop, [
+    NodePath.join(desktopDir, "dist-electron"),
+    NodePath.join(webDir, "dist"),
+  ]);
+  return translatorBinary;
+}
 
+function buildNative(options: Options): string | null {
+  if (options.platform !== "mac") return null;
+  const translatorBinary = resolveTranslatorBinary(options);
+  for (const name of ADDONS) {
+    if (options.skipBuild && NodeFS.existsSync(addonPath(name))) continue;
+    log(`Building native/${name} (arm64)...`);
+    buildAddon(name);
+  }
+  return translatorBinary;
+}
+
+function assertBuilt(): void {
   const requiredInputs = [
     NodePath.join(desktopDir, "dist-electron", "main.cjs"),
     NodePath.join(desktopDir, "dist-electron", "backend.cjs"),
@@ -503,7 +490,9 @@ async function main(): Promise<void> {
   if (missing.length > 0) {
     fail(`Missing build output (drop --skip-build?):\n  ${missing.join("\n  ")}`);
   }
+}
 
+function stageApp(translatorBinary: string | null): string {
   const stageDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "otter-mail-stage-"));
   log(`Staging in ${stageDir}`);
   const notMap = (source: string) => !source.endsWith(".map");
@@ -517,51 +506,53 @@ async function main(): Promise<void> {
   for (const name of NOTICES) {
     NodeFS.copyFileSync(NodePath.join(repoRoot, name), NodePath.join(stageDir, name));
   }
-  if (translatorBinary) {
-    NodeFS.mkdirSync(NodePath.join(stageDir, "bin"));
-    NodeFS.copyFileSync(translatorBinary, NodePath.join(stageDir, "bin", "translator"));
-    NodeFS.chmodSync(NodePath.join(stageDir, "bin", "translator"), 0o755);
-  }
-  if (mac) {
-    for (const name of ADDONS) {
-      NodeFS.copyFileSync(addonPath(name), NodePath.join(stageDir, "bin", `${name}.node`));
-    }
-  }
+  if (translatorBinary) stageNative(NodePath.join(stageDir, "bin"), translatorBinary);
+  return stageDir;
+}
 
-  let entitlementsPath: string | undefined;
-  let entitlementsInheritPath: string | undefined;
+function stageNative(binDir: string, translatorBinary: string): void {
+  NodeFS.mkdirSync(binDir);
+  const translator = NodePath.join(binDir, "translator");
+  NodeFS.copyFileSync(translatorBinary, translator);
+  NodeFS.chmodSync(translator, 0o755);
+  for (const name of ADDONS) {
+    NodeFS.copyFileSync(addonPath(name), NodePath.join(binDir, `${name}.node`));
+  }
+}
+
+function writeEntitlements(stageDir: string, { signed }: Options) {
   const provisioningProfile = process.env.OTTER_MAC_PROVISIONING_PROFILE?.trim() || undefined;
-  if (provisioningProfile && !options.signed) fail("A provisioning profile needs --signed.");
-  if (options.signed) {
-    entitlementsPath = NodePath.join(stageDir, "entitlements.mac.plist");
-    entitlementsInheritPath = NodePath.join(stageDir, "entitlements.inherit.mac.plist");
-    NodeFS.writeFileSync(
-      entitlementsPath,
-      entitlements(provisioningProfile ? COMMUNICATION_ENTITLEMENT : ""),
-    );
-    NodeFS.writeFileSync(entitlementsInheritPath, entitlements());
-  }
+  if (provisioningProfile && !signed) fail("A provisioning profile needs --signed.");
+  if (!signed) return {};
+  const entitlementsPath = NodePath.join(stageDir, "entitlements.mac.plist");
+  const entitlementsInheritPath = NodePath.join(stageDir, "entitlements.inherit.mac.plist");
+  const granted = provisioningProfile ? COMMUNICATION_ENTITLEMENT : "";
+  NodeFS.writeFileSync(entitlementsPath, entitlements(granted));
+  NodeFS.writeFileSync(entitlementsInheritPath, entitlements());
+  return { entitlementsPath, entitlementsInheritPath, provisioningProfile };
+}
 
+function writeStagedPackage(stageDir: string, options: Options, versions: SourceVersions): void {
+  const { platform, version, target, signed, skipNotarize } = options;
   const stagedPackageJson = {
     name: "otter-mail",
-    productName: productName(options.platform),
-    version: options.version,
-    description: desktopPackage.description ?? "Your daily work, with your agents.",
+    productName: productName(platform),
+    version,
+    description: versions.description,
     author: MAINTAINER,
     homepage: "https://otterware.app/mail/",
-    ...(mac ? {} : { desktopName: `${LINUX_NAME}.desktop` }),
+    ...(platform === "linux" ? { desktopName: `${LINUX_NAME}.desktop` } : {}),
     main: "dist-electron/main.cjs",
-    devDependencies: { electron: electronVersion },
+    devDependencies: { electron: versions.electron },
     build: createBuildConfig({
-      platform: options.platform,
-      version: options.version,
-      target: options.target,
-      signed: options.signed,
-      skipNotarize: options.skipNotarize,
-      electronVersion,
-      entitlementsPath,
-      entitlementsInheritPath,
-      provisioningProfile,
+      platform,
+      version,
+      target,
+      signed,
+      skipNotarize,
+      electronVersion: versions.electron,
+      entitlementsPath: undefined,
+      ...writeEntitlements(stageDir, options),
       env: process.env,
     }),
   };
@@ -569,73 +560,103 @@ async function main(): Promise<void> {
     NodePath.join(stageDir, "package.json"),
     `${JSON.stringify(stagedPackageJson, null, 2)}\n`,
   );
+}
 
-  const buildEnv: NodeJS.ProcessEnv = { ...process.env };
-  for (const [key, value] of Object.entries(buildEnv)) {
-    if (value === "") delete buildEnv[key];
-  }
-  if (options.signed) {
-    const required = [
-      ...(buildEnv.CSC_NAME ? [] : ["CSC_LINK", "CSC_KEY_PASSWORD"]),
-      ...(options.skipNotarize ? [] : ["APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER"]),
-    ];
-    const absent = required.filter((key) => !buildEnv[key]);
-    if (absent.length > 0) fail(`--signed needs ${absent.join(", ")}.`);
-  } else {
-    buildEnv.CSC_IDENTITY_AUTO_DISCOVERY = "false";
-    for (const key of Object.keys(buildEnv)) {
-      if (key.startsWith("CSC_") && key !== "CSC_IDENTITY_AUTO_DISCOVERY") delete buildEnv[key];
-      if (key.startsWith("APPLE_")) delete buildEnv[key];
-    }
-  }
+type SourceVersions = ReturnType<typeof readSourceVersions>;
+
+function readSourceVersions() {
+  const electron = readJson<{ version: string }>(
+    NodePath.join(desktopDir, "node_modules", "electron", "package.json"),
+  ).version;
+  const { description } = readJson<{ description?: string }>(
+    NodePath.join(desktopDir, "package.json"),
+  );
+  return { electron, description: description ?? "Your daily work, with your agents." };
+}
+
+function assertSigningEnv(env: NodeJS.ProcessEnv, { skipNotarize }: Options): void {
+  const required = [
+    ...(env.CSC_NAME ? [] : ["CSC_LINK", "CSC_KEY_PASSWORD"]),
+    ...(skipNotarize ? [] : ["APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER"]),
+  ];
+  const absent = required.filter((key) => !env[key]);
+  if (absent.length > 0) fail(`--signed needs ${absent.join(", ")}.`);
+}
+
+const isSigningKey = (key: string) => key.startsWith("CSC_") || key.startsWith("APPLE_");
+
+function withoutSigning(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const unsigned = Object.entries(env).filter(([key]) => !isSigningKey(key));
+  return { ...Object.fromEntries(unsigned), CSC_IDENTITY_AUTO_DISCOVERY: "false" };
+}
+
+function builderEnv(options: Options): NodeJS.ProcessEnv {
+  const present: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([, value]) => value !== ""),
+  );
+  if (options.signed) assertSigningEnv(present, options);
+  const env = options.signed ? present : withoutSigning(present);
   // The update's zip, which 7-Zip deflates at level 7 by default: level 5 takes less than half
   // the time for under 1% more to download, and is done before the DMG beside it.
-  if (mac) buildEnv.ELECTRON_BUILDER_COMPRESSION_LEVEL ??= "5";
+  if (options.platform === "mac") env.ELECTRON_BUILDER_COMPRESSION_LEVEL ??= "5";
   if (options.verbose) {
-    buildEnv.DEBUG = [
-      buildEnv.DEBUG,
-      "electron-builder",
-      "electron-osx-sign*",
-      "electron-notarize*",
-    ]
-      .filter(Boolean)
-      .join(",");
+    const scopes = [env.DEBUG, "electron-builder", "electron-osx-sign*", "electron-notarize*"];
+    env.DEBUG = scopes.filter(Boolean).join(",");
   }
+  return env;
+}
 
-  const builderArgs = [
+function runElectronBuilder(stageDir: string, options: Options): void {
+  const env = builderEnv(options);
+  const args = [
     "--projectDir",
     stageDir,
-    mac ? "--mac" : "--linux",
+    `--${options.platform}`,
     `--${options.arch}`,
     "--publish",
     "never",
   ];
-  run(electronBuilderBin, builderArgs, {
-    env: buildEnv,
-    label: `electron-builder ${builderArgs.join(" ")}`,
-  });
+  run(electronBuilderBin, args, { env, label: `electron-builder ${args.join(" ")}` });
+}
 
+function copyArtifacts(stageDir: string, outputDir: string): void {
   const distDir = NodePath.join(stageDir, "dist");
   const artifacts = NodeFS.readdirSync(distDir).filter(
-    (name) =>
-      /\.(dmg|zip|deb|blockmap|yml)$/.test(name) &&
-      name !== "builder-debug.yml" &&
-      name !== "builder-effective-config.yaml",
+    (name) => /\.(dmg|zip|deb|blockmap|yml)$/.test(name) && name !== "builder-debug.yml",
   );
   if (!artifacts.some((name) => /\.(dmg|zip|deb)$/.test(name))) {
     fail(`electron-builder produced no artifacts in ${distDir}.`);
   }
-  NodeFS.mkdirSync(options.outputDir, { recursive: true });
+  NodeFS.mkdirSync(outputDir, { recursive: true });
   for (const name of artifacts) {
-    NodeFS.copyFileSync(NodePath.join(distDir, name), NodePath.join(options.outputDir, name));
-    log(`-> ${NodePath.join(options.outputDir, name)}`);
+    NodeFS.copyFileSync(NodePath.join(distDir, name), NodePath.join(outputDir, name));
+    log(`-> ${NodePath.join(outputDir, name)}`);
   }
+}
 
-  if (options.keepStage) {
-    log(`Kept stage at ${stageDir}`);
-  } else {
-    NodeFS.rmSync(stageDir, { recursive: true, force: true });
+async function main(): Promise<void> {
+  const options = readOptions();
+  if (!options) {
+    console.log(HELP);
+    return;
   }
+  assertCanBuild(options);
+  const versions = readSourceVersions();
+  const updateFeed = resolvePublishConfig(options.version, process.env) ? "yes" : "none";
+  log(
+    `Otter ${options.version} for ${options.platform}/${options.target} (arch=${options.arch}, ` +
+      `update feed=${updateFeed}, signed=${options.signed})`,
+  );
+
+  const translatorBinary = await buildAppAndTranslator(options);
+  assertBuilt();
+  const stageDir = stageApp(translatorBinary);
+  writeStagedPackage(stageDir, options, versions);
+  runElectronBuilder(stageDir, options);
+  copyArtifacts(stageDir, options.outputDir);
+
+  if (options.keepStage) log(`Kept stage at ${stageDir}`);
+  else NodeFS.rmSync(stageDir, { recursive: true, force: true });
 }
 
 if (import.meta.main) await main();

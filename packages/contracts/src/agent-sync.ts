@@ -250,145 +250,172 @@ function moveUnheard(store: AgentStore, from: string, into: { chat: string; know
       store.set(turnKey(into.chat, turn.id), { position: ++position, turn } satisfies TurnRecord);
 }
 
+type Mutation<Op extends AgentMutation["op"]> = Extract<AgentMutation, { op: Op }>;
+
+const exists = (store: AgentStore, key: string) => isObject(store.get(key));
+
+function setAgent(store: AgentStore, mutation: Mutation<"agent.set">) {
+  const key = agentKey(mutation.id);
+  const current = store.get(key);
+  const isGone = current === null;
+  const isNameless = !isObject(current) && !mutation.name;
+  if (isGone || isNameless) return;
+  const before: Partial<AgentRecord> = isObject(current) ? current : {};
+  const next: AgentRecord = {
+    id: mutation.id,
+    kind: before.kind ?? mutation.kind,
+    name: mutation.name ?? before.name ?? "",
+    settings: { ...before.settings, ...mutation.settings },
+    addedAt: before.addedAt ?? mutation.addedAt ?? 0,
+  };
+  const avatar = mutation.avatar === undefined ? before.avatar : mutation.avatar;
+  if (avatar) next.avatar = avatar;
+  store.set(key, next);
+}
+
+function setDeviceSettings(store: AgentStore, mutation: Mutation<"agent.device">) {
+  if (!exists(store, agentKey(mutation.id))) return;
+  const key = agentDeviceKey(mutation.id, mutation.device);
+  const before = store.get(key);
+  store.set(key, { ...(isObject(before) ? before : {}), ...mutation.settings });
+}
+
+function removeAgent(store: AgentStore, { id }: Mutation<"agent.remove">) {
+  store.set(agentKey(id), null);
+  for (const key of store.deviceKeys(id)) store.set(key, null);
+  for (const key of store.secretKeys(id)) store.set(key, null);
+  if (store.get(SELECTED_KEY) === id) store.set(SELECTED_KEY, null);
+}
+
+function setSecret(store: AgentStore, { agent, name, value }: Mutation<"secret.set">) {
+  if (exists(store, agentKey(agent))) setOrClear(store, secretKey(agent, name), value);
+}
+
+function setOrClear(store: AgentStore, key: string, value: unknown) {
+  const nothingToClear = value === null && store.get(key) == null;
+  if (!nothingToClear) store.set(key, value);
+}
+
+function selectAgent(store: AgentStore, { id }: Mutation<"select">) {
+  if (id === null || exists(store, agentKey(id))) store.set(SELECTED_KEY, id);
+}
+
+function setChat(store: AgentStore, { chat, ifNewer }: Mutation<"chat.set">) {
+  const key = chatKey(chat.id);
+  const current = store.get(key);
+  if (current === null) return;
+  if (!isObject(current)) {
+    if (chat.provider && chat.createdAt !== undefined) store.set(key, { ...chat });
+    return;
+  }
+  const before = current as unknown as ChatRecord;
+  if (ifNewer && before.updatedAt >= (chat.updatedAt ?? 0)) return;
+  store.set(key, { ...before, ...chat });
+}
+
+function deleteChat(store: AgentStore, { id, into }: Mutation<"chat.delete">) {
+  if (store.get(chatKey(id)) === null) return;
+  if (into && exists(store, chatKey(into.chat))) moveUnheard(store, id, into);
+  store.set(chatKey(id), null);
+  store.removeTurns(id);
+}
+
+function orderKeepingUnheardInPlace(stored: Iterable<TurnRecord>, order: string[]): string[] {
+  const known = new Set(order);
+  const first: string[] = [];
+  const following = new Map(order.map((id) => [id, [] as string[]]));
+  let unheard = first;
+  for (const { turn } of [...stored].sort((a, b) => a.position - b.position)) {
+    if (known.has(turn.id)) unheard = following.get(turn.id)!;
+    else unheard.push(turn.id);
+  }
+  return [...first, ...order.flatMap((id) => [id, ...following.get(id)!])];
+}
+
+function writeTurns(store: AgentStore, mutation: Mutation<"turns">) {
+  const { chat, imported } = mutation;
+  if (!exists(store, chatKey(chat))) return;
+  const removed = new Set(mutation.removed);
+  for (const id of removed) {
+    const key = turnKey(chat, id);
+    if (store.get(key) !== undefined) store.set(key, null);
+  }
+
+  const stored = new Map(turnRecords(store, chat).map((record) => [record.turn.id, record]));
+  const put = new Map(mutation.put.map((turn) => [turn.id, turn]));
+  const order = mutation.order.filter((id) => !removed.has(id));
+
+  orderKeepingUnheardInPlace(stored.values(), order).forEach((id, position) => {
+    const key = turnKey(chat, id);
+    const turn = put.get(id);
+    const before = stored.get(id);
+    if (!turn) {
+      if (before && before.position !== position) store.set(key, { ...before, position });
+      return;
+    }
+    const removedBeforeImport = imported && store.get(key) === null;
+    if (removedBeforeImport) return;
+    const content = imported && before ? restored(before.turn, turn) : turn;
+    store.set(key, { position, turn: fitTurn(content) } satisfies TurnRecord);
+  });
+}
+
+function setPreference(store: AgentStore, { name, value, missing }: Mutation<"pref.set">) {
+  const key = prefKey(name);
+  if (missing && store.get(key) !== undefined) return;
+  setOrClear(store, key, value);
+}
+
+function addMailbox(store: AgentStore, { mailbox }: Mutation<"mailbox.add">) {
+  const key = mailboxKey(mailbox.email);
+  const current = store.get(key);
+  const before = isObject(current) ? current : {};
+  store.set(key, {
+    ...before,
+    ...mailbox,
+    ...(typeof before.addedAt === "number" && { addedAt: before.addedAt }),
+  });
+}
+
+function setMailboxFields(store: AgentStore, mutation: Mutation<"mailbox.set">) {
+  const key = mailboxKey(mutation.email);
+  const before = store.get(key);
+  if (!isObject(before)) return;
+  const next: Record<string, unknown> = { ...before };
+  const canChange = (field: string) =>
+    field !== "email" && field !== "addedAt" && !(mutation.missing && field in next);
+  for (const [field, value] of Object.entries(mutation.fields)) {
+    if (value === undefined || !canChange(field)) continue;
+    if (value === null) delete next[field];
+    else next[field] = value;
+  }
+  store.set(key, next);
+}
+
+function removeMailbox(store: AgentStore, { email }: Mutation<"mailbox.remove">) {
+  const key = mailboxKey(email);
+  if (store.get(key) !== null) store.set(key, null);
+}
+
+const APPLY: { [Op in AgentMutation["op"]]: (store: AgentStore, mutation: Mutation<Op>) => void } =
+  {
+    "agent.set": setAgent,
+    "agent.device": setDeviceSettings,
+    "agent.remove": removeAgent,
+    "secret.set": setSecret,
+    select: selectAgent,
+    "chat.set": setChat,
+    "chat.delete": deleteChat,
+    turns: writeTurns,
+    "pref.set": setPreference,
+    "mailbox.add": addMailbox,
+    "mailbox.set": setMailboxFields,
+    "mailbox.remove": removeMailbox,
+  };
+
 /** The one place a mutation becomes entries: the relay and each device run it alike. */
 export function applyMutation(store: AgentStore, mutation: AgentMutation): void {
-  switch (mutation.op) {
-    case "agent.set": {
-      const key = agentKey(mutation.id);
-      const current = store.get(key);
-      if (current === null) return;
-      const before = isObject(current) ? (current as unknown as AgentRecord) : null;
-      if (!before && !mutation.name) return;
-      const next: AgentRecord = {
-        id: mutation.id,
-        kind: before?.kind ?? mutation.kind,
-        name: mutation.name ?? before?.name ?? "",
-        settings: { ...before?.settings, ...mutation.settings },
-        addedAt: before?.addedAt ?? mutation.addedAt ?? 0,
-      };
-      const avatar = mutation.avatar === undefined ? before?.avatar : mutation.avatar;
-      if (avatar) next.avatar = avatar;
-      store.set(key, next);
-      return;
-    }
-    case "agent.device": {
-      if (!isObject(store.get(agentKey(mutation.id)))) return;
-      const key = agentDeviceKey(mutation.id, mutation.device);
-      const before = store.get(key);
-      store.set(key, { ...(isObject(before) ? before : {}), ...mutation.settings });
-      return;
-    }
-    case "agent.remove": {
-      store.set(agentKey(mutation.id), null);
-      for (const key of store.deviceKeys(mutation.id)) store.set(key, null);
-      for (const key of store.secretKeys(mutation.id)) store.set(key, null);
-      if (store.get(SELECTED_KEY) === mutation.id) store.set(SELECTED_KEY, null);
-      return;
-    }
-    case "secret.set": {
-      if (!isObject(store.get(agentKey(mutation.agent)))) return;
-      const key = secretKey(mutation.agent, mutation.name);
-      if (mutation.value === null && store.get(key) == null) return;
-      store.set(key, mutation.value);
-      return;
-    }
-    case "select": {
-      if (mutation.id !== null && !isObject(store.get(agentKey(mutation.id)))) return;
-      store.set(SELECTED_KEY, mutation.id);
-      return;
-    }
-    case "chat.set": {
-      const key = chatKey(mutation.chat.id);
-      const current = store.get(key);
-      if (current === null) return;
-      const before = isObject(current) ? (current as unknown as ChatRecord) : null;
-      if (mutation.ifNewer && before && before.updatedAt >= (mutation.chat.updatedAt ?? 0)) return;
-      if (!before && (!mutation.chat.provider || mutation.chat.createdAt === undefined)) return;
-      store.set(key, { ...before, ...mutation.chat });
-      return;
-    }
-    case "chat.delete": {
-      if (store.get(chatKey(mutation.id)) === null) return;
-      if (mutation.into && isObject(store.get(chatKey(mutation.into.chat))))
-        moveUnheard(store, mutation.id, mutation.into);
-      store.set(chatKey(mutation.id), null);
-      store.removeTurns(mutation.id);
-      return;
-    }
-    case "turns": {
-      if (!isObject(store.get(chatKey(mutation.chat)))) return;
-      const removed = new Set(mutation.removed);
-      for (const id of removed) {
-        if (store.get(turnKey(mutation.chat, id)) !== undefined)
-          store.set(turnKey(mutation.chat, id), null);
-      }
-      const stored = new Map(
-        turnRecords(store, mutation.chat).map((record) => [record.turn.id, record]),
-      );
-      const order = mutation.order.filter((id) => !removed.has(id));
-      const known = new Set(order);
-      // A turn written elsewhere that this order doesn't know of stays after the one it followed.
-      const following = new Map<string | null, string[]>();
-      let after: string | null = null;
-      for (const { turn } of [...stored.values()].sort((a, b) => a.position - b.position)) {
-        if (known.has(turn.id)) after = turn.id;
-        else following.set(after, [...(following.get(after) ?? []), turn.id]);
-      }
-      const all = [
-        ...(following.get(null) ?? []),
-        ...order.flatMap((id) => [id, ...(following.get(id) ?? [])]),
-      ];
-      const put = new Map(mutation.put.map((turn) => [turn.id, turn]));
-      all.forEach((id, position) => {
-        const key = turnKey(mutation.chat, id);
-        const turn = put.get(id);
-        const before = stored.get(id);
-        if (turn && mutation.imported && store.get(key) === null) return;
-        if (turn)
-          store.set(key, {
-            position,
-            turn: fitTurn(mutation.imported && before ? restored(before.turn, turn) : turn),
-          } satisfies TurnRecord);
-        else if (before && before.position !== position) store.set(key, { ...before, position });
-      });
-      return;
-    }
-    case "pref.set": {
-      const key = prefKey(mutation.name);
-      if (mutation.missing && store.get(key) !== undefined) return;
-      if (mutation.value === null && store.get(key) == null) return;
-      store.set(key, mutation.value);
-      return;
-    }
-    case "mailbox.add": {
-      const key = mailboxKey(mutation.mailbox.email);
-      const before = store.get(key);
-      store.set(key, {
-        ...(isObject(before) ? before : {}),
-        ...mutation.mailbox,
-        ...(isObject(before) && typeof before.addedAt === "number" && { addedAt: before.addedAt }),
-      });
-      return;
-    }
-    case "mailbox.set": {
-      const key = mailboxKey(mutation.email);
-      const before = store.get(key);
-      if (!isObject(before)) return;
-      const next: Record<string, unknown> = { ...before };
-      for (const [field, value] of Object.entries(mutation.fields)) {
-        if (field === "email" || field === "addedAt" || value === undefined) continue;
-        if (mutation.missing && field in next) continue;
-        if (value === null) delete next[field];
-        else next[field] = value;
-      }
-      store.set(key, next);
-      return;
-    }
-    case "mailbox.remove": {
-      const key = mailboxKey(mutation.email);
-      if (store.get(key) === null) return;
-      store.set(key, null);
-      return;
-    }
-  }
+  if (!Object.hasOwn(APPLY, mutation.op)) return;
+  const apply = APPLY[mutation.op] as (store: AgentStore, mutation: AgentMutation) => void;
+  apply(store, mutation);
 }

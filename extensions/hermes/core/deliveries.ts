@@ -25,6 +25,7 @@ import {
   sessionMessages,
   toMessage,
   toMillis,
+  type RawMessage,
   type RawSession,
   type Ready,
 } from "./http.ts";
@@ -155,6 +156,11 @@ export function ranTo(d: Deliveries, sessionId: string, last: number): void {
   d.watching?.read?.(sessionId, chat.cursor);
 }
 
+function isTurnGoing(d: Deliveries, id: string, chat: WatchedSession): boolean {
+  if (chat.since === Number.MAX_SAFE_INTEGER) return true;
+  return [...d.runs.following.values()].some((run) => run.sessionId === id);
+}
+
 /** What Hermes wrote into a chat since it was last read, when no message of yours led to it. */
 async function inChats(
   d: Deliveries,
@@ -165,9 +171,7 @@ async function inChats(
   const active = new Map(recent.map((s) => [String(s.id), toMillis(s.last_active)]));
   for (const [id, chat] of w.sessions) {
     const lastActive = active.get(id);
-    // A turn going in the chat follows all it leads to.
-    if (lastActive === undefined || chat.since === Number.MAX_SAFE_INTEGER) continue;
-    if ([...d.runs.following.values()].some((run) => run.sessionId === id)) continue;
+    if (lastActive === undefined || isTurnGoing(d, id, chat)) continue;
     if (d.readAt.get(id) === lastActive) continue;
     const rows = await rawMessages(ready, id, 50);
     if (w !== d.watching) {
@@ -175,33 +179,45 @@ async function inChats(
       return;
     }
     d.readAt.set(id, lastActive);
-    const last = rows.at(-1)?.id;
-    if (last === undefined) continue;
-    const from = Math.max(Number(chat.cursor ?? -1) || -1, d.ownTo.get(id) ?? -1);
-    if (from >= last) continue;
-    // A chat not read yet: what followed your last message (unless that came since, from
-    // another of Hermes's apps), after the chat last ended.
-    const yours = rows.findLastIndex((m) => m.role === "user");
-    const added =
-      from >= 0
-        ? rows.filter((m) => (m.id ?? 0) > from)
-        : rows.slice(yours + 1).filter((m) => toMillis(m.timestamp) > chat.since);
-    if (from < 0 && yours >= 0 && toMillis(rows[yours].timestamp) > chat.since)
-      added.unshift(rows[yours]);
-    w.read?.(id, String(last));
-    chat.cursor = String(last);
-    // A message from another of Hermes's apps is a turn, not a delivery.
-    if (!added.length || added.some((m) => m.role === "user") || !said(added.map(toMessage)))
-      continue;
-    logger.info("agent", "hermes wrote in a chat", { session: id });
-    w.started({
-      sessionId: id,
-      requestId: `${DELIVERED}${id}@${(added[0].id ?? 1) - 1}`,
-      deliveredAt: toMillis(added.at(-1)?.timestamp) || Date.now(),
-      delivery: { kind: "message", from: "Hermes" },
-    });
+    showNewRows(d, w, id, chat, rows);
   }
 }
+
+function showNewRows(
+  d: Deliveries,
+  w: Watching,
+  id: string,
+  chat: WatchedSession,
+  rows: RawMessage[],
+): void {
+  const last = rows.at(-1)?.id;
+  if (last === undefined) return;
+  const readTo = Math.max(Number(chat.cursor ?? -1) || -1, d.ownTo.get(id) ?? -1);
+  if (readTo >= last) return;
+  const added = readTo >= 0 ? rowsAfter(rows, readTo) : lastExchangeSince(rows, chat.since);
+  w.read?.(id, String(last));
+  chat.cursor = String(last);
+  if (!isDelivery(added)) return;
+  logger.info("agent", "hermes wrote in a chat", { session: id });
+  w.started({
+    sessionId: id,
+    requestId: `${DELIVERED}${id}@${(added[0].id ?? 1) - 1}`,
+    deliveredAt: toMillis(added.at(-1)?.timestamp) || Date.now(),
+    delivery: { kind: "message", from: "Hermes" },
+  });
+}
+
+const rowsAfter = (rows: RawMessage[], id: number) => rows.filter((row) => (row.id ?? 0) > id);
+
+function lastExchangeSince(rows: RawMessage[], since: number): RawMessage[] {
+  const yours = rows.findLastIndex((row) => row.role === "user");
+  return rows.slice(Math.max(yours, 0)).filter((row) => toMillis(row.timestamp) > since);
+}
+
+const isTurnFromAnotherApp = (rows: RawMessage[]) => rows.some((row) => row.role === "user");
+
+const isDelivery = (rows: RawMessage[]) =>
+  rows.length > 0 && !isTurnFromAnotherApp(rows) && said(rows.map(toMessage));
 
 const checkDeliveries = Effect.fn("Hermes.checkDeliveries")(function* (d: Deliveries) {
   const w = d.watching;
@@ -293,9 +309,7 @@ export async function deliveredReply(
 ): Promise<ChatSessionMessage[]> {
   const [sessionId, after] = requestId.slice(DELIVERED.length).split("@");
   if (after === undefined) return runReply(await sessionMessages(ready, sessionId));
-  const added = (await rawMessages(ready, sessionId, 50)).filter(
-    (m) => (m.id ?? 0) > Number(after),
-  );
+  const added = rowsAfter(await rawMessages(ready, sessionId, 50), Number(after));
   const yours = added.findIndex((m) => m.role === "user");
   return runReply((yours < 0 ? added : added.slice(0, yours)).map(toMessage));
 }

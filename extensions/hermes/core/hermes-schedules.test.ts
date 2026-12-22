@@ -89,6 +89,51 @@ describe("hermesTask", () => {
   });
 });
 
+it.each<[object, object]>([
+  [{ kind: "cron" }, { kind: "other", text: "Shown" }],
+  [
+    { kind: "interval", minutes: 0 },
+    { kind: "other", text: "Shown" },
+  ],
+  [{ kind: "once" }, { kind: "other", text: "Shown" }],
+  [
+    { kind: "cron", expr: "0 9 * * *" },
+    { kind: "cron", expr: "0 9 * * *", tz: "Europe/Paris" },
+  ],
+])("reads the schedule %j", (schedule, expected) => {
+  const timezone = "Europe/Paris";
+  const task = hermesTask({ id: "j", schedule, schedule_display: "Shown", timezone }, "hermes-1");
+  expect(task.schedule).toEqual(expected);
+});
+
+it("falls back to the schedule's own words, then to none", () => {
+  expect(hermesTask({ id: "j", schedule: { display: "Own" } }, "hermes-1").schedule).toEqual({
+    kind: "other",
+    text: "Own",
+  });
+  expect(hermesTask({ id: "j", name: "", last_status: "ok" }, "hermes-1")).toEqual({
+    provider: "hermes-1",
+    id: "j",
+    name: "j",
+    schedule: { kind: "other", text: "On its own schedule" },
+    enabled: true,
+    running: false,
+    delivery: { kind: "otter", chat: "new" },
+  });
+});
+
+it("reads how a job last ran", () => {
+  const last_run_at = "2026-01-02T03:04:05Z";
+  const at = Date.parse(last_run_at);
+  const lastRun = (job: object) =>
+    hermesTask({ id: "j", last_run_at, last_error: "Old", ...job }, "hermes-1").lastRun;
+  expect(lastRun({ last_status: "ok" })).toEqual({ at, status: "ok" });
+  expect(lastRun({ last_status: "error" })).toEqual({ at, status: "error", error: "Old" });
+  expect(lastRun({ last_status: "failed", last_error: "" })).toEqual({ at, status: "error" });
+  expect(lastRun({})).toBeUndefined();
+  expect(lastRun({ last_status: "ok", last_run_at: "never" })).toBeUndefined();
+});
+
 describe("hermesSchedule", () => {
   it("writes schedules the way Hermes parses them", () => {
     expect(hermesSchedule({ kind: "cron", expr: "0 9 * * *", tz: "Europe/Paris" })).toBe(

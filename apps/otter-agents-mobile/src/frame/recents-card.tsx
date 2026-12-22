@@ -21,7 +21,7 @@ import {
   type DriveFolder,
 } from "@otter/extension-otter-drive/shared/api";
 import { topOf } from "@otter/extension-otter-drive/shared/documents";
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { View } from "react-native";
 
@@ -62,7 +62,7 @@ function useContents(card: Card): Contents {
   const newest = <T extends { updatedAt: number }>(list: T[]) =>
     list.toSorted((a, b) => b.updatedAt - a.updatedAt).slice(0, 5);
 
-  switch (card.kind) {
+  switch (card.kind === "recents" ? card.tab : card.kind) {
     case "agents":
       return {
         items: usable.map((p) => ({
@@ -87,8 +87,6 @@ function useContents(card: Card): Contents {
         })),
         new: { title: "New chat", icon: "plus.circle.fill", open: ask },
       };
-  }
-  switch (card.tab) {
     case "chats":
       return {
         items: newest(chats.filter((c) => !isBlank(c))).map((c) => ({
@@ -122,48 +120,53 @@ function useContents(card: Card): Contents {
           : undefined,
       };
     }
-    case "drive": {
-      // The lists kept, of the drives still on (a drive turned off may keep its list a while).
-      const hidden = new Set(
-        qc.getQueryData<{ hidden: string[] }>(["otter-drive", "status"])?.hidden ?? [],
-      );
-      const folders = qc.getQueryData<DriveFolder[]>(["otter-drive", "folders"]) ?? [];
-      const shown = (where: string) => {
-        if (where === SHARED) return !hidden.has(SHARED);
-        const folder = folders.find((f) => f.id === where);
-        return folder !== undefined && !hidden.has(topOf(folders, folder).id);
-      };
-      const seen = new Map<string, { a: DriveArtifact; folderId?: string }>();
-      for (const [key, list] of qc.getQueriesData<DriveArtifact[]>({
-        queryKey: ["otter-drive", "artifacts"],
-      })) {
-        const where = String(key[2]);
-        if (key[3] === true || !shown(where)) continue;
-        for (const a of list ?? []) {
-          // Shared with me lists documents in folders you reach too: those follow their drive.
-          const home = folders.find((f) => f.id === a.folderId);
-          if (a.archived || seen.has(a.id) || (home && hidden.has(topOf(folders, home).id)))
-            continue;
-          seen.set(a.id, { a, folderId: where === SHARED ? undefined : where });
-        }
-      }
-      return {
-        items: [...seen.values()]
-          .sort((x, y) => y.a.updatedAt.localeCompare(x.a.updatedAt))
-          .slice(0, 5)
-          .map(({ a, folderId }) => ({
-            id: a.id,
-            title: a.title,
-            icon: "doc.text",
-            open: () =>
-              router.navigate({
-                pathname: "/drive/documents/[id]",
-                params: { id: a.id, ...(folderId ? { folder: folderId } : {}) },
-              }),
-          })),
-      };
-    }
+    case "drive":
+      return { items: documentItems(qc) };
   }
+}
+
+function documentItems(qc: QueryClient): Item[] {
+  return cachedDocumentsOfShownDrives(qc)
+    .sort((x, y) => y.document.updatedAt.localeCompare(x.document.updatedAt))
+    .slice(0, 5)
+    .map(({ document: { id, title }, folder }) => ({
+      id,
+      title,
+      icon: "doc.text",
+      open: () =>
+        router.navigate({
+          pathname: "/drive/documents/[id]",
+          params: { id, ...(folder ? { folder } : {}) },
+        }),
+    }));
+}
+
+function cachedDocumentsOfShownDrives(qc: QueryClient) {
+  const status = qc.getQueryData<{ hidden: string[] }>(["otter-drive", "status"]);
+  const hidden = new Set(status?.hidden);
+  const folders = qc.getQueryData<DriveFolder[]>(["otter-drive", "folders"]) ?? [];
+  const inHiddenDrive = (folder: DriveFolder) => hidden.has(topOf(folders, folder).id);
+  const isListShown = (where: string) => {
+    if (where === SHARED) return !hidden.has(SHARED);
+    const folder = folders.find((f) => f.id === where);
+    return folder !== undefined && !inHiddenDrive(folder);
+  };
+  const isShown = (document: DriveArtifact) => {
+    const home = folders.find((f) => f.id === document.folderId);
+    return !document.archived && !(home && inHiddenDrive(home));
+  };
+
+  const found = new Map<string, { document: DriveArtifact; folder?: string }>();
+  const lists = qc.getQueriesData<DriveArtifact[]>({ queryKey: ["otter-drive", "artifacts"] });
+  for (const [key, documents] of lists) {
+    const where = String(key[2]);
+    if (key[3] === true || !isListShown(where)) continue;
+    const folder = where === SHARED ? undefined : where;
+    for (const document of documents ?? [])
+      if (!found.has(document.id) && isShown(document))
+        found.set(document.id, { document, folder });
+  }
+  return [...found.values()];
 }
 
 function StatusMark({ status }: { status: Status | undefined }) {

@@ -66,43 +66,45 @@ const keepsResults = (job: HermesJob) => (job.deliver ?? "local") === "local";
 export const toOtter = (job: HermesJob, settings: Pick<HermesSettings, "mutedJobs">) =>
   keepsResults(job) && !muted(settings).has(job.id);
 
+function scheduleOf(
+  schedule: NonNullable<HermesJob["schedule"]>,
+  job: HermesJob,
+): ScheduledTask["schedule"] {
+  const { kind, expr, minutes, run_at, display } = schedule;
+  if (kind === "cron" && expr)
+    return { kind: "cron", expr, ...(job.timezone ? { tz: job.timezone } : {}) };
+  if (kind === "interval" && minutes) return { kind: "every", everyMs: minutes * 60_000 };
+  if (kind === "once" && run_at) return { kind: "at", at: run_at };
+  return { kind: "other", text: job.schedule_display ?? display ?? "On its own schedule" };
+}
+
+function lastRunOf({ last_run_at, last_status, last_error }: HermesJob): ScheduledTask["lastRun"] {
+  const at = time(last_run_at);
+  if (!at || !last_status) return undefined;
+  const failed = last_status === "error" || last_status === "failed";
+  if (!failed) return { at, status: "ok" };
+  return { at, status: "error", ...(last_error ? { error: last_error } : {}) };
+}
+
 /** A Hermes cron job (GET /api/jobs) as a scheduled task of the agent `agent`. */
 export function hermesTask(
   job: HermesJob,
   agent: AgentId,
   settings: Pick<HermesSettings, "mutedJobs"> = {},
 ): ScheduledTask {
-  const s = job.schedule ?? {};
-  const schedule: ScheduledTask["schedule"] =
-    s.kind === "cron" && s.expr
-      ? { kind: "cron", expr: s.expr, ...(job.timezone ? { tz: job.timezone } : {}) }
-      : s.kind === "interval" && s.minutes
-        ? { kind: "every", everyMs: s.minutes * 60_000 }
-        : s.kind === "once" && s.run_at
-          ? { kind: "at", at: s.run_at }
-          : { kind: "other", text: job.schedule_display ?? s.display ?? "On its own schedule" };
   const enabled = job.enabled !== false && job.state !== "paused";
   const nextRunAt = enabled ? time(job.next_run_at) : undefined;
-  const lastAt = time(job.last_run_at);
-  const failed = job.last_status === "error" || job.last_status === "failed";
+  const lastRun = lastRunOf(job);
   return {
     provider: agent,
     id: job.id,
     name: job.name || job.id,
     ...(job.prompt && !job.no_agent ? { prompt: job.prompt } : {}),
-    schedule,
+    schedule: scheduleOf(job.schedule ?? {}, job),
     enabled,
     running: job.state === "running",
     ...(nextRunAt ? { nextRunAt } : {}),
-    ...(lastAt && job.last_status
-      ? {
-          lastRun: {
-            at: lastAt,
-            status: failed ? "error" : "ok",
-            ...(failed && job.last_error ? { error: job.last_error } : {}),
-          },
-        }
-      : {}),
+    ...(lastRun ? { lastRun } : {}),
     delivery: deliveryOf(job, settings),
   };
 }

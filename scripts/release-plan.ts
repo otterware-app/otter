@@ -36,46 +36,56 @@ for (const file of NodeFS.globSync(
 }
 
 type Scope = "all" | "phone" | "relay";
+type Part = "bundle" | "core" | "client";
+
+const isExtension = (pkg: Workspace | undefined) => !!pkg?.root.startsWith("extensions/");
+
+const hasClient = (pkg: Workspace) =>
+  Object.keys(pkg.exports ?? {}).some(
+    (entry) => entry.startsWith("./client/") || entry === "./client",
+  );
+
+function staysOut(pkg: Workspace, part: Part, scope: Scope): boolean {
+  if (scope === "relay") return isExtension(pkg);
+  if (scope !== "phone") return false;
+  return pkg.name === "@otter/ui" || (part === "client" && isExtension(pkg) && !hasClient(pkg));
+}
+
+function pathsOf(pkg: Workspace, part: Part, scope: Scope): string[] {
+  if (scope !== "phone" || !isExtension(pkg)) return [pkg.root];
+  const parts = part === "bundle" ? ["core/", "client/", "mobile/"] : [`${part}/`];
+  return [...parts, "shared/", "manifest.ts", "package.json"].map((path) => pkg.root + path);
+}
+
+function partPhoneTakes(pkg: Workspace, part: Part, dependency: string): Part | null {
+  if (!isExtension(packages.get(dependency))) return "bundle";
+  if (!isExtension(pkg)) return "core";
+  return part === "core" ? null : "client";
+}
+
+const workspaceLinks = (dependencies: Record<string, string> = {}) =>
+  Object.keys(dependencies).filter((name) => dependencies[name]!.startsWith("workspace:"));
+
 function inputs(roots: string[], scope: Scope = "all") {
   const paths = new Set<string>();
   const visited = new Set<string>();
-  function visit(name: string, part: "bundle" | "core" | "client" = "bundle") {
+  function visit(name: string, part: Part) {
     const pkg = packages.get(name);
     if (!pkg) throw new Error("Missing workspace dependency " + name);
     const key = name + ":" + part;
     if (visited.has(key)) return;
     visited.add(key);
-    const root = roots.includes(name);
-    const extension = pkg.root.startsWith("extensions/");
-    if (scope === "relay" && extension) return;
-    if (scope === "phone" && name === "@otter/ui") return;
-    if (scope === "phone" && extension) {
-      if (
-        part === "client" &&
-        !Object.keys(pkg.exports ?? {}).some(
-          (entry) => entry.startsWith("./client/") || entry === "./client",
-        )
-      )
-        return;
-      const parts = part === "bundle" ? ["core/", "client/", "mobile/"] : [part + "/"];
-      for (const path of [...parts, "shared/", "manifest.ts", "package.json"])
-        paths.add(pkg.root + path);
-    } else paths.add(pkg.root);
-    // A build root may bundle workspace devDependencies, e.g. the standalone Drive CLI.
-    const deps = { ...pkg.dependencies, ...(root ? pkg.devDependencies : {}) };
-    for (const [dep, version] of Object.entries(deps)) {
-      if (!version.startsWith("workspace:")) continue;
-      if (scope !== "phone" || root || !packages.get(dep)?.root.startsWith("extensions/")) {
-        visit(dep);
-        continue;
-      }
-      // The backend bundles domain services, even when a phone never opens their screens.
-      if (!extension) visit(dep, "core");
-      // A module may consume another extension's client without shipping its mobile screens.
-      else if (part !== "core") visit(dep, "client");
+    if (staysOut(pkg, part, scope)) return;
+    for (const path of pathsOf(pkg, part, scope)) paths.add(path);
+    const isRoot = roots.includes(name);
+    const bundled = isRoot ? { ...pkg.dependencies, ...pkg.devDependencies } : pkg.dependencies;
+    for (const dependency of workspaceLinks(bundled)) {
+      const takesWhole = scope !== "phone" || isRoot;
+      const taken = takesWhole ? "bundle" : partPhoneTakes(pkg, part, dependency);
+      if (taken) visit(dependency, taken);
     }
   }
-  for (const name of roots) visit(name);
+  for (const name of roots) visit(name, "bundle");
   return [...paths];
 }
 

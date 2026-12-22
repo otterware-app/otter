@@ -25,68 +25,82 @@ const destinations = [
   ["otter-mail-mobile", "extensions.ts", "mobileExtensions", "core"],
 ] as const;
 
+const VIEWS = [
+  "commands",
+  "messageCards",
+  "messageActions",
+  "messageBodies",
+  "search",
+  "settings",
+] as const;
+const SLOTS = [
+  "agentTypes",
+  "connectionProviders",
+  "commands",
+  "tools",
+  "messageActions",
+  "messageCards",
+  "messageBodies",
+  "search",
+] as const;
+const APP_CONNECTION_PROVIDERS = new Set(["google", "microsoft", "imap"]);
+
 export function validate(packages: Package[]) {
-  const names = new Set<string>();
-  const modules = new Set<string>();
-  const slots = new Set<string>();
-  for (const { name, manifest, exports } of packages) {
-    if (names.has(manifest.id)) throw new Error("Duplicate extension " + manifest.id);
-    names.add(manifest.id);
+  const extensions = uniqueIds("extension ");
+  const modules = uniqueIds("module ");
+  const contributions = uniqueIds("contribution ");
+  for (const pkg of packages) {
+    const { name, manifest, exports } = pkg;
+    extensions.claim(manifest.id);
     if (name !== "@otter/extension-" + manifest.id) throw new Error(name + " needs a matching id.");
     if (!exports["./manifest"]) throw new Error(name + " needs a manifest export.");
-    const contributions = manifest.contributes;
-    const backend =
-      contributions.agentTypes || contributions.connectionProviders || contributions.tools;
-    if (backend?.length && !exports["./core"]) {
-      if (!exports["./desktop"])
-        throw new Error(
-          name +
-            (contributions.agentTypes?.length
-              ? " needs an agent implementation."
-              : " needs a backend implementation."),
-        );
-      if (runsOn(manifest, "web") || runsOn(manifest, "ios"))
-        throw new Error(name + " needs a ./core implementation for web or iOS.");
-    }
-    const views = [
-      "commands",
-      "messageCards",
-      "messageActions",
-      "messageBodies",
-      "search",
-      "settings",
-    ] as const;
-    if (
-      views.some((key) => contributions[key]?.length) &&
-      !exports["./ui"] &&
-      (runsOn(manifest, "mac") || runsOn(manifest, "linux") || runsOn(manifest, "web"))
-    )
-      throw new Error(name + " needs a ./ui implementation.");
+    validateBackend(pkg);
+    validateViews(pkg);
     for (const { id } of manifest.contributes.modules ?? []) {
       if (!exports["./ui"]) throw new Error(name + " needs a module UI.");
-      if (modules.has(id)) throw new Error("Duplicate module " + id);
-      modules.add(id);
+      modules.claim(id);
     }
-    for (const slot of [
-      "agentTypes",
-      "connectionProviders",
-      "commands",
-      "tools",
-      "messageActions",
-      "messageCards",
-      "messageBodies",
-      "search",
-    ] as const) {
+    for (const slot of SLOTS)
       for (const { id } of manifest.contributes[slot] ?? []) {
-        if (slot === "tools" && id.startsWith("ext_")) throw new Error("Reserved tool name " + id);
-        if (slot === "connectionProviders" && ["google", "microsoft", "imap"].includes(id))
-          throw new Error("Reserved connection provider " + id);
-        const key = slot + ":" + id;
-        if (slots.has(key)) throw new Error("Duplicate contribution " + key);
-        slots.add(key);
+        validateNotReserved(slot, id);
+        contributions.claim(slot + ":" + id);
       }
-    }
   }
+}
+
+function uniqueIds(kind: string) {
+  const claimed = new Set<string>();
+  return {
+    claim(id: string) {
+      if (claimed.has(id)) throw new Error("Duplicate " + kind + id);
+      claimed.add(id);
+    },
+  };
+}
+
+function validateNotReserved(slot: (typeof SLOTS)[number], id: string) {
+  if (slot === "tools" && id.startsWith("ext_")) throw new Error("Reserved tool name " + id);
+  if (slot === "connectionProviders" && APP_CONNECTION_PROVIDERS.has(id))
+    throw new Error("Reserved connection provider " + id);
+}
+
+function validateBackend({ name, manifest, exports }: Package) {
+  const { agentTypes, connectionProviders, tools } = manifest.contributes;
+  const backend = agentTypes || connectionProviders || tools;
+  if (!backend?.length || exports["./core"]) return;
+  if (!exports["./desktop"]) {
+    const kind = agentTypes?.length ? "an agent" : "a backend";
+    throw new Error(`${name} needs ${kind} implementation.`);
+  }
+  if (runsOn(manifest, "web") || runsOn(manifest, "ios"))
+    throw new Error(name + " needs a ./core implementation for web or iOS.");
+}
+
+function validateViews({ name, manifest, exports }: Package) {
+  const hasViews = VIEWS.some((view) => manifest.contributes[view]?.length);
+  const showsViews = (["mac", "linux", "web"] as const).some((host) => runsOn(manifest, host));
+  if (hasViews && showsViews && !exports["./ui"])
+    throw new Error(name + " needs a ./ui implementation.");
 }
 
 export function validateExports(directory: string, exports: Record<string, string>) {
