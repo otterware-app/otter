@@ -75,7 +75,7 @@ it("shares only the requested fields of a selected message from an active mailbo
   await expect(Effect.runPromise(selectedMessageLink(selection))).rejects.toThrow(
     "no longer available",
   );
-  store.upsertMessageDetails(accountId, [message]);
+  Effect.runSync(store.upsertMessageDetails(accountId, [message]));
   await expect(Effect.runPromise(selectedSubject(selection))).resolves.toBe(message.subject);
   await expect(Effect.runPromise(selectedMessageLink(selection))).resolves.toBe(
     "https://mail.otterware.app/one%40example.test/INBOX/message",
@@ -114,9 +114,11 @@ it("honors the host's choice to run Calendar alone even with a Mail grant", asyn
 
 it("reads only a matching attachment and never substitutes the email for a missing file", async () => {
   await open();
-  store.upsertMessageDetails(accountId, [
-    { ...message, hasAttachments: true, attachments: [receipt] },
-  ]);
+  Effect.runSync(
+    store.upsertMessageDetails(accountId, [
+      { ...message, hasAttachments: true, attachments: [receipt] },
+    ]),
+  );
   const bytes = Uint8Array.of(1, 2, 3);
   const fetch = vi.spyOn(gmailProvider, "fetchAttachment").mockReturnValue(Effect.succeed(bytes));
   for (const attachmentId of ["", "other"]) {
@@ -142,9 +144,11 @@ it("reads only a matching attachment and never substitutes the email for a missi
 
 it("retires an attachment read if the mailbox is switched off and back on", async () => {
   const { mailbox } = await open();
-  store.upsertMessageDetails(accountId, [
-    { ...message, hasAttachments: true, attachments: [receipt] },
-  ]);
+  Effect.runSync(
+    store.upsertMessageDetails(accountId, [
+      { ...message, hasAttachments: true, attachments: [receipt] },
+    ]),
+  );
   const started = gate();
   const release = gate();
   vi.spyOn(gmailProvider, "fetchAttachment").mockImplementation(
@@ -357,7 +361,7 @@ it("does not cache labels returned by a previously disabled mailbox", async () =
   await mailbox(false);
   release.resolve();
   await expect(result).rejects.toThrow();
-  expect(store.getLabels(accountId)).toEqual([]);
+  expect(Effect.runSync(store.getLabels(accountId))).toEqual([]);
 });
 
 it("owns watches, pushes and reminders independently and keeps hidden workspaces running", async () => {
@@ -408,7 +412,7 @@ it("blocks a disabled mailbox across direct reads, writes, multi-account search 
   const lookup = { accountId, messageId: message.id };
   const search = () => backend.invoke("gmail:searchMessages", { q: "Confidential" });
   const contacts = () => backend.invoke("gmail:suggestContacts", { q: "team" });
-  store.upsertMessageDetails(accountId, [message]);
+  Effect.runSync(store.upsertMessageDetails(accountId, [message]));
   expect(await search()).toMatchObject({ messages: [{ id: message.id }] });
   expect(await contacts()).toMatchObject([{ email: mail.to }]);
   const calendar = calendarSession(accountId);
