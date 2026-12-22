@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import { prefKey } from "@otter/contracts/agent-sync";
 import { UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
+import { undisturbed } from "../sql-client.ts";
 import { canImportLocalPreferences, entries, entry, mutate } from "../identity/account-sync.ts";
 import { getOtterUser } from "../identity/otter-account.ts";
 
@@ -48,4 +49,4 @@ export const share = Effect.fnUntraced(function* (
     })),
   );
   return true;
-});
+}, undisturbed);

@@ -64,13 +64,16 @@ export const undisturbed = <A, E, R>(work: Effect.Effect<A, E, R>) =>
  * Effect SQL over the app's SQLite. A transaction is `undisturbed`. Never wait on anything but the database inside one:
  * everything else that needs the database would wait too.
  */
-export const makeSqlClient = (db: SqlDatabase): SqlClient.SqlClient =>
-  Effect.runSync(
+export const makeSqlClient = (db: SqlDatabase): SqlClient.SqlClient => {
+  const acquirers = SqlClient.makeSqliteAcquirers({
+    connection: Effect.succeed(connect(db)),
+    semaphore: Semaphore.makeUnsafe(1),
+  });
+  return Effect.runSync(
     SqlClient.make({
-      ...SqlClient.makeSqliteAcquirers({
-        connection: Effect.succeed(connect(db)),
-        semaphore: Semaphore.makeUnsafe(1),
-      }),
+      ...acquirers,
+      // Paused halfway, a statement would keep the database from everyone else.
+      borrower: (statement) => undisturbed(acquirers.borrower(statement)),
       compiler: Statement.makeCompilerSqlite(),
       driver: "platform",
       spanAttributes: [],
@@ -86,6 +89,7 @@ export const makeSqlClient = (db: SqlDatabase): SqlClient.SqlClient =>
       Effect.provide(Reactivity.layer),
     ),
   );
+};
 
 /** Keyed `001_what_it_does`. One that shipped never changes: add the next number instead. */
 export type Migrations = Record<string, Effect.Effect<void, SqlError, SqlClient.SqlClient>>;

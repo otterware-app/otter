@@ -215,7 +215,9 @@ async function view(on: Device) {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   relay.entries.clear();
   relay.clients.clear();
   relay.head = 0;
@@ -1195,12 +1197,14 @@ describe("agent sync", () => {
     await Effect.runPromise(mac.sync.syncAccountData());
     const keys = mac.settings.agentSecrets("c", openclaw.deviceSecrets);
     await Effect.runPromise(keys.set("device-key", "first-pairing"));
-    relayStore.set("agent/c", {
-      id: "c",
-      name: "Work",
-      kind: "openclaw",
-      settings: { url: "second" },
-    });
+    Effect.runSync(
+      relayStore.set("agent/c", {
+        id: "c",
+        name: "Work",
+        kind: "openclaw",
+        settings: { url: "second" },
+      }),
+    );
     await Effect.runPromise(mac.sync.mutate([{ op: "pref.set", name: "bad", value: "refused" }]));
     relay.refuses = "refused";
     await Effect.runPromise(mac.sync.syncAccountData());

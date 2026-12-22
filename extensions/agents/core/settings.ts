@@ -2,7 +2,6 @@ import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
-import { undisturbed } from "@otter/runtime/sql-client";
 import {
   SELECTED_KEY,
   agentDeviceKey,
@@ -22,6 +21,7 @@ import {
   commitSecrets,
   entryRemoved,
   hasEntry,
+  undisturbed,
 } from "@otter/runtime/identity/account-sync";
 import { getOtterUser } from "@otter/runtime/identity/otter-account";
 import type {

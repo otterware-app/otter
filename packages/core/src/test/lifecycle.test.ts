@@ -82,7 +82,9 @@ const migrated = (database: DatabaseSync) =>
   undefined;
 
 it("owns its extensions, operation table, timers, subscriptions and database for exactly one lifetime", async () => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   const first = fixture();
   const second = fixture();
   const disposed = vi.fn();
@@ -332,7 +334,7 @@ it("never rolls back a late calendar edit into a new backend", async () => {
     seriesId: null,
     reminders: null,
   };
-  putEvent(account, "primary", original);
+  Effect.runSync(putEvent(account, "primary", original));
   const finish = makeGate();
   const changing = Effect.runPromise(
     changeEvent(
@@ -344,15 +346,15 @@ it("never rolls back a late calendar edit into a new backend", async () => {
       }),
     ),
   );
-  expect(getEvent(account, "primary", original.id)).toBeNull();
+  expect(Effect.runSync(getEvent(account, "primary", original.id))).toBeNull();
   await live.shutdown();
   await own(startCore(second.host, [], { modules: ["calendar"] }));
   const replacement = { ...original, title: "New calendar" };
-  putEvent(account, "primary", replacement);
+  Effect.runSync(putEvent(account, "primary", replacement));
   second.broadcast.mockClear();
   finish.resolve();
   await expect(changing).rejects.toThrow("Update refused");
-  expect(getEvent(account, "primary", original.id)).toEqual(replacement);
+  expect(Effect.runSync(getEvent(account, "primary", original.id))).toEqual(replacement);
   expect(second.broadcast).not.toHaveBeenCalledWith("calendar:changed", expect.anything());
 });
 

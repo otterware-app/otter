@@ -29,7 +29,9 @@ afterEach(async () => {
 });
 
 async function fixture(count = 1) {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   const sockets: string[] = [];
   vi.stubGlobal(
     "WebSocket",

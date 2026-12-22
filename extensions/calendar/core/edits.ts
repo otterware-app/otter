@@ -1,5 +1,6 @@
 import type { CalendarEvent, EventInput } from "@otter/contracts/calendar";
 import * as Effect from "effect/Effect";
+import { undisturbed } from "@otter/runtime/sql-client";
 import { providerKindOf } from "@otter/runtime/connections/account-store";
 import { evaluate } from "@otter/runtime/effects";
 import * as store from "./calendar-store.ts";
@@ -45,6 +46,8 @@ export const changeEvent = Effect.fnUntraced(function* <A extends CalendarEvent 
       ? "primary"
       : yield* store.calendarHolding(accountId, eventId));
 
+  const whileCurrent = (work: Effect.Effect<void, Error>) =>
+    undisturbed(Effect.suspend(() => (session.current() ? work : Effect.void)));
   const save = Effect.gen(function* () {
     yield* evaluate(session.assertActive);
     if (!calendarId) {
@@ -57,26 +60,31 @@ export const changeEvent = Effect.fnUntraced(function* <A extends CalendarEvent 
       session,
       calendarId,
       Effect.gen(function* () {
-        const before = yield* store.getEvent(accountId, calendarId, eventId);
-        if (before) {
-          const next = yield* evaluate(() => preview(before));
-          yield* next
-            ? store.putEvent(accountId, calendarId, next)
-            : store.deleteEvent(accountId, calendarId, eventId);
-          changed(session);
-        }
+        const before = yield* undisturbed(
+          Effect.gen(function* () {
+            yield* evaluate(session.assertActive);
+            const before = yield* store.getEvent(accountId, calendarId, eventId);
+            if (!before) return null;
+            const next = yield* evaluate(() => preview(before));
+            yield* next
+              ? store.putEvent(accountId, calendarId, next)
+              : store.deleteEvent(accountId, calendarId, eventId);
+            return before;
+          }),
+        );
+        if (before) changed(session);
         const done = yield* evaluate(write).pipe(
           Effect.flatten,
           Effect.tapError(() =>
-            before && session.current()
-              ? store.putEvent(accountId, calendarId, before)
-              : Effect.void,
+            whileCurrent(before ? store.putEvent(accountId, calendarId, before) : Effect.void),
           ),
         );
-        if (session.current()) {
-          if (done) yield* store.putEvent(accountId, calendarId, done);
-          if (committed) yield* committed(before);
-        }
+        yield* whileCurrent(
+          Effect.gen(function* () {
+            if (done) yield* store.putEvent(accountId, calendarId, done);
+            if (committed) yield* committed(before);
+          }),
+        );
         return done;
       }),
     );
@@ -99,8 +107,13 @@ export function createEvent(
       calendarId,
       Effect.gen(function* () {
         const event = yield* evaluate(write).pipe(Effect.flatten);
-        if (session.current() && event.seriesId !== event.id)
-          yield* store.putEvent(accountId, calendarId, event);
+        yield* undisturbed(
+          Effect.suspend(() =>
+            session.current() && event.seriesId !== event.id
+              ? store.putEvent(accountId, calendarId, event)
+              : Effect.void,
+          ),
+        );
         return event;
       }),
     );
