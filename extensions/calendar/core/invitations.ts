@@ -1,3 +1,4 @@
+import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
 import { evaluate } from "@otter/runtime/effects";
 import type { EventInput, RsvpResponse } from "@otter/contracts/calendar";
@@ -16,7 +17,7 @@ const addedEvent = S.StructWithRest(
     eventId: S.String,
     htmlLink: S.NullOr(S.String),
   }),
-  [S.Record(S.String, S.Unknown)],
+  [S.Record(recordKey, S.Unknown)],
 );
 type Added = typeof addedEvent.Type;
 const readAddedEvent = S.decodeUnknownSync(addedEvent);

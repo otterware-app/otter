@@ -1,3 +1,4 @@
+import { recordKey } from "@otter/contracts/formats";
 import { readableItems } from "@otter/shared/schema";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
@@ -277,7 +278,7 @@ const storedList = S.StructWithRest(
     needsAccess: S.optional(S.Boolean),
     syncedAt: S.Finite,
   }),
-  [S.Record(S.String, S.Unknown)],
+  [S.Record(recordKey, S.Unknown)],
 );
 const readStoredList = S.decodeUnknownSync(storedList);
 

@@ -505,7 +505,7 @@ const prefixSchema = S.optional(
   S.String.check(S.isMaxLength(200))
     .check(S.isPattern(/^[^\\]*$/, { message: "Use forward slashes in the prefix." }))
     .pipe(
-      S.decode({
+      S.decodeTo(S.String, {
         decode: G.transform((value) => {
           const trimmed = value.trim().replace(/^\/+/, "");
           return trimmed && !trimmed.endsWith("/") ? `${trimmed}/` : trimmed;
@@ -516,7 +516,7 @@ const prefixSchema = S.optional(
 );
 const endpointSchema = S.optional(
   urlString.pipe(
-    S.decode({
+    S.decodeTo(S.String, {
       decode: G.transform((value) => value.replace(/\/+$/, "")),
       encode: G.passthrough(),
     }),

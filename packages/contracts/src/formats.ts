@@ -2,10 +2,13 @@ import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import * as G from "effect/SchemaGetter";
 
+// A decoded dictionary may be copied onto an object with a prototype setter.
+export const recordKey = S.String.check(S.makeFilter((key) => key !== "__proto__"));
+
 export const emailAddress = S.String.check(
   S.makeFilter(
     (value) => {
-      const [local, domain, extra] = value.split("@");
+      const [local = "", domain, extra] = value.split("@");
       return (
         extra === undefined &&
         !!domain &&

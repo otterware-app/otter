@@ -2,6 +2,7 @@ import * as S from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import {
   createArtifactInputSchema,
+  createStorageBackendInputSchema,
   createUploadInputSchema,
   updateArtifactInputSchema,
 } from "./drive.ts";
@@ -47,4 +48,18 @@ describe("artifact inputs", () => {
       );
     }
   });
+});
+
+it("checks prefix length before appending the directory separator", () => {
+  const prefix = "x".repeat(200);
+  const read = S.decodeUnknownSync(createStorageBackendInputSchema);
+  const storage = {
+    provider: "gcs",
+    name: "test",
+    bucket: "test",
+    accessKeyId: "id",
+    secretAccessKey: "key",
+  };
+  expect(read({ ...storage, prefix }).prefix).toBe(prefix + "/");
+  expect(() => read({ ...storage, prefix: prefix + "x" })).toThrow();
 });

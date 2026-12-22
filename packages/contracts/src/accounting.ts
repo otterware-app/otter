@@ -1,11 +1,20 @@
-import { utcTimestamp, urlString } from "./formats.ts";
+import { recordKey, utcTimestamp, urlString } from "./formats.ts";
 import * as G from "effect/SchemaGetter";
 import * as Effect from "effect/Effect";
 import * as Struct from "effect/Struct";
 import * as S from "effect/Schema";
 
 const coercedInteger = S.Unknown.pipe(
-  S.decodeTo(S.Int, { decode: G.Number(), encode: G.passthroughSubtype() }),
+  S.decodeTo(S.Int, {
+    decode: G.transform((value) => {
+      try {
+        return Number(value);
+      } catch {
+        return NaN;
+      }
+    }),
+    encode: G.passthroughSubtype(),
+  }),
 );
 export const API_VERSION = "v1";
 export const DEFAULT_API_URL = "https://accounting.otterware.app";
@@ -232,7 +241,7 @@ export const proofSchema = S.Struct({
   addedAt: utcTimestamp,
   addedBy: actorSchema,
   source: S.Literals(["upload", "mail", "drive"]),
-  origin: S.NullOr(S.Record(S.String, S.String)),
+  origin: S.NullOr(S.Record(recordKey, S.String)),
   /** How many entries it is attached to: none, and it waits to be matched. */
   entries: S.Natural,
   /** Null until someone has read it. */
@@ -263,7 +272,7 @@ export const createProofSchema = S.Struct({
     S.withDecodingDefault(Effect.succeed("upload")),
   ),
   origin: S.NullOr(
-    S.Record(S.String, S.String.check(S.isMaxLength(500))).check(
+    S.Record(recordKey, S.String.check(S.isMaxLength(500))).check(
       S.makeFilter((record) => Object.keys(record).every((key) => key.length <= 60)),
     ),
   ).pipe(S.withDecodingDefault(Effect.succeed(null))),
@@ -356,7 +365,7 @@ export type Batch = typeof batchSchema.Type;
 export const entryDetailSchema = S.Struct({
   ...entrySchema.fields,
   /** The statement's own row, column by column. */
-  raw: S.NullOr(S.Record(S.String, S.String)),
+  raw: S.NullOr(S.Record(recordKey, S.String)),
   importName: S.NullOr(S.String),
   history: S.mutable(S.Array(changeSchema)),
 });
@@ -588,7 +597,7 @@ export const importLineSchema = S.Struct({
     S.withDecodingDefault(Effect.succeed(null)),
   ),
   raw: S.NullOr(
-    S.Record(S.String, S.String.check(S.isMaxLength(2000))).check(
+    S.Record(recordKey, S.String.check(S.isMaxLength(2000))).check(
       S.makeFilter((record) => Object.keys(record).every((key) => key.length <= 200)),
     ),
   ).pipe(S.withDecodingDefault(Effect.succeed(null))),

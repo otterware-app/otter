@@ -1,3 +1,4 @@
+import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import {
@@ -15,7 +16,7 @@ import { openChange, type StoredMutation } from "./outbox-secrets.ts";
 const operation = S.Struct({ op: S.String });
 const secret = S.StructWithRest(
   S.Struct({ op: S.Literal("secret.set"), agent: S.String, name: S.String }),
-  [S.Record(S.String, S.Unknown)],
+  [S.Record(recordKey, S.Unknown)],
 );
 const credential = S.StructWithRest(
   S.Struct({ ...secret.schema.fields, value: S.NullOr(S.String) }),

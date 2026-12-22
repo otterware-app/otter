@@ -18,24 +18,23 @@ const server = S.Struct({
   security: S.Literals(["tls", "starttls"]),
 });
 
+const refreshTokens = S.Struct({
+  desktop: S.optional(S.NonEmptyString),
+  web: S.optional(S.NonEmptyString),
+}).pipe(S.withDecodingDefault(Effect.sync(() => ({}))), S.mutableKey);
+
 export const demoGmailMailbox = S.Struct({
   provider: S.Literal("gmail"),
   email: emailAddress,
   password: S.optional(S.String),
-  refreshTokens: S.Struct({
-    desktop: S.optional(S.NonEmptyString),
-    web: S.optional(S.NonEmptyString),
-  }).pipe(S.withDecodingDefault(Effect.succeed({}))),
+  refreshTokens,
 });
 
 export const demoOutlookMailbox = S.Struct({
   provider: S.Literal("outlook"),
   email: emailAddress,
   password: S.optional(S.String),
-  refreshTokens: S.Struct({
-    desktop: S.optional(S.NonEmptyString),
-    web: S.optional(S.NonEmptyString),
-  }).pipe(S.withDecodingDefault(Effect.succeed({}))),
+  refreshTokens,
 });
 
 export const demoImapMailbox = S.Struct({
@@ -55,7 +54,7 @@ export type DemoGmailMailbox = typeof demoGmailMailbox.Type;
 export type DemoOutlookMailbox = typeof demoOutlookMailbox.Type;
 export type DemoImapMailbox = typeof demoImapMailbox.Type;
 export type DemoMailbox = DemoGmailMailbox | DemoOutlookMailbox | DemoImapMailbox;
-const readDemoMailboxes = S.decodeUnknownResult(demoMailboxes);
+const readDemoMailboxes = S.decodeUnknownResult(demoMailboxes, { errors: "all" });
 
 export function parseDemoMailboxes(json: string): DemoMailbox[] {
   let value: unknown;

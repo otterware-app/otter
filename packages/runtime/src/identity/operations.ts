@@ -1,3 +1,4 @@
+import { recordKey } from "@otter/contracts/formats";
 import { readableItems } from "@otter/shared/schema";
 import * as S from "effect/Schema";
 import { otterState } from "./session.ts";
@@ -36,7 +37,7 @@ const readConnections = S.decodeUnknownEffect(
         updatedAt: S.Finite,
       }),
     ),
-    providers: S.Record(S.String, S.Boolean),
+    providers: S.Record(recordKey, S.Boolean),
   }),
 );
 

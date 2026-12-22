@@ -1,3 +1,4 @@
+import { recordKey } from "@otter/contracts/formats";
 import { readableItems } from "@otter/shared/schema";
 import * as Option from "effect/Option";
 import * as G from "effect/SchemaGetter";
@@ -39,16 +40,16 @@ const profile = S.StructWithRest(
         name: profileText,
         picture: profileText,
       }),
-      [S.Record(S.String, S.Unknown)],
+      [S.Record(recordKey, S.Unknown)],
     ),
     flags: S.optional(
       S.Record(
-        S.String,
+        recordKey,
         S.NullOr(S.Union([S.Boolean, S.String])).pipe(
           S.catchDecoding(() => Effect.succeed(Option.some(null))),
         ),
       ).pipe(
-        S.decodeTo(S.Record(S.String, S.Union([S.Boolean, S.String])), {
+        S.decodeTo(S.Record(recordKey, S.Union([S.Boolean, S.String])), {
           decode: G.transform((values) =>
             Object.fromEntries(
               Object.entries(values).filter(
@@ -64,7 +65,7 @@ const profile = S.StructWithRest(
       S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
     ),
   }),
-  [S.Record(S.String, S.Unknown)],
+  [S.Record(recordKey, S.Unknown)],
 );
 const sessionSchema = S.StructWithRest(
   S.Struct({ token: S.NullOr(S.String), ...profile.schema.fields }),

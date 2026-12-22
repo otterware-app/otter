@@ -1,3 +1,4 @@
+import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
 import type * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
@@ -74,7 +75,7 @@ export const startCalendarReminders = Effect.gen(function* () {
 });
 
 const SHOWN = "calendar:shown";
-const readReminders = S.decodeUnknownSync(S.Record(S.String, S.Unknown));
+const readReminders = S.decodeUnknownSync(S.Record(recordKey, S.Unknown));
 
 /**
  * What the Calendar turned on or off (the web app's calendars.ts): a calendar by
