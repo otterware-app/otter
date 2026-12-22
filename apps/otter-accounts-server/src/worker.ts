@@ -1,7 +1,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { IdentitySession, MailIdentity as MailIdentityRpc } from "@otter/contracts/identity";
 import { eq } from "drizzle-orm";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { createAuth, signInMethods, type Auth } from "./auth.ts";
 import type { App, Env } from "./env.ts";
@@ -50,67 +50,84 @@ app.route("/mail", mail);
 app.on(["GET", "POST"], "/v1/auth/*", async (c) => {
   const url = new URL(c.req.url);
   const legacy = url.origin === c.env.MAIL_AUTH_URL;
-  if (legacy && c.req.method === "POST" && url.pathname === "/v1/auth/browser-sign-out/start") {
-    requireOrigin(c, [c.env.APP_ORIGIN]);
-    return continueLogout(c, `${c.env.BETTER_AUTH_URL}/otter/sign-out`, "mail");
+  const response = (legacy && (await legacyAuth(c, url))) || (await socialSignIn(c, url, legacy));
+  return response || c.var.auth.handler(c.req.raw);
+});
+
+async function legacyAuth(c: Context<App>, url: URL): Promise<Response | undefined> {
+  switch (`${c.req.method} ${url.pathname}`) {
+    case "POST /v1/auth/browser-sign-out/start":
+      requireOrigin(c, [c.env.APP_ORIGIN]);
+      return continueLogout(c, `${c.env.BETTER_AUTH_URL}/otter/sign-out`, "mail");
+    case "POST /v1/auth/browser-sign-out":
+      return signOutOfMailHost(c, url);
   }
-  if (legacy && c.req.method === "POST" && url.pathname === "/v1/auth/browser-sign-out") {
-    const hosts = mailHosts(c.env);
-    requireOrigin(c, [c.env.BETTER_AUTH_URL, ...hosts]);
-    const app = await logoutDestination(c);
-    await endSession(c);
-    const next = hosts[hosts.indexOf(url.origin) + 1];
-    return continueLogout(
-      c,
-      next ? `${next}/v1/auth/browser-sign-out` : `${c.env.DRIVE_ORIGIN}/api/auth/browser-sign-out`,
-      app,
-    );
-  }
-  // Google's existing registered callback remains valid. Route new flows to the
-  // host that owns their state cookie, then let Better Auth verify it normally.
-  if (legacy && url.pathname === "/v1/auth/callback/google" && url.searchParams.has("state")) {
-    const state = await c.var.db.query.verification.findFirst({
-      where: eq(verification.identifier, url.searchParams.get("state")!),
-    });
-    if (
-      state &&
-      state.expiresAt.getTime() > Date.now() &&
-      JSON.parse(state.value).otterAccounts === true
-    )
-      return c.redirect(`${c.env.BETTER_AUTH_URL}${url.pathname}${url.search}`);
-  }
-  if (legacy && url.pathname === "/v1/auth/callback/otter")
-    return app.fetch(
-      new Request(`${c.env.MAIL_AUTH_URL}/mail/callback${url.search}`, c.req.raw),
-      c.env,
-      c.executionCtx,
-    );
-  if (
-    c.req.method === "POST" &&
-    (url.pathname === "/v1/auth/sign-in/social" || url.pathname === "/v1/auth/link-social")
-  ) {
-    const body = await c.req.json<Record<string, unknown>>();
-    if (legacy && !body.idToken && url.pathname === "/v1/auth/sign-in/social")
+  switch (url.pathname) {
+    case "/v1/auth/callback/google":
+      return returnToHostWithStateCookie(c, url);
+    case "/v1/auth/callback/otter":
       return app.fetch(
-        new Request(`${c.env.MAIL_AUTH_URL}/mail/start`, {
-          method: "POST",
-          headers: c.req.raw.headers,
-          body: JSON.stringify(body),
-        }),
+        new Request(`${c.env.MAIL_AUTH_URL}/mail/callback${url.search}`, c.req.raw),
         c.env,
         c.executionCtx,
       );
-    const request = new Request(c.req.raw, {
-      method: "POST",
-      body: JSON.stringify({
-        ...body,
-        additionalData: { ...(body.additionalData as object), otterAccounts: !legacy },
-      }),
-    });
-    return c.var.auth.handler(request);
   }
-  return c.var.auth.handler(c.req.raw);
-});
+}
+
+async function signOutOfMailHost(c: Context<App>, url: URL): Promise<Response> {
+  const hosts = mailHosts(c.env);
+  requireOrigin(c, [c.env.BETTER_AUTH_URL, ...hosts]);
+  const destination = await logoutDestination(c);
+  await endSession(c);
+  const nextHost = hosts[hosts.indexOf(url.origin) + 1];
+  const next = nextHost
+    ? `${nextHost}/v1/auth/browser-sign-out`
+    : `${c.env.DRIVE_ORIGIN}/api/auth/browser-sign-out`;
+  return continueLogout(c, next, destination);
+}
+
+async function returnToHostWithStateCookie(
+  c: Context<App>,
+  url: URL,
+): Promise<Response | undefined> {
+  const identifier = url.searchParams.get("state");
+  if (identifier === null) return undefined;
+  const state = await c.var.db.query.verification.findFirst({
+    where: eq(verification.identifier, identifier),
+  });
+  const isPending = state && state.expiresAt.getTime() > Date.now();
+  if (isPending && JSON.parse(state.value).otterAccounts === true)
+    return c.redirect(`${c.env.BETTER_AUTH_URL}${url.pathname}${url.search}`);
+}
+
+const SIGN_IN = "/v1/auth/sign-in/social";
+const LINK = "/v1/auth/link-social";
+
+async function socialSignIn(
+  c: Context<App>,
+  { pathname }: URL,
+  legacy: boolean,
+): Promise<Response | undefined> {
+  const isSocial = pathname === SIGN_IN || pathname === LINK;
+  if (c.req.method !== "POST" || !isSocial) return undefined;
+  const body = await c.req.json<Record<string, unknown>>();
+  const startsInBrowser = pathname === SIGN_IN && !body.idToken;
+  if (legacy && startsInBrowser)
+    return app.fetch(
+      new Request(`${c.env.MAIL_AUTH_URL}/mail/start`, {
+        method: "POST",
+        headers: c.req.raw.headers,
+        body: JSON.stringify(body),
+      }),
+      c.env,
+      c.executionCtx,
+    );
+  const additionalData = { ...(body.additionalData as object), otterAccounts: !legacy };
+  return c.var.auth.handler(
+    new Request(c.req.raw, { method: "POST", body: JSON.stringify({ ...body, additionalData }) }),
+  );
+}
+
 app.get("/.well-known/*", (c) => c.var.auth.handler(c.req.raw));
 
 /** The env as a Mail relay host listed in MAIL_HOSTS sees it: its own callbacks, web app and cookies. */

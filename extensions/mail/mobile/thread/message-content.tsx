@@ -13,6 +13,38 @@ import { NativeMailTranslation, useTranslationSettings, type Translation } from 
 
 const emptyImages: Record<string, string> = {};
 
+function useShownTranslation(sourceText: string) {
+  const settings = useTranslationSettings().data;
+  const [translated, setTranslated] = useState<Translation>();
+  const [showOriginal, setShowOriginal] = useState(false);
+  const autoTranslate = settings?.autoTranslate ?? false;
+  const isCurrent =
+    translated?.source === sourceText &&
+    translated.languages.join() === settings?.readLanguages.join();
+  return {
+    autoTranslate,
+    languages: settings?.readLanguages ?? [],
+    translation: autoTranslate && isCurrent ? translated : undefined,
+    showOriginal,
+    toggleOriginal: () => setShowOriginal((value) => !value),
+    show(next: Translation) {
+      setShowOriginal(false);
+      setTranslated(next);
+    },
+  };
+}
+
+type MessageContentProps = {
+  body: MessageDetail;
+  onLink: (url: string) => Promise<void>;
+  images?: Record<string, string>;
+  fullWidth: boolean;
+  translationOpen: boolean;
+  onDismiss: () => void;
+  sourceText: string;
+  onSelection?: (text: string) => Promise<void>;
+};
+
 export function MessageContent({
   body,
   onLink,
@@ -22,28 +54,13 @@ export function MessageContent({
   onDismiss,
   sourceText,
   onSelection,
-}: {
-  body: MessageDetail;
-  onLink: (url: string) => Promise<void>;
-  images?: Record<string, string>;
-  fullWidth: boolean;
-  translationOpen: boolean;
-  onDismiss: () => void;
-  sourceText: string;
-  onSelection?: (text: string) => Promise<void>;
-}) {
-  const theme = useTheme();
+}: MessageContentProps) {
   const [showQuote, setShowQuote] = useState(false);
-  const translationSettings = useTranslationSettings().data;
-  const [translated, setTranslated] = useState<Translation>();
-  const [showOriginal, setShowOriginal] = useState(false);
-  const changedLanguage =
-    translated?.languages.join() !== translationSettings?.readLanguages.join();
-  const translation =
-    translated?.source === sourceText && !changedLanguage && translationSettings?.autoTranslate
-      ? translated
-      : undefined;
+  const { autoTranslate, languages, translation, showOriginal, toggleOriginal, show } =
+    useShownTranslation(sourceText);
   const [text, quote] = splitPlainQuote((body.bodyText ?? "").replace(/\r\n/g, "\n"));
+  const automatic = autoTranslate && !body.bodyHtml;
+  const clearSelection = () => void onSelection?.("");
   return (
     <>
       {translation && (
@@ -51,56 +68,33 @@ export function MessageContent({
           translation={translation}
           showOriginal={showOriginal}
           onToggle={() => {
-            void onSelection?.("");
-            setShowOriginal((value) => !value);
+            clearSelection();
+            toggleOriginal();
           }}
         />
       )}
       <View style={{ marginTop: 12, paddingHorizontal: fullWidth ? 0 : 20 }}>
-        {translation && !showOriginal ? (
-          <PlainText key="translation" text={translation.text} onSelection={onSelection} />
-        ) : body.bodyHtml ? (
-          <HTMLBody
-            html={body.bodyHtml}
-            light={theme.scheme === "light"}
-            colors={{
-              foreground: theme.colors.foreground,
-              link: theme.colors.primary,
-              border: theme.colors.border,
-            }}
-            inlineImages={images ?? emptyImages}
-            onLink={onLink}
-            onSelection={onSelection}
-            dom={{
-              matchContents: true,
-              containerStyle: { width: "100%" },
-              scrollEnabled: false,
-              automaticallyAdjustContentInsets: false,
-              allowFileAccess: false,
-              allowFileAccessFromFileURLs: false,
-            }}
-          />
-        ) : (
-          <PlainText
-            key="original"
-            text={showQuote ? (body.bodyText ?? text) : text || body.snippet}
-            onSelection={onSelection}
-          />
-        )}
-        {(translationOpen || (translationSettings?.autoTranslate && !body.bodyHtml)) && (
+        <MessageText
+          body={body}
+          translation={showOriginal ? undefined : translation}
+          plainText={showQuote ? (body.bodyText ?? text) : text || body.snippet}
+          images={images}
+          onLink={onLink}
+          onSelection={onSelection}
+        />
+        {(translationOpen || automatic) && (
           <NativeMailTranslation
             style={styles.translationAnchor}
             pointerEvents="none"
             text={sourceText}
             presented={translationOpen}
-            automatic={Boolean(translationSettings?.autoTranslate && !body.bodyHtml)}
-            languages={translationSettings?.readLanguages ?? []}
+            automatic={automatic}
+            languages={languages}
             onDismiss={onDismiss}
             onTranslated={({ nativeEvent }) => {
               track("plugin_used", { plugin: "translation", action: "translate" });
-              void onSelection?.("");
-              setShowOriginal(false);
-              setTranslated(nativeEvent);
+              clearSelection();
+              show(nativeEvent);
             }}
           />
         )}
@@ -110,7 +104,7 @@ export function MessageContent({
             variant="ghost"
             size="sm"
             onPress={() => {
-              void onSelection?.("");
+              clearSelection();
               setShowQuote(!showQuote);
             }}
           />
@@ -118,6 +112,42 @@ export function MessageContent({
       </View>
     </>
   );
+}
+
+function MessageText({
+  body,
+  translation,
+  plainText,
+  images = emptyImages,
+  onLink,
+  onSelection,
+}: Pick<MessageContentProps, "body" | "images" | "onLink" | "onSelection"> & {
+  translation: Translation | undefined;
+  plainText: string;
+}) {
+  const { scheme, colors } = useTheme();
+  if (translation)
+    return <PlainText key="translation" text={translation.text} onSelection={onSelection} />;
+  if (body.bodyHtml)
+    return (
+      <HTMLBody
+        html={body.bodyHtml}
+        light={scheme === "light"}
+        colors={{ foreground: colors.foreground, link: colors.primary, border: colors.border }}
+        inlineImages={images}
+        onLink={onLink}
+        onSelection={onSelection}
+        dom={{
+          matchContents: true,
+          containerStyle: { width: "100%" },
+          scrollEnabled: false,
+          automaticallyAdjustContentInsets: false,
+          allowFileAccess: false,
+          allowFileAccessFromFileURLs: false,
+        }}
+      />
+    );
+  return <PlainText key="original" text={plainText} onSelection={onSelection} />;
 }
 
 /** As on the Mac and the web: what the message was translated from, and the way back. */

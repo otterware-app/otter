@@ -371,73 +371,98 @@ export function needsBackfill(accountId: string): boolean {
   return mailbox.folders.some((f) => !delta[f.id]?.done && !isRefused(accountId, f.id));
 }
 
+type Listing = {
+  accountId: string;
+  mailbox: Mailbox;
+  folder: Folder;
+  progress: { synced: number };
+  ctx: SyncContext;
+};
+
+function stillUnlisted(
+  accountId: string,
+  unlisted: string[],
+  page: Page<ApiMessage>,
+  summaries: MessageSummary[],
+): string[] {
+  const listed = new Set(summaries.map((m) => m.id));
+  const removed = (page.value ?? []).filter((m) => m["@removed"]).map((m) => m.id);
+  const unknownRemoved = new Set(store.filterUnknownIds(accountId, removed));
+  return [
+    ...new Set([
+      ...unlisted.filter((id) => !listed.has(id)),
+      ...removed.filter((id) => !unknownRemoved.has(id)),
+    ]),
+  ];
+}
+
+const listedSummaries = (accountId: string, page: Page<ApiMessage>): MessageSummary[] =>
+  (page.value ?? [])
+    .filter((m) => !m["@removed"] && isSyncedFolder(accountId, m.parentFolderId))
+    .map((m) => toSummary(accountId, m));
+
+async function storeListedPage(listing: Listing, page: Page<ApiMessage>): Promise<void> {
+  const { accountId, folder, progress, ctx } = listing;
+  const summaries = listedSummaries(accountId, page);
+  const unknown = new Set(
+    store.filterUnknownIds(
+      accountId,
+      summaries.map((m) => m.id),
+    ),
+  );
+  await writeSummaries(accountId, summaries, ctx);
+  progress.synced += unknown.size;
+  const next = page["@odata.nextLink"];
+  const before = readDelta(accountId)[folder.id] ?? { label: folder.labelId };
+  const unlisted = before.unlisted && stillUnlisted(accountId, before.unlisted, page, summaries);
+  if (unlisted && !next) await reconcileUnlisted(accountId, unlisted, ctx);
+  ctx.assertActive();
+  setFolderDelta(accountId, folder.id, {
+    ...before,
+    draftDates: folder.labelId === "DRAFT" || undefined,
+    link: next ?? page["@odata.deltaLink"] ?? firstDelta(folder.id),
+    done: !next,
+    unlisted: next ? unlisted : undefined,
+  });
+  ctx.update({ synced: progress.synced });
+  if (summaries.length > 0) ctx.bumpRevision();
+}
+
+async function listFolder(listing: Listing): Promise<"listed" | "refused"> {
+  const { accountId, mailbox, folder, ctx } = listing;
+  if (isRefused(accountId, folder.id)) return "refused";
+  const state = readDelta(accountId)[folder.id];
+  if (state?.done) return "listed";
+  let next: string | undefined = state?.link ?? firstDelta(folder.id);
+  while (next) {
+    let page: Page<ApiMessage>;
+    try {
+      page = await graph<Page<ApiMessage>>(accountId, next, {
+        prefer: [`odata.maxpagesize=${PAGE_SIZE}`],
+      });
+    } catch (err) {
+      if (!refuse(accountId, folder, mailbox, err)) throw err;
+      return "refused";
+    }
+    ctx.assertActive();
+    await storeListedPage(listing, page);
+    ctx.assertActive();
+    next = page["@odata.nextLink"];
+  }
+  return "listed";
+}
+
 export async function backfillOutlook(accountId: string, ctx: SyncContext): Promise<void> {
   const mailbox = mailboxOf(accountId);
   if (!mailbox) return;
   const total = mailbox.folders.reduce((sum, f) => sum + f.total, 0);
-  let count = store.countAllMessages(accountId);
-  ctx.update({ phase: "full", synced: count, total: total || null });
-  let skipped = false;
+  const progress = { synced: store.countAllMessages(accountId) };
+  ctx.update({ phase: "full", synced: progress.synced, total: total || null });
+  let complete = true;
   for (const folder of mailbox.folders) {
-    if (isRefused(accountId, folder.id)) {
-      skipped = true;
-      continue;
-    }
-    const state = readDelta(accountId)[folder.id];
-    if (state?.done) continue;
-    let next: string | undefined = state?.link ?? firstDelta(folder.id);
-    while (next) {
-      let page: Page<ApiMessage>;
-      try {
-        page = await graph<Page<ApiMessage>>(accountId, next, {
-          prefer: [`odata.maxpagesize=${PAGE_SIZE}`],
-        });
-      } catch (err) {
-        if (!refuse(accountId, folder, mailbox, err)) throw err;
-        skipped = true;
-        break;
-      }
-      ctx.assertActive();
-      const summaries = (page.value ?? [])
-        .filter((m) => !m["@removed"] && isSyncedFolder(accountId, m.parentFolderId))
-        .map((m) => toSummary(accountId, m));
-      const unknown = new Set(
-        store.filterUnknownIds(
-          accountId,
-          summaries.map((m) => m.id),
-        ),
-      );
-      await writeSummaries(accountId, summaries, ctx);
-      count += unknown.size;
-      next = page["@odata.nextLink"];
-      const before = readDelta(accountId)[folder.id] ?? { label: folder.labelId };
-      let unlisted = before.unlisted;
-      if (unlisted) {
-        const listed = new Set(summaries.map((m) => m.id));
-        const removed = (page.value ?? []).filter((m) => m["@removed"]).map((m) => m.id);
-        const unknownRemoved = new Set(store.filterUnknownIds(accountId, removed));
-        unlisted = [
-          ...new Set([
-            ...unlisted.filter((id) => !listed.has(id)),
-            ...removed.filter((id) => !unknownRemoved.has(id)),
-          ]),
-        ];
-        if (!next) {
-          await reconcileUnlisted(accountId, unlisted, ctx);
-          unlisted = undefined;
-        }
-      }
-      ctx.assertActive();
-      setFolderDelta(accountId, folder.id, {
-        ...before,
-        draftDates: folder.labelId === "DRAFT" || undefined,
-        link: next ?? page["@odata.deltaLink"] ?? firstDelta(folder.id),
-        done: !next,
-        unlisted,
-      });
-      ctx.update({ synced: count });
-      if (summaries.length > 0) ctx.bumpRevision();
-    }
+    const outcome = await listFolder({ accountId, mailbox, folder, progress, ctx });
+    ctx.assertActive();
+    if (outcome === "refused") complete = false;
   }
   ctx.assertActive();
   store.recountLabels(
@@ -445,12 +470,11 @@ export async function backfillOutlook(accountId: string, ctx: SyncContext): Prom
     labelsOf(accountId, mailbox).map((l) => l.id),
   );
   store.upsertLabels(accountId, labelsOf(accountId, mailbox));
-  // Not done while a folder is skipped: lists keep paging from Outlook, and it's asked again later.
-  if (!skipped) store.setSyncState(accountId, { fullSyncDone: true });
+  if (complete) store.setSyncState(accountId, { fullSyncDone: true });
   ctx.bumpRevision();
   logger.info(
     "outlook-sync",
-    `listed ${skipped ? "the folders it may read" : "every folder"} of ${accountId}`,
+    `listed ${complete ? "every folder" : "the folders it may read"} of ${accountId}`,
   );
 }
 

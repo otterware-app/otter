@@ -10,14 +10,19 @@ import type { MessageDetail } from "./types.ts";
 
 import {
   adoptDraftVersion,
+  afterSave,
+  draftInMailbox,
   draftSaveQueue,
   newDraft,
   revised,
+  updateGuard,
   type DraftBinding,
   type DraftAnchor,
   type DraftRemoteState,
   type DraftSaveState,
   type PrepareDraft,
+  type RefusedSave,
+  type SavedDraft,
 } from "./drafts.ts";
 
 type DraftContent = Pick<
@@ -26,6 +31,13 @@ type DraftContent = Pick<
 >;
 type DraftPayload = DraftContent | { withoutAttachments: DraftContent };
 type DraftInput = DraftPayload | Promise<DraftPayload | null> | null;
+
+type SaveAttempt = {
+  account: string;
+  closing: { payload: DraftInput } | null;
+  signal: string;
+  unconfirmed?: SaveDraftParams;
+};
 
 const REMOTE_NOTICE_MS = 4_000;
 
@@ -231,118 +243,135 @@ export function useDraftAutosave({
     return null;
   };
 
+  const maySave = ({ account, closing }: SaveAttempt) =>
+    closing ? identity.ready && identity.current(account) : enabledFor.current(account);
+  const stillEditing = (account: string) => !doneRef.current && accountRef.current === account;
+  const nothingToSave = () =>
+    doneRef.current ||
+    savingRef.current ||
+    pausedRef.current ||
+    signalRef.current === snapshotRef.current;
+
+  const refreshDraftEditedInPlace = (
+    { account, closing }: SaveAttempt,
+    before: DraftBinding,
+    { draftId, messageId }: SavedDraft,
+  ) => {
+    const editedInPlace = before.draftId === draftId && before.messageId === messageId;
+    if (!messageId || !editedInPlace) return;
+    const queryKey = queryKeys.message(account, messageId);
+    qc.removeQueries({ queryKey, type: "inactive" });
+    void qc.invalidateQueries({ queryKey });
+    if (!closing) void qc.invalidateQueries({ queryKey: queryKeys.messages(account, "DRAFT") });
+  };
+
+  const deleteUnchangedOriginal = async ({
+    account,
+    draftId,
+    revision,
+    sessionKey,
+  }: DraftBinding) => {
+    if (!account || !draftId || !revision || !identity.current(account)) return;
+    await mailApi
+      .deleteDraft({
+        accountId: account,
+        draftId,
+        expectRevision: revision,
+        sessionKey,
+        owner: identity.owner,
+        principal: identity.principalForSender(account),
+      })
+      .catch(() => {});
+  };
+
+  const handleRefusedSave = async (
+    { account }: SaveAttempt,
+    refusal: RefusedSave,
+    triedToUpdate: boolean,
+  ) => {
+    if (!stillEditing(account)) return;
+    if (closingRef.current) {
+      if (!triedToUpdate) return;
+      startNewDraft();
+      void trigger();
+      return;
+    }
+    if ("gone" in refusal) markGone();
+    else await handleRemoteVersion(refusal.messageId);
+  };
+
+  const writeDraft = async (attempt: SaveAttempt, input: DraftPayload) => {
+    const { account } = attempt;
+    const missingFiles = "withoutAttachments" in input;
+    if (missingFiles || !ready) startNewDraft();
+    const original = binding.current;
+    const target = draftInMailbox(original, account);
+    attempt.unconfirmed = {
+      owner: identity.owner,
+      principal: identity.principalForSender(account),
+      accountId: account,
+      sessionKey: target.sessionKey,
+      ...updateGuard(target),
+      ...(missingFiles ? input.withoutAttachments : input),
+      threadId: threadRef.current ?? target.threadId,
+    };
+    const result = await mailApi.saveDraft(attempt.unconfirmed);
+    attempt.unconfirmed = undefined;
+    if (!identity.current(account)) {
+      setSaveState("idle");
+      return;
+    }
+    if ("gone" in result || "conflict" in result) {
+      setSaveState("idle");
+      await handleRefusedSave(attempt, result, !!target.draftId);
+      return;
+    }
+    binding.current = afterSave(target, account, result);
+    refreshDraftEditedInPlace(attempt, target, result);
+    if (missingFiles)
+      host().notice({
+        tone: "info",
+        title: "Saved a separate draft without attachments",
+        body: "Some files couldn't be downloaded. Attach them again before sending.",
+      });
+    clearLocal();
+    snapshotRef.current = attempt.signal;
+    setSaveState("saved");
+    if (target !== original) await deleteUnchangedOriginal(original);
+  };
+
+  const handleFailedSave = async ({ account, closing, signal, unconfirmed }: SaveAttempt) => {
+    const kept =
+      unconfirmed &&
+      !doneRef.current &&
+      identity.current(account) &&
+      (await recovery?.write(unconfirmed).catch(() => false));
+    if (kept) localSnapshot.current = signal;
+    setSaveState("error");
+    if (doneRef.current || !autosaveRef.current) return;
+    if (closing && !kept) reportLostEdits(account);
+    else if (!closingRef.current) saves.retry();
+  };
+
   const save = async () => {
     const account = accountRef.current;
-    if (!account || doneRef.current || savingRef.current || pausedRef.current) return;
-    const closing = closingRef.current;
-    const allowed = () =>
-      closing ? identity.ready && identity.current(account) : enabledFor.current(account);
-    if (!allowed() || signalRef.current === snapshotRef.current) return;
-    let failed: SaveDraftParams | undefined;
-    const snapshotAtSave = signalRef.current;
+    if (!account || nothingToSave()) return;
+    const attempt: SaveAttempt = {
+      account,
+      closing: closingRef.current,
+      signal: signalRef.current,
+    };
+    if (!maySave(attempt)) return;
     try {
-      const requested = closing ? closing.payload : getPayload(false);
+      const requested = attempt.closing ? attempt.closing.payload : getPayload(false);
       if (!requested) return;
       savingRef.current = true;
       setSaveState("saving");
       const input = requested instanceof Promise ? await requested : requested;
-      if (!input || !allowed() || accountRef.current !== account || doneRef.current) {
-        setSaveState("idle");
-        return;
-      }
-      const missing = "withoutAttachments" in input;
-      const payload = missing ? input.withoutAttachments : input;
-      // Preserve the original when we cannot verify it or recover all its files.
-      if (missing || !ready) startNewDraft();
-      const previous = binding.current;
-      const moving = !!previous.account && previous.account !== account;
-      const draftId = moving ? undefined : (previous.draftId ?? undefined);
-      failed = {
-        owner: identity.owner,
-        principal: identity.principalForSender(account),
-        accountId: account,
-        draftId,
-        sessionKey: previous.sessionKey,
-        expectMessageId: draftId ? (previous.messageId ?? undefined) : undefined,
-        expectRevision: draftId ? (previous.revision ?? undefined) : undefined,
-        ...payload,
-        threadId: threadRef.current ?? (moving ? undefined : previous.threadId),
-      };
-      const res = await mailApi.saveDraft(failed);
-      failed = undefined;
-      if (!identity.current(account)) {
-        setSaveState("idle");
-        return;
-      }
-      if ("gone" in res || "conflict" in res) {
-        setSaveState("idle");
-        if (doneRef.current || accountRef.current !== account) return;
-        if (closingRef.current) {
-          // A late conflict on the final save still needs a copy for local edits.
-          if (draftId) {
-            startNewDraft();
-            void trigger();
-          }
-        } else if ("gone" in res) markGone();
-        else await handleRemoteVersion(res.messageId);
-        return;
-      }
-      const same = draftId === res.draftId;
-      binding.current = {
-        sessionKey: previous.sessionKey,
-        account,
-        draftId: res.draftId,
-        messageId: res.messageId ?? (same ? previous.messageId : null),
-        revision: res.revision ?? res.messageId ?? (same ? previous.revision : null),
-        // Gmail can assign a thread on the first save. Pin it for subsequent updates.
-        threadId: res.threadId ?? (moving ? undefined : previous.threadId),
-      };
-      // Outlook edits in place. Reopening must not seed the editor with the previous body.
-      if (same && res.messageId && res.messageId === previous.messageId) {
-        const queryKey = queryKeys.message(account, res.messageId);
-        qc.removeQueries({ queryKey, type: "inactive" });
-        void qc.invalidateQueries({ queryKey });
-        if (!closing) void qc.invalidateQueries({ queryKey: queryKeys.messages(account, "DRAFT") });
-      }
-      if (missing)
-        host().notice({
-          tone: "info",
-          title: "Saved a separate draft without attachments",
-          body: "Some files couldn't be downloaded. Attach them again before sending.",
-        });
-      clearLocal();
-      snapshotRef.current = snapshotAtSave;
-      setSaveState("saved");
-      if (
-        moving &&
-        previous.account &&
-        previous.draftId &&
-        previous.revision &&
-        identity.current(previous.account)
-      ) {
-        // A different editor may have updated the original while this copy was saving.
-        await mailApi
-          .deleteDraft({
-            accountId: previous.account,
-            draftId: previous.draftId,
-            expectRevision: previous.revision,
-            sessionKey: previous.sessionKey,
-            owner: identity.owner,
-            principal: identity.principalForSender(previous.account),
-          })
-          .catch(() => {});
-      }
+      if (input && maySave(attempt) && stillEditing(account)) await writeDraft(attempt, input);
+      else setSaveState("idle");
     } catch {
-      const kept =
-        failed &&
-        !doneRef.current &&
-        identity.current(account) &&
-        (await recovery?.write(failed).catch(() => false));
-      if (kept) localSnapshot.current = snapshotAtSave;
-      setSaveState("error");
-      if (doneRef.current || !autosaveRef.current) return;
-      if (closing && !kept) reportLostEdits(account);
-      else if (!closingRef.current) saves.retry();
+      await handleFailedSave(attempt);
     } finally {
       savingRef.current = false;
     }

@@ -25,7 +25,7 @@ import { HintTooltip } from "@/ui/tooltip";
 import { ThemeToggle } from "../auth/auth-shell";
 import { TitleBand, Wordmark } from "../top-bar";
 import { ContentLoading } from "./content-loading";
-import { VideoPlayer } from "./document-viewer";
+import { PreviewFrame, VideoPlayer } from "./document-viewer";
 import { entryKind, formatRelative, KIND_META } from "./documents";
 
 const DocumentPreview = lazy(() =>
@@ -33,6 +33,100 @@ const DocumentPreview = lazy(() =>
     default: module.DocumentPreview,
   })),
 );
+
+const linkPath = (token: string) => `/api/v1/links/${encodeURIComponent(token)}`;
+const linkDocumentPath = (token: string, id: string) =>
+  `${linkPath(token)}/documents/${encodeURIComponent(id)}`;
+
+function useSharedLink(token: string, folder: string | undefined, doc: string | undefined) {
+  const link = useQuery({
+    queryKey: ["shared-link", token, folder ?? "top"],
+    queryFn: async ({ signal }) =>
+      sharedLinkResponseSchema.parse(
+        await api<unknown>(
+          `${linkPath(token)}${folder ? `?folder=${encodeURIComponent(folder)}` : ""}`,
+          { signal },
+        ),
+      ).data,
+    enabled: !import.meta.env.SSR,
+    retry: false,
+  });
+  const documentId = link.data?.document?.id ?? doc;
+  const preview = useQuery({
+    queryKey: ["link-preview", token, documentId],
+    queryFn: async ({ signal }) =>
+      linkPreviewResponseSchema.parse(
+        await api<unknown>(linkDocumentPath(token, documentId!), { signal }),
+      ).data,
+    enabled: Boolean(documentId) && !import.meta.env.SSR,
+    staleTime: 4 * 60_000,
+    retry: false,
+  });
+  const shownFolder = link.data?.folder ?? null;
+  const opened = documentId
+    ? { preview: preview.data ?? null, title: preview.data?.document.title, error: preview.error }
+    : { preview: null, title: shownFolder?.name, error: null };
+  return {
+    ...opened,
+    linkError: link.error,
+    linksFolder: link.data?.type === "folder",
+    folder: documentId ? null : shownFolder,
+    path: shownFolder?.path ?? [],
+  };
+}
+
+function LinkTitle({ title, failed }: { title: string | undefined; failed: boolean }) {
+  if (!title)
+    return failed ? null : (
+      <span className="h-3.5 w-40 animate-skeleton rounded-full bg-accent-surface" />
+    );
+  return (
+    <>
+      <h1 className="min-w-0 truncate text-sm font-medium text-foreground">{title}</h1>
+      <span className="flex shrink-0 items-center gap-1 rounded-md bg-accent-surface px-1.5 py-0.5 text-2xs text-muted-foreground">
+        <EyeIcon className="size-3" />
+        View only
+      </span>
+    </>
+  );
+}
+
+function LinkFailure({
+  linkError,
+  documentError,
+  onSignIn,
+}: {
+  linkError: Error | null;
+  documentError: Error | null;
+  onSignIn: () => void;
+}) {
+  return (
+    <EmptyState
+      className="h-full"
+      icon={linkError ? LinkIcon : FileWarningIcon}
+      title={linkError ? "This link doesn’t work" : "Couldn’t open this document"}
+      description={(linkError ?? documentError)?.message}
+      actions={
+        <Button size="sm" onClick={onSignIn}>
+          Sign in
+        </Button>
+      }
+    />
+  );
+}
+
+function DownloadButton({ token, document }: { token: string; document: LinkDocument }) {
+  return (
+    <HintTooltip label="Download" side="bottom">
+      <IconButton
+        label={`Download ${document.title}`}
+        onClick={() => location.assign(`${linkDocumentPath(token, document.id)}/download`)}
+      >
+        <DownloadIcon className="size-4" />
+      </IconButton>
+    </HintTooltip>
+  );
+}
 
 /**
  * A link opened without signing in: anyone with it views the document, or
@@ -51,51 +145,22 @@ export function LinkView({
   doc: string | undefined;
 }) {
   const navigate = useNavigate();
-  // The reader's own actions go in the title band, as in the signed-in viewer.
   const [actions, setActions] = useState<HTMLDivElement | null>(null);
-  const link = useQuery({
-    queryKey: ["shared-link", token, folder ?? "top"],
-    queryFn: async ({ signal }) =>
-      sharedLinkResponseSchema.parse(
-        await api<unknown>(
-          `/api/v1/links/${encodeURIComponent(token)}${folder ? `?folder=${encodeURIComponent(folder)}` : ""}`,
-          { signal },
-        ),
-      ).data,
-    enabled: !import.meta.env.SSR,
-    retry: false,
-  });
-  const documentId = link.data?.document?.id ?? doc;
-  const preview = useQuery({
-    queryKey: ["link-preview", token, documentId],
-    queryFn: async ({ signal }) =>
-      linkPreviewResponseSchema.parse(
-        await api<unknown>(
-          `/api/v1/links/${encodeURIComponent(token)}/documents/${encodeURIComponent(documentId!)}`,
-          { signal },
-        ),
-      ).data,
-    enabled: Boolean(documentId) && !import.meta.env.SSR,
-    staleTime: 4 * 60_000,
-    retry: false,
-  });
+  const shown = useSharedLink(token, folder, doc);
+  const { preview, path } = shown;
+  const failed = Boolean(shown.linkError ?? shown.error);
 
   const open = (search: { folder?: string; doc?: string }) =>
     void navigate({ to: "/s/$token", params: { token }, search });
   const signIn = () => location.assign(`/login?callback=${encodeURIComponent(`/s/${token}`)}`);
+  const inFolder = folder ? { folder } : {};
 
-  const shown = link.data?.folder ?? null;
-  const path = shown?.path ?? [];
-  // Back: from a document to its folder, from a folder to the one above.
-  const back =
-    doc && link.data?.type === "folder"
-      ? () => open(folder ? { folder } : {})
-      : !doc && path.length > 1
-        ? () => open(path.length > 2 ? { folder: path.at(-2)!.id } : {})
-        : null;
-  const document = documentId ? (preview.data?.document ?? null) : null;
-  const title = documentId ? document?.title : shown?.name;
-  const error = link.error ?? (documentId ? preview.error : null);
+  const wayBack = () => {
+    if (doc) return shown.linksFolder ? inFolder : null;
+    if (path.length < 2) return null;
+    return path.length > 2 ? { folder: path.at(-2)!.id } : {};
+  };
+  const back = wayBack();
 
   return (
     <div className="surface-grain flex h-dvh flex-col bg-sidebar-surface text-foreground">
@@ -112,67 +177,32 @@ export function LinkView({
       <div className="mx-1 mb-1 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-(--panel-edge) bg-canvas">
         <TitleBand className="gap-1.5 border-b">
           {back ? (
-            <IconButton label="Back" className="-ms-2" onClick={back}>
+            <IconButton label="Back" className="-ms-2" onClick={() => open(back)}>
               <ChevronLeftIcon className="size-4" />
             </IconButton>
           ) : null}
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            {title ? (
-              <h1 className="min-w-0 truncate text-sm font-medium text-foreground">{title}</h1>
-            ) : error ? null : (
-              <span className="h-3.5 w-40 animate-skeleton rounded-full bg-accent-surface" />
-            )}
-            {title ? (
-              <span className="flex shrink-0 items-center gap-1 rounded-md bg-accent-surface px-1.5 py-0.5 text-2xs text-muted-foreground">
-                <EyeIcon className="size-3" />
-                View only
-              </span>
-            ) : null}
+            <LinkTitle title={shown.title} failed={failed} />
           </div>
           <div ref={setActions} className="flex items-center empty:hidden" />
-          {document ? (
-            <HintTooltip label="Download" side="bottom">
-              <IconButton
-                label={`Download ${document.title}`}
-                onClick={() =>
-                  location.assign(
-                    `/api/v1/links/${encodeURIComponent(token)}/documents/${encodeURIComponent(document.id)}/download`,
-                  )
-                }
-              >
-                <DownloadIcon className="size-4" />
-              </IconButton>
-            </HintTooltip>
-          ) : null}
+          {preview ? <DownloadButton token={token} document={preview.document} /> : null}
         </TitleBand>
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          {error ? (
-            <EmptyState
-              className="h-full"
-              icon={error === link.error ? LinkIcon : FileWarningIcon}
-              title={
-                error === link.error ? "This link doesn’t work" : "Couldn’t open this document"
-              }
-              description={error.message}
-              actions={
-                <Button size="sm" onClick={signIn}>
-                  Sign in
-                </Button>
-              }
+          {failed ? (
+            <LinkFailure
+              linkError={shown.linkError}
+              documentError={shown.error}
+              onSignIn={signIn}
             />
-          ) : documentId ? (
-            preview.data ? (
-              <LinkDocumentView token={token} preview={preview.data} actionsContainer={actions} />
-            ) : (
-              <ContentLoading />
-            )
-          ) : shown ? (
+          ) : preview ? (
+            <LinkDocumentView token={token} preview={preview} actionsContainer={actions} />
+          ) : shown.folder ? (
             <FolderContents
               path={path}
-              folders={shown.folders}
-              documents={shown.documents}
+              folders={shown.folder.folders}
+              documents={shown.folder.documents}
               onFolder={(id) => open(id === path[0]?.id ? {} : { folder: id })}
-              onDocument={(id) => open({ ...(folder ? { folder } : {}), doc: id })}
+              onDocument={(id) => open({ ...inFolder, doc: id })}
             />
           ) : (
             <ContentLoading />
@@ -201,17 +231,7 @@ function LinkDocumentView({
   const label = `${document.title}, version ${document.version.number}`;
   if (kind === "video") return <VideoPlayer key={document.id} src={preview.url} title={label} />;
   if (kind === "frame")
-    return (
-      <iframe
-        key={`${document.id}:${preview.url}`}
-        className="size-full border-0 bg-white [color-scheme:light]"
-        src={preview.url}
-        title={label}
-        // oxlint-disable-next-line react/iframe-missing-sandbox -- The preview is on the cookie-isolated content origin, so its scripts can't reach the app.
-        sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-downloads allow-modals"
-        referrerPolicy="no-referrer"
-      />
-    );
+    return <PreviewFrame key={`${document.id}:${preview.url}`} src={preview.url} title={label} />;
   return (
     <Suspense fallback={<ContentLoading />}>
       <DocumentPreview

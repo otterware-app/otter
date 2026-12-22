@@ -19,6 +19,27 @@ import {
   same,
 } from "./store.ts";
 
+function withConsequences(set: Annotation["set"]): Partial<LayerState> {
+  const patch: Partial<LayerState> = { ...set };
+  if (patch.tags) patch.tags = [...new Set(patch.tags)];
+  if (patch.proofIds?.length) patch.proofMark = null;
+  const categorizedByHand = patch.categoryId !== undefined || patch.splits;
+  if (categorizedByHand) patch.ruleId = null;
+  if (patch.splits?.length) patch.categoryId = null;
+  else if (patch.categoryId !== undefined) patch.splits = [];
+  return patch;
+}
+
+const CATEGORIZING = new Set(["categoryId", "splits", "ruleId"]);
+
+function decisionSummary(patch: Partial<LayerState>, tab: TabState | null, changed: number) {
+  const entries = changed === 1 ? "an entry" : `${changed} entries`;
+  const keys = Object.keys(patch);
+  if (keys.length === 1 && tab?.name) return `Put ${entries} on ${tab.name}`;
+  if (patch.splits?.length) return `Split ${entries}`;
+  return `${keys.every((key) => CATEGORIZING.has(key)) ? "Categorized" : "Edited"} ${entries}`;
+}
+
 export function entryChanges(
   store: Store,
   { usable, category }: AccountsAndCategories,
@@ -145,33 +166,30 @@ export function entryChanges(
     }
   }
 
+  function checkDecided({ categoryId, splits, tabId, proofIds }: Annotation["set"]) {
+    const chosen = [categoryId, ...(splits ?? []).map((split) => split.categoryId)];
+    for (const id of chosen) if (id) category(id);
+    const tab = tabId ? (read("tab", tabId) as TabState | null) : null;
+    if (tabId && !tab) throw notFound("That tab");
+    for (const proof of proofIds ?? []) if (!read("proof", proof)) throw notFound("The proof");
+    return tab;
+  }
+
+  function checkParts(ids: readonly string[], parts: LayerState["splits"]) {
+    if (ids.length !== 1) throw invalid("Split one entry at a time.");
+    const row = entryRow(ids[0]!);
+    if (parts.reduce((sum, part) => sum + part.amountMinor, 0) !== int(row.amount_minor))
+      throw invalid("The parts don't add up to the entry's amount.");
+  }
+
   function annotate(actor: Actor, { ids, set }: Annotation): Changed<{ changed: number }> {
-    const patch: Partial<LayerState> = { ...set };
-    if (patch.categoryId) category(patch.categoryId);
-    for (const split of patch.splits ?? []) if (split.categoryId) category(split.categoryId);
-    if (patch.tags) patch.tags = [...new Set(patch.tags)];
-    const tab = patch.tabId ? (read("tab", patch.tabId) as TabState | null) : null;
-    if (patch.tabId && !tab) throw notFound("That tab");
-    for (const proof of patch.proofIds ?? [])
-      if (!read("proof", proof)) throw notFound("The proof");
-    // With proof, it is neither owed one nor in no need of one.
-    if (patch.proofIds?.length) patch.proofMark = null;
-    // Decided by hand, it is no longer the rule's.
-    if (patch.categoryId !== undefined || patch.splits) patch.ruleId = null;
-    if (patch.splits?.length) {
-      if (ids.length !== 1) throw invalid("Split one entry at a time.");
-      const row = entryRow(ids[0]!);
-      if (patch.splits.reduce((sum, s) => sum + s.amountMinor, 0) !== int(row.amount_minor))
-        throw invalid("The parts don't add up to the entry's amount.");
-      patch.categoryId = null;
-    } else if (patch.categoryId !== undefined) patch.splits = [];
+    const tab = checkDecided(set);
+    if (set.splits?.length) checkParts(ids, set.splits);
+    const patch = withConsequences(set);
     const keys = Object.keys(patch);
-    const only = keys.every((k) => k === "categoryId" || k === "splits" || k === "ruleId");
-    const owed = keys.length === 1 && tab ? tab.name : null;
     return change(
       actor,
-      ({ changed }) =>
-        `${owed ? "Put" : patch.splits?.length ? "Split" : only ? "Categorized" : "Edited"} ${changed === 1 ? "an entry" : `${changed} entries`}${owed ? ` on ${owed}` : ""}`,
+      ({ changed }) => decisionSummary(patch, tab, changed),
       (record) => {
         let changed = 0;
         for (const id of ids) {

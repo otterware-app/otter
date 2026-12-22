@@ -7,7 +7,12 @@ import * as store from "../../storage/mail-store.ts";
 import { SyncCancelled, type SyncContext } from "../provider.ts";
 import { listDraftIds } from "./drafts.ts";
 import { describeError, GmailApiError } from "./errors.ts";
-import { getProfile, isHistoryExpiredError, listHistory } from "./history.ts";
+import {
+  getProfile,
+  isHistoryExpiredError,
+  listHistory,
+  type GmailHistoryPage,
+} from "./history.ts";
 import { fillOverImap } from "./imap-fill.ts";
 import { listLabelNames, listLabels } from "./labels.ts";
 import { listAllIds, listMessageIdsPage } from "./listing.ts";
@@ -441,97 +446,102 @@ async function backfillSpamTrash(accountId: string, ctx: SyncContext): Promise<v
   logger.info("mail-sync", `spam/trash backfill done for ${accountId}`);
 }
 
-/**
- * Replays the history feed since `historyId` (or since the seed of a backfill
- * that just finished). All pages are read before anything is written, so a
- * failure mid-feed leaves the cursor and cache untouched and the next run
- * replays the same delta. Returns the newly added messages and whether
- * anything changed.
- */
+type HistoryDelta = {
+  latestHistoryId: string;
+  addedIds: Set<string>;
+  opsByMessage: Map<string, store.HistoryOp[]>;
+};
+type HistoryEntry = NonNullable<GmailHistoryPage["history"]>[number];
+
+const historyOps = (entry: HistoryEntry): store.HistoryOp[] => [
+  ...(entry.messagesDeleted ?? []).map(({ message: { id } }) => ({ kind: "deleted" as const, id })),
+  ...(entry.labelsAdded ?? []).map(({ message: { id }, labelIds }) => ({
+    kind: "labelsAdded" as const,
+    id,
+    labelIds,
+  })),
+  ...(entry.labelsRemoved ?? []).map(({ message: { id }, labelIds }) => ({
+    kind: "labelsRemoved" as const,
+    id,
+    labelIds,
+  })),
+];
+
+function followEntry({ addedIds, opsByMessage }: HistoryDelta, entry: HistoryEntry): void {
+  for (const { message } of entry.messagesAdded ?? []) addedIds.add(message.id);
+  for (const op of historyOps(entry)) {
+    if (op.kind === "deleted") addedIds.delete(op.id);
+    const ops = opsByMessage.get(op.id);
+    if (ops) ops.push(op);
+    else opsByMessage.set(op.id, [op]);
+  }
+}
+
+async function readWholeHistory(
+  accountId: string,
+  startHistoryId: string,
+  ctx: SyncContext,
+): Promise<HistoryDelta | "expired"> {
+  const delta: HistoryDelta = {
+    latestHistoryId: startHistoryId,
+    addedIds: new Set(),
+    opsByMessage: new Map(),
+  };
+  const pages = gmailPages(accountId, (pageToken) =>
+    listHistory(accountId, startHistoryId, pageToken),
+  );
+  try {
+    for await (const page of pages) {
+      ctx.assertActive();
+      if (page.historyId) delta.latestHistoryId = page.historyId;
+      for (const entry of page.history ?? []) followEntry(delta, entry);
+    }
+  } catch (err) {
+    if (isHistoryExpiredError(err)) return "expired";
+    throw err;
+  }
+  return delta;
+}
+
+function saveHistoryPosition(
+  accountId: string,
+  historyId: string,
+  finishedReplay: string | null,
+): void {
+  if (finishedReplay && store.getKv(replayKey(accountId)) === finishedReplay) {
+    store.setSyncCheckpoint(accountId, { historyId }, { [replayKey(accountId)]: "" });
+  } else {
+    store.setSyncState(accountId, { historyId });
+  }
+}
+
 async function incrementalSync(
   accountId: string,
   historyId: string,
   ctx: SyncContext,
 ): Promise<{ added: MessageSummary[]; changed: boolean }> {
   ctx.update({ phase: "incremental", synced: 0 });
-
   const replay = store.getKv(replayKey(accountId)) || null;
-  const startHistoryId = replay ?? historyId;
-  const addedIds = new Set<string>();
-  const byMessage = new Map<string, store.HistoryOp[]>();
-  const addOp = (op: store.HistoryOp) => {
-    const ops = byMessage.get(op.id);
-    if (ops) ops.push(op);
-    else byMessage.set(op.id, [op]);
-  };
-  let latestHistoryId = startHistoryId;
-
-  try {
-    const pages = gmailPages(accountId, (pageToken) =>
-      listHistory(accountId, startHistoryId, pageToken),
-    );
-    for await (const page of pages) {
-      ctx.assertActive();
-      if (page.historyId) latestHistoryId = page.historyId;
-
-      for (const entry of page.history ?? []) {
-        for (const added of entry.messagesAdded ?? []) {
-          addedIds.add(added.message.id);
-        }
-        for (const deleted of entry.messagesDeleted ?? []) {
-          addOp({ kind: "deleted", id: deleted.message.id });
-          addedIds.delete(deleted.message.id);
-        }
-        for (const change of entry.labelsAdded ?? []) {
-          addOp({ kind: "labelsAdded", id: change.message.id, labelIds: change.labelIds });
-        }
-        for (const change of entry.labelsRemoved ?? []) {
-          addOp({ kind: "labelsRemoved", id: change.message.id, labelIds: change.labelIds });
-        }
-      }
-    }
-  } catch (err) {
-    // Gmail purges history older than ~1 week: what changed meanwhile can't be
-    // replayed. Start the feed over from now, and let a backfill compare the
-    // cache with the mailbox.
-    if (isHistoryExpiredError(err)) {
-      await restartFeed(accountId, ctx);
-      return { added: [], changed: false };
-    }
-    throw err;
-  }
-
-  // Apply each message's final state together so a retry never replays its intermediate counts.
-  const unknownIds = await applyChanges(accountId, byMessage.values(), ctx);
-
-  // New mail, plus mail the feed changed that the cache doesn't have (an
-  // earlier run missed it, or a backfill hasn't got to it): both fetched with
-  // current labels. A replay only needs what isn't cached; the rest just got
-  // its changes.
-  // Only new mail moves the counts: the rest is older mail Gmail's counts already have.
-  let fresh = [...addedIds];
-  let older = unknownIds.filter((id) => !addedIds.has(id));
-  if (replay) {
-    fresh = store.filterUnknownIds(accountId, fresh);
-    older = store.filterUnknownIds(accountId, older);
-  }
-  const ids = [...fresh, ...older];
-  let added: MessageSummary[] = [];
-  if (fresh.length > 0) added = await fetchAndStore(accountId, fresh, ctx, "new");
-  if (older.length > 0) await fetchAndStore(accountId, older, ctx, "uncached");
-  if (ids.length > 0) ctx.update({ synced: ids.length });
-
-  const changed = byMessage.size > 0 || ids.length > 0;
+  const delta = await readWholeHistory(accountId, replay ?? historyId, ctx);
   ctx.assertActive();
-  if (replay && store.getKv(replayKey(accountId)) === replay) {
-    store.setSyncCheckpoint(
-      accountId,
-      { historyId: latestHistoryId },
-      { [replayKey(accountId)]: "" },
-    );
-  } else {
-    store.setSyncState(accountId, { historyId: latestHistoryId });
+  if (delta === "expired") {
+    await restartFeed(accountId, ctx);
+    return { added: [], changed: false };
   }
+
+  const { addedIds, opsByMessage, latestHistoryId } = delta;
+  const uncachedIds = await applyChanges(accountId, opsByMessage.values(), ctx);
+  const toFetch = (ids: string[]) => (replay ? store.filterUnknownIds(accountId, ids) : ids);
+  const newIds = toFetch([...addedIds]);
+  const missedIds = toFetch(uncachedIds.filter((id) => !addedIds.has(id)));
+  const added = newIds.length > 0 ? await fetchAndStore(accountId, newIds, ctx, "new") : [];
+  if (missedIds.length > 0) await fetchAndStore(accountId, missedIds, ctx, "uncached");
+  const fetched = newIds.length + missedIds.length;
+  if (fetched > 0) ctx.update({ synced: fetched });
+
+  const changed = opsByMessage.size > 0 || fetched > 0;
+  ctx.assertActive();
+  saveHistoryPosition(accountId, latestHistoryId, replay);
   if (changed) ctx.bumpRevision();
   return { added, changed };
 }

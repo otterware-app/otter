@@ -8,7 +8,15 @@ import {
   SlidersHorizontalIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FocusEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 
 import { addressToUrl, hostOf } from "@otter/client/web-address";
 import { IconButton } from "@otter/ui/components/button";
@@ -43,24 +51,9 @@ export function AddressBar({
   onSiteDataCleared?: () => void;
   start?: boolean;
 }) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState<string | null>(null);
-  const focusRequested = useBrowser((s) => s.addressFocus === tabId);
-  useEffect(() => {
-    if (!focusRequested) return;
-    inputRef.current?.focus();
-    useBrowser.setState({ addressFocus: null });
-  }, [focusRequested]);
-  const [focused, setFocused] = useState(false);
-  const editing = focused || (start && draft !== null);
+  const { inputRef, inputHandlers, editing, draft, suggestions, highlight, go, goToDraft } =
+    useAddressInput({ start, url, tabId, onNavigate });
   const origin = URL.parse(url)?.origin;
-  // What history suggests for what's typed (not for the address as it was).
-  const suggestions = useSuggestions(focused && draft !== url ? draft : null);
-  const [highlight, setHighlight] = useState(-1);
-  const go = (next: string) => {
-    onNavigate(next);
-    inputRef.current?.blur();
-  };
   return (
     <div
       className={cn(
@@ -76,93 +69,22 @@ export function AddressBar({
         autoFocus={!url}
         spellCheck={false}
         autoComplete="off"
-        value={editing ? (draft ?? "") : url ? hostOf(url) : ""}
-        onFocus={(e) => {
-          setFocused(true);
-          if (start) return;
-          setDraft(url);
-          const input = e.currentTarget;
-          requestAnimationFrame(() => {
-            if (document.activeElement === input) input.select();
-          });
-        }}
-        onBlur={() => {
-          setFocused(false);
-          if (!start) setDraft(null);
-          setHighlight(-1);
-        }}
-        onChange={(e) => {
-          setDraft(e.target.value);
-          setHighlight(-1);
-        }}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return;
-          if (e.key === "Escape") {
-            e.preventDefault();
-            setDraft(null);
-            e.currentTarget.blur();
-          } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && suggestions.length > 0) {
-            e.preventDefault();
-            const n = suggestions.length;
-            setHighlight((at) => (e.key === "ArrowDown" ? (at + 1) % n : (at - 1 + n) % n));
-          } else if (e.key === "Enter") {
-            const picked = suggestions[highlight];
-            const next = picked ? picked.url : addressToUrl(draft ?? "");
-            if (next) go(next);
-          }
-        }}
-        className={cn(
-          "h-full min-w-0 flex-1 bg-transparent px-9 text-sm text-foreground outline-none placeholder:text-muted-foreground",
-          start ? "px-0 text-left text-base" : editing ? "text-left" : "text-center",
-          compact && "truncate pr-2 text-left text-body",
-          compact && (editing || !url) && "px-2",
-          compact && !editing && "text-muted-foreground",
-        )}
+        value={editing ? draft : url && hostOf(url)}
+        {...inputHandlers}
+        className={inputClassName({ start, compact, editing, empty: !url })}
       />
       {start ? (
         <IconButton
           label="Go"
           className="size-8 rounded-pill bg-foreground text-background hover:bg-foreground/80 disabled:bg-foreground/10 disabled:text-foreground"
-          disabled={!draft?.trim()}
-          onClick={() => {
-            const next = addressToUrl(draft ?? "");
-            if (next) go(next);
-          }}
+          disabled={!draft.trim()}
+          onClick={goToDraft}
         >
           <ArrowRightIcon className="size-4" />
         </IconButton>
       ) : null}
       {suggestions.length > 0 ? (
-        <div
-          role="listbox"
-          className="dropdown-glass absolute top-full right-0 left-0 z-30 mt-1 flex flex-col rounded-3xl p-(--menu-inset) shadow-overlay"
-        >
-          {suggestions.map((s, i) => (
-            <button
-              key={s.url}
-              type="button"
-              role="option"
-              aria-selected={i === highlight}
-              // Before the input's blur drops the list.
-              onMouseDown={(e) => {
-                e.preventDefault();
-                go(s.url);
-              }}
-              className={cn(
-                "flex min-h-8 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-1 text-left",
-                i === highlight ? "bg-row-highlight" : "hover:bg-accent-surface",
-              )}
-            >
-              <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 truncate text-body text-foreground">
-                {s.title || hostOf(s.url)}
-              </span>
-              <span className="min-w-0 shrink truncate text-xs text-muted-foreground">
-                {s.url.replace(/^https?:\/\/(www\.)?/, "")}
-              </span>
-            </button>
-          ))}
-        </div>
+        <SuggestionList suggestions={suggestions} highlight={highlight} onPick={go} />
       ) : null}
       {onSiteDataCleared && origin && origin !== "null" && !editing ? (
         <>
@@ -180,6 +102,152 @@ export function AddressBar({
           ) : null}
         </>
       ) : null}
+    </div>
+  );
+}
+
+function nextHighlight(at: number, by: 1 | -1, count: number): number {
+  if (by === 1) return (at + 1) % count;
+  return at <= 0 ? count - 1 : at - 1;
+}
+
+function inputClassName({
+  start,
+  compact,
+  editing,
+  empty,
+}: Record<"start" | "compact" | "editing" | "empty", boolean>) {
+  const alignment = editing ? "text-left" : "text-center";
+  return cn(
+    "h-full min-w-0 flex-1 bg-transparent px-9 text-sm text-foreground outline-none placeholder:text-muted-foreground",
+    start ? "px-0 text-left text-base" : alignment,
+    compact && [
+      "truncate pr-2 text-left text-body",
+      (editing || empty) && "px-2",
+      !editing && "text-muted-foreground",
+    ],
+  );
+}
+
+function useAddressInput({
+  start,
+  url,
+  tabId,
+  onNavigate,
+}: {
+  start: boolean;
+  url: string;
+  tabId: string | undefined;
+  onNavigate: (url: string) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [typed, setTyped] = useState<string | null>(null);
+  const [focused, setFocused] = useState(false);
+  const [highlight, setHighlight] = useState(-1);
+  const suggestions = useSuggestions(focused && typed !== url ? typed : null);
+  const focusRequested = useBrowser((s) => s.addressFocus === tabId);
+  useEffect(() => {
+    if (!focusRequested) return;
+    inputRef.current?.focus();
+    useBrowser.setState({ addressFocus: null });
+  }, [focusRequested]);
+
+  const draft = typed ?? "";
+  const go = (next: string) => {
+    onNavigate(next);
+    inputRef.current?.blur();
+  };
+  const goToDraft = () => {
+    const next = addressToUrl(draft);
+    if (next) go(next);
+  };
+  const inputHandlers = {
+    onFocus: (e: FocusEvent<HTMLInputElement>) => {
+      setFocused(true);
+      if (start) return;
+      setTyped(url);
+      const input = e.currentTarget;
+      requestAnimationFrame(() => {
+        if (document.activeElement === input) input.select();
+      });
+    },
+    onBlur: () => {
+      setFocused(false);
+      if (!start) setTyped(null);
+      setHighlight(-1);
+    },
+    onChange: (e: ChangeEvent<HTMLInputElement>) => {
+      setTyped(e.target.value);
+      setHighlight(-1);
+    },
+    onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => {
+      if (e.nativeEvent.isComposing) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setTyped(null);
+        e.currentTarget.blur();
+      } else if (e.key === "Enter") {
+        const picked = suggestions[highlight];
+        if (!picked) goToDraft();
+        else if (picked.url) go(picked.url);
+      } else if (suggestions.length > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        const by = e.key === "ArrowDown" ? 1 : -1;
+        setHighlight((at) => nextHighlight(at, by, suggestions.length));
+      }
+    },
+  };
+  return {
+    inputRef,
+    inputHandlers,
+    draft,
+    editing: focused || (start && typed !== null),
+    suggestions,
+    highlight,
+    go,
+    goToDraft,
+  };
+}
+
+function SuggestionList({
+  suggestions,
+  highlight,
+  onPick,
+}: {
+  suggestions: ReturnType<typeof useSuggestions>;
+  highlight: number;
+  onPick: (url: string) => void;
+}) {
+  const pickBeforeBlurClosesTheList = (event: MouseEvent, url: string) => {
+    event.preventDefault();
+    onPick(url);
+  };
+  return (
+    <div
+      role="listbox"
+      className="dropdown-glass absolute top-full right-0 left-0 z-30 mt-1 flex flex-col rounded-3xl p-(--menu-inset) shadow-overlay"
+    >
+      {suggestions.map((s, i) => (
+        <button
+          key={s.url}
+          type="button"
+          role="option"
+          aria-selected={i === highlight}
+          onMouseDown={(event) => pickBeforeBlurClosesTheList(event, s.url)}
+          className={cn(
+            "flex min-h-8 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-1 text-left",
+            i === highlight ? "bg-row-highlight" : "hover:bg-accent-surface",
+          )}
+        >
+          <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 truncate text-body text-foreground">
+            {s.title || hostOf(s.url)}
+          </span>
+          <span className="min-w-0 shrink truncate text-xs text-muted-foreground">
+            {s.url.replace(/^https?:\/\/(www\.)?/, "")}
+          </span>
+        </button>
+      ))}
     </div>
   );
 }

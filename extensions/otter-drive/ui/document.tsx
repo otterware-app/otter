@@ -46,45 +46,23 @@ import { useDocument } from "./use-document";
 import { EmptyState } from "@otter/ui/components/empty-state";
 import { TitleBar } from "@otter/ui/components/title-bar";
 
-export function DocumentView({
-  id,
-  folderId,
-  location,
-  go,
-  titleLeading,
-  titleTrailing,
-}: WorkspaceMainProps & { id: string; folderId: string | undefined }) {
-  const { artifact, error, shown, versions, version, setVersion, reload, promote, rename } =
-    useDocument(id, folderId);
-  const [renaming, setRenaming] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{
-    edit: Edit;
-    source: { version: number; count: number };
-  } | null>(null);
+type Editing = { edit: Edit; source: { version: number; count: number } };
+
+function useEditing(id: string, folderId: string | undefined, reload: () => Promise<unknown>) {
+  const [editing, setEditing] = useState<Editing | null>(null);
   const [draft, setDraft] = useState<Edit | null>(null);
   const [saving, setSaving] = useState(false);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const back = () => go({ location });
-  const backShortcut = useShortcutLabel("drive.back");
-  const discarded = useRef(false);
-  const blocker = useBlocker({
-    shouldBlockFn: () => draft !== null && !saving,
-    enableBeforeUnload: () => draft !== null,
-    withResolver: true,
-  });
-  useCommandScope(editing ? null : "drive.document");
-  useCommandHandlers({ "drive.back": back });
 
-  const canEdit = artifact !== undefined && artifact.role !== "viewer";
-  const source = canEdit && !artifact.archived && version === null ? shown : undefined;
-  const startEdit = useMemo(() => editable(source), [source]);
+  const stop = () => {
+    setDraft(null);
+    setEditing(null);
+  };
   const save = async () => {
     if (!draft || !editing) return setEditing(null);
     setSaving(true);
     try {
       const saved = await driveApi.saveEdit(id, folderId, draft, editing.source);
-      setEditing(null);
-      setDraft(null);
+      stop();
       await reload();
       toast.success(`Saved as version ${saved.current?.number ?? ""}`);
     } catch (error) {
@@ -93,10 +71,211 @@ export function DocumentView({
       setSaving(false);
     }
   };
-  const finishRename = (title: string) => {
-    setRenaming(null);
-    void rename(title);
+
+  return { editing, draft, saving, start: setEditing, change: setDraft, stop, save };
+}
+
+function useDiscardConfirmation(unsaved: boolean, saving: boolean, discard: () => void) {
+  const [asked, setAsked] = useState(false);
+  const discarded = useRef(false);
+  const blocker = useBlocker({
+    shouldBlockFn: () => unsaved && !saving,
+    enableBeforeUnload: () => unsaved,
+    withResolver: true,
+  });
+
+  const cancel = () => {
+    const closingAfterConfirm = discarded.current;
+    if (closingAfterConfirm) return;
+    setAsked(false);
+    if (blocker.status === "blocked") blocker.reset();
   };
+  const confirm = () => {
+    discarded.current = true;
+    requestAnimationFrame(() => (discarded.current = false));
+    setAsked(false);
+    discard();
+    if (blocker.status === "blocked") blocker.proceed();
+  };
+  return {
+    open: asked || blocker.status === "blocked",
+    ask: () => setAsked(true),
+    cancel,
+    confirm,
+  };
+}
+
+function TitleField({
+  title,
+  editable,
+  onRename,
+}: {
+  title: string | undefined;
+  editable: boolean;
+  onRename: (title: string) => void;
+}) {
+  const [renaming, setRenaming] = useState<string | null>(null);
+  if (renaming === null)
+    return (
+      <button
+        type="button"
+        title={editable ? "Rename" : undefined}
+        disabled={!editable}
+        onClick={() => title !== undefined && setRenaming(title)}
+        className="no-drag min-w-0 truncate rounded-lg px-2 py-1 text-left text-sm font-medium text-foreground enabled:hover:bg-accent-surface"
+      >
+        {title ?? "Loading…"}
+      </button>
+    );
+  const finish = () => {
+    setRenaming(null);
+    onRename(renaming);
+  };
+  return (
+    <Input
+      autoFocus
+      value={renaming}
+      maxLength={200}
+      aria-label="Title"
+      className="no-drag h-7 max-w-md text-sm font-medium"
+      onChange={(e) => setRenaming(e.target.value)}
+      onBlur={finish}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") finish();
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setRenaming(null);
+        }
+      }}
+    />
+  );
+}
+
+function ReadingButtons({
+  artifact,
+  folderId,
+  document: { versions, version, setVersion, promote },
+  startEdit,
+  onEdit,
+  onGone,
+}: {
+  artifact: DriveArtifact;
+  folderId: string | undefined;
+  document: ReturnType<typeof useDocument>;
+  startEdit: Edit | null;
+  onEdit: (editing: Editing) => void;
+  onGone: () => void;
+}) {
+  const { current } = artifact;
+  return (
+    <>
+      {artifact.versionCount > 1 && versions ? (
+        <Select
+          value={String(version ?? current?.number ?? "")}
+          items={versions.map((v) => ({
+            value: String(v.number),
+            label: `v${v.number} · ${v.label}`,
+          }))}
+          onValueChange={(v) => {
+            if (v !== null) setVersion(Number(v) === current?.number ? null : Number(v));
+          }}
+        >
+          <SelectTrigger
+            aria-label="Version"
+            variant="pill"
+            className="no-drag h-7 w-auto gap-1 text-body"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {versions.map((v) => (
+              <SelectItem key={v.number} value={String(v.number)}>
+                v{v.number} · {v.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+      {version !== null && changeable(artifact) ? (
+        <Button size="sm" className="no-drag" onClick={() => void promote(version)}>
+          <HistoryIcon />
+          Make current
+        </Button>
+      ) : null}
+      {startEdit ? (
+        <Button
+          size="sm"
+          className="no-drag rounded-pill"
+          onClick={() =>
+            current &&
+            onEdit({
+              edit: startEdit,
+              source: { version: current.number, count: artifact.versionCount },
+            })
+          }
+        >
+          <PencilIcon />
+          Edit
+        </Button>
+      ) : null}
+      <DocumentButtons artifact={artifact} folderId={folderId} version={version} onGone={onGone} />
+    </>
+  );
+}
+
+function DocumentBody({
+  document: { error, shown },
+  edits: { editing, draft, saving, change },
+  onBack,
+}: {
+  document: ReturnType<typeof useDocument>;
+  edits: ReturnType<typeof useEditing>;
+  onBack: () => void;
+}) {
+  if (error)
+    return (
+      <EmptyState
+        className="h-full min-h-64"
+        title="Couldn't open this document"
+        description={errorText(error)}
+        actions={<Button onClick={onBack}>Back to documents</Button>}
+      />
+    );
+  if (!shown) return <div className="flex-1 animate-pulse rounded-lg bg-muted/50" />;
+  if (!editing) return <DocumentPreview preview={shown} />;
+  return (
+    <Editor
+      value={draft ?? editing.edit}
+      markdown={shown.kind === "markdown"}
+      disabled={saving}
+      onChange={change}
+    />
+  );
+}
+
+const changeable = (artifact: DriveArtifact) => artifact.role !== "viewer" && !artifact.archived;
+
+export function DocumentView({
+  id,
+  folderId,
+  location,
+  go,
+  titleLeading,
+  titleTrailing,
+}: WorkspaceMainProps & { id: string; folderId: string | undefined }) {
+  const document = useDocument(id, folderId);
+  const { artifact, version } = document;
+  const edits = useEditing(id, folderId, document.reload);
+  const { editing, draft, saving } = edits;
+  const discarding = useDiscardConfirmation(draft !== null, saving, edits.stop);
+  const back = () => go({ location });
+  const backShortcut = useShortcutLabel("drive.back");
+  useCommandScope(editing ? null : "drive.document");
+  useCommandHandlers({ "drive.back": back });
+
+  const editsCurrent = artifact !== undefined && changeable(artifact) && version === null;
+  const source = editsCurrent ? document.shown : undefined;
+  const startEdit = useMemo(() => editable(source), [source]);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -107,34 +286,11 @@ export function DocumentView({
           </IconButton>
         </HintTooltip>
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
-          {renaming !== null ? (
-            <Input
-              autoFocus
-              value={renaming}
-              maxLength={200}
-              aria-label="Title"
-              className="no-drag h-7 max-w-md text-sm font-medium"
-              onChange={(e) => setRenaming(e.target.value)}
-              onBlur={() => finishRename(renaming)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") finishRename(renaming);
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  setRenaming(null);
-                }
-              }}
-            />
-          ) : (
-            <button
-              type="button"
-              title={canEdit ? "Rename" : undefined}
-              disabled={!canEdit}
-              onClick={() => artifact && setRenaming(artifact.title)}
-              className="no-drag min-w-0 truncate rounded-lg px-2 py-1 text-left text-sm font-medium text-foreground enabled:hover:bg-accent-surface"
-            >
-              {artifact?.title ?? "Loading…"}
-            </button>
-          )}
+          <TitleField
+            title={artifact?.title}
+            editable={artifact !== undefined && artifact.role !== "viewer"}
+            onRename={(title) => void document.rename(title)}
+          />
           {artifact?.current ? (
             <span className="shrink-0 truncate text-xs text-muted-foreground">
               {when(artifact.updatedAt)}
@@ -142,126 +298,45 @@ export function DocumentView({
             </span>
           ) : null}
         </div>
-        {artifact && artifact.versionCount > 1 && versions && !editing ? (
-          <Select
-            value={String(version ?? artifact.current?.number ?? "")}
-            items={versions.map((v) => ({
-              value: String(v.number),
-              label: `v${v.number} · ${v.label}`,
-            }))}
-            onValueChange={(v) => {
-              if (v !== null) setVersion(Number(v) === artifact.current?.number ? null : Number(v));
-            }}
-          >
-            <SelectTrigger
-              aria-label="Version"
-              variant="pill"
-              className="no-drag h-7 w-auto gap-1 text-body"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {versions.map((v) => (
-                <SelectItem key={v.number} value={String(v.number)}>
-                  v{v.number} · {v.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : null}
-        {artifact && version !== null && canEdit && !artifact.archived && !editing ? (
-          <Button size="sm" className="no-drag" onClick={() => void promote(version)}>
-            <HistoryIcon />
-            Make current
-          </Button>
-        ) : null}
         {editing ? (
           <div className="no-drag flex items-center gap-workspace">
-            <Button
-              size="sm"
-              disabled={saving}
-              onClick={() => (draft ? setConfirmDiscard(true) : setEditing(null))}
-            >
+            <Button size="sm" disabled={saving} onClick={draft ? discarding.ask : edits.stop}>
               Cancel
             </Button>
             <Button
               size="sm"
               variant="primary"
               disabled={saving || !draft}
-              onClick={() => void save()}
+              onClick={() => void edits.save()}
             >
               {saving ? "Saving…" : "Save"}
             </Button>
           </div>
         ) : artifact ? (
-          <>
-            {startEdit ? (
-              <Button
-                size="sm"
-                className="no-drag rounded-pill"
-                onClick={() =>
-                  artifact.current &&
-                  setEditing({
-                    edit: startEdit,
-                    source: { version: artifact.current.number, count: artifact.versionCount },
-                  })
-                }
-              >
-                <PencilIcon />
-                Edit
-              </Button>
-            ) : null}
-            <DocumentButtons
-              artifact={artifact}
-              folderId={folderId}
-              version={version}
-              onGone={back}
-            />
-          </>
+          <ReadingButtons
+            artifact={artifact}
+            folderId={folderId}
+            document={document}
+            startEdit={startEdit}
+            onEdit={edits.start}
+            onGone={back}
+          />
         ) : null}
       </TitleBar>
       <div className="flex min-h-0 flex-1 flex-col p-1">
-        {error ? (
-          <EmptyState
-            className="h-full min-h-64"
-            title="Couldn't open this document"
-            description={errorText(error)}
-            actions={<Button onClick={back}>Back to documents</Button>}
-          />
-        ) : !shown ? (
-          <div className="flex-1 animate-pulse rounded-lg bg-muted/50" />
-        ) : editing ? (
-          <Editor
-            value={draft ?? editing.edit}
-            markdown={shown.kind === "markdown"}
-            disabled={saving}
-            onChange={setDraft}
-          />
-        ) : (
-          <DocumentPreview preview={shown} />
-        )}
+        <DocumentBody document={document} edits={edits} onBack={back} />
       </div>
-      {confirmDiscard || blocker.status === "blocked" ? (
+      {discarding.open ? (
         <Dialog
           open
           title="Discard your changes?"
           description="They haven't been saved as a version."
-          onOpenChange={(o) => {
-            if (o || discarded.current) return;
-            setConfirmDiscard(false);
-            if (blocker.status === "blocked") blocker.reset();
+          onOpenChange={(open) => {
+            if (!open) discarding.cancel();
           }}
           confirmLabel="Discard"
           confirmVariant="destructive"
-          onConfirm={() => {
-            // The dialog also closes after confirming. Only a cancellation resets the blocker.
-            discarded.current = true;
-            requestAnimationFrame(() => (discarded.current = false));
-            setConfirmDiscard(false);
-            setDraft(null);
-            setEditing(null);
-            if (blocker.status === "blocked") blocker.proceed();
-          }}
+          onConfirm={discarding.confirm}
         />
       ) : null}
     </div>

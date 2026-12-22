@@ -205,3 +205,33 @@ it("releases every native port and task even if the first host is already gone",
   expect(second.disconnect).toHaveBeenCalledOnce();
   expect(owner.end).toHaveBeenCalledTimes(2);
 });
+
+it("refuses calls it can't make sense of", async () => {
+  const { session, invoke } = await setup();
+  const owner = worker();
+  const event = { type: "service-worker", session, serviceWorker: owner };
+  const call = (method: string, args: unknown) => invoke(event, ID, method, args as unknown[]);
+  await expect(call("connect", undefined)).rejects.toThrow("Invalid native messaging port.");
+  await expect(call("connect", ["a port"])).rejects.toThrow("Invalid native messaging port.");
+  await expect(call("connect", ["port", 1])).rejects.toThrow("Invalid native messaging host name");
+  await expect(call("other", ["port"])).rejects.toThrow("disconnected port");
+  await call("connect", ["port", "com.otter.test"]);
+  await expect(call("other", ["port"])).rejects.toThrow("Unknown native messaging method.");
+});
+
+it("frees a port closed while it's still connecting", async () => {
+  const { session, invoke } = await setup();
+  const owner = worker();
+  const event = { type: "service-worker", session, serviceWorker: owner };
+  const port = { postMessage: vi.fn(), disconnect: vi.fn() };
+  let connected!: (value: typeof port) => void;
+  mocks.connect.mockReturnValue(new Promise((resolve) => (connected = resolve)));
+  const connecting = invoke(event, ID, "connect", ["port", "com.otter.test"]);
+  await expect(invoke(event, ID, "postMessage", ["port", {}])).rejects.toThrow("still connecting");
+  await invoke(event, ID, "disconnect", ["port"]);
+  expect(owner.end).toHaveBeenCalledOnce();
+  connected(port);
+  await connecting;
+  expect(port.disconnect).toHaveBeenCalledOnce();
+  expect(owner.send).not.toHaveBeenCalled();
+});

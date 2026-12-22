@@ -119,6 +119,25 @@ function errorText(error: unknown): string | undefined {
   return undefined;
 }
 
+type Attempt<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+const isOwnedBy =
+  ({ push, local }: NotificationTapInput) =>
+  ({ id, email }: MailAccount) =>
+    push ? email.toLowerCase() === push.email : id === local?.accountId;
+
+const messageIdOf = ({ push, local }: NotificationTapInput) => push?.message ?? local?.messageId;
+
+function aliasMailboxId(
+  { push, local }: NotificationTapInput,
+  owner: MailAccount,
+  accounts: MailAccount[],
+): string | undefined {
+  const wanted = push?.alias ?? local?.alias;
+  if (!wanted) return undefined;
+  return aliasMailboxesOf(owner, accounts).find(({ id }) => id === wanted)?.id;
+}
+
 export function createNotificationTapController(deps: NotificationTapDeps) {
   let seq = 0;
   let disposed = false;
@@ -128,160 +147,103 @@ export function createNotificationTapController(deps: NotificationTapDeps) {
 
   const isCurrent = (token: number) => !disposed && token === seq;
 
-  async function handle(
-    input: NotificationTapInput,
-    options?: { bypassInitialGuard?: boolean },
-  ): Promise<boolean> {
-    if (disposed || !input.isDefaultAction) return false;
-    const { push, local } = input;
-    if ((push && push.userId !== deps.userId) || (!push && !local)) return false;
+  const opensForThisUser = ({ isDefaultAction, push, local }: NotificationTapInput) =>
+    isDefaultAction && (push ? push.userId === deps.userId : !!local);
 
-    if (inFlightId === input.id) return false;
-    if (!options?.bypassInitialGuard && !input.fromInitial && initialClaimed?.id === input.id) {
-      const retryableFailure = initialClaimed.failed && initialClaimed.token === seq;
-      initialClaimed = null;
-      if (!retryableFailure) return false;
+  function isReplayOfInitialTap({ id, fromInitial }: NotificationTapInput): boolean {
+    if (fromInitial || initialClaimed?.id !== id) return false;
+    const retryableFailure = initialClaimed.failed && initialClaimed.token === seq;
+    initialClaimed = null;
+    return !retryableFailure;
+  }
+
+  async function attempt<T>(load: () => Promise<T>): Promise<Attempt<T>> {
+    try {
+      return { ok: true, value: await load() };
+    } catch (error) {
+      deps.onError?.(error);
+      return { ok: false, error };
+    }
+  }
+
+  async function openTapped(input: NotificationTapInput, token: number): Promise<boolean> {
+    const { push } = input;
+
+    const show = (target: Partial<NotificationThreadTarget>) =>
+      deps.openThread({
+        account: "",
+        label: "INBOX",
+        source: "notification",
+        tap: String(token),
+        ...target,
+      });
+    const showRetryable = (error: unknown, target: Partial<NotificationThreadTarget> = {}) => {
+      lastFailed = { ...input, fromInitial: false };
+      show({ ...target, error: "failed", errorMessage: errorText(error) });
+      return false;
+    };
+
+    async function openMessage(ownerId: string, account: string, message: string) {
+      show({ account, message });
+      const lookup = await attempt(() => deps.getMessage(ownerId, message));
+      if (!isCurrent(token)) return false;
+      if (!lookup.ok) return showRetryable(lookup.error, { account, message });
+      const thread = lookup.value?.threadId;
+      if (!thread) {
+        show({ account, message, error: "unavailable" });
+        return false;
+      }
+      deps.invalidateThread(ownerId, thread);
+      show({ account, thread, message, fullThread: true });
+      return true;
     }
 
-    // Clear before async work so an effect re-run mid-await cannot replay this tap.
+    const listed = await attempt(() => deps.listAccounts());
+    if (!isCurrent(token)) return false;
+    if (!listed.ok) return showRetryable(listed.error);
+    const accounts = listed.value;
+    deps.onAccountsLoaded?.(accounts);
+
+    const owner = accounts.find(isOwnedBy(input));
+    if (!owner) {
+      if (accounts.length === 0 && deps.onNoMailboxes) deps.onNoMailboxes();
+      else show({ error: "missing-account" });
+      return false;
+    }
+    if (owner.signedOut) {
+      deps.setPlace(owner.id, "INBOX");
+      show({ account: owner.id, error: "signed-out" });
+      return false;
+    }
+
+    const account = aliasMailboxId(input, owner, accounts) ?? owner.id;
+    const message = messageIdOf(input);
+    deps.setPlace(account, "INBOX");
+    if (push?.thread) {
+      deps.invalidateThread(owner.id, push.thread);
+      show({ account, thread: push.thread, message });
+      return true;
+    }
+    if (message) return openMessage(owner.id, account, message);
+    deps.openInbox();
+    return true;
+  }
+
+  async function handle(input: NotificationTapInput, isRetry: boolean): Promise<boolean> {
+    if (disposed || !opensForThisUser(input)) return false;
+    if (inFlightId === input.id) return false;
+    if (!isRetry && isReplayOfInitialTap(input)) return false;
+
     deps.clearLastResponse();
 
     const token = ++seq;
     if (input.fromInitial) initialClaimed = { id: input.id, token, failed: false };
-    const tap = String(token);
     inFlightId = input.id;
     lastFailed = null;
     let succeeded = false;
-
     try {
-      let entries: MailAccount[];
-      try {
-        entries = await deps.listAccounts();
-      } catch (err) {
-        deps.onError?.(err);
-        if (!isCurrent(token)) return false;
-        lastFailed = { ...input, fromInitial: false };
-        deps.openThread({
-          account: "",
-          label: "INBOX",
-          source: "notification",
-          tap,
-          error: "failed",
-          errorMessage: errorText(err),
-        });
-        return false;
-      }
-      if (!isCurrent(token)) return false;
-      deps.onAccountsLoaded?.(entries);
-
-      const next = entries.find(({ id, email }) =>
-        push ? email.toLowerCase() === push.email : id === local?.accountId,
-      );
-      if (!next) {
-        if (entries.length === 0 && deps.onNoMailboxes) {
-          deps.onNoMailboxes();
-          return false;
-        }
-        deps.openThread({
-          account: "",
-          label: "INBOX",
-          source: "notification",
-          tap,
-          error: "missing-account",
-        });
-        return false;
-      }
-      if (next.signedOut) {
-        deps.setPlace(next.id, "INBOX");
-        deps.openThread({
-          account: next.id,
-          label: "INBOX",
-          source: "notification",
-          tap,
-          error: "signed-out",
-        });
-        return false;
-      }
-
-      const wantedAlias = push?.alias ?? local?.alias;
-      const alias = wantedAlias
-        ? aliasMailboxesOf(next, entries).find(({ id }) => id === wantedAlias)
-        : undefined;
-      const account = alias?.id ?? next.id;
-      const messageId = push?.message ?? local?.messageId;
-
-      deps.setPlace(account, "INBOX");
-
-      if (push?.thread) {
-        deps.invalidateThread(next.id, push.thread);
-        deps.openThread({
-          account,
-          label: "INBOX",
-          thread: push.thread,
-          message: messageId,
-          source: "notification",
-          tap,
-        });
-        succeeded = true;
-        return true;
-      }
-
-      if (messageId) {
-        // Replace any visible conversation immediately before awaiting network lookup.
-        deps.openThread({
-          account,
-          label: "INBOX",
-          message: messageId,
-          source: "notification",
-          tap,
-        });
-        let detail: { threadId: string } | null;
-        try {
-          detail = await deps.getMessage(next.id, messageId);
-        } catch (err) {
-          deps.onError?.(err);
-          if (!isCurrent(token)) return false;
-          lastFailed = { ...input, fromInitial: false };
-          deps.openThread({
-            account,
-            label: "INBOX",
-            message: messageId,
-            source: "notification",
-            tap,
-            error: "failed",
-            errorMessage: errorText(err),
-          });
-          return false;
-        }
-        if (!isCurrent(token)) return false;
-        if (!detail?.threadId) {
-          deps.openThread({
-            account,
-            label: "INBOX",
-            message: messageId,
-            source: "notification",
-            tap,
-            error: "unavailable",
-          });
-          return false;
-        }
-        deps.invalidateThread(next.id, detail.threadId);
-        deps.openThread({
-          account,
-          label: "INBOX",
-          thread: detail.threadId,
-          message: messageId,
-          fullThread: true,
-          source: "notification",
-          tap,
-        });
-        succeeded = true;
-        return true;
-      }
-
-      deps.openInbox();
-      succeeded = true;
-      return true;
+      succeeded = await openTapped(input, token);
+      return succeeded;
     } finally {
       if (inFlightId === input.id) inFlightId = null;
       if (!succeeded && initialClaimed?.token === token) initialClaimed.failed = true;
@@ -290,7 +252,7 @@ export function createNotificationTapController(deps: NotificationTapDeps) {
 
   function retry(): Promise<boolean> {
     if (disposed || !lastFailed) return Promise.resolve(false);
-    return handle(lastFailed, { bypassInitialGuard: true });
+    return handle(lastFailed, true);
   }
 
   function dispose() {
@@ -299,7 +261,7 @@ export function createNotificationTapController(deps: NotificationTapDeps) {
   }
 
   return {
-    handle: (input: NotificationTapInput) => handle(input),
+    handle: (input: NotificationTapInput) => handle(input, false),
     retry,
     dispose,
   };

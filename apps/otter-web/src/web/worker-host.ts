@@ -61,6 +61,8 @@ function awaitsTaskEvent(params: unknown) {
   );
 }
 
+const oneUseId = () => crypto.randomUUID();
+
 export function hostWorker(
   worker: Worker,
   tab: string,
@@ -119,58 +121,107 @@ export function hostWorker(
     }
   }
 
+  function invoke(message: Extract<ToHost, { type: "invoke" }>) {
+    if (!ready) return;
+    const legacy = message.host === undefined;
+    if (!legacy && message.host !== host) {
+      announce();
+      return;
+    }
+    const answer = { type: "result", id: message.id, tab: message.tab } as const;
+    const callerNeedsCurrentPeer =
+      awaitsTaskEvent(message.params) || needsCurrentPeer(message.channel);
+    if (legacy && callerNeedsCurrentPeer) {
+      deliver({ ...answer, error: reload });
+      return;
+    }
+    const id = nextId++;
+    calls.set(id, { tab: message.tab, id: message.id, legacy });
+    try {
+      post({ type: "invoke", id, channel: message.channel, params: message.params });
+    } catch (error) {
+      calls.delete(id);
+      deliver({ ...answer, error: String(error) });
+    }
+  }
+
+  function acceptReply(message: Extract<ToHost, { type: "reply" }>) {
+    const request = requests.get(message.id);
+    if (!request) return;
+    const echoesOnlyItsOneUseId =
+      typeof message.id === "string" && message.host === undefined && message.tab === undefined;
+    const fromRequestedTab = message.host === host && message.tab === request.tab;
+    if (echoesOnlyItsOneUseId || fromRequestedTab) finish(message.id, message);
+  }
+
+  function forgetTab(tab: string) {
+    for (const [id, call] of calls) {
+      if (call.tab !== tab) continue;
+      calls.delete(id);
+      cancelRequests(id);
+    }
+  }
+
   function receive(message: ToHost | ToPage) {
     if (signal.aborted) return;
     switch (message.type) {
       case "hello":
         if (ready) announce();
         break;
-      case "invoke": {
-        if (!ready) return;
-        if (message.host !== undefined && message.host !== host) {
-          announce();
-          return;
-        }
-        const legacy = message.host === undefined;
-        // An older task caller ignores a direct success and waits for a separate event.
-        if (legacy && (awaitsTaskEvent(message.params) || needsCurrentPeer(message.channel))) {
-          deliver({ type: "result", id: message.id, tab: message.tab, error: reload });
-          return;
-        }
-        const id = nextId++;
-        calls.set(id, { tab: message.tab, id: message.id, legacy });
-        try {
-          post({ type: "invoke", id, channel: message.channel, params: message.params });
-        } catch (error) {
-          calls.delete(id);
-          deliver({ type: "result", id: message.id, tab: message.tab, error: String(error) });
-        }
+      case "invoke":
+        invoke(message);
         break;
-      }
-      case "reply": {
-        const request = requests.get(message.id);
-        if (!request) return;
-        const legacy =
-          typeof message.id === "string" && message.host === undefined && message.tab === undefined;
-        if (!legacy && (message.host !== host || message.tab !== request.tab)) return;
-        finish(message.id, message);
+      case "reply":
+        acceptReply(message);
         break;
-      }
       case "resume":
         post({ type: "resume" });
         break;
       case "depart":
-        for (const [id, origin] of calls) {
-          if (origin.tab !== message.tab) continue;
-          calls.delete(id);
-          cancelRequests(id);
-        }
+        forgetTab(message.tab);
         break;
     }
   }
 
-  function fromWorker(event: MessageEvent<FromWorker>) {
-    const message = event.data;
+  function settleCall({ id, result, error }: Extract<FromWorker, { type: "result" }>) {
+    const call = calls.get(id);
+    calls.delete(id);
+    cancelRequests(id);
+    if (call) deliver({ type: "result", tab: call.tab, id: call.id, result, error });
+  }
+
+  function askPage({ origin, id, kind, params }: Extract<FromWorker, { type: "request" }>) {
+    const call = origin === undefined ? undefined : calls.get(origin);
+    if (origin !== undefined && !call) {
+      post({ type: "reply", id, error: disconnected });
+      return;
+    }
+    const target = call?.tab ?? tab;
+    const key = call?.legacy ? oneUseId() : id;
+    const timeout = setTimeout(
+      () => finish(key, { error: "The Otter tab didn't respond in time." }),
+      PAGE_TIMEOUT_MS,
+    );
+    requests.set(key, { id, tab: target, origin, timeout });
+    deliver({ type: "request", tab: target, host, callId: call?.id, id: key, kind, params });
+  }
+
+  function applyInPage(message: Extract<FromWorker, { type: "effect" }>) {
+    const { type: _type, origin, ...effect } = message;
+    if (effect.kind === "open" || effect.kind === "download") {
+      const target = origin === undefined ? tab : calls.get(origin)?.tab;
+      if (target) deliver({ type: "effect", tab: target, effect });
+      return;
+    }
+    deliver({ type: "effect", tab: effect.kind === "notify" ? tab : ALL_TABS, effect });
+  }
+
+  function report(entry: Extract<FromWorker, { type: "report" }>) {
+    const { level, scope, message, tags, error } = entry;
+    reportLog(level, scope, message, tags ? { error, tags } : error);
+  }
+
+  function fromWorker({ data: message }: MessageEvent<FromWorker>) {
     switch (message.type) {
       case "ready":
         ready = true;
@@ -179,57 +230,20 @@ export function hostWorker(
       case "failed":
         close(message.error);
         break;
-      case "result": {
-        const call = calls.get(message.id);
-        calls.delete(message.id);
-        cancelRequests(message.id);
-        if (call)
-          deliver({
-            type: "result",
-            tab: call.tab,
-            id: call.id,
-            result: message.result,
-            error: message.error,
-          });
+      case "result":
+        settleCall(message);
         break;
-      }
       case "event":
         deliver({ type: "event", channel: message.channel, params: message.params });
         break;
-      case "request": {
-        const { origin, id, kind, params } = message;
-        const call = origin === undefined ? undefined : calls.get(origin);
-        if (origin !== undefined && !call) {
-          post({ type: "reply", id, error: disconnected });
-          break;
-        }
-        const target = call?.tab ?? tab;
-        // Older tabs echo only the ID. Give them a one-use ID that can never match
-        // a different worker's request, even after a lock handoff.
-        const key = call?.legacy ? crypto.randomUUID() : id;
-        const timeout = setTimeout(
-          () => finish(key, { error: "The Otter tab didn't respond in time." }),
-          PAGE_TIMEOUT_MS,
-        );
-        requests.set(key, { id, tab: target, origin, timeout });
-        deliver({ type: "request", tab: target, host, callId: call?.id, id: key, kind, params });
+      case "request":
+        askPage(message);
         break;
-      }
-      case "effect": {
-        const { type: _type, origin, ...effect } = message;
-        if (effect.kind === "open" || effect.kind === "download") {
-          const target = origin === undefined ? tab : calls.get(origin)?.tab;
-          if (target) deliver({ type: "effect", tab: target, effect });
-        } else deliver({ type: "effect", tab: effect.kind === "notify" ? tab : ALL_TABS, effect });
+      case "effect":
+        applyInPage(message);
         break;
-      }
       case "report":
-        reportLog(
-          message.level,
-          message.scope,
-          message.message,
-          message.tags ? { error: message.error, tags: message.tags } : message.error,
-        );
+        report(message);
         break;
     }
   }

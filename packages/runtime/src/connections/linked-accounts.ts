@@ -170,7 +170,7 @@ export function accountAdded(account: MailAccount) {
 
 const addMailbox = Effect.fn("Identity.mailboxAdded")(function* (
   account: MailAccount,
-  owner: ReturnType<typeof mailboxOwner>,
+  owner: MailboxOwner,
 ) {
   if (!owner.current()) return;
   const email = key(account.email);
@@ -191,7 +191,7 @@ export function accountRemoved(email: string) {
 
 const removeMailbox = Effect.fn("Identity.mailboxRemoved")(function* (
   email: string,
-  owner: ReturnType<typeof mailboxOwner>,
+  owner: MailboxOwner,
 ) {
   if (!owner.current()) return;
   yield* attempt(() => mutate([{ op: "mailbox.remove", email: key(email) }]));
@@ -256,13 +256,14 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
 
 const following = backendCache(() => Semaphore.makeUnsafe(1));
 
+type MailboxOwner = ReturnType<typeof mailboxOwner>;
+type RemoveLocal = (accountId: string, assertActive: () => void) => Promise<void>;
+
 /**
  * Makes this device's mailboxes the account's: adds those added elsewhere (signed out here),
  * removes those removed, takes their changes, and gives the account those only this device has.
  */
-export function followMailboxes(
-  removeLocal: (accountId: string, assertActive: () => void) => Promise<void>,
-) {
+export function followMailboxes(removeLocal: RemoveLocal) {
   const owner = mailboxOwner();
   return Semaphore.withPermit(
     following(),
@@ -270,75 +271,92 @@ export function followMailboxes(
       if (!owner.current() || !(runs("mail") || runs("calendar"))) return;
       const accounts = yield* attempt(accountStore.listSignIns);
       if (!owner.current()) return;
-      const here = new Set(accounts.map((account) => key(account.email)));
-      let changed = false;
-      const records = entries<MailboxRecord>("mailbox/")
-        .map(({ value }) => value)
-        .sort((a, b) => a.addedAt - b.addedAt);
-      for (const record of records) {
-        if (!owner.current()) return;
-        if (accountStore.sharedMailbox(key(record.email))) continue;
-        if (here.has(key(record.email)) || (record.provider === "imap" && !record.imap)) continue;
-        yield* attempt(() =>
-          accountStore.addAccount(accountFromRecord(record), owner.assertActive),
-        );
-        changed = true;
-      }
+      let changed = yield* addMailboxesFromElsewhere(accounts, owner);
       const missing: MailAccount[] = [];
-      const granted: MailAccount[] = [];
+      const ungranted: MailAccount[] = [];
       for (const account of accounts) {
         if (!owner.current()) return;
-        const record = recordOf(account.email);
-        const signedIn = isSignedIn(account);
-        if (record === null) {
-          yield* attempt(() => removeLocal(account.id, owner.assertActive));
-          changed = true;
-          continue;
-        }
-        if (record === undefined) {
-          if (signedIn) missing.push(account);
-          continue;
-        }
-        // Records from before grants were synced say every service: a sign-in here knows better.
-        if (signedIn && account.services && !record.services) granted.push(account);
-        if (signedIn && account.imap && record.imap && !sameServers(account.imap, record.imap)) {
-          const password = getImapPassword(account.id);
-          if (password)
-            setAsideImapPassword(
-              account.id,
-              password,
-              "the Otter account lists other servers for it",
-            );
-        }
-        if (
-          yield* attempt(() =>
-            accountStore.editAccount(
-              account.id,
-              (a) => followed(a, record, signedIn),
-              owner.assertActive,
-            ),
-          )
-        )
-          changed = true;
+        const followed = yield* followRecord(account, owner, removeLocal);
+        if (followed.changed) changed = true;
+        if (followed.unknownToAccount === "mailbox") missing.push(account);
+        if (followed.unknownToAccount === "grant") ungranted.push(account);
       }
       if (!owner.current()) return;
       if (changed) broadcast("gmail:accounts-changed");
-      for (const account of missing) {
-        if (!owner.current()) return;
-        yield* accountAdded(account);
-      }
-      if (!owner.current()) return;
-      // Only while the account still has no grant for it: a sign-in elsewhere since knows better.
-      yield* attempt(() =>
-        mutate(
-          granted.map((account) => ({
-            op: "mailbox.set",
-            email: key(account.email),
-            fields: { services: account.services },
-            missing: true,
-          })),
-        ),
-      );
+      yield* tellAccount(missing, ungranted, owner);
     }),
   );
 }
+
+const addMailboxesFromElsewhere = Effect.fn("Identity.addMailboxesFromElsewhere")(function* (
+  accounts: MailAccount[],
+  owner: MailboxOwner,
+) {
+  const here = new Set(accounts.map((account) => key(account.email)));
+  let added = false;
+  const records = entries<MailboxRecord>("mailbox/")
+    .map(({ value }) => value)
+    .sort((a, b) => a.addedAt - b.addedAt);
+  for (const record of records) {
+    if (!owner.current()) break;
+    const id = key(record.email);
+    if (accountStore.sharedMailbox(id) || here.has(id) || lacksServers(record)) continue;
+    yield* attempt(() => accountStore.addAccount(accountFromRecord(record), owner.assertActive));
+    added = true;
+  }
+  return added;
+});
+
+const lacksServers = (record: MailboxRecord) => record.provider === "imap" && !record.imap;
+
+const followRecord = Effect.fn("Identity.followRecord")(function* (
+  account: MailAccount,
+  owner: MailboxOwner,
+  removeLocal: RemoveLocal,
+) {
+  const record = recordOf(account.email);
+  const signedIn = isSignedIn(account);
+  if (record === null) {
+    yield* attempt(() => removeLocal(account.id, owner.assertActive));
+    return { changed: true, unknownToAccount: null };
+  }
+  if (record === undefined)
+    return { changed: false, unknownToAccount: signedIn ? ("mailbox" as const) : null };
+
+  if (signedIn) setAsidePasswordForOtherServers(account, record);
+  const changed = yield* attempt(() =>
+    accountStore.editAccount(
+      account.id,
+      (current) => followed(current, record, signedIn),
+      owner.assertActive,
+    ),
+  );
+  const recordPredatesGrants = !record.services;
+  const onlyHereKnowsGrant = signedIn && account.services && recordPredatesGrants;
+  return { changed, unknownToAccount: onlyHereKnowsGrant ? ("grant" as const) : null };
+});
+
+function setAsidePasswordForOtherServers({ id, imap }: MailAccount, record: MailboxRecord) {
+  if (!imap || !record.imap || sameServers(imap, record.imap)) return;
+  const password = getImapPassword(id);
+  if (password) setAsideImapPassword(id, password, "the Otter account lists other servers for it");
+}
+
+const tellAccount = Effect.fn("Identity.tellAccount")(function* (
+  missing: MailAccount[],
+  ungranted: MailAccount[],
+  owner: MailboxOwner,
+) {
+  for (const account of missing) {
+    if (!owner.current()) return;
+    yield* accountAdded(account);
+  }
+  if (!owner.current()) return;
+  const grantsUnlessSetElsewhereSince = ungranted.map((account) => ({
+    op: "mailbox.set" as const,
+    email: key(account.email),
+    fields: { services: account.services },
+    missing: true as const,
+  }));
+  yield* attempt(() => mutate(grantsUnlessSetElsewhereSince));
+});

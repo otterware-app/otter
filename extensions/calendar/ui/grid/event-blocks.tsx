@@ -5,6 +5,72 @@ import { cn } from "@otter/ui/lib/utils";
 import { type CalEvent, calendarKey, eventKey } from "../events";
 import { allDayLanes, blockPosition, HOUR_PX } from "./layout";
 
+function stackOrder(dragging: boolean, selected: boolean) {
+  if (dragging) return 20;
+  return selected ? 10 : 1;
+}
+
+const ONE_LINE_PX = 36;
+const TWO_LINES_PX = 48;
+
+function EventTitle({
+  event,
+  height,
+  selected,
+}: {
+  event: CalEvent;
+  height: number;
+  selected: boolean;
+}) {
+  const short = height < ONE_LINE_PX;
+  return (
+    <span
+      className={cn(
+        "min-w-0 font-medium @min-[5rem]:text-xs @min-[5rem]:leading-[14px]",
+        short ? "truncate @max-[2rem]:text-clip" : "line-clamp-2 shrink-0 wrap-anywhere",
+        !short && height < TWO_LINES_PX && "@min-[4rem]:line-clamp-1",
+        event.response === "declined" && "line-through",
+        !selected && "text-foreground",
+      )}
+    >
+      {event.title}
+    </span>
+  );
+}
+
+function EventTime({
+  startMs,
+  range,
+  short,
+  selected,
+}: {
+  startMs: number;
+  range: string;
+  short: boolean;
+  selected: boolean;
+}) {
+  return (
+    <span
+      className={cn(
+        "shrink-0 truncate tabular-nums",
+        short ? "@max-[7rem]:sr-only" : "@max-[4rem]:sr-only",
+        selected
+          ? "opacity-80"
+          : "text-[color-mix(in_srgb,var(--event-color)_45%,var(--color-foreground))]",
+      )}
+    >
+      <span className={short ? undefined : "@min-[7rem]:hidden"}>
+        {timeLabel(new Date(startMs))}
+      </span>
+      {!short ? <span className="@max-[7rem]:hidden">{range}</span> : null}
+    </span>
+  );
+}
+
+function unselectedTone(event: CalEvent) {
+  return cn(isPending(event) && "border-dashed", event.response === "declined" && "opacity-55");
+}
+
 export function TimedEvent({
   event,
   dayStart,
@@ -25,8 +91,7 @@ export function TimedEvent({
   onPointerDown: (e: PointerEvent<HTMLElement>, event: CalEvent, resize: boolean) => void;
 }) {
   const { top, height } = blockPosition(dayStart, event.startMs, event.endMs, 18);
-  const short = height < 36;
-  const declined = event.response === "declined";
+  const short = height < ONE_LINE_PX;
   const range = rangeLabel(event.startMs, event.endMs);
   return (
     <div
@@ -40,12 +105,11 @@ export function TimedEvent({
         height: height - 2,
         left: `calc(${(col / cols) * 100}% + 1px)`,
         width: `calc(${100 / cols}% - 2px)`,
-        zIndex: dragging ? 20 : selected ? 10 : 1,
+        zIndex: stackOrder(dragging, selected),
       }}
       className={cn(
         "absolute @container flex cursor-default overflow-hidden rounded-md border text-2xs leading-[14px]",
-        isPending(event) && !selected && "border-dashed",
-        declined && !selected && "opacity-55",
+        !selected && unselectedTone(event),
         dragging
           ? "shadow-overlay margin:ring-1 margin:ring-overlay-edge"
           : "motion-safe:transition-[top,height,left,width] duration-feedback ease-drawer",
@@ -60,33 +124,9 @@ export function TimedEvent({
           short ? "items-center gap-1.5" : "flex-col pt-[2px]",
         )}
       >
-        <span
-          className={cn(
-            "min-w-0 font-medium @min-[5rem]:text-xs @min-[5rem]:leading-[14px]",
-            short ? "truncate @max-[2rem]:text-clip" : "line-clamp-2 shrink-0 wrap-anywhere",
-            !short && height < 48 && "@min-[4rem]:line-clamp-1",
-            declined && "line-through",
-            !selected && "text-foreground",
-          )}
-        >
-          {event.title}
-        </span>
-        <span
-          className={cn(
-            "shrink-0 truncate tabular-nums",
-            short ? "@max-[7rem]:sr-only" : "@max-[4rem]:sr-only",
-            selected
-              ? "opacity-80"
-              : "text-[color-mix(in_srgb,var(--event-color)_45%,var(--color-foreground))]",
-          )}
-        >
-          <span className={short ? undefined : "@min-[7rem]:hidden"}>
-            {timeLabel(new Date(event.startMs))}
-          </span>
-          {!short ? <span className="@max-[7rem]:hidden">{range}</span> : null}
-        </span>
+        <EventTitle event={event} height={height} selected={selected} />
+        <EventTime startMs={event.startMs} range={range} short={short} selected={selected} />
       </div>
-      {/* The bottom edge stretches it (where it can be changed). */}
       {event.readOnly ? null : (
         <div
           aria-hidden

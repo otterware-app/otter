@@ -15,6 +15,8 @@ import { useComposeFields } from "./use-compose-fields";
 import { useComposeFiles } from "./use-compose-files";
 import { useComposer } from "./use-composer";
 import { sendWithUndo } from "./undo-send";
+import { toast } from "@otter/ui/components/toast";
+import { MAY_HAVE_BEEN_SENT } from "../../client/hooks.ts";
 
 vi.mock("@otter/client/otter-account", () => ({
   followOtterAccount(update: (state: { user: null }) => void) {
@@ -865,4 +867,35 @@ it("refreshes the thread after minimizing a new reply without closing it", async
   expect(mailApi.saveDraft).toHaveBeenCalledOnce();
   expect(invalidate).toHaveBeenCalledWith({ queryKey: ["gmail:thread"] });
   expect(onClose).not.toHaveBeenCalled();
+});
+
+it("closes after scheduling a send, and keeps the draft open when scheduling fails", async () => {
+  const { result } = composer(saved);
+  act(() => result.current.fields.setBody(plain("Later")));
+  vi.mocked(mailApi.sendMessage).mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => {
+    await expect(result.current.send(5_000)).rejects.toThrow("Offline");
+  });
+  expect(onClose).not.toHaveBeenCalled();
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(result.current.canSend).toBe(true);
+
+  await act(() => result.current.send(5_000));
+  expect(vi.mocked(mailApi.sendMessage).mock.lastCall?.[0]).toMatchObject({
+    scheduledAt: 5_000,
+    body: "Later",
+  });
+  expect(toast.success).toHaveBeenCalledWith("Send scheduled", expect.anything());
+  expect(sendWithUndo).not.toHaveBeenCalled();
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("warns that a scheduled send may already have been sent", async () => {
+  const { result } = composer(saved);
+  act(() => result.current.fields.setBody(plain("Later")));
+  vi.mocked(mailApi.sendMessage).mockResolvedValueOnce({ status: "uncertain" });
+  await act(() => result.current.send(5_000));
+  expect(toast.warning).toHaveBeenCalledWith(MAY_HAVE_BEEN_SENT, { timeout: 0 });
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(onClose).toHaveBeenCalledOnce();
 });

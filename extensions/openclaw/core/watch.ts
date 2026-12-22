@@ -1,7 +1,7 @@
 import type * as Fiber from "effect/Fiber";
 import { logger, type AgentRun } from "@otter/core/extension-kit";
-import { type Gateway } from "./gateway.ts";
-import { ownsRun, AGENT_RUN, runChains } from "./run-state.ts";
+import { isNotConfigured, type Gateway } from "./gateway.ts";
+import { ownsRun, AGENT_RUN, type Turn } from "./run-state.ts";
 import {
   remember,
   type Watching,
@@ -12,11 +12,12 @@ import {
   rowsAfter,
   agentRunsSince,
   deliveredSince,
-  lastShownRun,
+  type Pointer,
+  tappedRuns,
   DELIVERY_WRITTEN_MS,
 } from "./deliveries.ts";
 import { runOf, isDelivery } from "./transcript.ts";
-import { sendKeyOf } from "./rows.ts";
+import { ownValue, sendKeyOf } from "./rows.ts";
 import {
   agentNames,
   deliveredAt,
@@ -28,6 +29,31 @@ import {
   JOB_CACHE_MS,
 } from "./titles.ts";
 import { type Session, type Methods, RECONNECT_DELAYS_MS } from "./session.ts";
+
+interface Reading {
+  key: string;
+  isWatched: boolean;
+  cursor: string | undefined;
+  backlog: number;
+  since: number;
+  active: string[];
+  changedAt: number;
+}
+
+interface ReadRows {
+  sessionId: string | undefined;
+  rows: Record<string, unknown>[];
+  active: string[];
+}
+
+const isQuiet = ({ active, changedAt, since, backlog }: Reading): boolean =>
+  active.length === 0 && changedAt <= since && changedAt <= backlog;
+
+const automationTitle = (delivery: AgentRun["delivery"], at?: number): string | undefined =>
+  delivery?.kind === "automation" && delivery.name
+    ? `${delivery.name} · ${shortDate(at ?? Date.now())}`
+    : undefined;
+
 export function createWatcher({ connection, activity, turns, listeners, closeListeners }: Session) {
   const { gateway } = connection;
 
@@ -54,6 +80,9 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
    */
   const going = new Set<string>();
 
+  const turnsIn = (sessionKey: string): Turn[] =>
+    [...turns.values()].filter((turn) => turn.sessionKey === sessionKey);
+
   function announce(
     sessionKey: string,
     runId: string,
@@ -66,10 +95,8 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     const watched = watching?.sessions.has(sessionKey);
     if (!watching || (!watched && !pointed.has(sessionKey))) return;
     if (announced.has(runId) || sent.has(runId)) return;
-    // A turn going in the chat follows its own runs; what was delivered meanwhile waits for it to end.
-    if (!delivery)
-      for (const turn of turns.values())
-        if (turn.sessionKey === sessionKey && (!turn.ending || ownsRun(turn, runId))) return;
+    if (!delivery && turnsIn(sessionKey).some((turn) => !turn.ending || ownsRun(turn, runId)))
+      return;
     remember(announced, runId);
     logger.info("agent", "openclaw run of its own", { runId });
     watching.started({
@@ -81,41 +108,53 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     });
   }
 
-  listeners.add(({ event, payload }) => {
-    const p = (payload ?? {}) as Record<string, unknown>;
-    if (typeof p.sessionKey !== "string" || !watching?.sessions.has(p.sessionKey)) return;
-    if (event === "agent" && p.stream === "lifecycle" && typeof p.runId === "string") {
-      const phase = (p.data as { phase?: unknown } | undefined)?.phase;
-      if (phase === "start") remember(going, p.runId);
-      else if (phase === "end" || phase === "error") going.delete(p.runId);
+  function onAgentEvent(sessionKey: string, payload: Record<string, unknown>): void {
+    const { runId } = payload;
+    if (payload.stream !== "lifecycle" || typeof runId !== "string") return;
+    const phase = (payload.data as { phase?: unknown } | undefined)?.phase;
+    if (phase === "end" || phase === "error") going.delete(runId);
+    if (phase !== "start") return;
+    remember(going, runId);
+    const continuesYield = continuing.delete(sessionKey) && !sent.has(runId);
+    if (continuesYield) remember(announced, runId);
+    else announce(sessionKey, runId);
+  }
+
+  function onMessage(sessionKey: string, payload: Record<string, unknown>): void {
+    const row = payload.message as Record<string, unknown> | undefined;
+    const key = row?.role === "user" ? sendKeyOf(row) : undefined;
+    if (!key) return;
+    remember(sent, key);
+    for (const turn of turnsIn(sessionKey)) {
+      if (!turn.yielded || ownsRun(turn, key)) continue;
+      continuing.delete(sessionKey);
+      turn.finish({ requestId: turn.requestId, type: "done", responseId: null });
     }
-    // Written into the chat by no run of it (a scheduled job's result, kept here when it had no
-    // channel to go to): only the session's change says so.
-    if (event === "sessions.changed") {
-      // A turn going in the chat follows it already.
-      for (const turn of turns.values())
-        if (turn.sessionKey === p.sessionKey && !turn.ending) return;
-      return catchUpSoon();
-    }
-    const row = p.message as Record<string, unknown> | undefined;
-    const key = event === "session.message" && row?.role === "user" ? sendKeyOf(row) : undefined;
-    if (key) {
-      remember(sent, key);
-      // A message sent from elsewhere after a yield ends the turn waiting on it, as one sent here does.
-      for (const turn of turns.values())
-        if (turn.sessionKey === p.sessionKey && turn.yielded && !ownsRun(turn, key)) {
-          continuing.delete(turn.sessionKey);
-          turn.finish({ requestId: turn.requestId, type: "done", responseId: null });
-        }
-    }
-    if (event === "chat" && p.state === "final" && p.yielded === true) continuing.add(p.sessionKey);
-    const phase = (p.data as { phase?: unknown } | undefined)?.phase;
-    if (event !== "agent" || p.stream !== "lifecycle" || phase !== "start") return;
-    if (typeof p.runId !== "string") return;
-    // Only the first run after a yield can be its continuation, whatever it is.
-    const continues = continuing.delete(p.sessionKey) && !sent.has(p.runId);
-    if (continues) remember(announced, p.runId);
-    else announce(p.sessionKey, p.runId);
+  }
+
+  function onSessionChanged(sessionKey: string): void {
+    if (turnsIn(sessionKey).every((turn) => turn.ending)) catchUpSoon();
+  }
+
+  function onChat(sessionKey: string, payload: Record<string, unknown>): void {
+    if (payload.state === "final" && payload.yielded === true) continuing.add(sessionKey);
+  }
+
+  const eventHandlers: Record<
+    string,
+    (sessionKey: string, payload: Record<string, unknown>) => void
+  > = {
+    agent: onAgentEvent,
+    chat: onChat,
+    "session.message": onMessage,
+    "sessions.changed": onSessionChanged,
+  };
+
+  listeners.add(({ event, payload: received }) => {
+    const payload = (received ?? {}) as Record<string, unknown>;
+    const { sessionKey } = payload;
+    if (typeof sessionKey !== "string" || !watching?.sessions.has(sessionKey)) return;
+    ownValue(eventHandlers, event)?.(sessionKey, payload);
   });
 
   closeListeners.add((client) => {
@@ -147,7 +186,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
       if (watching && connection.current?.client === g.client) watchedClient = g.client;
     } catch (error) {
       // No gateway to watch until one is connected (which watches again).
-      if (error instanceof Error && error.message === "not_configured") return;
+      if (isNotConfigured(error)) return;
       logger.info("agent", "openclaw watch failed", { error: String(error) });
       scheduleWatch(Math.min(Math.max(delay * 2, RECONNECT_DELAYS_MS[0]), 60_000));
     }
@@ -165,7 +204,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
    * Otter session, so they start a chat. True once what was delivered has had time to be written:
    * then the session's last run starts the chat even when nothing in it is new, and the pointer goes.
    */
-  const pointed = new Map<string, { settled: boolean; kind?: string }>();
+  const pointed = new Map<string, Pointer>();
 
   function catchUpNow(): void {
     if (!watching) return;
@@ -185,107 +224,118 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     catchingUp = activity.after(CHANGE_SETTLE_MS, catchUpNow);
   }
 
-  /** Runs the agent started while this device wasn't listening: going now, or written since the chat last ended. */
-  async function catchUpSessions(g: Gateway): Promise<void> {
-    const caught = new Set(fresh);
-    const delivered = new Map(pointed);
-    const started = new Set<string>();
+  function readingOf(row: Record<string, unknown>, key: string): Reading {
+    const watchedSince = watching?.sessions.get(key);
+    const backlog = Date.now() - DELIVERED_BACKLOG_MS;
+    const common = {
+      key,
+      backlog,
+      active: (row.activeRunIds as string[] | undefined) ?? [],
+      changedAt: Math.max(Number(row.lastActivityAt) || 0, Number(row.updatedAt) || 0),
+    };
+    if (watchedSince === undefined)
+      return { ...common, isWatched: false, cursor: undefined, since: backlog };
+    const cursor = watching?.cursors.get(key);
+    return { ...common, isWatched: true, cursor, since: fresh.has(key) ? 0 : watchedSince };
+  }
+
+  const isUnchanged = ({ key, cursor, active, changedAt }: Reading): boolean =>
+    cursor !== undefined && active.length === 0 && readAt.get(key) === changedAt;
+
+  async function readHistory(g: Gateway, { key, isWatched }: Reading, limit: number) {
+    const history = g.client.request<{
+      sessionId?: string;
+      messages?: Record<string, unknown>[];
+      sessionInfo?: { activeRunIds?: string[] };
+    }>("chat.history", { sessionKey: key, limit });
+    return isWatched ? history : history.catch(() => null);
+  }
+
+  async function readRows(g: Gateway, reading: Reading): Promise<ReadRows | null> {
+    const { key, isWatched, cursor, changedAt } = reading;
+    const onlyNeedsCursor = isWatched && cursor === undefined && isQuiet(reading);
+    const history = await readHistory(g, reading, onlyNeedsCursor ? 1 : 200);
+    if (!history) return null;
+    const { sessionId, messages, sessionInfo } = history;
+    const rows = messages ?? [];
+    readAt.set(key, changedAt);
+    const readTo = cursorOf(sessionId, rows);
+    if (isWatched && readTo && readTo !== cursor) watching?.read?.(key, readTo);
+    if (onlyNeedsCursor) return null;
+    const active = [...new Set([...reading.active, ...(sessionInfo?.activeRunIds ?? [])])];
+    return { sessionId, rows, active };
+  }
+
+  function unseenRuns(
+    { key, isWatched, cursor, since, backlog }: Reading,
+    { sessionId, rows, active }: ReadRows,
+    pointer: Pointer | undefined,
+  ): string[] {
+    if (cursor !== undefined)
+      return newRuns(lastRun, key, rows, rowsAfter(rows, cursor, sessionId), active);
+    lastRun.set(
+      key,
+      rows.findLast((m) => runOf(m) !== undefined && !isDelivery(m)),
+    );
+    const missed = [
+      ...new Set([...agentRunsSince(rows, since, active), ...deliveredSince(rows, backlog)]),
+    ];
+    return !isWatched && pointer?.kind ? tappedRuns(missed, rows, active, pointer) : missed;
+  }
+
+  async function sessionsToCatchUp(
+    g: Gateway,
+    delivered: Map<string, Pointer>,
+  ): Promise<Record<string, unknown>[]> {
     const { sessions = [] } = await g.client.request<{ sessions?: Record<string, unknown>[] }>(
       "sessions.list",
       { limit: 200 },
     );
-    // A session past the list's first page is read by its key.
     const listed = new Set(sessions.map((row) => String(row.key)));
-    for (const key of delivered.keys()) if (!listed.has(key)) sessions.push({ key });
+    const unlisted = [...delivered.keys()].filter((key) => !listed.has(key));
+    return [...sessions, ...unlisted.map((key) => ({ key }))];
+  }
+
+  async function announceRuns(
+    g: Gateway,
+    { key, isWatched }: Reading,
+    session: Record<string, unknown>,
+    rows: Record<string, unknown>[],
+    runs: string[],
+    agent: string | undefined,
+  ): Promise<void> {
+    for (const id of runs) {
+      const at = deliveredAt(rows, id);
+      const delivery = await deliveryOf(g, rows, id, agent);
+      const title = isWatched
+        ? undefined
+        : (automationTitle(delivery, at) ?? sessionTitle(session) ?? agent);
+      announce(key, id, { title, deliveredAt: at, delivery });
+    }
+  }
+
+  async function catchUpSessions(g: Gateway): Promise<void> {
+    const caught = new Set(fresh);
+    const delivered = new Map(pointed);
+    const started = new Set<string>();
     let names: Map<string, string> | undefined;
-    for (const row of sessions) {
+    for (const row of await sessionsToCatchUp(g, delivered)) {
       const key = String(row.key);
-      const watched = watching?.sessions.get(key);
-      if (watched === undefined && !delivered.has(key)) continue;
-      const active = (row.activeRunIds as string[] | undefined) ?? [];
-      // A job's result written into a chat moves its updatedAt only, not its lastActivityAt.
-      const activity = Math.max(Number(row.lastActivityAt) || 0, Number(row.updatedAt) || 0);
-      const cursor = watched === undefined ? undefined : watching?.cursors.get(key);
-      const since =
-        watched === undefined ? Date.now() - DELIVERED_BACKLOG_MS : fresh.has(key) ? 0 : watched;
-      const backlog = Date.now() - DELIVERED_BACKLOG_MS;
-      const quiet = active.length === 0 && activity <= since;
-      if (cursor !== undefined && active.length === 0 && readAt.get(key) === activity) continue;
-      // A chat first read with nothing new, nor anything lately to have missed, only needs where it's up to.
-      const startOnly =
-        watched !== undefined && cursor === undefined && quiet && activity <= backlog;
-      const read = g.client.request<{
-        sessionId?: string;
-        messages?: Record<string, unknown>[];
-        sessionInfo?: { activeRunIds?: string[] };
-      }>("chat.history", { sessionKey: key, limit: startOnly ? 1 : 200 });
-      // A session pointed at that the gateway doesn't have (yet) leaves the others to be read.
-      const history = watched === undefined ? await read.catch(() => null) : await read;
-      if (!history) continue;
-      const rows = history.messages ?? [];
-      // A session read by its key, past the list's first page, says what runs in it here.
-      const going = [...new Set([...active, ...(history.sessionInfo?.activeRunIds ?? [])])];
-      readAt.set(key, activity);
-      const at = cursorOf(history.sessionId, rows);
-      if (watched !== undefined && at && at !== cursor) watching?.read?.(key, at);
-      if (startOnly) continue;
-      let runs: string[];
-      if (cursor !== undefined)
-        runs = newRuns(lastRun, key, rows, rowsAfter(rows, cursor, history.sessionId), going);
-      else {
-        runs = agentRunsSince(rows, since, going);
-        // A chat read for the first time catches up on what was delivered to it while it was missed.
-        for (const id of deliveredSince(rows, backlog)) if (!runs.includes(id)) runs.push(id);
-        const pointer = delivered.get(key);
-        // A push was tapped for this session: for Finished taps include the latest completed run
-        // even if an earlier delivery is already present; otherwise fall back to its last run once
-        // the delayed pass has given a new delivery time to land.
-        if (watched === undefined && pointer?.kind) {
-          const last =
-            pointer.kind === "finished"
-              ? (lastShownRun(rows, { deliveries: false, active: going }) ??
-                lastShownRun(rows, { active: going }))
-              : runs.length === 0 && pointer.settled
-                ? lastShownRun(rows, { active: going })
-                : undefined;
-          if (last && !runs.includes(last)) runs.push(last);
-          // The chat follows one run at a time: what finished first, not behind a run still going
-          // (one whose continuation is going counts).
-          if (pointer.kind === "finished") {
-            const chained = new Set(
-              runChains(rows)
-                .filter((c) => c.some((m) => going.includes(String(runOf(m)))))
-                .flatMap((c) => c.map((m) => String(runOf(m)))),
-            );
-            const isGoing = (id: string) => going.includes(id) || chained.has(id);
-            runs = [...runs.filter((id) => !isGoing(id)), ...runs.filter(isGoing)];
-          }
-        }
-        lastRun.set(
-          key,
-          rows.findLast((m) => runOf(m) !== undefined && !isDelivery(m)),
-        );
-      }
-      if (runs.length > 0) names ??= await agentNames(g);
-      if (runs.length > 0) started.add(key);
-      for (const id of runs) {
-        const at = deliveredAt(rows, id);
-        const delivery = await deliveryOf(g, rows, id, names?.get(agentOf(key)));
-        // A chat a delivery starts is named for the automation that sent it, and when.
-        const title =
-          watched !== undefined
-            ? undefined
-            : (delivery?.kind === "automation" && delivery.name
-                ? `${delivery.name} · ${shortDate(at ?? Date.now())}`
-                : undefined) ||
-              sessionTitle(row) ||
-              names?.get(agentOf(key));
-        announce(key, id, { title, deliveredAt: at, delivery });
-      }
+      const reading = readingOf(row, key);
+      if ((!reading.isWatched && !delivered.has(key)) || isUnchanged(reading)) continue;
+      const read = await readRows(g, reading);
+      const runs = read ? unseenRuns(reading, read, delivered.get(key)) : [];
+      if (!read || runs.length === 0) continue;
+      names ??= await agentNames(g);
+      started.add(key);
+      await announceRuns(g, reading, row, read.rows, runs, names.get(agentOf(key)));
     }
     for (const key of caught) fresh.delete(key);
-    for (const [key, entry] of delivered)
-      if (entry.settled || started.has(key)) pointed.delete(key);
+    forgetPointers(delivered, started);
+  }
+
+  function forgetPointers(read: Map<string, Pointer>, started: Set<string>): void {
+    for (const [key, { settled }] of read) if (settled || started.has(key)) pointed.delete(key);
   }
 
   /** The gateway's session timestamp when this device last read it, so an unchanged one isn't read again. */

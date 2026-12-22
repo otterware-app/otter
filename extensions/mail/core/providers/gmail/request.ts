@@ -1,6 +1,6 @@
 import { GMAIL_ACCESS_MISSING_MESSAGE } from "@otter/runtime/identity/google";
 import { logger } from "@otter/runtime/logger";
-import { platform } from "@otter/runtime/platform";
+import { platform, type Platform } from "@otter/runtime/platform";
 import { raceAbort, requestTimeout, sleepAbortable, throwIfAborted } from "@otter/runtime/pool";
 import { mailActivity, requestSignal } from "../../activity.ts";
 import { mailboxSession } from "@otter/runtime/connections/session";
@@ -105,6 +105,72 @@ export async function* gmailPages<T extends { nextPageToken?: string }>(
   } while (pageToken);
 }
 
+type GmailCall = {
+  google: Platform["google"];
+  accountId: string;
+  method: string;
+  path: string;
+  background: boolean;
+  opened?: Opened;
+  signal: AbortSignal | undefined;
+  check: () => void;
+};
+type Retries = { signedInAgain: boolean; quota: number; transient: number };
+
+const isSubmission = (path: string) => path === "/messages/send" || path === "/drafts/send";
+const isCreation = (method: string, path: string) =>
+  method === "POST" && (path === "/drafts" || path === "/labels");
+
+function isConfirmedRefusal(error: unknown): boolean {
+  return error instanceof GmailApiError && error.status !== 408 && error.status < 500;
+}
+
+async function tokenWithinQuota(call: GmailCall): Promise<string> {
+  const { google, accountId, method, path, opened, signal, check } = call;
+  check();
+  if (!google.bypassGmailQuota?.(accountId)) {
+    await acquireQuota(accountId, quotaCost(method, path), opened !== undefined, signal);
+  }
+  check();
+  opened?.mark("queued");
+  return raceAbort(google.getAccessToken(accountId), signal);
+}
+
+function isTransient({ method, path }: GmailCall, error: unknown): boolean {
+  if (!(error instanceof GmailApiError)) return isNetworkError(error);
+  return (
+    error.status >= 500 ||
+    (method === "GET" && isSyncPreconditionFailure(path, error.status, error.body))
+  );
+}
+
+function transientDelay(call: GmailCall, error: unknown, retries: number): number | undefined {
+  const { method, path, background } = call;
+  if (!background || isCreation(method, path)) return;
+  if (retries >= BACKGROUND_TRANSIENT_RETRIES || !isTransient(call, error)) return;
+  return (error instanceof GmailApiError ? 1000 : 2000) * 2 ** retries;
+}
+
+async function recoverOrThrow(call: GmailCall, error: unknown, retries: Retries): Promise<void> {
+  const { google, accountId, path, background, signal } = call;
+  const api = error instanceof GmailApiError ? error : undefined;
+  if (api?.status === 401 && !retries.signedInAgain) {
+    retries.signedInAgain = true;
+    await raceAbort(google.getAccessToken(accountId, { forceRefresh: true }), signal);
+    return;
+  }
+  const rateLimited = api?.rateLimited;
+  const delay = rateLimited
+    ? quotaDelay(accountId, api, retries.quota++, background)
+    : transientDelay(call, error, retries.transient++);
+  if (delay !== undefined) return sleepAbortable(delay, signal);
+  if (rateLimited) throw api;
+  const settingsHaveTheirOwnScope = path.startsWith("/settings/");
+  if (api?.missingScope && !settingsHaveTheirOwnScope)
+    throw new Error(GMAIL_ACCESS_MISSING_MESSAGE, { cause: error });
+  throw error;
+}
+
 export async function gmailFetch<T = void>(
   accountId: string,
   path: string,
@@ -112,7 +178,6 @@ export async function gmailFetch<T = void>(
 ): Promise<T> {
   const { method = "GET", opened } = init;
   const body = JSON.stringify(init.body);
-  // The phone and web hosts cannot carry the sync tier across awaits.
   const background = init.background || isBackgroundWork();
   const owner =
     method === "GET" && (opened || background)
@@ -123,64 +188,29 @@ export async function gmailFetch<T = void>(
     owner.assertActive();
     throwIfAborted(signal);
   };
-  const google = platform().google;
-  const submitting = path === "/messages/send" || path === "/drafts/send";
-  const creating = method === "POST" && (path === "/drafts" || path === "/labels");
-  let refreshed = false;
-  let quotaRetries = 0;
-  let transientRetries = 0;
+  const { google } = platform();
+  const call: GmailCall = { google, accountId, method, path, background, opened, signal, check };
+  const submitting = isSubmission(path);
+  const signalInFlight = submitting ? undefined : signal;
+  const retries: Retries = { signedInAgain: false, quota: 0, transient: 0 };
 
   for (;;) {
-    check();
-    if (!google.bypassGmailQuota?.(accountId)) {
-      await acquireQuota(accountId, quotaCost(method, path), opened !== undefined, signal);
-    }
-    check();
-    opened?.mark("queued");
-    const token = await raceAbort(google.getAccessToken(accountId), signal);
+    const token = await tokenWithinQuota(call);
     check();
     opened?.mark("signedIn");
     try {
-      // Once a send is in flight, let it confirm delivery even if its mailbox closes.
       const data = await request<T>(path, token, {
         method,
         body,
         opened,
-        signal: submitting ? undefined : signal,
+        signal: signalInFlight,
       });
       if (!submitting) check();
       return data;
     } catch (error) {
-      const api = error instanceof GmailApiError ? error : undefined;
-      // Only a confirmed refusal is safe to replay. Sent can resolve a lost acknowledgement.
-      if (submitting && (!api || api.status === 408 || api.status >= 500)) {
-        throw new SendUncertain({ cause: error });
-      }
+      if (submitting && !isConfirmedRefusal(error)) throw new SendUncertain({ cause: error });
       check();
-      if (api?.status === 401 && !refreshed) {
-        refreshed = true;
-        await raceAbort(google.getAccessToken(accountId, { forceRefresh: true }), signal);
-        continue;
-      }
-      if (api?.rateLimited) {
-        const delay = quotaDelay(accountId, api, quotaRetries++, background);
-        if (delay === undefined) throw api;
-        await sleepAbortable(delay, signal);
-        continue;
-      }
-      const transient = api
-        ? api.status >= 500 ||
-          (method === "GET" && isSyncPreconditionFailure(path, api.status, api.body))
-        : isNetworkError(error);
-      if (background && !creating && transient && transientRetries < BACKGROUND_TRANSIENT_RETRIES) {
-        await sleepAbortable((api ? 1000 : 2000) * 2 ** transientRetries++, signal);
-        continue;
-      }
-      // Settings (signatures) have their own optional scope.
-      if (api?.missingScope && !path.startsWith("/settings/")) {
-        throw new Error(GMAIL_ACCESS_MISSING_MESSAGE, { cause: error });
-      }
-      throw error;
+      await recoverOrThrow(call, error, retries);
     }
   }
 }

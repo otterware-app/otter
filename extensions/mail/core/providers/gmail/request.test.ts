@@ -1,23 +1,25 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
+import { GMAIL_ACCESS_MISSING_MESSAGE } from "@otter/runtime/identity/google";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { gate } from "@otter/runtime/testing";
 import { stopMailActivity } from "../../activity.ts";
 import { closeMailbox, mailboxSession } from "@otter/runtime/connections/session";
-import { DraftChanged } from "../provider.ts";
+import { DraftChanged, SendUncertain } from "../provider.ts";
 import { createLabel, listLabelNames, listLabels } from "./labels.ts";
 import { fetchMetadataForIds, getMessage } from "./messages.ts";
 import { gmailProvider } from "./index.ts";
 import { acquireQuota, spentLastMinute } from "./quota.ts";
+import { gmailFetch } from "./request.ts";
 
 const id = "me@example.test";
 const request = vi.fn<typeof fetch>();
 const token = vi.fn(async (_id: string, options?: { forceRefresh?: boolean }) =>
   options?.forceRefresh ? "new" : "token",
 );
-function host(background = false) {
+function host(background = false, bypassQuota = false) {
   setPlatform({
-    google: { getAccessToken: token },
+    google: { getAccessToken: token, bypassGmailQuota: () => bypassQuota },
     asyncContext: () => ({ get: () => (background ? "sync" : undefined) }),
     log: vi.fn(),
   } as unknown as Platform);
@@ -237,4 +239,105 @@ it("does not empty a folder using a listing with a repeated continuation token",
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
   await expect(gmailProvider.emptyFolder(id, "TRASH", [])).rejects.toThrow();
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+const submit = () =>
+  gmailFetch(id, "/messages/send", { method: "POST", body: { raw: "mail" } }).catch(
+    (error: unknown) => error,
+  );
+
+it.each([
+  ["no answer", () => Promise.reject(new TypeError("fetch failed"))],
+  ["a 408", async () => new Response("", { status: 408 })],
+  ["a 503", async () => new Response("", { status: 503 })],
+  ["an unreadable acceptance", async () => new Response("{", { status: 200 })],
+])("calls a send uncertain after %s, and never sends it again", async (_answer, respond) => {
+  for (const background of [false, true]) {
+    host(background);
+    request.mockReset().mockImplementation(respond);
+    const sending = submit();
+    await vi.runAllTimersAsync();
+    expect(await sending).toBeInstanceOf(SendUncertain);
+    expect(request).toHaveBeenCalledOnce();
+  }
+});
+
+it("reports a refused send as refused, and sends again only after a sign-in or rate refusal", async () => {
+  host(false, true);
+  request.mockResolvedValueOnce(new Response("", { status: 400 }));
+  expect(await submit()).toMatchObject({ status: 400 });
+  expect(request).toHaveBeenCalledOnce();
+
+  request
+    .mockResolvedValueOnce(new Response("", { status: 401 }))
+    .mockResolvedValueOnce(new Response("", { status: 429 }))
+    .mockResolvedValueOnce(new Response('{"id":"sent"}'));
+  const sending = submit();
+  await vi.runAllTimersAsync();
+  expect(await sending).toEqual({ id: "sent" });
+  expect(request).toHaveBeenCalledTimes(4);
+});
+
+it("never starts a send once its mailbox has closed, however late in signing in", async () => {
+  host(false, true);
+  for (let turns = 0; turns < 12; turns++) {
+    const mailbox = mailboxSession(id);
+    const openWhenSent: boolean[] = [];
+    request.mockReset().mockImplementation(async () => {
+      openWhenSent.push(mailbox.current());
+      return new Response("{}");
+    });
+    token.mockImplementationOnce(async () => {
+      void (async () => {
+        for (let turn = 0; turn < turns; turn++) await Promise.resolve();
+        closeMailbox(id);
+      })();
+      return "token";
+    });
+    const sending = gmailFetch(id, "/messages/send", { method: "POST", body: {} }).catch(() => {});
+    await vi.runAllTimersAsync();
+    await sending;
+    expect(openWhenSent).not.toContain(false);
+  }
+});
+
+it("confirms a send that was in flight when its mailbox closed", async () => {
+  const started = gate(),
+    release = gate();
+  request.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return new Response('{"id":"sent"}');
+  });
+  const sending = submit();
+  await started.promise;
+  const closed = closeMailbox(id);
+  release.resolve();
+  expect(await sending).toEqual({ id: "sent" });
+  await closed;
+});
+
+it("retries a background read three times, waiting longer each time", async () => {
+  host(true);
+  request.mockImplementation(async () => new Response("", { status: 503 }));
+  const reading = gmailFetch(id, "/profile").catch((error: unknown) => error);
+  for (const [wait, attempts] of [
+    [0, 1],
+    [1_000, 2],
+    [2_000, 3],
+    [4_000, 4],
+    [60_000, 4],
+  ] as const) {
+    await vi.advanceTimersByTimeAsync(wait);
+    expect(request).toHaveBeenCalledTimes(attempts);
+  }
+  expect(await reading).toMatchObject({ status: 503 });
+});
+
+it("asks for Gmail access when the grant lacks it, except for the optional settings", async () => {
+  request.mockImplementation(
+    async () => new Response("ACCESS_TOKEN_SCOPE_INSUFFICIENT", { status: 403 }),
+  );
+  await expect(gmailFetch(id, "/profile")).rejects.toThrow(GMAIL_ACCESS_MISSING_MESSAGE);
+  await expect(gmailFetch(id, "/settings/sendAs")).rejects.toMatchObject({ status: 403 });
 });

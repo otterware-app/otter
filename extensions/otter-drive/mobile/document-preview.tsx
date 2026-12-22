@@ -9,7 +9,7 @@ import { ScrollView, View } from "react-native";
 
 import { SourceText } from "@otter/otter-agents-mobile/extension-kit/files/source-text";
 import { documentPreview, type VersionRef } from "./document.ts";
-import { pageVisit } from "./pages.ts";
+import { pageVisit, type Page } from "./pages.ts";
 import { LoadingPreview, PreviewProblem, Truncated } from "./preview-state.tsx";
 import { DelimitedTable, Workbook } from "./table-preview.tsx";
 import { VideoPreview } from "./video-preview.tsx";
@@ -48,42 +48,45 @@ export function DocumentPreview({ target, title }: { target: VersionRef; title: 
   // link mustn't reload a page or reset the reader's scroll position.
   const data = shown ?? (!preview.isStale ? preview.data : undefined);
   if (!shown && data) setShown(data);
-  if (!data && preview.isError)
+  if (data)
     return (
-      <PreviewProblem
-        title="Couldn't load the preview"
-        description={errorText(preview.error)}
+      <PreviewContent
+        data={data}
+        target={target}
+        title={title}
         retry={retry}
+        loaded={(url, page) => visit.remember(url, page)}
       />
     );
-  if (!data)
-    return preview.isPending || preview.isFetching ? (
-      <LoadingPreview />
-    ) : (
-      <PreviewProblem
-        title="Couldn't load the preview"
-        description="Check your connection and try again."
-        retry={retry}
-      />
-    );
+  if (!preview.isError && (preview.isPending || preview.isFetching)) return <LoadingPreview />;
+  return (
+    <PreviewProblem
+      title="Couldn't load the preview"
+      description={preview.isError ? errorText(preview.error) : CHECK_CONNECTION}
+      retry={retry}
+    />
+  );
+}
+
+const CHECK_CONNECTION = "Check your connection and try again.";
+
+function PreviewContent({
+  data,
+  target,
+  title,
+  retry,
+  loaded,
+}: {
+  data: DrivePreview;
+  target: VersionRef;
+  title: string;
+  retry: () => void;
+  loaded: (url: string, page: Page) => void;
+}) {
   switch (data.kind) {
     case "markdown":
     case "text":
-      return (
-        <View style={{ flex: 1 }}>
-          {data.truncated ? <Truncated /> : null}
-          {data.kind === "text" ? (
-            <SourceText text={data.text} wrap line={null} />
-          ) : (
-            <ScrollView
-              contentInsetAdjustmentBehavior="automatic"
-              contentContainerStyle={{ paddingHorizontal: 18, paddingTop: 12, paddingBottom: 40 }}
-            >
-              <Markdown markdown={data.text} selectable onLink={openLink} />
-            </ScrollView>
-          )}
-        </View>
-      );
+      return <TextContent data={data} />;
     case "table":
       return (
         <DelimitedTable
@@ -105,10 +108,28 @@ export function DocumentPreview({ target, title }: { target: VersionRef; title: 
           title={title}
           url={data.url}
           retry={retry}
-          loaded={(page) => visit.remember(data.url, page)}
+          loaded={(page) => loaded(data.url, page)}
         />
       );
   }
+}
+
+function TextContent({ data }: { data: Extract<DrivePreview, { text: string }> }) {
+  return (
+    <View style={{ flex: 1 }}>
+      {data.truncated ? <Truncated /> : null}
+      {data.kind === "text" ? (
+        <SourceText text={data.text} wrap line={null} />
+      ) : (
+        <ScrollView
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={{ paddingHorizontal: 18, paddingTop: 12, paddingBottom: 40 }}
+        >
+          <Markdown markdown={data.text} selectable onLink={openLink} />
+        </ScrollView>
+      )}
+    </View>
+  );
 }
 
 function openLink(href: string) {
@@ -129,7 +150,7 @@ function Picture({
     return (
       <PreviewProblem
         title="Couldn't load the preview"
-        description="Check your connection and try again."
+        description={CHECK_CONNECTION}
         retry={retry}
       />
     );

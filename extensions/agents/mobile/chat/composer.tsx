@@ -30,7 +30,7 @@ import { Keyboard, Pressable, ScrollView, type TextInput, View } from "react-nat
 
 import { useAskMorph } from "@otter/otter-agents-mobile/extension-kit/frame/ask-morph";
 import { useScreenFocus } from "@otter/otter-agents-mobile/extension-kit/frame/use-screen-focus";
-import { useChatAgent } from "./chat-agent.ts";
+import { useChatAgent, type ChatAgent } from "./chat-agent.ts";
 import { ComposerAction } from "./composer-action.tsx";
 import { ComposerExtras } from "./composer-extras.tsx";
 import { ComposerField } from "./composer-field.tsx";
@@ -60,7 +60,6 @@ export function Composer({
   const { open: panel, setOpen: setPanel } = use(ComposerPanelContext);
   const files = useComposerFiles();
   const focus = useScreenFocus();
-  // Editing holds the queued message. Give it back when this composer leaves.
   useEffect(
     () => () => {
       if (owner === useChats.getState().owner) cancelQueuedEdit(chatId);
@@ -68,11 +67,6 @@ export function Composer({
     [chatId, owner],
   );
 
-  const controls = composerControls(agent.provider, agent.traits);
-  const choosesModel =
-    agent.blank ||
-    (!agent.traits?.subAgents &&
-      (controls.pickModels || controls.traitOptions.length > 0 || controls.runtimeMode !== null));
   const hasContent =
     composerHasContent({ draft, skill, files: files.count, citations: citations.length }) ||
     mail !== null;
@@ -84,18 +78,16 @@ export function Composer({
     setDraft(chatId, command ? command.rest : value);
   };
 
-  const send = (behavior: FollowUpBehavior) => {
-    if (!focus.current || !hasContent) return;
-    haptics.tap();
-    if (editing) {
-      const text = draft.trim();
-      if (!text) return;
-      updateQueued(editing.id, text);
-      cancelQueuedEdit(chatId);
-      return;
-    }
-    // A chat's turns load first: sending before would start it over.
-    if (!agent.usable || !agent.convo?.loaded) return;
+  const saveQueuedEdit = (queuedId: string) => {
+    const text = draft.trim();
+    if (!text) return;
+    updateQueued(queuedId, text);
+    cancelQueuedEdit(chatId);
+  };
+
+  const sendDraft = (behavior: FollowUpBehavior) => {
+    const turnsLoaded = agent.convo?.loaded;
+    if (!agent.usable || !turnsLoaded) return;
     const taken = files.take();
     if (!taken) {
       host().notice({ tone: "info", title: "Attachments are still being added" });
@@ -122,19 +114,26 @@ export function Composer({
     sendMessage(msg, behavior);
   };
 
+  const send = (behavior: FollowUpBehavior) => {
+    if (!focus.current || !hasContent) return;
+    haptics.tap();
+    if (editing) saveQueuedEdit(editing.id);
+    else sendDraft(behavior);
+  };
+
   const togglePanel = () => {
     haptics.tap();
-    // The keyboard comes up over the panel; the panel leaves once it's there.
-    if (panel) return input.current?.focus();
-    setPanel(true);
+    if (panel) focusSoKeyboardCoversPanel();
+    else setPanel(true);
   };
+  const focusSoKeyboardCoversPanel = () => input.current?.focus();
 
   const showModels = () => {
     setPanel(false);
     Keyboard.dismiss();
     router.push({ pathname: "/agents/[id]/model", params: { id: chatId } });
   };
-  const model = choosesModel ? showModels : undefined;
+  const model = choosesModel(agent) ? showModels : undefined;
   const clearSkill = () => setSkill(null);
   const showSkills = () => {
     setDraft(chatId, "/");
@@ -158,28 +157,7 @@ export function Composer({
         clearSkill={clearSkill}
       />
       <GlassGroup spacing={8} style={{ flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
-        {morph ? (
-          <View style={{ width: CONTROL_SIZE, height: CONTROL_SIZE }} />
-        ) : (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={panel ? "Show keyboard" : "Attach and more"}
-            onPress={togglePanel}
-          >
-            <Glass
-              shape="circle"
-              interactive
-              style={{
-                width: CONTROL_SIZE,
-                height: CONTROL_SIZE,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Icon name={panel ? "keyboard" : "plus"} size={panel ? 17 : 20} />
-            </Glass>
-          </Pressable>
-        )}
+        {morph ? <ControlSpace /> : <PanelButton open={panel} onPress={togglePanel} />}
         <ComposerField
           input={input}
           agent={agent}
@@ -191,7 +169,7 @@ export function Composer({
           paste={files.paste}
         />
         {morph ? (
-          <View style={{ width: CONTROL_SIZE, height: CONTROL_SIZE }} />
+          <ControlSpace />
         ) : (
           <ComposerAction
             chatId={chatId}
@@ -212,6 +190,38 @@ export function Composer({
         />
       ) : null}
     </View>
+  );
+}
+
+function choosesModel({ blank, provider, traits }: ChatAgent): boolean {
+  if (blank) return true;
+  if (traits?.subAgents) return false;
+  const { pickModels, traitOptions, runtimeMode } = composerControls(provider, traits);
+  return pickModels || traitOptions.length > 0 || runtimeMode !== null;
+}
+
+const ControlSpace = () => <View style={{ width: CONTROL_SIZE, height: CONTROL_SIZE }} />;
+
+function PanelButton({ open, onPress }: { open: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={open ? "Show keyboard" : "Attach and more"}
+      onPress={onPress}
+    >
+      <Glass
+        shape="circle"
+        interactive
+        style={{
+          width: CONTROL_SIZE,
+          height: CONTROL_SIZE,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Icon name={open ? "keyboard" : "plus"} size={open ? 17 : 20} />
+      </Glass>
+    </Pressable>
   );
 }
 

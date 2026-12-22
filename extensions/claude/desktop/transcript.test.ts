@@ -7,6 +7,7 @@ const fixture = vi.hoisted(() => ({
   revoke: vi.fn(),
   ask: vi.fn(),
   started: vi.fn(),
+  history: vi.fn(),
 }));
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
@@ -25,7 +26,7 @@ vi.mock("@otter/otter-desktop/extension-kit", () => ({
 }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   deleteSession: vi.fn(),
-  getSessionMessages: vi.fn(),
+  getSessionMessages: fixture.history,
   listSessions: vi.fn(),
   query: ({
     prompt,
@@ -161,4 +162,43 @@ it("closes a live query once and cancels its idle timeout", async () => {
   expect(fixture.revoke).toHaveBeenCalledOnce();
   expect(fixture.close).toHaveBeenCalledOnce();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("reads a past session's messages and tool calls, without Claude's own bookkeeping", async () => {
+  const says = (type: string, content: unknown, parent_tool_use_id: string | null = null) => ({
+    type,
+    message: { content },
+    parent_tool_use_id,
+  });
+  fixture.history.mockResolvedValue([
+    says("user", "Check"),
+    says("user", "From a subagent", "task"),
+    says("assistant", [
+      { type: "text", text: "I'll look." },
+      { type: "text", text: "" },
+      { type: "tool_use", id: "bash", name: "Bash", input: { command: "git status" } },
+      { type: "tool_use", id: "hidden", name: "ToolSearch", input: { query: "x" } },
+      { type: "tool_result", tool_use_id: "bash", content: "not the assistant's" },
+    ]),
+    says("user", [
+      { type: "tool_result", tool_use_id: "hidden", content: "private" },
+      { type: "tool_result", tool_use_id: "bash", content: [{ text: "clean" }] },
+      { type: "text", text: "And now?" },
+      { type: "tool_use", id: "x", name: "Bash" },
+    ]),
+    says("system", "Not shown"),
+    { type: "user", parent_tool_use_id: null },
+  ]);
+  const messages = await claudeProvider.readSession!(settings, "s");
+  expect(messages).toEqual([
+    { role: "user", text: "Check" },
+    { role: "assistant", text: "I'll look." },
+    {
+      role: "assistant",
+      text: "",
+      toolCalls: [expect.objectContaining({ title: "Ran git status" })],
+    },
+    { role: "tool", text: "clean" },
+    { role: "user", text: "And now?" },
+  ]);
 });

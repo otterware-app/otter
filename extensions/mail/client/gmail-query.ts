@@ -2,25 +2,27 @@ import { host } from "@otter/client/host";
 
 export { SEARCH_MAILBOX } from "@otter/client/places";
 
-const SYSTEM_OPERATORS: Record<string, string> = {
-  INBOX: "in:inbox",
-  SENT: "in:sent",
-  DRAFT: "in:drafts",
-  STARRED: "is:starred",
-  IMPORTANT: "is:important",
-  UNREAD: "is:unread",
-  SPAM: "in:spam",
-  TRASH: "in:trash",
-  CHAT: "in:chats",
-  CATEGORY_PERSONAL: "category:primary",
-  CATEGORY_SOCIAL: "category:social",
-  CATEGORY_PROMOTIONS: "category:promotions",
-  CATEGORY_UPDATES: "category:updates",
-  CATEGORY_FORUMS: "category:forums",
-};
+const SYSTEM_OPERATORS = new Map(
+  Object.entries({
+    INBOX: "in:inbox",
+    SENT: "in:sent",
+    DRAFT: "in:drafts",
+    STARRED: "is:starred",
+    IMPORTANT: "is:important",
+    UNREAD: "is:unread",
+    SPAM: "in:spam",
+    TRASH: "in:trash",
+    CHAT: "in:chats",
+    CATEGORY_PERSONAL: "category:primary",
+    CATEGORY_SOCIAL: "category:social",
+    CATEGORY_PROMOTIONS: "category:promotions",
+    CATEGORY_UPDATES: "category:updates",
+    CATEGORY_FORUMS: "category:forums",
+  }),
+);
 
 export function labelSearchToken(labelId: string, labelName: string | null): string | null {
-  const system = SYSTEM_OPERATORS[labelId];
+  const system = SYSTEM_OPERATORS.get(labelId);
   if (system) return system;
   if (!labelName) return null;
   return `label:${labelName.trim().replace(/[\s/]+/g, "-")}`;

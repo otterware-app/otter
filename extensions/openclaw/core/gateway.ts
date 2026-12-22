@@ -131,6 +131,9 @@ export async function whoAmI(g: Gateway): Promise<{ label: string } | null> {
   }
 }
 
+export const isNotConfigured = (error: unknown): boolean =>
+  error instanceof Error && error.message === "not_configured";
+
 export function connectError(error: unknown): string {
   const code = gatewayCode(error);
   if (code === "PAIRING_REQUIRED") return "pairing_required";

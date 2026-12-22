@@ -5,7 +5,13 @@ import type { ChatDevice as Device } from "@otter/contracts/agent-operations";
  * only the turns that changed: a long chat that streams writes one turn, not itself whole.
  */
 
-import { chatKey, turnKey, type ChatRecord, type TurnRecord } from "@otter/contracts/agent-sync";
+import {
+  chatKey,
+  turnKey,
+  type AgentMutation,
+  type ChatRecord,
+  type TurnRecord,
+} from "@otter/contracts/agent-sync";
 import {
   LOCAL_AGENT_KINDS,
   type Chat,
@@ -124,72 +130,88 @@ export async function searchChats(query: string, owner?: string): Promise<ChatMe
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
-/** A Claude or Codex chat is the device's that started it. */
-export async function saveChat(
-  { chat, turnIds, turns, removed: taken, settled }: ChatSave,
-  owner: string,
-  recovering = false,
-): Promise<void> {
-  requireOwner(owner);
-  const before = entry<ChatRecord>(chatKey(chat.id));
-  if (before === null) return;
-  const kind = getProviderSettings().agents.find((a) => a.id === chat.provider)?.kind;
-  const local = kind !== undefined && LOCAL_AGENT_KINDS.includes(kind);
-  const next: ChatRecord = { ...chat, device: chat.device ?? (local ? device() : null) };
-  const newer = recovering && before && before.updatedAt > chat.updatedAt;
-  const fields = newer
-    ? {}
-    : before
-      ? Object.fromEntries(
-          Object.entries(next).filter(
-            ([key, value]) => !same(before[key as keyof ChatRecord], value),
-          ),
-        )
-      : next;
-  const existing = before ? turnsOf(chat.id) : [];
-  const stored = existing.map((t) => t.id);
-  if (recovering && before) {
-    // The lost reply may have been an acknowledgment. Never undo a newer reply or a deletion.
-    const saved = new Map(existing.map((t) => [t.id, t]));
-    turns = turns.filter((turn) => {
-      const current = saved.get(turn.id);
-      if (!current) return entry(turnKey(chat.id, turn.id)) !== null;
-      if (newer || same(current, turn)) return false;
-      if (current.finishedAt !== undefined) return (turn.finishedAt ?? 0) > current.finishedAt;
-      return before.updatedAt !== chat.updatedAt || !further(current, turn);
-    });
-    if (newer) {
-      turnIds = [...stored, ...turns.map((t) => t.id)];
-      taken = [];
-    } else {
-      const present = new Set([...stored, ...turns.map((t) => t.id)]);
-      turnIds = turnIds.filter((id) => present.has(id));
-    }
-  }
+function startedHere(provider: string): boolean {
+  const kind = getProviderSettings().agents.find((a) => a.id === provider)?.kind;
+  return kind !== undefined && LOCAL_AGENT_KINDS.includes(kind);
+}
+
+function changedFields(before: ChatRecord | undefined, next: ChatRecord): Partial<ChatRecord> {
+  if (!before) return next;
+  return Object.fromEntries(
+    Object.entries(next).filter(([key, value]) => !same(before[key as keyof ChatRecord], value)),
+  );
+}
+
+type TurnChanges = Pick<ChatSave, "turns" | "turnIds" | "removed">;
+
+const isOutdated = (before: ChatRecord, chat: ChatSave["chat"]) =>
+  before.updatedAt > chat.updatedAt;
+
+function recoverableTurns(
+  before: ChatRecord,
+  stored: ChatTurn[],
+  { chat, turns, turnIds, removed }: ChatSave,
+): TurnChanges {
+  const outdated = isOutdated(before, chat);
+  const storedById = new Map(stored.map((t) => [t.id, t]));
+
+  const wasDeleted = (turn: ChatTurn) => entry(turnKey(chat.id, turn.id)) === null;
+  const improves = (turn: ChatTurn, current: ChatTurn) => {
+    if (outdated || same(current, turn)) return false;
+    if (current.finishedAt !== undefined) return (turn.finishedAt ?? 0) > current.finishedAt;
+    return before.updatedAt !== chat.updatedAt || !further(current, turn);
+  };
+  const recovered = turns.filter((turn) => {
+    const current = storedById.get(turn.id);
+    return current ? improves(turn, current) : !wasDeleted(turn);
+  });
+
+  const presentIds = [...storedById.keys(), ...recovered.map((t) => t.id)];
+  if (outdated) return { turns: recovered, turnIds: presentIds, removed: [] };
+  const present = new Set(presentIds);
+  return { turns: recovered, turnIds: turnIds.filter((id) => present.has(id)), removed };
+}
+
+function turnMutations(
+  chat: string,
+  storedIds: string[],
+  { turns, turnIds, removed: taken }: TurnChanges,
+  recovering: boolean,
+): AgentMutation[] {
   const order = new Set(turnIds);
   const gone = new Set(taken);
-  const removed = stored.filter((id) => gone.has(id) && !order.has(id));
-  const compared = recovering ? stored.filter((id) => order.has(id)) : stored;
+  const removed = storedIds.filter((id) => gone.has(id) && !order.has(id));
+  const compared = recovering ? storedIds.filter((id) => order.has(id)) : storedIds;
   const reordered =
     compared.length !== turnIds.length || compared.some((id, i) => id !== turnIds[i]);
+  if (turns.length === 0 && !reordered && removed.length === 0) return [];
+  return [
+    { op: "turns", chat, put: turns, order: turnIds, ...(removed.length > 0 && { removed }) },
+  ];
+}
+
+export async function saveChat(save: ChatSave, owner: string, recovering = false): Promise<void> {
+  requireOwner(owner);
+  const { chat } = save;
+  const before = entry<ChatRecord>(chatKey(chat.id));
+  if (before === null) return;
+  const next: ChatRecord = {
+    ...chat,
+    device: chat.device ?? (startedHere(chat.provider) ? device() : null),
+  };
+  const stored = before ? turnsOf(chat.id) : [];
+  const recovers = recovering && before;
+  const fields = recovers && isOutdated(before, chat) ? {} : changedFields(before, next);
+  const changes = recovers ? recoverableTurns(before, stored, save) : save;
+  const storedIds = stored.map((t) => t.id);
   await mutate(
     [
       ...(Object.keys(fields).length > 0
         ? [{ op: "chat.set" as const, chat: { ...fields, id: chat.id } }]
         : []),
-      ...(turns.length > 0 || reordered || removed.length > 0
-        ? [
-            {
-              op: "turns" as const,
-              chat: chat.id,
-              put: turns,
-              order: turnIds,
-              ...(removed.length > 0 && { removed }),
-            },
-          ]
-        : []),
+      ...turnMutations(chat.id, storedIds, changes, recovering),
     ],
-    settled ? 100 : STREAMING_PUSH_MS,
+    save.settled ? 100 : STREAMING_PUSH_MS,
   );
 }
 

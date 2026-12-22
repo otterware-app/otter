@@ -1,7 +1,8 @@
 import { useLayoutEffect, useState, type ReactNode } from "react";
-import { Pressable, View, type LayoutChangeEvent } from "react-native";
+import { Pressable, View, type LayoutChangeEvent, type ViewStyle } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
+  type AnimatedStyle,
   type SharedValue,
   useAnimatedReaction,
   useAnimatedStyle,
@@ -33,6 +34,7 @@ const armedAt = (width: number) => {
 
 /** How wide each of several actions is once they're showing, as a List's swipe buttons. */
 const BUTTON_WIDTH = 74;
+const ROW_RADIUS = 28;
 
 /** Black or white, whichever reads on the color. */
 function contrasting(hex: string): string {
@@ -54,6 +56,111 @@ const settle = (at: SharedValue<number>, to = 0, delay = 0) => {
   "worklet";
   at.set(withDelay(delay, withSpring(to, { duration: 400, dampingRatio: 0.8 })));
 };
+
+const openWidth = (actions: SwipeAction[]) => {
+  const staysOpenOnButtons = actions.length > 1;
+  return staysOpenOnButtons ? actions.length * BUTTON_WIDTH : 0;
+};
+
+type Side = "leading" | "trailing";
+
+function ActionButtons({
+  actions,
+  fromLeading,
+  uncovered,
+  close,
+}: {
+  actions: SwipeAction[];
+  fromLeading: boolean;
+  uncovered: AnimatedStyle<ViewStyle>;
+  close: () => void;
+}) {
+  return (
+    <Animated.View
+      style={[
+        {
+          position: "absolute",
+          top: 0,
+          bottom: 0,
+          [fromLeading ? "left" : "right"]: 0,
+          flexDirection: fromLeading ? "row" : "row-reverse",
+        },
+        uncovered,
+      ]}
+    >
+      {actions.map((action) => (
+        <Pressable
+          key={action.title}
+          accessibilityRole="button"
+          onPress={() => {
+            close();
+            action.onPerform();
+          }}
+          style={{
+            flex: 1,
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 4,
+            overflow: "hidden",
+            backgroundColor: action.tint,
+          }}
+        >
+          <Icon name={action.icon} size={18} tint={contrasting(action.tint)} />
+          <Text
+            size="xs"
+            weight="medium"
+            style={{ color: contrasting(action.tint) }}
+            numberOfLines={1}
+          >
+            {action.title}
+          </Text>
+        </Pressable>
+      ))}
+    </Animated.View>
+  );
+}
+
+function ActionPill({
+  action,
+  armed,
+  fromLeading,
+  square,
+}: {
+  action: SwipeAction;
+  armed: boolean;
+  fromLeading: boolean;
+  square: boolean;
+}) {
+  const { colors } = useTheme();
+  const inset = square ? 0 : 12;
+  const radius = square ? 0 : ROW_RADIUS;
+  const edge: ViewStyle = fromLeading
+    ? { left: inset, right: 0, borderTopLeftRadius: radius, borderBottomLeftRadius: radius }
+    : { left: 0, right: inset, borderTopRightRadius: radius, borderBottomRightRadius: radius };
+  const foreground = armed ? contrasting(action.tint) : colors.mutedForeground;
+  return (
+    <View
+      style={{
+        position: "absolute",
+        top: 0,
+        bottom: 0,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+        paddingHorizontal: 22,
+        backgroundColor: armed ? action.tint : alpha(colors.foreground, 0.08),
+        justifyContent: fromLeading ? "flex-start" : "flex-end",
+        ...edge,
+      }}
+    >
+      {fromLeading ? <Icon name={action.icon} tint={foreground} /> : null}
+      <Text weight="medium" style={{ color: foreground }} numberOfLines={1}>
+        {action.title}
+      </Text>
+      {fromLeading ? null : <Icon name={action.icon} tint={foreground} />}
+    </View>
+  );
+}
 
 /**
  * Linear's swipe: the row follows the finger and rounds off on the side
@@ -84,23 +191,20 @@ export function SwipeRow({
   children: ReactNode;
 }) {
   const theme = useTheme();
+  const leadingActions = listOf(leading);
+  const trailingActions = listOf(trailing);
   const width = useSharedValue(0);
   const offset = useSharedValue(0);
   const start = useSharedValue(0);
   const dragging = useSharedValue(false);
   const committing = useSharedValue(false);
-  const [side, setSide] = useState<"leading" | "trailing" | null>(null);
+  const [side, setSide] = useState<Side | null>(null);
   const [armed, setArmed] = useState(false);
   const [opened, setOpened] = useState(false);
-  const leadingActions = listOf(leading);
-  const trailingActions = listOf(trailing);
-  const radius = square ? 0 : 28;
-  const inset = square ? 0 : 12;
   const hasLeading = leadingActions.length > 0;
   const hasTrailing = trailingActions.length > 0;
-  /** How far the row opens on each side's buttons: 0 for one action, which only runs. */
-  const leadingOpen = leadingActions.length > 1 ? leadingActions.length * BUTTON_WIDTH : 0;
-  const trailingOpen = trailingActions.length > 1 ? trailingActions.length * BUTTON_WIDTH : 0;
+  const leadingOpen = openWidth(leadingActions);
+  const trailingOpen = openWidth(trailingActions);
   const reused = item !== undefined;
 
   useLayoutEffect(() => {
@@ -109,7 +213,7 @@ export function SwipeRow({
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Closes the row for each item a list gives it.
   }, [item, offset, committing]);
 
-  const perform = (which: "leading" | "trailing") =>
+  const perform = (which: Side) =>
     (which === "leading" ? leadingActions : trailingActions)[0]?.onPerform();
 
   const close = () => settle(offset);
@@ -191,6 +295,8 @@ export function SwipeRow({
     },
   });
 
+  const radius = square ? 0 : ROW_RADIUS;
+
   const rowStyle = useAnimatedStyle(() => {
     const edge = Math.min(Math.abs(offset.get()), radius);
     const fromLeading = offset.get() > 0;
@@ -204,10 +310,9 @@ export function SwipeRow({
   });
   const uncovered = useAnimatedStyle(() => ({ width: Math.abs(offset.get()) }));
 
-  const actions = side === "leading" ? leadingActions : side === "trailing" ? trailingActions : [];
-  const action = actions[0];
   const fromLeading = side === "leading";
-  const foreground = armed && action ? contrasting(action.tint) : theme.colors.mutedForeground;
+  const uncoveredActions = side === null ? [] : fromLeading ? leadingActions : trailingActions;
+  const [first] = uncoveredActions;
   const all = [...leadingActions, ...trailingActions];
 
   return (
@@ -221,74 +326,15 @@ export function SwipeRow({
         all.find((a) => a.title === event.nativeEvent.actionName)?.onPerform()
       }
     >
-      {actions.length > 1 ? (
-        <Animated.View
-          style={[
-            {
-              position: "absolute",
-              top: 0,
-              bottom: 0,
-              [fromLeading ? "left" : "right"]: 0,
-              flexDirection: fromLeading ? "row" : "row-reverse",
-            },
-            uncovered,
-          ]}
-        >
-          {(armed ? actions.slice(0, 1) : actions).map((a) => (
-            <Pressable
-              key={a.title}
-              accessibilityRole="button"
-              onPress={() => {
-                close();
-                a.onPerform();
-              }}
-              style={{
-                flex: 1,
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 4,
-                overflow: "hidden",
-                backgroundColor: a.tint,
-              }}
-            >
-              <Icon name={a.icon} size={18} tint={contrasting(a.tint)} />
-              <Text
-                size="xs"
-                weight="medium"
-                style={{ color: contrasting(a.tint) }}
-                numberOfLines={1}
-              >
-                {a.title}
-              </Text>
-            </Pressable>
-          ))}
-        </Animated.View>
-      ) : action ? (
-        <View
-          style={{
-            position: "absolute",
-            top: 0,
-            bottom: 0,
-            left: fromLeading ? inset : 0,
-            right: fromLeading ? 0 : inset,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: fromLeading ? "flex-start" : "flex-end",
-            gap: 10,
-            paddingHorizontal: 22,
-            backgroundColor: armed ? action.tint : alpha(theme.colors.foreground, 0.08),
-            borderTopLeftRadius: fromLeading ? radius : 0,
-            borderBottomLeftRadius: fromLeading ? radius : 0,
-            borderTopRightRadius: fromLeading ? 0 : radius,
-            borderBottomRightRadius: fromLeading ? 0 : radius,
-          }}
-        >
-          {fromLeading ? <Icon name={action.icon} tint={foreground} /> : null}
-          <Text weight="medium" style={{ color: foreground }} numberOfLines={1}>
-            {action.title}
-          </Text>
-          {fromLeading ? null : <Icon name={action.icon} tint={foreground} />}
-        </View>
+      {uncoveredActions.length > 1 ? (
+        <ActionButtons
+          actions={armed ? uncoveredActions.slice(0, 1) : uncoveredActions}
+          fromLeading={fromLeading}
+          uncovered={uncovered}
+          close={close}
+        />
+      ) : first ? (
+        <ActionPill action={first} armed={armed} fromLeading={fromLeading} square={square} />
       ) : null}
       <GestureDetector gesture={pan}>
         <Animated.View

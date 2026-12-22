@@ -1,12 +1,21 @@
 // @vitest-environment jsdom
 import { OUTLOOK_CAPABILITIES } from "@otter/contracts";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { AccountPage, AliasPage } from "./account-page";
 
 const account: MailAccount = { id: "one", email: "one@example.test", name: "One" };
 const services = vi.hoisted(() => ({ offered: ["mail", "calendar"], off: [] as string[] }));
+const mocks = vi.hoisted(() => ({
+  sync: null as { error?: string; syncing?: boolean } | null,
+  navigate: vi.fn(),
+  disconnect: vi.fn(),
+  disconnecting: false,
+  removeAccount: vi.fn(),
+  syncAccount: vi.fn(),
+  toastError: vi.fn(),
+}));
 vi.mock("@otter/client/connections", () => ({
   useConnectionProviders: () => ({ data: [{ source: "account", resources: services.offered }] }),
   useConnections: () => ({
@@ -19,16 +28,18 @@ vi.mock("@otter/client/connections", () => ({
     ],
   }),
   useConnectionSignIn: () => ({}),
-  useDisconnectAccount: () => ({}),
+  useDisconnectAccount: () => ({ mutateAsync: mocks.disconnect, isPending: mocks.disconnecting }),
 }));
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => mocks.navigate }));
 vi.mock("@otter/extension-calendar/ui/preferences", () => ({
   useCalendarPreferences: () => ({ off: [] }),
 }));
 vi.mock("../mailboxes", () => ({ useMailboxArrangement: () => ({ off: services.off }) }));
-vi.mock("@otter/extension-mail/client/api", () => ({ mailApi: {} }));
+vi.mock("@otter/extension-mail/client/api", () => ({
+  mailApi: { removeAccount: mocks.removeAccount, syncAccount: mocks.syncAccount },
+}));
 vi.mock("@otter/extension-mail/client/hooks", () => ({
-  useSyncStatus: () => null,
+  useSyncStatus: () => mocks.sync,
   useAccounts: () => ({ data: [] }),
 }));
 vi.mock("@otter/extension-mail/ui/add-mailbox", () => ({
@@ -39,6 +50,7 @@ vi.mock("@otter/extension-mail/ui/sync-health", () => ({
   accountStatus: () => null,
   StatusText: () => "Sync status",
 }));
+vi.mock("@otter/ui/components/toast", () => ({ toast: { error: mocks.toastError } }));
 vi.mock("./settings-catalog", () => ({ searchableSetting: (id: string) => ({ id }) }));
 vi.mock("./account-appearance", () => ({ AccountAvatar: () => null, SignInState: () => null }));
 vi.mock("./iphone-notifications", () => ({
@@ -51,6 +63,9 @@ vi.mock("./mailbox-settings", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
+  mocks.sync = null;
+  mocks.disconnecting = false;
   services.off = [];
   services.offered = ["mail", "calendar"];
 });
@@ -130,4 +145,113 @@ it("offers sharing on a signed-in Microsoft connection and keeps shared mailboxe
   expect(view.queryByText("iPhone notifications")).toBeNull();
   expect(view.queryByText("Add shared mailbox")).toBeNull();
   expect(view.queryByText("Calendar")).toBeNull();
+});
+
+const shared: MailAccount = {
+  ...account,
+  id: "team@example.test",
+  email: "team@example.test",
+  provider: "outlook",
+  sharedVia: account.email,
+  services: ["mail"],
+};
+const statusActions = (view: ReturnType<typeof render>) =>
+  ["Manage sign-in", "Sign in", "Sign in again", "IMAP password", "Sync now"].filter((label) =>
+    view.queryByText(label),
+  );
+
+it("offers what the sign-in's status calls for", () => {
+  const view = render(<AccountPage account={account} />);
+  const actionsFor = (next: MailAccount, sync: typeof mocks.sync = null) => {
+    mocks.sync = sync;
+    view.rerender(<AccountPage account={next} />);
+    return statusActions(view);
+  };
+  const server = { host: "example.test", port: 993, security: "tls" as const };
+  const imap: MailAccount = {
+    ...account,
+    provider: "imap",
+    imap: { username: account.email, imap: server, smtp: server },
+  };
+  expect(actionsFor(account)).toEqual(["Sync now"]);
+  expect(actionsFor(account, { error: "Offline" })).toEqual(["Sign in again", "Sync now"]);
+  expect(actionsFor(imap, { error: "Offline" })).toEqual(["Sync now"]);
+  expect(actionsFor(shared, { error: "Offline" })).toEqual(["Sync now"]);
+  expect(actionsFor({ ...shared, signedOut: true })).toEqual(["Manage sign-in"]);
+  services.offered = [];
+  expect(actionsFor(account)).toEqual([]);
+  expect(actionsFor(shared)).toEqual([]);
+});
+
+it("holds Sync now while it syncs", async () => {
+  mocks.syncAccount.mockRejectedValue(new Error("Offline"));
+  const view = render(<AccountPage account={account} />);
+  const button = () => view.getByText("Sync now").closest("button")!;
+  fireEvent.click(button());
+  expect(mocks.syncAccount).toHaveBeenCalledWith("one");
+  expect(button().disabled).toBe(true);
+  await waitFor(() => expect(button().disabled).toBe(false), { timeout: 2000 });
+  mocks.sync = { syncing: true };
+  view.rerender(<AccountPage account={account} />);
+  expect(button().disabled).toBe(true);
+});
+
+it("removes a sign-in, or only the mailbox shared through it", async () => {
+  mocks.disconnect.mockRejectedValueOnce(new Error("Offline")).mockResolvedValue(undefined);
+  mocks.removeAccount.mockResolvedValue(undefined);
+  const view = render(<AccountPage account={account} />);
+  fireEvent.click(view.getByText("Remove…"));
+  expect(view.getByText(/You can add the account again any time/)).toBeTruthy();
+  fireEvent.click(view.getByText("Remove account"));
+  await waitFor(() =>
+    expect(mocks.toastError).toHaveBeenCalledWith("Couldn't remove one@example.test", {
+      description: "Offline",
+    }),
+  );
+  fireEvent.click(view.getByText("Remove…"));
+  fireEvent.click(view.getByText("Remove account"));
+  await waitFor(() =>
+    expect(mocks.navigate).toHaveBeenCalledWith({
+      to: "/settings/$pane",
+      params: { pane: "accounts" },
+    }),
+  );
+  expect(mocks.disconnect).toHaveBeenCalledWith(account);
+  view.rerender(<AccountPage account={{ ...account, provider: "outlook" }} />);
+  fireEvent.click(view.getByText("Remove…"));
+  expect(view.getByText(/This also removes shared mailboxes/)).toBeTruthy();
+  view.rerender(<AccountPage account={shared} />);
+  expect(view.getByText(/You’ll stay signed in to one@example.test/)).toBeTruthy();
+  fireEvent.click(view.getByText("Remove mailbox"));
+  await waitFor(() => expect(mocks.removeAccount).toHaveBeenCalledWith(shared.id));
+});
+
+it("keeps the removal dialog open until the account is gone, and after a failure", async () => {
+  let fail = (_error: Error) => {};
+  mocks.disconnect.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+  const view = render(<AccountPage account={account} />);
+  fireEvent.click(view.getByRole("button", { name: "Remove…" }));
+  fireEvent.click(view.getByRole("button", { name: "Remove account" }));
+  await Promise.resolve();
+  expect(view.getByRole("dialog")).toBeTruthy();
+  fail(new Error("Offline"));
+  await waitFor(() => expect(mocks.toastError).toHaveBeenCalled());
+  expect(view.getByRole("dialog")).toBeTruthy();
+  expect(mocks.navigate).not.toHaveBeenCalled();
+
+  mocks.disconnect.mockResolvedValueOnce(undefined);
+  await waitFor(() =>
+    expect(view.getByRole("button", { name: "Remove account" })).toHaveProperty("disabled", false),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Remove account" }));
+  await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+  expect(mocks.navigate).toHaveBeenCalledOnce();
+});
+
+it("removes an account once, though its dialog was closed and opened again meanwhile", () => {
+  mocks.disconnecting = true;
+  const view = render(<AccountPage account={account} />);
+  fireEvent.click(view.getByRole("button", { name: "Remove…" }));
+  fireEvent.click(view.getByRole("button", { name: "Removing…" }));
+  expect(mocks.disconnect).not.toHaveBeenCalled();
 });

@@ -220,8 +220,10 @@ export async function readLabels(accountId: string): Promise<MailLabel[]> {
 const isDeleted = (message: FetchedMessage) =>
   message.flags?.some((flag) => flag.toLowerCase() === "\\deleted") ?? false;
 
-function cachedUids(accountId: string, uidValidity: number, path: string): Map<number, string> {
-  const uids = new Map<number, string>();
+type CachedUids = Map<number, string>;
+
+function cachedUids(accountId: string, uidValidity: number, path: string): CachedUids {
+  const uids: CachedUids = new Map();
   for (const id of store.getMessageIdsWithPrefix(accountId, `${uidValidity}:`)) {
     const ref = parseMessageId(id);
     if (ref.path === path) uids.set(ref.uid, id);
@@ -415,86 +417,112 @@ class FolderSync {
     writeState(this.accountId, all);
   }
 
+  private async readFlags(
+    state: FolderState,
+    mailbox: SelectedMailbox,
+    qresynced: boolean,
+  ): Promise<{ messages: FetchedMessage[]; allUids?: number[]; skipped?: boolean }> {
+    if (qresynced) return { messages: mailbox.changed };
+    if (state.modseq !== undefined && mailbox.highestModseq !== null) {
+      const changedSince = BigInt(state.modseq);
+      if (mailbox.highestModseq === changedSince) return { messages: [] };
+      return {
+        messages: await this.run((client) =>
+          client.fetch("1:*", { flags: true }, { changedSince }),
+        ),
+      };
+    }
+    if (hasPendingLabelWrites(this.accountId)) return { messages: [], skipped: true };
+    const messages = await this.run((client) => client.fetch("1:*", { flags: true }));
+    if (this.folder.gmailRaw) return { messages };
+    return { messages, allUids: messages.filter((m) => !isDeleted(m)).map((m) => m.uid) };
+  }
+
+  private flagOps(id: string, flags: string[]): store.HistoryOp[] {
+    const want = labelsFor(this.folder, flags).filter((l) => FLAG_LABELS.includes(l));
+    const have = store.getMessageLabelIds(this.accountId, id) ?? [];
+    const add = want.filter((l) => !have.includes(l));
+    const remove = FLAG_LABELS.filter((l) => have.includes(l) && !want.includes(l));
+    const ops: store.HistoryOp[] = [];
+    if (add.length) ops.push({ kind: "labelsAdded", id, labelIds: add });
+    if (remove.length) ops.push({ kind: "labelsRemoved", id, labelIds: remove });
+    return ops;
+  }
+
+  private changesToKnown(
+    known: CachedUids,
+    changed: FetchedMessage[],
+    vanishedRanges: UidRange[],
+  ): store.HistoryOp[] {
+    const ops: store.HistoryOp[] = [];
+    const drop = (uid: number, id: string) => {
+      ops.push({ kind: "deleted", id });
+      known.delete(uid);
+    };
+    for (const message of changed) {
+      const id = known.get(message.uid);
+      if (!id) continue;
+      if (isDeleted(message)) drop(message.uid, id);
+      else ops.push(...this.flagOps(id, message.flags ?? []));
+    }
+    if (vanishedRanges.length === 0) return ops;
+    const vanished = inUidRanges(vanishedRanges);
+    for (const [uid, id] of known) if (vanished(uid)) drop(uid, id);
+    return ops;
+  }
+
+  private async arrivedSince(uidNext: number, mailbox: SelectedMailbox): Promise<number[]> {
+    if (mailbox.uidNext !== null && mailbox.uidNext <= uidNext) return [];
+    const uids = await this.run((client) =>
+      client.search({ uids: `${uidNext}:*`, gmailRaw: this.folder.gmailRaw }),
+    );
+    return uids.filter((uid) => uid >= uidNext);
+  }
+
+  private async compareWithServer(
+    known: CachedUids,
+    arrived: number[],
+    { allUids, mayMissRestored }: { allUids?: number[]; mayMissRestored: boolean },
+  ): Promise<{ gone: string[]; missing: number[] }> {
+    if (!allUids && !mayMissRestored) {
+      const { exists, hidesDeleted } = await this.run(async (client, box) => ({
+        exists: box.exists,
+        hidesDeleted: (await client.search({ deleted: true })).length > 0,
+      }));
+      if (!hidesDeleted && known.size + arrived.length === exists) return { gone: [], missing: [] };
+    }
+    const onServer = new Set(
+      allUids ??
+        (await this.run((client) =>
+          client.search({ deleted: false, gmailRaw: this.folder.gmailRaw }),
+        )),
+    );
+    const expected = new Set([...known.keys(), ...arrived]);
+    return {
+      gone: [...known].filter(([uid]) => !onServer.has(uid)).map(([, id]) => id),
+      missing: [...onServer].filter((uid) => !expected.has(uid)),
+    };
+  }
+
   private async catchUp(
     state: FolderState,
-    mailbox: {
-      uidNext: number | null;
-      highestModseq: bigint | null;
-      vanished: UidRange[];
-      changed: FetchedMessage[];
-    },
+    mailbox: SelectedMailbox,
     qresynced: boolean,
   ): Promise<MessageSummary[]> {
     const { accountId, folder } = this;
-    const since = state.modseq !== undefined ? BigInt(state.modseq) : null;
-
-    let flags: FetchedMessage[] = [];
-    let listing: number[] | null = null;
-    if (qresynced) {
-      flags = mailbox.changed;
-    } else if (since !== null && mailbox.highestModseq !== null) {
-      if (mailbox.highestModseq !== since) {
-        flags = await this.run((client) =>
-          client.fetch("1:*", { flags: true }, { changedSince: since }),
-        );
-      }
-    } else if (!hasPendingLabelWrites(accountId)) {
-      flags = await this.run((client) => client.fetch("1:*", { flags: true }));
-      if (!folder.gmailRaw) listing = flags.filter((m) => !isDeleted(m)).map((m) => m.uid);
-    }
-    const ops: store.HistoryOp[] = [];
+    const flags = await this.readFlags(state, mailbox, qresynced);
+    const { messages, allUids } = flags;
     const known = cachedUids(accountId, state.uidValidity, folder.path);
-    for (const message of flags) {
-      const id = known.get(message.uid);
-      if (!id || message.uid >= state.uidNext) continue;
-      if (isDeleted(message)) {
-        ops.push({ kind: "deleted", id });
-        known.delete(message.uid);
-        continue;
-      }
-      const want = labelsFor(folder, message.flags ?? []).filter((l) => FLAG_LABELS.includes(l));
-      const have = store.getMessageLabelIds(accountId, id) ?? [];
-      const add = want.filter((l) => !have.includes(l));
-      const remove = FLAG_LABELS.filter((l) => have.includes(l) && !want.includes(l));
-      if (add.length) ops.push({ kind: "labelsAdded", id, labelIds: add });
-      if (remove.length) ops.push({ kind: "labelsRemoved", id, labelIds: remove });
-    }
-    // Ranges may span every UID there could be: checked against the cache, never expanded.
-    if (mailbox.vanished.length > 0) {
-      const vanished = inUidRanges(mailbox.vanished);
-      for (const [uid, id] of known) {
-        if (!vanished(uid)) continue;
-        ops.push({ kind: "deleted", id });
-        known.delete(uid);
-      }
-    }
-
-    let fresh: number[] = [];
-    if (mailbox.uidNext === null || mailbox.uidNext > state.uidNext) {
-      fresh = (
-        await this.run((client) =>
-          client.search({ uids: `${state.uidNext}:*`, gmailRaw: this.folder.gmailRaw }),
-        )
-      ).filter((uid) => uid >= state.uidNext);
-    }
-
-    const missing: number[] = [];
-    const count = await this.run(async (_client, box) => box.exists);
-    if (listing || known.size + fresh.length !== count) {
-      const onServer = new Set(
-        listing ??
-          (await this.run((client) =>
-            client.search({ deleted: false, gmailRaw: this.folder.gmailRaw }),
-          )),
-      );
-      for (const [uid, id] of known) {
-        if (!onServer.has(uid)) ops.push({ kind: "deleted", id });
-      }
-      const fresher = new Set(fresh);
-      for (const uid of onServer) {
-        if (!known.has(uid) && !fresher.has(uid)) missing.push(uid);
-      }
-    }
+    const changed = messages.filter((message) => message.uid < state.uidNext);
+    const ops = this.changesToKnown(known, changed, mailbox.vanished);
+    const mayMissRestored =
+      flags.skipped || changed.some((message) => !isDeleted(message) && !known.has(message.uid));
+    const arrived = await this.arrivedSince(state.uidNext, mailbox);
+    const { gone, missing } = await this.compareWithServer(known, arrived, {
+      allUids,
+      mayMissRestored,
+    });
+    for (const id of gone) ops.push({ kind: "deleted", id });
 
     this.ctx.assertActive();
     if (ops.length > 0) {
@@ -508,15 +536,13 @@ class FolderSync {
       );
       await this.fetchAndStore(missing);
     }
-    const added = fresh.length > 0 ? await this.fetchAndStore(fresh) : [];
+    const added = await this.fetchAndStore(arrived);
     this.ctx.assertActive();
     if (added.length > 0) {
       store.recountLabels(accountId, [...new Set(added.flatMap((m) => m.labelIds))]);
     }
 
-    let uidNext = Math.max(mailbox.uidNext ?? 0, state.uidNext);
-    for (const uid of fresh) uidNext = Math.max(uidNext, uid + 1);
-    state.uidNext = uidNext;
+    state.uidNext = Math.max(mailbox.uidNext ?? 0, state.uidNext, (arrived.at(-1) ?? 0) + 1);
     if (mailbox.highestModseq !== null) state.modseq = mailbox.highestModseq.toString();
     return added;
   }

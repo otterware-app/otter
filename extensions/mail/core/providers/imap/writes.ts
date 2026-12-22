@@ -10,9 +10,8 @@
  * takes the received mail, trashing takes everything.
  */
 
-import { ARCHIVE_LABEL_ID, inThreadChange } from "@otter/contracts";
+import { inThreadChange } from "@otter/contracts";
 
-import { getAccount } from "@otter/runtime/connections/account-store";
 import * as store from "../../storage/mail-store.ts";
 import type { ImapClient } from "../../protocols/index.ts";
 import type { MailLabel, MessageSummary } from "@otter/contracts/mail-model";
@@ -29,30 +28,10 @@ import {
   parseMessageId,
   type Folder,
   type Folders,
-  type Role,
 } from "./folders.ts";
+import { editTrashedFrom, forgetTrashedFrom, planMoves, type Row } from "./move-plan.ts";
 import { currentId, getSummaries, rememberMove } from "./reads.ts";
 import { renameFolderState } from "./sync.ts";
-
-type Row = { id: string; labelIds: string[]; fromEmail?: string };
-
-/**
- * Where trashed mail came from, for putting it back: its id in Trash → folder
- * path. Kept in kv, so it outlives a restart.
- */
-const trashedKey = (accountId: string) => `imapTrashedFrom:${accountId}`;
-
-function trashedFrom(accountId: string): Record<string, string> {
-  return JSON.parse(store.getKv(trashedKey(accountId)) ?? "{}") as Record<string, string>;
-}
-
-function editTrashedFrom(accountId: string, edit: (origins: Record<string, string>) => void) {
-  const origins = trashedFrom(accountId);
-  const before = JSON.stringify(origins);
-  edit(origins);
-  const after = JSON.stringify(origins);
-  if (after !== before) store.setKv(trashedKey(accountId), after);
-}
 
 const rowOf = (accountId: string, id: string): Row => {
   const current = currentId(accountId, id);
@@ -190,88 +169,6 @@ async function setFlags(client: ImapClient, ids: string[], change: LabelChange):
   }
 }
 
-const roleOfRow = (folders: Folders, row: Row): Role | null =>
-  folders.get(parseMessageId(row.id).path)?.role ?? null;
-
-async function planMoves(
-  accountId: string,
-  client: ImapClient,
-  folders: Folders,
-  rows: Row[],
-  change: LabelChange,
-  thread: boolean,
-): Promise<Map<string, Folder>> {
-  const add = change.addLabelIds ?? [];
-  const remove = change.removeLabelIds ?? [];
-  const moves = new Map<string, Folder>();
-  const isFolder = (l: string) =>
-    l === "INBOX" ||
-    l === "TRASH" ||
-    l === "SPAM" ||
-    l === ARCHIVE_LABEL_ID ||
-    folders.get(l)?.role === null;
-  const target = add.find(isFolder);
-
-  if (target) {
-    const dest =
-      target === "TRASH"
-        ? await ensureFolder(accountId, client, "TRASH", "Trash")
-        : target === "SPAM"
-          ? await ensureFolder(accountId, client, "SPAM", "Junk")
-          : target === ARCHIVE_LABEL_ID
-            ? await ensureFolder(accountId, client, "ARCHIVE", "Archive")
-            : folders.forLabel(target);
-    if (!dest) return moves;
-    const kept = new Set<Role>(target === "TRASH" ? [] : ["SENT", "DRAFT", "TRASH", "SPAM"]);
-    for (const label of remove) kept.delete(label as Role);
-    const others = rows.filter((r) => parseMessageId(r.id).path !== dest.path);
-    let movable = thread
-      ? others.filter((r) => {
-          const role = roleOfRow(folders, r);
-          return !role || !kept.has(role);
-        })
-      : others;
-    if (movable.length === 0 && thread) {
-      movable = others.filter((r) => roleOfRow(folders, r) !== "DRAFT");
-    }
-    if (thread && (target === "SPAM" || remove.includes("SPAM"))) {
-      const shown = movable.filter((r) => {
-        const label = folders.get(parseMessageId(r.id).path)?.labelId;
-        return !!label && remove.includes(label);
-      });
-      movable = shown.length > 0 ? shown : movable.slice(-1);
-    }
-    for (const row of movable) moves.set(row.id, dest);
-    return moves;
-  }
-
-  const archived = remove.filter((l) => l === "INBOX" || folders.get(l)?.role === null);
-  if (archived.length > 0) {
-    const archive = await ensureFolder(accountId, client, "ARCHIVE", "Archive");
-    for (const row of rows) {
-      const label = folders.get(parseMessageId(row.id).path)?.labelId;
-      if (label && archived.includes(label)) moves.set(row.id, archive);
-    }
-    return moves;
-  }
-
-  const putBack = (["SPAM", "TRASH", "ARCHIVE"] as const).filter((role) => remove.includes(role));
-  if (putBack.length > 0) {
-    const account = await getAccount(accountId);
-    const origins = trashedFrom(accountId);
-    for (const row of rows) {
-      const role = roleOfRow(folders, row);
-      if (!role || !(putBack as Role[]).includes(role)) continue;
-      const origin = role === "TRASH" ? folders.get(origins[row.id] ?? "") : undefined;
-      const own = row.fromEmail && row.fromEmail.toLowerCase() === account?.email.toLowerCase();
-      const dest =
-        origin ?? (own ? folders.withRole("SENT") : undefined) ?? folders.withRole("INBOX");
-      if (dest) moves.set(row.id, dest);
-    }
-  }
-  return moves;
-}
-
 async function changeLabels(
   accountId: string,
   rows: Row[],
@@ -285,7 +182,14 @@ async function changeLabels(
       rows.map((r) => r.id),
       change,
     );
-    const moves = await planMoves(accountId, client, folders, rows, change, thread);
+    const moves = await planMoves({
+      accountId,
+      client,
+      folders,
+      rows,
+      change,
+      wholeThread: thread,
+    });
     const moved = await moveMessages(accountId, client, await foldersOf(accountId, client), moves);
     settleRows(accountId, folders, rows, moved);
     editTrashedFrom(accountId, (origins) => {
@@ -372,7 +276,7 @@ export async function emptyFolder(
     // Everything in the folder goes, so a plain EXPUNGE takes nothing else.
     await client.expunge();
   });
-  if (labelId === "TRASH") store.setKv(trashedKey(accountId), "{}");
+  if (labelId === "TRASH") forgetTrashedFrom(accountId);
   return [...ids];
 }
 

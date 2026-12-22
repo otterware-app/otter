@@ -167,6 +167,45 @@ describe("personal and shared drives", () => {
     await deleteFolder(env, owner, child.id);
     await deleteFolder(env, owner, drive.id);
   });
+  it("lets editors rename a folder, and leaves drives and moves to the owner", async () => {
+    const drive = await create("Shared"),
+      child = await create("Child", drive.id),
+      other = await create("Other", drive.id);
+    for (const role of ["editor", "viewer"])
+      await driveMembers(request({ email: `${role}@example.com`, role }), env, owner, drive.id);
+    const change = async (userId: string, id: string, body: object) =>
+      updateFolder(request(body, "PATCH"), env, await asUser(userId, id), id);
+    const renamed = await change("editor", child.id, { name: "Renamed" });
+    expect(await renamed.json()).toMatchObject({
+      data: { name: "Renamed", parentId: drive.id, role: "editor" },
+    });
+    for (const refused of [
+      change("editor", drive.id, { name: "Mine" }),
+      change("editor", child.id, { name: "Child", parentId: other.id }),
+      change("viewer", child.id, { name: "Child" }),
+      updateFolder(
+        request({ name: "Child" }, "PATCH"),
+        env,
+        { ...owner, type: "api_key" },
+        child.id,
+      ),
+    ])
+      await expect(refused).rejects.toThrow("Only the drive owner can reorganize folders.");
+    const moved = await change("owner", child.id, { parentId: other.id });
+    expect(await moved.json()).toMatchObject({ data: { name: "Renamed", parentId: other.id } });
+  });
+  it("keeps My Drive's name, and drives at the top", async () => {
+    const drive = await create("Shared");
+    await expect(
+      updateFolder(request({ name: "Mine" }, "PATCH"), env, owner, "private"),
+    ).rejects.toThrow("always called My Drive");
+    expect(
+      (await updateFolder(request({ name: "My Drive" }, "PATCH"), env, owner, "private")).status,
+    ).toBe(200);
+    await expect(
+      updateFolder(request({ parentId: "private" }, "PATCH"), env, owner, drive.id),
+    ).rejects.toThrow("cannot be moved inside a folder");
+  });
   it("rejects one of two concurrent moves that would form a cycle", async () => {
     const drive = await create("Shared"),
       a = await create("A", drive.id),

@@ -6,6 +6,7 @@ import {
   applyMutation,
   prefixEnd,
   secretKey,
+  SELECTED_KEY,
   type AgentMutation,
 } from "@otter/contracts/agent-sync";
 
@@ -77,22 +78,29 @@ export function onArrived(kind: string, listener: () => void): () => void {
   });
 }
 
-/** Tells what really changed (an entry written and written back is the same): the windows, the agents. */
-async function settle(db: SqlDatabase, touched: Touched, remote: boolean): Promise<void> {
-  const chats = new Set<string>();
-  const agents = new Set<string>();
-  let selected = false;
+function reallyChangedKeys(db: SqlDatabase, { before }: Touched): string[] {
   const read = db.prepare("SELECT value FROM agent_entries WHERE key = ?");
-  for (const [key, before] of touched.before) {
-    const row = read.get(key);
-    const after = row ? (row.value === null ? null : String(row.value)) : undefined;
-    if ((after ?? null) === (before ?? null)) continue;
-    const [kind, id] = key.split("/");
-    if (remote) coordinator().cycle.arrived.add(kind!);
-    if (kind === "chat" || kind === "turn") chats.add(id!);
-    else if (kind === "selected") selected = true;
-    else if (kind === "agent" || kind === "agent-device" || kind === "secret") agents.add(id!);
-  }
+  const valueNow = (key: string) => {
+    const value = read.get(key)?.value ?? null;
+    return value === null ? null : String(value);
+  };
+  return [...before].filter(([key, was]) => valueNow(key) !== (was ?? null)).map(([key]) => key);
+}
+
+const CHAT_KINDS = new Set(["chat", "turn"]);
+const AGENT_KINDS = new Set(["agent", "agent-device", "secret"]);
+
+function idsOf(keys: string[], kinds: ReadonlySet<string>): Set<string> {
+  const parts = keys.map((key) => key.split("/"));
+  return new Set(parts.filter(([kind]) => kinds.has(kind!)).map(([, id]) => id!));
+}
+
+async function announceChanges(db: SqlDatabase, touched: Touched, remote: boolean): Promise<void> {
+  const keys = reallyChangedKeys(db, touched);
+  const chats = idsOf(keys, CHAT_KINDS);
+  const agents = idsOf(keys, AGENT_KINDS);
+  const selected = keys.includes(SELECTED_KEY);
+  if (remote) for (const key of keys) coordinator().cycle.arrived.add(key.split("/")[0]!);
   let stored = true;
   if (touched.secrets.size) {
     const owner = getOtterUser();
@@ -100,8 +108,9 @@ async function settle(db: SqlDatabase, touched: Touched, remote: boolean): Promi
     if (getOtterUser() !== owner || coordinator().stopped) return;
   }
   if (chats.size > 0) broadcast(CHATS_CHANGED, { ids: [...chats] });
-  if (remote && (agents.size > 0 || selected)) agentsChanged.notify({ agents, selected });
-  if (!stored && remote) throw new Error("The agent keychain is unavailable.");
+  if (!remote) return;
+  if (agents.size > 0 || selected) agentsChanged.notify({ agents, selected });
+  if (!stored) throw new Error("The agent keychain is unavailable.");
 }
 
 type MutationOptions = {
@@ -148,9 +157,9 @@ export async function mutate(
   if (getOtterUser() !== user) return;
   if (touched.secrets.size)
     await withSecretWrite(async () => {
-      if (getOtterUser() === user) await settle(db, touched, false);
+      if (getOtterUser() === user) await announceChanges(db, touched, false);
     });
-  else await settle(db, touched, false);
+  else await announceChanges(db, touched, false);
   if (getOtterUser() === user) requestSync(delay);
 }
 
@@ -308,7 +317,7 @@ function sync(cycle: Cycle) {
     }
     do {
       cycle.again = false;
-      yield* exchange(() => current() && state("user") === user.id, settle);
+      yield* exchange(() => current() && state("user") === user.id, announceChanges);
       if (!current()) return;
     } while (cycle.again);
     cycle.failures = 0;

@@ -168,140 +168,156 @@ function resolveName(value: Record<string, unknown>): string {
   return "VS Code theme";
 }
 
-export function parseVsCodeThemeFile(value: unknown): ThemeDefinition {
-  if (!isRecord(value)) throw new Error("Theme files must contain a JSON object.");
-  const colors = isRecord(value.colors) ? value.colors : {};
-
-  const pick = (...keys: ReadonlyArray<string>): VsCodeRgba | null => {
+function workbenchColors(value: unknown) {
+  const colors = isRecord(value) ? value : {};
+  const pick = (keys: ReadonlyArray<string>): VsCodeRgba | null => {
     for (const key of keys) {
       const parsed = parseVsCodeColor(colors[key]);
       if (parsed) return parsed;
     }
     return null;
   };
-  const solidOver = (base: VsCodeRgb, ...keys: ReadonlyArray<string>): string | null => {
-    const parsed = pick(...keys);
+  const solidOver = (base: VsCodeRgb, keys: ReadonlyArray<string>): string | null => {
+    const parsed = pick(keys);
     return parsed ? flattenOver(parsed, base) : null;
   };
-
-  const canvasColor = pick("editor.background", "editorPane.background");
-  if (!canvasColor) {
-    throw new Error(
-      'That VS Code theme has no "editor.background" color, so there is nothing to build a palette from.',
-    );
-  }
-  const canvas = { r: canvasColor.r, g: canvasColor.g, b: canvasColor.b };
-  const appearance = resolveAppearance(value, canvas);
-
-  const accentColor = pick(
-    "focusBorder",
-    "button.background",
-    "textLink.foreground",
-    "activityBarBadge.background",
-    "progressBar.background",
-    "badge.background",
-  );
-  const canvasHex = toHex(canvas);
-  const accentHex = accentColor ? flattenOver(accentColor, canvas) : null;
-
-  // The derived palette is the floor: every role starts contrast-solved, then
-  // the theme's own workbench colors replace what it actually specified. The
-  // floor derives from a muted accent -- the vivid engine carries the accent
-  // hue into every surface, which washes an imported neutral palette (a gray
-  // theme with a blue focusBorder would get blue code and text surfaces).
-  const mutedAccentHex = accentColor
-    ? flattenOver({ r: accentColor.r, g: accentColor.g, b: accentColor.b, a: 0.2 }, canvas)
-    : null;
-  const derived = createVividThemeColors(appearance, canvasHex, mutedAccentHex ?? canvasHex);
-  const sidebarHex =
-    solidOver(canvas, "sideBar.background", "activityBar.background") ?? derived.sidebar;
-  const sidebar = hexToRgb(sidebarHex);
-  const terminalHex =
-    solidOver(canvas, "terminal.background", "panel.background") ?? derived.terminalBackground;
-  const terminal = hexToRgb(terminalHex);
-
-  /** Foregrounds only win when they stay readable on the surface they land on;
-   *  a theme tuned for its own chrome can be unreadable on ours. */
-  const readableOn = (
-    surface: string,
-    fallback: string,
-    ...keys: ReadonlyArray<string>
-  ): string => {
+  const readableOn = (surface: string, fallback: string, keys: ReadonlyArray<string>): string => {
     const surfaceRgb = hexToRgb(surface);
     const isReadable = (candidate: string) => contrastRatio(hexToRgb(candidate), surfaceRgb) >= 4.5;
-    const specified = solidOver(surfaceRgb, ...keys);
+    const specified = solidOver(surfaceRgb, keys);
     if (specified && isReadable(specified)) return specified;
     if (isReadable(fallback)) return fallback;
     return relativeLuminance(surfaceRgb) < 0.179 ? "#ffffff" : "#000000";
   };
+  return { pick, solidOver, readableOn };
+}
 
-  const overrides: Partial<Record<ThemeColorRole, string>> = {
-    canvas: canvasHex,
-    text: readableOn(canvasHex, derived.text, "editor.foreground", "foreground"),
-    textMuted: readableOn(
-      canvasHex,
-      derived.textMuted,
-      "descriptionForeground",
-      "disabledForeground",
-    ),
-    surface: solidOver(canvas, "editorWidget.background") ?? derived.surface,
-    surfaceRaised:
-      solidOver(canvas, "editorWidget.background", "dropdown.background") ?? derived.surfaceRaised,
-    surfaceOverlay:
-      solidOver(canvas, "menu.background", "quickInput.background", "dropdown.background") ??
-      derived.surfaceOverlay,
-    border:
-      solidOver(canvas, "panel.border", "editorGroup.border", "contrastBorder") ?? derived.border,
-    input: solidOver(canvas, "input.border", "dropdown.border") ?? derived.input,
-    placeholder: readableOn(canvasHex, derived.placeholder, "input.placeholderForeground"),
-    error: readableOn(canvasHex, derived.error, "editorError.foreground", "errorForeground"),
-    warning: readableOn(canvasHex, derived.warning, "editorWarning.foreground"),
-    accentSurface:
-      solidOver(canvas, "list.activeSelectionBackground", "list.hoverBackground") ??
-      derived.accentSurface,
-    codeBackground: solidOver(canvas, "textCodeBlock.background") ?? derived.codeBackground,
-    sidebar: sidebarHex,
-    sidebarForeground: readableOn(sidebarHex, derived.sidebarForeground, "sideBar.foreground"),
-    sidebarBorder: solidOver(sidebar, "sideBar.border") ?? derived.sidebarBorder,
-    sidebarRowHover: solidOver(sidebar, "list.hoverBackground") ?? derived.sidebarRowHover,
-    sidebarRowActive:
-      solidOver(sidebar, "list.inactiveSelectionBackground", "list.hoverBackground") ??
-      derived.sidebarRowActive,
-    sidebarRowSelected:
-      solidOver(sidebar, "list.activeSelectionBackground") ?? derived.sidebarRowSelected,
-    terminalBackground: terminalHex,
-    terminalForeground: readableOn(terminalHex, derived.terminalForeground, "terminal.foreground"),
-    terminalCursor:
-      solidOver(terminal, "terminalCursor.foreground", "editorCursor.foreground") ??
-      derived.terminalCursor,
-    terminalSelection:
-      solidOver(terminal, "terminal.selectionBackground", "editor.selectionBackground") ??
-      derived.terminalSelection,
-    terminalScrollbar:
-      solidOver(terminal, "scrollbarSlider.background") ?? derived.terminalScrollbar,
-  };
-  if (accentHex) {
-    overrides.accent = accentHex;
-    overrides.focus = accentHex;
-    const actionHex = solidOver(canvas, "button.background") ?? accentHex;
-    overrides.messageAction = actionHex;
-    overrides.messageActionForeground = readableOn(
-      actionHex,
-      derived.messageActionForeground,
-      "button.foreground",
-    );
-    overrides.accentForeground = readableOn(
-      accentHex,
-      derived.accentForeground,
-      "button.foreground",
+const ACCENT_KEYS = [
+  "focusBorder",
+  "button.background",
+  "textLink.foreground",
+  "activityBarBadge.background",
+  "progressBar.background",
+  "badge.background",
+];
+
+type Backdrop = "canvas" | "sidebar" | "terminal";
+type WorkbenchSource = { role: ThemeColorRole; over: Backdrop; keys: ReadonlyArray<string> };
+
+const FILL_SOURCES: ReadonlyArray<WorkbenchSource> = [
+  { role: "surface", over: "canvas", keys: ["editorWidget.background"] },
+  {
+    role: "surfaceRaised",
+    over: "canvas",
+    keys: ["editorWidget.background", "dropdown.background"],
+  },
+  {
+    role: "surfaceOverlay",
+    over: "canvas",
+    keys: ["menu.background", "quickInput.background", "dropdown.background"],
+  },
+  {
+    role: "border",
+    over: "canvas",
+    keys: ["panel.border", "editorGroup.border", "contrastBorder"],
+  },
+  { role: "input", over: "canvas", keys: ["input.border", "dropdown.border"] },
+  {
+    role: "accentSurface",
+    over: "canvas",
+    keys: ["list.activeSelectionBackground", "list.hoverBackground"],
+  },
+  { role: "codeBackground", over: "canvas", keys: ["textCodeBlock.background"] },
+  { role: "sidebarBorder", over: "sidebar", keys: ["sideBar.border"] },
+  { role: "sidebarRowHover", over: "sidebar", keys: ["list.hoverBackground"] },
+  {
+    role: "sidebarRowActive",
+    over: "sidebar",
+    keys: ["list.inactiveSelectionBackground", "list.hoverBackground"],
+  },
+  { role: "sidebarRowSelected", over: "sidebar", keys: ["list.activeSelectionBackground"] },
+  {
+    role: "terminalCursor",
+    over: "terminal",
+    keys: ["terminalCursor.foreground", "editorCursor.foreground"],
+  },
+  {
+    role: "terminalSelection",
+    over: "terminal",
+    keys: ["terminal.selectionBackground", "editor.selectionBackground"],
+  },
+  { role: "terminalScrollbar", over: "terminal", keys: ["scrollbarSlider.background"] },
+];
+
+const FOREGROUND_SOURCES: ReadonlyArray<WorkbenchSource> = [
+  { role: "text", over: "canvas", keys: ["editor.foreground", "foreground"] },
+  { role: "textMuted", over: "canvas", keys: ["descriptionForeground", "disabledForeground"] },
+  { role: "placeholder", over: "canvas", keys: ["input.placeholderForeground"] },
+  { role: "error", over: "canvas", keys: ["editorError.foreground", "errorForeground"] },
+  { role: "warning", over: "canvas", keys: ["editorWarning.foreground"] },
+  { role: "sidebarForeground", over: "sidebar", keys: ["sideBar.foreground"] },
+  { role: "terminalForeground", over: "terminal", keys: ["terminal.foreground"] },
+];
+
+export function parseVsCodeThemeFile(value: unknown): ThemeDefinition {
+  if (!isRecord(value)) throw new Error("Theme files must contain a JSON object.");
+  const { pick, solidOver, readableOn } = workbenchColors(value.colors);
+
+  const canvas = pick(["editor.background", "editorPane.background"]);
+  if (!canvas) {
+    throw new Error(
+      'That VS Code theme has no "editor.background" color, so there is nothing to build a palette from.',
     );
   }
+  const appearance = resolveAppearance(value, canvas);
+  const canvasHex = toHex(canvas);
+  const accent = pick(ACCENT_KEYS);
+
+  const neutralAccentHex = accent ? flattenOver({ ...accent, a: 0.2 }, canvas) : canvasHex;
+  const derived = createVividThemeColors(appearance, canvasHex, neutralAccentHex);
+
+  const sidebar =
+    solidOver(canvas, ["sideBar.background", "activityBar.background"]) ?? derived.sidebar;
+  const terminal =
+    solidOver(canvas, ["terminal.background", "panel.background"]) ?? derived.terminalBackground;
+  const backdrops: Record<Backdrop, { color: string; rgb: VsCodeRgb }> = {
+    canvas: { color: canvasHex, rgb: canvas },
+    sidebar: { color: sidebar, rgb: hexToRgb(sidebar) },
+    terminal: { color: terminal, rgb: hexToRgb(terminal) },
+  };
+
+  const accentRoles = (accentHex: string): Partial<Record<ThemeColorRole, string>> => {
+    const action = solidOver(canvas, ["button.background"]) ?? accentHex;
+    const buttonTextOn = (surface: string, fallback: string) =>
+      readableOn(surface, fallback, ["button.foreground"]);
+    return {
+      accent: accentHex,
+      focus: accentHex,
+      accentForeground: buttonTextOn(accentHex, derived.accentForeground),
+      messageAction: action,
+      messageActionForeground: buttonTextOn(action, derived.messageActionForeground),
+    };
+  };
+
+  const colors: Record<ThemeColorRole, string> = {
+    ...derived,
+    canvas: canvasHex,
+    sidebar,
+    terminalBackground: terminal,
+  };
+  for (const { role, over, keys } of FILL_SOURCES) {
+    colors[role] = solidOver(backdrops[over].rgb, keys) ?? derived[role];
+  }
+  for (const { role, over, keys } of FOREGROUND_SOURCES) {
+    colors[role] = readableOn(backdrops[over].color, derived[role], keys);
+  }
+  if (accent) Object.assign(colors, accentRoles(flattenOver(accent, canvas)));
 
   return parseThemeFile({
     version: THEME_FILE_VERSION,
     name: resolveName(value),
     appearance,
-    colors: { ...derived, ...overrides },
+    colors,
   });
 }
 

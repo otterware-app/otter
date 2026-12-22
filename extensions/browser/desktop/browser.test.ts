@@ -73,7 +73,7 @@ function emitter() {
   };
 }
 
-async function pressInPage(input: Partial<Electron.Input>) {
+async function pressInPage(...inputs: Partial<Electron.Input>[]) {
   const host = { ...emitter(), send: vi.fn() };
   const win = { webContents: host, isDestroyed: () => false } as unknown as Electron.BrowserWindow;
   const page = { ...emitter(), id: 7, setWindowOpenHandler: vi.fn(), getURL: () => "" };
@@ -81,14 +81,16 @@ async function pressInPage(input: Partial<Electron.Input>) {
   attachBrowser(win);
   host.emit("did-attach-webview", {}, page);
   const event = { preventDefault: vi.fn() };
-  page.emit("before-input-event", event, {
-    type: "keyDown",
-    control: false,
-    meta: false,
-    alt: false,
-    shift: false,
-    ...input,
-  });
+  for (const input of inputs) {
+    page.emit("before-input-event", event, {
+      type: "keyDown",
+      control: false,
+      meta: false,
+      alt: false,
+      shift: false,
+      ...input,
+    });
+  }
   return { event, send: host.send };
 }
 
@@ -102,6 +104,57 @@ it("leaves the page its other keys", async () => {
   const { event, send } = await pressInPage({ key: "f" });
   expect(event.preventDefault).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
+});
+
+it.each([
+  { key: "E", control: true, shift: false },
+  { key: "B", control: true, shift: true },
+  { key: "F", control: true, shift: true },
+])("hands the app its shortcut %o pressed in a page", async (input) => {
+  const { event, send } = await pressInPage(input);
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(send.mock.calls).toEqual([
+    ["keybindings:keydown", { key: input.key.toLowerCase(), ctrlKey: true, shiftKey: input.shift }],
+  ]);
+});
+
+it.each<Partial<Electron.Input>>([
+  { key: "e", control: true, shift: true },
+  { key: "b", control: true },
+  { key: "e", control: true, alt: true },
+  { key: "f", control: true, meta: true },
+  { key: "f", control: true, type: "keyUp" },
+  { key: "f", meta: true },
+  { key: "Tab" },
+  { key: "Tab", control: true, alt: true },
+  { key: "Tab", control: true, type: "keyUp" },
+])("leaves the page %o", async (input) => {
+  const { event, send } = await pressInPage(input);
+  expect(event.preventDefault).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("switches tabs with ⌃Tab until ⌃ is let go", async () => {
+  const { event, send } = await pressInPage(
+    { key: "Tab", control: true },
+    { key: "Tab", control: true, shift: true },
+    { key: "Control", type: "keyUp" },
+    { key: "a" },
+  );
+  expect(event.preventDefault).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls).toEqual([
+    ["browser:switchTabs", { back: false }],
+    ["browser:switchTabs", { back: true }],
+    ["browser:switchTabsDone"],
+  ]);
+});
+
+it("ends switching at the first key without ⌃, its release having been missed", async () => {
+  const { send } = await pressInPage({ key: "Tab", control: true }, { key: "a" }, { key: "b" });
+  expect(send.mock.calls.map(([channel]) => channel)).toEqual([
+    "browser:switchTabs",
+    "browser:switchTabsDone",
+  ]);
 });
 
 describe("windows pages open", () => {

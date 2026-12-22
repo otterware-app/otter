@@ -93,95 +93,99 @@ const RESTARTED = "agent_error: Hermes restarted before it finished this reply."
 
 const APPROVAL_CHOICES: ApprovalDecision[] = ["once", "session", "always", "deny"];
 
-/** One of the run's events; how the run ended, once it says (for the caller to emit). */
-export function onRunEvent(runs: Runs, run: Run, p: Record<string, unknown>): End | undefined {
-  const { requestId, emit, text } = run;
-  const event = String(p.event ?? "");
-  switch (event) {
-    case "message.delta":
-      text.append(String(p.delta ?? ""));
-      return undefined;
-    case "message.interim":
-      if (!p.already_streamed) text.snapshot(String(p.text ?? "").trim());
-      text.start();
-      return undefined;
-    case "tool.started":
-      text.start();
-      emit({
-        requestId,
-        type: "tool",
-        ...(p.tool_call_id ? { id: String(p.tool_call_id) } : {}),
-        step: hermesStep(String(p.tool ?? p.tool_name ?? "tool"), p.preview),
-      });
-      return undefined;
-    case "tool.completed":
-    case "tool.failed": {
-      const preview = String(p.preview ?? "").slice(0, TOOL_OUTPUT_CHARS);
-      const failed = event === "tool.failed" || p.error === true;
-      emit({
-        requestId,
-        type: "toolResult",
-        ...(p.tool_call_id ? { id: String(p.tool_call_id) } : {}),
-        output: preview || (failed ? "(failed)" : "(done)"),
-      });
-      return undefined;
-    }
-    case "approval.request": {
-      const approvalId = String(p.request_id ?? "");
-      if (!approvalId) return undefined;
-      const choices = Array.isArray(p.choices)
-        ? (p.choices as string[]).filter((c): c is ApprovalDecision =>
-            APPROVAL_CHOICES.includes(c as ApprovalDecision),
-          )
-        : APPROVAL_CHOICES;
-      const approval: ApprovalRequest = {
-        id: approvalId,
-        kind: "command",
-        title: "Command approval",
-        detail: p.command ? String(p.command) : undefined,
-        reason: p.description ? String(p.description) : undefined,
-        choices,
-      };
-      runs.pendingApprovals.set(approvalId, {
-        requestId,
-        runId: run.runId,
-        ready: run.ready,
-        emit,
-        approval,
-      });
-      emit({ requestId, type: "approval", approval });
-      return undefined;
-    }
-    case "approval.responded": {
-      // Answered here, on another device, or in Hermes itself.
-      const approvalId = p.request_id ? String(p.request_id) : undefined;
-      for (const [id, pending] of runs.pendingApprovals)
-        if (pending.requestId === requestId && (!approvalId || id === approvalId)) {
-          runs.pendingApprovals.delete(id);
-          emit({ requestId, type: "approvalResolved", approvalId: id });
-        }
-      return undefined;
-    }
-    case "run.completed":
-      if (typeof p.output === "string" && p.output.trim()) text.snapshot(p.output);
-      if (typeof p.pending_steer === "string" && p.pending_steer.trim())
-        emit({ requestId, type: "steerReturned", text: p.pending_steer });
-      return { requestId, type: "done", responseId: null };
-    case "run.failed": {
-      const reason = String(p.error || p.turn_exit_reason || "");
-      return {
-        requestId,
-        type: "error",
-        message: reason ? `agent_error: ${reason}` : "agent_error",
-      };
-    }
-    case "run.cancelled":
-      return { requestId, type: "error", message: "cancelled" };
-    case "run.interrupted":
-      return { requestId, type: "error", message: RESTARTED };
-    default:
-      return undefined;
+type RunEvent = Record<string, unknown>;
+
+type EventHandler = (runs: Runs, run: Run, event: RunEvent) => End | void;
+
+const errorEnd = ({ requestId }: Run, message: string): End => ({
+  requestId,
+  type: "error",
+  message,
+});
+
+const toolCallId = ({ tool_call_id }: RunEvent) =>
+  tool_call_id ? { id: String(tool_call_id) } : {};
+
+function showToolResult({ requestId, emit }: Run, event: RunEvent, failed: boolean) {
+  const preview = String(event.preview ?? "").slice(0, TOOL_OUTPUT_CHARS);
+  emit({
+    requestId,
+    type: "toolResult",
+    ...toolCallId(event),
+    output: preview || (failed ? "(failed)" : "(done)"),
+  });
+}
+
+function knownChoices(choices: unknown): ApprovalDecision[] {
+  if (!Array.isArray(choices)) return APPROVAL_CHOICES;
+  return choices.filter((choice) => APPROVAL_CHOICES.includes(choice));
+}
+
+function askApproval(runs: Runs, run: Run, event: RunEvent) {
+  const id = String(event.request_id ?? "");
+  if (!id) return;
+  const { requestId, runId, ready, emit } = run;
+  const approval: ApprovalRequest = {
+    id,
+    kind: "command",
+    title: "Command approval",
+    detail: event.command ? String(event.command) : undefined,
+    reason: event.description ? String(event.description) : undefined,
+    choices: knownChoices(event.choices),
+  };
+  runs.pendingApprovals.set(id, { requestId, runId, ready, emit, approval });
+  emit({ requestId, type: "approval", approval });
+}
+
+function dropAnsweredApprovals({ pendingApprovals }: Runs, run: Run, { request_id }: RunEvent) {
+  const isAnswered = (id: string) => !request_id || id === String(request_id);
+  for (const [approvalId, { requestId }] of pendingApprovals) {
+    if (requestId !== run.requestId || !isAnswered(approvalId)) continue;
+    pendingApprovals.delete(approvalId);
+    run.emit({ requestId, type: "approvalResolved", approvalId });
   }
+}
+
+const isWritten = (text: unknown): text is string => typeof text === "string" && !!text.trim();
+
+const EVENT_HANDLERS: Record<string, EventHandler> = {
+  "message.delta": (_, { text }, { delta }) => text.append(String(delta ?? "")),
+  "message.interim": (_, { text }, event) => {
+    if (!event.already_streamed) text.snapshot(String(event.text ?? "").trim());
+    text.start();
+  },
+  "tool.started": (_, { requestId, emit, text }, event) => {
+    const name = String(event.tool ?? event.tool_name ?? "tool");
+    text.start();
+    emit({
+      requestId,
+      type: "tool",
+      ...toolCallId(event),
+      step: hermesStep(name, event.preview),
+    });
+  },
+  "tool.completed": (_, run, event) => showToolResult(run, event, event.error === true),
+  "tool.failed": (_, run, event) => showToolResult(run, event, true),
+  "approval.request": askApproval,
+  "approval.responded": dropAnsweredApprovals,
+  "run.completed": (_, { requestId, emit, text }, { output, pending_steer }) => {
+    if (isWritten(output)) text.snapshot(output);
+    if (isWritten(pending_steer)) emit({ requestId, type: "steerReturned", text: pending_steer });
+    return { requestId, type: "done", responseId: null };
+  },
+  "run.failed": (_, run, { error, turn_exit_reason }) => {
+    const reason = String(error || turn_exit_reason || "");
+    return errorEnd(run, reason ? `agent_error: ${reason}` : "agent_error");
+  },
+  "run.cancelled": (_, run) => errorEnd(run, "cancelled"),
+  "run.interrupted": (_, run) => errorEnd(run, RESTARTED),
+};
+
+/** One of the run's events; how the run ended, once it says (for the caller to emit). */
+export function onRunEvent(runs: Runs, run: Run, event: RunEvent): End | undefined {
+  const name = String(event.event ?? "");
+  if (!Object.hasOwn(EVENT_HANDLERS, name)) return undefined;
+  return EVENT_HANDLERS[name]!(runs, run, event) ?? undefined;
 }
 
 /**

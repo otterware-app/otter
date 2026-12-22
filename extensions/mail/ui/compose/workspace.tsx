@@ -36,7 +36,7 @@ import { useAccounts } from "../../client/hooks.ts";
 import { openSavedDraft } from "./undo-send";
 import type { useComposer } from "./use-composer";
 
-type Mode = "attached" | "floating" | "expanded" | "minimized" | "discarding";
+export type ComposeMode = "attached" | "floating" | "expanded" | "minimized" | "discarding";
 type Mailbox = { accountId: string; principal?: string };
 type SavedPointer = Mailbox & { draftId: string; messageId: string; sessionKey?: never };
 type Pointer =
@@ -56,7 +56,7 @@ type Session = Entry & {
   slotKey: string;
   render: (close: () => void) => ReactNode;
   leave: () => void;
-  mode: Mode;
+  mode: ComposeMode;
   sourceId?: string;
 };
 type Host = {
@@ -64,8 +64,8 @@ type Host = {
   release: (key: string) => void;
 };
 type Controls = {
-  mode: Mode;
-  show: (mode: Mode) => void;
+  mode: ComposeMode;
+  show: (mode: ComposeMode) => void;
   close: () => void;
   registerClose: (fn: () => void) => () => void;
   describe: (title: string, pointer?: Pointer, preview?: string) => void;
@@ -220,7 +220,7 @@ function WorkspaceHost({
     setSessions((prev) => prev.filter((s) => s.key !== key));
     setRestored((prev) => prev.filter((s) => s.key !== key));
   };
-  const show = (key: string, mode: Mode) => {
+  const show = (key: string, mode: ComposeMode) => {
     setSessions((prev) =>
       prev.map((s) => {
         if (s.key === key) return { ...s, mode };
@@ -466,7 +466,7 @@ function Surface({
   panelWidth: number;
   controls: {
     registerClose: (key: string, fn: () => void) => () => void;
-    show: (key: string, mode: Mode) => void;
+    show: (key: string, mode: ComposeMode) => void;
     dismiss: (key: string) => void;
     describe: (key: string, title: string, pointer?: Pointer, preview?: string) => void;
   };
@@ -479,7 +479,7 @@ function Surface({
       controls.dismiss(s.key);
       if (attached) s.leave();
     },
-    show: (mode: Mode) => {
+    show: (mode: ComposeMode) => {
       controls.show(s.key, mode);
       if (attached) s.leave();
     },

@@ -69,133 +69,136 @@ const slug = (name: string) =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "") || "accounting";
 
+const noSuchRoute = () => fail(404, "not_found", "No such route.");
+
+type Call = Pick<LedgerRequest, "actor" | "body" | "workspace"> & {
+  ledger: Ledger;
+  query: Record<string, string>;
+};
+type Answer = (call: Call, id: string) => LedgerResponse;
+
+const only =
+  (name: string, answer: Answer): Answer =>
+  (call, id) =>
+    id === name ? answer(call, id) : noSuchRoute();
+
+const routes: Record<string, Answer> = {
+  "GET overview": ({ ledger }) => ok(ledger.overview()),
+
+  "GET accounts": ({ ledger }) => ok(ledger.accounts()),
+  "POST accounts": ({ ledger, actor, body }) =>
+    changed(ledger.createAccount(actor, createAccountSchema.parse(body)), 201),
+  "PATCH accounts/:id": ({ ledger, actor, body }, id) =>
+    changed(ledger.updateAccount(actor, id, updateAccountSchema.parse(body))),
+
+  "GET categories": ({ ledger }) => ok(ledger.categories()),
+  "POST categories": ({ ledger, actor, body }) =>
+    changed(ledger.createCategory(actor, createCategorySchema.parse(body)), 201),
+  "PATCH categories/:id": ({ ledger, actor, body }, id) =>
+    changed(ledger.updateCategory(actor, id, updateCategorySchema.parse(body))),
+
+  "GET tabs": ({ ledger }) => ok(ledger.tabs()),
+  "POST tabs": ({ ledger, actor, body }) =>
+    changed(ledger.createTab(actor, createTabSchema.parse(body)), 201),
+  "PATCH tabs/:id": ({ ledger, actor, body }, id) =>
+    changed(ledger.updateTab(actor, id, updateTabSchema.parse(body))),
+
+  "GET entries": ({ ledger, query }) => ({
+    status: 200,
+    body: ledger.entries(entryQuerySchema.parse(query)),
+  }),
+  "POST entries": ({ ledger, actor, body }) =>
+    changed(ledger.createEntry(actor, createEntrySchema.parse(body)), 201),
+  "PATCH entries": ({ ledger, actor, body }) =>
+    changed(ledger.annotate(actor, annotateSchema.parse(body))),
+  "GET entries/:id": ({ ledger }, id) => ok(ledger.entry(id)),
+  "PATCH entries/:id": ({ ledger, actor, body }, id) =>
+    changed(ledger.amendEntry(actor, id, amendEntrySchema.parse(body))),
+  "DELETE entries/:id": ({ ledger, actor }, id) => changed(ledger.removeEntry(actor, id)),
+
+  "GET imports": ({ ledger }) => ok(ledger.imports()),
+  "POST imports": ({ ledger, actor, body }) => {
+    const done = ledger.importLines(actor, importRequestSchema.parse(body));
+    return changed(done, done.batch ? 201 : 200);
+  },
+  "POST imports/:id": only("preview", ({ ledger, body }) => {
+    const { accountId, lines } = importPreviewRequestSchema.parse(body);
+    return ok(ledger.previewImport(accountId, lines));
+  }),
+
+  "GET history": ({ ledger, query }) =>
+    ok(ledger.history(z.coerce.number().int().min(1).max(200).default(50).parse(query.limit))),
+  "GET changes": ({ ledger, query }) =>
+    ok(
+      ledger.changes(
+        z.coerce.number().int().min(0).default(0).parse(query.since),
+        z.coerce.number().int().min(1).max(1000).default(500).parse(query.limit),
+      ),
+    ),
+
+  "GET proofs": ({ ledger, query }) => ok(ledger.proofs(query.unmatched === "1")),
+  "POST proofs": ({ ledger, actor, body }) =>
+    changed(ledger.addProof(actor, createProofSchema.parse(body)), 201),
+  "GET proofs/:id": ({ ledger }, id) => ok(ledger.proof(id)),
+  "PATCH proofs/:id": ({ ledger, actor, body }, id) =>
+    changed(ledger.describeProof(actor, id, describeProofSchema.parse(body).says)),
+  "DELETE proofs/:id": ({ ledger, actor }, id) => changed(ledger.removeProof(actor, id)),
+  "GET proof-matches": ({ ledger }) => ok(ledger.proofMatches()),
+  "POST proof-matches": ({ ledger, actor, body }) =>
+    changed(ledger.matchProofs(actor, matchProofsSchema.parse(body).pairs)),
+
+  "GET rules": ({ ledger }) => ok(ledger.rules()),
+  "POST rules": ({ ledger, actor, body }) =>
+    changed(ledger.createRule(actor, createRuleSchema.parse(body)), 201),
+  "POST rules/:id": only("preview", ({ ledger, body }) =>
+    ok(ledger.previewRule(ruleMatchSchema.parse(body))),
+  ),
+  "DELETE rules/:id": ({ ledger, actor }, id) => changed(ledger.removeRule(actor, id)),
+
+  "GET forecast": ({ ledger, query }) => ok(ledger.forecast(forecastQuerySchema.parse(query).days)),
+  "PATCH recurring/:id": ({ ledger, actor, body }, id) =>
+    changed(ledger.setRecurring(actor, id, setRecurringSchema.parse(body).off)),
+
+  "GET transfers": ({ ledger }) => ok(ledger.suggestedTransfers()),
+  "POST transfers": ({ ledger, actor, body }) =>
+    changed(ledger.pairTransfers(actor, pairTransfersSchema.parse(body).pairs)),
+  "POST transfers/:id": only("counterpart", ({ ledger, actor, body }) => {
+    const { entryId, accountId } = counterpartSchema.parse(body);
+    return changed(ledger.addCounterpart(actor, entryId, accountId), 201);
+  }),
+  "DELETE transfers/:id": ({ ledger, actor }, id) => changed(ledger.unpairTransfer(actor, id)),
+
+  "POST undo": ({ ledger, actor, body }) =>
+    changed(ledger.undo(actor, undoSchema.parse(body).batch)),
+  "GET export": (call) => ({ status: 200, file: exportFile(call) }),
+};
+
+function exportFile({ ledger, query, workspace }: Call): LedgerFile {
+  const name = slug(workspace.name);
+  if (exportFormatSchema.parse(query.format ?? "csv") === "json")
+    return {
+      name: `${name}.json`,
+      type: "application/json",
+      text: JSON.stringify(ledger.exportAll(workspace), null, 2),
+    };
+  return {
+    name: `${name}.csv`,
+    type: "text/csv; charset=utf-8",
+    text: ledger.exportCsv(entryFilterSchema.partial().parse(query)),
+  };
+}
+
 function route(ledger: Ledger, request: LedgerRequest): LedgerResponse {
-  const { method, actor, body } = request;
+  const { method, actor, body, workspace } = request;
   const [resource, id, ...rest] = request.path;
-  const query = Object.fromEntries(request.query);
-  if (rest.length) return fail(404, "not_found", "No such route.");
-  const at = `${method} ${resource}${id ? "/:id" : ""}`;
+  if (rest.length) return noSuchRoute();
   if (method !== "GET" && request.role === "viewer")
     return fail(403, "forbidden", "You can view this workspace, not change it.");
-  ledger.seed(request.workspace.kind);
+  ledger.seed(workspace.kind);
 
-  switch (at) {
-    case "GET overview":
-      return ok(ledger.overview());
-    case "GET accounts":
-      return ok(ledger.accounts());
-    case "POST accounts":
-      return changed(ledger.createAccount(actor, createAccountSchema.parse(body)), 201);
-    case "PATCH accounts/:id":
-      return changed(ledger.updateAccount(actor, id!, updateAccountSchema.parse(body)));
-    case "GET categories":
-      return ok(ledger.categories());
-    case "POST categories":
-      return changed(ledger.createCategory(actor, createCategorySchema.parse(body)), 201);
-    case "PATCH categories/:id":
-      return changed(ledger.updateCategory(actor, id!, updateCategorySchema.parse(body)));
-    case "GET tabs":
-      return ok(ledger.tabs());
-    case "POST tabs":
-      return changed(ledger.createTab(actor, createTabSchema.parse(body)), 201);
-    case "PATCH tabs/:id":
-      return changed(ledger.updateTab(actor, id!, updateTabSchema.parse(body)));
-    case "GET entries":
-      return { status: 200, body: ledger.entries(entryQuerySchema.parse(query)) };
-    case "POST entries":
-      return changed(ledger.createEntry(actor, createEntrySchema.parse(body)), 201);
-    case "PATCH entries":
-      return changed(ledger.annotate(actor, annotateSchema.parse(body)));
-    case "GET entries/:id":
-      return ok(ledger.entry(id!));
-    case "PATCH entries/:id":
-      return changed(ledger.amendEntry(actor, id!, amendEntrySchema.parse(body)));
-    case "DELETE entries/:id":
-      return changed(ledger.removeEntry(actor, id!));
-    case "GET imports":
-      return ok(ledger.imports());
-    case "POST imports": {
-      const done = ledger.importLines(actor, importRequestSchema.parse(body));
-      return changed(done, done.batch ? 201 : 200);
-    }
-    case "POST imports/:id": {
-      if (id !== "preview") break;
-      const { accountId, lines } = importPreviewRequestSchema.parse(body);
-      return ok(ledger.previewImport(accountId, lines));
-    }
-    case "GET history":
-      return ok(
-        ledger.history(z.coerce.number().int().min(1).max(200).default(50).parse(query.limit)),
-      );
-    case "GET changes":
-      return ok(
-        ledger.changes(
-          z.coerce.number().int().min(0).default(0).parse(query.since),
-          z.coerce.number().int().min(1).max(1000).default(500).parse(query.limit),
-        ),
-      );
-    case "GET proofs":
-      return ok(ledger.proofs(query.unmatched === "1"));
-    case "POST proofs":
-      return changed(ledger.addProof(actor, createProofSchema.parse(body)), 201);
-    case "GET proofs/:id":
-      return ok(ledger.proof(id!));
-    case "PATCH proofs/:id":
-      return changed(ledger.describeProof(actor, id!, describeProofSchema.parse(body).says));
-    case "DELETE proofs/:id":
-      return changed(ledger.removeProof(actor, id!));
-    case "GET proof-matches":
-      return ok(ledger.proofMatches());
-    case "POST proof-matches":
-      return changed(ledger.matchProofs(actor, matchProofsSchema.parse(body).pairs));
-    case "GET rules":
-      return ok(ledger.rules());
-    case "POST rules":
-      return changed(ledger.createRule(actor, createRuleSchema.parse(body)), 201);
-    case "POST rules/:id":
-      if (id !== "preview") break;
-      return ok(ledger.previewRule(ruleMatchSchema.parse(body)));
-    case "DELETE rules/:id":
-      return changed(ledger.removeRule(actor, id!));
-    case "GET forecast":
-      return ok(ledger.forecast(forecastQuerySchema.parse(query).days));
-    case "PATCH recurring/:id":
-      return changed(ledger.setRecurring(actor, id!, setRecurringSchema.parse(body).off));
-    case "GET transfers":
-      return ok(ledger.suggestedTransfers());
-    case "POST transfers":
-      return changed(ledger.pairTransfers(actor, pairTransfersSchema.parse(body).pairs));
-    case "POST transfers/:id": {
-      if (id !== "counterpart") break;
-      const { entryId, accountId } = counterpartSchema.parse(body);
-      return changed(ledger.addCounterpart(actor, entryId, accountId), 201);
-    }
-    case "DELETE transfers/:id":
-      return changed(ledger.unpairTransfer(actor, id!));
-    case "POST undo":
-      return changed(ledger.undo(actor, undoSchema.parse(body).batch));
-    case "GET export": {
-      const name = slug(request.workspace.name);
-      if (exportFormatSchema.parse(query.format ?? "csv") === "json")
-        return {
-          status: 200,
-          file: {
-            name: `${name}.json`,
-            type: "application/json",
-            text: JSON.stringify(ledger.exportAll(request.workspace), null, 2),
-          },
-        };
-      return {
-        status: 200,
-        file: {
-          name: `${name}.csv`,
-          type: "text/csv; charset=utf-8",
-          text: ledger.exportCsv(entryFilterSchema.partial().parse(query)),
-        },
-      };
-    }
-  }
-  return fail(404, "not_found", "No such route.");
+  const answer = routes[`${method} ${resource}${id ? "/:id" : ""}`] ?? noSuchRoute;
+  const query = Object.fromEntries(request.query);
+  return answer({ ledger, actor, body, query, workspace }, id ?? "");
 }
 
 export function handleLedgerRequest(ledger: Ledger, request: LedgerRequest): LedgerResponse {

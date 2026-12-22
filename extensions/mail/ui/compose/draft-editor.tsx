@@ -4,7 +4,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAccounts, usePruneDraft } from "../../client/hooks.ts";
 import { mailApi } from "../../client/api.ts";
-import type { MessageDetail, MessageSummary } from "../../client/types.ts";
+import type { MailAccount, MessageDetail, MessageSummary } from "../../client/types.ts";
 import { ConversationRows } from "../conversation-rows";
 import { useDownloadAttachment } from "../message-attachments";
 import { isDraft } from "../conversation";
@@ -53,32 +53,21 @@ function Editor({
   const form = useComposeFields({ ...detail, from: detail.fromEmail, body: detail.bodyText ?? "" });
   const {
     editorRef,
-    setBody,
-    pickedAddress,
     recipients: { to, cc, bcc },
     text,
     subject,
   } = form;
-  const sender = account ? chosenAddress(account, pickedAddress, account.email) : undefined;
-  const fromAddress = sender?.address;
-  const fromUnavailable = !!sender?.unavailable;
-  const pruneDraft = usePruneDraft();
-  const handleDownloadAttachment = useDownloadAttachment(accountId);
+  const sender = account ? chosenAddress(account, form.pickedAddress, account.email) : undefined;
   const conversation = threadMessages.filter((m) => !isDraft(m));
+  const inThread = conversation.length > 0;
   const conversationRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = conversationRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, []);
-
+  const handleDownloadAttachment = useDownloadAttachment(accountId);
   const attachments = useComposeFiles({ accountId, message: detail });
-  const draftIdQuery = useQuery({
-    queryKey: ["gmail:draftId", accountId, detail.id],
-    queryFn: () => mailApi.getDraftForMessage(accountId, detail.id),
-    staleTime: Infinity,
-    retry: false,
-  });
-
+  const origin = useDraftOrigin(accountId, detail, conversation.at(-1)?.id);
   const detached = useDetached();
   const composer = useComposer({
     accountId,
@@ -86,42 +75,10 @@ function Editor({
     sender,
     attachments,
     onClose: onDone,
-    origin: {
-      kind: "draft",
-      ready: draftIdQuery.isSuccess,
-      retry: draftIdQuery.isError
-        ? () => {
-            void draftIdQuery.refetch();
-          }
-        : undefined,
-      draftId: draftIdQuery.data?.draftId ?? null,
-      messageId: detail.id,
-      revision: detail.draftRevision,
-      gone: draftIdQuery.isSuccess && (!draftIdQuery.data.draftId || draftIdQuery.data.gone),
-      threadId: detail.threadId || undefined,
-      replyTo: conversation.at(-1)?.id,
-      prune: () => pruneDraft(accountId, detail.id),
-    },
+    origin,
   });
   const { draft } = composer;
 
-  const inThread = conversation.length > 0;
-  const fields = (
-    <>
-      {account && fromAddress ? (
-        <ComposerField label="From">
-          <FromPicker
-            accounts={[account]}
-            value={account}
-            address={fromAddress}
-            unavailable={fromUnavailable}
-            onChange={(_, address) => form.setPickedAddress(address)}
-          />
-        </ComposerField>
-      ) : null}
-      <RecipientFields fields={form} showSubject />
-    </>
-  );
   const banner = (
     <DraftRemoteBanner
       remote={draft.remote}
@@ -131,18 +88,23 @@ function Editor({
       onSaveAsNew={draft.saveAsNew}
     />
   );
+  const fields = (
+    <>
+      <FromField account={account} sender={sender} onChange={form.setPickedAddress} />
+      <RecipientFields fields={form} showSubject />
+    </>
+  );
   const editor = (
     <RichTextArea
       toolbarTarget={composer.toolbarTarget}
       ref={editorRef}
       placeholder="Write your message…"
       ariaLabel="Message"
-      onBodyChange={setBody}
+      onBodyChange={form.setBody}
       autoFocus={autoFocus}
       preserveSignature
-      signatureHTML={account ? signatureFor(account, fromAddress) : undefined}
-      minHeightClass={inThread && !detached ? "min-h-[140px]" : "min-h-[40vh]"}
-      maxHeightClass={inThread && !detached ? "max-h-[45vh]" : "max-h-none"}
+      signatureHTML={account ? signatureFor(account, sender?.address) : undefined}
+      {...(inThread && !detached ? BELOW_CONVERSATION : WHOLE_PANE)}
       initialHTML={detail.bodyHtml ?? (detail.bodyText ? textToHtml(detail.bodyText) : undefined)}
     />
   );
@@ -152,6 +114,7 @@ function Editor({
   const footer = (
     <MessageFooter composer={composer} attachments={attachments} accountId={accountId} />
   );
+  const onSend = () => void composer.send();
 
   return (
     <div className="relative flex h-full min-h-0 min-w-0 flex-col" {...attachments.dropProps}>
@@ -182,7 +145,7 @@ function Editor({
             />
           </div>
           <ThreadComposer>
-            <ComposerCard onSend={() => void composer.send()}>
+            <ComposerCard onSend={onSend}>
               {banner}
               {fields}
               {editor}
@@ -192,11 +155,7 @@ function Editor({
           </ThreadComposer>
         </>
       ) : (
-        <ComposerCard
-          onSend={() => void composer.send()}
-          variant="plain"
-          className="min-h-0 flex-1"
-        >
+        <ComposerCard onSend={onSend} variant="plain" className="min-h-0 flex-1">
           <ComposeDocument
             fields={
               <>
@@ -211,5 +170,56 @@ function Editor({
         </ComposerCard>
       )}
     </div>
+  );
+}
+
+const BELOW_CONVERSATION = { minHeightClass: "min-h-[140px]", maxHeightClass: "max-h-[45vh]" };
+const WHOLE_PANE = { minHeightClass: "min-h-[40vh]", maxHeightClass: "max-h-none" };
+
+function useDraftOrigin(accountId: string, detail: MessageDetail, replyTo: string | undefined) {
+  const pruneDraft = usePruneDraft();
+  const { isSuccess, isError, data, refetch } = useQuery({
+    queryKey: ["gmail:draftId", accountId, detail.id],
+    queryFn: () => mailApi.getDraftForMessage(accountId, detail.id),
+    staleTime: Infinity,
+    retry: false,
+  });
+  const retry = () => {
+    void refetch();
+  };
+  return {
+    kind: "draft" as const,
+    ready: isSuccess,
+    retry: isError ? retry : undefined,
+    draftId: data?.draftId ?? null,
+    messageId: detail.id,
+    revision: detail.draftRevision,
+    gone: isSuccess && (!data.draftId || data.gone),
+    threadId: detail.threadId || undefined,
+    replyTo,
+    prune: () => pruneDraft(accountId, detail.id),
+  };
+}
+
+function FromField({
+  account,
+  sender,
+  onChange,
+}: {
+  account: MailAccount | undefined;
+  sender: ReturnType<typeof chosenAddress> | undefined;
+  onChange: (address: string) => void;
+}) {
+  if (!account || !sender?.address) return null;
+  return (
+    <ComposerField label="From">
+      <FromPicker
+        accounts={[account]}
+        value={account}
+        address={sender.address}
+        unavailable={sender.unavailable}
+        onChange={(_, address) => onChange(address)}
+      />
+    </ComposerField>
   );
 }

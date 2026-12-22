@@ -261,6 +261,116 @@ export const completeConsentSchema = connectBankSchema.extend({
 
 const ok = (data: unknown, status = 200): LedgerResponse => ({ status, body: { data } });
 
+const fail = (status: number, code: string, message: string): LedgerResponse => ({
+  status,
+  body: { error: { code, message } },
+});
+
+function feedFailure(error: unknown): LedgerResponse {
+  if (error instanceof LedgerError) return fail(error.status, error.code, error.message);
+  if (error instanceof z.ZodError) return fail(400, "invalid", "Invalid request.");
+  return fail(
+    502,
+    "bank",
+    error instanceof Error ? error.message : "The bank connection failed. Try again.",
+  );
+}
+
+type FeedCall = { ledger: Ledger; host: BankHost; request: FeedRequest };
+
+async function ownersProvider({ host, request }: FeedCall): Promise<BankProvider> {
+  if (!request.application)
+    throw new LedgerError(
+      409,
+      "no_bank_application",
+      request.role === "owner"
+        ? "Add your Enable Banking application first."
+        : "This workspace's owner hasn't added their Enable Banking application yet.",
+    );
+  return host.provider(request.application);
+}
+
+const countrySchema = z
+  .string()
+  .regex(/^[A-Z]{2}$/)
+  .default("BE");
+
+async function listBanks(call: FeedCall) {
+  const provider = await ownersProvider(call);
+  const country = call.request.query.get("country") ?? undefined;
+  return ok(await provider.banks(countrySchema.parse(country)));
+}
+
+async function startConnection(call: FeedCall) {
+  const { ledger, request } = call;
+  const input = connectBankSchema.parse(request.body);
+  const provider = await ownersProvider(call);
+  const started = await provider.startConsent({
+    bank: input.bank,
+    state: request.state,
+    validUntil: new Date(request.now + CONSENT_MS),
+    business: request.workspace.kind === "holding",
+  });
+  const answer: ConnectBankResponse =
+    "url" in started
+      ? { url: started.url, feeds: [] }
+      : {
+          url: null,
+          feeds: await completeConsent(
+            ledger,
+            provider,
+            request.actor,
+            started.code,
+            input,
+            request.now,
+          ),
+        };
+  return ok(answer, 201);
+}
+
+async function completeConnection(call: FeedCall) {
+  const { ledger, request } = call;
+  const { code, ...input } = completeConsentSchema.parse(request.body);
+  const provider = await ownersProvider(call);
+  return ok(await completeConsent(ledger, provider, request.actor, code, input, request.now), 201);
+}
+
+async function syncConnections(call: FeedCall) {
+  const { ledger, host, request } = call;
+  const { actor, application, now } = request;
+  const only = z.object({ id: z.string().max(64).optional() }).parse(request.body ?? {}).id;
+  if (only) await syncFeed(ledger, await ownersProvider(call), actor, only, now);
+  else await syncFeeds(ledger, host, application, actor, now);
+  return ok(ledger.feeds());
+}
+
+async function disconnect(call: FeedCall, id: string) {
+  const { ledger } = call;
+  const feed = ledger.feedAccess(id);
+  if (!feed) throw new LedgerError(404, "not_found", "The connection isn't there.");
+  ledger.removeFeed(feed.id);
+  const consentStillFeeds = ledger
+    .feeds()
+    .some((other) => ledger.feedAccess(other.id)?.session === feed.session);
+  if (!consentStillFeeds)
+    await ownersProvider(call)
+      .then((provider) => provider.endConsent(feed.session))
+      .catch(() => {});
+  return ok(ledger.feeds());
+}
+
+const feedRoutes: Record<
+  string,
+  (call: FeedCall, id: string) => LedgerResponse | Promise<LedgerResponse>
+> = {
+  "GET banks": listBanks,
+  "GET feeds": ({ ledger }) => ok(ledger.feeds()),
+  "POST feeds": startConnection,
+  "POST feeds/complete": completeConnection,
+  "POST feeds/sync": syncConnections,
+  "DELETE feeds/:id": disconnect,
+};
+
 /**
  * The connection routes of a workspace, or null for any other. `POST feeds/complete` is the
  * server's own, for when the bank sends the user back: it must never be reachable from outside.
@@ -270,96 +380,21 @@ export async function handleFeedRequest(
   host: BankHost,
   request: FeedRequest,
 ): Promise<LedgerResponse | null> {
-  const { method, actor, body, now } = request;
+  const { method } = request;
   const [resource, id, ...rest] = request.path;
   if ((resource !== "feeds" && resource !== "banks") || rest.length) return null;
-  /** The provider as the workspace owner's application: there is none until they bring one. */
-  const own = () => {
-    if (!request.application)
-      throw new LedgerError(
-        409,
-        "no_bank_application",
-        request.role === "owner"
-          ? "Add your Enable Banking application first."
-          : "This workspace's owner hasn't added their Enable Banking application yet.",
-      );
-    return host.provider(request.application);
-  };
   if (method !== "GET" && request.role === "viewer")
-    return {
-      status: 403,
-      body: {
-        error: { code: "forbidden", message: "You can view this workspace, not change it." },
-      },
-    };
+    return fail(403, "forbidden", "You can view this workspace, not change it.");
   ledger.seed(request.workspace.kind);
+
+  const collection = `${method} ${resource}`;
+  const answer = id
+    ? (feedRoutes[`${collection}/${id}`] ?? feedRoutes[`${collection}/:id`])
+    : feedRoutes[collection];
+  if (!answer) return null;
   try {
-    const at = `${method} ${resource}${id ? "/:id" : ""}`;
-    if (at === "GET banks")
-      return ok(
-        await (
-          await own()
-        ).banks(
-          z
-            .string()
-            .regex(/^[A-Z]{2}$/)
-            .parse(request.query.get("country") ?? "BE"),
-        ),
-      );
-    if (at === "GET feeds") return ok(ledger.feeds());
-    if (at === "POST feeds") {
-      const input = connectBankSchema.parse(body);
-      const provider = await own();
-      const started = await provider.startConsent({
-        bank: input.bank,
-        state: request.state,
-        validUntil: new Date(now + CONSENT_MS),
-        business: request.workspace.kind === "holding",
-      });
-      const answer: ConnectBankResponse =
-        "url" in started
-          ? { url: started.url, feeds: [] }
-          : {
-              url: null,
-              feeds: await completeConsent(ledger, provider, actor, started.code, input, now),
-            };
-      return ok(answer, 201);
-    }
-    if (at === "POST feeds/:id" && id === "complete") {
-      const { code, ...input } = completeConsentSchema.parse(body);
-      return ok(await completeConsent(ledger, await own(), actor, code, input, now), 201);
-    }
-    if (at === "POST feeds/:id" && id === "sync") {
-      const only = z.object({ id: z.string().max(64).optional() }).parse(body ?? {}).id;
-      if (only) await syncFeed(ledger, await own(), actor, only, now);
-      else await syncFeeds(ledger, host, request.application, actor, now);
-      return ok(ledger.feeds());
-    }
-    if (at === "DELETE feeds/:id") {
-      const feed = ledger.feedAccess(id!);
-      if (!feed) throw new LedgerError(404, "not_found", "The connection isn't there.");
-      ledger.removeFeed(feed.id);
-      // One consent can feed several accounts: it ends with the last of them. The bank's side is
-      // closed where it can be; the ledger's is gone either way.
-      if (!ledger.feeds().some((other) => ledger.feedAccess(other.id)?.session === feed.session))
-        await Promise.resolve()
-          .then(own)
-          .then((provider) => provider.endConsent(feed.session))
-          .catch(() => {});
-      return ok(ledger.feeds());
-    }
-    return null;
+    return await answer({ ledger, host, request }, id ?? "");
   } catch (error) {
-    const fail = (status: number, code: string, message: string) => ({
-      status,
-      body: { error: { code, message } },
-    });
-    if (error instanceof LedgerError) return fail(error.status, error.code, error.message);
-    if (error instanceof z.ZodError) return fail(400, "invalid", "Invalid request.");
-    return fail(
-      502,
-      "bank",
-      error instanceof Error ? error.message : "The bank connection failed. Try again.",
-    );
+    return feedFailure(error);
   }
 }

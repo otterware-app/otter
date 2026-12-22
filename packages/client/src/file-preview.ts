@@ -113,50 +113,72 @@ export function decodeHtmlSource(bytes: Uint8Array): DecodedText | null {
 
 export const MEDIA_KINDS = new Set<PreviewKind>(["image", "video", "audio"]);
 
-/** A CSV or TSV file's first 100 rows of up to 30 cells, each cut at 2,000 characters. */
-export function parseDelimited(text: string, delimiter: "," | "\t") {
+const MAX_ROWS = 100;
+const MAX_CELLS = 30;
+const MAX_CELL_CHARS = 2000;
+
+function limitedTable() {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
-  let quoted = false;
   let truncated = false;
-  let rowStart = text.charCodeAt(0) === 0xfeff ? 1 : 0;
   const endCell = () => {
-    if (row.length < 30) row.push(cell);
+    if (row.length < MAX_CELLS) row.push(cell);
     else truncated = true;
     cell = "";
   };
-  for (let index = rowStart; index < text.length; index++) {
-    const char = text[index];
-    if (char === '"') {
-      if (quoted && text[index + 1] === '"') {
-        if (cell.length < 2000) cell += '"';
-        else truncated = true;
-        index++;
-        continue;
-      }
-      if (quoted || cell === "") {
-        quoted = !quoted;
-        continue;
-      }
-    }
-    if (!quoted && (char === delimiter || char === "\n" || char === "\r")) {
+  return {
+    rows,
+    isTruncated: () => truncated,
+    isAtCellStart: () => cell === "",
+    add(char: string) {
+      if (cell.length < MAX_CELL_CHARS) cell += char;
+      else truncated = true;
+    },
+    endCell,
+    endRow() {
       endCell();
-      if (char !== delimiter) {
-        rows.push(row);
-        row = [];
-        if (char === "\r" && text[index + 1] === "\n") index++;
-        rowStart = index + 1;
-        if (rows.length === 100) return { rows, truncated: truncated || index < text.length - 1 };
-      }
-    } else if (cell.length < 2000) cell += char;
-    else truncated = true;
+      rows.push(row);
+      row = [];
+    },
+  };
+}
+
+function lineBreakLength(text: string, index: number): 0 | 1 | 2 {
+  if (text[index] === "\n") return 1;
+  if (text[index] !== "\r") return 0;
+  return text[index + 1] === "\n" ? 2 : 1;
+}
+
+function quoteAt(text: string, index: number, quoted: boolean, isAtCellStart: boolean) {
+  if (text[index] !== '"') return null;
+  if (quoted && text[index + 1] === '"') return "escaped";
+  return quoted || isAtCellStart ? "enclosing" : null;
+}
+
+/** A CSV or TSV file's first 100 rows of up to 30 cells, each cut at 2,000 characters. */
+export function parseDelimited(text: string, delimiter: "," | "\t") {
+  const table = limitedTable();
+  const hasByteOrderMark = text.charCodeAt(0) === 0xfeff;
+  let quoted = false;
+  let index = hasByteOrderMark ? 1 : 0;
+  let rowStart = index;
+  while (index < text.length && table.rows.length < MAX_ROWS) {
+    const char = text[index]!;
+    const quote = quoteAt(text, index, quoted, table.isAtCellStart());
+    const lineBreak = quoted ? 0 : lineBreakLength(text, index);
+    index += quote === "escaped" ? 2 : lineBreak || 1;
+    if (quote === "enclosing") quoted = !quoted;
+    else if (lineBreak) {
+      table.endRow();
+      rowStart = index;
+    } else if (char === delimiter && !quoted) table.endCell();
+    else table.add(char);
   }
-  if (rowStart < text.length) {
-    endCell();
-    rows.push(row);
-  }
-  return { rows, truncated: truncated || quoted };
+  const isCutShort = index < text.length || quoted;
+  const hasUnendedRow = rowStart < index;
+  if (hasUnendedRow) table.endRow();
+  return { rows: table.rows, truncated: table.isTruncated() || isCutShort };
 }
 
 /** A file's bytes, from the base64 core sends them in. */

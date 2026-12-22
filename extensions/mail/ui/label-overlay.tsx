@@ -14,6 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@otter/ui/components/dialog";
+import type { MailCapabilities } from "@otter/contracts";
 import { CheckIcon } from "lucide-react";
 import { useCapabilities } from "../client/capabilities.ts";
 import { useLabels } from "../client/hooks.ts";
@@ -22,6 +23,48 @@ import { labelDisplayName } from "../client/label-names.ts";
 import type { MailLabel } from "../client/types.ts";
 
 export type LabelOverlayMode = "label" | "move";
+
+const FOLDER = { noun: "folder", plural: "folders" };
+const CATEGORY = { noun: "category", plural: "categories" };
+const LABEL = { noun: "label", plural: "labels" };
+
+function overlayCopy(
+  mode: LabelOverlayMode,
+  { multipleLabels, foldersAndCategories }: MailCapabilities,
+) {
+  if (mode === "move") {
+    const movesToFolder = foldersAndCategories || !multipleLabels;
+    return { title: "Move to", ...(movesToFolder ? FOLDER : LABEL) };
+  }
+  if (foldersAndCategories) return { title: "Categorize", ...(multipleLabels ? CATEGORY : FOLDER) };
+  return multipleLabels ? { title: "Label as", ...LABEL } : { title: "Move to folder", ...FOLDER };
+}
+
+function overlayChoices(
+  mode: LabelOverlayMode,
+  { multipleLabels, foldersAndCategories }: MailCapabilities,
+  labels: MailLabel[],
+  currentLabelId: string | null,
+): Choice[] {
+  const moving = mode === "move";
+  const offersInbox = moving ? currentLabelId !== "INBOX" : !multipleLabels;
+  const wantedPrefix = moving ? "folder:" : "category:";
+  const offered = (label: MailLabel) =>
+    !(moving && label.id === currentLabelId) &&
+    (!foldersAndCategories || label.id.startsWith(wantedPrefix));
+  const userLabels = flattenLabelTree(buildLabelTree(labels.filter(isAssignableLabel)))
+    .map(({ node }) => node.label)
+    .filter((label): label is MailLabel => label != null)
+    .filter(offered);
+  return [
+    ...(offersInbox ? [{ id: "INBOX", name: "Inbox" }] : []),
+    ...userLabels.map((label) => ({
+      id: label.id,
+      name: labelDisplayName(label),
+      color: label.color?.backgroundColor,
+    })),
+  ];
+}
 
 type Choice = { id: string; name: string; color?: string };
 
@@ -45,7 +88,6 @@ export function LabelOverlay({
   const [query, setQuery] = useState("");
   const labelsQuery = useLabels(open ? accountId : null);
   const capabilities = useCapabilities(accountId);
-  const folders = !capabilities.multipleLabels;
   const applied = new Set(appliedLabelIds);
 
   useEffect(() => {
@@ -53,44 +95,8 @@ export function LabelOverlay({
     if (open) setQuery("");
   }, [open]);
 
-  const userLabels = flattenLabelTree(
-    buildLabelTree((labelsQuery.data ?? []).filter(isAssignableLabel)),
-  )
-    .map(({ node }) => node.label)
-    .filter((l): l is MailLabel => l != null);
-
-  const choices: Choice[] = [];
-  if ((mode === "move" && currentLabelId !== "INBOX") || (mode === "label" && folders)) {
-    choices.push({ id: "INBOX", name: "Inbox" });
-  }
-  for (const label of userLabels) {
-    if (mode === "move" && label.id === currentLabelId) continue;
-    if (
-      capabilities.foldersAndCategories &&
-      (mode === "move" ? !label.id.startsWith("folder:") : !label.id.startsWith("category:"))
-    )
-      continue;
-    choices.push({
-      id: label.id,
-      name: labelDisplayName(label),
-      color: label.color?.backgroundColor,
-    });
-  }
-
-  const title =
-    mode === "move"
-      ? "Move to"
-      : capabilities.foldersAndCategories
-        ? "Categorize"
-        : folders
-          ? "Move to folder"
-          : "Label as";
-  const noun =
-    folders || (capabilities.foldersAndCategories && mode === "move")
-      ? "folder"
-      : capabilities.foldersAndCategories
-        ? "category"
-        : "label";
+  const choices = overlayChoices(mode, capabilities, labelsQuery.data ?? [], currentLabelId);
+  const { title, noun, plural } = overlayCopy(mode, capabilities);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -107,7 +113,7 @@ export function LabelOverlay({
         >
           <CommandInput placeholder={`${title}…`} />
           <CommandLabel>{title}</CommandLabel>
-          <CommandEmpty>No {noun === "category" ? "categories" : `${noun}s`} found.</CommandEmpty>
+          <CommandEmpty>No {plural} found.</CommandEmpty>
           <CommandList>
             {(choice: Choice) => (
               <CommandItem

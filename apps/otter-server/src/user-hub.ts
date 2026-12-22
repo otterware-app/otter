@@ -22,9 +22,19 @@ import { AgentData, oldAccountData } from "./agent-sync.ts";
 import { retryingReset } from "./durable-objects.ts";
 import * as apns from "./apns.ts";
 import * as push from "./push.ts";
-import { connection, NotificationFailure } from "./notification-connections.ts";
+import { type DeviceReport, deviceReport } from "./device-reports.ts";
+import { connection, type Connection, NotificationFailure } from "./notification-connections.ts";
 import { stillEligible } from "./notification-providers.ts";
 import type { Env } from "./env.ts";
+
+type VerifiedMessage = {
+  provider: "gmail" | "outlook" | "imap";
+  messageId: string;
+  inbox: boolean;
+  generation: string;
+  folder?: string;
+  uidValidity?: number;
+};
 
 type PendingPush = {
   userId: string;
@@ -32,15 +42,8 @@ type PendingPush = {
   historyId: string;
   attempts: number;
   due: number;
-  verified?: {
-    provider: "gmail" | "outlook" | "imap";
-    messageId: string;
-    inbox: boolean;
-    generation: string;
-    folder?: string;
-    uidValidity?: number;
-  };
-  inboxMessage?: PendingPush["verified"];
+  verified?: VerifiedMessage;
+  inboxMessage?: VerifiedMessage;
 };
 
 /** An alert an iPhone got for a message, until the message is read or deleted. */
@@ -75,9 +78,6 @@ type Attachment = {
   device?: PresenceDevice;
   at?: number;
 };
-
-const isPresenceDevice = (value: unknown): value is PresenceDevice =>
-  value === "desktop" || value === "web" || value === "ios";
 
 /** Sends an agent pointer to every eligible Otter Agents iPhone, respecting the account's mode. */
 export async function deliverAgentPush(
@@ -232,7 +232,7 @@ export class UserHub extends DurableObject<Env> {
     userId: string,
     email: string,
     historyId: string,
-    verified: NonNullable<PendingPush["verified"]>,
+    verified: VerifiedMessage,
   ): Promise<void> {
     if (!apns.configured(this.env)) return;
     if (!(await this.mailDevices(userId, email)).length) return;
@@ -261,122 +261,160 @@ export class UserHub extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
-    const pending = await this.ctx.storage.list<PendingPush>({ prefix: "pending:" });
-    for (const [key, event] of pending) {
-      if (event.due > Date.now()) continue;
-      if (!event.verified) {
-        await this.ctx.storage.delete(key);
-        continue;
-      }
-      let retryDelay = 0;
-      const devices = await this.mailDevices(event.userId, event.email);
-      for (const device of devices) {
-        const receipt = `new-sent:${device.session_id}:${event.email}`;
-        if (!apns.newer(event.historyId, await this.ctx.storage.get<string>(receipt))) continue;
-        // Registration/unlink/revocation is checked again immediately before submission.
-        const current = (await this.mailDevices(event.userId, event.email)).find(
-          (d) => d.session_id === device.session_id,
-        );
-        if (!current) continue;
-        const selected =
-          current.notification_mode === "inbox" ? event.inboxMessage : event.verified;
-        if (!selected) continue;
-        const linked = await this.env.DB.prepare(
-          "SELECT 1 FROM notification_connections WHERE user_id=? AND email=? AND generation=? AND status='ready'",
-        )
-          .bind(event.userId, event.email, selected.generation)
-          .first();
-        if (!linked) continue;
-        const row = await connection(this.env, event.userId, event.email);
-        if (!row || row.generation !== selected.generation) continue;
-        try {
-          if (!(await stillEligible(this.env, row, selected, current.notification_mode))) {
-            await this.ctx.storage.put(receipt, event.historyId);
-            continue;
-          }
-        } catch (error) {
-          if (!(error instanceof NotificationFailure && error.reauthorize))
-            retryDelay = Math.max(retryDelay, 30_000);
-          continue;
-        }
-        // Provider reads yielded: revocation/unlink/Off may have changed while they were in flight.
-        const recipient = (await this.mailDevices(event.userId, event.email)).find(
-          (d) => d.session_id === current.session_id && d.token === current.token,
-        );
-        if (!recipient) continue;
-        if (recipient.notification_mode !== current.notification_mode) {
-          retryDelay = Math.max(retryDelay, 5000);
-          continue;
-        }
-        if (
-          (await connection(this.env, event.userId, event.email))?.generation !==
-          selected.generation
-        )
-          continue;
-        const result = await apns.send(this.env, recipient, {
-          version: 2,
-          userId: event.userId,
-          email: event.email,
-          historyId: event.historyId,
-          mode: current.notification_mode,
-          provider: selected.provider,
-          messageId: selected.messageId,
-          ...(selected.folder ? { folder: selected.folder } : {}),
-          ...(selected.uidValidity ? { uidValidity: selected.uidValidity } : {}),
-        });
-        if (result === "invalid") await push.invalidate(this.env, recipient);
-        if (typeof result === "object") retryDelay = Math.max(retryDelay, result.retryAfterMs);
-        else if (result === "retry")
-          retryDelay = Math.max(retryDelay, 30_000 * (event.attempts + 1));
-        else await this.ctx.storage.put(receipt, event.historyId);
-        // IMAP's alerts aren't cleared from here: its watcher can't tell when they're read.
-        if (result === "sent" && selected.provider !== "imap")
-          await this.alerted(event.email, selected.messageId, recipient);
-      }
-      await this.ctx.storage.put(`last:${event.email}`, Date.now());
-      await this.ctx.storage.transaction(async (storage) => {
-        const latest = await storage.get<PendingPush>(key);
-        if (latest?.historyId !== event.historyId) {
-          if (latest)
-            await storage.put(key, {
-              ...latest,
-              due: Math.max(latest.due, Date.now() + Math.max(30_000, retryDelay)),
-            });
-          return;
-        }
-        if (retryDelay && event.attempts < 2) {
-          await storage.put(key, {
-            ...event,
-            attempts: event.attempts + 1,
-            due: Date.now() + retryDelay,
-          });
-        } else await storage.delete(key);
-      });
-    }
-    const pendingAgents = await this.ctx.storage.list<PendingAgentPush>({
-      prefix: "pending-agent:",
-    });
-    for (const [key, item] of pendingAgents) {
-      if (item.due > Date.now()) continue;
-      await this.ctx.storage.delete(key);
-      if (item.pointer.sessionKey && this.watching(item.pointer.sessionKey)) continue;
-      await this.pushed(item.userId, item.pointer);
-      await deliverAgentPush(
-        this.env,
-        item.userId,
-        item.pointer,
-        await this.notificationModes(item.userId),
-      );
-    }
-    const [remainingMail, remainingAgents] = await Promise.all([
+    const mail = await this.ctx.storage.list<PendingPush>({ prefix: "pending:" });
+    for (const [key, event] of mail) if (event.due <= Date.now()) await this.pushMail(key, event);
+    const agents = await this.ctx.storage.list<PendingAgentPush>({ prefix: "pending-agent:" });
+    for (const [key, item] of agents) if (item.due <= Date.now()) await this.escalate(key, item);
+    await this.scheduleNextAlarm();
+  }
+
+  private async scheduleNextAlarm(): Promise<void> {
+    const [mail, agents] = await Promise.all([
       this.ctx.storage.list<PendingPush>({ prefix: "pending:" }),
       this.ctx.storage.list<PendingAgentPush>({ prefix: "pending-agent:" }),
     ]);
-    const dues = [
-      ...Array.from(remainingMail.values(), (p) => p.due),
-      ...Array.from(remainingAgents.values(), (p) => p.due),
-    ];
+    const dues = [...mail.values(), ...agents.values()].map((pending) => pending.due);
     if (dues.length) await this.ctx.storage.setAlarm(Math.min(...dues));
+  }
+
+  private async escalate(key: string, { userId, pointer }: PendingAgentPush): Promise<void> {
+    await this.ctx.storage.delete(key);
+    if (pointer.sessionKey && this.watching(pointer.sessionKey)) return;
+    await this.pushed(userId, pointer);
+    await deliverAgentPush(this.env, userId, pointer, await this.notificationModes(userId));
+  }
+
+  private async pushMail(key: string, event: PendingPush): Promise<void> {
+    if (!event.verified) {
+      await this.ctx.storage.delete(key);
+      return;
+    }
+    let retryDelay = 0;
+    for (const device of await this.mailDevices(event.userId, event.email))
+      retryDelay = Math.max(
+        retryDelay,
+        await this.alertThenRetryDelay(event, event.verified, device),
+      );
+    await this.ctx.storage.put(`last:${event.email}`, Date.now());
+    await this.dropOrReschedule(key, event, retryDelay);
+  }
+
+  private async dropOrReschedule(
+    key: string,
+    event: PendingPush,
+    retryDelay: number,
+  ): Promise<void> {
+    await this.ctx.storage.transaction(async (storage) => {
+      const latest = await storage.get<PendingPush>(key);
+      if (!latest) return;
+      if (latest.historyId !== event.historyId) {
+        const due = Math.max(latest.due, Date.now() + Math.max(30_000, retryDelay));
+        await storage.put(key, { ...latest, due });
+        return;
+      }
+      if (retryDelay && event.attempts < 2)
+        await storage.put(key, {
+          ...event,
+          attempts: event.attempts + 1,
+          due: Date.now() + retryDelay,
+        });
+      else await storage.delete(key);
+    });
+  }
+
+  private async alertThenRetryDelay(
+    event: PendingPush,
+    verified: VerifiedMessage,
+    { session_id }: push.PushDevice,
+  ): Promise<number> {
+    const { userId, email, historyId } = event;
+    const receipt = `new-sent:${session_id}:${email}`;
+    if (!apns.newer(historyId, await this.ctx.storage.get<string>(receipt))) return 0;
+    const registered = (await this.mailDevices(userId, email)).find(
+      (device) => device.session_id === session_id,
+    );
+    if (!registered) return 0;
+    const mode = registered.notification_mode;
+    const message = mode === "inbox" ? event.inboxMessage : verified;
+    if (!message) return 0;
+    const grant = await this.readyGrant(userId, email, message.generation);
+    if (!grant) return 0;
+
+    const eligibility = await this.eligibility(grant, message, mode, receipt, historyId);
+    if (eligibility === "retry") return 30_000;
+    if (eligibility === "no") return 0;
+    return this.sendIfStillAllowed(event, message, registered, receipt);
+  }
+
+  private async sendIfStillAllowed(
+    event: PendingPush,
+    message: VerifiedMessage,
+    registered: push.PushDevice,
+    receipt: string,
+  ): Promise<number> {
+    const { userId, email } = event;
+    const recipient = (await this.mailDevices(userId, email)).find(
+      (device) => device.session_id === registered.session_id && device.token === registered.token,
+    );
+    if (!recipient) return 0;
+    if (recipient.notification_mode !== registered.notification_mode) return 5000;
+    const grant = await connection(this.env, userId, email);
+    if (grant?.generation !== message.generation) return 0;
+    return this.sendMailAlert(event, message, recipient, receipt);
+  }
+
+  private async readyGrant(userId: string, email: string, generation: string) {
+    const ready = await this.env.DB.prepare(
+      "SELECT 1 FROM notification_connections WHERE user_id=? AND email=? AND generation=? AND status='ready'",
+    )
+      .bind(userId, email, generation)
+      .first();
+    if (!ready) return null;
+    const grant = await connection(this.env, userId, email);
+    return grant?.generation === generation ? grant : null;
+  }
+
+  private async eligibility(
+    grant: Connection,
+    message: VerifiedMessage,
+    mode: push.PushDevice["notification_mode"],
+    receipt: string,
+    historyId: string,
+  ): Promise<"yes" | "no" | "retry"> {
+    try {
+      if (await stillEligible(this.env, grant, message, mode)) return "yes";
+      await this.ctx.storage.put(receipt, historyId);
+      return "no";
+    } catch (error) {
+      const needsUser = error instanceof NotificationFailure && error.reauthorize;
+      return needsUser ? "no" : "retry";
+    }
+  }
+
+  private async sendMailAlert(
+    { userId, email, historyId, attempts }: PendingPush,
+    { provider, messageId, folder, uidValidity }: VerifiedMessage,
+    recipient: push.PushDevice,
+    receipt: string,
+  ): Promise<number> {
+    const result = await apns.send(this.env, recipient, {
+      version: 2,
+      userId,
+      email,
+      historyId,
+      mode: recipient.notification_mode,
+      provider,
+      messageId,
+      ...(folder ? { folder } : {}),
+      ...(uidValidity ? { uidValidity } : {}),
+    });
+    if (typeof result === "object") return result.retryAfterMs;
+    if (result === "retry") return 30_000 * (attempts + 1);
+    if (result === "invalid") await push.invalidate(this.env, recipient);
+    await this.ctx.storage.put(receipt, historyId);
+    const canTellWhenRead = provider !== "imap";
+    if (result === "sent" && canTellWhenRead) await this.alerted(email, messageId, recipient);
+    return 0;
   }
 
   private async alerted(email: string, id: string, device: push.PushDevice): Promise<void> {
@@ -508,55 +546,68 @@ export class UserHub extends DurableObject<Env> {
     userId: string,
     pointer: AgentPointer,
   ): Promise<"push" | "suppress" | "delay"> {
-    const target = pointer.sessionKey ?? pointer.agentId;
-    const askId = askOf(pointer);
-    const pendingKey = `pending-agent:${target}:${askId}`;
-    const alertKey = `last-agent-alert:${target}`;
-
+    const { sessionKey, kind } = pointer;
+    const target = sessionKey ?? pointer.agentId;
     if (pointer.resolved) {
-      const ask = pointer.approvalId || pointer.questionId ? askId : undefined;
-      await this.clearPendingAgent(target, ask);
-      if (pointer.sessionKey) await this.clearPushed(pointer.sessionKey, ask);
+      await this.withdrawResolved(target, pointer);
       return "suppress";
     }
-    if (pointer.sessionKey && this.watching(pointer.sessionKey)) {
+    if (sessionKey && this.watching(sessionKey)) {
       await this.clearPendingAgent(target);
       return "suppress";
     }
 
     const now = Date.now();
-    if (pointer.kind === "finished") {
-      const lastAlert = await this.ctx.storage.get<number>(alertKey);
-      if (lastAlert && now - lastAlert < AGENT_COALESCE_MS) return "suppress";
+    const alertKey = `last-agent-alert:${target}`;
+    if (kind === "finished" && (await this.alertedJustBefore(alertKey, now))) return "suppress";
+    const isAtComputer = !(await this.startedOnPhone(sessionKey, now)) && this.computerActive();
+    if (!isAtComputer) {
+      if (kind !== "finished") await this.ctx.storage.put(alertKey, now);
+      await this.pushed(userId, pointer);
+      return "push";
     }
+    if (kind !== "approval" && kind !== "question") return "suppress";
+    await this.escalateLater(userId, pointer, alertKey, now);
+    return "delay";
+  }
 
-    const origin = pointer.sessionKey
-      ? await this.ctx.storage.get<SessionOrigin>(`origin:${pointer.sessionKey}`)
-      : undefined;
-    const fromPhone = Boolean(origin && now - origin.at < ORIGIN_TTL_MS && origin.device === "ios");
-    if (origin && now - origin.at >= ORIGIN_TTL_MS && pointer.sessionKey) {
-      await this.ctx.storage.delete(`origin:${pointer.sessionKey}`);
-    }
+  private async withdrawResolved(target: string, pointer: AgentPointer): Promise<void> {
+    const ask = pointer.approvalId || pointer.questionId ? askOf(pointer) : undefined;
+    await this.clearPendingAgent(target, ask);
+    if (pointer.sessionKey) await this.clearPushed(pointer.sessionKey, ask);
+  }
 
-    if (!fromPhone && this.computerActive()) {
-      if (pointer.kind === "approval" || pointer.kind === "question") {
-        const escalateMs = Number(this.env.AGENT_ESCALATE_MS) || AGENT_ESCALATE_MS;
-        const existing = await this.ctx.storage.get<PendingAgentPush>(pendingKey);
-        const due = existing ? Math.min(existing.due, now + escalateMs) : now + escalateMs;
-        await this.ctx.storage.put({
-          [pendingKey]: { userId, pointer, due } satisfies PendingAgentPush,
-          [alertKey]: now,
-        });
-        const alarm = await this.ctx.storage.getAlarm();
-        if (!alarm || alarm > due) await this.ctx.storage.setAlarm(due);
-        return "delay";
-      }
-      return "suppress";
-    }
+  private async alertedJustBefore(alertKey: string, now: number): Promise<boolean> {
+    const last = await this.ctx.storage.get<number>(alertKey);
+    return Boolean(last && now - last < AGENT_COALESCE_MS);
+  }
 
-    if (pointer.kind !== "finished") await this.ctx.storage.put(alertKey, now);
-    await this.pushed(userId, pointer);
-    return "push";
+  private async startedOnPhone(session: AgentPointer["sessionKey"], now: number): Promise<boolean> {
+    if (!session) return false;
+    const origin = await this.ctx.storage.get<SessionOrigin>(`origin:${session}`);
+    if (!origin) return false;
+    if (now - origin.at < ORIGIN_TTL_MS) return origin.device === "ios";
+    await this.ctx.storage.delete(`origin:${session}`);
+    return false;
+  }
+
+  private async escalateLater(
+    userId: string,
+    pointer: AgentPointer,
+    alertKey: string,
+    now: number,
+  ): Promise<void> {
+    const target = pointer.sessionKey ?? pointer.agentId;
+    const pendingKey = `pending-agent:${target}:${askOf(pointer)}`;
+    const escalateMs = Number(this.env.AGENT_ESCALATE_MS) || AGENT_ESCALATE_MS;
+    const existing = await this.ctx.storage.get<PendingAgentPush>(pendingKey);
+    const due = Math.min(existing?.due ?? Infinity, now + escalateMs);
+    await this.ctx.storage.put({
+      [pendingKey]: { userId, pointer, due } satisfies PendingAgentPush,
+      [alertKey]: now,
+    });
+    const alarm = await this.ctx.storage.getAlarm();
+    if (!alarm || alarm > due) await this.ctx.storage.setAlarm(due);
   }
 
   private async pushed(userId: string, pointer: AgentPointer): Promise<void> {
@@ -584,50 +635,41 @@ export class UserHub extends DurableObject<Env> {
   /** Besides `ping` (answered without waking up), a device reports its presence, watched session, sent origin, or resolved ask. */
   override async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string" || message.length > 600) return;
-    let said: {
-      type?: unknown;
-      session?: unknown;
-      active?: unknown;
-      device?: unknown;
-      id?: unknown;
-      at?: unknown;
-    };
-    try {
-      said = JSON.parse(message) as typeof said;
-    } catch {
-      return;
+    const report = deviceReport(message);
+    switch (report?.type) {
+      case "watching":
+        return this.nowWatching(socket, report);
+      case "sent":
+        return this.keepOrigin(report);
+      case "resolved":
+        await this.clearPendingAgent(report.session, report.id);
+        await this.clearPushed(report.session, report.id);
     }
-    if (said.type === "watching") {
-      const session = typeof said.session === "string" && said.session ? said.session : undefined;
-      const active = typeof said.active === "boolean" ? said.active : undefined;
-      const device = isPresenceDevice(said.device) ? said.device : undefined;
-      socket.serializeAttachment({ session, active, device, at: Date.now() } satisfies Attachment);
-      if (session) await this.clearPendingAgent(session);
-      // An iPhone clears its own alerts for the chat it opens.
-      if (session && device === "ios") await this.ctx.storage.delete(`pushed-agent:${session}`);
-      else if (session) await this.clearPushed(session);
-      return;
-    }
-    if (said.type === "sent") {
-      const session = typeof said.session === "string" && said.session ? said.session : undefined;
-      const device = isPresenceDevice(said.device) ? said.device : undefined;
-      if (!session || !device) return;
-      const now = Date.now();
-      const rawAt = typeof said.at === "number" && Number.isFinite(said.at) ? said.at : now;
-      const at = Math.min(now, rawAt);
-      if (now - at >= ORIGIN_TTL_MS) return;
-      const existing = await this.ctx.storage.get<SessionOrigin>(`origin:${session}`);
-      if (existing && at < existing.at) return;
-      await this.ctx.storage.put(`origin:${session}`, { device, at } satisfies SessionOrigin);
-      return;
-    }
-    if (said.type === "resolved") {
-      const session = typeof said.session === "string" && said.session ? said.session : undefined;
-      const id = typeof said.id === "string" && said.id ? said.id : undefined;
-      if (!session) return;
-      await this.clearPendingAgent(session, id);
-      await this.clearPushed(session, id);
-    }
+  }
+
+  private async nowWatching(
+    socket: WebSocket,
+    { session, active, device }: Extract<DeviceReport, { type: "watching" }>,
+  ): Promise<void> {
+    socket.serializeAttachment({ session, active, device, at: Date.now() } satisfies Attachment);
+    if (!session) return;
+    await this.clearPendingAgent(session);
+    const clearsItsOwnAlerts = device === "ios";
+    if (clearsItsOwnAlerts) await this.ctx.storage.delete(`pushed-agent:${session}`);
+    else await this.clearPushed(session);
+  }
+
+  private async keepOrigin({
+    session,
+    device,
+    at: sentAt,
+  }: Extract<DeviceReport, { type: "sent" }>): Promise<void> {
+    const now = Date.now();
+    const at = Math.min(now, sentAt ?? now);
+    if (now - at >= ORIGIN_TTL_MS) return;
+    const existing = await this.ctx.storage.get<SessionOrigin>(`origin:${session}`);
+    if (existing && at < existing.at) return;
+    await this.ctx.storage.put(`origin:${session}`, { device, at } satisfies SessionOrigin);
   }
 
   override webSocketClose(socket: WebSocket, code: number, reason: string): void {

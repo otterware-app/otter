@@ -407,4 +407,25 @@ describe("syncing", () => {
     expect((await handleFeedRequest(ledger, host, request))?.status).toBe(403);
     expect(await handleFeedRequest(ledger, host, { ...request, path: ["entries"] })).toBeNull();
   });
+
+  it("needs an application only where the bank is asked, before it reads the request", async () => {
+    const { call } = setup(false, false);
+    expect((await call("GET", ["feeds"])).status).toBe(200);
+    expect((await call("GET", ["banks"])).status).toBe(409);
+    expect((await call("POST", ["feeds"], {})).status).toBe(400);
+    expect((await call("POST", ["feeds", "complete"], {})).status).toBe(400);
+    expect((await call("DELETE", ["feeds", "nope"])).status).toBe(404);
+  });
+
+  it.each([
+    ["GET", ["feeds", "one"]],
+    ["GET", ["banks", "one"]],
+    ["POST", ["banks"]],
+    ["POST", ["feeds", "other"]],
+    ["PATCH", ["feeds", "sync"]],
+    ["GET", ["feeds", "one", "more"]],
+  ])("leaves %s %j to whoever answers next", async (method, path) => {
+    const { call } = setup();
+    expect(await call(method, path)).toBeNull();
+  });
 });

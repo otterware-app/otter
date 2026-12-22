@@ -3,7 +3,7 @@ import { capabilitiesOf } from "../client/capabilities.ts";
 import { hasToken, setOperator, toggleToken } from "../client/gmail-query.ts";
 import { useDebouncedValue, useMailSearch, useMessages } from "../client/hooks.ts";
 import { ALL_MAIL_LABEL_ID } from "../client/label-names.ts";
-import type { MessageSummary } from "../client/types.ts";
+import type { MailAccount, MessageSummary } from "../client/types.ts";
 import { Button } from "@otter/ui-native/components/button";
 import { Chip } from "@otter/ui-native/components/chip";
 import { EmptyState } from "@otter/ui-native/components/empty-state";
@@ -20,8 +20,32 @@ import { Keyboard, Pressable, ScrollView, StyleSheet, TextInput, View } from "re
 
 import { MailboxPicker, MailButton } from "@otter/otter-mail-mobile/extension-kit/frame/mail-bar";
 import { MailRow } from "./mail-row.tsx";
-import { useMailboxes } from "./mailboxes.ts";
+import { useMailboxes, type Mailbox } from "./mailboxes.ts";
+import { frequentSenders, type Person } from "./search/frequent-senders.ts";
 import { SenderAvatar } from "./sender-avatar.tsx";
+
+const threadKey = (message: MessageSummary) => `${message.accountId}:${message.threadId}`;
+
+function useSearchResults(query: string, mailbox: Mailbox | undefined) {
+  const wanted = query.trim();
+  const search = useDebouncedValue(wanted, 280);
+  const searched = Boolean(search);
+  useEffect(() => {
+    if (searched) track("search");
+  }, [searched]);
+  const results = useMailSearch(search, mailbox ? [mailbox.look.id] : []);
+  const messages = useMemo(() => {
+    const byThread = new Map<string, MessageSummary>();
+    for (const message of (results.data?.pages ?? []).flatMap((page) => page.messages)) {
+      const key = threadKey(message);
+      if (!byThread.has(key)) byThread.set(key, message);
+    }
+    return [...byThread.values()];
+  }, [results.data]);
+  const active = wanted !== "";
+  const searching = active && (search !== wanted || results.isPending);
+  return { results, active, searching, messages: active && !searching ? messages : [] };
+}
 
 export function SearchScreen() {
   const { account } = useLocalSearchParams<{ account: string }>();
@@ -30,106 +54,28 @@ export function SearchScreen() {
   const [selected, setSelected] = useState(account);
   const [choosing, setChoosing] = useState(false);
   const mailbox = enabled.find(({ look }) => look.id === selected);
-  const caps = capabilitiesOf(mailbox?.account);
-  const theme = useTheme();
-  const router = useRouter();
   const [query, setQuery] = useState("");
-  const search = useDebouncedValue(query.trim(), 280);
-  const searched = Boolean(search);
-  useEffect(() => {
-    if (searched) track("search");
-  }, [searched]);
-  const results = useMailSearch(search, mailbox ? [mailbox.look.id] : []);
+  const { results, active, searching, messages } = useSearchResults(query, mailbox);
   const inbox = useMessages(mailbox?.account.id ?? null, "INBOX", mailbox?.alias);
-  const messages = useMemo(() => {
-    const seen = new Set<string>();
-    return (results.data?.pages ?? [])
-      .flatMap((page) => page.messages)
-      .filter((message) => {
-        const key = `${message.accountId}:${message.threadId}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-  }, [results.data]);
-  const people = useMemo(() => {
-    const from = new Map<string, { email: string; name: string; count: number }>();
-    const own = new Set(
-      [mailbox?.account.email, ...(mailbox?.account.sendAs ?? [])].map((email) =>
-        email?.toLowerCase(),
+  const { email, sendAs } = mailbox?.account ?? {};
+  const people = useMemo(
+    () =>
+      frequentSenders(
+        (inbox.data?.pages ?? []).flatMap((page) => page.messages),
+        { email, sendAs },
       ),
-    );
-    const threads = (inbox.data?.pages ?? []).flatMap((page) => page.messages).slice(0, 200);
-    for (const thread of threads) {
-      for (const sender of thread.threadSenders ?? [
-        { name: thread.fromName, email: thread.fromEmail },
-      ]) {
-        const email = sender.email.toLowerCase();
-        if (!email || own.has(email)) continue;
-        const previous = from.get(email);
-        if (previous) previous.count += 1;
-        else from.set(email, { email, name: sender.name || sender.email, count: 1 });
-      }
-    }
-    return [...from.values()]
-      .sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-      .slice(0, 6);
-  }, [inbox.data, mailbox?.account.email, mailbox?.account.sendAs]);
+    [inbox.data, email, sendAs],
+  );
+
+  const notice = active ? incompleteNotice(results.data?.pages) : null;
 
   function refetchMore() {
     if (results.hasNextPage && !results.isFetchingNextPage) void results.fetchNextPage();
   }
 
-  const didSearch = query.trim() !== "";
-  const searching = didSearch && (search !== query.trim() || results.isPending);
-  const failed = results.data?.pages.some((page) => page.failed?.length);
-  const offline = results.data?.pages.some((page) => page.offline);
-  const filters = [
-    { title: "Unread", token: "is:unread", icon: "envelope.badge" },
-    {
-      title: caps.stars ? "Starred" : "Flagged",
-      token: "is:starred",
-      icon: caps.stars ? "star" : "flag",
-    },
-    { title: "Attachments", token: "has:attachment", icon: "paperclip" },
-  ] satisfies { title: string; token: string; icon: IconName }[];
-
   return (
     <View style={{ flex: 1 }}>
-      <GlassGroup spacing={10} style={styles.header}>
-        <Glass interactive style={styles.search}>
-          <Icon size={17} name="magnifyingglass" color="mutedForeground" />
-          <TextInput
-            autoFocus
-            autoCorrect={false}
-            autoCapitalize="none"
-            returnKeyType="search"
-            accessibilityLabel="Search messages"
-            placeholder="Search"
-            placeholderTextColor={theme.colors.mutedForeground}
-            selectionColor={theme.colors.primary}
-            value={query}
-            onChangeText={setQuery}
-            style={[
-              typeStyle(theme, "lg", "regular"),
-              { flex: 1, color: theme.colors.foreground, paddingVertical: 0 },
-            ]}
-          />
-          {query && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Clear search"
-              hitSlop={8}
-              onPress={() => setQuery("")}
-            >
-              <Icon name="xmark.circle.fill" size={17} color="mutedForeground" />
-            </Pressable>
-          )}
-        </Glass>
-        <Glass shape="circle" interactive>
-          <MailButton title="Close search" icon="xmark" onPress={() => router.back()} />
-        </Glass>
-      </GlassGroup>
+      <SearchBar query={query} onChange={setQuery} />
       {mailbox && enabled.length > 1 && (
         <View style={styles.mailbox}>
           <Chip
@@ -142,46 +88,10 @@ export function SearchScreen() {
           />
         </View>
       )}
-      <View style={styles.filters}>
-        {!didSearch && (
-          <Text size="body" weight="medium" color="mutedForeground" style={styles.heading}>
-            Filters
-          </Text>
-        )}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.chips}
-        >
-          {filters.map(({ title, token, icon }) => {
-            const selected = hasToken(query, token);
-            return (
-              <Pressable
-                key={token}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
-                onPress={() => setQuery((current) => toggleToken(current, token))}
-                style={({ pressed }) => [
-                  styles.chip,
-                  {
-                    backgroundColor: selected
-                      ? alpha(theme.colors.primary, 0.16)
-                      : alpha(theme.colors.foreground, 0.06),
-                    opacity: pressed ? 0.6 : 1,
-                  },
-                ]}
-              >
-                <Icon name={icon} size={15} />
-                <Text size="md">{title}</Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      </View>
+      <Filters account={mailbox?.account} query={query} titled={!active} onChange={setQuery} />
       <FlashList
-        data={didSearch && !searching ? messages : []}
-        keyExtractor={(message: MessageSummary) => `${message.accountId}:${message.threadId}`}
+        data={messages}
+        keyExtractor={threadKey}
         renderItem={({ item }) => (
           <MailRow
             message={item}
@@ -195,61 +105,22 @@ export function SearchScreen() {
         contentContainerStyle={{ paddingBottom: 22 }}
         onEndReached={refetchMore}
         ListHeaderComponent={
-          didSearch && (offline || failed) ? (
+          notice ? (
             <Text size="sm" color="mutedForeground" style={styles.hint}>
-              {offline
-                ? "Searching mail on this iPhone while offline"
-                : "Some results may be missing"}
+              {notice}
             </Text>
           ) : null
         }
         ListEmptyComponent={
-          didSearch ? (
-            searching ? (
-              <Spinner />
-            ) : (
-              <EmptyState
-                icon="magnifyingglass"
-                title={results.isError ? "Couldn't search" : "No matching messages"}
-                description={results.error?.message ?? "Try other words or filters."}
-                actions={
-                  results.isError && (
-                    <Button title="Try again" onPress={() => void results.refetch()} />
-                  )
-                }
-              />
-            )
-          ) : people.length > 0 ? (
-            <View style={styles.people}>
-              <Text size="body" weight="medium" color="mutedForeground" style={styles.heading}>
-                People
-              </Text>
-              {people.map((person) => (
-                <Pressable
-                  key={person.email}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Mail from ${person.name}`}
-                  onPress={() => setQuery((current) => setOperator(current, "from", person.email))}
-                  style={({ pressed }) => [styles.person, pressed && { opacity: 0.6 }]}
-                >
-                  <SenderAvatar
-                    account={mailbox?.account.id ?? account}
-                    email={person.email}
-                    name={person.name}
-                    size={32}
-                  />
-                  <View style={styles.personText}>
-                    <Text size="md" numberOfLines={1}>
-                      {person.name}
-                    </Text>
-                    <Text size="xs" color="mutedForeground" numberOfLines={1}>
-                      {person.email}
-                    </Text>
-                  </View>
-                </Pressable>
-              ))}
-            </View>
-          ) : null
+          active ? (
+            <NoResults searching={searching} results={results} />
+          ) : (
+            <People
+              people={people}
+              account={mailbox?.account.id ?? account}
+              onPick={(address) => setQuery((current) => setOperator(current, "from", address))}
+            />
+          )
         }
         ListFooterComponent={results.isFetchingNextPage ? <Spinner /> : null}
       />
@@ -263,6 +134,170 @@ export function SearchScreen() {
           setChoosing(false);
         }}
       />
+    </View>
+  );
+}
+
+function SearchBar({ query, onChange }: { query: string; onChange: (query: string) => void }) {
+  const theme = useTheme();
+  const router = useRouter();
+  return (
+    <GlassGroup spacing={10} style={styles.header}>
+      <Glass interactive style={styles.search}>
+        <Icon size={17} name="magnifyingglass" color="mutedForeground" />
+        <TextInput
+          autoFocus
+          autoCorrect={false}
+          autoCapitalize="none"
+          returnKeyType="search"
+          accessibilityLabel="Search messages"
+          placeholder="Search"
+          placeholderTextColor={theme.colors.mutedForeground}
+          selectionColor={theme.colors.primary}
+          value={query}
+          onChangeText={onChange}
+          style={[
+            typeStyle(theme, "lg", "regular"),
+            { flex: 1, color: theme.colors.foreground, paddingVertical: 0 },
+          ]}
+        />
+        {query && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Clear search"
+            hitSlop={8}
+            onPress={() => onChange("")}
+          >
+            <Icon name="xmark.circle.fill" size={17} color="mutedForeground" />
+          </Pressable>
+        )}
+      </Glass>
+      <Glass shape="circle" interactive>
+        <MailButton title="Close search" icon="xmark" onPress={() => router.back()} />
+      </Glass>
+    </GlassGroup>
+  );
+}
+
+function Filters({
+  account,
+  query,
+  titled,
+  onChange,
+}: {
+  account: MailAccount | undefined;
+  query: string;
+  titled: boolean;
+  onChange: (update: (current: string) => string) => void;
+}) {
+  const { colors } = useTheme();
+  const starred = capabilitiesOf(account).stars
+    ? ({ title: "Starred", icon: "star" } as const)
+    : ({ title: "Flagged", icon: "flag" } as const);
+  const filters: { title: string; token: string; icon: IconName }[] = [
+    { title: "Unread", token: "is:unread", icon: "envelope.badge" },
+    { ...starred, token: "is:starred" },
+    { title: "Attachments", token: "has:attachment", icon: "paperclip" },
+  ];
+  return (
+    <View style={styles.filters}>
+      {titled && <Heading>Filters</Heading>}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.chips}
+      >
+        {filters.map(({ title, token, icon }) => {
+          const selected = hasToken(query, token);
+          return (
+            <Pressable
+              key={token}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              onPress={() => onChange((current) => toggleToken(current, token))}
+              style={({ pressed }) => [
+                styles.chip,
+                {
+                  backgroundColor: selected
+                    ? alpha(colors.primary, 0.16)
+                    : alpha(colors.foreground, 0.06),
+                  opacity: pressed ? 0.6 : 1,
+                },
+              ]}
+            >
+              <Icon name={icon} size={15} />
+              <Text size="md">{title}</Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+    </View>
+  );
+}
+
+function Heading({ children }: { children: string }) {
+  return (
+    <Text size="body" weight="medium" color="mutedForeground" style={styles.heading}>
+      {children}
+    </Text>
+  );
+}
+
+type Results = ReturnType<typeof useMailSearch>;
+
+function incompleteNotice(pages: NonNullable<Results["data"]>["pages"] | undefined) {
+  if (pages?.some((page) => page.offline)) return "Searching mail on this iPhone while offline";
+  if (pages?.some((page) => page.failed?.length)) return "Some results may be missing";
+  return null;
+}
+
+function NoResults({ searching, results }: { searching: boolean; results: Results }) {
+  if (searching) return <Spinner />;
+  return (
+    <EmptyState
+      icon="magnifyingglass"
+      title={results.isError ? "Couldn't search" : "No matching messages"}
+      description={results.error?.message ?? "Try other words or filters."}
+      actions={
+        results.isError && <Button title="Try again" onPress={() => void results.refetch()} />
+      }
+    />
+  );
+}
+
+function People({
+  people,
+  account,
+  onPick,
+}: {
+  people: Person[];
+  account: string;
+  onPick: (email: string) => void;
+}) {
+  if (people.length === 0) return null;
+  return (
+    <View style={styles.people}>
+      <Heading>People</Heading>
+      {people.map((person) => (
+        <Pressable
+          key={person.email}
+          accessibilityRole="button"
+          accessibilityLabel={`Mail from ${person.name}`}
+          onPress={() => onPick(person.email)}
+          style={({ pressed }) => [styles.person, pressed && { opacity: 0.6 }]}
+        >
+          <SenderAvatar account={account} email={person.email} name={person.name} size={32} />
+          <View style={styles.personText}>
+            <Text size="md" numberOfLines={1}>
+              {person.name}
+            </Text>
+            <Text size="xs" color="mutedForeground" numberOfLines={1}>
+              {person.email}
+            </Text>
+          </View>
+        </Pressable>
+      ))}
     </View>
   );
 }

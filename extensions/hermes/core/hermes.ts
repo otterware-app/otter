@@ -8,11 +8,8 @@ import { keepRun, keptRun } from "./saved-runs.ts";
  */
 
 import {
-  TOOL_OUTPUT_CHARS,
-  TextStream,
   UserError,
   dataUrl,
-  hermesStep,
   logger,
   readAttachment,
   type AgentContext,
@@ -32,9 +29,7 @@ import {
   authHeaders,
   contentText,
   listSessions as rawSessions,
-  parseJson,
   readError,
-  readSse,
   requireReady,
   sessionMessages,
   sessionOf,
@@ -53,6 +48,7 @@ import {
   watchDeliveries,
   type Deliveries,
 } from "./deliveries.ts";
+import { streamResponsesTurn } from "./responses.ts";
 import { hermesSchedules } from "./schedules.ts";
 import { HERMES_DEFAULTS, type HermesSettings } from "./settings.ts";
 
@@ -115,17 +111,21 @@ type Capabilities = {
   can_disable_reasoning?: boolean;
 };
 
+type RawModel = string | { id?: string; slug?: string; name?: string };
+
+type RawProvider = {
+  slug?: string;
+  name?: string;
+  is_current?: boolean;
+  authenticated?: boolean;
+  models?: RawModel[];
+  capabilities?: Record<string, Capabilities>;
+};
+
 type RawModelOptions = {
   model?: string;
   provider?: string;
-  providers?: {
-    slug?: string;
-    name?: string;
-    is_current?: boolean;
-    authenticated?: boolean;
-    models?: (string | { id?: string; slug?: string; name?: string })[];
-    capabilities?: Record<string, Capabilities>;
-  }[];
+  providers?: RawProvider[];
   capabilities?: Record<string, Capabilities>;
 };
 
@@ -171,35 +171,37 @@ async function fetchHermesCatalog(baseUrl: string, key: string): Promise<Provide
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
     if (!response.ok) return [];
-    const body = (await response.json()) as RawModelOptions;
-    const models: ProviderModel[] = [];
-    for (const provider of body.providers ?? []) {
-      if (!provider.slug || provider.authenticated === false) continue;
-      for (const raw of provider.models ?? []) {
-        const id = typeof raw === "string" ? raw : (raw.id ?? raw.slug ?? "");
-        if (!id) continue;
-        const caps = provider.capabilities?.[id] ?? body.capabilities?.[id];
-        models.push({
-          slug: `${provider.slug}::${id}`,
-          name:
-            id === "default"
-              ? (provider.name ?? provider.slug)
-              : typeof raw === "string"
-                ? raw
-                : (raw.name ?? id),
-          subProvider: provider.name ?? provider.slug,
-          ...(provider.slug === body.provider && id === body.model ? { isDefault: true } : {}),
-          options: hermesModelOptions(caps),
-        });
-      }
-    }
-    return models;
+    const catalog = (await response.json()) as RawModelOptions;
+    return (catalog.providers ?? []).flatMap((provider) => providerModels(provider, catalog));
   } catch (error) {
     logger.info("agent", "hermes model options failed", {
       error: String(error),
     });
     return [];
   }
+}
+
+function providerModels(provider: RawProvider, catalog: RawModelOptions): ProviderModel[] {
+  const { slug, name, authenticated, models, capabilities } = provider;
+  if (!slug || authenticated === false) return [];
+  const providerName = name ?? slug;
+  return (models ?? []).map(identified).flatMap((model) => {
+    if (!model.id) return [];
+    const isCurrent = slug === catalog.provider && model.id === catalog.model;
+    return {
+      slug: `${slug}::${model.id}`,
+      name: model.id === "default" ? providerName : model.name,
+      subProvider: providerName,
+      ...(isCurrent ? { isDefault: true } : {}),
+      options: hermesModelOptions(capabilities?.[model.id] ?? catalog.capabilities?.[model.id]),
+    };
+  });
+}
+
+function identified(model: RawModel): { id: string; name: string } {
+  if (typeof model === "string") return { id: model, name: model };
+  const id = model.id ?? model.slug ?? "";
+  return { id, name: model.name ?? id };
 }
 
 function turnModelFields(settings: HermesSettings): Record<string, unknown> {
@@ -252,92 +254,6 @@ async function createSession(ready: Ready): Promise<string> {
   const id = toSession(body.session ?? {}).id;
   if (!id) throw new Error("The server returned no session id.");
   return id;
-}
-
-type ResponsesTurn = {
-  requestId: string;
-  input: string;
-  previousResponseId?: string;
-  modelFields: Record<string, unknown>;
-  ready: Ready;
-  signal: AbortSignal;
-  resetIdle: () => void;
-  emit: Parameters<ChatProvider["sendTurn"]>[2];
-};
-
-async function streamResponsesTurn(ctx: ResponsesTurn): Promise<void> {
-  const { requestId, input, previousResponseId, ready, signal, resetIdle, emit } = ctx;
-  const response = await fetch(`${ready.baseUrl}/responses`, {
-    method: "POST",
-    headers: authHeaders(ready.key, true),
-    body: JSON.stringify({
-      model: ready.agentModel,
-      ...ctx.modelFields,
-      input,
-      stream: true,
-      store: true,
-      ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
-    }),
-    signal,
-  });
-  if (response.status === 401) return emit({ requestId, type: "error", message: "unauthorized" });
-  if (!response.ok || !response.body)
-    return emit({
-      requestId,
-      type: "error",
-      message: `http_${response.status}`,
-    });
-
-  let responseId: string | null = null;
-  const textStream = new TextStream(requestId, emit);
-  await readSse(
-    response.body,
-    (_name, json) => {
-      if (json === "[DONE]") return;
-      const event = parseJson(json);
-      if (!event) return;
-      const type = String(event.type ?? "");
-      if (type === "response.created" || type === "response.completed") {
-        const resp = event.response as { id?: string } | undefined;
-        if (resp?.id) responseId = resp.id;
-      } else if (type === "response.output_text.delta") {
-        textStream.append(String(event.delta ?? ""));
-      } else if (type === "response.output_item.added" || type === "response.output_item.done") {
-        const item = event.item as
-          | {
-              type?: string;
-              id?: string;
-              content?: unknown;
-              name?: string;
-              arguments?: string;
-              output?: { text?: string }[] | string;
-            }
-          | undefined;
-        if (item?.type === "message") {
-          if (type === "response.output_item.added") textStream.start(item.id);
-          textStream.snapshot(contentText(item.content));
-        } else if (type === "response.output_item.added" && item?.type === "function_call") {
-          emit({ requestId, type: "tool", step: hermesStep(item.name ?? "tool", item.arguments) });
-        } else if (type === "response.output_item.added" && item?.type === "function_call_output") {
-          const text = (
-            typeof item.output === "string"
-              ? item.output
-              : (item.output ?? []).map((part) => part?.text ?? "").join("")
-          ).slice(0, TOOL_OUTPUT_CHARS);
-          emit({ requestId, type: "toolResult", output: text });
-        }
-      } else if (type === "response.failed") {
-        const resp = event.response as { error?: { message?: string } } | undefined;
-        emit({
-          requestId,
-          type: "error",
-          message: resp?.error?.message ? `agent_error: ${resp.error.message}` : "agent_error",
-        });
-      }
-    },
-    resetIdle,
-  );
-  emit({ requestId, type: "done", responseId });
 }
 
 /** What an agent in an Otter chat is told about sending to Otter (send_message, a scheduled task's deliver). */

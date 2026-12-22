@@ -22,7 +22,6 @@ export function themeMergeTarget(
   const label = name.trim().toLowerCase();
   if (!label) return null;
   const id = themeIdFromName(name);
-  // A rename keeps the original id. Either the id or the visible label can match.
   return (
     getCustomThemes().find(
       (theme) =>
@@ -46,13 +45,108 @@ export function appearanceLockReason(
   return null;
 }
 
-function restoreMerge(target: ThemeDefinition, retired?: ThemeDefinition | null) {
+type SavedTheme = {
+  theme: ThemeDefinition;
+  context: Parameters<ThemeSaved>[1];
+  undo: () => void;
+};
+
+function attemptRollback(rollback: () => void) {
   try {
-    updateCustomTheme(target);
-    if (retired) installCustomTheme(retired);
+    rollback();
   } catch {
-    // Surface the original failure even if storage is also unavailable during rollback.
+    return;
   }
+}
+
+const otherAppearance = (appearance: ThemeAppearance) =>
+  appearance === "light" ? "dark" : "light";
+
+const keepCollection = (
+  theme: ThemeDefinition,
+  { collection }: ThemeDefinition,
+): ThemeDefinition => ({ ...theme, ...(collection ? { collection } : {}) });
+
+function mergeThemes(
+  draft: ThemeDraft,
+  editingTheme: ThemeDefinition | null,
+  target: ThemeDefinition,
+): SavedTheme {
+  const modes = editingTheme ? getThemeModes(editingTheme) : [draft.appearance];
+  const collision = modes.find((mode) => getThemeColorsForMode(target, mode));
+  if (collision) {
+    const taken = editingTheme ? `a ${collision} palette` : "light and dark palettes";
+    throw new Error(`“${target.label}” already has ${taken}. Pick another name.`);
+  }
+  const colors = colorsForSave(draft);
+  const merged = parseThemeFile({
+    version: THEME_FILE_VERSION,
+    id: target.id,
+    name: target.label,
+    appearance: target.appearance,
+    colors: target.colors,
+    variants: {
+      ...target.variants,
+      ...Object.fromEntries(modes.map((mode) => [mode, colors[mode]])),
+    },
+    ...(target.managed === true && !draft.advanced ? { managed: true } : {}),
+  });
+  const theme = updateCustomTheme(keepCollection(merged, target));
+  if (editingTheme) {
+    try {
+      removeCustomTheme(editingTheme.id);
+    } catch (cause) {
+      attemptRollback(() => updateCustomTheme(target));
+      throw cause;
+    }
+  }
+  return {
+    theme,
+    context: { created: false, mergedAppearance: modes[0] },
+    undo: () => {
+      updateCustomTheme(target);
+      if (editingTheme) installCustomTheme(editingTheme);
+    },
+  };
+}
+
+function updateTheme(draft: ThemeDraft, editingTheme: ThemeDefinition): SavedTheme {
+  const { appearance } = editingTheme;
+  const variant = otherAppearance(appearance);
+  const colors = colorsForSave(draft);
+  const updated = parseThemeFile({
+    version: THEME_FILE_VERSION,
+    id: editingTheme.id,
+    name: draft.name,
+    appearance,
+    colors: colors[appearance],
+    ...(getThemeColorsForMode(editingTheme, variant)
+      ? { variants: { [variant]: colors[variant] } }
+      : {}),
+    ...(draft.advanced ? {} : { managed: true }),
+  });
+  return {
+    theme: updateCustomTheme(keepCollection(updated, editingTheme)),
+    context: { created: false },
+    undo: () => {},
+  };
+}
+
+function createTheme(draft: ThemeDraft): SavedTheme {
+  const appearance = draft.singleAppearance ?? draft.appearance;
+  const variant = otherAppearance(appearance);
+  const colors = colorsForSave(draft);
+  const theme = installCustomTheme(
+    parseThemeFile({
+      version: THEME_FILE_VERSION,
+      name: draft.name,
+      appearance,
+      colors: colors[appearance],
+      ...(draft.singleAppearance ? {} : { variants: { [variant]: colors[variant] } }),
+      ...(draft.advanced ? {} : { managed: true }),
+    }),
+  );
+  return { theme, context: { created: true }, undo: () => removeCustomTheme(theme.id) };
 }
 
 export function saveTheme(
@@ -61,86 +155,13 @@ export function saveTheme(
   mergeTarget: ThemeDefinition | null,
   onSaved: ThemeSaved,
 ) {
-  const { name, appearance, advanced } = draft;
-  if (!name.trim()) throw new Error("Name your theme first.");
-  const colors = colorsForSave(draft);
-  let saved: ThemeDefinition;
-  let mergedAppearance: ThemeAppearance | undefined;
-
-  if (mergeTarget) {
-    const modes = editingTheme ? getThemeModes(editingTheme) : [appearance];
-    const collision = modes.find((mode) => getThemeColorsForMode(mergeTarget, mode));
-    if (collision) {
-      const taken = editingTheme ? `a ${collision} palette` : "light and dark palettes";
-      throw new Error(`“${mergeTarget.label}” already has ${taken}. Pick another name.`);
-    }
-    mergedAppearance = modes[0];
-    saved = updateCustomTheme({
-      ...parseThemeFile({
-        version: THEME_FILE_VERSION,
-        id: mergeTarget.id,
-        name: mergeTarget.label,
-        appearance: mergeTarget.appearance,
-        colors: mergeTarget.colors,
-        variants: {
-          ...mergeTarget.variants,
-          ...Object.fromEntries(modes.map((mode) => [mode, colors[mode]])),
-        },
-        ...(mergeTarget.managed === true && !advanced ? { managed: true } : {}),
-      }),
-      ...(mergeTarget.collection ? { collection: mergeTarget.collection } : {}),
-    });
-    if (editingTheme) {
-      try {
-        removeCustomTheme(editingTheme.id);
-      } catch (cause) {
-        // Undo the new palette so a retry won't collide with this partial merge.
-        restoreMerge(mergeTarget);
-        throw cause;
-      }
-    }
-  } else if (editingTheme) {
-    const base = editingTheme.appearance;
-    const variant = base === "light" ? "dark" : "light";
-    saved = updateCustomTheme({
-      ...parseThemeFile({
-        version: THEME_FILE_VERSION,
-        id: editingTheme.id,
-        name,
-        appearance: base,
-        colors: colors[base],
-        ...(getThemeColorsForMode(editingTheme, variant)
-          ? { variants: { [variant]: colors[variant] } }
-          : {}),
-        ...(advanced ? {} : { managed: true }),
-      }),
-      ...(editingTheme.collection ? { collection: editingTheme.collection } : {}),
-    });
-  } else {
-    const base = draft.singleAppearance ?? appearance;
-    const variant = base === "light" ? "dark" : "light";
-    saved = installCustomTheme(
-      parseThemeFile({
-        version: THEME_FILE_VERSION,
-        name,
-        appearance: base,
-        colors: colors[base],
-        ...(draft.singleAppearance ? {} : { variants: { [variant]: colors[variant] } }),
-        ...(advanced ? {} : { managed: true }),
-      }),
-    );
-  }
-
-  const created = !editingTheme && !mergedAppearance;
-  if (onSaved(saved, { created, ...(mergedAppearance ? { mergedAppearance } : {}) })) return;
-  if (created) {
-    try {
-      removeCustomTheme(saved.id);
-    } catch {
-      // A retry is only possible if storage still accepts writes.
-    }
-  } else if (mergeTarget && mergedAppearance) {
-    restoreMerge(mergeTarget, editingTheme);
-  }
+  if (!draft.name.trim()) throw new Error("Name your theme first.");
+  const updateOrCreate = () =>
+    editingTheme ? updateTheme(draft, editingTheme) : createTheme(draft);
+  const { theme, context, undo } = mergeTarget
+    ? mergeThemes(draft, editingTheme, mergeTarget)
+    : updateOrCreate();
+  if (onSaved(theme, context)) return;
+  attemptRollback(undo);
   throw new Error("Theme saved, but it could not be made active. Try again.");
 }

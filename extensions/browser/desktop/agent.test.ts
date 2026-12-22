@@ -495,3 +495,39 @@ it("rejects a stale command even if the debugger detached without its event", as
   expect(control(tab)).toBe(null);
   await expect(snapshot(tab)).resolves.toContain('button "Go"');
 });
+
+it("moves a tab through its history or to an address", async () => {
+  const tab = fakeTab(41);
+  const history = { goBack: vi.fn(), goForward: vi.fn() };
+  Object.assign(tab, { navigationHistory: history });
+  const navigate = (url?: string) => runAgentBrowser("navigate", { tabId: 41, url });
+  await navigate("back");
+  await navigate("forward");
+  expect(history.goBack).toHaveBeenCalledOnce();
+  expect(history.goForward).toHaveBeenCalledOnce();
+  expect(tab.loadURL).not.toHaveBeenCalled();
+  await navigate("example.com/a");
+  expect(await navigate("http://example.com")).toContain('button "Go"');
+  expect(tab.loadURL.mock.calls).toEqual([["https://example.com/a"], ["http://example.com"]]);
+});
+
+it.each(["other", "constructor"])('refuses the unknown command "%s"', async (command) => {
+  await expect(runAgentBrowser(command, {})).rejects.toThrow(`No browser command "${command}".`);
+});
+
+it("lists the user's tabs and the chat's own, never another chat's", async () => {
+  fakeTab(51);
+  fakeTab(52);
+  fakeTab(53);
+  replaceOwners([
+    [52, "mine"],
+    [53, "other"],
+  ]);
+  expect(await runAgentBrowser("tabs", { chatId: "mine" })).toMatchObject([
+    { tabId: 51, owner: "user" },
+    { tabId: 52, owner: "chat" },
+  ]);
+  await expect(runAgentBrowser("snapshot", { tabId: 53, chatId: "mine" })).rejects.toThrow(
+    "another chat's",
+  );
+});

@@ -49,60 +49,64 @@ const names = (people: string[]) =>
 const notice = (tone: "success" | "error", title: string, body?: string) =>
   host().notice({ tone, title, body });
 
-/** A document's or folder's sharing (the web's Share dialog); a shared drive's, its members. */
-export function ShareSheet() {
-  const params = useLocalSearchParams<{
-    type: "artifact" | "folder";
-    id: string;
-    name: string;
-    folder?: string;
-    url?: string;
-  }>();
+type ShareParams = {
+  type: "artifact" | "folder";
+  id: string;
+  name: string;
+  folder?: string;
+  url?: string;
+};
+type Change = <T extends { data: Sharing } | null>(
+  action: () => Promise<T>,
+) => Promise<T | undefined>;
+
+const holdsMembers = (sharing: Sharing | undefined) => sharing?.resource.folderKind === "shared";
+const isMyDrive = (sharing: Sharing | undefined) => sharing?.resource.folderKind === "personal";
+
+const emailsIn = (typed: string) => [
+  ...new Set(
+    typed
+      .split(/[\s,;]+/)
+      .map((e) => e.trim().toLowerCase())
+      .filter((e) => EMAIL.test(e)),
+  ),
+];
+
+function shareLink(params: ShareParams, sharing: Sharing | undefined) {
+  const page =
+    params.type === "folder" ? `${BASE}/home?folder=${encodeURIComponent(params.id)}` : BASE;
+  return sharing?.link?.url ?? params.url ?? page;
+}
+
+const copyLink = (link: string) =>
+  void Clipboard.setStringAsync(link).then(
+    () => notice("success", "Link copied"),
+    () => notice("error", "Couldn't copy it."),
+  );
+
+function whoGetsAccess(type: ShareParams["type"], sharing: Sharing | undefined) {
+  if (holdsMembers(sharing))
+    return "Members can open everything in this shared drive. Editors also add and change it.";
+  if (isMyDrive(sharing))
+    return "My Drive is yours alone. Share the folders and documents in it instead.";
+  if (sharing && !sharing.canShare)
+    return "You can see who has access. Ask an editor to share it with more people.";
+  return type === "folder"
+    ? "People get access to the folder and everything in it."
+    : "People get access to this document.";
+}
+
+function useSharing(target: ShareTarget) {
   const qc = useQueryClient();
   const refresh = useRefresh();
-  const target: ShareTarget = {
-    type: params.type,
-    id: params.id,
-    ...(params.folder ? { folderId: params.folder } : {}),
-  };
-  const queryKey = ["otter-drive", "sharing", params.type, params.id];
-  const sharing = useQuery({ queryKey, queryFn: () => driveApi.sharing(target), retry: false });
-  const me = useQuery({
-    queryKey: ["otter-drive", "me"],
-    queryFn: driveApi.me,
-    staleTime: Infinity,
+  const queryKey = ["otter-drive", "sharing", target.type, target.id];
+  const { data, error } = useQuery({
+    queryKey,
+    queryFn: () => driveApi.sharing(target),
+    retry: false,
   });
-  const [typed, setTyped] = useState("");
-  const [role, setRole] = useState<ShareRole>("editor");
-  const [notify, setNotify] = useState(true);
-  const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-
-  const data = sharing.data;
-  const isDrive = data?.resource.folderKind === "shared";
-  const isMyDrive = data?.resource.folderKind === "personal";
-  const emails = [
-    ...new Set(
-      typed
-        .split(/[\s,;]+/)
-        .map((e) => e.trim().toLowerCase())
-        .filter((e) => EMAIL.test(e)),
-    ),
-  ];
-  const you = (person: DrivePerson) => Boolean(me.data && person.userId === me.data.userId);
-  const link = () =>
-    data?.link?.url ??
-    params.url ??
-    (params.type === "folder" ? `${BASE}/home?folder=${encodeURIComponent(params.id)}` : BASE);
-  const copyLink = () =>
-    void Clipboard.setStringAsync(link()).then(
-      () => notice("success", "Link copied"),
-      () => notice("error", "Couldn't copy it."),
-    );
-
-  const change = async <T extends { data: Sharing } | null>(
-    action: () => Promise<T>,
-  ): Promise<T | undefined> => {
+  const change: Change = async (action) => {
     setBusy(true);
     try {
       const result = await action();
@@ -116,62 +120,210 @@ export function ShareSheet() {
       setBusy(false);
     }
   };
+  return { data, error, busy, change };
+}
+
+function noticeSent(
+  emails: string[],
+  drive: string | null,
+  notified: boolean | undefined,
+  notify: boolean,
+) {
+  if (drive !== null) return notice("success", `Added ${names(emails)} to ${drive}`);
+  const title = `Shared with ${names(emails)}`;
+  if (notified) return notice("success", title);
+  notice(
+    "success",
+    title,
+    notify ? "They weren't emailed, so send them the link." : "Send them the link to open it.",
+  );
+}
+
+function useInvitation(target: ShareTarget, sharing: Sharing | undefined, change: Change) {
+  const [typed, setTyped] = useState("");
+  const [role, setRole] = useState<ShareRole>("editor");
+  const [notify, setNotify] = useState(true);
+  const [message, setMessage] = useState("");
+  const emails = emailsIn(typed);
 
   const send = async () => {
-    if (!emails.length || !data) return;
+    if (!emails.length || !sharing) return;
+    const note = message.trim();
     const result = await change(() =>
-      driveApi.sharePeople(target, {
-        emails,
-        role,
-        notify,
-        ...(message.trim() ? { message: message.trim() } : {}),
-      }),
+      driveApi.sharePeople(target, { emails, role, notify, ...(note ? { message: note } : {}) }),
     );
     if (!result) return;
     setTyped("");
     setMessage("");
-    if (isDrive) notice("success", `Added ${names(emails)} to ${data.resource.name}`);
-    else if (result.notified) notice("success", `Shared with ${names(emails)}`);
-    else
-      notice(
-        "success",
-        `Shared with ${names(emails)}`,
-        notify ? "They weren't emailed, so send them the link." : "Send them the link to open it.",
-      );
+    const drive = holdsMembers(sharing) ? sharing.resource.name : null;
+    noticeSent(emails, drive, result.notified, notify);
   };
+  return { typed, setTyped, role, setRole, notify, setNotify, message, setMessage, emails, send };
+}
 
+function sendLabel(busy: boolean, toDrive: boolean, notify: boolean) {
+  if (busy) return "Sharing…";
+  if (toDrive) return "Add";
+  return notify ? "Send" : "Share";
+}
+
+function AddPeople({
+  invitation,
+  toDrive,
+  busy,
+}: {
+  invitation: ReturnType<typeof useInvitation>;
+  toDrive: boolean;
+  busy: boolean;
+}) {
+  const { emails, notify } = invitation;
+  const offersNotice = !toDrive && emails.length > 0;
+  const send = () => void invitation.send();
+  return (
+    <>
+      <SettingsSection title={toDrive ? "Add members" : "Add people"}>
+        <SettingsField
+          placeholder="Email addresses"
+          value={invitation.typed}
+          onChangeText={invitation.setTyped}
+          onSubmit={send}
+        />
+        <PickerRow
+          title="Role"
+          value={invitation.role}
+          options={ROLES}
+          onChange={(next) => invitation.setRole(next as ShareRole)}
+        />
+        {offersNotice ? (
+          <SettingsSwitchRow
+            title="Notify people"
+            value={notify}
+            onValueChange={invitation.setNotify}
+          />
+        ) : null}
+        {offersNotice && notify ? (
+          <SettingsField
+            placeholder="Message"
+            value={invitation.message}
+            onChangeText={invitation.setMessage}
+          />
+        ) : null}
+      </SettingsSection>
+      {emails.length ? (
+        <Button
+          title={sendLabel(busy, toDrive, notify)}
+          icon={toDrive ? "person.badge.plus" : "paperplane"}
+          variant="primary"
+          size="lg"
+          disabled={busy}
+          style={{ alignSelf: "stretch" }}
+          onPress={send}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function accessNote(entry: AccessEntry) {
+  if (entry.inheritedFrom) return `Access from “${entry.inheritedFrom.name}”`;
+  if (entry.viaLink) return "Opened the link";
+  return entry.userId ? null : "Hasn't signed in yet";
+}
+
+function PeopleWithAccess({
+  sharing,
+  isYou,
+  onEdit,
+}: {
+  sharing: Sharing;
+  isYou: (person: DrivePerson) => boolean;
+  onEdit: ((entry: AccessEntry) => void) | undefined;
+}) {
+  const { owner, drive, people, canShare } = sharing;
+  const toDrive = holdsMembers(sharing);
+  const editable = (entry: AccessEntry) =>
+    !entry.inheritedFrom && (canShare || (isYou(entry) && !toDrive));
+  return (
+    <SettingsSection title={toDrive ? "Members" : "People with access"}>
+      <PersonRow person={owner} you={isYou(owner)} trailing="Owner" />
+      {!toDrive && drive.kind === "shared" ? (
+        <SettingsCell>
+          <View style={{ width: 32, alignItems: "center" }}>
+            <Icon name="person.2.fill" size={16} color="mutedForeground" />
+          </View>
+          <View style={{ flex: 1, paddingVertical: 8 }}>
+            <Text size="base" numberOfLines={1}>
+              Members of {drive.name}
+            </Text>
+            <Text size="body" color="mutedForeground">
+              {drive.memberCount} {drive.memberCount === 1 ? "person" : "people"}
+            </Text>
+          </View>
+          <Text size="sm" color="mutedForeground">
+            Shared drive
+          </Text>
+        </SettingsCell>
+      ) : null}
+      {people.map((entry) => (
+        <PersonRow
+          key={entry.id}
+          person={entry}
+          you={isYou(entry)}
+          note={accessNote(entry)}
+          trailing={ROLE_LABEL[entry.role]}
+          onPress={onEdit && editable(entry) ? () => onEdit(entry) : undefined}
+        />
+      ))}
+    </SettingsSection>
+  );
+}
+
+/** A document's or folder's sharing (the web's Share dialog); a shared drive's, its members. */
+export function ShareSheet() {
+  const params = useLocalSearchParams<ShareParams>();
+  const target: ShareTarget = {
+    type: params.type,
+    id: params.id,
+    ...(params.folder ? { folderId: params.folder } : {}),
+  };
+  const { data, error, busy, change } = useSharing(target);
+  const me = useQuery({
+    queryKey: ["otter-drive", "me"],
+    queryFn: driveApi.me,
+    staleTime: Infinity,
+  });
+  const invitation = useInvitation(target, data, change);
+  const isYou = (person: DrivePerson) => Boolean(me.data && person.userId === me.data.userId);
+
+  const removeAccess = async (entry: AccessEntry) => {
+    const you = isYou(entry);
+    const left = await change(() => driveApi.setShareRole(target, entry.id, null));
+    if (left === undefined || !you) return;
+    notice("success", `Removed “${params.name}” from Shared with me`);
+    router.back();
+  };
   const editEntry = (entry: AccessEntry) => {
-    const self = you(entry);
-    const roles = data?.canShare ? (["viewer", "editor"] as const) : [];
-    const options = [
-      ...roles.map((r) => `${ROLE_LABEL[r]}${r === entry.role ? " ✓" : ""}`),
-      self ? "Remove my access" : "Remove access",
-      "Cancel",
-    ];
+    const roles: ShareRole[] = data?.canShare ? ["viewer", "editor"] : [];
     ActionSheetIOS.showActionSheetWithOptions(
       {
         title: entry.name || entry.email,
-        options,
+        options: [
+          ...roles.map((role) => `${ROLE_LABEL[role]}${role === entry.role ? " ✓" : ""}`),
+          isYou(entry) ? "Remove my access" : "Remove access",
+          "Cancel",
+        ],
         destructiveButtonIndex: roles.length,
         cancelButtonIndex: roles.length + 1,
       },
       (index) => {
-        if (index < roles.length) {
-          const next = roles[index]!;
-          if (next !== entry.role) void change(() => driveApi.setShareRole(target, entry.id, next));
-        } else if (index === roles.length) {
-          void change(() => driveApi.setShareRole(target, entry.id, null)).then((left) => {
-            if (left === undefined || !self) return;
-            notice("success", `Removed “${params.name}” from Shared with me`);
-            router.back();
-          });
-        }
+        const role = roles[index];
+        if (index === roles.length) void removeAccess(entry);
+        else if (role && role !== entry.role)
+          void change(() => driveApi.setShareRole(target, entry.id, role));
       },
     );
   };
-
-  const editLink = () => {
-    if (!data) return;
+  const editGeneralAccess = (sharing: Sharing) => {
     const choices: (ShareRole | null)[] = [null, "viewer", "editor"];
     ActionSheetIOS.showActionSheetWithOptions(
       {
@@ -182,35 +334,47 @@ export function ShareSheet() {
           "Anyone with the link can edit",
           "Cancel",
         ],
-        cancelButtonIndex: 3,
+        cancelButtonIndex: choices.length,
       },
       (index) => {
-        if (index > 2) return;
-        const next = choices[index]!;
-        if (next !== (data.link?.role ?? null))
+        const next = choices[index];
+        if (next !== undefined && next !== (sharing.link?.role ?? null))
           void change(() => driveApi.setShareLink(target, next));
       },
     );
   };
 
-  const description = isDrive
-    ? "Members can open everything in this shared drive. Editors also add and change it."
-    : isMyDrive
-      ? "My Drive is yours alone. Share the folders and documents in it instead."
-      : data && !data.canShare
-        ? "You can see who has access. Ask an editor to share it with more people."
-        : params.type === "folder"
-          ? "People get access to the folder and everything in it."
-          : "People get access to this document.";
+  const content = (sharing: Sharing) => (
+    <>
+      {sharing.canShare ? (
+        <AddPeople invitation={invitation} toDrive={holdsMembers(sharing)} busy={busy} />
+      ) : null}
+      <PeopleWithAccess sharing={sharing} isYou={isYou} onEdit={busy ? undefined : editEntry} />
+      {!holdsMembers(sharing) && !isMyDrive(sharing) ? (
+        <SettingsSection title="General access">
+          <GeneralAccess
+            sharing={sharing}
+            onPress={sharing.canShare && !busy ? () => editGeneralAccess(sharing) : undefined}
+          />
+        </SettingsSection>
+      ) : null}
+    </>
+  );
 
   return (
     <Sheet
-      title={isDrive ? "Members" : "Share"}
+      title={holdsMembers(data) ? "Members" : "Share"}
       onCancel={() => router.back()}
       cancelLabel="Close"
       trailing={
-        data && !isMyDrive ? (
-          <Button title="Copy link" icon="link" variant="glass" size="sm" onPress={copyLink} />
+        data && !isMyDrive(data) ? (
+          <Button
+            title="Copy link"
+            icon="link"
+            variant="glass"
+            size="sm"
+            onPress={() => copyLink(shareLink(params, data))}
+          />
         ) : undefined
       }
     >
@@ -218,103 +382,18 @@ export function ShareSheet() {
         <Text size="base" weight="semibold" numberOfLines={2}>
           {params.name}
         </Text>
-        <SettingsFooterText>{description}</SettingsFooterText>
+        <SettingsFooterText>{whoGetsAccess(params.type, data)}</SettingsFooterText>
       </View>
-      {sharing.error ? (
+      {error ? (
         <Text size="base" color="errorForeground" style={{ paddingHorizontal: 8 }}>
-          {errorText(sharing.error)}
+          {errorText(error)}
         </Text>
-      ) : !data ? (
+      ) : data ? (
+        content(data)
+      ) : (
         <View style={{ paddingVertical: 40, alignItems: "center" }}>
           <Spinner />
         </View>
-      ) : (
-        <>
-          {data.canShare ? (
-            <SettingsSection title={isDrive ? "Add members" : "Add people"}>
-              <SettingsField
-                placeholder="Email addresses"
-                value={typed}
-                onChangeText={setTyped}
-                onSubmit={() => void send()}
-              />
-              <PickerRow
-                title="Role"
-                value={role}
-                options={ROLES}
-                onChange={(next) => setRole(next as ShareRole)}
-              />
-              {!isDrive && emails.length ? (
-                <SettingsSwitchRow title="Notify people" value={notify} onValueChange={setNotify} />
-              ) : null}
-              {!isDrive && emails.length && notify ? (
-                <SettingsField placeholder="Message" value={message} onChangeText={setMessage} />
-              ) : null}
-            </SettingsSection>
-          ) : null}
-          {data.canShare && emails.length ? (
-            <Button
-              title={busy ? "Sharing…" : isDrive ? "Add" : notify ? "Send" : "Share"}
-              icon={isDrive ? "person.badge.plus" : "paperplane"}
-              variant="primary"
-              size="lg"
-              disabled={busy}
-              style={{ alignSelf: "stretch" }}
-              onPress={() => void send()}
-            />
-          ) : null}
-          <SettingsSection title={isDrive ? "Members" : "People with access"}>
-            <PersonRow person={data.owner} you={you(data.owner)} trailing="Owner" />
-            {!isDrive && data.drive.kind === "shared" ? (
-              <SettingsCell>
-                <View style={{ width: 32, alignItems: "center" }}>
-                  <Icon name="person.2.fill" size={16} color="mutedForeground" />
-                </View>
-                <View style={{ flex: 1, paddingVertical: 8 }}>
-                  <Text size="base" numberOfLines={1}>
-                    Members of {data.drive.name}
-                  </Text>
-                  <Text size="body" color="mutedForeground">
-                    {data.drive.memberCount} {data.drive.memberCount === 1 ? "person" : "people"}
-                  </Text>
-                </View>
-                <Text size="sm" color="mutedForeground">
-                  Shared drive
-                </Text>
-              </SettingsCell>
-            ) : null}
-            {data.people.map((entry) => {
-              const self = you(entry);
-              const editable = !entry.inheritedFrom && (data.canShare || (self && !isDrive));
-              return (
-                <PersonRow
-                  key={entry.id}
-                  person={entry}
-                  you={self}
-                  note={
-                    entry.inheritedFrom
-                      ? `Access from “${entry.inheritedFrom.name}”`
-                      : entry.viaLink
-                        ? "Opened the link"
-                        : entry.userId
-                          ? null
-                          : "Hasn't signed in yet"
-                  }
-                  trailing={ROLE_LABEL[entry.role]}
-                  onPress={editable && !busy ? () => editEntry(entry) : undefined}
-                />
-              );
-            })}
-          </SettingsSection>
-          {!isDrive && !isMyDrive ? (
-            <SettingsSection title="General access">
-              <GeneralAccess
-                sharing={data}
-                onPress={data.canShare && !busy ? editLink : undefined}
-              />
-            </SettingsSection>
-          ) : null}
-        </>
       )}
     </Sheet>
   );

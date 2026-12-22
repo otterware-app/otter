@@ -4,7 +4,7 @@
  * menu in the page, 1Password's) through their own sessions, and clicks and keys go in as the
  * user's own input would (trusted), which extensions such as 1Password require.
  */
-import { webContents } from "electron";
+import { webContents, type WebContents } from "electron";
 
 import { click, press, scroll, type } from "./agent/input.ts";
 import { settle } from "./agent/navigation.ts";
@@ -18,6 +18,7 @@ import {
   replaceOwners,
   tab,
   userControls,
+  type Attached,
 } from "./agent/session.ts";
 import { snapshotOf } from "./agent/snapshot.ts";
 import { diagnosticsReport } from "./diagnostics.ts";
@@ -90,67 +91,82 @@ export async function runAgentBrowser(
   }
 }
 
-async function run(command: string, args: Record<string, unknown>): Promise<unknown> {
+type CommandArgs = Record<string, unknown>;
+
+const withScheme = (url: string) => (/^[a-z-]+:/i.test(url) ? url : `https://${url}`);
+
+async function takeTab({ tabId }: CommandArgs, chatId: string | undefined) {
+  const contents = tab(tabId);
+  if (!chatId) throw new Error("Only a chat can take a tab.");
+  if (ownerOf(contents.id) !== chatId) {
+    assignOwner(contents.id, chatId);
+    host().broadcast("browser:takeTab", { webContentsId: contents.id, chatId });
+  }
+  letAgentsIn(contents.id);
+  return snapshot(tabId);
+}
+
+async function openTab({ url }: CommandArgs, chatId: string | undefined) {
+  const tabId = await createTab(withScheme(String(url ?? "")), true, chatId);
+  if (tabId === null) throw new Error("Couldn't open that page.");
+  mayUse(tabId, chatId);
+  const page = agentTab(tabId);
+  await settle(page);
+  return snapshotOf(page);
+}
+
+function startNavigation(contents: WebContents, target: string): Promise<void> | undefined {
+  if (target === "back") contents.navigationHistory.goBack();
+  else if (target === "forward") contents.navigationHistory.goForward();
+  else return contents.loadURL(withScheme(target)).catch(() => {});
+  return undefined;
+}
+
+async function navigate({ tabId, url }: CommandArgs) {
+  const page = await attach(agentTab(tabId));
+  page.signal.throwIfAborted();
+  await settle(page, startNavigation(page.contents, String(url ?? "")));
+  return snapshotOf(page);
+}
+
+const withInput =
+  (perform: (page: Attached, args: CommandArgs) => Promise<void>) => async (args: CommandArgs) => {
+    const page = await attach(agentTab(args.tabId));
+    page.signal.throwIfAborted();
+    await perform(page, args);
+    await settle(page);
+    return snapshotOf(page);
+  };
+
+async function screenshot({ tabId }: CommandArgs) {
+  const { contents, signal } = agentTab(tabId);
+  const [width] = (await contents.executeJavaScript("[innerWidth]")) as number[];
+  signal.throwIfAborted();
+  const image = (await contents.capturePage()).resize({ width: width! });
+  signal.throwIfAborted();
+  return { image: image.toPNG().toString("base64"), mimeType: "image/png" };
+}
+
+type Command = (args: CommandArgs, chatId: string | undefined) => unknown;
+
+const commands = new Map<string, Command>([
+  ["tabs", (_args, chatId) => tabs(chatId)],
+  ["take", takeTab],
+  ["open", openTab],
+  ["snapshot", ({ tabId }) => snapshot(tabId)],
+  ["navigate", navigate],
+  ["click", withInput(click)],
+  ["type", withInput(type)],
+  ["press", withInput((page, { key }) => press(page, key))],
+  ["scroll", withInput(scroll)],
+  ["screenshot", screenshot],
+  ["diagnostics", ({ tabId }) => diagnosticsReport({ tab: tab(tabId).id, minutes: 60 })],
+]);
+
+async function run(command: string, args: CommandArgs): Promise<unknown> {
   const chatId = typeof args.chatId === "string" ? args.chatId : undefined;
   if (args.tabId !== undefined) mayUse(args.tabId, chatId);
-  switch (command) {
-    case "tabs":
-      return tabs(chatId);
-    case "take": {
-      const contents = tab(args.tabId);
-      if (!chatId) throw new Error("Only a chat can take a tab.");
-      if (ownerOf(contents.id) !== chatId) {
-        assignOwner(contents.id, chatId);
-        host().broadcast("browser:takeTab", { webContentsId: contents.id, chatId });
-      }
-      letAgentsIn(contents.id);
-      return snapshot(args.tabId);
-    }
-    case "open": {
-      const url = String(args.url ?? "");
-      const tabId = await createTab(/^[a-z-]+:/i.test(url) ? url : `https://${url}`, true, chatId);
-      if (tabId === null) throw new Error("Couldn't open that page.");
-      mayUse(tabId, chatId);
-      const page = agentTab(tabId);
-      await settle(page);
-      return snapshotOf(page);
-    }
-    case "snapshot":
-      return snapshot(args.tabId);
-    case "navigate":
-    case "click":
-    case "type":
-    case "press":
-    case "scroll": {
-      const page = await attach(agentTab(args.tabId));
-      page.signal.throwIfAborted();
-      let navigation: Promise<void> | undefined;
-      if (command === "navigate") {
-        const { contents } = page;
-        const url = String(args.url ?? "");
-        if (url === "back") contents.navigationHistory.goBack();
-        else if (url === "forward") contents.navigationHistory.goForward();
-        else
-          navigation = contents
-            .loadURL(/^[a-z-]+:/i.test(url) ? url : `https://${url}`)
-            .catch(() => {});
-      } else if (command === "click") await click(page, args);
-      else if (command === "type") await type(page, args);
-      else if (command === "press") await press(page, args.key);
-      else await scroll(page, args);
-      await settle(page, navigation);
-      return snapshotOf(page);
-    }
-    case "screenshot": {
-      const { contents, signal } = agentTab(args.tabId);
-      const [width] = (await contents.executeJavaScript("[innerWidth]")) as number[];
-      signal.throwIfAborted();
-      const image = (await contents.capturePage()).resize({ width: width! });
-      signal.throwIfAborted();
-      return { image: image.toPNG().toString("base64"), mimeType: "image/png" };
-    }
-    case "diagnostics":
-      return diagnosticsReport({ tab: tab(args.tabId).id, minutes: 60 });
-  }
-  throw new Error(`No browser command "${command}".`);
+  const perform = commands.get(command);
+  if (!perform) throw new Error(`No browser command "${command}".`);
+  return perform(args, chatId);
 }

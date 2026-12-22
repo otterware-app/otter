@@ -15,46 +15,119 @@ function validateGrants(release: ExtensionRelease, grants: ExtensionPermission[]
     throw new UserError("Review the permissions for this version.");
 }
 
+type ReleaseChange = Extract<CatalogChange, { sha256: string }>;
+
 function switchRelease(
   state: CatalogState,
   entry: CatalogEntry,
   current: Installation | undefined,
   release: ExtensionRelease | null,
-  change: Extract<CatalogChange, { sha256: string }>,
+  change: ReleaseChange,
 ) {
   if (!release || release.sha256 !== change.sha256) throw changed();
   validateGrants(release, change.grants);
-  if (current) {
-    if (change.op === "install") throw changed();
-    if (change.op === "import") {
-      if (
-        current.source !== "developer" ||
-        compareVersions(release.version, current.release.version) <= 0 ||
-        (current.previous?.version === release.version &&
-          current.previous.sha256 !== release.sha256)
-      )
-        throw new UserError("Choose a newer development version with a unique digest.");
-    }
-    if (change.op === "update" && !canUpdate(entry)) throw changed();
-    current.activation = crypto.randomUUID();
-    // Keep the last digest even if that version is temporarily missing from a private feed.
-    // The directory verifies it again before showing it as a rollback target.
-    current.previous = current.release;
-    current.release = release;
-    current.grants = change.grants;
-  } else {
-    if (change.op !== "install" && change.op !== "import") throw changed();
-    if (state.installs.length + state.unavailable.size >= CATALOG_LIMITS.installations)
-      throw new UserError("Remove an extension before installing another.");
-    state.installs.push({
-      source: entry.source,
-      activation: crypto.randomUUID(),
-      release,
-      grants: change.grants,
-      enabled: true,
-      connections: [],
-      previous: null,
-    });
+  if (current) replaceRelease(entry, current, release, change);
+  else install(state, entry, release, change);
+}
+
+function replaceRelease(
+  entry: CatalogEntry,
+  current: Installation,
+  release: ExtensionRelease,
+  change: ReleaseChange,
+) {
+  if (change.op === "install") throw changed();
+  if (change.op === "import") validateImport(current, release);
+  if (change.op === "update" && !canUpdate(entry)) throw changed();
+  current.activation = crypto.randomUUID();
+  // Keep the last digest even if that version is temporarily missing from a private feed.
+  // The directory verifies it again before showing it as a rollback target.
+  current.previous = current.release;
+  current.release = release;
+  current.grants = change.grants;
+}
+
+function validateImport(
+  { source, release: installed, previous }: Installation,
+  release: ExtensionRelease,
+) {
+  const isNewer = compareVersions(release.version, installed.version) > 0;
+  const rewritesPrevious =
+    previous?.version === release.version && previous.sha256 !== release.sha256;
+  if (source !== "developer" || !isNewer || rewritesPrevious)
+    throw new UserError("Choose a newer development version with a unique digest.");
+}
+
+function install(
+  state: CatalogState,
+  { source }: CatalogEntry,
+  release: ExtensionRelease,
+  { op, grants }: ReleaseChange,
+) {
+  if (op !== "install" && op !== "import") throw changed();
+  if (state.installs.length + state.unavailable.size >= CATALOG_LIMITS.installations)
+    throw new UserError("Remove an extension before installing another.");
+  state.installs.push({
+    source,
+    activation: crypto.randomUUID(),
+    release,
+    grants,
+    enabled: true,
+    connections: [],
+    previous: null,
+  });
+}
+
+function disconnect(owner: string, { connections, release }: Installation, connectionId: string) {
+  const at = connections.findIndex((item) => item.id === connectionId);
+  if (at < 0) throw changed();
+  removeItems(owner, release.otter.id, connectionId);
+  connections.splice(at, 1);
+}
+
+function setGrants(current: Installation, grants: ExtensionPermission[]) {
+  validateGrants(current.release, grants);
+  const isSame =
+    grants.length === current.grants.length &&
+    grants.every((permission) => current.grants.includes(permission));
+  if (!isSame) current.activation = crypto.randomUUID();
+  current.grants = grants;
+}
+
+function connect({ enabled, grants, connections }: Installation, name: string) {
+  if (!enabled || !grants.includes("storage.local"))
+    throw new UserError("Enable local storage for this extension first.");
+  if (connections.length >= CATALOG_LIMITS.connections)
+    throw new UserError(`This extension already has ${CATALOG_LIMITS.connections} connections.`);
+  if (connections.some((connection) => connection.name.toLowerCase() === name.toLowerCase()))
+    throw new UserError("Choose another connection name.");
+  connections.push({ id: crypto.randomUUID(), name, count: 0 });
+}
+
+function changeInstalled(
+  state: CatalogState,
+  current: Installation,
+  change: Exclude<CatalogChange, ReleaseChange>,
+  blocked: string | undefined,
+) {
+  switch (change.op) {
+    case "uninstall":
+      removeItems(state.owner, change.id);
+      state.installs.splice(state.installs.indexOf(current), 1);
+      return;
+    case "disconnect":
+      return disconnect(state.owner, current, change.connectionId);
+  }
+  if (blocked) throw new UserError(blocked);
+  switch (change.op) {
+    case "enable":
+      if (change.enabled !== current.enabled) current.activation = crypto.randomUUID();
+      current.enabled = change.enabled;
+      return;
+    case "grants":
+      return setGrants(current, change.grants);
+    case "connect":
+      return connect(current, change.name);
   }
 }
 
@@ -74,8 +147,7 @@ export function changeInstall(
     state.unavailable.delete(id);
     return;
   }
-  const index = state.installs.findIndex((install) => install.release.otter.id === id);
-  const current = state.installs[index];
+  const current = state.installs.find((install) => install.release.otter.id === id);
   const entry =
     directory.snapshot(state).entries.find((item) => item.id === id) ??
     (imported && { id, source: "developer" as const, latest: null, installed: null });
@@ -85,41 +157,6 @@ export function changeInstall(
       change.op === "rollback" ? (entry.installed?.previous ?? null) : (imported ?? entry.latest);
     return switchRelease(state, entry, current, release, change);
   }
-
   if (!current) throw changed();
-  if (change.op === "uninstall") {
-    removeItems(state.owner, id);
-    state.installs.splice(index, 1);
-    return;
-  }
-  if (change.op === "disconnect") {
-    const at = current.connections.findIndex((item) => item.id === change.connectionId);
-    if (at < 0) throw changed();
-    removeItems(state.owner, id, change.connectionId);
-    current.connections.splice(at, 1);
-    return;
-  }
-  if (entry.blocked) throw new UserError(entry.blocked);
-  if (change.op === "enable" && change.enabled !== current.enabled) {
-    current.activation = crypto.randomUUID();
-    current.enabled = change.enabled;
-  }
-  if (change.op === "grants") {
-    validateGrants(current.release, change.grants);
-    if (
-      change.grants.length !== current.grants.length ||
-      change.grants.some((permission) => !current.grants.includes(permission))
-    )
-      current.activation = crypto.randomUUID();
-    current.grants = change.grants;
-  }
-  if (change.op === "connect") {
-    if (!current.enabled || !current.grants.includes("storage.local"))
-      throw new UserError("Enable local storage for this extension first.");
-    if (current.connections.length >= CATALOG_LIMITS.connections)
-      throw new UserError(`This extension already has ${CATALOG_LIMITS.connections} connections.`);
-    if (current.connections.some(({ name }) => name.toLowerCase() === change.name.toLowerCase()))
-      throw new UserError("Choose another connection name.");
-    current.connections.push({ id: crypto.randomUUID(), name: change.name, count: 0 });
-  }
+  changeInstalled(state, current, change, entry.blocked);
 }

@@ -142,6 +142,24 @@ describe("OpenClaw text projections", () => {
     expect(transcript(events)).toEqual([openClawMessageText(message)]);
   });
 
+  it("extends the answer with a longer final after a preamble that never ended", () => {
+    const events: ChatEvent[] = [];
+    const text = new OpenClawText("run", (event) => events.push(event));
+    text.preamble("p1", "Checking the index.", false);
+    text.assistant({ itemId: "a1", text: "The index is" });
+    text.chat({ message: { content: "The index is healthy." } }, true);
+    expect(transcript(events)).toEqual(["Checking the index.", "The index is healthy."]);
+  });
+
+  it("shows a final of its own after an answer that followed an unfinished preamble", () => {
+    const events: ChatEvent[] = [];
+    const text = new OpenClawText("run", (event) => events.push(event));
+    text.preamble("p1", "Checking.", false);
+    text.assistant({ itemId: "a1", text: "Found 3 records." });
+    text.chat({ message: { content: "They are A, B and C." } }, true);
+    expect(transcript(events)).toEqual(["Checking.", "Found 3 records.", "They are A, B and C."]);
+  });
+
   it("reconciles preamble then assistant for the same item without duplicating", () => {
     const events: ChatEvent[] = [];
     const text = new OpenClawText("run", (event) => events.push(event));
@@ -522,5 +540,141 @@ describe("OpenClaw text projections", () => {
       "Chart ready.\n\n![Chart](<otter-artifact:art-1>)",
       "Summary complete.",
     ]);
+  });
+});
+
+describe("OpenClaw text events", () => {
+  function recorded(act: (text: OpenClawText) => void): string[] {
+    const events: string[] = [];
+    act(
+      new OpenClawText("run", (event) => {
+        if (event.type === "delta" || event.type === "text")
+          events.push(`${event.type} ${event.id} ${event.text}`);
+      }),
+    );
+    return events;
+  }
+
+  it("gives text without an item its own id after every boundary", () => {
+    expect(
+      recorded((text) => {
+        text.assistant({ delta: "One" });
+        text.boundary();
+        text.boundary();
+        text.assistant({ delta: "Two" });
+        text.nextRun();
+        text.assistant({ delta: "Three" });
+      }),
+    ).toEqual(["delta run:text:0 One", "delta run:text:2 Two", "delta run:text:3 Three"]);
+  });
+
+  it("replays the open text whole, and nothing once its item ended", () => {
+    expect(
+      recorded((text) => {
+        text.replay();
+        text.preamble("p1", "Check", false);
+        text.preamble("p1", "Checking", false);
+        text.replay();
+        text.preamble("p1", "Checking", true);
+        text.replay();
+      }),
+    ).toEqual(["delta p1 Check", "delta p1 ing", "text p1 Checking"]);
+  });
+
+  it("receives the whole preamble so far each time, and separates unnamed ones by their end", () => {
+    expect(
+      recorded((text) => {
+        text.preamble(undefined, "Look", false);
+        text.preamble(undefined, "Looking", false);
+        text.preamble(undefined, "Lo", false);
+        text.preamble(undefined, "Looking.", true);
+        text.preamble(undefined, "Looking.", true);
+      }),
+    ).toEqual([
+      "delta run:text:1 Look",
+      "delta run:text:1 ing",
+      "delta run:text:1 .",
+      "delta run:text:2 Looking.",
+    ]);
+  });
+
+  it("revises an earlier item in place, growing it unless told to replace it", () => {
+    expect(
+      recorded((text) => {
+        text.assistant({ itemId: "a", text: "First." });
+        text.assistant({ itemId: "b", text: "Second." });
+        text.assistant({ itemId: "a", text: "Fir" });
+        text.assistant({ itemId: "a", text: "Other." });
+        text.assistant({ itemId: "a", text: "First. More." });
+        text.assistant({ itemId: "a", text: "", replace: true });
+        text.assistant({ itemId: "b", delta: " Still open." });
+      }),
+    ).toEqual([
+      "delta a First.",
+      "delta b Second.",
+      "text a First. More.",
+      "text a ",
+      "delta b  Still open.",
+    ]);
+  });
+
+  it("empties a chat reply that turns out to repeat what was shown, then shows what follows it", () => {
+    expect(
+      recorded((text) => {
+        text.preamble("p1", "Step one.", true);
+        text.chat({ deltaText: "Other" });
+        text.chat({ deltaText: "Step", replace: true });
+        text.chat({ deltaText: " one.\n\nAnswer" });
+      }),
+    ).toEqual([
+      "delta p1 Step one.",
+      "delta run:text:1 Other",
+      "text run:text:1 ",
+      "delta run:text:1 Answer",
+    ]);
+  });
+
+  it("ignores chat deltas while a preamble is open or once the agent stream has text", () => {
+    expect(
+      recorded((text) => {
+        text.preamble("p1", "Looking", false);
+        text.chat({ deltaText: "Unrelated" });
+        text.assistant({ itemId: "a", text: "Answer" });
+        text.chat({ deltaText: " more" });
+      }),
+    ).toEqual(["delta p1 Looking", "delta a Answer"]);
+  });
+
+  it("keeps an unrelated assistant item apart from the chat reply before it", () => {
+    expect(
+      recorded((text) => {
+        text.chat({ deltaText: "Hello" });
+        text.assistant({ itemId: "a", text: "Goodbye" });
+      }),
+    ).toEqual(["delta run:text:0 Hello", "delta a Goodbye"]);
+  });
+
+  it("completes the open text from a final, then adds only images shown nowhere", () => {
+    const image = (name: string) => ({ type: "image", url: name, alt: name });
+    expect(
+      recorded((text) => {
+        text.assistant({ itemId: "a", text: "Before ![one](<one>)" });
+        text.boundary();
+        text.assistant({ itemId: "b", text: "Two charts" });
+        text.chat(
+          {
+            message: {
+              content: [
+                image("one"),
+                { type: "text", text: "Two charts" },
+                image("two"),
+                { type: "image" },
+              ],
+            },
+          },
+          true,
+        );
+      }),
+    ).toEqual(["delta a Before ![one](<one>)", "delta b Two charts", "delta b \n\n![two](<two>)"]);
   });
 });

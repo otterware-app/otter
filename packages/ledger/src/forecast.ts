@@ -25,6 +25,7 @@ const DAY = 86_400_000;
 const ms = (day: string) => Date.parse(`${day}T00:00:00Z`);
 const iso = (at: number) => new Date(at).toISOString().slice(0, 10);
 const addDays = (day: string, n: number) => iso(ms(day) + n * DAY);
+const compareDays = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const daysBetween = (from: string, to: string) => Math.round((ms(to) - ms(from)) / DAY);
 
 /** The same day of a later month, or that month's last when it has no such day. */
@@ -154,9 +155,7 @@ function detect(lines: readonly ForecastLine[], today: string, off: ReadonlySet<
       amounts.set(line.amountMinor, [...(amounts.get(line.amountMinor) ?? []), line]);
     for (const [amount, of] of amounts) add(`${key}|${amount}`, of);
   }
-  return found.sort(({ recurring: a }, { recurring: b }) =>
-    a.nextOn < b.nextOn ? -1 : a.nextOn > b.nextOn ? 1 : 0,
-  );
+  return found.sort((a, b) => compareDays(a.recurring.nextOn, b.recurring.nextOn));
 }
 
 type Coming = { item: Omit<Expected, "balanceMinor">; income: boolean };
@@ -174,6 +173,115 @@ const occurrence = (s: Recurring, transfer: boolean, on: string, late: boolean):
   income: s.amountMinor > 0 && !transfer,
 });
 
+function occurrencesUntil(until: string, today: string, series: readonly Series[]): Coming[] {
+  const coming: Coming[] = [];
+  for (const { recurring, transfer } of series) {
+    if (recurring.off) continue;
+    const { next } = CADENCES.find((c) => c.cadence === recurring.cadence)!;
+    if (recurring.late) coming.push(occurrence(recurring, transfer, today, true));
+    for (let on = recurring.nextOn; on <= until; on = next(on))
+      if (on >= today) coming.push(occurrence(recurring, transfer, on, false));
+  }
+  return coming.sort(byDayLateThenLowestAmount);
+}
+
+const byDayLateThenLowestAmount = ({ item: a }: Coming, { item: b }: Coming) =>
+  compareDays(a.on, b.on) || Number(b.late) - Number(a.late) || a.amountMinor - b.amountMinor;
+
+const untouched = (account: Account, today: string): AccountForecast => ({
+  accountId: account.id,
+  currency: account.currency,
+  balanceMinor: account.balanceMinor,
+  lowestMinor: account.balanceMinor,
+  lowestOn: today,
+  shortOn: null,
+  payday: null,
+  leftMinor: null,
+});
+
+function runBalances(
+  coming: readonly Coming[],
+  accounts: ReadonlyMap<string, Account>,
+  today: string,
+): { expected: Expected[]; forecasts: AccountForecast[] } {
+  const balances = new Map<string, number>();
+  const forecasts = new Map<string, AccountForecast>();
+  const expected = coming.map(({ item }) => {
+    const account = accounts.get(item.accountId)!;
+    const balanceMinor = (balances.get(account.id) ?? account.balanceMinor) + item.amountMinor;
+    balances.set(account.id, balanceMinor);
+    const forecast = forecasts.get(account.id) ?? untouched(account, today);
+    forecasts.set(account.id, forecast);
+    if (balanceMinor < forecast.lowestMinor) {
+      forecast.lowestMinor = balanceMinor;
+      forecast.lowestOn = item.on;
+    }
+    const normallyOwes = account.kind === "card";
+    if (balanceMinor < 0 && item.amountMinor < 0 && !normallyOwes) forecast.shortOn ??= item.on;
+    return { ...item, balanceMinor };
+  });
+  return { expected, forecasts: [...forecasts.values()] };
+}
+
+function withPayday(forecast: AccountForecast, coming: readonly Coming[]): AccountForecast {
+  const here = coming.filter(({ item }) => item.accountId === forecast.accountId);
+  const [largestIncome] = here
+    .filter(({ income }) => income)
+    .sort((a, b) => b.item.amountMinor - a.item.amountMinor);
+  if (!largestIncome) return forecast;
+  const payday = here.find(({ item }) => item.recurringId === largestIncome.item.recurringId)!.item;
+  const beforePayday = here
+    .filter(({ item }) => item.on < payday.on)
+    .reduce((sum, { item }) => sum + item.amountMinor, 0);
+  return {
+    ...forecast,
+    payday: { on: payday.on, name: payday.name, amountMinor: payday.amountMinor },
+    leftMinor: forecast.balanceMinor + beforePayday,
+  };
+}
+
+type MonthTotal = Forecast["month"][number];
+
+const emptyMonth = (currency: string): MonthTotal => ({
+  currency,
+  seenInMinor: 0,
+  seenOutMinor: 0,
+  expectedInMinor: 0,
+  expectedOutMinor: 0,
+});
+
+function monthTotals(
+  series: readonly Series[],
+  coming: readonly Coming[],
+  today: string,
+): MonthTotal[] {
+  const month = today.slice(0, 7);
+  const monthEnd = addDays(addMonths(`${month}-01`, 1), -1);
+  const totals = new Map<string, MonthTotal>();
+  const count = (currency: string, amount: number, seen: boolean) => {
+    const total = totals.get(currency) ?? emptyMonth(currency);
+    totals.set(currency, total);
+    const seenAmount = seen ? amount : 0;
+    if (amount > 0) {
+      total.expectedInMinor += amount;
+      total.seenInMinor += seenAmount;
+    } else {
+      total.expectedOutMinor += amount;
+      total.seenOutMinor += seenAmount;
+    }
+  };
+  for (const { recurring, transfer, lines } of series) {
+    if (recurring.off || transfer) continue;
+    lines
+      .filter((line) => line.bookedOn.slice(0, 7) === month)
+      .forEach((line) => count(recurring.currency, line.amountMinor, true));
+    coming
+      .filter(({ item }) => item.recurringId === recurring.id && item.on <= monthEnd)
+      .forEach(({ item }) => count(recurring.currency, item.amountMinor, false));
+  }
+  return [...totals.values()];
+}
+
 /**
  * Where the workspace's money is headed, from what recurs in `lines` (booked, oldest first,
  * none after `today`): each series' occurrences until `days` from today, each account's balance
@@ -187,109 +295,16 @@ export function project(
   days: number,
 ): Forecast {
   const until = addDays(today, days);
-  const monthEnd = addDays(addMonths(`${today.slice(0, 8)}01`, 1), -1);
   const open = new Map(accounts.filter((a) => !a.archived).map((a) => [a.id, a]));
   const series = detect(lines, today, off).filter((s) => open.has(s.recurring.accountId));
-
-  const coming: Coming[] = [];
-  for (const { recurring: s, transfer } of series) {
-    if (s.off) continue;
-    const step = CADENCES.find((c) => c.cadence === s.cadence)!.next;
-    // What was due and hasn't come is expected still, once, now.
-    if (s.late) coming.push(occurrence(s, transfer, today, true));
-    for (let on = s.nextOn; on <= until; on = step(on))
-      if (on >= today) coming.push(occurrence(s, transfer, on, false));
-  }
-  // Within a day, what goes out before what comes in: the careful order.
-  coming.sort(
-    ({ item: a }, { item: b }) =>
-      (a.on < b.on ? -1 : a.on > b.on ? 1 : 0) ||
-      Number(b.late) - Number(a.late) ||
-      a.amountMinor - b.amountMinor,
-  );
-
-  const running = new Map<string, number>();
-  const forecasts = new Map<string, AccountForecast>();
-  const expected: Expected[] = [];
-  for (const { item } of coming) {
-    const account = open.get(item.accountId)!;
-    const balance = (running.get(account.id) ?? account.balanceMinor) + item.amountMinor;
-    running.set(account.id, balance);
-    expected.push({ ...item, balanceMinor: balance });
-    const forecast =
-      forecasts.get(account.id) ??
-      ({
-        accountId: account.id,
-        currency: account.currency,
-        balanceMinor: account.balanceMinor,
-        lowestMinor: account.balanceMinor,
-        lowestOn: today,
-        shortOn: null,
-        payday: null,
-        leftMinor: null,
-      } satisfies AccountForecast);
-    if (balance < forecast.lowestMinor) {
-      forecast.lowestMinor = balance;
-      forecast.lowestOn = item.on;
-    }
-    // A card's balance is what's owed on it: below zero is its ordinary state.
-    if (balance < 0 && item.amountMinor < 0 && !forecast.shortOn && account.kind !== "card")
-      forecast.shortOn = item.on;
-    forecasts.set(account.id, forecast);
-  }
-  for (const forecast of forecasts.values()) {
-    const here = coming.filter(({ item }) => item.accountId === forecast.accountId);
-    const pay = here
-      .filter(({ income }) => income)
-      .sort((a, b) => b.item.amountMinor - a.item.amountMinor)[0];
-    if (!pay) continue;
-    const first = here.find(({ item }) => item.recurringId === pay.item.recurringId)!.item;
-    forecast.payday = { on: first.on, name: first.name, amountMinor: first.amountMinor };
-    forecast.leftMinor =
-      forecast.balanceMinor +
-      here
-        .filter(({ item }) => item.on < first.on)
-        .reduce((sum, { item }) => sum + item.amountMinor, 0);
-  }
-
-  const month = new Map<string, Forecast["month"][number]>();
-  const monthOf = (currency: string) => {
-    const found = month.get(currency) ?? {
-      currency,
-      seenInMinor: 0,
-      seenOutMinor: 0,
-      expectedInMinor: 0,
-      expectedOutMinor: 0,
-    };
-    month.set(currency, found);
-    return found;
-  };
-  const count = (currency: string, amount: number, seen: boolean) => {
-    const of = monthOf(currency);
-    if (amount > 0) {
-      of.expectedInMinor += amount;
-      if (seen) of.seenInMinor += amount;
-    } else {
-      of.expectedOutMinor += amount;
-      if (seen) of.seenOutMinor += amount;
-    }
-  };
-  for (const { recurring: s, transfer, lines: of } of series) {
-    if (s.off || transfer) continue;
-    for (const line of of)
-      if (line.bookedOn.slice(0, 7) === today.slice(0, 7))
-        count(s.currency, line.amountMinor, true);
-    for (const { item } of coming)
-      if (item.recurringId === s.id && item.on <= monthEnd)
-        count(s.currency, item.amountMinor, false);
-  }
-
+  const coming = occurrencesUntil(until, today, series);
+  const { expected, forecasts } = runBalances(coming, open, today);
   return {
     today,
     until,
     recurring: series.map((s) => s.recurring),
     expected,
-    accounts: [...forecasts.values()],
-    month: [...month.values()],
+    accounts: forecasts.map((forecast) => withPayday(forecast, coming)),
+    month: monthTotals(series, coming, today),
   };
 }

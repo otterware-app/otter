@@ -7,7 +7,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { TagsIcon } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 import type { Account, Category, Workspace } from "../../shared/api";
-import { entryFilter, filtered } from "../../shared/filters";
+import { entryFilter, filtered, type Filters } from "../../shared/filters";
 import { errorText, useEntries, useFeeds, useTabs, useWaiting } from "../../shared/hooks";
 import { formatMoney } from "../../shared/money";
 import { CategoryPicker } from "../category-picker";
@@ -27,6 +27,100 @@ import { count, useLedgerSelection } from "./use-ledger-selection";
 
 export const centered = "flex h-full min-h-64 items-center justify-center";
 
+function useUnbooked(workspaceId: string, account: Account | null, f: Filters) {
+  const inPlace = (accountId: string) => !account || accountId === account.id;
+  const waiting = (useWaiting(workspaceId).data ?? []).filter((w) => inPlace(w.input.accountId));
+  const feeds = useFeeds(workspaceId).data ?? [];
+  const pending = feeds
+    .filter((feed) => inPlace(feed.accountId))
+    .flatMap((feed) => feed.pending.map((line) => ({ ...line, accountId: feed.accountId })));
+  return { waiting, pending: filtered(f) || f.tab ? [] : pending };
+}
+
+function ColumnHeads({
+  selected,
+  total,
+  selectable,
+  named,
+  onSelectAll,
+}: {
+  selected: number;
+  total: number;
+  selectable: boolean;
+  named: boolean;
+  onSelectAll: (checked: boolean) => void;
+}) {
+  return (
+    <div
+      className={cn(
+        COLUMNS,
+        "sticky top-0 z-10 h-8 border-y border-border/60 scroll-header px-4 text-xs text-muted-foreground",
+      )}
+    >
+      <span>
+        {selectable && total ? (
+          <Checkbox
+            aria-label="Select all shown"
+            checked={selected === total}
+            indeterminate={selected > 0 && selected < total}
+            onCheckedChange={(checked) => onSelectAll(checked)}
+          />
+        ) : null}
+      </span>
+      <span>Date</span>
+      <span>Description</span>
+      <span>Category</span>
+      <span className={ACCOUNT}>{named ? "Account" : ""}</span>
+      <span className="text-right">Amount</span>
+    </div>
+  );
+}
+
+function NoEntries({
+  error,
+  filters,
+  onImport,
+}: {
+  error: unknown;
+  filters: Filters;
+  onImport: (() => void) | undefined;
+}) {
+  if (error) return <EmptyState title="Couldn't load the entries" description={errorText(error)} />;
+  if (filtered(filters))
+    return <EmptyState title="No entries match" description="Try other words or fewer filters." />;
+  return (
+    <EmptyState
+      title="No entries yet"
+      description="Import a statement from your bank (CSV, Excel or CODA), or add an entry by hand."
+      actions={onImport ? <Button onClick={onImport}>Import statement</Button> : undefined}
+    />
+  );
+}
+
+function Totals({ entries }: { entries: ReturnType<typeof useEntries> }) {
+  const totals = entries.data?.pages[0]?.totals ?? [];
+  return (
+    <div className="flex h-8 shrink-0 items-center gap-4 border-t border-border/60 px-4 text-xs text-muted-foreground tabular-nums">
+      {totals.length === 0 ? <span>No entries</span> : null}
+      {totals.map((t) => (
+        <span key={t.currency} className="flex items-center gap-3">
+          <span>{count(t.count)}</span>
+          <span>In {formatMoney(t.inMinor, t.currency)}</span>
+          <span>Out {formatMoney(t.outMinor, t.currency)}</span>
+          <span>Net {formatMoney(t.inMinor + t.outMinor, t.currency, true)}</span>
+          {t.transfers ? <span>Transfers left out: {t.transfers}</span> : null}
+        </span>
+      ))}
+      {entries.isFetchNextPageError ? (
+        <Button size="xs" onClick={() => void entries.fetchNextPage({ cancelRefetch: false })}>
+          Retry
+        </Button>
+      ) : null}
+      {entries.isFetching && !entries.isPending ? <span>Updating…</span> : null}
+    </div>
+  );
+}
+
 export function Ledger({
   workspace,
   account,
@@ -45,21 +139,10 @@ export function Ledger({
   const f = useFilters(workspace.id);
   const filter = useMemo(() => entryFilter(account?.id ?? null, f), [account?.id, f]);
   const entries = useEntries(workspace.id, filter);
-  const waiting = (useWaiting(workspace.id).data ?? []).filter(
-    (w) => !account || w.input.accountId === account.id,
-  );
-  // What a bank shows but hasn't booked: above the ledger, not in it.
-  const connections = useFeeds(workspace.id).data ?? [];
+  const { waiting, pending } = useUnbooked(workspace.id, account, f);
   const tabs = useTabs(workspace.id).data;
   const owedBy = useMemo(() => new Map((tabs ?? []).map((t) => [t.id, t.name])), [tabs]);
-  const pending =
-    filtered(f) || f.tab
-      ? []
-      : connections
-          .filter((feed) => !account || feed.accountId === account.id)
-          .flatMap((feed) => feed.pending.map((line) => ({ ...line, accountId: feed.accountId })));
   const rows = useMemo(() => entries.data?.pages.flatMap((p) => p.data) ?? [], [entries.data]);
-  const totals = entries.data?.pages[0]?.totals ?? [];
   const { selected, selectAll, toggle, categorize } = useLedgerSelection(
     workspace.id,
     filter,
@@ -117,28 +200,13 @@ export function Ledger({
         <FilterBar workspace={workspace.id} categories={categories} />
       )}
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
-        <div
-          className={cn(
-            COLUMNS,
-            "sticky top-0 z-10 h-8 border-y border-border/60 scroll-header px-4 text-xs text-muted-foreground",
-          )}
-        >
-          <span>
-            {writable && rows.length ? (
-              <Checkbox
-                aria-label="Select all shown"
-                checked={selected.size === rows.length}
-                indeterminate={selected.size > 0 && selected.size < rows.length}
-                onCheckedChange={(checked) => selectAll(checked)}
-              />
-            ) : null}
-          </span>
-          <span>Date</span>
-          <span>Description</span>
-          <span>Category</span>
-          <span className={ACCOUNT}>{account ? "" : "Account"}</span>
-          <span className="text-right">Amount</span>
-        </div>
+        <ColumnHeads
+          selected={selected.size}
+          total={rows.length}
+          selectable={writable}
+          named={!account}
+          onSelectAll={selectAll}
+        />
         {pending.map((line, i) => (
           <PendingRow
             // oxlint-disable-next-line react/no-array-index-key -- a bank's pending lines, in its order.
@@ -159,33 +227,15 @@ export function Ledger({
           <RowsLoading />
         ) : rows.length === 0 ? (
           <div className={centered}>
-            {entries.error ? (
-              <EmptyState
-                title="Couldn't load the entries"
-                description={errorText(entries.error)}
-              />
-            ) : filtered(f) ? (
-              <EmptyState
-                title="No entries match"
-                description="Try other words or fewer filters."
-              />
-            ) : (
-              <EmptyState
-                title="No entries yet"
-                description="Import a statement from your bank (CSV, Excel or CODA), or add an entry by hand."
-                actions={
-                  writable ? (
-                    <Button
-                      onClick={() =>
-                        openDialog({ type: "import", workspace, accountId: account?.id })
-                      }
-                    >
-                      Import statement
-                    </Button>
-                  ) : undefined
-                }
-              />
-            )}
+            <NoEntries
+              error={entries.error}
+              filters={f}
+              onImport={
+                writable
+                  ? () => openDialog({ type: "import", workspace, accountId: account?.id })
+                  : undefined
+              }
+            />
           </div>
         ) : (
           <div className="relative" style={{ height: virtual.getTotalSize() }}>
@@ -211,24 +261,7 @@ export function Ledger({
           </div>
         )}
       </div>
-      <div className="flex h-8 shrink-0 items-center gap-4 border-t border-border/60 px-4 text-xs text-muted-foreground tabular-nums">
-        {totals.length === 0 ? <span>No entries</span> : null}
-        {totals.map((t) => (
-          <span key={t.currency} className="flex items-center gap-3">
-            <span>{count(t.count)}</span>
-            <span>In {formatMoney(t.inMinor, t.currency)}</span>
-            <span>Out {formatMoney(t.outMinor, t.currency)}</span>
-            <span>Net {formatMoney(t.inMinor + t.outMinor, t.currency, true)}</span>
-            {t.transfers ? <span>Transfers left out: {t.transfers}</span> : null}
-          </span>
-        ))}
-        {isFetchNextPageError ? (
-          <Button size="xs" onClick={() => void fetchNextPage({ cancelRefetch: false })}>
-            Retry
-          </Button>
-        ) : null}
-        {entries.isFetching && !entries.isPending ? <span>Updating…</span> : null}
-      </div>
+      <Totals entries={entries} />
     </div>
   );
 }

@@ -26,55 +26,72 @@ import {
   text,
 } from "./store.ts";
 
-function filterSql(filter: Partial<Filter>): { cte: string; where: string; params: SqlValue[] } {
-  const where = ["l.voided = 0"];
-  const params: SqlValue[] = [];
-  let cte = "";
-  // Bound first: its `?` comes before the WHERE's in the statement.
-  if (filter.category && filter.category !== "none") {
-    cte = `WITH RECURSIVE tree (id) AS (
+type Condition = { sql: string; params: SqlValue[] };
+
+const condition = (sql: string, ...params: SqlValue[]): Condition => ({ sql, params });
+
+const when = <T>(value: T | undefined, write: (value: T) => Condition): Condition[] =>
+  value === undefined || value === "" ? [] : [write(value)];
+
+const CATEGORY_TREE = `WITH RECURSIVE tree (id) AS (
       SELECT ? UNION ALL
       SELECT c.id FROM ledger_categories c JOIN tree t ON c.parent_id = t.id
     ) `;
-    params.push(filter.category);
-    where.push(
-      `(y.category_id IN (SELECT id FROM tree) OR EXISTS (
-         SELECT 1 FROM ledger_splits s WHERE s.line_id = l.id AND s.category_id IN (SELECT id FROM tree)))`,
-    );
-  }
-  if (filter.category === "none") where.push(UNCATEGORIZED);
-  if (filter.tab) {
-    where.push("y.tab_id = ?");
-    params.push(filter.tab);
-  }
-  if (filter.transfers) where.push(`${filter.transfers === "hide" ? "NOT " : ""}${PAIRED}`);
-  if (filter.proof === "attached") where.push(PROVEN);
-  if (filter.proof === "missing") where.push(`y.proof_mark = 'missing' AND NOT ${PROVEN}`);
-  if (filter.proof === "none") where.push(`y.proof_mark IS NULL AND NOT ${PROVEN}`);
-  const add = (condition: string, ...values: SqlValue[]) => {
-    where.push(condition);
-    params.push(...values);
+
+const IN_CATEGORY_TREE = `(y.category_id IN (SELECT id FROM tree) OR EXISTS (
+         SELECT 1 FROM ledger_splits s WHERE s.line_id = l.id AND s.category_id IN (SELECT id FROM tree)))`;
+
+const PROOF = {
+  attached: PROVEN,
+  missing: `y.proof_mark = 'missing' AND NOT ${PROVEN}`,
+  none: `y.proof_mark IS NULL AND NOT ${PROVEN}`,
+};
+
+const MAX_SEARCH_TERMS = 8;
+
+function searchTerms(search = ""): string[] {
+  return squash(search).split(" ").filter(Boolean).slice(0, MAX_SEARCH_TERMS);
+}
+
+function mentions(term: string): Condition {
+  const like = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
+  if (!/^\d+(?:[.,]\d{1,2})?$/.test(term)) return condition("y.search LIKE ? ESCAPE '\\'", like);
+  const amountMinor = Math.round(Number(term.replace(",", ".")) * 100);
+  return condition("(y.search LIKE ? ESCAPE '\\' OR ABS(l.amount_minor) = ?)", like, amountMinor);
+}
+
+function filterSql(filter: Partial<Filter>): { cte: string; where: string; params: SqlValue[] } {
+  const categoryTree = filter.category === "none" ? "" : filter.category;
+  const conditions = [
+    condition("l.voided = 0"),
+    ...when(filter.category, (category) =>
+      category === "none" ? condition(UNCATEGORIZED) : condition(IN_CATEGORY_TREE),
+    ),
+    ...when(filter.tab, (tab) => condition("y.tab_id = ?", tab)),
+    ...when(filter.transfers, (transfers) =>
+      condition(transfers === "hide" ? `NOT ${PAIRED}` : PAIRED),
+    ),
+    ...when(filter.proof, (proof) => condition(PROOF[proof])),
+    ...when(filter.account, (account) => condition("l.account_id = ?", account)),
+    ...when(filter.from, (from) => condition("l.booked_on >= ?", from)),
+    ...when(filter.to, (to) => condition("l.booked_on <= ?", to)),
+    ...when(filter.min, (min) => condition("l.amount_minor >= ?", min)),
+    ...when(filter.max, (max) => condition("l.amount_minor <= ?", max)),
+    ...when(filter.direction, (direction) =>
+      condition(`l.amount_minor ${direction === "in" ? ">" : "<"} 0`),
+    ),
+    ...when(filter.source, (source) => condition("l.source = ?", source)),
+    ...when(filter.tag, (tag) =>
+      condition("EXISTS (SELECT 1 FROM json_each(y.tags) WHERE value = ?)", tag),
+    ),
+    ...searchTerms(filter.q).map(mentions),
+  ];
+  const cteParams = categoryTree ? [categoryTree] : [];
+  return {
+    cte: categoryTree ? CATEGORY_TREE : "",
+    where: conditions.map(({ sql }) => sql).join(" AND "),
+    params: [...cteParams, ...conditions.flatMap(({ params }) => params)],
   };
-  if (filter.account) add("l.account_id = ?", filter.account);
-  if (filter.from) add("l.booked_on >= ?", filter.from);
-  if (filter.to) add("l.booked_on <= ?", filter.to);
-  if (filter.min !== undefined) add("l.amount_minor >= ?", filter.min);
-  if (filter.max !== undefined) add("l.amount_minor <= ?", filter.max);
-  if (filter.direction) where.push(`l.amount_minor ${filter.direction === "in" ? ">" : "<"} 0`);
-  if (filter.source) add("l.source = ?", filter.source);
-  if (filter.tag) add("EXISTS (SELECT 1 FROM json_each(y.tags) WHERE value = ?)", filter.tag);
-  for (const term of squash(filter.q ?? "")
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 8)) {
-    const like = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
-    const amount = /^\d+(?:[.,]\d{1,2})?$/.test(term)
-      ? Math.round(Number(term.replace(",", ".")) * 100)
-      : null;
-    if (amount === null) add("y.search LIKE ? ESCAPE '\\'", like);
-    else add("(y.search LIKE ? ESCAPE '\\' OR ABS(l.amount_minor) = ?)", like, amount);
-  }
-  return { cte, where: where.join(" AND "), params };
 }
 
 export function entryQueries(store: Store, entryHistory: (id: string) => Change[]) {

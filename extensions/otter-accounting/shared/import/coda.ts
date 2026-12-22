@@ -29,6 +29,9 @@ type Movement = {
   information: string;
 };
 
+type OpenStatement = Omit<CodaStatement, "lines"> & { digits: number; movements: Movement[] };
+type CodaRecord = { text: string; index: number };
+
 const WIDTH = 128;
 
 /** Positions as the standard counts them: from 1, both ends included. */
@@ -134,109 +137,131 @@ export function isCoda(text: string): boolean {
   return first.length === WIDTH && /^0{5}\d{6}/.test(first) && first[WIDTH - 1] === "2";
 }
 
+const newStatement = (): OpenStatement => ({
+  iban: null,
+  currency: null,
+  holder: null,
+  openingMinor: null,
+  closingMinor: null,
+  digits: 2,
+  movements: [],
+});
+
+function money({ text, index }: CodaRecord, sign: number, digits: number): number {
+  const minor = amount(text, sign, digits);
+  if (minor === null) throw malformed(index, "has an amount that isn't a number");
+  return minor;
+}
+
+function openingBalance(statement: OpenStatement, record: CodaRecord) {
+  Object.assign(statement, account(record.text));
+  statement.digits = statement.currency ? minorDigits(statement.currency) : 2;
+  statement.openingMinor = money(record, 43, statement.digits);
+  statement.holder = at(record.text, 65, 90).trim() || null;
+}
+
+function startedMovement(record: CodaRecord, digits: number): Movement {
+  const { text, index } = record;
+  const valueOn = date(at(text, 48, 53));
+  const bookedOn = date(at(text, 116, 121)) ?? valueOn;
+  if (!bookedOn) throw malformed(index, "has a movement without a date");
+  return {
+    sequence: at(text, 3, 6),
+    detail: at(text, 7, 10),
+    bankReference: at(text, 11, 31).trim(),
+    amountMinor: money(record, 32, digits),
+    bookedOn,
+    valueOn,
+    code: at(text, 54, 61),
+    structured: text[61] === "1",
+    communication: at(text, 63, 115),
+    customerReference: "",
+    bic: "",
+    account: "",
+    name: "",
+    information: "",
+  };
+}
+
+const MOVEMENT_CONTINUATIONS: Record<string, (movement: Movement, text: string) => void> = {
+  "22": (movement, text) => {
+    movement.communication += at(text, 11, 63);
+    movement.customerReference = at(text, 64, 98).trim();
+    movement.bic = at(text, 99, 109).trim();
+  },
+  "23": (movement, text) => {
+    movement.account = at(text, 11, 44).trim().split(/\s+/)[0]!.slice(0, 64);
+    movement.name = at(text, 48, 82).trim();
+    movement.communication += at(text, 83, 125);
+  },
+  "31": (movement, text) => {
+    const structured = text[39] === "1";
+    const namesCounterparty = structured && at(text, 41, 43) === "001";
+    if (namesCounterparty) movement.name ||= at(text, 44, 113).trim();
+    movement.information += at(text, structured ? 44 : 41, 113);
+  },
+  "32": (movement, text) => {
+    movement.information += at(text, 11, 115);
+  },
+  "33": (movement, text) => {
+    movement.information += at(text, 11, 100);
+  },
+};
+
+function continueMovement(statement: OpenStatement, kind: string, { text, index }: CodaRecord) {
+  const movement = statement.movements.at(-1);
+  if (!movement) throw malformed(index, "continues a movement that isn't there");
+  const continuation = MOVEMENT_CONTINUATIONS[kind];
+  if (!continuation) throw malformed(index, "isn't a record CODA has");
+  continuation(movement, text);
+}
+
+function readRecord(statement: OpenStatement, kind: string, record: CodaRecord) {
+  if (/^(22|23|3\d)$/.test(kind)) return continueMovement(statement, kind, record);
+  const freeMessage = "4";
+  switch (kind) {
+    case "1":
+      return openingBalance(statement, record);
+    case "21":
+      statement.movements.push(startedMovement(record, statement.digits));
+      return;
+    case freeMessage:
+      return;
+    case "8":
+      statement.closingMinor = money(record, 42, statement.digits);
+      return;
+    default:
+      throw malformed(record.index, "isn't a record CODA has");
+  }
+}
+
+function closed({ digits: _digits, movements, ...statement }: OpenStatement): CodaStatement {
+  return { ...statement, lines: lines(movements) };
+}
+
+const recordKind = (text: string) => (/[23]/.test(text[0]!) ? text.slice(0, 2) : text[0]!);
+
 /** Every statement in the file (a file may hold several, each from a 0 record to a 9). Throws an Error with a plain sentence when the file is malformed. */
 export function parseCoda(text: string): CodaStatement[] {
   const statements: CodaStatement[] = [];
-  let statement: Omit<CodaStatement, "lines"> | null = null;
-  let movements: Movement[] = [];
-  let movement: Movement | null = null;
-  let digits = 2;
+  let open: OpenStatement | null = null;
   for (const [index, written] of text.split(/\r?\n/).entries()) {
     if (!written.trim()) continue;
     if (written.length > WIDTH) throw malformed(index, "is longer than a record's 128 characters");
-    const record = written.padEnd(WIDTH);
-    const kind = /[23]/.test(record[0]!) ? record.slice(0, 2) : record[0]!;
-    const money = (sign: number) => {
-      const minor = amount(record, sign, digits);
-      if (minor === null) throw malformed(index, "has an amount that isn't a number");
-      return minor;
-    };
+    const record = { text: written.padEnd(WIDTH), index };
+    const kind = recordKind(record.text);
     if (kind === "0") {
-      if (statement) throw malformed(index, "starts a statement before the last one ended");
-      statement = {
-        iban: null,
-        currency: null,
-        holder: null,
-        openingMinor: null,
-        closingMinor: null,
-      };
-      movements = [];
-      movement = null;
-      digits = 2;
+      if (open) throw malformed(index, "starts a statement before the last one ended");
+      open = newStatement();
       continue;
     }
-    if (!statement) throw malformed(index, "comes before its statement's header");
-    if (/^(22|23|3\d)$/.test(kind) && !movement) {
-      throw malformed(index, "continues a movement that isn't there");
-    }
-    switch (kind) {
-      case "1":
-        Object.assign(statement, account(record));
-        digits = statement.currency ? minorDigits(statement.currency) : 2;
-        statement.openingMinor = money(43);
-        statement.holder = at(record, 65, 90).trim() || null;
-        break;
-      case "21": {
-        const valueOn = date(at(record, 48, 53));
-        const bookedOn = date(at(record, 116, 121)) ?? valueOn;
-        if (!bookedOn) throw malformed(index, "has a movement without a date");
-        movement = {
-          sequence: at(record, 3, 6),
-          detail: at(record, 7, 10),
-          bankReference: at(record, 11, 31).trim(),
-          amountMinor: money(32),
-          bookedOn,
-          valueOn,
-          code: at(record, 54, 61),
-          structured: record[61] === "1",
-          communication: at(record, 63, 115),
-          customerReference: "",
-          bic: "",
-          account: "",
-          name: "",
-          information: "",
-        };
-        movements.push(movement);
-        break;
-      }
-      case "22":
-        movement!.communication += at(record, 11, 63);
-        movement!.customerReference = at(record, 64, 98).trim();
-        movement!.bic = at(record, 99, 109).trim();
-        break;
-      case "23":
-        movement!.account = at(record, 11, 44).trim().split(/\s+/)[0]!.slice(0, 64);
-        movement!.name = at(record, 48, 82).trim();
-        movement!.communication += at(record, 83, 125);
-        break;
-      case "31": {
-        const structured = record[39] === "1";
-        // Structured information of type 001 is the counterparty: its name, then its address.
-        if (structured && at(record, 41, 43) === "001")
-          movement!.name ||= at(record, 44, 113).trim();
-        movement!.information += at(record, structured ? 44 : 41, 113);
-        break;
-      }
-      case "32":
-        movement!.information += at(record, 11, 115);
-        break;
-      case "33":
-        movement!.information += at(record, 11, 100);
-        break;
-      case "4":
-        break;
-      case "8":
-        statement.closingMinor = money(42);
-        break;
-      case "9":
-        statements.push({ ...statement, lines: lines(movements) });
-        statement = null;
-        break;
-      default:
-        throw malformed(index, "isn't a record CODA has");
-    }
+    if (!open) throw malformed(index, "comes before its statement's header");
+    if (kind === "9") {
+      statements.push(closed(open));
+      open = null;
+    } else readRecord(open, kind, record);
   }
-  if (statement) throw new Error("This CODA file ends before its statement does.");
+  if (open) throw new Error("This CODA file ends before its statement does.");
   if (!statements.length) throw new Error("This file holds no CODA statement.");
   return statements;
 }

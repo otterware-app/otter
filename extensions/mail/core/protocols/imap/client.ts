@@ -473,48 +473,40 @@ export class ImapClient {
   ): Promise<{ messages: FetchedMessage[]; vanished: UidRange[] }> {
     const set = uidSet(uids);
     if (!set) return { messages: [], vanished: [] };
-    const items = ["UID"];
-    if (query.flags) items.push("FLAGS");
-    if (query.envelope) items.push("ENVELOPE");
-    if (query.bodyStructure) items.push("BODYSTRUCTURE");
-    if (query.internalDate) items.push("INTERNALDATE");
-    if (query.size) items.push("RFC822.SIZE");
-    if (query.modseq && this.has("CONDSTORE")) items.push("MODSEQ");
-    if (query.headers === true) items.push("BODY.PEEK[HEADER]");
-    else if (query.headers?.length) {
-      items.push(
-        `BODY.PEEK[HEADER.FIELDS (${query.headers.map((name) => name.toUpperCase()).join(" ")})]`,
-      );
-    }
-    if (query.source) items.push("BODY.PEEK[]");
-    if (query.textStart) items.push(`BODY.PEEK[TEXT]<0.${query.textStart}>`);
-    if (query.gmail) items.push("X-GM-MSGID", "X-GM-THRID", "X-GM-LABELS");
-    const modifiers: string[] = [];
-    if (changedSince !== undefined) {
-      const vanished = this.enabled.has("QRESYNC") ? " VANISHED" : "";
-      modifiers.push(`(CHANGEDSINCE ${changedSince}${vanished})`);
-    }
     const { untagged } = await this.command([
       "UID FETCH",
       set,
-      `(${items.join(" ")})`,
-      ...modifiers,
+      `(${this.fetchItems(query).join(" ")})`,
+      ...this.changedSinceModifier(changedSince),
     ]);
+    return {
+      messages: mergeSplitMessages(untagged.filter((r) => r.type === "FETCH").map(parseFetch)),
+      vanished: untagged.filter((r) => r.type === "VANISHED").flatMap(vanishedRanges),
+    };
+  }
 
-    // A server may split one message's items over several FETCH responses.
-    const byUid = new Map<number, FetchedMessage>();
-    const vanished: UidRange[] = [];
-    for (const response of untagged) {
-      if (response.type === "VANISHED") {
-        for (const range of vanishedRanges(response)) vanished.push(range);
-      }
-      if (response.type !== "FETCH") continue;
-      const message = parseFetch(response);
-      if (!message.uid) continue;
-      const known = byUid.get(message.uid);
-      byUid.set(message.uid, known ? { ...known, ...definedOnly(message) } : message);
-    }
-    return { messages: [...byUid.values()], vanished };
+  private fetchItems(query: FetchQuery): string[] {
+    const { headers } = query;
+    const items: [wanted: unknown, item: string][] = [
+      [true, "UID"],
+      [query.flags, "FLAGS"],
+      [query.envelope, "ENVELOPE"],
+      [query.bodyStructure, "BODYSTRUCTURE"],
+      [query.internalDate, "INTERNALDATE"],
+      [query.size, "RFC822.SIZE"],
+      [query.modseq && this.has("CONDSTORE"), "MODSEQ"],
+      [headers === true || headers?.length, headerItem(headers)],
+      [query.source, "BODY.PEEK[]"],
+      [query.textStart, `BODY.PEEK[TEXT]<0.${query.textStart}>`],
+      [query.gmail, "X-GM-MSGID X-GM-THRID X-GM-LABELS"],
+    ];
+    return items.filter(([wanted]) => wanted).map(([, item]) => item);
+  }
+
+  private changedSinceModifier(modseq: bigint | undefined): string[] {
+    if (modseq === undefined) return [];
+    const vanished = this.enabled.has("QRESYNC") ? " VANISHED" : "";
+    return [`(CHANGEDSINCE ${modseq}${vanished})`];
   }
 
   async search(criteria: SearchCriteria | string): Promise<number[]> {
@@ -879,6 +871,21 @@ export class ImapClient {
 }
 
 const quote = (value: string): string => `"${value.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
+
+const headerItem = (headers: FetchQuery["headers"]): string =>
+  Array.isArray(headers)
+    ? `BODY.PEEK[HEADER.FIELDS (${headers.map((name) => name.toUpperCase()).join(" ")})]`
+    : "BODY.PEEK[HEADER]";
+
+function mergeSplitMessages(parts: FetchedMessage[]): FetchedMessage[] {
+  const byUid = new Map<number, FetchedMessage>();
+  for (const part of parts) {
+    if (!part.uid) continue;
+    const known = byUid.get(part.uid);
+    byUid.set(part.uid, known ? { ...known, ...definedOnly(part) } : part);
+  }
+  return [...byUid.values()];
+}
 
 const texts = (token: ImapToken | undefined): string[] =>
   tokenList(token)

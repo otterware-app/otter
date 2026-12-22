@@ -42,49 +42,45 @@ const CALENDAR_COLORS: { name: string; hex: string }[] = [
   { name: "Gray", hex: "#a3a3a3" },
 ];
 
-/** A calendar of a mailbox's, or a person's on a team: the square, the name, the eye. */
-
-export function CalendarRow({
-  item,
-  groupId,
-  keys,
-  defaultKey,
-}: {
-  item: ListedCalendar | Person;
-  groupId: string;
-  keys: string[];
-  defaultKey?: string;
-}) {
-  const { key, color, on } = item;
-  const open = useCalendar((s) => s.agenda === key);
-  const setAgenda = useCalendar((s) => s.setAgenda);
+function useRowActions(
+  { key, on }: ListedCalendar | Person,
+  { groupId, keys, canChoose }: { groupId: string; keys: string[]; canChoose: boolean },
+) {
   const { colors } = useCalendarPreferences();
-  const picked = colors[key] ?? null;
-  const onColor = (hex: string | null) => {
-    const { [key]: _, ...rest } = colors;
-    setCalendarPreference("colors", hex ? { ...rest, [key]: hex } : rest);
-  };
   const show = () => setShown({ [key]: true, [groupKey(groupId)]: true });
-  const onToggle = () => (on ? setShown({ [key]: false }) : show());
-  const onShowOnly = () =>
-    setShown({
-      ...Object.fromEntries(keys.map((k) => [k, false])),
-      [key]: true,
-      [groupKey(groupId)]: true,
-    });
-  const name = "info" in item ? item.info.name : item.name;
-  const title = "email" in item ? item.email : undefined;
-  const onRemove = "email" in item ? () => removeFromTeam(groupId, item.email) : undefined;
-  const onOpen = "info" in item ? () => setAgenda(open ? null : key) : undefined;
-  const readOnly = "info" in item && !item.info.writable;
-  const isDefault = key === defaultKey;
-  const canChoose = "info" in item && canBeDefault(item);
-  const makeDefault = () => {
-    if (!canChoose) return;
-    setCalendarPreference("defaultCalendar", key);
-    if (!on) show();
+  return {
+    pickedColor: colors[key] ?? null,
+    pickColor: (hex: string | null) => {
+      const { [key]: _, ...rest } = colors;
+      setCalendarPreference("colors", hex ? { ...rest, [key]: hex } : rest);
+    },
+    toggle: () => (on ? setShown({ [key]: false }) : show()),
+    showOnly: () =>
+      setShown({
+        ...Object.fromEntries(keys.map((k) => [k, false])),
+        [key]: true,
+        [groupKey(groupId)]: true,
+      }),
+    makeDefault: () => {
+      if (!canChoose) return;
+      setCalendarPreference("defaultCalendar", key);
+      if (!on) show();
+    },
   };
-  const swatch = (
+}
+
+function Swatch({
+  color,
+  on,
+  isDefault,
+  readOnly,
+}: {
+  color: string;
+  on: boolean;
+  isDefault: boolean;
+  readOnly: boolean;
+}) {
+  return (
     <span
       aria-hidden
       className={cn(
@@ -100,6 +96,55 @@ export function CalendarRow({
       {readOnly ? <RssIcon className="size-2.5 text-white" strokeWidth={3} /> : null}
     </span>
   );
+}
+
+const toggleLabel = (on: boolean) => (on ? "Hide calendar" : "Show calendar");
+
+function EyeButton({ on, onClick }: { on: boolean; onClick: () => void }) {
+  const Icon = on ? EyeIcon : EyeOffIcon;
+  return (
+    <HintTooltip label={toggleLabel(on)}>
+      <button
+        type="button"
+        aria-pressed={on}
+        aria-label={toggleLabel(on)}
+        onClick={onClick}
+        className={cn(
+          "mr-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground outline-none transition-opacity hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-focus-ring",
+          on && "opacity-0 group-hover:opacity-100",
+        )}
+      >
+        <Icon className="size-3.5" />
+      </button>
+    </HintTooltip>
+  );
+}
+
+export function CalendarRow({
+  item,
+  groupId,
+  keys,
+  defaultKey,
+}: {
+  item: ListedCalendar | Person;
+  groupId: string;
+  keys: string[];
+  defaultKey?: string;
+}) {
+  const { key, color, on } = item;
+  const open = useCalendar((s) => s.agenda === key);
+  const setAgenda = useCalendar((s) => s.setAgenda);
+  const mine = "info" in item ? item : null;
+  const { name } = "info" in item ? item.info : item;
+  const canChoose = mine !== null && canBeDefault(mine);
+  const actions = useRowActions(item, { groupId, keys, canChoose });
+  const isDefault = key === defaultKey;
+  const nameProps = mine
+    ? { "aria-expanded": open, onClick: () => setAgenda(open ? null : key) }
+    : { "aria-pressed": on, onClick: actions.toggle };
+  const swatch = (
+    <Swatch color={color} on={on} isDefault={isDefault} readOnly={mine?.info.writable === false} />
+  );
   return (
     <ContextMenu>
       <ContextMenuTrigger
@@ -109,14 +154,13 @@ export function CalendarRow({
           open ? "bg-sidebar-row-selected" : "hover:bg-sidebar-row-hover",
         )}
       >
-        {/* The square makes it the default, where it can take events. */}
         {canChoose ? (
           <HintTooltip label={isDefault ? "Default calendar" : "Make default"}>
             <button
               type="button"
               aria-label="Make default"
               aria-pressed={isDefault}
-              onClick={makeDefault}
+              onClick={actions.makeDefault}
               className="ml-[calc(var(--sidebar-row-content-inset)-5px)] flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
               {swatch}
@@ -129,9 +173,8 @@ export function CalendarRow({
         )}
         <button
           type="button"
-          title={title}
-          {...(onOpen ? { "aria-expanded": open } : { "aria-pressed": on })}
-          onClick={onOpen ?? onToggle}
+          title={"email" in item ? item.email : undefined}
+          {...nameProps}
           className="flex h-full min-w-0 flex-1 cursor-pointer items-center rounded-md pl-0.5 text-left text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         >
           <span
@@ -146,44 +189,33 @@ export function CalendarRow({
             ) : null}
           </span>
         </button>
-        <HintTooltip label={on ? "Hide calendar" : "Show calendar"}>
-          <button
-            type="button"
-            aria-pressed={on}
-            aria-label={on ? "Hide calendar" : "Show calendar"}
-            onClick={onToggle}
-            className={cn(
-              "mr-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground outline-none transition-opacity hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-focus-ring",
-              on && "opacity-0 group-hover:opacity-100",
-            )}
-          >
-            {on ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}
-          </button>
-        </HintTooltip>
+        <EyeButton on={on} onClick={actions.toggle} />
       </ContextMenuTrigger>
-      {/* Notion Calendar's menu, for what Otter does. */}
       <ContextMenuContent className="min-w-56">
-        <ColorMenu color={color} picked={picked} onColor={onColor} />
+        <ColorMenu color={color} picked={actions.pickedColor} onColor={actions.pickColor} />
         <ContextMenuSeparator />
-        {"info" in item ? (
+        {mine ? (
           <ContextMenuItem
             icon={<SquareDotIcon />}
             disabled={!canChoose || isDefault}
-            onClick={makeDefault}
+            onClick={actions.makeDefault}
           >
             Make default calendar
           </ContextMenuItem>
         ) : null}
-        <ContextMenuItem icon={<EyeIcon />} onClick={onShowOnly}>
+        <ContextMenuItem icon={<EyeIcon />} onClick={actions.showOnly}>
           Show only this calendar
         </ContextMenuItem>
-        <ContextMenuItem icon={on ? <EyeOffIcon /> : <EyeIcon />} onClick={onToggle}>
-          {on ? "Hide calendar" : "Show calendar"}
+        <ContextMenuItem icon={on ? <EyeOffIcon /> : <EyeIcon />} onClick={actions.toggle}>
+          {toggleLabel(on)}
         </ContextMenuItem>
-        {onRemove ? (
+        {"email" in item ? (
           <>
             <ContextMenuSeparator />
-            <ContextMenuItem icon={<UserMinusIcon />} onClick={onRemove}>
+            <ContextMenuItem
+              icon={<UserMinusIcon />}
+              onClick={() => removeFromTeam(groupId, item.email)}
+            >
               Remove from team
             </ContextMenuItem>
           </>

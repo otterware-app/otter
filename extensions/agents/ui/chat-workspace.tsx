@@ -42,6 +42,9 @@ export type ChatPanelControl = { toggle: () => void; newPage: () => void };
 /** Wide enough for the details to sit beside the chat's messages (max-w-3xl, centred) without covering them. */
 const DOCK_WIDTH = 768 + 2 * (320 + 24);
 
+const SLIDING =
+  "transition-[flex-grow,min-width] [transition-duration:var(--panel-animation-duration)] ease-out";
+
 function useWideEnough(ref: RefObject<HTMLElement | null>, min: number): boolean {
   const [wide, setWide] = useState(false);
   useEffect(() => {
@@ -52,6 +55,73 @@ function useWideEnough(ref: RefObject<HTMLElement | null>, min: number): boolean
     return () => observer.disconnect();
   }, [ref, min]);
   return wide;
+}
+
+function useReplaceMissingChat(
+  chatId: string,
+  exists: boolean,
+  agentForNewChat: string,
+  onSelectChat: (chatId: string) => void,
+) {
+  const missing = useChats((s) => s.ready) && !exists;
+  const onSelectChatRef = useLatest(onSelectChat);
+  useEffect(() => {
+    if (!missing) return;
+    const { activeId, conversations } = useChats.getState();
+    const canShowActive = activeId !== chatId && conversations.some((c) => c.id === activeId);
+    onSelectChatRef.current(canShowActive ? activeId : newChat(agentForNewChat));
+  }, [missing, chatId, agentForNewChat, onSelectChatRef]);
+}
+
+function useFindInChat(
+  chatKey: string,
+  enabled: boolean,
+  columnRef: RefObject<HTMLDivElement | null>,
+) {
+  const transcriptRef = useRef<HTMLElement | null>(null);
+  const [find, setFind] = useState<{ chatKey: string; focusKey: number } | null>(null);
+  if (find && find.chatKey !== chatKey) setFind(null);
+  useCommandHandlers({
+    "agents.find": () => {
+      if (!enabled) return false;
+      transcriptRef.current = columnRef.current?.querySelector<HTMLElement>('[role="log"]') ?? null;
+      setFind((previous) => ({ chatKey, focusKey: (previous?.focusKey ?? 0) + 1 }));
+    },
+  });
+  return find ? (
+    <DomFind
+      root={transcriptRef}
+      label="Find in chat"
+      focusKey={find.focusKey}
+      onClose={() => {
+        setFind(null);
+        columnRef.current?.focus();
+      }}
+    />
+  ) : null;
+}
+
+function useMailContext(shown: ChatTabRef | undefined, messageId: string | null | undefined) {
+  const showsMail = messageId && (shown?.kind === "thread" || shown?.kind === "draft");
+  return useMailChatContext({
+    accountId: showsMail ? shown.accountId : null,
+    messageId: showsMail ? messageId : null,
+  });
+}
+
+function useDetailsDock(columnRef: RefObject<HTMLElement | null>, hasDetails: boolean) {
+  const roomy = useWideEnough(columnRef, DOCK_WIDTH);
+  const [shown, setShown] = useState(readDetailsDocked);
+  const toggle = () => {
+    saveDetailsDocked(!shown);
+    setShown(!shown);
+  };
+  return { docked: roomy && hasDetails, shown, toggle };
+}
+
+function columnClass(panelPresent: boolean, panelOpen: boolean, animated: boolean) {
+  if (!panelPresent) return "min-w-0 flex-1";
+  return cn("shrink", animated && SLIDING, panelOpen ? "min-w-[300px] grow-0" : "min-w-0 grow");
 }
 
 export function ChatWorkspace({
@@ -80,8 +150,10 @@ export function ChatWorkspace({
   const convo = useChats((s) => s.conversations.find((c) => c.id === chatId));
   const ownerId = useChats((state) => state.owner?.id);
   const chatKey = JSON.stringify([ownerId, chatId]);
+  const blank = !convo || isBlank(convo);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement | null>(null);
 
   const { tabs, shown, live, panelOpen, newPage, close, openDetail, selectedAgent } =
     useWorkspaceTabs({
@@ -93,85 +165,43 @@ export function ChatWorkspace({
       onPanelOpen,
     });
   const message = useChatTabMessage(shown?.ref, chatId);
-  const mail = shown?.ref.kind === "thread" || shown?.ref.kind === "draft" ? shown.ref : null;
-  const context = useMailChatContext({
-    accountId: mail && message.data ? mail.accountId : null,
-    messageId: mail ? (message.data ?? null) : null,
-  });
-  const { width, start } = useChatWidth();
-
+  const context = useMailContext(shown?.ref, message.data);
   useEffect(() => {
     watchChat(chatId);
     return () => watchChat(null);
   }, [chatId]);
-
-  // A chat this device doesn't have (deleted, or a new one's address after a restart): the
-  // chat showing instead, or a new one.
-  const ready = useChats((s) => s.ready);
-  const missing = ready && !convo;
-  const onSelectChatRef = useLatest(onSelectChat);
-  useEffect(() => {
-    if (!missing) return;
-    const { activeId, conversations } = useChats.getState();
-    const there = activeId !== chatId && conversations.some((c) => c.id === activeId);
-    onSelectChatRef.current(there ? activeId : newChat(selectedAgent));
-  }, [missing, chatId, selectedAgent, onSelectChatRef]);
+  useReplaceMissingChat(chatId, convo !== undefined, selectedAgent, onSelectChat);
 
   const open = useCallback(
     (ref: ChatTabRef, title: string) => openChatTab(chatId, ref, title),
     [chatId],
   );
   const queryClient = useQueryClient();
-  const convoProvider = convo?.provider;
-  const convoSessionId = convo?.sessionId;
-  // The agent may have rewritten the file since its tab first loaded it.
-  const openFile = useCallback(
+  const provider = convo?.provider;
+  const sessionId = convo?.sessionId;
+  const openFreshFile = useCallback(
     (href: string) => {
       open({ kind: "file", href }, fileTabTitle(href));
-      void queryClient.invalidateQueries({
-        queryKey: chatFileKey(convoProvider, convoSessionId, href),
-      });
+      void queryClient.invalidateQueries({ queryKey: chatFileKey(provider, sessionId, href) });
     },
-    [open, queryClient, convoProvider, convoSessionId],
+    [open, queryClient, provider, sessionId],
   );
   const openChange = async (change: ChatChange) => {
     const tab = chatChangeTab(change, features.browser);
     if (tab) open(tab.ref, tab.title);
     else await onNavigate(change);
   };
+
+  const { width, start } = useChatWidth();
   const { active: animated, durationMs } = usePanelAnimationSettings(`chat:${chatId}`);
   const panelPresent = usePanelPresence(panelOpen, animated, durationMs);
-  // The chat and its panel trade the room: one's grow rises as the other's falls, so they always fill it.
-  const sliding =
-    animated &&
-    "transition-[flex-grow,min-width] [transition-duration:var(--panel-animation-duration)] ease-out";
-  const blank = !convo || isBlank(convo);
-  const roomy = useWideEnough(columnRef, DOCK_WIDTH);
-  const [detailsShown, setDetailsShown] = useState(readDetailsDocked);
-  const docked = roomy && !blank;
-  const transcriptRef = useRef<HTMLElement | null>(null);
-  const barRef = useRef<HTMLDivElement | null>(null);
-  const [find, setFind] = useState<{ chatKey: string; focusKey: number } | null>(null);
-  if (find && find.chatKey !== chatKey) setFind(null);
-  useCommandHandlers({
-    "agents.find": () => {
-      if (blank) return false;
-      transcriptRef.current = columnRef.current?.querySelector<HTMLElement>('[role="log"]') ?? null;
-      setFind((previous) => ({ chatKey, focusKey: (previous?.focusKey ?? 0) + 1 }));
-    },
-  });
-  const chat = (
-    <ChatView
-      key={chatKey}
-      chatId={chatId}
-      context={context}
-      centered={blank}
-      inputRef={inputRef}
-      onOpenChange={openChange}
-      onOpenFile={openFile}
-      onShowChat={onSelectChat}
-    />
-  );
+
+  const dock = useDetailsDock(columnRef, !blank);
+  const details =
+    dock.docked && dock.shown && convo ? (
+      <ChatDetailsDock convo={convo} onOpen={openDetail} onOpenTask={onOpenTask} />
+    ) : null;
+  const findBar = useFindInChat(chatKey, !blank, columnRef);
 
   return (
     <div ref={workspaceRef} className="relative flex min-h-0 min-w-0 flex-1" data-tour="workspace">
@@ -181,12 +211,19 @@ export function ChatWorkspace({
         style={panelPresent ? { flexBasis: width } : undefined}
         className={cn(
           "relative flex min-h-0 flex-col outline-none",
-          panelPresent
-            ? cn("shrink", sliding, panelOpen ? "min-w-[300px] grow-0" : "min-w-0 grow")
-            : "min-w-0 flex-1",
+          columnClass(panelPresent, panelOpen, animated),
         )}
       >
-        {chat}
+        <ChatView
+          key={chatKey}
+          chatId={chatId}
+          context={context}
+          centered={blank}
+          inputRef={inputRef}
+          onOpenChange={openChange}
+          onOpenFile={openFreshFile}
+          onShowChat={onSelectChat}
+        />
         {/* data-toolbar: the window's own drag strip steps back, so it can't swallow the tabs' clicks.
             A new chat has no title of its own: its bar floats over the empty chat. After the
             transcript in the page (first on screen): Electron's drag regions go in page order,
@@ -213,81 +250,28 @@ export function ChatWorkspace({
                 convo={convo}
                 onOpenTask={onOpenTask}
                 onOpen={openDetail}
-                docked={docked}
+                docked={dock.docked}
                 anchor={barRef}
-                shown={detailsShown}
-                onToggle={() => {
-                  saveDetailsDocked(!detailsShown);
-                  setDetailsShown(!detailsShown);
-                }}
+                shown={dock.shown}
+                onToggle={dock.toggle}
               />
             </>
           )}
           {panelOpen ? null : titleTrailing}
         </div>
-        {find !== null || (docked && detailsShown && convo) ? (
+        {findBar || details ? (
           <div className="pointer-events-none absolute top-[calc(var(--workspace-topbar-height)+0.75rem)] right-3 bottom-4 z-20 flex w-80 flex-col gap-workspace *:pointer-events-auto">
-            {find !== null ? (
-              <DomFind
-                root={transcriptRef}
-                label="Find in chat"
-                focusKey={find.focusKey}
-                onClose={() => {
-                  setFind(null);
-                  columnRef.current?.focus();
-                }}
-              />
-            ) : null}
-            {docked && detailsShown && convo ? (
-              <ChatDetailsDock convo={convo} onOpen={openDetail} onOpenTask={onOpenTask} />
-            ) : null}
+            {findBar}
+            {details}
           </div>
         ) : null}
       </div>
       {panelPresent ? (
-        <>
-          <div className={cn("relative z-20 w-0 shrink-0", !panelOpen && "hidden")} aria-hidden>
-            <div
-              onPointerDown={start}
-              className="no-drag group absolute inset-y-0 -left-[3px] flex w-1.5 cursor-col-resize justify-center"
-            >
-              <div className="w-px bg-border/70 group-hover:bg-input" />
-            </div>
-          </div>
-          <div
-            className={cn(
-              "flex min-h-0 basis-0 flex-col overflow-hidden",
-              sliding,
-              panelOpen
-                ? cn("min-w-[360px] grow", animated && "starting:min-w-0 starting:grow-0")
-                : "pointer-events-none min-w-0 grow-0",
-            )}
-          >
-            <div className="relative flex min-h-0 flex-1 flex-col">
-              {live?.shown && convo ? (
-                <AgentBrowser
-                  key={JSON.stringify([ownerId, chatId, convo.provider, live.sessionId])}
-                  provider={convo.provider}
-                  sessionId={live.sessionId}
-                  agentName={live.agentName}
-                  activity={live.activity}
-                  browsing={live.browsing}
-                  onPage={live.onPage}
-                />
-              ) : null}
-              {shown ? (
-                <TabContent
-                  key={JSON.stringify([ownerId, chatId, shown.id])}
-                  chatId={chatId}
-                  tab={shown}
-                  message={message}
-                  onClose={() => close(shown)}
-                  onCited={() => inputRef.current?.focus()}
-                />
-              ) : null}
-            </div>
-            {/* After the tab's page, as the chat's bar is: so it scrolls under the bar without cutting it out. */}
-
+        <SidePanel
+          open={panelOpen}
+          animated={animated}
+          onResizeStart={start}
+          tabStrip={
             <TabStrip
               key={chatKey}
               chatId={chatId}
@@ -299,9 +283,70 @@ export function ChatWorkspace({
             >
               {titleTrailing}
             </TabStrip>
-          </div>
-        </>
+          }
+        >
+          {live?.shown && convo ? (
+            <AgentBrowser
+              key={JSON.stringify([ownerId, chatId, convo.provider, live.sessionId])}
+              provider={convo.provider}
+              sessionId={live.sessionId}
+              agentName={live.agentName}
+              activity={live.activity}
+              browsing={live.browsing}
+              onPage={live.onPage}
+            />
+          ) : null}
+          {shown ? (
+            <TabContent
+              key={JSON.stringify([ownerId, chatId, shown.id])}
+              chatId={chatId}
+              tab={shown}
+              message={message}
+              onClose={() => close(shown)}
+              onCited={() => inputRef.current?.focus()}
+            />
+          ) : null}
+        </SidePanel>
       ) : null}
     </div>
+  );
+}
+
+function SidePanel({
+  open,
+  animated,
+  onResizeStart,
+  tabStrip,
+  children: page,
+}: {
+  open: boolean;
+  animated: boolean;
+  onResizeStart: ReturnType<typeof useChatWidth>["start"];
+  tabStrip: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <div className={cn("relative z-20 w-0 shrink-0", !open && "hidden")} aria-hidden>
+        <div
+          onPointerDown={onResizeStart}
+          className="no-drag group absolute inset-y-0 -left-[3px] flex w-1.5 cursor-col-resize justify-center"
+        >
+          <div className="w-px bg-border/70 group-hover:bg-input" />
+        </div>
+      </div>
+      <div
+        className={cn(
+          "flex min-h-0 basis-0 flex-col overflow-hidden",
+          animated && SLIDING,
+          open
+            ? cn("min-w-[360px] grow", animated && "starting:min-w-0 starting:grow-0")
+            : "pointer-events-none min-w-0 grow-0",
+        )}
+      >
+        <div className="relative flex min-h-0 flex-1 flex-col">{page}</div>
+        {tabStrip}
+      </div>
+    </>
   );
 }

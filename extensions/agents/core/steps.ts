@@ -35,7 +35,8 @@ function argsDetail(args: unknown): string | undefined {
       return args.slice(0, DETAIL_CHARS);
     }
   }
-  if (typeof value === "object" && Object.keys(value as object).length === 0) return undefined;
+  const isEmpty = value === null || (typeof value === "object" && Object.keys(value).length === 0);
+  if (isEmpty) return undefined;
   return JSON.stringify(value).slice(0, DETAIL_CHARS);
 }
 
@@ -170,71 +171,107 @@ export function codexStep(item: CodexItem): ToolStep | null {
   }
 }
 
-export function hermesStep(name: string, args: unknown): ToolStep {
-  let parsed: Record<string, unknown> = {};
-  if (typeof args === "string") {
-    try {
-      parsed = JSON.parse(args) as Record<string, unknown>;
-    } catch {
-      // a preview, not JSON
-    }
-  } else if (args && typeof args === "object") parsed = args as Record<string, unknown>;
-  const text = (key: string) => (typeof parsed[key] === "string" ? (parsed[key] as string) : "");
-  // The session stream sends a preview of the input rather than JSON.
-  const preview = typeof args === "string" && Object.keys(parsed).length === 0 ? args : "";
-  switch (name) {
-    case "terminal":
-      if (text("command") || preview) return commandStep(text("command") || preview);
-      break;
-    case "read_file":
-      if (text("path") || preview) return readStep(text("path") || preview);
-      break;
-    case "write_file":
-    case "patch":
-      if (text("path")) return editStep([text("path")]);
-      break;
-    case "search_files":
-      return searchStep(text("pattern") || text("query"));
-    case "web_search":
-      return webSearchStep(text("query"));
-    case "skill_view":
-      if (text("name") || preview)
-        return { kind: "skill", title: `Read ${titled(text("name") || preview)} skill` };
-      break;
-  }
-  return genericStep(name, args);
-}
+type TextField = (key: string) => string;
 
-export function openClawStep(name: string, args: unknown): ToolStep {
-  // Runtimes that call OpenClaw's tools over MCP (claude-cli) name them with its server's prefix.
-  if (name.startsWith("mcp__openclaw__"))
-    return openClawStep(name.slice("mcp__openclaw__".length), args);
-  if (/^mcp__openclaw[-_]browser__/i.test(name))
-    return openClawStep(name.replace(/^mcp__openclaw[-_]browser__/i, ""), args);
-  const wrapped = args as { id?: unknown; args?: unknown } | null;
-  if (name === "tool_call" && typeof wrapped?.id === "string")
-    return openClawStep(wrapped.id, wrapped.args);
-  if (/^openclaw[._:-]browser$/i.test(name)) return genericStep("browser", args);
-  const arg = (key: string) => {
-    const value = (args as Record<string, unknown> | null)?.[key];
+const textFieldsOf =
+  (input: unknown): TextField =>
+  (key) => {
+    const value = (input as Record<string, unknown> | null | undefined)?.[key];
     return typeof value === "string" ? value : "";
   };
-  const command = arg("command");
-  if ((name === "bash" || name === "exec") && command)
-    return commandStep(command.replace(/^(\S*\/)?bash -l?c /, "").replace(/^(['"])(.*)\1$/s, "$2"));
-  // Code Mode's exec runs JavaScript, titled by the model.
-  if (name === "exec" && arg("code"))
-    return { kind: "command", title: arg("title") || "Ran JavaScript", detail: arg("code") };
-  const path = arg("path") || arg("file_path");
-  if (name === "read" && path) return readStep(path);
-  if ((name === "write" || name === "edit") && path) return editStep([path]);
-  if (name === "web_search") return webSearchStep(arg("query"));
-  if (name === "web_fetch" && arg("url")) return fetchStep(arg("url"));
-  if (name === "sessions_spawn")
-    return {
-      kind: "tool",
-      title: arg("label") ? `Started ${arg("label")}` : "Started a subagent",
-      ...withDetail(arg("task")),
-    };
-  return genericStep(name, args);
+
+const stepFor = (value: string, step: (value: string) => ToolStep) => (value ? step(value) : null);
+
+const editFileStep = (path: string) => editStep([path]);
+
+type HermesInput = { text: TextField; preview: string };
+
+function hermesInput(args: unknown): HermesInput {
+  if (typeof args !== "string") return { text: textFieldsOf(args), preview: "" };
+  const parsed = parsedOrEmpty(args);
+  return { text: textFieldsOf(parsed), preview: Object.keys(parsed).length === 0 ? args : "" };
+}
+
+function parsedOrEmpty(json: string): object {
+  try {
+    return (JSON.parse(json) as object | null) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+const editHermesFile = ({ text }: HermesInput) => stepFor(text("path"), editFileStep);
+
+const HERMES_STEPS = new Map<string, (input: HermesInput) => ToolStep | null>([
+  ["terminal", ({ text, preview }) => stepFor(text("command") || preview, commandStep)],
+  ["read_file", ({ text, preview }) => stepFor(text("path") || preview, readStep)],
+  ["write_file", editHermesFile],
+  ["patch", editHermesFile],
+  ["search_files", ({ text }) => searchStep(text("pattern") || text("query"))],
+  ["web_search", ({ text }) => webSearchStep(text("query"))],
+  ["skill_view", ({ text, preview }) => stepFor(text("name") || preview, readSkillStep)],
+]);
+
+function readSkillStep(name: string): ToolStep {
+  return { kind: "skill", title: `Read ${titled(name)} skill` };
+}
+
+export function hermesStep(name: string, args: unknown): ToolStep {
+  const input = hermesInput(args);
+  return HERMES_STEPS.get(name)?.(input) ?? genericStep(name, args);
+}
+
+const OPENCLAW_MCP_PREFIXES = [/^mcp__openclaw__/, /^mcp__openclaw[-_]browser__/i];
+
+type ToolCall = { name: string; args: unknown };
+
+function unwrapOpenClawCall({ name, args }: ToolCall): ToolCall {
+  const prefix = OPENCLAW_MCP_PREFIXES.find((pattern) => pattern.test(name));
+  if (prefix) return unwrapOpenClawCall({ name: name.replace(prefix, ""), args });
+  const wrapped = args as { id?: unknown; args?: unknown } | null;
+  if (name === "tool_call" && typeof wrapped?.id === "string")
+    return unwrapOpenClawCall({ name: wrapped.id, args: wrapped.args });
+  return { name: /^openclaw[._:-]browser$/i.test(name) ? "browser" : name, args };
+}
+
+const withoutBashWrapper = (command: string) =>
+  command.replace(/^(\S*\/)?bash -l?c /, "").replace(/^(['"])(.*)\1$/s, "$2");
+
+const bashStep = (text: TextField) =>
+  stepFor(text("command"), (command) => commandStep(withoutBashWrapper(command)));
+
+const javaScriptStep = (text: TextField) =>
+  stepFor(text("code"), (code) => ({
+    kind: "command",
+    title: text("title") || "Ran JavaScript",
+    detail: code,
+  }));
+
+const pathOf = (text: TextField) => text("path") || text("file_path");
+
+const editOpenClawFile = (text: TextField) => stepFor(pathOf(text), editFileStep);
+
+function subagentStep(text: TextField): ToolStep {
+  const label = text("label");
+  return {
+    kind: "tool",
+    title: label ? `Started ${label}` : "Started a subagent",
+    ...withDetail(text("task")),
+  };
+}
+
+const OPENCLAW_STEPS = new Map<string, (text: TextField) => ToolStep | null>([
+  ["bash", bashStep],
+  ["exec", (text) => bashStep(text) ?? javaScriptStep(text)],
+  ["read", (text) => stepFor(pathOf(text), readStep)],
+  ["write", editOpenClawFile],
+  ["edit", editOpenClawFile],
+  ["web_search", (text) => webSearchStep(text("query"))],
+  ["web_fetch", (text) => stepFor(text("url"), fetchStep)],
+  ["sessions_spawn", subagentStep],
+]);
+
+export function openClawStep(toolName: string, toolArgs: unknown): ToolStep {
+  const { name, args } = unwrapOpenClawCall({ name: toolName, args: toolArgs });
+  return OPENCLAW_STEPS.get(name)?.(textFieldsOf(args)) ?? genericStep(name, args);
 }

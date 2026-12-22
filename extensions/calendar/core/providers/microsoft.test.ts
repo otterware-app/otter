@@ -74,6 +74,61 @@ describe("Outlook event notifications", () => {
   });
 });
 
+describe("what Outlook is asked to change", () => {
+  const change = async (patch: Parameters<typeof updateEvent>[2], current: object = {}) => {
+    graph.mockImplementation(async (_account, _path, options) =>
+      options?.method === "PATCH" ? undefined : { id: "ev1", ...current },
+    );
+    await updateEvent(ME, "ev1", patch, false);
+    return graph.mock.calls.findLast((call) => call[2]?.method === "PATCH")![2].body;
+  };
+  const twoHours = {
+    start: { dateTime: "2026-11-08T09:00:00" },
+    end: { dateTime: "2026-11-08T11:00:00" },
+  };
+
+  it("names only what changed, an emptied field included", async () => {
+    expect(await change({ title: "" })).toEqual({ subject: "" });
+    expect(await change({ location: "", description: "Notes", attendees: ["a@b.test"] })).toEqual({
+      location: { displayName: "" },
+      body: { contentType: "text", content: "Notes" },
+      attendees: [{ emailAddress: { address: "a@b.test" }, type: "required" }],
+    });
+    expect(await change({ videoCall: false })).toEqual({});
+    expect(await change({ videoCall: true })).toEqual({
+      isOnlineMeeting: true,
+      onlineMeetingProvider: "teamsForBusiness",
+    });
+  });
+
+  it("keeps a moved event's length", async () => {
+    expect(await change({ start: "2026-11-09T09:00:00Z" }, twoHours)).toEqual({
+      start: { dateTime: "2026-11-09T09:00:00", timeZone: "UTC" },
+      end: { dateTime: "2026-11-09T11:00:00", timeZone: "UTC" },
+    });
+  });
+
+  it("changes the end alone", async () => {
+    expect(await change({ end: "2026-11-09T12:00:00Z" }, twoHours)).toEqual({
+      end: { dateTime: "2026-11-09T12:00:00", timeZone: "UTC" },
+    });
+  });
+
+  it("ends an all-day event a day after it starts", async () => {
+    await createEvent(
+      ME,
+      { title: "Off", start: "2026-12-31", allDay: true, timeZone: "Europe/Berlin" },
+      false,
+    );
+    expect(sent()).toEqual({
+      subject: "Off",
+      isAllDay: true,
+      start: { dateTime: "2026-12-31T00:00:00", timeZone: "Europe/Berlin" },
+      end: { dateTime: "2027-01-01T00:00:00", timeZone: "Europe/Berlin" },
+    });
+  });
+});
+
 describe("Outlook's calendar delta", () => {
   const master = {
     id: "series",

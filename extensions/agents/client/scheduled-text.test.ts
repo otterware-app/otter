@@ -34,6 +34,24 @@ describe("cronText", () => {
     expect(cronText("* * * * *")).toBe("Every minute");
   });
 
+  it("reads each field on its own", () => {
+    expect(cronText(" 0  0 * * * ")).toBe(`Every day at ${at(0, 0)}`);
+    expect(cronText("*/1 * * * *")).toBe("Every minute");
+    expect(cronText("30 */1 * * *")).toBe("Every hour");
+    expect(cronText("0 9 * * 0-7")).toBe(`Every day at ${at(9, 0)}`);
+    expect(cronText("0 9 * * 5-7")).toBe(`Sun, Fri, Sat at ${at(9, 0)}`);
+    for (const expr of [
+      "0,30 * * * *",
+      "*/5 9 * * *",
+      "*/5 */2 * * *",
+      "0 */2 1 * *",
+      "0 * * * 1",
+      "0 9 1 * 1",
+      "0 9 1,15 * *",
+    ])
+      expect(cronText(expr)).toBeNull();
+  });
+
   it("leaves the rest as cron", () => {
     expect(cronText("0 9 1 1 *")).toBeNull();
     expect(cronText("0 9-17 * * *")).toBeNull();
@@ -130,6 +148,17 @@ describe("the editor's when", () => {
     expect(whenFormOf({ kind: "cron", expr: "0 9 * * * *" }, now)).toMatchObject({
       repeat: "cron",
       cron: "0 9 * * * *",
+    });
+  });
+
+  it("leaves what no preset says as cron", () => {
+    for (const expr of ["0 9 1 * 1", "0 9 32 * *", "0 9 0 * *", "0 9 * * 1,3", "0 9 1 1 *", "x"])
+      expect(whenFormOf({ kind: "cron", expr }, now)).toMatchObject({ repeat: "cron", cron: expr });
+    expect(whenFormOf({ kind: "at", at: "nonsense" }, now)).toBeNull();
+    expect(whenFormOf({ kind: "every", everyMs: 10_000 }, now)).toMatchObject({
+      repeat: "interval",
+      unit: "minutes",
+      every: 1,
     });
   });
 

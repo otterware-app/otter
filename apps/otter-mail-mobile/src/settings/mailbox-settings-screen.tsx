@@ -44,34 +44,50 @@ export function MailboxSettingsScreen() {
   return <MailboxSettings key={account} mailbox={mailbox} mailboxes={mailboxes} />;
 }
 
-function MailboxSettings({ mailbox, mailboxes }: { mailbox: Mailbox; mailboxes: Mailbox[] }) {
-  const { account, look, alias } = mailbox;
-  const theme = useTheme();
-  const router = useRouter();
-  const shared = mailboxes.filter((item) => !item.alias && item.account.sharedVia === account.id);
-  const parent = account.sharedVia;
+function useMailboxForm({ account, look, alias }: Mailbox) {
   const updates = useUpdateAccount();
+  const saved = {
+    name: getAccountDisplayName(look),
+    signature: htmlToPlain(signatureFor(account, alias) ?? ""),
+    color: getAccountColor(look),
+  };
+  const [name, setName] = useState(saved.name);
+  const [signature, setSignature] = useState(saved.signature);
+  const [color, setColor] = useState(saved.color);
+  const signatureChanged = signature !== saved.signature;
+  const dirty = name !== saved.name || color !== saved.color || signatureChanged;
+
+  function save() {
+    const signatureHtml = signature.trim() ? plainToHtml(signature) : "";
+    const look = { color, ...(signatureChanged && { signature: signatureHtml }) };
+    const values = alias
+      ? { aliasMailboxes: withAliasMailbox(account, alias, { name: name.trim(), ...look }) }
+      : { displayName: name.trim(), ...look };
+    updates.mutate({ accountId: account.id, ...values }, { onError: mailFailure });
+  }
+
+  return {
+    name,
+    setName,
+    signature,
+    setSignature,
+    color,
+    setColor,
+    dirty,
+    save,
+    saving: updates.isPending,
+    showsSaved: updates.isSuccess && !dirty,
+  };
+}
+
+function useMailboxOrder({ account, look, alias }: Mailbox, mailboxes: Mailbox[]) {
   const arrangement = useMailboxArrangement();
-  const [name, setName] = useState(getAccountDisplayName(look));
-  const initialSignature = htmlToPlain(signatureFor(account, alias) ?? "");
-  const [signature, setSignature] = useState(initialSignature);
-  const [color, setColor] = useState(getAccountColor(look));
-  const dirty =
-    name !== getAccountDisplayName(look) ||
-    color !== getAccountColor(look) ||
-    signature !== initialSignature;
   const ids = mailboxes
     .filter((entry) => (alias ? entry.account.id === account.id && entry.alias : !entry.alias))
     .map(({ look }) => look.id);
   const index = ids.indexOf(look.id);
-  const enabled = !arrangement.off.includes(look.id);
-  const locked = alias
-    ? arrangement.off.includes(account.id)
-    : enabled && mailboxes.filter((entry) => !entry.alias && entry.enabled).length === 1;
 
-  function move(delta: -1 | 1) {
-    const next = index + delta;
-    if (next < 0 || next >= ids.length) return;
+  function moveTo(next: number) {
     const order = ids.slice();
     [order[index], order[next]] = [order[next], order[index]];
     setMailboxArrangement({
@@ -80,22 +96,29 @@ function MailboxSettings({ mailbox, mailboxes }: { mailbox: Mailbox; mailboxes: 
     });
   }
 
-  function save() {
-    const signatureChange =
-      signature !== initialSignature
-        ? { signature: signature.trim() ? plainToHtml(signature) : "" }
-        : {};
-    const values = alias
-      ? {
-          aliasMailboxes: withAliasMailbox(account, alias, {
-            name: name.trim(),
-            color,
-            ...signatureChange,
-          }),
-        }
-      : { displayName: name.trim(), color, ...signatureChange };
-    updates.mutate({ accountId: account.id, ...values }, { onError: mailFailure });
-  }
+  return {
+    moveUp: index > 0 ? () => moveTo(index - 1) : undefined,
+    moveDown: index < ids.length - 1 ? () => moveTo(index + 1) : undefined,
+  };
+}
+
+function useShowLocked({ account, look, alias }: Mailbox, mailboxes: Mailbox[]) {
+  const { off } = useMailboxArrangement();
+  if (alias) return off.includes(account.id);
+  const shown = mailboxes.filter((entry) => !entry.alias && entry.enabled);
+  return !off.includes(look.id) && shown.length === 1;
+}
+
+function MailboxSettings({ mailbox, mailboxes }: { mailbox: Mailbox; mailboxes: Mailbox[] }) {
+  const { account, look, alias } = mailbox;
+  const router = useRouter();
+  const theme = useTheme();
+  const form = useMailboxForm(mailbox);
+  const { moveUp, moveDown } = useMailboxOrder(mailbox, mailboxes);
+  const locked = useShowLocked(mailbox, mailboxes);
+  const shared = mailboxes.filter((item) => !item.alias && item.account.sharedVia === account.id);
+  const parent = account.sharedVia;
+  const hasOwnSignIn = !alias && !parent;
 
   return (
     <SettingsPage keyboardShouldPersistTaps="handled">
@@ -119,57 +142,19 @@ function MailboxSettings({ mailbox, mailboxes }: { mailbox: Mailbox; mailboxes: 
             }
           />
         )}
-        {alias || parent ? <ShowSwitch mailbox={mailbox} locked={locked} /> : null}
+        {hasOwnSignIn ? null : <ShowSwitch mailbox={mailbox} locked={locked} />}
       </SettingsSection>
-      {alias || parent ? null : (
-        <>
-          <SignInSection account={account} />
-          <SettingsSection title="Services" footer="Off, its mail isn't synced on any device.">
-            <ShowSwitch mailbox={mailbox} locked={locked} title="Mail" icon="envelope" />
-          </SettingsSection>
-          {!account.signedOut && account.capabilities?.sharing === "mailboxes" && (
-            <SettingsSection
-              title="Shared mailboxes"
-              footer="Shared mailboxes use this sign-in on this iPhone."
-            >
-              {shared.map(({ account: child }) => (
-                <SettingsRow
-                  key={child.id}
-                  title={child.email}
-                  onPress={() =>
-                    router.push({ pathname: "/settings/mailbox", params: { account: child.id } })
-                  }
-                />
-              ))}
-              <SettingsRow
-                title="Add shared mailbox"
-                icon="plus"
-                onPress={() =>
-                  router.push({
-                    pathname: "/settings/shared-mailbox",
-                    params: { account: account.id },
-                  })
-                }
-              />
-            </SettingsSection>
-          )}
-          {!account.signedOut &&
-            (account.capabilities?.sharing === "folders" || !!account.sharedFolders?.length) && (
-              <SharedFolders account={account} />
-            )}
-          <MailboxNotifications account={account} />
-        </>
-      )}
+      {hasOwnSignIn ? <AccountSections mailbox={mailbox} shared={shared} locked={locked} /> : null}
       <SettingsSection title="Mailbox">
-        <SettingsField placeholder="Mailbox name" value={name} onChangeText={setName} />
+        <SettingsField placeholder="Mailbox name" value={form.name} onChangeText={form.setName} />
         <View style={{ flexDirection: "row", flexWrap: "wrap", padding: 10, gap: 5 }}>
           {ACCOUNT_COLOR_PALETTE.map((swatch) => (
             <Pressable
               key={swatch}
               accessibilityRole="radio"
-              accessibilityState={{ selected: color === swatch }}
+              accessibilityState={{ selected: form.color === swatch }}
               accessibilityLabel={colorNames[swatch]}
-              onPress={() => setColor(swatch)}
+              onPress={() => form.setColor(swatch)}
               style={{ width: 43, height: 43, alignItems: "center", justifyContent: "center" }}
             >
               <View
@@ -178,23 +163,23 @@ function MailboxSettings({ mailbox, mailboxes }: { mailbox: Mailbox; mailboxes: 
                   height: 29,
                   borderRadius: 15,
                   backgroundColor: swatch,
-                  borderWidth: color === swatch ? 2 : 0,
+                  borderWidth: form.color === swatch ? 2 : 0,
                   borderColor: theme.colors.foreground,
                 }}
               />
             </Pressable>
           ))}
         </View>
-        {index > 0 && <SettingsButton title="Move up" onPress={() => move(-1)} />}
-        {index < ids.length - 1 && <SettingsButton title="Move down" onPress={() => move(1)} />}
+        {moveUp && <SettingsButton title="Move up" onPress={moveUp} />}
+        {moveDown && <SettingsButton title="Move down" onPress={moveDown} />}
       </SettingsSection>
       <SettingsSection title="Signature">
         <TextInput
           accessibilityLabel="Signature"
           placeholder="Signature"
           placeholderTextColor={theme.colors.mutedForeground}
-          value={signature}
-          onChangeText={setSignature}
+          value={form.signature}
+          onChangeText={form.setSignature}
           multiline
           style={[
             typeStyle(theme, "base", "regular"),
@@ -203,17 +188,65 @@ function MailboxSettings({ mailbox, mailboxes }: { mailbox: Mailbox; mailboxes: 
         />
       </SettingsSection>
       <Button
-        title={updates.isPending ? "Saving…" : "Save"}
-        disabled={!dirty || updates.isPending}
-        onPress={save}
+        title={form.saving ? "Saving…" : "Save"}
+        disabled={!form.dirty || form.saving}
+        onPress={form.save}
       />
-      {updates.isSuccess && !dirty && (
+      {form.showsSaved && (
         <Text color="mutedForeground" size="sm" accessibilityLiveRegion="polite">
           Saved
         </Text>
       )}
       {alias ? null : <RemoveSection account={account} hasShared={shared.length > 0} />}
     </SettingsPage>
+  );
+}
+
+function AccountSections({
+  mailbox,
+  shared,
+  locked,
+}: {
+  mailbox: Mailbox;
+  shared: Mailbox[];
+  locked: boolean;
+}) {
+  const router = useRouter();
+  const { account } = mailbox;
+  const sharing = account.capabilities?.sharing;
+  const sharesFolders = sharing === "folders" || !!account.sharedFolders?.length;
+  return (
+    <>
+      <SignInSection account={account} />
+      <SettingsSection title="Services" footer="Off, its mail isn't synced on any device.">
+        <ShowSwitch mailbox={mailbox} locked={locked} title="Mail" icon="envelope" />
+      </SettingsSection>
+      {!account.signedOut && sharing === "mailboxes" && (
+        <SettingsSection
+          title="Shared mailboxes"
+          footer="Shared mailboxes use this sign-in on this iPhone."
+        >
+          {shared.map(({ account: child }) => (
+            <SettingsRow
+              key={child.id}
+              title={child.email}
+              onPress={() =>
+                router.push({ pathname: "/settings/mailbox", params: { account: child.id } })
+              }
+            />
+          ))}
+          <SettingsRow
+            title="Add shared mailbox"
+            icon="plus"
+            onPress={() =>
+              router.push({ pathname: "/settings/shared-mailbox", params: { account: account.id } })
+            }
+          />
+        </SettingsSection>
+      )}
+      {!account.signedOut && sharesFolders && <SharedFolders account={account} />}
+      <MailboxNotifications account={account} />
+    </>
   );
 }
 

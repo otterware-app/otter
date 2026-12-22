@@ -9,7 +9,13 @@ import {
   useState,
   type ComponentProps,
 } from "react";
-import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
+import {
+  EditorContent,
+  useEditor,
+  useEditorState,
+  type ChainedCommands,
+  type Editor,
+} from "@tiptap/react";
 import {
   BoldIcon,
   ItalicIcon,
@@ -134,6 +140,38 @@ function findSignature(editor: Editor): SignatureBlock | null {
   return found;
 }
 
+function changeSignature(
+  editor: Editor,
+  chain: ChainedCommands,
+  html: string | undefined,
+  insertOptions?: { updateSelection: boolean },
+) {
+  const block = findSignature(editor);
+  if (block && html) {
+    return chain.command(({ tr }) => {
+      tr.setNodeAttribute(block.pos, "html", normalizeHtml(html));
+      return true;
+    });
+  }
+  if (block) return chain.deleteRange({ from: block.pos, to: block.pos + block.size });
+  return html
+    ? chain.insertContentAt(signaturePosition(editor), signatureContent(html), insertOptions)
+    : null;
+}
+
+const quietly = (editor: Editor) =>
+  editor.chain().setMeta("addToHistory", false).setMeta("preventUpdate", true);
+
+function seedWhenNothingTyped(editor: Editor, html = "") {
+  if (editor.getText().trim()) return;
+  quietly(editor).setContent(normalizeHtml(html), { emitUpdate: false }).run();
+}
+
+function hasPersonalSignature(editor: Editor, defaultHtml: string | undefined) {
+  const block = findSignature(editor);
+  return block !== null && (!defaultHtml || block.html !== normalizeHtml(defaultHtml));
+}
+
 function FormattingTools({
   target,
   children,
@@ -253,30 +291,7 @@ export const RichTextArea = forwardRef<
     setHTML: replaceContent,
     setSignature: (html) => {
       canInsert.current = false;
-      const block = findSignature(editor);
-      if (block && html)
-        editor
-          .chain()
-          .focus()
-          .command(({ tr }) => {
-            tr.setNodeAttribute(block.pos, "html", normalizeHtml(html));
-            return true;
-          })
-          .run();
-      else if (block)
-        editor
-          .chain()
-          .focus()
-          .deleteRange({ from: block.pos, to: block.pos + block.size })
-          .run();
-      else if (html)
-        editor
-          .chain()
-          .focus()
-          .insertContentAt(signaturePosition(editor), signatureContent(html), {
-            updateSelection: false,
-          })
-          .run();
+      changeSignature(editor, editor.chain().focus(), html, { updateSelection: false })?.run();
     },
     clear: () => replaceContent(""),
     focus: () => editor.commands.focus(),
@@ -288,57 +303,35 @@ export const RichTextArea = forwardRef<
   const signatureRef = useRef<string | undefined>(undefined);
   const emitChangeForEffect = useLatest(emitChange);
   useEffect(() => {
-    // useEditor destroys an editor made in a render that took over a tick to commit, and
-    // hands over a new one on the next render; leave seeding to that one.
-    if (editor.isDestroyed) return;
+    const replacedByANewEditor = editor.isDestroyed;
+    if (replacedByANewEditor) return;
 
-    const previous = signatureRef.current;
-    const signatureChanged = signatureHTML !== previous;
+    const previousSignature = signatureRef.current;
     signatureRef.current = signatureHTML;
-    const block = findSignature(editor);
-    const quietly = () =>
-      editor.chain().setMeta("addToHistory", false).setMeta("preventUpdate", true);
 
-    if (!seededRef.current && (initialHTML || signatureHTML || preserveSignature)) {
+    const seed = () => {
       seededRef.current = true;
-      // Content that arrives late must not clobber what the user already typed.
-      if (!editor.getText().trim()) {
-        quietly()
-          .setContent(normalizeHtml(initialHTML ?? ""), { emitUpdate: false })
-          .run();
-      }
+      seedWhenNothingTyped(editor, initialHTML);
       if (!preserveSignature && signatureHTML && !findSignature(editor)) {
         canInsert.current = false;
-        quietly()
-          .insertContentAt(signaturePosition(editor), signatureContent(signatureHTML))
-          .setTextSelection(1)
-          .run();
+        changeSignature(editor, quietly(editor), signatureHTML)?.setTextSelection(1).run();
       }
       emitChangeForEffect.current();
       if (autoFocus) editor.commands.focus();
-    } else if (seededRef.current && signatureChanged) {
-      if (block && (!previous || block.html !== normalizeHtml(previous))) return;
-      if (block && signatureHTML) {
-        canInsert.current = false;
-        quietly()
-          .command(({ tr }) => {
-            tr.setNodeAttribute(block.pos, "html", normalizeHtml(signatureHTML));
-            return true;
-          })
-          .run();
-      } else if (block) {
-        canInsert.current = true;
-        quietly()
-          .deleteRange({ from: block.pos, to: block.pos + block.size })
-          .run();
-      } else if (signatureHTML && canInsert.current) {
-        canInsert.current = false;
-        quietly().insertContentAt(signaturePosition(editor), signatureContent(signatureHTML)).run();
+    };
+    const followSender = () => {
+      if (hasPersonalSignature(editor, previousSignature)) return;
+      if (findSignature(editor) || canInsert.current) {
+        canInsert.current = !signatureHTML;
+        changeSignature(editor, quietly(editor), signatureHTML)?.run();
       }
       emitChangeForEffect.current();
-    } else if (!seededRef.current && autoFocus) {
-      editor.commands.focus();
-    }
+    };
+
+    if (seededRef.current) {
+      if (signatureHTML !== previousSignature) followSender();
+    } else if (initialHTML || signatureHTML || preserveSignature) seed();
+    else if (autoFocus) editor.commands.focus();
   }, [editor, autoFocus, initialHTML, signatureHTML, preserveSignature, emitChangeForEffect]);
 
   const state = useEditorState({

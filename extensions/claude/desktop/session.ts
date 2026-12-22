@@ -8,7 +8,7 @@ import { promptQueue } from "./sdk.ts";
 
 type PendingApproval = Deferred.Deferred<ApprovalDecision | "cancel">;
 
-type ActiveTurn = {
+export type ActiveTurn = {
   requestId: string;
   emit: Emit;
   text: TextStream;

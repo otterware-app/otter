@@ -1,123 +1,118 @@
 import { type BrowserEvents, type BrowserView } from "@otter/core/extension-kit";
-import { pluginOutdated } from "./gateway.ts";
-import { extractForkMetadata, isForkMetadata, ownSessionRows, forkParentKeyOf } from "./forks.ts";
+import { isNotConfigured, pluginOutdated, type Gateway } from "./gateway.ts";
 import {
+  type SessionForkMetadata,
+  extractForkMetadata,
+  isForkMetadata,
+  ownSessionRows,
+  forkParentKeyOf,
+} from "./forks.ts";
+import {
+  type SessionBrowserTarget,
   sessionBrowserTargetOf,
   NODE_BROWSER_UNSUPPORTED,
   isScreencastUnsupported,
   screencastUnsupportedMessage,
 } from "./browser-target.ts";
 import type { Session, Methods } from "./session.ts";
+
+type Row = Record<string, unknown>;
+type HostTarget = Extract<SessionBrowserTarget, { kind: "host" }>;
+
+const HISTORY_LIMIT = 200;
+const TAB_GONE = /not running|not found|no such|closed/i;
+
+const readHistory = (g: Gateway, sessionKey: string) =>
+  g.client.request<{ messages?: Row[]; sessionInfo?: Row }>("chat.history", {
+    sessionKey,
+    limit: HISTORY_LIMIT,
+  });
+
+async function describeSession(g: Gateway, key: string): Promise<Row | undefined> {
+  const described = await g.client
+    .request<{ session?: Row | null }>("sessions.describe", { key })
+    .catch(() => undefined);
+  const session = described?.session;
+  return session && typeof session === "object" && !Array.isArray(session) ? session : undefined;
+}
+
+async function readParentRows(g: Gateway, meta: SessionForkMetadata): Promise<Row[] | undefined> {
+  const parentKey = forkParentKeyOf(meta);
+  if (!parentKey) return undefined;
+  return readHistory(g, parentKey)
+    .then(({ messages }) => messages ?? [])
+    .catch(() => undefined);
+}
+
+async function ownBrowserTarget(g: Gateway, sessionId: string): Promise<SessionBrowserTarget> {
+  const { messages, sessionInfo } = await readHistory(g, sessionId);
+  const rows = messages ?? [];
+  const listed = extractForkMetadata(sessionInfo);
+  const target = sessionBrowserTargetOf(ownSessionRows(rows, listed));
+  if (target.kind !== "host" && !isForkMetadata(listed)) return target;
+
+  const described = await describeSession(g, sessionId);
+  const isLineageListed = isForkMetadata(listed) || sessionInfo?.forkedFromParent === false;
+  if (!isLineageListed && !described) return { kind: "pending" };
+  const lineage = extractForkMetadata(sessionInfo, described);
+  if (!isForkMetadata(lineage)) return target;
+  return sessionBrowserTargetOf(ownSessionRows(rows, lineage, await readParentRows(g, lineage)));
+}
+
+async function hostTabView(
+  g: Gateway,
+  gatewayUrl: string,
+  { targetId, profile, url }: HostTarget,
+  size: { width: number; height: number },
+): Promise<BrowserView | null> {
+  try {
+    const view = await g.client.request<{ wsPath: string; targetId?: string; url?: string }>(
+      "browser.request",
+      {
+        method: "POST",
+        path: "/screencast",
+        target: "host",
+        ...(profile ? { query: { profile } } : {}),
+        body: { targetId, maxWidth: size.width, maxHeight: size.height, quality: 70 },
+      },
+    );
+    if (!view) return null;
+    return {
+      targetId: view.targetId ?? targetId,
+      url: new URL(view.wsPath.replace(/^\//, ""), `${gatewayUrl.replace(/\/$/, "")}/`).href,
+      page: view.url ?? url,
+      profile,
+    };
+  } catch (error) {
+    if (isScreencastUnsupported(error))
+      return { url: null, page: url, profile, unsupported: screencastUnsupportedMessage(error) };
+    if (TAB_GONE.test(String(error))) return null;
+    throw error;
+  }
+}
+
 export function browserMethods(
   gateway: Session["connection"]["gateway"],
 ): Methods<"browserView" | "browserInput" | "browserEvents" | "browserUpload"> {
   return {
     async browserView(settings, sessionId, { width, height, except }) {
       const g = await gateway(settings).catch((error: unknown) => {
-        if (error instanceof Error && error.message === "not_configured") return null;
+        if (isNotConfigured(error)) return null;
         throw error;
       });
       if (!g) return null;
-      const historyResult = await g.client.request<{
-        messages?: Record<string, unknown>[];
-        sessionInfo?: Record<string, unknown>;
-      }>("chat.history", { sessionKey: sessionId, limit: 200 });
-      const messages = historyResult.messages ?? [];
-      let forkMeta = extractForkMetadata(historyResult.sessionInfo);
-      const hasLineageInHistory =
-        isForkMetadata(forkMeta) || historyResult.sessionInfo?.forkedFromParent === false;
-      let ownMessages = ownSessionRows(messages, forkMeta);
-      // Only attach to a gateway tab owned by this session: never post a targetless /screencast
-      // request that could attach to (and offer control of) another session's open tab.
-      let target = sessionBrowserTargetOf(ownMessages);
-      if (target.kind === "host" || isForkMetadata(forkMeta)) {
-        let described: { session?: Record<string, unknown> | null } | undefined;
-        try {
-          described = await g.client.request<{ session?: Record<string, unknown> | null }>(
-            "sessions.describe",
-            { key: sessionId },
-          );
-        } catch {
-          if (!hasLineageInHistory) {
-            return { url: null, pending: true } satisfies BrowserView;
-          }
-        }
-        const describedSession =
-          described?.session &&
-          typeof described.session === "object" &&
-          !Array.isArray(described.session)
-            ? described.session
-            : undefined;
-        if (!hasLineageInHistory && !describedSession) {
-          return { url: null, pending: true } satisfies BrowserView;
-        }
-        forkMeta = extractForkMetadata(historyResult.sessionInfo, describedSession);
-        if (isForkMetadata(forkMeta)) {
-          const parentKey = forkParentKeyOf(forkMeta);
-          const parentMessages = parentKey
-            ? await g.client
-                .request<{ messages?: Record<string, unknown>[] }>("chat.history", {
-                  sessionKey: parentKey,
-                  limit: 200,
-                })
-                .then((r) => r.messages ?? [])
-                .catch(() => undefined)
-            : undefined;
-          ownMessages = ownSessionRows(messages, forkMeta, parentMessages);
-          target = sessionBrowserTargetOf(ownMessages);
-        }
+      const target = await ownBrowserTarget(g, sessionId);
+      switch (target.kind) {
+        case "none":
+          return null;
+        case "node":
+          return { url: null, page: target.url, unsupported: NODE_BROWSER_UNSUPPORTED };
+        case "pending":
+          return { url: null, page: target.url, pending: true };
+        case "host":
+          if (target.targetId === except) return { targetId: except, url: null };
+          return hostTabView(g, settings.url, target, { width, height });
       }
-      if (target.kind === "node") {
-        return {
-          url: null,
-          page: target.url,
-          unsupported: NODE_BROWSER_UNSUPPORTED,
-        } satisfies BrowserView;
-      }
-      if (target.kind === "pending") {
-        return {
-          url: null,
-          page: target.url,
-          pending: true,
-        } satisfies BrowserView;
-      }
-      if (target.kind !== "host") return null;
-      if (target.targetId === except) return { targetId: target.targetId, url: null };
-      let screencastUnsupported: string | undefined;
-      const view = await g.client
-        .request<{ wsPath: string; targetId?: string; url?: string }>("browser.request", {
-          method: "POST",
-          path: "/screencast",
-          target: "host",
-          ...(target.profile ? { query: { profile: target.profile } } : {}),
-          body: { targetId: target.targetId, maxWidth: width, maxHeight: height, quality: 70 },
-        })
-        .catch((error: unknown) => {
-          if (isScreencastUnsupported(error)) {
-            screencastUnsupported = screencastUnsupportedMessage(error);
-            return null;
-          }
-          // Its tabs are cleaned up after a while, or the browser was stopped.
-          if (/not running|not found|no such|closed/i.test(String(error))) return null;
-          throw error;
-        });
-      if (screencastUnsupported) {
-        return {
-          url: null,
-          page: target.url,
-          profile: target.profile,
-          unsupported: screencastUnsupported,
-        } satisfies BrowserView;
-      }
-      if (!view) return null;
-      const base = `${settings.url.replace(/\/$/, "")}/`;
-      const targetId = view.targetId ?? target.targetId;
-      return {
-        targetId,
-        url: new URL(view.wsPath.replace(/^\//, ""), base).href,
-        page: view.url ?? target.url,
-        profile: target.profile,
-      } satisfies BrowserView;
     },
 
     // Through the Otter plugin on the gateway (otter.browser.*), which replays it in Chromium.

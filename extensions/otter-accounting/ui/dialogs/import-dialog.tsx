@@ -17,6 +17,41 @@ import { StatementColumns } from "./statement-columns";
 import { MAX_LINES } from "./statement-file";
 import { useStatementImport } from "./use-statement-import";
 
+type StatementImport = ReturnType<typeof useStatementImport>;
+
+const plural = (count: number, one: string, many: string) =>
+  `${count.toLocaleString()} ${count === 1 ? one : many}`;
+
+function confirmLabel({ pending, preview }: StatementImport) {
+  if (pending) return "Importing…";
+  if (!preview) return "Import";
+  return preview.new ? `Import ${plural(preview.new, "entry", "entries")}` : "Nothing new";
+}
+
+function whatIsNew(preview: ImportPreview, skipped: { row: number; reason: string }[]) {
+  const [firstSkipped] = skipped;
+  return [
+    `${preview.new.toLocaleString()} new`,
+    preview.duplicates
+      ? `${preview.duplicates.toLocaleString()} already in the ledger, left out`
+      : null,
+    firstSkipped
+      ? `${skipped.length} unreadable (row ${firstSkipped.row + 1}: ${firstSkipped.reason})`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function importStatus({ account, tooMany, lines, checking, preview, mapped }: StatementImport) {
+  if (!account) return "Choose the account these lines belong to.";
+  if (tooMany)
+    return `That's ${lines.length.toLocaleString()} lines: import at most ${MAX_LINES.toLocaleString()} at a time.`;
+  if (!lines.length) return "No line could be read with these columns.";
+  if (checking) return checking;
+  return preview ? whatIsNew(preview, mapped?.skipped ?? []) : "Checking against the ledger…";
+}
+
 export function ImportDialog({
   workspace,
   accountId,
@@ -28,28 +63,8 @@ export function ImportDialog({
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
-  const {
-    read,
-    reading,
-    open,
-    accounts,
-    account,
-    setChosen,
-    part,
-    setPart,
-    parts,
-    names,
-    mapping,
-    setMapping,
-    lines,
-    mapped,
-    preview,
-    checking,
-    tooMany,
-    run,
-    pending,
-    close,
-  } = useStatementImport(workspace.id, accountId, file);
+  const statement = useStatementImport(workspace.id, accountId, file);
+  const { read, open, account, preview, pending, tooMany } = statement;
   return (
     <Dialog
       open
@@ -60,18 +75,10 @@ export function ImportDialog({
           ? undefined
           : "A statement exported from your bank: CSV, Excel or CODA. It's read on this device; only its lines are sent to Accounting."
       }
-      onOpenChange={(next) => !next && close()}
-      confirmLabel={
-        pending
-          ? "Importing…"
-          : preview
-            ? preview.new
-              ? `Import ${preview.new.toLocaleString()} ${preview.new === 1 ? "entry" : "entries"}`
-              : "Nothing new"
-            : "Import"
-      }
+      onOpenChange={(next) => !next && statement.close()}
+      confirmLabel={confirmLabel(statement)}
       confirmDisabled={!read || !account || !preview?.new || pending || tooMany}
-      onConfirm={run}
+      onConfirm={statement.run}
       secondaryAction={read ? { label: "Choose another file", onClick: () => open() } : undefined}
     >
       <input
@@ -85,88 +92,15 @@ export function ImportDialog({
         }}
       />
       {read ? (
-        <div className="flex flex-col gap-4">
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Into">
-              <Select
-                value={account?.id ?? null}
-                items={accounts.map((a) => ({ value: a.id, label: a.name }))}
-                onValueChange={setChosen}
-              >
-                <SelectTrigger aria-label="Account">
-                  <SelectValue placeholder="Choose an account" />
-                </SelectTrigger>
-                <SelectContent>
-                  {accounts.map((a) => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {a.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            {parts.length > 1 ? (
-              <Field label={read.kind === "coda" ? "Statement" : "Sheet"}>
-                <Select
-                  value={String(part)}
-                  items={parts.map((label, i) => ({ value: String(i), label }))}
-                  onValueChange={(next) => next !== null && setPart(Number(next))}
-                >
-                  <SelectTrigger aria-label={read.kind === "coda" ? "Statement" : "Sheet"}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {parts.map((label, i) => (
-                      // oxlint-disable-next-line react/no-array-index-key -- a file's sheets, in its order.
-                      <SelectItem key={i} value={String(i)}>
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-            ) : null}
-          </div>
-
-          {mapping && <StatementColumns mapping={mapping} names={names} setMapping={setMapping} />}
-          <LinesPreview
-            lines={lines}
-            statuses={preview?.lines}
-            currency={account?.currency ?? workspace.currency}
-          />
-
-          <p className="text-body text-muted-foreground">
-            {!account
-              ? "Choose the account these lines belong to."
-              : tooMany
-                ? `That's ${lines.length.toLocaleString()} lines: import at most ${MAX_LINES.toLocaleString()} at a time.`
-                : !lines.length
-                  ? "No line could be read with these columns."
-                  : checking
-                    ? checking
-                    : preview
-                      ? [
-                          `${preview.new.toLocaleString()} new`,
-                          preview.duplicates
-                            ? `${preview.duplicates.toLocaleString()} already in the ledger, left out`
-                            : null,
-                          mapped?.skipped.length
-                            ? `${mapped.skipped.length} unreadable (row ${mapped.skipped[0]!.row + 1}: ${mapped.skipped[0]!.reason})`
-                            : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")
-                      : "Checking against the ledger…"}
-          </p>
-        </div>
+        <ReadStatement statement={statement} read={read} currency={workspace.currency} />
       ) : (
         <button
           type="button"
-          disabled={reading}
+          disabled={statement.reading}
           onClick={() => input.current?.click()}
           onDragOver={(e: DragEvent) => {
             e.preventDefault();
-            setOver(true);
+            setOver(!statement.reading);
           }}
           onDragLeave={() => setOver(false)}
           onDrop={(e: DragEvent) => {
@@ -180,10 +114,103 @@ export function ImportDialog({
           )}
         >
           <FileSpreadsheetIcon className="size-6" />
-          {reading ? "Reading…" : "Drop a statement here, or choose a file"}
+          {statement.reading ? "Reading…" : "Drop a statement here, or choose a file"}
         </button>
       )}
     </Dialog>
+  );
+}
+
+function ReadStatement({
+  statement,
+  read,
+  currency,
+}: {
+  statement: StatementImport;
+  read: NonNullable<StatementImport["read"]>;
+  currency: string;
+}) {
+  const { account, accounts, parts, mapping } = statement;
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Into">
+          <Select
+            value={account?.id ?? null}
+            items={accounts.map((a) => ({ value: a.id, label: a.name }))}
+            onValueChange={statement.setChosen}
+          >
+            <SelectTrigger aria-label="Account">
+              <SelectValue placeholder="Choose an account" />
+            </SelectTrigger>
+            <SelectContent>
+              {accounts.map((a) => (
+                <SelectItem key={a.id} value={a.id}>
+                  {a.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        {parts.length > 1 ? (
+          <PartSelect
+            label={read.kind === "coda" ? "Statement" : "Sheet"}
+            parts={parts}
+            part={statement.part}
+            onChange={statement.setPart}
+          />
+        ) : null}
+      </div>
+
+      {mapping && (
+        <StatementColumns
+          mapping={mapping}
+          names={statement.names}
+          setMapping={statement.setMapping}
+        />
+      )}
+      <LinesPreview
+        lines={statement.lines}
+        statuses={statement.preview?.lines}
+        currency={account?.currency ?? currency}
+      />
+
+      <p className="text-body text-muted-foreground">{importStatus(statement)}</p>
+    </div>
+  );
+}
+
+function PartSelect({
+  label,
+  parts,
+  part,
+  onChange,
+}: {
+  label: string;
+  parts: string[];
+  part: number;
+  onChange: (part: number) => void;
+}) {
+  return (
+    <Field label={label}>
+      <Select
+        value={String(part)}
+        items={parts.map((name, i) => ({ value: String(i), label: name }))}
+        onValueChange={(next) => next !== null && onChange(Number(next))}
+      >
+        <SelectTrigger aria-label={label}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {parts.map((name, i) => (
+            // oxlint-disable-next-line react/no-array-index-key -- a file's sheets, in its order.
+            <SelectItem key={i} value={String(i)}>
+              {name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
   );
 }
 

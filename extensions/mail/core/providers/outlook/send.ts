@@ -311,67 +311,102 @@ async function isLiveDraft(accountId: string, message: ApiMessage): Promise<bool
   return (await stillInMailbox(accountId, folder)) && folderLabel(accountId, folder) !== "TRASH";
 }
 
+type ExistingDraft = DraftSave & { draftId: string };
+
+const isConflict = (err: unknown) => err instanceof GraphError && err.status === 412;
+
+async function liveRevision(accountId: string, message: ApiMessage): Promise<string | null> {
+  return (await isLiveDraft(accountId, message)) ? (message.changeKey ?? message.id) : null;
+}
+
+async function patchDraft(
+  accountId: string,
+  draft: ExistingDraft,
+  current: ApiMessage,
+): Promise<ApiMessage> {
+  const etag = draft.expectRevision && current["@odata.etag"];
+  return graph<ApiMessage>(accountId, messagePath(draft.draftId), {
+    method: "PATCH",
+    body: fields(accountId, draft),
+    ...(etag ? { headers: { "If-Match": etag } } : {}),
+  });
+}
+
+async function updateLiveDraft(
+  accountId: string,
+  draft: ExistingDraft,
+): Promise<{ saved: ApiMessage; replacedRevision: string } | null> {
+  const owner = mailboxSession(accountId);
+  const { draftId, expectRevision } = draft;
+  try {
+    const current = await graph<ApiMessage>(
+      accountId,
+      `${messagePath(draftId)}?$select=id,isDraft,changeKey,parentFolderId`,
+    );
+    const revision = await liveRevision(accountId, current);
+    owner.assertActive();
+    if (expectRevision && expectRevision !== revision) throw new DraftChanged();
+    if (revision === null) return null;
+    return { saved: await patchDraft(accountId, draft, current), replacedRevision: revision };
+  } catch (err) {
+    const removed = isNotFound(err);
+    if (isConflict(err) || (removed && expectRevision)) throw new DraftChanged();
+    if (!removed) throw err;
+    return null;
+  }
+}
+
+const savedAttachmentsKey = (accountId: string, draftId: string) =>
+  `outlookDraftAttachments:${accountId}:${draftId}`;
+
+function savedAttachments(
+  accountId: string,
+  draftId: string,
+): { fingerprint?: string; revision?: string } {
+  try {
+    return JSON.parse(store.getKv(savedAttachmentsKey(accountId, draftId)) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+async function writeDraft(
+  accountId: string,
+  draft: DraftSave,
+  fingerprint: string,
+): Promise<{ saved: ApiMessage; uploaded?: Uploaded[] }> {
+  const owner = mailboxSession(accountId);
+  const { draftId, attachments = [] } = draft;
+  const updated = draftId ? await updateLiveDraft(accountId, { ...draft, draftId }) : null;
+  owner.assertActive();
+  if (updated) {
+    const { saved, replacedRevision } = updated;
+    const before = savedAttachments(accountId, draftId!);
+    if (before.fingerprint === fingerprint && before.revision === replacedRevision)
+      return { saved };
+    return { saved, uploaded: await syncAttachments(accountId, saved, attachments) };
+  }
+  const replyTo = await repliedTo(accountId, undefined, draft.threadId);
+  owner.assertActive();
+  const saved = await createDraft(accountId, draft, replyTo);
+  owner.assertActive();
+  if (!attachments.length) return { saved };
+  try {
+    return { saved, uploaded: await attach(accountId, saved.id, attachments) };
+  } catch (err) {
+    if (owner.current()) await discard(accountId, saved.id);
+    throw err;
+  }
+}
+
 export async function saveDraft(
   accountId: string,
   draft: DraftSave,
 ): Promise<{ draftId: string; messageId?: string; threadId?: string; revision?: string }> {
   const owner = mailboxSession(accountId);
-  const key = `outlookDraftAttachments:${accountId}:${draft.draftId ?? ""}`;
   const fingerprint = await attachmentFingerprint(draft.attachments);
   owner.assertActive();
-  let saved: ApiMessage | null = null;
-  let beforeRevision: string | null = null;
-  if (draft.draftId) {
-    try {
-      const current = await graph<ApiMessage>(
-        accountId,
-        `${messagePath(draft.draftId)}?$select=id,isDraft,changeKey,parentFolderId`,
-      );
-      const live = await isLiveDraft(accountId, current);
-      owner.assertActive();
-      beforeRevision = live ? (current.changeKey ?? current.id) : null;
-      if (draft.expectRevision && draft.expectRevision !== beforeRevision) throw new DraftChanged();
-      if (live) {
-        saved = await graph<ApiMessage>(accountId, messagePath(draft.draftId), {
-          method: "PATCH",
-          body: fields(accountId, draft),
-          ...(draft.expectRevision && current["@odata.etag"]
-            ? { headers: { "If-Match": current["@odata.etag"] } }
-            : {}),
-        });
-      }
-    } catch (err) {
-      if (err instanceof GraphError && err.status === 412) throw new DraftChanged();
-      if (!isNotFound(err)) throw err;
-      if (draft.expectRevision) throw new DraftChanged();
-    }
-  }
-
-  owner.assertActive();
-  let uploaded: Uploaded[] | undefined;
-  if (saved) {
-    let prior: { fingerprint?: string; revision?: string } = {};
-    try {
-      prior = JSON.parse(store.getKv(key) || "{}");
-    } catch {
-      /* First save of an existing draft. */
-    }
-    if (prior.fingerprint !== fingerprint || prior.revision !== beforeRevision) {
-      uploaded = await syncAttachments(accountId, saved, draft.attachments ?? []);
-    }
-  } else {
-    const replyTo = await repliedTo(accountId, undefined, draft.threadId);
-    owner.assertActive();
-    saved = await createDraft(accountId, draft, replyTo);
-    owner.assertActive();
-    try {
-      if (draft.attachments?.length)
-        uploaded = await attach(accountId, saved.id, draft.attachments);
-    } catch (err) {
-      if (owner.current()) await discard(accountId, saved.id);
-      throw err;
-    }
-  }
+  const { saved, uploaded } = await writeDraft(accountId, draft, fingerprint);
   owner.assertActive();
   const current = await readDraft(accountId, saved.id, !!uploaded);
   owner.assertActive();
@@ -381,10 +416,7 @@ export async function saveDraft(
     await verifyUpload(accountId, saved, current, uploaded);
     owner.assertActive();
   } else if (saved.changeKey && revision !== saved.changeKey) throw new DraftChanged();
-  store.setKv(
-    `outlookDraftAttachments:${accountId}:${saved.id}`,
-    JSON.stringify({ fingerprint, revision }),
-  );
+  store.setKv(savedAttachmentsKey(accountId, saved.id), JSON.stringify({ fingerprint, revision }));
   return {
     draftId: saved.id,
     messageId: saved.id,
@@ -413,7 +445,7 @@ export async function deleteDraft(
       ...(current["@odata.etag"] ? { headers: { "If-Match": current["@odata.etag"] } } : {}),
     });
   } catch (err) {
-    if (err instanceof GraphError && err.status === 412) throw new DraftChanged();
+    if (isConflict(err)) throw new DraftChanged();
     if (!isNotFound(err)) throw err;
   }
   return { messageId: draftId };

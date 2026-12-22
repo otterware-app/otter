@@ -65,57 +65,61 @@ function useAccountBrand(brand: string | null) {
 
 type Mailboxes = ReturnType<typeof useMailboxes>;
 
+function accountsOf(space: Space | null, firstAccountId: string | null) {
+  const spaceId = space?.id ?? firstAccountId;
+  if (space?.kind === "alias") {
+    const parentId = space.alias.parent.id;
+    return { owner: parentId, list: parentId, compose: parentId };
+  }
+  const list = spanning(space) ? firstAccountId : spaceId;
+  const firstMember = space?.kind === "custom" ? space.members[0]?.account.id : undefined;
+  return { owner: spaceId, list, compose: firstMember ?? list };
+}
+
+function brandColorOf(space: Space | null, owner: MailAccount | undefined): string | null {
+  if (space?.kind === "custom") return getAccountColor(customMailboxLook(space.custom));
+  if (space?.kind === "alias") return space.alias.color;
+  return owner ? getAccountColor(owner) : null;
+}
+
+function openMessageOf(mailLoc: HomeRoutes["mailLoc"]) {
+  if (!mailLoc?.messageId || modeOf(mailLoc.mailbox) !== "mail") {
+    return { selectedMessageId: null, focusedMessageId: null };
+  }
+  return { selectedMessageId: mailLoc.messageId, focusedMessageId: mailLoc.focusId };
+}
+
+function labelActedOn(space: Space | null, label: string, reader: MailAccount | undefined) {
+  if (label === SEARCH_MAILBOX) return null;
+  if (space?.kind !== "custom") return spanning(space) ? null : label;
+  const archivesWholeThreads = label === ARCHIVE_LABEL_ID && !capabilitiesOf(reader).archiveFolder;
+  return archivesWholeThreads ? null : label;
+}
+
 export function useMailView({ space, mailLoc }: HomeRoutes, { accounts }: Mailboxes) {
-  const firstRealAccountId = accounts[0]?.id ?? null;
+  const firstAccountId = accounts[0]?.id ?? null;
+  const accountOf = (id: string | null) => accounts.find((a) => a.id === id);
   const selectedLabelId = mailLoc?.label ?? "INBOX";
-  const aliasSpace = space?.kind === "alias" ? space.alias : null;
-  const customSpace = space?.kind === "custom" ? space : null;
+  const alias = space?.kind === "alias" ? space.alias : undefined;
   const spansMailboxes = spanning(space);
-  // An alias mailbox shows, and acts on, its parent's mail.
-  const effectiveAccountId = (aliasSpace ? aliasSpace.parent.id : space?.id) ?? firstRealAccountId;
-  const effectiveSpaceId = space?.id ?? firstRealAccountId;
+  const { owner, list, compose } = accountsOf(space, firstAccountId);
+  const readerAccount = mailLoc?.account ?? list;
 
-  useAccountSync(spansMailboxes ? null : effectiveAccountId);
-
-  const brandAccount = accounts.find((a) => a.id === effectiveAccountId) ?? null;
+  useAccountSync(spansMailboxes ? null : owner);
   const monochrome = useMonochromeTheme();
-  const brand = monochrome
-    ? null
-    : customSpace
-      ? getAccountColor(customMailboxLook(customSpace.custom))
-      : (aliasSpace?.color ?? (brandAccount ? getAccountColor(brandAccount) : null));
-
-  useAccountBrand(brand);
+  useAccountBrand(monochrome ? null : brandColorOf(space, accountOf(owner)));
   const combined = useCombined(space, selectedLabelId);
-  const listAccount = spansMailboxes ? firstRealAccountId : effectiveAccountId;
-  const readerAccount = mailLoc?.account ?? listAccount;
-  const selectedMessageId =
-    modeOf(mailLoc?.mailbox ?? null) === "mail" ? (mailLoc?.messageId ?? null) : null;
-  const focusedMessageId = selectedMessageId ? (mailLoc?.focusId ?? null) : null;
-  const composeAccountId = customSpace?.members[0]?.account.id ?? listAccount;
-  const searching = selectedLabelId === SEARCH_MAILBOX;
-  const alias = searching ? undefined : (aliasSpace ?? undefined);
-  // Search may show mail from a different account. Gmail's Archive also acts on the whole thread.
-  const listLabelId =
-    searching ||
-    (spansMailboxes && !customSpace) ||
-    (customSpace &&
-      selectedLabelId === ARCHIVE_LABEL_ID &&
-      !capabilitiesOf(accounts.find((a) => a.id === readerAccount)).archiveFolder)
-      ? null
-      : selectedLabelId;
 
   return {
-    listAccount,
+    ...openMessageOf(mailLoc),
+    listAccount: list,
     readerAccount,
-    composeAccountId,
-    effectiveSpaceId,
-    selectedMessageId,
-    focusedMessageId,
+    composeAccountId: compose,
+    effectiveSpaceId: space?.id ?? firstAccountId,
     selectedLabelId,
-    listLabelId,
-    alias,
-    composeAddress: aliasSpace?.alias.address,
+    listLabelId: labelActedOn(space, selectedLabelId, accountOf(readerAccount)),
+    alias: selectedLabelId === SEARCH_MAILBOX ? undefined : alias,
+    composeAddress: alias?.alias.address,
     combined,
     spansMailboxes,
   };

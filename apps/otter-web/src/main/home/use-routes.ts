@@ -13,10 +13,12 @@ import { loadLastLocation, saveLastLocation } from "./last-location";
 import { useMailboxSelection } from "@otter/extension-mail/client/selection";
 import { CUSTOM_MAILBOX_FOLDERS } from "@otter/extension-mail/client/custom-mailboxes";
 import type { useMailboxes } from "../mailboxes";
-import { firstLabelOf, modeOf, spaceOf } from "../shell/spaces";
+import { firstLabelOf, modeOf, spaceOf, type Space } from "../shell/spaces";
 import { takeNewWindowClick, watchNewWindowClicks } from "../new-window-click";
 import { appApi, type MailtoTarget, type SettingsPane } from "../app-api";
 import { locationHref, nextLocation, sameLoc, type MailLoc } from "./location";
+
+type Mailboxes = ReturnType<typeof useMailboxes>;
 
 function useRouteMailLoc(): MailLoc | null {
   const mailboxMessage = useMatch({
@@ -46,7 +48,7 @@ function savedLoc(): MailLoc {
   return { mailbox, label, messageId: null, account: null, focusId: null };
 }
 
-function placeFor(loc: MailLoc, mailboxes: ReturnType<typeof useMailboxes>): MailLoc {
+function placeFor(loc: MailLoc, mailboxes: Mailboxes): MailLoc {
   const { accounts } = mailboxes;
   const module = isSpaceId(loc.mailbox) && moduleOfSpace(loc.mailbox);
   if (module) {
@@ -204,29 +206,65 @@ function useCompose(close: () => void) {
   return { composeOpen, openCompose, closeCompose, mailtoPrefill, mailtoSeq };
 }
 
-export function useHomeRoutes(mailboxes: ReturnType<typeof useMailboxes>, ready: boolean) {
-  useWindowHistory();
-  const navigate = useNavigate();
+function useUnderlyingPlace() {
   const routeLoc = useRouteMailLoc();
   const [lastMail, setLastMail] = useState<MailLoc | null>(null);
   if (routeLoc && !sameLoc(routeLoc, lastMail)) setLastMail(routeLoc);
-  // Settings and Compose temporarily replace the address of the underlying mail or workspace.
-  const placed = routeLoc ?? lastMail;
-  const location = ready ? placeFor(placed ?? savedLoc(), mailboxes) : placed;
+  return { routeLoc, placeUnderOverlay: routeLoc ?? lastMail };
+}
+
+function accountAt(location: MailLoc | null, space: Space | null, { accounts }: Mailboxes) {
+  if (location?.account) return accounts.find((account) => account.id === location.account);
+  if (space?.kind === "mailbox" || space?.kind === "alias") return space.account;
+  return space?.kind === "custom" ? accounts[0] : undefined;
+}
+
+const openMessageKey = (location: MailLoc | null) =>
+  location?.messageId
+    ? JSON.stringify([location.mailbox, location.account, location.messageId])
+    : null;
+
+const selectsMessageInShownList = (next: MailLoc, shown: MailLoc | null) =>
+  next.messageId != null &&
+  next.mailbox === shown?.mailbox &&
+  next.label === shown.label &&
+  modeOf(next.mailbox) === "mail";
+
+function withKnownFolder(location: MailLoc | null, space: Space | null) {
+  const label = location?.label ?? "INBOX";
+  const known =
+    space?.kind !== "custom" ||
+    label === SEARCH_MAILBOX ||
+    (CUSTOM_MAILBOX_FOLDERS as readonly string[]).includes(label);
+  return known ? location : nextLocation(location, { label: "INBOX" });
+}
+
+function useCorrectedAddress(enabled: boolean, correct: MailLoc | null, shown: MailLoc | null) {
+  const navigate = useNavigate();
+  const replaceHref = enabled && correct && !sameLoc(correct, shown) ? locationHref(correct) : null;
+  useEffect(() => {
+    if (replaceHref) void navigate({ href: replaceHref, replace: true });
+  }, [navigate, replaceHref]);
+}
+
+function useSavedLocation(enabled: boolean, accountId: string | null, labelId: string) {
+  useEffect(() => {
+    if (!enabled || !accountId) return;
+    if (!isSpaceId(accountId) && labelId === SEARCH_MAILBOX) return;
+    saveLastLocation({ accountId, labelId }, installedPreferences());
+  }, [enabled, accountId, labelId]);
+}
+
+export function useHomeRoutes(mailboxes: Mailboxes, ready: boolean) {
+  useWindowHistory();
+  const navigate = useNavigate();
+  const { routeLoc, placeUnderOverlay } = useUnderlyingPlace();
+  const location = ready ? placeFor(placeUnderOverlay ?? savedLoc(), mailboxes) : placeUnderOverlay;
   const selectedAccountId = location?.mailbox ?? null;
   const space = selectedAccountId ? spaceOf(selectedAccountId, mailboxes) : null;
-  const account = location?.account
-    ? mailboxes.accounts.find((account) => account.id === location.account)
-    : space?.kind === "mailbox" || space?.kind === "alias"
-      ? space.account
-      : space?.kind === "custom"
-        ? mailboxes.accounts[0]
-        : undefined;
   const selection = useMailboxSelection(
-    location?.messageId
-      ? JSON.stringify([location.mailbox, location.account, location.messageId])
-      : null,
-    account,
+    openMessageKey(location),
+    accountAt(location, space, mailboxes),
   );
   const mailLoc = selection.changed ? nextLocation(location, { messageId: null }) : location;
   const initialized = ready && !!mailLoc;
@@ -234,13 +272,8 @@ export function useHomeRoutes(mailboxes: ReturnType<typeof useMailboxes>, ready:
     go(change: Partial<MailLoc>, replace = false) {
       const next = nextLocation(mailLoc, change);
       if (!next) return;
-      // Restoring the previous scroll position would undo the list's keyboard navigation.
-      const selectingMessage =
-        next.messageId != null &&
-        next.mailbox === routeLoc?.mailbox &&
-        next.label === routeLoc.label &&
-        modeOf(next.mailbox) === "mail";
-      void navigate({ href: locationHref(next), replace, resetScroll: !selectingMessage });
+      const resetScroll = !selectsMessageInShownList(next, routeLoc);
+      void navigate({ href: locationHref(next), replace, resetScroll });
     },
     leaveSettings() {
       if (mailLoc) void navigate({ href: locationHref(mailLoc) });
@@ -257,27 +290,8 @@ export function useHomeRoutes(mailboxes: ReturnType<typeof useMailboxes>, ready:
     },
   });
 
-  const selectedLabelId = mailLoc?.label ?? "INBOX";
-  const unknownFolder =
-    space?.kind === "custom" &&
-    selectedLabelId !== SEARCH_MAILBOX &&
-    !(CUSTOM_MAILBOX_FOLDERS as readonly string[]).includes(selectedLabelId);
-  const correction = unknownFolder ? nextLocation(mailLoc, { label: "INBOX" }) : mailLoc;
-  const replaceHref =
-    initialized && !overlay && correction && !sameLoc(correction, routeLoc)
-      ? locationHref(correction)
-      : null;
-  useEffect(() => {
-    if (replaceHref) void navigate({ href: replaceHref, replace: true });
-  }, [navigate, replaceHref]);
-  useEffect(() => {
-    if (!initialized || !selectedAccountId) return;
-    if (!isSpaceId(selectedAccountId) && selectedLabelId === SEARCH_MAILBOX) return;
-    saveLastLocation(
-      { accountId: selectedAccountId, labelId: selectedLabelId },
-      installedPreferences(),
-    );
-  }, [initialized, selectedAccountId, selectedLabelId]);
+  useCorrectedAddress(initialized && !overlay, withKnownFolder(mailLoc, space), routeLoc);
+  useSavedLocation(initialized, selectedAccountId, mailLoc?.label ?? "INBOX");
 
   return { mailLoc, initialized, space, go, leaveSettings, settings, compose, dismissOverlay };
 }

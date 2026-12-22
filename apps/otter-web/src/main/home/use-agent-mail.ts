@@ -10,7 +10,8 @@ import type { MessageSummary } from "@otter/extension-mail/client/types";
 import { searchOwner } from "@otter/extension-mail/ui/search/scope";
 
 type Scope = { owner: ChatsState["owner"]; mailboxes: string };
-type Draft = { scope: Scope; rows: MessageSummary[]; quote: QuoteContext | null };
+type Picked = { scope: Scope; rows: MessageSummary[]; quote: QuoteContext | null };
+type Composer = { accountId?: string; messageId?: string };
 
 export function useAgentMail({
   accountIds,
@@ -23,69 +24,92 @@ export function useAgentMail({
   selectedMessageId: string | null;
   agentPanelOpen: boolean;
 }) {
-  const [composer, setComposer] = useState<{ accountId?: string; messageId?: string }>();
-  const account = composer ? (composer.accountId ?? null) : readerAccount;
-  const message = composer ? (composer.messageId ?? null) : selectedMessageId;
+  const [composer, setComposer] = useState<Composer>();
+  const { account, message } = composer
+    ? { account: composer.accountId ?? null, message: composer.messageId ?? null }
+    : { account: readerAccount, message: selectedMessageId };
   const profile = useMailSearchProfile();
   const mailboxes = searchOwner(profile?.scopeKey, accountIds);
   const { owner, ready, changed, source } = useAgentMailSelection(
     account,
     message ? JSON.stringify([account, message]) : null,
   );
-  const [draft, setDraft] = useState<Draft>(() => ({
+  const { picked, inScope, ...pickers } = usePickedMail({
+    scope: { owner, mailboxes },
+    ready,
+    agentPanelOpen,
+    onScopeChange: () => setComposer(undefined),
+  });
+
+  const attachable = inScope && ready;
+  const isOwn = (accountId: string | null | undefined) =>
+    accountId != null && accountIds.includes(accountId);
+  const openMailAttachable =
+    attachable && !changed && source !== undefined && Boolean(composer ? account : isOwn(account));
+  const context = useMailChatContext({
+    ...(openMailAttachable ? openMail(account, message) : openMail(null, null)),
+    ...(attachable && !composer
+      ? pickedMail(picked, isOwn, agentPanelOpen)
+      : { selectedRows: [], quote: null }),
+  });
+  return { context, ...pickers, setComposer };
+}
+
+const openMail = (account: string | null, message: string | null) => ({
+  accountId: message ? account : null,
+  messageId: message,
+});
+
+const pickedMail = (
+  { rows, quote }: Picked,
+  isOwn: (accountId: string | undefined) => boolean,
+  quotes: boolean,
+) => ({
+  selectedRows: rows.filter((row) => isOwn(row.accountId)),
+  quote: quotes && isOwn(quote?.accountId) ? quote : null,
+});
+
+function usePickedMail({
+  scope: { owner, mailboxes },
+  ready,
+  agentPanelOpen,
+  onScopeChange,
+}: {
+  scope: Scope;
+  ready: boolean;
+  agentPanelOpen: boolean;
+  onScopeChange: () => void;
+}) {
+  const [picked, setPicked] = useState<Picked>(() => ({
     scope: { owner, mailboxes },
     rows: [],
     quote: null,
   }));
-  const { scope } = draft;
-  const current = scope.owner === owner && scope.mailboxes === mailboxes;
-  if (!current) {
-    setComposer(undefined);
-    setDraft({ scope: { owner, mailboxes }, rows: [], quote: null });
-  } else if (!agentPanelOpen && draft.quote) setDraft({ ...draft, quote: null });
+  const { scope } = picked;
+  const inScope = scope.owner === owner && scope.mailboxes === mailboxes;
+  if (!inScope) {
+    onScopeChange();
+    setPicked({ scope: { owner, mailboxes }, rows: [], quote: null });
+  } else if (!agentPanelOpen && picked.quote) setPicked({ ...picked, quote: null });
 
   const onSelectionChange = useCallback(
     (rows: MessageSummary[]) => {
       if (!ready) return;
-      setDraft((d) => (d.scope === scope && (d.rows.length || rows.length) ? { ...d, rows } : d));
+      setPicked((d) => (d.scope === scope && (d.rows.length || rows.length) ? { ...d, rows } : d));
     },
     [scope, ready],
   );
   const onQuote = useCallback(
     (quote: QuoteContext) => {
       if (!ready || !agentPanelOpen) return;
-      setDraft((d) => (d.scope === scope ? { ...d, quote } : d));
+      setPicked((d) => (d.scope === scope ? { ...d, quote } : d));
     },
     [scope, ready, agentPanelOpen],
   );
   const clearQuote = useCallback(() => {
-    setDraft((d) => (d.scope === scope && d.quote ? { ...d, quote: null } : d));
+    setPicked((d) => (d.scope === scope && d.quote ? { ...d, quote: null } : d));
   }, [scope]);
-
-  const attach = current && ready;
-  const read =
-    attach &&
-    !changed &&
-    source !== undefined &&
-    account &&
-    (composer || accountIds.includes(account));
-  const context = useMailChatContext({
-    accountId: read && message ? account : null,
-    messageId: read ? message : null,
-    selectedRows:
-      attach && !composer
-        ? draft.rows.filter((row) => row.accountId && accountIds.includes(row.accountId))
-        : [],
-    quote:
-      !composer &&
-      attach &&
-      agentPanelOpen &&
-      draft.quote &&
-      accountIds.includes(draft.quote.accountId)
-        ? draft.quote
-        : null,
-  });
-  return { context, onSelectionChange, onQuote, clearQuote, setComposer };
+  return { picked, inScope, onSelectionChange, onQuote, clearQuote };
 }
 
 export type AgentMail = ReturnType<typeof useAgentMail>;

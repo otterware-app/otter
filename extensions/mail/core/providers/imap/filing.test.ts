@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { gate } from "@otter/runtime/testing";
 import { closeMailbox, mailboxSession } from "@otter/runtime/connections/session";
-import { DraftChanged } from "../provider.ts";
+import { SmtpError } from "../../protocols/index.ts";
+import { DraftChanged, SendUncertain } from "../provider.ts";
 import { deleteDraft, saveDraft, send, sendDraft } from "./send.ts";
 
 const accountId = "imap:me@example.test";
@@ -29,7 +30,7 @@ vi.mock("../../storage/mail-store.ts", () => ({
 }));
 vi.mock("./connection.ts", async (actual) => ({
   ...(await actual<object>()),
-  accessFor: async () => ({ settings: { smtp: {} }, password: "fake" }),
+  accessFor: async () => ({ settings: { smtp: {} }, password: "fake", current: () => true }),
   withImap: fake.withImap,
 }));
 vi.mock("./folders.ts", async (actual) => ({
@@ -92,6 +93,16 @@ it.each([
     saveDraft(accountId, { ...mail, draftId, expectRevision: "1:1:Drafts" }),
   ).rejects.toBeInstanceOf(DraftChanged);
   expect(store).not.toHaveBeenCalled();
+});
+
+it("keeps the draft of a send that may have gone, and lets a refused one be sent again", async () => {
+  const draftId = "<draft@example.test>";
+  fake.sendMail.mockRejectedValueOnce(new SmtpError("Lost", "network", { uncertain: true }));
+  await expect(sendDraft(accountId, draftId, mail)).rejects.toBeInstanceOf(SendUncertain);
+  const refused = new SmtpError("Lost", "network");
+  fake.sendMail.mockRejectedValueOnce(refused);
+  await expect(sendDraft(accountId, draftId, mail)).rejects.toBe(refused);
+  expect(fake.append).not.toHaveBeenCalled();
 });
 
 it("checks for the server copy twice before filing a sent message", async () => {

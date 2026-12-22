@@ -106,7 +106,11 @@ test("export targets stay inside the extension and must be files", (t) => {
 test("every surface needs an implementation on the correct host", () => {
   const pkg = item("addition");
   const declaration = [{ id: "example", title: "Example" }];
-  for (const contributions of [{ tools: declaration }, { connectionProviders: declaration }]) {
+  for (const contributions of [
+    { tools: declaration },
+    { connectionProviders: declaration },
+    { agentTypes: [], tools: declaration },
+  ]) {
     const manifest = { ...pkg.manifest, contributes: contributions };
     assert.throws(() => validate([{ ...pkg, manifest }]), /backend implementation/);
     const desktop = { ...pkg.exports, "./desktop": "./desktop.ts" };

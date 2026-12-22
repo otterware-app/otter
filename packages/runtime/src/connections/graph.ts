@@ -209,124 +209,172 @@ const IMMUTABLE_IDS = 'IdType="ImmutableId"';
 
 export const preferHeader = (prefer: string[] = []) => [IMMUTABLE_IDS, ...prefer].join(", ");
 
-/** `read`: what the answer's body is to its caller, read before its deadline ends. */
+type Call = {
+  accountId: string;
+  path: string;
+  init: GraphInit;
+  signal: AbortSignal | undefined;
+  isBackground: boolean;
+  assertWanted(): void;
+  assertMailboxOpen(): void;
+};
+
+type Refusal = { kind: "refused"; error: GraphError; retryAfterMs: number };
+type Attempt<T> = { kind: "answered"; value: T } | { kind: "unsent"; error: unknown } | Refusal;
+type Retries = { tokenRefreshed: boolean; throttled: number; transient: number };
+type ReadBody<T> = (response: Response) => Promise<T>;
+
 async function request<T>(
   accountId: string,
   path: string,
   init: GraphInit,
-  read: (response: Response) => Promise<T>,
-  retry = 0,
-  attempt: { tokenRefreshed?: boolean; transient?: number } = {},
+  readBody: ReadBody<T>,
 ): Promise<T> {
-  const { opened } = init;
-  const login = sharedMailbox(accountId)?.sharedVia ?? accountId;
-  const signal = opened?.signal ?? init.signal;
-  const owner = mailboxSession(accountId);
-  const check = () => {
-    owner.assertActive();
+  const signal = init.opened?.signal ?? init.signal;
+  const isBackground = (init.lane ?? tier().get()) !== undefined;
+  const mailbox = mailboxSession(accountId);
+  const assertMailboxOpen = () => {
+    mailbox.assertActive();
+    throwIfAborted(signal);
+  };
+  const assertWanted = () => {
+    mailbox.assertActive();
     init.assertActive?.();
     throwIfAborted(signal);
   };
-  check();
-  const background = (init.lane ?? tier().get()) !== undefined;
-  const release = await takeSlot(accountId, opened !== undefined, signal, init.lane);
+  const call = { accountId, path, init, signal, isBackground, assertWanted, assertMailboxOpen };
+  const retries: Retries = { tokenRefreshed: false, throttled: 0, transient: 0 };
+  for (;;) {
+    assertWanted();
+    const attempt = await tryCall(call, readBody);
+    if (attempt.kind === "answered") return attempt.value;
+    assertWanted();
+    const readyToRetry =
+      attempt.kind === "refused"
+        ? await recoverFromRefusal(call, attempt, retries)
+        : isNetworkError(attempt.error) && (await waitOutTransient(call, 2000, retries));
+    if (!readyToRetry) throw attempt.error;
+  }
+}
+
+async function tryCall<T>(call: Call, readBody: ReadBody<T>): Promise<Attempt<T>> {
+  const { opened, onUncertain, lane } = call.init;
+  const release = await takeSlot(call.accountId, opened !== undefined, call.signal, lane);
   let timeout: ReturnType<typeof requestTimeout> | undefined;
   try {
     let response: Response;
     try {
-      check();
-      opened?.mark("queued");
-      const auth = platform().microsoft;
-      if (!auth) throw new Error("This app can't sign in to Outlook.");
-      const token = await raceAbort(auth.getAccessToken(login), signal);
+      const token = await signIn(call);
       opened?.mark("signedIn");
-      check();
-      const body =
-        init.body === undefined
-          ? undefined
-          : typeof init.body === "string"
-            ? init.body
-            : JSON.stringify(init.body);
-      timeout = requestTimeout(REQUEST_TIMEOUT_MS, signal);
-      const target = mailboxPath(accountId, path);
-      response = await fetch(target.startsWith("https://") ? target : `${GRAPH}${target}`, {
-        method: init.method ?? "GET",
-        body,
-        headers: {
-          ...init.headers,
-          Authorization: `Bearer ${token}`,
-          Prefer: preferHeader(init.prefer),
-          ...(body !== undefined ? { "Content-Type": init.contentType ?? "application/json" } : {}),
-        },
-        signal: timeout.signal,
-      });
-    } catch (err) {
+      call.assertWanted();
+      const body = requestBody(call.init);
+      timeout = requestTimeout(REQUEST_TIMEOUT_MS, call.signal);
+      response = await send(call, token, body, timeout.signal);
+    } catch (error) {
+      const mayHaveTakenEffect = onUncertain && timeout;
+      if (mayHaveTakenEffect) throw onUncertain(error);
+      return { kind: "unsent", error };
+    } finally {
       release();
-      if (init.onUncertain && timeout) throw init.onUncertain(err);
-      check();
-      const tries = attempt.transient ?? 0;
-      if (background && tries < BACKGROUND_TRANSIENT_RETRIES && isNetworkError(err)) {
-        await sleepAbortable(2000 * 2 ** tries, signal);
-        check();
-        return request(accountId, path, init, read, retry, { ...attempt, transient: tries + 1 });
-      }
-      throw err;
     }
-    release();
     opened?.mark("answered");
-    if (response.ok) {
-      const result = await read(response).catch((error: unknown) => {
-        if (init.onUncertain) throw init.onUncertain(error);
-        throw error;
-      });
-      if (!init.onUncertain) {
-        // A stale watch still needs its newly created subscription id for cleanup.
-        owner.assertActive();
-        throwIfAborted(signal);
-      }
-      opened?.mark("read");
-      return result;
-    }
-
-    const text = await response.text().catch(() => "");
-    const { code, message } = parseError(text);
-    if (init.onUncertain && (response.status === 408 || response.status >= 500))
-      throw init.onUncertain(new GraphError(response.status, code, message));
-    check();
-    if (response.status === 401 && !attempt.tokenRefreshed) {
-      const auth = platform().microsoft;
-      if (auth) {
-        await raceAbort(auth.getAccessToken(login, { forceRefresh: true }), signal);
-      }
-      check();
-      return request(accountId, path, init, read, retry, { ...attempt, tokenRefreshed: true });
-    }
-    if (!init.onUncertain && (response.status === 429 || response.status === 503)) {
-      const retryAfter = parseInt(response.headers.get("Retry-After") ?? "", 10) * 1000;
-      const wait = retryAfter > 0 ? retryAfter : Math.min(1000 * 2 ** retry, 32_000);
-      if (response.status === 429) {
-        cooldownUntil().set(accountId, Date.now() + Math.max(wait, COOLDOWN_MS));
-      }
-      const delay = background ? wait : FOREGROUND_RETRY_DELAYS_MS[retry];
-      if (delay !== undefined && (!background || retry < BACKGROUND_MAX_RETRIES)) {
-        const ms = background
-          ? delay
-          : Math.max(delay, retryAfter > 0 ? Math.min(retryAfter, 10_000) : 0);
-        await sleepAbortable(ms, signal);
-        check();
-        return request(accountId, path, init, read, retry + 1, attempt);
-      }
-    }
-    const tries = attempt.transient ?? 0;
-    if (background && response.status >= 500 && tries < BACKGROUND_TRANSIENT_RETRIES) {
-      await sleepAbortable(1000 * 2 ** tries, signal);
-      check();
-      return request(accountId, path, init, read, retry, { ...attempt, transient: tries + 1 });
-    }
-    throw new GraphError(response.status, code, message);
+    if (!response.ok) return await readRefusal(response, onUncertain);
+    return { kind: "answered", value: await readAnswer(call, response, readBody) };
   } finally {
     timeout?.done();
   }
+}
+
+function microsoftLogin(accountId: string) {
+  const auth = platform().microsoft;
+  if (!auth) throw new Error("This app can't sign in to Outlook.");
+  return { auth, login: sharedMailbox(accountId)?.sharedVia ?? accountId };
+}
+
+async function signIn({ accountId, init: { opened }, signal, assertWanted }: Call) {
+  assertWanted();
+  opened?.mark("queued");
+  const { auth, login } = microsoftLogin(accountId);
+  return raceAbort(auth.getAccessToken(login), signal);
+}
+
+const requestBody = ({ body }: GraphInit) =>
+  body === undefined || typeof body === "string" ? body : JSON.stringify(body);
+
+function send(call: Call, token: string, body: string | undefined, signal: AbortSignal) {
+  const { method = "GET", headers, prefer, contentType = "application/json" } = call.init;
+  const target = mailboxPath(call.accountId, call.path);
+  return fetch(target.startsWith("https://") ? target : `${GRAPH}${target}`, {
+    method,
+    body,
+    headers: {
+      ...headers,
+      Authorization: `Bearer ${token}`,
+      Prefer: preferHeader(prefer),
+      ...(body !== undefined ? { "Content-Type": contentType } : {}),
+    },
+    signal,
+  });
+}
+
+async function readAnswer<T>(call: Call, response: Response, readBody: ReadBody<T>): Promise<T> {
+  const { opened, onUncertain } = call.init;
+  const value = await readBody(response).catch((error: unknown) => {
+    throw onUncertain ? onUncertain(error) : error;
+  });
+  const mustReachCaller = onUncertain !== undefined;
+  if (!mustReachCaller) call.assertMailboxOpen();
+  opened?.mark("read");
+  return value;
+}
+
+async function readRefusal(
+  response: Response,
+  onUncertain: GraphInit["onUncertain"],
+): Promise<Refusal> {
+  const { status, headers } = response;
+  const { code, message } = parseError(await response.text().catch(() => ""));
+  const error = new GraphError(status, code, message);
+  const mayHaveTakenEffect = status === 408 || status >= 500;
+  if (onUncertain && mayHaveTakenEffect) throw onUncertain(error);
+  const retryAfterMs = (parseInt(headers.get("Retry-After") ?? "", 10) || 0) * 1000;
+  return { kind: "refused", error, retryAfterMs };
+}
+
+async function waitOutTransient(call: Call, firstDelayMs: number, retries: Retries) {
+  if (!call.isBackground || retries.transient >= BACKGROUND_TRANSIENT_RETRIES) return false;
+  await sleepAbortable(firstDelayMs * 2 ** retries.transient, call.signal);
+  retries.transient++;
+  return true;
+}
+
+async function recoverFromRefusal(call: Call, refusal: Refusal, retries: Retries) {
+  const { status } = refusal.error;
+  if (status === 401 && !retries.tokenRefreshed) {
+    const { auth, login } = microsoftLogin(call.accountId);
+    await raceAbort(auth.getAccessToken(login, { forceRefresh: true }), call.signal);
+    retries.tokenRefreshed = true;
+    return true;
+  }
+  const isThrottled = status === 429 || status === 503;
+  if (isThrottled && (await waitOutThrottle(call, refusal, retries))) return true;
+  return status >= 500 && (await waitOutTransient(call, 1000, retries));
+}
+
+async function waitOutThrottle(call: Call, { error, retryAfterMs }: Refusal, retries: Retries) {
+  if (call.init.onUncertain) return false;
+  const backoffMs =
+    retryAfterMs > 0 ? retryAfterMs : Math.min(1000 * 2 ** retries.throttled, 32_000);
+  if (error.throttled)
+    cooldownUntil().set(call.accountId, Date.now() + Math.max(backoffMs, COOLDOWN_MS));
+  const maxRetries = call.isBackground ? BACKGROUND_MAX_RETRIES : FOREGROUND_RETRY_DELAYS_MS.length;
+  if (retries.throttled >= maxRetries) return false;
+  const waitMs = call.isBackground
+    ? backoffMs
+    : Math.max(FOREGROUND_RETRY_DELAYS_MS[retries.throttled]!, Math.min(retryAfterMs, 10_000));
+  await sleepAbortable(waitMs, call.signal);
+  retries.throttled++;
+  return true;
 }
 
 export async function graph<T = unknown>(

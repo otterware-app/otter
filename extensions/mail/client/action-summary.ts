@@ -2,6 +2,33 @@ import { ARCHIVE_LABEL_ID } from "@otter/contracts";
 
 import type { ActionSummary } from "./undo.ts";
 
+type Summary = Omit<ActionSummary, "noun">;
+type LabelRule = [edit: "add" | "remove", labelId: string, summary: Summary];
+
+const ARCHIVED: Summary = { kind: "archive", verb: "Archived" };
+const MOVED_TO_INBOX: Summary = { verb: "Moved", suffix: " to Inbox" };
+
+const TRASH_AND_JUNK: LabelRule[] = [
+  ["add", "TRASH", { kind: "trash", verb: "Moved", suffix: " to Trash" }],
+  ["remove", "TRASH", { verb: "Restored", suffix: " from Trash" }],
+  ["add", "SPAM", { verb: "Marked", suffix: " as junk" }],
+  ["remove", "SPAM", { verb: "Marked", suffix: " as not junk" }],
+];
+const INBOX_AND_ARCHIVE: LabelRule[] = [
+  ["add", "INBOX", MOVED_TO_INBOX],
+  ["remove", "INBOX", ARCHIVED],
+  ["add", ARCHIVE_LABEL_ID, ARCHIVED],
+  ["remove", ARCHIVE_LABEL_ID, MOVED_TO_INBOX],
+];
+const FLAGS: LabelRule[] = [
+  ["add", "STARRED", { verb: "Flagged" }],
+  ["remove", "STARRED", { verb: "Unflagged" }],
+  ["add", "UNREAD", { verb: "Marked", suffix: " as unread" }],
+  ["remove", "UNREAD", { verb: "Marked", suffix: " as read" }],
+  ["add", "IMPORTANT", { verb: "Marked", suffix: " as important" }],
+  ["remove", "IMPORTANT", { verb: "Marked", suffix: " as not important" }],
+];
+
 export function summarizeLabelChange(
   add: string[],
   remove: string[],
@@ -9,33 +36,30 @@ export function summarizeLabelChange(
   labelName: (labelId: string) => string | undefined,
   archiveFolder = false,
 ): ActionSummary {
-  const s = (verb: string, suffix?: string): ActionSummary => ({ verb, suffix, noun });
-  const archive: ActionSummary = { kind: "archive", verb: "Archived", noun };
+  const edits = { add, remove };
   const quoted = (id: string) => `“${labelName(id) ?? id}”`;
-  const isUser = (id: string) => labelName(id) !== undefined;
+  const isUserLabel = (id: string) => labelName(id) !== undefined;
+  const systemLabel = (rules: LabelRule[]) =>
+    rules.find(([edit, labelId]) => edits[edit].includes(labelId))?.[2];
 
-  if (add.includes("TRASH")) return { ...s("Moved", " to Trash"), kind: "trash" };
-  if (remove.includes("TRASH")) return s("Restored", " from Trash");
-  if (add.includes("SPAM")) return s("Marked", " as junk");
-  if (remove.includes("SPAM")) return s("Marked", " as not junk");
-
-  const addedLabel = add.find(isUser);
-  if (addedLabel) {
+  const addedUserLabel = (): Summary | undefined => {
+    const label = add.find(isUserLabel);
+    if (!label) return undefined;
     return remove.length > 0
-      ? s("Moved", ` to ${quoted(addedLabel)}`)
-      : s("Labeled", ` ${quoted(addedLabel)}`);
-  }
-  if (add.includes("INBOX")) return s("Moved", " to Inbox");
-  if (remove.includes("INBOX") || add.includes(ARCHIVE_LABEL_ID)) return archive;
-  if (remove.includes(ARCHIVE_LABEL_ID)) return s("Moved", " to Inbox");
-  const removedLabel = remove.find(isUser);
-  if (removedLabel && archiveFolder && !removedLabel.startsWith("category:")) return archive;
-  if (removedLabel) return s("Removed", ` from ${quoted(removedLabel)}`);
-  if (add.includes("STARRED")) return s("Flagged");
-  if (remove.includes("STARRED")) return s("Unflagged");
-  if (add.includes("UNREAD")) return s("Marked", " as unread");
-  if (remove.includes("UNREAD")) return s("Marked", " as read");
-  if (add.includes("IMPORTANT")) return s("Marked", " as important");
-  if (remove.includes("IMPORTANT")) return s("Marked", " as not important");
-  return s("Updated");
+      ? { verb: "Moved", suffix: ` to ${quoted(label)}` }
+      : { verb: "Labeled", suffix: ` ${quoted(label)}` };
+  };
+  const removedUserLabel = (): Summary | undefined => {
+    const label = remove.find(isUserLabel);
+    if (!label) return undefined;
+    const leftItsFolder = archiveFolder && !label.startsWith("category:");
+    return leftItsFolder ? ARCHIVED : { verb: "Removed", suffix: ` from ${quoted(label)}` };
+  };
+
+  const summary = systemLabel(TRASH_AND_JUNK) ??
+    addedUserLabel() ??
+    systemLabel(INBOX_AND_ARCHIVE) ??
+    removedUserLabel() ??
+    systemLabel(FLAGS) ?? { verb: "Updated" };
+  return { ...summary, noun };
 }

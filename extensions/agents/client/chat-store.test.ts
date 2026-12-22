@@ -1353,6 +1353,152 @@ describe("the chat store, as the phone uses it", () => {
     ]);
   });
 
+  it("pairs a result with its step: by id, else the last still running, never a compaction", async () => {
+    const { id, request } = await running();
+    const step = (title: string, stepId?: string, compaction?: true) =>
+      event({
+        requestId: request,
+        type: "tool",
+        id: stepId,
+        step: { kind: "tool", title, ...(compaction && { compaction }) },
+      });
+    const result = (output: string, stepId?: string) =>
+      event({ requestId: request, type: "toolResult", id: stepId, output });
+    const outputs = () =>
+      turn(id, `a-${request}`).items!.map((item) => item.kind === "step" && item.output);
+
+    step("Named", "s1");
+    step("Unnamed");
+    step("Compacting", undefined, true);
+    result("for the unnamed", "s2");
+    expect(outputs()).toEqual([undefined, "for the unnamed", undefined]);
+    result("for the last running");
+    expect(outputs()).toEqual(["for the last running", "for the unnamed", undefined]);
+    result("fuller", "s1");
+    expect(outputs()).toEqual(["fuller", "for the unnamed", undefined]);
+    result("nobody's", "s9");
+    expect(outputs()).toEqual(["fuller", "for the unnamed", undefined]);
+  });
+
+  it("finishes a step in the reply it started in, after a steer", async () => {
+    const { id, request } = await running();
+    event({ requestId: request, type: "tool", id: "s1", step: { kind: "read", title: "Read" } });
+    event({ requestId: request, type: "tool", step: { kind: "search", title: "Search" } });
+    send(id, "Also this", "steer");
+    await settle();
+    event({ requestId: request, type: "tool", step: { kind: "read", title: "Later" } });
+    const outputs = (at: number) =>
+      chat(id).turns[at].items!.map((item) => item.kind === "step" && item.output);
+
+    event({ requestId: request, type: "toolResult", id: "s1", output: "named" });
+    expect([outputs(1), outputs(3)]).toEqual([["named", undefined], [undefined]]);
+    event({ requestId: request, type: "toolResult", output: "here first" });
+    expect([outputs(1), outputs(3)]).toEqual([["named", undefined], ["here first"]]);
+    event({ requestId: request, type: "toolResult", output: "then before" });
+    expect([outputs(1), outputs(3)]).toEqual([["named", "then before"], ["here first"]]);
+  });
+
+  it("continues the text it names, or the last item, and replaces one said over", async () => {
+    const { id, request } = await running();
+    const texts = () =>
+      turn(id, `a-${request}`).items!.map((item) => (item.kind === "text" ? item.text : "-"));
+    event({ requestId: request, type: "delta", id: "m1", text: "One" });
+    event({ requestId: request, type: "delta", id: "m2", text: "Two" });
+    event({ requestId: request, type: "delta", id: "m1", text: " more" });
+    expect(texts()).toEqual(["One more", "Two"]);
+    event({ requestId: request, type: "delta", text: "!" });
+    expect(texts()).toEqual(["One more", "Two!"]);
+    event({ requestId: request, type: "text", id: "m1", text: "First" });
+    event({ requestId: request, type: "text", id: "m3", text: "Third" });
+    expect(texts()).toEqual(["First", "Two!", "Third"]);
+  });
+
+  it("lists what a run visited, made and linked, closed until clicked", async () => {
+    const { id, request } = await running();
+    event({
+      requestId: request,
+      type: "tool",
+      step: { kind: "web", title: "Read", detail: " https://www.example.test/a " },
+    });
+    event({
+      requestId: request,
+      type: "tool",
+      step: { kind: "web", title: "Searched", detail: "otters" },
+    });
+    event({
+      requestId: request,
+      type: "change",
+      change: {
+        action: "created",
+        title: "Re: Lunch",
+        target: { kind: "draft", accountId: "acc", id: "d1" },
+      },
+    });
+    event({
+      requestId: request,
+      type: "tool",
+      step: { kind: "edit", title: "Edited", detail: "/tmp/a.ts\n/tmp/b.ts" },
+    });
+    event({ requestId: request, type: "delta", text: "See [the report](/tmp/report.pdf)." });
+    expect(chat(id).tabs).toHaveLength(2);
+    event({ requestId: request, type: "done", responseId: "r1" });
+    expect(chat(id).tabs.map(({ title, ref, made }) => ({ title, ref, made }))).toEqual([
+      {
+        title: "example.test",
+        ref: { kind: "page", url: "https://www.example.test/a" },
+        made: undefined,
+      },
+      { title: "Re: Lunch", ref: { kind: "draft", accountId: "acc", id: "d1" }, made: true },
+      { title: "a.ts", ref: { kind: "file", href: "/tmp/a.ts" }, made: true },
+      { title: "b.ts", ref: { kind: "file", href: "/tmp/b.ts" }, made: true },
+      { title: "the report", ref: { kind: "file", href: "/tmp/report.pdf" }, made: true },
+    ]);
+    expect(chat(id).tabs.every((tab) => tab.closedAt)).toBe(true);
+    expect(turn(id, `a-${request}`).changes).toHaveLength(1);
+    expect(chat(id).lastResponseId).toBe("r1");
+  });
+
+  it("offers no retry for a failure sending again can't fix, and drops a session that's gone", async () => {
+    const { id, request } = await running();
+    event({ requestId: request, type: "session", sessionId: "s1" });
+    event({ requestId: request, type: "error", message: "unauthorized" });
+    expect(store.useChats.getState().retries).toEqual({});
+    expect(chat(id).sessionId).toBe("s1");
+
+    send(id, "Again");
+    await settle();
+    const again = store.useChats.getState().runs[id].requestId;
+    event({ requestId: again, type: "error", message: "session_not_found" });
+    expect(chat(id).sessionId).toBeNull();
+    expect(Object.keys(store.useChats.getState().retries)).toEqual([`a-${again}`]);
+    expect(store.useChats.getState().unseen.has(id)).toBe(true);
+  });
+
+  it("sends a steer the agent didn't get to first, once its run ends", async () => {
+    const { id, request } = await running();
+    send(id, "queued before");
+    event({ requestId: request, type: "steerReturned", text: "never reached" });
+    expect(store.useChats.getState().queue.map((m) => m.input)).toEqual([
+      "never reached",
+      "queued before",
+    ]);
+    event({ requestId: request, type: "done", responseId: null });
+    await settle();
+    expect(core.calls("agent:send").at(-1).input).toBe("never reached");
+    expect(chat(id).turns).toHaveLength(4);
+  });
+
+  it("ignores events of a run it doesn't follow, but takes a late title", async () => {
+    const { id, request } = await running();
+    event({ requestId: request, type: "done", responseId: null });
+    const before = chat(id);
+    event({ requestId: request, type: "delta", text: "late" });
+    event({ requestId: "other", type: "done", responseId: null });
+    expect(chat(id)).toBe(before);
+    event({ requestId: request, type: "title", title: "A better name" });
+    expect(chat(id).title).toBe("A better name");
+  });
+
   it("holds a queued message being edited when the run ends", async () => {
     const { id, request } = await running();
     send(id, "first");

@@ -150,6 +150,8 @@ export function useOpenClawConnection(provider: ProviderSnapshot) {
   };
 }
 
+export type OpenClawConnection = ReturnType<typeof useOpenClawConnection>;
+
 /** Its plugin, which lets the gateway send to Otter. */
 const PLUGIN = "@otterware/openclaw-otter";
 

@@ -273,6 +273,87 @@ describe("Hermes replies", () => {
   });
 });
 
+it("shows a Responses chat's tools once, whatever ends it", async () => {
+  const added = (item: Frame) => ({ type: "response.output_item.added", item });
+  const finished = (item: Frame) => ({ type: "response.output_item.done", item });
+  const call = { type: "function_call", name: "terminal", arguments: '{"command":"ls"}' };
+  const output = { type: "function_call_output", output: [{ text: "a" }, {}, { text: "b" }] };
+  const frames = [
+    { type: "response.created", response: { id: "first" } },
+    added(call),
+    finished(call),
+    added(output),
+    finished(output),
+    added({ type: "function_call_output", output: "plain" }),
+    added({ type: "function_call_output" }),
+    finished({ type: "message", content: "Whole." }),
+    { type: "response.completed", response: {} },
+    { type: "response.failed", response: { error: { message: "Broke" } } },
+    { type: "response.failed" },
+    { type: "response.unknown" },
+  ];
+  serve({
+    "POST /v1/responses": () =>
+      new Response(
+        [...frames.map((f) => JSON.stringify(f)), "[DONE]", "not json"]
+          .map((data) => `data: ${data}\n\n`)
+          .join(""),
+      ),
+  });
+  const events = await send({ sessionId: undefined, previousResponseId: "previous" });
+  const requestId = "req-1";
+  expect(events.filter((event) => event.type !== "text" && event.type !== "delta")).toEqual([
+    { requestId, type: "tool", step: expect.objectContaining({ title: "Ran ls" }) },
+    { requestId, type: "toolResult", output: "ab" },
+    { requestId, type: "toolResult", output: "plain" },
+    { requestId, type: "toolResult", output: "" },
+    { requestId, type: "error", message: "agent_error: Broke" },
+    { requestId, type: "error", message: "agent_error" },
+    { requestId, type: "done", responseId: "first" },
+  ]);
+  expect(replies(events)).toEqual(["Whole."]);
+});
+
+it("offers the models Hermes is signed in to, the current one as default", async () => {
+  serve({
+    "GET /v1/models": () => Response.json({ data: [{ id: "hermes-agent" }] }),
+    "GET /api/model/options": () =>
+      Response.json({
+        provider: "nous",
+        model: "big",
+        capabilities: { shared: { fast: true } },
+        providers: [
+          { slug: "off", authenticated: false, models: ["x"] },
+          { models: ["nameless"] },
+          { slug: "empty" },
+          {
+            slug: "nous",
+            name: "Nous",
+            models: [
+              "default",
+              "big",
+              { id: "a", name: "Model A" },
+              { slug: "shared" },
+              { name: "?" },
+            ],
+            capabilities: { a: { reasoning: true, can_disable_reasoning: true } },
+          },
+          { slug: "bare", models: ["default"] },
+        ],
+      }),
+  });
+  const { models } = await hermes.checkStatus(settings);
+  expect(
+    models!.map(({ options, ...model }) => ({ ...model, options: options!.map(({ id }) => id) })),
+  ).toEqual([
+    { slug: "nous::default", name: "Nous", subProvider: "Nous", options: [] },
+    { slug: "nous::big", name: "big", subProvider: "Nous", isDefault: true, options: [] },
+    { slug: "nous::a", name: "Model A", subProvider: "Nous", options: ["reasoningEffort"] },
+    { slug: "nous::shared", name: "shared", subProvider: "Nous", options: ["serviceTier"] },
+    { slug: "bare::default", name: "bare", subProvider: "bare", options: [] },
+  ]);
+});
+
 describe("Attachments Hermes can't take", () => {
   const attachment = (name: string, mime: string): ChatAttachment => ({
     id: name,
@@ -710,6 +791,23 @@ describe("What Hermes sends to Otter", () => {
       type: "transcript",
       messages: [{ role: "assistant", text: "The build passed." }],
     });
+  });
+
+  it("follows a chat read up to message 0 from there", async () => {
+    serve({
+      "GET /api/sessions": (url) =>
+        Response.json({
+          data: url.searchParams.get("source") ? [] : [{ id: "chat-1", last_active: now }],
+        }),
+      "GET /api/jobs": () => Response.json({ jobs: [] }),
+      "GET /api/sessions/chat-1/messages": () =>
+        Response.json({ data: [{ id: 1, role: "assistant", content: "The build passed." }] }),
+    });
+    current.settings = settings;
+    const runs: AgentRun[] = [];
+    hermes.watch!(settings, [{ id: "chat-1", since: 0, cursor: "0" }], (r) => runs.push(r));
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    expect(runs[0]).toMatchObject({ requestId: "delivered:chat-1@0" });
   });
 
   it("tells a delivery right after your turn from the turn itself", async () => {

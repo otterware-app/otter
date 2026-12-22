@@ -238,7 +238,28 @@ function MailPreview({
   );
 }
 
-/** A message row in the message list's looks (UNREAD_LOOKS in message-list.tsx). */
+const BLUE = "h-1.5 bg-primary/80";
+const INK = "h-1.5 bg-foreground/55";
+const hasBlueTime = (style: UnreadStyle) => style === "dot" || style === "color";
+
+function previewInk(style: UnreadStyle, unread: boolean) {
+  if (unread)
+    return {
+      sender: "h-1.5 bg-foreground/70",
+      subject: style === "color" ? BLUE : INK,
+      time: hasBlueTime(style) ? BLUE : INK,
+    };
+  const time = "h-1 bg-muted-foreground/30";
+  return style === "color" || style === "shade"
+    ? { sender: "h-1 bg-foreground/35", subject: "h-1 bg-foreground/30", time }
+    : { sender: "h-1 bg-muted-foreground/35", subject: "h-1 bg-muted-foreground/30", time };
+}
+
+function previewSurface(style: UnreadStyle, unread: boolean, open: boolean) {
+  if (open) return "bg-row-highlight inset-ring inset-ring-overlay-edge";
+  return !unread && style === "shade" ? "bg-accent-surface" : undefined;
+}
+
 function PreviewRow({
   unread,
   open,
@@ -252,46 +273,34 @@ function PreviewRow({
   fullWidth: boolean;
   style: UnreadStyle;
 }) {
-  const darkRead = style === "color" || style === "shade";
-  const blueTime = style === "dot" || style === "color";
-  const sender = unread
-    ? "h-1.5 bg-foreground/70"
-    : cn("h-1", darkRead ? "bg-foreground/35" : "bg-muted-foreground/35");
-  const subject = unread
-    ? cn("h-1.5", style === "color" ? "bg-primary/80" : "bg-foreground/55")
-    : cn("h-1", darkRead ? "bg-foreground/30" : "bg-muted-foreground/30");
-  const time = cn(
-    "w-4 shrink-0 rounded-full",
-    !unread
-      ? "h-1 bg-muted-foreground/30"
-      : blueTime
-        ? "h-1.5 bg-primary/80"
-        : "h-1.5 bg-foreground/55",
-  );
+  const ink = previewInk(style, unread);
+  const time = <span className={cn("w-4 shrink-0 rounded-full", ink.time)} />;
   return (
     <div
       className={cn(
         "relative flex shrink-0 gap-workspace py-(--message-row-inset) pr-(--message-row-end) pl-5",
         oneLine ? "items-center" : "flex-col",
         fullWidth ? "border-b border-border/60" : "rounded-md",
-        open
-          ? "bg-row-highlight inset-ring inset-ring-overlay-edge"
-          : !unread && style === "shade" && "bg-accent-surface",
+        previewSurface(style, unread, open),
       )}
     >
-      {unread && !open && blueTime ? (
+      {unread && !open && hasBlueTime(style) ? (
         <span className="absolute top-(--message-row-inset) left-2 size-1.5 rounded-full bg-primary" />
       ) : null}
       {unread && style === "bar" ? (
         <span className="absolute inset-y-(--message-row-inset) left-1.5 w-[3px] rounded-full bg-primary" />
       ) : null}
       <div className={cn("flex items-center gap-workspace", oneLine ? "w-1/5" : "w-full")}>
-        <span className={cn("rounded-full", oneLine ? "w-full" : "w-2/5", sender)} />
-        {oneLine ? null : <span className="flex-1" />}
-        {oneLine ? null : <span className={time} />}
+        <span className={cn("rounded-full", oneLine ? "w-full" : "w-2/5", ink.sender)} />
+        {oneLine ? null : (
+          <>
+            <span className="flex-1" />
+            {time}
+          </>
+        )}
       </div>
-      <span className={cn("rounded-full", oneLine ? "flex-1" : "w-4/5", subject)} />
-      {oneLine ? <span className={time} /> : null}
+      <span className={cn("rounded-full", oneLine ? "flex-1" : "w-4/5", ink.subject)} />
+      {oneLine ? time : null}
     </div>
   );
 }

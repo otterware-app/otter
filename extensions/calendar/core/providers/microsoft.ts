@@ -220,48 +220,50 @@ function repeatPattern(repeat: Repeat, start: string, timeZone: string) {
   return { pattern, range: { type: "noEnd", startDate: day.date, recurrenceTimeZone: timeZone } };
 }
 
+const given = <T>(value: T | undefined, write: (value: T) => Record<string, unknown>) =>
+  value === undefined ? {} : write(value);
+
 function apiBody(input: EventInput, current?: ApiEvent): Record<string, unknown> {
+  return {
+    ...given(input.title, (subject) => ({ subject })),
+    ...given(input.location, (displayName) => ({ location: { displayName } })),
+    ...given(input.description, (content) => ({ body: { contentType: "text", content } })),
+    ...given(input.attendees, (attendees) => ({
+      attendees: attendees.map((address) => ({ emailAddress: { address }, type: "required" })),
+    })),
+    ...given(input.allDay, (isAllDay) => ({ isAllDay })),
+    ...apiTimes(input, current),
+    ...(input.videoCall
+      ? { isOnlineMeeting: true, onlineMeetingProvider: "teamsForBusiness" }
+      : {}),
+    ...given(input.reminders, ([minutes]) =>
+      minutes === undefined
+        ? { isReminderOn: false }
+        : { isReminderOn: true, reminderMinutesBeforeStart: minutes },
+    ),
+  };
+}
+
+function apiTimes(input: EventInput, current?: ApiEvent): Record<string, unknown> {
+  const { start, end, repeat } = input;
   const allDay = input.allDay ?? current?.isAllDay ?? false;
   const timeZone = input.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const body: Record<string, unknown> = {};
-  if (input.title !== undefined) body.subject = input.title;
-  if (input.location !== undefined) body.location = { displayName: input.location };
-  if (input.description !== undefined) {
-    body.body = { contentType: "text", content: input.description };
-  }
-  if (input.attendees !== undefined) {
-    body.attendees = input.attendees.map((address) => ({
-      emailAddress: { address },
-      type: "required",
-    }));
-  }
-  if (input.allDay !== undefined) body.isAllDay = input.allDay;
-  const repeats = Boolean(input.repeat && input.start);
-  if (input.repeat && input.start)
-    body.recurrence = repeatPattern(input.repeat, input.start, timeZone);
-  if (input.start !== undefined) {
-    body.start = apiTime(input.start, allDay, timeZone, repeats);
-    const length = current ? duration(current) : allDay ? DAY_MS : 3_600_000;
-    const end =
-      input.end ??
-      (allDay
-        ? new Date(Date.parse(`${input.start.slice(0, 10)}T00:00:00Z`) + length)
-            .toISOString()
-            .slice(0, 10)
-        : new Date(new Date(input.start).getTime() + length).toISOString());
-    body.end = apiTime(end, allDay, timeZone, repeats);
-  } else if (input.end !== undefined) {
-    body.end = apiTime(input.end, allDay, timeZone, repeats);
-  }
-  if (input.videoCall) {
-    body.isOnlineMeeting = true;
-    body.onlineMeetingProvider = "teamsForBusiness";
-  }
-  if (input.reminders !== undefined) {
-    body.isReminderOn = input.reminders.length > 0;
-    if (input.reminders.length > 0) body.reminderMinutesBeforeStart = input.reminders[0];
-  }
-  return body;
+  const recurrence = repeat && start ? repeatPattern(repeat, start, timeZone) : null;
+  const time = (value: string) => apiTime(value, allDay, timeZone, recurrence !== null);
+  if (start === undefined) return given(end, (value) => ({ end: time(value) }));
+  return {
+    ...(recurrence ? { recurrence } : {}),
+    start: time(start),
+    end: time(end ?? endAfter(start, allDay, current)),
+  };
+}
+
+function endAfter(start: string, allDay: boolean, current?: ApiEvent): string {
+  const usualLength = allDay ? DAY_MS : 3_600_000;
+  const length = current ? duration(current) : usualLength;
+  if (!allDay) return new Date(new Date(start).getTime() + length).toISOString();
+  const firstDay = Date.parse(`${start.slice(0, 10)}T00:00:00Z`);
+  return new Date(firstDay + length).toISOString().slice(0, 10);
 }
 
 async function fetchEvent(

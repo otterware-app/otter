@@ -246,64 +246,62 @@ function chatsOf(job: Job): string[] {
   return [...new Set([job.sessionKey, posts].filter((key): key is string => !!key))];
 }
 
+const definedOnly = <T extends object>(fields: T): T =>
+  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as T;
+
+function lastRunOf(job: Job): ScheduledTask["lastRun"] {
+  const state = job.state ?? {};
+  const status = state.lastRunStatus ?? state.lastStatus;
+  if (!state.lastRunAtMs || !status) return undefined;
+  return definedOnly({
+    at: state.lastRunAtMs,
+    status,
+    error: status === "error" ? (state.lastDiagnosticSummary ?? state.lastError) : undefined,
+    durationMs: state.lastDurationMs,
+  });
+}
+
+const nextRunOf = ({ enabled, state, nextRunAtMs }: Job): number | undefined =>
+  enabled ? (state?.nextRunAtMs ?? nextRunAtMs) || undefined : undefined;
+
+const descriptionOf = ({ description }: Job): string | undefined =>
+  description?.replace(/^\[managed-by=[^\]]*\]\s*/, "").trim() || undefined;
+
+const reportsToChat = ({ sessionTarget, payload }: Job): boolean =>
+  sessionTarget !== "main" && payload.kind === "agentTurn";
+
 export function taskOf(
   job: Job,
   defaultAgent: string,
   preview?: Preview,
   labels: ChannelLabels = {},
 ): ScheduledTask {
-  const state = job.state ?? {};
-  const lastStatus = state.lastRunStatus ?? state.lastStatus;
-  const agent = job.agentId ?? job.sessionKey?.split(":")[1] ?? defaultAgent;
-  const description = job.description?.replace(/^\[managed-by=[^\]]*\]\s*/, "").trim();
-  const prompt = promptOf(job);
-  const runs = runsOf(job);
   const delivery = deliveryOf(job, labels, preview);
-  const problem = delivery.kind === "elsewhere" ? NO_OTTER_CHAT : deliveryProblem(preview);
-  const failureAlerts = failureAlertsOf(job, labels);
-  const managed = managedBy(job);
-  const paused = autoPaused(job);
-  const nextRunAt = job.enabled ? (state.nextRunAtMs ?? job.nextRunAtMs) : undefined;
   const chats = chatsOf(job);
-  const model = modelOf(job);
-  return {
+  return definedOnly<ScheduledTask>({
     provider: "openclaw",
     id: job.id,
-    agent,
+    agent: job.agentId ?? job.sessionKey?.split(":")[1] ?? defaultAgent,
     name: job.displayName || job.name,
-    ...(description ? { description } : {}),
-    ...(prompt !== undefined ? { prompt } : {}),
-    ...(runs ? { runs } : {}),
+    description: descriptionOf(job),
+    prompt: promptOf(job),
+    runs: runsOf(job),
     schedule: scheduleOf(job.schedule),
-    ...(job.trigger ? { conditional: true as const } : {}),
+    conditional: job.trigger ? true : undefined,
     enabled: job.enabled,
-    running: typeof state.runningAtMs === "number",
-    ...(nextRunAt ? { nextRunAt } : {}),
-    ...(state.lastRunAtMs && lastStatus
-      ? {
-          lastRun: {
-            at: state.lastRunAtMs,
-            status: lastStatus,
-            ...(lastStatus === "error"
-              ? { error: state.lastDiagnosticSummary ?? state.lastError }
-              : {}),
-            ...(state.lastDurationMs !== undefined ? { durationMs: state.lastDurationMs } : {}),
-          },
-        }
-      : {}),
+    running: typeof job.state?.runningAtMs === "number",
+    nextRunAt: nextRunOf(job),
+    lastRun: lastRunOf(job),
     delivery,
-    ...(problem ? { deliveryProblem: problem } : {}),
-    ...(failureAlerts ? { failureAlerts } : {}),
-    ...(managed ? { managedBy: managed } : {}),
-    ...(paused ? { autoPaused: paused } : {}),
-    ...(job.configRevision ? { revision: job.configRevision } : {}),
-    ...(chats.length > 0 ? { chats } : {}),
-    ...(model ? { model } : {}),
-    // Only an agent turn in a session of its own reports to a chat.
-    ...(job.sessionTarget === "main" || job.payload.kind !== "agentTurn"
-      ? { undeliverable: true as const }
-      : {}),
-  };
+    deliveryProblem: delivery.kind === "elsewhere" ? NO_OTTER_CHAT : deliveryProblem(preview),
+    failureAlerts: failureAlertsOf(job, labels),
+    managedBy: managedBy(job),
+    autoPaused: autoPaused(job),
+    revision: job.configRevision || undefined,
+    chats: chats.length > 0 ? chats : undefined,
+    model: modelOf(job),
+    undeliverable: reportsToChat(job) ? undefined : true,
+  });
 }
 
 const CHANGED = "It changed on the gateway while you were editing it. Look again and save.";
@@ -500,73 +498,97 @@ export function deliveryPatch(
   };
 }
 
-/** Saves the task; its id. */
+async function addTask(g: CronGateway, input: ScheduledTaskInput): Promise<string> {
+  if (input.prompt === undefined) throw new Error("Say what the agent should do.");
+  const added = await call<{ id?: string; job?: { id?: string } }>(g, "cron.add", {
+    name: input.name,
+    ...(input.agent ? { agentId: input.agent } : {}),
+    sessionTarget: "isolated",
+    wakeMode: "now",
+    schedule: cronSchedule(input.schedule),
+    ...(input.schedule.kind === "at" ? { deleteAfterRun: true } : {}),
+    payload: {
+      kind: "agentTurn",
+      message: input.prompt,
+      ...(input.model ? { model: input.model } : {}),
+    },
+    delivery: deliveryFor(input.resultsTo ?? { kind: "off" }),
+  });
+  return added.id ?? added.job?.id ?? "";
+}
+
+function namePatch(job: Job, name: string): Record<string, unknown> {
+  if (name === (job.displayName || job.name)) return {};
+  return { name, ...(job.displayName ? { displayName: null } : {}) };
+}
+
+function schedulePatch(job: Job, wanted: Record<string, unknown>): Record<string, unknown> {
+  const current = job.schedule;
+  if (sameSchedule(current, wanted)) return {};
+  const keepsStagger =
+    wanted.kind === "cron" && current.kind === "cron" && typeof current.staggerMs === "number";
+  const isOneOff = wanted.kind === "at";
+  const wasOneOff = current.kind === "at";
+  return {
+    schedule: keepsStagger ? { ...wanted, staggerMs: current.staggerMs } : wanted,
+    ...(isOneOff === wasOneOff ? {} : { deleteAfterRun: isOneOff }),
+  };
+}
+
+function promptChange(job: Job, prompt: string | undefined): Record<string, unknown> {
+  const current = promptOf(job);
+  if (prompt === undefined || current === undefined || prompt === current) return {};
+  return { [job.payload.kind === "agentTurn" ? "message" : "text"]: prompt };
+}
+
+function modelChange(job: Job, model: ScheduledTaskInput["model"]): Record<string, unknown> {
+  if (job.payload.kind !== "agentTurn" || model === undefined) return {};
+  return (model ?? undefined) === modelOf(job) ? {} : { model };
+}
+
+function payloadPatch(job: Job, { prompt, model }: ScheduledTaskInput): Record<string, unknown> {
+  const change = { ...promptChange(job, prompt), ...modelChange(job, model) };
+  return Object.keys(change).length > 0 ? { payload: { ...job.payload, ...change } } : {};
+}
+
+function agentPatch(job: Job, agent: string | undefined): Record<string, unknown> {
+  return agent && agent !== job.agentId && !job.sessionKey ? { agentId: agent } : {};
+}
+
+function resultsPatch(job: Job, resultsTo: ResultsTo | undefined): Record<string, unknown> {
+  const delivery = resultsTo && deliveryPatch(job.delivery, resultsTo);
+  return delivery ? { delivery } : {};
+}
+
+async function updateTask(g: CronGateway, id: string, input: ScheduledTaskInput): Promise<void> {
+  const job = await call<Job>(g, "cron.get", { id });
+  if (job.declarationKey)
+    throw new Error("OpenClaw keeps this one itself: it can be paused or run, not changed.");
+  if (input.revision && job.configRevision && input.revision !== job.configRevision)
+    throw new Error(CHANGED);
+  const patch = {
+    ...namePatch(job, input.name),
+    ...schedulePatch(job, cronSchedule(input.schedule)),
+    ...payloadPatch(job, input),
+    ...agentPatch(job, input.agent),
+    ...resultsPatch(job, input.resultsTo),
+  };
+  if (Object.keys(patch).length === 0) return;
+  const revision = input.revision ?? job.configRevision;
+  await call(g, "cron.update", {
+    id,
+    patch,
+    ...(revision ? { expectedConfigRevision: revision } : {}),
+  });
+}
+
 export async function saveTask(
   g: CronGateway,
   id: string | null,
   input: ScheduledTaskInput,
 ): Promise<string> {
-  const schedule = cronSchedule(input.schedule);
-  if (!id) {
-    if (input.prompt === undefined) throw new Error("Say what the agent should do.");
-    const added = await call<{ id?: string; job?: { id?: string } }>(g, "cron.add", {
-      name: input.name,
-      ...(input.agent ? { agentId: input.agent } : {}),
-      sessionTarget: "isolated",
-      wakeMode: "now",
-      schedule,
-      ...(input.schedule.kind === "at" ? { deleteAfterRun: true } : {}),
-      payload: {
-        kind: "agentTurn",
-        message: input.prompt,
-        ...(input.model ? { model: input.model } : {}),
-      },
-      delivery: deliveryFor(input.resultsTo ?? { kind: "off" }),
-    });
-    return added.id ?? added.job?.id ?? "";
-  }
-  const job = await call<Job>(g, "cron.get", { id });
-  if (job.declarationKey)
-    throw new Error("OpenClaw keeps this one itself: it can be paused or run, not changed.");
-  const revision = input.revision ?? job.configRevision;
-  if (input.revision && job.configRevision && input.revision !== job.configRevision)
-    throw new Error(CHANGED);
-  const patch: Record<string, unknown> = {};
-  if (input.name !== (job.displayName || job.name)) {
-    patch.name = input.name;
-    if (job.displayName) patch.displayName = null;
-  }
-  if (!sameSchedule(job.schedule, schedule)) {
-    patch.schedule =
-      schedule.kind === "cron" &&
-      job.schedule.kind === "cron" &&
-      typeof job.schedule.staggerMs === "number"
-        ? { ...schedule, staggerMs: job.schedule.staggerMs }
-        : schedule;
-    // A one-off goes once it has run; a repeating task stays.
-    if ((schedule.kind === "at") !== (job.schedule.kind === "at"))
-      patch.deleteAfterRun = schedule.kind === "at";
-  }
-  const payload: Record<string, unknown> = {};
-  const prompt = promptOf(job);
-  if (input.prompt !== undefined && prompt !== undefined && input.prompt !== prompt)
-    payload[job.payload.kind === "agentTurn" ? "message" : "text"] = input.prompt;
-  if (
-    job.payload.kind === "agentTurn" &&
-    input.model !== undefined &&
-    (input.model ?? undefined) !== modelOf(job)
-  )
-    payload.model = input.model;
-  if (Object.keys(payload).length > 0) patch.payload = { ...job.payload, ...payload };
-  if (input.agent && input.agent !== job.agentId && !job.sessionKey) patch.agentId = input.agent;
-  const delivery = input.resultsTo && deliveryPatch(job.delivery, input.resultsTo);
-  if (delivery) patch.delivery = delivery;
-  if (Object.keys(patch).length > 0)
-    await call(g, "cron.update", {
-      id,
-      patch,
-      ...(revision ? { expectedConfigRevision: revision } : {}),
-    });
+  if (!id) return addTask(g, input);
+  await updateTask(g, id, input);
   return id;
 }
 

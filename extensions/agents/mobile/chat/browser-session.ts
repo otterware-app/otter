@@ -5,8 +5,6 @@ import {
   createBrowserViewController,
   followBrowser,
   holdBrowser,
-  screencastFrame,
-  screencastPage,
   trackBrowserRelease,
   type BrowserEvent,
   type BrowserTab,
@@ -19,6 +17,7 @@ import { showNotice } from "@otter/mobile/notices";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
+import { errorDetail, openScreencast } from "./browser-screencast.ts";
 import type {
   BrowserPageHandle,
   BrowserPointer,
@@ -28,8 +27,6 @@ import type {
 
 const DEMO_TAB = { targetId: "demo" };
 const DEMO_PAGE = "https://otterware.app/mail/changelog";
-const detail = (error: unknown, fallback: string) =>
-  error instanceof Error ? error.message : fallback;
 
 function controlInput(hold: ReturnType<typeof holdBrowser>, lost: (error: unknown) => void) {
   let pending: BrowserWheel | null = null;
@@ -82,6 +79,35 @@ function controlInput(hold: ReturnType<typeof holdBrowser>, lost: (error: unknow
   };
 }
 
+const isSameTab = (a: BrowserTab | null, b: BrowserTab | null) =>
+  a?.targetId === b?.targetId && a?.profile === b?.profile;
+
+type PageState = {
+  tab: BrowserTab | null;
+  status: BrowserViewStatus;
+  problem: string;
+  page: string | undefined;
+  pointer: BrowserPointer | null;
+  typing: BrowserTyping | null;
+  field: boolean;
+  dialog: PageDialog | null;
+  chooser: boolean | null;
+};
+
+const EMPTY_PAGE = {
+  tab: null,
+  problem: "",
+  page: undefined,
+  pointer: null,
+  typing: null,
+  field: false,
+  dialog: null,
+  chooser: null,
+};
+const NO_SOURCE: PageState = { ...EMPTY_PAGE, status: "closed" };
+const DEMO_PAUSED: PageState = { ...EMPTY_PAGE, status: "connecting" };
+const DEMO_LIVE: PageState = { ...EMPTY_PAGE, status: "live", tab: DEMO_TAB, page: DEMO_PAGE };
+
 export function useBrowserSession(
   provider: ProviderKind | null,
   sessionId: string | null | undefined,
@@ -124,11 +150,7 @@ export function useBrowserSession(
 
   useEffect(() => {
     const show = (next: BrowserTab | null) => {
-      if (
-        current.current?.targetId === next?.targetId &&
-        current.current?.profile === next?.profile
-      )
-        return;
+      if (isSameTab(current.current, next)) return;
       current.current = next;
       setTab(next);
       setPointer(null);
@@ -191,72 +213,10 @@ export function useBrowserSession(
         setPage(state.page);
       },
       openStream(view, handlers) {
-        const opened = new WebSocket(view.url.replace(/^http/i, "ws"));
-        opened.binaryType = "arraybuffer";
         const target = { targetId: view.targetId, profile: view.profile };
-        const unfollow = followBrowser(provider, target, { onEvent, onDialog: setDialog });
-        let closed = false;
-        let size: { cssWidth: number; cssHeight: number } | null = null;
-        let decoding = false;
-        let shown = false;
-        let waiting: Uint8Array<ArrayBuffer> | null = null;
-
-        const draw = async () => {
-          decoding = true;
-          try {
-            while (waiting) {
-              if (closed) return;
-              const jpeg = waiting;
-              waiting = null;
-              const rendered = await canvas.current?.drawFrame(
-                jpeg,
-                size?.cssWidth ?? 0,
-                size?.cssHeight ?? 0,
-              );
-              if (rendered && !closed && !shown) {
-                shown = true;
-                handlers.onLive();
-              }
-            }
-          } catch (error) {
-            if (closed || !canvas.current) return;
-            closed = true;
-            opened.close();
-            unfollow();
-            handlers.onFailed(detail(error, "Couldn't display the browser page."));
-          } finally {
-            decoding = false;
-          }
-        };
-
-        opened.addEventListener("message", ({ data }) => {
-          if (closed) return;
-          if (typeof data === "string") {
-            try {
-              const url = screencastPage(data);
-              if (url) handlers.onPage(url);
-            } catch {
-              // The next valid message can still be shown.
-            }
-          } else if (data instanceof ArrayBuffer) {
-            const frame = screencastFrame(data);
-            if (!frame) return;
-            size = frame.size ?? size;
-            waiting = frame.jpeg;
-            if (!decoding) void draw();
-          }
-        });
-        opened.addEventListener("close", ({ code }) => {
-          if (closed) return;
-          closed = true;
-          unfollow();
-          handlers.onClosed(code);
-        });
-        return () => {
-          closed = true;
-          opened.close();
-          unfollow();
-        };
+        return openScreencast(view.url, canvas, handlers, () =>
+          followBrowser(provider, target, { onEvent, onDialog: setDialog }),
+        );
       },
     });
     controller.current = next;
@@ -289,22 +249,15 @@ export function useBrowserSession(
     const gen = ++controlGen.current;
     setControl("taking");
     await awaitBrowserRelease(browserReleaseKey(provider, target));
-    if (
-      controlGen.current !== gen ||
-      current.current?.targetId !== target.targetId ||
-      current.current?.profile !== target.profile ||
-      held.current
-    ) {
-      if (controlGen.current === gen) setControl(null);
-      return;
-    }
+    if (controlGen.current !== gen) return;
+    if (!isSameTab(current.current, target) || held.current) return setControl(null);
     const lost = (error: unknown) => {
       if (held.current?.input !== input) return;
       release();
       showNotice({
         tone: "error",
         title: "Lost control of the browser",
-        body: detail(error, "The browser is no longer under your control."),
+        body: errorDetail(error, "The browser is no longer under your control."),
       });
     };
     const hold = holdBrowser(provider, target, lost);
@@ -314,30 +267,15 @@ export function useBrowserSession(
     if (held.current?.input === input) setControl("held");
   }
 
-  const hasSource = Boolean(provider && sessionId);
-  const shownTab = demo ? (active ? DEMO_TAB : null) : hasSource ? tab : null;
-  const shownStatus: BrowserViewStatus = demo
-    ? active
-      ? "live"
-      : "connecting"
-    : hasSource
-      ? status
-      : "closed";
-  const shownProblem = demo || !hasSource ? "" : problem;
-  const shownPage = demo ? (active ? DEMO_PAGE : undefined) : hasSource ? page : undefined;
-  const shownControl = demo && !active ? null : control;
+  const shownPage = (): PageState => {
+    if (demo) return active ? DEMO_LIVE : DEMO_PAUSED;
+    if (!provider || !sessionId) return NO_SOURCE;
+    return { tab, status, problem, page, pointer, typing, field, dialog, chooser };
+  };
 
   return {
-    tab: shownTab,
-    status: shownStatus,
-    problem: shownProblem,
-    page: shownPage,
-    pointer: demo || !hasSource ? null : pointer,
-    typing: demo || !hasSource ? null : typing,
-    field: demo || !hasSource ? false : field,
-    dialog: demo || !hasSource ? null : dialog,
-    chooser: demo || !hasSource ? null : chooser,
-    control: shownControl,
+    ...shownPage(),
+    control: demo && !active ? null : control,
     take,
     release,
     reconnect: () => controller.current?.reconnect(),
@@ -357,7 +295,7 @@ export function useBrowserSession(
       setChooser(null);
       if (!provider || !target || !input) return;
       const files = await pick().catch((error: unknown) => {
-        showNotice({ tone: "error", title: detail(error, "Couldn't open the file picker.") });
+        showNotice({ tone: "error", title: errorDetail(error, "Couldn't open the file picker.") });
         return [];
       });
       if (current.current === target && held.current?.input === input)

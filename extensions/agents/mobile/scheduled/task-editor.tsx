@@ -3,7 +3,6 @@ import { keyOf, useScheduledTasks } from "../../client/agent-scheduled.ts";
 import {
   MONTH_DAY_OPTIONS,
   REPEATS,
-  TIMED,
   UNIT_OPTIONS,
   WEEKDAY_OPTIONS,
   destinationAccount,
@@ -24,7 +23,7 @@ import { Sheet } from "@otter/ui-native/components/sheet";
 import { Spinner } from "@otter/ui-native/components/spinner";
 import { Text } from "@otter/ui-native/components/text";
 import { router, useLocalSearchParams, usePreventRemove } from "expo-router";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactElement } from "react";
 import { ActionSheetIOS, ScrollView, View } from "react-native";
 
 import { agentTraits } from "@otter/otter-agents-mobile/extension-kit/agents/registry";
@@ -64,6 +63,17 @@ function timeDate(time: string) {
   return date;
 }
 
+function askToDiscardChanges(onDiscard: () => void) {
+  ActionSheetIOS.showActionSheetWithOptions(
+    {
+      options: ["Discard changes", "Keep editing"],
+      destructiveButtonIndex: 0,
+      cancelButtonIndex: 1,
+    },
+    (index) => (index === 0 ? onDiscard() : cancelPendingOpen()),
+  );
+}
+
 function Editor({
   title,
   task,
@@ -86,30 +96,19 @@ function Editor({
       created.current = key;
     },
   });
-  const { when } = editor;
   const change =
     <T,>(set: (value: T) => void) =>
     (value: T) => {
       setChanged(true);
       set(value);
     };
+  const { when } = editor;
   const setWhen = change((patch: Partial<WhenForm>) => editor.setWhen(patch));
-
-  // SwiftUI's `interactiveDismissDisabled` with a question: Cancel, a swipe down or any other
-  // way out asks before dropping changes.
   const allowLeaving = usePreventRemove(changed, ({ repeat }) =>
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        options: ["Discard changes", "Keep editing"],
-        destructiveButtonIndex: 0,
-        cancelButtonIndex: 1,
-      },
-      (index) => {
-        if (index !== 0) return cancelPendingOpen();
-        setChanged(false);
-        repeat();
-      },
-    ),
+    askToDiscardChanges(() => {
+      setChanged(false);
+      repeat();
+    }),
   );
 
   const save = async () => {
@@ -174,65 +173,7 @@ function Editor({
           options={REPEATS}
           onChange={(repeat) => setWhen({ repeat: repeat as Repeat })}
         />
-        {when.repeat === "weekly" ? (
-          <PickerCell
-            title="Day"
-            value={String(when.weekday)}
-            options={WEEKDAY_OPTIONS}
-            onChange={(day) => setWhen({ weekday: Number(day) })}
-          />
-        ) : null}
-        {when.repeat === "monthly" ? (
-          <PickerCell
-            title="Day"
-            value={String(when.monthDay)}
-            options={MONTH_DAY_OPTIONS}
-            onChange={(day) => setWhen({ monthDay: Number(day) })}
-          />
-        ) : null}
-        {TIMED.has(when.repeat) ? (
-          <DateCell
-            title="At"
-            value={timeDate(when.time)}
-            onChange={(date) =>
-              setWhen({ time: `${pad(date.getHours())}:${pad(date.getMinutes())}` })
-            }
-          />
-        ) : null}
-        {when.repeat === "interval" ? (
-          <StepperCell
-            title={`Every ${when.every}`}
-            value={when.every}
-            min={1}
-            max={999}
-            onChange={(every) => setWhen({ every })}
-          />
-        ) : null}
-        {when.repeat === "interval" ? (
-          <SegmentedCell
-            value={when.unit}
-            options={UNIT_OPTIONS}
-            onChange={(unit) => setWhen({ unit: unit as WhenForm["unit"] })}
-          />
-        ) : null}
-        {when.repeat === "once" ? (
-          <DateCell
-            title="On"
-            date
-            value={new Date(when.once)}
-            from={new Date()}
-            onChange={(date) => setWhen({ once: localDateTime(date) })}
-          />
-        ) : null}
-        {when.repeat === "cron" ? (
-          <FieldCell
-            placeholder="minute hour day month weekday"
-            label="Cron expression"
-            value={when.cron}
-            onChangeText={(cron) => setWhen({ cron })}
-            mono
-          />
-        ) : null}
+        {REPEAT_CELLS[when.repeat].map((cell) => cell({ when, onChange: setWhen }))}
         {editor.zoned ? (
           <PickerCell
             title="Time zone"
@@ -265,6 +206,89 @@ function Editor({
     </Sheet>
   );
 }
+
+type WhenProps = { when: WhenForm; onChange: (patch: Partial<WhenForm>) => void };
+
+const weekdayCell = ({ when, onChange }: WhenProps) => (
+  <PickerCell
+    key="weekday"
+    title="Day"
+    value={String(when.weekday)}
+    options={WEEKDAY_OPTIONS}
+    onChange={(day) => onChange({ weekday: Number(day) })}
+  />
+);
+
+const monthDayCell = ({ when, onChange }: WhenProps) => (
+  <PickerCell
+    key="month-day"
+    title="Day"
+    value={String(when.monthDay)}
+    options={MONTH_DAY_OPTIONS}
+    onChange={(day) => onChange({ monthDay: Number(day) })}
+  />
+);
+
+const timeCell = ({ when, onChange }: WhenProps) => (
+  <DateCell
+    key="time"
+    title="At"
+    value={timeDate(when.time)}
+    onChange={(date) => onChange({ time: `${pad(date.getHours())}:${pad(date.getMinutes())}` })}
+  />
+);
+
+const everyCell = ({ when, onChange }: WhenProps) => (
+  <StepperCell
+    key="every"
+    title={`Every ${when.every}`}
+    value={when.every}
+    min={1}
+    max={999}
+    onChange={(every) => onChange({ every })}
+  />
+);
+
+const unitCell = ({ when, onChange }: WhenProps) => (
+  <SegmentedCell
+    key="unit"
+    value={when.unit}
+    options={UNIT_OPTIONS}
+    onChange={(unit) => onChange({ unit: unit as WhenForm["unit"] })}
+  />
+);
+
+const onceCell = ({ when, onChange }: WhenProps) => (
+  <DateCell
+    key="once"
+    title="On"
+    date
+    value={new Date(when.once)}
+    from={new Date()}
+    onChange={(date) => onChange({ once: localDateTime(date) })}
+  />
+);
+
+const cronCell = ({ when, onChange }: WhenProps) => (
+  <FieldCell
+    key="cron"
+    placeholder="minute hour day month weekday"
+    label="Cron expression"
+    value={when.cron}
+    onChangeText={(cron) => onChange({ cron })}
+    mono
+  />
+);
+
+const REPEAT_CELLS: Record<Repeat, ((props: WhenProps) => ReactElement)[]> = {
+  daily: [timeCell],
+  weekdays: [timeCell],
+  weekly: [weekdayCell, timeCell],
+  monthly: [monthDayCell, timeCell],
+  interval: [everyCell, unitCell],
+  once: [onceCell],
+  cron: [cronCell],
+};
 
 /** Where results go: Otter, a channel and who on it, a webhook, or nowhere. */
 function Results({

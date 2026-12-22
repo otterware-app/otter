@@ -20,6 +20,7 @@ export interface SmtpOptions extends ServerOptions {
 }
 
 const DATA_TIMEOUT_MS = 10 * 60_000;
+const END_OF_DATA_LENGTH = "\r\n.\r\n".length;
 
 export class SmtpError extends MailProtocolError {
   readonly code?: number;
@@ -175,6 +176,19 @@ export class SmtpClient {
     message: Uint8Array | string,
   ): Promise<SmtpSendResult> {
     const raw = typeof message === "string" ? utf8Encode(message) : message;
+    const parameters = this.mailParameters(envelope, raw);
+    try {
+      await this.nameEnvelope(envelope, parameters);
+      await this.command("DATA", [354]);
+      const reply = await this.submit(raw);
+      return { accepted: envelope.to, response: reply.text };
+    } catch (err) {
+      if (!this.closed) await this.command("RSET", [250]).catch(() => {});
+      throw err;
+    }
+  }
+
+  private mailParameters(envelope: SmtpEnvelope, raw: Uint8Array): string[] {
     const international = [envelope.from, ...envelope.to].some((address) =>
       /[^\p{ASCII}]/u.test(address),
     );
@@ -186,45 +200,45 @@ export class SmtpClient {
     }
     const limit = Number(this.extensions.get("SIZE") ?? 0);
     if (limit > 0 && raw.length > limit) throw this.tooLarge();
-    const params: string[] = [];
-    if (this.extensions.has("SIZE")) params.push(`SIZE=${raw.length}`);
+    const parameters: string[] = [];
+    if (this.extensions.has("SIZE")) parameters.push(`SIZE=${raw.length}`);
     if (this.extensions.has("8BITMIME") && raw.some((byte) => byte > 0x7f))
-      params.push("BODY=8BITMIME");
-    if (international) params.push("SMTPUTF8");
+      parameters.push("BODY=8BITMIME");
+    if (international) parameters.push("SMTPUTF8");
+    return parameters;
+  }
 
-    try {
-      await this.command(
-        `MAIL FROM:<${envelope.from}>${params.map((p) => ` ${p}`).join("")}`,
-        [250],
-      ).catch(this.sizeRefused);
-      if (envelope.to.length === 0) {
-        throw new SmtpError("The message has no recipients.", "protocol");
-      }
-      for (const address of envelope.to) {
-        try {
-          await this.command(`RCPT TO:<${address}>`, [250, 251]);
-        } catch (err) {
-          if (!(err instanceof SmtpError) || err.code === undefined) throw err;
-          throw new SmtpError(`Couldn't send: ${address} was rejected`, "server", {
-            reply: { code: err.code, text: err.serverText ?? "" },
-          });
-        }
-      }
-      await this.command("DATA", [354]);
-      await this.write(encodeData(raw));
-      let answer: SmtpReply;
+  private async nameEnvelope({ from, to }: SmtpEnvelope, parameters: string[]): Promise<void> {
+    await this.command([`MAIL FROM:<${from}>`, ...parameters].join(" "), [250]).catch(
+      this.sizeRefused,
+    );
+    if (to.length === 0) throw new SmtpError("The message has no recipients.", "protocol");
+    for (const address of to) {
       try {
-        answer = await this.reply(this.options.dataTimeoutMs ?? DATA_TIMEOUT_MS);
+        await this.command(`RCPT TO:<${address}>`, [250, 251]);
       } catch (err) {
-        const lost = asSmtpError(err);
-        throw new SmtpError(lost.message, lost.kind, { cause: lost, uncertain: true });
+        if (!(err instanceof SmtpError) || err.code === undefined) throw err;
+        throw new SmtpError(`Couldn't send: ${address} was rejected`, "server", {
+          reply: { code: err.code, text: err.serverText ?? "" },
+        });
       }
-      const reply = await this.expect(answer, [250], "Sending").catch(this.sizeRefused);
-      return { accepted: envelope.to, response: reply.text };
-    } catch (err) {
-      if (!this.closed) await this.command("RSET", [250]).catch(() => {});
-      throw err;
     }
+  }
+
+  private async submit(raw: Uint8Array): Promise<SmtpReply> {
+    const data = encodeData(raw);
+    const beforeEnd = Math.max(0, data.length - END_OF_DATA_LENGTH);
+    await this.write(data.subarray(0, beforeEnd));
+    const answer = await this.endData(data.subarray(beforeEnd)).catch((err) => {
+      const lost = asSmtpError(err);
+      throw new SmtpError(lost.message, lost.kind, { cause: lost, uncertain: true });
+    });
+    return this.expect(answer, [250], "Sending").catch(this.sizeRefused);
+  }
+
+  private async endData(marker: Uint8Array): Promise<SmtpReply> {
+    await this.write(marker);
+    return this.reply(this.options.dataTimeoutMs ?? DATA_TIMEOUT_MS);
   }
 
   private tooLarge(cause?: SmtpError): SmtpError {

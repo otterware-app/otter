@@ -43,7 +43,42 @@ const CONTEXT_MENU_KIT = {
   Separator: ContextMenuSeparator,
 };
 
+const MARK_READ = { label: "Mark as read", Icon: MailOpenIcon };
+const MARK_UNREAD = { label: "Mark as unread", Icon: MailIcon };
+const ARCHIVE = { label: "Archive", Icon: ArchiveIcon };
+const MOVE_TO_INBOX = { label: "Move to inbox", Icon: InboxIcon };
+const JUNK = { label: "Move to junk", Icon: ArchiveXIcon };
+const NOT_JUNK = { label: "Not junk", Icon: ShieldCheckIcon };
+const RESTORE = { label: "Restore from trash", Icon: RotateCcwIcon, variant: "default" } as const;
+const TRASH = { label: "Move to trash", Icon: Trash2Icon, variant: "destructive" } as const;
+const DISCARD = { ...TRASH, label: "Discard draft" };
+
 type RowActions = ReturnType<typeof rowActions>;
+
+function rowState(message: MessageSummary, inJunkView: boolean) {
+  const labelIds = rowLabels(message);
+  const draft = isDraftRow(message);
+  const trashed = labelIds.includes("TRASH");
+  const junk = isJunk(labelIds, inJunkView);
+  const canArchive = !draft && !trashed && !junk;
+  return {
+    labelIds,
+    draft,
+    trashed,
+    junk,
+    unread: message.threadUnread ?? message.unread,
+    flagged: message.threadStarred ?? message.starred,
+    canArchive,
+    canSnooze: canArchive && labelIds.includes("INBOX"),
+    canJunk: !draft && !trashed,
+    canDeleteForever: trashed || junk,
+  };
+}
+
+function trashAction({ trashed, draft }: { trashed: boolean; draft: boolean }) {
+  if (trashed) return RESTORE;
+  return draft ? DISCARD : TRASH;
+}
 
 export function rowActions(
   message: MessageSummary,
@@ -56,28 +91,21 @@ export function rowActions(
 ) {
   const from = actedFrom(viewLabelIds);
   const target = rowTarget(message, accountId, from);
-  const labelIds = rowLabels(message);
-  const unread = message.threadUnread ?? message.unread;
-  const flagged = message.threadStarred ?? message.starred;
-  const trashed = labelIds.includes("TRASH");
-  const discards = isDraftRow(message);
-  const junk = isJunk(labelIds, viewLabelIds.has("SPAM"));
-  const archiveSource = archiveFrom(labelIds);
+  const state = rowState(message, viewLabelIds.has("SPAM"));
+  const { unread, flagged, junk, trashed, draft } = state;
+  const archiveSource = archiveFrom(state.labelIds);
 
   return {
+    ...state,
     message,
     ownerAccountId: target.accountId,
     threadId: message.threadId || message.id,
-    draft: discards,
-    labelIds,
     from,
-    unread,
-    flagged,
-    junk,
-    archiveSource,
-    trashed,
-    inInbox: labelIds.includes("INBOX"),
-    trashLabel: trashed ? "Restore from trash" : discards ? "Discard draft" : "Move to trash",
+    readAction: unread ? MARK_READ : MARK_UNREAD,
+    flagLabel: flagged ? "Unflag" : "Flag",
+    archiveAction: archiveSource ? ARCHIVE : MOVE_TO_INBOX,
+    junkAction: junk ? NOT_JUNK : JUNK,
+    trashAction: trashAction(state),
     toggleRead() {
       triage.change(target, unread ? "read" : "unread");
       if (!unread) onMarkUnread();
@@ -96,10 +124,11 @@ export function rowActions(
       event?.stopPropagation();
       if (trashed) return triage.restore(target);
       onAdvance();
-      triage.trash(target, discards);
+      triage.trash(target, draft);
     },
   };
 }
+
 export function RowHoverActions({
   onSnooze,
   actions: a,
@@ -107,39 +136,33 @@ export function RowHoverActions({
   actions: RowActions;
   onSnooze: () => void;
 }) {
+  const { readAction, archiveAction, trashAction } = a;
   return (
     <div className="message-list-hover-actions surface-glass invisible absolute right-(--message-row-end) bottom-(--message-row-inset) z-[2] flex items-center gap-0.5 rounded-pill p-0.5 group-hover/row:visible [&_button]:rounded-pill [&_button:hover]:bg-row-highlight">
-      {a.draft || a.trashed || a.junk ? null : (
-        <HintTooltip
-          label={a.archiveSource ? "Archive" : "Move to inbox"}
-          hint={<ShortcutText command="message.archive" />}
-        >
-          <IconButton label={a.archiveSource ? "Archive" : "Move to inbox"} onClick={a.archive}>
-            {a.archiveSource ? (
-              <ArchiveIcon className="size-3.5" />
-            ) : (
-              <InboxIcon className="size-3.5" />
-            )}
+      {a.canArchive ? (
+        <HintTooltip label={archiveAction.label} hint={<ShortcutText command="message.archive" />}>
+          <IconButton label={archiveAction.label} onClick={a.archive}>
+            <archiveAction.Icon className="size-3.5" />
           </IconButton>
         </HintTooltip>
-      )}
-      <HintTooltip label={a.unread ? "Mark as read" : "Mark as unread"}>
+      ) : null}
+      <HintTooltip label={readAction.label}>
         <IconButton
-          label={a.unread ? "Mark as read" : "Mark as unread"}
+          label={readAction.label}
           onClick={(e) => {
             e.stopPropagation();
             a.toggleRead();
           }}
         >
-          {a.unread ? <MailOpenIcon className="size-3.5" /> : <MailIcon className="size-3.5" />}
+          <readAction.Icon className="size-3.5" />
         </IconButton>
       </HintTooltip>
-      <HintTooltip label={a.flagged ? "Unflag" : "Flag"}>
-        <IconButton label={a.flagged ? "Unflag" : "Flag"} onClick={a.toggleStar}>
+      <HintTooltip label={a.flagLabel}>
+        <IconButton label={a.flagLabel} onClick={a.toggleStar}>
           <FlagIcon className={cn("size-3.5", a.flagged && "fill-current text-(--red)")} />
         </IconButton>
       </HintTooltip>
-      {!a.draft && a.inInbox && !a.trashed && !a.junk ? (
+      {a.canSnooze ? (
         <HintTooltip label="Snooze">
           <IconButton
             label="Snooze"
@@ -152,9 +175,9 @@ export function RowHoverActions({
           </IconButton>
         </HintTooltip>
       ) : null}
-      <HintTooltip label={a.trashLabel}>
-        <IconButton label={a.trashLabel} onClick={a.trash}>
-          {a.trashed ? <RotateCcwIcon className="size-3.5" /> : <Trash2Icon className="size-3.5" />}
+      <HintTooltip label={trashAction.label}>
+        <IconButton label={trashAction.label} onClick={a.trash}>
+          <trashAction.Icon className="size-3.5" />
         </IconButton>
       </HintTooltip>
     </div>
@@ -176,7 +199,7 @@ export function RowMenu({
   onSnooze: () => void;
   onDeleteForever: () => void;
 }) {
-  const { message } = a;
+  const { message, readAction, archiveAction, junkAction, trashAction } = a;
   const choice = {
     accountId: a.ownerAccountId,
     threadId: a.threadId,
@@ -194,11 +217,11 @@ export function RowMenu({
         Select all
       </ContextMenuItem>
       <ContextMenuSeparator />
-      <ContextMenuItem icon={a.unread ? <MailOpenIcon /> : <MailIcon />} onClick={a.toggleRead}>
-        {a.unread ? "Mark as read" : "Mark as unread"}
+      <ContextMenuItem icon={<readAction.Icon />} onClick={a.toggleRead}>
+        {readAction.label}
       </ContextMenuItem>
       <ContextMenuItem icon={<FlagIcon />} onClick={() => a.toggleStar()}>
-        {a.flagged ? "Unflag" : "Flag"}
+        {a.flagLabel}
       </ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuItem icon={<AgentIcon />} onClick={onChatAgent}>
@@ -220,37 +243,29 @@ export function RowMenu({
         </ContextMenuSub>
       ) : null}
       <ContextMenuSeparator />
-      {a.draft || a.trashed || a.junk ? null : (
-        <ContextMenuItem
-          icon={a.archiveSource ? <ArchiveIcon /> : <InboxIcon />}
-          onClick={() => a.archive()}
-        >
-          {a.archiveSource ? "Archive" : "Move to inbox"}
+      {a.canArchive ? (
+        <ContextMenuItem icon={<archiveAction.Icon />} onClick={() => a.archive()}>
+          {archiveAction.label}
         </ContextMenuItem>
-      )}
-      {!a.draft && a.inInbox && !a.trashed && !a.junk && (
+      ) : null}
+      {a.canSnooze ? (
         <ContextMenuItem icon={<ClockIcon />} onClick={onSnooze}>
           Snooze…
         </ContextMenuItem>
-      )}
-      {a.draft || a.trashed ? null : (
-        <ContextMenuItem
-          icon={a.junk ? <ShieldCheckIcon /> : <ArchiveXIcon />}
-          onClick={a.toggleJunk}
-        >
-          {a.junk ? "Not junk" : "Move to junk"}
+      ) : null}
+      {a.canJunk ? (
+        <ContextMenuItem icon={<junkAction.Icon />} onClick={a.toggleJunk}>
+          {junkAction.label}
         </ContextMenuItem>
-      )}
-      {a.trashed ? (
-        <ContextMenuItem icon={<RotateCcwIcon />} onClick={() => a.trash()}>
-          Restore from trash
-        </ContextMenuItem>
-      ) : (
-        <ContextMenuItem icon={<Trash2Icon />} variant="destructive" onClick={() => a.trash()}>
-          {a.trashLabel}
-        </ContextMenuItem>
-      )}
-      {a.trashed || a.junk ? (
+      ) : null}
+      <ContextMenuItem
+        icon={<trashAction.Icon />}
+        variant={trashAction.variant}
+        onClick={() => a.trash()}
+      >
+        {trashAction.label}
+      </ContextMenuItem>
+      {a.canDeleteForever ? (
         <ContextMenuItem icon={<Trash2Icon />} variant="destructive" onClick={onDeleteForever}>
           Delete forever…
         </ContextMenuItem>

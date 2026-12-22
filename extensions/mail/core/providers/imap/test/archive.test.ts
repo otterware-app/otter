@@ -183,6 +183,30 @@ it("syncs a selected shared folder outside the personal listing without changing
   expect(await ids()).not.toContain(path);
 });
 
+it("restores one message you sent to Sent, and one you received to the Inbox", async () => {
+  server = new PretendServer("IMAP4rev1 MOVE UIDPLUS", {
+    INBOX: "",
+    Sent: "\\Sent",
+    Trash: "\\Trash",
+  });
+  const { accountId } = await mailbox("Trash");
+  for (const message of store.getThreadMessages(accountId, "t")) {
+    if (message.id.endsWith(":INBOX")) await provider.trashMessage(accountId, message.id);
+    store.setKv(`imapTrashedFrom:${accountId}`, "{}");
+  }
+  const trashed = store.getThreadMessages(accountId, "t");
+  expect(trashed.map((m) => m.id.split(":")[2])).toEqual(["Trash", "Trash"]);
+  for (const { id } of trashed) await provider.untrashMessage(accountId, id);
+  expect(
+    store.getThreadMessages(accountId, "t").map((m) => [m.fromEmail, m.id.split(":")[2]]),
+  ).toEqual(
+    expect.arrayContaining([
+      [accountId, "Sent"],
+      ["bob@example.com", "INBOX"],
+    ]),
+  );
+});
+
 describe("Archiving over IMAP", () => {
   it("moves the inbox's mail to the folder flagged \\Archive, your reply staying in Sent", async () => {
     server = new PretendServer("IMAP4rev1 MOVE UIDPLUS SPECIAL-USE LIST-EXTENDED", {

@@ -360,3 +360,44 @@ it("applies tab visibility to changed fields as well as the tab record", async (
     tab.emit("destroyed");
   }
 });
+
+it("finds the tabs an extension's query describes", async () => {
+  mocks.mainWindow.mockReturnValue({ id: 8 });
+  const tab = trackedTab(21);
+  tab.getURL.mockReturnValue("https://example.test/a");
+  const finds = async (query: unknown, id = withTabs) =>
+    ((await call(id, "tabs.query", query)) as unknown[]).length === 1;
+  try {
+    for (const query of [
+      undefined,
+      {},
+      { active: false },
+      { highlighted: false, audible: false },
+      { currentWindow: true, lastFocusedWindow: true },
+      { currentWindow: false },
+      { windowId: 8 },
+      { windowId: -2 },
+      { status: "complete", title: "Example" },
+      { status: 1, title: 2 },
+      { url: "<all_urls>" },
+      { url: ["https://none.test/*", "<all_urls>"] },
+    ]) {
+      expect(await finds(query), JSON.stringify(query)).toBe(true);
+    }
+    for (const query of [
+      { active: true },
+      { highlighted: true },
+      { audible: true },
+      { windowId: 9 },
+      { status: "loading" },
+      { title: "Other" },
+      { url: "https://none.test/*" },
+      { url: [] },
+    ]) {
+      expect(await finds(query), JSON.stringify(query)).toBe(false);
+    }
+    expect(await finds({ url: "<all_urls>" }, first)).toBe(false);
+  } finally {
+    tab.emit("destroyed");
+  }
+});

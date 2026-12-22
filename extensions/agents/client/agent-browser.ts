@@ -1,6 +1,6 @@
 import type { ChatStep, ChatTurn } from "@otter/contracts/chats";
 import { host } from "@otter/client/host";
-import { agentApi, type ProviderKind } from "./api.ts";
+import { agentApi, type BrowserView, type ProviderKind } from "./api.ts";
 import { captureChatOwner, get, useChats } from "./chat-state.ts";
 
 /** The agent's browser tab being watched: which tab, in which of the gateway's browser profiles. */
@@ -208,11 +208,6 @@ export type BrowserStreamHandlers = {
 /** Maximum retries for a gateway-reported `pending` host browser call when `browsing` is false. */
 const MAX_PENDING_ATTEMPTS = 10;
 
-/**
- * Drives a live remote browser viewer's lifecycle: initial view lookup, startup-race retries while
- * a browser step is running or pending on the gateway, transient failure backoff, unsupported
- * target reporting, tab switches, and foreground/background transitions.
- */
 export function createBrowserViewController({
   provider,
   sessionId,
@@ -264,140 +259,119 @@ export function createBrowserViewController({
     closeStream = undefined;
   };
 
+  const show = (
+    status: BrowserViewStatus,
+    details: Partial<Omit<BrowserViewerState, "status">> = {},
+  ) => emit({ status, problem: "", page: undefined, tab: null, ...details });
+
+  const clearView = () => show(state.status);
+
   const connect = async () => {
     const run = ++epoch;
     stopWork();
-    if (disposed || !active) {
-      if (!disposed) emit({ ...state, tab: null, page: undefined, problem: "" });
-      return;
-    }
-    emit({
-      status: "connecting",
-      problem: "",
-      page: state.status === "connecting" ? state.page : undefined,
-      tab: null,
-    });
+    if (disposed) return;
+    if (!active) return clearView();
+    const isCurrent = () => !disposed && active && run === epoch;
+    show("connecting", { page: state.status === "connecting" ? state.page : undefined });
     try {
       const view = await agentApi.browserView(provider, sessionId, size());
-      if (disposed || !active || run !== epoch) return;
-      if (view?.unsupported) {
-        emit({ status: "unsupported", problem: view.unsupported, page: view.page, tab: null });
-        return;
-      }
-      if (!view?.url) {
-        if (view?.pending) {
-          if (browsing || failures < maxPendingAttempts) {
-            if (view.page && state.page !== view.page) {
-              emit({ status: "connecting", problem: "", page: view.page, tab: null });
-            }
-            retry = setTimeout(() => void connect(), browserStartRetryMs(++failures));
-            return;
-          }
-        } else if (browsing) {
-          retry = setTimeout(() => void connect(), browserStartRetryMs(++failures));
-          return;
-        }
-        emit({ status: "closed", problem: "", page: undefined, tab: null });
-        return;
-      }
-      const target: BrowserTab = { targetId: view.targetId, profile: view.profile };
-      emit({ status: "connecting", problem: "", page: view.page, tab: target });
-      let streamEnded = false;
-      const close = openStream(
-        { targetId: view.targetId, url: view.url, page: view.page, profile: view.profile },
-        {
-          onLive() {
-            if (disposed || !active || run !== epoch) return;
-            failures = 0;
-            emit({ ...state, status: "live", problem: "" });
-          },
-          onPage(url) {
-            if (disposed || !active || run !== epoch) return;
-            emit({ ...state, page: url });
-          },
-          onClosed(code) {
-            if (disposed || !active || run !== epoch) return;
-            streamEnded = true;
-            closeStream = undefined;
-            const closed = screencastClosed(code, ++failures);
-            if ("failed" in closed) {
-              emit({ status: "failed", problem: closed.failed, page: state.page, tab: null });
-              return;
-            }
-            emit({ status: "connecting", problem: "", page: state.page, tab: null });
-            retry = setTimeout(() => void connect(), closed.retryMs);
-          },
-          onFailed(message) {
-            if (disposed || !active || run !== epoch) return;
-            streamEnded = true;
-            closeStream = undefined;
-            emit({ status: "failed", problem: message, page: state.page, tab: null });
-          },
-        },
-      );
-      if (!streamEnded && !disposed && active && run === epoch) closeStream = close;
+      if (isCurrent()) showView(view, isCurrent);
     } catch (error) {
-      if (disposed || !active || run !== epoch) return;
-      const message = error instanceof Error ? error.message : "Couldn't open the live view.";
-      emit({ status: "failed", problem: message, page: undefined, tab: null });
-      retry = setTimeout(() => void connect(), viewRetryMs(++failures));
+      if (!isCurrent()) return;
+      const problem = error instanceof Error ? error.message : "Couldn't open the live view.";
+      show("failed", { problem });
+      connectIn(viewRetryMs(++failures));
     }
   };
 
+  const connectIn = (ms: number) => {
+    retry = setTimeout(() => void connect(), ms);
+  };
+
+  const connectAfresh = () => {
+    failures = 0;
+    void connect();
+  };
+
+  const showView = (view: BrowserView | null, isCurrent: () => boolean) => {
+    if (view?.unsupported)
+      return show("unsupported", { problem: view.unsupported, page: view.page });
+    if (view?.url) return watch({ ...view, url: view.url }, isCurrent);
+
+    const stillStarting = browsing || (view?.pending && failures < maxPendingAttempts);
+    if (!stillStarting) return show("closed");
+    if (view?.pending && view.page && state.page !== view.page)
+      show("connecting", { page: view.page });
+    connectIn(browserStartRetryMs(++failures));
+  };
+
+  const watch = ({ targetId, url, page, profile }: BrowserStreamView, isCurrent: () => boolean) => {
+    show("connecting", { page, tab: { targetId, profile } });
+    let streamEnded = false;
+    const endStream = () => {
+      streamEnded = true;
+      closeStream = undefined;
+    };
+    const close = openStream(
+      { targetId, url, page, profile },
+      {
+        onLive() {
+          if (!isCurrent()) return;
+          failures = 0;
+          emit({ ...state, status: "live", problem: "" });
+        },
+        onPage(url) {
+          if (isCurrent()) emit({ ...state, page: url });
+        },
+        onClosed(code) {
+          if (!isCurrent()) return;
+          endStream();
+          const closed = screencastClosed(code, ++failures);
+          if ("failed" in closed)
+            return show("failed", { problem: closed.failed, page: state.page });
+          show("connecting", { page: state.page });
+          connectIn(closed.retryMs);
+        },
+        onFailed(problem) {
+          if (!isCurrent()) return;
+          endStream();
+          show("failed", { problem, page: state.page });
+        },
+      },
+    );
+    if (!streamEnded && isCurrent()) closeStream = close;
+  };
+
+  const followAgentTab = () => {
+    const watched = state.tab;
+    if (!watched) return connectAfresh();
+    cancelTabCheck?.();
+    cancelTabCheck = checkBrowserTabSwitch(provider, sessionId, watched.targetId, () => {
+      cancelTabCheck = undefined;
+      if (!disposed && active && state.tab?.targetId === watched.targetId) connectAfresh();
+    });
+  };
+
+  const pause = () => {
+    epoch += 1;
+    stopWork();
+    clearView();
+  };
+
+  const waitsToRetry = () => !state.tab && state.status === "connecting" && retry !== undefined;
+
   const update = (next: { active?: boolean; browsing?: boolean; activity?: number }) => {
     if (disposed) return;
-    const nextActive = next.active ?? active;
-    const nextBrowsing = next.browsing ?? browsing;
-    const nextActivity = next.activity ?? activity;
-    const activeChanged = nextActive !== active;
-    const browsingChanged = nextBrowsing !== browsing;
-    const activityChanged = nextActivity !== activity;
-    active = nextActive;
-    browsing = nextBrowsing;
-    activity = nextActivity;
+    const before = { active, browsing, activity };
+    active = next.active ?? active;
+    browsing = next.browsing ?? browsing;
+    activity = next.activity ?? activity;
 
-    if (activeChanged && !active) {
-      epoch += 1;
-      stopWork();
-      emit({ ...state, tab: null, page: undefined, problem: "" });
-      return;
-    }
+    if (active !== before.active) return active ? connectAfresh() : pause();
     if (!active) return;
-
-    if (activeChanged) {
-      failures = 0;
-      void connect();
-      return;
-    }
-
-    if (activityChanged) {
-      const current = state.tab;
-      if (!current) {
-        failures = 0;
-        void connect();
-        return;
-      }
-      cancelTabCheck?.();
-      cancelTabCheck = checkBrowserTabSwitch(provider, sessionId, current.targetId, () => {
-        cancelTabCheck = undefined;
-        if (!disposed && active && state.tab?.targetId === current.targetId) {
-          failures = 0;
-          void connect();
-        }
-      });
-      return;
-    }
-
-    if (
-      browsingChanged &&
-      !browsing &&
-      !state.tab &&
-      state.status === "connecting" &&
-      retry !== undefined
-    ) {
-      failures = 0;
-      void connect();
-    }
+    if (activity !== before.activity) return followAgentTab();
+    const stoppedBrowsing = before.browsing && !browsing;
+    if (stoppedBrowsing && waitsToRetry()) connectAfresh();
   };
 
   const off = useChats.subscribe((state, previous) => {
@@ -423,9 +397,7 @@ export function createBrowserViewController({
       update({ activity: activity + 1 });
     },
     reconnect() {
-      if (disposed || !active) return;
-      failures = 0;
-      void connect();
+      if (!disposed && active) connectAfresh();
     },
     dispose,
   };

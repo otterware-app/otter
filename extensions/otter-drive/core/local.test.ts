@@ -119,6 +119,12 @@ const page = listed("a3", "index.html", {
 });
 const clip = listed("a4", "clip.mp4");
 const fakePdf = listed("a5", "fake.pdf");
+const bigWorkbook = {
+  ...notes,
+  id: "a6",
+  currentVersion: { ...notes.currentVersion, entryPath: "big.xlsx", byteSize: 30_000_000 },
+};
+const table = listed("a7", "table.md");
 /** Holds a kept file's download back while set. */
 let contentAnswers: Promise<void> | null = null;
 let contentHeld = () => {};
@@ -180,6 +186,19 @@ beforeEach(() => {
       return Response.json({
         data: { url: `${LINK}-asked`, contentType: "text/html", version: page.currentVersion },
       });
+    if (path === "/api/v1/artifacts/a6/preview")
+      return Response.json({
+        data: { url: LINK, contentType: "", version: bigWorkbook.currentVersion },
+      });
+    if (path === "/api/v1/artifacts/a7/preview")
+      return Response.json({
+        data: {
+          url: LINK,
+          contentType: "text/tab-separated-values",
+          version: { ...table.currentVersion, number: 2, entryPath: "export" },
+        },
+      });
+    if (path === "/api/v1/artifacts/a7/content") return new Response("a\tb");
     if (path === "/api/v1/artifacts/a1/content") {
       contentHeld();
       await contentAnswers;
@@ -510,7 +529,7 @@ describe("what this device keeps", () => {
 
 describe("opening a document in place", () => {
   beforeEach(() => {
-    listing = [notes, report, page, clip, fakePdf];
+    listing = [notes, report, page, clip, fakePdf, bigWorkbook, table];
   });
 
   it("keeps a PDF whole, and opens it again with nothing asked of Drive or the relay", async () => {
@@ -591,8 +610,28 @@ describe("opening a document in place", () => {
 
   it("leaves a PDF that isn't one on Drive's host", async () => {
     await drive.artifacts("f1");
+    asked = [];
     expect(await drive.preview("a5", "f1", 3)).toMatchObject({ kind: "frame", url: LINK });
+    expect(asked).toEqual(["/api/v1/artifacts/a5/content", "/api/v1/artifacts/a5/preview"]);
     expect([...files.keys()].filter((path) => path.startsWith("otter-drive/files/"))).toEqual([]);
+  });
+
+  it("leaves a workbook too big to read on Drive's host", async () => {
+    await drive.artifacts("f1");
+    asked = [];
+    expect(await drive.preview("a6", "f1")).toEqual({ kind: "frame", url: LINK });
+    expect(asked).toEqual(["/api/v1/artifacts/a6/preview"]);
+  });
+
+  it("asks Drive what an earlier version is before it reads it, and keeps it under its own number", async () => {
+    await drive.artifacts("f1");
+    asked = [];
+    const shown = { kind: "table", delimiter: "\t", text: "a\tb", truncated: false };
+    expect(await drive.preview("a7", "f1", 2)).toEqual(shown);
+    expect(asked).toEqual(["/api/v1/artifacts/a7/preview", "/api/v1/artifacts/a7/content"]);
+    asked = [];
+    expect(await drive.preview("a7", "f1", 2)).toEqual(shown);
+    expect(asked).toEqual([]);
   });
 
   it("asks Drive for a kept copy whose folder this device no longer has", async () => {
