@@ -22,7 +22,8 @@ function recorded(entries: Record<string, unknown> = {}) {
         kept.set(key, JSON.stringify(value));
         writes.push([key, JSON.stringify(value)]);
       }),
-    turnKeys: (chat) => Effect.sync(() => under(`turn/${chat}/`)),
+    turns: (chat) =>
+      Effect.sync(() => under(`turn/${chat}/`).map((key) => JSON.parse(kept.get(key)!))),
     removeTurns: (chat) =>
       Effect.sync(() => {
         for (const key of under(`turn/${chat}/`)) kept.delete(key);
