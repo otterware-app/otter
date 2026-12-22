@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { tellGraph } from "@otter/runtime/connections/graph";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
+import * as reports from "@otter/shared/error-reports";
 import { gate } from "@otter/runtime/testing";
 import { getProfile } from "@otter/extension-mail/core/providers/gmail/history";
 import { takeQuota } from "@otter/extension-mail/core/providers/gmail/quota";
@@ -60,6 +61,24 @@ afterEach(async () => {
   database.close();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it("reports sync and backfill timing with the provider and full-sync flag", async () => {
+  const timing = vi.spyOn(reports, "measure");
+  try {
+    const started = gate();
+    backfill = () => Effect.sync(started.resolve);
+    syncAccount(id);
+    await started.promise;
+    for (const name of ["gmail sync", "gmail backfill"]) {
+      expect(timing).toHaveBeenCalledWith(name, "mail.sync", expect.any(Function), {
+        provider: "gmail",
+        full: true,
+      });
+    }
+  } finally {
+    timing.mockRestore();
+  }
 });
 
 it("lets a Gmail send spend the reserve before a queued backfill without async context", async () => {

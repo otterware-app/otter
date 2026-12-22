@@ -38,7 +38,7 @@ export const renewWatch = Effect.fnUntraced(function* (
   topic: string,
 ): Effect.fn.Return<boolean, Error> {
   const owner = mailActivity(accountId);
-  const watch = readWatch(accountId);
+  const watch = yield* evaluate(() => readWatch(accountId));
   if (watch?.topic === topic && Date.now() - watch.renewedAt < RENEW_AFTER_MS) {
     return watch.expiration > Date.now();
   }

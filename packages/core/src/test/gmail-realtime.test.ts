@@ -331,6 +331,22 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
     expect(relayCalls("POST /v1/agent-sync").length).toBeGreaterThan(0);
   });
 
+  it("returns a watch storage failure to the per-mailbox handler", async () => {
+    await boot();
+    const state = await import("@otter/runtime/connections/state");
+    const { renewWatch } = await import("@otter/extension-mail/core/providers/gmail/watch");
+    const error = new Error("Cannot read the watch");
+    const read = vi.spyOn(state, "getKv").mockImplementationOnce(() => {
+      throw error;
+    });
+    try {
+      const result = await Effect.runPromise(Effect.result(renewWatch(gmail.id, TOPIC)));
+      expect(result).toMatchObject({ _tag: "Failure", failure: error });
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("watches exactly the linked, signed-in Gmail accounts, once a day", async () => {
     await boot();
     await goLive();

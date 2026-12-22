@@ -6,7 +6,8 @@ import * as Result from "effect/Result";
 
 import { supervised } from "@otter/runtime/background";
 import { backendCache } from "@otter/runtime/cache";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { measure } from "@otter/shared/error-reports";
+import { asError, attempt, evaluate } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { jobsByKey } from "@otter/runtime/jobs";
 import { logger } from "@otter/runtime/logger";
@@ -185,7 +186,6 @@ export function syncAccount(
     supervised(
       "Mail.sync",
       runSync(session).pipe(
-        Effect.provideService(CurrentLane, "sync"),
         Effect.catchIf(
           (error) => error instanceof SyncCancelled,
           () => Effect.void,
@@ -315,12 +315,41 @@ function laneStatus(
     : { syncing: false, phase: "idle" };
 }
 
+function measured(
+  provider: MailProvider,
+  lane: "sync" | "backfill",
+  full: boolean,
+  work: Effect.Effect<void, Error>,
+) {
+  return Effect.callback<void, Error>((resume, signal) => {
+    const done = measure(
+      `${provider.kind} ${lane}`,
+      "mail.sync",
+      () => Effect.runPromise(work.pipe(Effect.provideService(CurrentLane, lane)), { signal }),
+      { provider: provider.kind, full },
+    ).then(
+      () => resume(Effect.void),
+      (error) => resume(Effect.fail(asError(error))),
+    );
+    // Wait for interrupted provider finalizers before releasing mailbox storage.
+    return Effect.promise(() => done);
+  });
+}
+
 const runSync = Effect.fnUntraced(function* (session: MailboxSession) {
   yield* evaluate(session.assertActive);
   const provider = yield* evaluate(() => providerFor(session.accountId));
+  const { lastSyncAt, fullSyncDone } = yield* evaluate(() => store.getSyncState(session.accountId));
+  yield* measured(provider, "sync", !fullSyncDone, runSyncNow(session, provider, lastSyncAt));
+});
+
+const runSyncNow = Effect.fnUntraced(function* (
+  session: MailboxSession,
+  provider: MailProvider,
+  lastSyncAt: number | null,
+) {
   const { accountId } = session;
   const state = progress(session);
-  const { lastSyncAt, fullSyncDone } = yield* evaluate(() => store.getSyncState(accountId));
   const startedAt = Date.now();
   const shown = (patch: Partial<SyncStatus>) => {
     if (!jobs().backfilling.has(session)) return patch;
@@ -349,11 +378,7 @@ const runSync = Effect.fnUntraced(function* (session: MailboxSession) {
         lastSyncAt: startedAt,
         fullSyncDone: store.getSyncState(accountId).fullSyncDone,
       });
-    }).pipe(
-      Effect.withSpan(`${provider.kind} sync`, {
-        attributes: { provider: provider.kind, full: !fullSyncDone },
-      }),
-    ),
+    }),
   );
   if (Exit.isFailure(result)) {
     const err = Cause.squash(result.cause);
@@ -403,10 +428,7 @@ function startBackfill(session: MailboxSession, provider: MailProvider): void {
         newMail: () => Effect.void,
       }),
     ),
-    Effect.provideService(CurrentLane, "backfill"),
-    Effect.withSpan(`${provider.kind} backfill`, {
-      attributes: { provider: provider.kind, full: true },
-    }),
+    (task) => measured(provider, "backfill", true, task),
   );
   const job = Fiber.runIn(backfilling.start(session, work), session.scope);
   job.addObserver((exit) => {
