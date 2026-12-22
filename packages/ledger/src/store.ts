@@ -1,10 +1,15 @@
-import * as S from "effect/Schema";
 /**
  * A workspace's ledger. The lines are facts: what a statement said is never rewritten. What
  * someone decides about a line (its merchant, category, splits, note, tags) is a layer over it,
  * and every change to anything is written to an append-only log, a batch per request: the log is
  * the history of corrections, and undoing a batch writes its reverse as a new one.
  */
+
+import * as Snapshots from "./snapshots.ts";
+import * as Effect from "effect/Effect";
+import type { LedgerResult, QueryEffect } from "./sql.ts";
+import { SqlClient } from "effect/sql/SqlClient";
+import * as Rows from "./rows.ts";
 import * as Data from "effect/Data";
 import type {
   Account,
@@ -14,7 +19,6 @@ import type {
   Entry,
   Feed,
   Proof,
-  ProofMark,
   Tab,
   Rule,
   Split,
@@ -33,8 +37,6 @@ import type {
   updateCategorySchema,
 } from "@otter/contracts/accounting";
 
-import { migrate, type Sql, type SqlRow, type SqlValue } from "./sql.ts";
-
 export class LedgerError extends Data.TaggedError("LedgerError")<{
   status: number;
   code: string;
@@ -45,9 +47,6 @@ export class LedgerError extends Data.TaggedError("LedgerError")<{
   }
 }
 
-const storedStrings = S.declare(S.is(S.Record(S.String, S.String)));
-export const readRaw = S.decodeUnknownSync(S.fromJsonString(storedStrings));
-export const readTags = S.decodeUnknownSync(S.fromJsonString(S.mutable(S.Array(S.String))));
 export const notFound = (what: string) => new LedgerError(404, "not_found", `${what} isn't there.`);
 export const invalid = (message: string) => new LedgerError(400, "invalid", message);
 export const conflict = (message: string) => new LedgerError(409, "conflict", message);
@@ -97,14 +96,17 @@ export type NewRule = typeof createRuleSchema.Type;
 export type ImportState = { name: string; added: number };
 
 export type Kind = Change["kind"];
-export type Recorder = (kind: Kind, target: string, before: unknown, after: unknown) => void;
+export type Recorder = (
+  kind: Kind,
+  target: string,
+  before: unknown,
+  after: unknown,
+) => QueryEffect<void>;
 export type Changed<T> = { data: T; batch: string | null };
 
 export type FeedAccess = Feed & { session: string; remote: string; currency: string };
 export type LedgerOptions = { now?: () => number; id?: () => string };
 
-export const text = (value: SqlValue | undefined) => (typeof value === "string" ? value : null);
-export const int = (value: SqlValue | undefined) => Number(value ?? 0);
 export const squash = (value: string | null) =>
   (value ?? "").toLowerCase().replace(/\s+/g, " ").trim();
 
@@ -162,190 +164,183 @@ export const ON_TAB =
 export const UNCATEGORIZED = `y.category_id IS NULL AND ${NO_SPLITS} AND NOT ${PAIRED} AND NOT ${ON_TAB}`;
 
 /** What a change log's kind is read and put back with, for the kinds a feature of the ledger owns. */
-export type KindHandler = { state(id: string): unknown; apply(id: string, state: unknown): void };
+export type KindHandler = {
+  state(id: string): QueryEffect<object | null>;
+  apply(id: string, state: Rows.Step["before"]): QueryEffect<void>;
+};
 
 /**
  * The ledger's rows and their change log: what each kind of thing is (its state), how a state is
  * put back, and `change`, which runs a request's changes as one batch.
  */
-export function openStore(sql: Sql, options: LedgerOptions = {}) {
+export function openStore(options: LedgerOptions = {}) {
   const kinds: Partial<Record<Kind, KindHandler>> = {};
   const now = options.now ?? Date.now;
   const newId = options.id ?? (() => crypto.randomUUID());
-  migrate(sql);
 
   /** Runs a request's changes as one batch, all or nothing. Nothing changed: no batch. */
   function change<T>(
     actor: Actor,
     summary: (data: T) => string,
-    work: (record: Recorder, batch: string) => T,
+    work: (record: Recorder, batch: string) => QueryEffect<T>,
     undoes: string | null = null,
-  ): Changed<T> {
-    return sql.atomic(() => {
+  ) {
+    return Effect.gen(function* (): LedgerResult<Changed<T>> {
+      const sql = yield* SqlClient;
       const batch = newId();
       let count = 0;
-      const data = work((kind, target, before, after) => {
-        sql.run(
-          "INSERT INTO ledger_changes (batch, kind, target, before, after) VALUES (?, ?, ?, ?, ?)",
-          batch,
-          kind,
-          target,
-          before === null ? null : JSON.stringify(before),
-          after === null ? null : JSON.stringify(after),
-        );
-        count++;
-      }, batch);
-      if (!count) return { data, batch: null };
-      sql.run(
-        "INSERT INTO ledger_batches (id, at, actor_id, actor_name, summary, undoes) VALUES (?, ?, ?, ?, ?, ?)",
+      const data = yield* work(
+        (kind, target, before, after) =>
+          Effect.gen(function* () {
+            yield* sql`INSERT INTO ledger_changes (batch, kind, target, before, after) VALUES (${batch}, ${kind}, ${target}, ${before === null ? null : JSON.stringify(before)}, ${after === null ? null : JSON.stringify(after)})`;
+            count++;
+          }),
         batch,
-        now(),
-        actor.id,
-        actor.name,
-        summary(data),
-        undoes,
       );
+      if (!count) return { data, batch: null };
+      yield* sql`INSERT INTO ledger_batches (id, at, actor_id, actor_name, summary, undoes) VALUES (${batch}, ${now()}, ${actor.id}, ${actor.name}, ${summary(data)}, ${undoes})`;
       return { data, batch };
     });
   }
 
-  function accountState(id: string): AccountState | null {
-    const row = sql.all("SELECT * FROM ledger_accounts WHERE id = ? AND removed = 0", id)[0];
+  const accountState = Effect.fnUntraced(function* (id: string): LedgerResult<AccountState | null> {
+    const sql = yield* SqlClient;
+    const row = Rows.account(
+      yield* sql`SELECT * FROM ledger_accounts WHERE id = ${id} AND removed = 0`,
+    )[0];
     return row
       ? {
-          name: String(row.name),
-          kind: row.kind as Account["kind"],
-          currency: String(row.currency),
-          institution: text(row.institution),
-          number: text(row.number),
-          openingMinor: int(row.opening_minor),
+          name: row.name,
+          kind: row.kind,
+          currency: row.currency,
+          institution: row.institution,
+          number: row.number,
+          openingMinor: row.opening_minor,
           archived: row.archived === 1,
         }
       : null;
-  }
+  });
 
-  function applyAccount(id: string, state: AccountState | null): void {
+  const applyAccount = Effect.fnUntraced(function* (
+    id: string,
+    state: AccountState | null,
+  ): LedgerResult<void> {
+    const sql = yield* SqlClient;
     if (!state) {
-      if (sql.all("SELECT 1 FROM ledger_lines WHERE account_id = ? AND voided = 0 LIMIT 1", id)[0])
-        throw conflict("The account has entries now.");
-      sql.run("UPDATE ledger_accounts SET removed = 1 WHERE id = ?", id);
+      if (
+        Rows.exists(
+          yield* sql`SELECT 1 FROM ledger_lines WHERE account_id = ${id} AND voided = 0 LIMIT 1`,
+        )[0]
+      )
+        return yield* conflict("The account has entries now.");
+      yield* sql`UPDATE ledger_accounts SET removed = 1 WHERE id = ${id}`;
       return;
     }
-    sql.run(
-      `INSERT INTO ledger_accounts (id, name, kind, currency, institution, number, opening_minor, archived, position)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM ledger_accounts))
+    yield* sql`INSERT INTO ledger_accounts (id, name, kind, currency, institution, number, opening_minor, archived, position)
+       VALUES (${id}, ${state.name}, ${state.kind}, ${state.currency}, ${state.institution}, ${state.number}, ${state.openingMinor}, ${state.archived ? 1 : 0}, (SELECT COALESCE(MAX(position), 0) + 1 FROM ledger_accounts))
        ON CONFLICT (id) DO UPDATE SET name = excluded.name, kind = excluded.kind,
          institution = excluded.institution, number = excluded.number,
-         opening_minor = excluded.opening_minor, archived = excluded.archived, removed = 0`,
-      id,
-      state.name,
-      state.kind,
-      state.currency,
-      state.institution,
-      state.number,
-      state.openingMinor,
-      state.archived ? 1 : 0,
-    );
-  }
+         opening_minor = excluded.opening_minor, archived = excluded.archived, removed = 0`;
+  });
 
-  function categoryState(id: string): CategoryState | null {
-    const row = sql.all("SELECT * FROM ledger_categories WHERE id = ? AND removed = 0", id)[0];
+  const categoryState = Effect.fnUntraced(function* (
+    id: string,
+  ): LedgerResult<CategoryState | null> {
+    const sql = yield* SqlClient;
+    const row = Rows.category(
+      yield* sql`SELECT * FROM ledger_categories WHERE id = ${id} AND removed = 0`,
+    )[0];
     return row
       ? {
-          parentId: text(row.parent_id),
-          name: String(row.name),
-          kind: row.kind as Category["kind"],
+          parentId: row.parent_id,
+          name: row.name,
+          kind: row.kind,
           archived: row.archived === 1,
         }
       : null;
-  }
+  });
 
-  function applyCategory(id: string, state: CategoryState | null): void {
+  const applyCategory = Effect.fnUntraced(function* (
+    id: string,
+    state: CategoryState | null,
+  ): LedgerResult<void> {
+    const sql = yield* SqlClient;
     if (!state) {
       const used =
-        sql.all("SELECT 1 FROM ledger_layer WHERE category_id = ? LIMIT 1", id)[0] ??
-        sql.all("SELECT 1 FROM ledger_splits WHERE category_id = ? LIMIT 1", id)[0] ??
-        sql.all(
-          "SELECT 1 FROM ledger_categories WHERE parent_id = ? AND removed = 0 LIMIT 1",
-          id,
+        Rows.exists(yield* sql`SELECT 1 FROM ledger_layer WHERE category_id = ${id} LIMIT 1`)[0] ??
+        Rows.exists(yield* sql`SELECT 1 FROM ledger_splits WHERE category_id = ${id} LIMIT 1`)[0] ??
+        Rows.exists(
+          yield* sql`SELECT 1 FROM ledger_categories WHERE parent_id = ${id} AND removed = 0 LIMIT 1`,
         )[0];
-      if (used) throw conflict("The category is in use now.");
-      sql.run("UPDATE ledger_categories SET removed = 1 WHERE id = ?", id);
+      if (used) return yield* conflict("The category is in use now.");
+      yield* sql`UPDATE ledger_categories SET removed = 1 WHERE id = ${id}`;
       return;
     }
-    sql.run(
-      `INSERT INTO ledger_categories (id, parent_id, name, kind, archived, position)
-       VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM ledger_categories))
+    yield* sql`INSERT INTO ledger_categories (id, parent_id, name, kind, archived, position)
+       VALUES (${id}, ${state.parentId}, ${state.name}, ${state.kind}, ${state.archived ? 1 : 0}, (SELECT COALESCE(MAX(position), 0) + 1 FROM ledger_categories))
        ON CONFLICT (id) DO UPDATE SET parent_id = excluded.parent_id, name = excluded.name,
-         kind = excluded.kind, archived = excluded.archived, removed = 0`,
-      id,
-      state.parentId,
-      state.name,
-      state.kind,
-      state.archived ? 1 : 0,
-    );
-  }
+         kind = excluded.kind, archived = excluded.archived, removed = 0`;
+  });
 
-  function lineRow(id: string): SqlRow | undefined {
-    return sql.all("SELECT * FROM ledger_lines WHERE id = ?", id)[0];
-  }
+  const lineRow = Effect.fnUntraced(function* (id: string): LedgerResult<Rows.Line | undefined> {
+    const sql = yield* SqlClient;
+    return Rows.line(yield* sql`SELECT * FROM ledger_lines WHERE id = ${id}`)[0];
+  });
 
   /** A manual entry's own facts; null once it's deleted. A statement's line has no state to set. */
-  function lineState(id: string): LineState | null {
-    const row = lineRow(id);
+  const lineState = Effect.fnUntraced(function* (id: string): LedgerResult<LineState | null> {
+    const row = yield* lineRow(id);
     return row && row.source === "manual" && row.voided === 0
       ? {
-          accountId: String(row.account_id),
-          bookedOn: String(row.booked_on),
-          amountMinor: int(row.amount_minor),
-          description: String(row.description),
-          counterparty: text(row.counterparty),
+          accountId: row.account_id,
+          bookedOn: row.booked_on,
+          amountMinor: row.amount_minor,
+          description: row.description,
+          counterparty: row.counterparty,
         }
       : null;
-  }
+  });
 
-  function applyLine(id: string, state: LineState | null): void {
+  const applyLine = Effect.fnUntraced(function* (
+    id: string,
+    state: LineState | null,
+  ): LedgerResult<void> {
+    const sql = yield* SqlClient;
     if (!state) {
-      sql.run("UPDATE ledger_lines SET voided = 1 WHERE id = ? AND source = 'manual'", id);
+      yield* sql`UPDATE ledger_lines SET voided = 1 WHERE id = ${id} AND source = 'manual'`;
       return;
     }
-    const account = accountState(state.accountId);
-    if (!account) throw conflict("The entry's account is gone.");
-    sql.run(
-      `UPDATE ledger_lines SET account_id = ?, booked_on = ?, amount_minor = ?, currency = ?,
-         description = ?, counterparty = ?, fingerprint = ?, voided = 0
-       WHERE id = ? AND source = 'manual'`,
-      state.accountId,
-      state.bookedOn,
-      state.amountMinor,
-      account.currency,
-      state.description,
-      state.counterparty,
-      fingerprint({ ...state, reference: null }),
-      id,
-    );
-    refreshSearch(id);
-  }
+    const account = yield* accountState(state.accountId);
+    if (!account) return yield* conflict("The entry's account is gone.");
+    yield* sql`UPDATE ledger_lines SET account_id = ${state.accountId}, booked_on = ${state.bookedOn}, amount_minor = ${state.amountMinor}, currency = ${account.currency},
+         description = ${state.description}, counterparty = ${state.counterparty}, fingerprint = ${fingerprint({ ...state, reference: null })}, voided = 0
+       WHERE id = ${id} AND source = 'manual'`;
+    yield* refreshSearch(id);
+  });
 
-  function importState(id: string): ImportState | null {
-    const row = sql.all(
-      "SELECT name, added FROM ledger_imports WHERE id = ? AND voided = 0",
-      id,
+  const importState = Effect.fnUntraced(function* (id: string): LedgerResult<ImportState | null> {
+    const sql = yield* SqlClient;
+    const row = Rows.imported(
+      yield* sql`SELECT name, added FROM ledger_imports WHERE id = ${id} AND voided = 0`,
     )[0];
-    return row ? { name: String(row.name), added: int(row.added) } : null;
-  }
+    return row ? { name: row.name, added: row.added } : null;
+  });
 
-  function applyImport(id: string, state: ImportState | null): void {
+  const applyImport = Effect.fnUntraced(function* (
+    id: string,
+    state: ImportState | null,
+  ): LedgerResult<void> {
+    const sql = yield* SqlClient;
     // Its lines came into the ledger again since it was made: added later, or by an older import
     // that was undone when this one was made and has been brought back. Bringing it back would
     // count them twice. A twin the ledger held when it was made is another line, and no obstacle.
     if (
       state &&
-      sql.all(
-        `SELECT 1 FROM ledger_lines mine JOIN ledger_lines other
+      Rows.exists(
+        yield* sql`SELECT 1 FROM ledger_lines mine JOIN ledger_lines other
            ON other.account_id = mine.account_id AND other.voided = 0
            AND (other.fingerprint = mine.fingerprint OR other.external_id = mine.external_id)
-         WHERE mine.import_id = ? AND mine.voided = 1
+         WHERE mine.import_id = ${id} AND mine.voided = 1
            AND (other.seq > mine.seq OR (other.import_id IS NOT NULL AND (
              SELECT was.after FROM ledger_changes was
              WHERE was.kind = 'import' AND was.target = other.import_id
@@ -353,108 +348,92 @@ export function openStore(sql: Sql, options: LedgerOptions = {}) {
                               WHERE made.kind = 'import' AND made.target = mine.import_id)
              ORDER BY was.seq DESC LIMIT 1) IS NULL))
          LIMIT 1`,
-        id,
       )[0]
     )
-      throw conflict("Its lines are in the ledger again since. Undo that import first.");
+      return yield* conflict("Its lines are in the ledger again since. Undo that import first.");
     const voided = state ? 0 : 1;
-    sql.run("UPDATE ledger_imports SET voided = ? WHERE id = ?", voided, id);
-    sql.run("UPDATE ledger_lines SET voided = ? WHERE import_id = ?", voided, id);
-  }
+    yield* sql`UPDATE ledger_imports SET voided = ${voided} WHERE id = ${id}`;
+    yield* sql`UPDATE ledger_lines SET voided = ${voided} WHERE import_id = ${id}`;
+  });
 
-  function splitsOf(ids: readonly string[]): Map<string, Split[]> {
+  const splitsOf = Effect.fnUntraced(function* (
+    ids: readonly string[],
+  ): LedgerResult<Map<string, Split[]>> {
+    const sql = yield* SqlClient;
     const out = new Map<string, Split[]>();
     for (const some of chunks(ids, 90))
-      for (const row of sql.all(
-        `SELECT * FROM ledger_splits WHERE line_id IN (${some.map(() => "?").join(", ")}) ORDER BY line_id, position`,
-        ...some,
+      for (const row of Rows.split(
+        yield* sql`SELECT * FROM ledger_splits WHERE line_id IN ${sql.in(some)} ORDER BY line_id, position`,
       )) {
-        const list = out.get(String(row.line_id)) ?? [];
+        const list = out.get(row.line_id) ?? [];
         list.push({
-          categoryId: text(row.category_id),
-          amountMinor: int(row.amount_minor),
-          note: String(row.note),
+          categoryId: row.category_id,
+          amountMinor: row.amount_minor,
+          note: row.note,
         });
-        out.set(String(row.line_id), list);
+        out.set(row.line_id, list);
       }
     return out;
-  }
+  });
 
-  function layerState(id: string): LayerState | null {
-    const row = sql.all("SELECT * FROM ledger_layer WHERE line_id = ?", id)[0];
+  const layerState = Effect.fnUntraced(function* (id: string): LedgerResult<LayerState | null> {
+    const sql = yield* SqlClient;
+    const row = Rows.layer(yield* sql`SELECT * FROM ledger_layer WHERE line_id = ${id}`)[0];
     return row
       ? {
-          merchant: text(row.merchant),
-          categoryId: text(row.category_id),
-          splits: splitsOf([id]).get(id) ?? [],
-          note: String(row.note),
-          tags: readTags(String(row.tags)),
-          pairedWith: text(row.paired_with),
-          ruleId: text(row.rule_id),
-          proofIds: proofsOf([id]).get(id) ?? [],
-          proofMark: text(row.proof_mark) as ProofMark | null,
-          tabId: text(row.tab_id),
+          merchant: row.merchant,
+          categoryId: row.category_id,
+          splits: (yield* splitsOf([id])).get(id) ?? [],
+          note: row.note,
+          tags: row.tags,
+          pairedWith: row.paired_with,
+          ruleId: row.rule_id,
+          proofIds: (yield* proofsOf([id])).get(id) ?? [],
+          proofMark: row.proof_mark,
+          tabId: row.tab_id,
         }
       : null;
-  }
+  });
 
   /** Each line's proofs that are still there, oldest first. */
-  function proofsOf(ids: readonly string[]): Map<string, string[]> {
+  const proofsOf = Effect.fnUntraced(function* (
+    ids: readonly string[],
+  ): LedgerResult<Map<string, string[]>> {
+    const sql = yield* SqlClient;
     const out = new Map<string, string[]>();
     for (const some of chunks(ids, 90))
-      for (const row of sql.all(
-        `SELECT k.line_id, k.proof_id FROM ledger_proof_links k
+      for (const row of Rows.link(
+        yield* sql`SELECT k.line_id, k.proof_id FROM ledger_proof_links k
          JOIN ledger_proofs f ON f.id = k.proof_id AND f.removed = 0
-         WHERE k.line_id IN (${some.map(() => "?").join(", ")}) ORDER BY f.added_at, f.rowid`,
-        ...some,
+         WHERE k.line_id IN ${sql.in(some)} ORDER BY f.added_at, f.rowid`,
       ))
-        out.set(String(row.line_id), [
-          ...(out.get(String(row.line_id)) ?? []),
-          String(row.proof_id),
-        ]);
+        out.set(row.line_id, [...(out.get(row.line_id) ?? []), row.proof_id]);
     return out;
-  }
+  });
 
-  function applyLayer(id: string, patch: Partial<LayerState>): void {
-    const current = layerState(id);
-    if (!current) throw conflict("The entry is gone.");
+  const applyLayer = Effect.fnUntraced(function* (
+    id: string,
+    patch: Partial<LayerState>,
+    held?: { layer: LayerState; line: Rows.Detail },
+  ): LedgerResult<void> {
+    const sql = yield* SqlClient;
+    const current = held?.layer ?? (yield* layerState(id));
+    if (!current) return yield* conflict("The entry is gone.");
     const next = { ...current, ...patch };
-    sql.run(
-      "UPDATE ledger_layer SET merchant = ?, category_id = ?, note = ?, tags = ?, paired_with = ?, rule_id = ?, proof_mark = ?, tab_id = ? WHERE line_id = ?",
-      next.merchant,
-      next.categoryId,
-      next.note,
-      JSON.stringify(next.tags),
-      next.pairedWith,
-      next.ruleId,
-      next.proofMark,
-      next.tabId ?? null,
-      id,
-    );
+    const line = held?.line ?? (yield* lineRow(id));
+    if (!line) return yield* conflict("The entry is gone.");
+    yield* sql`UPDATE ledger_layer SET search = ${searchFor(line, next)}, merchant = ${next.merchant}, category_id = ${next.categoryId}, note = ${next.note}, tags = ${JSON.stringify(next.tags)}, paired_with = ${next.pairedWith}, rule_id = ${next.ruleId}, proof_mark = ${next.proofMark}, tab_id = ${next.tabId ?? null} WHERE line_id = ${id}`;
     if (patch.proofIds) {
-      sql.run("DELETE FROM ledger_proof_links WHERE line_id = ?", id);
+      yield* sql`DELETE FROM ledger_proof_links WHERE line_id = ${id}`;
       for (const proof of patch.proofIds)
-        sql.run(
-          "INSERT OR IGNORE INTO ledger_proof_links (line_id, proof_id) VALUES (?, ?)",
-          id,
-          proof,
-        );
+        yield* sql`INSERT OR IGNORE INTO ledger_proof_links (line_id, proof_id) VALUES (${id}, ${proof})`;
     }
     if (patch.splits) {
-      sql.run("DELETE FROM ledger_splits WHERE line_id = ?", id);
-      patch.splits.forEach((split, position) =>
-        sql.run(
-          "INSERT INTO ledger_splits (line_id, position, category_id, amount_minor, note) VALUES (?, ?, ?, ?, ?)",
-          id,
-          position,
-          split.categoryId,
-          split.amountMinor,
-          split.note,
-        ),
-      );
+      yield* sql`DELETE FROM ledger_splits WHERE line_id = ${id}`;
+      for (const [position, split] of patch.splits.entries())
+        yield* sql`INSERT INTO ledger_splits (line_id, position, category_id, amount_minor, note) VALUES (${id}, ${position}, ${split.categoryId}, ${split.amountMinor}, ${split.note})`;
     }
-    refreshSearch(id);
-  }
+  });
 
   const searchText = (
     line: Pick<Line, "description" | "counterparty" | "counterpartyAccount" | "reference">,
@@ -474,48 +453,66 @@ export function openStore(sql: Sql, options: LedgerOptions = {}) {
         .join(" "),
     );
 
-  function refreshSearch(id: string): void {
-    const row = lineRow(id);
-    const layer = layerState(id);
-    if (!row || !layer) return;
-    sql.run(
-      "UPDATE ledger_layer SET search = ? WHERE line_id = ?",
-      searchText(
-        {
-          description: String(row.description),
-          counterparty: text(row.counterparty),
-          counterpartyAccount: text(row.counterparty_account),
-          reference: text(row.reference),
-        },
-        layer,
-      ),
-      id,
+  const searchFor = (
+    line: Pick<Rows.Line, "description" | "counterparty" | "counterparty_account" | "reference">,
+    layer: LayerState,
+  ) =>
+    searchText(
+      {
+        description: line.description,
+        counterparty: line.counterparty,
+        counterpartyAccount: line.counterparty_account,
+        reference: line.reference,
+      },
+      layer,
     );
+
+  const refreshSearch = Effect.fnUntraced(function* (id: string): LedgerResult<void> {
+    const sql = yield* SqlClient;
+    const row = yield* lineRow(id);
+    const layer = yield* layerState(id);
+    if (!row || !layer) return;
+    yield* sql`UPDATE ledger_layer SET search = ${searchFor(row, layer)} WHERE line_id = ${id}`;
+  });
+
+  function selectLayer(
+    layer: Record<string, LayerState[keyof LayerState]>,
+    keys: readonly string[] = Object.keys(layer),
+  ) {
+    return Object.fromEntries(keys.map((k) => [k, layer[k]]));
   }
 
-  function read(kind: Kind, target: string, keys?: readonly string[]): unknown {
-    if (kind === "account") return accountState(target);
-    if (kind === "category") return categoryState(target);
-    if (kind === "line") return lineState(target);
-    if (kind === "import") return importState(target);
+  const read = Effect.fnUntraced(function* (
+    kind: Kind,
+    target: string,
+    keys?: readonly string[],
+  ): LedgerResult<object | null> {
+    if (kind === "account") return yield* accountState(target);
+    if (kind === "category") return yield* categoryState(target);
+    if (kind === "line") return yield* lineState(target);
+    if (kind === "import") return yield* importState(target);
     const part = kinds[kind];
-    if (part) return part.state(target);
-    const layer = layerState(target) as { [key: string]: unknown } | null;
-    return layer && Object.fromEntries((keys ?? Object.keys(layer)).map((k) => [k, layer[k]]));
-  }
+    if (part) return yield* part.state(target);
+    const layer = yield* layerState(target);
+    return layer && selectLayer(layer, keys);
+  });
 
-  function apply(kind: Kind, target: string, state: unknown): void {
-    if (kind === "account") applyAccount(target, state as AccountState | null);
-    else if (kind === "category") applyCategory(target, state as CategoryState | null);
-    else if (kind === "line") applyLine(target, state as LineState | null);
-    else if (kind === "import") applyImport(target, state as ImportState | null);
-    else if (kinds[kind]) kinds[kind].apply(target, state);
-    else applyLayer(target, state as Partial<LayerState>);
-  }
+  const apply = Effect.fnUntraced(function* (
+    kind: Kind,
+    target: string,
+    state: Rows.Step["before"],
+  ): LedgerResult<void> {
+    if (kind === "account") yield* applyAccount(target, Snapshots.account(state));
+    else if (kind === "category") yield* applyCategory(target, Snapshots.category(state));
+    else if (kind === "line") yield* applyLine(target, Snapshots.line(state));
+    else if (kind === "import") yield* applyImport(target, Snapshots.imported(state));
+    else if (kinds[kind]) yield* kinds[kind].apply(target, state);
+    else yield* applyLayer(target, Snapshots.layer(state));
+  });
 
-  function insertLine(
-    line: Line & {
-      id: string;
+  const insertLines = Effect.fnUntraced(function* (
+    lines: readonly (Line & { id: string })[],
+    batch: {
       accountId: string;
       currency: string;
       source: Entry["source"];
@@ -523,40 +520,34 @@ export function openStore(sql: Sql, options: LedgerOptions = {}) {
       key: string | null;
     },
     layer: Pick<LayerState, "categoryId" | "note">,
-  ): void {
-    sql.run(
-      `INSERT INTO ledger_lines (id, account_id, booked_on, value_on, amount_minor, currency,
-         description, counterparty, counterparty_account, reference, external_id, source,
-         import_id, key, fingerprint, raw)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      line.id,
-      line.accountId,
-      line.bookedOn,
-      line.valueOn,
-      line.amountMinor,
-      line.currency,
-      line.description,
-      line.counterparty,
-      line.counterpartyAccount,
-      line.reference,
-      line.externalId,
-      line.source,
-      line.importId,
-      line.key,
-      fingerprint(line),
-      line.raw ? JSON.stringify(line.raw) : null,
-    );
-    sql.run(
-      "INSERT INTO ledger_layer (line_id, category_id, note, search) VALUES (?, ?, ?, ?)",
-      line.id,
-      layer.categoryId,
-      layer.note,
-      searchText(line, { merchant: null, note: layer.note, tags: [] }),
-    );
-  }
+  ): LedgerResult<void> {
+    const sql = yield* SqlClient;
+    // Keep statement order (and therefore seq) while binding a whole group as one value.
+    for (const group of chunks(lines, 100)) {
+      const facts = group.map((line) => ({
+        ...line,
+        fingerprint: fingerprint(line),
+        raw: line.raw ? JSON.stringify(line.raw) : null,
+      }));
+      yield* sql`INSERT INTO ledger_lines (id, account_id, booked_on, value_on, amount_minor, currency,
+          description, counterparty, counterparty_account, reference, external_id, source,
+          import_id, key, fingerprint, raw)
+        SELECT value ->> 'id', ${batch.accountId}, value ->> 'bookedOn', value ->> 'valueOn',
+          value ->> 'amountMinor', ${batch.currency}, value ->> 'description', value ->> 'counterparty',
+          value ->> 'counterpartyAccount', value ->> 'reference', value ->> 'externalId', ${batch.source},
+          ${batch.importId}, ${batch.key}, value ->> 'fingerprint', value ->> 'raw'
+        FROM json_each(${JSON.stringify(facts)}) ORDER BY key`;
+      const layers = group.map((line) => ({
+        id: line.id,
+        search: searchText(line, { merchant: null, note: layer.note, tags: [] }),
+      }));
+      yield* sql`INSERT INTO ledger_layer (line_id, category_id, note, search)
+        SELECT value ->> 'id', ${layer.categoryId}, ${layer.note}, value ->> 'search'
+        FROM json_each(${JSON.stringify(layers)}) ORDER BY key`;
+    }
+  });
 
   return {
-    sql,
     now,
     newId,
     kinds,
@@ -577,8 +568,9 @@ export function openStore(sql: Sql, options: LedgerOptions = {}) {
     searchText,
     refreshSearch,
     read,
+    selectLayer,
     apply,
-    insertLine,
+    insertLines,
   };
 }
 

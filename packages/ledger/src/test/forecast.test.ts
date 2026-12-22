@@ -3,8 +3,8 @@ import { importLineSchema, type Account } from "@otter/contracts/accounting";
 import { describe, expect, it } from "vite-plus/test";
 
 import { project, type ForecastLine } from "../forecast.ts";
-import { openLedger } from "../ledger.ts";
-import { memorySql } from "./sqlite.ts";
+
+import { memoryLedger, memorySql } from "./sqlite.ts";
 const readImportLine = S.decodeUnknownSync(importLineSchema);
 
 const TODAY = "2026-06-10";
@@ -205,39 +205,48 @@ describe("where an account is headed", () => {
 describe("in the ledger", () => {
   it("is asked of the booked lines, and turning a series off is a change that undoes", () => {
     const robin = { id: "robin", name: "Robin" };
-    const ledger = openLedger(memorySql(), { now: () => Date.parse(`${TODAY}T09:00:00Z`) });
-    ledger.seed("personal");
-    const main = ledger.createAccount(robin, {
-      name: "Main",
-      kind: "bank",
-      currency: "EUR",
-      institution: null,
-      number: null,
-      openingMinor: 500_00,
-    }).data;
-    ledger.importLines(robin, {
-      accountId: main.id,
-      name: "2026.csv",
-      format: "csv",
-      key: "import-2026",
-      lines: monthly(3, 6, () => -15_99, "NETFLIX.COM").map((l) =>
-        readImportLine({
-          bookedOn: l.bookedOn,
-          amountMinor: l.amountMinor,
-          description: l.description,
-        }),
-      ),
-    });
-    const [netflix] = ledger.forecast(60).recurring;
+    const ledger = memoryLedger(memorySql(), { now: () => Date.parse(`${TODAY}T09:00:00Z`) });
+    ledger.run(ledger.seed("personal"));
+    const main = ledger.run(
+      ledger.createAccount(robin, {
+        name: "Main",
+        kind: "bank",
+        currency: "EUR",
+        institution: null,
+        number: null,
+        openingMinor: 500_00,
+      }),
+    ).data;
+    ledger.run(
+      ledger.importLines(robin, {
+        accountId: main.id,
+        name: "2026.csv",
+        format: "csv",
+        key: "import-2026",
+        lines: monthly(3, 6, () => -15_99, "NETFLIX.COM").map((l) =>
+          readImportLine({
+            bookedOn: l.bookedOn,
+            amountMinor: l.amountMinor,
+            description: l.description,
+          }),
+        ),
+      }),
+    );
+    const [netflix] = ledger.run(ledger.forecast(60)).recurring;
     expect(netflix).toMatchObject({ accountId: main.id, nextOn: "2026-07-03", off: false });
-    expect(ledger.forecast(60).expected[0]!.balanceMinor).toBe(500_00 - 7 * 15_99);
+    expect(ledger.run(ledger.forecast(60)).expected[0]!.balanceMinor).toBe(500_00 - 7 * 15_99);
 
-    const off = ledger.setRecurring(robin, netflix!.id, true);
-    expect(ledger.history(1)[0]!.summary).toBe("Stopped expecting NETFLIX.COM");
-    expect(ledger.forecast(60)).toMatchObject({ recurring: [{ off: true }], expected: [] });
-    expect(ledger.setRecurring(robin, netflix!.id, true).batch).toBeNull();
-    ledger.undo(robin, off.batch!);
-    expect(ledger.forecast(60).recurring[0]!.off).toBe(false);
-    expect(() => ledger.setRecurring(robin, "no-such-series", true)).toThrow("isn't there");
+    const off = ledger.run(ledger.setRecurring(robin, netflix!.id, true));
+    expect(ledger.run(ledger.history(1))[0]!.summary).toBe("Stopped expecting NETFLIX.COM");
+    expect(ledger.run(ledger.forecast(60))).toMatchObject({
+      recurring: [{ off: true }],
+      expected: [],
+    });
+    expect(ledger.run(ledger.setRecurring(robin, netflix!.id, true)).batch).toBeNull();
+    ledger.run(ledger.undo(robin, off.batch!));
+    expect(ledger.run(ledger.forecast(60)).recurring[0]!.off).toBe(false);
+    expect(() => ledger.run(ledger.setRecurring(robin, "no-such-series", true))).toThrow(
+      "isn't there",
+    );
   });
 });

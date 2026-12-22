@@ -1,51 +1,62 @@
+import * as Effect from "effect/Effect";
+import type { LedgerResult, QueryEffect } from "./sql.ts";
+import { SqlClient } from "effect/sql/SqlClient";
+import * as Rows from "./rows.ts";
+
 import type { Change, Tab, Workspace, WorkspaceExport } from "@otter/contracts/accounting";
 
 import type { Core } from "./core.ts";
 import { csv, decimal } from "./csv.ts";
-import { type SqlRow } from "./sql.ts";
-import { readRaw, ENTRIES, ENTRY_COLUMNS, type Filter, int, text } from "./store.ts";
+
+import { ENTRIES, ENTRY_COLUMNS, type Filter } from "./store.ts";
 
 /** The ledger as a file: the entries shown as CSV, or the whole workspace. */
-export function exportFunctions(core: Core, tabs: () => Tab[]) {
-  const { sql, now, accounts, categories, toEntries, filterSql, changes } = core;
+export function exportFunctions(core: Core, tabs: () => QueryEffect<Tab[]>) {
+  const { now, accounts, categories, toEntries, filterSql, changes } = core;
 
   /** Every entry the filter matches, a page at a time so no statement grows with the ledger. */
-  function* matching(filter: Partial<Filter>): Generator<SqlRow> {
+  const matching = Effect.fnUntraced(function* (
+    filter: Partial<Filter>,
+  ): LedgerResult<Rows.Detail[]> {
+    const sql = yield* SqlClient;
+    const result: Rows.Detail[] = [];
     const { cte, where, params } = filterSql(filter);
     for (let after = 0; ;) {
-      const rows = sql.all(
-        `${cte}SELECT ${ENTRY_COLUMNS}, l.raw, i.name AS import_name FROM ${ENTRIES}
+      const rows = Rows.detail(
+        yield* sql.unsafe(
+          `${cte}SELECT ${ENTRY_COLUMNS}, l.raw, i.name AS import_name FROM ${ENTRIES}
          LEFT JOIN ledger_imports i ON i.id = l.import_id
          WHERE ${where} AND l.seq > ? ORDER BY l.seq LIMIT 500`,
-        ...params,
-        after,
+          [...params, after],
+        ),
       );
-      yield* rows;
-      if (rows.length < 500) return;
-      after = int(rows.at(-1)!.seq);
+      result.push(...rows);
+      if (rows.length < 500) return result;
+      after = rows.at(-1)!.seq;
     }
-  }
+  });
 
-  function* allChanges(): Generator<Change> {
+  const allChanges = Effect.fnUntraced(function* (): LedgerResult<Change[]> {
+    const result: Change[] = [];
     for (let since = 0; ;) {
-      const page = changes(since, 500);
-      yield* page;
-      if (page.length < 500) return;
+      const page = yield* changes(since, 500);
+      result.push(...page);
+      if (page.length < 500) return result;
       since = page.at(-1)!.seq;
     }
-  }
+  });
 
-  function exportCsv(filter: Partial<Filter>): string {
-    const accountNames = new Map(accounts().map((a) => [a.id, a.name]));
-    const all = categories();
+  const exportCsv = Effect.fnUntraced(function* (filter: Partial<Filter>): LedgerResult<string> {
+    const accountNames = new Map((yield* accounts()).map((a) => [a.id, a.name]));
+    const all = yield* categories();
     const categoryName = (id: string | null) => {
       const found = all.find((c) => c.id === id);
       const parent = all.find((c) => c.id === found?.parentId);
       return found ? (parent ? `${parent.name}: ${found.name}` : found.name) : "";
     };
-    const owed = new Map(tabs().map((t) => [t.id, t.name]));
-    const rows = [...matching(filter)];
-    const list = toEntries(rows).sort((a, b) => (a.bookedOn < b.bookedOn ? -1 : 1));
+    const owed = new Map((yield* tabs()).map((t) => [t.id, t.name]));
+    const rows = [...(yield* matching(filter))];
+    const list = (yield* toEntries(rows)).sort((a, b) => (a.bookedOn < b.bookedOn ? -1 : 1));
     return csv(
       [
         "Date",
@@ -84,27 +95,29 @@ export function exportFunctions(core: Core, tabs: () => Tab[]) {
         ]),
       ),
     );
-  }
+  });
 
-  function exportAll(workspace: Pick<Workspace, "name" | "kind" | "currency">): WorkspaceExport {
-    const rows = [...matching({})];
-    const list = toEntries(rows);
+  const exportAll = Effect.fnUntraced(function* (
+    workspace: Pick<Workspace, "name" | "kind" | "currency">,
+  ): LedgerResult<WorkspaceExport> {
+    const rows = [...(yield* matching({}))];
+    const list = yield* toEntries(rows);
     return {
       format: "otter-accounting",
       version: 1,
       exportedAt: new Date(now()).toISOString(),
       workspace,
-      accounts: accounts(),
-      categories: categories(),
-      tabs: tabs(),
+      accounts: yield* accounts(),
+      categories: yield* categories(),
+      tabs: yield* tabs(),
       entries: list.map((e, i) => ({
         ...e,
-        raw: rows[i]!.raw === null ? null : readRaw(String(rows[i]!.raw)),
-        importName: text(rows[i]!.import_name),
+        raw: rows[i]!.raw,
+        importName: rows[i]!.import_name,
       })),
-      changes: [...allChanges()],
+      changes: [...(yield* allChanges())],
     };
-  }
+  });
 
   return {
     matching,

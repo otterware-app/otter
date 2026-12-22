@@ -1,16 +1,15 @@
-export type SqlValue = string | number | null;
-export type SqlRow = Record<string, SqlValue>;
+import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
+import type { LedgerError } from "./store.ts";
 
-/**
- * The SQLite a ledger lives in: a Durable Object's, Node's, the app's own. Statements bind at
- * most 100 values, a Durable Object's limit.
- */
-export interface Sql {
-  all(query: string, ...params: SqlValue[]): SqlRow[];
-  run(query: string, ...params: SqlValue[]): void;
-  /** Runs `work` all or nothing. Never nested. */
-  atomic<T>(work: () => T): T;
-}
+export type SqlValue = string | number | null;
+export type LedgerResult<A> = Effect.fn.Return<A, SqlError | LedgerError, SqlClient>;
+export type QueryEffect<A> = Effect.Effect<A, SqlError | LedgerError, SqlClient>;
+export const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.flatMap(SqlClient, (sql) => sql.withTransaction(effect));
+const values = S.decodeUnknownSync(S.Array(S.Struct({ value: S.String })));
 
 const MIGRATIONS: readonly (readonly string[])[] = [
   [
@@ -195,29 +194,35 @@ const MIGRATIONS: readonly (readonly string[])[] = [
   ],
 ];
 
+type Migration = Effect.Effect<void, SqlError, SqlClient>;
+
 /**
  * Brings the database to this code's schema. Each Durable Object does it when it next wakes, so
  * a migration only adds: an object still on the last schema must keep working until then.
  */
-export function migrate(sql: Sql): void {
-  sql.run("CREATE TABLE IF NOT EXISTS ledger_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-  const at = Number(sql.all("SELECT value FROM ledger_meta WHERE key = 'schema'")[0]?.value ?? 0);
-  for (let version = at; version < MIGRATIONS.length; version++)
-    sql.atomic(() => {
-      for (const statement of MIGRATIONS[version]!) sql.run(statement);
-      setMeta(sql, "schema", String(version + 1));
-    });
-}
-
-export function meta(sql: Sql, key: string): string | null {
-  const value = sql.all("SELECT value FROM ledger_meta WHERE key = ?", key)[0]?.value;
-  return typeof value === "string" ? value : null;
-}
-
-export function setMeta(sql: Sql, key: string, value: string): void {
-  sql.run(
-    "INSERT INTO ledger_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-    key,
-    value,
+export const migrateWith = Effect.fnUntraced(function* (atomic: (step: Migration) => Migration) {
+  const sql = yield* SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS ledger_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
+  const at = Number(
+    values(yield* sql`SELECT value FROM ledger_meta WHERE key = 'schema'`)[0]?.value ?? 0,
   );
-}
+  for (let version = at; version < MIGRATIONS.length; version++)
+    yield* atomic(
+      Effect.gen(function* () {
+        for (const statement of MIGRATIONS[version]!) yield* sql.unsafe(statement);
+        yield* setMeta("schema", String(version + 1));
+      }),
+    );
+});
+
+export const migrate = migrateWith(transaction);
+
+export const meta = Effect.fnUntraced(function* (key: string) {
+  const sql = yield* SqlClient;
+  return values(yield* sql`SELECT value FROM ledger_meta WHERE key = ${key}`)[0]?.value ?? null;
+});
+
+export const setMeta = Effect.fnUntraced(function* (key: string, value: string) {
+  const sql = yield* SqlClient;
+  yield* sql`INSERT INTO ledger_meta (key, value) VALUES (${key}, ${value}) ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+});

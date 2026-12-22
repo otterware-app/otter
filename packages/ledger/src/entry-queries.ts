@@ -1,16 +1,17 @@
+import * as Effect from "effect/Effect";
+import type { LedgerResult, QueryEffect, SqlValue } from "./sql.ts";
+import { SqlClient } from "effect/sql/SqlClient";
+import * as Rows from "./rows.ts";
+
 import type {
   Change,
   CurrencyTotal,
   Entry,
   EntryDetail,
   EntryList,
-  ProofMark,
 } from "@otter/contracts/accounting";
 
-import type { SqlRow, SqlValue } from "./sql.ts";
 import {
-  readRaw,
-  readTags,
   ENTRIES,
   ENTRY_COLUMNS,
   PAIRED,
@@ -21,11 +22,9 @@ import {
   type Query,
   type Store,
   chunks,
-  int,
   invalid,
   notFound,
   squash,
-  text,
 } from "./store.ts";
 
 type Condition = { sql: string; params: SqlValue[] };
@@ -96,96 +95,106 @@ function filterSql(filter: Partial<Filter>): { cte: string; where: string; param
   };
 }
 
-export function entryQueries(store: Store, entryHistory: (id: string) => Change[]) {
-  const { sql, splitsOf, proofsOf } = store;
+export function entryQueries(store: Store, entryHistory: (id: string) => QueryEffect<Change[]>) {
+  const { splitsOf, proofsOf } = store;
 
-  function toEntries(rows: readonly SqlRow[]): Entry[] {
-    const ids = rows.map((row) => String(row.id));
-    const splits = splitsOf(ids);
-    const proofs = proofsOf(ids);
+  const toEntries = Effect.fnUntraced(function* (
+    rows: readonly Rows.Entry[],
+  ): LedgerResult<Entry[]> {
+    const ids = rows.map((row) => row.id);
+    const splits = yield* splitsOf(ids);
+    const proofs = yield* proofsOf(ids);
     return rows.map((row) => ({
-      id: String(row.id),
-      accountId: String(row.account_id),
-      bookedOn: String(row.booked_on),
-      valueOn: text(row.value_on),
-      amountMinor: int(row.amount_minor),
-      currency: String(row.currency),
-      description: String(row.description),
-      counterparty: text(row.counterparty),
-      counterpartyAccount: text(row.counterparty_account),
-      reference: text(row.reference),
-      source: row.source as Entry["source"],
-      importId: text(row.import_id),
-      merchant: text(row.merchant),
-      categoryId: text(row.category_id),
-      splits: splits.get(String(row.id)) ?? [],
-      note: String(row.note),
-      tags: readTags(String(row.tags)),
-      pairedWith: text(row.paired_with),
-      ruleId: text(row.rule_id),
-      proofIds: proofs.get(String(row.id)) ?? [],
-      proofMark: text(row.proof_mark) as ProofMark | null,
-      tabId: text(row.tab_id),
+      id: row.id,
+      accountId: row.account_id,
+      bookedOn: row.booked_on,
+      valueOn: row.value_on,
+      amountMinor: row.amount_minor,
+      currency: row.currency,
+      description: row.description,
+      counterparty: row.counterparty,
+      counterpartyAccount: row.counterparty_account,
+      reference: row.reference,
+      source: row.source,
+      importId: row.import_id,
+      merchant: row.merchant,
+      categoryId: row.category_id,
+      splits: splits.get(row.id) ?? [],
+      note: row.note,
+      tags: row.tags,
+      pairedWith: row.paired_with,
+      ruleId: row.rule_id,
+      proofIds: proofs.get(row.id) ?? [],
+      proofMark: row.proof_mark,
+      tabId: row.tab_id,
     }));
-  }
+  });
 
-  function entriesById(ids: readonly string[]): Map<string, Entry> {
+  const entriesById = Effect.fnUntraced(function* (
+    ids: readonly string[],
+  ): LedgerResult<Map<string, Entry>> {
+    const sql = yield* SqlClient;
     const found = new Map<string, Entry>();
     for (const some of chunks(ids, 90))
-      for (const entry of toEntries(
-        sql.all(
-          `SELECT ${ENTRY_COLUMNS} FROM ${ENTRIES} WHERE l.voided = 0 AND l.id IN (${some.map(() => "?").join(", ")})`,
-          ...some,
+      for (const entry of yield* toEntries(
+        Rows.entry(
+          yield* sql`SELECT ${sql.literal(ENTRY_COLUMNS)} FROM ${sql.literal(ENTRIES)} WHERE l.voided = 0 AND l.id IN ${sql.in(some)}`,
         ),
       ))
         found.set(entry.id, entry);
     return found;
-  }
+  });
 
-  function entryRow(id: string): SqlRow {
-    const row = sql.all(
-      `SELECT ${ENTRY_COLUMNS}, l.raw, i.name AS import_name FROM ${ENTRIES}
-       LEFT JOIN ledger_imports i ON i.id = l.import_id WHERE l.id = ? AND l.voided = 0`,
-      id,
+  const entryRow = Effect.fnUntraced(function* (id: string): LedgerResult<Rows.Detail> {
+    const sql = yield* SqlClient;
+    const row = Rows.detail(
+      yield* sql`SELECT ${sql.literal(ENTRY_COLUMNS)}, l.raw, i.name AS import_name FROM ${sql.literal(ENTRIES)}
+       LEFT JOIN ledger_imports i ON i.id = l.import_id WHERE l.id = ${id} AND l.voided = 0`,
     )[0];
-    if (!row) throw notFound("The entry");
+    if (!row) return yield* notFound("The entry");
     return row;
-  }
+  });
 
-  function singleEntry(id: string): Entry {
-    return toEntries([entryRow(id)])[0]!;
-  }
+  const singleEntry = Effect.fnUntraced(function* (id: string): LedgerResult<Entry> {
+    return (yield* toEntries([yield* entryRow(id)]))[0]!;
+  });
 
-  function entry(id: string): EntryDetail {
-    const row = entryRow(id);
+  const entry = Effect.fnUntraced(function* (id: string): LedgerResult<EntryDetail> {
+    const row = yield* entryRow(id);
     return {
-      ...toEntries([row])[0]!,
-      raw: row.raw === null ? null : readRaw(String(row.raw)),
-      importName: text(row.import_name),
-      history: entryHistory(id),
+      ...(yield* toEntries([row]))[0]!,
+      raw: row.raw,
+      importName: row.import_name,
+      history: yield* entryHistory(id),
     };
-  }
+  });
 
-  function totals({ cte, where, params }: ReturnType<typeof filterSql>): CurrencyTotal[] {
-    return sql
-      .all(
+  const totals = Effect.fnUntraced(function* ({
+    cte,
+    where,
+    params,
+  }: ReturnType<typeof filterSql>): LedgerResult<CurrencyTotal[]> {
+    const sql = yield* SqlClient;
+    return Rows.totals(
+      yield* sql.unsafe(
         `${cte}SELECT l.currency AS currency, COUNT(*) AS count,
            COALESCE(SUM(CASE WHEN l.amount_minor > 0 AND NOT ${PAIRED} THEN l.amount_minor END), 0) AS in_minor,
            COALESCE(SUM(CASE WHEN l.amount_minor < 0 AND NOT ${PAIRED} THEN l.amount_minor END), 0) AS out_minor,
            COALESCE(SUM(${PAIRED}), 0) AS transfers
          FROM ${ENTRIES} WHERE ${where} GROUP BY l.currency ORDER BY count DESC`,
-        ...params,
-      )
-      .map((row) => ({
-        currency: String(row.currency),
-        count: int(row.count),
-        inMinor: int(row.in_minor),
-        outMinor: int(row.out_minor),
-        transfers: int(row.transfers),
-      }));
-  }
+        params,
+      ),
+    ).map((row) => ({
+      currency: row.currency,
+      count: row.count,
+      inMinor: row.in_minor,
+      outMinor: row.out_minor,
+      transfers: row.transfers,
+    }));
+  });
 
-  function entries(query: Query): EntryList {
+  const entries = Effect.fnUntraced(function* (query: Query): LedgerResult<EntryList> {
+    const sql = yield* SqlClient;
     const filter = filterSql(query);
     const { cte, where, params } = filter;
     const { column, descending } = SORTS[query.sort];
@@ -198,30 +207,31 @@ export function entryQueries(store: Store, entryHistory: (id: string) => Change[
       const raw = query.cursor.slice(0, at);
       const key = column === "l.amount_minor" ? Number(raw) : raw;
       if (at < 0 || !Number.isInteger(seq) || (typeof key === "number" && !Number.isInteger(key)))
-        throw invalid("That page is no longer there.");
+        return yield* invalid("That page is no longer there.");
       const past = descending ? "<" : ">";
       page += ` AND (${column} ${past} ? OR (${column} = ? AND l.seq ${past} ?))`;
       pageParams.push(key, key, seq);
     }
-    const rows = sql.all(
-      `${cte}SELECT ${ENTRY_COLUMNS} FROM ${ENTRIES} WHERE ${page}
+    const rows = Rows.entry(
+      yield* sql.unsafe(
+        `${cte}SELECT ${ENTRY_COLUMNS} FROM ${ENTRIES} WHERE ${page}
        ORDER BY ${column} ${direction}, l.seq ${direction} LIMIT ?`,
-      ...pageParams,
-      query.limit + 1,
+        [...pageParams, query.limit + 1],
+      ),
     );
     const shown = rows.slice(0, query.limit);
     const last = shown.at(-1);
     return {
-      data: toEntries(shown),
+      data: yield* toEntries(shown),
       pagination: {
         nextCursor:
           rows.length > query.limit && last
             ? `${column === "l.amount_minor" ? last.amount_minor : last.booked_on}~${last.seq}`
             : null,
       },
-      totals: totals(filter),
+      totals: yield* totals(filter),
     };
-  }
+  });
 
   return { toEntries, entriesById, filterSql, entries, entryRow, singleEntry, entry };
 }

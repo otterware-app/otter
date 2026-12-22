@@ -12,6 +12,7 @@ import { measureSqlite } from "./long-tasks.ts";
 // Core builds some statements per call (`IN (?, ?, …)` lists, searches): the least recently
 // used beyond this are finalized.
 const KEPT_STATEMENTS = 200;
+const READS = /^\s*(SELECT|WITH|PRAGMA)\b/i;
 
 /**
  * Core's SQLite, in the app's documents (expo-sqlite's own SQLite, with FTS5 and JSON1), on its
@@ -103,10 +104,16 @@ export function openDatabase(name: string, backgroundCheckpoints = false): SqlDa
             result.resetSync();
           }
         }),
-      all: (...params) =>
-        measureSqlite("read", sql, () =>
-          statement(sql).executeSync<Record<string, SqlValue>>(bind(params)).getAllSync(),
-        ),
+      all: (...params) => {
+        const writes = !READS.test(sql);
+        return measureSqlite(writes ? "write" : "read", sql, () => {
+          const rows = statement(sql)
+            .executeSync<Record<string, SqlValue>>(bind(params))
+            .getAllSync();
+          if (writes) scheduleCheckpoint();
+          return rows;
+        });
+      },
       run: (...params) =>
         measureSqlite("write", sql, () => {
           const { changes } = statement(sql).executeSync(bind(params));
