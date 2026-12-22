@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { ConsentExpired } from "@otter/ledger";
 
@@ -64,7 +65,7 @@ const fromBase64Url = (text: string) =>
 describe("Enable Banking", () => {
   it("signs each request as the application, for an hour", async () => {
     const calls = api({ "GET /aspsps": () => ({ aspsps: [] }) });
-    await provider().banks("BE");
+    await Effect.runPromise(provider().banks("BE"));
     const [header, payload, signature] = calls[0]!.authorization.replace("Bearer ", "").split(".");
     expect(JSON.parse(new TextDecoder().decode(fromBase64Url(header!)))).toEqual({
       typ: "JWT",
@@ -98,11 +99,28 @@ describe("Enable Banking", () => {
         ],
       }),
     });
-    expect(await provider().banks("BE")).toEqual([
+    expect(await Effect.runPromise(provider().banks("BE"))).toEqual([
       { name: "KBC", country: "BE", logo: "https://logos.example/kbc.png" },
       { name: "Belfius", country: "BE", logo: null },
     ]);
     expect(calls[0]!.path).toBe("/aspsps?country=BE");
+  });
+
+  it("shares a bank list lookup, retries after a failure and keeps the successful list", async () => {
+    let count = 0;
+    const calls = api({
+      "GET /aspsps": () =>
+        ++count === 1
+          ? Response.json({ message: "Try again" }, { status: 503 })
+          : { aspsps: [{ name: "KBC" }] },
+    });
+    const lookup = provider().banks("BE");
+    await expect(Effect.runPromise(lookup)).rejects.toThrow("Try again");
+    const lists = await Effect.runPromise(Effect.all([lookup, lookup], { concurrency: 2 }));
+    const saved = await Effect.runPromise(lookup);
+    expect(saved).toEqual([{ name: "KBC", country: "BE", logo: null }]);
+    expect(lists).toEqual([saved, saved]);
+    expect(calls).toHaveLength(2);
   });
 
   it("asks for a consent no longer than the bank gives, on the business channel for a company", async () => {
@@ -112,12 +130,14 @@ describe("Enable Banking", () => {
       }),
       "POST /auth": () => ({ url: "https://bank.example/consent", authorization_id: "a" }),
     });
-    const started = await provider().startConsent({
-      bank: { name: "KBC", country: "BE" },
-      state: "state-1",
-      validUntil: new Date(Date.now() + 180 * 86_400_000),
-      business: true,
-    });
+    const started = await Effect.runPromise(
+      provider().startConsent({
+        bank: { name: "KBC", country: "BE" },
+        state: "state-1",
+        validUntil: new Date(Date.now() + 180 * 86_400_000),
+        business: true,
+      }),
+    );
     expect(started).toEqual({ url: "https://bank.example/consent" });
     const sent = calls[1]!.body as { access: { valid_until: string }; [key: string]: unknown };
     expect(sent).toMatchObject({
@@ -149,7 +169,7 @@ describe("Enable Banking", () => {
         ],
       }),
     });
-    expect(await provider().finishConsent("the-code")).toEqual({
+    expect(await Effect.runPromise(provider().finishConsent("the-code"))).toEqual({
       session: "session-9",
       validUntil: Date.parse("2027-03-01T00:00:00Z"),
       accounts: [
@@ -188,6 +208,7 @@ describe("Enable Banking", () => {
           : {
               continuation_key: "page-2",
               transactions: [
+                { status: "RJCT" },
                 {
                   transaction_amount: { currency: "EUR", amount: "42.1" },
                   credit_debit_indicator: "DBIT",
@@ -217,13 +238,15 @@ describe("Enable Banking", () => {
               ],
             },
     });
-    const lines = await provider().lines({
-      session: "session-9",
-      account: "uid-1",
-      from: "2025-12-07",
-      first: true,
-      digits: 2,
-    });
+    const lines = await Effect.runPromise(
+      provider().lines({
+        session: "session-9",
+        account: "uid-1",
+        from: "2025-12-07",
+        first: true,
+        digits: 2,
+      }),
+    );
     expect(calls.map((c) => c.path)).toEqual([
       "/accounts/uid-1/transactions?date_from=2025-12-07&strategy=longest",
       "/accounts/uid-1/transactions?date_from=2025-12-07&strategy=longest&continuation_key=page-2",
@@ -259,13 +282,15 @@ describe("Enable Banking", () => {
         "GET /accounts": () => Response.json({ message: "No", code: status, error }, { status }),
       });
     const read = () =>
-      provider().lines({
-        session: "s",
-        account: "uid-1",
-        from: "2026-01-01",
-        first: false,
-        digits: 2,
-      });
+      Effect.runPromise(
+        provider().lines({
+          session: "s",
+          account: "uid-1",
+          from: "2026-01-01",
+          first: false,
+          digits: 2,
+        }),
+      );
     failing("EXPIRED_SESSION", 401);
     await expect(read()).rejects.toBeInstanceOf(ConsentExpired);
     failing("ASPSP_RATE_LIMIT_EXCEEDED", 429);
@@ -276,7 +301,7 @@ describe("Enable Banking", () => {
 
   it("ends the consent at the bank", async () => {
     const calls = api({ "DELETE /sessions/session-9": () => ({ message: "OK" }) });
-    await provider().endConsent("session-9");
+    await Effect.runPromise(provider().endConsent("session-9"));
     expect(calls[0]).toMatchObject({ method: "DELETE", path: "/sessions/session-9" });
   });
 
@@ -290,8 +315,10 @@ describe("Enable Banking", () => {
     }).export({ type: "pkcs1", format: "pem" }) as string;
     expect(pkcs1).toContain("BEGIN RSA PRIVATE KEY");
     const calls = api({ "GET /aspsps": () => ({ aspsps: [] }) });
-    await enableBanking({ appId: "a", privateKey: pkcs1, redirectUrl: "https://x.example" }).banks(
-      "BE",
+    await Effect.runPromise(
+      enableBanking({ appId: "a", privateKey: pkcs1, redirectUrl: "https://x.example" }).banks(
+        "BE",
+      ),
     );
     const [header, payload, signature] = calls[0]!.authorization.replace("Bearer ", "").split(".");
     expect(

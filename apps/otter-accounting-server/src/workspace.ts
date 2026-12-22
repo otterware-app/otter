@@ -1,3 +1,7 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/shared/effects";
+import { actorSchema, workspaceSchema, workspaceRoleSchema } from "@otter/contracts/accounting";
+import { z } from "zod";
 import { DurableObject } from "cloudflare:workers";
 import {
   endFeeds,
@@ -20,11 +24,15 @@ import type { Env } from "./worker.ts";
  * Who asks and as what, checked by the Worker and sent with each request. `state`: what a bank
  * will send back with the user, when the request starts a connection.
  */
-export type LedgerContext = Pick<LedgerRequest, "actor" | "role" | "workspace" | "path"> & {
-  state?: string;
-  /** The application of the account that owns the workspace, for what reaches a bank. */
-  application?: StoredBankApplication | null;
-};
+const ledgerContext = z.object({
+  actor: actorSchema,
+  role: workspaceRoleSchema,
+  workspace: workspaceSchema.pick({ name: true, kind: true, currency: true }),
+  path: z.array(z.string()),
+  state: z.string().optional(),
+  application: z.object({ appId: z.string(), sealedKey: z.string(), owner: z.string() }).nullish(),
+});
+export type LedgerContext = z.infer<typeof ledgerContext>;
 export const CONTEXT_HEADER = "x-otter-ledger";
 
 /**
@@ -45,18 +53,18 @@ export function bankHost(env: Env): BankHost {
     redirectUrl,
     seal: (owner, privateKey) => seal(env.SECRETS_KEY, owner, privateKey),
     // Kept while the key is the same: the provider signs a token it then reuses.
-    async provider({ appId, sealedKey, owner }) {
+    provider: Effect.fnUntraced(function* ({ appId, sealedKey, owner }: StoredBankApplication) {
       if (made?.sealedKey !== sealedKey)
         made = {
           sealedKey,
           provider: enableBanking({
             appId,
-            privateKey: await open(env.SECRETS_KEY, owner, sealedKey),
+            privateKey: yield* open(env.SECRETS_KEY, owner, sealedKey),
             redirectUrl,
           }),
         };
       return made.provider;
-    },
+    }),
   };
 }
 
@@ -75,55 +83,68 @@ export class WorkspaceLedger extends DurableObject<Env> {
     this.bank = bankHost(env);
   }
 
-  override async fetch(request: Request): Promise<Response> {
-    const context = JSON.parse(
-      decodeURIComponent(request.headers.get(CONTEXT_HEADER) ?? ""),
-    ) as LedgerContext;
-    const asked: LedgerRequest = {
-      ...context,
-      method: request.method,
-      query: new URL(request.url).searchParams,
-      body: request.body ? await request.json().catch(() => undefined) : undefined,
-    };
-    const answer =
-      (await handleFeedRequest(this.ledger, this.bank, {
-        ...asked,
-        state: context.state ?? "",
-        now: Date.now(),
-        application: context.application ?? null,
-      })) ?? handleLedgerRequest(this.ledger, asked);
-    if ("file" in answer)
-      return new Response(answer.file.text, {
-        headers: {
-          "content-type": answer.file.type,
-          "content-disposition": `attachment; filename="${answer.file.name}"`,
-          "cache-control": "no-store",
-        },
-      });
-    return Response.json(answer.body, {
-      status: answer.status,
-      headers: { "cache-control": "no-store" },
-    });
+  override fetch(request: Request): Promise<Response> {
+    const { ledger, bank } = this;
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        const context = yield* evaluate(() =>
+          ledgerContext.parse(
+            JSON.parse(decodeURIComponent(request.headers.get(CONTEXT_HEADER) ?? "")),
+          ),
+        );
+        const asked: LedgerRequest = {
+          ...context,
+          method: request.method,
+          query: new URL(request.url).searchParams,
+          body: request.body
+            ? yield* attempt(() => request.json()).pipe(
+                Effect.catch(() => Effect.succeed(undefined)),
+              )
+            : undefined,
+        };
+        const answer =
+          (yield* handleFeedRequest(ledger, bank, {
+            ...asked,
+            state: context.state ?? "",
+            now: Date.now(),
+            application: context.application ?? null,
+          })) ?? (yield* evaluate(() => handleLedgerRequest(ledger, asked)));
+        if ("file" in answer)
+          return new Response(answer.file.text, {
+            headers: {
+              "content-type": answer.file.type,
+              "content-disposition": `attachment; filename="${answer.file.name}"`,
+              "cache-control": "no-store",
+            },
+          });
+        return Response.json(answer.body, {
+          status: answer.status,
+          headers: { "cache-control": "no-store" },
+        });
+      }),
+    );
   }
 
   /** The schedule's sync of every connection here, through the owner's application. */
-  async syncFeeds(application: StoredBankApplication | null): Promise<void> {
-    await syncFeeds(
-      this.ledger,
-      this.bank,
-      application,
-      { id: "bank-sync", name: "Bank sync" },
-      Date.now(),
+  syncFeeds(application: StoredBankApplication | null): Promise<void> {
+    return Effect.runPromise(
+      syncFeeds(
+        this.ledger,
+        this.bank,
+        application,
+        { id: "bank-sync", name: "Bank sync" },
+        Date.now(),
+      ),
     );
   }
 
   /** The owner's application is going: its connections here end with it. */
-  async endFeeds(application: StoredBankApplication): Promise<void> {
-    await endFeeds(this.ledger, this.bank, application);
+  endFeeds(application: StoredBankApplication): Promise<void> {
+    return Effect.runPromise(endFeeds(this.ledger, this.bank, application));
   }
 
   /** The workspace was deleted: its ledger goes, all of it. */
-  async destroy(): Promise<void> {
-    await this.ctx.storage.deleteAll();
+  destroy(): Promise<void> {
+    return Effect.runPromise(attempt(() => this.ctx.storage.deleteAll()));
   }
 }

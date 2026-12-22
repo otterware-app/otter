@@ -6,7 +6,13 @@
  * this asks for balances and transactions, never payments.
  */
 
-import type { Bank, ImportLine, PendingLine } from "@otter/contracts/accounting";
+import * as Effect from "effect/Effect";
+import * as Cache from "effect/Cache";
+import * as Duration from "effect/Duration";
+import * as Exit from "effect/Exit";
+import { attempt, evaluate } from "@otter/shared/effects";
+import { z } from "zod";
+import type { ImportLine, PendingLine } from "@otter/contracts/accounting";
 import { ConsentExpired, type BankProvider, type RemoteAccount } from "@otter/ledger";
 
 const API = "https://api.enablebanking.com";
@@ -21,44 +27,73 @@ export type EnableBankingConfig = {
   redirectUrl: string;
 };
 
-type Amount = { currency: string; amount: string };
-type Party = { name?: string | null } | null;
-type AccountId = { iban?: string | null } | null;
+const text = z.string().nullish().catch(undefined);
+const amount = z.object({ currency: z.string(), amount: z.string() });
+const party = z.object({ name: text }).nullish().catch(undefined);
+const accountId = z.object({ iban: text }).nullish().catch(undefined);
+const transaction = z.object({
+  entry_reference: text,
+  transaction_amount: amount,
+  creditor: party,
+  creditor_account: accountId,
+  debtor: party,
+  debtor_account: accountId,
+  bank_transaction_code: z.object({ description: text }).nullish().catch(undefined),
+  credit_debit_indicator: z.enum(["CRDT", "DBIT"]),
+  status: text,
+  booking_date: text,
+  value_date: text,
+  transaction_date: text,
+  reference_number: text,
+  remittance_information: z.array(z.string()).nullish().catch(undefined),
+  exchange_rate: z
+    .object({ exchange_rate: text, instructed_amount: amount.nullish().catch(undefined) })
+    .nullish()
+    .catch(undefined),
+  merchant_category_code: text,
+  note: text,
+});
+type Transaction = z.infer<typeof transaction>;
+const undated = z.object({
+  status: text.refine((status) => status !== "PDNG" && status !== "HOLD"),
+  booking_date: z.null().optional(),
+  value_date: z.null().optional(),
+  transaction_date: z.null().optional(),
+});
+const transactions = z.object({
+  transactions: z.array(transaction.or(undated.transform(() => null))),
+  continuation_key: text,
+});
+const banks = z.object({
+  aspsps: z.array(
+    z.object({
+      name: z.string(),
+      logo: text,
+      maximum_consent_validity: z.number().nullish().catch(undefined),
+    }),
+  ),
+});
+const sessionAnswer = z.object({
+  session_id: z.string(),
+  access: z.object({ valid_until: z.string() }),
+  accounts: z.array(
+    z.union([
+      z.object({
+        uid: z.string().min(1),
+        identification_hash: z.string(),
+        account_id: accountId,
+        name: text,
+        product: text,
+        currency: z.string(),
+        cash_account_type: text,
+      }),
+      z.object({ uid: z.literal("").nullish() }),
+    ]),
+  ),
+});
+const refusal = z.object({ message: text, error: text });
 
-/** A transaction, as the API documents it. Only what's read here. */
-type Transaction = {
-  entry_reference?: string | null;
-  transaction_amount: Amount;
-  creditor?: Party;
-  creditor_account?: AccountId;
-  debtor?: Party;
-  debtor_account?: AccountId;
-  bank_transaction_code?: { description?: string | null } | null;
-  credit_debit_indicator: "CRDT" | "DBIT";
-  status: "BOOK" | "CNCL" | "HOLD" | "OTHR" | "PDNG" | "RJCT" | "SCHD";
-  booking_date?: string | null;
-  value_date?: string | null;
-  transaction_date?: string | null;
-  reference_number?: string | null;
-  remittance_information?: string[] | null;
-  exchange_rate?: { exchange_rate?: string | null; instructed_amount?: Amount | null } | null;
-  merchant_category_code?: string | null;
-  note?: string | null;
-};
-
-type AccountResource = {
-  uid?: string | null;
-  identification_hash: string;
-  account_id?: AccountId;
-  name?: string | null;
-  product?: string | null;
-  currency: string;
-  cash_account_type: "CACC" | "CARD" | "CASH" | "LOAN" | "OTHR" | "SVGS";
-};
-
-type Aspsp = { name: string; country: string; logo: string; maximum_consent_validity: number };
-
-const KINDS: Record<AccountResource["cash_account_type"], RemoteAccount["kind"]> = {
+const KINDS: Record<string, RemoteAccount["kind"]> = {
   CACC: "bank",
   CARD: "card",
   CASH: "bank",
@@ -99,16 +134,19 @@ function pkcs8(pkcs1: Uint8Array): Uint8Array {
   return new Uint8Array([0x30, ...derLength(body.length), ...body]);
 }
 
-async function signingKey(pem: string): Promise<CryptoKey> {
-  const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----|\s/g, "")), (c) => c.charCodeAt(0));
-  return crypto.subtle.importKey(
-    "pkcs8",
-    pem.includes("BEGIN RSA PRIVATE KEY") ? pkcs8(der) : der,
-    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-}
+const signingKey = (pem: string) =>
+  attempt(() => {
+    const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----|\s/g, "")), (c) =>
+      c.charCodeAt(0),
+    );
+    return crypto.subtle.importKey(
+      "pkcs8",
+      pem.includes("BEGIN RSA PRIVATE KEY") ? pkcs8(der) : der,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+  });
 
 /** A decimal as the API writes it ("-12.5") in minor units, without passing through a float. */
 export function toMinor(amount: string, digits: number): number {
@@ -167,11 +205,10 @@ function toLine(t: Transaction, digits: number): ImportLine | null {
 }
 
 export function enableBanking(config: EnableBankingConfig): BankProvider {
-  let key: Promise<CryptoKey> | null = null;
+  const key = Effect.runSync(Effect.cached(signingKey(config.privateKey)));
   let token: { value: string; until: number } | null = null;
-  const aspsps = new Map<string, Promise<Aspsp[]>>();
 
-  async function bearer(): Promise<string> {
+  const bearer = Effect.fnUntraced(function* () {
     const now = Math.floor(Date.now() / 1000);
     if (token && token.until > now + 60) return token.value;
     const part = (value: object) => base64url(new TextEncoder().encode(JSON.stringify(value)));
@@ -181,77 +218,104 @@ export function enableBanking(config: EnableBankingConfig): BankProvider {
       iat: now,
       exp: now + TOKEN_SECONDS,
     })}`;
-    const signature = await crypto.subtle.sign(
-      "RSASSA-PKCS1-v1_5",
-      await (key ??= signingKey(config.privateKey)),
-      new TextEncoder().encode(signed),
+    const signer = yield* key;
+    const signature = yield* attempt(() =>
+      crypto.subtle.sign("RSASSA-PKCS1-v1_5", signer, new TextEncoder().encode(signed)),
     );
     token = {
       value: `${signed}.${base64url(new Uint8Array(signature))}`,
       until: now + TOKEN_SECONDS,
     };
     return token.value;
-  }
+  });
 
-  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const response = await fetch(`${API}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${await bearer()}`,
-        accept: "application/json",
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000),
-    }).catch(() => {
-      throw new Error("The bank connection service couldn't be reached. It'll be tried again.");
-    });
-    if (response.ok) return (await response.json()) as T;
-    const failure = (await response.json().catch(() => null)) as {
-      message?: string;
-      error?: string;
-    } | null;
-    if (failure?.error && ENDED.has(failure.error))
-      throw new ConsentExpired("Your bank's permission has ended. Connect it again.");
-    if (failure?.error === "ASPSP_RATE_LIMIT_EXCEEDED")
-      throw new Error("Your bank allows only a few syncs a day. It'll be tried again later.");
-    throw new Error(
-      failure?.message
-        ? `The bank connection failed: ${failure.message}`
-        : `The bank connection failed (${response.status}).`,
-    );
-  }
-
-  const banksOf = (country: string) => {
-    let found = aspsps.get(country);
-    if (!found) {
-      found = request<{ aspsps: Aspsp[] }>("GET", `/aspsps?country=${country}`).then(
-        (r) => r.aspsps,
+  const unavailable = () =>
+    new Error("The bank connection service couldn't be reached. It'll be tried again.");
+  const request = Effect.fnUntraced(function* <A>(
+    schema: z.ZodType<A>,
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Effect.fn.Return<A, Error | ConsentExpired> {
+    const authorization = `Bearer ${yield* bearer()}`;
+    return yield* Effect.gen(function* () {
+      const response = yield* attempt((signal) =>
+        fetch(`${API}${path}`, {
+          method,
+          headers: {
+            authorization,
+            accept: "application/json",
+            ...(body === undefined ? {} : { "content-type": "application/json" }),
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal,
+        }),
+      ).pipe(Effect.mapError(unavailable));
+      const read = attempt(() => response.json());
+      if (response.ok) {
+        const raw = yield* read;
+        const parsed = schema.safeParse(raw);
+        if (!parsed.success)
+          return yield* Effect.fail(
+            new Error("The bank connection failed. Try again.", { cause: parsed.error }),
+          );
+        return parsed.data;
+      }
+      const failure = refusal.safeParse(
+        yield* read.pipe(Effect.catch(() => Effect.succeed(null))),
+      ).data;
+      if (failure?.error && ENDED.has(failure.error))
+        return yield* new ConsentExpired({
+          message: "Your bank's permission has ended. Connect it again.",
+        });
+      if (failure?.error === "ASPSP_RATE_LIMIT_EXCEEDED")
+        return yield* Effect.fail(
+          new Error("Your bank allows only a few syncs a day. It'll be tried again later."),
+        );
+      return yield* Effect.fail(
+        new Error(
+          failure?.message
+            ? `The bank connection failed: ${failure.message}`
+            : `The bank connection failed (${response.status}).`,
+        ),
       );
-      aspsps.set(country, found);
-      found.catch(() => aspsps.delete(country));
-    }
-    return found;
-  };
+    }).pipe(Effect.timeoutOrElse({ duration: 30_000, orElse: () => Effect.fail(unavailable()) }));
+  });
+
+  const aspsps = Effect.runSync(
+    Cache.makeWith(
+      (country: string) =>
+        request(banks, "GET", `/aspsps?country=${country}`).pipe(Effect.map((r) => r.aspsps)),
+      {
+        capacity: 26 * 26,
+        timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+      },
+    ),
+  );
 
   return {
-    async banks(country): Promise<Bank[]> {
-      return (await banksOf(country)).map(({ name, logo }) => ({
+    banks: Effect.fnUntraced(function* (country: string) {
+      return (yield* Cache.get(aspsps, country)).map(({ name, logo }) => ({
         name,
         country,
         logo: logo || null,
       }));
-    },
+    }),
 
-    async startConsent({ bank, state, validUntil, business }) {
-      const longest = (await banksOf(bank.country)).find(
+    startConsent: Effect.fnUntraced(function* ({
+      bank,
+      state,
+      validUntil,
+      business,
+    }: Parameters<BankProvider["startConsent"]>[0]) {
+      const longest = (yield* Cache.get(aspsps, bank.country)).find(
         (a) => a.name === bank.name,
       )?.maximum_consent_validity;
       // A bank refuses a consent asked for longer than it gives.
       const until = longest
         ? Math.min(validUntil.getTime(), Date.now() + longest * 1000)
         : validUntil.getTime();
-      const { url } = await request<{ url: string }>("POST", "/auth", {
+      const { url } = yield* request(z.object({ url: z.string() }), "POST", "/auth", {
         access: { valid_until: new Date(until - 60_000).toISOString() },
         aspsp: bank,
         state,
@@ -259,19 +323,15 @@ export function enableBanking(config: EnableBankingConfig): BankProvider {
         psu_type: business ? "business" : "personal",
       });
       return { url };
-    },
+    }),
 
-    async finishConsent(code) {
-      const session = await request<{
-        session_id: string;
-        accounts: AccountResource[];
-        access: { valid_until: string };
-      }>("POST", "/sessions", { code });
+    finishConsent: Effect.fnUntraced(function* (code: string) {
+      const session = yield* request(sessionAnswer, "POST", "/sessions", { code });
       return {
         session: session.session_id,
         validUntil: Date.parse(session.access.valid_until),
         accounts: session.accounts.flatMap((a) =>
-          a.uid
+          "identification_hash" in a
             ? [
                 {
                   uid: a.uid,
@@ -279,15 +339,20 @@ export function enableBanking(config: EnableBankingConfig): BankProvider {
                   iban: a.account_id?.iban ?? null,
                   name: words(a.name ?? a.product, 120),
                   currency: a.currency,
-                  kind: KINDS[a.cash_account_type] ?? "bank",
+                  kind: KINDS[a.cash_account_type ?? ""] ?? "bank",
                 },
               ]
             : [],
         ),
       };
-    },
+    }),
 
-    async lines({ account, from, first, digits }) {
+    lines: Effect.fnUntraced(function* ({
+      account,
+      from,
+      first,
+      digits,
+    }: Parameters<BankProvider["lines"]>[0]) {
       const booked: ImportLine[] = [];
       const pending: PendingLine[] = [];
       let next: string | null = null;
@@ -296,29 +361,35 @@ export function enableBanking(config: EnableBankingConfig): BankProvider {
         // The first time, as far back as the bank gives.
         if (first) query.set("strategy", "longest");
         if (next) query.set("continuation_key", next);
-        const answer: { transactions: Transaction[]; continuation_key?: string | null } =
-          await request("GET", `/accounts/${encodeURIComponent(account)}/transactions?${query}`);
-        for (const t of answer.transactions) {
-          const line = toLine(t, digits);
-          if (t.status === "BOOK" && line) booked.push(line);
-          else if (t.status === "PDNG" || t.status === "HOLD")
-            pending.push({
-              bookedOn: line?.bookedOn ?? null,
-              amountMinor:
-                (t.credit_debit_indicator === "DBIT" ? -1 : 1) *
-                Math.abs(toMinor(t.transaction_amount.amount, digits)),
-              currency: t.transaction_amount.currency,
-              description: describe(t),
-            });
-        }
+        const answer: z.infer<typeof transactions> = yield* request(
+          transactions,
+          "GET",
+          `/accounts/${encodeURIComponent(account)}/transactions?${query}`,
+        );
+        yield* evaluate(() => {
+          for (const t of answer.transactions) {
+            if (!t) continue;
+            const line = toLine(t, digits);
+            if (t.status === "BOOK" && line) booked.push(line);
+            else if (t.status === "PDNG" || t.status === "HOLD")
+              pending.push({
+                bookedOn: line?.bookedOn ?? null,
+                amountMinor:
+                  (t.credit_debit_indicator === "DBIT" ? -1 : 1) *
+                  Math.abs(toMinor(t.transaction_amount.amount, digits)),
+                currency: t.transaction_amount.currency,
+                description: describe(t),
+              });
+          }
+        });
         next = answer.continuation_key ?? null;
         if (!next) break;
       }
       return { booked, pending };
-    },
+    }),
 
-    async endConsent(session) {
-      await request("DELETE", `/sessions/${encodeURIComponent(session)}`);
-    },
+    endConsent: Effect.fnUntraced(function* (session: string) {
+      yield* request(z.unknown(), "DELETE", `/sessions/${encodeURIComponent(session)}`);
+    }),
   };
 }

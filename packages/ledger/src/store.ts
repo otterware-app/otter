@@ -4,6 +4,7 @@
  * and every change to anything is written to an append-only log, a batch per request: the log is
  * the history of corrections, and undoing a batch writes its reverse as a new one.
  */
+import * as Data from "effect/Data";
 import type {
   Account,
   Actor,
@@ -34,13 +35,13 @@ import type { z } from "zod";
 
 import { migrate, type Sql, type SqlRow, type SqlValue } from "./sql.ts";
 
-export class LedgerError extends Error {
-  readonly status: number;
-  readonly code: string;
+export class LedgerError extends Data.TaggedError("LedgerError")<{
+  status: number;
+  code: string;
+  message: string;
+}> {
   constructor(status: number, code: string, message: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
+    super({ status, code, message });
   }
 }
 
