@@ -85,9 +85,12 @@ const service = await import("@otter/extension-agents/core/providers");
 const { agentDelivered } = await import("@otter/extension-agents/core/sessions");
 const { getProviderSettings } = await import("@otter/extension-agents/core/settings");
 
+const { accountDb } = await import("@otter/runtime/identity/account-sync");
+
 afterEach(() => service.shutdownProviders());
 
 beforeEach(async () => {
+  Effect.runSync(accountDb);
   user = { id: "u1" };
   withoutClaude = false;
   secrets.clear();

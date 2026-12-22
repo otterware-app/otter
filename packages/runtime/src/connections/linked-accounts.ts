@@ -18,6 +18,7 @@ import { keepsSendAsOnDevice, keepsSignatureOnDevice } from "./account-store.ts"
 import { platform } from "../platform.ts";
 import { isSignedIn } from "./sign-in-state.ts";
 import { getKv, setKv } from "./state.ts";
+import { undisturbed } from "../sql-client.ts";
 import { entries, entry, mutate } from "../identity/account-sync.ts";
 import { getImapPassword, setAsideImapPassword } from "./imap-passwords.ts";
 import { getOtterUser, relayRequest, RelayError } from "../identity/otter-account.ts";
@@ -181,7 +182,7 @@ const addMailbox = Effect.fn("Identity.mailboxAdded")(function* (
   if (result._tag === "Failure")
     logger.failure("linked-accounts", "Couldn't link mailbox", result.failure);
   else yield* writeLinked([...(yield* linkedAccountIds), account.email]);
-});
+}, undisturbed);
 
 export function accountRemoved(email: string) {
   return removeMailbox(email, mailboxOwner());
@@ -203,7 +204,7 @@ const removeMailbox = Effect.fn("Identity.mailboxRemoved")(function* (
   const linked = yield* linkedAccountIds;
   linked.delete(key(email));
   yield* writeLinked(linked);
-});
+}, undisturbed);
 
 export function accountEdited(account: MailAccount, fields: (keyof MailboxFields)[]) {
   if (account.sharedVia) return Effect.void;
@@ -251,7 +252,7 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
     linked.delete(email);
   }
   if (getOtterUser() === owner) yield* writeLinked(linked);
-});
+}, undisturbed);
 
 const following = backendCache(() => Semaphore.makeUnsafe(1));
 
@@ -331,7 +332,7 @@ const followRecord = Effect.fn("Identity.followRecord")(function* (
   const recordPredatesGrants = !record.services;
   const onlyHereKnowsGrant = signedIn && account.services && recordPredatesGrants;
   return { changed, unknownToAccount: onlyHereKnowsGrant ? ("grant" as const) : null };
-});
+}, undisturbed);
 
 function setAsidePasswordForOtherServers({ id, imap }: MailAccount, record: MailboxRecord) {
   if (!imap || !record.imap || sameServers(imap, record.imap)) return;

@@ -3,8 +3,8 @@ import * as Exit from "effect/Exit";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vite-plus/test";
 
-import type { SqlDatabase } from "./platform.ts";
-import { makeSqlClient, undisturbed } from "./sql-client.ts";
+import type { SqlDatabase } from "@otter/runtime/platform";
+import { makeSqlClient, undisturbed } from "@otter/runtime/sql-client";
 
 function counter() {
   const db = new DatabaseSync(":memory:");
@@ -44,6 +44,19 @@ it("keeps what undisturbed work read true until it writes", async () => {
   const { read, increment } = counter();
   await Effect.runPromise(together(undisturbed(increment)));
   expect(await Effect.runPromise(read)).toBe(20);
+});
+
+it("answers at once, outside an Effect, whatever else is using the database", async () => {
+  const { read } = counter();
+  let busy = true;
+  const others = Effect.runPromise(together(Effect.repeat(read, { times: 500 }))).then(() => {
+    busy = false;
+  });
+  while (busy) {
+    expect(Effect.runSync(read)).toBe(0);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await others;
 });
 
 it("undoes a failed or interrupted transaction, and only its own part inside another", async () => {

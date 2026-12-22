@@ -29,13 +29,13 @@ const approvals = localState<Record<string, string[]>>(
   S.decodeUnknownSync(permissions),
 );
 
-function allowForChat(chatId: string, key: string, check: () => void) {
+function allowForChat(chatId: string, key: string, stillActive: Effect.Effect<void, Error>) {
   return approvals
     .modify((all) => {
       const { [chatId]: previous, ...others } = all;
       const updated = { ...others, [chatId]: [...new Set([...(previous ?? []), key])] };
       return [undefined, Object.fromEntries(Object.entries(updated).slice(-KEPT_CHATS))];
-    }, check)
+    }, stillActive)
     .pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
@@ -136,7 +136,7 @@ export const confirm = Effect.fn("Agents.confirm")(function* (
   if (answer === "session" || answer === "always") {
     const tools = granted ?? new Set<string>();
     allowed.set(caller, { chat: chatId, current, tools: tools.add(key) });
-    if (chatId) yield* allowForChat(chatId, key, check);
+    if (chatId) yield* allowForChat(chatId, key, stillActive);
     yield* stillActive;
   } else if (answer !== "once") {
     return yield* Effect.fail(

@@ -38,29 +38,30 @@ export function localState<A extends object>(
     );
   });
 
-  const modify = <B>(edit: (current: A) => readonly [B, A], assertActive?: () => void) =>
+  const modify = <B>(
+    edit: (current: A) => readonly [B, A],
+    assertActive: (() => void) | Effect.Effect<void, Error> = Effect.void,
+  ) =>
     Effect.gen(function* () {
+      const active = typeof assertActive === "function" ? evaluate(assertActive) : assertActive;
       const { ref, check } = state();
       const initial = yield* read;
       return yield* SynchronizedRef.modifyEffect(ref, (cached) =>
         Effect.gen(function* () {
           yield* check;
           const current = cached ?? initial;
-          const [result, next] = yield* evaluate(() => {
-            assertActive?.();
-            return edit(current);
-          });
+          yield* active;
+          const [result, next] = yield* evaluate(() => edit(current));
           if (next !== current) {
             yield* writeJson(name, next);
             yield* check;
             // The account can change while its device file is being written. Restore the
             // prior snapshot before the next writer gets the lock.
-            if (assertActive)
-              yield* evaluate(assertActive).pipe(
-                Effect.catch((error) =>
-                  writeJson(name, current).pipe(Effect.andThen(Effect.fail(error))),
-                ),
-              );
+            yield* active.pipe(
+              Effect.catch((error) =>
+                writeJson(name, current).pipe(Effect.andThen(Effect.fail(error))),
+              ),
+            );
             publish?.(next);
           }
           return [result, next] as const;

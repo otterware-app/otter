@@ -120,9 +120,14 @@ const refreshList = Effect.fnUntraced(function* (
     };
     list = { calendars: [primary], needsAccess: true, syncedAt: Date.now() };
   }
-  yield* evaluate(check);
-  const before = yield* store.getList(accountId);
-  yield* store.saveList(accountId, list);
+  const before = yield* undisturbed(
+    Effect.gen(function* () {
+      yield* evaluate(check);
+      const before = yield* store.getList(accountId);
+      yield* store.saveList(accountId, list);
+      return before;
+    }),
+  );
   if (JSON.stringify({ ...before, syncedAt: 0 }) !== JSON.stringify({ ...list, syncedAt: 0 }))
     changed(session);
   return list;

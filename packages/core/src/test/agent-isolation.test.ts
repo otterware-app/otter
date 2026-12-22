@@ -50,7 +50,9 @@ afterEach(async () => {
 });
 
 async function fixture(beforeSignOut?: () => Promise<void>) {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   vi.stubGlobal(
     "WebSocket",
     class {

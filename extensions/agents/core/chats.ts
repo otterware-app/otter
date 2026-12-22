@@ -1,7 +1,6 @@
 import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
-import { undisturbed } from "@otter/runtime/sql-client";
 import * as S from "effect/Schema";
 import * as FiberSet from "effect/FiberSet";
 import { subscribe } from "@otter/runtime/background";
@@ -27,6 +26,7 @@ import {
   onSynced,
   ownsAccountData,
   entryRemoved,
+  undisturbed,
 } from "@otter/runtime/identity/account-sync";
 import { getProviderSettings } from "./settings.ts";
 import { logger } from "@otter/runtime/logger";
@@ -55,7 +55,14 @@ const turnRecord = S.StructWithRest(S.Struct({ turn: storedTurn }), [
 const readTurns = S.decodeUnknownEffect(S.Array(S.Struct({ value: S.fromJsonString(turnRecord) })));
 const readListing = S.decodeUnknownOption(S.fromJsonString(storedChat));
 const readListed = S.decodeUnknownEffect(
-  S.Array(S.Struct({ value: S.String, last: S.NullOr(S.Finite) })),
+  S.Array(
+    S.Struct({
+      value: S.String,
+      last: S.NullOr(S.Union([S.Finite, S.FiniteFromString])).pipe(
+        S.catchDecoding(() => Effect.succeed(Option.some(null))),
+      ),
+    }),
+  ),
 );
 const readMessages = S.decodeUnknownEffect(
   S.Array(S.Struct({ chat: S.String, key: S.String, role, text: S.String })),
@@ -157,7 +164,7 @@ export const searchChats = Effect.fnUntraced(function* (query: string, owner?: s
     .sort((a, b) => b.quality - a.quality)
     .slice(0, SEARCH_LIMIT)
     .map(({ quality: _quality, offset: _offset, ...match }) => match);
-});
+}, undisturbed);
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 

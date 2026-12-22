@@ -15,6 +15,7 @@ import {
   captureAccount,
 } from "../account-copy.ts";
 import { backendCache, captureBackend } from "../cache.ts";
+import { undisturbed } from "../sql-client.ts";
 import { evaluate, type Operations } from "../effects.ts";
 import { toolChanges } from "../observers.ts";
 import { broadcast } from "../events.ts";
@@ -119,6 +120,7 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
       evaluate(check).pipe(
         Effect.andThen(commit(state, edit)),
         Effect.tap(() => Effect.sync(() => notify(owner))),
+        undisturbed,
       );
     return { snapshot, save, state, check, sameAccount };
   });

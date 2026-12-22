@@ -66,7 +66,9 @@ const watching = (session: string | null, active = false, device = "desktop") =>
   JSON.stringify({ type: "watching", session, active, device });
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   FakeSocket.all = [];
   presenceListener = null;
   platformKind = "desktop";

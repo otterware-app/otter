@@ -7,8 +7,7 @@ import { broadcast } from "@otter/runtime/events";
 import { logger } from "@otter/runtime/logger";
 import { subscribe, supervised } from "@otter/runtime/background";
 import { evaluate } from "@otter/runtime/effects";
-import { undisturbed } from "@otter/runtime/sql-client";
-import { onAgentsChanged } from "@otter/runtime/identity/account-sync";
+import { onAgentsChanged, undisturbed } from "@otter/runtime/identity/account-sync";
 import { getOtterUser, onOtterAccountChange } from "@otter/runtime/identity/otter-account";
 import {
   agentExists,

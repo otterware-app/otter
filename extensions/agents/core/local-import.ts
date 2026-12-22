@@ -11,7 +11,6 @@ import { captureBackend } from "@otter/runtime/cache";
 import { registeredAgents } from "@otter/runtime/extensions";
 import { logger } from "@otter/runtime/logger";
 import { platform } from "@otter/runtime/platform";
-import { hasTable } from "@otter/runtime/sql-client";
 import {
   accountDb,
   canImportLocalAgents,
@@ -20,6 +19,8 @@ import {
   keepDeviceId,
   mutate,
   ownsAccountData,
+  hasTable,
+  undisturbed,
 } from "@otter/runtime/identity/account-sync";
 import { getOtterUser } from "@otter/runtime/identity/otter-account";
 /**
@@ -143,6 +144,7 @@ export const importLocalAgentData = Effect.fnUntraced(function* (): Effect.fn.Re
   const agents = stored ? yield* agentMutations(stored, current) : [];
   if (!current()) return;
   const mutations = [...agents, ...(yield* chatMutations)];
+  if (!current()) return;
   logger.info("agent-sync", "Sending this device's agents and chats to the account", {
     mutations: mutations.length,
   });
@@ -157,4 +159,4 @@ export const importLocalAgentData = Effect.fnUntraced(function* (): Effect.fn.Re
   );
   yield* attempt(() => platform().files.remove(AGENTS_FILE));
   if (current()) yield* finishLocalAgentImport;
-});
+}, undisturbed);

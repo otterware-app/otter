@@ -215,7 +215,7 @@ const accountResources = new Set([
   "identity/microsoft",
   "identity/otter-account",
   "identity/realtime",
-  "sqlite",
+  "sql-client",
 ]);
 const productServices = new Map([
   [
@@ -523,7 +523,7 @@ test("products cannot reach into each other's data, runtime internals or another
     ["extensions/mail/core/index.ts", "@otter/runtime/identity/account-sync"],
     ["extensions/calendar/core/index.ts", "@otter/runtime/catalog/operations"],
     ["extensions/agents/core/tool.ts", "@otter/runtime/connections/imap-passwords"],
-    ["extensions/agents/core/tool.ts", "@otter/runtime/sqlite"],
+    ["extensions/agents/core/tool.ts", "@otter/runtime/sql-client"],
     ["extensions/agents/core/tool.ts", "@otter/runtime/testing"],
     ["extensions/otter-drive/ui/list.tsx", "@otter/otter-web/extension-kit/shell/top-bar"],
     ["extensions/mail/ui/pane.tsx", "@otter/otter-web/extension-kit/app"],

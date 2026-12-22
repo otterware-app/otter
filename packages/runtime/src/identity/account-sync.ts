@@ -12,6 +12,7 @@ import {
 } from "@otter/contracts/agent-sync";
 
 import { undisturbed } from "../sql-client.ts";
+export { hasTable, undisturbed } from "../sql-client.ts";
 import { clearCatalog } from "../catalog/store.ts";
 import { backendCache } from "../cache.ts";
 import { touching, store, type Touched } from "./account-replica.ts";

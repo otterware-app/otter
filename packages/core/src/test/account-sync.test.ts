@@ -159,7 +159,9 @@ async function device(name: string) {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   relay.entries.clear();
   relay.clients.clear();
   relay.linked.clear();
@@ -171,9 +173,9 @@ beforeEach(() => {
 
 describe("the account's preferences", () => {
   it("uses the account's old theme ahead of a device import and keeps it across appearance changes", async () => {
-    relayStore.set("pref/otter:theme:light", "grove");
-    relayStore.set("pref/otter:theme:dark", "ocean");
-    relayStore.set("pref/otter:theme-source", "dark");
+    Effect.runSync(relayStore.set("pref/otter:theme:light", "grove"));
+    Effect.runSync(relayStore.set("pref/otter:theme:dark", "ocean"));
+    Effect.runSync(relayStore.set("pref/otter:theme-source", "dark"));
     const mac = await device("mac");
     mac.files.set("ui-preferences.json", JSON.stringify({ "otter:theme": "device" }));
     await mac.catchUp();
