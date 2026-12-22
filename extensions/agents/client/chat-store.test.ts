@@ -1922,3 +1922,13 @@ describe("the chat store, as the phone uses it", () => {
     expect(long.startsWith("6f2c1d0e-0000-4000-8000-000000000001-2026")).toBe(true);
   });
 });
+
+it("reports a failed remote rename while keeping the local name", async () => {
+  const { id, request } = await running();
+  event({ type: "session", requestId: request, sessionId: "session-1" });
+  core.answers["agent:retitle"] = () => Promise.reject(new Error("PATCH blocked"));
+  await store.renameChat(id, "Trip", true);
+  await settle();
+  expect(store.useChats.getState().conversations.find((c) => c.id === id)?.title).toBe("Trip");
+  expect(app.notices.at(-1)).toMatchObject({ tone: "error", body: "PATCH blocked" });
+});

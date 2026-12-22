@@ -1193,3 +1193,13 @@ describe("The sessions listed", () => {
     expect(calls.map((c) => c.url.search)).toEqual(["?limit=10"]);
   });
 });
+
+it("explains a blocked browser edit without retrying the write", async () => {
+  setPlatform({ ...platform, kind: "web" });
+  const fetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+  vi.stubGlobal("fetch", fetch);
+  await expect(
+    Effect.runPromise(hermes.retitle!(settings, "session-1", { title: "Trip" })),
+  ).rejects.toThrow("PATCH");
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
