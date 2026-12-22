@@ -34,12 +34,10 @@ export const selectedMessageLink = (selection: Selection): Effect.Effect<string,
   selectedSubject(selection).pipe(
     Effect.map(() => {
       const { accountId, messageId } = selection;
-      // This address also opens in versions installed before the /mail route.
       return `https://mail.otterware.app/${encodeURIComponent(accountId)}/INBOX/${encodeURIComponent(messageId)}`;
     }),
   );
 
-// Capture the mailbox before the destination service checks its own permissions.
 export function selectMailFile({
   accountId,
   messageId,

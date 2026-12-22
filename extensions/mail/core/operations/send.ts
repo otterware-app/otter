@@ -121,7 +121,6 @@ const schedule = Effect.fn("Mail.schedule")(function* (
   if (Result.isFailure(scheduled)) {
     const error = scheduled.failure;
     if (error instanceof SendUncertain) {
-      // A lost response from Outlook can leave the message in its Outbox.
       const serverId =
         error instanceof ScheduledOnServer
           ? error.serverId
@@ -306,7 +305,6 @@ const submit = Effect.fn("Mail.submit")(function* (
       ),
     );
     if ("prior" in claim) return claim.prior;
-    // Providers whose id survives edits submit a private copy and compare the source before cleanup.
     if (provider.getDraftRevision)
       submission.context = {
         expectRevision: message.expectRevision,

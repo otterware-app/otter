@@ -6,13 +6,6 @@ import { SUMMARY_COLUMNS } from "./rows.ts";
 
 export const kept = (listed: boolean, alias: string) => (listed ? `AND ${notInBins(alias)}` : "");
 
-/**
- * One row per thread of `pageSql`, a page of (accountId, threadId, sortDate): rollups
- * (count/unread/starred/labels) and the representative row (the thread's latest message)
- * are computed over every locally-cached message of the thread, so e.g. an Inbox thread
- * counts your sent replies like Gmail does; with `listed`, only those outside Trash and
- * Junk, which views other than those leave out (as Gmail's and Outlook's own conversations do).
- */
 export function threadPageQuery(pageSql: string, listed: boolean): string {
   return `
     WITH page AS (${pageSql}),
@@ -63,11 +56,6 @@ export function threadPageQuery(pageSql: string, listed: boolean): string {
   `;
 }
 
-/**
- * A page of the threads `matchedSql` selects (accountId, threadId pairs), for
- * `threadPageQuery`. Outside the Drafts view a draft doesn't move its thread: the thread
- * sorts and dates by its latest other message, as in Gmail (as `refreshThreads` keeps it).
- */
 export function matchedPage(matchedSql: string, listed: boolean): string {
   const sortDate = `COALESCE(MAX(CASE WHEN NOT EXISTS (SELECT 1 FROM message_labels td
                      WHERE td.accountId = t.accountId AND td.messageId = t.id AND td.labelId = 'DRAFT')
@@ -86,13 +74,6 @@ export function matchedPage(matchedSql: string, listed: boolean): string {
 export const hasStaleThreads = (sql: SqlClient) =>
   Effect.map(sql`SELECT 1 FROM stale_threads LIMIT 1`, (rows) => rows.length > 0);
 
-/**
- * Brings `thread_labels` up to date for the threads changed since: a row for each label a
- * thread has a message in (one outside Trash and Junk, but for those two), and one for All
- * Mail, with the date the list sorts it by, as `matchedPage` computes it. Each write's
- * transaction runs it for what it changed, so no read waits on thousands of threads at once
- * (a sync writes in small batches); a read catches up on writes made outside one.
- */
 export const refreshThreads = Effect.fnUntraced(function* (sql: SqlClient) {
   if (!(yield* hasStaleThreads(sql))) return;
   yield* sql.unsafe(`

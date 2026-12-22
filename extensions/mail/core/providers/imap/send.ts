@@ -37,7 +37,6 @@ import { ensureFolder, foldersOf, messageId, parseMessageId } from "./folders.ts
 import { referencesFor, threadIdOf } from "./messages.ts";
 import { expungeOnly } from "./writes.ts";
 
-/** Date and Message-ID up front: the Gmail API adds them, SMTP servers may not. */
 const withIds = (mime: string, messageIdHeader: string, date: Date) =>
   `Date: ${date.toUTCString()}\r\nMessage-ID: ${messageIdHeader}\r\n${mime}`;
 
@@ -48,7 +47,6 @@ function addressesIn(...lists: (string | undefined)[]): string[] {
     .filter((address) => address.includes("@"));
 }
 
-/** When to look for the server's own copy in Sent before filing one. */
 const FILED_CHECKS_MS = [1000, 3000];
 
 const sender = Effect.fnUntraced(function* (accountId: string, from?: string, draft = false) {
@@ -100,7 +98,6 @@ const inSent = (accountId: string, header: string) =>
     { retry: false },
   );
 
-/** Files what was just sent in Sent, unless the server already has. In the background: the mail went. */
 function fileSent(owner: MailboxSession, raw: string, header: string) {
   const { accountId } = owner;
   const file = Effect.gen(function* () {
@@ -195,7 +192,6 @@ export const sendDraft = Effect.fnUntraced(function* (
   return sent;
 });
 
-/** A header block without its Bcc (folded lines too): Bcc goes in the envelope only. */
 function withoutBcc(head: string): string {
   const kept: string[] = [];
   let dropping = false;
@@ -228,10 +224,6 @@ export const sendRaw = Effect.fnUntraced(function* (accountId: string, raw: stri
   yield* fileSent(owner, complete, header);
 });
 
-/**
- * A draft's versions in Drafts: those SEARCH finds, and the ones the cache
- * knows, checked by UID, since some servers' search lags behind an APPEND.
- */
 const versionUids = Effect.fnUntraced(function* (
   accountId: string,
   client: ImapClient,
@@ -273,7 +265,6 @@ const removeUids = Effect.fnUntraced(function* (
   yield* expungeOnly(client, uids);
 });
 
-/** Adds the draft's new version to Drafts, then removes the ones it replaces. */
 const fileDraft = (owner: MailboxSession, draftId: string, raw: string) => {
   const { accountId } = owner;
   const file = Effect.fnUntraced(function* (client: ImapClient) {

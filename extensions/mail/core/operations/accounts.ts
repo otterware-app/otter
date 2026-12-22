@@ -72,12 +72,10 @@ export const accounts = {
       const signature = asString(p?.signature);
       if (signature !== undefined || Array.isArray(p?.sendAs) || Array.isArray(p?.aliasMailboxes))
         yield* requiredMailbox(accountId);
-      // "" removes it.
       const customPicture = asString(p?.customPicture);
       if (customPicture && !isMailboxPicture(customPicture)) {
         return yield* Effect.fail(new Error("That picture is too large, or isn't an image."));
       }
-      // { address, picture }: one alias mailbox's; "" removes it.
       const aliasPicture =
         p?.aliasPicture && (Option.getOrUndefined(readPictureInput(p.aliasPicture)) ?? {});
       let aliasEdit: { address: string; picture: string } | undefined;

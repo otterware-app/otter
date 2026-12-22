@@ -5,14 +5,6 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { evaluate } from "@otter/runtime/effects";
 import * as S from "effect/Schema";
-/**
- * Outlook push notifications: a Graph subscription to the mailbox's messages
- * sends every change to the relay (`/push/outlook/:email`), which passes it
- * on to the devices as Gmail's are. The relay says where to send them and
- * the `clientState` it checks them against (`/v1/outlook/watch`). Each device
- * keeps its own subscription, renewed a day before it lapses; mail
- * subscriptions last at most three days. A device that can't subscribe polls.
- */
 
 import { withId } from "./answers.ts";
 
@@ -82,7 +74,6 @@ export const renewSubscription = Effect.fnUntraced(function* (
           ),
         );
       }
-      // Graph checks the relay answers before it subscribes (the validation handshake).
       id ??= (yield* duringActivity(
         owner,
         askGraph(withId, accountId, "/subscriptions", {

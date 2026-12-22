@@ -17,7 +17,6 @@ const deleteAccountRows = Effect.fnUntraced(function* (
   yield* sql`DELETE FROM message_labels WHERE accountId = ${accountId}`;
   yield* sql`DELETE FROM labels WHERE accountId = ${accountId}`;
   yield* sql`DELETE FROM sync_state WHERE accountId = ${accountId}`;
-  // A re-added account must start its first sync from scratch.
   const kvKeys = [
     "attachmentCache",
     ...(options?.keepDeliveries ? [] : ["deliveryReceipts"]),

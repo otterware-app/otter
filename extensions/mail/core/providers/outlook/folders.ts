@@ -57,7 +57,6 @@ const RECOVERABLE: WellKnown[] = [
   "recoverableitemsversions",
 ];
 
-// Deleted mail Graph can still read: a message found there was deleted, not moved.
 const SKIPPED: WellKnown[] = ["outbox", "conversationhistory", "syncissues", ...RECOVERABLE];
 
 export const MASTER_CATEGORIES = "/me/outlook/masterCategories";
@@ -113,12 +112,6 @@ export function forgetFolders(accountId: string): void {
 const FOLDER_FIELDS =
   "id,displayName,parentFolderId,childFolderCount,unreadItemCount,totalItemCount";
 
-/**
- * A folder's subfolders as last listed, standing in for a listing Outlook
- * refused: their mail isn't taken for deleted, their labels and paths follow
- * the parent, and their counts are the cache's, which sync keeps current
- * (one in Trash or Junk shares the label's count, so it adds none).
- */
 const lastListed = Effect.fnUntraced(function* (
   accountId: string,
   mailbox: Mailbox | null,
@@ -169,11 +162,9 @@ const findWellKnown = Effect.fnUntraced(function* (
   return found;
 });
 
-/** The well-known folders this mailbox had, and those it may have gained since. */
 const wellKnownSince = Effect.fnUntraced(function* (asked: Asked, known: Mailbox["wellKnown"]) {
   const { accountId, opened } = asked;
   const wellKnown = { ...known };
-  // A mailbox without an Archive gets one when mail is first archived (by Outlook too).
   if (!known.archive) {
     const path = "/me/mailFolders/archive?$select=id";
     const archive = yield* askGraph(answers.withId, accountId, path, { opened }).pipe(
@@ -292,7 +283,6 @@ export function folderById(accountId: string, id: string): Folder | undefined {
   return mailboxOf(accountId)?.folders.find((f) => f.id === id);
 }
 
-/** Mailboxes without an Archive folder yet: Graph makes it on first use, by its name. */
 export const wellKnownId = (accountId: string, name: WellKnown) =>
   Effect.map(ensureMailbox(accountId), ({ wellKnown }) => wellKnown[name] ?? name);
 
@@ -312,11 +302,6 @@ export function isSyncedFolder(accountId: string, folderId: string | undefined):
   return !SKIPPED.some((name) => mailbox.wellKnown[name] === folderId);
 }
 
-/**
- * Whether mail in this folder is still in the mailbox. Graph reads deleted mail by
- * its immutable id too, from Recoverable Items: folders outside the mailbox's own,
- * some of which Outlook won't name.
- */
 export function inMailbox(accountId: string, folderId: string | undefined): boolean {
   const mailbox = mailboxOf(accountId);
   if (!folderId || !mailbox) return true;
@@ -327,7 +312,6 @@ export function inMailbox(accountId: string, folderId: string | undefined): bool
   return role !== undefined && !RECOVERABLE.includes(role);
 }
 
-/** inMailbox, listing the folders again first for one made since the last listing. */
 export const stillInMailbox = (
   accountId: string,
   folderId: string | undefined,
@@ -462,7 +446,6 @@ export function labelsFor(
   const labels: string[] = [];
   const folder = folderLabel(accountId, message.parentFolderId);
   if (folder) labels.push(folder);
-  // A draft moved out of Drafts (to Deleted Items, say) is still unsent, as in Gmail.
   if (message.isDraft && folder !== "DRAFT") labels.push("DRAFT");
   if (message.isRead === false) labels.push("UNREAD");
   if (message.flag?.flagStatus === "flagged") labels.push("STARRED");

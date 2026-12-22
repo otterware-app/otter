@@ -113,7 +113,6 @@ export const drafts = {
           revision: res.revision,
         };
       });
-      // A caller can stop waiting, but the next send still needs the provider draft id.
       return yield* session.run(Effect.uninterruptible(save));
     }),
 
@@ -121,8 +120,6 @@ export const drafts = {
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
       const key = yield* requiredString(p?.sessionKey, "sessionKey");
-      // A reload can overtake the response to a first save. Wait for that
-      // save to finish before looking up its local result.
       return yield* draftSession(accountId, key).run(mailStore.getDraftForSession(accountId, key));
     }),
 
@@ -199,8 +196,6 @@ export const drafts = {
   deleteDraft: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
-      // By id, or by composer session (its first save's reply may never have
-      // reached the renderer). Waits for that session's queued saves first.
       const session = draftSession(accountId, asString(p?.sessionKey), asString(p?.draftId));
       const expected = asString(p?.expectRevision);
       const remove = Effect.gen(function* () {

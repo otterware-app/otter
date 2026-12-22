@@ -41,14 +41,12 @@ function refreshMetadata(owner: MailboxSession, provider: MailProvider, ids: str
   );
 }
 
-/** The folder a conversation was acted on from, where Archive is a folder: one it has. */
 const actedFrom = Effect.fnUntraced(function* (accountId: string, from: string | undefined) {
   if (!from || !(yield* evaluate(() => capabilitiesOf(accountId)))?.archiveFolder) return undefined;
   if (from === ALL_MAIL_LABEL_ID || !isFolderLabel(from)) return undefined;
   return (yield* mailStore.getLabels(accountId)).some((l) => l.id === from) ? from : undefined;
 });
 
-/** The cached messages of a conversation a change on it takes (contracts' `inThreadChange`). */
 const threadMessageIds = Effect.fnUntraced(function* (
   accountId: string,
   threadId: string,
@@ -62,7 +60,6 @@ const threadMessageIds = Effect.fnUntraced(function* (
     .map((m) => m.id);
 });
 
-// Deleted elsewhere: drop the stale row, as sync would, instead of failing the write.
 const forgetIfGone = Effect.fnUntraced(function* (
   owner: MailboxSession,
   provider: MailProvider,
@@ -75,8 +72,6 @@ const forgetIfGone = Effect.fnUntraced(function* (
   yield* mailSync.forgetMessage(accountId, messageId);
 }, undisturbed);
 
-// IMAP keeps a copy of a message per address it was delivered to (alias mailboxes): the reader
-// shows it once, so reading, flagging and moving it take every copy.
 const copiesOf = Effect.fnUntraced(function* (
   accountId: string,
   messageId: string,
@@ -247,9 +242,6 @@ export const changes = {
       const accountId = yield* requiredMailbox(p?.accountId);
       const owner = mailboxSession(accountId);
       const provider = yield* evaluate(() => providerFor(accountId));
-      // Only messages actually in Trash/Spam: a conversation is listed there if
-      // ANY message is, and its other messages (a new Inbox reply, your Sent
-      // replies) must survive — like Gmail's own "Delete forever".
       const messageIds: string[] = [];
       for (const threadId of threadIds) {
         for (const m of yield* mailStore.getThreadMessages(accountId, threadId)) {

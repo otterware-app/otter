@@ -135,7 +135,6 @@ const discardIfCurrent = (owner: MailboxSession, id: string) =>
 
 const onUncertain = (cause: unknown) => new SendUncertain({ cause });
 
-/** `/send`. When its answer is lost, the message tells: sent, still in Drafts, or unknown. */
 const submit = Effect.fnUntraced(function* (
   accountId: string,
   id: string,
@@ -200,13 +199,6 @@ const syncAttachments = Effect.fnUntraced(function* (
   return yield* attach(accountId, saved.id, attachments);
 });
 
-/**
- * Has Exchange send a draft at `sendAt`: PidTagDeferredSendTime, a MAPI
- * property Graph has no field for. After `/send` Exchange holds the message,
- * locked against edits and moves, and sends it then, with Otter closed.
- * It waits in the Outbox, which isn't synced, rather than in Drafts, where it
- * would show as a draft nobody can edit. It keeps its id, then in Sent Items.
- */
 const hold = Effect.fnUntraced(function* (accountId: string, id: string, sendAt: number) {
   const owner = mailboxSession(accountId);
   yield* tellGraph(accountId, messagePath(id), {
@@ -255,7 +247,6 @@ export const send = Effect.fnUntraced(function* (
   );
 });
 
-/** Removes the draft that was sent, unless it changed meanwhile: then it's kept, to be seen. */
 const removeSentDraft = (owner: MailboxSession, draftId: string, expected: string) =>
   deleteDraft(owner.accountId, draftId, expected).pipe(
     Effect.flatMap(({ messageId }) =>
@@ -306,12 +297,6 @@ export const scheduleSend = (
     ? sendDraft(accountId, draftId, mail, context, sendAt)
     : send(accountId, mail, sendAt, context);
 
-/**
- * Deleting a held message is what cancels it (Exchange won't move or edit
- * it). Then the message says which won: still a draft, cancelled, and purged
- * so it doesn't sit in Deleted Items beside the restored draft; or sent, and
- * put back in Sent Items.
- */
 export const cancelScheduledSend = (accountId: string, id: string) =>
   Effect.gen(function* (): Effect.fn.Return<ScheduleOutcome, Error | SendUncertain | GraphError> {
     const owner = mailboxSession(accountId);
@@ -347,7 +332,6 @@ export const sendRaw = (accountId: string, raw: string) =>
     contentType: "text/plain",
   });
 
-/** A draft still being written: not discarded to Deleted Items, nor deleted from there. */
 const isLiveDraft = Effect.fnUntraced(function* (accountId: string, message: DraftMessage) {
   const folder = message.parentFolderId ?? undefined;
   if (message.isDraft !== true) return false;
@@ -477,7 +461,6 @@ export const deleteDraft = (accountId: string, draftId: string, expectRevision?:
     Error | DraftChanged | GraphError
   > {
     const owner = mailboxSession(accountId);
-    // As Outlook's Discard: to Deleted Items, where it can be restored.
     const destinationId = yield* wellKnownId(accountId, "deleteditems");
     yield* evaluate(owner.assertActive);
     const current = yield* readDraft(accountId, draftId);

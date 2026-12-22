@@ -84,7 +84,6 @@ const fillPage = Effect.fn("Mail.fillPage")(function* ({ accountId, labelId, sta
     yield* undisturbed(
       Effect.gen(function* () {
         if (!current(state)) return;
-        // A concurrent sync may already have written a newer copy.
         const missing = new Set(yield* store.filterUnknownIds(accountId, fresh));
         yield* store.upsertMessages(
           accountId,
@@ -106,7 +105,6 @@ function fill(source: LiveSource) {
   return Effect.map(Fiber.await(fiber), Exit.isSuccess);
 }
 
-/** A slow fill belongs to the mailbox. A reader can time out and join it again on its next page. */
 export const pageWithLiveFill = Effect.fn("Mail.pageWithLiveFill")(function* (
   sources: Source[],
   maxResults: number,
@@ -139,7 +137,6 @@ const reconcile = Effect.fn("Mail.reconcileUnread")(function* (state: Paging, la
   if (!provider?.listIds) return;
   const expected = yield* store.getLabelUnread(accountId, labelId);
   if (!expected || (yield* store.countUnreadForLabel(accountId, labelId)) >= expected) return;
-  // While triaging, the cache can legitimately be ahead of the provider's unread counter.
   if (hasPendingLabelWrites(accountId)) return;
   const last = state.checked.get(labelId);
   if (last !== undefined && Date.now() - last < RECONCILE_COOLDOWN_MS) return;

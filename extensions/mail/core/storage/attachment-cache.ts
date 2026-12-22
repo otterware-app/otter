@@ -18,8 +18,6 @@ const MAX_CACHE_BYTES = 512 * 1024 * 1024;
 
 const PREFIX = "attachmentCache:";
 
-// Provider ids can be reused after a reconnect. Removing the mailbox drops its cache
-// id in the same SQLite transaction as the messages, even if a download is in flight.
 const cacheId = Effect.fnUntraced(function* (accountId: string) {
   const key = PREFIX + accountId;
   const stored = yield* getKv(key);
@@ -38,7 +36,6 @@ const pathFor = (accountId: string, messageId: string, attachmentId: string) =>
     return `${DIR}/${id}_${hash}`;
   }).pipe(Effect.orElseSucceed(() => null));
 
-/** The cache is best-effort: a file it can't read or write is one it doesn't have. */
 const readAttachment = Effect.fnUntraced(function* (
   accountId: string,
   messageId: string,

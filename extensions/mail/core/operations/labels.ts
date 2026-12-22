@@ -43,7 +43,6 @@ export const labels = {
           Effect.andThen(evaluate(owner.assertActive), mailStore.upsertLabels(accountId, labels)),
         );
       }
-      // Outlook also marks unsent items outside its Drafts folder as drafts.
       if ((yield* readFor(owner, mailStore.getSyncState(accountId))).fullSyncDone) {
         const drafts = labels.find((label) => label.id === "DRAFT");
         if (drafts)
@@ -60,8 +59,6 @@ export const labels = {
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
       const name = yield* requiredString(p?.name, "name");
-      // Gmail assigns the id, so this one waits; mirror it so the renderer's
-      // refetch (served from the cache) keeps showing the new label.
       const owner = mailboxSession(accountId);
       const create = (yield* evaluate(() => providerFor(accountId))).createLabel(accountId, name);
       return yield* commit(

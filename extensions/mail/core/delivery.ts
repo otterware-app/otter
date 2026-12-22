@@ -12,7 +12,6 @@ export const sendNew = (
   ...submission: [context?: SubmissionContext]
 ) => provider.send(accountId, mail, ...submission);
 
-/** Once the provider accepts the message only sync can be retried. */
 export const cacheSent = (provider: MailProvider, owner: MailboxSession, messageId?: string) => {
   const { accountId } = owner;
   return messageId && owner.current()

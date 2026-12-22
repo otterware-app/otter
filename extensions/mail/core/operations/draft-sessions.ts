@@ -54,7 +54,6 @@ export function draftSession(accountId: string, key?: string, requested?: string
       }
       state.saved.delete(id);
     },
-    // An autosave can be pending in this composer or a different window on the same draft.
     run<A, E, R>(work: Effect.Effect<A, E, R>) {
       return Effect.suspend(() => {
         const id = current();
@@ -95,12 +94,6 @@ export const draftFingerprint = (content: DraftContent) =>
     return yield* sha256Hex(JSON.stringify(parts));
   });
 
-/**
- * Mirrors a saved draft into the cache from what was just saved — no Gmail
- * read-back, so a save costs one round trip — and records its draft id so
- * reopening it needs no Gmail lookup. With attachments only the summary is
- * mirrored (the cache's attachment list comes from Gmail's ids).
- */
 export const mirrorDraft = (
   owner: MailboxSession,
   res: { draftId: string; messageId?: string; threadId?: string; revision?: string },

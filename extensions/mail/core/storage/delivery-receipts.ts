@@ -74,8 +74,6 @@ const observe = Effect.fnUntraced(function* (
   if (composer || !draftId) return composer;
   const known = knownReceipts.findLast((r) => {
     if (!r.drafts.includes(draftId)) return false;
-    // A confirmed copy may have left another editor's revision in Drafts.
-    // The provider must verify that revision before any new save or send.
     return (
       !revision ||
       r.result.status === "uncertain" ||
@@ -83,8 +81,6 @@ const observe = Effect.fnUntraced(function* (
       r.source.revision === revision
     );
   });
-  // An editor can still have a delayed send queued after a save or send drops its draft id.
-  // An explicit id takes precedence when a draft has been restored from review.
   if (known && session && !known.observers?.includes(session)) {
     known.observers = [...(known.observers ?? []), session].slice(-8);
     yield* write(accountId, receipts);
@@ -118,8 +114,6 @@ const alreadySubmitted = () =>
     "This draft was already submitted. Check Sent and Scheduled before sending another copy.",
   );
 
-// Persist uncertainty *before* submitting. A process killed between sending and recording
-// the response must never treat the same composer or provider draft as another submission.
 export const claimDelivery = Effect.fnUntraced(function* (
   accountId: string,
   session: string | undefined,
@@ -144,7 +138,6 @@ export const claimDelivery = Effect.fnUntraced(function* (
   });
   yield* write(accountId, receipts);
   return {
-    // Outlook can replace a deleted draft or create one as part of a send.
     linkDraft: Effect.fnUntraced(function* (next: string, sourceRevision?: string) {
       yield* evaluate(owner.assertActive);
       if (next === draftId) return;
@@ -159,7 +152,6 @@ export const claimDelivery = Effect.fnUntraced(function* (
       receipt.drafts.push(next);
       yield* write(accountId, recent);
     }, undisturbed),
-    // A refused submission releases its claim. A lost response keeps it.
     finish: Effect.fnUntraced(function* (result?: Delivery) {
       yield* evaluate(owner.assertActive);
       const recent = yield* read(accountId);
@@ -173,7 +165,6 @@ export const claimDelivery = Effect.fnUntraced(function* (
   };
 }, undisturbed);
 
-/** Restoring from review authorizes a new composer to send this draft. */
 export const restoreDeliveryDraft = Effect.fnUntraced(function* (
   accountId: string,
   draftId: string,

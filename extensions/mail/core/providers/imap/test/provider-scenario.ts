@@ -632,7 +632,6 @@ export function providerScenario(
     );
   };
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  /** Sent's copies, once filing (checks at 1 and 4 seconds after the send, then an APPEND) is surely done. */
   const filedOnce = async (subject: string) => {
     const done = Date.now() + 5000;
     for (let i = 0; i < 60 && (await inSent(subject)).length === 0; i++) await sleep(200);
@@ -656,7 +655,6 @@ export function providerScenario(
         "Picnic?",
         "",
       ].join("\r\n");
-    // Sent To: mail@ with Bcc: me@, a message arrives twice, alike but for Original-Recipient.
     const bcc = `<bcc${counter++}@example.com>`;
     for (const to of ["mail@riverbank.example", "me@riverbank.example"]) {
       const delivery = [`Original-Recipient: rfc822;${to}`, `Delivered-To: ${accountId}`];
@@ -664,7 +662,6 @@ export function providerScenario(
         seed.append("INBOX", message("Saturday", bcc, delivery), { flags: ["\\Seen"] }),
       );
     }
-    // Postfix delivers an alias's mail to the mailbox's own address, the alias in X-Original-To.
     const postfix = `<postfix${counter++}@example.com>`;
     const delivery = [`Delivered-To: ${accountId}`, "X-Original-To: me@riverbank.example"];
     await runProtocol(
@@ -703,7 +700,6 @@ export function providerScenario(
       ),
     ).toHaveLength(1);
 
-    // As if cached before summaries fetched the delivery headers: the backfill reads them.
     const ids = [...(await cached(bcc)), ...(await cached(postfix))];
     await Effect.runPromise(
       store.setDeliveredTo(
@@ -712,7 +708,6 @@ export function providerScenario(
       ),
     );
     await Effect.runPromise(store.setKv(`imapDeliveredTo:${accountId}`, ""));
-    // To and Cc alone: everything To mail@ is Mail's.
     expect(await inbox("me@riverbank.example")).toEqual([]);
     expect(await inbox("mail@riverbank.example")).toEqual(["Saturday", "Sunday"]);
     expect(await Effect.runPromise(provider.needsBackfill!(accountId))).toBe(true);
@@ -898,7 +893,6 @@ export function providerScenario(
       const err = await sync(accountId).catch((e: unknown) => e);
       expect(provider.errorKind(err)).toBe("auth");
       expect(provider.describeError(err)).toBe(`Wrong password for ${settings.username}`);
-      // Set aside, so nothing logs in with it again until the user enters one.
       expect(provider.isSignedIn(accountId)).toBe(false);
       await expect(sync(accountId)).rejects.toThrow(/Enter the password/);
 

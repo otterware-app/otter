@@ -36,7 +36,6 @@ export const openMessage = Effect.fn("Mail.openMessage")(function* (
 
   const pending = reads(session);
   let request = pending.get(id);
-  // A click must jump the quota queue and supersede any speculative result, even a late 404.
   if (!request || (request.prefetch && !prefetch)) {
     request?.fiber.interruptUnsafe();
     const fiber = yield* Effect.forkIn(download(session, provider, id, prefetch), session.scope, {

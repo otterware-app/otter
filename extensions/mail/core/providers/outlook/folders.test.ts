@@ -118,7 +118,6 @@ describe("Outlook readMailbox cancellation", () => {
     ).rejects.toThrow("timed out");
     expect(graphBatch).toHaveBeenCalledTimes(1);
 
-    // Immediately retrying must still query Recoverable Items rather than waiting an hour.
     graphBatch.mockResolvedValueOnce([
       { status: 200, body: { id: "rec-del" } },
       { status: 200, body: { id: "rec-purge" } },
@@ -138,7 +137,6 @@ describe("Outlook readMailbox cancellation", () => {
     kv.set(`outlookMailbox:${ME}`, JSON.stringify(withoutRecoverable));
     forgetFolders(ME);
 
-    // graphBatch succeeds, then folder listing aborts before the mailbox snapshot commits.
     const deadline = new AbortController();
     graphBatch.mockResolvedValueOnce([
       { status: 200, body: { id: "rec-del" } },
@@ -157,7 +155,6 @@ describe("Outlook readMailbox cancellation", () => {
     expect(graphBatch).toHaveBeenCalledTimes(1);
     expect(mailboxOf(ME)?.wellKnown.recoverableitemsdeletions).toBeUndefined();
 
-    // Because the snapshot never committed, an immediate retry must still query Recoverable Items.
     graphBatch.mockResolvedValueOnce([
       { status: 200, body: { id: "rec-del" } },
       { status: 404, body: {} },
@@ -168,7 +165,6 @@ describe("Outlook readMailbox cancellation", () => {
     expect(graphBatch).toHaveBeenCalledTimes(2);
     expect(committed.wellKnown.recoverableitemsdeletions).toBe("rec-del");
 
-    // Once committed, missing recoverable folders are not re-queried immediately.
     await Effect.runPromise(readMailbox(ME));
     expect(graphBatch).toHaveBeenCalledTimes(2);
   });

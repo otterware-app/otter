@@ -144,7 +144,6 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
     const account = "me@gmail.test";
     await Effect.runPromise(addAccount({ id: account, email: account, name: "Me" }));
 
-    // Opening an uncached message that the provider reports as notFound calls deleteMessage with no SQLite row.
     expect(await Effect.runPromise(mailStore.deleteMessage(account, "m-uncached-gone"))).toBe(
       false,
     );

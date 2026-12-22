@@ -33,11 +33,6 @@ const readWatch = Effect.fnUntraced(function* (accountId: string) {
   return Option.getOrNull(decodeWatchState(yield* mailStore.getKv(watchKey(accountId))));
 });
 
-/**
- * Starts or renews the account's watch when it needs it. Answers whether
- * Gmail is publishing for it; one that fails (signed out, offline) is left to
- * polling and retried next time.
- */
 export const renewWatch = Effect.fnUntraced(function* (
   accountId: string,
   topic: string,

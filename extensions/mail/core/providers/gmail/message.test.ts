@@ -160,7 +160,6 @@ describe("Gmail getMessage", () => {
 
     const deadline = new AbortController();
     const opening = open(deadline);
-    // Abort synchronously before await acquireQuota resumes on the next microtask.
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     await expect(opening).rejects.toThrow("timed out");
     expect(getAccessToken).not.toHaveBeenCalled();

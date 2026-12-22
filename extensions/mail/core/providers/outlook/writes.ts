@@ -126,7 +126,6 @@ function patchFor(message: ApiMessage, change: LabelChange): Record<string, unkn
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
-/** True: a stranger's message going to Junk; false: one leaving it for the Inbox. */
 const junkMove = Effect.fnUntraced(function* (accountId: string, message: ApiMessage, to: string) {
   if (isOwnMail(accountId, message)) return null;
   if (to === (yield* wellKnownId(accountId, "junkemail"))) return true;
@@ -135,12 +134,6 @@ const junkMove = Effect.fnUntraced(function* (accountId: string, message: ApiMes
   return null;
 });
 
-/**
- * Junk and Not junk the way Outlook's own buttons do: the sender joins (or leaves) the
- * mailbox's Blocked senders, so what they send next lands in Junk too, which a move
- * alone doesn't do. Graph has this only in beta (deprecated, with no replacement that
- * blocks), so a refusal falls back to the plain move.
- */
 const markJunk = (accountId: string, message: ApiMessage, junk: boolean) => {
   const action = junk ? "markAsJunk" : "markAsNotJunk";
   return tellGraph(accountId, `${GRAPH_BETA}${messagePath(message.id)}/${action}`, {
@@ -171,7 +164,6 @@ const apply = Effect.fnUntraced(function* (
   change: LabelChange,
   wholeThread: boolean,
 ) {
-  // Properties first: a move answers before Graph has finished with the message.
   const patches: BatchRequest[] = [];
   const moves: BatchRequest[] = [];
   const junkMarks: { message: ApiMessage; junk: boolean }[] = [];
@@ -262,7 +254,6 @@ export const markRead = (accountId: string, messageIds: string[]) =>
     messageIds.map((id) => ({ method: "PATCH", url: messagePath(id), body: { isRead: true } })),
   );
 
-/** As Outlook deletes from Deleted Items: gone from every folder, still in its Recover deleted items. */
 export const deleteForever = (accountId: string, messageIds: string[]) =>
   run(
     accountId,

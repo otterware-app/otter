@@ -186,7 +186,6 @@ function imapLogin(id: string) {
   });
 
   const finish = Effect.gen(function* () {
-    // Also detach work that arrived while the device files were changing.
     if (!owner.current()) return;
     yield* Effect.flatten(retire());
     if (!owner.current()) return;
@@ -206,7 +205,6 @@ function imapLogin(id: string) {
         if (accountStore.imapSettingsOf(id) !== previous)
           return yield* Effect.fail(new Error("The mailbox settings changed."));
 
-        // Provider UIDs, drafts and attachment ids can all collide on the other server.
         return yield* accountStore.reconfigureMailbox(
           id,
           Effect.gen(function* () {

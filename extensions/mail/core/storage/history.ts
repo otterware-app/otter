@@ -11,10 +11,6 @@ export type HistoryOp =
   | { kind: "labelsAdded" | "labelsRemoved"; id: string; labelIds: string[] }
   | { kind: "deleted"; id: string };
 
-/**
- * Applies one history-feed delta in a single transaction, the labels' counts moving with it.
- * Returns the ids that had label changes but aren't cached, so sync can fetch mail it missed.
- */
 const writeHistory = Effect.fnUntraced(function* (
   accountId: string,
   ops: HistoryOp[],

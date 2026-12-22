@@ -15,10 +15,6 @@ import { readIds, readLabelState, labelsJson } from "./rows.ts";
 const readLabelIds = S.decodeUnknownEffect(S.Array(S.Struct({ labelIds: labelsJson })));
 const readLabelId = S.decodeUnknownEffect(S.Array(S.Struct({ labelId: S.String })));
 
-/**
- * `counted`: the labels' counts move by what the rows change, as for new mail. Without it they're
- * left as they are, as for a backfill, whose mail the server's counts already have.
- */
 export const upsertMessages = Effect.fnUntraced(function* (
   accountId: string,
   fetched: MessageSummary[],
@@ -38,18 +34,10 @@ const writeSummaries = Effect.fnUntraced(function* (
   counted = false,
 ) {
   const sql = yield* getDb;
-  // Gmail may not have caught up with changes made here moments ago; keep them.
   const messages = withPendingLabels(accountId, fetched);
 
   const counts: LabelCounts = new Map();
   const before = counted ? yield* countedRows(accountId, messages) : null;
-
-  // A downloaded message's attachments are known: a summary doesn't override them.
-  // Before that a summary can say it has some (Outlook's, or Gmail's guess from a
-  // multipart/mixed message) but never that it has none, which a list can't tell.
-  // A summary without Cc (Gmail's lists) keeps the Cc, and the recipients, a detail brought.
-
-  // A draft edited elsewhere keeps its id on Outlook: its cached body is read again.
 
   const labelsById = new Map<string, string[]>();
   for (const m of messages) {
@@ -137,7 +125,6 @@ export const upsertMessageDetails = Effect.fnUntraced(function* (
   );
 }, undisturbed);
 
-/** Gmail and IMAP can replace a draft's message ID on every save. */
 export const deleteOlderDraftVersions = Effect.fnUntraced(function* (
   accountId: string,
   draftId: string,
@@ -245,7 +232,6 @@ export const applyLabelChange = Effect.fnUntraced(function* (
   yield* applyLabelChanges(accountId, [{ id, add, remove }]);
 });
 
-/** One transaction covers every copy, the label counts and the thread index. */
 export const applyLabelChanges = Effect.fnUntraced(function* (
   accountId: string,
   changes: Change[],
@@ -281,7 +267,6 @@ export const deleteThread = Effect.fnUntraced(function* (accountId: string, thre
   }
 }, undisturbed);
 
-/** A saved draft's attachment IDs need a fresh detail before it is reopened. */
 export const invalidateMessageDetail = Effect.fnUntraced(function* (accountId: string, id: string) {
   const sql = yield* getDb;
   yield* sql`UPDATE messages SET detailFetched = 0 WHERE accountId = ${accountId} AND id = ${id}`;

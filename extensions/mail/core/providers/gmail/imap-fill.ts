@@ -1,7 +1,6 @@
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/runtime/effects";
-// IMAP avoids Gmail API quota during initial sync but lacks snippets and category labels; the API fills those later.
 
 import { platform } from "@otter/runtime/platform";
 import {

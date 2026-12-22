@@ -42,7 +42,6 @@ const forEachPage = Effect.fnUntraced(function* <A extends { nextPageToken?: str
   } while (token);
 });
 
-// Kept in kv, so a backfill survives quitting and picks up where it stopped.
 const seedKey = (accountId: string) => `fullSyncSeed:${accountId}`;
 const cursorKey = (accountId: string) => `fullSyncCursor:${accountId}`;
 const refreshKey = (accountId: string) => `fullSyncRefresh:${accountId}`;
@@ -57,8 +56,6 @@ export const syncGmail = Effect.fnUntraced(function* (
   yield* evaluate(() => ctx.update({ phase: "incremental" }));
   let historyId = (yield* store.getSyncState(accountId)).historyId;
   if (!historyId) {
-    // A new mailbox. Labels first — the sidebar and message chips depend on
-    // them; then the feed starts now, and a backfill lists what came before.
     yield* evaluate(() => ctx.update({ phase: "labels" }));
     if (yield* refreshLabels(accountId, true, ctx)) yield* evaluate(() => ctx.bumpRevision());
     historyId = yield* startFeed(accountId, ctx);
@@ -85,7 +82,6 @@ export const backfillGmail = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
 ): Effect.fn.Return<void, Error> {
-  // The feed starts first (syncGmail), so nothing is missed meanwhile.
   if (!(yield* store.getSyncState(accountId)).historyId) return;
   if ((yield* store.getKv(refreshKey(accountId))) === "1") yield* refreshMailbox(accountId, ctx);
   else if (!(yield* store.getSyncState(accountId)).fullSyncDone) yield* fillMailbox(accountId, ctx);
@@ -124,15 +120,8 @@ const finishBackfill = Effect.fnUntraced(function* (accountId: string) {
   );
 }, undisturbed);
 
-// Rows per write, with the thread let go between them: a hundred, with the search index, held
-// it for tens of milliseconds. Each write stands on its own, so stopping between them is a
-// resume like any other.
 const WRITE_BATCH = 25;
 
-/**
- * `new`: mail the labels' counts don't have yet, which moves them. A backfill's are in the
- * server's counts already.
- */
 const fetchAndStore = Effect.fnUntraced(function* (
   accountId: string,
   ids: string[],
@@ -205,16 +194,6 @@ const refreshLabels = Effect.fnUntraced(function* (
 
 const META_CHUNK = 100;
 
-/**
- * The first sync of a mailbox. On the Mac, over IMAP (every row in seconds),
- * then the category labels IMAP doesn't carry.
- *
- * Otherwise through the API: the newest page of the inbox, then the whole
- * mailbox newest first (Spam and Trash after it: backfillSpamTrash), caching
- * what isn't cached yet, 100 messages at a time so lists fill in steadily.
- * Resumable: the page cursor is kept after every page, so a failure (rate
- * limits, sleep, quit) continues where it stopped instead of starting over.
- */
 const fillMailbox = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
@@ -372,22 +351,12 @@ const fillCategories = Effect.fnUntraced(function* (
   yield* evaluate(() => ctx.bumpRevision());
 });
 
-/**
- * After the history feed expired, Gmail can't say what changed while we were
- * away, so the cache is compared with the mailbox by listing ids (every
- * message's, then each label's) rather than re-reading every message: a page
- * of 500 ids costs what one message does. Cached mail gets its labels as
- * listed, mail Gmail no longer has is dropped, and what the cache lacks is
- * fetched.
- */
 const refreshMailbox = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
 ): Effect.fn.Return<void, Error> {
   logger.info("mail-sync", `comparing ${accountId} with Gmail's listings`);
   yield* evaluate(() => ctx.update({ phase: "full", synced: 0, total: null }));
-  // What the cache held before listing; rows written after are the feed's,
-  // newer than the listing.
   const cached = yield* store.getAllMessageLabels(accountId);
   const all = yield* listAllIds(accountId);
   yield* evaluate(() => ctx.update({ total: all.length }));
@@ -415,7 +384,6 @@ const refreshMailbox = Effect.fnUntraced(function* (
     if (remove.length) ops.push({ kind: "labelsRemoved", id, labelIds: remove });
     if (ops.length) changes.push(ops);
   }
-  // Gmail's counts were read before this listing: the cache's labels decide them.
   yield* applyChanges(accountId, changes, ctx, { counted: false });
   if (changes.length > 0) {
     const touched = new Set<string>();
@@ -448,13 +416,6 @@ const refreshMailbox = Effect.fnUntraced(function* (
 
 const DRAFT_CHECK_MAX_AGE_MS = 10 * 60_000;
 
-/**
- * One cheap drafts.list: records each cached draft's id (opening a draft then
- * needs no Gmail lookup) and removes stale local draft rows — every draft
- * edit mints a new message id, so older copies (and drafts sent or deleted
- * elsewhere) would otherwise linger in Drafts and its count. Runs when the
- * history feed reported changes (drafts show up there) or every 10 minutes.
- */
 const learnDraftIds = Effect.fnUntraced(function* (
   accountId: string,
   mailChanged: boolean,

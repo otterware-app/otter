@@ -27,7 +27,6 @@ const RECIPIENT_FTS_COLUMNS = ["toField", "cc"] as const;
 
 export type SearchScope = {
   excludeAccounts?: string[];
-  /** Also match operator-only searches whose predicate runs on the candidates. */
   postFilter?: boolean;
   labelId?: string;
   mailbox?: MailboxScope;

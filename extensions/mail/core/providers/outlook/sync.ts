@@ -7,7 +7,6 @@ import { evaluate } from "@otter/runtime/effects";
 import * as Result from "effect/Result";
 import * as S from "effect/Schema";
 import { backendCache } from "@otter/runtime/cache";
-// A delta removal can mean a move: look up the immutable message id before deleting its cached copy.
 
 import { logger } from "@otter/runtime/logger";
 import { yieldThread } from "@otter/runtime/pool";
@@ -113,18 +112,12 @@ const setFolderDelta = Effect.fnUntraced(function* (
   yield* writeDelta(accountId, state);
 }, undisturbed);
 
-/**
- * Folders Outlook won't let this sign-in read (a locked system folder, say),
- * skipped for a while rather than taken for a sign-out: the rest of the
- * mailbox keeps syncing. The inbox refusing, or a 401, still means signed out.
- */
 const REFUSED_RETRY_MS = 60 * 60_000;
 const refused = backendCache(() => new Map<string, number>());
 const refusedKey = (accountId: string, folderId: string) => `${accountId}\n${folderId}`;
 const isRefused = (accountId: string, folderId: string) =>
   Date.now() < (refused().get(refusedKey(accountId, folderId)) ?? 0);
 
-/** Whether `err`, from reading the folder itself, was Outlook refusing it; then it's skipped. */
 function refuse(accountId: string, folder: Folder, mailbox: Mailbox, err: unknown): boolean {
   if (!isAccessDenied(err) || folder.id === mailbox.wellKnown.inbox) return false;
   logger.warn("outlook-sync", `Outlook refused a folder of ${accountId}; skipping it for now`, {
@@ -142,10 +135,6 @@ export function forgetOutlookSync(accountId: string): void {
   folderRefresh().delete(accountId);
   for (const key of refused().keys()) if (key.startsWith(`${accountId}\n`)) refused().delete(key);
 }
-
-// The folder tree (names, Outlook's counts) and categories take a few
-// requests: re-read when mail changed (at most every 30 seconds) and every 2
-// minutes, so folders and categories made elsewhere show up soon.
 
 const FOLDERS_MIN_GAP_MS = 30_000;
 const FOLDERS_MAX_AGE_MS = 2 * 60_000;
@@ -201,11 +190,6 @@ const followFolderChanges = Effect.fnUntraced(function* (
   yield* writeDelta(accountId, delta);
 }, undisturbed);
 
-/**
- * A folder whose label changed (moved into Deleted Items, say, or the
- * Archive, which had none before ARCHIVE) moves its cached mail to the new
- * label. The cache can't tell which mail had none: Outlook lists the folder.
- */
 const relabelFolders = Effect.fnUntraced(function* (
   accountId: string,
   mailbox: Mailbox,
@@ -214,7 +198,6 @@ const relabelFolders = Effect.fnUntraced(function* (
   for (const folder of mailbox.folders) {
     const state = deltaFor(yield* readDelta(accountId), folder.id);
     if (!state || isRefused(accountId, folder.id)) continue;
-    // Listed before folders kept their label: only the Archive's has changed since.
     const had =
       state.label !== undefined
         ? state.label
@@ -275,8 +258,6 @@ export const syncOutlook = Effect.fnUntraced(function* (
   yield* evaluate(() => ctx.update({ phase: known ? "incremental" : "labels" }));
   const lastRead = folderRefresh().get(accountId)?.at;
   const mailbox = yield* refreshFolders(accountId, false, ctx);
-  // Counts just read from Outlook already hold what the deltas below move them by: read them
-  // again after, rather than count those changes twice.
   const readNow = folderRefresh().get(accountId)?.at !== lastRead;
   yield* relabelFolders(accountId, mailbox, ctx);
   yield* repairRegularIds(accountId, ctx);
@@ -290,8 +271,6 @@ export const syncOutlook = Effect.fnUntraced(function* (
   let changed = false;
   for (const folder of mailbox.folders) {
     const state = deltaFor(delta, folder.id);
-    // Delta links keep the old field selection. Re-list Drafts once to recover
-    // previously collapsed siblings and date each by its own last modification.
     if (folder.labelId === "DRAFT" && state && !state.draftDates) {
       yield* undisturbed(
         Effect.gen(function* () {
@@ -346,11 +325,6 @@ const peekInbox = Effect.fnUntraced(function* (
   yield* evaluate(() => ctx.bumpRevision());
 });
 
-/**
- * Replays a folder's delta from its link. Every page is read before anything
- * is written, so a failure midway leaves the link and the cache as they were
- * and the next run asks again.
- */
 const followDelta = Effect.fnUntraced(function* (
   accountId: string,
   mailbox: Mailbox,
@@ -407,8 +381,6 @@ const followDelta = Effect.fnUntraced(function* (
   }
 
   yield* evaluate(ctx.assertActive);
-  // Read/flag changes can carry only part of a message. Resolve the current
-  // summaries in batches before replacing any cached headers or labels.
   const summaries = (yield* getApiMessages(
     accountId,
     [...new Set(present.map((m) => m.id))],

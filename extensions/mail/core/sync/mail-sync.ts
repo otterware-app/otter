@@ -107,7 +107,6 @@ export const getSyncStatus = Effect.fnUntraced(function* (accountId: string) {
   };
 });
 
-// A sync invalidates lists. Their refetch must not trigger another sync immediately.
 const READ_TRIGGER_COOLDOWN_MS = 20_000;
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_MAX_MS = 10 * 60_000;
@@ -148,13 +147,11 @@ export function followMailboxArrangement(value: string | undefined) {
   const { was, turnedOff } = updateVisibility(value);
   for (const id of turnedOff) if (!was.has(id) && isAccountId(id)) pauseMailbox(id);
   for (const id of was) if (!turnedOff.has(id) && isAccountId(id)) syncAccount(id, { force: true });
-  // An alias mailbox turned on or off changes what its parent's tab may leave out (`restScope`).
   const toggled = [...was, ...turnedOff].filter((id) => was.has(id) !== turnedOff.has(id));
   if (toggled.some((id) => !isAccountId(id))) broadcast("gmail:mail-changed");
   requestBadgeUpdate();
 }
 
-/** An explicit request bypasses cooldown and failure backoff. A push only bypasses cooldown. */
 export function syncAccount(
   accountId: string,
   opts?: { force?: boolean; trigger?: "timer" | "push" },
@@ -331,7 +328,6 @@ function measured(
       () => resume(Effect.void),
       (error) => resume(Effect.fail(asError(error))),
     );
-    // Wait for interrupted provider finalizers before releasing mailbox storage.
     return Effect.promise(() => done);
   });
 }
@@ -413,11 +409,6 @@ const runSyncNow = Effect.fnUntraced(function* (
   }
 });
 
-// The provider's long work (Gmail: the first sync of the whole mailbox, the
-// refresh after its history feed expired), in its own lane and quota tier:
-// the sync lane keeps running beside it, so new mail still comes in. Stopped
-// work (quit, rate limits, sleep) picks up where it was after the next sync.
-
 function startBackfill(session: MailboxSession, provider: MailProvider): void {
   const { accountId } = session;
   const { backfilling } = jobs();
@@ -474,12 +465,6 @@ function startBackfill(session: MailboxSession, provider: MailProvider): void {
 
 const PREFETCH_MAX_FILE_BYTES = 15 * 1024 * 1024;
 
-/**
- * Cache the attachment bytes of every draft (drafts are few and editing one
- * re-uploads its files, so they must be in memory before the composer can
- * save). Other mail keeps fetching attachments lazily — getAttachmentData
- * write-through means anything opened once is cached from then on.
- */
 const prefetchDraftAttachments = Effect.fnUntraced(function* (
   session: MailboxSession,
   provider: MailProvider,
@@ -519,12 +504,6 @@ const prefetchDraftAttachments = Effect.fnUntraced(function* (
   }
 });
 
-// Full bodies for every message, newest first, so the whole mailbox reads
-// offline. Runs as prefetch work (after the user and sync in the quota
-// queue), in its own lane: a big backlog takes a while and must not keep the
-// account "syncing" or delay new mail. A pass stops when the server pushes
-// back (rate limit, offline) and the next sync starts a new one.
-
 const DOWNLOAD_CHUNK = 60;
 const DOWNLOAD_CONCURRENCY = 6;
 
@@ -560,13 +539,11 @@ type Downloading = {
   session: MailboxSession;
   provider: MailProvider;
   attempted: Set<string>;
-  /** Messages whose conversation couldn't be read whole: one by one, then. */
   singly: Set<string>;
 };
 
 const PUSHED_BACK = new Set<ErrorKind | null>(["rateLimit", "network", "auth"]);
 
-/** The messages one download brought, or "pushedBack" when the server wants us to wait. */
 const downloadOne = Effect.fnUntraced(function* (
   { session, provider, attempted, singly }: Downloading,
   { threadId, ids }: Download,

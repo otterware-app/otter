@@ -2,15 +2,6 @@ import * as Data from "effect/Data";
 import type * as Effect from "effect/Effect";
 import type { ErrorKind, Opened } from "@otter/runtime/connections/requests";
 export { SyncCancelled, type ErrorKind, type Opened } from "@otter/runtime/connections/requests";
-/**
- * Where a mailbox's mail comes from. Handlers and the sync engine talk to a
- * MailProvider, never to Gmail, IMAP or Outlook themselves; everything above it (the
- * cache, lists, the UI) sees mail the same way: messages carrying labels
- * (contracts' mail.ts, docs/imap.md).
- *
- * Members only some providers have are optional; the UI gates on
- * `capabilities`, never on the provider.
- */
 
 import type { MailCapabilities, MailProviderKind } from "@otter/contracts";
 
@@ -25,7 +16,6 @@ import type {
 export interface SyncContext {
   update(patch: Partial<SyncStatus>): void;
   bumpRevision(): void;
-  /** Throws a SyncCancelled once the account was removed; call before every cache write. */
   assertActive(): void;
   newMail(messages: MessageSummary[]): Effect.Effect<void, Error>;
 }
@@ -47,7 +37,6 @@ export type FoundMail = {
 };
 
 export type OutgoingMail = {
-  /** One of the mailbox's other addresses (`sendAs`) to send from; absent: its own. */
   from?: string;
   to: string;
   cc?: string;
@@ -66,17 +55,14 @@ export type DraftSave = OutgoingMail & {
   expectRevision?: string;
 };
 
-/** A provider may stage a new message before submitting it. Keep that id covered by the same receipt. */
 export type SubmissionContext = {
   expectRevision?: string;
   savedRevision?: string;
   linkDraft?(id: string, sourceRevision?: string): Effect.Effect<void, Error>;
 };
 
-/** The provider's copy is no longer the one the caller edited. */
 export class DraftChanged extends Data.TaggedError("DraftChanged")<{}> {}
 
-/** The mailbox's grant is from before Otter asked to edit its settings. */
 export class SignatureNotAllowed extends Data.TaggedError("SignatureNotAllowed")<{
   cause?: unknown;
 }> {
@@ -84,10 +70,8 @@ export class SignatureNotAllowed extends Data.TaggedError("SignatureNotAllowed")
     "Otter needs permission to change this account's Gmail settings. Sign in to it again to allow it.";
 }
 
-/** A send that may have gone out: the request was made, its answer never came. */
 export class SendUncertain extends Data.TaggedError("SendUncertain")<{
   cause?: unknown;
-  /** The draft that may have gone, when the send made one (Outlook). */
   draftId?: string;
 }> {
   override readonly message = "May have been sent. Check Sent before sending again.";
@@ -117,24 +101,16 @@ export interface MailProvider {
   removeAccount?(accountId: string): Effect.Effect<void, Error>;
 
   sync(accountId: string, ctx: SyncContext): Effect.Effect<void, Error>;
-  /**
-   * Whether there's long work to do on the whole mailbox (Gmail: the first
-   * sync, or re-reading it after the history feed expired). The engine runs
-   * `backfill` for it in its own lane, so syncs keep bringing new mail.
-   */
   needsBackfill?(accountId: string): Effect.Effect<boolean, Error>;
-  /** Does that work; resolves once there's none left. Safe to stop and run again. */
   backfill?(accountId: string, ctx: SyncContext): Effect.Effect<void, Error>;
   isCoolingDown?(accountId: string): boolean;
   errorKind(err: unknown): ErrorKind | null;
   describeError(err: unknown): string;
 
   watchViaRelay?(accountId: string, topic: string): Effect.Effect<boolean, Error>;
-  /** Otherwise the device watches itself (IMAP IDLE): `onChange` on news; returns a stop. */
   watch?(accountId: string, onChange: () => void): () => Effect.Effect<void>;
 
   listLabels(accountId: string): Effect.Effect<MailLabel[], Error>;
-  /** Resolves a message's current id when moves change ids (IMAP). */
   currentMessageId?(accountId: string, messageId: string): string;
   getSummaries(accountId: string, messageIds: string[]): Effect.Effect<MessageSummary[], Error>;
   getMessage(
@@ -143,7 +119,6 @@ export interface MailProvider {
     opened?: Opened,
   ): Effect.Effect<MessageDetail, Error>;
   getThread?(accountId: string, threadId: string): Effect.Effect<MessageDetail[], Error>;
-  /** Where the conversation opens in the provider's own web app; absent: it has none (IMAP). */
   webLink?(
     accountId: string,
     threadId: string,
@@ -163,7 +138,6 @@ export interface MailProvider {
     accountId: string,
     params: { labelIds?: string[]; pageToken?: string; maxResults?: number; spamTrash?: boolean },
   ): Effect.Effect<{ ids: string[]; nextPageToken?: string }, Error>;
-  /** The server's own search (Gmail's operators). Without it, search reads the local index. */
   search?(
     accountId: string,
     q: string,
@@ -176,10 +150,6 @@ export interface MailProvider {
     messageId: string,
     change: LabelChange,
   ): Effect.Effect<void, Error>;
-  /**
-   * `from`: the folder the conversation was acted on from, where Archive is a folder;
-   * which of its messages the change takes is contracts' `inThreadChange`.
-   */
   modifyThread(
     accountId: string,
     threadId: string,
@@ -204,14 +174,12 @@ export interface MailProvider {
 
   // The submission itself is never interrupted: a server may already have accepted it.
   send(accountId: string, mail: OutgoingMail, context?: SubmissionContext): Sent;
-  /** Sends the composer's payload, preserving any newer remote revision of the draft. */
   sendDraft(
     accountId: string,
     draftId: string,
     mail: OutgoingMail,
     context?: SubmissionContext,
   ): Sent;
-  /** The returned id names the held message, which can differ from the composer's draft. */
   scheduleSend?(
     accountId: string,
     mail: OutgoingMail,

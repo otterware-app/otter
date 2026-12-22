@@ -33,7 +33,6 @@ import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/
 import * as store from "../storage/mail-store.ts";
 import { updateDockBadge } from "./notifier.ts";
 
-// The backend is single-owner (a utility process, or the elected web worker).
 // SQLite commits the claim before a send: a crash must never automatically resend it.
 
 const mirror = Effect.fnUntraced(function* (
@@ -66,7 +65,6 @@ export function futureTime(value: unknown): number {
   return value;
 }
 
-/** The messages a snoozed conversation had in the inbox. */
 const snoozed = S.mutable(S.Array(S.String));
 const readSnoozed = S.decodeUnknownEffect(
   S.Array(S.Struct({ payload: S.NullOr(S.fromJsonString(snoozed)) })),
@@ -78,7 +76,6 @@ export const markMailboxSchedulesForReview = Effect.fnUntraced(function* (
   accountId: string,
   previous: ImapSettings,
 ) {
-  // Keep the first owner through successive switches, including interrupted restores.
   const updated = yield* atomic(
     Effect.gen(function* () {
       const sql = yield* getDb;
@@ -189,7 +186,6 @@ export class ScheduledOnServer extends SendUncertain {
   }
 }
 
-/** Queues a send. Returns true when the server holds it. */
 export const scheduleSend = Effect.fnUntraced(function* (
   accountId: string,
   mail: OutgoingMail,
@@ -217,7 +213,6 @@ export const scheduleSend = Effect.fnUntraced(function* (
   return !!held;
 });
 
-/** A send that may have gone out stays here for review, beside its draft (never a second one). */
 export const holdForReview = Effect.fnUntraced(function* (
   accountId: string,
   mail: OutgoingMail,
@@ -273,7 +268,6 @@ export const snoozeThread = Effect.fn("Mail.snoozeThread")(function* (
           }),
         );
       });
-      // Stopping halfway would leave it "running".
       yield* archive.pipe(
         Effect.tapError((error) =>
           undisturbed(
@@ -302,7 +296,6 @@ const startSnooze = Effect.fnUntraced(function* (
     );
   }
   const rows = yield* store.getThreadMessages(accountId, threadId);
-  // What's in Trash or Junk isn't part of the conversation the inbox lists.
   const listed = rows.filter((m) => !m.labelIds.some((l) => l === "TRASH" || l === "SPAM"));
   if (!listed.some((m) => m.labelIds.includes("INBOX"))) {
     return yield* Effect.fail(new Error("Only conversations in the inbox can be snoozed."));
@@ -326,7 +319,6 @@ const wake = Effect.fnUntraced(function* (entry: MailSchedule, owner: MailboxSes
       };
     }),
   );
-  // Read current metadata so trash/deletions elsewhere are never resurrected.
   const fresh = yield* provider.getSummaries(
     accountId,
     cached.map((m) => m.id),
@@ -374,7 +366,6 @@ const claim = Effect.fnUntraced(function* (id: string) {
   return { entry, owner };
 }, undisturbed);
 
-/** Puts a send that was called off back in Drafts, unless its draft is still there. */
 const restoreDraft = Effect.fnUntraced(function* (
   id: string,
   owner: MailboxSession,
@@ -398,7 +389,6 @@ const restoreDraft = Effect.fnUntraced(function* (
   );
   const { messageId } = draft;
   if (!messageId) return;
-  // The draft exists: if this fails, sync brings it into the cache.
   yield* provider.getSummaries(accountId, [messageId]).pipe(
     Effect.flatMap((rows) =>
       undisturbed(
@@ -465,7 +455,6 @@ export const cancelSchedule = Effect.fn("Mail.cancelSchedule")(function* (id: st
     );
     return outcome;
   });
-  // Once claimed, it ends cancelled or failed: stopping halfway would leave it "running".
   return yield* cancel.pipe(
     Effect.tapError((error) =>
       undisturbed(
@@ -509,7 +498,6 @@ const runSchedule = Effect.fn("Mail.runSchedule")(function* (
     );
     const result = yield* sendNew(provider, entry.accountId, mail);
     if (!owner.current()) return;
-    // Commit completion before best-effort cache work.
     yield* undisturbed(
       Effect.andThen(
         evaluate(owner.assertActive),
@@ -577,7 +565,6 @@ const tick = Effect.gen(function* () {
         if (!claimed) return;
         yield* changed();
         const { entry } = claimed;
-        // A remote server may already have accepted the send. Keep it for review.
         yield* runSchedule(entry, owner).pipe(
           Effect.catch((error) =>
             undisturbed(

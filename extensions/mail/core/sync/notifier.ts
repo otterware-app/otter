@@ -5,20 +5,6 @@ import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Effect from "effect/Effect";
 import { backendCache } from "@otter/runtime/cache";
-/**
- * notifier.ts
- *
- * New-mail notifications and the unread badge (the Dock, or the browser tab).
- *
- * Notifications fire only for messages newly added by an incremental sync's
- * history feed (mail-sync calls notifyNewMail with them) — never for full
- * syncs, body backfills, or an account's first sync. The badge mirrors
- * total INBOX unread across the mailboxes that are on, after syncs, local
- * mutations, and turning a mailbox on or off.
- *
- * A sign-in code in the mail is shown in the notification, and on the Mac
- * offered to copy (its Copy & trash button: the mail goes once the code is used).
- */
 
 import { aliasMailboxName, validAliasMailboxes, type AliasMailbox } from "@otter/contracts";
 import type { NotificationsMode } from "@otter/contracts/settings";
@@ -39,7 +25,6 @@ import type { MailAccount, MessageSummary } from "@otter/contracts/mail-model";
 
 const MAX_INDIVIDUAL_NOTIFICATIONS = 3;
 
-/** Message-IDs notified lately: copies of one message arrive seconds apart, maybe in two syncs. */
 const notified = backendCache(() => new Map<string, number>());
 const NOTIFIED_MS = 15 * 60_000;
 

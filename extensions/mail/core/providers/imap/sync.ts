@@ -32,7 +32,6 @@ import { DELIVERY_HEADERS, deliveryAddressesOf, SUMMARY_QUERY, toSummary } from 
 import { rememberMove } from "./reads.ts";
 
 const PAGE = 200;
-/** Without mod-sequences, flags are only compared when STATUS changed, or this often. */
 const FLAG_CHECK_MS = 15 * 60_000;
 
 const decodeFolders = S.decodeUnknownOption(S.fromJsonString(S.Record(recordKey, S.Unknown)));
@@ -111,7 +110,6 @@ export const syncImap = Effect.fnUntraced(function* (
       yield* writeState(accountId, state);
 
       const first = !(yield* store.getSyncState(accountId)).fullSyncDone;
-      // Every summary of a mailbox new to the cache comes with its delivery headers.
       if (first && (yield* store.countAllMessages(accountId)) === 0) {
         yield* store.setKv(deliveredToKey(accountId), "1");
       }
@@ -168,7 +166,6 @@ export const needsDeliveredTo = Effect.fnUntraced(function* (accountId: string) 
   return (yield* store.getKv(deliveredToKey(accountId))) !== "1";
 });
 
-/** For mail cached before summaries fetched DELIVERY_HEADERS; in the backfill lane, behind sync. */
 export const backfillDeliveredTo = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
@@ -212,10 +209,6 @@ export const backfillDeliveredTo = Effect.fnUntraced(function* (
 
 const allCached = (state: FolderState | undefined) => state?.below === 0;
 
-/**
- * A folder that's all cached counts its cache, as its list does: STATUS also counts mail marked
- * \Deleted, which sync leaves out, and would hold a badge over a list with nothing unread.
- */
 const labelsOf = Effect.fnUntraced(function* (
   accountId: string,
   folders: Folders,
@@ -310,17 +303,12 @@ const dropFolder = Effect.fnUntraced(function* (
   if (ids.length > 0) logger.info("imap-sync", `dropped ${ids.length} cached messages of ${path}`);
 });
 
-/**
- * A folder whose label changed (the Archive, which had none before ARCHIVE)
- * moves its cached mail to the new label; answers whether it did.
- */
 const relabelFolder = Effect.fnUntraced(function* (
   accountId: string,
   folder: Folder,
   state: FolderState | undefined,
 ) {
   if (!state) return false;
-  // Synced before folders kept their label: only the Archive's has changed since.
   const had =
     state.label !== undefined ? state.label : folder.role === "ARCHIVE" ? null : folder.labelId;
   state.label = folder.labelId;
@@ -336,10 +324,6 @@ const relabelFolder = Effect.fnUntraced(function* (
   return true;
 });
 
-/**
- * A folder renamed here: its cached mail and sync state follow when the
- * server kept its UIDVALIDITY; otherwise the next sync fetches it anew.
- */
 export const renameFolderState = Effect.fnUntraced(function* (
   accountId: string,
   from: string,

@@ -15,7 +15,6 @@ import { asNumber, asString, asStringArray, requiredMailbox } from "./input.ts";
 
 const LOCAL_PAGE_SIZE = 50;
 
-/** A combined list's rules, each alias mailbox's with what tells its mail apart. */
 const parseRules = Effect.fn("Mail.parseRules")(function* (raw: unknown) {
   if (!Array.isArray(raw)) return [];
   const rules: ScopedRule[] = [];
@@ -58,8 +57,6 @@ export const inbox = {
       );
       return {
         messages: page.messages,
-        // Continue after the rows actually returned: short pages grow as the
-        // cache fills, and a fixed stride would skip what arrived in between.
         nextPageToken: page.more ? String(offset + page.messages.length) : undefined,
       };
     }),

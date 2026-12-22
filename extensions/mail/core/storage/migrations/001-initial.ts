@@ -2,10 +2,8 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { script } from "@otter/runtime/sql-client";
 
-// An app from before numbered migrations looks for this, on a computer moved back to it.
 const SCHEMA_VERSION = 3;
 
-/** Also brings a database from before numbered migrations here, whichever columns it has. */
 export const initial = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const [version] = yield* sql`PRAGMA user_version`;
@@ -69,7 +67,6 @@ export const initial = Effect.gen(function* () {
     );
   `);
 
-  // Legacy rows synced before threading behave as single-message threads.
   yield* script("UPDATE messages SET threadId = id WHERE threadId = '';");
 
   const messageCols = new Set(
@@ -87,8 +84,6 @@ export const initial = Effect.gen(function* () {
   if (!messageCols.has("draftSessionKey")) {
     yield* script("ALTER TABLE messages ADD COLUMN draftSessionKey TEXT;");
   }
-  // Offline body downloads that failed: retried with backoff instead of on
-  // every sync (a message Gmail can't serve would otherwise block the queue).
   if (!messageCols.has("bodyAttempts")) {
     yield* script("ALTER TABLE messages ADD COLUMN bodyAttempts INTEGER NOT NULL DEFAULT 0;");
   }
@@ -97,7 +92,6 @@ export const initial = Effect.gen(function* () {
   }
   if (!messageCols.has("bcc")) {
     yield* script("ALTER TABLE messages ADD COLUMN bcc TEXT;");
-    // Re-read legacy drafts before editing: their cached bodies omitted Bcc.
     yield* script(`UPDATE messages SET detailFetched = 0 WHERE EXISTS
       (SELECT 1 FROM message_labels l WHERE l.accountId = messages.accountId AND l.messageId = messages.id AND l.labelId = 'DRAFT')`);
   }
@@ -107,7 +101,6 @@ export const initial = Effect.gen(function* () {
       WHERE EXISTS (SELECT 1 FROM message_labels l WHERE l.accountId = messages.accountId AND l.messageId = messages.id AND l.labelId = 'DRAFT')
         AND EXISTS (SELECT 1 FROM kv WHERE key = 'outlookPeeked:' || messages.accountId)`);
   }
-  // Address sets (addressSet), for alias mailboxes' mail.
   if (!messageCols.has("deliveredTo")) {
     yield* script("ALTER TABLE messages ADD COLUMN deliveredTo TEXT;");
   }
@@ -116,10 +109,8 @@ export const initial = Effect.gen(function* () {
   }
   if (!messageCols.has("replyTo")) {
     yield* script("ALTER TABLE messages ADD COLUMN replyTo TEXT;");
-    // Cached details never kept Reply-To: read them again, so replies go where senders asked.
     yield* script("UPDATE messages SET detailFetched = 0;");
   }
-  // Outlook drafts edited elsewhere kept the body first cached (empty, often): read them again.
   if ((yield* sql`SELECT 1 FROM kv WHERE key = 'outlookDraftBodiesReread'`).length === 0) {
     yield* script(`UPDATE messages SET detailFetched = 0 WHERE draftRevision IS NOT NULL;
       INSERT INTO kv (key, value) VALUES ('outlookDraftBodiesReread', '1');`);
@@ -132,8 +123,6 @@ export const initial = Effect.gen(function* () {
     CREATE INDEX IF NOT EXISTS idx_messages_unread
       ON messages (accountId, COALESCE(messageIdHeader, id), id) WHERE unread = 1;
   `);
-  // Each thread's place in every list it's in (`getThreadsPage`), recomputed for threads whose
-  // messages or labels changed (`stale_threads`, `refreshThreads`).
   const threadLabelsExist =
     (yield* sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_labels'`)
       .length > 0;

@@ -75,8 +75,6 @@ export function settleLabelWrite(
   write: Write | ((id: string) => Write),
   { thread = false } = {},
 ) {
-  // The snapshot and rollback belong inside the reservation. A second edit must
-  // see the first edit's outcome even when both were made before the first reply.
   const apply = (affected: string[], operation: Write) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -90,8 +88,6 @@ export function settleLabelWrite(
   const work =
     typeof write === "function"
       ? Effect.gen(function* () {
-          // Provider promises may keep writing after interruption. Join every copy
-          // before allowing another edit, and roll back only the copies that failed.
           const results = yield* Effect.forEach(ids, (id) => Effect.exit(apply([id], write(id))), {
             concurrency: 4,
           });

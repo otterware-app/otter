@@ -1,15 +1,4 @@
 import { undisturbed } from "@otter/runtime/sql-client";
-/**
- * Changing mail on the server. Read and starred are flags (\Seen,
- * \Flagged); every other label is a folder, so applying one moves the
- * message there (one folder per message: `capabilities.multipleLabels` is
- * false). The cache already shows the change (the handlers mirror it first);
- * here the server catches up, and moved messages get their new ids.
- *
- * Conversations follow Gmail's rules as far as folders allow: archiving
- * takes what's in the Inbox (your replies stay in Sent), moving to a folder
- * takes the received mail, trashing takes everything.
- */
 
 import * as Effect from "effect/Effect";
 import { inThreadChange } from "@otter/contracts";
@@ -54,27 +43,19 @@ const threadRows = Effect.fnUntraced(function* (
   );
 });
 
-/** Removes \Deleted messages: only `uids` (UID EXPUNGE); without UIDPLUS, only when nothing else is marked. */
 export const expungeOnly = Effect.fnUntraced(function* (client: ImapClient, uids: number[]) {
   if (uids.length === 0) return;
   if (client.has("UIDPLUS")) return yield* client.expunge(uids);
   const marked = yield* client.search({ deleted: true });
-  // Someone else's \Deleted mail would go too: ours stays marked (sync hides it) until theirs goes.
   if (marked.every((uid) => uids.includes(uid))) yield* client.expunge();
 });
 
-/** The folder's messages still under the ids they had, once it's selected; none when it's gone. */
 const selectLive = (client: ImapClient, path: string, refs: MessageRef[]) =>
   selectFolder(client, path).pipe(
     Effect.map((mailbox) => refs.filter((r) => r.uidValidity === mailbox.uidValidity)),
     Effect.catchTag("FolderGone", () => Effect.succeed<MessageRef[]>([])),
   );
 
-/**
- * UID MOVE, or COPY + \Deleted + a careful expunge. Out of Gmail's All Mail,
- * only a copy: there, the message is everywhere it has a label, and taking it
- * out of All Mail would delete it.
- */
 const moveUids = Effect.fnUntraced(function* (
   client: ImapClient,
   uids: number[],
@@ -89,12 +70,6 @@ const moveUids = Effect.fnUntraced(function* (
   return copied;
 });
 
-/**
- * Moves messages to their destinations (id → folder), then re-keys their
- * cached rows. Where the server doesn't say the new UID (no UIDPLUS), it's
- * found by Message-ID; failing that, the row goes and sync brings it back.
- * Answers old id → new id.
- */
 const moveMessages = Effect.fnUntraced(function* (
   accountId: string,
   client: ImapClient,
@@ -313,7 +288,6 @@ export const emptyFolder = Effect.fnUntraced(function* (
       if (uids.length === 0) return;
       for (const uid of uids) ids.add(messageId(mailbox.uidValidity, uid, folder.path));
       yield* client.store("1:*", { add: ["\\Deleted"] });
-      // Everything in the folder goes, so a plain EXPUNGE takes nothing else.
       yield* client.expunge();
     }),
   );
@@ -373,7 +347,6 @@ export const deleteLabel = (accountId: string, labelId: string) =>
       const folder = (yield* listFolders(accountId, client)).get(labelId);
       if (isSystemLabel(labelId) || folder?.role)
         return yield* Effect.fail(new Error("Only your own folders can be deleted."));
-      // Deleted or renamed elsewhere since the sidebar listed it: it's gone either way.
       if (!folder) return;
       const mailbox = yield* selectFolder(client, folder.path);
       const uids = yield* client.search("ALL");
@@ -384,7 +357,6 @@ export const deleteLabel = (accountId: string, labelId: string) =>
         );
         yield* moveMessages(accountId, client, yield* foldersOf(accountId, client), moves);
       }
-      // Some servers won't delete the folder that's open.
       yield* client.select("INBOX");
       yield* client.deleteMailbox(folder.path);
       yield* listFolders(accountId, client);
