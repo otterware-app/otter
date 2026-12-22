@@ -1,5 +1,6 @@
 import { answering } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -235,10 +236,10 @@ describe("following the account", () => {
     );
 
     const { entries } = await import("@otter/runtime/identity/account-sync");
-    expect(entries("agent/").map(({ value }) => value)).toMatchObject([
+    expect(entries("agent/", S.Json).map(({ value }) => value)).toMatchObject([
       { id: cc, kind: "claude", settings: { model: "opus" } },
     ]);
-    expect(entries("agent-device/").map(({ value }) => value)).toEqual([
+    expect(entries("agent-device/", S.Json).map(({ value }) => value)).toEqual([
       { binaryPath: "/opt/claude" },
     ]);
     expect(getProviderSettings().agents[0]?.settings).toEqual({

@@ -135,7 +135,8 @@ A type has one owner:
 
 - **Data from outside** (a provider, a gateway, a file, stored JSON) is `unknown` until an Effect
   Schema in the owning domain or `@otter/contracts` has read it. Derive the type with `typeof x.Type`
-  and compile its decoder once, beside it. A cast like
+  and compile its decoder once, beside it. `unknown` stays inside the function that reads: a shared
+  reader takes the schema and returns its type, as `entry(key, storedChat)` does. A cast like
   `(await response.json()) as Message` checks nothing and fails later, somewhere else. Read only the
   fields used, and don't refuse a whole message for one odd field the app can do without.
 - **A type one file uses** stays in that file. A shared one lives with its domain under a name that

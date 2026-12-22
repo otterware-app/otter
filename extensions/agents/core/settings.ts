@@ -20,6 +20,8 @@ import {
   mutate,
   readAgentSecret,
   commitSecrets,
+  entryRemoved,
+  hasEntry,
 } from "@otter/runtime/identity/account-sync";
 import { getOtterUser } from "@otter/runtime/identity/otter-account";
 import type {
@@ -56,10 +58,6 @@ const storedAgent = S.Struct({
 const selectedAgent = S.NullOr(S.String).pipe(
   S.catchDecoding(() => Effect.succeed(Option.some(null))),
 );
-const readFields = S.decodeUnknownSync(S.NullishOr(fields));
-const readAgent = S.decodeUnknownSync(S.NullishOr(storedAgent));
-const findAgent = S.decodeUnknownOption(storedAgent);
-const readSelected = S.decodeUnknownSync(selectedAgent);
 
 const deviceFields = (kind: string) =>
   (registeredAgents("all").get(kind)?.deviceFields ?? []) as readonly string[];
@@ -81,14 +79,14 @@ function onDevice({ id, kind, name, avatar, settings }: AgentRecord, device: str
     ...(avatar && { avatar }),
     settings: {
       ...settings,
-      ...readFields(entry<unknown>(agentDeviceKey(id, device))),
+      ...entry(agentDeviceKey(id, device), fields),
     } as AgentSettings,
   };
 }
 
 export function getAgentEntry(id: AgentId): AgentEntry | undefined {
   if (!getOtterUser()) return;
-  const record = readAgent(entry<unknown>(agentKey(id)));
+  const record = entry(agentKey(id), storedAgent);
   return record ? onDevice(record, deviceId()) : undefined;
 }
 
@@ -96,11 +94,11 @@ export function getAgentEntry(id: AgentId): AgentEntry | undefined {
 export function getProviderSettings(): ProviderSettings {
   if (!getOtterUser()) return { selected: null, agents: [] };
   const device = deviceId();
-  const agents = entries<unknown>("agent/")
-    .flatMap(({ value }) => Option.getOrUndefined(findAgent(value)) ?? [])
+  const agents = entries("agent/", storedAgent)
+    .map(({ value }) => value)
     .sort((a, b) => a.addedAt - b.addedAt)
     .map((record) => onDevice(record, device));
-  return { selected: readSelected(entry<unknown>(SELECTED_KEY)), agents };
+  return { selected: entry(SELECTED_KEY, selectedAgent) ?? null, agents };
 }
 
 export const changedSettings = (before: Record<string, unknown>, after: Record<string, unknown>) =>
@@ -116,12 +114,7 @@ export const saveProviderSettings = (next: ProviderSettings) =>
     const current = getProviderSettings();
     const device = deviceId();
     const mutations: AgentMutation[] = [];
-    let addedAt = Math.max(
-      0,
-      ...entries<unknown>("agent/").map(
-        ({ value }) => Option.getOrUndefined(findAgent(value))?.addedAt ?? 0,
-      ),
-    );
+    let addedAt = Math.max(0, ...entries("agent/", storedAgent).map(({ value }) => value.addedAt));
     for (const agent of next.agents) {
       const before = current.agents.find((a) => a.id === agent.id);
       const after = split(agent.kind, agent.settings);
@@ -211,7 +204,7 @@ export function agentSecrets(
     const current = capture();
     const key = secretKey(id, name);
     return evaluate(() => {
-      if (own(name) || (value === null && entry(key) == null))
+      if (own(name) || (value === null && !hasEntry(key)))
         return commitSecrets(new Map([[key, value]]), current, () => undefined);
       return mutate([{ op: "secret.set", agent: id, name, value }], undefined, { current });
     }).pipe(
@@ -229,4 +222,4 @@ export function agentSecrets(
 }
 
 /** Not removed: it may only be out of sight, without the account. */
-export const agentExists = (id: AgentId) => entry(agentKey(id)) !== null;
+export const agentExists = (id: AgentId) => !entryRemoved(agentKey(id));

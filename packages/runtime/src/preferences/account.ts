@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
 import { prefKey } from "@otter/contracts/agent-sync";
 import { UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
 import { canImportLocalPreferences, entries, entry, mutate } from "../identity/account-sync.ts";
@@ -11,9 +12,9 @@ const uiKeys = new Set<string>(UI_PREFERENCE_FIELDS.keys);
 export const isUiKey = (name: string) => uiKeys.has(name);
 
 /** One saved preference. A damaged one reads as removed, so it can be set again. */
-export function accountPreference(name: string): unknown {
+export function accountPreference(name: string) {
   try {
-    return entry<unknown>(prefKey(name));
+    return entry(prefKey(name), S.Json);
   } catch (error) {
     if (error instanceof SyntaxError) return null;
     throw error;
@@ -22,7 +23,7 @@ export function accountPreference(name: string): unknown {
 
 export function accountPreferences(prefix = "") {
   const start = prefKey(prefix);
-  return new Map(entries<unknown>(start).map(({ key, value }) => [key.slice(start.length), value]));
+  return new Map(entries(start, S.Json).map(({ key, value }) => [key.slice(start.length), value]));
 }
 
 /** Only an installation's first account may adopt choices without a known owner. */

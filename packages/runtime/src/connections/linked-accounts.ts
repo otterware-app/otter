@@ -25,9 +25,13 @@ import type { MailAccount } from "@otter/contracts/mail-model";
 
 const key = (email: string) => email.toLowerCase();
 
+// Kept whole: a newer Otter may have saved more with it.
+const named = S.is(S.Struct({ email: S.String }));
+const storedMailbox = S.declare((value): value is MailboxRecord => named(value));
+
 /** The mailbox as the account has it: undefined if never added, null once removed. */
 export function recordOf(email: string): MailboxRecord | null | undefined {
-  return entry<MailboxRecord>(mailboxKey(email));
+  return entry(mailboxKey(email), storedMailbox);
 }
 
 /** What every device of the account knows of the mailbox. */
@@ -303,7 +307,7 @@ const addMailboxesFromElsewhere = Effect.fn("Identity.addMailboxesFromElsewhere"
 ) {
   const here = new Set(accounts.map((account) => key(account.email)));
   let added = false;
-  const records = entries<MailboxRecord>("mailbox/")
+  const records = entries("mailbox/", storedMailbox)
     .map(({ value }) => value)
     .sort((a, b) => a.addedAt - b.addedAt);
   for (const record of records) {

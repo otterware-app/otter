@@ -23,7 +23,7 @@ import { openNotificationInbox, openNotificationThread, setPlace } from "../fram
 import { useMailboxes } from "@otter/extension-mail/mobile/mailboxes";
 import { configureMailRefresh } from "./background-refresh.ts";
 import { followReadAlerts } from "./clear-read-alerts.ts";
-import { followMailDevice, pushMailboxes } from "./mail-device.ts";
+import { followMailDevice, pushMailboxes, readConfiguration } from "./mail-device.ts";
 import {
   createNotificationTapController,
   parseLocalMail,
@@ -109,9 +109,7 @@ export function useMailNotifications() {
 
   useEffect(() => {
     if (fake || configuration === undefined) return;
-    return followMailDevice(
-      configuration ? (JSON.parse(configuration) as Parameters<typeof followMailDevice>[0]) : null,
-    );
+    return followMailDevice(configuration ? readConfiguration(configuration) : null);
   }, [configuration]);
 
   useEffect(() => {
@@ -130,7 +128,7 @@ export function useMailNotifications() {
   useEffect(() => {
     if (benchmark) return;
     const configured = configuration
-      ? (JSON.parse(configuration) as { mailboxes: string[] }).mailboxes
+      ? readConfiguration(configuration).mailboxes
       : fakeEmails.split("\n");
     setMailNotificationPolicy((notification) => {
       const push = pushTrigger(notification);

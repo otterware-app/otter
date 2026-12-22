@@ -26,6 +26,7 @@ import {
   mutate,
   onSynced,
   ownsAccountData,
+  entryRemoved,
 } from "@otter/runtime/identity/account-sync";
 import { getProviderSettings } from "./settings.ts";
 import { logger } from "@otter/runtime/logger";
@@ -52,13 +53,11 @@ const turnRecord = S.StructWithRest(S.Struct({ turn: storedTurn }), [
   S.Record(recordKey, S.Unknown),
 ]);
 const readTurnRecord = S.decodeUnknownSync(turnRecord);
-const readChat = S.decodeUnknownSync(storedChat);
 const readListing = S.decodeUnknownOption(storedChat);
 const readRole = S.decodeUnknownSync(role);
 
 function record(id: string) {
-  const value = entry<unknown>(chatKey(id));
-  return value == null ? value : readChat(value);
+  return entry(chatKey(id), storedChat);
 }
 
 const device = (): Device => ({
@@ -193,7 +192,7 @@ function recoverableTurns(
   const outdated = isOutdated(before, chat);
   const storedById = new Map(stored.map((t) => [t.id, t]));
 
-  const wasDeleted = (turn: ChatTurn) => entry(turnKey(chat.id, turn.id)) === null;
+  const wasDeleted = (turn: ChatTurn) => entryRemoved(turnKey(chat.id, turn.id));
   const improves = (turn: ChatTurn, current: ChatTurn) => {
     if (outdated || same(current, turn)) return false;
     if (current.finishedAt !== undefined) return (turn.finishedAt ?? 0) > current.finishedAt;

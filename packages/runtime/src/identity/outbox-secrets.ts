@@ -1,9 +1,11 @@
 import { attempt, evaluate } from "../effects.ts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import type { AgentMutation } from "@otter/contracts/agent-sync";
 import { logger } from "../logger.ts";
 import { platform, type SqlDatabase } from "../platform.ts";
-import { setState, state } from "./account-store.ts";
+import { save, savedAs, state } from "./account-store.ts";
 
 type Protected = {
   op: "secret.set";
@@ -13,6 +15,10 @@ type Protected = {
   bytes: number;
 };
 export type StoredMutation = AgentMutation | Protected;
+
+const queuedFor = S.NullOr(
+  S.Struct({ agent: S.String, name: S.String, copy: S.NullOr(S.String) }),
+).pipe(S.catchDecoding(() => Effect.succeed(Option.some(null))));
 
 const PREFIX = "outbox-secret:";
 
@@ -32,7 +38,7 @@ export const protectChanges = Effect.fnUntraced(function* (
     const secretRef = PREFIX + crypto.randomUUID();
     const { value, ...fields } = change;
     const { agent, name } = fields;
-    yield* evaluate(() => setState(secretRef, { agent, name, copy: state("copy") }));
+    yield* evaluate(() => save(secretRef, { agent, name, copy: state("copy") }));
     yield* attempt(() => platform().secrets.set(secretRef, value));
     const bytes = new TextEncoder().encode(JSON.stringify(change)).byteLength;
     stored.push({ ...fields, secretRef, bytes });
@@ -46,7 +52,7 @@ export const openChange = Effect.fnUntraced(function* (
   if (!("secretRef" in change)) return change;
   const { secretRef, bytes: _, ...fields } = change;
   const { agent, name } = fields;
-  const binding = state<{ agent: string; name: string; copy: string }>(secretRef);
+  const binding = savedAs(secretRef, queuedFor);
   if (
     !secretRef.startsWith(PREFIX) ||
     binding?.agent !== agent ||

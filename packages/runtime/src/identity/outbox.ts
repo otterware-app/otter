@@ -77,7 +77,7 @@ function joinable(db: SqlDatabase, mutation: AgentMutation): Queued | undefined 
       "json_extract(mutation, '$.chat.id') = ? AND json_extract(mutation, '$.ifNewer') IS NULL";
     key = mutation.chat.id;
   } else return;
-  const sent = state<number>("sent") ?? 0;
+  const sent = state("sent") ?? 0;
   const since =
     mutation.op === "pref.set"
       ? sent

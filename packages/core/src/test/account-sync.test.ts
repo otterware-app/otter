@@ -273,6 +273,18 @@ describe("the account's mailboxes", () => {
     expect([...relay.linked].sort()).toEqual(["me@gmail.test", "work@example.test"]);
   });
 
+  it("add the mailboxes they can read when another one's record is damaged", async () => {
+    for (const [key, value] of [
+      ["mailbox/broken@example.test", { provider: "gmail", addedAt: 1 }],
+      ["mailbox/work@example.test", { email: "work@example.test", provider: "gmail", addedAt: 2 }],
+    ] as const)
+      relay.entries.set(key, { version: ++relay.head, value });
+    const mac = await device("mac");
+    await mac.catchUp();
+    const there = await mac.on(() => Effect.runPromise(mac.accounts.listAccounts()));
+    expect(there.map((account) => account.email)).toEqual(["work@example.test"]);
+  });
+
   it("take a sign-in's grant over a record from before grants were synced, and the next one's after", async () => {
     // As the relay imported it: no grant, which reads as every service.
     relay.entries.set("mailbox/work@example.test", {
