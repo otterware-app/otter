@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
@@ -69,12 +70,12 @@ beforeEach(async () => {
       delete: async (name: string) => void saved.delete(name),
     },
   } as unknown as Platform);
-  await loadOtterAccount();
+  await Effect.runPromise(loadOtterAccount());
 });
 
 it("removes the phone's push registration before ending its session", async () => {
   await signInWithPush();
-  await signOut();
+  await Effect.runPromise(signOut());
   expect(calls).toEqual(["DELETE /v1/push/device", "POST /v1/auth/sign-out"]);
   expect(relay.devices.size).toBe(0);
   expect(relay.sessions.size).toBe(0);
@@ -84,13 +85,13 @@ it("removes the phone's push registration before ending its session", async () =
 it("ends a session signed out offline at the next start", async () => {
   await signInWithPush();
   relay.online = false;
-  await signOut();
+  await Effect.runPromise(signOut());
   expect(getOtterUser()).toBeNull();
   expect(saved.has("otter-session")).toBe(false);
   expect(relay.devices.has("phone-session")).toBe(true);
 
   relay.online = true;
-  await loadOtterAccount();
+  await Effect.runPromise(loadOtterAccount());
   await vi.waitFor(() => {
     expect(relay.devices.size).toBe(0);
     expect(relay.sessions.size).toBe(0);

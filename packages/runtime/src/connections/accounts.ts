@@ -8,7 +8,7 @@ import {
   type ResourceKind,
 } from "@otter/contracts";
 import type { MailAccount } from "@otter/contracts/mail-model";
-import { SignInCancelledError } from "../identity/google.ts";
+import type { SignInCancelledError } from "../identity/google.ts";
 import { background } from "../background.ts";
 import { attempt, evaluate, RequestOrigin } from "../effects.ts";
 import { broadcast } from "../events.ts";
@@ -20,7 +20,7 @@ import { forgetGraph } from "./graph.ts";
 import { deleteImapPassword } from "./imap-passwords.ts";
 import { accountAdded, accountRemoved, recordOf } from "./linked-accounts.ts";
 import { removeResourceData, resourceEnabled, resourceFor } from "./resources.ts";
-import { mailboxSession, closeMailbox } from "./session.ts";
+import { mailboxSession, closeMailboxEffect } from "./session.ts";
 import { forgetSyncHealth } from "./sync-health.ts";
 
 function changed() {
@@ -60,13 +60,15 @@ export const saveOutlookAccount = Effect.fn("Connections.saveMicrosoft")(functio
   services?: ResourceKind[],
   assertActive = store.captureMailbox(signIn.email).assertActive,
 ) {
-  const saved = yield* attempt(() =>
-    store.commitAuthorization(signIn.email, assertActive, async () => {
-      const existing = await store.getAccount(signIn.email);
-      assertActive();
+  const saved = yield* store.commitAuthorizationEffect(
+    signIn.email,
+    assertActive,
+    Effect.gen(function* () {
+      const existing = yield* store.getAccountEffect(signIn.email);
+      yield* evaluate(() => assertActive());
       if (existing && (existing.provider !== "outlook" || existing.sharedVia)) {
-        await platform().microsoft?.removeTokens(signIn.email);
-        throw new Error(`${signIn.email} is already added.`);
+        yield* attempt(() => platform().microsoft?.removeTokens(signIn.email) ?? Promise.resolve());
+        return yield* Effect.fail(new Error(`${signIn.email} is already added.`));
       }
       const account = store.grantedAccount(
         {
@@ -81,7 +83,7 @@ export const saveOutlookAccount = Effect.fn("Connections.saveMicrosoft")(functio
         services,
         signIn.granted,
       );
-      await store.addAccount(account, assertActive);
+      yield* store.addAccountEffect(account, assertActive);
       return account;
     }),
   );
@@ -89,7 +91,10 @@ export const saveOutlookAccount = Effect.fn("Connections.saveMicrosoft")(functio
 });
 
 export const signIn = Effect.fn("Connections.signIn")(
-  function* (provider: "google" | "microsoft", options?: ConnectionOptions) {
+  function* (
+    provider: "google" | "microsoft",
+    options?: ConnectionOptions,
+  ): Effect.fn.Return<MailAccount, Error | SignInCancelledError> {
     const email = typeof options?.email === "string" ? options.email : undefined;
     const check = store.captureAuthorization(email);
     const origin = yield* RequestOrigin;
@@ -101,19 +106,19 @@ export const signIn = Effect.fn("Connections.signIn")(
     const chosen = parseServices(options?.services);
     const unavailable = chosen?.filter((kind) => !available.includes(kind));
     if (unavailable?.length) {
-      const existing = email && (yield* attempt(() => store.getAccount(email.toLowerCase())));
+      const existing = email && (yield* store.getAccountEffect(email.toLowerCase()));
       if (!existing || unavailable.some((kind) => !store.grantsService(existing, kind)))
         return yield* Effect.fail(new Error("Choose a service available on this device."));
     }
     const requested = chosen ?? (available.length === 1 ? available : undefined);
-    const services = yield* attempt(() => store.servicesToAsk(email, requested));
+    const services = yield* store.servicesToAsk(email, requested);
     yield* evaluate(() => check());
     if (provider === "microsoft") {
       const auth = platform().microsoft;
       if (!auth || !(yield* attempt(() => auth.available())))
         return yield* Effect.fail(new Error("This app can't sign in to Outlook."));
       yield* evaluate(() => check());
-      const existing = email ? yield* attempt(() => store.getAccount(email.toLowerCase())) : null;
+      const existing = email ? yield* store.getAccountEffect(email.toLowerCase()) : null;
       if (existing?.sharedVia)
         return yield* Effect.fail(new Error("Sign in with the account that shared this mailbox."));
       const sharedMail =
@@ -129,54 +134,63 @@ export const signIn = Effect.fn("Connections.signIn")(
     const result = yield* attempt(() => platform().google.addAccount(email, services, origin));
     const assertActive = () => check(result.id);
     yield* evaluate(assertActive);
-    const saved = yield* attempt(() =>
-      store.setGrantedServices(result.id, services, result.granted, assertActive),
+    const saved = yield* store.setGrantedServices(
+      result.id,
+      services,
+      result.granted,
+      assertActive,
     );
     return yield* signedIn(
       { ...saved, capabilities: result.capabilities ?? GMAIL_CAPABILITIES },
       assertActive,
     );
   },
-  Effect.catch((error) =>
-    error instanceof SignInCancelledError ? Effect.succeed(null) : Effect.fail(error),
-  ),
+  Effect.catchTag("SignInCancelledError", () => Effect.succeed(null)),
 );
 
-export function removeLocalAccount(accountId: string, check?: () => void) {
+export function removeLocalAccountEffect(
+  accountId: string,
+  check?: () => void,
+): Effect.Effect<void, Error> {
   const owner = store.captureMailbox();
   const previous = mailboxSession(accountId);
   const assertActive = () => {
     owner.assertActive();
     check?.();
   };
-  return store.commitAuthorization(accountId, assertActive, async () => {
-    previous.assertActive();
-    for (const mailbox of store.sharedWith(accountId)) {
-      await removeLocalAccount(mailbox.id, assertActive);
-      assertActive();
-    }
-    const kind = store.providerKindOf(accountId);
-    forgetRefusals(accountId);
-    forgetSyncHealth(accountId);
-    for (const service of ACCOUNT_SERVICES) {
-      await resourceFor(service)?.stop(accountId);
-      assertActive();
-    }
-    await closeMailbox(accountId);
-    assertActive();
-    if (kind === "imap") await deleteImapPassword(accountId);
-    else if (kind === "outlook") {
-      forgetGraph(accountId);
-      if (!store.sharedMailbox(accountId)) await platform().microsoft?.removeTokens(accountId);
-    } else await platform().google.removeTokens(accountId);
-    assertActive();
-    for (const service of ACCOUNT_SERVICES) {
-      assertActive();
-      await removeResourceData(service, accountId);
-    }
-    assertActive();
-    await store.removeAccount(accountId, assertActive);
-  });
+  return store.commitAuthorizationEffect(
+    accountId,
+    assertActive,
+    Effect.gen(function* () {
+      yield* evaluate(() => previous.assertActive());
+      for (const mailbox of store.sharedWith(accountId)) {
+        yield* removeLocalAccountEffect(mailbox.id, assertActive);
+        yield* evaluate(() => assertActive());
+      }
+      const kind = store.providerKindOf(accountId);
+      forgetRefusals(accountId);
+      forgetSyncHealth(accountId);
+      for (const service of ACCOUNT_SERVICES) {
+        yield* attempt(() => Promise.resolve(resourceFor(service)?.stop(accountId)));
+        yield* evaluate(() => assertActive());
+      }
+      yield* closeMailboxEffect(accountId);
+      yield* evaluate(() => assertActive());
+      if (kind === "imap") yield* deleteImapPassword(accountId);
+      else if (kind === "outlook") {
+        forgetGraph(accountId);
+        if (!store.sharedMailbox(accountId))
+          yield* attempt(() => platform().microsoft?.removeTokens(accountId) ?? Promise.resolve());
+      } else yield* attempt(() => platform().google.removeTokens(accountId));
+      yield* evaluate(() => assertActive());
+      for (const service of ACCOUNT_SERVICES) {
+        yield* evaluate(() => assertActive());
+        yield* attempt(() => Promise.resolve(removeResourceData(service, accountId)));
+      }
+      yield* evaluate(() => assertActive());
+      yield* store.removeAccountEffect(accountId, assertActive);
+    }),
+  );
 }
 
 export const removeConnection = Effect.fn("Connections.remove")(function* (accountId: string) {
@@ -184,11 +198,11 @@ export const removeConnection = Effect.fn("Connections.remove")(function* (accou
     return yield* Effect.fail(new Error("accountId is required."));
   const owner = store.captureMailbox();
   const mailbox = mailboxSession(accountId);
-  const account = yield* attempt(() => store.getAccount(accountId));
+  const account = yield* store.getAccountEffect(accountId);
   yield* evaluate(owner.assertActive);
   yield* evaluate(mailbox.assertActive);
   if (!account) return;
-  yield* attempt(() => removeLocalAccount(accountId, owner.assertActive));
+  yield* removeLocalAccountEffect(accountId, owner.assertActive);
   yield* evaluate(owner.assertActive);
   if (!account.sharedVia)
     yield* background("Identity.removeMailbox", accountRemoved(account.email));
@@ -200,3 +214,5 @@ export const cancelSignIn = () =>
     platform().google.cancelSignIn();
     platform().microsoft?.cancelSignIn();
   });
+export const removeLocalAccount = (...args: Parameters<typeof removeLocalAccountEffect>) =>
+  Effect.runPromise(removeLocalAccountEffect(...args));

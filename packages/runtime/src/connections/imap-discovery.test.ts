@@ -1,7 +1,8 @@
+import { gate } from "../testing.ts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "../platform.ts";
-import { discoverImap, knownImapServer, parseAutoconfig } from "./imap-discovery.ts";
+import { discoverImap, knownImapServer, parseAutoconfig, servesImap } from "./imap-discovery.ts";
 
 const GMX = `<clientConfig version="1.1">
   <emailProvider id="gmx.net">
@@ -245,4 +246,24 @@ describe("knownImapServer", () => {
     expect(knownImapServer("mail.smith-family.com")).toBe("other");
     expect(knownImapServer(null)).toBe("other");
   });
+});
+
+it("closes a probe socket that connects after the timeout", async () => {
+  vi.useFakeTimers();
+  try {
+    const close = vi.fn();
+    const socket = gate();
+    setPlatform({
+      kind: "web",
+      connect: () => socket.promise.then(() => ({ close })),
+    } as unknown as Platform);
+    const waiting = servesImap("delayed.example");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await waiting).toBe(false);
+    socket.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });

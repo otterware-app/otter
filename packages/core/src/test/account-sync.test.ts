@@ -1,3 +1,4 @@
+import { answering } from "@otter/runtime/testing";
 import { gate as makeGate } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
@@ -63,7 +64,7 @@ vi.mock("@otter/runtime/identity/otter-account", () => ({
   OTTER_SIGNED_OUT_MESSAGE: "Signed out",
   getOtterUser: () => account.user,
   onOtterAccountChange: () => {},
-  async relayRequest(method: string, route: string, body: unknown) {
+  relayRequestEffect: answering(async (method: string, route: string, body: unknown) => {
     if (relay.down) throw new RelayError(0, "offline");
     if (route === "/v1/agent-sync") return exchange(structuredClone(body as AgentSyncRequest));
     const email = decodeURIComponent(route.split("/")[3]?.split("?")[0] ?? "");
@@ -73,7 +74,7 @@ vi.mock("@otter/runtime/identity/otter-account", () => ({
     if (method === "GET")
       return { accounts: [...relay.linked].map((e) => ({ email: e, provider: "gmail" })) };
     return null;
-  },
+  }),
 }));
 vi.mock("@otter/runtime/modules", () => ({ runs: () => true, followUiPreferences: () => {} }));
 vi.mock("@otter/extension-mail/core/visibility", () => ({ turnedOffMailboxes: () => new Set() }));
@@ -121,7 +122,7 @@ async function device(name: string) {
   const settings = await import("@otter/runtime/preferences/settings-store");
   const accounts = await import("@otter/runtime/connections/account-store");
   const mailboxes = await import("@otter/runtime/connections/linked-accounts");
-  const remove = (id: string) => accounts.removeAccount(id);
+  const remove = (id: string) => accounts.removeAccountEffect(id);
   sync.onArrived("mailbox", () => void Effect.runPromise(mailboxes.followMailboxes(remove)));
   const on = async <T>(work: () => Promise<T>): Promise<T> => {
     current = name;

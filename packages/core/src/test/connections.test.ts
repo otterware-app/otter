@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@otter/runtime/connections/account-store", () => ({
-  listAccounts: async () => mocks.accounts,
+  listAccountsEffect: () => Effect.succeed(mocks.accounts),
   captureMailbox: () => ({ assertActive: () => {} }),
   grantsService: (a: MailAccount, service: string) =>
     !a.services || (a.services as string[]).includes(service),

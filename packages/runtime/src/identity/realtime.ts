@@ -5,7 +5,7 @@ import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import { evaluate } from "../effects.ts";
 import { supervised } from "../background.ts";
-import type { RelayEvent } from "@otter/contracts/relay";
+import { z } from "zod";
 import { backendCache, captureBackend } from "../cache.ts";
 import { createPresence } from "./presence.ts";
 
@@ -13,11 +13,26 @@ import { logger } from "../logger.ts";
 import { platform } from "../platform.ts";
 import { getOtterUser, getSessionToken } from "./otter-account.ts";
 
+const eventSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("mail"), email: z.string() }),
+  z.object({ type: z.literal("calendar"), email: z.string() }),
+  z.object({ type: z.literal("accounts") }),
+  z.object({ type: z.literal("agent-sync") }),
+  z.object({ type: z.literal("drive") }),
+  z.object({
+    type: z.literal("agent"),
+    pointer: z.object({
+      kind: z.enum(["message", "approval", "question", "finished"]),
+      sessionKey: z.string().nullish(),
+    }),
+  }),
+]);
+export type RealtimeEvent = z.infer<typeof eventSchema>;
 export type RealtimeState = "off" | "connecting" | "live";
 
 export type RealtimeHandlers = {
   onConnected: () => void;
-  onEvent: (event: RelayEvent) => void;
+  onEvent: (event: RealtimeEvent) => void;
   onStateChange: (state: RealtimeState) => void;
   /**
    * A connection failed before it opened: offline, or the relay refused the
@@ -103,7 +118,7 @@ export const realtime = backendCache(() => {
             return;
           }
           try {
-            handlers?.onEvent(JSON.parse(text) as RelayEvent);
+            handlers?.onEvent(eventSchema.parse(JSON.parse(text)));
           } catch (error) {
             logger.failure("realtime", "Bad event", error);
           }

@@ -13,7 +13,7 @@ import {
   captureAccount,
 } from "../account-copy.ts";
 import { backendCache, captureBackend } from "../cache.ts";
-import { attempt, evaluate, type Operations } from "../effects.ts";
+import { evaluate, type Operations } from "../effects.ts";
 import { toolChanges } from "../observers.ts";
 import { broadcast } from "../events.ts";
 import { logger, UserError } from "../logger.ts";
@@ -71,7 +71,7 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
     return openDirectory({ platform, developerMode, privateCatalog }, installs);
   }
 
-  let directory = yield* attempt(() => loadDirectory(options.privateCatalog));
+  let directory = yield* loadDirectory(options.privateCatalog);
   if (!running()) return yield* Effect.fail(new AccountChanged());
 
   function notify(owner: string) {
@@ -118,7 +118,7 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
       Effect.gen(function* () {
         const request = yield* evaluate(() => parse(catalogRequest.inspect.safeParse(input)));
         const { check } = yield* evaluate(() => session(request));
-        const release = yield* attempt(() => directory.inspect(request.json));
+        const release = yield* directory.inspect(request.json);
         yield* evaluate(check);
         return release;
       }),
@@ -127,8 +127,7 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
         const request = yield* evaluate(() => parse(catalogRequest.change.safeParse(input)));
         const { change } = request;
         const { state, save } = yield* evaluate(() => session(request));
-        const imported =
-          change.op === "import" ? yield* attempt(() => directory.inspect(change.json)) : undefined;
+        const imported = change.op === "import" ? yield* directory.inspect(change.json) : undefined;
         return yield* evaluate(() => {
           save(() => changeInstall(state, directory, change, imported));
           return structuredClone(directory.snapshot(state));
@@ -190,7 +189,7 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
     privateCatalog?: CatalogHost["privateCatalog"],
   ) {
     const generation = ++refresh;
-    const next = yield* attempt(() => loadDirectory(privateCatalog));
+    const next = yield* loadDirectory(privateCatalog);
     yield* evaluate(() => {
       if (!running()) throw new AccountChanged();
       if (generation !== refresh) throw changed();

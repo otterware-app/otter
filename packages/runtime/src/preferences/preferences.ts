@@ -2,9 +2,9 @@ import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { prefKey } from "@otter/contracts/agent-sync";
 import { OLD_THEME_KEYS, previousTheme, UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
-import { entry, syncAccountData } from "../identity/account-sync.ts";
+import { entry, syncAccountDataEffect } from "../identity/account-sync.ts";
 import { backendCache } from "../cache.ts";
-import { attempt, evaluate } from "../effects.ts";
+import { evaluate } from "../effects.ts";
 import { broadcast } from "../events.ts";
 import { localState } from "../local-state.ts";
 import { logger } from "../logger.ts";
@@ -56,7 +56,7 @@ const deviceUi = Effect.map(uiFile.read, (stored) =>
 const migrateAccountTheme = Effect.gen(function* () {
   if (entry(prefKey("otter:theme")) !== undefined) return;
   const theme = previousTheme((name) => entry(prefKey(name)));
-  if (theme) yield* attempt(() => share({ "otter:theme": theme }, true));
+  if (theme) yield* share({ "otter:theme": theme }, true);
 });
 
 const readUi = Effect.gen(function* () {
@@ -83,7 +83,7 @@ export function readUiPreferences(initialize = false): Effect.Effect<UiPreferenc
       session.user &&
       Object.keys(cached).length === 0
     ) {
-      yield* attempt(syncAccountData);
+      yield* syncAccountDataEffect();
       yield* evaluate(session.assertActive);
       yield* followPreferences;
       yield* evaluate(session.assertActive);
@@ -136,7 +136,7 @@ export function changeUiPreference(key: string, value: string, missing = false) 
           yield* migrateAccountTheme;
           yield* evaluate(session.assertActive);
         }
-        const changed = yield* attempt(() => share({ [key]: value }, missing));
+        const changed = yield* share({ [key]: value }, missing);
         if (!changed) return;
       } else {
         const changed = yield* uiFile.modify((current) => {
@@ -169,7 +169,7 @@ export const readBindings = Effect.suspend(() => {
       const saved = session.user && accountBindings();
       if (saved) return saved;
       if (!canImportPreferences()) return { rules: null };
-      const result = yield* attempt(readKeybindings);
+      const result = yield* readKeybindings();
       yield* evaluate(session.assertActive);
       return session.user ? (accountBindings() ?? result) : result;
     }),
@@ -187,9 +187,9 @@ export const changeKeybindings = Effect.fn("Preferences.changeKeybindings")(func
       let result: KeybindingsFile;
       if (session.user) {
         result = { rules: yield* evaluate(() => cleanKeybindings(rules)) };
-        yield* attempt(() => share({ [KEYBINDINGS]: result.rules }));
+        yield* share({ [KEYBINDINGS]: result.rules });
       } else {
-        result = yield* attempt(() => writeKeybindings(rules, session.assertActive));
+        result = yield* writeKeybindings(rules, session.assertActive);
       }
       yield* evaluate(session.assertActive);
       runtime().keys = result;
@@ -235,7 +235,7 @@ export const followPreferences = Effect.suspend(() => {
       };
       yield* evaluate(session.assertActive);
       if (rules) initial[KEYBINDINGS] = rules;
-      yield* attempt(() => share(initial, true));
+      yield* share(initial, true);
     }
     if (session.current()) yield* selectPreferences;
   });

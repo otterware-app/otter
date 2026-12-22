@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { answering } from "../testing.ts";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { setPlatform, type Platform } from "../platform.ts";
 
@@ -7,8 +9,8 @@ const store = new Map<string, unknown>();
 const sync = vi.fn(async () => {});
 const mutate = vi.fn(async (_mutations: unknown) => {});
 vi.mock("../json-file.ts", () => ({
-  readJson: async (name: string) => files.get(name),
-  writeJson: async (name: string, value: unknown) => void files.set(name, value),
+  readJsonEffect: (name: string) => Effect.sync(() => files.get(name)),
+  writeJsonEffect: (name: string, value: unknown) => Effect.sync(() => void files.set(name, value)),
 }));
 vi.mock("../logger.ts", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), failure: vi.fn() },
@@ -19,15 +21,15 @@ const user = { id: "test-user" };
 vi.mock("../identity/otter-account.ts", () => ({ getOtterUser: () => user }));
 vi.mock("../identity/account-sync.ts", () => ({
   canImportLocalPreferences: () => true,
-  syncAccountData: () => sync(),
-  mutate: (mutations: unknown) => mutate(mutations),
+  syncAccountDataEffect: answering(sync),
+  mutateEffect: answering(mutate),
   onArrived: () => {},
   entry: (key: string) => store.get(key),
   entries: (prefix: string) =>
     [...store].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
 }));
 vi.mock("./keybindings-store.ts", () => ({
-  readKeybindings: async () => ({ rules: null }),
+  readKeybindings: () => Effect.succeed({ rules: null }),
   writeKeybindings: vi.fn(),
 }));
 

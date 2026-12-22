@@ -1,8 +1,6 @@
-/**
- * Verifies JWTs that Google signs: ID tokens from Google sign-in, and the
- * OIDC tokens Pub/Sub attaches to push requests.
- */
-
+import { attempt } from "./effects.ts";
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from "jose";
 
 export interface GoogleClaims extends JWTPayload {
@@ -28,32 +26,38 @@ export function remoteKeys(url: string): JWTVerifyGetKey {
 }
 
 /** The token is malformed, forged, expired, meant for someone else, or lacks a verified email. */
-export class InvalidTokenError extends Error {}
+export class InvalidTokenError extends Data.TaggedError("InvalidTokenError")<{ message: string }> {
+  constructor(message: string) {
+    super({ message });
+  }
+}
 
 /**
  * Checks the signature, issuer, audience and lifetime, and that Google
  * verified the email address. Returns the claims, with the address lowercased.
  */
-export async function verifyGoogleJwt(
+const verifyGoogleJwtEffect = Effect.fnUntraced(function* (
   token: string,
   audience: string | string[],
   keys: JWTVerifyGetKey,
-): Promise<GoogleClaims & { email: string }> {
-  let claims: GoogleClaims;
-  try {
-    ({ payload: claims } = await jwtVerify<GoogleClaims>(token, keys, {
+): Effect.fn.Return<GoogleClaims & { email: string }, Error | InvalidTokenError> {
+  const { payload: claims } = yield* attempt(() =>
+    jwtVerify<GoogleClaims>(token, keys, {
       issuer: ["https://accounts.google.com", "accounts.google.com"],
       audience,
       algorithms: ["RS256"],
       requiredClaims: ["sub", "exp"],
       clockTolerance: 60,
-    }));
-  } catch (err) {
-    if (err instanceof errors.JOSEError) throw new InvalidTokenError(err.code);
-    throw err;
-  }
+    }),
+  ).pipe(
+    Effect.mapError((err) =>
+      err instanceof errors.JOSEError ? new InvalidTokenError(err.code) : err,
+    ),
+  );
   if (!claims.email || claims.email_verified !== true) {
-    throw new InvalidTokenError("ERR_EMAIL_NOT_VERIFIED");
+    return yield* Effect.fail(new InvalidTokenError("ERR_EMAIL_NOT_VERIFIED"));
   }
   return { ...claims, email: claims.email.toLowerCase() };
-}
+});
+export const verifyGoogleJwt = (...args: Parameters<typeof verifyGoogleJwtEffect>) =>
+  Effect.runPromise(verifyGoogleJwtEffect(...args));

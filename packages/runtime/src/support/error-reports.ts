@@ -1,42 +1,53 @@
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import { subscribe, supervised } from "../background.ts";
-import { attempt } from "../effects.ts";
+import * as Fiber from "effect/Fiber";
+import { z } from "zod";
 import type { ErrorReportsConfig } from "@otter/contracts/support";
 export type { ErrorReportsConfig } from "@otter/contracts/support";
 
 import { backendCache, captureBackend } from "../cache.ts";
-import { runCommit } from "../writes.ts";
+import { commit } from "../writes.ts";
 import { broadcast } from "../events.ts";
-import { readJson, writeJson } from "../json-file.ts";
+import { readJsonEffect, writeJsonEffect } from "../json-file.ts";
 import { platform } from "../platform.ts";
 import { getOtterUser, onOtterAccountChange } from "../identity/otter-account.ts";
-import { getSettings, onSettingsChanged } from "../preferences/settings-store.ts";
+import { readSettings, onSettingsChanged } from "../preferences/settings-store.ts";
 
-const installation = backendCache(() => ({ id: undefined as Promise<string> | undefined }));
+const installation = backendCache(() => ({
+  id: undefined as Fiber.Fiber<string, Error> | undefined,
+}));
 
-async function loadId() {
+const loadId = Effect.gen(function* () {
   const active = captureBackend();
-  const saved = await readJson<{ reportId?: string }>("error-reports.json");
+  const saved = z
+    .object({ reportId: z.string() })
+    .safeParse(yield* readJsonEffect("error-reports.json")).data;
   if (saved?.reportId) return saved.reportId;
-  if (!active()) throw new Error("The Otter backend closed.");
+  if (!active()) return yield* Effect.fail(new Error("The Otter backend closed."));
   const reportId = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
-  await runCommit(attempt(() => writeJson("error-reports.json", { reportId })));
+  yield* commit(writeJsonEffect("error-reports.json", { reportId }));
   return reportId;
-}
+});
 
-function reportId() {
+const reportId = Effect.suspend(() => {
   const current = installation();
-  return (current.id ??= loadId().catch((error: unknown) => {
-    current.id = undefined;
-    throw error;
-  }));
-}
+  if (current.id) return Fiber.join(current.id);
+  const id = Effect.runFork(loadId);
+  current.id = id;
+  id.addObserver((exit) => {
+    if (exit._tag === "Failure") current.id = undefined;
+  });
+  return Fiber.join(id);
+});
 
-export async function errorReportsConfig(): Promise<ErrorReportsConfig> {
+export const errorReportsConfigEffect = Effect.gen(function* (): Effect.fn.Return<
+  ErrorReportsConfig,
+  Error
+> {
   const active = captureBackend();
-  const [settings, reportIdValue] = await Promise.all([getSettings(), reportId()]);
-  if (!active()) throw new Error("The Otter backend closed.");
+  const [settings, reportIdValue] = yield* Effect.all([readSettings, reportId], { concurrency: 2 });
+  if (!active()) return yield* Effect.fail(new Error("The Otter backend closed."));
   const available = platform().errorReports === true;
   const otter = getOtterUser();
   return {
@@ -47,8 +58,8 @@ export async function errorReportsConfig(): Promise<ErrorReportsConfig> {
       ? { id: otter.id, email: otter.email, username: otter.name ?? undefined }
       : { id: reportIdValue },
   };
-}
-
+});
+export const errorReportsConfig = () => Effect.runPromise(errorReportsConfigEffect);
 export const followErrorReportsConfig = Effect.gen(function* () {
   if (!platform().errorReports) return;
   const run = yield* FiberSet.makeRuntime();
@@ -58,7 +69,7 @@ export const followErrorReportsConfig = Effect.gen(function* () {
     run(
       supervised(
         "Support.errorReports",
-        attempt(errorReportsConfig).pipe(
+        errorReportsConfigEffect.pipe(
           Effect.tap((config) =>
             Effect.sync(() => {
               if (revision === request) broadcast("errorReports:changed", config);

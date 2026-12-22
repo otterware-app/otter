@@ -1,11 +1,12 @@
+import * as Effect from "effect/Effect";
 import type { AgentMutation } from "@otter/contracts/agent-sync";
 import * as Semaphore from "effect/Semaphore";
 
 import { backendCache, captureBackend } from "../cache.ts";
-import { attempt } from "../effects.ts";
+import { attempt, evaluate } from "../effects.ts";
 import { logger } from "../logger.ts";
 import { platform } from "../platform.ts";
-import { runCommit } from "../writes.ts";
+import { commit } from "../writes.ts";
 import { accountDb, setState, state, transaction } from "./account-store.ts";
 import { protectChanges, clearUnusedSecrets, type StoredMutation } from "./outbox-secrets.ts";
 import { getOtterUser } from "./otter-account.ts";
@@ -18,8 +19,8 @@ const keychain = backendCache(() => ({
   versions: new Map<string, number>(),
 }));
 
-export const withSecretWrite = <A>(work: () => Promise<A>) =>
-  runCommit(Semaphore.withPermit(keychain().lock, attempt(work)));
+export const withSecretWrite = <A>(work: Effect.Effect<A, Error>) =>
+  commit(Semaphore.withPermit(keychain().lock, work));
 
 function secretName(key: string) {
   const [, agent, name] = key.split("/");
@@ -31,7 +32,10 @@ function invalidate(key: string) {
   versions.set(key, (versions.get(key) ?? 0) + 1);
 }
 
-export async function readAgentSecret(key: string, current: () => boolean): Promise<string> {
+const readAgentSecretEffect = Effect.fnUntraced(function* (
+  key: string,
+  current: () => boolean,
+): Effect.fn.Return<string, Error> {
   const owner = getOtterUser();
   if (!owner || !current()) return "";
   const user = state<string>("user");
@@ -42,14 +46,16 @@ export async function readAgentSecret(key: string, current: () => boolean): Prom
   const host = captureBackend();
   const { versions } = keychain();
   const version = versions.get(key);
-  const value = await platform()
-    .secrets.get(secretName(key))
-    .catch(() => null);
+  const value = yield* attempt(() => platform().secrets.get(secretName(key))).pipe(
+    Effect.catch(() => Effect.succeed(null)),
+  );
   if (!host() || !value || !current() || getOtterUser() !== owner || versions.get(key) !== version)
     return "";
-  if (recorded === null) setState(key, true);
+  if (recorded === null) yield* evaluate(() => setState(key, true));
   return value;
-}
+});
+export const readAgentSecret = (...args: Parameters<typeof readAgentSecretEffect>) =>
+  Effect.runPromise(readAgentSecretEffect(...args));
 
 type Changes = ReadonlyMap<string, string | null>;
 
@@ -68,35 +74,43 @@ export function commitSecrets(
   const check = () => {
     if (!valid()) throw new Error("The agent connection changed.");
   };
-  return withSecretWrite(async () => {
-    check();
-    const db = accountDb();
-    transaction(db, () => maskSecrets(changes.keys()));
-    for (const [key, value] of changes) {
-      check();
-      if (value === null) await secrets.delete(secretName(key));
-      else await secrets.set(secretName(key), value);
-    }
-    check();
-    try {
-      const queued = await protectChanges(mutations, valid);
-      check();
-      transaction(db, () => {
-        const connections = apply(queued);
-        for (const [key, value] of changes) {
-          const pending = connections?.get(key.split("/")[1]!);
-          setState(key, value !== null && (pending ? { pending } : true));
-        }
-      });
-    } catch (error) {
-      await clearUnusedSecrets(db);
-      throw error;
-    }
-  });
+  return withSecretWrite(
+    Effect.gen(function* () {
+      yield* evaluate(() => check());
+      const db = accountDb();
+      yield* evaluate(() => transaction(db, () => maskSecrets(changes.keys())));
+      for (const [key, value] of changes) {
+        yield* evaluate(() => check());
+        if (value === null) yield* attempt(() => secrets.delete(secretName(key)));
+        else yield* attempt(() => secrets.set(secretName(key), value));
+      }
+      yield* evaluate(() => check());
+      const outcome = yield* Effect.result(
+        Effect.gen(function* () {
+          const queued = yield* protectChanges(mutations, valid);
+          yield* evaluate(() => check());
+          yield* evaluate(() =>
+            transaction(db, () => {
+              const connections = apply(queued);
+              for (const [key, value] of changes) {
+                const pending = connections?.get(key.split("/")[1]!);
+                setState(key, value !== null && (pending ? { pending } : true));
+              }
+            }),
+          );
+        }),
+      );
+      if (outcome._tag === "Failure") {
+        const error = outcome.failure;
+        yield* clearUnusedSecrets(db);
+        return yield* Effect.fail(error);
+      }
+    }),
+  );
 }
 
 export function writeDeviceSecret(key: string, value: string | null, current = () => true) {
-  return commitSecrets(new Map([[key, value]]), current, () => undefined);
+  return Effect.runPromise(commitSecrets(new Map([[key, value]]), current, () => undefined));
 }
 
 export function maskSecrets(keys: Iterable<string>, through?: number) {
@@ -112,7 +126,10 @@ export function maskSecrets(keys: Iterable<string>, through?: number) {
 
 // Run under the same lock as applying a relay response, so pending local changes
 // are replayed over that response before any key reaches the keychain.
-export async function saveRemoteSecrets(changes: Changes, agents: Set<string>) {
+export const saveRemoteSecrets = Effect.fnUntraced(function* (
+  changes: Changes,
+  agents: Set<string>,
+) {
   const active = captureBackend();
   const owner = getOtterUser();
   const current = () => active() && owner === getOtterUser();
@@ -120,34 +137,47 @@ export async function saveRemoteSecrets(changes: Changes, agents: Set<string>) {
   let ok = true;
   for (const [key, value] of changes) {
     if (!current()) return false;
-    try {
-      const name = secretName(key);
-      const changed = value === null || (await secrets.get(name).catch(() => null)) !== value;
-      if (!current()) return false;
-      if (value === null) await secrets.delete(name);
-      else if (changed) await secrets.set(name, value);
-      if (!current()) return false;
-      setState(key, value !== null);
-      if (changed) agents.add(key.split("/")[1]!);
-    } catch (error) {
+    const outcome = yield* Effect.result(
+      Effect.gen(function* () {
+        const name = secretName(key);
+        const changed =
+          value === null ||
+          (yield* attempt(() => secrets.get(name)).pipe(
+            Effect.catch(() => Effect.succeed(null)),
+          )) !== value;
+        if (!current()) return false;
+        if (value === null) yield* attempt(() => secrets.delete(name));
+        else if (changed) yield* attempt(() => secrets.set(name, value));
+        if (!current()) return false;
+        yield* evaluate(() => setState(key, value !== null));
+        if (changed) agents.add(key.split("/")[1]!);
+      }),
+    );
+    if (outcome._tag === "Success" && outcome.success === false) return false;
+    if (outcome._tag === "Failure") {
+      const error = outcome.failure;
       ok = false;
       logger.failure("agent-sync", "Couldn't keep an agent's secret", error, { phase: "sync" });
     }
   }
   return ok;
-}
+});
 
 export function clearSecrets(keys: Iterable<string>) {
   const { secrets } = platform();
-  return withSecretWrite(async () => {
-    await clearUnusedSecrets(accountDb());
-    for (const key of keys) {
-      invalidate(key);
-      try {
-        await secrets.delete(secretName(key));
-      } catch (error) {
-        logger.failure("agent-sync", "Couldn't remove an agent's secret", error, { phase: "sync" });
+  return withSecretWrite(
+    Effect.gen(function* () {
+      yield* clearUnusedSecrets(accountDb());
+      for (const key of keys) {
+        invalidate(key);
+        const outcome = yield* Effect.result(attempt(() => secrets.delete(secretName(key))));
+        if (outcome._tag === "Failure") {
+          const error = outcome.failure;
+          logger.failure("agent-sync", "Couldn't remove an agent's secret", error, {
+            phase: "sync",
+          });
+        }
       }
-    }
-  });
+    }),
+  );
 }

@@ -1,7 +1,10 @@
+import { z } from "zod";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
 import { backendCache, captureBackend } from "../cache.ts";
-import { attempt } from "../effects.ts";
-import { runCommit } from "../writes.ts";
+import { attempt, evaluate } from "../effects.ts";
+import { commit } from "../writes.ts";
 import { setState, state } from "./account-store.ts";
 import { observers } from "../observers.ts";
 import { request } from "./relay-transport.ts";
@@ -20,15 +23,31 @@ export const SESSION_SECRET = "otter-session";
 
 export { OTTER_SIGNED_OUT_MESSAGE, RelayError } from "./errors.ts";
 
-type Session = {
-  token: string | null;
-  user: RelayUser;
-  /** What the relay's `/v1/me` last said the account sets: lab overrides and entitlements. */
-  flags?: Record<string, boolean | string>;
-  entitlements?: string[];
-};
+const profile = z.looseObject({
+  user: z.looseObject({
+    id: z.string().min(1),
+    email: z.string(),
+    name: z.string().nullable().catch(null),
+    picture: z.string().nullable().catch(null),
+  }),
+  flags: z
+    .record(z.string(), z.union([z.boolean(), z.string()]))
+    .optional()
+    .catch(undefined),
+  entitlements: z.array(z.string()).optional().catch(undefined),
+});
+const sessionSchema = z.looseObject({ token: z.string().nullable(), ...profile.shape });
+type Session = Pick<MeResponse, "user" | "flags" | "entitlements"> & { token: string | null };
+const meResponse = profile.extend({
+  pushTopic: z.string().catch(""),
+  outlook: z.boolean().optional().catch(undefined),
+});
+const readMe = (token?: string) =>
+  request("GET", "/v1/me", { token }).pipe(
+    Effect.flatMap((raw) => evaluate(() => meResponse.parse(raw))),
+  );
 
-type PrepareAccount = (user: string | null, discard?: boolean) => Promise<void>;
+type PrepareAccount = (user: string | null, discard?: boolean) => Effect.Effect<void, Error>;
 const sessions = backendCache(() => ({
   current: null as Session | null,
   // Expiry and explicit sign-out may race for the same login.
@@ -43,8 +62,8 @@ function beginSignIn() {
   sessions().attempt = started;
   return started;
 }
-const writeSession = (work: () => Promise<void>) =>
-  runCommit(Semaphore.withPermit(sessions().writes, attempt(work)));
+const writeSession = (work: Effect.Effect<void, Error>) =>
+  commit(Semaphore.withPermit(sessions().writes, work));
 const account = observers("session");
 const flags = observers("flags");
 const drive = observers("drive");
@@ -67,7 +86,9 @@ export function getOtterAccountFlags(): {
 const fromMe = ({ user, flags, entitlements }: MeResponse) => ({ user, flags, entitlements });
 
 /** Keeps what `/v1/me` answered for the signed-in account's flags and entitlements. */
-export async function followMe(me: MeResponse): Promise<void> {
+export const followMe = Effect.fnUntraced(function* (
+  me: MeResponse,
+): Effect.fn.Return<void, Error> {
   const current = sessions().current;
   if (!current || current.user.id !== me.user.id) return;
   if (
@@ -75,22 +96,29 @@ export async function followMe(me: MeResponse): Promise<void> {
     JSON.stringify([me.flags, me.entitlements])
   )
     return;
-  await writeSession(async () => {
-    const identity = sessions();
-    if (identity.current?.user !== current.user) return;
-    const updated = { ...current, flags: me.flags, entitlements: me.entitlements };
-    if (!usesCookie()) await platform().secrets.set(SESSION_SECRET, JSON.stringify(updated));
-    identity.current = updated;
-    flags.notify();
-  });
-}
+  yield* writeSession(
+    Effect.gen(function* () {
+      const identity = sessions();
+      if (identity.current?.user !== current.user) return;
+      const updated = { ...current, flags: me.flags, entitlements: me.entitlements };
+      if (!usesCookie())
+        yield* attempt(() => platform().secrets.set(SESSION_SECRET, JSON.stringify(updated)));
+      identity.current = updated;
+      flags.notify();
+    }),
+  );
+});
 
 /** Asks the relay what it sets for the account now. */
-export async function refreshOtterAccount(): Promise<MeResponse> {
-  const me = await relayRequest<MeResponse>("GET", "/v1/me");
-  await followMe(me);
+export const refreshOtterAccount = Effect.fnUntraced(function* (): Effect.fn.Return<
+  MeResponse,
+  Error
+> {
+  const raw = yield* relayRequestEffect<unknown>("GET", "/v1/me");
+  const me = yield* evaluate(() => meResponse.parse(raw));
+  yield* followMe(me);
   return me;
-}
+});
 
 const usesCookie = () => platform().relaySession === "cookie";
 
@@ -99,51 +127,57 @@ function markSessionEnded() {
   if (!usesCookie() && !state("session-ended")) setState("session-ended", true);
 }
 
-async function persist(session: Session | null) {
+const persist = Effect.fnUntraced(function* (session: Session | null) {
   if (usesCookie()) return;
   if (session) {
-    await platform().secrets.set(SESSION_SECRET, JSON.stringify(session));
+    yield* attempt(() => platform().secrets.set(SESSION_SECRET, JSON.stringify(session)));
   } else {
-    markSessionEnded();
-    try {
-      await platform().secrets.delete(SESSION_SECRET);
-    } catch (error) {
+    yield* evaluate(() => markSessionEnded());
+    const outcome = yield* Effect.result(attempt(() => platform().secrets.delete(SESSION_SECRET)));
+    if (outcome._tag === "Failure") {
+      const error = outcome.failure;
       logger.failure("otter-account", "Couldn't remove the ended session", error);
       return;
     }
   }
-  if (state("session-ended")) setState("session-ended", false);
-}
+  if (state("session-ended")) yield* evaluate(() => setState("session-ended", false));
+});
 
 function setSession(next: Session | null, expected: symbol, end?: "expired" | "sign-out") {
   const identity = sessions();
-  return writeSession(async () => {
-    if (identity !== sessions() || expected !== (next ? identity.attempt : identity.login)) {
-      if (next) throw new Error("The Otter account changed.");
-      return;
-    }
-    const previous = identity.current;
-    if (next) {
-      if (!next.user?.id) throw new RelayError(0, "The relay didn't return a session.");
-      // Don't discard a local copy for a login the keychain couldn't save.
-      await persist(next);
-      if (expected !== identity.attempt) {
-        await persist(previous);
-        throw new SignInCancelledError();
+  return writeSession(
+    Effect.gen(function* () {
+      if (identity !== sessions() || expected !== (next ? identity.attempt : identity.login)) {
+        if (next) return yield* Effect.fail(new Error("The Otter account changed."));
+        return;
       }
-    }
-    if (!next) markSessionEnded();
-    if (!next && end !== "expired") identity.login = Symbol();
-    const detached = previous && previous.user.id !== next?.user.id;
-    if (detached) identity.current = null;
-    const prepared = identity.prepare?.(next?.user.id ?? null, end === "sign-out");
-    if (detached || end === "sign-out") account.notify();
-    await prepared;
-    if (!next) return persist(null);
-    identity.login = Symbol();
-    identity.current = next;
-    account.notify();
-  });
+      const previous = identity.current;
+      if (next) {
+        if (!next.user?.id)
+          return yield* Effect.fail(new RelayError(0, "The relay didn't return a session."));
+        // Don't discard a local copy for a login the keychain couldn't save.
+        yield* persist(next);
+        if (expected !== identity.attempt) {
+          yield* persist(previous);
+          return yield* Effect.fail(new SignInCancelledError());
+        }
+      }
+      if (!next) yield* evaluate(() => markSessionEnded());
+      if (!next && end !== "expired") identity.login = Symbol();
+      const detached = previous && previous.user.id !== next?.user.id;
+      if (detached) identity.current = null;
+      const prepare = identity.prepare?.(next?.user.id ?? null, end === "sign-out");
+      const prepared = prepare
+        ? yield* Effect.forkChild(prepare, { startImmediately: true })
+        : undefined;
+      if (detached || end === "sign-out") account.notify();
+      if (prepared) yield* Fiber.join(prepared);
+      if (!next) return yield* persist(null);
+      identity.login = Symbol();
+      identity.current = next;
+      account.notify();
+    }),
+  );
 }
 
 export function forgetSession() {
@@ -155,38 +189,45 @@ export function forgetSession() {
   identity.entitlements = { from: undefined, set: new Set() };
 }
 
-async function savedSession(): Promise<Session | null> {
-  if (usesCookie()) return { token: null, ...fromMe(await request<MeResponse>("GET", "/v1/me")) };
+const savedSession = Effect.fnUntraced(function* (): Effect.fn.Return<Session | null, Error> {
+  if (usesCookie()) return { token: null, ...fromMe(yield* readMe()) };
   if (state("session-ended")) {
-    await persist(null);
+    yield* persist(null);
     return null;
   }
-  const saved = await platform().secrets.get(SESSION_SECRET);
+  const saved = yield* attempt(() => platform().secrets.get(SESSION_SECRET));
   if (!saved) return null;
-  if (platform().kind !== "mobile" || saved.startsWith("{")) return JSON.parse(saved) as Session;
+  if (platform().kind !== "mobile" || saved.startsWith("{"))
+    return yield* evaluate(() => sessionSchema.parse(JSON.parse(saved)));
   // Swift Otter Agents stored only the bearer token. Look up its account before rewriting it.
-  try {
-    const me = await request<MeResponse>("GET", "/v1/me", { token: saved });
-    const next = { token: saved, ...fromMe(me) };
-    await platform().secrets.set(SESSION_SECRET, JSON.stringify(next));
-    return next;
-  } catch (error) {
-    if (error instanceof RelayError && error.status === 401) await persist(null);
+  const outcome = yield* Effect.result(
+    Effect.gen(function* () {
+      const me = yield* readMe(saved);
+      const next = { token: saved, ...fromMe(me) };
+      yield* attempt(() => platform().secrets.set(SESSION_SECRET, JSON.stringify(next)));
+      return next;
+    }),
+  );
+  if (outcome._tag === "Failure") {
+    const error = outcome.failure;
+    if (error instanceof RelayError && error.status === 401) yield* persist(null);
     return null;
-  }
-}
+  } else return outcome.success;
+});
 
-export async function loadOtterAccount(prepare?: PrepareAccount): Promise<void> {
+export const loadOtterAccount = Effect.fnUntraced(function* (
+  prepare?: PrepareAccount,
+): Effect.fn.Return<void, Error> {
   const identity = sessions();
   beginSignIn();
   identity.prepare = prepare;
-  const saved = await savedSession().catch(() => null);
+  const saved = yield* savedSession().pipe(Effect.catch(() => Effect.succeed(null)));
   const next = saved?.user?.id ? saved : null;
-  await prepare?.(next?.user.id ?? null);
+  if (prepare) yield* prepare(next?.user.id ?? null);
   identity.login = Symbol();
   identity.current = next;
-  if (platform().kind === "mobile") void retryPhoneSignOuts();
-}
+  if (platform().kind === "mobile") yield* Effect.forkDetach(retryPhoneSignOuts());
+});
 
 export function getOtterUser(): RelayUser | null {
   return sessions().current?.user ?? null;
@@ -196,34 +237,37 @@ export function getSessionToken(): string | null {
   return sessions().current?.token ?? null;
 }
 
-export async function relayRequest<T = null>(
+export const relayRequestEffect = Effect.fnUntraced(function* <T = null>(
   method: string,
   route: string,
   body?: unknown,
   signal?: AbortSignal,
-): Promise<T> {
+): Effect.fn.Return<T, Error | RelayError> {
   const { current, login } = sessions();
-  if (!current) throw new RelayError(401, OTTER_SIGNED_OUT_MESSAGE);
+  if (!current) return yield* Effect.fail(new RelayError(401, OTTER_SIGNED_OUT_MESSAGE));
   const active = captureBackend();
-  try {
-    const value = await request<T>(method, route, { body, token: current.token, signal });
-    if (!active() || sessions().current?.user !== current.user)
-      throw new Error("The Otter account changed.");
-    return value;
-  } catch (err) {
-    if (
-      !signal?.aborted &&
-      active() &&
-      err instanceof RelayError &&
-      err.status === 401 &&
-      sessions().current?.user === current.user
-    ) {
-      logger.warn("otter-account", "The relay ended this session; signing out");
-      await setSession(null, login, "expired");
-    }
-    throw err;
-  }
-}
+  const value = yield* request<T>(method, route, { body, token: current.token, signal }).pipe(
+    Effect.catchTag("RelayError", (err) =>
+      Effect.gen(function* () {
+        if (
+          !signal?.aborted &&
+          active() &&
+          err.status === 401 &&
+          sessions().current?.user === current.user
+        ) {
+          logger.warn("otter-account", "The relay ended this session; signing out");
+          yield* setSession(null, login, "expired");
+        }
+        return yield* Effect.fail(err);
+      }),
+    ),
+  );
+  if (!active() || sessions().current?.user !== current.user)
+    return yield* Effect.fail(new Error("The Otter account changed."));
+  return value;
+});
+export const relayRequest = <T = null>(...args: Parameters<typeof relayRequestEffect>) =>
+  Effect.runPromise(relayRequestEffect<T>(...args));
 
 function createClient(token: string | null) {
   const { relayUrl, deviceName, appVersion } = platform();
@@ -255,26 +299,29 @@ function auth() {
   return client;
 }
 
-async function unwrap<T>(
-  call: Promise<
+const unwrap = Effect.fnUntraced(function* <T>(
+  call: () => Promise<
     { data: T; error: null } | { data: null; error: { status: number; message?: string } }
   >,
-  attempt?: symbol,
-): Promise<T> {
+  started?: symbol,
+): Effect.fn.Return<T, Error> {
   const active = captureBackend();
   const { current, login } = sessions();
   const previous = current?.user;
-  const { data, error } = await call;
-  if (attempt && attempt !== sessions().attempt) throw new SignInCancelledError();
+  const { data, error } = yield* attempt(call);
+  if (started && started !== sessions().attempt)
+    return yield* Effect.fail(new SignInCancelledError());
   if (!active() || previous !== sessions().current?.user)
-    throw new Error("The Otter account changed.");
+    return yield* Effect.fail(new Error("The Otter account changed."));
   if (error) {
-    if (!attempt && error.status === 401 && previous && previous === sessions().current?.user)
-      await setSession(null, login, "expired");
-    throw new RelayError(error.status, error.message || `The relay answered ${error.status}.`);
+    if (!started && error.status === 401 && previous && previous === sessions().current?.user)
+      yield* setSession(null, login, "expired");
+    return yield* Effect.fail(
+      new RelayError(error.status, error.message || `The relay answered ${error.status}.`),
+    );
   }
   return data;
-}
+});
 
 function signedIn(): void {
   if (!sessions().current) throw new RelayError(401, OTTER_SIGNED_OUT_MESSAGE);
@@ -285,20 +332,23 @@ export function cancelSignIn() {
   platform().google.cancelSignIn();
 }
 
-export async function signIn(authorize: () => Promise<string>): Promise<RelayUser> {
+export const signIn = Effect.fnUntraced(function* (
+  authorize: () => Promise<string>,
+): Effect.fn.Return<RelayUser, Error | SignInCancelledError> {
   const started = beginSignIn();
-  const idToken = await authorize();
-  if (started !== sessions().attempt) throw new SignInCancelledError();
+  const idToken = yield* attempt(() => authorize());
+  if (started !== sessions().attempt) return yield* Effect.fail(new SignInCancelledError());
   let token: string | null = null;
-  const data = await unwrap(
-    auth().signIn.social(
-      { provider: "google", idToken: { token: idToken } },
-      { onSuccess: (ctx) => void (token = ctx.response.headers.get("set-auth-token")) },
-    ),
+  const data = yield* unwrap(
+    () =>
+      auth().signIn.social(
+        { provider: "google", idToken: { token: idToken } },
+        { onSuccess: (ctx) => void (token = ctx.response.headers.get("set-auth-token")) },
+      ),
     started,
   );
   if (!data || !("user" in data) || (!token && !usesCookie())) {
-    throw new RelayError(0, "The relay didn't return a session.");
+    return yield* Effect.fail(new RelayError(0, "The relay didn't return a session."));
   }
   const { user } = data;
   const relayUser: RelayUser = {
@@ -307,52 +357,59 @@ export async function signIn(authorize: () => Promise<string>): Promise<RelayUse
     name: user.name || null,
     picture: user.image ?? null,
   };
-  await setSession({ token, user: relayUser }, started);
+  yield* setSession({ token, user: relayUser }, started);
   logger.info("otter-account", "Signed in");
   return relayUser;
-}
+});
 
-export async function signInWithSession(token: string): Promise<RelayUser> {
+const signInWithSessionEffect = Effect.fnUntraced(function* (
+  token: string,
+): Effect.fn.Return<RelayUser, Error> {
   const started = beginSignIn();
-  const me = await request<MeResponse>("GET", "/v1/me", { token });
-  await setSession({ token, ...fromMe(me) }, started);
+  const me = yield* readMe(token);
+  yield* setSession({ token, ...fromMe(me) }, started);
   return me.user;
-}
+});
+export const signInWithSession = (...args: Parameters<typeof signInWithSessionEffect>) =>
+  Effect.runPromise(signInWithSessionEffect(...args));
 
-export async function clearOtterSession(): Promise<void> {
+const clearOtterSessionEffect = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error> {
   beginSignIn();
-  await setSession(null, sessions().login);
-}
+  yield* setSession(null, sessions().login);
+});
+export const clearOtterSession = (...args: Parameters<typeof clearOtterSessionEffect>) =>
+  Effect.runPromise(clearOtterSessionEffect(...args));
 
-export async function signInRedirect(callbackURL: string): Promise<string> {
+export const signInRedirect = Effect.fnUntraced(function* (
+  callbackURL: string,
+): Effect.fn.Return<string, Error | SignInCancelledError> {
   const started = beginSignIn();
-  const data = await unwrap(
-    auth().signIn.social({ provider: "google", callbackURL, disableRedirect: true }),
+  const data = yield* unwrap(
+    () => auth().signIn.social({ provider: "google", callbackURL, disableRedirect: true }),
     started,
   );
-  if (!data || !("url" in data) || !data.url) throw new RelayError(0, "No sign-in URL.");
+  if (!data || !("url" in data) || !data.url)
+    return yield* Effect.fail(new RelayError(0, "No sign-in URL."));
   return data.url;
-}
+});
 
-export function signOut(): Promise<void> {
+export const signOut = Effect.fnUntraced(function* () {
   beginSignIn();
-  const current = sessions().current;
-  const started = sessions().login;
-  if (!current) return setSession(null, started, "sign-out");
-  return runCommit(
-    attempt(async () => {
-      try {
-        if (platform().kind === "mobile" && current.token) await endPhoneSession(current.token);
-        else await auth().signOut();
-      } catch (error) {
-        logger.failure("otter-account", "Couldn't end the relay session", error);
-      } finally {
-        await setSession(null, started, "sign-out");
-      }
-    }),
+  const { current, login } = sessions();
+  if (!current) return yield* setSession(null, login, "sign-out");
+  const remote =
+    platform().kind === "mobile" && current.token
+      ? endPhoneSession(current.token)
+      : attempt(() => auth().signOut());
+  yield* commit(
+    remote.pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => logger.failure("otter-account", "Couldn't end the relay session", error)),
+      ),
+      Effect.andThen(() => setSession(null, login, "sign-out")),
+    ),
   );
-}
-
+});
 function deviceName(userAgent: string | null | undefined): string {
   const ua = userAgent ?? "";
   const mac = /^Otter Mail\/\S+ \((.+)\)$/.exec(ua)?.[1];
@@ -375,12 +432,12 @@ function deviceName(userAgent: string | null | undefined): string {
   return browser ? `${browser} (web)` : "Unknown device";
 }
 
-export async function listDevices(): Promise<OtterDevice[]> {
-  signedIn();
-  const [sessions, current] = await Promise.all([
-    unwrap(auth().listSessions()),
-    unwrap(auth().getSession()),
-  ]);
+export const listDevices = Effect.fnUntraced(function* (): Effect.fn.Return<OtterDevice[], Error> {
+  yield* evaluate(() => signedIn());
+  const [sessions, current] = yield* Effect.all(
+    [unwrap(() => auth().listSessions()), unwrap(() => auth().getSession())],
+    { concurrency: 2 },
+  );
   return (sessions ?? [])
     .map((s) => ({
       token: s.token,
@@ -389,17 +446,19 @@ export async function listDevices(): Promise<OtterDevice[]> {
       lastActiveAt: new Date(s.updatedAt).getTime(),
     }))
     .sort((a, b) => Number(b.current) - Number(a.current) || b.lastActiveAt - a.lastActiveAt);
-}
+});
 
-export async function signOutDevice(token: string): Promise<void> {
-  signedIn();
-  await unwrap(auth().revokeSession({ token }));
-}
+export const signOutDevice = Effect.fnUntraced(function* (
+  token: string,
+): Effect.fn.Return<void, Error> {
+  yield* evaluate(() => signedIn());
+  yield* unwrap(() => auth().revokeSession({ token }));
+});
 
-export async function deleteOtterAccount(): Promise<void> {
-  signedIn();
+export const deleteOtterAccount = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error> {
+  yield* evaluate(() => signedIn());
   beginSignIn();
   const started = sessions().login;
-  await unwrap(auth().deleteUser({}));
-  await setSession(null, started, "sign-out");
-}
+  yield* unwrap(() => auth().deleteUser({}));
+  yield* setSession(null, started, "sign-out");
+});

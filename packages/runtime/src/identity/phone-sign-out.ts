@@ -1,81 +1,92 @@
+import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { backendCache, captureBackend } from "../cache.ts";
-import { attempt } from "../effects.ts";
+import { attempt, evaluate } from "../effects.ts";
 import { logger } from "../logger.ts";
 import { platform, type Platform } from "../platform.ts";
-import { runCommit } from "../writes.ts";
+import { commit } from "../writes.ts";
 import { RelayError } from "./errors.ts";
 import { request } from "./relay-transport.ts";
 
 const PENDING = "otter-pending-sign-outs";
 const writes = backendCache(() => Semaphore.makeUnsafe(1));
 
-async function pending(host: Platform): Promise<string[]> {
-  const tokens: unknown = JSON.parse((await host.secrets.get(PENDING)) ?? "[]");
+const pending = Effect.fnUntraced(function* (host: Platform): Effect.fn.Return<string[], Error> {
+  const raw = yield* attempt(() => host.secrets.get(PENDING));
+  const tokens: unknown = yield* evaluate(() => JSON.parse(raw ?? "[]"));
   return Array.isArray(tokens) ? tokens.filter((token) => typeof token === "string" && token) : [];
-}
+});
 
 function update(host: Platform, change: (tokens: Set<string>) => void) {
-  return runCommit(
+  return commit(
     Semaphore.withPermit(
       writes(),
-      attempt(async () => {
-        const tokens = new Set(await pending(host));
+      Effect.gen(function* () {
+        const tokens = new Set(yield* pending(host));
         change(tokens);
-        if (tokens.size) await host.secrets.set(PENDING, JSON.stringify([...tokens]));
-        else await host.secrets.delete(PENDING);
+        if (tokens.size)
+          yield* attempt(() => host.secrets.set(PENDING, JSON.stringify([...tokens])));
+        else yield* attempt(() => host.secrets.delete(PENDING));
       }),
     ),
   );
 }
 
 // A 401 means the old session has already ended. Only outages need another attempt.
-function retryIfUnreachable(error: unknown) {
-  if (!(error instanceof RelayError) || !error.status || error.status >= 500) throw error;
+function retryIfUnreachable(error: Error) {
+  if (!(error instanceof RelayError) || !error.status || error.status >= 500)
+    return Effect.fail(error);
+  return Effect.void;
 }
 
-async function end(host: Platform, token: string, current: () => boolean) {
-  await request("DELETE", "/v1/push/device", { token }, host).catch(retryIfUnreachable);
+const end = Effect.fnUntraced(function* (host: Platform, token: string, current: () => boolean) {
+  yield* request("DELETE", "/v1/push/device", { token }, host).pipe(
+    Effect.catch(retryIfUnreachable),
+  );
   if (!current()) return;
-  await request("POST", "/v1/auth/sign-out", { token, body: {} }, host).catch(retryIfUnreachable);
-}
+  yield* request("POST", "/v1/auth/sign-out", { token, body: {} }, host).pipe(
+    Effect.catch(retryIfUnreachable),
+  );
+});
 
-export async function endPhoneSession(token: string): Promise<void> {
+export const endPhoneSession = Effect.fnUntraced(function* (
+  token: string,
+): Effect.fn.Return<void, Error> {
   const host = platform();
   const current = captureBackend();
-  try {
-    await end(host, token, current);
-  } catch (error) {
+  const outcome = yield* Effect.result(end(host, token, current));
+  if (outcome._tag === "Failure") {
+    const error = outcome.failure;
     if (!current()) return;
     logger.failure(
       "otter-account",
       "Couldn't end the relay session; retrying at next start",
       error,
     );
-    await update(host, (tokens) => tokens.add(token));
+    yield* update(host, (tokens) => tokens.add(token));
   }
-}
+});
 
-export async function retryPhoneSignOuts(): Promise<void> {
+export const retryPhoneSignOuts = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error> {
   const host = platform();
   const current = captureBackend();
-  try {
-    const ended = new Set<string>();
-    for (const token of await pending(host)) {
-      if (!current()) return;
-      try {
-        await end(host, token, current);
-        ended.add(token);
-      } catch {
-        // Leave this token pending without delaying the others.
+  const outcome = yield* Effect.result(
+    Effect.gen(function* () {
+      const ended = new Set<string>();
+      for (const token of yield* pending(host)) {
+        if (!current()) return;
+        const result = yield* Effect.result(end(host, token, current));
+        if (result._tag === "Success") ended.add(token);
       }
-    }
-    if (current() && ended.size)
-      await update(host, (tokens) => {
-        for (const token of ended) tokens.delete(token);
-      });
-  } catch (error) {
+      if (current() && ended.size)
+        yield* update(host, (tokens) => {
+          for (const token of ended) tokens.delete(token);
+        });
+    }),
+  );
+  if (outcome._tag === "Failure") {
+    const error = outcome.failure;
     if (current())
       logger.failure("otter-account", "Couldn't end sessions signed out offline", error);
   }
-}
+});

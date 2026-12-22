@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import { utf8Decode, utf8Encode } from "@otter/shared/bytes";
@@ -54,26 +55,26 @@ describe("account-store", () => {
   });
 
   it("asks a sign-in for the services chosen, keeping those an account already has", async () => {
-    expect(await servicesToAsk(undefined, undefined)).toBeUndefined();
-    expect(await servicesToAsk(undefined, ["calendar"])).toEqual(["calendar"]);
-    expect(await servicesToAsk(undefined, ["mail", "calendar"])).toBeUndefined();
+    expect(await Effect.runPromise(servicesToAsk(undefined, undefined))).toBeUndefined();
+    expect(await Effect.runPromise(servicesToAsk(undefined, ["calendar"]))).toEqual(["calendar"]);
+    expect(await Effect.runPromise(servicesToAsk(undefined, ["mail", "calendar"]))).toBeUndefined();
 
     await addAccount({ id: "cal@x.com", email: "cal@x.com", name: "Cal" });
-    await setGrantedServices("cal@x.com", ["calendar"]);
+    await Effect.runPromise(setGrantedServices("cal@x.com", ["calendar"]));
     expect(grantsService("cal@x.com", "mail")).toBe(false);
     expect(grantsService("cal@x.com", "calendar")).toBe(true);
     // Signing in again without a choice, or to allow mail too: never fewer than it has.
-    expect(await servicesToAsk("cal@x.com", undefined)).toEqual(["calendar"]);
-    expect(await servicesToAsk("Cal@x.com", ["mail"])).toBeUndefined();
+    expect(await Effect.runPromise(servicesToAsk("cal@x.com", undefined))).toEqual(["calendar"]);
+    expect(await Effect.runPromise(servicesToAsk("Cal@x.com", ["mail"]))).toBeUndefined();
 
     // What consent granted wins over what was asked: here Calendar was unticked.
-    await setGrantedServices("cal@x.com", undefined, ["mail"]);
+    await Effect.runPromise(setGrantedServices("cal@x.com", undefined, ["mail"]));
     expect(grantsService("cal@x.com", "calendar")).toBe(false);
 
-    await setGrantedServices("cal@x.com", ["calendar"], ["mail", "calendar"]);
+    await Effect.runPromise(setGrantedServices("cal@x.com", ["calendar"], ["mail", "calendar"]));
     expect(await getAccount("cal@x.com")).not.toHaveProperty("services");
     expect(grantsService("cal@x.com", "mail")).toBe(true);
     // An account that has every service keeps them, whatever is asked.
-    expect(await servicesToAsk("cal@x.com", ["calendar"])).toBeUndefined();
+    expect(await Effect.runPromise(servicesToAsk("cal@x.com", ["calendar"]))).toBeUndefined();
   });
 });

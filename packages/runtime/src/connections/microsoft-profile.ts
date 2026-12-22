@@ -1,19 +1,23 @@
+import { z } from "zod";
+import { evaluate } from "../effects.ts";
+import * as Effect from "effect/Effect";
 import { toBase64 } from "@otter/shared/bytes";
-import { GraphError, graph, graphBytes } from "./graph.ts";
+import { GraphError, askGraph, askGraphBytes } from "./graph.ts";
 
-export async function readProfile(
+export const readProfile = Effect.fnUntraced(function* (
   accountId: string,
   assertActive: () => void,
-): Promise<{ name?: string; picture?: string }> {
-  const me = await graph<{ displayName?: string }>(accountId, "/me?$select=displayName");
-  assertActive();
-  let picture: string | undefined;
-  try {
-    const bytes = await graphBytes(accountId, "/me/photos/64x64/$value");
-    if (bytes.length > 0) picture = `data:image/jpeg;base64,${toBase64(bytes)}`;
-  } catch (err) {
-    // No photo set (404), or a personal account's photo Graph won't serve.
-    if (!(err instanceof GraphError)) throw err;
-  }
+): Effect.fn.Return<{ name?: string; picture?: string }, Error> {
+  const me = yield* askGraph(
+    z.object({ displayName: z.string().optional().catch(undefined) }),
+    accountId,
+    "/me?$select=displayName",
+  );
+  yield* evaluate(assertActive);
+  // No photo set (404), or a personal account's photo Graph won't serve.
+  const bytes = yield* askGraphBytes(accountId, "/me/photos/64x64/$value").pipe(
+    Effect.catch((err) => (err instanceof GraphError ? Effect.succeed(null) : Effect.fail(err))),
+  );
+  const picture = bytes?.length ? `data:image/jpeg;base64,${toBase64(bytes)}` : undefined;
   return { name: me.displayName?.trim() || undefined, picture };
-}
+});

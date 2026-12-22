@@ -13,8 +13,7 @@ import { registeredAgents } from "../extensions.ts";
 import type { SqlDatabase } from "../platform.ts";
 import { ownId, transaction } from "./account-store.ts";
 import { maskSecrets } from "./agent-secrets.ts";
-import { acknowledge } from "./outbox.ts";
-import type { StoredMutation } from "./outbox-secrets.ts";
+import { acknowledge, storedMutation } from "./outbox.ts";
 
 /** What a change touched: each entry as it was before (to tell what really changed), and secrets to write. */
 export type Touched = {
@@ -156,7 +155,7 @@ export function applyPage(
     reconcile(db, local, changes, complete);
     const retained = new Set<string>();
     for (const row of db.prepare("SELECT mutation FROM agent_outbox ORDER BY id").all()) {
-      const queued = JSON.parse(String(row.mutation)) as StoredMutation;
+      const queued = storedMutation.parse(JSON.parse(String(row.mutation)));
       if (!("secretRef" in queued)) applyMutation(local, queued);
       else if (local.get(agentKey(queued.agent))) {
         // Already committed to this device. A relay echo must not replace the newer key.

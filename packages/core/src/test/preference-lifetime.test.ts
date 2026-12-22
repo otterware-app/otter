@@ -1,3 +1,4 @@
+import { answering } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
@@ -31,8 +32,8 @@ vi.mock("@otter/runtime/identity/otter-account", () => ({
 }));
 vi.mock("@otter/runtime/identity/account-sync", () => ({
   canImportLocalPreferences: () => account.canImport,
-  syncAccountData: account.sync,
-  mutate: account.mutate,
+  syncAccountDataEffect: answering(account.sync),
+  mutateEffect: answering(account.mutate),
   entry: (key: string) => account.prefs.get(key),
   entries: (prefix: string) =>
     Array.from(account.prefs, ([key, value]) => ({ key, value })).filter(({ key }) =>

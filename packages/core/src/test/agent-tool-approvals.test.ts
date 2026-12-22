@@ -14,8 +14,9 @@ vi.mock("@otter/runtime/platform", () => {
   return { platform: () => host };
 });
 vi.mock("@otter/runtime/json-file", () => ({
-  readJson: async (name: string) => structuredClone(files.get(name) ?? null),
-  writeJson: async (name: string, value: unknown) => void files.set(name, structuredClone(value)),
+  readJsonEffect: (name: string) => Effect.sync(() => structuredClone(files.get(name) ?? null)),
+  writeJsonEffect: (name: string, value: unknown) =>
+    Effect.sync(() => void files.set(name, structuredClone(value))),
 }));
 
 const { runAgentTool, answerToolApproval } =

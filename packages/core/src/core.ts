@@ -105,7 +105,7 @@ function backendLayer(extensions: readonly CoreExtension[], options: CoreOptions
 
 export type Core = ReturnType<typeof transport> & { shutdown(): Promise<void> };
 
-export async function startCore(
+export function startCore(
   platform: Platform,
   extensions: readonly CoreExtension[] = [],
   options: CoreOptions = {},
@@ -117,29 +117,34 @@ export async function startCore(
     Layer.provide(hostLayer(platform, options.modules)),
   );
   const runtime = ManagedRuntime.make(layer);
-  try {
-    const { router, scope } = await runtime.runPromise(Backend);
-    let closed = false;
-    const remote = transport(router, async (operation) => {
-      const exit = await runtime.runPromiseExit(
-        Effect.provideService(operation, BackendScope, scope),
-      );
-      if (exit._tag === "Success") return exit.value;
-      if (closed && Cause.hasInterruptsOnly(exit.cause)) throw new BackendStopped();
-      throw Cause.squash(exit.cause);
-    });
-    return {
-      channels: () => (closed ? [] : router.channels()),
-      invoke: (...args) => (closed ? Promise.reject(new BackendStopped()) : remote.invoke(...args)),
-      call: (...args) =>
-        closed ? Promise.resolve({ error: new BackendStopped().message }) : remote.call(...args),
-      shutdown: () => {
-        closed = true;
-        return runtime.dispose();
-      },
-    };
-  } catch (error) {
-    await runtime.dispose();
-    throw error;
-  }
+  return Effect.runPromise(
+    runtime.contextEffect.pipe(
+      Effect.map((context): Core => {
+        const { router, scope } = Context.get(context, Backend);
+        let closed = false;
+        const remote = transport(router, async (operation) => {
+          const exit = await runtime.runPromiseExit(
+            Effect.provideService(operation, BackendScope, scope),
+          );
+          if (exit._tag === "Success") return exit.value;
+          if (closed && Cause.hasInterruptsOnly(exit.cause)) throw new BackendStopped();
+          throw Cause.squash(exit.cause);
+        });
+        return {
+          channels: () => (closed ? [] : router.channels()),
+          invoke: (...args) =>
+            closed ? Promise.reject(new BackendStopped()) : remote.invoke(...args),
+          call: (...args) =>
+            closed
+              ? Promise.resolve({ error: new BackendStopped().message })
+              : remote.call(...args),
+          shutdown: () => {
+            closed = true;
+            return Effect.runPromise(runtime.disposeEffect);
+          },
+        };
+      }),
+      Effect.onError(() => runtime.disposeEffect),
+    ),
+  );
 }

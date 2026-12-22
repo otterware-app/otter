@@ -61,6 +61,7 @@ vi.mock("@otter/runtime/connections/linked-accounts", () => ({
   accountAdded: actions.added,
   accountRemoved: actions.removed,
   accountEdited: actions.edited,
+  accountEditedEffect: (...args: unknown[]) => answering(actions.edited)(...args),
   recordOf: () => null,
 }));
 vi.mock("@otter/extension-mail/core/protocols/index", async (original) => ({

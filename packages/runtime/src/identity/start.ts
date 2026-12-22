@@ -3,7 +3,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import { onShutdown } from "../background.ts";
-import { attempt } from "../effects.ts";
 import { Host } from "../host.ts";
 import { runs } from "../modules.ts";
 import { keepDeviceId, openAccountSync, selectAccountData } from "./account-sync.ts";
@@ -22,9 +21,10 @@ export type AccountImport = {
 const openIdentity = Effect.fn("Identity.open")(function* (options: AccountImport) {
   const host = yield* Host;
   yield* onShutdown(forgetSession);
-  yield* onShutdown(openAccountSync(options.existingAgentOutbox));
+  const stop = openAccountSync(options.existingAgentOutbox);
+  yield* Effect.addFinalizer(stop);
   if (options.existingDeviceId) keepDeviceId(options.existingDeviceId);
-  yield* Effect.uninterruptible(attempt(() => loadOtterAccount(selectAccountData)));
+  yield* Effect.uninterruptible(loadOtterAccount(selectAccountData));
 
   yield* openConnections;
   const { setMailPushDevice, setAgentPushDevice, ...common } = identity;

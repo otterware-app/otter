@@ -1,3 +1,6 @@
+import { z } from "zod";
+import { attempt, evaluate } from "../effects.ts";
+import * as Effect from "effect/Effect";
 import type { KeybindingRule, KeybindingsFile } from "@otter/contracts/operations";
 export type { KeybindingRule, KeybindingsFile } from "@otter/contracts/operations";
 import { captureBackend } from "../cache.ts";
@@ -9,19 +12,21 @@ export const KEYBINDINGS_FILE = "keybindings.json";
 
 const MAX_RULES = 256;
 
+const rule = z.object({
+  key: z.string().trim().max(64),
+  command: z.string().trim().min(1).max(128),
+});
 function asRule(value: unknown): KeybindingRule | null {
-  if (!value || typeof value !== "object") return null;
-  const v = value as Record<string, unknown>;
-  if (typeof v.key !== "string" || typeof v.command !== "string") return null;
-  const key = v.key.trim();
-  const command = v.command.trim();
-  return key.length <= 64 && command && command.length <= 128 ? { key, command } : null;
+  return rule.safeParse(value).data ?? null;
 }
 
-export async function readKeybindings(): Promise<KeybindingsFile> {
-  const bytes = await platform()
-    .files.read(KEYBINDINGS_FILE)
-    .catch(() => null);
+export const readKeybindings = Effect.fnUntraced(function* (): Effect.fn.Return<
+  KeybindingsFile,
+  Error
+> {
+  const bytes = yield* attempt(() => platform().files.read(KEYBINDINGS_FILE)).pipe(
+    Effect.catch(() => Effect.succeed(null)),
+  );
   if (!bytes) return { rules: null };
   let parsed: unknown;
   try {
@@ -35,7 +40,7 @@ export async function readKeybindings(): Promise<KeybindingsFile> {
     .map(asRule)
     .filter((r): r is KeybindingRule => r !== null);
   return { rules };
-}
+});
 
 export function cleanKeybindings(rules: unknown): KeybindingRule[] {
   if (!Array.isArray(rules)) throw new Error("rules must be an array");
@@ -45,25 +50,25 @@ export function cleanKeybindings(rules: unknown): KeybindingRule[] {
     .slice(-MAX_RULES);
 }
 
-export async function writeKeybindings(
+export const writeKeybindings = Effect.fnUntraced(function* (
   rules: unknown,
   assertActive: () => void,
-): Promise<KeybindingsFile> {
-  const clean = cleanKeybindings(rules);
+): Effect.fn.Return<KeybindingsFile, Error> {
+  const clean = yield* evaluate(() => cleanKeybindings(rules));
   const host = captureBackend();
   const { files } = platform();
-  const previous = await files.read(KEYBINDINGS_FILE);
-  assertActive();
-  await files.write(KEYBINDINGS_FILE, JSON.stringify(clean, null, 2) + "\n");
-  try {
-    assertActive();
-  } catch (error) {
+  const previous = yield* attempt(() => files.read(KEYBINDINGS_FILE));
+  yield* evaluate(() => assertActive());
+  yield* attempt(() => files.write(KEYBINDINGS_FILE, JSON.stringify(clean, null, 2) + "\n"));
+  const result = yield* Effect.result(evaluate(assertActive));
+  if (result._tag === "Failure") {
+    const error = result.failure;
     if (host()) {
-      if (previous) await files.write(KEYBINDINGS_FILE, previous);
-      else await files.remove(KEYBINDINGS_FILE);
+      if (previous) yield* attempt(() => files.write(KEYBINDINGS_FILE, previous));
+      else yield* attempt(() => files.remove(KEYBINDINGS_FILE));
     }
-    throw error;
+    return yield* Effect.fail(error);
   }
   logger.info("keybindings", `wrote ${clean.length} rules`);
   return { rules: clean };
-}
+});

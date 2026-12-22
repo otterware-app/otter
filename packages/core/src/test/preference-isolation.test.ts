@@ -1,3 +1,4 @@
+import { answering } from "@otter/runtime/testing";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -37,19 +38,21 @@ const user = (id: string) => ({ id, email: id + "@example.test", name: null, pic
 const sent: AgentSyncRequest[] = [];
 
 vi.mock("@otter/runtime/identity/relay-transport", () => ({
-  async request(_method: string, route: string, opts: { token: string; body: AgentSyncRequest }) {
-    if (route === "/v1/me") return { user: user(opts.token) };
-    if (route === "/v1/agent-sync") {
-      sent.push(opts.body);
-      return {
-        lastMutationId: opts.body.mutations.at(-1)?.id ?? 0,
-        version: 1,
-        changes: [],
-        more: false,
-      };
-    }
-    throw new RelayError(401, "Session expired");
-  },
+  request: answering(
+    async (_method: string, route: string, opts: { token: string; body: AgentSyncRequest }) => {
+      if (route === "/v1/me") return { user: user(opts.token) };
+      if (route === "/v1/agent-sync") {
+        sent.push(opts.body);
+        return {
+          lastMutationId: opts.body.mutations.at(-1)?.id ?? 0,
+          version: 1,
+          changes: [],
+          more: false,
+        };
+      }
+      throw new RelayError(401, "Session expired");
+    },
+  ),
 }));
 vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({ followMailboxArrangement: vi.fn() }));
 vi.mock("@otter/extension-mail/core/accounts/alias-mailboxes", () => ({
@@ -140,10 +143,10 @@ async function fixture(installed = false) {
     close = async () => {
       await Effect.runPromise(Scope.close(scope, Exit.void));
       stopMail();
-      await stop();
+      await Effect.runPromise(stop());
       forgetSession();
     };
-    await loadOtterAccount(selectAccountData);
+    await Effect.runPromise(loadOtterAccount(selectAccountData));
     const api = await Effect.runPromise(openPreferences);
     await Effect.runPromise(Scope.provide(api.follow, scope));
   }
@@ -274,7 +277,7 @@ it("keeps standalone choices separate from account edits and restores unsent edi
   });
   expect(queued()).toEqual(pending);
   await expire();
-  await signOut();
+  await Effect.runPromise(signOut());
   await signInWithSession("b");
   await follow();
   expect(await getUiPreferences()).toEqual({});

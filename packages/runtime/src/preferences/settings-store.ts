@@ -3,7 +3,7 @@ import * as Semaphore from "effect/Semaphore";
 import { DEFAULT_SETTINGS, type AppSettings } from "@otter/contracts";
 import { getOtterUser } from "../identity/otter-account.ts";
 import { backendCache } from "../cache.ts";
-import { attempt, evaluate } from "../effects.ts";
+import { evaluate } from "../effects.ts";
 import { localState } from "../local-state.ts";
 import { accountPreferences, canImportPreferences, SETTING, share } from "./account.ts";
 import { preferenceSession } from "./session.ts";
@@ -113,7 +113,7 @@ export const changeSettings = Effect.fn("Preferences.changeSettings")(function* 
     }, check);
     yield* evaluate(check);
     if (synced && session.user) {
-      yield* attempt(() => share(syncedSettings(patch)));
+      yield* share(syncedSettings(patch));
       yield* evaluate(check);
     }
     const updated = resolveSettings(device);

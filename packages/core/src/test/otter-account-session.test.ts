@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { platform, setPlatform, type Platform } from "@otter/runtime/platform";
@@ -13,7 +14,7 @@ import {
   signInWithSession,
 } from "@otter/runtime/identity/otter-account";
 import { retryPhoneSignOuts } from "@otter/runtime/identity/phone-sign-out";
-import { gate } from "@otter/runtime/testing";
+import { answering, gate } from "@otter/runtime/testing";
 
 let database: DatabaseSync;
 const saved = new Map<string, string>();
@@ -77,10 +78,12 @@ it("does not adopt a credential refused by the relay", async () => {
 it("keeps the active user's identity when refreshing flags", async () => {
   vi.stubGlobal("fetch", async () => Response.json({ user }));
   const active = await signInWithSession("current");
-  await followMe({ user: { ...user }, pushTopic: "", flags: { lab: true } });
+  await Effect.runPromise(followMe({ user: { ...user }, pushTopic: "", flags: { lab: true } }));
   expect(getOtterUser()).toBe(active);
   expect(getOtterAccountFlags().flags).toEqual({ lab: true });
-  await followMe({ user: { ...user, id: "other" }, pushTopic: "", flags: { lab: false } });
+  await Effect.runPromise(
+    followMe({ user: { ...user, id: "other" }, pushTopic: "", flags: { lab: false } }),
+  );
   expect(getOtterUser()).toBe(active);
   expect(JSON.parse(saved.get("otter-session")!)).toEqual({
     token: "current",
@@ -92,7 +95,7 @@ it("keeps the active user's identity when refreshing flags", async () => {
 it("ignores an incomplete stored session without claiming the local copy", async () => {
   saved.set("otter-session", JSON.stringify({ token: "incomplete" }));
   const prepare = vi.fn(async () => {});
-  await loadOtterAccount(prepare);
+  await Effect.runPromise(loadOtterAccount(answering(prepare)));
   expect(getOtterUser()).toBeNull();
   expect(prepare).toHaveBeenCalledWith(null);
 });
@@ -132,7 +135,7 @@ it("keeps a pending sign-out on its original phone when the backend changes", as
     await finish.promise;
     return new Response(null, { status: 204 });
   });
-  const retry = retryPhoneSignOuts();
+  const retry = Effect.runPromise(retryPhoneSignOuts());
   await started.promise;
   forgetSession();
   const remove = vi.fn(async () => {});
@@ -162,7 +165,7 @@ it("removes finished retries while preserving outages and concurrent phone sign-
     }
     return new Response(null, { status: 204 });
   });
-  await retryPhoneSignOuts();
+  await Effect.runPromise(retryPhoneSignOuts());
   expect(revoked).toEqual(["ended", "busy", "active"]);
   expect(JSON.parse(saved.get(PENDING)!)).toEqual(["busy", "new"]);
 });
@@ -173,11 +176,15 @@ it("ignores an old 401 while preparing a new session for the same account", asyn
   const response = gate();
   const expired = gate();
   saved.set("otter-session", JSON.stringify({ token: "previous", user }));
-  await loadOtterAccount(async () => {
-    if (getSessionToken() !== "previous") return;
-    preparing.resolve();
-    await release.promise;
-  });
+  await Effect.runPromise(
+    loadOtterAccount(
+      answering(async () => {
+        if (getSessionToken() !== "previous") return;
+        preparing.resolve();
+        await release.promise;
+      }),
+    ),
+  );
   vi.stubGlobal("fetch", async (url: string) => {
     if (url.endsWith("/v1/me")) return Response.json({ user });
     await response.promise;
@@ -195,4 +202,16 @@ it("ignores an old 401 while preparing a new session for the same account", asyn
   expect(await old).toMatchObject({ status: 401 });
   expect(getSessionToken()).toBe("new");
   expect(JSON.parse(saved.get("otter-session")!).token).toBe("new");
+});
+
+it("keeps unfamiliar session and user fields when refreshing flags", async () => {
+  const session = {
+    token: "current",
+    user: { ...user, futureName: "unchanged", signInMethods: ["future"] },
+    future: 42,
+  };
+  saved.set("otter-session", JSON.stringify(session));
+  await Effect.runPromise(loadOtterAccount());
+  await Effect.runPromise(followMe({ user, pushTopic: "", flags: { lab: true } }));
+  expect(JSON.parse(saved.get("otter-session")!)).toEqual({ ...session, flags: { lab: true } });
 });
