@@ -56,6 +56,11 @@ function reference() {
       Object.assign(surface, surface.anyOf[0]);
       delete surface.anyOf;
     }
+    // Editors read a field's description beside its type.
+    if (surface.allOf?.every((part) => Object.keys(part).join() === "description")) {
+      Object.assign(surface, ...surface.allOf);
+      delete surface.allOf;
+    }
   }
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",

@@ -1,10 +1,3 @@
-export {
-  providerRefusal,
-  retryAt,
-  ProviderOffline,
-  ProviderTimedOut,
-  type ProviderFailure,
-} from "@otter/runtime/connections/provider-failure";
 export { extensionManifest, type ExtensionManifest } from "@otter/contracts/extensions";
 export type {
   CoreExtension,
@@ -15,6 +8,9 @@ export type { ConnectionProvider } from "@otter/runtime/connections/registry";
 export { platform, interactionsFor, type Platform } from "@otter/runtime/platform";
 export {
   connectionFailure,
+  ProviderOffline,
+  ProviderSignedOut,
+  ProviderTimedOut,
   providerRefusal,
   type ProviderFailure,
   retryAt,

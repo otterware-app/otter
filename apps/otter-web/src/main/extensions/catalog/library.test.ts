@@ -83,14 +83,16 @@ it("combines accent-insensitive names, publisher IDs and actions inside the chos
 it("finds a renamed release and newly offered tools without labeling them installed", () => {
   const project = entry("studio.notes", "Notebook", true);
   const manifest = project.latest!.otter;
-  project.latest!.otter = defineExtension({
-    ...manifest,
-    name: "Meeting journal",
-    permissions: [...manifest.permissions, "agent.read"],
-    contributes: {
-      ...manifest.contributes,
-      tools: [{ id: "find", title: "Read a meeting", action: "list" }],
-    },
+  Object.assign(project.latest!, {
+    otter: defineExtension({
+      ...manifest,
+      name: "Meeting journal",
+      permissions: [...manifest.permissions, "agent.read"],
+      contributes: {
+        ...manifest.contributes,
+        tools: [{ id: "find", title: "Read a meeting", action: "list" }],
+      },
+    }),
   });
   const browse = {
     ...initialBrowse,

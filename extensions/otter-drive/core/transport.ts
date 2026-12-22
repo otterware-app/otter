@@ -1,7 +1,13 @@
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { current } from "./cache.ts";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
 import {
+  attempt,
+  platform,
+  subscribe,
+  utf8Encode,
   connectionFailure,
   providerRefusal,
   retryAt,
@@ -9,10 +15,7 @@ import {
   ProviderTimedOut,
   ProviderSignedOut,
   type ProviderFailure,
-} from "@otter/runtime/connections/provider-failure";
-import * as Deferred from "effect/Deferred";
-import * as Effect from "effect/Effect";
-import { attempt, platform, subscribe, utf8Encode } from "@otter/core/extension-kit";
+} from "@otter/core/extension-kit";
 import { DEFAULT_API_URL } from "@otter/contracts/drive";
 import { failure } from "./answers.ts";
 import { assertCurrent, type Session, credentials, signedOut } from "./account.ts";

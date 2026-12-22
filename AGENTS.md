@@ -153,7 +153,7 @@ setting usually needs no new package. Read [architecture](docs/architecture.md) 
   never edited), the phone's palette, type and fonts over the same names (`src/phone.ts`),
   `useTheme()` (`src/theme.ts`), and the components under `@otter/ui`'s names, drawn with
   `StyleSheet` (no Tailwind on native). Lint keeps the DOM and `@otter/ui` out of all three.
-- `packages/contracts` holds shared models, Zod schemas, typed operations and events
+- `packages/contracts` holds shared models, Effect schemas, typed operations and events
   (`src/operations.ts`, `src/events.ts`). It includes `DesktopBridge` (the `window.desktopBridge`
   API the preload exposes), the relay's API
   (`src/relay.ts`), Lab flags (`@otter/contracts/flags`), rail module manifests and resolution

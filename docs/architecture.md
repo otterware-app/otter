@@ -128,20 +128,22 @@ in its types. The apps' backend and the four servers all are. Write new work thi
   Effect's type and handled with `catchTag`. `attempt` and `evaluate` type a failure as `Error`:
   right when every caller only reports it, otherwise map it where it happens. Declare it in the
   function's return type (`Error | DriveRefused`): inferred beside `Error`, TypeScript folds it away.
-  [Drive's transport](../extensions/otter-drive/core/transport.ts) is an example.
+  [Drive's transport](../extensions/otter-drive/core/transport.ts) is an example. What Gmail, Graph,
+  calendars and gateways refuse has [shared names](../packages/runtime/src/connections/provider-failure.ts).
 
 A type has one owner:
 
-- **Data from outside** (a provider, a gateway, a file, stored JSON) is `unknown` until a Zod schema
-  in the owning domain or `@otter/contracts` has read it. Derive the type with `z.infer`. A cast like
+- **Data from outside** (a provider, a gateway, a file, stored JSON) is `unknown` until an Effect
+  Schema in the owning domain or `@otter/contracts` has read it. Derive the type with `typeof x.Type`
+  and compile its decoder once, beside it. A cast like
   `(await response.json()) as Message` checks nothing and fails later, somewhere else. Read only the
   fields used, and don't refuse a whole message for one odd field the app can do without.
 - **A type one file uses** stays in that file. A shared one lives with its domain under a name that
   says which it is: `DriveFolder`, not `Folder`.
 - **What Otter keeps or syncs** (chats, accounts, preferences, saved state) may come from a newer or
-  older Otter. Check only the few fields the code needs and keep the value whole: `z.custom<Chat>`
-  over a minimal check, or `z.looseObject`. `z.object` drops the keys it doesn't list, so writing
-  back what it read loses them. In a list, skip the record that can't be read, not the list. The same
+  older Otter. Check only the few fields the code needs and keep the value whole: `Schema.declare`
+  over a minimal check, or `Schema.StructWithRest`. `Schema.Struct` drops the keys it doesn't list, so
+  writing back what it read loses them. In a list, skip the record that can't be read, not the list. The same
   goes for a provider's object that is edited and sent back.
 - **No drawers.** Avoid `types.ts`, `utils.ts` and `helpers.ts`. When a folder gets crowded, group it
   by feature (reader, list, compose), never by kind (hooks, types).
