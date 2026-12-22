@@ -76,11 +76,11 @@ export function useCommands({
   const update = useUpdateState();
   const conversations = useChats((s) => s.conversations);
 
-  const { resolved: keybindings } = useKeybindingsState();
+  const { rules } = useKeybindingsState();
   const extensionCommands = useExtensionCommands();
   const modules = useEnabledAppModules();
   return useMemo((): PaletteGroup[] => {
-    const sc = (command: KeybindingCommand) => shortcutLabelFor(keybindings, command) ?? undefined;
+    const sc = (command: KeybindingCommand) => shortcutLabelFor(rules, command) ?? undefined;
     const jump = (i: number) => {
       const command = MAILBOX_JUMP_COMMANDS[i];
       return command ? sc(command) : undefined;
@@ -265,7 +265,7 @@ export function useCommands({
   }, [
     modules,
     extensionCommands,
-    keybindings,
+    rules,
     update,
     tabs,
     selectedAccountId,

@@ -1,7 +1,7 @@
 import type { BridgeFeatures } from "@otter/contracts";
 import type { LabFlagId } from "@otter/contracts/flags";
 import type { SettingsPane } from "../app-api";
-import { commandLabel, DEFAULT_KEYBINDINGS, KEYBINDING_COMMANDS } from "../keybindings/commands";
+import { COMMAND_IDS, commandOf, rowsOf, scopeLabel } from "../keybindings/commands";
 import { osNames } from "../os-names";
 
 export interface SettingsSearchItem {
@@ -33,18 +33,18 @@ export function moduleSearchAnchorId(id: string): `module-${string}` {
   return `module-${id}`;
 }
 
-const KEYBINDING_SEARCH_ITEMS = KEYBINDING_COMMANDS.toSorted((left, right) =>
-  commandLabel(left).localeCompare(commandLabel(right)),
-).map((command) => ({
-  id: keybindingSearchAnchorId(command),
-  title: commandLabel(command),
-  pane: "keybindings" as const,
-  searchTerms: [
-    command,
-    ...DEFAULT_KEYBINDINGS.filter((binding) => binding.command === command).map((b) => b.key),
-  ],
-  secondary: true,
-}));
+const KEYBINDING_SEARCH_ITEMS = rowsOf(COMMAND_IDS).map((row) => {
+  const { id, name, commands } =
+    typeof row === "string" ? { id: row, name: commandOf(row).name, commands: [row] } : row;
+  const definitions = commands.map(commandOf);
+  return {
+    id: keybindingSearchAnchorId(id),
+    title: name,
+    pane: "keybindings" as const,
+    searchTerms: [id, scopeLabel(definitions[0].scope), ...definitions.flatMap(({ keys }) => keys)],
+    secondary: true,
+  };
+});
 
 export const SETTINGS_SEARCH_ITEMS = [
   {

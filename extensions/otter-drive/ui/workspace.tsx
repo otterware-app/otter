@@ -1,4 +1,8 @@
-import type { WorkspaceMainProps, WorkspaceProps } from "@otter/otter-web/extension-kit";
+import {
+  useCommandHandlers,
+  type WorkspaceMainProps,
+  type WorkspaceProps,
+} from "@otter/otter-web/extension-kit";
 import { Button } from "@otter/ui/components/button";
 import { SearchField } from "@otter/ui/components/search-field";
 import { SidebarAction, SidebarBody, SidebarSwitcher } from "@otter/ui/components/sidebar";
@@ -31,6 +35,11 @@ export function DriveSidebar({ location, item, go }: WorkspaceProps) {
   const sharedOn = !(status.data?.hidden ?? []).includes(SHARED);
   const { folder } = place;
   const parentId = folder && place.drive?.id !== folder.id ? folder.parentId : null;
+  const openSearch = () => {
+    setSearching(true);
+    requestAnimationFrame(() => searchRef.current?.focus());
+  };
+  useCommandHandlers({ "drive.search": openSearch });
   const closeSearch = () => {
     setFilters({ query: "" });
     setSearching(false);
@@ -41,14 +50,7 @@ export function DriveSidebar({ location, item, go }: WorkspaceProps) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-col pt-(--sidebar-content-inset)">
-        <SidebarAction
-          icon={<SearchIcon />}
-          label="Search"
-          onClick={() => {
-            setSearching(true);
-            requestAnimationFrame(() => searchRef.current?.focus());
-          }}
-        />
+        <SidebarAction icon={<SearchIcon />} label="Search" onClick={openSearch} />
         {place.writable ? (
           <SidebarAction
             icon={<UploadIcon />}

@@ -193,7 +193,7 @@ export function attachBrowser(win: BrowserWindow): void {
         input.type === "keyDown" &&
         modOnly &&
         !input.alt &&
-        (input.shift ? key === "b" || key === "f" : key === "i")
+        (input.shift ? key === "b" || key === "f" : key === "e")
       ) {
         event.preventDefault();
         if (!win.isDestroyed())

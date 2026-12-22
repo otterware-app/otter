@@ -39,6 +39,7 @@ export function PaneFrame({
     <div
       ref={frameRef}
       inert={!visible || hidden}
+      data-keyboard-pane={sidebar ? undefined : kind}
       data-page-clip={kind === "browser" ? "" : undefined}
       style={{ width: full ? undefined : visible ? width : 0 }}
       className={cn(

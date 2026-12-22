@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { KeybindingsFile } from "@otter/contracts/operations";
-import { labelMoveCommand, labelMoveName, type KeybindingRule } from "./commands";
+import { labelMoveCommand, labelMoveName } from "./commands";
+import type { Keybinding } from "./store";
 
-const rule = (name: string): KeybindingRule => ({ command: labelMoveCommand(name), key: "mod+p" });
+const rule = (name: string): Keybinding => ({ command: labelMoveCommand(name), key: "Mod+P" });
 const file = (name: string) => ({ rules: [rule(name)] });
 
 function deferred<A = KeybindingsFile>() {
@@ -86,7 +87,6 @@ it("clears label names immediately and drops a previous account's late shortcut 
   select("b");
   expect(labels()).toEqual([]);
   expect(store.getKeybindings().owner).not.toBe(previous.owner);
-  expect(store.getKeybindings().resolved).not.toContain(previous.resolved.at(-1));
   await loaded();
   expect(read).toHaveBeenLastCalledWith({ owner: "b" });
   expect(labels()).toEqual(["b"]);
@@ -152,59 +152,51 @@ it("reloads the last committed shortcuts after the latest write fails", async ()
   await vi.waitFor(() => expect(labels()).toEqual(["a"]), { interval: 1 });
 });
 
-it("keeps standalone shortcuts and resets a command in one write", async () => {
+const keys = (store: typeof import("./store"), command: Keybinding["command"]) =>
+  store.keysOf(store.getKeybindings().rules, command);
+
+it("saves only the commands that differ from their defaults, and resets one in one write", async () => {
   const { store, write, labels } = await fixture(null);
   await store.upsertKeybinding({ command: "agent.toggle", key: "mod+7" });
-  write.mockClear();
+  expect(write).toHaveBeenLastCalledWith({
+    owner: null,
+    rules: [
+      { command: "agent.toggle", key: "Mod+E" },
+      { command: "agent.toggle", key: "Mod+7" },
+      rule("device"),
+    ],
+  });
   await store.resetKeybinding("agent.toggle");
-  expect(write).toHaveBeenCalledExactlyOnceWith({ owner: null, rules: expect.any(Array) });
+  expect(write).toHaveBeenLastCalledWith({ owner: null, rules: [rule("device")] });
+  expect(write).toHaveBeenCalledTimes(2);
   expect(labels()).toEqual(["device"]);
-  expect(
-    store.getKeybindings().rules.filter((rule) => rule.command === "agent.toggle"),
-  ).toMatchObject([{ key: "mod+e" }]);
+  expect(keys(store, "agent.toggle")).toEqual(["Mod+E"]);
 });
 
-it("won't finish a two-key label shortcut started in a previous account", async () => {
-  const { store, read, select, loaded } = await fixture();
-  await store.upsertKeybinding({ command: labelMoveCommand("private"), key: "g x" });
-  const move = vi.fn();
-  const window = new EventTarget();
-  class FakeElement {
-    closest = () => null;
-  }
-  vi.stubGlobal("window", window);
-  vi.stubGlobal("document", { activeElement: new FakeElement(), querySelectorAll: () => [] });
-  vi.stubGlobal("Element", FakeElement);
-  vi.stubGlobal("HTMLElement", FakeElement);
-  vi.doMock("react", () => ({ useEffect: (run: () => void) => run() }));
-  vi.doMock("@otter/client/use-latest", () => ({ useLatest: (current: unknown) => ({ current }) }));
-  const press = (key: string) =>
-    window.dispatchEvent(
-      Object.assign(new Event("keydown"), {
-        key,
-        code: "",
-        shiftKey: false,
-        altKey: false,
-        ctrlKey: false,
-        metaKey: false,
-      }),
-    );
-  try {
-    const dispatch = await import("./dispatch");
-    dispatch.useCommandHandlers({ "label.move": move });
-    dispatch.useKeybindingDispatcher();
-    press("g");
-    press("x");
-    expect(move).toHaveBeenCalledWith(expect.anything(), "private");
-    move.mockClear();
-    press("g");
-    read.mockResolvedValueOnce(file("b"));
-    select("b");
-    await loaded();
-    press("x");
-    expect(move).not.toHaveBeenCalled();
-  } finally {
-    vi.doUnmock("react");
-    vi.doUnmock("@otter/client/use-latest");
-  }
+it("keeps a default shortcut removed after a reload", async () => {
+  const { store, read, write, update } = await fixture();
+  await store.removeKeybinding({ command: "message.archive", key: "E" });
+  expect(keys(store, "message.archive")).toEqual([]);
+  const { rules } = write.mock.lastCall![0];
+  read.mockResolvedValueOnce({ rules });
+  update();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2), { interval: 1 });
+  expect(keys(store, "message.archive")).toEqual([]);
+});
+
+it("reads keys however they were capitalized, and skips what it can't", async () => {
+  const { store, read, update } = await fixture();
+  read.mockResolvedValueOnce({
+    rules: [
+      { command: "list.next", key: "arrowdown" },
+      { command: "list.next", key: "g n" },
+      { command: "message.archive", key: "mod+nonsense" },
+      { command: "gone.command", key: "x" },
+    ],
+  });
+  update();
+  await vi.waitFor(() => expect(keys(store, "list.next")).toEqual(["ArrowDown", "G N"]), {
+    interval: 1,
+  });
+  expect(keys(store, "message.archive")).toEqual(["E"]);
 });

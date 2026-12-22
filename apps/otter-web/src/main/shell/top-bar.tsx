@@ -251,9 +251,9 @@ export type MailboxOption = {
 };
 
 export function useMailboxOptions(tabs: MailboxTab[]): MailboxOption[] {
-  const { resolved: keybindings } = useKeybindingsState();
+  const { rules } = useKeybindingsState();
   const jump = (digit: number) =>
-    shortcutLabelFor(keybindings, `mailbox.jump.${digit}` as KeybindingCommand) ?? "";
+    shortcutLabelFor(rules, `mailbox.jump.${digit}` as KeybindingCommand) ?? "";
   return tabs.map((tab, i) => ({
     id: tab.id,
     account: tabLook(tab),

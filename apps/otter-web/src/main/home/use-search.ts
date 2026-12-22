@@ -28,7 +28,6 @@ export function useMailSearch(
   const pendingFocus = useRef<{ owner: string; frame: number } | null>(null);
   const active = mailLoc?.label === SEARCH_MAILBOX;
   const visible = active && !settings.settingsRoute && !compose.composeOpen;
-  const messageOpen = !!mailLoc?.messageId;
   useLayoutEffect(
     () => () => {
       if (pendingFocus.current?.owner !== owner) return;
@@ -89,8 +88,7 @@ export function useMailSearch(
       onExit,
       onScope: setScope,
       focusRef,
-      messageOpen,
     };
-  }, [active, scope, accountIds, query, onCommit, onExit, messageOpen]);
+  }, [active, scope, accountIds, query, onCommit, onExit]);
   return { mode, openSearch };
 }

@@ -5,7 +5,6 @@ import {
   useState,
   type MutableRefObject,
   type ReactNode,
-  type KeyboardEvent,
   type RefObject,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -17,7 +16,7 @@ import {
   useChatTabMessage,
 } from "../client/chat-files.ts";
 import { features } from "@otter/otter-web/extension-kit/features";
-import { matchesCommand } from "@otter/otter-web/extension-kit/keybindings/dispatch";
+import { useCommandHandlers } from "@otter/otter-web/extension-kit/keybindings/dispatch";
 import { useLatest } from "@otter/client/use-latest";
 import { useMailChatContext } from "../client/chat-context.ts";
 import { isBlank, newChat, openChatTab, useChats, watchChat } from "../client/chat-store.ts";
@@ -154,13 +153,13 @@ export function ChatWorkspace({
   const barRef = useRef<HTMLDivElement | null>(null);
   const [find, setFind] = useState<{ chatKey: string; focusKey: number } | null>(null);
   if (find && find.chatKey !== chatKey) setFind(null);
-  // ⌘F in the chat finds in it; elsewhere it's the app's search.
-  const findInChat = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (blank || !matchesCommand(event.nativeEvent, "search.focus")) return;
-    event.preventDefault();
-    transcriptRef.current = columnRef.current?.querySelector<HTMLElement>('[role="log"]') ?? null;
-    setFind((previous) => ({ chatKey, focusKey: (previous?.focusKey ?? 0) + 1 }));
-  };
+  useCommandHandlers({
+    "agents.find": () => {
+      if (blank) return false;
+      transcriptRef.current = columnRef.current?.querySelector<HTMLElement>('[role="log"]') ?? null;
+      setFind((previous) => ({ chatKey, focusKey: (previous?.focusKey ?? 0) + 1 }));
+    },
+  });
   const chat = (
     <ChatView
       key={chatKey}
@@ -179,7 +178,6 @@ export function ChatWorkspace({
       <div
         ref={columnRef}
         tabIndex={-1}
-        onKeyDown={findInChat}
         style={panelPresent ? { flexBasis: width } : undefined}
         className={cn(
           "relative flex min-h-0 flex-col outline-none",

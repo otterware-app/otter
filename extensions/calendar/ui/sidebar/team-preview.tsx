@@ -1,6 +1,7 @@
 import { BookmarkPlusIcon, XIcon } from "lucide-react";
 import { useCalendar } from "../calendar-store";
 import type { Person } from "../calendars";
+import { ShortcutText } from "@otter/otter-web/extension-kit/keybindings/store";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { initials } from "../teams";
 
@@ -38,7 +39,7 @@ export function TeamPreview({ people, onSave }: { people: Person[]; onSave: () =
           <BookmarkPlusIcon className="size-4 shrink-0" />
           Save as team
         </button>
-        <HintTooltip label="Hide teammates" hint="Esc">
+        <HintTooltip label="Hide teammates" hint={<ShortcutText command="calendar.dismiss" />}>
           <button
             type="button"
             aria-label="Hide teammates"

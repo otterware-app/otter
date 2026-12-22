@@ -82,22 +82,12 @@ export function EventPanel({
     return () => cancelAnimationFrame(frame);
   }, [place, placed]);
 
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      e.preventDefault();
-      (document.activeElement as HTMLElement | null)?.blur();
-      select(null);
-    };
-    window.addEventListener("keydown", down);
-    return () => window.removeEventListener("keydown", down);
-  }, [select]);
-
   if (!event && !draft) return null;
   return (
     <div
       ref={panelRef}
       role="dialog"
+      data-inline-card=""
       aria-label={event ? event.title : "New event"}
       onPointerDown={(e) => e.stopPropagation()}
       style={{

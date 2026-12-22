@@ -1,7 +1,8 @@
-import { useRef } from "react";
+import { useRef, type RefObject } from "react";
 import { SearchField } from "@otter/ui/components/search-field";
 
 export function DirectorySearch({
+  ref,
   label,
   placeholder,
   query,
@@ -9,6 +10,7 @@ export function DirectorySearch({
   onOpen,
   onResetFilter,
 }: {
+  ref?: RefObject<HTMLInputElement | null>;
   label: string;
   placeholder: string;
   query: string;
@@ -16,7 +18,8 @@ export function DirectorySearch({
   onOpen?(): void;
   onResetFilter?(): void;
 }) {
-  const input = useRef<HTMLInputElement>(null);
+  const own = useRef<HTMLInputElement>(null);
+  const input = ref ?? own;
   const escape = query ? () => onChange("") : onResetFilter;
   return (
     <SearchField

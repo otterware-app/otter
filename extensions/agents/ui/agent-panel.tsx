@@ -69,16 +69,12 @@ export function AgentPanel({
       aria-label="Agent"
       data-tour="agent"
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          if (!e.defaultPrevented && !isOverlayOpen()) {
-            e.preventDefault();
-            onClose();
-          }
-          e.stopPropagation();
-          return;
+        if (e.key !== "Escape") return;
+        if (!e.defaultPrevented && !isOverlayOpen()) {
+          e.preventDefault();
+          onClose();
         }
-        // The mail's one-key shortcuts don't act from in here; ⌘ and Ctrl ones do.
-        if (!e.metaKey && !e.ctrlKey && !e.altKey) e.stopPropagation();
+        e.stopPropagation();
       }}
       className="flex h-full min-w-0 flex-col overflow-hidden rounded-(--workspace-pane-radius)"
     >

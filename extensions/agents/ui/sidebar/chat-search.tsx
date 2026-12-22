@@ -16,6 +16,7 @@ import {
 import { showFoundMessage, type Conversation } from "../../client/chat-store.ts";
 import { chatLastMessageAt, shortAgo } from "../../client/chat-shelves.ts";
 import { cn } from "@otter/ui/lib/utils";
+import { useCommandHandlers } from "@otter/otter-web/extension-kit/keybindings/dispatch";
 import { openClawAgentId } from "../../client/agent-providers.ts";
 import type { AgentName } from "./use-sidebar-chats";
 
@@ -80,6 +81,7 @@ type Search = ReturnType<typeof useChatSearch>;
 
 export function ChatSearchInput({ search }: { search: Search }) {
   const searchRef = useRef<HTMLInputElement>(null);
+  useCommandHandlers({ "agents.search": () => searchRef.current?.focus() });
 
   const { query, searching, results, active, onSearchKeyDown, clearSearch } = search;
   return (

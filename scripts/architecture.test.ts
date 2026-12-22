@@ -534,3 +534,28 @@ test("products cannot reach into each other's data, runtime internals or another
   ])
     assert.throws(() => workspaceDependency(file, id), /outside its public API/);
 });
+
+// Each of these holds the keyboard for a moment (a tour, a drag) or only watches it.
+const keyListeners = new Set([
+  "apps/otter-web/src/main/home/use-routes.ts",
+  "apps/otter-web/src/main/onboarding/key-trainer.tsx",
+  "apps/otter-web/src/main/onboarding/tour.tsx",
+  "apps/otter-web/src/web/bridge.ts",
+  "extensions/agents/ui/composer/send-button.tsx",
+  "extensions/agents/ui/sidebar/pointer.ts",
+  "extensions/agents/ui/web-presence.ts",
+  "extensions/browser/ui/use-tab-switcher.ts",
+  "extensions/mail/ui/compose/use-composer.ts",
+  "extensions/otter-drive/ui/people-input.tsx",
+]);
+
+test("a shortcut is a command in the catalog, never its own window listener", () => {
+  const files = globSync(["apps/otter-web/src/**/*.{ts,tsx}", "extensions/*/ui/**/*.{ts,tsx}"], {
+    exclude,
+  }).filter(
+    (file) =>
+      !testFile.test(file) &&
+      /(?:window|document)\.addEventListener\(\s*"keydown"/.test(readFileSync(file, "utf8")),
+  );
+  assert.deepEqual(new Set(files), keyListeners);
+});

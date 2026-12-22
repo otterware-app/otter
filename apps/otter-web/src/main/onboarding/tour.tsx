@@ -86,7 +86,7 @@ const STOPS: TourStop[] = [
     body: "Mailboxes, views, messages, themes and actions, all from one search. The keys start out as Gmail's; remap any of them, or add your own, in Settings → Keybindings.",
     keys: [
       { command: "commandPalette.toggle", label: "Command palette" },
-      { command: "keybindings.show", label: "All shortcuts" },
+      { command: "keybindings.show", label: "Shortcuts that work here" },
     ],
   },
 ];

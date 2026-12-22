@@ -1,37 +1,24 @@
-import { describe, expect, it } from "vite-plus/test";
-import { keybindingWarning, unknownVariables, type BindingRow } from "./keybinding-warnings";
+import { expect, it } from "vite-plus/test";
+import type { Keybinding } from "../keybindings/store";
+import { keybindingWarning } from "./keybinding-warnings";
 
-const rows: BindingRow[] = [
-  {
-    id: "toggle",
-    source: "Default",
-    rule: { key: "mod+k", command: "commandPalette.toggle", when: "!dialogOpen && messageOpen" },
-  },
-  { id: "search", source: "Custom", rule: { key: "mod+return", command: "search.focus" } },
+const rules: Keybinding[] = [
+  { command: "commandPalette.toggle", key: "Mod+K" },
+  { command: "message.archive", key: "E" },
+  { command: "go.inbox", key: "G I" },
 ];
 
-describe("keybinding warnings", () => {
-  it("ignores the edited row and compares equivalent shortcuts and conditions", () => {
-    expect(keybindingWarning(rows, "toggle", "Mod+K", "!dialogOpen && messageOpen")).toBeNull();
-    expect(keybindingWarning(rows, "new", "Mod+K", "!dialogOpen&&messageOpen")).toContain(
-      "Conflicts with",
-    );
-    expect(keybindingWarning(rows, "new", "Mod+K", "settingsOpen")).toBeNull();
-    expect(keybindingWarning(rows, "new", "mod+enter", "settingsOpen")).toContain("Search: Focus");
-    expect(keybindingWarning(rows, "new", "mod+k", undefined)).toContain("Conflicts with");
-  });
+it("warns about a key another command has where both can run", () => {
+  expect(keybindingWarning(rules, { command: "message.star", key: "E" })).toBe(
+    "Also the shortcut for Archive (Mail).",
+  );
+  expect(keybindingWarning(rules, { command: "calendar.next", key: "Mod+K" })).toContain(
+    "Command palette (Everywhere)",
+  );
+  expect(keybindingWarning(rules, { command: "message.star", key: "G" })).toContain("Go to Inbox");
+});
 
-  it("checks syntax before conflicts and reports each unrecognized condition once", () => {
-    expect(keybindingWarning(rows, "new", "mod+", "oops")).toContain("key can't be parsed");
-    expect(keybindingWarning(rows, "new", "mod+k", "!dialogOpen &&")).toContain(
-      "condition can't be parsed",
-    );
-    expect(unknownVariables("dialogOpen || unknown || (other && unknown)")).toEqual([
-      "unknown",
-      "other",
-    ]);
-    expect(keybindingWarning(rows, "new", "mod+a", "dialogOpen && unknown")).toContain(
-      "does not recognize unknown",
-    );
-  });
+it("lets separate places share a key, and a command keep its own", () => {
+  expect(keybindingWarning(rules, { command: "calendar.next", key: "E" })).toBeNull();
+  expect(keybindingWarning(rules, { command: "message.archive", key: "E" })).toBeNull();
 });

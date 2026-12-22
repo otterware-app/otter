@@ -1,49 +1,30 @@
-import { WHEN_VARIABLES, commandLabel, type KeybindingRule } from "../keybindings/commands";
-import {
-  normalizeKey,
-  normalizeWhen,
-  parseShortcut,
-  parseWhen,
-  whenIdentifiers,
-} from "../keybindings/keys";
+import { findAppHotkeyConflicts, type Hotkey } from "@tanstack/react-hotkeys";
+import { commandOf, scopeLabel } from "../keybindings/commands";
+import { platform } from "../keybindings/keys";
+import type { Keybinding } from "../keybindings/store";
 
-export type BindingRow = { id: string; rule: KeybindingRule; source: "Default" | "Custom" };
+const hotkeyOf = ({ command, key }: Keybinding) => {
+  const steps = key.split(" ");
+  return {
+    hotkey: (steps.length > 1 ? steps : key) as Hotkey,
+    scope: commandOf(command).scope,
+  };
+};
 
-const KNOWN_VARIABLES = new Set<string>(WHEN_VARIABLES);
-
-function conflictLabels(rows: BindingRow[], id: string, key: string, when: string | undefined) {
-  const norm = normalizeKey(key);
-  const w = normalizeWhen(when);
-  return rows
-    .filter((r) => r.id !== id && normalizeKey(r.rule.key) === norm)
-    .filter((r) => {
-      const other = normalizeWhen(r.rule.when);
-      return !w || !other || w === other;
-    })
-    .map((r) => commandLabel(r.rule.command));
-}
-
-export function unknownVariables(when: string | undefined): string[] {
-  const ast = when ? parseWhen(when) : null;
-  return ast ? [...whenIdentifiers(ast)].filter((v) => !KNOWN_VARIABLES.has(v)) : [];
-}
-
-export function keybindingWarning(
-  rows: BindingRow[],
-  id: string,
-  key: string,
-  when: string | undefined,
-) {
-  if (!parseShortcut(key)) return "This key can't be parsed, so the binding is ignored.";
-  if (when?.trim() && !parseWhen(when))
-    return "This condition can't be parsed, so the binding is ignored.";
-  const conflicts = conflictLabels(rows, id, key, when);
-  if (conflicts.length > 0) {
-    const shown = conflicts.slice(0, 3).join(", ");
-    return `Conflicts with ${shown}${conflicts.length > 3 ? ", and more" : ""}. The most recent matching binding wins when both conditions can apply.`;
-  }
-  const unknown = unknownVariables(when);
-  if (unknown.length > 0)
-    return `Otter does not recognize ${unknown.join(", ")}, so it's always false.`;
-  return null;
+/** Why `rule` may not do what it says: another command's key where both can run. */
+export function keybindingWarning(rules: Keybinding[], rule: Keybinding): string | null {
+  const others = rules
+    .filter((other) => other.command !== rule.command)
+    .filter(
+      (other) =>
+        findAppHotkeyConflicts(
+          { other: hotkeyOf(other), rule: hotkeyOf(rule) },
+          { platforms: [platform] },
+        ).length > 0,
+    )
+    .map(({ command }) => {
+      const { name, scope } = commandOf(command);
+      return `${name} (${scopeLabel(scope)})`;
+    });
+  return others.length ? `Also the shortcut for ${others.join(", ")}.` : null;
 }

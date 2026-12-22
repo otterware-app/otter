@@ -12,13 +12,10 @@ const MAX_RULES = 256;
 function asRule(value: unknown): KeybindingRule | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, unknown>;
-  const key = typeof v.key === "string" ? v.key.trim() : "";
-  const command = typeof v.command === "string" ? v.command.trim() : "";
-  if (!key || key.length > 64 || !command || command.length > 128) return null;
-  if (v.when === undefined || v.when === null || v.when === "") return { key, command };
-  if (typeof v.when !== "string" || v.when.trim().length > 256) return null;
-  const when = v.when.trim();
-  return when ? { key, command, when } : { key, command };
+  if (typeof v.key !== "string" || typeof v.command !== "string") return null;
+  const key = v.key.trim();
+  const command = v.command.trim();
+  return key.length <= 64 && command && command.length <= 128 ? { key, command } : null;
 }
 
 export async function readKeybindings(): Promise<KeybindingsFile> {

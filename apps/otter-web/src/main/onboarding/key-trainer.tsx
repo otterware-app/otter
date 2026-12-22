@@ -2,8 +2,7 @@ import { useLatest } from "@otter/client/use-latest";
 import { useEffect, useState } from "react";
 import { CheckIcon, StarIcon } from "lucide-react";
 import type { KeybindingCommand } from "../keybindings/commands";
-import { isModifierOnly, matchesStroke } from "../keybindings/keys";
-import { getKeybindings } from "../keybindings/store";
+import { matchesCommand } from "../keybindings/dispatch";
 import { isTypingTarget } from "../keybindings/targets";
 import { ShortcutKeys } from "./keycap";
 import { cn } from "@otter/ui/lib/utils";
@@ -44,19 +43,8 @@ const ROWS: Row[] = [
 
 type Undo = { kind: "remove"; row: Row; at: number } | { kind: "star"; id: number };
 
-function drillFor(event: KeyboardEvent): Drill | null {
-  const { resolved } = getKeybindings();
-  return (
-    DRILLS.find((d) =>
-      resolved.some(
-        (r) =>
-          r.rule.command === d.command &&
-          r.shortcut.length === 1 &&
-          matchesStroke(event, r.shortcut[0]),
-      ),
-    ) ?? null
-  );
-}
+const drillFor = (event: KeyboardEvent): Drill | null =>
+  DRILLS.find((drill) => matchesCommand(event, drill.command)) ?? null;
 
 export function KeyTrainer({ onProgress }: { onProgress?: (done: number) => void }) {
   const [rows, setRows] = useState(ROWS);
@@ -69,7 +57,7 @@ export function KeyTrainer({ onProgress }: { onProgress?: (done: number) => void
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isModifierOnly(event) || isTypingTarget(event)) return;
+      if (event.defaultPrevented || isTypingTarget(event)) return;
       const drill = drillFor(event);
       if (!drill) return;
       event.preventDefault();

@@ -1,4 +1,9 @@
-import type { WorkspaceMainProps } from "@otter/otter-web/extension-kit";
+import {
+  useCommandHandlers,
+  useCommandScope,
+  useShortcutLabel,
+  type WorkspaceMainProps,
+} from "@otter/otter-web/extension-kit";
 import { toast } from "@otter/ui/components/toast";
 import { useBlocker } from "@tanstack/react-router";
 import {
@@ -10,7 +15,7 @@ import {
   PencilIcon,
   UserPlusIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Button, IconButton } from "@otter/ui/components/button";
 import { Dialog } from "@otter/ui/components/dialog";
 import {
@@ -60,23 +65,15 @@ export function DocumentView({
   const [saving, setSaving] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const back = () => go({ location });
+  const backShortcut = useShortcutLabel("drive.back");
   const discarded = useRef(false);
   const blocker = useBlocker({
     shouldBlockFn: () => draft !== null && !saving,
     enableBeforeUnload: () => draft !== null,
     withResolver: true,
   });
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      if (target?.closest("input, textarea, [contenteditable], [role=dialog]")) return;
-      if (editing) return;
-      back();
-    };
-    window.addEventListener("keydown", down);
-    return () => window.removeEventListener("keydown", down);
-  });
+  useCommandScope(editing ? null : "drive.document");
+  useCommandHandlers({ "drive.back": back });
 
   const canEdit = artifact !== undefined && artifact.role !== "viewer";
   const source = canEdit && !artifact.archived && version === null ? shown : undefined;
@@ -104,7 +101,7 @@ export function DocumentView({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <TitleBar leading={titleLeading} trailing={titleTrailing}>
-        <HintTooltip label="Back to documents" hint="Esc">
+        <HintTooltip label="Back to documents" hint={backShortcut}>
           <IconButton label="Back to documents" className="no-drag rounded-pill" onClick={back}>
             <ArrowLeftIcon />
           </IconButton>

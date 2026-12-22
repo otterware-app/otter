@@ -11,9 +11,11 @@ import { calendarAccounts } from "@otter/extension-calendar/ui/calendars";
 import { useCalendarPreferences } from "@otter/extension-calendar/ui/preferences";
 import { ExtensionDialogs } from "./extensions/slots";
 import { features } from "./features";
+import { CommandKeys } from "./keybindings/dispatch";
 import { HistorySwipeNavigation } from "./history-swipe";
 import { ModuleNavigation } from "./shell/app-sidebar";
 import { CommandPalette } from "./shell/command-palette";
+import { ShortcutsDialog } from "./shell/shortcuts-dialog";
 import { PanelControls, SidebarControl } from "./shell/top-bar";
 import { UndoCommands } from "@otter/extension-mail/ui/undo-commands";
 import { useMailboxes } from "./mailboxes";
@@ -79,16 +81,17 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
     closePeek: peek.close,
   });
   const { browser, animation, sidebarOpen, panelCount, controls } = panels;
+  const hideWorkspace = browser.fullView && !browser.homeShown;
   const { closeTabs, paletteOpen, setPaletteOpen } = useHomeCommands({
     routes,
     agent,
     panels,
     mail,
-    ownsMain: modules.ownsMain,
+    mode: modules.mode,
+    mainHidden: hideWorkspace,
   });
   const full = fullBrowserView(modules, browser);
   const canPeek = !sidebarOpen && !settingsRoute;
-  const hideWorkspace = browser.fullView && !browser.homeShown;
   const menu = panels.navigation === "menu";
   const workspaceName = settingsRoute ? "Settings" : (modules.active?.manifest.title ?? "Mail");
   const navigation = (
@@ -112,6 +115,7 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
       onActiveDraft={agentMail.setComposer}
       panelWidth={panels.panel ? panels.panes[panels.panel].width : 0}
     >
+      <CommandKeys />
       <PlaceMenu />
       {features.swipeNavigation ? <HistorySwipeNavigation /> : null}
       <div
@@ -231,6 +235,7 @@ function MailHome({ available, loading }: { available?: MailAccount[]; loading: 
       />
       <UndoCommands />
       <ExtensionDialogs />
+      <ShortcutsDialog onCustomize={() => openSettings({ pane: "keybindings" })} />
       {paletteOpen && accounts.length > 0 ? (
         <CommandPalette
           open={paletteOpen}

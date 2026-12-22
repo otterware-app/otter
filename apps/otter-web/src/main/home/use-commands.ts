@@ -4,12 +4,9 @@ import { useHandlers } from "@otter/client/use-latest";
 import { ALL_MAIL_LABEL_ID, ARCHIVE_LABEL_ID } from "@otter/extension-mail/client/label-names";
 import { capabilitiesOf } from "@otter/extension-mail/client/capabilities";
 import { appApi } from "../app-api";
-import {
-  useCommandHandlers,
-  useKeybindingContext,
-  useKeybindingDispatcher,
-} from "../keybindings/dispatch";
-import { MAILBOX_JUMP_COMMANDS } from "../keybindings/commands";
+import { useCommandHandlers, useCommandScope } from "../keybindings/dispatch";
+import { MAILBOX_JUMP_COMMANDS, type CommandScope } from "../keybindings/commands";
+import type { AppMode } from "../shell/spaces";
 import type { HomeAgent } from "./use-agent";
 import type { MailWorkspace } from "./use-mail-workspace";
 import type { HomePanels } from "./use-panels";
@@ -33,6 +30,13 @@ export function useWindowClose({
   return { browser, browserModule, workspace };
 }
 
+const MODULE_SCOPES: Partial<Record<AppMode, CommandScope>> = {
+  mail: "mail",
+  calendar: "calendar",
+  agent: "agents",
+  "workspace:drive": "drive",
+};
+
 export type CloseTabs = ReturnType<typeof useWindowClose>;
 
 export function useHomeCommands({
@@ -40,19 +44,22 @@ export function useHomeCommands({
   agent,
   panels,
   mail,
-  ownsMain,
+  mode,
+  mainHidden,
 }: {
   routes: HomeRoutes;
   agent: HomeAgent;
   panels: HomePanels;
   mail: MailWorkspace;
-  ownsMain: boolean;
+  mode: AppMode;
+  /** The browser covers what the main pane shows. */
+  mainHidden: boolean;
 }) {
   const closeTabs = useWindowClose(agent);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const {
-    settings: { settingsRoute, openSettings },
-    compose: { openCompose },
+    settings: { settingsRoute },
+    compose: { composeOpen, openCompose },
   } = routes;
   const {
     selectedMessageId,
@@ -62,10 +69,9 @@ export function useHomeCommands({
     openSearch,
   } = mail;
   const { toggleSidebar, toggleCalendarPanel } = panels;
-  useKeybindingDispatcher();
-  useKeybindingContext("settingsOpen", settingsRoute !== null);
-  useKeybindingContext("workspaceOpen", ownsMain && !settingsRoute);
-  useKeybindingContext("messageOpen", selectedMessageId !== null);
+  const moduleScope = composeOpen || mainHidden ? null : (MODULE_SCOPES[mode] ?? null);
+  useCommandScope(settingsRoute ? "settings" : moduleScope);
+  useCommandScope(selectedMessageId !== null ? "mail.message" : null);
   const jumpToMailbox = (index: number) => {
     const tab = mailboxes.tabs[index];
     if (!tab) return false;
@@ -77,7 +83,6 @@ export function useHomeCommands({
     "calendar.togglePanel": () => toggleCalendarPanel(),
     "search.focus": () => openSearch(),
     "compose.new": () => openCompose(),
-    "keybindings.show": () => openSettings({ pane: "keybindings" }),
     "go.inbox": () => goTo("INBOX"),
     "go.sent": () => goTo("SENT"),
     "go.starred": () => goTo("STARRED"),

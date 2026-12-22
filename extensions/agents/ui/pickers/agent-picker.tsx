@@ -14,7 +14,7 @@ import { AGENT_PICKER_JUMP_COMMANDS } from "@otter/otter-web/extension-kit/keybi
 import {
   matchesCommand,
   useCommandHandlers,
-  useKeybindingContext,
+  useCommandScope,
 } from "@otter/otter-web/extension-kit/keybindings/dispatch";
 import {
   ShortcutText,
@@ -99,8 +99,8 @@ function AgentPickerContent({
   onAdd: () => void;
   onClose: () => void;
 }) {
-  useKeybindingContext("agentPickerOpen", true);
-  const { resolved } = useKeybindingsState();
+  useCommandScope("chat.picker");
+  const { rules } = useKeybindingsState();
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const all = useMemo(
@@ -192,7 +192,7 @@ function AgentPickerContent({
             selected={item.key === activeKey}
             jumpLabel={
               index < AGENT_PICKER_JUMP_COMMANDS.length
-                ? shortcutLabelFor(resolved, AGENT_PICKER_JUMP_COMMANDS[index])
+                ? shortcutLabelFor(rules, AGENT_PICKER_JUMP_COMMANDS[index])
                 : null
             }
             onHover={() => cursor.hover(index)}
