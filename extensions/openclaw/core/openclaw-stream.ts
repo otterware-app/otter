@@ -1,5 +1,6 @@
-import { TextStream } from "@otter/core/extension-kit";
 import type { Emit } from "@otter/core/extension-kit";
+import { stringOf } from "./rows.ts";
+import { isPartOfShownTexts, withoutPrefix, withoutShownTexts } from "./repeated-text.ts";
 
 export function openClawMessageText(message: unknown): string {
   const content = (message as { content?: unknown })?.content;
@@ -25,445 +26,308 @@ export function openClawMessageText(message: unknown): string {
     .join("");
 }
 
-function stripCumulativePrefix(prefix: string, text: string): string | null {
-  const base = prefix.trimEnd();
-  if (!base || !text.startsWith(base)) return null;
-  const rest = text.slice(base.length);
-  if (!rest) return "";
-  if (
-    !/\s$/.test(prefix) &&
-    !/^\s/.test(rest) &&
-    /[a-zA-Z0-9]$/.test(base) &&
-    /^[a-z0-9]/.test(rest)
-  )
-    return null;
-  if (!rest.trim()) return "";
-  return rest.startsWith("\n") ? rest.replace(/^\n+/, "") : rest.replace(/^\s+/, "");
+const imagesIn = (message: unknown): string[] => {
+  const content = (message as { content?: unknown })?.content;
+  if (!Array.isArray(content)) return [];
+  return content
+    .filter((part) => part?.type === "image")
+    .map((part) => openClawMessageText({ content: [part] }))
+    .filter(Boolean);
+};
+
+const appearsIn = (texts: string[], image: string): boolean =>
+  texts.some((text) => text.includes(image.trim()));
+
+function withoutImages(images: string[], text: string): string {
+  if (images.length === 0) return text;
+  return images
+    .reduce((rest, image) => rest.replace(image, "").replace(image.trim(), ""), text)
+    .trimEnd();
 }
 
-function stripEmittedSegments(segments: string[], text: string): string {
-  const nonEmpty = segments.filter(Boolean);
-  if (nonEmpty.length === 0) return text;
-  for (let start = 0; start < nonEmpty.length; start += 1) {
-    let remaining = text;
-    let matched = false;
-    for (let i = start; i < nonEmpty.length; i += 1) {
-      const next = stripCumulativePrefix(nonEmpty[i]!, remaining);
-      if (next === null) {
-        matched = false;
-        break;
-      }
-      remaining = next;
-      matched = true;
-      if (!remaining) return "";
-    }
-    if (matched) return remaining;
-  }
-  return text;
+const shareStart = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);
+
+interface Passage {
+  id: string;
+  itemId: string | undefined;
+  shown: string;
+  received: string;
+  repeatedPrefix: string;
+  mayRepeatLastItem: boolean;
+  ended: boolean;
+  writtenByChat: boolean;
 }
 
-function isEmittedPrefix(segments: string[], text: string): boolean {
-  const nonEmpty = segments.filter(Boolean);
-  const candidate = text.trim();
-  if (!candidate || nonEmpty.length === 0) return false;
-  for (let start = 0; start < nonEmpty.length; start += 1) {
-    let remaining = text;
-    for (let i = start; i < nonEmpty.length; i += 1) {
-      const trimmed = remaining.trimStart();
-      if (!trimmed) return true;
-      if (nonEmpty[i]!.startsWith(trimmed)) return true;
-      const next = stripCumulativePrefix(nonEmpty[i]!, remaining);
-      if (next === null) break;
-      remaining = next;
-    }
-  }
-  return false;
+interface Run {
+  agentWrote: boolean;
+  chatReply: string;
+  passages: Passage[];
+  byItem: Map<string, Passage>;
 }
+
+interface Update {
+  itemId: string | undefined;
+  text: string | undefined;
+  delta: string;
+  replace: boolean;
+}
+
+const newRun = (): Run => ({
+  agentWrote: false,
+  chatReply: "",
+  passages: [],
+  byItem: new Map(),
+});
+
+const newPassage = (id: string, itemId?: string): Passage => ({
+  id,
+  itemId,
+  shown: "",
+  received: "",
+  repeatedPrefix: "",
+  mayRepeatLastItem: false,
+  ended: false,
+  writtenByChat: false,
+});
+
+const assistantUpdate = (data: Record<string, unknown>): Update => ({
+  itemId: stringOf(data.itemId),
+  text: stringOf(data.text),
+  delta: stringOf(data.delta) ?? "",
+  replace: Boolean(data.replace),
+});
 
 export class OpenClawText {
-  private stream: TextStream;
-  private agentSeen = false;
-  private inPreamble = false;
-  private inChat = false;
-  private itemId: string | undefined;
-  private itemEnded = false;
-  private rawText = "";
-  private chatText = "";
-  private said = "";
-  private rawSaid = "";
-  private held: string | undefined;
-  private stripPrefix = "";
-  private items = new Map<
-    string,
-    { emittedId: string; text: string; segmentIndex: number; stripPrefix: string }
-  >();
-  private runSegments: string[] = [];
-  private currentSegmentIndex: number | undefined;
+  private run = newRun();
+  private current: Passage;
+  private lastItem = { shown: "", received: "" };
+  private preambleOpen = false;
+  private unnamedPassages = 0;
 
   constructor(
     private requestId: string,
     private emit: Emit,
   ) {
-    this.stream = new TextStream(requestId, emit);
-  }
-
-  private newItem(id?: string): void {
-    this.stream.start(id);
-    this.currentSegmentIndex = undefined;
-  }
-
-  private write(text: string): void {
-    this.stream.snapshot(text);
-    const written = this.stream.text;
-    if (written) {
-      if (this.currentSegmentIndex === undefined) {
-        this.currentSegmentIndex = this.runSegments.length;
-        this.runSegments.push(written);
-      } else {
-        this.runSegments[this.currentSegmentIndex] = written;
-      }
-      if (this.itemId)
-        this.items.set(this.itemId, {
-          emittedId: this.stream.currentId,
-          text: written,
-          segmentIndex: this.currentSegmentIndex,
-          stripPrefix: this.stripPrefix,
-        });
-    } else if (this.currentSegmentIndex !== undefined) {
-      this.runSegments[this.currentSegmentIndex] = "";
-      if (this.itemId)
-        this.items.set(this.itemId, {
-          emittedId: this.stream.currentId,
-          text: "",
-          segmentIndex: this.currentSegmentIndex,
-          stripPrefix: this.stripPrefix,
-        });
-    }
-  }
-
-  private switchItem(id?: string, hold = true): void {
-    this.said = this.stream.text || this.said;
-    this.rawSaid = this.rawText || this.rawSaid;
-    this.newItem(id);
-    this.itemId = id;
-    this.itemEnded = false;
-    this.inChat = false;
-    this.rawText = "";
-    this.stripPrefix = "";
-    this.held = hold && (this.said || this.rawSaid) ? "" : undefined;
-  }
-
-  private updatePriorItem(id: string, text: string, ended = false, strip = true): void {
-    const entry = this.items.get(id);
-    if (!entry) return;
-    if (!text) {
-      if (ended && entry.text !== "") {
-        this.emit({ requestId: this.requestId, type: "text", id: entry.emittedId, text: "" });
-        entry.text = "";
-        this.runSegments[entry.segmentIndex] = "";
-      }
-      return;
-    }
-    const candidate =
-      strip && entry.stripPrefix ? (stripCumulativePrefix(entry.stripPrefix, text) ?? text) : text;
-    if (ended) {
-      if (candidate !== entry.text) {
-        this.emit({
-          requestId: this.requestId,
-          type: "text",
-          id: entry.emittedId,
-          text: candidate,
-        });
-        entry.text = candidate;
-        this.runSegments[entry.segmentIndex] = candidate;
-      }
-      return;
-    }
-    if (!candidate || entry.text.startsWith(candidate)) return;
-    if (candidate.startsWith(entry.text)) {
-      this.emit({ requestId: this.requestId, type: "text", id: entry.emittedId, text: candidate });
-      entry.text = candidate;
-      this.runSegments[entry.segmentIndex] = candidate;
-    }
+    this.current = this.open(newPassage(`${requestId}:text:0`));
   }
 
   boundary(): void {
-    this.newItem();
-    this.itemId = undefined;
-    this.itemEnded = false;
-    this.inPreamble = false;
-    this.inChat = false;
-    this.rawText = "";
-    this.said = "";
-    this.rawSaid = "";
-    this.held = undefined;
-    this.stripPrefix = "";
+    this.current = this.open(newPassage(this.nextId()));
+    this.lastItem = { shown: "", received: "" };
+    this.preambleOpen = false;
   }
 
-  /**
-   * Commentary between tool calls: the gateway sends it as `item` events
-   * (kind "preamble") with the whole text so far, each in a text item of its own.
-   */
-  preamble(itemId: string | undefined, text: string, ended: boolean): void {
-    if (itemId && itemId !== this.itemId && this.items.has(itemId)) {
-      this.updatePriorItem(itemId, text, ended);
-      return;
-    }
-    const adoptChat =
-      this.inChat &&
-      this.stream.text &&
-      (text.startsWith(this.stream.text) || this.stream.text.startsWith(text));
-    if (adoptChat) {
-      this.inChat = false;
-      this.itemId = itemId;
-      this.rawText = this.stream.text;
-      if (itemId && this.currentSegmentIndex !== undefined)
-        this.items.set(itemId, {
-          emittedId: this.stream.currentId,
-          text: this.stream.text,
-          segmentIndex: this.currentSegmentIndex,
-          stripPrefix: this.stripPrefix,
-        });
-    } else if (itemId ? itemId !== this.itemId : !this.inPreamble || this.itemEnded) {
-      this.switchItem(itemId, false);
-    }
-    this.inPreamble = !ended;
-    if (
-      ended
-        ? text !== this.stream.text
-        : text && !this.stream.text.startsWith(text) && !this.rawText.startsWith(text)
-    ) {
-      this.rawText = text;
-      this.show(text, ended);
-    }
-    if (ended) {
-      this.itemEnded = true;
-      this.inPreamble = false;
-    }
+  nextRun(): void {
+    this.run = newRun();
+    this.boundary();
   }
 
   replay(): void {
-    if (!this.itemEnded) this.stream.replay();
+    const { ended, shown } = this.current;
+    if (!ended && shown) this.emitWhole(this.current);
   }
 
-  /** A run that continues the turn (after a yield) writes text of its own, after what's there. */
-  nextRun(): void {
-    this.boundary();
-    this.agentSeen = false;
-    this.chatText = "";
-    this.items.clear();
-    this.runSegments = [];
+  preamble(itemId: string | undefined, text: string, ended: boolean): void {
+    const earlier = this.earlierPassage(itemId);
+    if (earlier) return this.updateEarlier(earlier, { itemId, text, delta: "", replace: ended });
+    if (this.isUnclaimedChat() && shareStart(text, this.current.shown)) this.claimChat(itemId);
+    else if (this.startsPreamble(itemId)) this.openItem(itemId);
+    const { shown, received } = this.current;
+    const isNews = ended ? text !== shown : !shown.startsWith(text) && !received.startsWith(text);
+    if (isNews) this.receive(text, ended);
+    this.preambleOpen = !ended;
+    this.current.ended ||= ended;
   }
 
   assistant(data: Record<string, unknown>): void {
-    const text = typeof data.text === "string" ? data.text : undefined;
-    const delta = typeof data.delta === "string" ? data.delta : "";
-    if (text === undefined && !delta) return;
-    this.agentSeen = true;
-    const id = typeof data.itemId === "string" ? data.itemId : undefined;
-    if (id && id !== this.itemId && this.items.has(id)) {
-      if (text !== undefined) {
-        this.updatePriorItem(id, text, Boolean(data.replace), true);
-      } else if (delta) {
-        const entry = this.items.get(id)!;
-        this.updatePriorItem(
-          id,
-          data.replace ? delta : entry.text + delta,
-          Boolean(data.replace),
-          Boolean(data.replace),
-        );
-      }
-      return;
+    const update = assistantUpdate(data);
+    if (update.text === undefined && !update.delta) return;
+    this.run.agentWrote = true;
+    const earlier = this.earlierPassage(update.itemId);
+    if (earlier) return this.updateEarlier(earlier, update);
+    if (this.continuesChat(update)) this.claimChat(update.itemId);
+    else if (this.startsAssistantItem(update.itemId)) {
+      this.openItem(update.itemId);
+      this.current.mayRepeatLastItem = Boolean(this.lastItem.shown || this.lastItem.received);
     }
-    const chatPrior =
-      this.inChat && this.currentSegmentIndex !== undefined
-        ? this.runSegments.slice(0, this.currentSegmentIndex)
-        : [];
-    const directChatMatch =
-      this.inChat &&
-      Boolean(this.stream.text) &&
-      Boolean(text) &&
-      (text!.startsWith(this.stream.text) || this.stream.text.startsWith(text!));
-    const strippedChatCandidate =
-      this.inChat && this.stream.text && text !== undefined && chatPrior.length > 0
-        ? stripEmittedSegments(chatPrior, text)
-        : undefined;
-    const strippedChatMatch =
-      Boolean(strippedChatCandidate) &&
-      (strippedChatCandidate!.startsWith(this.stream.text) ||
-        this.stream.text.startsWith(strippedChatCandidate!));
-    const adoptChat =
-      this.inChat &&
-      this.stream.text &&
-      (text !== undefined ? directChatMatch || strippedChatMatch : !data.replace);
-    if (adoptChat) {
-      this.inChat = false;
-      this.itemId = id;
-      if (
-        strippedChatMatch &&
-        text !== undefined &&
-        strippedChatCandidate !== undefined &&
-        strippedChatCandidate !== text
-      ) {
-        const prefixLen = text.length - strippedChatCandidate.length;
-        const exactPrefix = text.slice(0, prefixLen).trimEnd();
-        if (exactPrefix && stripCumulativePrefix(exactPrefix, text) === strippedChatCandidate) {
-          this.stripPrefix = exactPrefix;
-        }
-      }
-      this.rawText = this.stream.text;
-      if (id && this.currentSegmentIndex !== undefined)
-        this.items.set(id, {
-          emittedId: this.stream.currentId,
-          text: this.stream.text,
-          segmentIndex: this.currentSegmentIndex,
-          stripPrefix: this.stripPrefix,
-        });
-    } else if (id ? id !== this.itemId : this.itemEnded) {
-      this.switchItem(id, true);
-    } else if (id) {
-      this.itemId = id;
-    }
-    const raw = text ?? (data.replace ? delta : this.rawText + delta);
-    const effective =
-      this.stripPrefix && raw ? (stripCumulativePrefix(this.stripPrefix, raw) ?? raw) : raw;
-    if (
-      !data.replace &&
-      text !== undefined &&
-      this.stream.text &&
-      (this.stream.text.startsWith(effective) || this.rawText.startsWith(raw))
-    )
-      return;
-    this.rawText = raw;
-    this.show(raw, Boolean(data.replace));
-  }
-
-  private show(raw: string, replace = false): void {
-    if (this.stripPrefix) {
-      const stripped = stripCumulativePrefix(this.stripPrefix, raw);
-      if (stripped !== null) {
-        if (stripped || replace) this.write(stripped);
-        return;
-      }
-      this.stripPrefix = "";
-    }
-    if (this.held !== undefined) {
-      if (this.rawSaid.startsWith(raw) || this.said.startsWith(raw)) {
-        this.held = raw;
-        return;
-      }
-      for (const prefix of [this.rawSaid, this.said]) {
-        const stripped = stripCumulativePrefix(prefix, raw);
-        if (stripped !== null) {
-          this.stripPrefix = prefix;
-          this.held = undefined;
-          if (stripped || replace) this.write(stripped);
-          return;
-        }
-      }
-      this.held = undefined;
-    }
-    this.write(raw);
+    if (!this.isStale(update)) this.receive(this.wholeText(update), update.replace);
   }
 
   chat(payload: Record<string, unknown>, final = false): void {
-    const next = payload.message
+    const reply = payload.message
       ? openClawMessageText(payload.message)
-      : `${payload.replace ? "" : this.chatText}${String(payload.deltaText ?? "")}`;
-    if (!this.agentSeen && !this.inPreamble) {
-      const prior =
-        this.inChat && this.currentSegmentIndex !== undefined
-          ? this.runSegments.slice(0, this.currentSegmentIndex)
-          : this.runSegments;
-      const shown = stripEmittedSegments(prior, next);
-      if (isEmittedPrefix(prior, next)) {
-        if (this.inChat && this.stream.text) this.write("");
-      } else if (shown) {
-        if (!this.inChat && (this.itemEnded || this.itemId !== undefined || this.stream.text)) {
-          this.newItem();
-          this.itemId = undefined;
-          this.itemEnded = false;
-        }
-        this.inChat = true;
-        this.write(shown);
-      } else if (this.inChat) {
-        this.write("");
-      }
-      this.chatText = next;
-    } else if (final && (!this.stream.text || this.itemEnded || this.inPreamble)) {
-      const shown = stripEmittedSegments(this.runSegments, next);
-      if (shown) {
-        if (this.itemEnded || this.inPreamble) {
-          this.newItem();
-          this.itemId = undefined;
-          this.itemEnded = false;
-          this.inPreamble = false;
-        }
-        this.inChat = true;
-        this.write(shown);
-      }
-    } else if (final) {
-      const prior =
-        this.currentSegmentIndex !== undefined
-          ? this.runSegments.slice(0, this.currentSegmentIndex)
-          : this.runSegments;
-      const content = (payload.message as { content?: unknown })?.content;
-      const priorImageMarkdown = Array.isArray(content)
-        ? content
-            .filter((p) => p?.type === "image")
-            .map((p) => openClawMessageText({ content: [p] }))
-            .filter((img) => {
-              const trimmed = img.trim();
-              return (
-                Boolean(trimmed) &&
-                !this.stream.text.includes(trimmed) &&
-                prior.some((seg) => seg.includes(trimmed))
-              );
-            })
-        : [];
-      const stripPriorImages = (value: string): string => {
-        if (priorImageMarkdown.length === 0) return value;
-        let out = value;
-        for (const img of priorImageMarkdown) {
-          out = out.replace(img, "").replace(img.trim(), "");
-        }
-        return out.trimEnd();
-      };
-      const reconciled = stripPriorImages(stripEmittedSegments(prior, next));
-      const cleanedNext = stripPriorImages(next);
-      const extended = reconciled.startsWith(this.stream.text)
-        ? reconciled
-        : cleanedNext.startsWith(this.stream.text)
-          ? cleanedNext
-          : "";
-      if (extended.length > this.stream.text.length) {
-        this.write(extended);
-      }
-      if (Array.isArray(content)) {
-        const missingImages = content
-          .filter((p) => p?.type === "image")
-          .map((p) => openClawMessageText({ content: [p] }))
-          .filter((img) => {
-            const trimmed = img.trim();
-            return (
-              Boolean(trimmed) &&
-              !this.stream.text.includes(trimmed) &&
-              !this.runSegments.some((seg) => seg.includes(trimmed))
-            );
-          })
-          .join("");
-        if (missingImages) {
-          this.stream.append(missingImages);
-          if (this.currentSegmentIndex !== undefined)
-            this.runSegments[this.currentSegmentIndex] = this.stream.text;
-          if (this.itemId) {
-            const entry = this.items.get(this.itemId);
-            if (entry) entry.text = this.stream.text;
-          }
-        }
-      }
-    } else {
-      this.chatText = next;
+      : `${payload.replace ? "" : this.run.chatReply}${String(payload.deltaText ?? "")}`;
+    const { shown, ended } = this.current;
+    if (!this.run.agentWrote && !this.preambleOpen) this.mirrorChat(reply);
+    else if (!final) this.run.chatReply = reply;
+    else if (shown && !ended && !this.preambleOpen) this.completeCurrent(reply, payload.message);
+    else this.showUnseenFinal(reply);
+  }
+
+  private nextId(): string {
+    return `${this.requestId}:text:${++this.unnamedPassages}`;
+  }
+
+  private open(passage: Passage): Passage {
+    this.run.passages.push(passage);
+    return passage;
+  }
+
+  private openItem(itemId: string | undefined): void {
+    const { shown, received } = this.current;
+    this.lastItem = {
+      shown: shown || this.lastItem.shown,
+      received: received || this.lastItem.received,
+    };
+    this.current = this.open(newPassage(itemId ?? this.nextId(), itemId));
+  }
+
+  private openForChat(): void {
+    this.current = this.open({
+      ...this.current,
+      id: this.nextId(),
+      itemId: undefined,
+      shown: "",
+      ended: false,
+    });
+    this.preambleOpen = false;
+  }
+
+  private startsPreamble(itemId: string | undefined): boolean {
+    if (itemId) return itemId !== this.current.itemId;
+    return !this.preambleOpen || this.current.ended;
+  }
+
+  private startsAssistantItem(itemId: string | undefined): boolean {
+    return itemId ? itemId !== this.current.itemId : this.current.ended;
+  }
+
+  private allShown(): string[] {
+    return this.run.passages.map((passage) => passage.shown);
+  }
+
+  private shownBeforeCurrent(): string[] {
+    return this.allShown().slice(0, -1);
+  }
+
+  private earlierPassage(itemId: string | undefined): Passage | undefined {
+    return itemId && itemId !== this.current.itemId ? this.run.byItem.get(itemId) : undefined;
+  }
+
+  private updateEarlier(passage: Passage, { text, delta, replace }: Update): void {
+    const whole = text ?? (replace ? delta : undefined);
+    if (whole === undefined) return this.rewriteEarlier(passage, passage.shown + delta);
+    const visible = withoutPrefix(passage.repeatedPrefix, whole) ?? whole;
+    if (replace || visible.startsWith(passage.shown)) this.rewriteEarlier(passage, visible);
+  }
+
+  private rewriteEarlier(passage: Passage, text: string): void {
+    if (text === passage.shown) return;
+    passage.shown = text;
+    this.emitWhole(passage);
+  }
+
+  private isUnclaimedChat(): boolean {
+    return this.current.writtenByChat && Boolean(this.current.shown);
+  }
+
+  private continuesChat({ text, replace }: Update): boolean {
+    if (!this.isUnclaimedChat()) return false;
+    if (text === undefined) return !replace;
+    const { shown } = this.current;
+    const rest = withoutShownTexts(this.shownBeforeCurrent(), text);
+    if (!rest || !shareStart(rest, shown)) return Boolean(text) && shareStart(text, shown);
+    const prefix = text.slice(0, text.length - rest.length).trimEnd();
+    if (withoutPrefix(prefix, text) === rest) this.current.repeatedPrefix = prefix;
+    return true;
+  }
+
+  private claimChat(itemId: string | undefined): void {
+    const { current } = this;
+    current.writtenByChat = false;
+    current.itemId = itemId;
+    current.received = current.shown;
+    if (itemId) this.run.byItem.set(itemId, current);
+  }
+
+  private wholeText({ text, delta, replace }: Update): string {
+    return text ?? (replace ? delta : this.current.received + delta);
+  }
+
+  private isStale({ text, replace }: Update): boolean {
+    const { shown, received, repeatedPrefix } = this.current;
+    if (replace || text === undefined || !shown) return false;
+    const visible = withoutPrefix(repeatedPrefix, text) ?? text;
+    return shown.startsWith(visible) || received.startsWith(text);
+  }
+
+  private receive(text: string, replace: boolean): void {
+    this.current.received = text;
+    const visible = this.withoutRepeats(text);
+    if (visible || (replace && visible !== null)) this.write(visible);
+  }
+
+  private withoutRepeats(text: string): string | null {
+    const { current, lastItem } = this;
+    const rest = withoutPrefix(current.repeatedPrefix, text);
+    if (rest !== null) return rest;
+    current.repeatedPrefix = "";
+    if (!current.mayRepeatLastItem) return text;
+    const lastTexts = [lastItem.received, lastItem.shown];
+    if (lastTexts.some((last) => last.startsWith(text))) return null;
+    current.mayRepeatLastItem = false;
+    current.repeatedPrefix = lastTexts.find((last) => withoutPrefix(last, text) !== null) ?? "";
+    return withoutPrefix(current.repeatedPrefix, text) ?? text;
+  }
+
+  private write(text: string): void {
+    const { current } = this;
+    const { id, shown, itemId } = current;
+    if (text === shown) return;
+    current.shown = text;
+    if (itemId) this.run.byItem.set(itemId, current);
+    if (!text.startsWith(shown)) return this.emitWhole(current);
+    const added = text.slice(shown.length);
+    this.emit({ requestId: this.requestId, type: "delta", id, text: added });
+  }
+
+  private emitWhole({ id, shown }: Passage): void {
+    this.emit({ requestId: this.requestId, type: "text", id, text: shown });
+  }
+
+  private mirrorChat(reply: string): void {
+    this.run.chatReply = reply;
+    const { writtenByChat, ended, itemId, shown } = this.current;
+    const before = writtenByChat ? this.shownBeforeCurrent() : this.allShown();
+    const unseen = isPartOfShownTexts(before, reply) ? "" : withoutShownTexts(before, reply);
+    if (!writtenByChat) {
+      if (!unseen) return;
+      if (ended || itemId !== undefined || shown) this.openForChat();
+      this.current.writtenByChat = true;
     }
+    this.write(unseen);
+  }
+
+  private showUnseenFinal(reply: string): void {
+    const unseen = withoutShownTexts(this.allShown(), reply);
+    if (!unseen) return;
+    if (this.current.ended || this.preambleOpen) this.openForChat();
+    this.current.writtenByChat = true;
+    this.write(unseen);
+  }
+
+  private completeCurrent(reply: string, message: unknown): void {
+    const { shown } = this.current;
+    const before = this.shownBeforeCurrent();
+    const images = imagesIn(message);
+    const shownBefore = images.filter(
+      (image) => !appearsIn([shown], image) && appearsIn(before, image),
+    );
+    const extended = [withoutShownTexts(before, reply), reply]
+      .map((text) => withoutImages(shownBefore, text))
+      .find((text) => text.startsWith(shown));
+    if (extended) this.write(extended);
+    const missing = images.filter((image) => !appearsIn(this.allShown(), image));
+    this.write(this.current.shown + missing.join(""));
   }
 }

@@ -1,4 +1,4 @@
-import { isNonEmptyString, TOOL_CALL_PART_TYPES } from "./rows.ts";
+import { isNonEmptyString, nonEmptyStringOf, stringOf, TOOL_CALL_PART_TYPES } from "./rows.ts";
 
 export const NODE_BROWSER_UNSUPPORTED =
   "This chat used a browser on a connected device, not OpenClaw's gateway browser, so it can't be watched live here.";
@@ -29,26 +29,26 @@ export function screencastUnsupportedMessage(error: unknown): string {
   return GENERIC_BROWSER_UNSUPPORTED;
 }
 
+const saysScreencastUnsupported = (value: unknown): boolean =>
+  typeof value === "string" && /SCREENCAST_UNSUPPORTED/i.test(value);
+
+function serialized(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+}
+
 export function isScreencastUnsupported(error: unknown): boolean {
   if (!error) return false;
-  if (/SCREENCAST_UNSUPPORTED/i.test(String(error))) return true;
+  if (saysScreencastUnsupported(String(error))) return true;
   if (typeof error !== "object") return false;
-  const err = error as {
-    code?: unknown;
-    message?: unknown;
-    details?: unknown;
-    cause?: unknown;
-  };
-  if (typeof err.code === "string" && /SCREENCAST_UNSUPPORTED/i.test(err.code)) return true;
-  if (typeof err.message === "string" && /SCREENCAST_UNSUPPORTED/i.test(err.message)) return true;
-  if (err.details !== undefined) {
-    try {
-      if (/SCREENCAST_UNSUPPORTED/i.test(JSON.stringify(err.details))) return true;
-    } catch {
-      // Ignore non-serializable details.
-    }
-  }
-  return err.cause !== undefined && isScreencastUnsupported(err.cause);
+  const { code, message, details, cause } = error as Record<string, unknown>;
+  return (
+    [code, message, serialized(details)].some(saysScreencastUnsupported) ||
+    isScreencastUnsupported(cause)
+  );
 }
 
 const isOpenClawBrowserTool = (name: unknown) =>
@@ -92,81 +92,93 @@ const isNodeBrowserTarget = (target: unknown, node: unknown): boolean => {
   return explicit === "node" || (!explicit && isNonEmptyString(node));
 };
 
-/**
- * Unwraps an assistant message's tool-call part (including MCP prefixes and OpenClaw's `tool_call`
- * wrapper, matching `openClawStep`) when it invokes OpenClaw's browser tool.
- */
-function browserToolCallOf(part: Record<string, unknown>):
-  | {
-      target: "node" | "host";
-      url?: string;
-      callId?: string;
-      targetId?: string;
-      profile?: string;
-      changesTab: boolean;
-      closesTab: boolean;
-    }
-  | undefined {
+interface BrowserToolCall {
+  target: "node" | "host";
+  url?: string;
+  callId?: string;
+  targetId?: string;
+  profile?: string;
+  changesTab: boolean;
+  closesTab: boolean;
+}
+
+const OPENCLAW_MCP_PREFIX = /^mcp__openclaw(?:[-_]browser)?__/i;
+const MAX_TOOL_WRAPPERS = 4;
+
+function unwrappedTool(
+  name: string,
+  args: Record<string, unknown> | undefined,
+  wrappersLeft = MAX_TOOL_WRAPPERS,
+): { name: string; args: Record<string, unknown> | undefined } {
+  if (wrappersLeft === 0) return { name, args };
+  if (OPENCLAW_MCP_PREFIX.test(name))
+    return unwrappedTool(name.replace(OPENCLAW_MCP_PREFIX, ""), args, wrappersLeft - 1);
+  if (name === "tool_call" && typeof args?.id === "string")
+    return unwrappedTool(args.id, argsObjectOf(args.args), wrappersLeft - 1);
+  return { name, args };
+}
+
+function tabEffectOf(
+  name: string,
+  args: Record<string, unknown>,
+): Pick<BrowserToolCall, "changesTab" | "closesTab"> {
+  const nameSuffix = name.match(/browser[.:/]([\w-]+)$/i)?.[1];
+  const action = (nonEmptyStringOf(args.action) ?? nameSuffix ?? "").trim().toLowerCase();
+  const request = args.request as Record<string, unknown> | undefined;
+  const requestKind = nonEmptyStringOf(request?.kind)?.trim().toLowerCase();
+  const closesTab =
+    CLOSE_BROWSER_ACTIONS.has(action) || (action === "act" && requestKind === "close");
+  return { closesTab, changesTab: closesTab || TAB_CHANGING_BROWSER_ACTIONS.has(action) };
+}
+
+function browserToolCallOf(part: Record<string, unknown>): BrowserToolCall | undefined {
   if (typeof part.type !== "string" || !TOOL_CALL_PART_TYPES.has(part.type)) return undefined;
-  let name = typeof part.name === "string" ? part.name : "";
-  let args = argsObjectOf(part.arguments ?? part.input);
-  for (let depth = 0; depth < 4; depth++) {
-    if (/^mcp__openclaw__/i.test(name)) {
-      name = name.replace(/^mcp__openclaw__/i, "");
-      continue;
-    }
-    if (/^mcp__openclaw[-_]browser__/i.test(name)) {
-      name = name.replace(/^mcp__openclaw[-_]browser__/i, "");
-      continue;
-    }
-    if (name === "tool_call" && typeof args?.id === "string") {
-      name = args.id;
-      args = argsObjectOf(args.args);
-      continue;
-    }
-    break;
-  }
-  if (!isOpenClawBrowserTool(name)) return undefined;
-  const url =
-    typeof args?.targetUrl === "string"
-      ? args.targetUrl
-      : typeof args?.url === "string"
-        ? args.url
-        : undefined;
-  const actionFromName = name.match(/browser[.:/]([\w-]+)$/i)?.[1];
-  const action = (
-    isNonEmptyString(args?.action)
-      ? args.action
-      : isNonEmptyString(actionFromName)
-        ? actionFromName
-        : undefined
-  )
-    ?.trim()
-    .toLowerCase();
-  const rawRequestKind = (args?.request as Record<string, unknown> | undefined)?.kind;
-  const requestKind = isNonEmptyString(rawRequestKind)
-    ? rawRequestKind.trim().toLowerCase()
-    : undefined;
-  const closesTab = Boolean(
-    (action && CLOSE_BROWSER_ACTIONS.has(action)) || (action === "act" && requestKind === "close"),
+  const { name, args = {} } = unwrappedTool(
+    stringOf(part.name) ?? "",
+    argsObjectOf(part.arguments ?? part.input),
   );
-  const changesTab = Boolean(closesTab || (action && TAB_CHANGING_BROWSER_ACTIONS.has(action)));
+  if (!isOpenClawBrowserTool(name)) return undefined;
   return {
-    target: isNodeBrowserTarget(args?.target, args?.node) ? "node" : "host",
-    url,
-    callId: isNonEmptyString(part.id) ? part.id : undefined,
-    targetId: isNonEmptyString(args?.targetId) ? args.targetId : undefined,
-    profile: isNonEmptyString(args?.profile) ? args.profile : undefined,
-    changesTab,
-    closesTab,
+    target: isNodeBrowserTarget(args.target, args.node) ? "node" : "host",
+    url: stringOf(args.targetUrl) ?? stringOf(args.url),
+    callId: nonEmptyStringOf(part.id),
+    targetId: nonEmptyStringOf(args.targetId),
+    profile: nonEmptyStringOf(args.profile),
+    ...tabEffectOf(name, args),
   };
 }
 
+interface HostTab {
+  targetId: string;
+  profile?: string;
+  url?: string;
+}
+
 export type SessionBrowserTarget =
-  | { kind: "host"; targetId: string; profile?: string; url?: string }
+  | ({ kind: "host" } & HostTab)
   | { kind: "node"; url?: string }
   | { kind: "pending"; url?: string }
   | { kind: "none" };
+
+type ReportedTab = { isNode: boolean; targetId?: string; profile?: string; url?: string };
+
+type RecordedCall = BrowserToolCall & { rowIndex: number; resolved: boolean };
+
+function reportedTabOf(row: Record<string, unknown>): ReportedTab | undefined {
+  const tab = (row.details as { browserTab?: Record<string, unknown> } | undefined)?.browserTab;
+  if (!tab) return undefined;
+  return {
+    isNode: isNodeBrowserTarget(tab.target, tab.node),
+    targetId: stringOf(tab.targetId),
+    profile: stringOf(tab.profile),
+    url: stringOf(tab.url),
+  };
+}
+
+function hostTabOf(tab: ReportedTab | undefined): HostTab | undefined {
+  if (!tab || tab.isNode || tab.targetId === undefined) return undefined;
+  return { targetId: tab.targetId, profile: tab.profile, url: tab.url };
+}
 
 const isToolResultError = (row: Record<string, unknown>): boolean => {
   if (row.isError === true) return true;
@@ -174,201 +186,132 @@ const isToolResultError = (row: Record<string, unknown>): boolean => {
   return details?.ok === false || isNonEmptyString(details?.error);
 };
 
-type BrowserToolCallRecord = NonNullable<ReturnType<typeof browserToolCallOf>> & {
-  assistantRowIdx: number;
-  resolved: boolean;
-};
-
-/**
- * Resolves a session's latest browser target from its history: correlates tool calls with results,
- * tracks closed tabs so a closed target is never re-requested, and checks unresolved calls at or
- * after the latest resolved batch before returning an earlier or sibling open tab.
- */
-export function sessionBrowserTargetOf(rows: Record<string, unknown>[]): SessionBrowserTarget {
-  const allCalls: BrowserToolCallRecord[] = [];
-  const callsById = new Map<string, BrowserToolCallRecord>();
-  const pendingAnonymousCalls: BrowserToolCallRecord[] = [];
-  const matchedCallByResultRow = new Map<number, BrowserToolCallRecord>();
-
-  // Pass 1: Correlate assistant browser tool calls with their toolResult rows.
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    if (row.role === "assistant" && Array.isArray(row.content)) {
-      const parts = row.content as Record<string, unknown>[];
-      for (let j = 0; j < parts.length; j++) {
-        const call = browserToolCallOf(parts[j]);
-        if (!call) continue;
-        const record: BrowserToolCallRecord = { ...call, assistantRowIdx: i, resolved: false };
-        allCalls.push(record);
-        if (call.callId) callsById.set(call.callId, record);
-        else pendingAnonymousCalls.push(record);
-      }
-      continue;
-    }
-    const tab = (row.details as { browserTab?: Record<string, unknown> } | undefined)?.browserTab;
-    if (row.role === "toolResult" || tab) {
-      let matched: BrowserToolCallRecord | undefined;
-      if (isNonEmptyString(row.toolCallId)) {
-        matched = callsById.get(row.toolCallId);
-      } else if (isOpenClawBrowserTool(row.toolName) || tab) {
-        matched = pendingAnonymousCalls.shift();
-      }
-      if (matched) {
-        matched.resolved = true;
-        matchedCallByResultRow.set(i, matched);
-      }
-    }
-  }
-
-  // Pass 2: Track open vs closed host tabs and the latest resolved target / assistant batch.
-  const openHostTabs: Array<{ targetId: string; profile?: string; url?: string }> = [];
-  const closedTargets = new Set<string>();
-  let latestResolved: { kind: "none" } | { kind: "host" } | { kind: "node"; url?: string } = {
+class BrowserHistory {
+  private calls: RecordedCall[] = [];
+  private openTabs: HostTab[] = [];
+  private lastUsed: { kind: "none" } | { kind: "host" } | { kind: "node"; url?: string } = {
     kind: "none",
   };
-  let latestResolvedBatchIdx = -1;
+  private lastResolvedRow = -1;
 
-  const markBatchResolved = (rowIdx: number, matched?: BrowserToolCallRecord) => {
-    const batchIdx = matched ? matched.assistantRowIdx : rowIdx;
-    if (batchIdx > latestResolvedBatchIdx) latestResolvedBatchIdx = batchIdx;
-  };
-
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    const matched = matchedCallByResultRow.get(i);
-    const tab = (row.details as { browserTab?: Record<string, unknown> } | undefined)?.browserTab;
-    const isNodeTab = isNodeBrowserTarget(tab?.target, tab?.node);
-
-    if (matched) {
-      markBatchResolved(i, matched);
+  read(row: Record<string, unknown>, rowIndex: number): void {
+    const tab = reportedTabOf(row);
+    if (row.role === "assistant" && Array.isArray(row.content))
+      this.recordCalls(row.content as Record<string, unknown>[], rowIndex);
+    else if (row.role === "toolResult" || tab) {
+      const call = this.callAnsweredBy(row, tab);
+      if (call) return this.resolve(call, row, tab);
     }
+    if (tab) this.useReportedTab(tab, rowIndex);
+  }
 
-    if (matched?.closesTab && matched.target === "host" && !isToolResultError(row)) {
-      const resultTargetId = isNonEmptyString(
-        (row.details as { targetId?: unknown } | undefined)?.targetId,
-      )
-        ? ((row.details as { targetId: string }).targetId as string)
-        : typeof tab?.targetId === "string" && !isNodeTab
-          ? tab.targetId
-          : undefined;
-      const closedId =
-        resultTargetId ??
-        matched.targetId ??
-        (matched.profile
-          ? openHostTabs.findLast((t) => t.profile === matched.profile)?.targetId
-          : undefined) ??
-        openHostTabs.at(-1)?.targetId;
-      if (closedId) {
-        closedTargets.add(closedId);
-        const existingIdx = openHostTabs.findIndex((t) => t.targetId === closedId);
-        if (existingIdx >= 0) openHostTabs.splice(existingIdx, 1);
-      }
-      if (openHostTabs.length === 0 && latestResolved.kind === "host") {
-        latestResolved = { kind: "none" };
-      }
-      continue;
-    }
+  unresolvedCalls(): RecordedCall[] {
+    return this.calls.filter((call) => !call.resolved && call.rowIndex >= this.lastResolvedRow);
+  }
 
-    if (isNodeTab || (!tab && matched?.target === "node")) {
-      markBatchResolved(i, matched);
-      latestResolved = {
-        kind: "node",
-        url: typeof tab?.url === "string" ? tab.url : matched?.url,
-      };
-      continue;
-    }
+  lastTarget(): SessionBrowserTarget {
+    if (this.lastUsed.kind !== "host") return this.lastUsed;
+    const tab = this.openTabs.at(-1);
+    return tab ? { kind: "host", ...tab } : { kind: "none" };
+  }
 
-    if (typeof tab?.targetId === "string") {
-      markBatchResolved(i, matched);
-      const entry = {
-        targetId: tab.targetId,
-        profile: typeof tab.profile === "string" ? tab.profile : undefined,
-        url: typeof tab.url === "string" ? tab.url : undefined,
-      };
-      closedTargets.delete(entry.targetId);
-      const existingIdx = openHostTabs.findIndex((t) => t.targetId === entry.targetId);
-      if (existingIdx >= 0) openHostTabs.splice(existingIdx, 1);
-      openHostTabs.push(entry);
-      latestResolved = { kind: "host" };
+  private recordCalls(parts: Record<string, unknown>[], rowIndex: number): void {
+    for (const part of parts) {
+      const call = browserToolCallOf(part);
+      if (call) this.calls.push({ ...call, rowIndex, resolved: false });
     }
   }
 
-  // Pass 3: Check unresolved browser calls at or after the latest resolved batch before
-  // selecting an earlier or sibling resolved tab.
-  let seenHostCall = false;
-  let seenTabChangingHostCall = false;
-  let pendingUrl: string | undefined;
-  let pendingTabChangingUrl: string | undefined;
-  const unresolvedHostCalls: BrowserToolCallRecord[] = [];
-  for (let i = allCalls.length - 1; i >= 0; i--) {
-    const call = allCalls[i];
-    if (call.resolved || call.assistantRowIdx < latestResolvedBatchIdx) continue;
-    if (call.target === "node") {
-      const url = pendingTabChangingUrl ?? pendingUrl;
-      return seenHostCall
-        ? { kind: "pending", ...(url ? { url } : {}) }
-        : { kind: "node", url: call.url };
-    }
-    if (!seenHostCall && call.url) pendingUrl = call.url;
-    if (call.changesTab) {
-      seenTabChangingHostCall = true;
-      if (!pendingTabChangingUrl && call.url) pendingTabChangingUrl = call.url;
-    }
-    seenHostCall = true;
-    unresolvedHostCalls.push(call);
-  }
-  const resolvedPendingUrl = pendingTabChangingUrl ?? pendingUrl;
-
-  if (latestResolved.kind === "node") {
-    return seenHostCall
-      ? { kind: "pending", ...(resolvedPendingUrl ? { url: resolvedPendingUrl } : {}) }
-      : { kind: "node", url: latestResolved.url };
+  private callAnsweredBy(
+    row: Record<string, unknown>,
+    tab: ReportedTab | undefined,
+  ): RecordedCall | undefined {
+    if (isNonEmptyString(row.toolCallId))
+      return this.calls.findLast((call) => call.callId === row.toolCallId);
+    if (isOpenClawBrowserTool(row.toolName) || tab)
+      return this.calls.find((call) => !call.callId && !call.resolved);
+    return undefined;
   }
 
-  const activeHostTab = openHostTabs.findLast((t) => !closedTargets.has(t.targetId));
-  if (latestResolved.kind === "host" && activeHostTab) {
-    const switchesTab =
-      seenTabChangingHostCall ||
-      unresolvedHostCalls.some(
-        (call) =>
-          (call.targetId !== undefined && call.targetId !== activeHostTab.targetId) ||
-          (call.profile !== undefined &&
-            activeHostTab.profile !== undefined &&
-            call.profile !== activeHostTab.profile),
-      );
-    if (switchesTab) {
-      return { kind: "pending", ...(resolvedPendingUrl ? { url: resolvedPendingUrl } : {}) };
-    }
-    return {
-      kind: "host",
-      targetId: activeHostTab.targetId,
-      profile: activeHostTab.profile,
-      url: activeHostTab.url,
-    };
+  private resolve(
+    call: RecordedCall,
+    row: Record<string, unknown>,
+    tab: ReportedTab | undefined,
+  ): void {
+    call.resolved = true;
+    this.lastResolvedRow = Math.max(this.lastResolvedRow, call.rowIndex);
+    if (call.closesTab && call.target === "host" && !isToolResultError(row))
+      return this.closeTab(this.closedTargetId(call, row, tab));
+    if (tab) return this.useReportedTab(tab, call.rowIndex, call);
+    if (call.target === "node") this.lastUsed = { kind: "node", url: call.url };
   }
 
-  return seenHostCall
-    ? { kind: "pending", ...(resolvedPendingUrl ? { url: resolvedPendingUrl } : {}) }
-    : { kind: "none" };
-}
+  private closedTargetId(
+    call: RecordedCall,
+    row: Record<string, unknown>,
+    tab: ReportedTab | undefined,
+  ): string | undefined {
+    const { targetId } = (row.details ?? {}) as { targetId?: unknown };
+    const lastOfProfile = this.openTabs.findLast((open) => open.profile === call.profile);
+    return (
+      nonEmptyStringOf(targetId) ??
+      hostTabOf(tab)?.targetId ??
+      call.targetId ??
+      (call.profile ? lastOfProfile?.targetId : undefined) ??
+      this.openTabs.at(-1)?.targetId
+    );
+  }
 
-/** The tab the session's agent browsed in last, as its browser tool reported it. */
-export function browserTabOf(
-  rows: Record<string, unknown>[],
-): { targetId: string; profile?: string; url?: string } | undefined {
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const tab = (rows[i].details as { browserTab?: Record<string, unknown> } | undefined)
-      ?.browserTab;
-    if (typeof tab?.targetId === "string" && !isNodeBrowserTarget(tab.target, tab.node))
-      return {
-        targetId: tab.targetId,
-        profile: typeof tab.profile === "string" ? tab.profile : undefined,
-        url: typeof tab.url === "string" ? tab.url : undefined,
-      };
+  private closeTab(targetId: string | undefined): void {
+    if (targetId) this.openTabs = this.openTabs.filter((tab) => tab.targetId !== targetId);
+    if (this.openTabs.length === 0 && this.lastUsed.kind === "host")
+      this.lastUsed = { kind: "none" };
+  }
+
+  private useReportedTab(tab: ReportedTab, rowIndex: number, call?: RecordedCall): void {
+    const hostTab = hostTabOf(tab);
+    if (!tab.isNode && !hostTab) return;
+    this.lastResolvedRow = Math.max(this.lastResolvedRow, rowIndex);
+    if (!hostTab) {
+      this.lastUsed = { kind: "node", url: tab.url ?? call?.url };
+      return;
+    }
+    this.openTabs = this.openTabs.filter((open) => open.targetId !== hostTab.targetId);
+    this.openTabs.push(hostTab);
+    this.lastUsed = { kind: "host" };
   }
 }
 
-/** The latest paired-node / attached desktop browser target when it is the session's active target. */
+function leavesTab(call: BrowserToolCall, tab: HostTab): boolean {
+  if (call.changesTab) return true;
+  if (call.targetId !== undefined && call.targetId !== tab.targetId) return true;
+  return call.profile !== undefined && tab.profile !== undefined && call.profile !== tab.profile;
+}
+
+function pendingTargetOf(calls: BrowserToolCall[]): SessionBrowserTarget {
+  const url = calls.findLast((call) => call.changesTab && call.url)?.url ?? calls.at(-1)?.url;
+  return { kind: "pending", ...(url ? { url } : {}) };
+}
+
+export function sessionBrowserTargetOf(rows: Record<string, unknown>[]): SessionBrowserTarget {
+  const history = new BrowserHistory();
+  rows.forEach((row, i) => history.read(row, i));
+
+  const unresolved = history.unresolvedCalls();
+  const lastNodeCall = unresolved.findLastIndex((call) => call.target === "node");
+  const hostCalls = unresolved.slice(lastNodeCall + 1);
+  const target: SessionBrowserTarget =
+    lastNodeCall < 0 ? history.lastTarget() : { kind: "node", url: unresolved[lastNodeCall].url };
+
+  if (hostCalls.length === 0) return target;
+  const staysOnTab = target.kind === "host" && !hostCalls.some((call) => leavesTab(call, target));
+  return staysOnTab ? target : pendingTargetOf(hostCalls);
+}
+
+export function browserTabOf(rows: Record<string, unknown>[]): HostTab | undefined {
+  return rows.map((row) => hostTabOf(reportedTabOf(row))).findLast(Boolean);
+}
+
 export function nodeBrowserTabOf(rows: Record<string, unknown>[]): { url?: string } | undefined {
   const target = sessionBrowserTargetOf(rows);
   return target.kind === "node" ? { url: target.url } : undefined;

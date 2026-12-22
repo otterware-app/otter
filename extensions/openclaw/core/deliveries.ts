@@ -119,6 +119,36 @@ export function lastShownRun(
   return chain?.map(runOf).find((id): id is string => typeof id === "string");
 }
 
+export type Pointer = { settled: boolean; kind?: string };
+
+function goingRunsLast(
+  runs: string[],
+  rows: Record<string, unknown>[],
+  active: string[],
+): string[] {
+  const goingChains = runChains(rows).filter((chain) =>
+    chain.some((row) => active.includes(String(runOf(row)))),
+  );
+  const going = new Set([...active, ...goingChains.flat().map((row) => String(runOf(row)))]);
+  return [...runs.filter((id) => !going.has(id)), ...runs.filter((id) => going.has(id))];
+}
+
+export function tappedRuns(
+  runs: string[],
+  rows: Record<string, unknown>[],
+  active: string[],
+  { kind, settled }: Pointer,
+): string[] {
+  if (kind !== "finished") {
+    const fallback = runs.length === 0 && settled ? lastShownRun(rows, { active }) : undefined;
+    return fallback ? [fallback] : runs;
+  }
+  const finished =
+    lastShownRun(rows, { deliveries: false, active }) ?? lastShownRun(rows, { active });
+  const withFinished = finished ? [...new Set([...runs, finished])] : runs;
+  return goingRunsLast(withFinished, rows, active);
+}
+
 /**
  * Runs the agent started after the last message sent to the session (not that
  * message's run or its continuations): those since `since` that have something

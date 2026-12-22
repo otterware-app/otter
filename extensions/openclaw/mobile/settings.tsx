@@ -18,157 +18,202 @@ import { View } from "react-native";
 import {
   deliveryCommands,
   gatewayHost,
+  openClawSettings,
+  type OpenClawConnection,
   setupCodeUrl,
   useOpenClawConnection,
 } from "../shared/connect";
 
-/**
- * How this iPhone reaches an OpenClaw gateway (AgentSettings.swift's `openClaw`): a setup code,
- * scanned or pasted, or the gateway's address and token; approving it there; full access; and
- * what the gateway sends to Otter.
- */
-export function OpenClawSettings({ provider, update, controls }: AgentSettingsProps) {
+type Scan = AgentSettingsControls["scan"];
+
+function GatewaySection({ provider, update, controls }: AgentSettingsProps) {
+  const settings = openClawSettings(provider);
+  const models = enabledModels(provider).filter((m) => m.slug);
+  return (
+    <SettingsSection>
+      <SettingsRow title="Gateway" icon="network" value={gatewayHost(settings.url)} />
+      {models.length > 0 ? (
+        <controls.PickerRow
+          title="Agent"
+          value={settings.model}
+          options={[
+            { value: "", label: "The gateway's default" },
+            ...models.map((m) => ({ value: m.slug, label: m.name })),
+          ]}
+          onChange={(model) => update({ [provider.id]: { model } })}
+        />
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+function FullAccessSection({
+  name,
+  connection: { asking, allowFullAccess },
+}: {
+  name: string;
+  connection: OpenClawConnection;
+}) {
+  return (
+    <SettingsSection
+      footer={`Without it, ${name} can't use your devices from here, and its questions may not reach you.`}
+    >
+      <SettingsButton
+        title={asking ? "Asking…" : "Allow full access"}
+        disabled={asking}
+        onPress={() => void allowFullAccess()}
+      />
+    </SettingsSection>
+  );
+}
+
+function ConnectedSettings({
+  connection,
+  ...props
+}: AgentSettingsProps & { connection: OpenClawConnection }) {
+  const { copy } = props.controls;
+  const { allowed, request } = connection.settings.fullAccess;
+  return (
+    <>
+      <GatewaySection {...props} />
+      {allowed === false && request ? (
+        <Approve title="Approve full access on the gateway:" request={request} copy={copy} />
+      ) : null}
+      {allowed === false && !request ? (
+        <FullAccessSection name={props.provider.name} connection={connection} />
+      ) : null}
+      <OpenClawDeliveries copy={copy} />
+    </>
+  );
+}
+
+function PairingSettings({
+  providerId,
+  request,
+  copy,
+}: {
+  providerId: string;
+  request: string;
+  copy: AgentSettingsControls["copy"];
+}) {
+  return (
+    <>
+      <Approve title="Approve this iPhone on the gateway:" request={request} copy={copy} />
+      <SettingsSection>
+        <SettingsButton
+          title="Check again"
+          onPress={() => void agentApi.refreshProviders(providerId).catch(() => {})}
+        />
+      </SettingsSection>
+    </>
+  );
+}
+
+function SetupCodeSection({
+  connection: { settings, code, setCode, useToken, saving },
+  scan,
+  connectWith,
+}: {
+  connection: OpenClawConnection;
+  scan: Scan;
+  connectWith: (code: string) => void;
+}) {
+  return (
+    <SettingsSection
+      title={settings.url ? "Connect on this iPhone" : undefined}
+      footer="Scan the QR code from the gateway's Pair a device screen or openclaw qr, or paste a code from openclaw qr --setup-code-only. Then approve this iPhone on the gateway."
+    >
+      {settings.url ? (
+        <SettingsRow title="Gateway" icon="network" value={gatewayHost(settings.url)} />
+      ) : null}
+      <SettingsRow
+        title="Scan QR code"
+        icon="qrcode.viewfinder"
+        chevron={false}
+        onPress={() =>
+          void scan({
+            prompt: "Point your camera at the gateway's pairing QR code.",
+            invalid:
+              "That isn't an OpenClaw setup code. Scan the QR code from Pair a device or openclaw qr.",
+            accepts: (scannedCode) => setupCodeUrl(scannedCode) !== "",
+          }).then((scannedCode) => {
+            if (scannedCode) connectWith(scannedCode);
+          })
+        }
+      />
+      <SettingsField placeholder="Setup code" value={code} onChangeText={setCode} secret />
+      <SettingsButton
+        title={saving && !useToken ? "Connecting…" : "Connect"}
+        disabled={!code.trim() || saving}
+        onPress={() => connectWith(code)}
+      />
+    </SettingsSection>
+  );
+}
+
+function TokenSection({ connection }: { connection: OpenClawConnection }) {
+  const { settings, useToken, setUseToken, url, setUrl, token, setToken, saving, connect } =
+    connection;
+  const canConnect = Boolean((url.trim() || settings.url) && token.trim()) && !saving;
+  return (
+    <SettingsSection>
+      <SettingsButton
+        title={useToken ? "Use a setup code" : "Use the gateway's token instead"}
+        onPress={() => setUseToken(!useToken)}
+      />
+      {useToken ? (
+        <SettingsField
+          placeholder={settings.url || "wss://computer.tailnet.ts.net"}
+          value={url}
+          onChangeText={setUrl}
+          url
+        />
+      ) : null}
+      {useToken ? (
+        <SettingsField placeholder="Gateway token" value={token} onChangeText={setToken} secret />
+      ) : null}
+      {useToken ? (
+        <SettingsButton
+          title={saving ? "Connecting…" : "Connect with the token"}
+          disabled={!canConnect}
+          onPress={() => void connect()}
+        />
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+export function OpenClawSettings(props: AgentSettingsProps) {
+  const { provider, controls } = props;
   const connection = useOpenClawConnection(provider);
-  const { settings, code, setCode, useToken, setUseToken, saving, connect } = connection;
-  /** Connect once a new code (or the switch back to it) is in the form, which `connect` reads. */
-  const connectNext = useRef(false);
+  const { settings, connected, code, setCode, useToken, setUseToken, connect } = connection;
+  const connectAfterRender = useRef(false);
 
   useEffect(() => {
-    if (!connectNext.current) return;
-    connectNext.current = false;
+    if (!connectAfterRender.current) return;
+    connectAfterRender.current = false;
     void connect();
   });
   const connectWith = (next: string) => {
     if (next === code && !useToken) return void connect();
-    connectNext.current = true;
+    connectAfterRender.current = true;
     setUseToken(false);
     setCode(next);
   };
 
-  if (connection.connected) {
-    const models = enabledModels(provider).filter((m) => m.slug);
+  if (connected) return <ConnectedSettings {...props} connection={connection} />;
+  if (settings.pairingRequest)
     return (
-      <>
-        <SettingsSection>
-          <SettingsRow title="Gateway" icon="network" value={gatewayHost(settings.url)} />
-          {models.length > 0 ? (
-            <controls.PickerRow
-              title="Agent"
-              value={settings.model}
-              options={[
-                { value: "", label: "The gateway's default" },
-                ...models.map((m) => ({ value: m.slug, label: m.name })),
-              ]}
-              onChange={(model) => update({ [provider.id]: { model } })}
-            />
-          ) : null}
-        </SettingsSection>
-        {settings.fullAccess.allowed === false ? (
-          settings.fullAccess.request ? (
-            <Approve
-              title="Approve full access on the gateway:"
-              request={settings.fullAccess.request}
-              copy={controls.copy}
-            />
-          ) : (
-            <SettingsSection
-              footer={`Without it, ${provider.name} can't use your devices from here, and its questions may not reach you.`}
-            >
-              <SettingsButton
-                title={connection.asking ? "Asking…" : "Allow full access"}
-                disabled={connection.asking}
-                onPress={() => void connection.allowFullAccess()}
-              />
-            </SettingsSection>
-          )
-        ) : null}
-        <OpenClawDeliveries copy={controls.copy} />
-      </>
+      <PairingSettings
+        providerId={provider.id}
+        request={settings.pairingRequest}
+        copy={controls.copy}
+      />
     );
-  }
-
-  if (settings.pairingRequest) {
-    return (
-      <>
-        <Approve
-          title="Approve this iPhone on the gateway:"
-          request={settings.pairingRequest}
-          copy={controls.copy}
-        />
-        <SettingsSection>
-          <SettingsButton
-            title="Check again"
-            onPress={() => void agentApi.refreshProviders(provider.id).catch(() => {})}
-          />
-        </SettingsSection>
-      </>
-    );
-  }
-
   return (
     <>
-      <SettingsSection
-        title={settings.url ? "Connect on this iPhone" : undefined}
-        footer="Scan the QR code from the gateway's Pair a device screen or openclaw qr, or paste a code from openclaw qr --setup-code-only. Then approve this iPhone on the gateway."
-      >
-        {settings.url ? (
-          <SettingsRow title="Gateway" icon="network" value={gatewayHost(settings.url)} />
-        ) : null}
-        <SettingsRow
-          title="Scan QR code"
-          icon="qrcode.viewfinder"
-          chevron={false}
-          onPress={() =>
-            void controls
-              .scan({
-                prompt: "Point your camera at the gateway's pairing QR code.",
-                invalid:
-                  "That isn't an OpenClaw setup code. Scan the QR code from Pair a device or openclaw qr.",
-                accepts: (scannedCode) => setupCodeUrl(scannedCode) !== "",
-              })
-              .then((scannedCode) => {
-                if (scannedCode) connectWith(scannedCode);
-              })
-          }
-        />
-        <SettingsField placeholder="Setup code" value={code} onChangeText={setCode} secret />
-        <SettingsButton
-          title={saving && !useToken ? "Connecting…" : "Connect"}
-          disabled={!code.trim() || saving}
-          onPress={() => connectWith(code)}
-        />
-      </SettingsSection>
-      <SettingsSection>
-        <SettingsButton
-          title={useToken ? "Use a setup code" : "Use the gateway's token instead"}
-          onPress={() => setUseToken(!useToken)}
-        />
-        {useToken ? (
-          <SettingsField
-            placeholder={settings.url || "wss://computer.tailnet.ts.net"}
-            value={connection.url}
-            onChangeText={connection.setUrl}
-            url
-          />
-        ) : null}
-        {useToken ? (
-          <SettingsField
-            placeholder="Gateway token"
-            value={connection.token}
-            onChangeText={connection.setToken}
-            secret
-          />
-        ) : null}
-        {useToken ? (
-          <SettingsButton
-            title={saving ? "Connecting…" : "Connect with the token"}
-            disabled={
-              !(connection.url.trim() || settings.url) || !connection.token.trim() || saving
-            }
-            onPress={() => void connect()}
-          />
-        ) : null}
-      </SettingsSection>
+      <SetupCodeSection connection={connection} scan={controls.scan} connectWith={connectWith} />
+      <TokenSection connection={connection} />
     </>
   );
 }

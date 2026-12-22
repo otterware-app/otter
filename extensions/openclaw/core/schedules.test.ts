@@ -95,6 +95,7 @@ describe("taskOf", () => {
       "agent:main:otter-mail:c-2",
     ]);
     expect(taskOf(brief as never, "main").chats).toBeUndefined();
+    expect(taskOf({ ...brief, state: null } as never, "main").lastRun).toBeUndefined();
   });
 
   it("reads a job the way the app shows it", () => {

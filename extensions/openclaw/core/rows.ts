@@ -11,6 +11,9 @@ export function sendKeyOf(row: Record<string, unknown>): string | undefined {
   return typeof key === "string" ? key.replace(/:user$/, "") : undefined;
 }
 
+export const ownValue = <T>(table: Record<string, T>, key: string): T | undefined =>
+  Object.hasOwn(table, key) ? table[key] : undefined;
+
 export const TOOL_CALL_PART_TYPES = new Set(["toolCall", "tool_call", "toolUse", "tool_use"]);
 
 export const isNonEmptyString = (value: unknown): value is string =>
@@ -23,3 +26,9 @@ export const isNonEmptyString = (value: unknown): value is string =>
 export const isYours = (row: Record<string, unknown>) =>
   row.role === "user" &&
   (row.provenance as { kind?: unknown } | undefined)?.kind !== "internal_system";
+
+export const stringOf = (value: unknown): string | undefined =>
+  typeof value === "string" ? value : undefined;
+
+export const nonEmptyStringOf = (value: unknown): string | undefined =>
+  isNonEmptyString(value) ? value : undefined;

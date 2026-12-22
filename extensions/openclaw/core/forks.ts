@@ -64,49 +64,31 @@ const rowToolCallIds = (row: Record<string, unknown>): string[] => {
   return ids;
 };
 
+const areSame = <T>(a: T | undefined, b: T | undefined): boolean => a !== undefined && a === b;
+
+const sameIfBothKnown = <T>(a: T | undefined, b: T | undefined): boolean | undefined =>
+  a === undefined || b === undefined ? undefined : a === b;
+
 function rowsShareStrongIdentity(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
-  const aId = rowEntryId(a);
-  const bId = rowEntryId(b);
-  if (aId && bId && aId === bId) return true;
-  const aMsgId = rowMessageId(a);
-  const bMsgId = rowMessageId(b);
-  if (aMsgId && bMsgId && aMsgId === bMsgId) return true;
-  const aCallIds = rowToolCallIds(a);
-  if (aCallIds.length > 0) {
-    const bCallIds = new Set(rowToolCallIds(b));
-    if (aCallIds.some((id) => bCallIds.has(id))) return true;
-  }
-  const aTs = rowTimestampMs(a);
-  const bTs = rowTimestampMs(b);
-  return aTs !== undefined && bTs !== undefined && aTs === bTs;
+  const callIds = new Set(rowToolCallIds(b));
+  return (
+    areSame(rowEntryId(a), rowEntryId(b)) ||
+    areSame(rowMessageId(a), rowMessageId(b)) ||
+    rowToolCallIds(a).some((id) => callIds.has(id)) ||
+    areSame(rowTimestampMs(a), rowTimestampMs(b))
+  );
 }
 
-function rowsMatchForFork(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
-  if (a.role !== b.role) return false;
-  const aId = rowEntryId(a);
-  const bId = rowEntryId(b);
-  if (aId && bId) return aId === bId;
-  const aMsgId = rowMessageId(a);
-  const bMsgId = rowMessageId(b);
-  if (aMsgId && bMsgId) return aMsgId === bMsgId;
-  if (isNonEmptyString(a.toolCallId) && isNonEmptyString(b.toolCallId)) {
-    return a.toolCallId === b.toolCallId;
-  }
-  const aTs = rowTimestampMs(a);
-  const bTs = rowTimestampMs(b);
-  if (aTs !== undefined && bTs !== undefined && aTs !== bTs) return false;
-  if ((a.toolName ?? null) !== (b.toolName ?? null)) return false;
-  const aTab = (a.details as { browserTab?: Record<string, unknown> } | undefined)?.browserTab;
-  const bTab = (b.details as { browserTab?: Record<string, unknown> } | undefined)?.browserTab;
-  if (aTab || bTab) {
-    if (!aTab || !bTab) return false;
-    return (
-      aTab.targetId === bTab.targetId &&
-      aTab.profile === bTab.profile &&
-      aTab.target === bTab.target &&
-      aTab.url === bTab.url
-    );
-  }
+const rowResultCallId = (row: Record<string, unknown>): string | undefined =>
+  isNonEmptyString(row.toolCallId) ? row.toolCallId : undefined;
+
+const rowBrowserTab = (row: Record<string, unknown>): Record<string, unknown> | undefined =>
+  (row.details as { browserTab?: Record<string, unknown> } | undefined)?.browserTab;
+
+const isSameTab = (a: Record<string, unknown>, b: Record<string, unknown>): boolean =>
+  ["targetId", "profile", "target", "url"].every((field) => a[field] === b[field]);
+
+function hasSameContent(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
   try {
     return JSON.stringify(a.content ?? null) === JSON.stringify(b.content ?? null);
   } catch {
@@ -114,34 +96,57 @@ function rowsMatchForFork(a: Record<string, unknown>, b: Record<string, unknown>
   }
 }
 
+function hasSameToolResultOrContent(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): boolean {
+  if ((a.toolName ?? null) !== (b.toolName ?? null)) return false;
+  const aTab = rowBrowserTab(a);
+  const bTab = rowBrowserTab(b);
+  if (aTab && bTab) return isSameTab(aTab, bTab);
+  return !aTab && !bTab && hasSameContent(a, b);
+}
+
+function rowsMatchForFork(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  if (a.role !== b.role) return false;
+  const sameId =
+    sameIfBothKnown(rowEntryId(a), rowEntryId(b)) ??
+    sameIfBothKnown(rowMessageId(a), rowMessageId(b)) ??
+    sameIfBothKnown(rowResultCallId(a), rowResultCallId(b));
+  if (sameId !== undefined) return sameId;
+  const writtenApart = sameIfBothKnown(rowTimestampMs(a), rowTimestampMs(b)) === false;
+  return !writtenApart && hasSameToolResultOrContent(a, b);
+}
+
+function forkSourceOf(source: Record<string, unknown>): SessionForkMetadata["forkSource"] {
+  const raw = source.forkSource;
+  if (!raw || typeof raw !== "object") return undefined;
+  const known = Object.entries(raw).filter(
+    ([key, value]) =>
+      ["sessionKey", "sessionId", "entryId"].includes(key) && isNonEmptyString(value),
+  );
+  return known.length > 0 ? Object.fromEntries(known) : undefined;
+}
+
 export function extractForkMetadata(
   ...sources: Array<Record<string, unknown> | undefined>
 ): SessionForkMetadata {
-  const meta: SessionForkMetadata = {};
-  for (const src of sources) {
-    if (!src || typeof src !== "object") continue;
-    if (!meta.sessionId && isNonEmptyString(src.sessionId)) meta.sessionId = src.sessionId;
-    if (meta.createdAt === undefined) {
-      meta.createdAt = finiteNumber(src.createdAt) ?? finiteNumber(src.forkedAt);
-    }
-    if (src.forkedFromParent === true) meta.forkedFromParent = true;
-    if (!meta.parentSessionKey && isNonEmptyString(src.parentSessionKey)) {
-      meta.parentSessionKey = src.parentSessionKey;
-    }
-    if (!meta.parentSessionId && isNonEmptyString(src.parentSessionId)) {
-      meta.parentSessionId = src.parentSessionId;
-    }
-    if (!meta.forkSource && src.forkSource && typeof src.forkSource === "object") {
-      const fs = src.forkSource as Record<string, unknown>;
-      const forkSource: NonNullable<SessionForkMetadata["forkSource"]> = {
-        ...(isNonEmptyString(fs.sessionKey) ? { sessionKey: fs.sessionKey } : {}),
-        ...(isNonEmptyString(fs.sessionId) ? { sessionId: fs.sessionId } : {}),
-        ...(isNonEmptyString(fs.entryId) ? { entryId: fs.entryId } : {}),
-      };
-      if (Object.keys(forkSource).length > 0) meta.forkSource = forkSource;
-    }
-  }
-  return meta;
+  const known = sources.filter((source) => source && typeof source === "object") as Record<
+    string,
+    unknown
+  >[];
+  const firstText = (key: string) => known.map((source) => source[key]).find(isNonEmptyString);
+  return {
+    sessionId: firstText("sessionId"),
+    createdAt: known
+      .flatMap((source) => [source.createdAt, source.forkedAt])
+      .map(finiteNumber)
+      .find((at) => at !== undefined),
+    forkedFromParent: known.some((source) => source.forkedFromParent === true) || undefined,
+    parentSessionKey: firstText("parentSessionKey"),
+    parentSessionId: firstText("parentSessionId"),
+    forkSource: known.map(forkSourceOf).find(Boolean),
+  };
 }
 
 export const isForkMetadata = (meta: SessionForkMetadata): boolean =>
@@ -150,152 +155,91 @@ export const isForkMetadata = (meta: SessionForkMetadata): boolean =>
 export const forkParentKeyOf = (meta: SessionForkMetadata): string | undefined =>
   meta.forkSource?.sessionKey ?? (meta.forkedFromParent ? meta.parentSessionKey : undefined);
 
-/**
- * Slices a session's transcript to rows written by this session itself, excluding any rows
- * copied from a parent session when the session was forked. For forked sessions, fails closed
- * when no boundary can be established so a fork never inherits control of its parent's live tab.
- */
+const endOfLast = (
+  rows: Record<string, unknown>[],
+  matches: (row: Record<string, unknown>) => boolean,
+): number => rows.findLastIndex(matches) + 1;
+
+function isFromAnotherSession(row: Record<string, unknown>, meta: SessionForkMetadata): boolean {
+  const sessionId = rowSessionId(row);
+  if (!sessionId) return false;
+  const parentSessionId = meta.forkSource?.sessionId ?? meta.parentSessionId;
+  return sessionId === parentSessionId || Boolean(meta.sessionId && sessionId !== meta.sessionId);
+}
+
+function isOlderThanFork(row: Record<string, unknown>, { createdAt }: SessionForkMetadata) {
+  const at = rowTimestampMs(row);
+  return at !== undefined && createdAt !== undefined && at < createdAt;
+}
+
+function isProvenOwn(row: Record<string, unknown>, meta: SessionForkMetadata): boolean {
+  const at = rowTimestampMs(row);
+  const writtenSinceFork = at !== undefined && meta.createdAt !== undefined && at >= meta.createdAt;
+  return writtenSinceFork || Boolean(meta.sessionId && rowSessionId(row) === meta.sessionId);
+}
+
+function endOfCopiedRun(
+  rows: Record<string, unknown>[],
+  parentRows: Record<string, unknown>[],
+): number {
+  for (let from = 0; from < rows.length; from++) {
+    const mismatch = parentRows.findIndex(
+      (parentRow, i) => from + i >= rows.length || !rowsMatchForFork(rows[from + i], parentRow),
+    );
+    const copied = mismatch < 0 ? parentRows : parentRows.slice(0, mismatch);
+    if (copied.some((parentRow, i) => rowsShareStrongIdentity(rows[from + i], parentRow)))
+      return from + copied.length;
+  }
+  return 0;
+}
+
+function endOfRowsSharingIds(
+  rows: Record<string, unknown>[],
+  parentRows: Record<string, unknown>[],
+): number {
+  const entryIds = new Set(parentRows.map(rowEntryId));
+  const messageIds = new Set(parentRows.map(rowMessageId));
+  const callIds = new Set(parentRows.flatMap(rowToolCallIds));
+  const isKnown = (ids: Set<string | undefined>, id: string | undefined) =>
+    id !== undefined && ids.has(id);
+  return endOfLast(
+    rows,
+    (row) =>
+      isKnown(entryIds, rowEntryId(row)) ||
+      isKnown(messageIds, rowMessageId(row)) ||
+      rowToolCallIds(row).some((id) => callIds.has(id)),
+  );
+}
+
 export function ownSessionRows(
   rows: Record<string, unknown>[],
   meta?: SessionForkMetadata,
-  parentRows?: Record<string, unknown>[],
+  parentRows: Record<string, unknown>[] = [],
 ): Record<string, unknown>[] {
-  let start = 0;
-  let hasExplicitBoundary = false;
-  for (let i = 0; i < rows.length; i++) {
-    if (isForkMarkerRow(rows[i])) {
-      start = i + 1;
-      hasExplicitBoundary = true;
-    }
-  }
-  if (!meta || !isForkMetadata(meta)) {
-    return start > 0 ? rows.slice(start) : rows;
-  }
+  const markerEnd = endOfLast(rows, isForkMarkerRow);
+  if (!meta || !isForkMetadata(meta)) return rows.slice(markerEnd);
 
   const forkEntryId = meta.forkSource?.entryId;
-  if (forkEntryId) {
-    const idx = rows.findLastIndex((row) => rowEntryId(row) === forkEntryId);
-    if (idx >= 0) {
-      start = Math.max(start, idx + 1);
-      hasExplicitBoundary = true;
-    }
-  }
+  const forkPointEnd = endOfLast(rows, (row) => areSame(rowEntryId(row), forkEntryId));
+  const otherSessionsEnd = Math.max(
+    markerEnd,
+    forkPointEnd,
+    endOfLast(rows, (row) => isFromAnotherSession(row, meta)),
+  );
+  const copiedRunEnd = endOfCopiedRun(rows, parentRows);
+  const sharedIdsEnd = endOfRowsSharingIds(rows, parentRows);
+  const start = Math.max(
+    otherSessionsEnd,
+    copiedRunEnd,
+    sharedIdsEnd,
+    endOfLast(rows, (row) => isOlderThanFork(row, meta)),
+  );
 
-  const parentSessionId = meta.forkSource?.sessionId ?? meta.parentSessionId;
-  let hasSessionIdEvidence = false;
-  if (meta.sessionId || parentSessionId) {
-    for (let i = 0; i < rows.length; i++) {
-      const sid = rowSessionId(rows[i]);
-      if (!sid) continue;
-      hasSessionIdEvidence = true;
-      if (
-        (parentSessionId && sid === parentSessionId) ||
-        (meta.sessionId && sid !== meta.sessionId)
-      ) {
-        start = Math.max(start, i + 1);
-      }
-    }
-  }
-
-  let hasParentBoundary = false;
-  if (Array.isArray(parentRows) && parentRows.length > 0) {
-    const parentIds = new Set(parentRows.map(rowEntryId).filter((id): id is string => Boolean(id)));
-    const parentMessageIds = new Set(
-      parentRows.map(rowMessageId).filter((id): id is string => Boolean(id)),
-    );
-    const parentCallIds = new Set(parentRows.flatMap(rowToolCallIds));
-    let prefix = 0;
-    while (
-      prefix < rows.length &&
-      prefix < parentRows.length &&
-      rowsMatchForFork(rows[prefix], parentRows[prefix])
-    ) {
-      prefix += 1;
-    }
-    const prefixHasStrongMatch =
-      prefix > 0 &&
-      rows.slice(0, prefix).some((row, idx) => rowsShareStrongIdentity(row, parentRows[idx]));
-    if (prefixHasStrongMatch) {
-      start = Math.max(start, prefix);
-      hasParentBoundary = true;
-    } else {
-      for (let k = 1; k < rows.length; k++) {
-        if (!rowsMatchForFork(rows[k], parentRows[0])) continue;
-        let matched = 0;
-        while (
-          k + matched < rows.length &&
-          matched < parentRows.length &&
-          rowsMatchForFork(rows[k + matched], parentRows[matched])
-        ) {
-          matched += 1;
-        }
-        const hasStrongMatch = rows
-          .slice(k, k + matched)
-          .some((row, idx) => rowsShareStrongIdentity(row, parentRows[idx]));
-        if (hasStrongMatch) {
-          start = Math.max(start, k + matched);
-          hasParentBoundary = true;
-          break;
-        }
-      }
-    }
-    for (let i = start; i < rows.length; i++) {
-      const id = rowEntryId(rows[i]);
-      const msgId = rowMessageId(rows[i]);
-      const callIds = rowToolCallIds(rows[i]);
-      if (
-        (id && parentIds.has(id)) ||
-        (msgId && parentMessageIds.has(msgId)) ||
-        callIds.some((callId) => parentCallIds.has(callId))
-      ) {
-        start = i + 1;
-        hasParentBoundary = true;
-      }
-    }
-  }
-
-  let hasTimestampEvidence = false;
-  if (meta.createdAt !== undefined) {
-    for (let i = 0; i < rows.length; i++) {
-      const ts = rowTimestampMs(rows[i]);
-      if (ts !== undefined) {
-        hasTimestampEvidence = true;
-        if (ts < meta.createdAt) {
-          start = Math.max(start, i + 1);
-        }
-      }
-    }
-  }
-
-  if (hasExplicitBoundary || hasParentBoundary) {
-    return rows.slice(start);
-  }
-
-  if (hasTimestampEvidence && meta.createdAt !== undefined) {
-    let provenStart = start;
-    while (provenStart < rows.length) {
-      const ts = rowTimestampMs(rows[provenStart]);
-      const sid = rowSessionId(rows[provenStart]);
-      if (
-        (ts !== undefined && ts >= meta.createdAt) ||
-        (meta.sessionId && sid === meta.sessionId)
-      ) {
-        break;
-      }
-      provenStart += 1;
-    }
-    return rows.slice(provenStart);
-  }
-
-  if (hasSessionIdEvidence && meta.sessionId) {
-    let provenStart = start;
-    while (provenStart < rows.length && rowSessionId(rows[provenStart]) !== meta.sessionId) {
-      provenStart += 1;
-    }
-    return rows.slice(provenStart);
-  }
-
-  return [];
+  const boundaryIsCertain =
+    markerEnd > 0 || forkPointEnd > 0 || copiedRunEnd > 0 || sharedIdsEnd > otherSessionsEnd;
+  if (boundaryIsCertain) return rows.slice(start);
+  const firstProvenOwn = rows.findIndex((row, i) => i >= start && isProvenOwn(row, meta));
+  return firstProvenOwn < 0 ? [] : rows.slice(firstProvenOwn);
 }
 
 /** The entry `sessions.fork` takes for one of your messages. */

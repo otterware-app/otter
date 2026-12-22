@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import * as Schedule from "effect/Schedule";
+import { ownValue } from "./rows.ts";
 import { attempt, logger, type TalkEvent, type TalkStart } from "@otter/core/extension-kit";
 
 /** Adapted from OpenClaw (github.com/openclaw/openclaw, the Control UI's Gateway-relay Talk client; MIT, see THIRD_PARTY_NOTICES.md). */
@@ -49,6 +50,13 @@ type RelayEvent = {
   args?: unknown;
   forced?: boolean;
   talkEvent?: { type?: string; final?: boolean; turnId?: string };
+};
+
+type AgentFrame = {
+  sessionKey?: string;
+  runId?: string;
+  stream?: string;
+  data?: { phase?: string };
 };
 
 type ChatFrame = {
@@ -280,76 +288,69 @@ export function createTalks() {
     for (const talkId of talks.keys()) void endTalk(talkId);
   }
 
-  function onTalkFrame(event: string, payload: unknown): void {
-    if (event === "agent") {
-      const p = payload as {
-        sessionKey?: string;
-        runId?: string;
-        stream?: string;
-        data?: { phase?: string };
-      };
-      if (p?.stream !== "lifecycle" || !p.runId) return;
-      if (
-        p.data?.phase === "start" &&
-        [...talks.values()].some((t) => t.sessionKey === p.sessionKey)
-      )
-        callWork.add(p.runId);
-      else if (p.data?.phase === "end" || p.data?.phase === "error") callWork.delete(p.runId);
-      return;
-    }
-    if (event === "chat") {
-      const frame = payload as ChatFrame;
-      if (frame?.runId) runs.get(frame.runId)?.(frame);
-      return;
-    }
-    if (event !== "talk.event") return;
-    const p = payload as RelayEvent;
-    const talkId = p?.relaySessionId;
+  function trackCallWork({ sessionKey, runId, stream, data }: AgentFrame): void {
+    if (stream !== "lifecycle" || !runId) return;
+    const phase = data?.phase;
+    if (phase === "end" || phase === "error") callWork.delete(runId);
+    if (phase === "start" && [...talks.values()].some((talk) => talk.sessionKey === sessionKey))
+      callWork.add(runId);
+  }
+
+  function clearAudio(talkId: string, talk: Talk, talkEvent: RelayEvent["talkEvent"]): void {
+    const turnId = talkEvent?.turnId;
+    if (turnId && turnId !== talk.turnId) return;
+    talk.turnId = null;
+    talk.marks.clear();
+    talk.emit({ talkId, type: "clear" });
+    if (talkEvent?.type === "turn.cancelled") for (const abort of talk.calls.values()) abort(true);
+    releaseHeld(talkId, talk);
+  }
+
+  const relayEvents: Record<string, (talkId: string, talk: Talk, event: RelayEvent) => void> = {
+    ready: (talkId, talk) => talk.emit({ talkId, type: "ready" }),
+    audio(talkId, talk, { audioBase64, talkEvent }) {
+      if (!audioBase64) return;
+      talk.turnId = talkEvent?.turnId?.trim() || talk.turnId;
+      talk.emit({ talkId, type: "audio", audio: audioBase64 });
+    },
+    clear: (talkId, talk, { talkEvent }) => clearAudio(talkId, talk, talkEvent),
+    mark(talkId, talk, { markName }) {
+      if (!markName) return;
+      talk.marks.add(markName);
+      talk.emit({ talkId, type: "mark", name: markName });
+    },
+    transcript(talkId, talk, { role, text, final }) {
+      if ((role === "user" || role === "assistant") && text)
+        talk.emit({ talkId, type: "transcript", role, text, final: Boolean(final) });
+    },
+    toolCall: (talkId, talk, event) => void answer(talkId, talk, event),
+    toolCallCancelled: (_talkId, talk, { callId }) => settle(talk, callId, true),
+    toolResult(_talkId, talk, { callId, talkEvent }) {
+      const isFinal = talkEvent?.type !== "tool.progress" && talkEvent?.final !== false;
+      if (isFinal) settle(talk, callId, false);
+    },
+    error(_talkId, talk, { message }) {
+      talk.error = message ? plain(message) : undefined;
+    },
+    close: (talkId, talk, { reason }) =>
+      closed(talkId, reason === "error" ? (talk.error ?? "OpenClaw's voice stopped.") : undefined),
+  };
+
+  function answered(frame: ChatFrame): void {
+    if (frame.runId) runs.get(frame.runId)?.(frame);
+  }
+
+  function relayed(event: RelayEvent): void {
+    const talkId = event.relaySessionId;
     const talk = talkId ? talks.get(talkId) : undefined;
-    if (!talkId || !talk) return;
-    switch (p.type) {
-      case "ready":
-        return talk.emit({ talkId, type: "ready" });
-      case "audio":
-        if (!p.audioBase64) return;
-        talk.turnId = p.talkEvent?.turnId?.trim() || talk.turnId;
-        return talk.emit({ talkId, type: "audio", audio: p.audioBase64 });
-      case "clear": {
-        const turnId = p.talkEvent?.turnId;
-        if (turnId && turnId !== talk.turnId) return;
-        talk.turnId = null;
-        talk.marks.clear();
-        talk.emit({ talkId, type: "clear" });
-        if (p.talkEvent?.type === "turn.cancelled")
-          for (const abort of talk.calls.values()) abort(true);
-        return releaseHeld(talkId, talk);
-      }
-      case "mark":
-        if (!p.markName) return;
-        talk.marks.add(p.markName);
-        return talk.emit({ talkId, type: "mark", name: p.markName });
-      case "transcript":
-        if ((p.role === "user" || p.role === "assistant") && p.text)
-          talk.emit({ talkId, type: "transcript", role: p.role, text: p.text, final: !!p.final });
-        return;
-      case "toolCall":
-        return void answer(talkId, talk, p);
-      case "toolCallCancelled":
-        return settle(talk, p.callId, true);
-      case "toolResult":
-        // The gateway answered it itself; a progress report or one more to come isn't the end.
-        if (p.talkEvent?.type !== "tool.progress" && p.talkEvent?.final !== false)
-          settle(talk, p.callId, false);
-        return;
-      case "error":
-        talk.error = p.message ? plain(p.message) : undefined;
-        return;
-      case "close":
-        return closed(
-          talkId,
-          p.reason === "error" ? (talk.error ?? "OpenClaw's voice stopped.") : undefined,
-        );
-    }
+    if (talkId && talk) ownValue(relayEvents, String(event.type))?.(talkId, talk, event);
+  }
+
+  function onTalkFrame(event: string, payload: unknown): void {
+    const frame = payload ?? {};
+    if (event === "agent") trackCallWork(frame);
+    if (event === "chat") answered(frame);
+    if (event === "talk.event") relayed(frame);
   }
 
   /** Nothing more goes back for this call: the gateway cancelled or answered it. */

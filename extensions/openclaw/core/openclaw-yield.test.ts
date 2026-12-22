@@ -15,6 +15,7 @@ setPlatform({
   onResume: () => () => {},
 } as unknown as Platform);
 vi.mock("@openclaw/gateway-client/browser", () => ({
+  GatewayProtocolRequestError: class extends Error {},
   GatewayBrowserDeviceAuthLifecycle: class {
     buildPlan = vi.fn();
     acceptHello = vi.fn();
@@ -95,6 +96,75 @@ function send() {
 const settled = (events: ChatEvent[]) =>
   events.some((e) => e.type === "done" || e.type === "error");
 const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+it("reads the other chats when one has null for its messages", async () => {
+  const read: unknown[] = [];
+  gateway((method, params) => {
+    if (method === "sessions.list")
+      return { sessions: ["s", "t"].map((key) => ({ key, updatedAt: Date.now() })) };
+    if (method !== "chat.history") return undefined;
+    read.push((params as { sessionKey: string }).sessionKey);
+    return { messages: null };
+  });
+  openclaw.watch!(
+    settings,
+    [
+      { id: "s", since: 0 },
+      { id: "t", since: 0 },
+    ],
+    () => {},
+  );
+  await vi.waitFor(() => expect(read).toEqual(["s", "t"]));
+});
+
+it("asks again to stop only the run it was stopping, though it yielded meanwhile", async () => {
+  const aborts: unknown[] = [];
+  let loseConnection = (_error: Error) => {};
+  gateway((method, params) => {
+    if (method !== "chat.abort") return undefined;
+    aborts.push(params);
+    return aborts.length > 1
+      ? {}
+      : new Promise((_, reject) => {
+          loseConnection = reject;
+        });
+  });
+  const { events, ended } = send();
+  await vi.waitFor(() =>
+    expect(fixture.request).toHaveBeenCalledWith("question.list", expect.anything()),
+  );
+  openclaw.cancel("req-1");
+  event("chat", { runId: "req-1", state: "final", yielded: true, message: { content: "" } });
+  loseConnection(new Error("closed"));
+  await ended;
+  await vi.waitFor(() => expect(aborts).toHaveLength(2), { timeout: 5000 });
+  expect(aborts[1]).toEqual({ sessionKey: "s", runId: "req-1" });
+  expect(events.at(-1)).toMatchObject({ type: "error", message: "cancelled" });
+});
+
+it("ignores streams, states and approvals it doesn't know, whatever their name", async () => {
+  gateway();
+  const { events, ended } = send();
+  await vi.waitFor(() =>
+    expect(fixture.request).toHaveBeenCalledWith("question.list", expect.anything()),
+  );
+  await tick();
+  const before = events.length;
+  for (const name of ["__proto__", "constructor"]) {
+    event("agent", { runId: "req-1", stream: name, data: {} });
+    event("chat", { runId: "req-1", state: name });
+    event(name, { runId: "req-1" });
+    event("session.approval", {
+      phase: "pending",
+      approval: { id: name, status: "pending", presentation: { kind: name } },
+    });
+  }
+  await tick();
+  expect(events).toHaveLength(before);
+  openclaw.cancel("req-1");
+  event("chat", { runId: "req-1", state: "aborted" });
+  await ended;
+});
 
 describe("an OpenClaw turn that hands off with sessions_yield", () => {
   it("waits for the run its completion starts, and shows that run's reply in the same turn", async () => {
