@@ -1,9 +1,12 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { artifactResponseSchema, type Artifact } from "@otter/contracts/drive";
 import { publishDraft } from "@otter/shared/drive-upload";
 import { attempt } from "@otter/shared/effects";
-import { api } from "#/lib/api";
+import { api, type SlugTaken } from "#/lib/api";
 import { prepareBlob, publishBlobs } from "./publish-document-version";
+
+const readArtifactResponse = S.decodeUnknownEffect(artifactResponseSchema);
 
 export interface PickedFile {
   file: File;
@@ -111,14 +114,17 @@ export async function uploadDocument({
   onStatus?: (status: string) => void;
 }): Promise<Artifact> {
   const entryPath = pickEntryPath(files);
-  const create = async (documentSlug: string) =>
-    artifactResponseSchema.parse(
-      await api<unknown>("/api/v1/artifacts", {
+  const create = (documentSlug: string): Effect.Effect<Artifact, Error | SlugTaken> =>
+    attempt(() =>
+      api("/api/v1/artifacts", {
         method: "POST",
         folderId,
         body: JSON.stringify({ slug: documentSlug, title, entryPath, label: "Initial version" }),
       }),
-    ).data;
+    ).pipe(
+      Effect.flatMap(readArtifactResponse),
+      Effect.map((result) => result.data),
+    );
 
   onStatus?.("Preparing files…");
   const prepared = await Effect.runPromise(
@@ -131,15 +137,16 @@ export async function uploadDocument({
   onStatus?.("Creating document…");
   const result = await Effect.runPromise(
     publishDraft(
-      async () => {
-        try {
-          return await create(slug);
-        } catch (reason) {
-          const taken = reason instanceof Error && reason.message.includes("slug already exists");
-          if (!retryTakenSlug || !taken) throw reason;
-          return create(`${slug.slice(0, 75)}-${crypto.randomUUID().slice(0, 4)}`);
-        }
-      },
+      () =>
+        Effect.runPromise(
+          create(slug).pipe(
+            Effect.catchTag("SlugTaken", (error) =>
+              retryTakenSlug
+                ? create(`${slug.slice(0, 75)}-${crypto.randomUUID().slice(0, 4)}`)
+                : Effect.fail(error),
+            ),
+          ),
+        ),
       ({ id }) =>
         publishBlobs(
           id,
@@ -153,7 +160,7 @@ export async function uploadDocument({
           onStatus,
         ),
       ({ id }) =>
-        api<void>(`/api/v1/artifacts/${encodeURIComponent(id)}/draft`, {
+        api(`/api/v1/artifacts/${encodeURIComponent(id)}/draft`, {
           method: "DELETE",
           folderId,
         }),

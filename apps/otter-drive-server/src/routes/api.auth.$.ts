@@ -1,15 +1,17 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { env } from "cloudflare:workers";
 import { createFileRoute } from "@tanstack/react-router";
 import { authenticate } from "#/server/actor";
 import { listFolders } from "#/server/folders";
-import { respond, parse } from "#/server/http";
+import { respond } from "#/server/http";
 import { createAuth } from "#/server/auth";
 import { browserAuth } from "#/server/browser-auth";
 import { preflight, withCors } from "#/server/cors";
 
+const organizations = S.Struct({ data: S.Array(S.Unknown) });
+const readOrganizations = S.decodeUnknownEffect(organizations);
 function handler({ request }: { request: Request }) {
   return Effect.runPromise(
     answer(request).pipe(Effect.map((response) => withCors(request, response))),
@@ -25,10 +27,7 @@ const answer = Effect.fnUntraced(function* (request: Request) {
     return yield* respond(
       Effect.gen(function* () {
         const result = yield* listFolders(env, yield* authenticate(request, env, auth));
-        const { data } = yield* parse(
-          z.object({ data: z.array(z.unknown()) }),
-          yield* attempt(() => result.json()),
-        );
+        const { data } = yield* readOrganizations(yield* attempt(() => result.json()));
         return Response.json(data);
       }),
     );

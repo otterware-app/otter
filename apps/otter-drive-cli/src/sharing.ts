@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import type { RunCommand } from "./index";
 import { evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
@@ -10,11 +11,14 @@ import {
 } from "@otter/contracts/drive";
 import type { Command } from "commander";
 import pc from "picocolors";
-import { ApiClient, parse } from "./client";
+import { ApiClient } from "./client";
 import { getProfile } from "./config";
-import { resolveFolderReference, folderList } from "./folders";
+import { resolveFolderReference, readFolderList } from "./folders";
 import type { GlobalOptions } from "./output";
 import { note, printJson, success, table } from "./output";
+
+const readSharedWithMeResponse = S.decodeUnknownEffect(sharedWithMeResponseSchema);
+const readSharingResponse = S.decodeUnknownEffect(sharingResponseSchema);
 
 /**
  * Sharing from the command line, as in the web app's Share dialog: add
@@ -51,7 +55,7 @@ const sharingPath = Effect.fnUntraced(function* (
   reference: string,
 ): Effect.fn.Return<string, Error> {
   if (kind === "artifact") return `/api/v1/artifacts/${encodeURIComponent(reference)}/sharing`;
-  const { data: folders } = yield* parse(folderList, yield* client.get("/api/v1/folders"));
+  const { data: folders } = yield* readFolderList(yield* client.get("/api/v1/folders"));
   const folder = yield* evaluate(() => resolveFolderReference(folders, reference));
   return `/api/v1/folders/${encodeURIComponent(folder.id)}/sharing`;
 });
@@ -121,8 +125,7 @@ function registerOn(parent: Command, kind: Kind, run: RunCommand) {
         ) {
           const client = yield* userClient(command);
           const path = yield* sharingPath(client, kind, reference);
-          const response = yield* parse(
-            sharingResponseSchema,
+          const response = yield* readSharingResponse(
             yield* client.post(`${path}/people`, {
               emails,
               role: yield* evaluate(() => parseRole(options.role)),
@@ -153,7 +156,7 @@ function registerOn(parent: Command, kind: Kind, run: RunCommand) {
         ) {
           const client = yield* userClient(command);
           const path = yield* sharingPath(client, kind, reference);
-          const current = (yield* parse(sharingResponseSchema, yield* client.get(path))).data;
+          const current = (yield* readSharingResponse(yield* client.get(path))).data;
           const entry = current.people.find(
             (item) => item.email === email.toLowerCase() && !item.inheritedFrom,
           );
@@ -183,7 +186,7 @@ function registerOn(parent: Command, kind: Kind, run: RunCommand) {
         Effect.fnUntraced(function* (reference: string, _options: unknown, command: Command) {
           const client = yield* userClient(command);
           const path = yield* sharingPath(client, kind, reference);
-          printSharing(command, yield* parse(sharingResponseSchema, yield* client.get(path)));
+          printSharing(command, yield* readSharingResponse(yield* client.get(path)));
         }),
       ),
     );
@@ -203,8 +206,7 @@ function registerOn(parent: Command, kind: Kind, run: RunCommand) {
         ) {
           const client = yield* userClient(command);
           const path = yield* sharingPath(client, kind, reference);
-          const response = yield* parse(
-            sharingResponseSchema,
+          const response = yield* readSharingResponse(
             options.off
               ? yield* client.delete(`${path}/link`)
               : yield* client.put(`${path}/link`, {
@@ -241,10 +243,7 @@ export function registerSharingCommands(program: Command, run: RunCommand): void
       run(
         Effect.fnUntraced(function* (_options: unknown, command: Command) {
           const client = yield* userClient(command);
-          const result = yield* parse(
-            sharedWithMeResponseSchema,
-            yield* client.get("/api/v1/shared"),
-          );
+          const result = yield* readSharedWithMeResponse(yield* client.get("/api/v1/shared"));
           if (globals(command).json) return printJson(result);
           table(
             result.data.map((item) => ({

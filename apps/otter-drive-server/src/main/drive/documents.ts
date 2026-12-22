@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -10,14 +13,17 @@ import {
   PackageIcon,
   type LucideIcon,
 } from "lucide-react";
-import { z } from "zod";
 import {
   artifactListResponseSchema,
   artifactResponseSchema,
   type Artifact,
 } from "@otter/contracts/drive";
 import { api } from "#/lib/api";
-import { readSessionCache, removeSessionCachePrefix, writeSessionCache } from "#/lib/session-cache";
+import { sessionReader, removeSessionCachePrefix, writeSessionCache } from "#/lib/session-cache";
+
+const readSessionCache = sessionReader(artifactListResponseSchema.fields.data);
+const readArtifactResponse = S.decodeUnknownSync(artifactResponseSchema);
+const readArtifactListResponse = S.decodeUnknownSync(artifactListResponseSchema);
 
 /**
  * A folder's documents: the list query (session-cached, so the list paints at
@@ -35,17 +41,14 @@ const storageKey = (folderId: string, status: DocumentStatus) =>
 
 async function fetchDocuments(folderId: string, status: DocumentStatus): Promise<Artifact[]> {
   const archived = status === "archived" ? "&archived=only" : "";
-  const result = await api<unknown>(`/api/v1/artifacts?limit=100${archived}`, {
+  const result = await api(`/api/v1/artifacts?limit=100${archived}`, {
     folderId,
   });
-  return writeSessionCache(
-    storageKey(folderId, status),
-    artifactListResponseSchema.parse(result).data,
-  );
+  return writeSessionCache(storageKey(folderId, status), readArtifactListResponse(result).data);
 }
 
 export function documentsQuery(folderId: string, status: DocumentStatus) {
-  const stored = readSessionCache<Artifact[]>(storageKey(folderId, status), 60_000);
+  const stored = readSessionCache(storageKey(folderId, status), 60_000);
   return {
     queryKey: documentsQueryKey(folderId, status),
     queryFn: () => fetchDocuments(folderId, status),
@@ -128,16 +131,26 @@ export function entryKind(entryPath: string): DocumentKind {
   return KIND_BY_EXTENSION[extension ?? ""] ?? "other";
 }
 
-export const driveSearchSchema = z.object({
+export const driveSearchSchema = S.Struct({
   /** The open folder, so Back walks folders and links open them. */
-  folder: z.string().max(256).optional().catch(undefined),
-  q: z.string().max(200).optional().catch(undefined),
-  sort: z.enum(["updated", "az", "za"]).optional().catch(undefined),
+  folder: S.optional(S.String.check(S.isMaxLength(256))).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  q: S.optional(S.String.check(S.isMaxLength(200))).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  sort: S.optional(S.Literals(["updated", "az", "za"])).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
   /** `shared` is "Shared with me"; the others filter the open folder. */
-  view: z.enum(["recent", "archived", "shared"]).optional().catch(undefined),
-  kind: z.enum(DOCUMENT_KINDS).optional().catch(undefined),
+  view: S.optional(S.Literals(["recent", "archived", "shared"])).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  kind: S.optional(S.Literals(DOCUMENT_KINDS)).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
 });
-export type DriveSearch = z.infer<typeof driveSearchSchema>;
+export type DriveSearch = typeof driveSearchSchema.Type;
 export type DriveView = NonNullable<DriveSearch["view"]> | "all";
 
 export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -225,13 +238,13 @@ export function useDocumentActions(folderId: string | undefined) {
   const setArchived = useCallback(
     async (artifact: Artifact, archived: boolean): Promise<Artifact> => {
       const path = `/api/v1/artifacts/${encodeURIComponent(artifact.id)}`;
-      const result = artifactResponseSchema.parse(
+      const result = readArtifactResponse(
         archived
-          ? await api<unknown>(path, {
+          ? await api(path, {
               method: "DELETE",
               folderId,
             })
-          : await api<unknown>(`${path}/restore`, {
+          : await api(`${path}/restore`, {
               method: "POST",
               folderId,
             }),
@@ -257,8 +270,8 @@ export function useDocumentActions(folderId: string | undefined) {
 
   const move = useCallback(
     async (artifact: Artifact, destinationId: string): Promise<Artifact> => {
-      const result = artifactResponseSchema.parse(
-        await api<unknown>(`/api/v1/artifacts/${encodeURIComponent(artifact.id)}/move`, {
+      const result = readArtifactResponse(
+        await api(`/api/v1/artifacts/${encodeURIComponent(artifact.id)}/move`, {
           method: "POST",
           folderId,
           body: JSON.stringify({ folderId: destinationId }),

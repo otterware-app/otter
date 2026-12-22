@@ -1,4 +1,5 @@
-import { z } from "zod";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { accountsSession } from "@otter/shared/accounts-session";
@@ -18,6 +19,12 @@ import type { DriveSessionResponse } from "@otter/contracts/relay";
 import { authorizeNewUser, normalizeEmail } from "./auth-policy";
 import { isPreviewHost } from "./host-policy";
 import type { Env } from "./types";
+
+const readDeviceSession = S.decodeUnknownSync(
+  S.StructWithRest(S.Struct({ id: S.String, token: S.String, userId: S.String }), [
+    S.Record(recordKey, S.Unknown),
+  ]),
+);
 
 function readSession(env: Env, authorization: string) {
   return accountsSession(env.OTTER_AUTH_URL, authorization).pipe(
@@ -168,11 +175,7 @@ export function createAuth(env: Env) {
                     if (!returned || typeof returned !== "object" || !("session" in returned))
                       return;
                     if (!returned.session) return;
-                    const device = yield* evaluate(() =>
-                      z
-                        .looseObject({ id: z.string(), token: z.string(), userId: z.string() })
-                        .parse(returned.session),
-                    );
+                    const device = yield* evaluate(() => readDeviceSession(returned.session));
                     const linked = yield* attempt(() =>
                       env.DB.prepare(
                         "SELECT accounts_token, expires_at FROM otter_suite_session WHERE session_id = ?",

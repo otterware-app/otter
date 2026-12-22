@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import {
@@ -9,12 +10,19 @@ import {
   storageLocationSchema,
   type StorageLocation,
 } from "@otter/contracts/drive";
-import { z } from "zod";
 import { folderAccess } from "./folders";
-import { HttpError, json, parseJson, parse } from "./http";
+import { HttpError, json, requestBody } from "./http";
 import { driverFor, probeStorage, storageFor, type StorageBackendRow } from "./storage";
 import { openCredentials, sealCredentials } from "./storage/credentials";
 import type { AuthenticatedActor, Env } from "./types";
+
+const readDriveStorageResponse = S.decodeUnknownSync(driveStorageResponseSchema, { errors: "all" });
+const readStorageLocation = S.decodeUnknownSync(storageLocationSchema, { errors: "all" });
+const readUpdateDriveStorageInput = requestBody(updateDriveStorageInputSchema);
+const readStorageBackendResponse = S.decodeUnknownEffect(storageBackendResponseSchema, {
+  errors: "all",
+});
+const readCreateStorageBackendInput = requestBody(createStorageBackendInputSchema);
 
 /**
  * A drive's storage (`/api/v1/folders/<drive>/storage`): the buckets it's
@@ -27,14 +35,14 @@ import type { AuthenticatedActor, Env } from "./types";
  * uploads, and a bucket can't be removed while any file is stored in it.
  */
 
-const rotateCredentialsSchema = z.object({
-  name: z.string().trim().min(1).max(80).optional(),
-  accessKeyId: z.string().trim().min(1).max(4096).optional(),
-  secretAccessKey: z.string().trim().min(1).max(4096).optional(),
-  accountKey: z.string().trim().min(1).max(4096).optional(),
-  sasToken: z.string().trim().min(1).max(4096).optional(),
+const rotateCredentialsSchema = S.Struct({
+  name: S.optional(S.Trim.check(S.isBetweenLength(1, 80))),
+  accessKeyId: S.optional(S.Trim.check(S.isBetweenLength(1, 4096))),
+  secretAccessKey: S.optional(S.Trim.check(S.isBetweenLength(1, 4096))),
+  accountKey: S.optional(S.Trim.check(S.isBetweenLength(1, 4096))),
+  sasToken: S.optional(S.Trim.check(S.isBetweenLength(1, 4096))),
 });
-
+const readRotateCredentials = requestBody(rotateCredentialsSchema);
 const assertDriveOwner = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
@@ -70,7 +78,7 @@ function assertEndpoint(env: Env, endpoint: string | undefined) {
     );
 }
 
-function locationAndCredentials(input: z.output<typeof createStorageBackendInputSchema>): {
+function locationAndCredentials(input: typeof createStorageBackendInputSchema.Type): {
   location: StorageLocation;
   credentials: Record<string, string>;
 } {
@@ -128,7 +136,7 @@ function mapBackend(row: BackendListRow): StorageBackend {
   return {
     id: row.id,
     name: row.name,
-    location: storageLocationSchema.parse(JSON.parse(row.location_json)),
+    location: readStorageLocation(JSON.parse(row.location_json)),
     isDefault: Boolean(row.is_default),
     fileCount: row.file_count,
     byteSize: row.byte_size,
@@ -228,7 +236,7 @@ const listStorage = Effect.fnUntraced(function* (
   );
   return json(
     yield* evaluate(() =>
-      driveStorageResponseSchema.parse({
+      readDriveStorageResponse({
         data: {
           defaultBackendId: drive?.storage_backend_id ?? null,
           otterware: {
@@ -248,7 +256,7 @@ const connectStorage = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   driveId: string,
 ): Effect.fn.Return<Response, Error | HttpError> {
-  const input = yield* parse(createStorageBackendInputSchema, yield* parseJson(request));
+  const input = yield* readCreateStorageBackendInput(request);
   yield* evaluate(() => assertEndpoint(env, "endpoint" in input ? input.endpoint : undefined));
   const { location, credentials } = locationAndCredentials(input);
   yield* probeStorage(driverFor(location, credentials));
@@ -282,7 +290,7 @@ const connectStorage = Effect.fnUntraced(function* (
     default: Boolean(input.makeDefault),
   });
   return json(
-    yield* parse(storageBackendResponseSchema, {
+    yield* readStorageBackendResponse({
       data: yield* backendRow(env, driveId, id).pipe(
         Effect.flatMap((row) => evaluate(() => mapBackend(row))),
       ),
@@ -297,7 +305,7 @@ const setDefaultStorage = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   driveId: string,
 ): Effect.fn.Return<Response, Error | HttpError> {
-  const input = yield* parse(updateDriveStorageInputSchema, yield* parseJson(request));
+  const input = yield* readUpdateDriveStorageInput(request);
   if (input.defaultBackendId) yield* backendRow(env, driveId, input.defaultBackendId);
   yield* attempt(() =>
     env.DB.prepare("UPDATE folder SET storage_backend_id = ? WHERE id = ?")
@@ -328,7 +336,7 @@ const verifyStorage = Effect.fnUntraced(function* (
       .run(),
   );
   return json(
-    yield* parse(storageBackendResponseSchema, {
+    yield* readStorageBackendResponse({
       data: yield* backendRow(env, driveId, backendId).pipe(
         Effect.flatMap((row) => evaluate(() => mapBackend(row))),
       ),
@@ -345,10 +353,8 @@ const updateStorage = Effect.fnUntraced(function* (
   backendId: string,
 ): Effect.fn.Return<Response, Error | HttpError> {
   const row = yield* backendRow(env, driveId, backendId);
-  const input = yield* parse(rotateCredentialsSchema, yield* parseJson(request));
-  const location = yield* evaluate(() =>
-    storageLocationSchema.parse(JSON.parse(row.location_json)),
-  );
+  const input = yield* readRotateCredentials(request);
+  const location = yield* evaluate(() => readStorageLocation(JSON.parse(row.location_json)));
   const current = yield* openCredentials(env, row.id, row.credentials_ciphertext);
   let next: Record<string, string> | null = null;
   if (location.provider === "azure") {
@@ -384,7 +390,7 @@ const updateStorage = Effect.fnUntraced(function* (
         .run(),
     );
   return json(
-    yield* parse(storageBackendResponseSchema, {
+    yield* readStorageBackendResponse({
       data: yield* backendRow(env, driveId, backendId).pipe(
         Effect.flatMap((row) => evaluate(() => mapBackend(row))),
       ),

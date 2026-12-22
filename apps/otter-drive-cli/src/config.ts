@@ -1,4 +1,6 @@
-import { z } from "zod";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import * as Data from "effect/Data";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -6,16 +8,22 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DEFAULT_API_URL } from "@otter/contracts/drive";
 
-const profileFields = z.looseObject({
-  apiUrl: z.string(),
-  accessToken: z.string().nullish(),
-  apiKey: z.string().nullish(),
-  folderId: z.string().nullish(),
-  /** Read compatibility with CLI profiles created before personal drives. */
-  organizationId: z.string().nullish(),
-});
-export type Profile = z.infer<typeof profileFields>;
-const profileSchema = z.custom<Profile>((value) => profileFields.safeParse(value).success);
+const profileFields = S.StructWithRest(
+  S.Struct({
+    apiUrl: S.mutableKey(S.String),
+    accessToken: S.mutableKey(S.optional(S.NullOr(S.String))),
+    apiKey: S.mutableKey(S.optional(S.NullOr(S.String))),
+    folderId: S.mutableKey(S.optional(S.NullOr(S.String))),
+    /** Read compatibility with CLI profiles created before personal drives. */
+    organizationId: S.mutableKey(S.optional(S.NullOr(S.String))),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+export type Profile = typeof profileFields.Type;
+const isProfile = S.is(profileFields);
+const profileSchema = S.declare(isProfile);
+const readProfile = S.decodeUnknownSync(profileSchema);
+const readOptionalProfile = S.decodeUnknownSync(S.UndefinedOr(profileSchema));
 
 export function mergeProfile(existing: Profile | undefined, update: Partial<Profile>): Profile {
   const profile: Profile = {
@@ -35,13 +43,16 @@ export function mergeProfile(existing: Profile | undefined, update: Partial<Prof
   return profile;
 }
 
-const configSchema = z.looseObject({
-  activeProfile: z.string(),
-  profiles: z.record(z.string(), z.unknown()),
-});
-type ConfigFile = z.infer<typeof configSchema>;
-const storedConfig = z.custom<ConfigFile>((value) => configSchema.safeParse(value).success);
-
+const configSchema = S.StructWithRest(
+  S.Struct({
+    activeProfile: S.mutableKey(S.String),
+    profiles: S.Record(recordKey, S.mutableKey(S.Unknown)),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+type ConfigFile = typeof configSchema.Type;
+const storedConfig = S.declare(S.is(configSchema));
+const readStoredConfig = S.decodeUnknownSync(storedConfig);
 const defaultConfig = (): ConfigFile => ({
   activeProfile: "default",
   profiles: { default: { apiUrl: DEFAULT_API_URL } },
@@ -52,13 +63,19 @@ export function configPath(): string {
   return join(root, "otterdrive", "config.json");
 }
 
-const readProfiles = (path: string) =>
+class ProfileFileMissing extends Data.TaggedError("ProfileFileMissing") {}
+const readFileText = (path: string): Effect.Effect<string, Error | ProfileFileMissing> =>
   attempt(() => readFile(path, "utf8")).pipe(
-    Effect.flatMap((text) => evaluate(() => storedConfig.parse(JSON.parse(text)))),
-    Effect.catch((error) =>
-      "code" in error && error.code === "ENOENT" ? Effect.succeed(null) : Effect.fail(error),
+    Effect.mapError((error) =>
+      "code" in error && error.code === "ENOENT" ? new ProfileFileMissing() : error,
     ),
   );
+const readProfiles = (path: string) =>
+  readFileText(path).pipe(
+    Effect.flatMap((text) => evaluate(() => readStoredConfig(JSON.parse(text)))),
+    Effect.catchTag("ProfileFileMissing", () => Effect.succeed(null)),
+  );
+
 export const readConfig = Effect.fnUntraced(function* () {
   const current = yield* readProfiles(configPath());
   if (current) return current;
@@ -68,8 +85,7 @@ export const readConfig = Effect.fnUntraced(function* () {
   );
   if (!config) return defaultConfig();
   for (const [name, value] of Object.entries(config.profiles)) {
-    const profile = profileSchema.safeParse(value).data;
-    if (profile) config.profiles[name] = { ...profile, apiUrl: migrateApiUrl(profile.apiUrl) };
+    if (isProfile(value)) config.profiles[name] = { ...value, apiUrl: migrateApiUrl(value.apiUrl) };
   }
   yield* writeConfig(config);
   return config;
@@ -105,7 +121,7 @@ export const getProfile = Effect.fnUntraced(function* (name?: string): Effect.fn
   const profileName =
     name ?? process.env.OTTERDRIVE_PROFILE ?? process.env.OTTERWARE_PROFILE ?? config.activeProfile;
   const stored = yield* evaluate(() =>
-    profileSchema.parse(config.profiles[profileName] ?? { apiUrl: DEFAULT_API_URL }),
+    readProfile(config.profiles[profileName] ?? { apiUrl: DEFAULT_API_URL }),
   );
   const profile: Profile = {
     ...stored,
@@ -136,7 +152,7 @@ export const updateProfile = Effect.fnUntraced(function* (
   makeActive = true,
 ): Effect.fn.Return<Profile, Error> {
   const config = yield* readConfig();
-  const stored = yield* evaluate(() => profileSchema.optional().parse(config.profiles[name]));
+  const stored = yield* evaluate(() => readOptionalProfile(config.profiles[name]));
   const profile = mergeProfile(stored, update);
   config.profiles[name] = profile;
   if (makeActive) config.activeProfile = name;
@@ -148,7 +164,7 @@ export const clearCredentials = Effect.fnUntraced(function* (
   name: string,
 ): Effect.fn.Return<void, Error> {
   const config = yield* readConfig();
-  const profile = yield* evaluate(() => profileSchema.optional().parse(config.profiles[name]));
+  const profile = yield* evaluate(() => readOptionalProfile(config.profiles[name]));
   if (profile) {
     delete profile.accessToken;
     delete profile.apiKey;

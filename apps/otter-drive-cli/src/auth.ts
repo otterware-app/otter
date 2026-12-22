@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import type { RunCommand } from "./index";
 import { attempt } from "@otter/shared/effects";
 import * as Clock from "effect/Clock";
@@ -7,10 +8,13 @@ import { deviceCodeResponseSchema, deviceTokenResponseSchema } from "@otter/cont
 import type { Command } from "commander";
 import open from "open";
 import pc from "picocolors";
-import { ApiClient, ApiFailure, parse } from "./client";
+import { ApiClient, type ApiFailure } from "./client";
 import { clearCredentials, configPath, getProfile, updateProfile } from "./config";
 import type { GlobalOptions } from "./output";
 import { note, printJson, success } from "./output";
+
+const readDeviceCodeResponse = S.decodeUnknownEffect(deviceCodeResponseSchema);
+const readDeviceTokenResponse = S.decodeUnknownEffect(deviceTokenResponseSchema);
 
 interface LoginOptions {
   apiKey?: string;
@@ -33,7 +37,7 @@ export const pollDeviceToken = Effect.fn("Drive.login")(function* (
   const remaining = expiresAt - (yield* Clock.currentTimeMillis);
   if (remaining <= 0) return yield* expired();
   const poll = Effect.gen(function* (): Effect.fn.Return<
-    ReturnType<typeof deviceTokenResponseSchema.parse>,
+    typeof deviceTokenResponseSchema.Type,
     Error | ApiFailure
   > {
     yield* Effect.sleep(interval);
@@ -43,19 +47,17 @@ export const pollDeviceToken = Effect.fn("Drive.login")(function* (
       device_code: code.device_code,
       client_id: "otterdrive-cli",
     });
-    return yield* parse(deviceTokenResponseSchema, response);
+    return yield* readDeviceTokenResponse(response);
   });
   return yield* poll.pipe(
-    Effect.retry({
-      while: (error) => {
-        if (!(error instanceof ApiFailure)) return false;
-        if (error.code === "slow_down") interval += 5_000;
-        return error.code === "slow_down" || error.code === "authorization_pending";
-      },
+    Effect.catchTag("ApiFailure", (error) => {
+      if (error.code === "slow_down") interval += 5_000;
+      if (error.code === "slow_down" || error.code === "authorization_pending")
+        return Effect.succeed(null);
+      return error.code === "expired_token" ? expired() : Effect.fail(error);
     }),
-    Effect.catchTag("ApiFailure", (error) =>
-      error.code === "expired_token" ? expired() : Effect.fail(error),
-    ),
+    Effect.repeat({ while: (token) => token === null }),
+    Effect.flatMap((token) => (token ? Effect.succeed(token) : expired())),
     Effect.timeoutOrElse({ duration: remaining, orElse: expired }),
   );
 });
@@ -90,8 +92,7 @@ export function registerAuthCommands(program: Command, run: RunCommand): void {
           }
 
           const client = new ApiClient(profile);
-          const code = yield* parse(
-            deviceCodeResponseSchema,
+          const code = yield* readDeviceCodeResponse(
             yield* client.post("/api/auth/device/code", {
               client_id: "otterdrive-cli",
               scope: "openid profile email offline_access",

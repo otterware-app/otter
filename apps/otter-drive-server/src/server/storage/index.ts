@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import * as Cache from "effect/Cache";
@@ -9,6 +10,8 @@ import { openCredentials } from "./credentials";
 import { StorageError, type StorageDriver } from "./driver";
 import { r2Driver } from "./r2";
 import { s3Driver } from "./s3";
+
+const readStorageLocation = S.decodeUnknownSync(storageLocationSchema, { errors: "all" });
 
 export { type StorageDriver } from "./driver";
 
@@ -85,7 +88,7 @@ export const backendDriver = Effect.fnUntraced(function* (
   row: StorageBackendRow,
 ): Effect.fn.Return<StorageDriver, Error | HttpError> {
   return driverFor(
-    yield* evaluate(() => storageLocationSchema.parse(JSON.parse(row.location_json))),
+    yield* evaluate(() => readStorageLocation(JSON.parse(row.location_json))),
     yield* openCredentials(env, row.id, row.credentials_ciphertext),
   );
 });

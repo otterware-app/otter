@@ -1,8 +1,12 @@
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { Env } from "./types";
+
+const readEvents = S.decodeUnknownOption(S.Record(recordKey, S.Unknown));
 
 const keys = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
@@ -45,7 +49,7 @@ export const identityRequest = Effect.fnUntraced(function* (
       const token = form.get("logout_token");
       if (typeof token !== "string") return new Response(null, { status: 400 });
       const claims = yield* verify(env, token, "2 minutes");
-      const events = z.record(z.string(), z.unknown()).safeParse(claims.events).data;
+      const events = Option.getOrUndefined(readEvents(claims.events));
       if (
         !claims.sub ||
         typeof claims.sid !== "string" ||

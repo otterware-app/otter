@@ -12,7 +12,7 @@ export const allFolders = (auth: Session): Effect.Effect<DriveFolder[], Error> =
     auth.cache.folders.get(
       "folders",
       Effect.gen(function* () {
-        const { data } = yield* askList(answers.folders, `${API}/folders`, auth);
+        const { data } = yield* askList(answers.readFolders, `${API}/folders`, auth);
         const list = data.map((folder) => ({ ...folder, shared: folder.shared === true }));
         yield* assertCurrent(auth);
         yield* local.saveList(auth.user, "folders", list);

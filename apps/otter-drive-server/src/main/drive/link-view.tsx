@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { lazy, Suspense, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
@@ -28,6 +29,9 @@ import { ContentLoading } from "./content-loading";
 import { PreviewFrame, VideoPlayer } from "./document-viewer";
 import { entryKind, formatRelative, KIND_META } from "./documents";
 
+const readLinkPreviewResponse = S.decodeUnknownSync(linkPreviewResponseSchema);
+const readSharedLinkResponse = S.decodeUnknownSync(sharedLinkResponseSchema);
+
 const DocumentPreview = lazy(() =>
   import("./document-preview").then((module) => ({
     default: module.DocumentPreview,
@@ -42,11 +46,10 @@ function useSharedLink(token: string, folder: string | undefined, doc: string | 
   const link = useQuery({
     queryKey: ["shared-link", token, folder ?? "top"],
     queryFn: async ({ signal }) =>
-      sharedLinkResponseSchema.parse(
-        await api<unknown>(
-          `${linkPath(token)}${folder ? `?folder=${encodeURIComponent(folder)}` : ""}`,
-          { signal },
-        ),
+      readSharedLinkResponse(
+        await api(`${linkPath(token)}${folder ? `?folder=${encodeURIComponent(folder)}` : ""}`, {
+          signal,
+        }),
       ).data,
     enabled: !import.meta.env.SSR,
     retry: false,
@@ -55,9 +58,7 @@ function useSharedLink(token: string, folder: string | undefined, doc: string | 
   const preview = useQuery({
     queryKey: ["link-preview", token, documentId],
     queryFn: async ({ signal }) =>
-      linkPreviewResponseSchema.parse(
-        await api<unknown>(linkDocumentPath(token, documentId!), { signal }),
-      ).data,
+      readLinkPreviewResponse(await api(linkDocumentPath(token, documentId!), { signal })).data,
     enabled: Boolean(documentId) && !import.meta.env.SSR,
     staleTime: 4 * 60_000,
     retry: false,

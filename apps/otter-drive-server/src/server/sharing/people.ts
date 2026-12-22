@@ -1,10 +1,14 @@
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { peopleResponseSchema, updateShareInputSchema, type Person } from "@otter/contracts/drive";
-import { HttpError, json, parseJson, parse } from "../http";
+import { HttpError, json, requestBody } from "../http";
 import type { AuthenticatedActor, Env } from "../types";
 import { assertCanShare, audit, type SharingChange } from "./permissions";
 import { resourceColumn } from "./target";
+
+const readPeopleResponse = S.decodeUnknownSync(peopleResponseSchema, { errors: "all" });
+const readUpdateShareInput = requestBody(updateShareInputSchema);
 
 export interface PersonRow {
   user_id: string | null;
@@ -60,7 +64,7 @@ export const changePerson = Effect.fnUntraced(function* (
     return { removedSelf: Boolean(self) };
   }
   yield* evaluate(() => assertCanShare(change));
-  const { role } = yield* parse(updateShareInputSchema, yield* parseJson(request));
+  const { role } = yield* readUpdateShareInput(request);
   const updated = target.isDrive
     ? yield* attempt(() =>
         env.DB.prepare("UPDATE drive_member SET role = ? WHERE id = ? AND drive_id = ?")
@@ -120,7 +124,5 @@ export const suggestPeople = Effect.fnUntraced(function* (
       .bind(userId, userId, userId, userId, userId, pattern, pattern)
       .all<PersonRow>(),
   );
-  return json(
-    yield* evaluate(() => peopleResponseSchema.parse({ data: result.results.map(person) })),
-  );
+  return json(yield* evaluate(() => readPeopleResponse({ data: result.results.map(person) })));
 });

@@ -1,6 +1,16 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { SharedItem, Sharing, SharingResponse } from "@otter/contracts/drive";
+import {
+  sharingResponseSchema,
+  sharedWithMeResponseSchema,
+  peopleResponseSchema,
+  sharedLinkResponseSchema,
+  linkPreviewResponseSchema,
+  acceptLinkResponseSchema,
+  artifactResponseSchema,
+  type SharingResponse,
+} from "@otter/contracts/drive";
 import { Database } from "./test-database";
 import { authenticate } from "./actor";
 import {
@@ -23,6 +33,29 @@ import {
 import { acceptLink, artifactSharing, folderSharing, sharedWithMe, suggestPeople } from "./sharing";
 import { openLink } from "./public-links";
 import type { AuthenticatedActor, Env } from "./types";
+
+const readSharing = S.decodeUnknownSync(sharingResponseSchema);
+function responseData<A>(schema: S.Decoder<{ data: A }>) {
+  const decode = S.decodeUnknownSync(schema);
+  return async (response: Response | Promise<Response>) =>
+    decode(await (await response).json()).data;
+}
+const data = responseData(sharingResponseSchema);
+const created = responseData(
+  S.Struct({ data: S.Struct({ id: S.String, slug: S.String, role: S.String }) }),
+);
+const listedItems = responseData(
+  S.Struct({ data: S.Array(S.Struct({ id: S.String, role: S.String })) }),
+);
+const sharedItems = responseData(sharedWithMeResponseSchema);
+const peopleData = responseData(peopleResponseSchema);
+const linkData = responseData(sharedLinkResponseSchema);
+const previewData = responseData(linkPreviewResponseSchema);
+const accepted = responseData(acceptLinkResponseSchema);
+const artifactData = responseData(artifactResponseSchema);
+const readEmail = S.decodeUnknownSync(
+  S.Struct({ to: S.mutable(S.Array(S.String)), text: S.String }),
+);
 
 vi.mock("cloudflare:workers", () => ({ waitUntil: vi.fn() }));
 
@@ -59,12 +92,8 @@ function body(value: object, method: "POST" | "PATCH" | "PUT" = "POST") {
 const get = () => new Request("http://drive.test/api/v1/x");
 const del = () => new Request("http://drive.test/api/v1/x", { method: "DELETE" });
 
-async function data<T = Sharing>(response: Response | Promise<Response>) {
-  return ((await (await response).json()) as { data: T }).data;
-}
-
 async function folder(name: string, parentId?: string) {
-  return data<{ id: string; slug: string }>(
+  return created(
     Effect.runPromise(
       createFolder(body(parentId ? { name, parentId } : { name, kind: "shared" }), env, owner),
     ),
@@ -126,9 +155,7 @@ describe("sharing folders", () => {
     expect((await Effect.runPromise(folderAccess(env, "alex", design.id))).role).toBe("viewer");
     expect((await Effect.runPromise(folderAccess(env, "alex", design.id))).member).toBe(false);
     await expect(Effect.runPromise(folderAccess(env, "alex", "home_owner"))).rejects.toThrow();
-    const folders = await data<Array<{ id: string; role: string }>>(
-      Effect.runPromise(listFolders(env, actor("alex"))),
-    );
+    const folders = await listedItems(Effect.runPromise(listFolders(env, actor("alex"))));
     expect(folders.map((item) => [item.id, item.role])).toEqual(
       expect.arrayContaining([
         [projects.id, "viewer"],
@@ -139,7 +166,7 @@ describe("sharing folders", () => {
 
     // Documents inside it list and open as a viewer, read-only.
     const alex = await inFolder("alex", design.id);
-    const listed = await data<Array<{ id: string; role: string }>>(
+    const listed = await listedItems(
       Effect.runPromise(
         listArtifacts(new Request("http://drive.test/api/v1/artifacts"), env, alex),
       ),
@@ -198,7 +225,7 @@ describe("sharing folders", () => {
         ),
       ),
     ).rejects.toThrow("edit access to share");
-    const child = await data<{ id: string; role: string }>(
+    const child = await created(
       Effect.runPromise(
         createFolder(body({ name: "Alex notes", parentId: projects.id }), env, actor("alex")),
       ),
@@ -322,7 +349,7 @@ describe("sharing documents", () => {
       { userId: "sam", role: "viewer", inheritedFrom: null },
       { userId: "alex", role: "viewer", inheritedFrom: { id: design.id, name: "Design" } },
     ]);
-    const items = await data<SharedItem[]>(Effect.runPromise(sharedWithMe(env, actor("sam"))));
+    const items = await sharedItems(Effect.runPromise(sharedWithMe(env, actor("sam"))));
     expect(items.find((item) => item.artifact?.id === "plan")).toMatchObject({
       role: "editor",
       owner: { userId: "owner" },
@@ -345,9 +372,7 @@ describe("sharing documents", () => {
     );
     // Alex's request names Alex's own drive, as a link to the document does.
     const alex = actor("alex");
-    const report = await data<{ role: string; shared: boolean }>(
-      Effect.runPromise(showArtifact(env, alex, "report")),
-    );
+    const report = await artifactData(Effect.runPromise(showArtifact(env, alex, "report")));
     expect(report).toMatchObject({ role: "viewer", shared: true });
     await expect(Effect.runPromise(showArtifact(env, alex, "secret"))).rejects.toThrow(
       "Document not found",
@@ -382,7 +407,7 @@ describe("sharing documents", () => {
       ),
     );
     const alex = actor("alex");
-    const updated = await data<{ title: string; role: string }>(
+    const updated = await artifactData(
       Effect.runPromise(updateArtifact(body({ title: "Report v2" }, "PATCH"), env, alex, "report")),
     );
     expect(updated).toMatchObject({ title: "Report v2", role: "editor" });
@@ -411,7 +436,7 @@ describe("sharing documents", () => {
       ),
     );
     const alex = await inFolder("alex", zentio.id);
-    const listed = await data<Array<{ id: string; role: string }>>(
+    const listed = await listedItems(
       Effect.runPromise(
         listArtifacts(new Request("http://drive.test/api/v1/artifacts"), env, alex),
       ),
@@ -558,9 +583,7 @@ describe("links", () => {
     const token = enabled.link!.url.split("/s/")[1]!;
     expect(enabled.link!.url).toBe(`http://drive.test/s/${token}`);
 
-    const opened = await data<{ type: string; folderId: string }>(
-      Effect.runPromise(acceptLink(env, actor("stranger"), token)),
-    );
+    const opened = await accepted(Effect.runPromise(acceptLink(env, actor("stranger"), token)));
     expect(opened).toMatchObject({ type: "folder", folderId: projects.id });
     expect((await Effect.runPromise(folderAccess(env, "stranger", projects.id))).role).toBe(
       "viewer",
@@ -599,17 +622,17 @@ describe("links", () => {
       ),
     );
     const token = enabled.link!.url.split("/s/")[1]!;
-    expect(await data(Effect.runPromise(acceptLink(env, actor("alex"), token)))).toEqual({
+    expect(await accepted(Effect.runPromise(acceptLink(env, actor("alex"), token)))).toEqual({
       type: "artifact",
       folderId: "home_owner",
       folderSlug: "home-owner",
       slug: "report",
     });
-    expect(await data(Effect.runPromise(showArtifact(env, actor("alex"), "report")))).toMatchObject(
-      {
-        role: "viewer",
-      },
-    );
+    expect(
+      await artifactData(Effect.runPromise(showArtifact(env, actor("alex"), "report"))),
+    ).toMatchObject({
+      role: "viewer",
+    });
   });
 });
 
@@ -661,7 +684,7 @@ describe("links without signing in", () => {
     publish("secret", "home_owner");
     const token = await linkTo("artifact", "report");
 
-    expect(await data(open(token))).toMatchObject({
+    expect(await linkData(open(token))).toMatchObject({
       type: "artifact",
       name: "Quarterly report",
       folder: null,
@@ -677,9 +700,7 @@ describe("links without signing in", () => {
     expect(content.headers.get("content-disposition")).toBe("attachment");
     expect(content.headers.get("content-security-policy")).toContain("sandbox");
 
-    const preview = await data<{ url: string; contentType: string }>(
-      open(token, ["documents", "report"]),
-    );
+    const preview = await previewData(open(token, ["documents", "report"]));
     expect(preview.contentType).toBe("text/markdown");
     const grant = preview.url.split("/raw/session/")[1]!;
     const request = new Request(preview.url);
@@ -704,23 +725,18 @@ describe("links without signing in", () => {
     withVersion(publish("outside", "home_owner"));
     const token = await linkTo("folder", projects.id);
 
-    const top = await data<{
-      name: string;
-      folder: { path: unknown[]; folders: unknown[]; documents: unknown[] };
-    }>(open(token));
+    const top = await linkData(open(token));
     expect(top.name).toBe("Projects");
-    expect(top.folder.path).toEqual([{ id: projects.id, name: "Projects" }]);
-    expect(top.folder.folders).toEqual([{ id: design.id, name: "Design" }]);
-    expect(top.folder.documents).toMatchObject([{ id: "plan" }]);
+    expect(top.folder!.path).toEqual([{ id: projects.id, name: "Projects" }]);
+    expect(top.folder!.folders).toEqual([{ id: design.id, name: "Design" }]);
+    expect(top.folder!.documents).toMatchObject([{ id: "plan" }]);
 
-    const inside = await data<{
-      folder: { path: unknown[]; documents: unknown[] };
-    }>(open(token, [], `?folder=${design.id}`));
-    expect(inside.folder.path).toEqual([
+    const inside = await linkData(open(token, [], `?folder=${design.id}`));
+    expect(inside.folder!.path).toEqual([
       { id: projects.id, name: "Projects" },
       { id: design.id, name: "Design" },
     ]);
-    expect(inside.folder.documents).toMatchObject([{ id: "mock" }]);
+    expect(inside.folder!.documents).toMatchObject([{ id: "mock" }]);
     expect(await (await open(token, ["documents", "mock", "content"])).text()).toBe("# mock");
 
     await expect(open(token, [], "?folder=home_owner")).rejects.toThrow("isn’t shared");
@@ -775,7 +791,7 @@ describe("shared with me", () => {
         ["people"],
       ),
     );
-    const items = await data<SharedItem[]>(Effect.runPromise(sharedWithMe(env, actor("alex"))));
+    const items = await sharedItems(Effect.runPromise(sharedWithMe(env, actor("alex"))));
     expect(items.map((item) => [item.type, item.folder?.id ?? item.artifact?.id])).toEqual(
       expect.arrayContaining([
         ["folder", projects.id],
@@ -803,20 +819,20 @@ describe("shared with me", () => {
         "people",
       ]),
     );
-    const people = await data<Array<{ email: string }>>(
+    const people = await peopleData(
       Effect.runPromise(
         suggestPeople(new Request("http://drive.test/api/v1/people?q="), env, owner),
       ),
     );
     expect(people.map((entry) => entry.email)).toEqual(["alex@example.com", "sam@example.com"]);
-    const found = await data<Array<{ email: string }>>(
+    const found = await peopleData(
       Effect.runPromise(
         suggestPeople(new Request("http://drive.test/api/v1/people?q=SAM"), env, owner),
       ),
     );
     expect(found.map((entry) => entry.email)).toEqual(["sam@example.com"]);
     // And the owner from Alex's side.
-    const fromAlex = await data<Array<{ email: string }>>(
+    const fromAlex = await peopleData(
       Effect.runPromise(
         suggestPeople(new Request("http://drive.test/api/v1/people"), env, actor("alex")),
       ),
@@ -846,7 +862,7 @@ describe("signing in", () => {
     const context = await auth.$context;
     await context.internalAdapter.createSession("newcomer");
     expect(
-      await data(Effect.runPromise(showArtifact(env, actor("newcomer"), "report"))),
+      await artifactData(Effect.runPromise(showArtifact(env, actor("newcomer"), "report"))),
     ).toMatchObject({
       role: "viewer",
     });
@@ -888,11 +904,11 @@ describe("sharing permissions", () => {
       { email: "alex@example.com", role: "viewer", viaLink: false },
     ]);
     await Effect.runPromise(artifactSharing(del(), env, owner, "report", ["link"]));
-    expect(await data(Effect.runPromise(showArtifact(env, actor("alex"), "report")))).toMatchObject(
-      {
-        role: "viewer",
-      },
-    );
+    expect(
+      await artifactData(Effect.runPromise(showArtifact(env, actor("alex"), "report"))),
+    ).toMatchObject({
+      role: "viewer",
+    });
   });
 
   it("keeps link access tied to the link", async () => {
@@ -994,7 +1010,7 @@ describe("sharing permissions", () => {
       permissions: { artifact: ["read"] },
     } satisfies AuthenticatedActor;
     expect(
-      await data(
+      await peopleData(
         Effect.runPromise(suggestPeople(new Request("http://drive.test/api/v1/people"), env, key)),
       ),
     ).toEqual([]);
@@ -1007,7 +1023,7 @@ describe("sharing notifications", () => {
   beforeEach(() => {
     messages = [];
     vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
-      messages.push(JSON.parse(String(init.body)));
+      messages.push(readEmail(JSON.parse(String(init.body))));
       return new Response(null, { status: 200 });
     });
     env.RESEND_API_KEY = "re_test";
@@ -1060,7 +1076,7 @@ describe("sharing notifications", () => {
       const response = await Effect.runPromise(
         folderSharing(body({ emails, role: "viewer" }), env, owner, projects.id, ["people"]),
       );
-      results.push((await response.json()) as SharingResponse);
+      results.push(readSharing(await response.json()));
     }
     expect(results.map((result) => result.notified)).toEqual([true, true, false]);
     expect(results[2]!.data.people).toHaveLength(60);

@@ -24,6 +24,7 @@
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
     "@otter/extension-agents": "workspace:*",
+    "@otter/runtime": "workspace:*",
     "@otter/shared": "workspace:*",
     "@otter/ui": "workspace:*",
     "@tanstack/react-query": "^5.87.4",
@@ -31,8 +32,7 @@
     "@tanstack/react-virtual": "^3.14.25",
     "effect": "catalog:",
     "lucide-react": "^0.542.0",
-    "react": "catalog:",
-    "zod": "^4.6.5"
+    "react": "catalog:"
   },
   "devDependencies": {
     "@expo/dom-webview": "catalog:",

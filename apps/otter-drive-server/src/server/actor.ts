@@ -1,10 +1,14 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import type { OtterDriveAuth } from "./auth";
 import { ensurePersonalDrive, folderAccess } from "./folders";
 import { HttpError } from "./http";
 import type { AuthenticatedActor, Env } from "./types";
+
+const readMetadata = S.decodeUnknownSync(
+  S.NullishOr(S.Struct({ folderId: S.optional(S.NullOr(S.String)) })),
+);
 
 export const authenticate = Effect.fnUntraced(function* (
   request: Request,
@@ -29,9 +33,7 @@ export const authenticate = Effect.fnUntraced(function* (
     );
     if (!user)
       return yield* Effect.fail(new HttpError(401, "invalid_api_key", "The API key is invalid."));
-    const metadata = yield* evaluate(() =>
-      z.object({ folderId: z.string().nullish() }).nullish().parse(apiKey.metadata),
-    );
+    const metadata = yield* evaluate(() => readMetadata(apiKey.metadata));
     actor = {
       type: "api_key",
       id: result.key.id,
@@ -77,6 +79,7 @@ export const authenticate = Effect.fnUntraced(function* (
     ownerUserId: access.ownerUserId,
   };
 });
+
 export function assertCanWrite(
   actor: AuthenticatedActor,
   action: "create" | "update" | "archive" = "update",

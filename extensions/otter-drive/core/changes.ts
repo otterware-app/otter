@@ -15,7 +15,7 @@ export const rename = Effect.fnUntraced(function* (
   const clean = title.trim().slice(0, 200);
   if (!clean) return yield* Effect.fail(new Error("Give it a title."));
   const { auth, folder } = yield* documentAccess(id, folderId);
-  const { data } = yield* ask(answers.artifact, `${API}/artifacts/${ref(id)}`, {
+  const { data } = yield* ask(answers.readArtifact, `${API}/artifacts/${ref(id)}`, {
     init: { method: "PATCH", body: JSON.stringify({ title: clean }) },
     auth,
     folder,
@@ -45,7 +45,7 @@ export const promoteVersion = Effect.fnUntraced(function* (
   versionNumber: number,
 ) {
   const { auth, folder } = yield* documentAccess(id, folderId);
-  const { data } = yield* ask(answers.artifact, `${API}/artifacts/${ref(id)}/promote`, {
+  const { data } = yield* ask(answers.readArtifact, `${API}/artifacts/${ref(id)}/promote`, {
     init: { method: "POST", body: JSON.stringify({ version: versionNumber }) },
     auth,
     folder,
@@ -61,7 +61,7 @@ export const move = Effect.fnUntraced(function* (
 ) {
   const { auth, folder } = yield* documentAccess(id, folderId);
   yield* reachable(destination);
-  const { data } = yield* ask(answers.artifact, `${API}/artifacts/${ref(id)}/move`, {
+  const { data } = yield* ask(answers.readArtifact, `${API}/artifacts/${ref(id)}/move`, {
     init: { method: "POST", body: JSON.stringify({ folderId: destination }) },
     auth,
     folder,
@@ -87,7 +87,7 @@ export const createFolder = Effect.fnUntraced(function* (parentId: string, name:
   const auth = yield* reachable(parentId);
   const clean = name.trim().slice(0, 80);
   if (!clean) return yield* Effect.fail(new Error("Give it a name."));
-  const { data } = yield* ask(answers.made, `${API}/folders`, {
+  const { data } = yield* ask(answers.readMade, `${API}/folders`, {
     init: { method: "POST", body: JSON.stringify({ name: clean, parentId, kind: "folder" }) },
     auth,
   });

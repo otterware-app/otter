@@ -1,6 +1,17 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { sendPasswordResetEmail, sendShareEmail } from "./email";
+
+const readEmail = S.decodeUnknownSync(
+  S.Struct({
+    from: S.String,
+    to: S.Array(S.String),
+    subject: S.String,
+    text: S.String,
+    html: S.String,
+  }),
+);
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -29,7 +40,7 @@ describe("sendPasswordResetEmail", () => {
       Authorization: "Bearer re_test",
       "Content-Type": "application/json",
     });
-    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    const body = readEmail(JSON.parse(String(init.body)));
     expect(body).toMatchObject({
       from: "Otter Drive <noreply@otterware.app>",
       to: ["chris@example.com"],
@@ -81,9 +92,9 @@ describe("sendShareEmail", () => {
       ),
     );
 
-    const body = JSON.parse(
-      String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body),
-    ) as Record<string, string>;
+    const body = readEmail(
+      JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body)),
+    );
     expect(body.subject).toBe("Chris Kafrouni shared “Q3 <roadmap>” with you");
     expect(body.text).toContain("You can edit it.");
     expect(body.text).toContain("https://drive.otterware.app/chris/a/q3-roadmap");

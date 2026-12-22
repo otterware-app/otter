@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import * as S from "effect/Schema";
 import { cleanup, render, waitFor, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { defaultParseSearch } from "@tanstack/react-router";
 import { Route, safeCallback, searchSchema } from "./login";
+
+const readSearch = S.decodeUnknownSync(searchSchema);
 
 const { signIn, search } = vi.hoisted(() => ({
   signIn: vi.fn(),
@@ -97,7 +100,7 @@ it.each(["error", "signed_out"])("does not restart OAuth after %s", async (reaso
 });
 
 it("renders the actual sign-out return URL without restarting OAuth", () => {
-  Object.assign(search, searchSchema.parse(defaultParseSearch("?signed_out=1")));
+  Object.assign(search, readSearch(defaultParseSearch("?signed_out=1")));
   expect(search.signed_out).toBe(1);
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);

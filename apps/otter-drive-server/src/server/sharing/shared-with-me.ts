@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { sharedWithMeResponseSchema, type SharedItem } from "@otter/contracts/drive";
@@ -13,6 +14,8 @@ import { folderAccessOrNull, mapFolder, type FolderRow } from "../folders";
 import { json } from "../http";
 import type { AuthenticatedActor, Env } from "../types";
 import { folderChain } from "./target";
+
+const readSharedWithMeResponse = S.decodeUnknownSync(sharedWithMeResponseSchema, { errors: "all" });
 
 interface SharedRow {
   shared_at: string;
@@ -144,5 +147,5 @@ export const sharedWithMe = Effect.fnUntraced(function* (env: Env, actor: Authen
     });
   }
   items.sort((left, right) => right.sharedAt.localeCompare(left.sharedAt));
-  return json(yield* evaluate(() => sharedWithMeResponseSchema.parse({ data: items })));
+  return json(yield* evaluate(() => readSharedWithMeResponse({ data: items })));
 });

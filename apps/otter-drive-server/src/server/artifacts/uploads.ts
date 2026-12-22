@@ -1,5 +1,7 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import * as Struct from "effect/Struct";
 import { attempt, evaluate } from "@otter/shared/effects";
-import { z } from "zod";
 import * as Effect from "effect/Effect";
 import {
   artifactFileSchema,
@@ -11,7 +13,7 @@ import {
 } from "@otter/contracts/drive";
 import { waitUntil } from "cloudflare:workers";
 import { assertCanWrite } from "../actor";
-import { HttpError, json, parseJson, parse } from "../http";
+import { HttpError, json, parseJson, requestBody } from "../http";
 import { storageFor, storageResolver, uploadStorageId } from "../storage";
 import { generateThumbnail } from "../thumbnails";
 import { type AuthenticatedActor, type Env } from "../types";
@@ -26,6 +28,14 @@ import {
   artifactRow,
   audit,
 } from "./records";
+
+const readUploadSessionResponse = S.decodeUnknownSync(uploadSessionResponseSchema, {
+  errors: "all",
+});
+const readCompleteUploadResponse = S.decodeUnknownEffect(completeUploadResponseSchema, {
+  errors: "all",
+});
+const readCreateUploadInput = requestBody(createUploadInputSchema);
 
 const MULTIPART_PART_SIZE = 50 * 1024 * 1024;
 
@@ -47,26 +57,32 @@ export interface UploadRow {
   expires_at: string;
 }
 
-const storedFile = z.looseObject({
-  ...artifactFileSchema.shape,
-  r2Key: z.string(),
-  storageBackendId: z.string().nullish(),
-  multipartUploadId: z.string().optional(),
-  inherited: z.boolean().optional(),
-});
-type InternalUploadFile = z.infer<typeof storedFile>;
-const cleanupFile = storedFile.pick({
-  r2Key: true,
-  storageBackendId: true,
-  multipartUploadId: true,
-});
+const storedFile = S.StructWithRest(
+  S.Struct({
+    ...artifactFileSchema.fields,
+    r2Key: S.String,
+    storageBackendId: S.optional(S.NullOr(S.String)),
+    multipartUploadId: S.mutableKey(S.optional(S.String)),
+    inherited: S.optional(S.Boolean),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+type InternalUploadFile = typeof storedFile.Type;
+const cleanupFile = S.StructWithRest(
+  storedFile.schema.mapFields(Struct.pick(["r2Key", "storageBackendId", "multipartUploadId"])),
+  storedFile.records,
+);
+const readCleanup = S.decodeUnknownSync(S.Array(cleanupFile));
+const readManifest = S.decodeUnknownSync(S.mutable(S.Array(storedFile)));
+const readParts = S.decodeUnknownResult(completeMultipartInputSchema);
+
 export function cleanupFiles(upload: UploadRow) {
-  return cleanupFile.array().parse(JSON.parse(upload.manifest_json));
+  return readCleanup(JSON.parse(upload.manifest_json));
 }
 
 // Publication needs the entire manifest. Skipping a file would silently change the version.
 function uploadManifest(upload: UploadRow) {
-  return storedFile.array().parse(JSON.parse(upload.manifest_json));
+  return readManifest(JSON.parse(upload.manifest_json));
 }
 
 function encodePath(path: string): string {
@@ -128,7 +144,7 @@ export const createUpload = Effect.fnUntraced(function* (
     includeDraft: true,
   });
   yield* evaluate(() => assertCanWrite(onDocument(actor, artifact), "update"));
-  const input = yield* parse(createUploadInputSchema, yield* parseJson(request));
+  const input = yield* readCreateUploadInput(request);
   if (
     input.expectedCurrentVersion !== undefined &&
     input.expectedCurrentVersion !== artifact.version_count
@@ -263,7 +279,7 @@ export const createUpload = Effect.fnUntraced(function* (
   );
   return json(
     yield* evaluate(() =>
-      uploadSessionResponseSchema.parse({
+      readUploadSessionResponse({
         data: {
           id,
           artifactId: artifact.id,
@@ -361,12 +377,12 @@ export const completeMultipartFile = Effect.fnUntraced(function* (
       new HttpError(404, "multipart_not_found", "Multipart upload not found."),
     );
   }
-  const parsed = completeMultipartInputSchema.safeParse(yield* parseJson(request));
+  const parsed = readParts(yield* parseJson(request));
   const expectedCount = Math.ceil(expected.size / MULTIPART_PART_SIZE);
   if (
-    !parsed.success ||
-    parsed.data.parts.length !== expectedCount ||
-    parsed.data.parts.some((part, index) => part.partNumber !== index + 1)
+    parsed._tag === "Failure" ||
+    parsed.success.parts.length !== expectedCount ||
+    parsed.success.parts.some((part, index) => part.partNumber !== index + 1)
   ) {
     return yield* Effect.fail(
       new HttpError(400, "invalid_parts", "Every multipart upload part must be supplied in order."),
@@ -375,7 +391,7 @@ export const completeMultipartFile = Effect.fnUntraced(function* (
   yield* (yield* storageFor(env, expected.storageBackendId)).completeMultipart(
     expected.r2Key,
     expected.multipartUploadId,
-    parsed.data.parts,
+    parsed.success.parts,
     {
       contentType: expected.contentType,
       sha256: expected.sha256,
@@ -515,7 +531,7 @@ export const completeUpload = Effect.fnUntraced(function* (
     ),
   );
   return json(
-    yield* parse(completeUploadResponseSchema, {
+    yield* readCompleteUploadResponse({
       data: {
         artifact: yield* mapArtifact(env, updatedRow),
         version: mapVersion(version),

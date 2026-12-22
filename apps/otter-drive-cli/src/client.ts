@@ -1,8 +1,9 @@
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
 import { apiErrorSchema } from "@otter/contracts/drive";
-import { attempt, evaluate } from "@otter/shared/effects";
+import { attempt } from "@otter/shared/effects";
 import type { Profile } from "./config";
 
 export class ApiFailure extends Data.TaggedError("ApiFailure")<{
@@ -10,13 +11,13 @@ export class ApiFailure extends Data.TaggedError("ApiFailure")<{
   message: string;
 }> {}
 
-const deviceError = z.object({
-  error: z.string(),
-  error_description: z.unknown().optional(),
-  message: z.unknown().optional(),
+const deviceError = S.Struct({
+  error: S.String,
+  error_description: S.optional(S.Unknown),
+  message: S.optional(S.Unknown),
 });
-export const parse = <A>(schema: z.ZodType<A>, value: unknown) =>
-  evaluate(() => schema.parse(value));
+const readApiError = S.decodeUnknownOption(apiErrorSchema);
+const readDeviceError = S.decodeUnknownOption(deviceError);
 
 export class ApiClient {
   readonly baseUrl: string;
@@ -46,8 +47,8 @@ export class ApiClient {
       const body = yield* attempt(() => response.json()).pipe(
         Effect.catch(() => Effect.succeed(null)),
       );
-      const api = apiErrorSchema.safeParse(body).data?.error;
-      const device = deviceError.safeParse(body).data;
+      const api = Option.getOrUndefined(readApiError(body))?.error;
+      const device = Option.getOrUndefined(readDeviceError(body));
       return yield* new ApiFailure({
         code: api?.code ?? device?.error,
         message:

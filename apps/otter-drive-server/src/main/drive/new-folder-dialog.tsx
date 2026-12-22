@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { api } from "#/lib/api";
@@ -7,6 +8,9 @@ import { Input } from "@/ui/input";
 import { toast } from "@/ui/toast";
 import { announceFoldersChanged, folderLabel, useFolders, type Folder } from "../folders";
 
+const readFolder = S.decodeUnknownSync(
+  S.Struct({ data: S.Struct({ id: S.String, name: S.String }) }),
+);
 /**
  * A new shared drive (which opens), or a folder inside `parent` (the open
  * folder by default), which appears where you are, as in Google Drive.
@@ -29,14 +33,16 @@ export function NewFolderDialog({
     [error, setError] = useState<string | null>(null);
   async function create() {
     try {
-      const result = await api<{ data: Folder }>("/api/v1/folders", {
-        method: "POST",
-        body: JSON.stringify({
-          name: name.trim(),
-          kind,
-          ...(kind === "folder" ? { parentId: inside?.id } : {}),
+      const result = readFolder(
+        await api("/api/v1/folders", {
+          method: "POST",
+          body: JSON.stringify({
+            name: name.trim(),
+            kind,
+            ...(kind === "folder" ? { parentId: inside?.id } : {}),
+          }),
         }),
-      });
+      );
       announceFoldersChanged();
       setName("");
       if (kind === "shared") {

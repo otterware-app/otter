@@ -1,18 +1,23 @@
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { current } from "./cache.ts";
-import * as Data from "effect/Data";
+import {
+  connectionFailure,
+  providerRefusal,
+  retryAt,
+  ProviderOffline,
+  ProviderTimedOut,
+  ProviderSignedOut,
+  type ProviderFailure,
+} from "@otter/runtime/connections/provider-failure";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import type { z } from "zod";
 import { attempt, platform, subscribe, utf8Encode } from "@otter/core/extension-kit";
 import { DEFAULT_API_URL } from "@otter/contracts/drive";
 import { failure } from "./answers.ts";
 import { assertCurrent, type Session, credentials, signedOut } from "./account.ts";
 
-/** Drive answered, and said no: `code` is its reason. */
-export class DriveRefused extends Data.TaggedError("DriveRefused")<{
-  code: string | undefined;
-  message: string;
-}> {}
+const readFailure = S.decodeUnknownOption(failure);
 
 type Call = {
   init?: RequestInit;
@@ -41,13 +46,19 @@ const whileSignedIn = <A, E>(work: Effect.Effect<A, E>, auth?: Session) =>
     : work;
 
 /** Drive's answer, still to be read. `init.signal` stops the reading. */
-export const call = Effect.fnUntraced(function* (path: string, { init = {}, auth, folder }: Call) {
+export const call = Effect.fnUntraced(function* (
+  path: string,
+  { init = {}, auth, folder }: Call,
+): Effect.fn.Return<Response, Error | ProviderFailure> {
   const headers = new Headers(init.headers);
   if (!headers.has("accept")) headers.set("accept", "application/json");
   if (typeof init.body === "string") headers.set("content-type", "application/json");
   if (auth && folder) headers.set("x-otterdrive-folder", folder);
 
-  const ask = Effect.fnUntraced(function* (token?: string) {
+  const ask = Effect.fnUntraced(function* (
+    token?: string,
+    refresh = false,
+  ): Effect.fn.Return<Response, Error | ProviderSignedOut> {
     if (token) headers.set("authorization", `Bearer ${token}`);
     if (auth) yield* assertCurrent(auth);
     const response = yield* attempt((signal) =>
@@ -59,9 +70,12 @@ export const call = Effect.fnUntraced(function* (path: string, { init = {}, auth
         signal,
       }),
     ).pipe(
-      Effect.mapError(
-        () => new Error("Could not reach Otter Drive. Check your connection and try again."),
-      ),
+      Effect.mapError((error) => {
+        const message = "Could not reach Otter Drive. Check your connection and try again.";
+        return connectionFailure(error)._tag === "ProviderTimedOut"
+          ? new ProviderTimedOut({ message })
+          : new ProviderOffline({ message });
+      }),
       Effect.timeoutOrElse({ duration: SILENCE_MS, orElse: silent }),
       Effect.withSpan("Drive.fetch"),
       (work) => whileSignedIn(work, auth),
@@ -70,17 +84,24 @@ export const call = Effect.fnUntraced(function* (path: string, { init = {}, auth
       yield* attempt(async () => response.body?.cancel());
       return yield* signedOut;
     }
+    if (refresh && response.status === 401) {
+      yield* attempt(async () => response.body?.cancel());
+      return yield* new ProviderSignedOut({ status: 401, message: rejected });
+    }
     return response;
   });
 
-  let response = yield* ask(auth?.token);
-  if (response.status === 401 && auth) {
-    const { body } = response;
-    yield* attempt(async () => body?.cancel());
-    const fresh = yield* credentials.get(auth.token);
-    if (fresh.user !== auth.user) return yield* signedOut;
-    response = yield* ask(fresh.token);
-  }
+  let response = yield* ask(auth?.token, !!auth).pipe(
+    Effect.catchTag("ProviderSignedOut", (error) =>
+      auth
+        ? Effect.gen(function* () {
+            const fresh = yield* credentials.get(auth.token);
+            if (fresh.user !== auth.user) return yield* signedOut;
+            return yield* ask(fresh.token);
+          })
+        : Effect.fail(error),
+    ),
+  );
   if (response.body && (yield* responsesTakeStreams))
     response = new Response(readWhileActive(response.body, auth, init.signal), response);
   if (response.ok) return response;
@@ -89,18 +110,20 @@ export const call = Effect.fnUntraced(function* (path: string, { init = {}, auth
   const answer = yield* attempt(() => response.json()).pipe(
     Effect.catch(() => Effect.succeed(null)),
   );
-  const refusal = failure.safeParse(answer).data?.error;
-  return yield* new DriveRefused({
-    code: refusal?.code,
-    message:
-      status === 401 && auth
-        ? "Otter Drive didn't accept your Otter account. Try again."
-        : (refusal?.message ?? `Otter Drive answered ${status}.`),
-  });
+  const refusal = Option.getOrUndefined(readFailure(answer))?.error;
+  const message =
+    status === 401 && auth ? rejected : (refusal?.message ?? `Otter Drive answered ${status}.`);
+  return yield* providerRefusal(
+    status,
+    message,
+    retryAt(response.headers.get("retry-after")),
+    refusal?.code,
+  );
 });
-
+const rejected = "Otter Drive didn't accept your Otter account. Try again.";
 const SILENCE_MS = 60_000;
-const silent = () => Effect.fail(new Error("Otter Drive stopped answering. Try again."));
+const silent = () =>
+  Effect.fail(new ProviderTimedOut({ message: "Otter Drive stopped answering. Try again." }));
 
 // A large zip may take minutes. Each chunk has its own silence limit, including after the headers.
 function readWhileActive(
@@ -174,7 +197,7 @@ function receive<A>(
   path: string,
   how: Call,
   read: (response: Response) => Promise<A>,
-): Effect.Effect<A, Error | DriveRefused> {
+): Effect.Effect<A, Error | ProviderFailure> {
   return Effect.suspend(() => {
     const stop = new AbortController();
     return call(path, { ...how, init: { ...how.init, signal: stop.signal } }).pipe(
@@ -192,27 +215,24 @@ export const download = (path: string, accept: string, how: Call = {}) =>
   }));
 
 /** A request whose answer may be no JSON at all, as an upload's PUT. */
-export const request = (path: string, how: Call): Effect.Effect<unknown, Error> =>
+export const request = (path: string, how: Call): Effect.Effect<unknown, Error | ProviderFailure> =>
   receive(path, how, async (response) => {
     const text = await response.text();
     return text.trim() ? JSON.parse(text) : undefined;
   });
 
-const readAs =
-  <A>(answer: z.ZodType<A>) =>
-  (value: unknown) => {
-    const read = answer.safeParse(value);
-    return read.success
-      ? Effect.succeed(read.data)
-      : Effect.fail(
-          new Error("Otter Drive answered in a way Otter doesn't understand.", {
-            cause: read.error,
-          }),
-        );
-  };
-
-export const ask = <A>(answer: z.ZodType<A>, path: string, how: Call) =>
-  request(path, how).pipe(Effect.flatMap(readAs(answer)));
+type Answer<A> = (input: unknown) => Effect.Effect<A, S.SchemaError>;
+export const ask = <A>(answer: Answer<A>, path: string, how: Call) =>
+  request(path, how).pipe(
+    Effect.flatMap((value) =>
+      answer(value).pipe(
+        Effect.mapError(
+          (cause) =>
+            new Error("Otter Drive answered in a way Otter doesn't understand.", { cause }),
+        ),
+      ),
+    ),
+  );
 
 const waitFor = (onPresence: (listener: (present: boolean) => void) => () => void, here: boolean) =>
   Effect.scoped(
@@ -230,7 +250,7 @@ const waitFor = (onPresence: (listener: (present: boolean) => void) => () => voi
 // iOS can suspend JavaScript for hours while a listing's silence timer keeps aging.
 // Restart only these reads on return. A write may already have reached Drive.
 export const askList = Effect.fnUntraced(function* <A>(
-  answer: z.ZodType<A>,
+  answer: Answer<A>,
   path: string,
   auth: Session,
   folder?: string,

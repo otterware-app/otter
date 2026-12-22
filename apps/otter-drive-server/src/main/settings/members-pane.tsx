@@ -1,5 +1,10 @@
 import { useState } from "react";
-import type { DriveMember, ShareRole } from "@otter/contracts/drive";
+import * as S from "effect/Schema";
+import {
+  driveMembersResponseSchema,
+  type DriveMember,
+  type ShareRole,
+} from "@otter/contracts/drive";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "#/lib/api";
 import { Button } from "@/ui/button";
@@ -10,6 +15,8 @@ import { copy } from "../clipboard";
 import { announceFoldersChanged, folderLink } from "../folders";
 import { DriveScope, useSettingsDrive } from "./drive-scope";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settings-ui";
+
+const readMembers = S.decodeUnknownSync(driveMembersResponseSchema);
 
 export function MembersPane() {
   const { drive } = useSettingsDrive();
@@ -23,7 +30,7 @@ export function MembersPane() {
   const query = useQuery({
     queryKey,
     enabled,
-    queryFn: () => api<{ data: DriveMember[] }>(`${base}/members`),
+    queryFn: async () => readMembers(await api(`${base}/members`)),
   });
 
   async function invite(e: React.FormEvent) {

@@ -1,11 +1,14 @@
+import * as S from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import { documentKind, driveSearchSchema, inView, visibleDocuments } from "./documents";
 import { artifact } from "./test-fixtures";
 
+const readDriveSearch = S.decodeUnknownSync(driveSearchSchema);
+
 describe("drive URL state", () => {
   it("accepts shareable list controls", () => {
     expect(
-      driveSearchSchema.parse({
+      readDriveSearch({
         q: " roadmap ",
         sort: "az",
         view: "archived",
@@ -20,7 +23,7 @@ describe("drive URL state", () => {
   });
 
   it("drops invalid enumerated URL state", () => {
-    expect(driveSearchSchema.parse({ sort: "oldest", view: "grid", kind: "audio" })).toEqual({
+    expect(readDriveSearch({ sort: "oldest", view: "grid", kind: "audio" })).toEqual({
       sort: undefined,
       view: undefined,
       kind: undefined,

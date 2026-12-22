@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { waitUntil } from "cloudflare:workers";
 import { Database } from "./test-database";
@@ -26,6 +27,11 @@ import {
 } from "./artifacts/uploads";
 import { serveRawContent, startContentSession } from "./content";
 import type { AuthenticatedActor, Env } from "./types";
+
+const readArtifactListResponse = S.decodeUnknownSync(artifactListResponseSchema);
+const readArtifactPreviewResponse = S.decodeUnknownSync(artifactPreviewResponseSchema);
+const readCompleteUploadResponse = S.decodeUnknownSync(completeUploadResponseSchema);
+const readUploadSessionResponse = S.decodeUnknownSync(uploadSessionResponseSchema);
 
 vi.mock("cloudflare:workers", () => ({ waitUntil: vi.fn() }));
 vi.mock("./thumbnails", () => ({
@@ -168,7 +174,7 @@ async function fixture() {
     sha256: await hash(edited),
   };
   async function create(baseVersion?: number, expectedCurrentVersion = 2, caller = actor) {
-    return uploadSessionResponseSchema.parse(
+    return readUploadSessionResponse(
       await (
         await Effect.runPromise(
           createUpload(
@@ -206,7 +212,7 @@ async function fixture() {
     const session = await create(baseVersion);
     const upload = requestForFile();
     await Effect.runPromise(uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
-    return completeUploadResponseSchema.parse(
+    return readCompleteUploadResponse(
       await (await Effect.runPromise(completeUpload(env, actor, session.id))).json(),
     ).data;
   }
@@ -221,7 +227,7 @@ async function fixture() {
         actor,
       ),
     );
-    const session = uploadSessionResponseSchema.parse(
+    const session = readUploadSessionResponse(
       await (
         await Effect.runPromise(
           createUpload(
@@ -500,7 +506,7 @@ describe("publishing document edits", () => {
     await expect(
       Effect.runPromise(uploadFile(request(), env, actor, nonempty.id, encodedPath)),
     ).rejects.toMatchObject({ code: "body_required" });
-    const session = uploadSessionResponseSchema.parse(
+    const session = readUploadSessionResponse(
       await (
         await Effect.runPromise(
           createUpload(
@@ -522,7 +528,7 @@ describe("publishing document edits", () => {
     expect(
       (await Effect.runPromise(uploadFile(request(), env, actor, session.id, encodedPath))).status,
     ).toBe(204);
-    const published = completeUploadResponseSchema.parse(
+    const published = readCompleteUploadResponse(
       await (await Effect.runPromise(completeUpload(env, actor, session.id))).json(),
     );
     expect(published.data.version.byteSize).toBe(0);
@@ -535,7 +541,7 @@ describe("publishing document edits", () => {
     expect(session.files.map((file) => file.path)).toEqual(["docs/README.md"]);
     const upload = requestForFile();
     await Effect.runPromise(uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
-    const published = completeUploadResponseSchema.parse(
+    const published = readCompleteUploadResponse(
       await (await Effect.runPromise(completeUpload(env, actor, session.id))).json(),
     ).data;
     expect(published.version.number).toBe(3);
@@ -664,7 +670,7 @@ describe("Markdown content sessions", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-02T08:00:00Z"));
     const { env } = await fixture();
-    const preview = artifactPreviewResponseSchema.parse(
+    const preview = readArtifactPreviewResponse(
       await (
         await Effect.runPromise(
           previewArtifact(
@@ -744,7 +750,7 @@ describe("an app reading documents in place", () => {
   it("lists documents with links that open them, when asked", async () => {
     const { env } = await fixture();
     const list = async (query: string) =>
-      artifactListResponseSchema.parse(
+      readArtifactListResponse(
         await (
           await Effect.runPromise(
             listArtifacts(

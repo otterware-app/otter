@@ -6,8 +6,13 @@ import {
   updateFolderInputSchema,
   inviteDriveMemberInputSchema,
 } from "@otter/contracts/drive";
-import { HttpError, json, parseJson, parse } from "./http";
+import { HttpError, json, requestBody } from "./http";
 import type { AuthenticatedActor, Env } from "./types";
+
+const readTransferDriveInput = requestBody(transferDriveInputSchema);
+const readInviteDriveMemberInput = requestBody(inviteDriveMemberInputSchema);
+const readUpdateFolderInput = requestBody(updateFolderInputSchema);
+const readCreateFolderInput = requestBody(createFolderInputSchema);
 
 export interface FolderRow {
   id: string;
@@ -102,10 +107,11 @@ export const folderAccessOrNull = Effect.fnUntraced(function* (
 ): Effect.fn.Return<FolderAccess | null, Error | HttpError> {
   return yield* folderAccess(env, userId, id, keyScope).pipe(
     Effect.catchTag("HttpError", (error) =>
-      error.status === 404 ? Effect.succeed(null) : Effect.fail(error),
+      error.code === "folder_not_found" ? Effect.succeed(null) : Effect.fail(error),
     ),
   );
 });
+
 export function mapFolder(row: FolderRow, role: AccessRole, shared?: boolean) {
   return {
     id: row.id,
@@ -169,7 +175,7 @@ export const createFolder = Effect.fnUntraced(function* (
     return yield* Effect.fail(
       new HttpError(403, "forbidden", "Sign in to create folders or shared drives."),
     );
-  const input = yield* parse(createFolderInputSchema, yield* parseJson(request));
+  const input = yield* readCreateFolderInput(request);
   const parent = input.parentId ? yield* folderAccess(env, actor.userId!, input.parentId) : null;
   if (parent && parent.role === "viewer")
     return yield* Effect.fail(
@@ -271,7 +277,7 @@ export const updateFolder = Effect.fnUntraced(function* (
   id: string,
 ) {
   const access = yield* folderAccess(env, actor.userId!, id, actor.keyScopeId);
-  const input = yield* parse(updateFolderInputSchema, yield* parseJson(request));
+  const input = yield* readUpdateFolderInput(request);
   const row = yield* attempt(() =>
     env.DB.prepare("SELECT * FROM folder WHERE id=?").bind(id).first<FolderRow>(),
   );
@@ -390,7 +396,7 @@ export const driveMembers = Effect.fnUntraced(function* (
     );
     return new Response(null, { status: 204 });
   }
-  const input = yield* parse(inviteDriveMemberInputSchema, yield* parseJson(request));
+  const input = yield* readInviteDriveMemberInput(request);
   const email = input.email.toLowerCase();
   const user = yield* attempt(() =>
     env.DB.prepare("SELECT id FROM user WHERE lower(email)=? AND emailVerified=1")
@@ -424,7 +430,7 @@ export const transferDrive = Effect.fnUntraced(function* (
     return yield* Effect.fail(
       new HttpError(403, "forbidden", "Only the shared drive owner can transfer ownership."),
     );
-  const { userId } = yield* parse(transferDriveInputSchema, yield* parseJson(request));
+  const { userId } = yield* readTransferDriveInput(request);
   const member = yield* attempt(() =>
     env.DB.prepare("SELECT user_id FROM drive_member WHERE drive_id=? AND user_id=?")
       .bind(id, userId)

@@ -1,20 +1,24 @@
+import * as S from "effect/Schema";
 import { useSyncExternalStore } from "react";
+
 interface SessionCacheEntry<T> {
   savedAt: number;
   value: T;
 }
 
-export function readSessionCache<T>(key: string, maxAge: number): SessionCacheEntry<T> | undefined {
-  if (typeof sessionStorage === "undefined") return undefined;
-  try {
-    const entry = JSON.parse(sessionStorage.getItem(key) ?? "null") as SessionCacheEntry<T> | null;
-    if (!entry || Date.now() - entry.savedAt > maxAge) return undefined;
-    return entry;
-  } catch {
-    return undefined;
-  }
+export function sessionReader<A>(value: S.Decoder<A>) {
+  const decode = S.decodeUnknownSync(S.Struct({ savedAt: S.Finite, value }));
+  return (key: string, maxAge: number): SessionCacheEntry<A> | undefined => {
+    if (typeof sessionStorage === "undefined") return undefined;
+    try {
+      const entry = decode(JSON.parse(sessionStorage.getItem(key) ?? "null"));
+      if (Date.now() - entry.savedAt > maxAge) return undefined;
+      return entry;
+    } catch {
+      return undefined;
+    }
+  };
 }
-
 export function writeSessionCache<T>(key: string, value: T): T {
   if (typeof sessionStorage !== "undefined") {
     try {

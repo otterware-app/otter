@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { XIcon } from "lucide-react";
@@ -11,6 +12,8 @@ import { peopleResponseSchema, type Sharing } from "@otter/contracts/drive";
 import { api } from "#/lib/api";
 import { cn } from "@/lib/utils";
 import { UserAvatar } from "./folder-mark";
+
+const readPeopleResponse = S.decodeUnknownSync(peopleResponseSchema);
 
 export function PeopleInput({
   value,
@@ -34,9 +37,7 @@ export function PeopleInput({
   const people = useQuery({
     queryKey: ["people", query],
     queryFn: async () =>
-      peopleResponseSchema.parse(
-        await api<unknown>(`/api/v1/people?q=${encodeURIComponent(query)}`),
-      ).data,
+      readPeopleResponse(await api(`/api/v1/people?q=${encodeURIComponent(query)}`)).data,
     enabled: focused && Boolean(query),
     staleTime: 60_000,
   });

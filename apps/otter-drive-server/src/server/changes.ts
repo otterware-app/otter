@@ -1,9 +1,22 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { waitUntil } from "cloudflare:workers";
 import type { OtterDriveAuth } from "./auth";
 import type { AuthenticatedActor, Env } from "./types";
+
+const id = S.optional(S.String).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined))));
+const readChange = S.decodeUnknownOption(
+  S.Struct({
+    data: S.Struct({
+      id,
+      artifact: S.optional(S.Struct({ id })).pipe(
+        S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+      ),
+    }),
+  }),
+);
 
 /** What a write touched: the folders and documents whose people hear of it. */
 export type Touched = { folders: Set<string>; artifacts: Set<string> };
@@ -106,10 +119,7 @@ export const touchedByAnswer = Effect.fnUntraced(function* (
   const answer = yield* attempt(() => response.clone().json()).pipe(
     Effect.catch(() => Effect.succeed(null)),
   );
-  const id = z.string().optional().catch(undefined);
-  const body = z
-    .object({ data: z.object({ id, artifact: z.object({ id }).optional().catch(undefined) }) })
-    .safeParse(answer).data;
+  const body = Option.getOrUndefined(readChange(answer));
   if (body?.data?.artifact?.id) touched.artifacts.add(body.data.artifact.id);
   else if (body?.data?.id) touched.folders.add(body.data.id);
 });

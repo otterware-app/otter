@@ -1,3 +1,7 @@
+import * as S from "effect/Schema";
+import * as Struct from "effect/Struct";
+import * as G from "effect/SchemaGetter";
+import * as Effect from "effect/Effect";
 import {
   acceptLinkResponseSchema,
   artifactPreviewSchema,
@@ -8,124 +12,162 @@ import {
   paginationSchema,
   sharedItemSchema,
 } from "@otter/contracts/drive";
-import { z } from "zod";
 import type { DriveArtifact, DriveFolder, DrivePreview } from "../shared/operations.ts";
 
 // What Drive answers and what this device kept, read only as far as the app uses them. An
 // installed app can be older than the server: a field it doesn't use never refuses an answer.
 
-export const data = <A extends z.ZodType>(value: A) => z.object({ data: value });
+const data = <A extends S.Constraint>(value: A) => S.Struct({ data: value });
 
-const day = z.string();
+const day = S.String;
 
-const version = artifactVersionSchema
-  .pick({ number: true, label: true, entryPath: true, fileCount: true, byteSize: true })
-  .extend({ createdAt: day, createdBy: z.object({ name: z.string() }).nullable() });
-export type ArtifactVersion = z.infer<typeof version>;
-export const versions = data(z.array(version));
+const version = S.Struct({
+  ...artifactVersionSchema.mapFields(
+    Struct.pick(["number", "label", "entryPath", "fileCount", "byteSize"]),
+  ).fields,
+  createdAt: day,
+  createdBy: S.NullOr(S.Struct({ name: S.String })),
+});
+export type ArtifactVersion = typeof version.Type;
+const versions = data(S.Array(version));
 
-const document = artifactSchema
-  .pick({
-    id: true,
-    folderId: true,
-    organizationId: true,
-    slug: true,
-    title: true,
-    description: true,
-    versionCount: true,
-    url: true,
-    thumbnailUrl: true,
-    role: true,
-    shared: true,
-  })
-  .extend({
-    updatedAt: day,
-    archivedAt: day.nullable(),
-    currentVersion: version.nullable(),
-    preview: z
-      .object({ url: z.string(), expiresAt: day, contentType: z.string().default("") })
-      .optional(),
-  });
-export type Artifact = z.infer<typeof document>;
-export const artifact = data(document);
-export const artifacts = data(z.array(document)).extend({ pagination: paginationSchema });
+const document = S.Struct({
+  ...artifactSchema.mapFields(
+    Struct.pick([
+      "id",
+      "folderId",
+      "organizationId",
+      "slug",
+      "title",
+      "description",
+      "versionCount",
+      "url",
+      "thumbnailUrl",
+      "role",
+      "shared",
+    ]),
+  ).fields,
+  updatedAt: day,
+  archivedAt: S.NullOr(day),
+  currentVersion: S.NullOr(version),
+  preview: S.optional(
+    S.Struct({
+      url: S.String,
+      expiresAt: day,
+      contentType: S.String.pipe(S.withDecodingDefault(Effect.succeed(""))),
+    }),
+  ),
+});
+export type Artifact = typeof document.Type;
+const artifact = data(document);
+const artifacts = S.Struct({ data: S.Array(document), pagination: paginationSchema });
 
-export const page = data(
-  artifactPreviewSchema.pick({ url: true, contentType: true }).extend({
-    expiresAt: day.optional(),
-    version: version.pick({ number: true, entryPath: true, byteSize: true }),
+const page = data(
+  S.Struct({
+    ...artifactPreviewSchema.mapFields(Struct.pick(["url", "contentType"])).fields,
+    expiresAt: S.optional(day),
+    version: version.mapFields(Struct.pick(["number", "entryPath", "byteSize"])),
   }),
 );
-export type Page = z.infer<typeof page>["data"];
+export type ArtifactList = typeof artifacts.Type;
+export type Page = (typeof page.Type)["data"];
 
-export const folders = data(z.array(folderSchema.omit({ ownerUserId: true })));
-export const shared = data(
-  z.array(
-    sharedItemSchema
-      .pick({ type: true, folderSlug: true })
-      .extend({ artifact: document.optional() }),
+const folders = data(S.Array(folderSchema.mapFields(Struct.omit(["ownerUserId"]))));
+const shared = data(
+  S.Array(
+    S.Struct({
+      ...sharedItemSchema.mapFields(Struct.pick(["type", "folderSlug"])).fields,
+      artifact: S.optional(document),
+    }),
   ),
 );
-export const link = data(
-  acceptLinkResponseSchema.shape.data.pick({ type: true, folderId: true, slug: true }),
+const link = data(
+  acceptLinkResponseSchema.fields.data.mapFields(Struct.pick(["type", "folderId", "slug"])),
 );
-export const made = data(z.object({ id: z.string() }));
-export const members = data(z.array(driveMemberSchema.extend({ email: z.string() })));
-export const me = data(z.object({ userId: z.string() }));
+const made = data(S.Struct({ id: S.String }));
+const members = data(
+  S.mutable(S.Array(S.Struct({ ...driveMemberSchema.fields, email: S.String }))),
+);
+const me = data(S.Struct({ userId: S.String }));
 
-const key = z.object({
-  id: z.string(),
-  name: z.string().nullish(),
-  start: z.string().nullish(),
-  createdAt: z.union([z.string(), z.number()]),
+const key = S.Struct({
+  id: S.String,
+  name: S.optional(S.NullOr(S.String)),
+  start: S.optional(S.NullOr(S.String)),
+  createdAt: S.Union([S.String, S.Finite]),
 });
-export const apiKeys = z.union([z.array(key), z.object({ apiKeys: z.array(key).optional() })]);
-export const madeKey = z.object({ key: z.string() });
+const apiKeys = S.Union([S.mutable(S.Array(key)), S.Struct({ apiKeys: S.optional(S.Array(key)) })]);
+const madeKey = S.Struct({ key: S.String });
 
-export const failure = z.object({
-  error: z.union([
-    z.string().transform((message) => ({ message, code: undefined })),
-    z.object({ code: z.string().optional(), message: z.string().optional() }),
+export const failure = S.Struct({
+  error: S.Union([
+    S.String.pipe(
+      S.decodeTo(S.Struct({ message: S.String, code: S.Undefined }), {
+        decode: G.transform((message) => ({ message, code: undefined })),
+        encode: G.transform((value) => value.message),
+      }),
+    ),
+    S.Struct({ code: S.optional(S.String), message: S.optional(S.String) }),
   ]),
 });
 
-export const keptFolders = z.array(
-  folderSchema.omit({ ownerUserId: true }).extend({ shared: z.boolean() }),
-) satisfies z.ZodType<DriveFolder[]>;
+const keptFolders = S.mutable(
+  S.Array(
+    S.Struct({ ...folderSchema.mapFields(Struct.omit(["ownerUserId"])).fields, shared: S.Boolean }),
+  ),
+) satisfies S.ConstraintDecoder<DriveFolder[]>;
 
-const role = folderSchema.shape.role;
-export const keptArtifacts = z.array(
-  z.object({
-    id: z.string(),
-    folderId: z.string(),
-    role: role.nullable(),
-    shared: z.boolean(),
-    slug: z.string(),
-    title: z.string(),
-    description: z.string(),
-    updatedAt: day,
-    archived: z.boolean(),
-    url: z.string(),
-    thumbnailUrl: z.string().nullable(),
-    versionCount: z.number(),
-    current: version.extend({ createdBy: z.string().nullable() }).nullable(),
-  }),
-) satisfies z.ZodType<DriveArtifact[]>;
+const role = folderSchema.fields.role;
+const keptArtifacts = S.mutable(
+  S.Array(
+    S.Struct({
+      id: S.String,
+      folderId: S.String,
+      role: S.NullOr(role),
+      shared: S.Boolean,
+      slug: S.String,
+      title: S.String,
+      description: S.String,
+      updatedAt: day,
+      archived: S.Boolean,
+      url: S.String,
+      thumbnailUrl: S.NullOr(S.String),
+      versionCount: S.Finite,
+      current: S.NullOr(S.Struct({ ...version.fields, createdBy: S.NullOr(S.String) })),
+    }),
+  ),
+) satisfies S.ConstraintDecoder<DriveArtifact[]>;
 
-const drawn = { url: z.string(), expiresAt: day.optional() };
-export const keptPreview = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.enum(["markdown", "table", "text"]),
-    text: z.string(),
-    delimiter: z.string().optional(),
-    truncated: z.boolean(),
+const drawn = { url: S.String, expiresAt: S.optional(day) };
+export const keptPreview = S.Union([
+  S.Struct({
+    kind: S.Literals(["markdown", "table", "text"]),
+    text: S.String,
+    delimiter: S.optional(S.String),
+    truncated: S.Boolean,
   }),
-  z.object({
-    kind: z.literal("workbook"),
-    sheets: z.array(z.object({ name: z.string(), rows: z.array(z.array(z.string())) })),
-    truncated: z.boolean(),
+  S.Struct({
+    kind: S.Literal("workbook"),
+    sheets: S.mutable(
+      S.Array(S.Struct({ name: S.String, rows: S.mutable(S.Array(S.mutable(S.Array(S.String)))) })),
+    ),
+    truncated: S.Boolean,
   }),
-  z.object({ kind: z.literal("video"), ...drawn }),
-  z.object({ kind: z.literal("image"), ...drawn }),
-  z.object({ kind: z.literal("frame"), ...drawn }),
-]) satisfies z.ZodType<DrivePreview>;
+  S.Struct({ kind: S.Literal("video"), ...drawn }),
+  S.Struct({ kind: S.Literal("image"), ...drawn }),
+  S.Struct({ kind: S.Literal("frame"), ...drawn }),
+]) satisfies S.ConstraintDecoder<DrivePreview>;
+export const readVersions = S.decodeUnknownEffect(versions);
+export const readArtifact = S.decodeUnknownEffect(artifact);
+export const readArtifacts = S.decodeUnknownEffect(artifacts);
+export const readPage = S.decodeUnknownEffect(page);
+export const readFolders = S.decodeUnknownEffect(folders);
+export const readShared = S.decodeUnknownEffect(shared);
+export const readLink = S.decodeUnknownEffect(link);
+export const readMade = S.decodeUnknownEffect(made);
+export const readMembers = S.decodeUnknownEffect(members);
+export const readMe = S.decodeUnknownEffect(me);
+export const readApiKeys = S.decodeUnknownEffect(apiKeys);
+export const readMadeKey = S.decodeUnknownEffect(madeKey);
+export const readKeptFolders = S.decodeUnknownResult(keptFolders);
+export const readKeptArtifacts = S.decodeUnknownResult(keptArtifacts);
