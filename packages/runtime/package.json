@@ -16,9 +16,9 @@
     "@otter/contracts": "workspace:*",
     "@otter/shared": "workspace:*",
     "@otterware/sdk": "workspace:*",
-    "better-auth": "^1.7.6",
+    "better-auth": "^1.7.31",
     "effect": "catalog:",
-    "zod": "^4.6.5"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "typescript": "catalog:",

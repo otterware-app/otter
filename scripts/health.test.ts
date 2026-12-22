@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 
 /** Only comes down: fix what a rule or the compiler objects to rather than raise it. */
-const MOST_SUPPRESSIONS = 73;
+const MOST_SUPPRESSIONS = 72;
 
 const directive =
   /(?:\/\/|\/\*)\s*(?:(?:oxlint|eslint)-disable|@ts-(?:ignore|expect-error|nocheck))/;

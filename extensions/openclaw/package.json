@@ -15,7 +15,7 @@
     "test": "vp test run --passWithNoTests"
   },
   "dependencies": {
-    "@openclaw/gateway-client": "2026.9.9",
+    "@openclaw/gateway-client": "2026.12.17",
     "@otter/client": "workspace:*",
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
@@ -24,7 +24,7 @@
     "effect": "catalog:",
     "lucide-react": "^0.542.0",
     "react": "catalog:",
-    "zod": "^4.6.5"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@otter/mobile": "workspace:*",

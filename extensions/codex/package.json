@@ -20,7 +20,7 @@
     "@otter/ui": "workspace:*",
     "effect": "catalog:",
     "react": "catalog:",
-    "zod": "^4.6.5"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@otter/mobile": "workspace:*",

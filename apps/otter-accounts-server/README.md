@@ -59,6 +59,12 @@ Google's existing registered callback stays on the Mail relay. New OAuth flows c
 marker so the callback redirects to Accounts, where the original state cookie is verified.
 Gmail permissions, mailbox tokens and preferences remain entirely in Mail.
 
+When upgrading Better Auth from 1.7.6 to 1.7.31 or rolling back, existing sessions stay
+signed in. A browser sign-in that starts on one version and returns to the other can fail
+with `state_mismatch` on Accounts or Drive. Restart sign-in from the app. The newer version
+stores pending OAuth state under a separate identifier prefix. Keep that separation when
+handling callbacks.
+
 Mail and Drive use `/otter/session` to automatically reuse a browser login. It exposes only
 a boolean, permits credentialed CORS only from the two application origins, and is never cached.
 Browser **Sign out of Otter** uses exact-origin POST navigation through Accounts, the Mail

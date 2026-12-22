@@ -29,11 +29,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "commander": "15.0.0",
+    "commander": "15.1.0",
     "mime-types": "3.0.2",
-    "open": "11.0.0",
+    "open": "11.0.4",
     "picocolors": "1.1.1",
-    "zod": "^4.6.5"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@otter/contracts": "workspace:*",
@@ -41,8 +41,8 @@
     "@types/mime-types": "3.0.1",
     "@types/node": "catalog:",
     "effect": "catalog:",
-    "rolldown": "1.1.5",
-    "tsx": "4.23.0",
+    "rolldown": "1.5.1",
+    "tsx": "4.23.16",
     "typescript": "catalog:",
     "vite-plus": "catalog:"
   },

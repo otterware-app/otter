@@ -12,11 +12,11 @@
   },
   "dependencies": {
     "@otter/shared": "workspace:*",
-    "marked": "^18.0.14"
+    "marked": "^18.4.2"
   },
   "devDependencies": {
     "@types/node": "catalog:",
     "typescript": "catalog:",
-    "wrangler": "^4.141.0"
+    "wrangler": "^4.176.1"
   }
 }

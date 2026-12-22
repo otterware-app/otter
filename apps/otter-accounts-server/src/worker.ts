@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import { z } from "zod";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { IdentitySession, MailIdentity as MailIdentityRpc } from "@otter/contracts/identity";
+import { getAuthStateVerificationIdentifier } from "better-auth";
 import { eq } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -107,7 +108,7 @@ const returnToHostWithStateCookie = Effect.fnUntraced(function* (c: Context<App>
   if (identifier === null) return undefined;
   const state = yield* attempt(() =>
     c.var.db.query.verification.findFirst({
-      where: eq(verification.identifier, identifier),
+      where: eq(verification.identifier, getAuthStateVerificationIdentifier(identifier)),
     }),
   );
   const isPending = state && state.expiresAt.getTime() > Date.now();

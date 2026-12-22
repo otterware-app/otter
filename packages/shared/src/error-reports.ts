@@ -50,7 +50,7 @@ export function errorReportOptions(opts: {
   environment: string;
   tracesSampleRate?: number;
   allowed?: (event: Event) => boolean;
-}): Options {
+}) {
   return {
     dsn: opts.dsn || undefined,
     enabled: Boolean(opts.dsn),
@@ -89,7 +89,7 @@ export function errorReportOptions(opts: {
       const scrubbed = scrubEvent(event);
       return !opts.allowed || opts.allowed(scrubbed) ? scrubbed : null;
     },
-  } as Options;
+  } satisfies Options;
 }
 
 /** Send held events directly: recapturing them triggers Sentry's deduplication. */
