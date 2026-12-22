@@ -1,11 +1,12 @@
-import { attempt, evaluate } from "@otter/shared/effects";
+import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import * as Option from "effect/Option";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { IdentitySession, MailIdentity as MailIdentityRpc } from "@otter/contracts/identity";
 import { getAuthStateVerificationIdentifier } from "better-auth";
-import { eq } from "drizzle-orm";
+import { D1Client } from "@effect/sql-d1/D1Client";
+
 import { type Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { createAuth, signInMethods, type Auth } from "./auth.ts";
@@ -13,8 +14,8 @@ import type { App, Env } from "./env.ts";
 import identity from "./identity.ts";
 import mail from "./mail.ts";
 import { favicon } from "./page.ts";
-import { verification } from "./schema.ts";
-import { openDb } from "./store.ts";
+
+import { openDb, runDb } from "./store.ts";
 import {
   readBrowserBody,
   readAdditionalData,
@@ -35,13 +36,14 @@ app.get("/favicon.svg", (c) =>
   }),
 );
 app.use((c, next) =>
-  Effect.runPromise(
+  runDb(
+    c.env,
     Effect.gen(function* () {
       if (c.env.MAINTENANCE === "true" && c.req.path !== "/health") {
         c.header("Retry-After", "60");
         return c.json({ error: "Account maintenance in progress. Please try again shortly." }, 503);
       }
-      const db = openDb(c.env.DB);
+      const db = openDb(c.env, yield* D1Client);
       c.set("db", db);
       c.set("auth", createAuth(c.env, db, new URL(c.req.url).origin === c.env.MAIL_AUTH_URL));
       c.header("Cache-Control", "no-store");
@@ -60,7 +62,7 @@ app.get("/health", (c) => c.json({ service: "otter-accounts" }));
 app.route("/otter", identity);
 app.route("/mail", mail);
 app.on(["GET", "POST"], "/v1/auth/*", (c) =>
-  Effect.runPromise(
+  c.var.db.run(
     Effect.gen(function* () {
       const url = new URL(c.req.url);
       const legacy = url.origin === c.env.MAIL_AUTH_URL;
@@ -105,19 +107,20 @@ const signOutOfMailHost = Effect.fnUntraced(function* (c: Context<App>, url: URL
   return continueLogout(c, next, destination);
 });
 
+const readVerification = S.decodeUnknownEffect(
+  S.Array(S.Struct({ value: S.fromJsonString(S.Json), expires_at: S.Number })),
+);
 const readState = S.decodeUnknownOption(S.Struct({ otterAccounts: S.optional(S.Unknown) }));
 
 const returnToHostWithStateCookie = Effect.fnUntraced(function* (c: Context<App>, url: URL) {
   const identifier = url.searchParams.get("state");
   if (identifier === null) return undefined;
-  const state = yield* attempt(() =>
-    c.var.db.query.verification.findFirst({
-      where: eq(verification.identifier, getAuthStateVerificationIdentifier(identifier)),
-    }),
+  const sql = yield* D1Client;
+  const [state] = yield* readVerification(
+    yield* sql`SELECT value,expires_at FROM verification WHERE identifier=${getAuthStateVerificationIdentifier(identifier)} LIMIT 1`,
   );
-  const isPending = state && state.expiresAt.getTime() > Date.now();
-  if (!isPending) return;
-  const raw = yield* evaluate(() => JSON.parse(state.value));
+  if (!state || state.expires_at <= Date.now()) return;
+  const raw = state.value;
   if (Option.getOrUndefined(readState(raw))?.otterAccounts === true)
     return c.redirect(`${c.env.BETTER_AUTH_URL}${url.pathname}${url.search}`);
 });
@@ -183,7 +186,7 @@ const sessionAuths = new WeakMap<Env, Auth>();
 const sessionAuth = Effect.fnUntraced(function* (env: Env) {
   const kept = sessionAuths.get(env);
   if (kept) return kept;
-  const created = createAuth(env, openDb(env.DB), true);
+  const created = createAuth(env, openDb(env), true);
   yield* attempt(() => created.$context);
   sessionAuths.set(env, created);
   return created;
@@ -208,7 +211,8 @@ export class MailIdentity extends WorkerEntrypoint<Env> implements MailIdentityR
   /** The session, with how its user can sign in: `user.signInMethods`. */
   getSession(headers: Record<string, string>): Promise<IdentitySession | null> {
     const { env } = this;
-    return Effect.runPromise(
+    return runDb(
+      env,
       Effect.gen(function* () {
         if (env.MAINTENANCE === "true")
           return yield* Effect.fail(new Error("Accounts maintenance in progress."));
@@ -219,7 +223,7 @@ export class MailIdentity extends WorkerEntrypoint<Env> implements MailIdentityR
           ...found,
           user: {
             ...found.user,
-            signInMethods: yield* signInMethods(openDb(env.DB), found.user.id),
+            signInMethods: yield* signInMethods(found.user.id),
           },
         };
       }),
