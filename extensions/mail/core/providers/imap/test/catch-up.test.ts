@@ -87,13 +87,13 @@ class Server {
       return this.fetched((uid) => uids.includes(uid));
     },
     search: async ({ uids, deleted }: SearchCriteria) => {
-      this.calls.push(`search ${String(uids ?? "all")}`);
+      this.calls.push(`search ${deleted ? "deleted" : String(uids ?? "all")}`);
       const [from = 1, to = "*"] = String(uids ?? "1:*").split(":");
       const listed = [...this.mail.keys()].filter(
         (uid) =>
           uid >= Number(from) &&
           (to === "*" || uid <= Number(to)) &&
-          !(deleted === false && this.mail.get(uid)!.flags.includes("\\Deleted")),
+          (deleted === undefined || deleted === this.mail.get(uid)!.flags.includes("\\Deleted")),
       );
       const lastUid = Math.max(0, ...this.mail.keys());
       const openRangeNamesLastMessage = to === "*" && uids !== undefined && lastUid > 0;
@@ -195,6 +195,47 @@ describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
       expect(Object.keys(cached())).toEqual(["1", "3", "4"]);
     });
 
+    it("notices an expunge that a message marked \\Deleted makes up for in the count", async () => {
+      server.flag(2, "\\Deleted");
+      server.expunge(3);
+      server.deliver();
+      await sync();
+      expect(Object.keys(cached())).toEqual(["1", "4", "5"]);
+      expect(announced()).toEqual([5]);
+    });
+
+    it("notices an expunge that a message the cache lost makes up for", async () => {
+      store.applyHistoryChanges(account, [{ kind: "deleted", id: `${FIRST_VALIDITY}:3:INBOX` }]);
+      server.flag(1, "\\Deleted");
+      server.expunge(2);
+      await sync();
+      expect(Object.keys(cached())).toEqual(["3", "4"]);
+    });
+
+    it("notices an expunge that a message no longer marked \\Deleted makes up for", async () => {
+      server.flag(1, "\\Deleted");
+      server.flag(2, "\\Deleted");
+      await sync();
+      server.flag(1);
+      server.expunge(3);
+      await sync();
+      expect(Object.keys(cached())).toEqual(["1", "4"]);
+    });
+
+    it("never lists the whole folder when the count adds up", async () => {
+      server.flag(1, "\\Seen");
+      server.deliver();
+      await sync();
+      server.deliver();
+      server.flag(3, "\\Seen");
+      const listings = server.calls.filter((call) => call === "search all");
+      await sync();
+      expect([...listings, ...server.calls]).not.toContain("search all");
+      server.calls.length = 0;
+      await sync();
+      expect(server.calls).toEqual([]);
+    });
+
     it("fetches older mail the cache lost, without announcing it", async () => {
       store.applyHistoryChanges(account, [{ kind: "deleted", id: `${FIRST_VALIDITY}:2:INBOX` }]);
       server.flag(1, "\\Seen");
@@ -232,3 +273,21 @@ it("leaves the cache's flags alone while label changes are still on their way ou
   expect(cached()).toEqual({ 1: ["INBOX", "UNREAD"], 2: ["INBOX", "UNREAD"] });
   writes.mockRestore();
 });
+
+it.each([
+  [["\\Deleted", "\\Deleted"], 3, ["1", "4"]],
+  [["\\Deleted"], 2, ["1", "3", "4"]],
+])(
+  "notices what replaced an expunged message while label changes are on their way out: %j",
+  async (flags, expunged, left) => {
+    server = new Server("none");
+    for (let i = 0; i < 4; i++) server.deliver(...flags.slice(i, i + 1));
+    await sync();
+    const writes = vi.spyOn(pending, "hasPendingLabelWrites").mockReturnValue(true);
+    server.flag(1);
+    server.expunge(expunged);
+    await sync();
+    expect(Object.keys(cached())).toEqual(left);
+    writes.mockRestore();
+  },
+);

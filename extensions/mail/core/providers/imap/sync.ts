@@ -421,7 +421,7 @@ class FolderSync {
     state: FolderState,
     mailbox: SelectedMailbox,
     qresynced: boolean,
-  ): Promise<{ messages: FetchedMessage[]; allUids?: number[] }> {
+  ): Promise<{ messages: FetchedMessage[]; allUids?: number[]; skipped?: boolean }> {
     if (qresynced) return { messages: mailbox.changed };
     if (state.modseq !== undefined && mailbox.highestModseq !== null) {
       const changedSince = BigInt(state.modseq);
@@ -432,7 +432,7 @@ class FolderSync {
         ),
       };
     }
-    if (hasPendingLabelWrites(this.accountId)) return { messages: [] };
+    if (hasPendingLabelWrites(this.accountId)) return { messages: [], skipped: true };
     const messages = await this.run((client) => client.fetch("1:*", { flags: true }));
     if (this.folder.gmailRaw) return { messages };
     return { messages, allUids: messages.filter((m) => !isDeleted(m)).map((m) => m.uid) };
@@ -482,10 +482,15 @@ class FolderSync {
   private async compareWithServer(
     known: CachedUids,
     arrived: number[],
-    allUids: number[] | undefined,
+    { allUids, mayMissRestored }: { allUids?: number[]; mayMissRestored: boolean },
   ): Promise<{ gone: string[]; missing: number[] }> {
-    const count = await this.run(async (_client, box) => box.exists);
-    if (!allUids && known.size + arrived.length === count) return { gone: [], missing: [] };
+    if (!allUids && !mayMissRestored) {
+      const { exists, hidesDeleted } = await this.run(async (client, box) => ({
+        exists: box.exists,
+        hidesDeleted: (await client.search({ deleted: true })).length > 0,
+      }));
+      if (!hidesDeleted && known.size + arrived.length === exists) return { gone: [], missing: [] };
+    }
     const onServer = new Set(
       allUids ??
         (await this.run((client) =>
@@ -505,15 +510,18 @@ class FolderSync {
     qresynced: boolean,
   ): Promise<MessageSummary[]> {
     const { accountId, folder } = this;
-    const { messages, allUids } = await this.readFlags(state, mailbox, qresynced);
+    const flags = await this.readFlags(state, mailbox, qresynced);
+    const { messages, allUids } = flags;
     const known = cachedUids(accountId, state.uidValidity, folder.path);
-    const ops = this.changesToKnown(
-      known,
-      messages.filter((message) => message.uid < state.uidNext),
-      mailbox.vanished,
-    );
+    const changed = messages.filter((message) => message.uid < state.uidNext);
+    const ops = this.changesToKnown(known, changed, mailbox.vanished);
+    const mayMissRestored =
+      flags.skipped || changed.some((message) => !isDeleted(message) && !known.has(message.uid));
     const arrived = await this.arrivedSince(state.uidNext, mailbox);
-    const { gone, missing } = await this.compareWithServer(known, arrived, allUids);
+    const { gone, missing } = await this.compareWithServer(known, arrived, {
+      allUids,
+      mayMissRestored,
+    });
     for (const id of gone) ops.push({ kind: "deleted", id });
 
     this.ctx.assertActive();
