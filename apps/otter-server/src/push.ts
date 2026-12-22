@@ -1,3 +1,4 @@
+import { readableItems } from "@otter/shared/schema";
 import { Refused } from "./route-input.ts";
 import { D1Client } from "@effect/sql-d1/D1Client";
 import * as S from "effect/Schema";
@@ -22,8 +23,8 @@ const agentDeviceRow = S.Struct({
 });
 export type PushDevice = typeof deviceRow.Type;
 export type AgentPushDevice = typeof agentDeviceRow.Type;
-const readDevices = S.decodeUnknownEffect(S.mutable(S.Array(deviceRow)));
-const readAgentDevices = S.decodeUnknownEffect(S.mutable(S.Array(agentDeviceRow)));
+const readDevices = S.decodeUnknownEffect(readableItems(deviceRow));
+const readAgentDevices = S.decodeUnknownEffect(readableItems(agentDeviceRow));
 
 export const register = Effect.fnUntraced(function* (
   env: Env,

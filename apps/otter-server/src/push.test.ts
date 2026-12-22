@@ -74,6 +74,16 @@ describe("push routing store", () => {
     expect(db.prepare("SELECT * FROM push_devices").all()).toHaveLength(0);
   });
 
+  it("still finds the supported phone alongside an unknown push mode", async () => {
+    await runDb(env, register(env, session, registration));
+    db.exec(`INSERT INTO push_devices (session_id,user_id,token,topic,environment,mode,expires_at,updated_at)
+ SELECT 'other',user_id,'another',topic,environment,'future',expires_at,updated_at FROM push_devices;
+ INSERT INTO push_mailboxes (session_id,user_id,email) VALUES ('other','owner','me@example.com')`);
+    expect(await runDb(env, devices("owner", "me@example.com", {}))).toContainEqual(
+      expect.objectContaining({ session_id: session.id }),
+    );
+  });
+
   it("binds each mailbox separately in one registration batch", async () => {
     await runDb(
       env,

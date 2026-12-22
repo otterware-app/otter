@@ -122,7 +122,13 @@ export class AgentData {
  ON CONFLICT(key) DO UPDATE SET version = excluded.version, value = excluded.value`;
         yield* sql`INSERT INTO agent_state (key, value) VALUES ('head', ${version}) ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
       }),
-      turnKeys: (chat) => range(`turn/${chat}/`),
+      turns: Effect.fnUntraced(function* (chat: string) {
+        const prefix = `turn/${chat}/`;
+        const rows = yield* readValues(
+          yield* sql`SELECT value FROM agent_data WHERE key >= ${prefix} AND key < ${prefixEnd(prefix)}`,
+        );
+        return rows.map((row) => row.value);
+      }),
       removeTurns(chat) {
         const prefix = `turn/${chat}/`;
         return sql`DELETE FROM agent_data WHERE key >= ${prefix} AND key < ${prefixEnd(prefix)}`.pipe(

@@ -1,3 +1,4 @@
+import { readableItems } from "@otter/shared/schema";
 import { D1Client } from "@effect/sql-d1/D1Client";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
@@ -33,10 +34,10 @@ const account = S.Struct({
   customPicture: S.NullOr(S.String),
   aliasPictures: S.NullOr(S.fromJsonString(S.Json)),
 });
-const readAccounts = S.decodeUnknownEffect(S.mutable(S.Array(account)));
-const readServers = S.decodeUnknownEffect(S.Array(S.Struct({ imap })));
+const readAccounts = S.decodeUnknownEffect(readableItems(account));
+const readServers = S.decodeUnknownEffect(readableItems(S.Struct({ imap })));
 const readProviders = S.decodeUnknownEffect(S.Array(S.Struct({ provider })));
-const readUsers = S.decodeUnknownEffect(S.Array(S.Struct({ userId: S.String })));
+const readUsers = S.decodeUnknownEffect(readableItems(S.Struct({ userId: S.String })));
 
 export const listAccounts = Effect.fnUntraced(function* (
   userId: string,

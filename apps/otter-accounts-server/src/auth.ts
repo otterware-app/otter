@@ -165,7 +165,7 @@ export function createAuth(env: Env, db: Db, legacy = false) {
           Effect.gen(function* () {
             if (!user.emailVerified) {
               const sql = yield* D1Client;
-              yield* sql`UPDATE user SET email_verified=${1} WHERE id=${user.id}`;
+              yield* sql`UPDATE user SET email_verified=${1}, updated_at=${Date.now()} WHERE id=${user.id}`;
             }
           }),
         ),

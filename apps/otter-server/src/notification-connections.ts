@@ -1,3 +1,4 @@
+import { readableItems } from "@otter/shared/schema";
 import { D1Client } from "@effect/sql-d1/D1Client";
 import { provider, linkedProvider } from "./store.ts";
 import { transportFailure } from "./delivery.ts";
@@ -46,7 +47,7 @@ type Authorization = typeof authorizationRow.Type;
 const readAuthorization = S.decodeUnknownEffect(S.Array(authorizationRow));
 const readConnections = S.decodeUnknownEffect(S.Array(connectionRow));
 const readSummaries = S.decodeUnknownEffect(
-  S.Array(S.Struct({ email: S.String, provider, status, updatedAt: S.Number })),
+  readableItems(S.Struct({ email: S.String, provider, status, updatedAt: S.Number })),
 );
 export class NotificationFailure extends Data.TaggedError("NotificationFailure")<{
   message: string;

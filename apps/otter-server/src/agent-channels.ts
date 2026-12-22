@@ -1,3 +1,4 @@
+import { readableItems } from "@otter/shared/schema";
 import * as G from "effect/SchemaGetter";
 import { input, respond, Refused } from "./route-input.ts";
 import { attempt } from "@otter/shared/effects";
@@ -21,7 +22,7 @@ import type { AgentChannel, AgentPointer } from "@otter/contracts/relay";
 import type { App } from "./env.ts";
 
 const readChannels = S.decodeUnknownEffect(
-  S.Array(
+  readableItems(
     S.Struct({
       id: S.String,
       label: S.String,
