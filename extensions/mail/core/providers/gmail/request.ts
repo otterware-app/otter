@@ -1,6 +1,13 @@
+import {
+  connectionFailure,
+  retryAt,
+  type ProviderOffline,
+  type ProviderTimedOut,
+} from "@otter/runtime/connections/provider-failure";
+
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import type { z } from "zod";
+import type * as S from "effect/Schema";
 import { GMAIL_ACCESS_MISSING_MESSAGE } from "@otter/runtime/identity/google";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
@@ -10,7 +17,7 @@ import { duringActivity, mailActivity } from "../../activity.ts";
 import { CurrentLane } from "@otter/runtime/connections/requests";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import { SendUncertain, type Opened } from "../provider.ts";
-import { sent } from "./answers.ts";
+import { readSent } from "./answers.ts";
 import {
   GmailApiError,
   gmailErrorMessage,
@@ -35,12 +42,14 @@ type GmailRequest = {
 type Exchange = { method: string; body?: string; opened?: Opened };
 
 function refusal(response: Response, detail: string) {
-  const seconds = Number(response.headers.get("Retry-After"));
+  const header = response.headers.get("Retry-After");
+  const seconds = Number(header);
   return new GmailApiError(
     response.status,
     response.statusText,
     detail,
     Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0,
+    retryAt(header),
   );
 }
 
@@ -70,6 +79,7 @@ function exchange(path: string, token: string, { method, body, opened }: Exchang
             : new DOMException("The request timed out.", "TimeoutError"),
         ),
     }),
+    Effect.mapError((error) => (isNetworkError(error) ? connectionFailure(error) : error)),
   );
 }
 
@@ -139,7 +149,7 @@ const recoverOrFail = Effect.fnUntraced(function* (
 ) {
   const { google, accountId, path, background } = call;
   const api = error instanceof GmailApiError ? error : undefined;
-  if (api?.status === 401 && !retries.signedInAgain) {
+  if (api?.reason._tag === "ProviderSignedOut" && !api.missingScope && !retries.signedInAgain) {
     retries.signedInAgain = true;
     yield* attempt(() => google.getAccessToken(accountId, { forceRefresh: true }));
     return;
@@ -160,7 +170,10 @@ const request = Effect.fnUntraced(function* (
   accountId: string,
   path: string,
   init: GmailRequest,
-): Effect.fn.Return<unknown, Error> {
+): Effect.fn.Return<
+  unknown,
+  Error | GmailApiError | ProviderOffline | ProviderTimedOut | SendUncertain
+> {
   const { method = "GET", opened } = init;
   const body = yield* evaluate(() => JSON.stringify(init.body));
   const background = (yield* CurrentLane) !== undefined;
@@ -194,20 +207,19 @@ const request = Effect.fnUntraced(function* (
 
 /** Gmail's answer, read by `answer`. */
 export const askGmail = <A>(
-  answer: z.ZodType<A>,
+  answer: (value: unknown) => Effect.Effect<A, S.SchemaError>,
   accountId: string,
   path: string,
   init: GmailRequest = {},
-): Effect.Effect<A, Error> =>
+): Effect.Effect<A, Error | GmailApiError | ProviderOffline | ProviderTimedOut | SendUncertain> =>
   request(accountId, path, init).pipe(
-    Effect.flatMap((value) => {
-      const read = answer.safeParse(value);
-      return read.success
-        ? Effect.succeed(read.data)
-        : Effect.fail(
-            new Error("Gmail answered in a way Otter doesn't understand.", { cause: read.error }),
-          );
-    }),
+    Effect.flatMap((value) =>
+      answer(value).pipe(
+        Effect.mapError(
+          (cause) => new Error("Gmail answered in a way Otter doesn't understand.", { cause }),
+        ),
+      ),
+    ),
   );
 
 /**
@@ -220,7 +232,12 @@ export const submitGmail = (
   init: GmailRequest,
 ): Effect.Effect<string | undefined, Error | SendUncertain> =>
   Effect.uninterruptible(request(accountId, path, init)).pipe(
-    Effect.map((answer) => sent.safeParse(answer).data?.id),
+    Effect.flatMap((answer) =>
+      readSent(answer).pipe(
+        Effect.map((sent) => sent.id),
+        Effect.orElseSucceed(() => undefined),
+      ),
+    ),
   );
 
 /** A request whose answer says nothing the caller needs. */

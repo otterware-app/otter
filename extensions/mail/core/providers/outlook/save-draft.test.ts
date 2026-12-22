@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import type { z } from "zod";
+import * as S from "effect/Schema";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { gate } from "@otter/runtime/testing";
@@ -25,8 +25,8 @@ vi.mock("@otter/runtime/connections/graph", async (original) => {
   const { answering } = await import("@otter/runtime/testing");
   return {
     ...(await original<typeof import("@otter/runtime/connections/graph")>()),
-    askGraph: (answer: z.ZodType, ...request: unknown[]) =>
-      answering(async () => answer.parse(await graph(...request)))(),
+    askGraph: (answer: S.Decoder<unknown>, ...request: unknown[]) =>
+      answering(async () => S.decodeUnknownSync(answer)(await graph(...request)))(),
     tellGraph: answering(graph),
   };
 });

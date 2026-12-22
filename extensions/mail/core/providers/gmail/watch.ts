@@ -1,7 +1,8 @@
+import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { evaluate } from "@otter/runtime/effects";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { logger } from "@otter/runtime/logger";
 import * as mailStore from "../../storage/mail-store.ts";
 import { mailActivity } from "../../activity.ts";
@@ -9,12 +10,19 @@ import { askGmail } from "./request.ts";
 
 const RENEW_AFTER_MS = 24 * 60 * 60_000;
 
-const watchState = z.looseObject({
-  topic: z.string(),
-  renewedAt: z.number(),
-  expiration: z.number(),
-});
-type Watch = z.infer<typeof watchState>;
+const watchAnswer = S.Struct({ expiration: S.optional(S.NullOr(S.String)) });
+const readWatchAnswer = S.decodeUnknownEffect(watchAnswer);
+const watchState = S.StructWithRest(
+  S.Struct({
+    topic: S.String,
+    renewedAt: S.Finite,
+    expiration: S.Finite,
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const decodeWatchState = S.decodeUnknownSync(watchState);
+
+type Watch = typeof watchState.Type;
 
 const watchKey = (accountId: string) => `gmailWatch:${accountId}`;
 
@@ -22,7 +30,7 @@ function readWatch(accountId: string): Watch | null {
   const saved = mailStore.getKv(watchKey(accountId));
   if (!saved) return null;
   try {
-    return watchState.parse(JSON.parse(saved));
+    return decodeWatchState(JSON.parse(saved));
   } catch {
     return null;
   }
@@ -44,15 +52,10 @@ export const renewWatch = Effect.fnUntraced(function* (
   }
   const result = yield* Effect.result(
     Effect.gen(function* () {
-      const response = yield* askGmail(
-        z.object({ expiration: z.string().nullish() }),
-        accountId,
-        "/watch",
-        {
-          method: "POST",
-          body: { topicName: topic },
-        },
-      );
+      const response = yield* askGmail(readWatchAnswer, accountId, "/watch", {
+        method: "POST",
+        body: { topicName: topic },
+      });
       yield* evaluate(() => {
         owner.assertActive();
         const expiration = Number(response.expiration ?? 0);

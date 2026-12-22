@@ -1,3 +1,4 @@
+import { protocolFailure } from "../../protocols/common.ts";
 import { openImap as connectImap } from "../../protocols/imap/client.ts";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
@@ -64,7 +65,11 @@ const sockets = backendCache(() => ({
 export const failedServer = new WeakMap<object, { host: string; user: string }>();
 
 export function noteSignInFailure(accountId: string, access: ImapAccess, err: unknown): void {
-  if (access.current() && err instanceof MailProtocolError && err.kind === "auth") {
+  if (
+    access.current() &&
+    err instanceof MailProtocolError &&
+    protocolFailure(err)._tag === "ProviderSignedOut"
+  ) {
     setAsideImapPassword(accountId, access.password, err.message);
   }
 }
@@ -310,8 +315,8 @@ export const selectFolder = Effect.fnUntraced(function* (
       : yield* client
           .select(path)
           .pipe(
-            Effect.mapError((error) =>
-              error.status === "NO" ? new FolderGone({ path, cause: error }) : error,
+            Effect.catchTag("ImapError", (error) =>
+              Effect.fail(error.status === "NO" ? new FolderGone({ path, cause: error }) : error),
             ),
           );
   if (uidValidity !== undefined && mailbox.uidValidity !== uidValidity)

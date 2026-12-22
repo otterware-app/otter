@@ -1,5 +1,5 @@
 import { CurrentLane } from "@otter/runtime/connections/requests";
-import { sent, sendAsList } from "./answers.ts";
+import { readSent, readSendAsList } from "./answers.ts";
 import { getProfile } from "./history.ts";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -263,7 +263,7 @@ it("does not empty a folder using a listing with a repeated continuation token",
 
 const submit = (background = false) =>
   Effect.runPromise(
-    askGmail(sent, id, "/messages/send", { method: "POST", body: { raw: "mail" } }).pipe(
+    askGmail(readSent, id, "/messages/send", { method: "POST", body: { raw: "mail" } }).pipe(
       Effect.provideService(CurrentLane, background ? "sync" : undefined),
     ),
   ).catch((error: unknown) => error);
@@ -318,7 +318,7 @@ it("never starts a send once its mailbox has closed, however late in signing in"
       return "token";
     });
     const sending = Effect.runPromise(
-      askGmail(sent, id, "/messages/send", { method: "POST", body: {} }),
+      askGmail(readSent, id, "/messages/send", { method: "POST", body: {} }),
     ).catch(() => {});
     await vi.runAllTimersAsync();
     await sending;
@@ -367,6 +367,6 @@ it("asks for Gmail access when the grant lacks it, except for the optional setti
   );
   await expect(Effect.runPromise(getProfile(id))).rejects.toThrow(GMAIL_ACCESS_MISSING_MESSAGE);
   await expect(
-    Effect.runPromise(askGmail(sendAsList, id, "/settings/sendAs")),
+    Effect.runPromise(askGmail(readSendAsList, id, "/settings/sendAs")),
   ).rejects.toMatchObject({ status: 403 });
 });

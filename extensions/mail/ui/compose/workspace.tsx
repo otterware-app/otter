@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
 import {
   createContext,
   useContext,
@@ -120,20 +122,28 @@ export function ComposeSlot({
   return host ? <div ref={slot} className="contents" data-compose-slot="" /> : children(onClose);
 }
 
+const pointerFields = { accountId: S.NonEmptyString };
+const isPointer = S.is(
+  S.Union([
+    S.Struct({ ...pointerFields, sessionKey: S.NonEmptyString }),
+    S.Struct({
+      ...pointerFields,
+      sessionKey: S.optional(S.Never),
+      draftId: S.NonEmptyString,
+      messageId: S.NonEmptyString,
+    }),
+  ]),
+);
+const readPointers = S.decodeUnknownSync(
+  readableItems(S.declare((value): value is Pointer => isPointer(value))),
+);
 function loadDock(key: string): Entry[] {
   try {
-    const saved: Pointer[] = JSON.parse(localStorage.getItem(key) ?? "[]");
-    return saved
-      .filter(
-        (p) =>
-          p &&
-          typeof p.accountId === "string" &&
-          p.accountId &&
-          (p.sessionKey === undefined
-            ? [p.draftId, p.messageId].every((v) => typeof v === "string" && v)
-            : typeof p.sessionKey === "string" && p.sessionKey),
-      )
-      .map((pointer) => ({ key: crypto.randomUUID(), title: "Saved draft", pointer }));
+    return readPointers(JSON.parse(localStorage.getItem(key) ?? "[]")).map((pointer) => ({
+      key: crypto.randomUUID(),
+      title: "Saved draft",
+      pointer,
+    }));
   } catch {
     return [];
   }

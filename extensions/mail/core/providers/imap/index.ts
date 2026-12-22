@@ -1,9 +1,10 @@
+import { protocolFailure } from "../../protocols/common.ts";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import { IMAP_CAPABILITIES } from "@otter/contracts";
 
 import { mailboxSession } from "@otter/runtime/connections/session";
-import { MailProtocolError } from "../../protocols/index.ts";
+import { ImapError, MailProtocolError } from "../../protocols/index.ts";
 import { hasImapPassword } from "@otter/runtime/connections/imap-passwords";
 import type { ErrorKind, MailProvider } from "../provider.ts";
 import { closeImap, FolderChanged, failedServer } from "./connection.ts";
@@ -14,20 +15,22 @@ import { backfillDeliveredTo, needsDeliveredTo, readLabels, syncImap } from "./s
 import { watchInbox } from "./watch.ts";
 import * as writes from "./writes.ts";
 
-/** The web app's tunnel turned a connection away (mail-socket.ts): wait, like a rate limit. */
-const tooManyConnections = (err: MailProtocolError) =>
-  err.kind === "network" && /Too many connections/i.test(err.message);
-
+const reasonOf = (error: MailProtocolError) =>
+  error instanceof ImapError ? error.reason : protocolFailure(error);
 function errorKind(err: unknown): ErrorKind | null {
   if (err instanceof reads.MessageGone) return "notFound";
   if (!(err instanceof MailProtocolError)) return null;
-  if (err.kind === "auth") return "auth";
-  if (tooManyConnections(err)) return "rateLimit";
-  if (err.kind === "network" || err.kind === "timeout") return "network";
-  // Too many connections, or the server is unwell: back off like a rate limit.
-  const code = (err as { code?: string }).code;
-  if (code === "LIMIT" || code === "UNAVAILABLE" || code === "INUSE") return "rateLimit";
-  return null;
+  switch (reasonOf(err)._tag) {
+    case "ProviderSignedOut":
+      return "auth";
+    case "ProviderRateLimited":
+      return "rateLimit";
+    case "ProviderOffline":
+    case "ProviderTimedOut":
+      return "network";
+    default:
+      return null;
+  }
 }
 
 function describeError(err: unknown): string {
@@ -35,13 +38,16 @@ function describeError(err: unknown): string {
   if (err instanceof MailProtocolError) {
     const where = failedServer.get(err);
     const host = where?.host ?? "the mail server";
-    if (err.kind === "auth") return `Wrong password for ${where?.user ?? "this mailbox"}`;
+    const reason = reasonOf(err);
+    if (reason._tag === "ProviderSignedOut")
+      return `Wrong password for ${where?.user ?? "this mailbox"}`;
     if (/certificate|self[- ]signed|CERT_|unable to verify/i.test(err.message)) {
       return `${host}'s certificate isn't trusted. Check the server name`;
     }
-    if (tooManyConnections(err)) return "Too many connections, retrying shortly";
-    if (err.kind === "network") return `Can't reach ${host}. Retrying`;
-    if (err.kind === "timeout") return `${host} isn't answering. Retrying`;
+    if (err.kind === "network" && reason._tag === "ProviderRateLimited")
+      return "Too many connections, retrying shortly";
+    if (reason._tag === "ProviderOffline") return `Can't reach ${host}. Retrying`;
+    if (reason._tag === "ProviderTimedOut") return `${host} isn't answering. Retrying`;
     const text = (err as { serverText?: string }).serverText || err.message;
     return `${host}: ${text.slice(0, 200)}`;
   }

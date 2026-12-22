@@ -1,9 +1,33 @@
+import {
+  type ProviderFailure,
+  ProviderSignedOut,
+  ProviderRateLimited,
+  ProviderOffline,
+  ProviderTimedOut,
+  ProviderRefused,
+} from "@otter/runtime/connections/provider-failure";
 import { MailProtocolError } from "@otter/runtime/connections/protocol-errors";
 export { MailProtocolError, type MailErrorKind } from "@otter/runtime/connections/protocol-errors";
 import type { MailServer } from "@otter/contracts/mail";
 import { toBase64, utf8Encode } from "@otter/shared/bytes";
 import { platform, type ByteStream } from "@otter/runtime/platform";
 import * as Effect from "effect/Effect";
+
+export function protocolFailure(error: MailProtocolError): ProviderFailure {
+  const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
+  const fields = { message: error.message, code };
+  if (error.kind === "auth") return new ProviderSignedOut(fields);
+  if (error.kind === "timeout") return new ProviderTimedOut(fields);
+  if (error.kind === "network") {
+    // The web tunnel refuses excess connections until another connection closes.
+    return /Too many connections/i.test(error.message)
+      ? new ProviderRateLimited({ ...fields, retryAt: null })
+      : new ProviderOffline(fields);
+  }
+  if (code === "LIMIT" || code === "UNAVAILABLE" || code === "INUSE")
+    return new ProviderRateLimited({ ...fields, retryAt: null });
+  return new ProviderRefused(fields);
+}
 
 export type MailAuth = { user: string; pass: string } | { user: string; accessToken: string };
 

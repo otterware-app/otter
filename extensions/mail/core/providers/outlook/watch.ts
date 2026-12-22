@@ -1,7 +1,8 @@
+import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { evaluate } from "@otter/runtime/effects";
-import { z } from "zod";
+import * as S from "effect/Schema";
 /**
  * Outlook push notifications: a Graph subscription to the mailbox's messages
  * sends every change to the relay (`/push/outlook/:email`), which passes it
@@ -27,19 +28,25 @@ import {
 const LIFETIME_MS = 70 * 60 * 60_000;
 const RENEW_BEFORE_MS = 24 * 60 * 60_000;
 
-const subscription = z.looseObject({
-  id: z.string(),
-  notificationUrl: z.string(),
-  expiration: z.number(),
-});
-type Subscription = z.infer<typeof subscription>;
-const destination = z.object({ notificationUrl: z.string(), clientState: z.string() });
+const subscription = S.StructWithRest(
+  S.Struct({
+    id: S.String,
+    notificationUrl: S.String,
+    expiration: S.Finite,
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const decodeSubscription = S.decodeUnknownSync(subscription);
+
+type Subscription = typeof subscription.Type;
+const destination = S.Struct({ notificationUrl: S.String, clientState: S.String });
+const decodeDestination = S.decodeUnknownSync(destination);
 
 const subscriptionKey = (accountId: string) => `outlookSubscription:${accountId}`;
 
 function readSubscription(accountId: string): Subscription | null {
   try {
-    return subscription.parse(JSON.parse(mailStore.getKv(subscriptionKey(accountId)) || "null"));
+    return decodeSubscription(JSON.parse(mailStore.getKv(subscriptionKey(accountId)) || "null"));
   } catch {
     return null;
   }
@@ -58,23 +65,24 @@ export const renewSubscription = Effect.fnUntraced(function* (
           email: accountId,
         }),
       );
-      const target = yield* evaluate(() => destination.parse(response));
+      const target = yield* evaluate(() => decodeDestination(response));
       yield* evaluate(owner.assertActive);
       const expiration = Date.now() + LIFETIME_MS;
       const expirationDateTime = new Date(expiration).toISOString();
       let id: string | null = null;
       if (current?.notificationUrl === target.notificationUrl) {
-        const renewed = yield* Effect.result(
-          duringActivity(
-            owner,
-            tellGraph(accountId, `/subscriptions/${encodeURIComponent(current.id)}`, {
-              method: "PATCH",
-              body: { expirationDateTime },
-            }),
+        id = yield* duringActivity(
+          owner,
+          tellGraph(accountId, `/subscriptions/${encodeURIComponent(current.id)}`, {
+            method: "PATCH",
+            body: { expirationDateTime },
+          }),
+        ).pipe(
+          Effect.as(current.id),
+          Effect.catchTag("GraphError", (error) =>
+            isNotFound(error) ? Effect.succeed(null) : Effect.fail(error),
           ),
         );
-        if (Result.isSuccess(renewed)) id = current.id;
-        else if (!isNotFound(renewed.failure)) return yield* Effect.fail(renewed.failure);
       }
       // Graph checks the relay answers before it subscribes (the validation handshake).
       id ??= (yield* duringActivity(

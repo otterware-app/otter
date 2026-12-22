@@ -1,11 +1,11 @@
 import * as Effect from "effect/Effect";
 import { SignatureNotAllowed } from "../provider.ts";
 import * as answers from "./answers.ts";
-import { GmailApiError } from "./errors.ts";
+import type { GmailApiError } from "./errors.ts";
 import { askGmail } from "./request.ts";
 
 const listSendAs = (accountId: string) =>
-  askGmail(answers.sendAsList, accountId, "/settings/sendAs").pipe(
+  askGmail(answers.readSendAsList, accountId, "/settings/sendAs").pipe(
     Effect.map(({ sendAs = [] }) => sendAs),
   );
 
@@ -29,8 +29,7 @@ export const getSignature = (accountId: string, email: string) =>
     }),
   );
 
-const refusesSettings = (error: Error) =>
-  error instanceof GmailApiError &&
+const refusesSettings = (error: GmailApiError) =>
   error.status === 403 &&
   !error.rateLimited &&
   /insufficient|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(error.body);
@@ -40,12 +39,12 @@ export const setSignature = (
   email: string,
   html: string,
 ): Effect.Effect<string, Error | SignatureNotAllowed> =>
-  askGmail(answers.sendAs, accountId, `/settings/sendAs/${encodeURIComponent(email)}`, {
+  askGmail(answers.readSendAs, accountId, `/settings/sendAs/${encodeURIComponent(email)}`, {
     method: "PATCH",
     body: { signature: html },
   }).pipe(
     Effect.map((saved) => saved.signature ?? ""),
-    Effect.mapError((error) =>
-      refusesSettings(error) ? new SignatureNotAllowed({ cause: error }) : error,
+    Effect.catchTag("GmailApiError", (error) =>
+      Effect.fail(refusesSettings(error) ? new SignatureNotAllowed({ cause: error }) : error),
     ),
   );

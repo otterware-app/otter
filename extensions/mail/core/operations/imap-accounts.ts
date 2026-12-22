@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import * as Result from "effect/Result";
 import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
@@ -98,26 +99,31 @@ const text = (value: unknown, name: string): string => {
   return value.trim();
 };
 
-const serverInput = z.object({
-  port: z.unknown().optional(),
-  host: z.unknown().optional(),
-  security: z.unknown().optional(),
+const serverInput = S.Struct({
+  port: S.optional(S.Unknown),
+  host: S.optional(S.Unknown),
+  security: S.optional(S.Unknown),
 });
-const settingsInput = z.object({
-  username: z.unknown().optional(),
-  imap: z.unknown().optional(),
-  smtp: z.unknown().optional(),
+const readServerInput = S.decodeUnknownOption(serverInput);
+
+const settingsInput = S.Struct({
+  username: S.optional(S.Unknown),
+  imap: S.optional(S.Unknown),
+  smtp: S.optional(S.Unknown),
 });
-const loginInput = z.object({
-  email: z.unknown().optional(),
-  accountId: z.unknown().optional(),
-  password: z.unknown().optional(),
-  imap: z.unknown().optional(),
-  name: z.unknown().optional(),
+const readSettingsInput = S.decodeUnknownOption(settingsInput);
+
+const loginInput = S.Struct({
+  email: S.optional(S.Unknown),
+  accountId: S.optional(S.Unknown),
+  password: S.optional(S.Unknown),
+  imap: S.optional(S.Unknown),
+  name: S.optional(S.Unknown),
 });
+const readLoginInput = S.decodeUnknownOption(loginInput);
 
 function server(value: unknown, name: string): MailServer {
-  const raw = serverInput.safeParse(value).data ?? {};
+  const raw = Option.getOrUndefined(readServerInput(value)) ?? {};
   const port = Number(raw.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error(`${name} port is invalid.`);
@@ -128,7 +134,7 @@ function server(value: unknown, name: string): MailServer {
 }
 
 function settings(value: unknown): ImapSettings {
-  const raw = settingsInput.safeParse(value).data ?? {};
+  const raw = Option.getOrUndefined(readSettingsInput(value)) ?? {};
   return {
     username: text(raw.username, "Username"),
     imap: server(raw.imap, "IMAP"),
@@ -211,7 +217,7 @@ function imapLogin(id: string) {
 }
 
 export const addImapAccount = Effect.fn("Mail.addImap")(function* (params: unknown) {
-  const p = loginInput.safeParse(params).data ?? {};
+  const p = Option.getOrUndefined(readLoginInput(params)) ?? {};
   const email = yield* evaluate(() => text(p.email, "Email"));
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
     return yield* Effect.fail(new Error(`${email} isn't an email address.`));
@@ -251,7 +257,7 @@ export const addImapAccount = Effect.fn("Mail.addImap")(function* (params: unkno
 });
 
 export const signInImap = Effect.fn("Mail.signInImap")(function* (params: unknown) {
-  const p = loginInput.safeParse(params).data ?? {};
+  const p = Option.getOrUndefined(readLoginInput(params)) ?? {};
   const accountId = yield* evaluate(() => text(p.accountId, "accountId"));
   const password = typeof p.password === "string" ? p.password : "";
   if (!password) return yield* Effect.fail(new Error("Password is required."));
@@ -280,7 +286,7 @@ export const signInImap = Effect.fn("Mail.signInImap")(function* (params: unknow
 
 export const imapAccountsOperations = {
   discoverImap: (params) =>
-    evaluate(() => text(loginInput.safeParse(params).data?.email, "Email")).pipe(
+    evaluate(() => text(Option.getOrUndefined(readLoginInput(params))?.email, "Email")).pipe(
       Effect.flatMap(discoverImap),
     ),
 

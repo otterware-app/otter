@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import { recordKey } from "@otter/contracts/formats";
 import { evaluate } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import { mail as mailOperations } from "../operations/mail.ts";
@@ -191,7 +193,7 @@ export const readingTools: AgentTool[] = [
         const result = yield* mailOperations.search({
           q: str(args, "query"),
           accountIds: accounts.map((a) => a.id),
-          cursors: cursor ? JSON.parse(cursor) : undefined,
+          cursors: cursor ? yield* readCursors(cursor) : undefined,
         });
         return {
           threads: yield* threadRows(accounts, result.messages),
@@ -327,3 +329,7 @@ export const readingTools: AgentTool[] = [
       }),
   },
 ];
+
+const readCursors = S.decodeUnknownEffect(
+  S.fromJsonString(S.Record(recordKey, S.NullOr(S.String))),
+);

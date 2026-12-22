@@ -16,6 +16,7 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import {
   DEFAULT_TIMEOUT_MS,
+  protocolFailure,
   errorText,
   MailProtocolError,
   openStream,
@@ -53,6 +54,7 @@ export interface ImapOptions extends ServerOptions {
 
 export class ImapError extends MailProtocolError {
   readonly _tag = "ImapError";
+  readonly reason;
   readonly status?: string;
   readonly code?: string;
   readonly serverText?: string;
@@ -67,6 +69,7 @@ export class ImapError extends MailProtocolError {
     this.status = details.status;
     this.code = details.code;
     this.serverText = details.serverText;
+    this.reason = protocolFailure(this);
   }
 }
 

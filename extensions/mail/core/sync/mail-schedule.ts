@@ -1,9 +1,10 @@
+import { recordKey } from "@otter/contracts/formats";
 import * as FiberSet from "effect/FiberSet";
 import { periodic, subscribe, supervised } from "@otter/runtime/background";
 import { backendCache } from "@otter/runtime/cache";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { evaluate } from "@otter/runtime/effects";
 import { cacheSent, sendNew } from "../delivery.ts";
 import { landLabelChange, type MailSchedule } from "@otter/contracts";
@@ -77,7 +78,8 @@ export function futureTime(value: unknown): number {
 }
 
 /** The messages a snoozed conversation had in the inbox. */
-const snoozed = z.array(z.string());
+const snoozed = S.mutable(S.Array(S.String));
+const decodeSnoozed = S.decodeUnknownSync(snoozed);
 
 const RECONNECT_ORIGINAL = "Reconnect the original mailbox to recover this item.";
 
@@ -101,43 +103,56 @@ export function markMailboxSchedulesForReview(accountId: string, previous: ImapS
   broadcast("gmail:schedule-failed");
 }
 
-const scheduledMail = z.looseObject({
-  draftId: z.string().optional(),
-  from: z.string().optional(),
-  to: z.string(),
-  cc: z.string().optional(),
-  bcc: z.string().optional(),
-  subject: z.string(),
-  body: z.string(),
-  bodyHtml: z.string().optional(),
-  threadId: z.string().optional(),
-  inReplyTo: z.string().optional(),
-  references: z.string().optional(),
-  attachments: z
-    .array(
-      z.looseObject({
-        key: z.string().optional(),
-        name: z.string(),
-        mimeType: z.string(),
-        size: z.number(),
-        base64: z.string(),
-      }),
-    )
-    .optional(),
-});
+const scheduledMail = S.StructWithRest(
+  S.Struct({
+    draftId: S.optional(S.String),
+    from: S.optional(S.String),
+    to: S.String,
+    cc: S.optional(S.String),
+    bcc: S.optional(S.String),
+    subject: S.String,
+    body: S.String,
+    bodyHtml: S.optional(S.String),
+    threadId: S.optional(S.String),
+    inReplyTo: S.optional(S.String),
+    references: S.optional(S.String),
+    attachments: S.optional(
+      S.mutable(
+        S.Array(
+          S.StructWithRest(
+            S.Struct({
+              key: S.optional(S.String),
+              name: S.String,
+              mimeType: S.String,
+              size: S.Finite,
+              base64: S.String,
+            }),
+            [S.Record(recordKey, S.Unknown)],
+          ),
+        ),
+      ),
+    ),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const decodeScheduledMail = S.decodeUnknownSync(scheduledMail);
 
-const scheduleRow = z.looseObject({
-  id: z.string(),
-  accountId: z.string(),
-  kind: z.enum(["send", "snooze"]),
-  dueAt: z.number(),
-  state: z.enum(["pending", "running", "failed"]),
-  subject: z.string(),
-  threadId: z.string().nullable(),
-  error: z.string().nullable(),
-  serverId: z.string().nullable(),
-  originalMailbox: z.string().nullable(),
-});
+const scheduleRow = S.StructWithRest(
+  S.Struct({
+    id: S.String,
+    accountId: S.String,
+    kind: S.Literals(["send", "snooze"]),
+    dueAt: S.Finite,
+    state: S.Literals(["pending", "running", "failed"]),
+    subject: S.String,
+    threadId: S.NullOr(S.String),
+    error: S.NullOr(S.String),
+    serverId: S.NullOr(S.String),
+    originalMailbox: S.NullOr(S.String),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const decodeScheduleRow = S.decodeUnknownResult(scheduleRow);
 
 function schedules() {
   const rows = stmt(
@@ -148,9 +163,9 @@ function schedules() {
         ORDER BY dueAt`,
   ).all();
   return rows.flatMap((value): { entry: MailSchedule; blocked: boolean }[] => {
-    const parsed = scheduleRow.safeParse(value);
-    if (!parsed.success) return [];
-    const { originalMailbox, serverId, ...row } = parsed.data;
+    const parsed = decodeScheduleRow(value);
+    if (parsed._tag === "Failure") return [];
+    const { originalMailbox, serverId, ...row } = parsed.success;
     const entry: MailSchedule = { ...row, onServer: serverId !== null };
     if (originalMailbox !== null) {
       const current = imapSettingsOf(entry.accountId);
@@ -330,7 +345,7 @@ const wake = Effect.fnUntraced(function* (entry: MailSchedule, owner: MailboxSes
     owner.assertActive();
     store.upsertMessages(accountId, fresh);
     const row = db().prepare("SELECT payload FROM mail_schedule WHERE id = ?").get(entry.id);
-    return new Set(row?.payload ? snoozed.parse(JSON.parse(String(row.payload))) : []);
+    return new Set(row?.payload ? decodeSnoozed(JSON.parse(String(row.payload))) : []);
   });
   for (const m of fresh) {
     if (m.labelIds.some((l) => ["TRASH", "SPAM", "DRAFT"].includes(l))) continue;
@@ -400,7 +415,7 @@ const cancelSend = Effect.fnUntraced(function* (id: string, owner: MailboxSessio
   const { mail, serverId } = yield* evaluate(() => {
     const row = db().prepare("SELECT payload, serverId FROM mail_schedule WHERE id = ?").get(id)!;
     return {
-      mail: scheduledMail.parse(JSON.parse(String(row.payload))),
+      mail: decodeScheduledMail(JSON.parse(String(row.payload))),
       serverId: row.serverId == null ? null : String(row.serverId),
     };
   });
@@ -457,7 +472,7 @@ const runSchedule = Effect.fn("Mail.runSchedule")(function* (
     const { mail, provider } = yield* evaluate(() => {
       const row = db().prepare("SELECT payload FROM mail_schedule WHERE id = ?").get(entry.id)!;
       return {
-        mail: scheduledMail.parse(JSON.parse(String(row.payload))),
+        mail: decodeScheduledMail(JSON.parse(String(row.payload))),
         provider: providerFor(entry.accountId),
       };
     });

@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import type React from "react";
 import { senderLabel } from "../client/address.ts";
 import { isDraftRow } from "../client/list-keys.ts";
@@ -11,6 +12,13 @@ export type ThreadDragPayload = {
   fromLabelId: string | null;
 };
 
+const readPayload = S.decodeUnknownSync(
+  S.Struct({
+    threads: S.mutable(S.Array(S.Struct({ accountId: S.String, threadId: S.String }))),
+    fromLabelId: S.NullOr(S.String),
+  }),
+);
+
 export function isThreadDrag(dataTransfer: DataTransfer): boolean {
   return dataTransfer.types.includes(THREAD_DRAG_MIME);
 }
@@ -19,7 +27,7 @@ export function readThreadDrag(dataTransfer: DataTransfer): ThreadDragPayload | 
   const raw = dataTransfer.getData(THREAD_DRAG_MIME);
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as ThreadDragPayload;
+    return readPayload(JSON.parse(raw));
   } catch {
     return null;
   }

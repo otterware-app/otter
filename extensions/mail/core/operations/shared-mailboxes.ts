@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import type { MailOperations } from "@otter/contracts/mail-operations";
 import { evaluate, type Operations } from "@otter/runtime/effects";
@@ -31,11 +31,12 @@ import { captureMailActivity } from "../activity.ts";
 import { syncAccount } from "../sync/mail-sync.ts";
 import { assertMailbox, requiredMailbox, requiredString } from "./input.ts";
 
-const directoryEntry = z.object({
-  id: z.string(),
-  mail: z.string().nullish(),
-  displayName: z.string().nullish(),
+const directoryEntry = S.Struct({
+  id: S.String,
+  mail: S.optional(S.NullOr(S.String)),
+  displayName: S.optional(S.NullOr(S.String)),
 });
+const directoryPage = pageOf(directoryEntry);
 const directoryFields = "id,mail,displayName";
 const address = (value: string) => value.trim().toLowerCase();
 const valid = (email: string) => /^[^\s@/\\?#]+@[^\s@/\\?#]+\.[^\s@/\\?#]+$/.test(email);
@@ -70,12 +71,14 @@ const discoverFolders = (id: string) =>
 const unanswered = (answer: BatchResponse | undefined) =>
   !answer || answer.status === 401 || answer.status === 429 || answer.status >= 500;
 
-const refused = (email: string, via: string) => (error: Error) =>
-  error instanceof GraphError && [400, 403, 404].includes(error.status)
-    ? new UserError(
-        `Microsoft couldn’t open ${email}. Check the address and ask your administrator to grant ${via} Full Access.`,
-      )
-    : error;
+const refused = (email: string, via: string) => (error: GraphError) =>
+  Effect.fail(
+    [400, 403, 404].includes(error.status)
+      ? new UserError(
+          `Microsoft couldn’t open ${email}. Check the address and ask your administrator to grant ${via} Full Access.`,
+        )
+      : error,
+  );
 
 export const sharedMailboxes = {
   listSharedFolders: (p) =>
@@ -129,7 +132,7 @@ export const sharedMailboxes = {
         );
       const query = new URLSearchParams({ $select: directoryFields, $top: "20" });
       if (p.pageToken) query.set("$skiptoken", yield* requiredString(p.pageToken, "pageToken"));
-      const page = yield* askGraph(pageOf(directoryEntry), id, `/users?${query}`, {
+      const page = yield* askGraph(directoryPage, id, `/users?${query}`, {
         assertActive: check,
       });
       yield* evaluate(check);
@@ -187,7 +190,7 @@ export const sharedMailboxes = {
             tellGraph(id, folders, { assertActive }),
           );
         }),
-        Effect.mapError(refused(email, id)),
+        Effect.catchTag("GraphError", refused(email, id)),
       );
       const { name, graphUserId } = yield* open;
       const mailbox: MailAccount = {

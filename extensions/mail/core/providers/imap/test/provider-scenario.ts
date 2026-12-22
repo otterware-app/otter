@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import { recordKey } from "@otter/contracts/formats";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 
@@ -334,7 +336,7 @@ export function providerScenario(
     const { id } = cachedByHeader(accountId, a.id)!;
     store.applyHistoryChanges(accountId, [{ kind: "labelsRemoved", id, labelIds: ["ARCHIVE"] }]);
     const key = `imapSync:${accountId}`;
-    const state = JSON.parse(store.getKv(key)!) as Record<string, { label?: string | null }>;
+    const state: Record<string, Record<string, unknown>> = readState(JSON.parse(store.getKv(key)!));
     for (const folder of Object.values(state)) delete folder.label;
     store.setKv(key, JSON.stringify(state));
 
@@ -860,3 +862,5 @@ export function providerScenario(
     }
   }, 30_000);
 }
+
+const readState = S.decodeUnknownSync(S.Record(recordKey, S.Record(recordKey, S.Unknown)));

@@ -1,81 +1,100 @@
-import { z } from "zod";
+import * as G from "effect/SchemaGetter";
+import * as S from "effect/Schema";
 import type { ApiMessage } from "./messages.ts";
 
 // What Graph answers, read only as far as Otter uses it. It writes null for much it leaves out.
-const maybe = <A>(value: z.ZodType<A>) => value.nullish().transform((v) => v ?? undefined);
+const absent = S.Null.pipe(
+  S.decodeTo(S.Undefined, {
+    decode: G.transform(() => undefined),
+    encode: G.transform(() => null),
+  }),
+);
+export const maybe = <A extends S.Top>(value: A) => S.optional(S.Union([value, absent]));
 
-const recipients = z
-  .array(z.object({ emailAddress: z.object({ address: z.string().nullish() }).nullish() }))
-  .nullish();
+const recipients = S.optional(
+  S.NullOr(
+    S.mutable(
+      S.Array(
+        S.Struct({
+          emailAddress: S.optional(S.NullOr(S.Struct({ address: S.optional(S.NullOr(S.String)) }))),
+        }),
+      ),
+    ),
+  ),
+);
 
-export const draft = z.object({
-  id: z.string(),
-  "@odata.etag": z.string().optional(),
-  isDraft: z.boolean().nullish(),
-  changeKey: z.string().nullish(),
-  parentFolderId: z.string().nullish(),
-  conversationId: z.string().nullish(),
-  subject: z.string().nullish(),
-  body: z.object({ content: z.string().nullish() }).nullish(),
+export const draft = S.Struct({
+  id: S.String,
+  "@odata.etag": S.optional(S.String),
+  isDraft: S.optional(S.NullOr(S.Boolean)),
+  changeKey: S.optional(S.NullOr(S.String)),
+  parentFolderId: S.optional(S.NullOr(S.String)),
+  conversationId: S.optional(S.NullOr(S.String)),
+  subject: S.optional(S.NullOr(S.String)),
+  body: S.optional(S.NullOr(S.Struct({ content: S.optional(S.NullOr(S.String)) }))),
   toRecipients: recipients,
   ccRecipients: recipients,
   bccRecipients: recipients,
 });
-export type DraftMessage = z.infer<typeof draft>;
+export type DraftMessage = typeof draft.Type;
 
-export const found = z.object({ value: z.array(z.object({ id: z.string() })).optional() });
-
-const mailbox = z.object({
-  emailAddress: maybe(z.object({ name: maybe(z.string()), address: maybe(z.string()) })),
+export const found = S.Struct({
+  value: S.optional(S.mutable(S.Array(S.Struct({ id: S.String })))),
 });
-export const message: z.ZodType<ApiMessage> = z.object({
-  id: z.string(),
-  "@removed": maybe(z.object({ reason: maybe(z.string()) })),
-  conversationId: maybe(z.string()),
-  changeKey: maybe(z.string()),
-  subject: maybe(z.string()),
-  bodyPreview: maybe(z.string()),
+
+const mailbox = S.Struct({
+  emailAddress: maybe(S.Struct({ name: maybe(S.String), address: maybe(S.String) })),
+});
+export const message: S.Decoder<ApiMessage> = S.Struct({
+  id: S.String,
+  "@removed": maybe(S.Struct({ reason: maybe(S.String) })),
+  conversationId: maybe(S.String),
+  changeKey: maybe(S.String),
+  subject: maybe(S.String),
+  bodyPreview: maybe(S.String),
   from: maybe(mailbox),
   sender: maybe(mailbox),
-  toRecipients: maybe(z.array(mailbox)),
-  ccRecipients: maybe(z.array(mailbox)),
-  bccRecipients: maybe(z.array(mailbox)),
-  replyTo: maybe(z.array(mailbox)),
-  receivedDateTime: maybe(z.string()),
-  lastModifiedDateTime: maybe(z.string()),
-  createdDateTime: maybe(z.string()),
-  sentDateTime: maybe(z.string()),
-  isRead: maybe(z.boolean()),
-  isDraft: maybe(z.boolean()),
-  flag: maybe(z.object({ flagStatus: maybe(z.string()) })),
-  importance: maybe(z.string()),
-  categories: maybe(z.array(z.string())),
-  hasAttachments: maybe(z.boolean()),
-  parentFolderId: maybe(z.string()),
-  internetMessageId: maybe(z.string()),
+  toRecipients: maybe(S.mutable(S.Array(mailbox))),
+  ccRecipients: maybe(S.mutable(S.Array(mailbox))),
+  bccRecipients: maybe(S.mutable(S.Array(mailbox))),
+  replyTo: maybe(S.mutable(S.Array(mailbox))),
+  receivedDateTime: maybe(S.String),
+  lastModifiedDateTime: maybe(S.String),
+  createdDateTime: maybe(S.String),
+  sentDateTime: maybe(S.String),
+  isRead: maybe(S.Boolean),
+  isDraft: maybe(S.Boolean),
+  flag: maybe(S.Struct({ flagStatus: maybe(S.String) })),
+  importance: maybe(S.String),
+  categories: maybe(S.mutable(S.Array(S.String))),
+  hasAttachments: maybe(S.Boolean),
+  parentFolderId: maybe(S.String),
+  internetMessageId: maybe(S.String),
 });
-export const headers = z.object({
-  internetMessageId: maybe(z.string()),
-  internetMessageHeaders: maybe(z.array(z.object({ name: z.string(), value: z.string() }))),
+export const headers = S.Struct({
+  internetMessageId: maybe(S.String),
+  internetMessageHeaders: maybe(S.mutable(S.Array(S.Struct({ name: S.String, value: S.String })))),
 });
-export const webLink = z.object({ webLink: z.string().nullish() });
-export const translatedIds = z.object({
-  value: z.array(z.object({ sourceId: z.string(), targetId: z.string().nullish() })).optional(),
+export const webLink = S.Struct({ webLink: S.optional(S.NullOr(S.String)) });
+export const translatedIds = S.Struct({
+  value: S.optional(
+    S.mutable(S.Array(S.Struct({ sourceId: S.String, targetId: S.optional(S.NullOr(S.String)) }))),
+  ),
 });
 
-export const withId = z.object({ id: z.string() });
-export const folder = z.object({
-  id: z.string(),
-  displayName: z.string(),
-  childFolderCount: maybe(z.number()),
-  unreadItemCount: maybe(z.number()),
-  totalItemCount: maybe(z.number()),
+export const withId = S.Struct({ id: S.String });
+export const folder = S.Struct({
+  id: S.String,
+  displayName: S.String,
+  childFolderCount: maybe(S.Finite),
+  unreadItemCount: maybe(S.Finite),
+  totalItemCount: maybe(S.Finite),
 });
-export type ApiFolder = z.infer<typeof folder>;
-export const category = z.object({
-  id: z.string(),
-  displayName: z.string(),
-  color: maybe(z.string()),
+export type ApiFolder = typeof folder.Type;
+export const category = S.Struct({
+  id: S.String,
+  displayName: S.String,
+  color: maybe(S.String),
 });
-export type MasterCategory = z.infer<typeof category>;
-export const categories = z.object({ value: z.array(category).optional() });
+export type MasterCategory = typeof category.Type;
+export const categories = S.Struct({ value: S.optional(S.mutable(S.Array(category))) });

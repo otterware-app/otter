@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { jobsByKey } from "@otter/runtime/jobs";
 import type { SenderAvatarResult } from "@otter/contracts/mail-operations";
@@ -29,12 +29,14 @@ const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 6_000;
 
-const cacheEntry = z.object({
-  dataUrl: z.string().nullable(),
-  isLogo: z.boolean().optional(),
-  fetchedAt: z.number(),
+const cacheEntry = S.Struct({
+  dataUrl: S.NullOr(S.String),
+  isLogo: S.optional(S.Boolean),
+  fetchedAt: S.Finite,
 });
-type CacheEntry = z.infer<typeof cacheEntry>;
+const decodeCacheEntry = S.decodeUnknownSync(cacheEntry);
+
+type CacheEntry = typeof cacheEntry.Type;
 
 const lookups = backendCache(() => jobsByKey<string, SenderAvatarResult, Error>());
 
@@ -43,23 +45,31 @@ function cacheKey(email: string): string {
   return `avatar2:${email}`;
 }
 
-const people = z.object({
-  results: z
-    .array(
-      z.object({
-        person: z
-          .object({
-            photos: z
-              .array(z.object({ url: z.string().optional(), default: z.boolean().optional() }))
-              .optional(),
-            emailAddresses: z.array(z.object({ value: z.string().optional() })).optional(),
-          })
-          .optional(),
-      }),
-    )
-    .optional(),
+const people = S.Struct({
+  results: S.optional(
+    S.mutable(
+      S.Array(
+        S.Struct({
+          person: S.optional(
+            S.Struct({
+              photos: S.optional(
+                S.mutable(
+                  S.Array(S.Struct({ url: S.optional(S.String), default: S.optional(S.Boolean) })),
+                ),
+              ),
+              emailAddresses: S.optional(
+                S.mutable(S.Array(S.Struct({ value: S.optional(S.String) }))),
+              ),
+            }),
+          ),
+        }),
+      ),
+    ),
+  ),
 });
-type PeopleResults = NonNullable<z.infer<typeof people>["results"]>;
+const decodePeople = S.decodeUnknownSync(people);
+
+type PeopleResults = NonNullable<(typeof people.Type)["results"]>;
 
 function photoFromPeopleResults(results: PeopleResults, email: string): string | null {
   for (const result of results) {
@@ -88,7 +98,7 @@ const fromPeopleApi = Effect.fnUntraced(function* (accountId: string, email: str
         headers,
         signal,
       });
-      return response.ok ? (people.parse(await response.json()).results ?? []) : [];
+      return response.ok ? (decodePeople(await response.json()).results ?? []) : [];
     }).pipe(Effect.timeout(FETCH_TIMEOUT_MS));
     const photo = photoFromPeopleResults(results, email);
     if (!photo) continue;
@@ -150,7 +160,7 @@ const resolveAvatar = Effect.fnUntraced(function* (accountId: string, email: str
 
 function cachedAvatar(email: string): SenderAvatarResult | null {
   try {
-    const entry = cacheEntry.parse(JSON.parse(getKv(cacheKey(email)) ?? "null"));
+    const entry = decodeCacheEntry(JSON.parse(getKv(cacheKey(email)) ?? "null"));
     const fresh = Date.now() - entry.fetchedAt < (entry.dataUrl ? HIT_TTL_MS : MISS_TTL_MS);
     if (!fresh || (entry.dataUrl && entry.isLogo === undefined)) return null;
     return { dataUrl: entry.dataUrl, isLogo: entry.isLogo };

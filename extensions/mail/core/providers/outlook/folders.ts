@@ -1,8 +1,10 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as Option from "effect/Option";
 import { backendCache } from "@otter/runtime/cache";
 import { ARCHIVE_LABEL_ID, SNOOZED_LABEL_ID } from "@otter/contracts";
 
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { evaluate } from "@otter/runtime/effects";
 import * as store from "../../storage/mail-store.ts";
 import type { MailLabel } from "@otter/contracts/mail-model";
@@ -60,26 +62,32 @@ const SKIPPED: WellKnown[] = ["outbox", "conversationhistory", "syncissues", ...
 export const MASTER_CATEGORIES = "/me/outlook/masterCategories";
 export const FLAG_LABELS = ["UNREAD", "STARRED", "IMPORTANT"];
 
-const folder = z.object({
-  id: z.string(),
-  name: z.string(),
-  parentId: z.string().nullable(),
-  unread: z.number(),
-  total: z.number(),
-  labelId: z.string().nullable(),
+const folder = S.Struct({
+  id: S.String,
+  name: S.String,
+  parentId: S.NullOr(S.String),
+  unread: S.Finite,
+  total: S.Finite,
+  labelId: S.NullOr(S.String),
 });
-export type Folder = z.infer<typeof folder>;
+export type Folder = typeof folder.Type;
 
-const mailbox = z.object({
-  wellKnown: z.partialRecord(z.enum(WELL_KNOWN), z.string()),
-  folders: z.array(folder),
-  categories: z.array(z.object({ name: z.string(), color: z.string() })),
+const mailbox = S.Struct({
+  wellKnown: S.Record(recordKey, S.String).check(
+    S.makeFilter((value) =>
+      Object.keys(value).every((key) => WELL_KNOWN.some((name) => name === key)),
+    ),
+  ),
+  folders: S.mutable(S.Array(folder)),
+  categories: S.mutable(S.Array(S.Struct({ name: S.String, color: S.String }))),
 });
-export type Mailbox = z.infer<typeof mailbox>;
+const decodeMailbox = S.decodeUnknownSync(mailbox);
+
+export type Mailbox = typeof mailbox.Type;
 
 function savedMailbox(saved: string): Mailbox | null {
   try {
-    return mailbox.parse(JSON.parse(saved));
+    return decodeMailbox(JSON.parse(saved));
   } catch {
     return null; // read again
   }
@@ -135,8 +143,9 @@ const recoverableRetry = backendCache(() => new Map<string, number>());
 type Asked = { accountId: string; opened?: Opened };
 const RECOVERABLE_RETRY_MS = 60 * 60_000;
 
+const readWithId = S.decodeUnknownOption(answers.withId);
 const idIn = (answer: BatchResponse | undefined) =>
-  answer && ok(answer) ? answers.withId.safeParse(answer.body).data?.id : undefined;
+  answer && ok(answer) ? Option.getOrUndefined(readWithId(answer.body))?.id : undefined;
 
 const findWellKnown = Effect.fnUntraced(function* (
   { accountId, opened }: Asked,
@@ -147,7 +156,7 @@ const findWellKnown = Effect.fnUntraced(function* (
     names.map((name) => ({ method: "GET", url: `/me/mailFolders/${name}?$select=id` })),
     { opened },
   );
-  const found: Mailbox["wellKnown"] = {};
+  const found: Partial<Record<WellKnown, string>> = {};
   names.forEach((name, i) => {
     const id = idIn(answered[i]);
     if (id) found[name] = id;

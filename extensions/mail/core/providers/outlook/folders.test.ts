@@ -80,8 +80,9 @@ describe("Outlook readMailbox cancellation", () => {
     ).rejects.toThrow("timed out");
 
     expect(mailboxOf(ME)?.categories).toEqual([{ name: "Important", color: "preset0" }]);
-    const persisted = JSON.parse(kv.get(`outlookMailbox:${ME}`)!) as Mailbox;
-    expect(persisted.categories).toEqual([{ name: "Important", color: "preset0" }]);
+    expect(JSON.parse(kv.get(`outlookMailbox:${ME}`)!).categories).toEqual([
+      { name: "Important", color: "preset0" },
+    ]);
   });
 
   it("still falls back to empty categories on a non-abort masterCategories failure", async () => {

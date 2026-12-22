@@ -8,7 +8,7 @@ import { demoMicrosoftAuth, installFakeOutlook } from "../fake/outlook.ts";
 import { listAccounts } from "@otter/runtime/connections/account-store";
 import { drafts } from "@otter/extension-mail/core/operations/drafts";
 import { delivery } from "@otter/extension-mail/core/operations/send";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { message as messageSchema } from "@otter/extension-mail/core/providers/outlook/answers";
 import { askGraph, tellGraph } from "@otter/runtime/connections/graph";
 import { messagePath } from "@otter/extension-mail/core/providers/outlook/messages";
@@ -103,7 +103,7 @@ async function checkMessage(id: string, expected: typeof local) {
     expect(await Effect.runPromise(outlookProvider.getDraftVersion(accountId, id))).toBe(id);
   const files = await Effect.runPromise(
     askGraph(
-      z.object({ value: z.array(z.object({ name: z.string(), contentBytes: z.string() })) }),
+      S.Struct({ value: S.Array(S.Struct({ name: S.String, contentBytes: S.String })) }),
       accountId,
       path + "/attachments",
     ),
@@ -437,7 +437,7 @@ it.each(["receipt", "missing receipt", "replaced file"])(
       if (scenario === "missing receipt") return response;
       const { value } = await Effect.runPromise(
         askGraph(
-          z.object({ value: z.array(z.object({ id: z.string(), name: z.string() })) }),
+          S.Struct({ value: S.Array(S.Struct({ id: S.String, name: S.String })) }),
           accountId,
           path + "?$select=id,name",
         ),
@@ -472,8 +472,8 @@ it.each(["receipt", "missing receipt", "replaced file"])(
     expect(result).not.toHaveProperty("conflict");
     const { value } = await Effect.runPromise(
       askGraph(
-        z.object({
-          value: z.array(z.object({ name: z.string(), size: z.number(), isInline: z.boolean() })),
+        S.Struct({
+          value: S.Array(S.Struct({ name: S.String, size: S.Finite, isInline: S.Boolean })),
         }),
         accountId,
         path + "?$select=name,size,isInline",

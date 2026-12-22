@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { turnedOffMailboxes } from "../visibility.ts";
 import { captureMailActivity } from "../activity.ts";
 import { platform } from "@otter/runtime/platform";
@@ -39,7 +40,8 @@ import {
   requiredString,
 } from "./input.ts";
 
-const pictureInput = z.object({ address: z.unknown().optional(), picture: z.unknown().optional() });
+const pictureInput = S.Struct({ address: S.optional(S.Unknown), picture: S.optional(S.Unknown) });
+const readPictureInput = S.decodeUnknownOption(pictureInput);
 
 export const accounts = {
   listAccounts: accountViews,
@@ -82,7 +84,8 @@ export const accounts = {
         return yield* Effect.fail(new Error("That picture is too large, or isn't an image."));
       }
       // { address, picture }: one alias mailbox's; "" removes it.
-      const aliasPicture = p?.aliasPicture && (pictureInput.safeParse(p.aliasPicture).data ?? {});
+      const aliasPicture =
+        p?.aliasPicture && (Option.getOrUndefined(readPictureInput(p.aliasPicture)) ?? {});
       let aliasEdit: { address: string; picture: string } | undefined;
       if (aliasPicture) {
         const address = (yield* requiredString(

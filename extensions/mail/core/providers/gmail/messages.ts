@@ -6,7 +6,7 @@ import { mailboxSession } from "@otter/runtime/connections/session";
 import type { Opened } from "../provider.ts";
 import * as answers from "./answers.ts";
 import { detailOf, headerValue, mapMessageSummary } from "./decode.ts";
-import { GmailApiError } from "./errors.ts";
+import type { GmailApiError } from "./errors.ts";
 import { askGmail } from "./request.ts";
 
 const SUMMARY_HEADERS = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "References"];
@@ -14,15 +14,15 @@ const SUMMARY_HEADERS = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "R
 function metadata(accountId: string, messageId: string, headers: string[]) {
   const query = new URLSearchParams({ format: "metadata" });
   for (const name of headers) query.append("metadataHeaders", name);
-  return askGmail(answers.message, accountId, `/messages/${messageId}?${query}`);
+  return askGmail(answers.readMessage, accountId, `/messages/${messageId}?${query}`);
 }
 
 /** A purge between history and fetch must not keep the sync cursor stuck. */
-const ifPresent = <A>(read: Effect.Effect<A, Error>): Effect.Effect<A | null, Error> =>
-  Effect.catch(read, (error) =>
-    error instanceof GmailApiError && error.status === 404
-      ? Effect.succeed(null)
-      : Effect.fail(error),
+const ifPresent = <A>(
+  read: Effect.Effect<A, Error | GmailApiError>,
+): Effect.Effect<A | null, Error> =>
+  Effect.catchTag(read, "GmailApiError", (error) =>
+    error.reason._tag === "ProviderNotFound" ? Effect.succeed(null) : Effect.fail(error),
   );
 
 export const getUnsubscribeHeaders = (accountId: string, messageId: string) =>
@@ -43,12 +43,12 @@ export const fetchReplyHeaders = (accountId: string, messageId: string) =>
   );
 
 export const getMessage = (accountId: string, messageId: string, opened?: Opened) =>
-  askGmail(answers.message, accountId, `/messages/${messageId}?format=full`, { opened }).pipe(
+  askGmail(answers.readMessage, accountId, `/messages/${messageId}?format=full`, { opened }).pipe(
     Effect.map(detailOf),
   );
 
 export const getThread = (accountId: string, threadId: string) =>
-  askGmail(answers.thread, accountId, `/threads/${threadId}?format=full`).pipe(
+  askGmail(answers.readThread, accountId, `/threads/${threadId}?format=full`).pipe(
     Effect.map(({ messages = [] }) => messages.map(detailOf)),
   );
 
@@ -87,7 +87,7 @@ export const fetchAttachment = Effect.fnUntraced(function* (
   attachmentId: string,
 ) {
   const path = `/messages/${messageId}/attachments/${attachmentId}`;
-  const { data } = yield* askGmail(answers.attachment, accountId, path);
+  const { data } = yield* askGmail(answers.readAttachment, accountId, path);
   if (data === undefined)
     return yield* Effect.fail(new Error(`Attachment ${attachmentId} returned no data.`));
   return yield* evaluate(() => fromBase64(data));
