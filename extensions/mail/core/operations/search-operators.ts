@@ -1,5 +1,5 @@
 import type { MessageSummary } from "@otter/contracts/mail-model";
-import * as mailStore from "../storage/mail-store.ts";
+import type { MailLabel } from "@otter/contracts/mail-model";
 
 const SYSTEM_LABELS = new Map(
   Object.entries({
@@ -35,19 +35,24 @@ export function operatorsOf(q: string): Operator[] {
   }));
 }
 
-export function labelOf(accountId: string, op: Operator): string | null {
+export function labelOf(_accountId: string, op: Operator, labels: MailLabel[] = []): string | null {
   if (op.key === "in" || op.key === "is") {
     const system = SYSTEM_LABELS.get(op.value);
     if (system) return system;
   }
   if (op.key !== "in" && op.key !== "label") return null;
-  const label = mailStore
-    .getLabels(accountId)
-    .find((l) => slug(l.name) === slug(op.value) || l.id.toLowerCase() === op.value);
+  const label = labels.find(
+    (l) => slug(l.name) === slug(op.value) || l.id.toLowerCase() === op.value,
+  );
   return label?.id ?? null;
 }
 
-type Judge = (message: MessageSummary, op: Operator, accountId: string) => boolean;
+type Judge = (
+  message: MessageSummary,
+  op: Operator,
+  accountId: string,
+  labels: MailLabel[],
+) => boolean;
 
 const contains = (text: string | undefined, part: string): boolean =>
   text?.toLowerCase().includes(part) ?? false;
@@ -68,10 +73,10 @@ const STATES = new Map<string, (m: MessageSummary) => boolean>([
   ["flagged", isStarred],
 ]);
 
-const hasStateOrLabel: Judge = (m, op, accountId) => {
+const hasStateOrLabel: Judge = (m, op, accountId, labels) => {
   const inState = STATES.get(op.value);
   if (inState) return inState(m);
-  const label = labelOf(accountId, op);
+  const label = labelOf(accountId, op, labels);
   return label !== null && threadLabels(m).includes(label);
 };
 
@@ -113,8 +118,13 @@ const JUDGES = new Map<string, Judge>([
   ["before", dated(day, (date, time) => date < time)],
 ]);
 
-export function matches(accountId: string, m: MessageSummary, op: Operator): boolean {
-  return JUDGES.get(op.key)?.(m, op, accountId) ?? true;
+export function matches(
+  accountId: string,
+  m: MessageSummary,
+  op: Operator,
+  labels: MailLabel[] = [],
+): boolean {
+  return JUDGES.get(op.key)?.(m, op, accountId, labels) ?? true;
 }
 
 export function freeText(q: string): string {

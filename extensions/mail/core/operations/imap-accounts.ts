@@ -1,3 +1,4 @@
+import { atomic } from "../storage/database.ts";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import * as Result from "effect/Result";
@@ -165,19 +166,23 @@ function imapLogin(id: string) {
   const detach = Effect.fnUntraced(function* (previous: ImapSettings) {
     const closing = yield* retire();
     const marked = yield* Effect.result(
-      evaluate(() => {
-        forgetLiveCursors(id);
-        markMailboxSchedulesForReview(id, previous);
-      }),
+      atomic(
+        Effect.gen(function* () {
+          forgetLiveCursors(id);
+          yield* markMailboxSchedulesForReview(id, previous);
+        }),
+      ),
     );
     yield* Effect.all([closing, resetImapConnection(id)], {
       concurrency: "unbounded",
     });
     if (Result.isFailure(marked)) return yield* Effect.fail(marked.failure);
-    yield* evaluate(() => {
-      assertActive();
-      removeAccountData(id, { keepDeliveries: true });
-    });
+    yield* atomic(
+      Effect.gen(function* () {
+        yield* evaluate(assertActive);
+        yield* removeAccountData(id, { keepDeliveries: true });
+      }),
+    );
   });
 
   const finish = Effect.gen(function* () {
@@ -235,7 +240,7 @@ export const addImapAccount = Effect.fn("Mail.addImap")(function* (params: unkno
   yield* verifyLogin(imap, password, email, owner.assertActive);
   yield* evaluate(owner.assertActive);
   const name = typeof p.name === "string" && p.name.trim() ? p.name.trim() : email;
-  const kept = recordOf(email);
+  const kept = yield* recordOf(email);
   const account: MailAccount = {
     ...existing,
     id,

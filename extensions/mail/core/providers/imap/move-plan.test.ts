@@ -11,8 +11,8 @@ vi.mock("@otter/runtime/connections/account-store", () => ({
 let origins: Record<string, string> = {};
 let sender = "bob@example.test";
 vi.mock("../../storage/mail-store.ts", () => ({
-  getKv: () => JSON.stringify(origins),
-  getMessageSender: () => sender,
+  getKv: () => Effect.sync(() => JSON.stringify(origins)),
+  getMessageSender: () => Effect.sync(() => sender),
 }));
 vi.mock("./folders.ts", async (original) => ({
   ...(await original<typeof import("./folders.ts")>()),

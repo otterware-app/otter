@@ -5,7 +5,7 @@ import { isSignedIn } from "@otter/runtime/connections/sign-in-state";
 import { linkedAccountIds } from "@otter/runtime/connections/linked-accounts";
 import { realtime } from "@otter/runtime/identity/realtime";
 import { logger } from "@otter/runtime/logger";
-import { hasTable } from "@otter/runtime/sqlite";
+import { hasTable } from "@otter/runtime/sql-client";
 import { background } from "@otter/runtime/background";
 import { refreshMailProfiles, refreshSignatures } from "./accounts/signatures.ts";
 import { findProvider } from "./providers/index.ts";
@@ -31,7 +31,7 @@ import { mailActivity } from "./activity.ts";
 const refreshPush = Effect.fn("Mail.watch")(function* (pushTopic: string) {
   if (!mailAvailable()) return;
   const owner = captureMailbox();
-  const linked = linkedAccountIds();
+  const linked = yield* linkedAccountIds;
   const accounts = yield* listAccounts();
   if (!owner.current()) return;
   const pushed = yield* Effect.forEach(
@@ -96,18 +96,18 @@ export const mailResource: AccountResource = {
   stop: (id) =>
     Effect.gen(function* () {
       const provider = findProvider(id);
-      removeAccountSchedules(id);
+      yield* removeAccountSchedules(id);
       yield* forgetAccount(id);
       if (provider?.removeAccount) yield* provider.removeAccount(id);
     }),
   removeData: (id, running) =>
     Effect.gen(function* () {
       if (!running) {
-        if (hasTable("mail_schedule")) removeAccountSchedules(id, false);
-        if (!hasTable("messages")) return;
+        if (yield* hasTable("mail_schedule")) yield* removeAccountSchedules(id, false);
+        if (!(yield* hasTable("messages"))) return;
       }
-      removeAccountData(id);
-      if (running) updateDockBadge();
+      yield* removeAccountData(id);
+      if (running) yield* updateDockBadge();
       yield* pruneAttachmentCache;
     }),
 };

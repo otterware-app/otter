@@ -413,9 +413,9 @@ async function fakeFetch(input: string | URL | Request, init?: RequestInit): Pro
   return handle(init?.method ?? "GET", url, body);
 }
 
-async function until(check: () => boolean, what: string): Promise<void> {
+async function until(check: () => boolean | Promise<boolean>, what: string): Promise<void> {
   for (let i = 0; i < (vi.isFakeTimers() ? 800 : 400); i++) {
-    if (check()) return;
+    if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error(`Timed out waiting for ${what}`);
@@ -496,12 +496,13 @@ async function boot() {
   setPlatform(platform);
   const backend = await startCore(platform);
   onTestFinished(backend.shutdown);
-  const status = () => mailSync.getSyncStatus(account.id);
-  const labelsOf = (id: string) => mailStore.getAllMessageLabels(account.id).get(id);
+  const status = async () => await Effect.runPromise(mailSync.getSyncStatus(account.id));
+  const labelsOf = async (id: string) =>
+    (await Effect.runPromise(mailStore.getAllMessageLabels(account.id))).get(id);
   const sync = async () => {
     mailSync.syncAccount(account.id, { force: true, trigger: "push" });
-    expect(status().syncing).toBe(true);
-    await until(() => !status().syncing, "a sync");
+    expect((await status()).syncing).toBe(true);
+    await until(async () => !(await status()).syncing, "a sync");
   };
   const { invoke } = backend;
   return { mailStore, status, labelsOf, sync, invoke, provider: providerFor(account.id) };
@@ -539,16 +540,19 @@ afterEach(() => {
 describe("Outlook sync", { timeout: 15_000 }, () => {
   it("keeps unfamiliar folder data while advancing readable deltas", async () => {
     const { status, sync, mailStore, labelsOf } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
     const key = `outlookDelta:${account.id}`;
-    const delta = JSON.parse(mailStore.getKv(key)!);
+    const delta = JSON.parse((await Effect.runPromise(mailStore.getKv(key)))!);
     delta.inbox.extra = "kept";
     delta.future = { version: 2 };
-    mailStore.setKv(key, JSON.stringify(delta));
+    await Effect.runPromise(mailStore.setKv(key, JSON.stringify(delta)));
     deliver("next", "inbox");
     await sync();
-    expect(labelsOf("next")).toContain("INBOX");
-    const updated = JSON.parse(mailStore.getKv(key)!);
+    expect(await labelsOf("next")).toContain("INBOX");
+    const updated = JSON.parse((await Effect.runPromise(mailStore.getKv(key)))!);
     expect(updated.inbox.link).not.toBe(delta.inbox.link);
     expect(updated.inbox.extra).toBe("kept");
     expect(updated.future).toEqual({ version: 2 });
@@ -561,13 +565,21 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("d", "junkemail");
 
     const { status, labelsOf, mailStore } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
-    expect(labelsOf("a")?.sort()).toEqual(["INBOX", "STARRED", "UNREAD", "category:Finance"]);
-    expect(labelsOf("b")?.sort()).toEqual(["ARCHIVE", "IMPORTANT"]);
-    expect(labelsOf("c")).toEqual(["SENT"]);
-    expect(labelsOf("d")?.sort()).toEqual(["SPAM", "UNREAD"]);
-    const labels = mailStore.getLabels(account.id);
+    expect((await labelsOf("a"))?.sort()).toEqual([
+      "INBOX",
+      "STARRED",
+      "UNREAD",
+      "category:Finance",
+    ]);
+    expect((await labelsOf("b"))?.sort()).toEqual(["ARCHIVE", "IMPORTANT"]);
+    expect(await labelsOf("c")).toEqual(["SENT"]);
+    expect((await labelsOf("d"))?.sort()).toEqual(["SPAM", "UNREAD"]);
+    const labels = await Effect.runPromise(mailStore.getLabels(account.id));
     expect(labels.find((l) => l.id === "category:Finance")).toMatchObject({
       name: "Finance",
       type: "user",
@@ -588,15 +600,15 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("d", "junkemail");
 
     const { status, labelsOf, sync } = await boot();
-    await until(() => !!labelsOf("b") && !status().syncing, "the first sync");
-    expect(status()).toMatchObject({ signInNeeded: false, error: null, fullSyncDone: false });
-    expect(labelsOf("a")).toContain("INBOX");
-    expect(labelsOf("d")).toBeUndefined();
+    await until(async () => !!(await labelsOf("b")) && !(await status()).syncing, "the first sync");
+    expect(await status()).toMatchObject({ signInNeeded: false, error: null, fullSyncDone: false });
+    expect(await labelsOf("a")).toContain("INBOX");
+    expect(await labelsOf("d")).toBeUndefined();
 
     deliver("e", "inbox");
     await sync();
-    expect(status()).toMatchObject({ signInNeeded: false, error: null });
-    expect(labelsOf("e")).toContain("INBOX");
+    expect(await status()).toMatchObject({ signInNeeded: false, error: null });
+    expect(await labelsOf("e")).toContain("INBOX");
   });
 
   it("still signs the mailbox out when a folder answers 401", async () => {
@@ -604,7 +616,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("a", "inbox");
 
     const { status } = await boot();
-    await until(() => status().signInNeeded, "the sign-out");
+    await until(async () => (await status()).signInNeeded, "the sign-out");
   });
 
   it("keeps a folder's subfolders and their mail when Outlook won't list them", async () => {
@@ -612,16 +624,19 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("p", "projects");
 
     const { status, labelsOf, sync } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
-    expect(labelsOf("p")).toContain("folder:projects");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
+    expect(await labelsOf("p")).toContain("folder:projects");
 
     denied.children = "inbox";
     const now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now + 5 * 60_000);
     deliver("q", "inbox");
     await sync();
-    expect(status()).toMatchObject({ signInNeeded: false, error: null });
-    expect(labelsOf("p")).toContain("folder:projects");
+    expect(await status()).toMatchObject({ signInNeeded: false, error: null });
+    expect(await labelsOf("p")).toContain("folder:projects");
   });
 
   it("files subfolders Outlook won't list under their parent's new place", async () => {
@@ -629,16 +644,19 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("s", "sub");
 
     const { status, labelsOf, sync } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
-    expect(labelsOf("s")).toContain("folder:sub");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
+    expect(await labelsOf("s")).toContain("folder:sub");
 
     subfolders = { deleteditems: ["proj"], proj: ["sub"] };
     denied.children = "proj";
     const now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now + 5 * 60_000);
     await sync();
-    expect(labelsOf("s")).toContain("TRASH");
-    expect(labelsOf("s")).not.toContain("folder:sub");
+    expect(await labelsOf("s")).toContain("TRASH");
+    expect(await labelsOf("s")).not.toContain("folder:sub");
   });
 
   it("counts subfolders Outlook won't list from the cache", async () => {
@@ -646,7 +664,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("p", "projects");
 
     const { status, sync, mailStore } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     denied.children = "inbox";
     let now = Date.now();
@@ -658,7 +679,11 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     await sync();
     now += 5 * 60_000;
     await sync();
-    expect(mailStore.getLabels(account.id).find((l) => l.id === "folder:projects")).toMatchObject({
+    expect(
+      (await Effect.runPromise(mailStore.getLabels(account.id))).find(
+        (l) => l.id === "folder:projects",
+      ),
+    ).toMatchObject({
       total: 2,
       unread: 2,
     });
@@ -668,7 +693,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
   it("fails a write to a message Outlook won't let it read, rather than skip it", async () => {
     deliver("x", "inbox");
     const { status, provider } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     denied.message = "x";
     await expect(
@@ -680,14 +708,17 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("x", "archive");
 
     const { status, labelsOf, sync } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     denied.message = "x";
     messages.get("x")!.version = ++version;
     deliver("y", "archive");
     await sync();
-    expect(status()).toMatchObject({ signInNeeded: false, error: null });
-    expect(labelsOf("y")).toContain("ARCHIVE");
+    expect(await status()).toMatchObject({ signInNeeded: false, error: null });
+    expect(await labelsOf("y")).toContain("ARCHIVE");
   });
 
   it("follows each folder's delta: new mail, moves and deletions", async () => {
@@ -695,19 +726,22 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("b", "inbox");
     deliver("c", "archive");
     const { status, labelsOf, sync } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     sparseDeltas = true;
-    deliver("new", "inbox", { date: status().lastSyncAt! + 1 });
+    deliver("new", "inbox", { date: (await status()).lastSyncAt! + 1 });
     move("a", "archive");
     remove("c");
     await sync();
 
-    expect(labelsOf("new")).toEqual(["INBOX", "UNREAD"]);
+    expect(await labelsOf("new")).toEqual(["INBOX", "UNREAD"]);
     expect(notified).toEqual(["Subject new"]);
-    expect(labelsOf("a")?.sort()).toEqual(["ARCHIVE", "UNREAD"]);
-    expect(labelsOf("c")).toBeUndefined();
-    expect(labelsOf("b")).toEqual(["INBOX", "UNREAD"]);
+    expect((await labelsOf("a"))?.sort()).toEqual(["ARCHIVE", "UNREAD"]);
+    expect(await labelsOf("c")).toBeUndefined();
+    expect(await labelsOf("b")).toEqual(["INBOX", "UNREAD"]);
   });
 
   describe("a conversation moved in Outlook into a nested folder", () => {
@@ -733,11 +767,13 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
         badges: [...new Set(thread.flatMap((m) => m.labelIds))].filter(
           (l) => l === "INBOX" || l === "SENT" || l.startsWith("folder:"),
         ),
-        inInbox: mailStore
-          .getThreadsPage(account.id, "INBOX", 0, 50)
-          .messages.some((m) => m.threadId === "conv-x"),
-        inboxTotal: mailStore.getLabels(account.id).find((l) => l.id === "INBOX")?.total,
-        cached: mailStore.countAllMessages(account.id),
+        inInbox: (
+          await Effect.runPromise(mailStore.getThreadsPage(account.id, "INBOX", 0, 50))
+        ).messages.some((m) => m.threadId === "conv-x"),
+        inboxTotal: (await Effect.runPromise(mailStore.getLabels(account.id))).find(
+          (l) => l.id === "INBOX",
+        )?.total,
+        cached: await Effect.runPromise(mailStore.countAllMessages(account.id)),
       };
     }
 
@@ -745,13 +781,16 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       setUp();
       const booted = await boot();
       const { status, sync } = booted;
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
       expect((await shown(booted)).badges.sort()).toEqual(["INBOX", "SENT"]);
 
-      const revision = status().revision;
+      const revision = (await status()).revision;
       moveAll();
       await sync();
-      expect(status().revision).toBeGreaterThan(revision);
+      expect((await status()).revision).toBeGreaterThan(revision);
       expect(await shown(booted)).toEqual({
         ids: ["c1", "c2", "c3"],
         badges: ["folder:projects"],
@@ -765,7 +804,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       setUp();
       const booted = await boot();
       const { status, sync } = booted;
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       move("c1", "projects");
       move("c2", "projects");
@@ -782,7 +824,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       setUp();
       const booted = await boot();
       const { status, sync } = booted;
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       lagging = new Set(behind);
       moveAll();
@@ -805,24 +850,33 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       deliver("gone", "inbox");
       const booted = await boot();
       const { status, sync, labelsOf } = booted;
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       expired = new Set(["inbox", "sentitems", "projects"]);
       moveAll();
       remove("gone");
       listing = { pageSize: 1, failAt: { folder: "inbox", skip: 1 } };
       await withRetries(sync);
-      await until(() => status().error != null && !status().syncing, "the interrupted listing");
+      await until(
+        async () => (await status()).error != null && !(await status()).syncing,
+        "the interrupted listing",
+      );
       listing.failAt = undefined;
 
-      expect(labelsOf("gone")).toContain("INBOX");
-      expect(labelsOf("k2")).toContain("INBOX");
+      expect(await labelsOf("gone")).toContain("INBOX");
+      expect(await labelsOf("k2")).toContain("INBOX");
       expect((await shown(booted)).cached).toBe(6);
 
       const now = Date.now();
       vi.spyOn(Date, "now").mockImplementation(() => now + 60 * 60_000);
       await sync();
-      await until(() => labelsOf("gone") === undefined && !status().syncing, "the listing");
+      await until(
+        async () => (await labelsOf("gone")) === undefined && !(await status()).syncing,
+        "the listing",
+      );
       expect(await shown(booted)).toEqual({
         ids: ["c1", "c2", "c3"],
         badges: ["folder:projects"],
@@ -830,15 +884,18 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
         inboxTotal: 2,
         cached: 5,
       });
-      expect(labelsOf("k1")).toContain("INBOX");
-      expect(labelsOf("k2")).toContain("INBOX");
+      expect(await labelsOf("k1")).toContain("INBOX");
+      expect(await labelsOf("k2")).toContain("INBOX");
     });
 
     it("refiles mail moved away while its folder was being listed again", async () => {
       setUp();
       const booted = await boot();
       const { status, sync, labelsOf } = booted;
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       expired = new Set(["inbox"]);
       lagging = new Set(["projects"]);
@@ -852,10 +909,11 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       };
       await sync();
       await until(
-        () => !status().syncing && labelsOf("c1")?.includes("folder:projects") === true,
+        async () =>
+          !(await status()).syncing && (await labelsOf("c1"))?.includes("folder:projects") === true,
         "the listing",
       );
-      expect(labelsOf("c1")).not.toContain("INBOX");
+      expect(await labelsOf("c1")).not.toContain("INBOX");
       expect((await shown(booted)).cached).toBe(5);
     });
 
@@ -863,14 +921,17 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       setUp();
       const booted = await boot();
       const { status, sync, labelsOf } = booted;
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       expired = new Set(["projects"]);
       lagging = new Set(["inbox", "sentitems"]);
       moveAll();
       await sync();
       await until(
-        () => !status().syncing && !labelsOf("c1")?.includes("INBOX"),
+        async () => !(await status()).syncing && !(await labelsOf("c1"))?.includes("INBOX"),
         "the destination's listing",
       );
       expect(await shown(booted)).toMatchObject({ badges: ["folder:projects"], cached: 5 });
@@ -878,31 +939,36 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
   });
 
   describe("regular ids from Outlook's search", () => {
-    const restRows = (mailStore: Awaited<ReturnType<typeof boot>>["mailStore"]) =>
-      mailStore.getMessageIdsWithPrefix(account.id, "AAMk");
+    const restRows = async (mailStore: Awaited<ReturnType<typeof boot>>["mailStore"]) =>
+      await Effect.runPromise(mailStore.getMessageIdsWithPrefix(account.id, "AAMk"));
 
     it("caches search results under their immutable ids, so a later move leaves no copy behind", async () => {
       deliver("h1", "inbox", { conversationId: "conv-h" });
       deliver("h2", "inbox", { conversationId: "conv-h" });
       subfolders = { inbox: ["closures"] };
       const { status, sync, invoke, mailStore, labelsOf } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       restIds = true;
       const result = (await invoke("gmail:search", { q: "hera", accountIds: [account.id] })) as {
         messages: { id: string }[];
       };
       expect(result.messages.map((m) => m.id)).not.toContainEqual(expect.stringMatching(/^AAMk/));
-      expect(restRows(mailStore)).toEqual([]);
+      expect(await restRows(mailStore)).toEqual([]);
 
       move("h1", "closures");
       move("h2", "closures");
       await sync();
-      expect(restRows(mailStore)).toEqual([]);
-      expect(mailStore.countAllMessages(account.id)).toBe(2);
-      expect(labelsOf("h1")).toEqual(["folder:closures", "UNREAD"]);
+      expect(await restRows(mailStore)).toEqual([]);
+      expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(2);
+      expect(await labelsOf("h1")).toEqual(["folder:closures", "UNREAD"]);
       expect(
-        mailStore.getThreadsPage(account.id, "INBOX", 0, 10).messages.map((m) => m.threadId),
+        (
+          await Effect.runPromise(mailStore.getThreadsPage(account.id, "INBOX", 0, 10))
+        ).messages.map((m) => m.threadId),
       ).not.toContain("conv-h");
     });
 
@@ -910,55 +976,70 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       deliver("live", "inbox");
       deliver("locked", "inbox");
       const { status, sync, mailStore, labelsOf } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
-      const copies = ["live", "locked"].map((id) => ({
-        ...mailStore.getThreadMessages(account.id, `conv-${id}`)[0]!,
-        id: `AAMk.inbox.${id}`,
-      }));
-      mailStore.applyHistoryChanges(account.id, [{ kind: "deleted", id: "locked" }]);
-      mailStore.upsertMessages(account.id, copies);
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
+      const copies = await Promise.all(
+        ["live", "locked"].map(async (id) => ({
+          ...(await Effect.runPromise(mailStore.getThreadMessages(account.id, `conv-${id}`)))[0]!,
+          id: `AAMk.inbox.${id}`,
+        })),
+      );
+      await Effect.runPromise(
+        mailStore.applyHistoryChanges(account.id, [{ kind: "deleted", id: "locked" }]),
+      );
+      await Effect.runPromise(mailStore.upsertMessages(account.id, copies));
 
       failedTranslations = true;
       deliver("new", "inbox");
-      const before = status().lastSyncAt!;
+      const before = (await status()).lastSyncAt!;
       const clock = vi.spyOn(Date, "now").mockReturnValue(before);
       try {
         await withRetries(sync);
-        expect(status().lastSyncAt).toBe(before);
+        expect((await status()).lastSyncAt).toBe(before);
       } finally {
         clock.mockRestore();
       }
-      expect(status().error).toBeNull();
-      expect(labelsOf("new")).toEqual(["INBOX", "UNREAD"]);
-      expect(restRows(mailStore)).toHaveLength(2);
+      expect((await status()).error).toBeNull();
+      expect(await labelsOf("new")).toEqual(["INBOX", "UNREAD"]);
+      expect(await restRows(mailStore)).toHaveLength(2);
 
       failedTranslations = false;
       denied.message = "locked";
       await sync();
-      expect(restRows(mailStore)).toEqual(["AAMk.inbox.locked"]);
-      expect(labelsOf("live")).toEqual(["INBOX", "UNREAD"]);
+      expect(await restRows(mailStore)).toEqual(["AAMk.inbox.locked"]);
+      expect(await labelsOf("live")).toEqual(["INBOX", "UNREAD"]);
     });
 
     it("translates the AQMk ids of personal Outlook accounts too", async () => {
       deliver("h1", "inbox");
       const { status, invoke, mailStore } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       restIds = true;
       restPrefix = "AQMk";
       await invoke("gmail:search", { q: "hera", accountIds: [account.id] });
-      expect(mailStore.getMessageIdsWithPrefix(account.id, "AQMk")).toEqual([]);
-      expect(mailStore.countAllMessages(account.id)).toBe(1);
+      expect(
+        await Effect.runPromise(mailStore.getMessageIdsWithPrefix(account.id, "AQMk")),
+      ).toEqual([]);
+      expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(1);
     });
 
     it("leaves mail in folders sync skips out of search and conversation actions", async () => {
       deliver("held", "outbox", { conversationId: "conv-o", fromMe: true });
       deliver("reply", "inbox", { conversationId: "conv-o" });
       const { status, invoke, labelsOf } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       await invoke("gmail:search", { q: "subject", accountIds: [account.id] });
-      expect(labelsOf("held")).toBeUndefined();
+      expect(await labelsOf("held")).toBeUndefined();
 
       await invoke("gmail:trashThread", { accountId: account.id, threadId: "conv-o" });
       expect(messages.get("held")!.folder).toBe("outbox");
@@ -972,32 +1053,47 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       deliver("kept", "inbox");
       subfolders = { inbox: ["closures"] };
       const { status, sync, mailStore, labelsOf } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
-      const copy = (id: string, folder: string) => ({
-        ...mailStore.getThreadMessages(account.id, `conv-${id}`)[0]!,
+      const copy = async (id: string, folder: string) => ({
+        ...(await Effect.runPromise(mailStore.getThreadMessages(account.id, `conv-${id}`)))[0]!,
         id: `AAMk.${folder}.${id}`,
       });
-      const stale = [copy("live", "inbox"), copy("moved", "inbox"), copy("uncached", "inbox")];
-      mailStore.applyHistoryChanges(account.id, [{ kind: "deleted", id: "uncached" }]);
-      mailStore.upsertMessages(account.id, stale);
+      const stale = [
+        await copy("live", "inbox"),
+        await copy("moved", "inbox"),
+        await copy("uncached", "inbox"),
+      ];
+      await Effect.runPromise(
+        mailStore.applyHistoryChanges(account.id, [{ kind: "deleted", id: "uncached" }]),
+      );
+      await Effect.runPromise(mailStore.upsertMessages(account.id, stale));
       move("moved", "closures");
       lagging = new Set(["inbox", "closures"]);
 
       await sync();
-      expect(restRows(mailStore)).toEqual([]);
-      expect(mailStore.countAllMessages(account.id)).toBe(4);
-      expect(labelsOf("live")).toEqual(["INBOX", "UNREAD"]);
-      expect(labelsOf("uncached")).toEqual(["INBOX", "UNREAD"]);
-      expect(labelsOf("kept")).toEqual(["INBOX", "UNREAD"]);
-      expect(mailStore.getLabels(account.id).find((l) => l.id === "INBOX")?.total).toBe(4);
+      expect(await restRows(mailStore)).toEqual([]);
+      expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(4);
+      expect(await labelsOf("live")).toEqual(["INBOX", "UNREAD"]);
+      expect(await labelsOf("uncached")).toEqual(["INBOX", "UNREAD"]);
+      expect(await labelsOf("kept")).toEqual(["INBOX", "UNREAD"]);
+      expect(
+        (await Effect.runPromise(mailStore.getLabels(account.id))).find((l) => l.id === "INBOX")
+          ?.total,
+      ).toBe(4);
     });
   });
 
   it("reads a draft's body again once it's edited elsewhere, under the same id", async () => {
     deliver("draft", "drafts", { draft: true, fromMe: true, body: "" });
     const { status, sync, invoke } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
     const open = () =>
       invoke("gmail:getMessage", { accountId: account.id, messageId: "draft" }) as Promise<{
         bodyText: string | null;
@@ -1013,25 +1109,31 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     it("drops a draft deleted after sending, which Graph can still read", async () => {
       deliver("draft", "drafts", { conversationId: "conv-r" });
       const { status, sync, labelsOf } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
-      expect(labelsOf("draft")).toContain("DRAFT");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
+      expect(await labelsOf("draft")).toContain("DRAFT");
 
       deliver("sent", "sentitems", { conversationId: "conv-r" });
       move("draft", "recoverableitemspurges");
       await sync();
-      expect(labelsOf("draft")).toBeUndefined();
-      expect(labelsOf("sent")).toContain("SENT");
+      expect(await labelsOf("draft")).toBeUndefined();
+      expect(await labelsOf("sent")).toContain("SENT");
     });
 
     it("finds Recoverable Items for a mailbox read before, and drops what it cached from there", async () => {
       recoverableKnown = false;
       deliver("draft", "drafts");
       const { status, sync, labelsOf, mailStore, provider } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       move("draft", "recoverableitemspurges");
       await sync();
-      expect(labelsOf("draft")).toEqual(["folder:recoverableitemspurges", "UNREAD"]);
+      expect(await labelsOf("draft")).toEqual(["folder:recoverableitemspurges", "UNREAD"]);
 
       // A second folder read starts a one-hour cooldown for unnamed Recoverable Items.
       // Trigger it explicitly so background reads cannot change which retry we exercise.
@@ -1040,58 +1142,70 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       const now = Date.now();
       const clock = vi.spyOn(Date, "now").mockReturnValue(now + 5 * 60_000);
       await sync();
-      expect(labelsOf("draft")).toContain("folder:recoverableitemspurges");
+      expect(await labelsOf("draft")).toContain("folder:recoverableitemspurges");
 
       clock.mockReturnValue(now + 60 * 60_000);
       await sync();
-      expect(labelsOf("draft")).toBeUndefined();
-      expect(mailStore.getLabels(account.id).map((l) => l.id)).not.toContain(
-        "folder:recoverableitemspurges",
-      );
+      expect(await labelsOf("draft")).toBeUndefined();
+      expect(
+        (await Effect.runPromise(mailStore.getLabels(account.id))).map((l) => l.id),
+      ).not.toContain("folder:recoverableitemspurges");
     });
 
     it("discards a draft deleted elsewhere, which Graph still reads but won't delete again", async () => {
       deliver("draft", "drafts", { conversationId: "conv-x", draft: true, fromMe: true });
       const { status, labelsOf, invoke } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       messages.get("draft")!.folder = "recoverableitemsdeletions";
       await invoke("gmail:discardThreadDrafts", { accountId: account.id, messageId: "draft" });
-      expect(labelsOf("draft")).toBeUndefined();
+      expect(await labelsOf("draft")).toBeUndefined();
       expect(writes.filter((w) => w.path.startsWith("/me/messages/draft"))).toEqual([]);
     });
 
     it("doesn't bring a discarded draft back when it's opened again", async () => {
       deliver("draft", "drafts", { conversationId: "conv-x", draft: true, fromMe: true });
       const { status, labelsOf, invoke } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       messages.get("draft")!.folder = "recoverableitemsdeletions";
       await invoke("gmail:discardThreadDrafts", { accountId: account.id, messageId: "draft" });
       expect(
         await invoke("gmail:getMessage", { accountId: account.id, messageId: "draft" }),
       ).toBeNull();
-      expect(labelsOf("draft")).toBeUndefined();
+      expect(await labelsOf("draft")).toBeUndefined();
     });
 
     it("discards a deleted draft left in Drafts when Outlook won't name Recoverable Items", async () => {
       recoverableKnown = false;
       deliver("draft", "drafts", { conversationId: "conv-x", draft: true, fromMe: true });
       const { status, sync, labelsOf, invoke } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       move("draft", "recoverableitemspurges");
       await sync();
-      expect(labelsOf("draft")).toContain("DRAFT");
+      expect(await labelsOf("draft")).toContain("DRAFT");
       await invoke("gmail:discardThreadDrafts", { accountId: account.id, messageId: "draft" });
-      expect(labelsOf("draft")).toBeUndefined();
+      expect(await labelsOf("draft")).toBeUndefined();
       expect(writes.filter((w) => w.path.startsWith("/me/messages/draft"))).toEqual([]);
     });
 
     it("still discards a live draft moved into a folder made since the last listing", async () => {
       deliver("draft", "drafts", { conversationId: "conv-x", draft: true, fromMe: true });
       const { status, invoke } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the first sync",
+      );
 
       subfolders = { inbox: ["newfolder"] };
       messages.get("draft")!.folder = "newfolder";
@@ -1108,45 +1222,59 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     });
     deliver("older", "inbox", { date: latest.date - 60_000 });
     const { status, provider, mailStore, sync } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
-    const before = mailStore
-      .getThreadsPage(account.id, "INBOX", 0, 10)
-      .messages.find((m) => m.id === "latest")!;
-    mailStore.upsertMessageDetail(account.id, {
-      ...before,
-      bodyText: "Cached message body",
-      bodyHtml: "<p>Cached message body</p>",
-      attachments: [],
-    });
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
+    const before = (
+      await Effect.runPromise(mailStore.getThreadsPage(account.id, "INBOX", 0, 10))
+    ).messages.find((m) => m.id === "latest")!;
+    await Effect.runPromise(
+      mailStore.upsertMessageDetail(account.id, {
+        ...before,
+        bodyText: "Cached message body",
+        bodyHtml: "<p>Cached message body</p>",
+        attachments: [],
+      }),
+    );
     sparseDeltas = true;
     await Effect.runPromise(
       provider.modifyThread(account.id, latest.conversationId, { removeLabelIds: ["UNREAD"] }),
     );
     await sync();
-    expect(mailStore.getMessageDetail(account.id, "latest")).toMatchObject({
-      subject: before.subject,
-      date: before.date,
-      threadId: before.threadId,
-      fromEmail: before.fromEmail,
-      unread: false,
-      starred: true,
-      labelIds: expect.arrayContaining(["INBOX", "STARRED", "category:Finance"]),
-      bodyText: "Cached message body",
-    });
-    expect(mailStore.getAllMessageLabels(account.id).get("latest")).not.toContain("UNREAD");
-    expect(mailStore.getThreadsPage(account.id, "INBOX", 0, 10).messages.map((m) => m.id)).toEqual([
-      "latest",
-      "older",
-    ]);
+    expect(await Effect.runPromise(mailStore.getMessageDetail(account.id, "latest"))).toMatchObject(
+      {
+        subject: before.subject,
+        date: before.date,
+        threadId: before.threadId,
+        fromEmail: before.fromEmail,
+        unread: false,
+        starred: true,
+        labelIds: expect.arrayContaining(["INBOX", "STARRED", "category:Finance"]),
+        bodyText: "Cached message body",
+      },
+    );
+    expect(
+      (await Effect.runPromise(mailStore.getAllMessageLabels(account.id))).get("latest"),
+    ).not.toContain("UNREAD");
+    expect(
+      (await Effect.runPromise(mailStore.getThreadsPage(account.id, "INBOX", 0, 10))).messages.map(
+        (m) => m.id,
+      ),
+    ).toEqual(["latest", "older"]);
     expect(notified).toEqual([]);
   });
 
   it("keeps the cache and delta cursor intact when resolving a sparse update fails", async () => {
     deliver("a", "inbox");
     const { status, provider, mailStore, sync } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
-    const before = mailStore.getThreadsPage(account.id, "INBOX", 0, 10).messages;
-    const cursor = mailStore.getKv(`outlookDelta:${account.id}`);
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
+    const before = (await Effect.runPromise(mailStore.getThreadsPage(account.id, "INBOX", 0, 10)))
+      .messages;
+    const cursor = await Effect.runPromise(mailStore.getKv(`outlookDelta:${account.id}`));
     sparseDeltas = true;
     await Effect.runPromise(
       provider.modifyMessage(account.id, "a", { removeLabelIds: ["UNREAD"] }),
@@ -1162,11 +1290,15 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
         }),
       ),
     ).rejects.toThrow("Test failure");
-    expect(mailStore.getKv(`outlookDelta:${account.id}`)).toBe(cursor);
-    expect(mailStore.getThreadsPage(account.id, "INBOX", 0, 10).messages).toEqual(before);
+    expect(await Effect.runPromise(mailStore.getKv(`outlookDelta:${account.id}`))).toBe(cursor);
+    expect(
+      (await Effect.runPromise(mailStore.getThreadsPage(account.id, "INBOX", 0, 10))).messages,
+    ).toEqual(before);
     failedReads = false;
     await sync();
-    expect(mailStore.getThreadsPage(account.id, "INBOX", 0, 10).messages[0]).toMatchObject({
+    expect(
+      (await Effect.runPromise(mailStore.getThreadsPage(account.id, "INBOX", 0, 10))).messages[0],
+    ).toMatchObject({
       subject: "Subject a",
       unread: false,
     });
@@ -1176,7 +1308,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("in", "inbox", { conversationId: "t" });
     deliver("sent", "sentitems", { conversationId: "t", isRead: true });
     const { status, provider } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
     writes = [];
 
     await Effect.runPromise(provider.modifyThread(account.id, "t", { removeLabelIds: ["INBOX"] }));
@@ -1207,7 +1342,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("in", "inbox", { conversationId: "t" });
     deliver("sent", "sentitems", { conversationId: "t", isRead: true });
     const { status, provider } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
     writes = [];
 
     await Effect.runPromise(
@@ -1243,7 +1381,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("in", "inbox", { conversationId: "t" });
     deliver("sent", "sentitems", { conversationId: "t", isRead: true });
     const { status, labelsOf, invoke, mailStore, sync } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
     writes = [];
 
     await invoke("gmail:modifyThread", {
@@ -1256,14 +1397,16 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     ]);
     expect(messages.get("in")?.folder).toBe("archive");
     expect(messages.get("sent")?.folder).toBe("sentitems");
-    expect(labelsOf("in")?.sort()).toEqual(["ARCHIVE", "UNREAD"]);
-    expect(labelsOf("sent")).toEqual(["SENT"]);
-    const listed = (labelId: string) =>
-      mailStore.getThreadsPage(account.id, labelId, 0, 10).messages.map((m) => m.threadId);
-    expect(listed("ARCHIVE")).toEqual(["t"]);
-    expect(listed("INBOX")).toEqual([]);
+    expect((await labelsOf("in"))?.sort()).toEqual(["ARCHIVE", "UNREAD"]);
+    expect(await labelsOf("sent")).toEqual(["SENT"]);
+    const listed = async (labelId: string) =>
+      (await Effect.runPromise(mailStore.getThreadsPage(account.id, labelId, 0, 10))).messages.map(
+        (m) => m.threadId,
+      );
+    expect(await listed("ARCHIVE")).toEqual(["t"]);
+    expect(await listed("INBOX")).toEqual([]);
     await sync();
-    expect(labelsOf("in")?.sort()).toEqual(["ARCHIVE", "UNREAD"]);
+    expect((await labelsOf("in"))?.sort()).toEqual(["ARCHIVE", "UNREAD"]);
 
     await invoke("gmail:modifyThread", {
       accountId: account.id,
@@ -1272,8 +1415,8 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     });
     expect(messages.get("in")?.folder).toBe("inbox");
     expect(messages.get("sent")?.folder).toBe("sentitems");
-    expect(labelsOf("in")?.sort()).toEqual(["INBOX", "UNREAD"]);
-    expect(listed("ARCHIVE")).toEqual([]);
+    expect((await labelsOf("in"))?.sort()).toEqual(["INBOX", "UNREAD"]);
+    expect(await listed("ARCHIVE")).toEqual([]);
   });
 
   describe("a conversation spread over folders, acted on as Outlook does", () => {
@@ -1283,7 +1426,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       deliver("binned", "deleteditems", { conversationId: "s", draft: true, fromMe: true });
       deliver("reply", "sentitems", { conversationId: "s", fromMe: true, isRead: true });
       const booted = await boot();
-      await until(() => booted.status().fullSyncDone && !booted.status().syncing, "the sync");
+      await until(
+        async () => (await booted.status()).fullSyncDone && !(await booted.status()).syncing,
+        "the sync",
+      );
       writes = [];
       const folders = () =>
         Object.fromEntries(
@@ -1301,8 +1447,8 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
         binned: "deleteditems",
         reply: "sentitems",
       });
-      expect(labelsOf("filed")).toContain("ARCHIVE");
-      expect(labelsOf("reply")).toContain("SENT");
+      expect(await labelsOf("filed")).toContain("ARCHIVE");
+      expect(await labelsOf("reply")).toContain("SENT");
     });
 
     it("moves to the Inbox only what's in the folder it was moved from", async () => {
@@ -1320,7 +1466,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
         binned: "deleteditems",
         reply: "sentitems",
       });
-      expect(labelsOf("binned")).toContain("TRASH");
+      expect(await labelsOf("binned")).toContain("TRASH");
     });
 
     it("junks from the Inbox only the Inbox's senders", async () => {
@@ -1365,7 +1511,8 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
 
     it("lists the conversation in the Inbox without what's in Deleted Items", async () => {
       const { mailStore } = await spread();
-      const [row] = mailStore.getThreadsPage(account.id, "INBOX", 0, 1).messages;
+      const [row] = (await Effect.runPromise(mailStore.getThreadsPage(account.id, "INBOX", 0, 1)))
+        .messages;
       expect(row.threadLabelIds).not.toContain("TRASH");
       expect(row.threadCount).toBe(3);
     });
@@ -1374,7 +1521,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
   it("takes mail out of the Archive, and lists and searches it from Outlook", async () => {
     deliver("old", "archive", { conversationId: "o", subject: "Lunch" });
     const { status, labelsOf, provider } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     expect(
       (await Effect.runPromise(provider.listIds!(account.id, { labelIds: ["ARCHIVE"] }))).ids,
@@ -1388,36 +1538,48 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     expect(messages.get("old")?.folder).toBe("inbox");
     await Effect.runPromise(provider.modifyThread(account.id, "o", { addLabelIds: ["ARCHIVE"] }));
     expect(messages.get("old")?.folder).toBe("archive");
-    expect(labelsOf("old")).toContain("ARCHIVE");
+    expect(await labelsOf("old")).toContain("ARCHIVE");
   });
 
   it("gives ARCHIVE to archived mail cached before the Archive had a label", async () => {
     deliver("old", "archive", { isRead: true });
     deliver("in", "inbox");
     const { status, labelsOf, mailStore, sync } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
-    mailStore.applyHistoryChanges(account.id, [
-      { kind: "labelsRemoved", id: "old", labelIds: ["ARCHIVE"] },
-    ]);
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
+    await Effect.runPromise(
+      mailStore.applyHistoryChanges(account.id, [
+        { kind: "labelsRemoved", id: "old", labelIds: ["ARCHIVE"] },
+      ]),
+    );
     const key = `outlookDelta:${account.id}`;
     const delta: Record<string, Record<string, unknown>> = readDelta(
-      JSON.parse(mailStore.getKv(key)!),
+      JSON.parse((await Effect.runPromise(mailStore.getKv(key)))!),
     );
     for (const folder of Object.values(delta)) delete folder.label;
-    mailStore.setKv(key, JSON.stringify(delta));
+    await Effect.runPromise(mailStore.setKv(key, JSON.stringify(delta)));
 
     await sync();
-    expect(labelsOf("old")).toEqual(["ARCHIVE"]);
-    expect(labelsOf("in")?.sort()).toEqual(["INBOX", "UNREAD"]);
-    expect(mailStore.getThreadsPage(account.id, "ARCHIVE", 0, 10).messages).toHaveLength(1);
+    expect(await labelsOf("old")).toEqual(["ARCHIVE"]);
+    expect((await labelsOf("in"))?.sort()).toEqual(["INBOX", "UNREAD"]);
+    expect(
+      (await Effect.runPromise(mailStore.getThreadsPage(account.id, "ARCHIVE", 0, 10))).messages,
+    ).toHaveLength(1);
   });
 
   it("shows Outlook's Scheduled folder, where its Snooze keeps mail, as SNOOZED", async () => {
     deliver("later", "scheduled", { conversationId: "s" });
     const { status, labelsOf, provider, mailStore } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
-    expect(labelsOf("later")).toContain("SNOOZED");
-    expect(mailStore.getLabels(account.id).find((l) => l.id === "SNOOZED")).toMatchObject({
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
+    expect(await labelsOf("later")).toContain("SNOOZED");
+    expect(
+      (await Effect.runPromise(mailStore.getLabels(account.id))).find((l) => l.id === "SNOOZED"),
+    ).toMatchObject({
       type: "system",
       total: 1,
     });
@@ -1429,21 +1591,27 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("draft", "deleteditems", { draft: true, fromMe: true });
     deliver("mine", "deleteditems", { fromMe: true });
     const { status, labelsOf, invoke } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     await invoke("gmail:untrashMessage", { accountId: account.id, messageId: "draft" });
     await invoke("gmail:untrashMessage", { accountId: account.id, messageId: "mine" });
     expect(messages.get("draft")!.folder).toBe("drafts");
-    expect(labelsOf("draft")).toContain("DRAFT");
+    expect(await labelsOf("draft")).toContain("DRAFT");
     expect(messages.get("mine")!.folder).toBe("sentitems");
   });
 
   it("keeps a draft in Deleted Items a draft, so it never reads as sent", async () => {
     deliver("draft", "deleteditems", { draft: true, fromMe: true });
     const { status, labelsOf } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
-    expect(labelsOf("draft")).toEqual(expect.arrayContaining(["TRASH", "DRAFT"]));
+    expect(await labelsOf("draft")).toEqual(expect.arrayContaining(["TRASH", "DRAFT"]));
   });
 
   it("repairs a previously collapsed draft and dates drafts by edits, leaving incoming mail on its original day", async () => {
@@ -1453,30 +1621,40 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("first", "drafts", { ...shared, fromMe: true, modified: edited });
     deliver("second", "drafts", { ...shared, fromMe: true, modified: edited - 1000 });
     const { status, sync, mailStore } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
-    const drafts = () => mailStore.getThreadsPage(account.id, "DRAFT", 0, 10).messages;
-    expect(drafts()).toMatchObject([
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
+    const drafts = async () =>
+      (await Effect.runPromise(mailStore.getThreadsPage(account.id, "DRAFT", 0, 10))).messages;
+    expect(await drafts()).toMatchObject([
       { id: "first", date: edited },
       { id: "second", date: edited - 1000 },
     ]);
-    expect(mailStore.getThreadsPage(account.id, "INBOX", 0, 10).messages[0]?.date).toBe(
-      shared.date,
-    );
+    expect(
+      (await Effect.runPromise(mailStore.getThreadsPage(account.id, "INBOX", 0, 10))).messages[0]
+        ?.date,
+    ).toBe(shared.date);
     const key = "outlookDelta:" + account.id;
-    const delta = JSON.parse(mailStore.getKv(key)!);
+    const delta = JSON.parse((await Effect.runPromise(mailStore.getKv(key)))!);
     delete delta.drafts.draftDates;
-    mailStore.setKv(key, JSON.stringify(delta));
-    mailStore.deleteMessage(account.id, "second");
+    await Effect.runPromise(mailStore.setKv(key, JSON.stringify(delta)));
+    await Effect.runPromise(mailStore.deleteMessage(account.id, "second"));
     await sync();
-    expect(drafts().map((m) => m.id)).toEqual(["first", "second"]);
-    expect(JSON.parse(mailStore.getKv(key)!).drafts.draftDates).toBe(true);
+    expect((await drafts()).map((m) => m.id)).toEqual(["first", "second"]);
+    expect(JSON.parse((await Effect.runPromise(mailStore.getKv(key)))!).drafts.draftDates).toBe(
+      true,
+    );
   });
 
   it("keeps both drafts when saving and reloading one reply, and rejects a stale discard", async () => {
     deliver("incoming", "inbox", { conversationId: "shared" });
     deliver("other", "drafts", { conversationId: "shared", fromMe: true });
     const { status, invoke, labelsOf } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
     const saved = (await invoke("gmail:saveDraft", {
       accountId: account.id,
       threadId: "shared",
@@ -1492,19 +1670,19 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
         messageId: "other",
       }),
     ).rejects.toThrow(/changed/);
-    expect(labelsOf(saved.messageId)).toContain("DRAFT");
-    expect(labelsOf("other")).toContain("DRAFT");
+    expect(await labelsOf(saved.messageId)).toContain("DRAFT");
+    expect(await labelsOf("other")).toContain("DRAFT");
     await invoke("gmail:loadDraftVersion", {
       accountId: account.id,
       draftId: saved.draftId,
       messageId: saved.messageId,
     });
-    expect(labelsOf("other")).toContain("DRAFT");
+    expect(await labelsOf("other")).toContain("DRAFT");
     messages.get(saved.messageId)!.version = ++version;
     await expect(
       invoke("gmail:discardThreadDrafts", { accountId: account.id, messageId: saved.messageId }),
     ).rejects.toThrow(/changed/);
-    expect(labelsOf(saved.messageId)).toContain("DRAFT");
+    expect(await labelsOf(saved.messageId)).toContain("DRAFT");
     expect(messages.get(saved.messageId)?.folder).toBe("drafts");
     expect(messages.get("other")?.folder).toBe("drafts");
   });
@@ -1514,23 +1692,29 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     deliver("asked", "inbox", { conversationId: "conv-d" });
     deliver("draft", "drafts", { conversationId: "conv-d", draft: true, fromMe: true });
     const { status, labelsOf, invoke } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     await invoke("gmail:discardThreadDrafts", { accountId: account.id, messageId: "draft" });
     expect(messages.get("draft")!.folder).toBe("deleteditems");
     expect(writes.some((w) => w.path.endsWith("/permanentDelete"))).toBe(false);
-    expect(labelsOf("draft")).toBeUndefined();
+    expect(await labelsOf("draft")).toBeUndefined();
     expect(messages.get("sibling")!.folder).toBe("drafts");
-    expect(labelsOf("sibling")).toContain("DRAFT");
+    expect(await labelsOf("sibling")).toContain("DRAFT");
     expect(messages.get("asked")!.folder).toBe("inbox");
-    expect(labelsOf("asked")).toContain("INBOX");
+    expect(await labelsOf("asked")).toContain("INBOX");
   });
 
   it("empties Deleted Items of what Outlook lists there, never mail restored elsewhere", async () => {
     deliver("trashed", "deleteditems");
     deliver("restored", "deleteditems");
     const { status, labelsOf, invoke } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     messages.get("restored")!.folder = "inbox";
     await invoke("gmail:emptyFolder", { accountId: account.id, labelId: "TRASH" });
@@ -1540,14 +1724,17 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     ]);
     expect(writes.some((w) => w.path.endsWith("/permanentDelete"))).toBe(false);
     expect(messages.has("restored")).toBe(true);
-    expect(labelsOf("trashed")).toBeUndefined();
+    expect(await labelsOf("trashed")).toBeUndefined();
   });
 
   it("searches with Outlook's engine, Gmail's operators translated", async () => {
     deliver("unread", "inbox");
     deliver("read", "inbox", { isRead: true });
     const { status, provider } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     const page = await Effect.runPromise(
       provider.search!(
@@ -1565,7 +1752,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
 
   it("searches for your own mail with from:me, to:me and cc:me", async () => {
     const { status, provider } = await boot();
-    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    await until(
+      async () => (await status()).fullSyncDone && !(await status()).syncing,
+      "the first sync",
+    );
 
     await Effect.runPromise(provider.search!(account.id, "from:me to:Me -cc:me", undefined, 50));
     expect(searches).toEqual([
@@ -1582,7 +1772,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     const sent = () => [...messages.values()].filter((m) => m.folder === "sentitems");
     async function saved(sessionKey: string) {
       const booted = await boot();
-      await until(() => booted.status().fullSyncDone && !booted.status().syncing, "the sync");
+      await until(
+        async () => (await booted.status()).fullSyncDone && !(await booted.status()).syncing,
+        "the sync",
+      );
       const draft = (await booted.invoke("gmail:saveDraft", { ...compose, sessionKey })) as {
         draftId: string;
       };
@@ -1602,7 +1795,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
         `POST /me/messages/${sentId}/send`,
         `POST /me/messages/${draftId}/move`,
       ]);
-      expect(drafts()).toEqual([]);
+      expect(await drafts()).toEqual([]);
     });
 
     it("sends the final edits without patching the shared draft", async () => {
@@ -1614,7 +1807,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       expect(writes.some((w) => w.method === "PATCH")).toBe(false);
       expect(sent().map((m) => m.id)).not.toContain(draftId);
       expect(sent()).toHaveLength(1);
-      expect(drafts()).toEqual([]);
+      expect(await drafts()).toEqual([]);
     });
 
     it("counts a send whose answer was lost but went out as sent", async () => {
@@ -1625,7 +1818,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       });
       expect(sent()).toHaveLength(1);
       expect(sent()[0].id).not.toBe(draftId);
-      expect(drafts()).toEqual([]);
+      expect(await drafts()).toEqual([]);
     });
 
     it("fails a send Outlook never took, keeping the one draft", async () => {
@@ -1634,7 +1827,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       await expect(invoke("gmail:sendMessage", { ...compose, sessionKey: "s4" })).rejects.toThrow(
         "504",
       );
-      expect(drafts().map((m) => m.id)).toEqual([draftId]);
+      expect((await drafts()).map((m) => m.id)).toEqual([draftId]);
       expect(sent()).toEqual([]);
     });
 
@@ -1646,7 +1839,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       expect(await invoke("gmail:sendMessage", { ...compose, sessionKey: "s5" })).toMatchObject({
         status: "uncertain",
       });
-      expect(drafts().map((m) => m.id)).toEqual([draftId, copy]);
+      expect((await drafts()).map((m) => m.id)).toEqual([draftId, copy]);
       expect(writes.some((w) => w.method === "DELETE" || w.path.endsWith("/permanentDelete"))).toBe(
         false,
       );
@@ -1689,7 +1882,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     it("leaves no half-made reply draft when filling it in fails", async () => {
       deliver("original", "inbox");
       const { provider, status } = await boot();
-      await until(() => status().fullSyncDone && !status().syncing, "the sync");
+      await until(
+        async () => (await status()).fullSyncDone && !(await status()).syncing,
+        "the sync",
+      );
       failures.push({ method: "PATCH", suffix: "/new1", status: 400 });
       await expect(
         Effect.runPromise(
@@ -1704,7 +1900,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       expect(writes.map((w) => `${w.method} ${w.path}`)).toContain(
         "POST /me/messages/new1/permanentDelete",
       );
-      expect(drafts()).toEqual([]);
+      expect(await drafts()).toEqual([]);
     });
   });
 });

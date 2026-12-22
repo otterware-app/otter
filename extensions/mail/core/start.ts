@@ -1,3 +1,4 @@
+import { openBadge } from "./sync/notifier.ts";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 
@@ -16,7 +17,7 @@ import * as FiberHandle from "effect/FiberHandle";
 import { followMailPreferences } from "./preferences.ts";
 import { readSettings, onSettingsChanged } from "@otter/runtime/preferences/settings-store";
 import { periodic, subscribe, supervised, onShutdown } from "@otter/runtime/background";
-import { evaluate } from "@otter/runtime/effects";
+
 import { refreshMailProfiles, refreshSignatures } from "./accounts/signatures.ts";
 import { pruneAttachmentCache } from "./storage/attachment-cache.ts";
 import { recoverSchedules, startMailSchedule } from "./sync/mail-schedule.ts";
@@ -56,6 +57,7 @@ const openMail = Effect.gen(function* () {
   const shutdown = openMailSync();
   yield* Effect.addFinalizer(() => Effect.orDie(shutdown));
   yield* onShutdown(stopPaging);
+  yield* openBadge;
   yield* subscribe(followMailPreferences);
   yield* subscribe(() =>
     onExtensionChange(manifest, (enabled) => {
@@ -65,7 +67,7 @@ const openMail = Effect.gen(function* () {
 
   const start = Effect.gen(function* () {
     // Recovery belongs to backend startup. Re-enabling during a send must not mark it interrupted.
-    yield* supervised("Mail.recover", evaluate(recoverSchedules));
+    yield* supervised("Mail.recover", recoverSchedules());
     yield* watchExtension(manifest, supervised("Mail.start", startMail));
   });
   return { operations: mail, start };

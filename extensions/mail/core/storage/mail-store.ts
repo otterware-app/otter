@@ -1,49 +1,46 @@
-export { getKv, setKv } from "@otter/runtime/connections/state";
+import * as Effect from "effect/Effect";
 import { removeCalendarLinks } from "@otter/runtime/connections/state";
-import { getDb } from "./database.ts";
+import { getDb, atomic } from "./database.ts";
 import { forgetPendingLabels } from "./pending-label-writes.ts";
 import { forgetDeletions } from "./deletions.ts";
 
-export function removeAccountData(accountId: string, options?: { keepDeliveries?: boolean }): void {
-  const d = getDb();
-  d.exec("BEGIN");
-  try {
-    d.prepare("DELETE FROM messages WHERE accountId = ?").run(accountId);
-    d.prepare("DELETE FROM message_labels WHERE accountId = ?").run(accountId);
-    d.prepare("DELETE FROM labels WHERE accountId = ?").run(accountId);
-    d.prepare("DELETE FROM sync_state WHERE accountId = ?").run(accountId);
-    // A re-added account must start its first sync from scratch.
-    const kvKeys = [
-      "attachmentCache",
-      ...(options?.keepDeliveries ? [] : ["deliveryReceipts"]),
-      "fullSyncCursor",
-      "fullSyncSeed",
-      "fullSyncRefresh",
-      "replayFrom",
-      "spamTrashBackfilled",
-      "gmailWatch",
-      "outlookMailbox",
-      "outlookDelta",
-      "outlookPeeked",
-      "outlookSubscription",
-      "imapSync",
-      "imapTrashedFrom",
-      "imapDeliveredTo",
-    ].map((prefix) => `${prefix}:${accountId}`);
-    d.prepare(`DELETE FROM kv WHERE key IN (${kvKeys.map(() => "?").join(", ")})`).run(...kvKeys);
-    removeCalendarLinks(accountId);
-    d.prepare("DELETE FROM kv WHERE instr(key, ?) = 1 OR instr(key, ?) = 1").run(
-      "outlookDraftAttachments:" + accountId + ":",
-      "unsubscribed:" + accountId + ":",
-    );
-    d.exec("COMMIT");
-  } catch (err) {
-    d.exec("ROLLBACK");
-    throw err;
-  }
+export { getKv, setKv } from "@otter/runtime/connections/state";
+
+export const removeAccountData = Effect.fnUntraced(function* (
+  accountId: string,
+  options?: { keepDeliveries?: boolean },
+) {
+  const sql = yield* getDb;
+
+  yield* sql`DELETE FROM messages WHERE accountId = ${accountId}`;
+  yield* sql`DELETE FROM message_labels WHERE accountId = ${accountId}`;
+  yield* sql`DELETE FROM labels WHERE accountId = ${accountId}`;
+  yield* sql`DELETE FROM sync_state WHERE accountId = ${accountId}`;
+  // A re-added account must start its first sync from scratch.
+  const kvKeys = [
+    "attachmentCache",
+    ...(options?.keepDeliveries ? [] : ["deliveryReceipts"]),
+    "fullSyncCursor",
+    "fullSyncSeed",
+    "fullSyncRefresh",
+    "replayFrom",
+    "spamTrashBackfilled",
+    "gmailWatch",
+    "outlookMailbox",
+    "outlookDelta",
+    "outlookPeeked",
+    "outlookSubscription",
+    "imapSync",
+    "imapTrashedFrom",
+    "imapDeliveredTo",
+  ].map((prefix) => `${prefix}:${accountId}`);
+  yield* sql`DELETE FROM kv WHERE ${sql.in("key", kvKeys)}`;
+  yield* removeCalendarLinks(accountId);
+  yield* sql`DELETE FROM kv WHERE instr(key, ${"outlookDraftAttachments:" + accountId + ":"}) = 1 OR instr(key, ${"unsubscribed:" + accountId + ":"}) = 1`;
+
   forgetPendingLabels(accountId);
   forgetDeletions(accountId);
-}
+}, atomic);
 export { wasMessageDeleted } from "./deletions.ts";
 export {
   upsertMessages,

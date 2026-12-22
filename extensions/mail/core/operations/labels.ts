@@ -1,3 +1,4 @@
+import { atomic } from "../storage/database.ts";
 import * as Effect from "effect/Effect";
 import { mailActivity } from "../activity.ts";
 import { evaluate, type Operations } from "@otter/runtime/effects";
@@ -12,7 +13,7 @@ import { asString, requiredMailbox, requiredString } from "./input.ts";
 const refreshLabels = (accountId: string) =>
   providerFor(accountId)
     .listLabels(accountId)
-    .pipe(Effect.flatMap((labels) => evaluate(() => mailStore.upsertLabels(accountId, labels))));
+    .pipe(Effect.flatMap((labels) => mailStore.upsertLabels(accountId, labels)));
 
 export const labels = {
   listLabels: (p) =>
@@ -24,22 +25,23 @@ export const labels = {
       if (alias) {
         const scope = yield* aliasScope(accountId, alias);
         yield* evaluate(owner.assertActive);
-        return mailStore.getAliasLabels(accountId, scope);
+        return yield* mailStore.getAliasLabels(accountId, scope);
       }
-      let labels = mailStore.getLabels(accountId);
+      let labels = yield* mailStore.getLabels(accountId);
       if (labels.length === 0) {
         labels = yield* providerFor(accountId).listLabels(accountId);
-        yield* evaluate(owner.assertActive);
-        mailStore.upsertLabels(accountId, labels);
+        yield* atomic(
+          Effect.andThen(evaluate(owner.assertActive), mailStore.upsertLabels(accountId, labels)),
+        );
       }
       // Outlook also marks unsent items outside its Drafts folder as drafts.
-      if (mailStore.getSyncState(accountId).fullSyncDone) {
+      if ((yield* mailStore.getSyncState(accountId)).fullSyncDone) {
         const drafts = labels.find((label) => label.id === "DRAFT");
-        if (drafts) Object.assign(drafts, mailStore.countLabel(accountId, "DRAFT"));
+        if (drafts) Object.assign(drafts, yield* mailStore.countLabel(accountId, "DRAFT"));
       }
       const rest = yield* restScope(accountId);
       yield* evaluate(owner.assertActive);
-      return rest ? mailStore.withoutAliasMail(accountId, labels, rest) : labels;
+      return rest ? yield* mailStore.withoutAliasMail(accountId, labels, rest) : labels;
     }),
 
   createLabel: (p) =>
@@ -49,9 +51,7 @@ export const labels = {
       // Gmail assigns the id, so this one waits; mirror it so the renderer's
       // refetch (served from the cache) keeps showing the new label.
       const create = providerFor(accountId).createLabel(accountId, name);
-      return yield* commit(
-        Effect.tap(create, (label) => evaluate(() => mailStore.putLabel(accountId, label))),
-      );
+      return yield* commit(Effect.tap(create, (label) => mailStore.putLabel(accountId, label)));
     }),
 
   updateLabel: (p) =>
@@ -69,7 +69,7 @@ export const labels = {
             textColor: yield* requiredString(colorRaw.textColor, "color.textColor"),
           }
         : undefined;
-      const revert = mailStore.editLabelLocally(accountId, labelId, { name, color });
+      const revert = yield* mailStore.editLabelLocally(accountId, labelId, { name, color });
       return yield* settleWrite(
         "gmail:updateLabel",
         Effect.andThen(
@@ -87,8 +87,8 @@ export const labels = {
       const provider = providerFor(accountId);
       const revert =
         provider.capabilities.foldersAndCategories && labelId.startsWith("folder:")
-          ? () => {}
-          : mailStore.removeLabelLocally(accountId, labelId);
+          ? Effect.void
+          : yield* mailStore.removeLabelLocally(accountId, labelId);
       return yield* settleWrite(
         "gmail:deleteLabel",
         Effect.andThen(provider.deleteLabel(accountId, labelId), refreshLabels(accountId)),

@@ -1,3 +1,4 @@
+import { atomic } from "../storage/database.ts";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { turnedOffMailboxes } from "../visibility.ts";
@@ -136,7 +137,7 @@ export const accounts = {
           ),
         );
       yield* evaluate(owner.assertActive);
-      updateDockBadge();
+      yield* updateDockBadge();
       return updated;
     }),
 
@@ -149,7 +150,7 @@ export const accounts = {
       if (!account || !keepsSendAsOnDevice(account)) return [];
       return suggestSendAs(
         [account.email, ...(account.sendAs ?? [])],
-        mailStore.getAddressEvidence(account.id),
+        yield* mailStore.getAddressEvidence(account.id),
       );
     }),
 
@@ -164,22 +165,28 @@ export const accounts = {
     }),
 
   suggestContacts: (p) =>
-    evaluate(() => {
-      const q = assertString(p?.q, "q");
-      const limit = Math.min(Math.max(asNumber(p?.limit) ?? 8, 1), 20);
-      return mailStore.suggestContacts(q, limit, [...turnedOffMailboxes()]);
-    }),
+    atomic(
+      Effect.gen(function* () {
+        const q = assertString(p?.q, "q");
+        const limit = Math.min(Math.max(asNumber(p?.limit) ?? 8, 1), 20);
+        return yield* mailStore.suggestContacts(q, limit, [...turnedOffMailboxes()]);
+      }),
+    ),
 
   syncAccount: (p) =>
-    evaluate(() => {
-      const accountId = assertMailbox(p?.accountId);
-      mailSync.syncAccount(accountId, { force: true });
-      return mailSync.getSyncStatus(accountId);
-    }),
+    atomic(
+      Effect.gen(function* () {
+        const accountId = assertMailbox(p?.accountId);
+        mailSync.syncAccount(accountId, { force: true });
+        return yield* mailSync.getSyncStatus(accountId);
+      }),
+    ),
 
   getSyncStatus: (p) =>
-    evaluate(() => {
-      const accountId = assertMailbox(p?.accountId);
-      return mailSync.getSyncStatus(accountId);
-    }),
+    atomic(
+      Effect.gen(function* () {
+        const accountId = assertMailbox(p?.accountId);
+        return yield* mailSync.getSyncStatus(accountId);
+      }),
+    ),
 } satisfies Partial<Operations<MailOperations>>;

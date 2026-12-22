@@ -1,3 +1,4 @@
+import { atomic } from "../../storage/database.ts";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/runtime/effects";
 // IMAP avoids Gmail API quota during initial sync but lacks snippets and category labels; the API fills those later.
@@ -61,8 +62,7 @@ export const fillOverImap = Effect.fnUntraced(function* (
           const folders = yield* client.list();
           yield* evaluate(ctx.assertActive);
           const userLabels = new Map(
-            store
-              .getLabels(accountId)
+            (yield* store.getLabels(accountId))
               .filter((l) => l.type === "user")
               .map((l) => [l.name, l.id]),
           );
@@ -88,25 +88,27 @@ export const fillOverImap = Effect.fnUntraced(function* (
                 headers: HEADERS,
                 gmail: true,
               });
-              yield* evaluate(() => {
-                ctx.assertActive();
-                const rows = fetched
-                  .map((m) => rowOf(m, folderLabel, userLabels))
-                  .filter((row): row is MessageSummary => row !== null);
-                const fresh = new Set(
-                  store.filterUnknownIds(
+              yield* atomic(
+                Effect.gen(function* () {
+                  yield* evaluate(ctx.assertActive);
+                  const rows = fetched
+                    .map((m) => rowOf(m, folderLabel, userLabels))
+                    .filter((row): row is MessageSummary => row !== null);
+                  const fresh = new Set(
+                    yield* store.filterUnknownIds(
+                      accountId,
+                      rows.map((row) => row.id),
+                    ),
+                  );
+                  yield* store.upsertMessages(
                     accountId,
-                    rows.map((row) => row.id),
-                  ),
-                );
-                store.upsertMessages(
-                  accountId,
-                  rows.filter((row) => fresh.has(row.id)),
-                );
-                synced += rows.length;
-                ctx.update({ synced });
-                ctx.bumpRevision();
-              });
+                    rows.filter((row) => fresh.has(row.id)),
+                  );
+                  synced += rows.length;
+                  ctx.update({ synced });
+                  ctx.bumpRevision();
+                }),
+              );
             }
           }
         }),

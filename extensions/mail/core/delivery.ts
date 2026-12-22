@@ -1,5 +1,6 @@
+import { atomic } from "./storage/database.ts";
 import * as Effect from "effect/Effect";
-import { evaluate } from "@otter/runtime/effects";
+
 import type { MailProvider, OutgoingMail, SubmissionContext } from "./providers/provider.ts";
 import type { MailboxSession } from "@otter/runtime/connections/session";
 import { upsertMessages } from "./storage/mail-store.ts";
@@ -17,9 +18,11 @@ export const cacheSent = (provider: MailProvider, owner: MailboxSession, message
   return messageId && owner.current()
     ? provider.getSummaries(accountId, [messageId]).pipe(
         Effect.flatMap((rows) =>
-          evaluate(() => {
-            if (owner.current()) upsertMessages(accountId, rows, { counted: true });
-          }),
+          atomic(
+            Effect.gen(function* () {
+              if (owner.current()) yield* upsertMessages(accountId, rows, { counted: true });
+            }),
+          ),
         ),
         Effect.ignore,
       )

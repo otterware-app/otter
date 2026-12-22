@@ -11,6 +11,7 @@ import { GraphError } from "@otter/runtime/connections/graph";
 import { cancelScheduledSend, scheduleSend, send } from "./send.ts";
 
 const graph = vi.hoisted(() => vi.fn());
+vi.mock("../../storage/database.ts", () => ({ atomic: <A>(work: A) => work }));
 vi.mock("@otter/runtime/connections/graph", async (original) => {
   const { answering } = await import("@otter/runtime/testing");
   return {
@@ -26,7 +27,9 @@ vi.mock("./folders.ts", () => ({
   stillInMailbox: () => Effect.succeed(true),
   wellKnownId: (_account: string, id: string) => Effect.succeed(id),
 }));
-vi.mock("../../storage/mail-store.ts", () => ({ deleteMessage: vi.fn() }));
+vi.mock("../../storage/mail-store.ts", () => ({
+  deleteMessage: vi.fn().mockReturnValue(Effect.void),
+}));
 
 const ME = "me@contoso.test";
 const mail = { to: "you@example.com", subject: "Later", body: "Hello" };

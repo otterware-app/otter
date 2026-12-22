@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { captureBackend } from "@otter/runtime/cache";
 import { attempt, evaluate } from "@otter/runtime/effects";
@@ -5,9 +6,11 @@ import { sha256Hex, toBase64 } from "@otter/shared/bytes";
 import { platform, type Platform } from "@otter/runtime/platform";
 import { mailActivity } from "../activity.ts";
 import { providerFor } from "../providers/index.ts";
-import { getDb } from "./database.ts";
+import { getDb, atomic } from "./database.ts";
 import { getStoredDraftRevision } from "./reading.ts";
 import { getKv, setKv } from "@otter/runtime/connections/state";
+
+const readCache = S.decodeUnknownEffect(S.Array(S.Struct({ value: S.NullOr(S.String) })));
 
 const DIR = "attachment-cache";
 const MAX_CACHE_BYTES = 512 * 1024 * 1024;
@@ -16,19 +19,20 @@ const PREFIX = "attachmentCache:";
 
 // Provider ids can be reused after a reconnect. Removing the mailbox drops its cache
 // id in the same SQLite transaction as the messages, even if a download is in flight.
-function cacheId(accountId: string): string {
+const cacheId = Effect.fnUntraced(function* (accountId: string) {
   const key = PREFIX + accountId;
-  const stored = getKv(key);
+  const stored = yield* getKv(key);
   if (stored && /^[a-f0-9-]{36}$/.test(stored)) return stored;
   const id = crypto.randomUUID();
-  setKv(key, id);
+  yield* setKv(key, id);
   return id;
-}
+}, atomic);
 
 const pathFor = (accountId: string, messageId: string, attachmentId: string) =>
   Effect.gen(function* () {
-    const id = yield* evaluate(() => cacheId(accountId));
-    const revision = yield* evaluate(() => getStoredDraftRevision(accountId, messageId));
+    const [id, revision] = yield* atomic(
+      Effect.all([cacheId(accountId), getStoredDraftRevision(accountId, messageId)]),
+    );
     const hash = yield* sha256Hex(JSON.stringify([messageId, attachmentId, revision]));
     return `${DIR}/${id}_${hash}`;
   }).pipe(Effect.orElseSucceed(() => null));
@@ -91,7 +95,9 @@ export const pruneAttachmentCache = Effect.gen(function* () {
   const storage = platform().files;
   const files = yield* attempt(() => storage.list(DIR));
   if (!current() || !files.length) return;
-  const rows = getDb().prepare("SELECT value FROM kv WHERE instr(key, ?) = 1").all(PREFIX);
+  const rows = yield* readCache(
+    yield* (yield* getDb)`SELECT value FROM kv WHERE instr(key, ${PREFIX}) = 1`,
+  );
   const active = new Set(rows.map((row) => row.value));
   files.sort((a, b) => b.modifiedAt - a.modifiedAt);
   let remaining = MAX_CACHE_BYTES;

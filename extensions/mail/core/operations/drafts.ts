@@ -1,3 +1,4 @@
+import { atomic } from "../storage/database.ts";
 import * as Effect from "effect/Effect";
 import { evaluate, type Operations } from "@otter/runtime/effects";
 import type { MailOperations } from "@otter/contracts/mail-operations";
@@ -56,9 +57,7 @@ export const drafts = {
       const save = Effect.gen(function* () {
         const { draftId } = session;
         const expectRevision = asString(p?.expectRevision);
-        if (
-          yield* evaluate(() => guardSubmittedDraft(accountId, sessionKey, draftId, expectRevision))
-        ) {
+        if (yield* guardSubmittedDraft(accountId, sessionKey, draftId, expectRevision)) {
           if (draftId) return { gone: true as const, draftId };
           return yield* Effect.fail(
             new UserError("This message was already submitted. Check Sent and Scheduled."),
@@ -74,9 +73,9 @@ export const drafts = {
         }
         const threadId = asString(p?.threadId);
         const answered = threadId
-          ? mailStore
-              .getThreadMessages(accountId, threadId)
-              .findLast((m) => !m.labelIds.includes("DRAFT"))
+          ? (yield* mailStore.getThreadMessages(accountId, threadId)).findLast(
+              (m) => !m.labelIds.includes("DRAFT"),
+            )
           : undefined;
         const headers = answered ? yield* replyHeaders(accountId, answered.id) : {};
         const fingerprint = yield* draftFingerprint(content);
@@ -117,9 +116,7 @@ export const drafts = {
       const key = yield* requiredString(p?.sessionKey, "sessionKey");
       // A reload can overtake the response to a first save. Wait for that
       // save to finish before looking up its local result.
-      return yield* draftSession(accountId, key).run(
-        evaluate(() => mailStore.getDraftForSession(accountId, key)),
-      );
+      return yield* draftSession(accountId, key).run(mailStore.getDraftForSession(accountId, key));
     }),
 
   getDraftVersion: (p) =>
@@ -143,20 +140,24 @@ export const drafts = {
       const detail = yield* provider.getMessage(accountId, messageId);
       yield* evaluate(owner.assertActive);
       const current = yield* provider.getDraftVersion(accountId, draftId);
-      yield* evaluate(owner.assertActive);
-      if (
-        current !== messageId ||
-        detail.id !== messageId ||
-        !detail.labelIds.includes("DRAFT") ||
-        detail.labelIds.includes("TRASH") ||
-        detail.labelIds.includes("SPAM")
-      )
-        return yield* Effect.fail(
-          new UserError("This draft changed or was removed. Refresh Drafts and try again."),
-        );
-      mailStore.upsertMessageDetail(accountId, detail, { counted: true });
-      mailStore.setDraftId(accountId, messageId, draftId);
-      mailStore.deleteOlderDraftVersions(accountId, draftId, messageId);
+      yield* atomic(
+        Effect.gen(function* () {
+          yield* evaluate(owner.assertActive);
+          if (
+            current !== messageId ||
+            detail.id !== messageId ||
+            !detail.labelIds.includes("DRAFT") ||
+            detail.labelIds.includes("TRASH") ||
+            detail.labelIds.includes("SPAM")
+          )
+            return yield* Effect.fail(
+              new UserError("This draft changed or was removed. Refresh Drafts and try again."),
+            );
+          yield* mailStore.upsertMessageDetail(accountId, detail, { counted: true });
+          yield* mailStore.setDraftId(accountId, messageId, draftId);
+          yield* mailStore.deleteOlderDraftVersions(accountId, draftId, messageId);
+        }),
+      );
       return detail;
     }),
 
@@ -164,16 +165,23 @@ export const drafts = {
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
       const messageId = yield* requiredString(p?.messageId, "messageId");
-      const known = mailStore.getDraftId(accountId, messageId);
+      const known = yield* mailStore.getDraftId(accountId, messageId);
       if (known) return { draftId: known };
       const owner = mailActivity(accountId);
       const provider = yield* evaluate(() => providerFor(accountId));
       const draftId = yield* provider.findDraftId(accountId, messageId);
-      yield* evaluate(owner.assertActive);
-      if (draftId) mailStore.setDraftId(accountId, messageId, draftId);
+      yield* atomic(
+        Effect.gen(function* () {
+          yield* evaluate(owner.assertActive);
+          if (draftId) yield* mailStore.setDraftId(accountId, messageId, draftId);
+        }),
+      );
 
       // A draft row whose draft can't be told apart: never save over a guess, or as a copy.
-      if (!draftId && mailStore.getMessageLabelIds(accountId, messageId)?.includes("DRAFT")) {
+      if (
+        !draftId &&
+        (yield* mailStore.getMessageLabelIds(accountId, messageId))?.includes("DRAFT")
+      ) {
         return { draftId, gone: true as const };
       }
       return { draftId };

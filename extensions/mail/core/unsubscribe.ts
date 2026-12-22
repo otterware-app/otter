@@ -1,3 +1,4 @@
+import { atomic } from "./storage/database.ts";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
@@ -111,7 +112,7 @@ export const unsubscribe = Effect.fnUntraced(function* (
     yield* evaluate(owner.assertActive);
     if (response.ok) {
       logger.info("unsubscribe", "one-click", { host });
-      yield* evaluate(() => remember(accountId, messageId));
+      yield* remember(accountId, messageId);
       return { done: true };
     }
     logger.info("unsubscribe", "one-click refused", { status: response.status });
@@ -120,18 +121,18 @@ export const unsubscribe = Effect.fnUntraced(function* (
     yield* sendUnsubscribeEmail(owner, parsed.mailto);
     yield* evaluate(owner.assertActive);
     logger.info("unsubscribe", "mailto");
-    yield* evaluate(() => remember(accountId, messageId));
+    yield* remember(accountId, messageId);
     return { done: true };
   }
   return { openUrl: parsed.https! };
 });
 
-function remember(accountId: string, messageId: string): void {
-  const detail = store.getMessageDetail(accountId, messageId);
+const remember = Effect.fnUntraced(function* (accountId: string, messageId: string) {
+  const detail = yield* store.getMessageDetail(accountId, messageId);
   if (detail?.fromEmail)
-    store.setKv(`unsubscribed:${accountId}:${detail.fromEmail.toLowerCase()}`, "1");
-}
+    yield* store.setKv(`unsubscribed:${accountId}:${detail.fromEmail.toLowerCase()}`, "1");
+}, atomic);
 
-export function isUnsubscribed(accountId: string, fromEmail: string): boolean {
-  return store.getKv(`unsubscribed:${accountId}:${fromEmail.toLowerCase()}`) === "1";
-}
+export const isUnsubscribed = Effect.fnUntraced(function* (accountId: string, fromEmail: string) {
+  return (yield* store.getKv(`unsubscribed:${accountId}:${fromEmail.toLowerCase()}`)) === "1";
+});

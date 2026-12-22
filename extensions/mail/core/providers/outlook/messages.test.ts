@@ -6,9 +6,9 @@ import { errorKind, forgetGraph, tellGraph } from "@otter/runtime/connections/gr
 import { getMessage } from "./messages.ts";
 
 vi.mock("../../storage/mail-store.ts", () => ({
-  getMessageLabelIds: () => null,
-  getKv: () => null,
-  setKv: () => {},
+  getMessageLabelIds: () => Effect.sync(() => null),
+  getKv: () => Effect.sync(() => null),
+  setKv: () => Effect.sync(() => {}),
 }));
 
 const ME = "me@contoso.test";

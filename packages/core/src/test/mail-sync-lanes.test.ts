@@ -19,7 +19,7 @@ const calls: string[] = [];
 const provider = {
   kind: "gmail",
   sync: () => Effect.void,
-  needsBackfill: () => pending,
+  needsBackfill: () => Effect.sync(() => pending),
   backfill: () => {
     pending = false;
     return backfill();

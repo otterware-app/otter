@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as S from "effect/Schema";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { attempt } from "@otter/runtime/effects";
 import { jobsByKey } from "@otter/runtime/jobs";
 import type { SenderAvatarResult } from "@otter/contracts/mail-operations";
 import { backendCache } from "@otter/runtime/cache";
@@ -158,16 +158,16 @@ const resolveAvatar = Effect.fnUntraced(function* (accountId: string, email: str
   return logo ? { dataUrl: logo, isLogo: true } : { dataUrl: null };
 });
 
-function cachedAvatar(email: string): SenderAvatarResult | null {
+const cachedAvatar = Effect.fnUntraced(function* (email: string) {
   try {
-    const entry = decodeCacheEntry(JSON.parse(getKv(cacheKey(email)) ?? "null"));
+    const entry = decodeCacheEntry(JSON.parse((yield* getKv(cacheKey(email))) ?? "null"));
     const fresh = Date.now() - entry.fetchedAt < (entry.dataUrl ? HIT_TTL_MS : MISS_TTL_MS);
     if (!fresh || (entry.dataUrl && entry.isLogo === undefined)) return null;
     return { dataUrl: entry.dataUrl, isLogo: entry.isLogo };
   } catch {
     return null; // none, or a corrupt one: fetch it again
   }
-}
+});
 
 export const getSenderAvatar = Effect.fn("Mail.senderAvatar")(function* (
   accountId: string,
@@ -175,13 +175,13 @@ export const getSenderAvatar = Effect.fn("Mail.senderAvatar")(function* (
 ): Effect.fn.Return<SenderAvatarResult, Error> {
   const normalized = email.trim().toLowerCase();
   if (!normalized.includes("@")) return { dataUrl: null };
-  const cached = cachedAvatar(normalized);
+  const cached = yield* cachedAvatar(normalized);
   if (cached) return cached;
 
   const lookup = Effect.gen(function* () {
     const avatar: SenderAvatarResult = yield* resolveAvatar(accountId, normalized);
     const entry: CacheEntry = { ...avatar, fetchedAt: Date.now() };
-    yield* evaluate(() => setKv(cacheKey(normalized), JSON.stringify(entry)));
+    yield* setKv(cacheKey(normalized), JSON.stringify(entry));
     logger.debug("avatar-store", "resolved sender avatar", {
       email: normalized,
       hit: avatar.dataUrl != null,

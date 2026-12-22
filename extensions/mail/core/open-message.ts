@@ -1,3 +1,4 @@
+import { atomic } from "./storage/database.ts";
 import type { MessageDetail } from "@otter/contracts/mail-model";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -27,7 +28,7 @@ export const openMessage = Effect.fn("Mail.openMessage")(function* (
 ) {
   const provider = yield* evaluate(() => providerFor(accountId));
   const id = provider.currentMessageId?.(accountId, messageId) ?? messageId;
-  const cached = yield* evaluate(() => mailStore.getMessageDetail(accountId, id));
+  const cached = yield* mailStore.getMessageDetail(accountId, id);
   if (cached) return cached;
   const prefetch = options?.prefetch === true;
   if (prefetch && provider.kind === "imap") return null;
@@ -63,17 +64,22 @@ const download = Effect.fn("Mail.downloadMessage")(function* (
     ? Effect.provideService(provider.getMessage(accountId, messageId), CurrentLane, "prefetch")
     : explicitRead(provider, accountId, messageId);
   const result = yield* Effect.result(request);
-  if (!session.current()) return null;
-  if (result._tag === "Failure") {
-    if (provider.errorKind(result.failure) !== "notFound")
-      return yield* Effect.fail(result.failure);
-    yield* evaluate(() =>
-      forgetMessage(accountId, provider.currentMessageId?.(accountId, messageId) ?? messageId),
-    );
-    return null;
-  }
-  yield* evaluate(() => mailStore.upsertMessageDetail(accountId, result.success));
-  return result.success;
+  return yield* atomic(
+    Effect.gen(function* () {
+      if (!session.current()) return null;
+      if (result._tag === "Failure") {
+        if (provider.errorKind(result.failure) !== "notFound")
+          return yield* Effect.fail(result.failure);
+        yield* forgetMessage(
+          accountId,
+          provider.currentMessageId?.(accountId, messageId) ?? messageId,
+        );
+        return null;
+      }
+      yield* mailStore.upsertMessageDetail(accountId, result.success);
+      return result.success;
+    }),
+  );
 });
 
 const explicitRead = Effect.fn("Mail.explicitRead")(function* (

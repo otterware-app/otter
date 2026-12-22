@@ -1,3 +1,4 @@
+import { atomic } from "../storage/database.ts";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
@@ -12,7 +13,7 @@ export const replyHeaders = Effect.fn("Mail.replyHeaders")(function* (
   messageId: string,
 ) {
   const owner = mailboxSession(accountId);
-  let headers = yield* evaluate(() => mailStore.getStoredReplyHeaders(accountId, messageId));
+  let headers = yield* mailStore.getStoredReplyHeaders(accountId, messageId);
   if (!headers.messageIdHeader) {
     const fetched = yield* Effect.result(
       providerFor(accountId).getReplyHeaders(accountId, messageId),
@@ -20,14 +21,9 @@ export const replyHeaders = Effect.fn("Mail.replyHeaders")(function* (
     yield* evaluate(owner.assertActive);
     if (fetched._tag === "Failure") return {};
     headers = fetched.success;
-    yield* evaluate(() =>
-      mailStore.setReplyHeaders(
-        accountId,
-        messageId,
-        headers.messageIdHeader,
-        headers.referencesHeader,
-      ),
-    ).pipe(Effect.ignore);
+    yield* mailStore
+      .setReplyHeaders(accountId, messageId, headers.messageIdHeader, headers.referencesHeader)
+      .pipe(Effect.ignore);
   }
   if (!headers.messageIdHeader) return {};
   return {
@@ -75,13 +71,17 @@ export const deleteComposerDraft = Effect.fn("Mail.deleteComposerDraft")(functio
   yield* evaluate(owner.assertActive);
   const provider = yield* evaluate(() => providerFor(accountId));
   const result = yield* Effect.result(provider.deleteDraft(accountId, draftId, expectRevision));
-  yield* evaluate(owner.assertActive);
-  if (result._tag === "Failure" && result.failure instanceof DraftChanged) return false;
-  if (result._tag === "Failure" && provider.errorKind(result.failure) !== "notFound")
-    return yield* Effect.fail(result.failure);
-  const messageId =
-    result._tag === "Success" ? result.success.messageId : session.saved(draftId)?.messageId;
-  session.forget(draftId);
-  if (messageId) yield* evaluate(() => mailStore.deleteMessage(accountId, messageId));
-  return true;
+  return yield* atomic(
+    Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
+      if (result._tag === "Failure" && result.failure instanceof DraftChanged) return false;
+      if (result._tag === "Failure" && provider.errorKind(result.failure) !== "notFound")
+        return yield* Effect.fail(result.failure);
+      const messageId =
+        result._tag === "Success" ? result.success.messageId : session.saved(draftId)?.messageId;
+      session.forget(draftId);
+      if (messageId) yield* mailStore.deleteMessage(accountId, messageId);
+      return true;
+    }),
+  );
 });

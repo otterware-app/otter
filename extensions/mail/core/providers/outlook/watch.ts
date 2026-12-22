@@ -1,3 +1,4 @@
+import { atomic } from "../../storage/database.ts";
 import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -44,19 +45,21 @@ const decodeDestination = S.decodeUnknownSync(destination);
 
 const subscriptionKey = (accountId: string) => `outlookSubscription:${accountId}`;
 
-function readSubscription(accountId: string): Subscription | null {
+const readSubscription = Effect.fnUntraced(function* (accountId: string) {
   try {
-    return decodeSubscription(JSON.parse(mailStore.getKv(subscriptionKey(accountId)) || "null"));
+    return decodeSubscription(
+      JSON.parse((yield* mailStore.getKv(subscriptionKey(accountId))) || "null"),
+    );
   } catch {
     return null;
   }
-}
+});
 
 export const renewSubscription = Effect.fnUntraced(function* (
   accountId: string,
 ): Effect.fn.Return<boolean, Error> {
   const owner = mailActivity(accountId);
-  const current = readSubscription(accountId);
+  const current = yield* readSubscription(accountId);
   if (current && current.expiration - Date.now() > RENEW_BEFORE_MS) return true;
   const result = yield* Effect.result(
     Effect.gen(function* () {
@@ -98,19 +101,21 @@ export const renewSubscription = Effect.fnUntraced(function* (
           },
         }),
       )).id;
-      yield* evaluate(() => {
-        owner.assertActive();
-        mailStore.setKv(
-          subscriptionKey(accountId),
-          JSON.stringify({
-            ...current,
-            id,
-            notificationUrl: target.notificationUrl,
-            expiration,
-          } satisfies Subscription),
-        );
-        logger.info("outlook-watch", "Watching", { accountId, until: expirationDateTime });
-      });
+      yield* atomic(
+        Effect.gen(function* () {
+          yield* evaluate(owner.assertActive);
+          yield* mailStore.setKv(
+            subscriptionKey(accountId),
+            JSON.stringify({
+              ...current,
+              id,
+              notificationUrl: target.notificationUrl,
+              expiration,
+            } satisfies Subscription),
+          );
+          logger.info("outlook-watch", "Watching", { accountId, until: expirationDateTime });
+        }),
+      );
     }),
   );
   if (Result.isSuccess(result)) return true;
@@ -128,8 +133,9 @@ export const renewSubscription = Effect.fnUntraced(function* (
 export const endSubscription = Effect.fnUntraced(function* (
   accountId: string,
 ): Effect.fn.Return<void, Error> {
-  const current = readSubscription(accountId);
-  mailStore.setKv(subscriptionKey(accountId), "");
+  const current = yield* atomic(
+    Effect.tap(readSubscription(accountId), () => mailStore.setKv(subscriptionKey(accountId), "")),
+  );
   if (!current) return;
   yield* tellGraph(accountId, `/subscriptions/${encodeURIComponent(current.id)}`, {
     method: "DELETE",

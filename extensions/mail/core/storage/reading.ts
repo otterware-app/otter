@@ -1,18 +1,42 @@
+import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
 import { NOT_SPAM_TRASH } from "./scope.ts";
-import type { MessageSummary, MessageDetail } from "@otter/contracts/mail-model";
+import { getDb, updatingThreads } from "./database.ts";
+import { addressSet, recipientsOf } from "./contacts.ts";
+import { threadPageQuery, matchedPage } from "./thread-index.ts";
 import {
+  readCopies,
+  readThreads,
+  readSummaries,
+  readIds,
+  readDetail,
   type MessageRow,
-  parseLabelIds,
+  isLabel,
+  jsonList,
   SUMMARY_COLUMNS,
   rowToSummary,
-  type ThreadRow,
   rowToThreadSummary,
   rowToDetail,
 } from "./rows.ts";
-import { stmt } from "@otter/runtime/sqlite";
-import { getDb, inTransaction } from "./database.ts";
-import { addressSet, recipientsOf } from "./contacts.ts";
-import { threadPageQuery, matchedPage } from "./thread-index.ts";
+
+const readSubject = S.decodeUnknownEffect(S.Array(S.Struct({ subject: S.String })));
+const readSender = S.decodeUnknownEffect(S.Array(S.Struct({ fromEmail: S.String })));
+const readCopyLabels = S.decodeUnknownEffect(
+  S.Array(S.Struct({ id: S.String, labelIds: jsonList, own: jsonList })),
+);
+const readRecipients = S.decodeUnknownEffect(
+  S.Array(S.Struct({ toField: S.String, cc: S.NullOr(S.String) })),
+);
+const readDraftRevision = S.decodeUnknownEffect(
+  S.Array(S.Struct({ draftRevision: S.NullOr(S.String) })),
+);
+const readReplyHeaders = S.decodeUnknownEffect(
+  S.Array(S.Struct({ messageIdHeader: S.NullOr(S.String), referencesHeader: S.NullOr(S.String) })),
+);
+const readDraftId = S.decodeUnknownEffect(S.Array(S.Struct({ draftId: S.NullOr(S.String) })));
+const readSessionDraft = S.decodeUnknownEffect(
+  S.Array(S.Struct({ draftId: S.String, messageId: S.String })),
+);
 
 /** Of copies with one Message-ID: the alias mailbox's own, then any but a draft, then the first. */
 function copyRank(row: MessageRow, alias: string | undefined): number {
@@ -20,19 +44,19 @@ function copyRank(row: MessageRow, alias: string | undefined): number {
     !!alias && (row.deliveredTo?.includes(`<${alias}>`) || row.fromEmail.toLowerCase() === alias)
       ? 0
       : 2;
-  return own + (parseLabelIds(row.labelIds).includes("DRAFT") ? 1 : 0);
+  return own + (row.labelIds.filter(isLabel).includes("DRAFT") ? 1 : 0);
 }
 
 /** Each message once, unread while any copy is; actions still take every copy (`getCopies`). */
-export function getThreadForReading(
+export const getThreadForReading = Effect.fnUntraced(function* (
   accountId: string,
   threadId: string,
   alias?: string,
-): MessageSummary[] {
-  const rows = stmt(
-    getDb(),
-    `SELECT ${SUMMARY_COLUMNS}, m.deliveredTo, m.messageIdHeader FROM messages m WHERE m.accountId = ? AND m.threadId = ? ORDER BY m.date ASC, m.id ASC`,
-  ).all(accountId, threadId) as unknown as MessageRow[];
+) {
+  const sql = yield* getDb;
+  const rows = yield* readCopies(
+    yield* sql`SELECT ${sql.literal(SUMMARY_COLUMNS)}, m.deliveredTo, m.messageIdHeader FROM messages m WHERE m.accountId = ${accountId} AND m.threadId = ${threadId} ORDER BY m.date ASC, m.id ASC`,
+  );
   const shown = new Map<string, { row: MessageRow; unread: boolean }>();
   for (const row of rows) {
     const key = row.messageIdHeader ?? row.id;
@@ -45,58 +69,56 @@ export function getThreadForReading(
     const kept = shown.get(row.messageIdHeader ?? row.id);
     return kept?.row === row ? [{ ...rowToSummary(row), unread: kept.unread }] : [];
   });
-}
+});
 
-const folderOf = (labelIds: string): string =>
-  parseLabelIds(labelIds)
+const folderOf = (labelIds: readonly unknown[]): string =>
+  labelIds
+    .filter(isLabel)
     .filter((id) => !["UNREAD", "STARRED", "IMPORTANT"].includes(id) && !id.startsWith("category:"))
     .sort()
     .join();
 
 /** With `sameFolder`, a Bcc'd copy beside it moves too, your own copy in Sent doesn't. */
-export function getCopies(accountId: string, messageId: string, sameFolder = false): string[] {
-  const rows = getDb()
-    .prepare(
-      `SELECT c.id, c.labelIds, m.labelIds AS own FROM messages m
+export const getCopies = Effect.fnUntraced(function* (
+  accountId: string,
+  messageId: string,
+  sameFolder = false,
+) {
+  const sql = yield* getDb;
+  const rows = yield* readCopyLabels(
+    yield* sql`SELECT c.id, c.labelIds, m.labelIds AS own FROM messages m
          JOIN messages c ON c.accountId = m.accountId AND c.threadId = m.threadId
                         AND c.messageIdHeader = m.messageIdHeader
-        WHERE m.accountId = ? AND m.id = ? AND c.id != m.id`,
-    )
-    .all(accountId, messageId) as unknown as { id: string; labelIds: string; own: string }[];
+        WHERE m.accountId = ${accountId} AND m.id = ${messageId} AND c.id != m.id`,
+  );
   const copies = rows.filter((r) => !sameFolder || folderOf(r.labelIds) === folderOf(r.own));
   return [messageId, ...copies.map((r) => r.id)];
-}
+});
 
-export function setDeliveredTo(
+export const setDeliveredTo = Effect.fnUntraced(function* (
   accountId: string,
   messages: { id: string; deliveredTo: string[] }[],
-): void {
+) {
+  const sql = yield* getDb;
   if (messages.length === 0) return;
-  const d = getDb();
-  const read = d.prepare("SELECT toField, cc FROM messages WHERE accountId = ? AND id = ?");
-  const write = d.prepare(
-    "UPDATE messages SET deliveredTo = ?, recipients = ? WHERE accountId = ? AND id = ?",
-  );
-  inTransaction(() => {
-    for (const m of messages) {
-      const row = read.get(accountId, m.id) as unknown as
-        | { toField: string; cc: string | null }
-        | undefined;
-      if (!row) continue;
-      write.run(
-        m.deliveredTo.length > 0 ? addressSet(m.deliveredTo) : null,
-        recipientsOf(row.toField, row.cc ?? undefined),
-        accountId,
-        m.id,
-      );
-    }
-  });
-}
 
-export function getThreadSummaries(accountId: string, threadIds: string[]): MessageSummary[] {
+  for (const m of messages) {
+    const [row] = yield* readRecipients(
+      yield* sql`SELECT toField, cc FROM messages WHERE accountId = ${accountId} AND id = ${m.id}`,
+    );
+    if (!row) continue;
+    yield* sql`UPDATE messages SET deliveredTo = ${m.deliveredTo.length > 0 ? addressSet(m.deliveredTo) : null}, recipients = ${recipientsOf(row.toField, row.cc ?? undefined)} WHERE accountId = ${accountId} AND id = ${m.id}`;
+  }
+}, updatingThreads);
+
+export const getThreadSummaries = Effect.fnUntraced(function* (
+  accountId: string,
+  threadIds: string[],
+) {
+  const sql = yield* getDb;
   if (threadIds.length === 0) return [];
-  const rows = getDb()
-    .prepare(
+  const rows = yield* readThreads(
+    yield* sql.unsafe(
       threadPageQuery(
         matchedPage(
           `
@@ -108,100 +130,109 @@ export function getThreadSummaries(accountId: string, threadIds: string[]): Mess
         ),
         false,
       ),
-    )
-    .all(accountId, JSON.stringify(threadIds), threadIds.length, 0) as unknown as ThreadRow[];
+      [accountId, JSON.stringify(threadIds), threadIds.length, 0],
+    ),
+  );
   const byThread = new Map(rows.map((r) => [r.threadId, rowToThreadSummary(r)]));
   return threadIds.flatMap((id) => {
     const row = byThread.get(id);
     return row ? [row] : [];
   });
-}
+});
 
-export function getThreadMessages(accountId: string, threadId: string): MessageSummary[] {
-  const d = getDb();
-  const rows = stmt(
-    d,
-    `SELECT ${SUMMARY_COLUMNS} FROM messages m WHERE m.accountId = ? AND m.threadId = ? ORDER BY m.date ASC, m.id ASC`,
-  ).all(accountId, threadId) as unknown as MessageRow[];
+export const getThreadMessages = Effect.fnUntraced(function* (accountId: string, threadId: string) {
+  const sql = yield* getDb;
+
+  const rows = yield* readSummaries(
+    yield* sql`SELECT ${sql.literal(SUMMARY_COLUMNS)} FROM messages m WHERE m.accountId = ${accountId} AND m.threadId = ${threadId} ORDER BY m.date ASC, m.id ASC`,
+  );
   return rows.map(rowToSummary);
-}
+});
 
-export function getThreadMessageIds(accountId: string, threadId: string): string[] {
-  const d = getDb();
-  const rows = d
-    .prepare("SELECT id FROM messages WHERE accountId = ? AND threadId = ?")
-    .all(accountId, threadId) as unknown as { id: string }[];
+export const getThreadMessageIds = Effect.fnUntraced(function* (
+  accountId: string,
+  threadId: string,
+) {
+  const sql = yield* getDb;
+
+  const rows = yield* readIds(
+    yield* sql`SELECT id FROM messages WHERE accountId = ${accountId} AND threadId = ${threadId}`,
+  );
   return rows.map((r) => r.id);
-}
+});
 
-export function getMessageSubject(accountId: string, messageId: string): string | undefined {
-  const row = stmt(getDb(), "SELECT subject FROM messages WHERE accountId = ? AND id = ?").get(
-    accountId,
-    messageId,
-  );
-  return typeof row?.subject === "string" ? row.subject : undefined;
-}
-
-export function getMessageSender(accountId: string, messageId: string): string | undefined {
-  const row = stmt(getDb(), "SELECT fromEmail FROM messages WHERE accountId = ? AND id = ?").get(
-    accountId,
-    messageId,
-  );
-  return typeof row?.fromEmail === "string" ? row.fromEmail : undefined;
-}
-
-export function getMessageDetail(accountId: string, messageId: string): MessageDetail | null {
-  const d = getDb();
-  const row = stmt(d, "SELECT * FROM messages WHERE accountId = ? AND id = ?").get(
-    accountId,
-    messageId,
-  ) as unknown as MessageRow | undefined;
-  if (!row || row.detailFetched !== 1) return null;
-  return rowToDetail(row);
-}
-
-export function getStoredDraftRevision(accountId: string, id: string): string | null {
-  const row = getDb()
-    .prepare("SELECT draftRevision FROM messages WHERE accountId = ? AND id = ?")
-    .get(accountId, id) as unknown as { draftRevision: string | null } | undefined;
-  return row?.draftRevision ?? null;
-}
-
-export function getStoredReplyHeaders(
+export const getMessageSubject = Effect.fnUntraced(function* (
   accountId: string,
   messageId: string,
-): { messageIdHeader: string | null; referencesHeader: string | null } {
-  const d = getDb();
-  const row = d
-    .prepare(
-      "SELECT messageIdHeader, referencesHeader FROM messages WHERE accountId = ? AND id = ?",
-    )
-    .get(accountId, messageId) as unknown as
-    | { messageIdHeader: string | null; referencesHeader: string | null }
-    | undefined;
+) {
+  const sql = yield* getDb;
+  const [row] = yield* readSubject(
+    yield* sql`SELECT subject FROM messages WHERE accountId = ${accountId} AND id = ${messageId}`,
+  );
+  return row?.subject;
+});
+
+export const getMessageSender = Effect.fnUntraced(function* (accountId: string, messageId: string) {
+  const sql = yield* getDb;
+  const [row] = yield* readSender(
+    yield* sql`SELECT fromEmail FROM messages WHERE accountId = ${accountId} AND id = ${messageId}`,
+  );
+  return row?.fromEmail;
+});
+
+export const getMessageDetail = Effect.fnUntraced(function* (accountId: string, messageId: string) {
+  const sql = yield* getDb;
+
+  const [row] = yield* readDetail(
+    yield* sql`SELECT * FROM messages WHERE accountId = ${accountId} AND id = ${messageId}`,
+  );
+  if (!row || row.detailFetched !== 1) return null;
+  return rowToDetail(row);
+});
+
+export const getStoredDraftRevision = Effect.fnUntraced(function* (accountId: string, id: string) {
+  const sql = yield* getDb;
+  const [row] = yield* readDraftRevision(
+    yield* sql`SELECT draftRevision FROM messages WHERE accountId = ${accountId} AND id = ${id}`,
+  );
+  return row?.draftRevision ?? null;
+});
+
+export const getStoredReplyHeaders = Effect.fnUntraced(function* (
+  accountId: string,
+  messageId: string,
+) {
+  const sql = yield* getDb;
+
+  const [row] = yield* readReplyHeaders(
+    yield* sql`SELECT messageIdHeader, referencesHeader FROM messages WHERE accountId = ${accountId} AND id = ${messageId}`,
+  );
   return {
     messageIdHeader: row?.messageIdHeader ?? null,
     referencesHeader: row?.referencesHeader ?? null,
   };
-}
+});
 
-export function getDraftId(accountId: string, messageId: string): string | null {
-  const d = getDb();
-  const own = d
-    .prepare("SELECT draftId FROM messages WHERE accountId = ? AND id = ?")
-    .get(accountId, messageId) as unknown as { draftId: string | null } | undefined;
+export const getDraftId = Effect.fnUntraced(function* (accountId: string, messageId: string) {
+  const sql = yield* getDb;
+
+  const [own] = yield* readDraftId(
+    yield* sql`SELECT draftId FROM messages WHERE accountId = ${accountId} AND id = ${messageId}`,
+  );
   return own?.draftId ?? null;
-}
+});
 
-export function getDraftForSession(accountId: string, sessionKey: string) {
-  const result = getDb()
-    .prepare(
-      `SELECT m.draftId, m.id AS messageId FROM message_labels ml
+export const getDraftForSession = Effect.fnUntraced(function* (
+  accountId: string,
+  sessionKey: string,
+) {
+  const sql = yield* getDb;
+  const [result] = yield* readSessionDraft(
+    yield* sql`SELECT m.draftId, m.id AS messageId FROM message_labels ml
      CROSS JOIN messages m ON m.accountId = ml.accountId AND m.id = ml.messageId
-     WHERE ml.accountId = ? AND ml.labelId = 'DRAFT' AND m.draftSessionKey = ?
-       AND m.draftId IS NOT NULL AND ${NOT_SPAM_TRASH}
+     WHERE ml.accountId = ${accountId} AND ml.labelId = 'DRAFT' AND m.draftSessionKey = ${sessionKey}
+       AND m.draftId IS NOT NULL AND ${sql.literal(NOT_SPAM_TRASH)}
      ORDER BY m.date DESC, m.rowid DESC LIMIT 1`,
-    )
-    .get(accountId, sessionKey) as unknown as { draftId: string; messageId: string } | undefined;
+  );
   return result ?? null;
-}
+});
