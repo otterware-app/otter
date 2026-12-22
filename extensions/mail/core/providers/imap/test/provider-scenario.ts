@@ -77,9 +77,7 @@ async function sync(accountId: string): Promise<MessageSummary[]> {
     update: () => {},
     bumpRevision: () => {},
     assertActive: () => {},
-    newMail: async (messages) => {
-      newMail.push(...messages);
-    },
+    newMail: (messages) => Effect.sync(() => void newMail.push(...messages)),
   };
   await Effect.runPromise(provider.sync(accountId, ctx));
   return newMail;
@@ -670,7 +668,7 @@ export function providerScenario(
         update: () => {},
         bumpRevision: () => {},
         assertActive: () => {},
-        newMail: async () => {},
+        newMail: () => Effect.void,
       }),
     );
     expect(provider.needsBackfill!(accountId)).toBe(false);

@@ -130,7 +130,7 @@ vi.mock("../folders.ts", async (original) => ({
 useNodePlatform();
 let account = "";
 let accounts = 0;
-const newMail = vi.fn<SyncContext["newMail"]>(async () => {});
+const newMail = vi.fn<SyncContext["newMail"]>(() => Effect.void);
 const sync = async () => {
   newMail.mockClear();
   server.calls.length = 0;
