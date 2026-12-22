@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { signInMethods } from "./auth.ts";
 import type { Db } from "./store.ts";
@@ -21,21 +22,24 @@ describe("signInMethods", () => {
       if (++calls === 1) throw internal();
       return [{ providerId: "google" }, { providerId: "credential" }];
     });
-    await expect(signInMethods(db, "user")).resolves.toEqual(["google", "password"]);
+    await expect(Effect.runPromise(signInMethods(db, "user"))).resolves.toEqual([
+      "google",
+      "password",
+    ]);
     expect(db.query.account.findMany).toHaveBeenCalledTimes(2);
   });
 
   it("fails with D1's last error when the second read fails too", async () => {
     const last = internal();
     const db = accounts(vi.fn().mockRejectedValueOnce(internal()).mockRejectedValueOnce(last));
-    await expect(signInMethods(db, "user")).rejects.toBe(last);
+    await expect(Effect.runPromise(signInMethods(db, "user"))).rejects.toBe(last);
     expect(db.query.account.findMany).toHaveBeenCalledTimes(2);
   });
 
   it("doesn't retry a bad query or any other error", async () => {
     for (const error of [failedQuery("no such column: provider_id"), new Error("bug")]) {
       const db = accounts(vi.fn().mockRejectedValue(error));
-      await expect(signInMethods(db, "user")).rejects.toBe(error);
+      await expect(Effect.runPromise(signInMethods(db, "user"))).rejects.toBe(error);
       expect(db.query.account.findMany).toHaveBeenCalledOnce();
     }
   });

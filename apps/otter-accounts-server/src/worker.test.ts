@@ -538,6 +538,28 @@ it("issues Drive tokens under the central issuer and rejects invalid redirects a
   expect(payload.events).toEqual({ "http://schemas.openid.net/event/backchannel-logout": {} });
 });
 
+it("keeps malformed social requests on the original validation and callback paths", async () => {
+  for (const path of ["/v1/auth/sign-in/social", "/v1/auth/link-social"]) {
+    const invalid = await request(path, json([], { origin: accounts }));
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+  }
+  const start = await request(
+    "/v1/auth/sign-in/social",
+    json({ callbackURL: false }, { origin: app }),
+    true,
+  );
+  expect(start.status).toBe(200);
+  expect(cookies(start)).toContain("__Host-otter-mail-login=");
+  const rejected = await request(
+    "/v1/auth/sign-in/social",
+    json({ callbackURL: ["https://other.example"] }, { origin: app }),
+    true,
+  );
+  expect(rejected.status).toBe(400);
+  expect(await rejected.json()).toEqual({ error: "Invalid Mail callback." });
+});
+
 it("rejects untrusted Mail callbacks and content-origin sign-in", async () => {
   expect(
     (
@@ -578,6 +600,12 @@ it("revokes existing Mail sessions and notifies Mail's private lifecycle endpoin
 it("requires same-origin confirmation and deletes the identity and Mail sessions together", async () => {
   const signed = await signIn();
   const native = await signIn(true, signed.user.email);
+  const malformed = await request(
+    "/otter/delete-account",
+    json(null, { cookie: signed.cookie, origin: accounts }),
+  );
+  expect(malformed.status).toBe(500);
+  expect(await malformed.json()).toEqual({ error: "Something went wrong." });
   expect(
     (
       await request(
