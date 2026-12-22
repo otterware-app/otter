@@ -215,6 +215,7 @@ const accountResources = new Set([
   "identity/microsoft",
   "identity/otter-account",
   "identity/realtime",
+  "migrations",
   "sqlite",
 ]);
 const productServices = new Map([
