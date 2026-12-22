@@ -34,10 +34,12 @@ vi.mock("@otter/runtime/identity/account-sync", () => ({
   canImportLocalPreferences: Effect.sync(() => account.canImport),
   syncAccountData: answering(account.sync),
   mutate: answering(account.mutate),
-  entry: (key: string) => account.prefs.get(key),
+  entry: (key: string) => Effect.sync(() => account.prefs.get(key)),
   entries: (prefix: string) =>
-    Array.from(account.prefs, ([key, value]) => ({ key, value })).filter(({ key }) =>
-      key.startsWith(prefix),
+    Effect.sync(() =>
+      Array.from(account.prefs, ([key, value]) => ({ key, value })).filter(({ key }) =>
+        key.startsWith(prefix),
+      ),
     ),
 }));
 vi.mock("@otter/runtime/modules", () => ({ runs: () => false, followUiPreferences: vi.fn() }));

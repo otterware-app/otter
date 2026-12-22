@@ -56,7 +56,7 @@ describe("connection ownership", () => {
     expect(await agentInventory()).toEqual(rows);
     await backend.invoke("calendar:sync");
     await vi.waitFor(() =>
-      expect(calendars.getEvent(personal.id, "primary", "event")).toBeTruthy(),
+      expect(Effect.runSync(calendars.getEvent(personal.id, "primary", "event"))).toBeTruthy(),
     );
     expect(network.some((path) => path.endsWith("/me/calendars"))).toBe(false);
 
@@ -84,7 +84,7 @@ describe("connection ownership", () => {
       resources: [{ granted: false }, { granted: false }],
     });
     expect(google).toHaveBeenCalledWith(personal.email, ["calendar"], undefined);
-    expect(calendars.getEvent(personal.id, "primary", "event")).toBeNull();
+    expect(Effect.runSync(calendars.getEvent(personal.id, "primary", "event"))).toBeNull();
     await expect(backend.invoke("connections:check", outlook)).resolves.toMatchObject({
       id: work.id,
       resources: [{ granted: true }, { granted: true }],
@@ -165,11 +165,11 @@ describe("connection ownership", () => {
     expect(await visible()).toBe(true);
     await backend.invoke("calendar:sync");
     await vi.waitFor(() =>
-      expect(calendars.getEvent(personal.id, "primary", "event")).toBeTruthy(),
+      expect(Effect.runSync(calendars.getEvent(personal.id, "primary", "event"))).toBeTruthy(),
     );
     await setUi("calendar:off", [personal.id]);
     expect(await visible()).toBe(false);
-    expect(calendars.getEvent(personal.id, "primary", "event")).toBeNull();
+    expect(Effect.runSync(calendars.getEvent(personal.id, "primary", "event"))).toBeNull();
   });
 
   it("routes per-instance actions, exposing only declared resources in both inventories", async () => {
