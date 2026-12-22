@@ -1,8 +1,22 @@
 /** Browser logout visits each cookie owner, including sessions predating Accounts. */
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import type { Context } from "hono";
 import { html, raw } from "hono/html";
 import { HTTPException } from "hono/http-exception";
+import { z } from "zod";
 import type { App } from "./env.ts";
+
+// The browser endpoints read properties from any non-null JSON body and forward the rest.
+export const browserBody = z.preprocess(
+  (value) => (value == null ? value : Object.fromEntries(Object.entries(value))),
+  z.record(z.string(), z.unknown()),
+);
+
+export const configuredHosts = (env: App["Bindings"]) =>
+  z
+    .record(z.string(), z.object({ app: z.string(), cookieDomain: z.string().optional() }))
+    .parse(JSON.parse(env.MAIL_HOSTS || "{}"));
 
 /**
  * Every Mail relay host, in the order browser sign-out visits them to clear their cookies: the
@@ -10,20 +24,20 @@ import type { App } from "./env.ts";
  */
 export function mailHosts(env: App["Bindings"]): string[] {
   const primary = env.MAIL_PRIMARY_URL ?? env.MAIL_AUTH_URL;
-  return [...Object.keys(JSON.parse(env.MAIL_HOSTS || "{}") as object), primary];
+  return [...Object.keys(configuredHosts(env)), primary];
 }
 
-export function requireOrigin(c: Context<App>, allowed: string[]) {
+export const requireOrigin = Effect.fnUntraced(function* (c: Context<App>, allowed: string[]) {
   if (!allowed.includes(c.req.header("origin") ?? ""))
-    throw new HTTPException(403, { message: "Start sign-out from Otter." });
-}
+    return yield* Effect.fail(new HTTPException(403, { message: "Start sign-out from Otter." }));
+});
 
-export async function logoutDestination(c: Context<App>) {
-  const app = (await c.req.parseBody()).app;
+export const logoutDestination = Effect.fnUntraced(function* (c: Context<App>) {
+  const app = (yield* attempt(() => c.req.parseBody())).app;
   if (app !== "mail" && app !== "drive" && app !== "accounts")
-    throw new HTTPException(400, { message: "Unknown app." });
+    return yield* Effect.fail(new HTTPException(400, { message: "Unknown app." }));
   return app;
-}
+});
 
 export function continueLogout(c: Context<App>, target: string, app: string) {
   const nonce = crypto.randomUUID();
@@ -159,22 +173,26 @@ export function continueLogout(c: Context<App>, target: string, app: string) {
     </html>`);
 }
 
-export async function endSession(c: Context<App>) {
+export const endSession = Effect.fnUntraced(function* (c: Context<App>) {
   // The caller checks the browser's Origin before invoking the auth endpoint.
   const headers = new Headers(c.req.raw.headers);
   headers.set("origin", new URL(c.req.url).origin);
   headers.set("content-type", "application/json");
   headers.delete("content-length");
   headers.delete("authorization"); // Browser logout never consumes a device bearer token.
-  const response = await c.var.auth.handler(
-    new Request(new URL("/v1/auth/sign-out", c.req.url), {
-      method: "POST",
-      headers,
-      body: "{}",
-    }),
+  const response = yield* attempt(() =>
+    c.var.auth.handler(
+      new Request(new URL("/v1/auth/sign-out", c.req.url), {
+        method: "POST",
+        headers,
+        body: "{}",
+      }),
+    ),
   );
   if (!response.ok)
-    throw new HTTPException(502, { message: "Could not sign out. Please try again." });
+    return yield* Effect.fail(
+      new HTTPException(502, { message: "Could not sign out. Please try again." }),
+    );
   for (const cookie of response.headers.getSetCookie())
     c.header("Set-Cookie", cookie, { append: true });
-}
+});

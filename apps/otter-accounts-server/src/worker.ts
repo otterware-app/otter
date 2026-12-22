@@ -1,3 +1,6 @@
+import { attempt, evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
+import { z } from "zod";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { IdentitySession, MailIdentity as MailIdentityRpc } from "@otter/contracts/identity";
 import { eq } from "drizzle-orm";
@@ -11,6 +14,8 @@ import { favicon } from "./page.ts";
 import { verification } from "./schema.ts";
 import { openDb } from "./store.ts";
 import {
+  browserBody,
+  configuredHosts,
   continueLogout,
   endSession,
   logoutDestination,
@@ -26,18 +31,22 @@ app.get("/favicon.svg", (c) =>
     "Cache-Control": "public, max-age=86400",
   }),
 );
-app.use(async (c, next) => {
-  if (c.env.MAINTENANCE === "true" && c.req.path !== "/health") {
-    c.header("Retry-After", "60");
-    return c.json({ error: "Account maintenance in progress. Please try again shortly." }, 503);
-  }
-  const db = openDb(c.env.DB);
-  c.set("db", db);
-  c.set("auth", createAuth(c.env, db, new URL(c.req.url).origin === c.env.MAIL_AUTH_URL));
-  c.header("Cache-Control", "no-store");
-  c.header("Referrer-Policy", "no-referrer");
-  await next();
-});
+app.use((c, next) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      if (c.env.MAINTENANCE === "true" && c.req.path !== "/health") {
+        c.header("Retry-After", "60");
+        return c.json({ error: "Account maintenance in progress. Please try again shortly." }, 503);
+      }
+      const db = openDb(c.env.DB);
+      c.set("db", db);
+      c.set("auth", createAuth(c.env, db, new URL(c.req.url).origin === c.env.MAIL_AUTH_URL));
+      c.header("Cache-Control", "no-store");
+      c.header("Referrer-Policy", "no-referrer");
+      yield* attempt(() => next());
+    }),
+  ),
+);
 app.onError((error, c) => {
   if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
   console.error("Accounts request failed", error);
@@ -47,94 +56,113 @@ app.get("/", (c) => c.redirect("/otter/account"));
 app.get("/health", (c) => c.json({ service: "otter-accounts" }));
 app.route("/otter", identity);
 app.route("/mail", mail);
-app.on(["GET", "POST"], "/v1/auth/*", async (c) => {
-  const url = new URL(c.req.url);
-  const legacy = url.origin === c.env.MAIL_AUTH_URL;
-  const response = (legacy && (await legacyAuth(c, url))) || (await socialSignIn(c, url, legacy));
-  return response || c.var.auth.handler(c.req.raw);
-});
+app.on(["GET", "POST"], "/v1/auth/*", (c) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const url = new URL(c.req.url);
+      const legacy = url.origin === c.env.MAIL_AUTH_URL;
+      const response =
+        (legacy && (yield* legacyAuth(c, url))) || (yield* socialSignIn(c, url, legacy));
+      return response || (yield* attempt(() => c.var.auth.handler(c.req.raw)));
+    }),
+  ),
+);
 
-async function legacyAuth(c: Context<App>, url: URL): Promise<Response | undefined> {
+const legacyAuth = Effect.fnUntraced(function* (c: Context<App>, url: URL) {
   switch (`${c.req.method} ${url.pathname}`) {
     case "POST /v1/auth/browser-sign-out/start":
-      requireOrigin(c, [c.env.APP_ORIGIN]);
+      yield* requireOrigin(c, [c.env.APP_ORIGIN]);
       return continueLogout(c, `${c.env.BETTER_AUTH_URL}/otter/sign-out`, "mail");
     case "POST /v1/auth/browser-sign-out":
-      return signOutOfMailHost(c, url);
+      return yield* signOutOfMailHost(c, url);
   }
   switch (url.pathname) {
     case "/v1/auth/callback/google":
-      return returnToHostWithStateCookie(c, url);
+      return yield* returnToHostWithStateCookie(c, url);
     case "/v1/auth/callback/otter":
-      return app.fetch(
-        new Request(`${c.env.MAIL_AUTH_URL}/mail/callback${url.search}`, c.req.raw),
-        c.env,
-        c.executionCtx,
+      return yield* attempt(async () =>
+        app.fetch(
+          new Request(`${c.env.MAIL_AUTH_URL}/mail/callback${url.search}`, c.req.raw),
+          c.env,
+          c.executionCtx,
+        ),
       );
   }
-}
+});
 
-async function signOutOfMailHost(c: Context<App>, url: URL): Promise<Response> {
+const signOutOfMailHost = Effect.fnUntraced(function* (c: Context<App>, url: URL) {
   const hosts = mailHosts(c.env);
-  requireOrigin(c, [c.env.BETTER_AUTH_URL, ...hosts]);
-  const destination = await logoutDestination(c);
-  await endSession(c);
+  yield* requireOrigin(c, [c.env.BETTER_AUTH_URL, ...hosts]);
+  const destination = yield* logoutDestination(c);
+  yield* endSession(c);
   const nextHost = hosts[hosts.indexOf(url.origin) + 1];
   const next = nextHost
     ? `${nextHost}/v1/auth/browser-sign-out`
     : `${c.env.DRIVE_ORIGIN}/api/auth/browser-sign-out`;
   return continueLogout(c, next, destination);
-}
+});
 
-async function returnToHostWithStateCookie(
-  c: Context<App>,
-  url: URL,
-): Promise<Response | undefined> {
+const returnToHostWithStateCookie = Effect.fnUntraced(function* (c: Context<App>, url: URL) {
   const identifier = url.searchParams.get("state");
   if (identifier === null) return undefined;
-  const state = await c.var.db.query.verification.findFirst({
-    where: eq(verification.identifier, identifier),
-  });
+  const state = yield* attempt(() =>
+    c.var.db.query.verification.findFirst({
+      where: eq(verification.identifier, identifier),
+    }),
+  );
   const isPending = state && state.expiresAt.getTime() > Date.now();
-  if (isPending && JSON.parse(state.value).otterAccounts === true)
+  if (
+    isPending &&
+    (yield* evaluate(
+      () =>
+        z.object({ otterAccounts: z.unknown().optional() }).safeParse(JSON.parse(state.value)).data
+          ?.otterAccounts,
+    )) === true
+  )
     return c.redirect(`${c.env.BETTER_AUTH_URL}${url.pathname}${url.search}`);
-}
+});
 
 const SIGN_IN = "/v1/auth/sign-in/social";
 const LINK = "/v1/auth/link-social";
 
-async function socialSignIn(
+const socialSignIn = Effect.fnUntraced(function* (
   c: Context<App>,
   { pathname }: URL,
   legacy: boolean,
-): Promise<Response | undefined> {
+) {
   const isSocial = pathname === SIGN_IN || pathname === LINK;
   if (c.req.method !== "POST" || !isSocial) return undefined;
-  const body = await c.req.json<Record<string, unknown>>();
+  const raw = yield* attempt(() => c.req.json<unknown>());
+  const body = yield* evaluate(() => browserBody.parse(raw));
   const startsInBrowser = pathname === SIGN_IN && !body.idToken;
   if (legacy && startsInBrowser)
-    return app.fetch(
-      new Request(`${c.env.MAIL_AUTH_URL}/mail/start`, {
-        method: "POST",
-        headers: c.req.raw.headers,
-        body: JSON.stringify(body),
-      }),
-      c.env,
-      c.executionCtx,
+    return yield* attempt(async () =>
+      app.fetch(
+        new Request(`${c.env.MAIL_AUTH_URL}/mail/start`, {
+          method: "POST",
+          headers: c.req.raw.headers,
+          body: JSON.stringify(body),
+        }),
+        c.env,
+        c.executionCtx,
+      ),
     );
-  const additionalData = { ...(body.additionalData as object), otterAccounts: !legacy };
-  return c.var.auth.handler(
-    new Request(c.req.raw, { method: "POST", body: JSON.stringify({ ...body, additionalData }) }),
+  const additionalData = {
+    ...browserBody.safeParse(body.additionalData).data,
+    otterAccounts: !legacy,
+  };
+  return yield* attempt(() =>
+    c.var.auth.handler(
+      new Request(c.req.raw, { method: "POST", body: JSON.stringify({ ...body, additionalData }) }),
+    ),
   );
-}
+});
 
-app.get("/.well-known/*", (c) => c.var.auth.handler(c.req.raw));
+app.get("/.well-known/*", (c) => Effect.runPromise(attempt(() => c.var.auth.handler(c.req.raw))));
 
 /** The env as a Mail relay host listed in MAIL_HOSTS sees it: its own callbacks, web app and cookies. */
 function forMailHost(env: Env, origin: string): Env {
-  const host = env.MAIL_HOSTS
-    ? (JSON.parse(env.MAIL_HOSTS) as Record<string, { app: string; cookieDomain?: string }>)[origin]
-    : undefined;
+  const host = configuredHosts(env)[origin];
   if (!host) return env;
   return {
     ...env,
@@ -152,41 +180,50 @@ function forMailHost(env: Env, origin: string): Env {
  * for another request if that one ends first (a relay client hanging up).
  */
 const sessionAuths = new WeakMap<Env, Auth>();
-async function sessionAuth(env: Env) {
+const sessionAuth = Effect.fnUntraced(function* (env: Env) {
   const kept = sessionAuths.get(env);
   if (kept) return kept;
   const created = createAuth(env, openDb(env.DB), true);
-  await created.$context;
+  yield* attempt(() => created.$context);
   sessionAuths.set(env, created);
   return created;
-}
+});
 
 /** Only Mail's private service binding reaches legacy hosts and session RPC. */
 export class MailIdentity extends WorkerEntrypoint<Env> implements MailIdentityRpc {
-  override async fetch(request: Request) {
-    const incoming = new URL(request.url);
-    const env = forMailHost(this.env, incoming.origin);
-    if (env === this.env) {
-      const canonical = new URL(this.env.MAIL_AUTH_URL);
-      incoming.protocol = canonical.protocol;
-      incoming.host = canonical.host;
-    }
-    return app.fetch(new Request(incoming, request), env, this.ctx);
+  override fetch(request: Request) {
+    return Effect.runPromise(
+      attempt(async () => {
+        const incoming = new URL(request.url);
+        const env = forMailHost(this.env, incoming.origin);
+        if (env === this.env) {
+          const canonical = new URL(this.env.MAIL_AUTH_URL);
+          incoming.protocol = canonical.protocol;
+          incoming.host = canonical.host;
+        }
+        return app.fetch(new Request(incoming, request), env, this.ctx);
+      }),
+    );
   }
   /** The session, with how its user can sign in: `user.signInMethods`. */
-  async getSession(headers: Record<string, string>): Promise<IdentitySession | null> {
-    if (this.env.MAINTENANCE === "true") throw new Error("Accounts maintenance in progress.");
-    const found = await (
-      await sessionAuth(this.env)
-    ).api.getSession({ headers: new Headers(headers) });
-    if (!found) return found;
-    return {
-      ...found,
-      user: {
-        ...found.user,
-        signInMethods: await signInMethods(openDb(this.env.DB), found.user.id),
-      },
-    };
+  getSession(headers: Record<string, string>): Promise<IdentitySession | null> {
+    const { env } = this;
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        if (env.MAINTENANCE === "true")
+          return yield* Effect.fail(new Error("Accounts maintenance in progress."));
+        const auth = yield* sessionAuth(env);
+        const found = yield* attempt(() => auth.api.getSession({ headers: new Headers(headers) }));
+        if (!found) return found;
+        return {
+          ...found,
+          user: {
+            ...found.user,
+            signInMethods: yield* signInMethods(openDb(env.DB), found.user.id),
+          },
+        };
+      }),
+    );
   }
 }
 

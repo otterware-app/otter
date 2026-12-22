@@ -12,6 +12,6 @@ function transient(error: unknown): boolean {
 }
 
 /** Reads once more after a transient D1 failure. Only for reads: a write may have landed. */
-export function retryingRead<T>(read: () => PromiseLike<T>): Promise<T> {
-  return Effect.runPromise(attempt(read).pipe(Effect.retry({ times: 1, while: transient })));
+export function retryingRead<T>(read: () => PromiseLike<T>) {
+  return attempt(read).pipe(Effect.retry({ times: 1, while: transient }));
 }
