@@ -1,6 +1,6 @@
 import * as Deferred from "effect/Deferred";
 import { createHash, randomBytes } from "node:crypto";
-import * as http from "node:http";
+import type * as http from "node:http";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -9,40 +9,13 @@ import { asError } from "@otter/shared/effects";
 import { signInPage } from "@otter/shared/sign-in-page";
 
 import { requestMain } from "../main-link.ts";
+import { close, listen } from "./loopback-server.ts";
 
 type Provider = "Google" | "Microsoft";
 type AuthorizationParameters = Effect.Effect<Record<string, string>, Error>;
 
 // Google's web OAuth clients register this exact port. Desktop clients accept any port.
 const GOOGLE_PORT = 42813;
-
-function listen(provider: Provider) {
-  return Effect.callback<http.Server, Error>((resume) => {
-    const server = http.createServer();
-    let port = provider === "Google" ? GOOGLE_PORT : 0;
-    const onError = (error: NodeJS.ErrnoException) => {
-      if (error.code !== "EADDRINUSE" || port === 0) {
-        resume(Effect.fail(error));
-        return;
-      }
-      port = 0;
-      server.listen(port, "127.0.0.1");
-    };
-    server.on("error", onError);
-    server.once("listening", () => {
-      server.off("error", onError);
-      resume(Effect.succeed(server));
-    });
-    server.listen(port, "127.0.0.1");
-  });
-}
-
-function close(server: http.Server) {
-  return Effect.callback<void>((resume) => {
-    server.close(() => resume(Effect.void));
-    server.closeAllConnections();
-  });
-}
 
 function requestCode(
   server: http.Server,
@@ -139,7 +112,7 @@ export function loopbackSignIn(provider: Provider, endpoint: string) {
     const signIn = Effect.gen(function* () {
       const params = yield* parameters;
       return yield* Effect.acquireUseRelease(
-        listen(provider),
+        listen(provider === "Google" ? GOOGLE_PORT : 0),
         (server) => requestCode(server, provider, endpoint, params),
         close,
       );

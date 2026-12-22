@@ -21,6 +21,18 @@ const openUserFile = (files: Platform["userFiles"], name: string, bytes: Uint8Ar
 
 const filesForCall = Effect.map(RequestOrigin, (origin) => interactionsFor(origin).userFiles);
 
+const attachmentOf = Effect.fnUntraced(function* (p?: {
+  accountId?: unknown;
+  messageId?: unknown;
+  attachmentId?: unknown;
+}) {
+  return [
+    yield* requiredMailbox(p?.accountId),
+    yield* requiredString(p?.messageId, "messageId"),
+    yield* requiredString(p?.attachmentId, "attachmentId"),
+  ] as const;
+});
+
 export const attachments = {
   pickAttachments: (p) =>
     Effect.gen(function* () {
@@ -31,20 +43,16 @@ export const attachments = {
 
   getAttachmentData: (p) =>
     Effect.gen(function* () {
-      const accountId = yield* requiredMailbox(p?.accountId);
-      const messageId = yield* requiredString(p?.messageId, "messageId");
-      const attachmentId = yield* requiredString(p?.attachmentId, "attachmentId");
-      return yield* getAttachmentData(accountId, messageId, attachmentId);
+      const file = yield* attachmentOf(p);
+      return yield* getAttachmentData(...file);
     }),
 
   openAttachment: (p) =>
     Effect.gen(function* () {
       const files = yield* filesForCall;
-      const accountId = yield* requiredMailbox(p?.accountId);
-      const messageId = yield* requiredString(p?.messageId, "messageId");
-      const attachmentId = yield* requiredString(p?.attachmentId, "attachmentId");
+      const file = yield* attachmentOf(p);
       const filename = yield* requiredString(p?.filename, "filename");
-      const bytes = yield* getAttachmentBytes(accountId, messageId, attachmentId);
+      const bytes = yield* getAttachmentBytes(...file);
       yield* openUserFile(files, filename, bytes);
       return { ok: true };
     }),
@@ -67,10 +75,8 @@ export const attachments = {
   getAttachment: (p) =>
     Effect.gen(function* () {
       const files = yield* filesForCall;
-      const accountId = yield* requiredMailbox(p?.accountId);
-      const messageId = yield* requiredString(p?.messageId, "messageId");
-      const attachmentId = yield* requiredString(p?.attachmentId, "attachmentId");
+      const file = yield* attachmentOf(p);
       const filename = yield* requiredString(p?.filename, "filename");
-      return yield* saveAttachment(accountId, messageId, attachmentId, filename, files);
+      return yield* saveAttachment(...file, filename, files);
     }),
 } satisfies Partial<Operations<MailOperations>>;

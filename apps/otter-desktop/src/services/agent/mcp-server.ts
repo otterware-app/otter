@@ -2,7 +2,7 @@ import { z } from "zod";
 import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
 import { randomBytes } from "node:crypto";
-import http from "node:http";
+import type http from "node:http";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -21,6 +21,7 @@ import { asError, attempt, evaluate } from "@otter/shared/effects";
 
 import { appInfo } from "../../backend-protocol.ts";
 import { logger } from "../../logger.ts";
+import { close, listen } from "../loopback-server.ts";
 import { agentCaller, closeAgentCallers } from "./connected-agents.ts";
 import { connectedAgentInstructions } from "./instructions.ts";
 import { deviceFiles } from "./local.ts";
@@ -188,34 +189,6 @@ function handle(
   );
 }
 
-function listen(port: number) {
-  return Effect.callback<http.Server, Error>((resume) => {
-    const server = http.createServer();
-    const onError = (error: NodeJS.ErrnoException) => {
-      if (!port || (error.code !== "EADDRINUSE" && error.code !== "EACCES")) {
-        resume(Effect.fail(error));
-        return;
-      }
-      logger.info("agent", "mcp port taken, moving", { port });
-      port = 0;
-      server.listen(port, "127.0.0.1");
-    };
-    server.on("error", onError);
-    server.once("listening", () => {
-      server.off("error", onError);
-      resume(Effect.succeed(server));
-    });
-    server.listen(port, "127.0.0.1");
-  });
-}
-
-function close(server: http.Server) {
-  return Effect.callback<void>((resume) => {
-    server.close(() => resume(Effect.void));
-    server.closeAllConnections();
-  });
-}
-
 function start(state: Host) {
   const controller = new AbortController();
   const ready = Deferred.makeUnsafe<string, Error>();
@@ -236,7 +209,8 @@ function start(state: Host) {
     if (state !== host()) return yield* Effect.fail(new Error(CLOSED));
     const run = yield* FiberSet.makeRuntime();
     const preferred = Number.isInteger(saved) && saved > 0 && saved <= 65535 ? saved : 0;
-    const server = yield* Effect.acquireRelease(listen(preferred), close);
+    const moving = () => logger.info("agent", "mcp port taken, moving", { port: preferred });
+    const server = yield* Effect.acquireRelease(listen(preferred, moving), close);
     const address = server.address();
     if (!address || typeof address === "string" || state !== host())
       return yield* Effect.fail(new Error(CLOSED));
