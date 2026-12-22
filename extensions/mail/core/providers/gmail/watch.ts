@@ -9,7 +9,11 @@ import { askGmail } from "./request.ts";
 
 const RENEW_AFTER_MS = 24 * 60 * 60_000;
 
-const watchState = z.object({ topic: z.string(), renewedAt: z.number(), expiration: z.number() });
+const watchState = z.looseObject({
+  topic: z.string(),
+  renewedAt: z.number(),
+  expiration: z.number(),
+});
 type Watch = z.infer<typeof watchState>;
 
 const watchKey = (accountId: string) => `gmailWatch:${accountId}`;
@@ -54,7 +58,7 @@ export const renewWatch = Effect.fnUntraced(function* (
         const expiration = Number(response.expiration ?? 0);
         mailStore.setKv(
           watchKey(accountId),
-          JSON.stringify({ topic, renewedAt: Date.now(), expiration } satisfies Watch),
+          JSON.stringify({ ...watch, topic, renewedAt: Date.now(), expiration } satisfies Watch),
         );
         logger.info("gmail-watch", "Watching", {
           accountId,

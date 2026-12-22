@@ -106,6 +106,23 @@ describe("persistent mail scheduling", () => {
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith("me", mail);
     expect(schedule.listSchedules()).toEqual([]);
   });
+  it("leaves unfamiliar schedule rows alone and keeps extra fields on scheduled mail", async () => {
+    const future = {
+      ...mail,
+      extra: "kept",
+      attachments: mail.attachments.map((file) => ({ ...file, extra: true })),
+    };
+    await Effect.runPromise(schedule.scheduleSend("me", future, Date.now() + 60_000));
+    database
+      .prepare(
+        "INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject) VALUES ('other','me','future',?,'pending','Future')",
+      )
+      .run(Date.now());
+    vi.setSystemTime(Date.now() + 60_000);
+    await Effect.runPromise(schedule.processDue);
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith("me", future);
+    expect(database.prepare("SELECT id FROM mail_schedule").all()).toEqual([{ id: "other" }]);
+  });
   it("loads overdue work from the durable queue after restarting the service", async () => {
     await Effect.runPromise(schedule.scheduleSend("me", mail, Date.now() + 60_000));
     await loadScheduler();

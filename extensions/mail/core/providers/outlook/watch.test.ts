@@ -53,6 +53,14 @@ describe("an Outlook mail subscription Graph can't validate", () => {
     expect(kv.get(`outlookSubscription:${ME}`)).toContain('"live"');
   });
 
+  it("preserves extra subscription fields when the relay changes", async () => {
+    const key = `outlookSubscription:${ME}`;
+    kv.set(key, JSON.stringify({ id: "old", notificationUrl: "old", expiration: 0, extra: true }));
+    graph.mockResolvedValueOnce({ id: "live" });
+    expect(await Effect.runPromise(renewSubscription(ME))).toBe(true);
+    expect(JSON.parse(kv.get(key)!)).toMatchObject({ id: "live", extra: true });
+  });
+
   it("still reports any other refusal", async () => {
     graph.mockRejectedValueOnce(
       new GraphError(400, "InvalidRequest", "Subscription validation request failed."),

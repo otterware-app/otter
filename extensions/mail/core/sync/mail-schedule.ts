@@ -101,7 +101,7 @@ export function markMailboxSchedulesForReview(accountId: string, previous: ImapS
   broadcast("gmail:schedule-failed");
 }
 
-const scheduledMail = z.object({
+const scheduledMail = z.looseObject({
   draftId: z.string().optional(),
   from: z.string().optional(),
   to: z.string(),
@@ -115,7 +115,7 @@ const scheduledMail = z.object({
   references: z.string().optional(),
   attachments: z
     .array(
-      z.object({
+      z.looseObject({
         key: z.string().optional(),
         name: z.string(),
         mimeType: z.string(),
@@ -126,20 +126,18 @@ const scheduledMail = z.object({
     .optional(),
 });
 
-const scheduleRows = z.array(
-  z.object({
-    id: z.string(),
-    accountId: z.string(),
-    kind: z.enum(["send", "snooze"]),
-    dueAt: z.number(),
-    state: z.enum(["pending", "running", "failed"]),
-    subject: z.string(),
-    threadId: z.string().nullable(),
-    error: z.string().nullable(),
-    serverId: z.string().nullable(),
-    originalMailbox: z.string().nullable(),
-  }),
-);
+const scheduleRow = z.looseObject({
+  id: z.string(),
+  accountId: z.string(),
+  kind: z.enum(["send", "snooze"]),
+  dueAt: z.number(),
+  state: z.enum(["pending", "running", "failed"]),
+  subject: z.string(),
+  threadId: z.string().nullable(),
+  error: z.string().nullable(),
+  serverId: z.string().nullable(),
+  originalMailbox: z.string().nullable(),
+});
 
 function schedules() {
   const rows = stmt(
@@ -149,7 +147,10 @@ function schedules() {
          FROM mail_schedule LEFT JOIN mail_schedule_origins USING (id)
         ORDER BY dueAt`,
   ).all();
-  return scheduleRows.parse(rows).map(({ originalMailbox, serverId, ...row }) => {
+  return rows.flatMap((value): { entry: MailSchedule; blocked: boolean }[] => {
+    const parsed = scheduleRow.safeParse(value);
+    if (!parsed.success) return [];
+    const { originalMailbox, serverId, ...row } = parsed.data;
     const entry: MailSchedule = { ...row, onServer: serverId !== null };
     if (originalMailbox !== null) {
       const current = imapSettingsOf(entry.accountId);
@@ -158,10 +159,10 @@ function schedules() {
         entry.subject = entry.kind === "send" ? "Scheduled message" : "Snoozed conversation";
         entry.threadId = null;
         entry.error = RECONNECT_ORIGINAL;
-        return { entry, blocked: true };
+        return [{ entry, blocked: true }];
       }
     }
-    return { entry, blocked: false };
+    return [{ entry, blocked: false }];
   });
 }
 

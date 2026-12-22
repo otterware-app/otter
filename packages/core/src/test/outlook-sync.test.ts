@@ -537,6 +537,23 @@ afterEach(() => {
 
 // Real background syncs: well under a second alone, seconds on a busy CI runner.
 describe("Outlook sync", { timeout: 15_000 }, () => {
+  it("keeps unfamiliar folder data while advancing readable deltas", async () => {
+    const { status, sync, mailStore, labelsOf } = await boot();
+    await until(() => status().fullSyncDone && !status().syncing, "the first sync");
+    const key = `outlookDelta:${account.id}`;
+    const delta = JSON.parse(mailStore.getKv(key)!);
+    delta.inbox.extra = "kept";
+    delta.future = { version: 2 };
+    mailStore.setKv(key, JSON.stringify(delta));
+    deliver("next", "inbox");
+    await sync();
+    expect(labelsOf("next")).toContain("INBOX");
+    const updated = JSON.parse(mailStore.getKv(key)!);
+    expect(updated.inbox.link).not.toBe(delta.inbox.link);
+    expect(updated.inbox.extra).toBe("kept");
+    expect(updated.future).toEqual({ version: 2 });
+  });
+
   it("lists every folder of a new mailbox, as labels", async () => {
     deliver("a", "inbox", { flagged: true, categories: ["Finance"] });
     deliver("b", "archive", { isRead: true, importance: "high" });

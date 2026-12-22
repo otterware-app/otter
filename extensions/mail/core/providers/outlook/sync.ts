@@ -69,14 +69,14 @@ const deltaPage = z.object({
     .nullish()
     .transform((link) => link ?? undefined),
 });
-const folderDelta = z.object({
+const folderDelta = z.looseObject({
   link: z.string(),
   done: z.boolean(),
   draftDates: z.boolean().optional(),
   label: z.string().nullish(),
   unlisted: z.array(z.string()).optional(),
 });
-const deltaState = z.record(z.string(), folderDelta);
+const deltaState = z.record(z.string(), z.unknown());
 type FolderDelta = z.infer<typeof folderDelta>;
 type DeltaState = z.infer<typeof deltaState>;
 
@@ -95,10 +95,12 @@ function writeDelta(accountId: string, state: DeltaState): void {
   store.setKv(deltaKey(accountId), JSON.stringify(state));
 }
 
-function setFolderDelta(accountId: string, folderId: string, delta: FolderDelta | null): void {
+const deltaFor = (state: DeltaState, folderId: string) =>
+  folderDelta.safeParse(state[folderId]).data;
+
+function setFolderDelta(accountId: string, folderId: string, delta: FolderDelta): void {
   const state = readDelta(accountId);
-  if (delta) state[folderId] = delta;
-  else delete state[folderId];
+  state[folderId] = { ...deltaFor(state, folderId), ...delta };
   writeDelta(accountId, state);
 }
 
@@ -193,7 +195,7 @@ const relabelFolders = Effect.fnUntraced(function* (
   ctx: SyncContext,
 ) {
   for (const folder of mailbox.folders) {
-    const state = readDelta(accountId)[folder.id];
+    const state = deltaFor(readDelta(accountId), folder.id);
     if (!state || isRefused(accountId, folder.id)) continue;
     // Listed before folders kept their label: only the Archive's has changed since.
     const had =
@@ -261,7 +263,7 @@ export const syncOutlook = Effect.fnUntraced(function* (
   const added: MessageSummary[] = [];
   let changed = false;
   for (const folder of mailbox.folders) {
-    const state = delta[folder.id];
+    const state = deltaFor(delta, folder.id);
     // Delta links keep the old field selection. Re-list Drafts once to recover
     // previously collapsed siblings and date each by its own last modification.
     if (folder.labelId === "DRAFT" && state && !state.draftDates) {
@@ -399,7 +401,6 @@ const followDelta = Effect.fnUntraced(function* (
   yield* writeSummaries(accountId, moved, ctx, true);
   yield* evaluate(ctx.assertActive);
   setFolderDelta(accountId, folder.id, {
-    ...readDelta(accountId)[folder.id],
     link: deltaLink,
     done: true,
   });
@@ -414,7 +415,7 @@ export function needsBackfill(accountId: string): boolean {
   const mailbox = mailboxOf(accountId);
   if (!mailbox) return false;
   const delta = readDelta(accountId);
-  return mailbox.folders.some((f) => !delta[f.id]?.done && !isRefused(accountId, f.id));
+  return mailbox.folders.some((f) => !deltaFor(delta, f.id)?.done && !isRefused(accountId, f.id));
 }
 
 type Listing = {
@@ -462,12 +463,12 @@ const storeListedPage = Effect.fnUntraced(function* (
   yield* writeSummaries(accountId, summaries, ctx);
   progress.synced += unknown.size;
   const next = page["@odata.nextLink"];
-  const before = readDelta(accountId)[folder.id] ?? { label: folder.labelId };
-  const unlisted = before.unlisted && stillUnlisted(accountId, before.unlisted, page, summaries);
+  const before = deltaFor(readDelta(accountId), folder.id);
+  const unlisted = before?.unlisted && stillUnlisted(accountId, before.unlisted, page, summaries);
   if (unlisted && !next) yield* reconcileUnlisted(accountId, unlisted, ctx);
   yield* evaluate(ctx.assertActive);
   setFolderDelta(accountId, folder.id, {
-    ...before,
+    ...(before ?? { label: folder.labelId }),
     draftDates: folder.labelId === "DRAFT" || undefined,
     link: next ?? page["@odata.deltaLink"] ?? firstDelta(folder.id),
     done: !next,
@@ -482,7 +483,7 @@ const listFolder = Effect.fnUntraced(function* (
 ): Effect.fn.Return<"listed" | "refused", Error> {
   const { accountId, mailbox, folder, ctx } = listing;
   if (isRefused(accountId, folder.id)) return "refused";
-  const state = readDelta(accountId)[folder.id];
+  const state = deltaFor(readDelta(accountId), folder.id);
   if (state?.done) return "listed";
   let next: string | undefined = state?.link ?? firstDelta(folder.id);
   while (next) {

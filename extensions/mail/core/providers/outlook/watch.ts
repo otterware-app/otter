@@ -27,7 +27,7 @@ import {
 const LIFETIME_MS = 70 * 60 * 60_000;
 const RENEW_BEFORE_MS = 24 * 60 * 60_000;
 
-const subscription = z.object({
+const subscription = z.looseObject({
   id: z.string(),
   notificationUrl: z.string(),
   expiration: z.number(),
@@ -92,6 +92,7 @@ export const renewSubscription = Effect.fnUntraced(function* (
         mailStore.setKv(
           subscriptionKey(accountId),
           JSON.stringify({
+            ...current,
             id,
             notificationUrl: target.notificationUrl,
             expiration,
