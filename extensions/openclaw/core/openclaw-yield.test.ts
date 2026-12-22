@@ -131,7 +131,9 @@ it("asks again to stop only the run it was stopping, though it yielded meanwhile
   });
   const { events, ended } = send();
   await vi.waitFor(() =>
-    expect(fixture.request).toHaveBeenCalledWith("question.list", expect.anything()),
+    expect(fixture.request).toHaveBeenCalledWith("question.list", expect.anything(), {
+      signal: expect.any(AbortSignal),
+    }),
   );
   openclaw.cancel("req-1");
   event("chat", { runId: "req-1", state: "final", yielded: true, message: { content: "" } });
@@ -146,7 +148,9 @@ it("ignores streams, states and approvals it doesn't know, whatever their name",
   gateway();
   const { events, ended } = send();
   await vi.waitFor(() =>
-    expect(fixture.request).toHaveBeenCalledWith("question.list", expect.anything()),
+    expect(fixture.request).toHaveBeenCalledWith("question.list", expect.anything(), {
+      signal: expect.any(AbortSignal),
+    }),
   );
   await tick();
   const before = events.length;
@@ -401,7 +405,11 @@ describe("an OpenClaw turn that hands off with sessions_yield", () => {
     event("chat", { runId: "req-1", state: "final", yielded: true });
     openclaw.cancel("req-1");
     await ended;
-    expect(fixture.request).toHaveBeenCalledWith("chat.abort", { sessionKey: "s" });
+    expect(fixture.request).toHaveBeenCalledWith(
+      "chat.abort",
+      { sessionKey: "s" },
+      { signal: expect.any(AbortSignal) },
+    );
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "error", message: "cancelled" });
   });
 
@@ -594,7 +602,13 @@ describe("runs the agent starts on its own", () => {
     gateway((method) => (method === "sessions.list" ? { sessions: [] } : undefined));
     const started: AgentRun[] = [];
     openclaw.watch!(settings, [{ id: "s", since: 0 }], (run) => started.push(run));
-    await vi.waitFor(() => expect(fixture.request).toHaveBeenCalledWith("sessions.subscribe", {}));
+    await vi.waitFor(() =>
+      expect(fixture.request).toHaveBeenCalledWith(
+        "sessions.subscribe",
+        {},
+        { signal: expect.any(AbortSignal) },
+      ),
+    );
     lifecycleStart("wake-1");
     lifecycleStart("wake-1");
     fixture.onEvent({
@@ -641,7 +655,11 @@ describe("runs the agent starts on its own", () => {
       started.push(run),
     );
     await vi.waitFor(() =>
-      expect(fixture.request).toHaveBeenCalledWith("sessions.list", { limit: 200 }),
+      expect(fixture.request).toHaveBeenCalledWith(
+        "sessions.list",
+        { limit: 200 },
+        { signal: expect.any(AbortSignal) },
+      ),
     );
     await tick();
     expect(started).toEqual([]);
@@ -866,7 +884,11 @@ describe("what an agent delivers to Otter", () => {
     const started: AgentRun[] = [];
     openclaw.watch!(settings, [], (run) => started.push(run));
     await vi.waitFor(() =>
-      expect(fixture.request).toHaveBeenCalledWith("sessions.list", { limit: 200 }),
+      expect(fixture.request).toHaveBeenCalledWith(
+        "sessions.list",
+        { limit: 200 },
+        { signal: expect.any(AbortSignal) },
+      ),
     );
     await tick();
     expect(started).toEqual([]);
@@ -884,10 +906,14 @@ describe("what an agent delivers to Otter", () => {
         },
       ]),
     );
-    expect(fixture.request).not.toHaveBeenCalledWith("chat.history", {
-      sessionKey: "agent:main:main",
-      limit: 200,
-    });
+    expect(fixture.request).not.toHaveBeenCalledWith(
+      "chat.history",
+      {
+        sessionKey: "agent:main:main",
+        limit: 200,
+      },
+      { signal: expect.any(AbortSignal) },
+    );
 
     // Once the chat exists it's watched like any other, from its last turn.
     openclaw.watch!(settings, [{ id: "agent:main:otter-mail:n-1", since: now }], (run) =>
@@ -1132,7 +1158,11 @@ describe("what an agent delivers to Otter", () => {
     const started: AgentRun[] = [];
     openclaw.watch!(settings, [{ id: "s", since: now - 1 }], (run) => started.push(run));
     await vi.waitFor(() =>
-      expect(fixture.request).toHaveBeenCalledWith("sessions.list", { limit: 200 }),
+      expect(fixture.request).toHaveBeenCalledWith(
+        "sessions.list",
+        { limit: 200 },
+        { signal: expect.any(AbortSignal) },
+      ),
     );
     await tick();
     expect(started).toEqual([]);
@@ -1180,7 +1210,11 @@ describe("what an agent delivers to Otter", () => {
     const started: AgentRun[] = [];
     openclaw.watch!(settings, [], (run) => started.push(run));
     await vi.waitFor(() =>
-      expect(fixture.request).toHaveBeenCalledWith("sessions.list", { limit: 200 }),
+      expect(fixture.request).toHaveBeenCalledWith(
+        "sessions.list",
+        { limit: 200 },
+        { signal: expect.any(AbortSignal) },
+      ),
     );
     await tick();
     expect(started).toEqual([]);
@@ -1237,7 +1271,11 @@ describe("what an agent delivers to Otter", () => {
       const started: AgentRun[] = [];
       openclaw.watch!(settings, [], (run) => started.push(run));
       await vi.waitFor(() =>
-        expect(fixture.request).toHaveBeenCalledWith("sessions.list", { limit: 200 }),
+        expect(fixture.request).toHaveBeenCalledWith(
+          "sessions.list",
+          { limit: 200 },
+          { signal: expect.any(AbortSignal) },
+        ),
       );
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       openclaw.delivered!(settings, key, kind ?? undefined);
@@ -1249,7 +1287,9 @@ describe("what an agent delivers to Otter", () => {
       const started = await point(() => ({ messages }));
       await vi.waitFor(() => expect(reads()).toBe(1));
       await vi.advanceTimersByTimeAsync(10);
-      expect(fixture.request).toHaveBeenCalledWith("chat.history", read);
+      expect(fixture.request).toHaveBeenCalledWith("chat.history", read, {
+        signal: expect.any(AbortSignal),
+      });
       expect(started).toEqual([]);
 
       messages = [delivered("d-far", "Your report is ready.", now)];

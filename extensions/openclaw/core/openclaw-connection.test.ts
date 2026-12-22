@@ -155,6 +155,20 @@ describe("an OpenClaw connection", () => {
     expect(fixture.clients[1]!.connected).toBe(true);
   });
 
+  it("detaches a pending resume when the socket closes without a response", async () => {
+    gateway((method) => (method === "chat.history" ? new Promise(() => {}) : undefined));
+    const { events, ended } = resume();
+    await flush();
+    expect(calls("chat.history")).toHaveLength(1);
+    const signal = fixture.request.mock.calls.find(([method]) => method === "chat.history")?.[2]
+      .signal;
+    expect(signal.aborted).toBe(false);
+    fixture.clients[0]!.options.onClose();
+    await ended;
+    expect(signal.aborted).toBe(true);
+    expect(events).toEqual([{ type: "error", requestId: "req-1", message: "detached" }]);
+  });
+
   it("stops an unfinished handshake immediately and ignores its late answer", async () => {
     gateway();
     fixture.deferHello = true;
@@ -168,6 +182,39 @@ describe("an OpenClaw connection", () => {
     expect((await connecting).status).not.toBe("ready");
     expect(fixture.request).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("announces a delivery once if the connection drops after advancing the cursor", async () => {
+    const started = vi.fn();
+    const read = vi.fn();
+    const now = Date.now();
+    gateway((method) => {
+      if (method === "sessions.list") return { sessions: [{ key: "s", updatedAt: now }] };
+      if (method === "chat.history")
+        return {
+          sessionId: "t",
+          messages: [
+            {
+              role: "assistant",
+              model: "automation-result",
+              content: "Ready",
+              __openclaw: { id: "delivery", seq: 2, recordTimestampMs: now },
+            },
+          ],
+        };
+      if (method === "agents.list") return new Promise(() => {});
+    });
+    openclaw.watch!(settings, [{ id: "s", since: now, cursor: "t:1" }], started, read);
+    await flush();
+    expect(read).toHaveBeenCalledWith("s", "t:2");
+    openclaw.watch!(settings, [{ id: "s", since: now, cursor: "t:2" }], started, read);
+    await flush();
+    expect(started).not.toHaveBeenCalled();
+    fixture.clients[0]!.options.onClose();
+    await flush(2_000);
+    expect(started).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requestId: "run:delivery:delivery" }),
+    );
   });
 
   it("cancels a pending delivery lookup, reconnect and heartbeat on shutdown", async () => {

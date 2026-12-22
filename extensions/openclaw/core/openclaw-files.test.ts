@@ -9,7 +9,8 @@ setPlatform({
   appVersion: "test",
   onResume: () => () => {},
 } as unknown as Platform);
-vi.mock("@openclaw/gateway-client/browser", () => ({
+vi.mock("@openclaw/gateway-client/browser", async (original) => ({
+  ...(await original<typeof import("@openclaw/gateway-client/browser")>()),
   GatewayBrowserDeviceAuthLifecycle: class {
     buildPlan = vi.fn();
     acceptHello = vi.fn();
@@ -43,11 +44,15 @@ describe("OpenClaw image previews", () => {
       "session",
       "file:///home/agent/test%20image.png",
     );
-    expect(fixture.request).toHaveBeenCalledWith("sessions.files.assets", {
-      sessionKey: "session",
-      path: "/home/agent/test image.png",
-      refs: ["test%20image.png"],
-    });
+    expect(fixture.request).toHaveBeenCalledWith(
+      "sessions.files.assets",
+      {
+        sessionKey: "session",
+        path: "/home/agent/test image.png",
+        refs: ["test%20image.png"],
+      },
+      { signal: expect.any(AbortSignal) },
+    );
     expect(file).toEqual({
       name: "test image.png",
       mimeType: "image/png",

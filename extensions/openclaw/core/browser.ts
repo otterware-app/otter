@@ -1,5 +1,8 @@
-import { type BrowserEvents, type BrowserView } from "@otter/core/extension-kit";
-import { isNotConfigured, pluginOutdated, type Gateway } from "./gateway.ts";
+import { readableRows, historySchema, rowSchema } from "./rows.ts";
+import { read, pluginOutdated, type Gateway } from "./gateway.ts";
+import { z } from "zod";
+import * as Effect from "effect/Effect";
+import { evaluate, type BrowserView } from "@otter/core/extension-kit";
 import {
   type SessionForkMetadata,
   extractForkMetadata,
@@ -23,125 +26,176 @@ const HISTORY_LIMIT = 200;
 const TAB_GONE = /not running|not found|no such|closed/i;
 
 const readHistory = (g: Gateway, sessionKey: string) =>
-  g.client.request<{ messages?: Row[]; sessionInfo?: Row }>("chat.history", {
-    sessionKey,
-    limit: HISTORY_LIMIT,
-  });
+  g.client
+    .request("chat.history", {
+      sessionKey,
+      limit: HISTORY_LIMIT,
+    })
+    .pipe(read(historySchema));
 
-async function describeSession(g: Gateway, key: string): Promise<Row | undefined> {
-  const described = await g.client
-    .request<{ session?: Row | null }>("sessions.describe", { key })
-    .catch(() => undefined);
+const describeSession = Effect.fnUntraced(function* (
+  g: Gateway,
+  key: string,
+): Effect.fn.Return<Row | undefined, Error> {
+  const described = yield* g.client
+    .request("sessions.describe", { key })
+    .pipe(read(z.object({ session: z.union([rowSchema, z.null()]).optional().catch(undefined) })))
+    .pipe(Effect.catch(() => Effect.succeed(undefined)));
   const session = described?.session;
   return session && typeof session === "object" && !Array.isArray(session) ? session : undefined;
-}
+});
 
-async function readParentRows(g: Gateway, meta: SessionForkMetadata): Promise<Row[] | undefined> {
+const readParentRows = Effect.fnUntraced(function* (
+  g: Gateway,
+  meta: SessionForkMetadata,
+): Effect.fn.Return<Row[] | undefined, Error> {
   const parentKey = forkParentKeyOf(meta);
   if (!parentKey) return undefined;
-  return readHistory(g, parentKey)
-    .then(({ messages }) => messages ?? [])
-    .catch(() => undefined);
-}
+  return yield* readHistory(g, parentKey)
+    .pipe(Effect.map(({ messages }) => messages ?? []))
+    .pipe(Effect.catch(() => Effect.succeed(undefined)));
+});
 
-async function ownBrowserTarget(g: Gateway, sessionId: string): Promise<SessionBrowserTarget> {
-  const { messages, sessionInfo } = await readHistory(g, sessionId);
+const ownBrowserTarget = Effect.fnUntraced(function* (
+  g: Gateway,
+  sessionId: string,
+): Effect.fn.Return<SessionBrowserTarget, Error> {
+  const { messages, sessionInfo } = yield* readHistory(g, sessionId);
   const rows = messages ?? [];
   const listed = extractForkMetadata(sessionInfo);
   const target = sessionBrowserTargetOf(ownSessionRows(rows, listed));
   if (target.kind !== "host" && !isForkMetadata(listed)) return target;
 
-  const described = await describeSession(g, sessionId);
+  const described = yield* describeSession(g, sessionId);
   const isLineageListed = isForkMetadata(listed) || sessionInfo?.forkedFromParent === false;
   if (!isLineageListed && !described) return { kind: "pending" };
   const lineage = extractForkMetadata(sessionInfo, described);
   if (!isForkMetadata(lineage)) return target;
-  return sessionBrowserTargetOf(ownSessionRows(rows, lineage, await readParentRows(g, lineage)));
-}
+  return sessionBrowserTargetOf(ownSessionRows(rows, lineage, yield* readParentRows(g, lineage)));
+});
 
-async function hostTabView(
+const hostTabView = Effect.fnUntraced(function* (
   g: Gateway,
   gatewayUrl: string,
   { targetId, profile, url }: HostTarget,
   size: { width: number; height: number },
-): Promise<BrowserView | null> {
-  try {
-    const view = await g.client.request<{ wsPath: string; targetId?: string; url?: string }>(
-      "browser.request",
-      {
+): Effect.fn.Return<BrowserView | null, Error> {
+  const answer = yield* Effect.result(
+    g.client
+      .request("browser.request", {
         method: "POST",
         path: "/screencast",
         target: "host",
         ...(profile ? { query: { profile } } : {}),
         body: { targetId, maxWidth: size.width, maxHeight: size.height, quality: 70 },
-      },
-    );
-    if (!view) return null;
-    return {
-      targetId: view.targetId ?? targetId,
-      url: new URL(view.wsPath.replace(/^\//, ""), `${gatewayUrl.replace(/\/$/, "")}/`).href,
-      page: view.url ?? url,
-      profile,
-    };
-  } catch (error) {
+      })
+      .pipe(
+        read(
+          z
+            .object({
+              wsPath: z.string(),
+              targetId: z.string().optional().catch(undefined),
+              url: z.string().optional().catch(undefined),
+            })
+            .nullish(),
+        ),
+      ),
+  );
+  if (answer._tag === "Failure") {
+    const error = answer.failure;
     if (isScreencastUnsupported(error))
       return { url: null, page: url, profile, unsupported: screencastUnsupportedMessage(error) };
     if (TAB_GONE.test(String(error))) return null;
-    throw error;
+    return yield* Effect.fail(error);
   }
-}
-
+  const view = answer.success;
+  if (!view) return null;
+  return {
+    targetId: view.targetId ?? targetId,
+    url: yield* evaluate(
+      () => new URL(view.wsPath.replace(/^\//, ""), `${gatewayUrl.replace(/\/$/, "")}/`).href,
+    ),
+    page: view.url ?? url,
+    profile,
+  };
+});
+const browserEvents = z.object({
+  run: z.string(),
+  seq: z.number(),
+  dialog: z
+    .object({ dialogType: z.string(), message: z.string(), defaultPrompt: z.string() })
+    .nullable()
+    .catch(null),
+  field: z.boolean().optional().catch(undefined),
+  events: readableRows(z.looseObject({ type: z.string(), seq: z.number() })).catch([]),
+});
 export function browserMethods(
   gateway: Session["connection"]["gateway"],
 ): Methods<"browserView" | "browserInput" | "browserEvents" | "browserUpload"> {
   return {
-    async browserView(settings, sessionId, { width, height, except }) {
-      const g = await gateway(settings).catch((error: unknown) => {
-        if (isNotConfigured(error)) return null;
-        throw error;
-      });
-      if (!g) return null;
-      const target = await ownBrowserTarget(g, sessionId);
-      switch (target.kind) {
-        case "none":
-          return null;
-        case "node":
-          return { url: null, page: target.url, unsupported: NODE_BROWSER_UNSUPPORTED };
-        case "pending":
-          return { url: null, page: target.url, pending: true };
-        case "host":
-          if (target.targetId === except) return { targetId: except, url: null };
-          return hostTabView(g, settings.url, target, { width, height });
-      }
+    browserView(settings, sessionId, { width, height, except }) {
+      return Effect.runPromise(
+        Effect.gen(function* (): Effect.fn.Return<BrowserView | null, Error> {
+          const g = yield* gateway(settings).pipe(
+            Effect.catchTag("NotConfigured", () => Effect.succeed(null)),
+          );
+          if (!g) return null;
+          const target = yield* ownBrowserTarget(g, sessionId);
+          switch (target.kind) {
+            case "none":
+              return null;
+            case "node":
+              return { url: null, page: target.url, unsupported: NODE_BROWSER_UNSUPPORTED };
+            case "pending":
+              return { url: null, page: target.url, pending: true };
+            case "host":
+              if (target.targetId === except) return { targetId: except, url: null };
+              return yield* hostTabView(g, settings.url, target, { width, height });
+          }
+        }),
+      );
     },
 
     // Through the Otter plugin on the gateway (otter.browser.*), which replays it in Chromium.
-    async browserInput(settings, { targetId, profile, take, seq, events }) {
-      const g = await gateway(settings);
-      await g.client
-        .request(
-          take === undefined ? "otter.browser.input" : "otter.browser.control",
-          take === undefined ? { targetId, profile, seq, events } : { targetId, profile, take },
-        )
-        .catch(pluginOutdated);
+    browserInput(settings, { targetId, profile, take, seq, events }) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const g = yield* gateway(settings);
+          yield* g.client
+            .request(
+              take === undefined ? "otter.browser.input" : "otter.browser.control",
+              take === undefined ? { targetId, profile, seq, events } : { targetId, profile, take },
+            )
+            .pipe(Effect.mapError(pluginOutdated));
+        }),
+      );
     },
 
-    async browserEvents(settings, { targetId, profile, since, run, waitMs }) {
-      const g = await gateway(settings);
-      return g.client
-        .request<BrowserEvents>(
-          "otter.browser.events",
-          { targetId, profile, since, run, waitMs },
-          { timeoutMs: waitMs + 15_000 },
-        )
-        .catch(pluginOutdated);
+    browserEvents(settings, { targetId, profile, since, run, waitMs }) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const g = yield* gateway(settings);
+          return yield* g.client
+            .request(
+              "otter.browser.events",
+              { targetId, profile, since, run, waitMs },
+              { timeoutMs: waitMs + 15_000 },
+            )
+            .pipe(read(browserEvents))
+            .pipe(Effect.mapError(pluginOutdated));
+        }),
+      );
     },
 
-    async browserUpload(settings, { targetId, profile, files }) {
-      const g = await gateway(settings);
-      await g.client
-        .request("otter.browser.upload", { targetId, profile, files }, { timeoutMs: 60_000 })
-        .catch(pluginOutdated);
+    browserUpload(settings, { targetId, profile, files }) {
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const g = yield* gateway(settings);
+          yield* g.client
+            .request("otter.browser.upload", { targetId, profile, files }, { timeoutMs: 60_000 })
+            .pipe(Effect.mapError(pluginOutdated));
+        }),
+      );
     },
   };
 }

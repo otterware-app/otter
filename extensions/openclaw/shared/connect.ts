@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { useEffect, useState } from "react";
 import {
   disabledAgents,
@@ -45,10 +46,9 @@ export const gatewayHost = (address: string) =>
 /** The gateway address a setup code holds, or "". */
 export function setupCodeUrl(code: string): string {
   try {
-    const json = JSON.parse(atob(code.trim().replace(/-/g, "+").replace(/_/g, "/"))) as {
-      url?: unknown;
-    };
-    return typeof json.url === "string" ? json.url : "";
+    return z
+      .object({ url: z.string() })
+      .parse(JSON.parse(atob(code.trim().replace(/-/g, "+").replace(/_/g, "/")))).url;
   } catch {
     return "";
   }

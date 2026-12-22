@@ -1,3 +1,4 @@
+import { z } from "zod";
 import * as Effect from "effect/Effect";
 import {
   attempt,
@@ -19,7 +20,7 @@ import { normalizeOpenClawUrl, openClawAgent, parseOpenClawSetupCode } from "./o
 const str = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
 function agentOf(params: unknown): AgentId {
-  const id = str((params as Record<string, unknown> | undefined)?.agent);
+  const id = str(z.object({ agent: z.string() }).safeParse(params).data?.agent);
   if (!id) throw new Error("Choose an agent.");
   return id;
 }

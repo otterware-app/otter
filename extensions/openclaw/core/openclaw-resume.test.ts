@@ -14,7 +14,8 @@ setPlatform({
   log: () => {},
   onResume: () => () => {},
 } as unknown as Platform);
-vi.mock("@openclaw/gateway-client/browser", () => ({
+vi.mock("@openclaw/gateway-client/browser", async (original) => ({
+  ...(await original<typeof import("@openclaw/gateway-client/browser")>()),
   GatewayBrowserDeviceAuthLifecycle: class {
     buildPlan = vi.fn();
     acceptHello = vi.fn();
@@ -349,7 +350,13 @@ describe("OpenClaw runs picked up again", () => {
           questions: [{ questionId: "pick", header: "Pick", question: "Which?", options: [] }],
         },
       });
-    await vi.waitFor(() => expect(fixture.request).toHaveBeenCalledWith("question.list", {}));
+    await vi.waitFor(() =>
+      expect(fixture.request).toHaveBeenCalledWith(
+        "question.list",
+        {},
+        { signal: expect.any(AbortSignal) },
+      ),
+    );
     ask("ask-other", "elsewhere");
     ask("ask-deep", "s:grandchild");
     await vi.waitFor(() => expect(events.some((e) => e.type === "question")).toBe(true));
@@ -379,7 +386,9 @@ describe("OpenClaw runs picked up again", () => {
     const started: string[] = [];
     openclaw.watch!(settings, [{ id: "s", since: 0 }], (run) => started.push(run.requestId));
     await vi.waitFor(() =>
-      expect(fixture.request).toHaveBeenCalledWith("sessions.subscribe", expect.anything()),
+      expect(fixture.request).toHaveBeenCalledWith("sessions.subscribe", expect.anything(), {
+        signal: expect.any(AbortSignal),
+      }),
     );
     const run = { sessionKey: "s", runId: "talk-1" };
     fixture.onEvent({

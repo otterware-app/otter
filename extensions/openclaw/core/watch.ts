@@ -1,6 +1,10 @@
+import { historySchema, sessionsSchema, rowSchema, ownValue, sendKeyOf } from "./rows.ts";
+import * as Schedule from "effect/Schedule";
+import { read, NotConfigured, type Gateway } from "./gateway.ts";
+import { z } from "zod";
+import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import { logger, type AgentRun } from "@otter/core/extension-kit";
-import { isNotConfigured, type Gateway } from "./gateway.ts";
 import { ownsRun, AGENT_RUN, type Turn } from "./run-state.ts";
 import {
   remember,
@@ -17,7 +21,6 @@ import {
   DELIVERY_WRITTEN_MS,
 } from "./deliveries.ts";
 import { runOf, isDelivery } from "./transcript.ts";
-import { ownValue, sendKeyOf } from "./rows.ts";
 import {
   agentNames,
   deliveredAt,
@@ -111,7 +114,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   function onAgentEvent(sessionKey: string, payload: Record<string, unknown>): void {
     const { runId } = payload;
     if (payload.stream !== "lifecycle" || typeof runId !== "string") return;
-    const phase = (payload.data as { phase?: unknown } | undefined)?.phase;
+    const phase = rowSchema.safeParse(payload.data).data?.phase;
     if (phase === "end" || phase === "error") going.delete(runId);
     if (phase !== "start") return;
     remember(going, runId);
@@ -121,7 +124,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   }
 
   function onMessage(sessionKey: string, payload: Record<string, unknown>): void {
-    const row = payload.message as Record<string, unknown> | undefined;
+    const row = rowSchema.safeParse(payload.message).data;
     const key = row?.role === "user" ? sendKeyOf(row) : undefined;
     if (!key) return;
     remember(sent, key);
@@ -151,7 +154,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   };
 
   listeners.add(({ event, payload: received }) => {
-    const payload = (received ?? {}) as Record<string, unknown>;
+    const payload = received ?? {};
     const { sessionKey } = payload;
     if (typeof sessionKey !== "string" || !watching?.sessions.has(sessionKey)) return;
     ownValue(eventHandlers, event)?.(sessionKey, payload);
@@ -166,31 +169,44 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   function scheduleWatch(delay: number): void {
     if (activity.closed || !watching) return;
     rewatch?.interruptUnsafe();
-    rewatchPending = true;
-    rewatch = activity.after(delay, () => {
-      rewatchPending = false;
-      void ensureWatching(delay);
-    });
+    rewatchPending = delay > 0;
+    rewatch = activity.run(
+      ensureWatching.pipe(
+        Effect.retry({
+          schedule: Schedule.forever.pipe(
+            Schedule.addDelay(({ attempt }) =>
+              Effect.succeed(Math.min((delay || 500) * 2 ** attempt, 60000)),
+            ),
+          ),
+          while: (error) => {
+            if (error instanceof NotConfigured || !watching) return false;
+            rewatchPending = true;
+            logger.info("agent", "openclaw watch failed");
+            return true;
+          },
+        }),
+        (work) => (delay ? work.pipe(Effect.delay(delay)) : work),
+        Effect.ignore,
+      ),
+    );
   }
-
-  async function ensureWatching(delay = 0): Promise<void> {
+  const ensureWatching = Effect.gen(function* () {
+    rewatchPending = false;
     if (!watching) return;
-    try {
-      const g = await gateway(watching.settings);
-      if (activity.closed || !watching || connection.current?.client !== g.client) return;
-      if (g.client === watchedClient) return;
-      await g.client.request("sessions.subscribe", {});
-      // What yielded while this device wasn't listening is read from history now.
-      continuing.clear();
-      await catchUpSessions(g);
-      if (watching && connection.current?.client === g.client) watchedClient = g.client;
-    } catch (error) {
-      // No gateway to watch until one is connected (which watches again).
-      if (isNotConfigured(error)) return;
-      logger.info("agent", "openclaw watch failed", { error: String(error) });
-      scheduleWatch(Math.min(Math.max(delay * 2, RECONNECT_DELAYS_MS[0]), 60_000));
-    }
-  }
+    const g = yield* gateway(watching.settings);
+    if (
+      activity.closed ||
+      !watching ||
+      connection.current?.client !== g.client ||
+      g.client === watchedClient
+    )
+      return;
+    yield* g.client.request("sessions.subscribe", {});
+    if (connection.current?.client !== g.client) return;
+    continuing.clear();
+    yield* catchUpSessions(g);
+    if (watching && connection.current?.client === g.client) watchedClient = g.client;
+  });
 
   /**
    * Chats to catch up on whatever their last activity, from their last message
@@ -208,12 +224,21 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
 
   function catchUpNow(): void {
     if (!watching) return;
-    if (watchedClient)
-      void connection.current?.ready.then(catchUpSessions).catch(() => {
-        watchedClient = null;
-        scheduleWatch(RECONNECT_DELAYS_MS[0]);
-      });
-    else void ensureWatching();
+    if (!watchedClient) return scheduleWatch(0);
+    const current = connection.current;
+    if (!current) return;
+    activity.run(
+      current.ready.pipe(
+        Effect.flatMap(catchUpSessions),
+        Effect.catch(() =>
+          Effect.sync(() => {
+            if (current !== connection.current) return;
+            watchedClient = null;
+            scheduleWatch(RECONNECT_DELAYS_MS[0]);
+          }),
+        ),
+      ),
+    );
   }
 
   let catchingUp: Fiber.Fiber<void> | undefined;
@@ -230,7 +255,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     const common = {
       key,
       backlog,
-      active: (row.activeRunIds as string[] | undefined) ?? [],
+      active: z.array(z.string()).catch([]).parse(row.activeRunIds),
       changedAt: Math.max(Number(row.lastActivityAt) || 0, Number(row.updatedAt) || 0),
     };
     if (watchedSince === undefined)
@@ -242,20 +267,25 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   const isUnchanged = ({ key, cursor, active, changedAt }: Reading): boolean =>
     cursor !== undefined && active.length === 0 && readAt.get(key) === changedAt;
 
-  async function readHistory(g: Gateway, { key, isWatched }: Reading, limit: number) {
-    const history = g.client.request<{
-      sessionId?: string;
-      messages?: Record<string, unknown>[];
-      sessionInfo?: { activeRunIds?: string[] };
-    }>("chat.history", { sessionKey: key, limit });
-    return isWatched ? history : history.catch(() => null);
-  }
+  const readHistory = Effect.fnUntraced(function* (
+    g: Gateway,
+    { key, isWatched }: Reading,
+    limit: number,
+  ) {
+    const history = g.client
+      .request("chat.history", { sessionKey: key, limit })
+      .pipe(read(historySchema));
+    return yield* isWatched ? history : history.pipe(Effect.catch(() => Effect.succeed(null)));
+  });
 
-  async function readRows(g: Gateway, reading: Reading): Promise<ReadRows | null> {
+  const readRows = Effect.fnUntraced(function* (
+    g: Gateway,
+    reading: Reading,
+  ): Effect.fn.Return<ReadRows | null, Error> {
     const { key, isWatched, cursor, changedAt } = reading;
     const onlyNeedsCursor = isWatched && cursor === undefined && isQuiet(reading);
-    const history = await readHistory(g, reading, onlyNeedsCursor ? 1 : 200);
-    if (!history) return null;
+    const history = yield* readHistory(g, reading, onlyNeedsCursor ? 1 : 200);
+    if (!history || connection.current?.client !== g.client) return null;
     const { sessionId, messages, sessionInfo } = history;
     const rows = messages ?? [];
     readAt.set(key, changedAt);
@@ -264,7 +294,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     if (onlyNeedsCursor) return null;
     const active = [...new Set([...reading.active, ...(sessionInfo?.activeRunIds ?? [])])];
     return { sessionId, rows, active };
-  }
+  });
 
   function unseenRuns(
     { key, isWatched, cursor, since, backlog }: Reading,
@@ -283,56 +313,64 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     return !isWatched && pointer?.kind ? tappedRuns(missed, rows, active, pointer) : missed;
   }
 
-  async function sessionsToCatchUp(
+  const sessionsToCatchUp = Effect.fnUntraced(function* (
     g: Gateway,
     delivered: Map<string, Pointer>,
-  ): Promise<Record<string, unknown>[]> {
-    const { sessions = [] } = await g.client.request<{ sessions?: Record<string, unknown>[] }>(
-      "sessions.list",
-      { limit: 200 },
-    );
+  ): Effect.fn.Return<Record<string, unknown>[], Error> {
+    const { sessions } = yield* g.client
+      .request("sessions.list", { limit: 200 })
+      .pipe(read(sessionsSchema));
     const listed = new Set(sessions.map((row) => String(row.key)));
     const unlisted = [...delivered.keys()].filter((key) => !listed.has(key));
     return [...sessions, ...unlisted.map((key) => ({ key }))];
-  }
+  });
 
-  async function announceRuns(
+  const announceRuns = Effect.fnUntraced(function* (
     g: Gateway,
     { key, isWatched }: Reading,
     session: Record<string, unknown>,
     rows: Record<string, unknown>[],
     runs: string[],
     agent: string | undefined,
-  ): Promise<void> {
+    version: number,
+  ): Effect.fn.Return<void, Error> {
     for (const id of runs) {
       const at = deliveredAt(rows, id);
-      const delivery = await deliveryOf(g, rows, id, agent);
+      const delivery = yield* deliveryOf(g, rows, id, agent);
+      if (connection.version !== version) return;
       const title = isWatched
         ? undefined
         : (automationTitle(delivery, at) ?? sessionTitle(session) ?? agent);
       announce(key, id, { title, deliveredAt: at, delivery });
     }
-  }
+  });
 
-  async function catchUpSessions(g: Gateway): Promise<void> {
+  const catchUpSessions = Effect.fnUntraced(function* (g: Gateway): Effect.fn.Return<void, Error> {
+    const { version } = connection;
     const caught = new Set(fresh);
     const delivered = new Map(pointed);
     const started = new Set<string>();
     let names: Map<string, string> | undefined;
-    for (const row of await sessionsToCatchUp(g, delivered)) {
+    for (const row of yield* sessionsToCatchUp(g, delivered)) {
       const key = String(row.key);
       const reading = readingOf(row, key);
       if ((!reading.isWatched && !delivered.has(key)) || isUnchanged(reading)) continue;
-      const read = await readRows(g, reading);
+      const read = yield* readRows(g, reading);
       const runs = read ? unseenRuns(reading, read, delivered.get(key)) : [];
       if (!read || runs.length === 0) continue;
-      names ??= await agentNames(g);
-      started.add(key);
-      await announceRuns(g, reading, row, read.rows, runs, names.get(agentOf(key)));
+      // The cursor is already published. A watch update must not cancel its announcements.
+      yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          names ??= yield* agentNames(g);
+          started.add(key);
+          yield* announceRuns(g, reading, row, read.rows, runs, names.get(agentOf(key)), version);
+        }),
+      );
     }
+    if (connection.current?.client !== g.client) return;
     for (const key of caught) fresh.delete(key);
     forgetPointers(delivered, started);
-  }
+  });
 
   function forgetPointers(read: Map<string, Pointer>, started: Set<string>): void {
     for (const [key, { settled }] of read) if (settled || started.has(key)) pointed.delete(key);
@@ -345,50 +383,59 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   const lastRun = new Map<string, Record<string, unknown> | undefined>();
 
   /** The gateway's automations, by id: a finished one-shot is gone, so null. */
-  const jobs = new Map<string, Promise<Job>>();
+  const jobs = new Map<string, Effect.Effect<Job>>();
 
-  function jobOf(g: Gateway, id: string): Promise<Job> {
-    let job = jobs.get(id);
-    if (!job) {
-      job = g.client
-        .request<{ name?: unknown; schedule?: Record<string, unknown> }>("cron.get", { id })
-        .then((found) => ({
-          ...(typeof found.name === "string" && found.name ? { name: found.name } : {}),
-          ...(found.schedule ? { schedule: scheduleText(found.schedule) } : {}),
-        }))
-        .catch(() => null);
-      jobs.set(id, job);
-      // A job's name or schedule can change: read it again before long.
-      activity.after(JOB_CACHE_MS, () => jobs.delete(id));
-    }
-    return job;
-  }
+  const jobOf = Effect.fnUntraced(function* (g: Gateway, id: string) {
+    const cached = jobs.get(id);
+    if (cached) return yield* cached;
+    const job = yield* Effect.cached(
+      g.client
+        .request("cron.get", { id })
+        .pipe(
+          read(
+            z.object({
+              name: z.unknown().optional(),
+              schedule: z.record(z.string(), z.unknown()).optional().catch(undefined),
+            }),
+          ),
+        )
+        .pipe(
+          Effect.map((found) => ({
+            ...(typeof found.name === "string" && found.name ? { name: found.name } : {}),
+            ...(found.schedule ? { schedule: scheduleText(found.schedule) } : {}),
+          })),
+          Effect.catch(() => Effect.succeed(null)),
+        ),
+    );
+    jobs.set(id, job);
+    // A job's name or schedule can change: read it again before long.
+    activity.after(JOB_CACHE_MS, () => jobs.delete(id));
+    return yield* job;
+  });
 
   /**
    * What a delivery is: an automation's result (`automation-result`, with its job), or a message the
    * agent sent (`delivery-mirror`: the message tool). Nothing for a run.
    */
-  async function deliveryOf(
+  const deliveryOf = Effect.fnUntraced(function* (
     g: Gateway,
     rows: Record<string, unknown>[],
     runId: string,
     agent: string | undefined,
-  ): Promise<AgentRun["delivery"]> {
+  ): Effect.fn.Return<AgentRun["delivery"], Error> {
     if (!runId.startsWith("delivery:")) return undefined;
     const row = rows.find((m) => runOf(m) === runId);
     if (row?.model !== "automation-result") {
       // The message tool's copy of a reply a turn of this chat sent (`<run>:message-tool:…`): its answer.
-      const key = String(
-        (row?.__openclaw as { idempotencyKey?: unknown } | undefined)?.idempotencyKey,
-      );
+      const key = String(rowSchema.safeParse(row?.__openclaw).data?.idempotencyKey);
       const sender = /^(.+?):message-tool:/.exec(key)?.[1];
       if (sender && rows.some((m) => runOf(m) === sender)) return undefined;
       return { kind: "message", ...(agent && { from: agent }) };
     }
-    const jobId = (row.openclawAutomation as { jobId?: unknown } | undefined)?.jobId;
-    const job = typeof jobId === "string" ? await jobOf(g, jobId) : null;
+    const jobId = rowSchema.safeParse(row.openclawAutomation).data?.jobId;
+    const job = typeof jobId === "string" ? yield* jobOf(g, jobId) : null;
     return { kind: "automation", ...(typeof jobId === "string" ? { jobId } : {}), ...job };
-  }
+  });
   const methods: Methods<"watch" | "delivered"> = {
     watch(settings, sessions, started, read) {
       const next = new Map(sessions.map((s) => [s.id, s.since]));
@@ -403,12 +450,8 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
           fresh.add(id);
       }
       watching = { settings, sessions: next, cursors, started, read };
-      if (fresh.size > 0 && watchedClient)
-        void connection.current?.ready.then(catchUpSessions).catch(() => {
-          watchedClient = null;
-          scheduleWatch(RECONNECT_DELAYS_MS[0]);
-        });
-      else void ensureWatching();
+      if (fresh.size > 0 && watchedClient) catchUpNow();
+      else if (!watchedClient) scheduleWatch(0);
     },
 
     delivered(_settings, sessionKey, kind) {

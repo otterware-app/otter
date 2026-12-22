@@ -14,7 +14,8 @@ setPlatform({
   log: () => {},
   onResume: () => () => {},
 } as unknown as Platform);
-vi.mock("@openclaw/gateway-client/browser", () => ({
+vi.mock("@openclaw/gateway-client/browser", async (original) => ({
+  ...(await original<typeof import("@openclaw/gateway-client/browser")>()),
   GatewayBrowserDeviceAuthLifecycle: class {
     buildPlan = vi.fn();
     acceptHello = vi.fn();
@@ -99,10 +100,14 @@ describe("a new OpenClaw chat's title", () => {
     );
     const session = events.find((e) => e.type === "session");
     await vi.waitFor(() =>
-      expect(fixture.request).toHaveBeenCalledWith("sessions.patch", {
-        key: session?.type === "session" && session.sessionId,
-        label: "Separate work inboxes",
-      }),
+      expect(fixture.request).toHaveBeenCalledWith(
+        "sessions.patch",
+        {
+          key: session?.type === "session" && session.sessionId,
+          label: "Separate work inboxes",
+        },
+        { signal: expect.any(AbortSignal) },
+      ),
     );
     await end();
   });
@@ -120,7 +125,9 @@ describe("a new OpenClaw chat's title", () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(events.some((e) => e.type === "title")).toBe(false);
-    expect(fixture.request).not.toHaveBeenCalledWith("sessions.patch", expect.anything());
+    expect(fixture.request).not.toHaveBeenCalledWith("sessions.patch", expect.anything(), {
+      signal: expect.any(AbortSignal),
+    });
     await end();
   });
 });
@@ -131,10 +138,14 @@ describe("retitling an OpenClaw chat", () => {
     await expect(
       openclaw.retitle!(settings, "agent:main:otter-mail:c-1", { title: "Inbox plan" }),
     ).resolves.toBe("Inbox plan");
-    expect(fixture.request).toHaveBeenCalledWith("sessions.patch", {
-      key: "agent:main:otter-mail:c-1",
-      label: "Inbox plan",
-    });
+    expect(fixture.request).toHaveBeenCalledWith(
+      "sessions.patch",
+      {
+        key: "agent:main:otter-mail:c-1",
+        label: "Inbox plan",
+      },
+      { signal: expect.any(AbortSignal) },
+    );
     expect(fixture.request).not.toHaveBeenCalledWith(
       "sessions.title.prepare",
       expect.anything(),
@@ -159,9 +170,13 @@ describe("retitling an OpenClaw chat", () => {
       },
       expect.anything(),
     );
-    expect(fixture.request).toHaveBeenCalledWith("sessions.patch", {
-      key: "agent:rowan:otter-mail:c-1",
-      label: "Separate work inboxes",
-    });
+    expect(fixture.request).toHaveBeenCalledWith(
+      "sessions.patch",
+      {
+        key: "agent:rowan:otter-mail:c-1",
+        label: "Separate work inboxes",
+      },
+      { signal: expect.any(AbortSignal) },
+    );
   });
 });

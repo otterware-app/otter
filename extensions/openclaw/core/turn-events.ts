@@ -1,5 +1,5 @@
-import type { EventFrame } from "@openclaw/gateway-client/browser";
-import { ownValue, stringOf } from "./rows.ts";
+import { z } from "zod";
+import { type GatewayEvent, rowSchema, ownValue, stringOf } from "./rows.ts";
 import { ownsRun, type Turn } from "./run-state.ts";
 import { compactionId, isCompaction } from "./transcript.ts";
 import type { Asks } from "./turn-asks.ts";
@@ -13,25 +13,28 @@ interface RunLifecycle {
   ended(yielded: boolean): void;
 }
 
-interface RowOrigin {
-  runId?: string;
-  mirrorOrigin?: unknown;
-  toolOutput?: { source?: string };
-  itemId?: unknown;
-  id?: unknown;
-}
+const rowOrigin = z
+  .object({
+    runId: z.string().optional().catch(undefined),
+    mirrorOrigin: z.unknown().optional(),
+    toolOutput: z.object({ source: z.string().optional() }).optional().catch(undefined),
+    itemId: z.unknown().optional(),
+    id: z.unknown().optional(),
+  })
+  .catch({});
+type RowOrigin = z.infer<typeof rowOrigin>;
 
 const COMPACTION_STREAMS = new Set<unknown>(["compaction", "otter.compaction"]);
 const PROVIDER_NOT_SET_UP = /^Auth profile ".*" is not configured for \S+\.$/;
 
-const objectOf = (value: unknown): Payload => (value ?? {}) as Payload;
+const objectOf = (value: unknown): Payload => rowSchema.safeParse(value).data ?? {};
 
 const startsRun = (event: string, payload: Payload): boolean =>
   event === "agent" && payload.stream === "lifecycle" && objectOf(payload.data).phase === "start";
 
 const toolCallsIn = ({ role, content }: Payload): Payload[] =>
   role === "assistant" && Array.isArray(content)
-    ? content.filter((part) => part.type === "toolCall")
+    ? content.filter((part) => part?.type === "toolCall")
     : [];
 
 const isTurnRow = (turn: Turn, { runId, mirrorOrigin, toolOutput }: RowOrigin): boolean =>
@@ -47,7 +50,7 @@ export function createTurnListener(
   steps: Steps,
   asks: Asks["eventHandlers"],
   run: RunLifecycle,
-): (event: EventFrame) => void {
+): (event: GatewayEvent) => void {
   const { requestId, sessionKey } = turn;
   let sessionId: string | undefined;
 
@@ -68,7 +71,7 @@ export function createTurnListener(
   }
 
   function onRow(row: Payload): void {
-    const origin = objectOf(row.__openclaw) as RowOrigin;
+    const origin = rowOrigin.parse(row.__openclaw);
     if (isCompaction(row)) return steps.endCompaction(compactionId(origin.itemId ?? origin.id));
     if (!turn.resynced || !isTurnRow(turn, origin)) return;
     run.showedActivity();
@@ -123,7 +126,7 @@ export function createTurnListener(
   }
 
   return ({ event, payload: received }) => {
-    const payload = objectOf(received);
+    const payload = received ?? {};
     if (event === "agent" && COMPACTION_STREAMS.has(payload.stream)) return onCompaction(payload);
     const onAsk = ownValue(asks, event);
     if (onAsk) return onAsk(turn, payload);

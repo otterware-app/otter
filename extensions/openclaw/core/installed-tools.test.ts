@@ -1,9 +1,11 @@
+import * as Effect from "effect/Effect";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import type { AgentTool, ToolCaller } from "@otter/core/extension-kit";
 import { callGatewayTool, gatewayTools } from "./installed-tools.ts";
 
 const fixture = vi.hoisted(() => ({ tools: [] as AgentTool[], run: vi.fn() }));
-vi.mock("@otter/core/extension-kit", () => ({
+vi.mock("@otter/core/extension-kit", async (original) => ({
+  ...(await original<typeof import("@otter/core/extension-kit")>()),
   agentTools: () => fixture.tools,
   runAgentTool: fixture.run,
 }));
@@ -26,13 +28,15 @@ function tool(name: string): AgentTool {
 
 const signal = new AbortController().signal;
 const list = async (client: ToolCaller, offset = 0) => {
-  const response = await callGatewayTool(client, "ext_list_tools", { offset }, signal);
+  const response = await Effect.runPromise(
+    callGatewayTool(client, "ext_list_tools", { offset }, signal),
+  );
   expect(response.isError).toBe(false);
   return JSON.parse(response.text) as { tools: { name: string; handle: string }[]; next?: number };
 };
 const parameters = { connectionId: "work", title: "A task" };
 const use = (client: ToolCaller, handle: string) =>
-  callGatewayTool(client, "ext_run_tool", { handle, parameters }, signal);
+  Effect.runPromise(callGatewayTool(client, "ext_run_tool", { handle, parameters }, signal));
 
 beforeEach(() => {
   fixture.tools = [tool("ext_studio_issues_create")];
@@ -65,7 +69,11 @@ it("cannot use a direct name or replay a handle into another chat or a replaceme
   const handle = (await list(client)).tools[0]!.handle;
   expect((await use(caller(), handle)).isError).toBe(true);
   expect(
-    (await callGatewayTool(client, "ext_studio_issues_create", parameters, signal)).isError,
+    (
+      await Effect.runPromise(
+        callGatewayTool(client, "ext_studio_issues_create", parameters, signal),
+      )
+    ).isError,
   ).toBe(true);
   fixture.tools = [tool("ext_studio_issues_create")];
   expect((await use(client, handle)).isError).toBe(true);
@@ -86,7 +94,7 @@ it("limits a page to five installed definitions and stays out of ordinary tool c
   expect(first.tools).toHaveLength(5);
   expect(first.next).toBe(5);
   expect((await list(client, first.next)).tools).toHaveLength(1);
-  const result = await callGatewayTool(client, "list_accounts", {}, signal);
+  const result = await Effect.runPromise(callGatewayTool(client, "list_accounts", {}, signal));
   expect(result.isError).toBe(false);
   expect(fixture.run).toHaveBeenCalledWith(client, "list_accounts", {}, signal);
 });

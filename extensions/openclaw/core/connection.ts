@@ -1,3 +1,9 @@
+import { eventSchema, type GatewayEvent } from "./rows.ts";
+import { z } from "zod";
+import * as Semaphore from "effect/Semaphore";
+
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
@@ -5,7 +11,6 @@ import {
   GatewayBrowserDeviceAuthLifecycle,
   GatewayProtocolClient,
   GatewayProtocolRequestError,
-  type EventFrame,
   type GatewayBrowserDeviceAuthPlan,
   type GatewayBrowserDeviceIdentity,
 } from "@openclaw/gateway-client/browser";
@@ -13,6 +18,7 @@ import {
   logger,
   platform,
   attempt,
+  evaluate,
   supervised,
   type AgentContext,
   type AgentActivity,
@@ -20,6 +26,10 @@ import {
 import type { OpenClawSettings } from "./settings.ts";
 import {
   base64url,
+  GatewayRefused,
+  NotConfigured,
+  read,
+  failureDetails,
   type Gateway,
   type Credentials,
   CONNECT_TIMEOUT_MS,
@@ -31,17 +41,36 @@ import {
   OTTER_OWNER,
 } from "./gateway.ts";
 
+const helloSchema = z
+  .object({
+    auth: z
+      .object({ scopes: z.array(z.string()).catch([]) })
+      .optional()
+      .catch(undefined),
+    features: z
+      .object({
+        methods: z.array(z.string()).catch([]),
+        capabilities: z.array(z.string()).catch([]),
+      })
+      .optional()
+      .catch(undefined),
+    policy: z
+      .object({ tickIntervalMs: z.number().positive().catch(30000) })
+      .optional()
+      .catch(undefined),
+  })
+  .catch({});
 type Events = {
-  listeners: ReadonlySet<(event: EventFrame) => void>;
+  listeners: ReadonlySet<(event: GatewayEvent) => void>;
   closeListeners: ReadonlySet<(client: Gateway["client"]) => void>;
   reset(url: string): void;
-  ready(gateway: Gateway): Promise<void>;
+  ready(gateway: Gateway): Effect.Effect<void, Error>;
 };
 
 type Connection = {
   url: string;
   client: Gateway["client"];
-  ready: Promise<Gateway>;
+  ready: Effect.Effect<Gateway, Error>;
   stop: () => void;
 };
 
@@ -50,55 +79,67 @@ export function createConnection(
   activity: AgentActivity,
   events: Events,
 ) {
-  let identity: Promise<GatewayBrowserDeviceIdentity> | null = null;
-
-  /** A saved JSON value; one that doesn't parse is absent, and the device pairs again. */
-  async function saved<T>(name: string): Promise<T | null> {
-    try {
-      return JSON.parse((await secrets.get(name)) || "null") as T | null;
-    } catch {
-      return null;
-    }
-  }
-
-  function deviceIdentity(): Promise<GatewayBrowserDeviceIdentity> {
-    identity ??= (async () => {
-      let jwk = await saved<JsonWebKey>("device-key");
-      if (!jwk) {
-        const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
-          "sign",
-          "verify",
-        ])) as CryptoKeyPair;
-        jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
-        await secrets.set("device-key", JSON.stringify(jwk));
-      }
-      const key = await crypto.subtle.importKey("jwk", jwk, { name: "Ed25519" }, false, ["sign"]);
-      const publicKey = jwk.x ?? "";
-      const raw = Uint8Array.from(atob(publicKey.replace(/-/g, "+").replace(/_/g, "/")), (c) =>
-        c.charCodeAt(0),
+  let identity: GatewayBrowserDeviceIdentity | undefined;
+  const deviceLock = Semaphore.makeUnsafe(1);
+  const saved = <A>(name: string, schema: z.ZodType<A>) =>
+    attempt(() => secrets.get(name)).pipe(
+      Effect.flatMap((raw) => evaluate(() => schema.parse(JSON.parse(raw || "null")))),
+      Effect.catch(() => Effect.succeed(null)),
+    );
+  const deviceToken = saved(
+    "device-token",
+    z.looseObject({ token: z.string(), scopes: z.array(z.string()).catch([]) }),
+  );
+  const deviceKey = z.looseObject({
+    kty: z.string(),
+    crv: z.string(),
+    d: z.string(),
+    x: z.string(),
+    ext: z.boolean().optional(),
+    key_ops: z.array(z.string()).optional(),
+  });
+  const deviceIdentity = Effect.gen(function* (): Effect.fn.Return<
+    GatewayBrowserDeviceIdentity,
+    Error
+  > {
+    if (identity) return identity;
+    let jwk: JsonWebKey | null = yield* saved("device-key", deviceKey);
+    if (!jwk) {
+      const pair = yield* attempt(() =>
+        crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]),
       );
-      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", raw));
-      return {
-        deviceId: Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join(""),
-        publicKey,
-        sign: async (payload: string) =>
-          base64url(
-            new Uint8Array(
-              await crypto.subtle.sign({ name: "Ed25519" }, key, new TextEncoder().encode(payload)),
-            ),
-          ),
-      };
-    })().catch((error: unknown) => {
-      identity = null;
-      throw error;
-    });
+      if (!("privateKey" in pair))
+        return yield* Effect.fail(new Error("Could not create a device key."));
+      const exported = yield* attempt(() => crypto.subtle.exportKey("jwk", pair.privateKey));
+      yield* attempt(() => secrets.set("device-key", JSON.stringify(exported)));
+      jwk = exported;
+    }
+    const key = yield* attempt(() =>
+      crypto.subtle.importKey("jwk", jwk, { name: "Ed25519" }, false, ["sign"]),
+    );
+    const publicKey = jwk.x ?? "";
+    const raw = yield* evaluate(() =>
+      Uint8Array.from(atob(publicKey.replace(/-/g, "+").replace(/_/g, "/")), (c) =>
+        c.charCodeAt(0),
+      ),
+    );
+    const digest = new Uint8Array(yield* attempt(() => crypto.subtle.digest("SHA-256", raw)));
+    identity = {
+      deviceId: Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join(""),
+      publicKey,
+      sign: (payload) =>
+        Effect.runPromise(
+          attempt(() =>
+            crypto.subtle.sign({ name: "Ed25519" }, key, new TextEncoder().encode(payload)),
+          ).pipe(Effect.map((bytes) => base64url(new Uint8Array(bytes)))),
+        ),
+    };
     return identity;
-  }
-
+  }).pipe(deviceLock.withPermits(1), Effect.uninterruptible);
   const lifecycle = new GatewayBrowserDeviceAuthLifecycle({
-    loadIdentity: deviceIdentity,
+    loadIdentity: () => Effect.runPromise(deviceIdentity),
     tokenStore: {
-      load: () => saved("device-token"),
+      load: () => Effect.runPromise(deviceToken),
       store: ({ token, scopes }) => secrets.set("device-token", JSON.stringify({ token, scopes })),
       clear: () => secrets.delete("device-token"),
     },
@@ -120,20 +161,19 @@ export function createConnection(
   /** Connections reset for new credentials: what was retrying for the old ones stops. */
   let resets = 0;
   let destination: string | undefined;
-  async function credentials(): Promise<Credentials | null> {
-    const [token, bootstrapToken, deviceToken] = await Promise.all([
-      secrets.get("token"),
-      secrets.get("bootstrap-token"),
-      saved("device-token"),
-    ]);
-    return token || bootstrapToken || deviceToken ? { token, bootstrapToken } : null;
-  }
-
-  async function hasCredentials(): Promise<boolean> {
-    return (await credentials()) !== null;
-  }
-
-  function open(url: string, { token, bootstrapToken }: Credentials) {
+  const credentials = Effect.gen(function* (): Effect.fn.Return<Credentials | null, Error> {
+    const [token, bootstrapToken, device] = yield* Effect.all(
+      [
+        attempt(() => secrets.get("token")),
+        attempt(() => secrets.get("bootstrap-token")),
+        deviceToken,
+      ],
+      { concurrency: "unbounded" },
+    );
+    return token || bootstrapToken || device ? { token, bootstrapToken } : null;
+  });
+  const hasCredentials = Effect.map(credentials, (value) => value !== null);
+  const open = Effect.fnUntraced(function* (url: string, { token, bootstrapToken }: Credentials) {
     const connected = Deferred.makeUnsafe<Gateway, Error>();
     let stopped = false;
     let requestId = 0;
@@ -144,18 +184,47 @@ export function createConnection(
     let lastActivity = Date.now();
     let tickMs = 30_000;
     let ticks: Fiber.Fiber<void> | undefined;
+    const scope = yield* Scope.make();
+    const pending = new Set<Deferred.Deferred<unknown, Error>>();
+    const client: Gateway["client"] = {
+      request: Effect.fnUntraced(function* (method, params, options): Effect.fn.Return<
+        unknown,
+        Error | GatewayRefused
+      > {
+        if (stopped) return yield* Effect.fail(new Error("gateway client stopped"));
+        const answer = Deferred.makeUnsafe<unknown, Error>();
+        pending.add(answer);
+        try {
+          const work = attempt((signal) =>
+            protocol.request(method, params, { ...options, signal }),
+          ).pipe(
+            Effect.mapError((error) =>
+              error instanceof GatewayProtocolRequestError
+                ? new GatewayRefused({
+                    message: error.message,
+                    code: error.code,
+                    details: error.details,
+                    retryable: error.retryable,
+                  })
+                : error,
+            ),
+          );
+          yield* Effect.forkChild(Deferred.complete(answer, work), { startImmediately: true });
+          return yield* Deferred.await(answer);
+        } finally {
+          pending.delete(answer);
+        }
+      }),
+    };
     const dropped = () => {
       if (stopped) return;
       stopped = true;
-      ticks?.interruptUnsafe();
+      for (const answer of pending)
+        Deferred.doneUnsafe(answer, Effect.fail(new Error("gateway client stopped")));
+      Effect.runFork(Scope.close(scope, Exit.void));
       if (current?.client === client) current = null;
       settle(new Error("Can't reach the gateway."));
       for (const listener of events.closeListeners) listener(client);
-    };
-    const stop = () => {
-      if (stopped) return;
-      dropped();
-      client.stop();
     };
 
     // A suspended machine can miss both a socket close and the gateway's heartbeats.
@@ -164,17 +233,17 @@ export function createConnection(
       tickMs = intervalMs;
       lastActivity = Date.now();
       ticks = activity.run(
-        Effect.gen(function* () {
-          while (true) {
-            yield* Effect.sleep(intervalMs);
-            if (stopped || !client.connected) return;
-            if (Date.now() - lastActivity > intervalMs * 2) {
-              logger.info("agent", "openclaw gateway went quiet");
-              stop();
-              return;
-            }
-          }
-        }),
+        Effect.sync(() => {
+          if (stopped || !protocol.connected) return false;
+          if (Date.now() - lastActivity <= intervalMs * 2) return true;
+          logger.info("agent", "openclaw gateway went quiet");
+          dropped();
+          return false;
+        }).pipe(
+          Effect.delay(intervalMs),
+          Effect.repeat({ while: (alive) => alive }),
+          Effect.asVoid,
+        ),
       );
     };
     function settle(error: Error | null) {
@@ -183,7 +252,7 @@ export function createConnection(
       timer.interruptUnsafe();
       if (error) {
         Deferred.doneUnsafe(connected, Effect.fail(error));
-        stop();
+        dropped();
       } else
         Deferred.doneUnsafe(
           connected,
@@ -191,9 +260,9 @@ export function createConnection(
         );
     }
     const woke = () => {
-      if (!client.connected || Date.now() - lastActivity <= tickMs) return;
+      if (!protocol.connected || Date.now() - lastActivity <= tickMs) return;
       logger.info("agent", "openclaw gateway went quiet while asleep");
-      stop();
+      dropped();
     };
     const timer = activity.after(CONNECT_TIMEOUT_MS, () =>
       settle(new Error("The gateway didn't answer.")),
@@ -206,108 +275,125 @@ export function createConnection(
       version: p.appVersion,
       platform: p.kind,
     };
-    const client: GatewayProtocolClient<GatewayBrowserDeviceAuthPlan> = new GatewayProtocolClient({
-      createSocket: (on) => {
-        const socket = new WebSocket(url);
-        socket.addEventListener("open", () => on.open());
-        socket.addEventListener("message", (event) => on.message(String(event.data)));
-        socket.addEventListener("close", (event) => on.close(event.code, event.reason));
-        socket.addEventListener("error", () => on.error(new Error("Can't reach the gateway.")));
-        return {
-          isOpen: () => socket.readyState === WebSocket.OPEN,
-          send: (data) => socket.send(data),
-          close: (code, reason) => socket.close(code, reason),
-        };
-      },
-      createRequestId: () => `otter-mail-${++requestId}`,
-      buildConnectPlan: async ({ nonce, challengeTs }) =>
-        lifecycle.buildPlan({
-          client: clientInfo,
-          role: "operator",
-          defaultScopes: (await heldScopes()) ?? SCOPES,
-          token: token || undefined,
-          bootstrapToken: bootstrapToken || undefined,
-          preferBootstrapToken: Boolean(bootstrapToken),
-          nonce,
-          challengeTs,
-        }),
-      buildConnectParams: (plan) => ({
-        minProtocol: 4,
-        maxProtocol: 4,
-        client: clientInfo,
-        role: plan.role,
-        scopes: plan.scopes,
-        caps: ["tool-events", "exec-approvals", "plugin-approvals"],
-        auth: plan.auth,
-        device: plan.device,
-      }),
-      onConnectHello: async (hello, context) => {
-        if (!stopped) await lifecycle.acceptHello(hello, context.plan);
-      },
-      onHello: (hello) => {
-        if (stopped) return;
-        pairingRequest = null;
-        scopes = hello.auth?.scopes ?? [];
-        const features = (hello as { features?: { methods?: string[]; capabilities?: string[] } })
-          .features;
-        methods = features?.methods ?? [];
-        capabilities = features?.capabilities ?? [];
-        fullAccess = holdsAll(scopes);
-        watchTicks(hello.policy?.tickIntervalMs ?? 30_000);
-        if (bootstrapToken)
-          activity.run(
-            supervised(
-              "OpenClaw.paired",
-              attempt(() => secrets.delete("bootstrap-token")),
+    const protocol: GatewayProtocolClient<GatewayBrowserDeviceAuthPlan> = yield* evaluate(
+      () =>
+        new GatewayProtocolClient<GatewayBrowserDeviceAuthPlan>({
+          createSocket: (on) => {
+            const socket = new WebSocket(url);
+            socket.addEventListener("open", () => on.open());
+            socket.addEventListener("message", (event) => on.message(String(event.data)));
+            socket.addEventListener("close", (event) => on.close(event.code, event.reason));
+            socket.addEventListener("error", () => on.error(new Error("Can't reach the gateway.")));
+            return {
+              isOpen: () => socket.readyState === WebSocket.OPEN,
+              send: (data) => socket.send(data),
+              close: (code, reason) => socket.close(code, reason),
+            };
+          },
+          createRequestId: () => `otter-mail-${++requestId}`,
+          buildConnectPlan: ({ nonce, challengeTs }) =>
+            Effect.runPromise(
+              Effect.flatMap(deviceToken, (stored) =>
+                attempt(() =>
+                  lifecycle.buildPlan({
+                    client: clientInfo,
+                    role: "operator",
+                    defaultScopes: stored?.scopes.length ? stored.scopes : SCOPES,
+                    token: token || undefined,
+                    bootstrapToken: bootstrapToken || undefined,
+                    preferBootstrapToken: Boolean(bootstrapToken),
+                    nonce,
+                    challengeTs,
+                  }),
+                ),
+              ),
             ),
-          );
-        settle(null);
-        if (checkFailed) {
-          checkFailed = false;
-          recheck();
-        }
-        if (fullAccess) fullAccessRequest = null;
-        else waitForFullAccess(client);
-      },
-      onConnectFailure: (error) => {
-        if (stopped) return { closeCode: 1000, closeReason: "disconnected", stop: true, error };
-        const details = (error as { details?: { code?: string; requestId?: string } }).details;
-        pairingRequest = details?.code === "PAIRING_REQUIRED" ? (details.requestId ?? null) : null;
-        settle(error);
-        return { closeCode: 1000, closeReason: "connect failed", stop: true, error };
-      },
-      onConnectError: (error) => {
-        if (stopped) return;
-        pairingRequest = null;
-        settle(error);
-      },
-      resolveClose: () => ({ retry: false, notify: false }),
-      onActivity: () => {
-        lastActivity = Date.now();
-      },
-      onClose: dropped,
-      onEvent: (event) => {
-        if (!stopped) for (const listener of events.listeners) listener(event);
-      },
-      handshake: { mode: "require-challenge", timeoutMs: CONNECT_TIMEOUT_MS },
-      requestTimeoutMs: REQUEST_TIMEOUT_MS,
-      reconnect: { initialMs: 1_000, multiplier: 2, maxMs: 30_000 },
-    });
-    const ready = Effect.runPromise(Deferred.await(connected));
-    const connection = { url, ready, client, stop };
+          buildConnectParams: (plan) => ({
+            minProtocol: 4,
+            maxProtocol: 4,
+            client: clientInfo,
+            role: plan.role,
+            scopes: plan.scopes,
+            caps: ["tool-events", "exec-approvals", "plugin-approvals"],
+            auth: plan.auth,
+            device: plan.device,
+          }),
+          onConnectHello: (hello, context) =>
+            stopped ? undefined : lifecycle.acceptHello(hello, context.plan),
+          onHello: (hello) => {
+            if (stopped) return;
+            pairingRequest = null;
+            const parsed = helloSchema.parse(hello);
+            scopes = parsed.auth?.scopes ?? [];
+            methods = parsed.features?.methods ?? [];
+            capabilities = parsed.features?.capabilities ?? [];
+            fullAccess = holdsAll(scopes);
+            watchTicks(parsed.policy?.tickIntervalMs ?? 30_000);
+            if (bootstrapToken)
+              activity.run(
+                supervised(
+                  "OpenClaw.paired",
+                  attempt(() => secrets.delete("bootstrap-token")),
+                ),
+              );
+            settle(null);
+            if (checkFailed) {
+              checkFailed = false;
+              recheck();
+            }
+            if (fullAccess) fullAccessRequest = null;
+            else waitForFullAccess(client);
+          },
+          onConnectFailure: (error) => {
+            if (stopped) return { closeCode: 1000, closeReason: "disconnected", stop: true, error };
+            const details = failureDetails.safeParse(error).data?.details;
+            pairingRequest =
+              details?.code === "PAIRING_REQUIRED" ? (details.requestId ?? null) : null;
+            settle(error);
+            return { closeCode: 1000, closeReason: "connect failed", stop: true, error };
+          },
+          onConnectError: (error) => {
+            if (stopped) return;
+            pairingRequest = null;
+            settle(error);
+          },
+          resolveClose: () => ({ retry: false, notify: false }),
+          onActivity: () => {
+            lastActivity = Date.now();
+          },
+          onClose: dropped,
+          onEvent: (event) => {
+            if (stopped) return;
+            const parsed = eventSchema.safeParse(event);
+            if (parsed.success) for (const listener of events.listeners) listener(parsed.data);
+          },
+          handshake: { mode: "require-challenge", timeoutMs: CONNECT_TIMEOUT_MS },
+          requestTimeoutMs: REQUEST_TIMEOUT_MS,
+          reconnect: { initialMs: 1_000, multiplier: 2, maxMs: 30_000 },
+        }),
+    ).pipe(Effect.tapError(() => Effect.sync(() => timer.interruptUnsafe())));
+    const ready = Deferred.await(connected);
+    const connection = { url, ready, client, stop: dropped };
     current = connection;
-    try {
-      client.start();
-    } catch (error) {
-      settle(error instanceof Error ? error : new Error(String(error)));
-    }
+    yield* Scope.addFinalizer(
+      scope,
+      Effect.sync(() => {
+        ticks?.interruptUnsafe();
+        protocol.stop();
+      }),
+    );
+    yield* evaluate(() => protocol.start()).pipe(
+      Effect.catch((error) => Effect.sync(() => settle(error))),
+    );
     return connection;
-  }
+  });
 
-  async function gateway(settings: OpenClawSettings): Promise<Gateway> {
+  const gateway = Effect.fnUntraced(function* (
+    settings: OpenClawSettings,
+  ): Effect.fn.Return<Gateway, Error | NotConfigured> {
     const { url } = settings;
     const reset = resets;
-    const creds = await credentials();
+    const creds = yield* credentials;
     if (
       activity.closed ||
       reset !== resets ||
@@ -315,25 +401,31 @@ export function createConnection(
       (destination && url !== destination) ||
       !creds
     )
-      throw new Error("not_configured");
+      return yield* Effect.fail(new NotConfigured());
     stopWakeWatch ??= platform().onResume(() => {
-      void current?.ready.then((g) => g.woke()).catch(() => {});
+      if (current)
+        activity.run(
+          current.ready.pipe(
+            Effect.map((g) => g.woke()),
+            Effect.ignore,
+          ),
+        );
     });
-    if (current?.url === url) return current.ready;
+    if (current?.url === url) return yield* current.ready;
     current?.stop();
-    const connection = open(url, creds);
+    const connection = yield* open(url, creds);
     activity.run(
       supervised(
         "OpenClaw.connected",
         Effect.gen(function* () {
-          const result = yield* Effect.result(attempt(() => connection.ready));
+          const result = yield* Effect.result(connection.ready);
           if (result._tag === "Success" && current === connection)
-            yield* attempt(() => events.ready(result.success));
+            yield* events.ready(result.success);
         }),
       ),
     );
-    return connection.ready;
-  }
+    return yield* connection.ready;
+  });
 
   function disconnect() {
     current?.stop();
@@ -349,24 +441,21 @@ export function createConnection(
     fullAccessRequest = null;
   }
 
-  async function heldScopes(): Promise<string[] | null> {
-    const stored = await saved<{ scopes?: string[] }>("device-token");
-    return stored?.scopes?.length ? stored.scopes : null;
-  }
-
-  async function allowFullAccess(settings: OpenClawSettings, changed: () => void): Promise<void> {
-    const g = await gateway(settings);
+  const allowFullAccess = Effect.fnUntraced(function* (
+    settings: OpenClawSettings,
+    changed: () => void,
+  ) {
+    const g = yield* gateway(settings);
     if (holdsAll(g.scopes)) return;
-    const { requestId } = await g.client.request<{ requestId: string }>(
-      "device.scopes.requestUpgrade",
-      { scopes: [...new Set([...g.scopes, ...SCOPES])] },
-    );
-    if (current?.client !== g.client) throw new Error("detached");
+    const { requestId } = yield* g.client
+      .request("device.scopes.requestUpgrade", { scopes: [...new Set([...g.scopes, ...SCOPES])] })
+      .pipe(read(z.object({ requestId: z.string() })));
+    if (current?.client !== g.client) return yield* Effect.fail(new Error("detached"));
     fullAccessRequest = requestId;
     fullAccessChanged = changed;
     changed();
     waitForFullAccess(g.client);
-  }
+  });
 
   /** Waits on the pending upgrade on this connection; one that drops leaves it pending for the next. */
   function waitForFullAccess(client: Gateway["client"]): void {
@@ -377,58 +466,73 @@ export function createConnection(
       fullAccessRequest = null;
       fullAccessChanged();
     };
-    client
-      .request<{ status: string; deviceToken?: string; scopes?: string[] }>(
-        "device.scopes.waitUpgrade",
-        { requestId },
-        { timeoutMs: null },
-      )
-      .then(async (result) => {
+    activity.run(
+      Effect.gen(function* (): Effect.fn.Return<void, Error | GatewayRefused> {
+        const result = yield* client
+          .request("device.scopes.waitUpgrade", { requestId }, { timeoutMs: null })
+          .pipe(
+            read(
+              z.object({
+                status: z.string(),
+                deviceToken: z.string().optional(),
+                scopes: z.array(z.string()).catch([]),
+              }),
+            ),
+          );
         if (current?.client !== client || fullAccessRequest !== requestId) return;
-        logger.info("agent", "openclaw full access upgrade", { status: result.status });
         done();
         if (result.status !== "approved" || !result.deviceToken) return;
-        await secrets.set(
-          "device-token",
-          JSON.stringify({ token: result.deviceToken, scopes: result.scopes ?? [] }),
-        );
+        yield* attempt(() =>
+          secrets.set(
+            "device-token",
+            JSON.stringify({ token: result.deviceToken, scopes: result.scopes }),
+          ),
+        ).pipe(Effect.uninterruptible);
         if (current?.client === client) disconnect();
-      })
-      .catch((error: unknown) => {
-        if (current?.client !== client) return;
-        logger.info("agent", "openclaw full access upgrade failed", { error: String(error) });
-        if (error instanceof GatewayProtocolRequestError) done();
-      });
+      }).pipe(
+        Effect.catchTag("GatewayRefused", () =>
+          Effect.sync(() => {
+            if (current?.client === client) done();
+          }),
+        ),
+        Effect.catch(() =>
+          Effect.sync(() => logger.info("agent", "openclaw full access upgrade failed")),
+        ),
+      ),
+    );
   }
 
   /**
    * Whether what you send goes through the Otter plugin as the gateway's owner: null without
    * the plugin, or without the full access its method needs.
    */
-  async function ownerAllowed(): Promise<boolean | null> {
-    const g = await current?.ready.catch(() => null);
+  const ownerListed = new WeakMap<Gateway, Effect.Effect<boolean, Error>>();
+  const ownerAllowed = Effect.gen(function* () {
+    if (!current) return null;
+    const g = yield* current.ready.pipe(Effect.catch(() => Effect.succeed(null)));
     if (!g?.methods.includes(OTTER_SEND) || !holdsAll(g.scopes)) return null;
-    let listed = ownerListed.get(g);
-    if (!listed) {
-      listed = ownerConfig(g).then((config) => config.listed);
-      ownerListed.set(g, listed);
-      listed.catch(() => ownerListed.delete(g));
-    }
-    return listed.catch(() => null);
-  }
-
-  const ownerListed = new WeakMap<Gateway, Promise<boolean>>();
+    const cached = ownerListed.get(g);
+    if (cached) return yield* cached.pipe(Effect.catch(() => Effect.succeed(null)));
+    const listed = yield* Effect.cached(
+      ownerConfig(g).pipe(
+        Effect.map((config) => config.listed),
+        Effect.tapError(() => Effect.sync(() => ownerListed.delete(g))),
+      ),
+    );
+    ownerListed.set(g, listed);
+    return yield* listed.pipe(Effect.catch(() => Effect.succeed(null)));
+  });
 
   /** Lists the Otter plugin's sender in `commands.ownerAllowFrom` (beside any owners there are), and lets it brief the agent. */
-  async function allowOwner(settings: OpenClawSettings): Promise<void> {
-    const g = await gateway(settings);
-    const { listed, owners, hash } = await ownerConfig(g);
+  const allowOwner = Effect.fnUntraced(function* (settings: OpenClawSettings) {
+    const g = yield* gateway(settings);
+    const { listed, owners, hash } = yield* ownerConfig(g);
     ownerListed.delete(g);
     if (listed) return;
     const listedOwners = owners.some((entry) => String(entry).trim() === OTTER_OWNER)
       ? owners
       : [...owners, OTTER_OWNER];
-    await g.client.request("config.patch", {
+    yield* g.client.request("config.patch", {
       raw: JSON.stringify({
         commands: { ownerAllowFrom: listedOwners },
         plugins: { entries: { otter: { hooks: { allowConversationAccess: true } } } },
@@ -438,7 +542,7 @@ export function createConnection(
       note: "Otter: what you send from Otter is the owner's, and the agent knows Otter's chats",
     });
     logger.info("agent", "openclaw owner allowed");
-  }
+  });
 
   return {
     gateway,
@@ -455,14 +559,14 @@ export function createConnection(
     set checkFailed(failed: boolean) {
       checkFailed = failed;
     },
-    async settingsView() {
+    settingsView: Effect.gen(function* () {
       return {
-        hasToken: await hasCredentials(),
+        hasToken: yield* hasCredentials,
         pairingRequest,
         fullAccess: { allowed: fullAccess, request: fullAccessRequest },
-        owner: await ownerAllowed(),
+        owner: yield* ownerAllowed,
       };
-    },
+    }),
     close() {
       resets++;
       stopWakeWatch?.();

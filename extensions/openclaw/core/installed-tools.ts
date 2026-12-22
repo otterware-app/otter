@@ -1,4 +1,8 @@
+import { rowSchema } from "./rows.ts";
+import * as Effect from "effect/Effect";
 import {
+  attempt,
+  evaluate,
   agentTools,
   runAgentTool,
   type AgentTool,
@@ -53,15 +57,16 @@ export function gatewayTools(caller: ToolCaller) {
 
 const handles = new WeakMap<ToolCaller, WeakMap<AgentTool, string>>();
 
-export async function callGatewayTool(
+export const callGatewayTool = Effect.fnUntraced(function* (
   caller: ToolCaller,
   name: string,
   args: Record<string, unknown>,
   signal: AbortSignal,
 ) {
-  if (!name.startsWith("ext_")) return runAgentTool(caller, name, args, signal);
+  if (!name.startsWith("ext_"))
+    return yield* attempt(() => runAgentTool(caller, name, args, signal));
   if (signal.aborted) return fail("Stopped by the user.");
-  const offered = agentTools(caller).filter(installed);
+  const offered = yield* evaluate(() => agentTools(caller).filter(installed));
   if (name === "ext_list_tools") {
     const { offset = 0 } = args;
     if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0)
@@ -77,15 +82,10 @@ export async function callGatewayTool(
     return { text: JSON.stringify({ tools, next }), isError: false };
   }
   const { handle, parameters } = args;
-  if (
-    name !== "ext_run_tool" ||
-    typeof handle !== "string" ||
-    !parameters ||
-    typeof parameters !== "object" ||
-    Array.isArray(parameters)
-  )
+  const parsed = rowSchema.safeParse(parameters);
+  if (name !== "ext_run_tool" || typeof handle !== "string" || !parsed.success)
     return fail("Choose an extension tool and supply its parameters.");
   const tool = offered.find((item) => handles.get(caller)?.get(item) === handle);
   if (!tool) return fail("This tool changed or is unavailable. Check ext_list_tools again.");
-  return runAgentTool(caller, tool.name, parameters as Record<string, unknown>, signal);
-}
+  return yield* attempt(() => runAgentTool(caller, tool.name, parsed.data, signal));
+});
