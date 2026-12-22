@@ -21,7 +21,7 @@ vi.mock("@otter/extension-mail/core/visibility", () => ({
   turnedOffMailboxes: () => new Set(["private-imap-id"]),
 }));
 vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
-  getSyncStatus: fixtures.sync,
+  getSyncStatus: (id: string) => Effect.try(() => fixtures.sync(id)),
 }));
 vi.mock("@otter/extension-mail/core/providers/index", () => ({ isSignedIn: () => true }));
 
