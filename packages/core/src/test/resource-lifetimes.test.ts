@@ -254,7 +254,7 @@ it.each(["calendar", "mail"] as const)(
       db.exec("UPDATE mail_schedule SET dueAt=0");
       await Effect.runPromise(processDue);
       expect(send).not.toHaveBeenCalled();
-      expect(getEvent(accountId, "primary", "event")).toBeFalsy();
+      expect(Effect.runSync(getEvent(accountId, "primary", "event"))).toBeFalsy();
     } finally {
       await restored.shutdown();
     }

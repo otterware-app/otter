@@ -9,9 +9,9 @@ import { type LabelCounts, countedRows, addCounts, moveCounts } from "./counts.t
 import { recipientsOf, addressSet } from "./contacts.ts";
 import { refreshThreads } from "./thread-index.ts";
 import { getThreadMessageIds } from "./reading.ts";
-import { readIds, readLabelState, isLabel, jsonList } from "./rows.ts";
+import { readIds, readLabelState, labelsJson } from "./rows.ts";
 
-const readLabelIds = S.decodeUnknownEffect(S.Array(S.Struct({ labelIds: jsonList })));
+const readLabelIds = S.decodeUnknownEffect(S.Array(S.Struct({ labelIds: labelsJson })));
 const readLabelId = S.decodeUnknownEffect(S.Array(S.Struct({ labelId: S.String })));
 
 /**
@@ -157,7 +157,7 @@ const deleteMessageRow = Effect.fnUntraced(function* (accountId: string, message
   );
   if (!existing) return false;
   const counts: LabelCounts = new Map();
-  addCounts(counts, existing.labelIds.filter(isLabel), existing.unread === 1, -1);
+  addCounts(counts, existing.labelIds, existing.unread === 1, -1);
 
   yield* sql`DELETE FROM messages WHERE accountId = ${accountId} AND id = ${messageId}`;
   yield* sql`DELETE FROM message_labels WHERE accountId = ${accountId} AND messageId = ${messageId}`;
@@ -227,7 +227,7 @@ export const getMessageLabelIds = Effect.fnUntraced(function* (
   const [row] = yield* readLabelIds(
     yield* sql`SELECT labelIds FROM messages WHERE accountId = ${accountId} AND id = ${messageId}`,
   );
-  return row ? row.labelIds.filter(isLabel) : null;
+  return row ? row.labelIds : null;
 });
 
 type Change = { id: string; add: string[]; remove: string[] };
@@ -255,7 +255,7 @@ export const applyLabelChanges = Effect.fnUntraced(function* (
       yield* sql`SELECT labelIds, unread FROM messages WHERE accountId = ${accountId} AND id = ${id}`,
     );
     if (!existing) continue;
-    addCounts(counts, existing.labelIds.filter(isLabel), existing.unread === 1, -1);
+    addCounts(counts, existing.labelIds, existing.unread === 1, -1);
     for (const lid of remove)
       yield* sql`DELETE FROM message_labels WHERE accountId = ${accountId} AND messageId = ${id} AND labelId = ${lid}`;
     for (const lid of add)

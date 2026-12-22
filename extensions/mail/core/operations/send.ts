@@ -76,24 +76,23 @@ const review = (
   draftId?: string,
   serverId?: string,
 ) =>
-  atomic(
-    Effect.gen(function* () {
-      if (!session.owner.current()) return;
-      // Saving a review can fail independently of the small delivery receipt.
-      if (draftId && claim) {
-        yield* claim
-          .linkDraft(draftId)
-          .pipe(
-            Effect.catch((error) =>
-              Effect.sync(() =>
-                logger.failure("mail", "Could not record the provider draft", error),
-              ),
-            ),
-          );
-      }
-      yield* holdForReview(accountId, mail, draftId, serverId);
-    }),
-  ).pipe(
+  Effect.gen(function* () {
+    // Keep the provider id even if saving the review fails.
+    if (draftId && claim) {
+      yield* atomic(
+        Effect.suspend(() => (session.owner.current() ? claim.linkDraft(draftId) : Effect.void)),
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => logger.failure("mail", "Could not record the provider draft", error)),
+        ),
+      );
+    }
+    yield* atomic(
+      Effect.suspend(() =>
+        session.owner.current() ? holdForReview(accountId, mail, draftId, serverId) : Effect.void,
+      ),
+    );
+  }).pipe(
     Effect.catch((error) =>
       Effect.sync(() => logger.failure("mail", "Could not keep a send for review", error)),
     ),

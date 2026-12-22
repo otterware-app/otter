@@ -3,10 +3,10 @@ import * as S from "effect/Schema";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import { getDb, atomic } from "./database.ts";
 import { NOT_SPAM_TRASH } from "./scope.ts";
-import { readIds, isLabel, jsonList } from "./rows.ts";
+import { readIds, labelsJson } from "./rows.ts";
 
 const readCountedMessages = S.decodeUnknownEffect(
-  S.Array(S.Struct({ id: S.String, labelIds: jsonList, unread: S.Number })),
+  S.Array(S.Struct({ id: S.String, labelIds: labelsJson, unread: S.Number })),
 );
 const readLabelCounts = S.decodeUnknownEffect(
   S.Array(S.Struct({ labelId: S.String, total: S.Number, unread: S.NullOr(S.Number) })),
@@ -24,7 +24,7 @@ export const countedRows = Effect.fnUntraced(function* (
       yield* sql`SELECT id, labelIds, unread FROM messages WHERE accountId = ${accountId} AND ${sql.in("id", chunk)}`,
     );
     for (const r of found) {
-      rows.set(r.id, { labelIds: r.labelIds.filter(isLabel), unread: r.unread === 1 });
+      rows.set(r.id, { labelIds: r.labelIds, unread: r.unread === 1 });
     }
   }
   return rows;
