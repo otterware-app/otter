@@ -40,7 +40,6 @@ export const changePerson = Effect.fnUntraced(function* (
 
   const { actor, target, drive } = change;
   if (request.method === "DELETE") {
-    // Leaving a share is self-service. Only the drive owner can change drive membership.
     const self = target.isDrive
       ? null
       : yield* sql`SELECT id FROM share WHERE id = ${entryId} AND ${sql(resourceColumn(target))} = ${target.id}
@@ -70,10 +69,6 @@ export const changePerson = Effect.fnUntraced(function* (
   return { removedSelf: false };
 });
 
-/**
- * People to suggest in the share dialog: members of drives you share, the
- * people you have shared with, and the people who shared with you.
- */
 export const suggestPeople = Effect.fnUntraced(function* (
   request: Request,
   actor: AuthenticatedActor,

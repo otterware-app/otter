@@ -139,10 +139,8 @@ export const listArtifacts = Effect.fnUntraced(function* (
   const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 50, 1), 100);
   const archived = url.searchParams.get("archived");
   const cursor = url.searchParams.get("cursor");
-  // An app that opens documents in place asks for their links with the list.
   const withPreview = url.searchParams.get("preview") === "true";
   const conditions = ["a.folder_id = ?", "a.state = 'published'"];
-  // The folder's role, raised where a document's own sharing gives you more.
   // Folder-scoped API keys ignore document sharing.
   const bindings: unknown[] = [actor.keyScopeId ? null : actor.userId, actor.folderId];
   if (archived === "only") conditions.push("a.archived_at IS NOT NULL");

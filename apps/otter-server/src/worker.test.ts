@@ -124,12 +124,9 @@ const APP_ORIGIN = "http://app.test";
 const PUSH_AUDIENCE = "https://relay.test/push/gmail";
 const PUSH_SERVICE_ACCOUNT = "push@test.iam.gserviceaccount.com";
 const root = path.resolve(import.meta.dirname, "..");
-// Not `pnpm exec`: pnpm rewrites node_modules on the way, which the task cache takes for a
-// change to every suite's inputs.
 const wrangler = path.join(root, "node_modules", ".bin", "wrangler");
 
 let signingKey: CryptoKey;
-/** Where the tests' Otter Drive answers, as the relay knows it (`DRIVE_ORIGIN`). */
 let driveOrigin: string;
 let jwks: http.Server;
 let worker: Awaited<ReturnType<typeof unstable_startWorker>>;
@@ -244,7 +241,6 @@ beforeAll(async () => {
             .map((m) => ({ messagesAdded: [{ message: { id: m.id } }] })),
         };
       } else if (url.pathname.endsWith("/messages")) {
-        // As Gmail answers a gmail.metadata grant: no search.
         if (url.searchParams.has("q")) {
           res.writeHead(403).end(JSON.stringify({ error: { errors: [{ reason: "forbidden" }] } }));
           return;
@@ -305,14 +301,11 @@ beforeAll(async () => {
       res.writeHead(200).end(JSON.stringify({ id: "basic-notification-subscription" }));
       return;
     }
-    // Otter Drive's signing keys, which sign what it tells the relay (`/push/drive`).
     if (req.url === "/drive/api/auth/jwks") {
       res.writeHead(200).end(JSON.stringify({ keys: [publicJwk] }));
       return;
     }
-    // Otter Drive's suite-session: like Drive with Otter Accounts, it checks the token is a live session.
     if (req.url === "/drive/api/auth/suite-session" && req.method === "POST") {
-      // Better Auth, as Drive runs it, refuses a POST without a JSON body.
       if (req.headers["content-type"] !== "application/json") {
         res.writeHead(415).end("{}");
         return;
@@ -328,7 +321,6 @@ beforeAll(async () => {
       });
       return;
     }
-    // Otter Accounting's, the same: it has no Better Auth, and takes the same request.
     if (req.url === "/accounting/api/auth/suite-session" && req.method === "POST") {
       const authorization = req.headers.authorization ?? "";
       void fetch(`${base}/v1/me`, { headers: { authorization } }).then(async (me) => {
@@ -451,8 +443,6 @@ beforeAll(async () => {
   notificationImapTarget = `127.0.0.1:${(notificationImapServer.address() as net.AddressInfo).port}`;
 
   persistDir = fs.mkdtempSync(path.join(os.tmpdir(), "otter-relay-test-"));
-  // This suite exercises the local standalone identity. The central service has
-  // its own integration suite; do not discover or call deployed services here.
   const config = path.join(persistDir, "wrangler.jsonc");
   fs.writeFileSync(config, localConfig());
   execFileSync(
@@ -630,7 +620,6 @@ function msIdToken(email: string, claims: Record<string, unknown> = {}) {
     .sign(signingKey);
 }
 
-/** The scope each request to Microsoft's token endpoint asked for, in order. */
 const microsoftScopes: string[] = [];
 
 async function microsoftToken(form: URLSearchParams): Promise<[number, unknown]> {
@@ -684,7 +673,6 @@ async function link(token: string, email: string, profile: Record<string, unknow
 }
 
 let preferenceWrites = 0;
-/** Sets one of the account's preferences, as a device does: a mutation of its store. */
 async function setPreference(token: string, name: string, value: unknown) {
   const response = await call("POST", "/v1/agent-sync", token, {
     client: "preferences",
@@ -716,7 +704,6 @@ async function connectNotificationMailbox(
   expect(await result.text()).toContain("Background notifications connected");
 }
 
-/** The profile `/v1/accounts` keeps for builds from before mailbox records: empty for new ones. */
 const frozen = {
   name: null,
   picture: null,
@@ -867,9 +854,6 @@ describe("devices", () => {
     expect(sessions).toHaveLength(2);
   });
 
-  // The close frame goes out at once; the runtime drops the TCP connection
-  // (when Node's WebSocket reports `close`) about 10s later. These tests use
-  // separate accounts, so their waits can overlap.
   it.concurrent(
     "signing out ends the session and closes its sockets",
     { timeout: 20_000 },
@@ -920,7 +904,6 @@ describe("devices", () => {
 describe("linked accounts", () => {
   it("links accounts with proof and lists them in order, with old builds' profiles", async () => {
     const { token } = await signIn("me@example.com");
-    // Builds from before mailbox records send a profile with the link, and read it back.
     expect((await link(token, "Work@Example.com", { name: "Work", color: "#f00" })).status).toBe(
       204,
     );
@@ -1416,7 +1399,6 @@ describe("agent sync", () => {
     expect(response.status).toBe(200);
     return readSync(await response.json());
   }
-  /** Every entry as a device that read them all would have them. */
   async function entries(token: string) {
     const all: Record<string, unknown> = {};
     let since = 0;
@@ -1510,7 +1492,6 @@ describe("agent sync", () => {
     expect(all["turn/c_1/t-119"]).toEqual({ position: 119, turn: turns[119] });
     expect(Object.keys(all).filter((k) => k.startsWith("turn/c_1/"))).toHaveLength(120);
 
-    // A field changed on one device leaves the rest as they were.
     await sync(token, [{ op: "chat.set", chat: { id: "c_1", title: "Offsite" } }]);
     expect((await entries(token))["chat/c_1"]).toEqual({ ...chat, title: "Offsite" });
 
@@ -1604,7 +1585,6 @@ describe("agent sync", () => {
       { op: "agent.device", id: "hermes-1", device: "mac-1", settings: { binaryPath: "/bin/x" } },
       { op: "secret.set", agent: "hermes-1", name: "key", value: "sk-very-secret" },
       { op: "select", id: "hermes-1" },
-      // Not for an agent the account doesn't have.
       { op: "secret.set", agent: "nobody", name: "key", value: "sk-stray" },
     ]);
     const all = await entries(token);
@@ -1612,7 +1592,6 @@ describe("agent sync", () => {
     expect(all["agent-device/hermes-1/mac-1"]).toEqual({ binaryPath: "/bin/x" });
     expect(all["selected"]).toBe("hermes-1");
     expect(all).not.toHaveProperty("secret/nobody/key");
-    // Sealed in storage: no file the relay keeps has it.
     expect(spawnSync("grep", ["-rl", "sk-very-secret", persistDir]).status).toBe(1);
 
     await sync(token, [{ op: "agent.remove", id: "hermes-1" }, agent]);
@@ -1771,7 +1750,6 @@ describe("agent sync", () => {
     expect(await refused({ op: "mailbox.remove", email: "not-an-address" })).toBe(400);
     expect(await refused({ op: "pref.set", name: "pref/../x", value: 1 })).toBe(400);
 
-    // Filling a gap never overwrites what another device set meanwhile.
     await sync(token, [
       { op: "pref.set", name: "otter:theme:dark", value: "default", missing: true },
       { op: "pref.set", name: "otter:contrast", value: "more", missing: true },
@@ -1792,7 +1770,6 @@ describe("agent sync", () => {
 
     await sync(token, [{ op: "mailbox.remove", email: "me@fastmail.test" }]);
     expect((await entries(token))["mailbox/me@fastmail.test"]).toBeNull();
-    // A device that kept it changes nothing; adding it again does.
     await sync(token, [
       { op: "mailbox.set", email: "me@fastmail.test", fields: { color: "#0f0" } },
     ]);
@@ -1862,7 +1839,6 @@ describe("agent sync", () => {
       picture: "https://example.com/me.jpg",
       addedAt: 1000,
     });
-    // Once: what changes in the old tables after isn't taken in again.
     d1(`UPDATE preferences SET data = '{"ui":{"otter:theme:dark":"forest"}}'`);
     await sync(token, [{ op: "pref.set", name: "otter:contrast", value: "more" }]);
     expect((await entries(token))["pref/otter:theme:dark"]).toBe("ocean");
@@ -1989,7 +1965,6 @@ describe("agent channels", () => {
     );
     const resolved = { ...pointer, kind: "approval", approvalId: "ap-2", resolved: true };
     expect((await send(made.token, resolved)).status).toBe(202);
-    // The one that does arrive comes after the two that mustn't.
     expect(
       (await send(made.token, { ...pointer, kind: "question", questionId: "q-1" })).status,
     ).toBe(202);
@@ -2019,7 +1994,6 @@ describe("agent channels", () => {
       },
       otter: { pointer: finished },
     });
-    // The event that is passed on arrives alone: the finished run came before it.
     expect((await send(made.token, pointer)).status).toBe(202);
     await until(() => mac.events.length > 0, "the agent event");
     expect(mac.events).toEqual([
@@ -2040,7 +2014,6 @@ describe("agent channels", () => {
     mac.socket.send(JSON.stringify({ type: "watching", session: pointer.sessionKey }));
     await heard();
     expect((await send(made.token, pointer)).status).toBe(202);
-    // Another chat isn't on screen: that one is told, and it arrives after the one that mustn't.
     const other = { ...pointer, sessionKey: "agent:main:otter:other" };
     expect((await send(made.token, other)).status).toBe(202);
     await until(() => notifications.some((n) => n.token === phone), "the agent push");
@@ -2079,7 +2052,6 @@ describe("agent channels", () => {
       );
     const heard = () => new Promise((resolve) => setTimeout(resolve, 500));
 
-    // Opened on the Mac: one silent push, and none for another look at it or a chat never pushed.
     expect((await send(made.token, pointer)).status).toBe(202);
     await until(() => notifications.some((n) => n.token === phone), "the agent push");
     const mac = await connect(owner.token);
@@ -2105,7 +2077,6 @@ describe("agent channels", () => {
     mac.socket.send(JSON.stringify({ type: "watching", session: null }));
     await heard();
 
-    // Answered elsewhere: an older ask's answer leaves the newer one's alert.
     const asked = { ...pointer, sessionKey: "agent:main:otter:asked" };
     expect(
       (await send(made.token, { ...asked, kind: "approval", approvalId: "ap-old" })).status,
@@ -2135,13 +2106,11 @@ describe("agent channels", () => {
     const iphone = await connect(owner.token);
     const pause = (ms = 300) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    // Mac is active at the computer (not looking at any chat).
     mac.socket.send(
       JSON.stringify({ type: "watching", session: null, active: true, device: "desktop" }),
     );
     await pause();
 
-    // Non-urgent message & finished stay quiet on the phone while Mac is active.
     const deskSession = "agent:main:otter:from-mac";
     expect(
       (await send(made.token, { ...pointer, sessionKey: deskSession, kind: "message" })).status,
@@ -2150,7 +2119,6 @@ describe("agent channels", () => {
       (await send(made.token, { ...pointer, sessionKey: deskSession, kind: "finished" })).status,
     ).toBe(202);
 
-    // A chat started from the iPhone still notifies the phone immediately even while Mac is active.
     const phoneSession = "agent:main:otter:from-phone";
     iphone.socket.send(JSON.stringify({ type: "sent", session: phoneSession, device: "ios" }));
     await pause();
@@ -2171,7 +2139,6 @@ describe("agent channels", () => {
         .map((n) => (n.body.otter as { pointer: { sessionKey: string; kind: string } }).pointer),
     ).toEqual([expect.objectContaining({ sessionKey: phoneSession, kind: "finished" })]);
 
-    // An approval while Mac is active is delayed, and cancelled if resolved before escalation.
     const cancelledSession = "agent:main:otter:cancelled-approval";
     expect(
       (
@@ -2183,7 +2150,6 @@ describe("agent channels", () => {
         })
       ).status,
     ).toBe(202);
-    // A separate question in the same chat stays queued even when ap-cancel resolves.
     expect(
       (
         await send(made.token, {
@@ -2207,7 +2173,6 @@ describe("agent channels", () => {
       ).status,
     ).toBe(202);
 
-    // Client-reported resolution cancels a queued question escalation too.
     const answeredSession = "agent:main:otter:answered-question";
     expect(
       (
@@ -2224,7 +2189,6 @@ describe("agent channels", () => {
       JSON.stringify({ type: "resolved", session: answeredSession, id: "question:q-answered" }),
     );
 
-    // A delayed phone retry with an older `at` cannot overwrite a newer desktop send or erase its newer ask.
     const outOfOrderSession = "agent:main:otter:out-of-order";
     const now = Date.now();
     mac.socket.send(
@@ -2255,7 +2219,6 @@ describe("agent channels", () => {
         .status,
     ).toBe(202);
 
-    // An unresolved approval escalates to the phone once the delay expires.
     const escalatedSession = "agent:main:otter:escalated-approval";
     expect(
       (
@@ -2320,7 +2283,6 @@ describe("agent channels", () => {
         .status,
     ).toBe(202);
     await until(() => notifications.some((n) => n.token === phone), "needs-you question push");
-    // Switch back to all; a finished right after the question is still coalesced.
     await setPreference(owner.token, "settings:agentNotificationsMode", "all");
     expect((await send(made.token, { ...pointer, sessionKey: s1, kind: "finished" })).status).toBe(
       202,
@@ -2860,7 +2822,6 @@ describe("tunnel", () => {
     }
   }
 
-  /** Rate limits count per wall-clock minute (locally): start away from its end. */
   async function startOfMinute() {
     const into = Date.now() % 60_000;
     if (into > 40_000) await new Promise((resolve) => setTimeout(resolve, 60_000 - into));
@@ -3006,7 +2967,6 @@ describe("Otter identity provider", () => {
       headers: { cookie: `__Secure-better-auth.session_token=${token}`, accept: "text/html" },
       redirect: "manual",
     });
-    // Node fetch sends Sec-Fetch-Mode: cors; the provider returns its redirect as JSON.
     if (response.status === 200) {
       const data = readRedirect(await response.json());
       expect(data.redirect).toBe(true);
@@ -3064,12 +3024,10 @@ describe("Otter identity provider", () => {
     expect(payload.sid).toBeTypeOf("string");
     expect((await call("GET", "/v1/me", token)).status).toBe(200);
     expect((await exchange(code)).status).toBe(400);
-    // A legacy Mail client's deletion must be rejected before deleting any session.
     const deletion = await call("POST", "/v1/auth/delete-user", token, {});
     expect(deletion.status).toBe(403);
     expect(await deletion.text()).toContain("also signs in to Otter Drive");
     expect((await call("GET", "/v1/me", token)).status).toBe(200);
-    // An OAuth access token is not a Mail session and cannot read mail settings.
     expect((await call("GET", "/v1/me", tokens.access_token)).status).toBe(401);
   });
   it("rejects an unregistered redirect and a wrong PKCE verifier", async () => {
@@ -3709,7 +3667,6 @@ describe.concurrent("iPhone push registration and lifecycle", () => {
       });
       await push({ emailAddress: offEmail, historyId: "10" });
       await setPreference(off.token, "settings:notificationsMode", "off");
-      // Without Off this arrives in about 7 seconds: the mailbox's 2s check, then 5s of coalescing.
       await new Promise((resolve) => setTimeout(resolve, 12_000));
       expect(notifications.filter((n) => n.token === offToken)).toHaveLength(0);
     },

@@ -10,16 +10,11 @@ import { addAgent } from "@otter/extension-agents/core/providers";
 import { getProviderSettings } from "@otter/extension-agents/core/settings";
 
 const readAgents = S.decodeUnknownEffect(S.fromJsonString(demoAgents));
-/**
- * Connects the demo run's local gateways, as their settings forms would: to the agent of each
- * kind it added on an earlier run, or a new one. One already set to the gateway is left alone.
- */
 export function addDemoAgents(core: Core, json: string): Promise<void> {
   return Effect.runPromise(
     Effect.gen(function* () {
       const agents = yield* readAgents(json);
       if (!agents.openclaw && !agents.hermes) return;
-      // A new device has no copy of the account's agents yet.
       yield* syncAccountData();
       const connections = [
         ["openclaw", "agent:connectOpenClaw", agents.openclaw],
@@ -28,7 +23,6 @@ export function addDemoAgents(core: Core, json: string): Promise<void> {
       for (const [kind, channel, params] of connections) {
         if (!params) continue;
         const added = (yield* getProviderSettings).agents.find((a) => a.kind === kind);
-        // Connecting again would drop a turn the agent is resuming.
         const settings = added?.settings as { url?: unknown; baseUrl?: unknown } | undefined;
         if (
           "url" in params

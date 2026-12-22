@@ -4,7 +4,6 @@ import { evaluate } from "./effects.ts";
 import { readJson, writeJson } from "./json-file.ts";
 import { backendCache, captureBackend } from "./cache.ts";
 
-/** One in-memory snapshot per host. Readers never see a change that failed to reach disk. */
 export function localState<A extends object>(
   name: string,
   initial: (stored: A | null) => A,

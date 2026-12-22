@@ -8,7 +8,6 @@ import type { Actor, Entry, TransferSuggestion } from "@otter/contracts/accounti
 import type { Core } from "./core.ts";
 import { type Changed, invalid, notFound, paired } from "./store.ts";
 
-/** Transfers: the two sides of money moved between the workspace's own accounts. */
 export function transferFunctions(core: Core) {
   const {
     newId,
@@ -23,10 +22,6 @@ export function transferFunctions(core: Core) {
     setPair,
   } = core;
 
-  /**
-   * Money out of one account and the same into another within three days, neither paired yet:
-   * what looks like one transfer. Only where each side has one such match.
-   */
   const transferSuggestions = Effect.fnUntraced(function* (): LedgerResult<
     { out: string; in: string }[]
   > {
@@ -56,7 +51,6 @@ export function transferFunctions(core: Core) {
     return pairs.map((p) => ({ out: found.get(p.out)!, in: found.get(p.in)! }));
   });
 
-  /** Pairs entries as transfers: each two in different accounts, one out and the same in. */
   const pairTransfers = Effect.fnUntraced(function* (
     actor: Actor,
     pairs: readonly (readonly [string, string])[],
@@ -106,10 +100,6 @@ export function transferFunctions(core: Core) {
     );
   });
 
-  /**
-   * The other side of an entry, in an account that has no statement to hold it: the cash an ATM
-   * withdrawal put in the wallet. Added by hand there and paired, as one change.
-   */
   const addCounterpart = Effect.fnUntraced(function* (
     actor: Actor,
     entryId: string,

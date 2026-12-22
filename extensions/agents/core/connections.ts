@@ -4,8 +4,6 @@ import { getProviderSettings } from "./settings.ts";
 import { gatewayAuthenticated, runnable, settingsOf } from "./providers.ts";
 import type { AgentType } from "@otter/contracts/agent-provider";
 
-// Pairing stays in each gateway's settings form. Reading the inventory never opens a
-// socket, starts a provider or asks the keychain for the gateway's credentials.
 export function gatewayConnectionProvider({
   kind,
   displayName,

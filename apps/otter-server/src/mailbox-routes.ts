@@ -42,11 +42,6 @@ const provesOutlook = (env: Env, idToken: string, email: string) => {
 };
 const profileField = S.optional(S.NullOr(S.String.check(S.isMaxLength(2048))));
 
-/**
- * `?providers=gmail,imap,outlook`: the providers the client knows. Builds
- * from before IMAP don't send it, and would take any mailbox for a Gmail
- * account.
- */
 const providersQuery = S.Struct({
   providers: S.String.pipe(
     S.withDecodingDefault(Effect.succeed("gmail")),
@@ -72,12 +67,6 @@ mailboxRoutes.get("/accounts", input("query", providersQuery), (c) =>
   ),
 );
 
-/**
- * Link a mailbox. Linking a Gmail or Outlook account needs an ID token (Google's, Microsoft's)
- * for that address: the caller signed in to it. Linking an IMAP one needs its settings, which a
- * later request can change; none can change the provider. What devices know of a mailbox (its
- * name, color, pictures…) is its record in the account's store, not here.
- */
 mailboxRoutes.put(
   "/accounts/:email",
   input("param", S.Struct({ email: mailbox })),
@@ -87,7 +76,6 @@ mailboxRoutes.put(
       idToken: S.optional(S.String),
       provider: S.optional(S.Literals(["gmail", "imap", "outlook"])),
       imap: S.optional(linkedSettings),
-      // Only builds from before mailbox records send these: `GET` answers them back to them.
       name: profileField,
       picture: profileField,
       displayName: profileField,

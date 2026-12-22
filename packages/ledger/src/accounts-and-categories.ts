@@ -128,7 +128,6 @@ export function accountsAndCategories(store: Store) {
       return { id, ...found };
     });
 
-  /** Two levels: a category, and its subcategories, which are its kind. */
   const parentOf = Effect.fnUntraced(function* (
     parentId: string | null,
     self?: string,
@@ -198,7 +197,6 @@ export function accountsAndCategories(store: Store) {
     );
   });
 
-  /** A new workspace's categories, once. */
   const seed = Effect.fnUntraced(function* (kind: WorkspaceKind): LedgerResult<void> {
     if (yield* meta("seeded")) return;
 

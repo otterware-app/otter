@@ -1,5 +1,4 @@
 import * as S from "effect/Schema";
-/** Browser sign-in and account management for the shared Otter identity. */
 import * as Effect from "effect/Effect";
 import { attempt } from "@otter/shared/effects";
 import { D1Client } from "@effect/sql-d1/D1Client";
@@ -26,7 +25,6 @@ const routes = new Hono<App>();
 const session = (c: Context<App>) =>
   attempt(() => c.var.auth.api.getSession({ headers: c.req.raw.headers }));
 
-// A credentialed check only exposes whether this browser can reuse its login.
 const browserSession = Effect.fnUntraced(function* (c: Context<App>) {
   const origin = c.req.header("origin") ?? "";
   if (![c.env.APP_ORIGIN, c.env.DRIVE_ORIGIN, c.env.SITE_ORIGIN].includes(origin))
@@ -187,7 +185,6 @@ document.querySelector('#delete')?.addEventListener('submit', async event => {
 
 const providerNames = { google: "Google", microsoft: "Microsoft" } as const;
 
-/** Why a sign-in or link came back without one, from Better Auth's error codes. */
 function failure(error: string | null) {
   if (!error) return "";
   const text =
@@ -203,7 +200,6 @@ function failure(error: string | null) {
   return html`<p class="notice" role="status">${text}</p>`;
 }
 
-/** Google, Microsoft when configured, and email and password when Otter can send email. */
 function signInChoices(c: Context<App>) {
   const options = signInOptions(c.env);
   return html`
@@ -290,7 +286,6 @@ const signIn = Effect.fnUntraced(function* (c: Context<App>) {
 });
 routes.get("/sign-in", (c) => Effect.runPromise(signIn(c)));
 
-// Where a confirmation link lands, signed in: continue to the app that asked, or say so.
 const verified = Effect.fnUntraced(function* (c: Context<App>) {
   const query = new URL(c.req.url).searchParams;
   const error = query.get("error");

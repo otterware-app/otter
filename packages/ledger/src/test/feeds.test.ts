@@ -29,7 +29,6 @@ const robin: Actor = { id: "robin", name: "Robin" };
 const DAY = 86_400_000;
 const START = Date.UTC(2026, 5, 1);
 
-/** A bank that answers from what the test puts in it. */
 function scriptedBank(redirects = false) {
   const bank = {
     booked: [] as ImportLine[],
@@ -39,11 +38,8 @@ function scriptedBank(redirects = false) {
     failure: null as Error | null,
     consents: 0,
     refuses: false,
-    /** The application can't be used: its provider can't be made. */
     down: false,
-    /** Called as the bank is asked for an account's lines. */
     whenAsked: null as (() => void) | null,
-    /** The consent also covers a savings account. */
     savingsToo: false,
   };
   const provider: BankProvider = {
@@ -194,7 +190,6 @@ describe("connecting a bank", () => {
     ]);
     expect(entries().map((e) => e.description)).toEqual(["DELHAIZE", "Salary"]);
     expect(ledger.run(ledger.history(1))[0]!.summary).toBe("Imported 2 entries from N26");
-    // What the provider calls the consent never leaves the ledger.
     expect(JSON.stringify(done.body)).not.toContain("session-1");
   });
 
@@ -274,7 +269,6 @@ describe("connecting a bank", () => {
   it("ends a consent that feeds two accounts with the last of them", async () => {
     const { bank, call, ledger } = setup();
     bank.savingsToo = true;
-    // Both accounts are connected before the bank is first waited on.
     const connected: number[] = [];
     bank.whenAsked = () => void connected.push(ledger.run(ledger.feeds()).length);
     const done = await call<ConnectBankResponse>("POST", ["feeds"], {
@@ -325,7 +319,6 @@ describe("the owner's own application", () => {
     expect((await call("GET", ["banks"], undefined, "editor")).body.error?.message).toBe(
       "This workspace's owner hasn't added their Enable Banking application yet.",
     );
-    // The schedule has nothing to sync, and says nothing.
     await Effect.runPromise(ledger.provide(syncFeeds(ledger, host, null, robin, time())));
   });
 
@@ -402,7 +395,6 @@ describe("syncing", () => {
     bank.failure = new ConsentExpired({ message: "N26 asks you to connect again." });
     await Effect.runPromise(ledger.provide(syncFeeds(ledger, host, APPLICATION, robin, time())));
     expect(ledger.run(ledger.feeds())[0]).toMatchObject({ status: "expired" });
-    // An expired consent isn't tried again until it's given again.
     const asked = bank.asked.length;
     await Effect.runPromise(ledger.provide(syncFeeds(ledger, host, APPLICATION, robin, time())));
     expect(bank.asked).toHaveLength(asked);

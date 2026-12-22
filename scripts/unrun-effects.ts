@@ -36,7 +36,6 @@ function unrun(project: string) {
   const checker = program.getTypeChecker();
   const isEffect = (node: ts.Expression) =>
     typesOf(checker.getTypeAtLocation(node)).some((type) => named(type) === "Effect");
-  // `effect && …` is a real question when there may be none.
   const isOnlyEffect = (node: ts.Expression) =>
     typesOf(checker.getTypeAtLocation(node)).every((type) => named(type) === "Effect");
   const own = dirname(project) + sep;
@@ -79,7 +78,6 @@ const usesEffect = (project: string) =>
     /from "effect[/"]/.test(readFileSync(file, "utf8")),
   );
 
-/** A type checker each: they share nothing, and one after another takes minutes. */
 function inParallel(projects: string[]) {
   const workers = Math.min(4, availableParallelism());
   const shares = Array.from({ length: workers }, (_, i) =>

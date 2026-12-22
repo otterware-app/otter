@@ -84,7 +84,6 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
         logger.failure("agent-sync", "The relay refused a change; it's dropped", err, {
           phase: "sync",
         });
-        // Rebuild the copy from the relay under the changes still waiting to go.
         yield* withSecretWrite(
           Effect.gen(function* () {
             if (!(yield* current)) return;

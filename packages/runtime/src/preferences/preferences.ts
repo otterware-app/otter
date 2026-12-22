@@ -37,8 +37,6 @@ const runtime = backendCache(() => ({
   keys: undefined as KeybindingsFile | undefined,
 }));
 
-// The JSON files are the standalone desktop's choices and the initial import from an
-// installed app. Once signed in, the account copy already persists edits and its outbox.
 const uiFile = localState<UiPreferences>("ui-preferences.json", (stored) => {
   const ui = { ...stored };
   const theme = previousTheme((name) => ui[name]);
@@ -52,7 +50,6 @@ const deviceUi = Effect.map(uiFile.read, (stored) =>
   ),
 );
 
-// Save the account's own pick before importing device choices or changing the appearance.
 const migrateAccountTheme = Effect.gen(function* () {
   if ((yield* accountPreference("otter:theme")) !== undefined) return;
   const saved = yield* accountPreferences();

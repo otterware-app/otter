@@ -1,11 +1,3 @@
-/**
- * The mailbox's Outlook calendar (its default one), through Graph:
- * invitations answered in place (the organizer is told), and its events for
- * the agents' tools. Times come back in UTC (`Prefer: outlook.timezone`); a
- * sign-in that may not use the calendar gets NoCalendarAccess, and
- * services/calendar-invites.ts replies by email instead.
- */
-
 import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import * as G from "effect/SchemaGetter";
@@ -143,7 +135,6 @@ const eventPage = S.Struct({
 const EVENT_FIELDS =
   "id,subject,bodyPreview,start,end,isAllDay,isCancelled,isOrganizer,showAs,location,organizer,attendees,responseStatus,onlineMeeting,onlineMeetingUrl,webLink,type,seriesMasterId,isReminderOn,reminderMinutesBeforeStart";
 
-/** Outlook's own default for new events. */
 const DEFAULT_REMINDER = 15;
 
 function asResponse(response: string | undefined): RsvpResponse | "needsAction" {
@@ -255,7 +246,6 @@ function toEvent(e: ApiEvent): CalendarEvent {
 
 const DAY_MS = 86_400_000;
 
-/** UTC, except a repeating event's times: its wall clock in its zone, so it keeps the hour over DST. */
 function apiTime(value: string, allDay: boolean, timeZone: string, repeats = false): ApiTime {
   if (allDay) return { dateTime: `${value.slice(0, 10)}T00:00:00`, timeZone };
   if (repeats) return { dateTime: wallClock(value, timeZone).dateTime, timeZone };
@@ -273,7 +263,6 @@ function duration(event: ApiEvent | undefined): number {
 
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
-/** How it repeats, as Graph's recurrence, from the day it starts in its time zone, without end. */
 function repeatPattern(repeat: Repeat, start: string, timeZone: string) {
   const day = wallClock(start, timeZone);
   const pattern = {
@@ -347,7 +336,6 @@ const fetchEvent = Effect.fnUntraced(function* (
   );
 });
 
-// Outlook's named calendar colors, as Outlook shows them.
 const NAMED_COLORS: Record<string, string> = {
   lightBlue: "#5ea3e0",
   lightGreen: "#5ebd73",
@@ -403,7 +391,6 @@ export const listCalendars = Effect.fnUntraced(function* (
       hiddenByDefault: false,
       owned:
         Boolean(c.isDefaultCalendar) || c.owner?.address?.toLowerCase() === accountId.toLowerCase(),
-      // Work and school mailboxes; personal ones have no Teams meetings to add.
       meetings: c.allowedOnlineMeetingProviders?.includes("teamsForBusiness")
         ? ("teams" as const)
         : null,
@@ -424,7 +411,6 @@ export const listEvents = Effect.fnUntraced(function* (
         endDateTime: new Date(range.to).toISOString(),
         $orderby: "start/dateTime",
         $select: EVENT_FIELDS,
-        // calendarView can't search: look through more, then keep the matches.
         $top: String(range.query ? Math.max(range.limit, 250) : range.limit),
       }),
   );
@@ -448,7 +434,6 @@ export const listEvents = Effect.fnUntraced(function* (
   );
 });
 
-/** The calendar view's delta: the token is its deltaLink, which keeps the range. */
 export const syncEvents = Effect.fnUntraced(function* (
   accountId: string,
   calendarId: string,
@@ -493,7 +478,6 @@ export const syncEvents = Effect.fnUntraced(function* (
     for (const item of page.value ?? []) {
       if (item["@removed"] || item.isCancelled) changes.removed.push(item.id);
       else if (item.type === "seriesMaster") masters.set(item.id, item);
-      // The delta gives a series' plain occurrences only their times: the rest is the series'.
       else if (item.type === "occurrence" && item.subject === undefined) occurrences.push(item);
       else changes.events.push(yield* evaluate(() => toEvent(item)));
     }
@@ -522,10 +506,6 @@ export const syncEvents = Effect.fnUntraced(function* (
   return changes;
 });
 
-/**
- * One Graph subscription to the mailbox's events, every calendar's, as mail's
- * (`watch.ts`): to the relay's calendar address, renewed a day before it lapses.
- */
 const subscription = S.StructWithRest(
   S.Struct({
     id: S.String,
@@ -676,7 +656,6 @@ export const createEvent = Effect.fnUntraced(function* (
     return yield* evaluate(() => toEvent(result.success));
   }
   const err = result.failure;
-  // Personal accounts can't make Teams meetings: the event without one.
   if (!(err instanceof ProviderRefused) || err.status !== 400 || !body.isOnlineMeeting)
     return yield* Effect.fail(err);
   yield* evaluate(owner.assertActive);

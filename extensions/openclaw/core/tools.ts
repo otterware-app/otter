@@ -46,7 +46,6 @@ export function createToolHost(
   id: string,
   cronGateway: (settings: OpenClawSettings) => Effect.Effect<CronGateway, Error>,
 ) {
-  /** This device, to the gateway's plugin: which of the user's devices runs a call. */
   const toolDevice = crypto.randomUUID();
   const settings = agentSettings(id).pipe(
     Effect.map((value) => ({
@@ -56,15 +55,8 @@ export function createToolHost(
     })),
   );
 
-  /** Each chat's caller: what it allowed for the chat holds for its next calls. */
   const toolCallers = new Map<string, ToolCaller>();
 
-  /**
-   * What the agent's own turn can't change: OpenClaw keeps a scheduled task's prompt to the chat
-   * that made it, or to a channel owner it vouches for, and it vouches only for channels it ships
-   * or installs from its catalog. This device, the user's, changes it instead, once they allow it
-   * in the chat.
-   */
   const updateScheduledTask = (sessionKey: string): AgentTool => ({
     name: "update_scheduled_task",
     title: "Change a scheduled task",
@@ -106,7 +98,6 @@ export function createToolHost(
     let caller = toolCallers.get(sessionKey);
     if (!caller) {
       caller = {
-        // A change asks in the chat first unless the agent has full access, as Claude's and Codex's do.
         mode: () => Effect.map(settings, (value) => value.runtimeMode),
         tools: [updateScheduledTask(sessionKey)],
         turn: () => {
@@ -127,19 +118,13 @@ export function createToolHost(
     return here.length === 1 ? here[0] : undefined;
   }
 
-  /** The run each chat's latest call came from: its turn asks for approval and owns its pages. */
   const toolRuns = new Map<string, string | undefined>();
 
-  /** On the connection to that gateway now: a call outlives the one it came on. */
   const onGateway = (g: Gateway) =>
     connection.current?.url === g.url
       ? connection.current.ready.pipe(Effect.catch(() => Effect.succeed(g)))
       : Effect.succeed(g);
 
-  /**
-   * Otter's tools (mail, calendars, the browser) for the gateway's agents: this device asks
-   * the plugin for calls while it watches the gateway, runs each and answers.
-   */
   const lendTools = Effect.fnUntraced(function* (g: Gateway) {
     if (!g.methods.includes(TOOLS_NEXT) || !holdsAll(g.scopes)) return;
     if (!(yield* hostsTools) && platform().kind === "mobile") return;
@@ -180,7 +165,6 @@ export function createToolHost(
   });
 
   const runCall = Effect.fnUntraced(function* (g: Gateway, call: typeof toolCall.Type) {
-    // Over the connection there is now, a few times: a reconnect mustn't lose a change that's done.
     const version = connection.version;
     const expired = () => activity.closed || version !== connection.version;
     const reply = (params: Record<string, unknown>) =>

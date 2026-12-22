@@ -18,7 +18,6 @@ const StorageBackendIdRow = S.Struct({ storage_backend_id: S.NullOr(S.String) })
 
 export { type StorageDriver } from "./driver";
 
-/** A connected bucket, as stored. */
 export const StorageBackendRow = S.Struct({
   id: S.String,
   drive_id: S.String,
@@ -38,12 +37,10 @@ export function storageLocation(row: StorageBackendRow) {
   return readLocation(row.location_json);
 }
 
-/** Otterware's own R2 bucket, through the binding. */
 export function otterwareStorage(env: Env): StorageDriver {
   return r2Driver(env.ARTIFACTS);
 }
 
-/** The driver for a connected bucket, from its location and credentials. */
 export function driverFor(
   location: StorageLocation,
   credentials: Record<string, string>,
@@ -64,7 +61,6 @@ export function driverFor(
         },
       );
     case "gcs":
-      // Cloud Storage's XML API speaks S3 with HMAC keys.
       return s3Driver(
         {
           endpoint: "https://storage.googleapis.com",
@@ -103,11 +99,6 @@ export const backendDriver = Effect.fnUntraced(function* (
   );
 });
 
-/**
- * Where a file's bytes are: Otterware's bucket for null, else the connected
- * bucket. Errors from a customer's bucket reach the client as 502s with the
- * provider's reason.
- */
 export const storageFor = Effect.fnUntraced(function* (
   env: Env,
   backendId: string | null | undefined,
@@ -129,7 +120,6 @@ export const storageFor = Effect.fnUntraced(function* (
   return yield* backendDriver(env, row);
 });
 
-/** `storageFor`, remembered per backend: for work spanning many files. */
 export const storageResolver = Effect.fnUntraced(function* (env: Env) {
   const drivers = yield* Cache.make({
     capacity: Infinity,
@@ -138,7 +128,6 @@ export const storageResolver = Effect.fnUntraced(function* (env: Env) {
   return (id: string | null | undefined) => Cache.get(drivers, id ?? null);
 });
 
-/** The storage new uploads to a folder go to: its drive's choice. */
 export const uploadStorageId = Effect.fnUntraced(function* (
   folderId: string,
 ): Effect.fn.Return<string | null, Error | SqlError | HttpError, D1Client> {
@@ -154,10 +143,6 @@ export const uploadStorageId = Effect.fnUntraced(function* (
   return row?.storage_backend_id ?? null;
 });
 
-/**
- * Proves a bucket works before anything is stored in it: write a small
- * object, describe it, read it back, delete it. The error names the step.
- */
 export const probeStorage = Effect.fnUntraced(function* (
   driver: StorageDriver,
 ): Effect.fn.Return<void, Error | HttpError> {

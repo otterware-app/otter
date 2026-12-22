@@ -25,10 +25,6 @@ import { enableBanking } from "./enable-banking.ts";
 import { open, seal } from "./seal.ts";
 import type { Env } from "./worker.ts";
 
-/**
- * Who asks and as what, checked by the Worker and sent with each request. `state`: what a bank
- * will send back with the user, when the request starts a connection.
- */
 const ledgerContext = S.Struct({
   actor: actorSchema,
   role: workspaceRoleSchema,
@@ -43,24 +39,14 @@ const readContext = S.decodeUnknownSync(ledgerContext);
 export type LedgerContext = typeof ledgerContext.Type;
 export const CONTEXT_HEADER = "x-otter-ledger";
 
-/**
- * One workspace's ledger, alone in this object's SQLite: nothing here can read another
- * workspace's lines, and export, restore and delete are of this object.
- */
-/** Where the bank sends the user back, on this server. */
 export const CALLBACK_PATH = "/api/feeds/callback";
 
-/**
- * Bank connections as an Otter account's own Enable Banking application: they bring it, its key
- * is sealed for that account alone, and no application of Otterware's stands in.
- */
 export function bankHost(env: Env): BankHost {
   let made: { sealedKey: string; provider: BankProvider } | null = null;
   const redirectUrl = `${env.PUBLIC_URL}${CALLBACK_PATH}`;
   return {
     redirectUrl,
     seal: (owner, privateKey) => seal(env.SECRETS_KEY, owner, privateKey),
-    // Kept while the key is the same: the provider signs a token it then reuses.
     provider: Effect.fnUntraced(function* ({ appId, sealedKey, owner }: StoredBankApplication) {
       if (made?.sealedKey !== sealedKey)
         made = {
@@ -105,7 +91,6 @@ export class WorkspaceLedger extends DurableObject<Env> {
   private run<A, E>(effect: Effect.Effect<A, E, SqlClient>) {
     return this.runtime.runPromise(
       effect.pipe(
-        // Bulk changes run thousands of statements. The object has no span exporter.
         Effect.withTracerEnabled(false),
         Effect.mapError((error) => {
           if (!isSqlError(error)) return error;
@@ -156,7 +141,6 @@ export class WorkspaceLedger extends DurableObject<Env> {
     );
   }
 
-  /** The schedule's sync of every connection here, through the owner's application. */
   syncFeeds(application: StoredBankApplication | null): Promise<void> {
     return this.run(
       syncFeeds(
@@ -169,12 +153,10 @@ export class WorkspaceLedger extends DurableObject<Env> {
     );
   }
 
-  /** The owner's application is going: its connections here end with it. */
   endFeeds(application: StoredBankApplication): Promise<void> {
     return this.run(endFeeds(this.ledger, this.bank, application));
   }
 
-  /** The workspace was deleted: its ledger goes, all of it. */
   destroy(): Promise<void> {
     return this.run(attempt(() => this.ctx.storage.deleteAll()));
   }

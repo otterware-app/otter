@@ -43,7 +43,6 @@ const protectWindow = Effect.fnUntraced(function* (session: CalendarSession, cal
     session.assertActive();
     if (state.editing || state.revision !== revision) throw new Superseded();
   };
-  /** Writes what was fetched, unless something overtook it. */
   const commit = <E>(write: Effect.Effect<void, E>) =>
     undisturbed(
       Effect.gen(function* () {

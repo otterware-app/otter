@@ -38,8 +38,6 @@ export const changeEvent = Effect.fnUntraced(function* <A extends CalendarEvent 
   const { accountId, eventId } = target;
   if (!eventId) return yield* Effect.fail(new Error("eventId is required."));
   const session = calendarSession(accountId);
-  // Agents may know only the event id. Gmail defaults to primary, Graph uses the
-  // calendar that holds the event, if it's already in the local store.
   const calendarId =
     target.calendarId ??
     (providerKindOf(accountId) === "gmail"
@@ -122,7 +120,6 @@ export function createEvent(
   }).pipe(Effect.uninterruptible);
 }
 
-/** An event as a patch leaves it, until the provider says. */
 export function patched(event: CalendarEvent, patch: EventInput): CalendarEvent {
   const next = { ...event };
   if (patch.title !== undefined) next.title = patch.title;

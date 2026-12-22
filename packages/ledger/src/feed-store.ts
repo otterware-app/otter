@@ -9,7 +9,6 @@ import type { Core } from "./core.ts";
 
 import { type FeedAccess } from "./store.ts";
 
-/** What the ledger keeps of each bank connection. `feeds.ts` is what syncs them. */
 export function feedStore(core: Core) {
   const { newId, accountState, accounts, usable } = core;
 
@@ -32,7 +31,6 @@ export function feedStore(core: Core) {
     return Rows.feed(yield* sql`SELECT * FROM ledger_feeds ORDER BY rowid`).map(toFeed);
   });
 
-  /** What a sync needs of a connection: the provider's names for it, never sent to the app. */
   const feedAccess = Effect.fnUntraced(function* (id: string): LedgerResult<FeedAccess | null> {
     const sql = yield* SqlClient;
     const row = Rows.feed(yield* sql`SELECT * FROM ledger_feeds WHERE id = ${id}`)[0];
@@ -46,7 +44,6 @@ export function feedStore(core: Core) {
       : null;
   });
 
-  /** A consent given: the bank account feeds this ledger account. Given again, it replaces the last. */
   const saveFeed = Effect.fnUntraced(function* (input: {
     accountId: string;
     bank: Feed["bank"];
@@ -86,7 +83,6 @@ export function feedStore(core: Core) {
     yield* sql`DELETE FROM ledger_feeds WHERE id = ${id}`;
   });
 
-  /** The account a bank account is, by its number, however either writes it. */
   const accountByNumber = Effect.fnUntraced(function* (
     number: string,
   ): LedgerResult<string | null> {

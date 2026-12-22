@@ -188,7 +188,6 @@ describe("importing a statement", () => {
           key,
         }),
       ).data;
-    // The first statement ends mid-day, with one of the two coffees.
     expect(send(statement.slice(0, 1), "first")).toMatchObject({ added: 1, duplicates: 0 });
     expect(ledger.run(ledger.previewImport(account.id, statement))).toEqual({
       lines: ["duplicate", "new", "new", "new"],
@@ -292,7 +291,6 @@ describe("importing a statement", () => {
     expect(list(ledger).data).toHaveLength(0);
     expect(ledger.run(ledger.accounts())[0]!.balanceMinor).toBe(100_00);
     expect(ledger.run(ledger.imports())[0]!.undone).toBe(true);
-    // Undone, its lines are no longer duplicates of anything.
     expect(ledger.run(ledger.previewImport(account.id, statement)).new).toBe(4);
     expect(() => ledger.run(ledger.undo(robin, done.batch!))).toThrow("already undone");
     ledger.run(ledger.undo(robin, undone.batch!));
@@ -343,12 +341,10 @@ describe("a statement imported again", () => {
     const first = send("import-one");
     const undone = ledger.run(ledger.undo(robin, first.batch!));
     expect(send("import-two").data.added).toBe(4);
-    // Redoing the first would hold every line twice.
     expect(() => ledger.run(ledger.undo(robin, undone.batch!))).toThrow("in the ledger again");
     expect(list(ledger).data).toHaveLength(4);
     expect(ledger.run(ledger.accounts())[0]!.balanceMinor).toBe(100_00 + 3200_00 - 62_10 - 9_00);
 
-    // Nor the second over the first, brought back in between.
     const second = ledger.run(ledger.history(1))[0]!.batch;
     const secondUndone = ledger.run(ledger.undo(robin, second));
     ledger.run(ledger.undo(robin, undone.batch!));
@@ -372,8 +368,6 @@ describe("a statement imported again", () => {
     ledger.run(ledger.undo(robin, undone.batch!));
     expect(list(ledger).data).toHaveLength(2);
 
-    // Also when the first import was undone and brought back in between: it was there when the
-    // second was made, so the second's coffee is still another one.
     const first = ledger
       .run(ledger.history(10))
       .find((b) => b.summary.includes("morning.csv"))!.batch;
@@ -579,7 +573,6 @@ describe("what was decided on an entry's amount", () => {
     expect(ledger.run(ledger.entry(into.id)).pairedWith).toBeNull();
     expect(ledger.run(ledger.entry(out.id)).pairedWith).toBeNull();
     expect(list(ledger).totals[0]).toMatchObject({ transfers: 0, outMinor: -50_00 });
-    // A new description leaves a transfer what it was.
     ledger.run(ledger.undo(robin, edited.batch!));
     expect(ledger.run(ledger.entry(into.id))).toMatchObject({
       amountMinor: 50_00,
@@ -588,7 +581,6 @@ describe("what was decided on an entry's amount", () => {
     ledger.run(ledger.amendEntry(robin, into.id, { description: "From the ATM" }));
     expect(ledger.run(ledger.entry(out.id)).pairedWith).toBe(into.id);
 
-    // Undone after the other side changed too, the two stay apart: they no longer add up.
     const apart = ledger.run(ledger.amendEntry(robin, into.id, { amountMinor: 40_00 }));
     ledger.run(ledger.amendEntry(robin, out.id, { amountMinor: -60_00 }));
     expect(ledger.run(ledger.undo(robin, apart.batch!)).data).toEqual({ reverted: 1, skipped: 2 });
@@ -662,7 +654,6 @@ describe("what was decided on an entry's amount", () => {
     expect(() => ledger.run(ledger.undo(robin, edited.batch!))).toThrow("changed since");
     expect(ledger.run(ledger.entry(out.id))).toMatchObject({ amountMinor: -80_00 });
 
-    // The same for a transfer paired since on the amount it has now.
     ledger.run(ledger.annotate(robin, { ids: [out.id], set: { splits: [] } }));
     const into = add(wallet.id, 80_00, "entry-key-into");
     ledger.run(ledger.pairTransfers(robin, [[out.id, into.id]]));
@@ -835,7 +826,6 @@ describe("a transfer between two accounts", () => {
     expect(ledger.run(ledger.accounts()).find((a) => a.id === wallet.id)!.balanceMinor).toBe(50_00);
     expect(ledger.run(ledger.history(1))[0]!.summary).toBe("Recorded a transfer to Wallet");
 
-    // Deleting the cash side leaves the withdrawal an entry of its own.
     ledger.run(ledger.removeEntry(robin, done.data.id));
     expect(ledger.run(ledger.entry(atm.id)).pairedWith).toBeNull();
     ledger.run(ledger.undo(robin, ledger.run(ledger.history(1))[0]!.batch));
@@ -917,7 +907,6 @@ describe("a rule", () => {
       ledger.run(ledger.createRule(robin, rule("coffee corner", category("Groceries")))),
     ).toThrow("already a rule");
 
-    // One undo takes back the rule and what it decided.
     ledger.run(ledger.undo(robin, made.batch!));
     expect(ledger.run(ledger.rules())).toEqual([]);
     expect(ledger.run(ledger.entry(coffeeToo.id))).toMatchObject({
@@ -1009,7 +998,6 @@ describe("proof", () => {
     expect(ledger.run(ledger.proofs(true))).toHaveLength(1);
     const again = ledger.run(ledger.addProof(robin, receipt("b", { name: "forwarded again.pdf" })));
     expect(again).toMatchObject({ data: { id: first.data.id, name: "receipt.pdf" }, batch: null });
-    // Sent again for an entry, it is attached there, and still one file.
     ledger.run(ledger.addProof(robin, receipt("b", { entryId: groceries.id })));
     ledger.run(ledger.annotate(robin, { ids: [coffee.id], set: { proofIds: [first.data.id] } }));
     expect(ledger.run(ledger.proofs())).toMatchObject([{ id: first.data.id, entries: 2 }]);
@@ -1093,7 +1081,6 @@ describe("proof", () => {
     const { ledger, account, groceries } = imported();
     const one = ledger.run(ledger.addProof(robin, receipt("1"))).data;
     ledger.run(ledger.describeProof(robin, one.id, says(4_50, "2026-01-03")));
-    // Two coffees that day, and nothing on the receipt to tell them apart.
     expect(ledger.run(ledger.proofMatches())).toEqual([]);
 
     const two = ledger.run(ledger.addProof(robin, receipt("2"))).data;
@@ -1104,7 +1091,6 @@ describe("proof", () => {
     expect(ledger.run(ledger.proofMatches())).toEqual([]);
     ledger.run(ledger.removeProof(robin, three.id));
 
-    // The same amount elsewhere that week: the merchant on the receipt says which.
     ledger.run(
       ledger.importLines(robin, {
         accountId: account.id,
@@ -1118,7 +1104,6 @@ describe("proof", () => {
     ledger.run(ledger.describeProof(robin, two.id, says(62_10, "2026-01-05", "Delhaize SA")));
     expect(ledger.run(ledger.proofMatches())).toMatchObject([{ entry: { id: groceries.id } }]);
 
-    // Not an entry from long before the receipt, nor one that needs no proof.
     ledger.run(ledger.describeProof(robin, two.id, says(62_10, "2026-03-20", "Delhaize")));
     expect(ledger.run(ledger.proofMatches())).toEqual([]);
     ledger.run(ledger.describeProof(robin, two.id, says(62_10, "2026-01-05", "Delhaize")));
@@ -1136,7 +1121,6 @@ describe("money owed", () => {
     expect(acme).toMatchObject({ balances: [], entryCount: 0, lastOn: null, archived: false });
     expect(ledger.run(ledger.overview()).uncategorized).toBe(4);
 
-    // Robin paid 62.10 for work: Acme owes it back.
     const put = ledger.run(
       ledger.annotate(robin, { ids: [groceries.id], set: { tabId: acme.id } }),
     );
@@ -1148,7 +1132,6 @@ describe("money owed", () => {
     expect(ledger.run(ledger.overview()).uncategorized).toBe(3);
     expect(list(ledger, { tab: acme.id }).data.map((e) => e.id)).toEqual([groceries.id]);
 
-    // Acme pays 50 of it back.
     ledger.run(
       ledger.importLines(robin, {
         accountId: account.id,
@@ -1189,7 +1172,6 @@ describe("money owed", () => {
     expect(
       ledger.run(ledger.exportAll({ name: "P", kind: "personal", currency: "EUR" })).tabs,
     ).toHaveLength(1);
-    // A tab with entries on it can't be taken back: the undo is refused whole.
     const other = ledger.run(ledger.createTab(robin, { name: "Flatmate", kind: "other" }));
     ledger.run(ledger.annotate(robin, { ids: [coffee.id], set: { tabId: other.data.id } }));
     expect(() => ledger.run(ledger.undo(robin, other.batch!))).toThrow("Entries are on it now.");

@@ -32,12 +32,6 @@ import { getProviderSettings } from "./settings.ts";
 import { logger } from "@otter/runtime/logger";
 import { getOtterUser } from "@otter/runtime/identity/otter-account";
 
-/**
- * Agent chats (contracts' chats.ts), the account's (agent-sync.ts): read from this device's copy,
- * a chat and each of its turns an entry. The renderer saves each change as it comes, sending
- * only the turns that changed: a long chat that streams writes one turn, not itself whole.
- */
-
 export { CHATS_CHANGED } from "@otter/runtime/identity/account-sync";
 
 /**
@@ -75,7 +69,6 @@ const device = Effect.map(deviceId, (id): Device => ({
   name: platform().deviceName ?? "This computer",
 }));
 
-/** While a turn streams, the account's other devices have it this often. */
 const STREAMING_PUSH_MS = 300;
 
 const canRead = Effect.fnUntraced(function* (owner?: string) {
@@ -99,7 +92,6 @@ const turnsOf = Effect.fnUntraced(function* (chat: string) {
   return rows.map(({ value }) => value.turn);
 });
 
-/** Each with when its last message came, read in SQL: a turn can be large, and only its time is needed. */
 export const listChats = (owner?: string) =>
   Effect.gen(function* () {
     if (!(yield* canRead(owner))) return { chats: [], device: yield* device };
@@ -134,7 +126,6 @@ export const getChat = Effect.fnUntraced(function* (
 
 const SEARCH_LIMIT = 50;
 
-/** Chats with a message holding every word of `query`, best first, each with its best message. */
 export const searchChats = Effect.fnUntraced(function* (query: string, owner?: string) {
   const tokens = messageTokens(query);
   if (tokens.length === 0 || !(yield* canRead(owner))) return [];
@@ -260,11 +251,9 @@ export const saveChat = Effect.fnUntraced(
   Effect.uninterruptible,
 );
 
-/** The run a turn is of: an agent's own run (`a-run:<id>`) and the reply that started it (`a-<id>`) are one. */
 const runOf = (turn: ChatTurn) =>
   turn.role === "assistant" ? turn.id.replace(/^a-/, "").replace(/^run:/, "") : null;
 
-/** How far along a turn is: finished first, then the more it shows. */
 const progress = (turn: ChatTurn) => [
   turn.finishedAt === undefined ? 0 : 1,
   turn.items?.length ?? 0,
@@ -280,14 +269,6 @@ const further = (a: ChatTurn, b: ChatTurn) => {
   return i >= 0 && x[i] > y[i];
 };
 
-/**
- * Moves a chat made for a session that had none here (a derived chat) into that session's chat
- * (`into`): what `from` holds that `into` doesn't (by turn, or by the run an agent's turn is of)
- * goes after `into`'s turns, and a run `from` has further along takes the place of `into`'s,
- * under `into`'s id; then `from` goes, in one write, so neither is lost if it fails. Its turns
- * another device wrote that this one hasn't heard of yet go into `into` too, on the relay.
- * Read and written in one go, it keeps whatever `into` has by then. Null when `from` is gone.
- */
 export const adoptChat = Effect.fnUntraced(
   function* (fromId: string, intoId: string, owner: string) {
     yield* requireOwner(owner);
@@ -353,7 +334,6 @@ export const deleteChat = Effect.fnUntraced(
   Effect.uninterruptible,
 );
 
-/** Chats from before agents had ids name their kind ("openclaw"): they run on the account's agent of that kind. */
 const relinkChats = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error> {
   const owner = getOtterUser();
   if (!owner) return;

@@ -1,10 +1,3 @@
-/**
- * Otter Accounting's API (https://accounting.otterware.app). It has no pages and no sign-in of
- * its own: the apps reach it as their Otter account, with a session the relay asks for
- * (`/api/auth/suite-session`, as Otter Drive's). A request for a workspace is checked against
- * the directory here, then answered by that workspace's own Durable Object.
- */
-
 import {
   API_VERSION,
   MAX_PROOF_BYTES,
@@ -58,13 +51,9 @@ const readFeeds = S.decodeUnknownOption(
 export interface Env {
   DB: D1Database;
   WORKSPACE: DurableObjectNamespace<WorkspaceLedger>;
-  /** Otter Accounts' auth API: the only one that says whose an Otter session is. */
   OTTER_AUTH_URL: string;
-  /** Proof files, each kept once per workspace under `<workspace>/<sha256>`. */
   PROOF: R2Bucket;
-  /** This server's own address: where a bank sends the user back. */
   PUBLIC_URL: string;
-  /** Seals what users bring for this server to use for them (`seal.ts`). A secret. */
   SECRETS_KEY?: string;
 }
 
@@ -77,7 +66,6 @@ type App = {
   };
 };
 
-/** Otter's web app calls from its own origin with a Bearer token, never a cookie. */
 const APP_ORIGINS = new Set(["https://otter.otterware.app", "http://localhost:5833"]);
 
 const error = (status: number, code: string, message: string) =>
@@ -109,7 +97,6 @@ app.use("*", (c, next) =>
       );
       yield* attempt(() => next());
       if (allowed) {
-        // A Durable Object's answer is immutable: copy it to add to its headers.
         c.res = new Response(c.res.body, c.res);
         c.res.headers.set("access-control-allow-origin", allowed);
         c.res.headers.set("access-control-expose-headers", "content-disposition");
@@ -131,10 +118,6 @@ app.onError((err, c) => {
 
 app.get("/", (c) => c.text("Otter Accounting"));
 
-/**
- * An Accounting session for an Otter session. Only Otter Accounts says whose the token is; the
- * session made here ends with it, and within the hour either way.
- */
 app.post("/api/auth/suite-session", (c) =>
   c.var.run(
     Effect.gen(function* () {
@@ -181,7 +164,6 @@ const applicationOf = (env: Env, kept: StoredBankApplication | null): BankApplic
   redirectUrl: bankHost(env).redirectUrl,
 });
 
-/** The account's own Enable Banking application: one, for every workspace it owns. */
 api.get("/bank", (c) =>
   c.var.run(
     Effect.gen(function* () {
@@ -212,7 +194,6 @@ api.put("/bank", (c) =>
   ),
 );
 
-/** Taking it away ends every connection made with it, in each workspace the account owns. */
 api.delete("/bank", (c) =>
   c.var.run(
     Effect.gen(function* () {
@@ -308,7 +289,6 @@ api.delete("/workspaces/:id", (c) =>
   ),
 );
 
-/** Asks a workspace's ledger, as someone the directory has checked. */
 function askLedger(env: Env, id: string, context: LedgerContext, init: RequestInit, search = "") {
   return attempt(() =>
     ledgerOf(env, id).fetch(
@@ -323,7 +303,6 @@ function askLedger(env: Env, id: string, context: LedgerContext, init: RequestIn
   );
 }
 
-/** After a change to a workspace's connections: whether it has any, for the schedule. */
 const noteFeeds = Effect.fnUntraced(function* (id: string, answer: Response) {
   if (!answer.ok) return;
   const raw = yield* attempt(() => answer.clone().json());
@@ -334,10 +313,6 @@ const noteFeeds = Effect.fnUntraced(function* (id: string, answer: Response) {
 
 const proofKey = (workspace: string, sha256: string) => `${workspace}/${sha256}`;
 
-/**
- * A proof's bytes are this Worker's to keep (R2); the ledger keeps its description. The file
- * is the request's body, named in the query. The same bytes again are the same proof.
- */
 api.post("/workspaces/:id/proofs", (c) =>
   c.var.run(
     Effect.gen(function* () {
@@ -438,7 +413,6 @@ api.all("/workspaces/:id/*", (c) =>
       // What reaches a bank goes through the application of the account that owns the workspace.
       if (path[0] === "feeds" || path[0] === "banks")
         context.application = yield* directory.ownerApplication(id);
-      // Completing a consent is this server's own step, when the bank sends the user back.
       if (connections && path[1] === "complete")
         return yield* Effect.fail(error(404, "not_found", "No such route."));
       if (connections && path.length === 1 && role !== "viewer") {
@@ -466,10 +440,6 @@ const page = (title: string, text: string) =>
 const plain = (text: string) =>
   text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`).slice(0, 300);
 
-/**
- * Where a bank sends the user back, in their browser, with no session of ours: the `state` it
- * carries is the consent this server kept, and is taken once.
- */
 app.get(CALLBACK_PATH, (c) =>
   c.var.run(
     Effect.gen(function* () {
@@ -514,7 +484,6 @@ app.notFound((c) =>
 
 export default {
   fetch: app.fetch,
-  /** Four times a day, as often as a bank lets its accounts be read with nobody there. */
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
       Effect.runPromise(syncFeeds(env).pipe(Effect.provide(D1Client.layer({ db: env.DB })))),

@@ -35,7 +35,6 @@ export type AccountResource = {
   probe?(account: MailAccount): Effect.Effect<boolean, Error>;
 };
 
-// The same profile can open with fewer services than the ones that wrote its data.
 const resources = backendCache(() => new Map<ResourceKind, AccountResource>());
 
 export function registerResource(kind: ResourceKind, resource: AccountResource) {

@@ -45,8 +45,6 @@ const describe = ({ name, title, description, input }: AgentTool): Description =
 const fail = (text: string) => ({ isError: true, text });
 const pageSize = 5;
 
-// OpenClaw requires names at companion installation. Keep changing schemas and
-// connection names on the device until the owner actually asks to see them.
 export const gatewayTools = Effect.fnUntraced(function* (caller: ToolCaller) {
   const available = yield* agentTools(caller);
   return [

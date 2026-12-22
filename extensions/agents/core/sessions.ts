@@ -34,7 +34,6 @@ export const watchSessions = Effect.fnUntraced(function* (
   );
 });
 
-/** An agent's gateway delivered something to Otter: the agents that watch catch up on it. */
 export const agentDelivered = (sessionKey?: string, kind?: string) =>
   Effect.flatMap(getProviderSettings, (all) =>
     evaluate(() => {
@@ -141,7 +140,6 @@ const talker = Effect.fnUntraced(function* (id: AgentId) {
   return { talk: provider.talk, settings, current };
 });
 
-/** Its events go to every window as `agent:talkEvent`; the one that started it plays them. */
 export const talkStart = Effect.fnUntraced(function* (id: AgentId, sessionId: string | undefined) {
   const { talk, settings, current } = yield* talker(id);
   if (!current()) return yield* Effect.fail(new Error("The Otter account changed."));

@@ -23,7 +23,6 @@ beforeEach(() => {
     OTTER_AUTH_URL: "http://issuer.test/v1/auth",
   } as Env;
   const run = (sql: string, ...values: (string | null)[]) => db.sqlite.prepare(sql).run(...values);
-  // Each person's Otter account is `otter-<name>`.
   for (const id of ["owner", "member", "folder-guest", "doc-guest", "stranger"]) {
     run(
       "INSERT INTO user(id,name,email,emailVerified,createdAt,updatedAt) VALUES(?,?,?,1,?,?)",
@@ -62,7 +61,6 @@ beforeEach(() => {
     "INSERT INTO drive_member(id,drive_id,email,user_id,role,created_at) VALUES('m1','team','member@example.com','member','editor',?)",
     now,
   );
-  // Invited by email, with no account yet: nobody to tell.
   run(
     "INSERT INTO drive_member(id,drive_id,email,user_id,role,created_at) VALUES('m2','team','new@example.com',NULL,'viewer',?)",
     now,
@@ -93,7 +91,6 @@ const actor = { folderId: "q4" } as AuthenticatedActor;
 const sorted = (list: string[]) => [...list].sort();
 const run = (sql: string) => db.sqlite.exec(sql);
 
-/** What the write tells the relay, once it's done. */
 async function told(segments: string[], write: () => void, method = "PATCH") {
   const auth = createAuth(env, await runDrive(env, D1Client));
   const users: string[] = [];
@@ -193,7 +190,6 @@ describe("telling Otter", () => {
       return new Response(null, { status: 204 });
     });
     await runDrive(env, tellOtter(env, auth, ["otter-owner", "otter-member"]));
-    // Drive's auth also reads Otter's sign-in discovery as it starts; only the relay matters here.
     const told = sent.filter((r) => r.url.startsWith("http://relay.test"));
     expect(told.map((r) => `${r.method} ${r.url}`)).toEqual(["POST http://relay.test/push/drive"]);
     const token = told[0]!.headers.get("authorization")!.slice("Bearer ".length);

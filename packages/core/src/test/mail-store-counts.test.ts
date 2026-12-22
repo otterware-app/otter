@@ -19,7 +19,6 @@ const LABELS = [
 let database: DatabaseSync;
 let store: typeof import("@otter/extension-mail/core/storage/mail-store");
 
-/** mulberry32: the same changes on every run. */
 function random(seed: number) {
   return () => {
     seed = (seed + 0x6d2b79f5) | 0;

@@ -132,7 +132,6 @@ function changeInstalled(
   }
 }
 
-/** Edits `state`, and says which items go with it. */
 export function changeInstall(
   state: CatalogState,
   directory: Directory,

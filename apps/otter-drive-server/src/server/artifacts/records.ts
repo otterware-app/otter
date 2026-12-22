@@ -50,7 +50,6 @@ export const VersionRow = S.Struct({
 });
 export type VersionRow = typeof VersionRow.Type;
 
-/** A document row with your access to it. */
 export interface AccessibleArtifactRow extends ArtifactRow {
   role: AccessRole;
 }
@@ -83,7 +82,6 @@ export const FileRow = S.Struct({
 });
 export type FileRow = typeof FileRow.Type;
 
-/** Drafts belong to whoever started them until they are published. */
 function canModify(row: ArtifactRow, actor: AuthenticatedActor): boolean {
   if (row.state === "draft") {
     return row.created_by_actor_type === actor.type && row.created_by_actor_id === actor.id;
@@ -91,12 +89,6 @@ function canModify(row: ArtifactRow, actor: AuthenticatedActor): boolean {
   return true;
 }
 
-/**
- * The actor as seen by one document: your role on it (its folder's or its
- * own sharing's) instead of the folder you sent. Write checks use this, so
- * a document shared with you as a viewer stays read-only even when the
- * request names a folder you own.
- */
 export function onDocument(
   actor: AuthenticatedActor,
   row: AccessibleArtifactRow,
@@ -182,7 +174,6 @@ export function mapArtifactRecord(
 
 type PreviewLink = { url: string; expiresAt: string };
 
-/** A link that opens a version on the content host, as you: good for five minutes. */
 export const previewLink = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
@@ -217,7 +208,6 @@ export const mapArtifact = Effect.fnUntraced(function* (
   );
 });
 
-/** Shared with anyone outside its drive, by name or by link. */
 export const isShared = Effect.fnUntraced(function* (
   artifactId: string,
 ): Effect.fn.Return<boolean, Error | SqlError | HttpError, D1Client> {
@@ -240,7 +230,6 @@ export const folderSlug = Effect.fnUntraced(function* (
   return row.slug;
 });
 
-/** The current version's columns, for list queries joining it as `v`. */
 export const CURRENT_VERSION_COLUMNS = `v.id AS cv_id, v.number AS cv_number, v.label AS cv_label,
             v.entry_path AS cv_entry_path, v.created_at AS cv_created_at,
             v.created_by_user_id AS cv_created_by_user_id,
@@ -281,12 +270,6 @@ export function joinedCurrentVersion(row: ArtifactListRow): ArtifactVersion | nu
   });
 }
 
-/**
- * A document you can open, by id or by slug in the folder you sent, with
- * your role on it. A document shared on its own, outside every folder you
- * can open, is reached by its id; folder-scoped API keys never leave their
- * folder.
- */
 export const artifactRow = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   reference: string,
@@ -322,7 +305,6 @@ export const artifactRow = Effect.fnUntraced(function* (
   return { ...row, role };
 });
 
-/** The document, once the actor may change its content. */
 export const editableArtifact = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   reference: string,

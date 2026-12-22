@@ -13,12 +13,10 @@ export type ToolFiles = {
 };
 
 export type ToolCaller = {
-  /** The chat's runtime mode now: full access makes changes without asking. */
   mode(): RuntimeMode | Effect.Effect<RuntimeMode, Error>;
   turn(): { requestId: string; emit: Emit } | null;
   access?(): AgentAccess;
   files?: ToolFiles;
-  /** The agent's own tools beside Otter's (OpenClaw's automations). */
   tools?: AgentTool[];
 };
 
@@ -26,11 +24,6 @@ export type ToolContext = {
   caller: ToolCaller;
   chatId?: string;
   changed?(change: ChatChange): void;
-  /**
-   * Asks the user before a change (unless the chat has full access or they
-   * allowed this tool for the chat); throws when they decline. `detail` is
-   * exactly what will happen, shown verbatim.
-   */
   confirm(detail: string): Effect.Effect<void, Error>;
 };
 
@@ -41,13 +34,9 @@ export type AgentTool = {
   title: string;
   description: string;
   input: { type: "object"; properties: Record<string, unknown>; required?: string[] };
-  /** Only reads. Anything else confirms before changing a mailbox. */
   readOnly?: boolean;
-  /** Tools allowed together for a chat: allowing one allows them all (the browser's). */
   approval?: string | ((args: ToolArgs) => string);
-  /** Can't be undone: it sends something to someone, or deletes for good. Not "safe". */
   permanent?: boolean;
-  /** Needs files on this device (attachments). */
   needsFiles?: boolean;
   run(args: ToolArgs, ctx: ToolContext): Effect.Effect<unknown, Error>;
 };
@@ -59,7 +48,6 @@ export const contributedTools = Effect.map(catalogTools, (catalog): AgentTool[] 
   ...catalog,
 ]);
 
-/** Otter's own tools' names (index.ts): an extension can't take one. */
 const reserved = new Set<string>();
 
 export function reserveToolNames(names: readonly string[]): void {

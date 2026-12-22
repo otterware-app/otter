@@ -103,7 +103,6 @@ export function instance(entry: AgentEntry, type: AgentType): ChatProvider {
   return startProvider(entry, type).provider;
 }
 
-/** The agents this device runs, as you ordered them. */
 export function runnable(all: ProviderSettings): { entry: AgentEntry; type: AgentType }[] {
   return all.agents.flatMap((entry) => {
     const type = registeredAgents().get(entry.kind);
@@ -179,7 +178,6 @@ export function captureAgent({ entry, type }: { entry: AgentEntry; type: AgentTy
         settings = { ...settings, ...patch };
         requireCurrent();
         if (active && secrets) {
-          // Only a provider that can detach the old destination may keep its instance.
           if (reset) {
             active.settings = settings;
             revision = ++active.revision;
@@ -213,7 +211,6 @@ export function captureAgent({ entry, type }: { entry: AgentEntry; type: AgentTy
   };
 }
 
-/** Connecting an agent must use the provider and settings of the extension that owns it. */
 export const extensionAgent = Effect.fnUntraced(function* <
   S extends AgentSettings,
   P extends ChatProvider<S>,
@@ -317,7 +314,6 @@ const snapshotOf = Effect.fnUntraced(function* (
   };
 });
 
-/** What each agent was when this device last ran it: another device's change restarts what it must. */
 const known = new Map<AgentId, AgentEntry>();
 
 const remember = Effect.gen(function* () {
@@ -490,7 +486,6 @@ function nameFor(type: AgentType, taken: AgentEntry[]): string {
     if (!names.has(`${type.displayName} ${n}`)) return `${type.displayName} ${n}`;
 }
 
-/** Adds an agent of this kind, as it comes, named for its kind: its form connects it. */
 export const addAgent = Effect.fnUntraced(function* (
   kind: ProviderKind,
 ): Effect.fn.Return<{ id: AgentId; state: ProvidersState }, Error> {
@@ -618,7 +613,6 @@ export const followProviders = Effect.gen(function* () {
   );
 });
 
-/** Removes the agent, its settings and its secrets; its chats stay, with no agent to run on. */
 export const removeAgent = Effect.fnUntraced(function* (
   id: AgentId,
 ): Effect.fn.Return<ProvidersState, Error> {
@@ -659,7 +653,6 @@ function identityPatch(raw: unknown): Partial<Pick<AgentEntry, "name" | "avatar"
   return out;
 }
 
-/** `{ selected?, [id]: settings, name, avatar }`: what the windows change. */
 export const updateProviderSettings = Effect.fnUntraced(function* (
   patch: Record<string, unknown>,
 ): Effect.fn.Return<ProvidersState, Error> {

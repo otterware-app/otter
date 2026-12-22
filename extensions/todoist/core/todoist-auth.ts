@@ -164,7 +164,6 @@ export function replaceCredential(value: Session | string | null, owner?: Connec
       yield* attempt(() =>
         secrets.set(replacing, typeof value === "string" ? value : JSON.stringify(value)),
       );
-      // A failure removing the other sign-in method cannot silently switch the account.
       yield* attempt(() => secrets.delete(retiring)).pipe(
         Effect.catch((error) =>
           attempt(() =>

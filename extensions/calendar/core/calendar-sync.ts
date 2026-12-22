@@ -61,9 +61,7 @@ export function followCalendarsOff(value: string | undefined): void {
   let off: string[] = [];
   try {
     off = readDisabled(JSON.parse(value ?? "[]")).filter((e): e is string => typeof e === "string");
-  } catch {
-    // Unreadable: treat every calendar as on.
-  }
+  } catch {}
   const was = turnedOffCalendars();
   const turnedOff = new Set(off);
   calendarRuntime().turnedOff = turnedOff;
@@ -114,7 +112,6 @@ const refreshList = Effect.fnUntraced(function* (
       hiddenByDefault: false,
       owned: true,
       meetings: null,
-      // The calendar's own defaults can't be read without the list: Google's default.
       reminders: [10],
       reminderLimit: 5,
     };
@@ -137,7 +134,6 @@ const listStale = (list: store.StoredList) =>
   Date.now() - list.syncedAt > LIST_STALE_MS ||
   list.calendars.some((c) => typeof c.owned !== "boolean" || !Array.isArray(c.reminders));
 
-/** Stored first: the network's answer, when it differs, comes as a change. */
 export const accountCalendars = Effect.fnUntraced(function* (
   session: CalendarSession,
 ): Effect.fn.Return<AccountCalendars, Error> {
@@ -298,7 +294,6 @@ export function syncAccountSoon(session: CalendarSession, delay = SETTLE_MS): vo
   );
 }
 
-/** A change the relay passed on, by mailbox address. */
 export const calendarPushed = Effect.fnUntraced(function* (
   email: string,
 ): Effect.fn.Return<void, Error> {
@@ -311,7 +306,6 @@ export const calendarPushed = Effect.fnUntraced(function* (
       startSync(calendarSession(account.id));
 });
 
-/** Every account due: polled, or (`asked`, the calendar on screen) not synced for a moment. */
 export const syncDueCalendars = Effect.fnUntraced(function* (
   reason: "timer" | "asked" | "push",
 ): Effect.fn.Return<void, Error> {

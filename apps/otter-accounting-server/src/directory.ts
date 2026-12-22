@@ -1,8 +1,3 @@
-/**
- * The directory beside the ledgers (D1): who has an Accounting session, which workspaces exist
- * and who may reach each as what. It holds no line of any ledger.
- */
-
 import { D1Client } from "@effect/sql-d1/D1Client";
 import { actorSchema, workspaceKindSchema, workspaceRoleSchema } from "@otter/contracts/accounting";
 import { attempt } from "@otter/shared/effects";
@@ -29,7 +24,6 @@ const readConsentRows = S.decodeUnknownSync(
   ),
 );
 export const MAX_WORKSPACES = 20;
-/** How long a session answers before the app asks the relay again: how long a signed-out Otter session still reaches Accounting. */
 export const SESSION_MS = 60 * 60_000;
 
 const workspaceRow = S.Struct({
@@ -59,7 +53,6 @@ const sha256 = Effect.fnUntraced(function* (text: string) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 });
 
-/** A session for the Otter account `user`, until `until` at the latest. Only its hash is kept. */
 export const startSession = Effect.fnUntraced(function* (
   user: Actor & { email: string },
   until: number,
@@ -92,7 +85,6 @@ export const sessionActor = Effect.fnUntraced(function* (token: string) {
   );
 });
 
-/** The user's workspaces. Someone new starts with a Personal one. */
 export const workspaces = Effect.fnUntraced(function* (userId: string) {
   const sql = yield* D1Client;
   const list =
@@ -142,7 +134,6 @@ export const createWorkspace = Effect.fnUntraced(function* (
   return yield* workspace(userId, id);
 });
 
-/** A consent being given at a bank: what the user asked for, until the bank sends them back. */
 export type Consent = { workspaceId: string; actor: Actor; request: unknown };
 const CONSENT_MS = 30 * 60_000;
 
@@ -178,7 +169,6 @@ const readApplicationRows = S.decodeUnknownSync(S.Array(applicationRow));
 const toApplication = (row: ApplicationRow | null): StoredBankApplication | null =>
   row && { appId: row.app_id, sealedKey: row.sealed_key, owner: row.user_id };
 
-/** The account's own Enable Banking application: one, for every workspace it owns. */
 export const bankApplication = Effect.fnUntraced(function* (userId: string) {
   const sql = yield* D1Client;
   return toApplication(
@@ -188,7 +178,6 @@ export const bankApplication = Effect.fnUntraced(function* (userId: string) {
   );
 });
 
-/** The application a workspace's banks are reached through: its owner's. */
 export const ownerApplication = Effect.fnUntraced(function* (workspaceId: string) {
   const sql = yield* D1Client;
   return toApplication(
@@ -211,7 +200,6 @@ export const removeBankApplication = Effect.fnUntraced(function* (userId: string
   yield* sql`DELETE FROM bank_application WHERE user_id = ${userId}`;
 });
 
-/** The workspaces an account owns that have bank connections. */
 export const ownedWithFeeds = Effect.fnUntraced(function* (userId: string) {
   const sql = yield* D1Client;
   const results = yield* sql`SELECT w.id FROM workspace w JOIN member m ON m.workspace_id = w.id
@@ -221,7 +209,6 @@ export const ownedWithFeeds = Effect.fnUntraced(function* (userId: string) {
   return results.map((row) => row.id);
 });
 
-/** Whether the workspace has bank connections: what the schedule syncs. */
 export const setFeeds = Effect.fnUntraced(function* (id: string, has: boolean) {
   const sql = yield* D1Client;
   yield* sql`UPDATE workspace SET feeds = ${has ? 1 : 0} WHERE id = ${id}`;

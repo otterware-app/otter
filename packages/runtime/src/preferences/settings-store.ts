@@ -46,7 +46,6 @@ export function onSettingsChanged(listener: SettingsListener): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Puts the account's own settings over a device's. */
 const accountSettings = Effect.gen(function* () {
   if (!getOtterUser()) return (device: AppSettings) => device;
   const imports = yield* canImportPreferences;

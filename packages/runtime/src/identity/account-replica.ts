@@ -17,7 +17,6 @@ import { accountDb, ownId } from "./account-store.ts";
 import { maskSecrets } from "./agent-secrets.ts";
 import { acknowledge, storedMutation } from "./outbox.ts";
 
-/** What a change touched: each entry as it was before (to tell what really changed), and secrets to write. */
 export type Touched = {
   before: Map<string, string | null | undefined>;
   secrets: Map<string, string | null>;
@@ -25,7 +24,6 @@ export type Touched = {
 
 export const touching = (): Touched => ({ before: new Map(), secrets: new Map() });
 
-/** What a message says: a reply's text is in its items, between its steps. */
 const messageText = (turn: ChatTurn) =>
   [turn.text, ...(turn.items ?? []).map((item) => (item.kind === "text" ? item.text : ""))]
     .filter(Boolean)
@@ -49,7 +47,6 @@ export const store = Effect.fnUntraced(function* (touched: Touched) {
     Effect.map(Effect.flatMap(rows, readKeys), (found) => found.map(({ key }) => key));
   const keysIn = (prefix: string) =>
     keys(sql`SELECT key FROM agent_entries WHERE key >= ${prefix} AND key < ${prefixEnd(prefix)}`);
-  /** Undefined when there never was one, null once it's removed. */
   const raw = Effect.fnUntraced(function* (key: string) {
     const [row] = yield* readValues(yield* sql`SELECT value FROM agent_entries WHERE key = ${key}`);
     return row?.value;
@@ -71,7 +68,6 @@ export const store = Effect.fnUntraced(function* (touched: Touched) {
       }
       if (kind === "secret") {
         touched.secrets.set(key, typeof value === "string" ? value : null);
-        // The secret itself goes to the platform's secrets: the copy only knows there is one.
         value = value === null ? null : true;
       }
       const json = value === null ? null : JSON.stringify(value);

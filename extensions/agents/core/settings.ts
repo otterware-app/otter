@@ -33,14 +33,6 @@ import type {
   ProviderSettings,
 } from "@otter/contracts/agent-provider";
 
-/**
- * The agents you added (each one's kind, name, picture and settings, and the one new chats start
- * with), from the account's (agent-sync.ts): what every device shares, and over it this device's
- * own fields (a CLI's path). Their secrets (a Hermes API key, an OpenClaw token) follow the account
- * too, except the ones that pair this device alone; they're in the platform's secrets under the
- * agent's id, never sent to the renderer, never logged.
- */
-
 const fields = S.Record(recordKey, S.Unknown);
 const storedAgent = S.Struct({
   id: S.String,
@@ -99,7 +91,6 @@ export const getAgentEntry = Effect.fnUntraced(function* (id: AgentId) {
  */
 export const agentNow = (id: AgentId) => Effect.runSync(getAgentEntry(id));
 
-/** No agents without an Otter account: they're the account's. */
 export const getProviderSettings = Effect.gen(function* (): Effect.gen.Return<
   ProviderSettings,
   Error
@@ -120,7 +111,6 @@ export const changedSettings = (before: Record<string, unknown>, after: Record<s
     ),
   );
 
-/** Writes what differs from the agents as they are: each change its own mutation, so devices don't overwrite one another. */
 export const saveProviderSettings = Effect.fnUntraced(function* (next: ProviderSettings) {
   const current = yield* getProviderSettings;
   const device = yield* deviceId;
@@ -173,7 +163,6 @@ export const forgetAgentSettings = (
   current: () => boolean,
 ) =>
   Effect.suspend(() => {
-    // An older install may have device secrets with no corresponding entry in the copy.
     const deviceSecrets = new Map(names.map((name) => [secretKey(id, name), null] as const));
     return mutate(remote ? [] : [{ op: "agent.remove", id }], undefined, {
       current,
@@ -181,7 +170,6 @@ export const forgetAgentSettings = (
     });
   });
 
-/** A new destination and its credentials must become readable together. */
 export const saveAgentConnection = Effect.fnUntraced(function* (
   id: AgentId,
   type: AgentType,
@@ -205,7 +193,6 @@ export const saveAgentConnection = Effect.fnUntraced(function* (
   yield* mutate(mutations, undefined, { current, deviceSecrets });
 }, undisturbed);
 
-/** `deviceSecrets` stay on this device; the others are the account's, kept by the relay. */
 export function agentSecrets(
   id: AgentId,
   deviceSecrets: readonly string[] = [],
@@ -233,9 +220,7 @@ export function agentSecrets(
   };
 }
 
-/** Not removed: it may only be out of sight, without the account. */
 export const agentExists = (id: AgentId) =>
   Effect.map(entryRemoved(agentKey(id)), (removed) => !removed);
 
-/** As `agentNow`. */
 export const agentExistsNow = (id: AgentId) => Effect.runSync(agentExists(id));

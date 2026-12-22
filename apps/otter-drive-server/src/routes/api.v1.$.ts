@@ -41,7 +41,6 @@ const route = Effect.fnUntraced(function* (request: Request) {
     request.headers.get("origin") !== new URL(env.APP_URL).origin
   )
     return yield* new HttpError(403, "invalid_origin", "Use the Drive app to make this request.");
-  // Anyone with a link views what it shares, signed in or not.
   if (segments[0] === "links" && segments[1] && request.method === "GET")
     return yield* openLink(request, env, segments[1], segments.slice(2));
 

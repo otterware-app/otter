@@ -5,7 +5,6 @@ import { script } from "@otter/runtime/sql-client";
 // An app from before numbered migrations looks for this, on a computer moved back to it.
 const SCHEMA_VERSION = "1";
 
-/** Also brings a database from before numbered migrations here. */
 export const initial = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* script(`
@@ -42,9 +41,6 @@ export const initial = Effect.gen(function* () {
   `);
   const [version] = yield* sql`SELECT value FROM calendar_meta WHERE key = 'schemaVersion'`;
   if (version?.value === SCHEMA_VERSION) return;
-  // A series kept as an event of its own came from Outlook's delta before its occurrences were
-  // filled in from it: its calendar is listed again.
-  // So is a calendar kept before its events said when they notify.
   const broken = `SELECT accountId, calendarId FROM calendar_events
     WHERE id = seriesId OR json_type(event, '$.reminders') IS NULL`;
   yield* script(`

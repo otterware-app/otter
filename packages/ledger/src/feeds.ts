@@ -1,11 +1,3 @@
-/**
- * Bank connections over a ledger: the consent given at the bank, the lines it brings, and how a
- * sync went. The provider is whoever reaches the banks (Enable Banking, on the server; a made-up
- * one in development), as the application of the Otter account that owns the workspace: they
- * bring it, and nobody else's is used. A feed only reads, and what it brings goes in as a statement's lines do:
- * each known by the bank's own id, so a sync that overlaps the last adds nothing twice.
- */
-
 import { transaction } from "./sql.ts";
 import type { SqlClient } from "effect/sql/SqlClient";
 import { isSqlError, type SqlError } from "effect/sql/SqlError";
@@ -32,9 +24,7 @@ import { requestBody } from "./validation.ts";
 import { LedgerError } from "./store.ts";
 
 export type RemoteAccount = {
-  /** The provider's name for the account within this consent. */
   uid: string;
-  /** The same account under any consent: what tells a reconnection from a new account. */
   hash: string;
   iban: string | null;
   name: string | null;
@@ -42,28 +32,15 @@ export type RemoteAccount = {
   kind: AccountKind;
 };
 
-/**
- * An Otter account's own application with the provider: its id, its private key as the host
- * sealed it, and whose it is. The workspaces that account owns are reached through it.
- */
 export type StoredBankApplication = { appId: string; sealedKey: string; owner: string };
 
-/**
- * What serves the ledger gives bank connections: how a key is kept so it can't be read where
- * it's stored, and the provider as an account's own application.
- */
 export interface BankHost {
-  /** Where a bank sends the user back: what the owner registers with their application. */
   redirectUrl: string;
   seal(owner: string, privateKey: string): Effect.Effect<string, Error>;
   provider(application: StoredBankApplication): Effect.Effect<BankProvider, Error>;
 }
 
 const readApplication = requestBody(setBankApplicationSchema);
-/**
- * An application someone brings, sealed and ready to keep. It is asked something only its key
- * can answer first: one Enable Banking doesn't accept isn't kept.
- */
 export const acceptBankApplication = Effect.fnUntraced(function* (
   host: BankHost,
   owner: string,
@@ -87,7 +64,6 @@ export const acceptBankApplication = Effect.fnUntraced(function* (
   return application;
 });
 
-/** The application is going: every connection made with it is ended at the bank, and here. */
 export const endFeeds = Effect.fnUntraced(function* (
   ledger: Ledger,
   host: BankHost,
@@ -101,26 +77,19 @@ export const endFeeds = Effect.fnUntraced(function* (
   }
 });
 
-/** The bank says the consent has run out, or was taken back: the user gives it again. */
 export class ConsentExpired extends Data.TaggedError("ConsentExpired")<{ message: string }> {}
 
 export interface BankProvider {
   banks(country: string): Effect.Effect<Bank[], Error>;
-  /**
-   * Starts a consent. `url`: where the user gives it, at their bank, coming back with a code and
-   * `state`. `code`: there is no bank to visit, and this completes it.
-   */
   startConsent(input: {
     bank: Feed["bank"];
     state: string;
     validUntil: Date;
-    /** A company's accounts are asked of the bank's business channel. */
     business: boolean;
   }): Effect.Effect<{ url: string } | { code: string }, Error>;
   finishConsent(
     code: string,
   ): Effect.Effect<{ session: string; validUntil: number; accounts: RemoteAccount[] }, Error>;
-  /** An account's lines from `from` on (as far back as the bank gives, the first time). */
   lines(input: {
     session: string;
     account: string;
@@ -132,10 +101,8 @@ export interface BankProvider {
 }
 
 const DAY = 86_400_000;
-/** PSD2 lets a consent run 180 days; the provider shortens it to what the bank allows. */
 const CONSENT_MS = 180 * DAY;
 const FIRST_HISTORY_MS = 365 * DAY;
-/** A sync asks again for the last days: a line booked late isn't missed, and none is added twice. */
 const OVERLAP_MS = 7 * DAY;
 const MAX_LINES = 20_000;
 
@@ -216,7 +183,6 @@ export const syncFeed = Effect.fnUntraced(function* (
     );
 });
 
-/** Every connection that still has its consent: what the schedule runs. */
 export const syncFeeds = Effect.fnUntraced(function* (
   ledger: Ledger,
   host: BankHost,
@@ -230,10 +196,6 @@ export const syncFeeds = Effect.fnUntraced(function* (
     if (feed.status !== "expired") yield* syncFeed(ledger, provider, actor, feed.id, now);
 });
 
-/**
- * The consent was given: each of its accounts feeds a ledger account (the one asked for, else the
- * one with its IBAN, else a new one), and is synced for the first time.
- */
 export const completeConsent = Effect.fnUntraced(function* (
   ledger: Ledger,
   provider: BankProvider,
@@ -246,7 +208,6 @@ export const completeConsent = Effect.fnUntraced(function* (
   const feeds = yield* transaction(
     Effect.gen(function* () {
       const accounts = yield* ledger.accounts();
-      // Each bank account's ledger account, where it has one: all checked before any is fed.
       const theirs = [];
       for (const remote of consent.accounts) {
         const id =
@@ -292,14 +253,11 @@ export const completeConsent = Effect.fnUntraced(function* (
 });
 
 export type FeedRequest = LedgerRequest & {
-  /** What the bank sends back with the user, minted and kept by whoever serves the request. */
   state: string;
   now: number;
-  /** The application of the account that owns the workspace: none until they bring one. */
   application: StoredBankApplication | null;
 };
 
-/** The `complete` route's body: the bank's code, and what the consent was asked for. */
 export const completeConsentSchema = S.Struct({
   ...connectBankSchema.fields,
   code: S.String.check(S.isMinLength(1)).check(S.isMaxLength(2000)),

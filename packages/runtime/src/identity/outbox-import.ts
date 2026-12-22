@@ -48,8 +48,6 @@ const restoreGroups = Effect.gen(function* () {
     const adjacent = () => i < rows.length && !rows[i]!.size && rows[i]!.agent === row.agent;
     while (i < limit && adjacent()) i++;
     if (adjacent()) {
-      // Prefer a boundary between ordinary settings edits. For repeated pairings,
-      // cut at the start of the next edit, in the order used by that install.
       while (i > start && (rows[i - 1]!.op === "secret.set" || rows[i]!.op === "secret.set")) i--;
       if (i === start) {
         i = limit;

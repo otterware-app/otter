@@ -81,7 +81,6 @@ let lagging: Set<string>;
 let restIds: boolean;
 let recoverableKnown: boolean;
 let failedTranslations: boolean;
-/** Answers the next matching request with `status`; with `apply`, after doing it anyway. */
 let failures: { method: string; suffix: string; status: number; apply?: boolean }[];
 let created: number;
 let listing: {
@@ -536,7 +535,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// Real background syncs: well under a second alone, seconds on a busy CI runner.
 describe("Outlook sync", { timeout: 15_000 }, () => {
   it("keeps unfamiliar folder data while advancing readable deltas", async () => {
     const { status, sync, mailStore, labelsOf } = await boot();
@@ -1135,8 +1133,6 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       await sync();
       expect(await labelsOf("draft")).toEqual(["folder:recoverableitemspurges", "UNREAD"]);
 
-      // A second folder read starts a one-hour cooldown for unnamed Recoverable Items.
-      // Trigger it explicitly so background reads cannot change which retry we exercise.
       await Effect.runPromise(provider.listLabels(account.id));
       recoverableKnown = true;
       const now = Date.now();
@@ -1718,7 +1714,6 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
 
     messages.get("restored")!.folder = "inbox";
     await invoke("gmail:emptyFolder", { accountId: account.id, labelId: "TRASH" });
-    // A plain DELETE, as Outlook empties it: recoverable there, never purged.
     expect(writes.filter((w) => w.method === "DELETE").map((w) => w.path)).toEqual([
       "/me/messages/trashed",
     ]);

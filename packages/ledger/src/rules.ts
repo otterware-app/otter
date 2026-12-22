@@ -34,7 +34,6 @@ function toRuleState(row: Rows.Decision): RuleState {
   return { match: row.match, set: row.effect };
 }
 
-/** The entries a rule is for: the bank's own words hold its text, whatever their case. */
 function matchSql(match: RuleMatch): { where: string; params: SqlValue[] } {
   const like = `%${match.text.replace(/[\\%_]/g, "\\$&")}%`;
   const where = [
@@ -113,10 +112,6 @@ export function ruleFunctions(
     };
   });
 
-  /**
-   * Has a rule decide the entries it matches that nobody has decided: a category where there is
-   * none, its merchant where none is set. `scope` narrows it to an import's lines or one entry.
-   */
   const runRule = Effect.fnUntraced(function* (
     record: Recorder,
     rule: Rule,
@@ -149,7 +144,6 @@ export function ruleFunctions(
     return ids.length;
   });
 
-  /** Every rule, oldest first, over new lines: the first to match an entry decides it. */
   const runRules = Effect.fnUntraced(function* (
     record: Recorder,
     scope: NewLines,
@@ -180,7 +174,6 @@ export function ruleFunctions(
     );
   });
 
-  /** The rule stops deciding new entries; what it decided stays. */
   const removeRule = Effect.fnUntraced(function* (
     actor: Actor,
     id: string,

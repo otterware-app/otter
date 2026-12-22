@@ -26,15 +26,8 @@ const readChange = S.decodeUnknownOption(
   }),
 );
 
-/** What a write touched: the folders and documents whose people hear of it. */
 export type Touched = { folders: Set<string>; artifacts: Set<string> };
 
-/**
- * Runs a write through the API and, once it succeeded, tells Otter's relay
- * whose apps should refresh: everyone who could see what it touched before,
- * and everyone who can after (someone it removed, a folder a document left).
- * Working that out or telling the relay never fails the write.
- */
 export const notifying = Effect.fnUntraced(function* (
   env: Env,
   auth: OtterDriveAuth,
@@ -44,7 +37,6 @@ export const notifying = Effect.fnUntraced(function* (
   write: () => Effect.Effect<Response, Error | SqlError, D1Client>,
 ): Effect.fn.Return<Response, Error | SqlError, D1Client> {
   if (["GET", "HEAD", "OPTIONS"].includes(method)) return yield* write();
-  // A file of an upload changes nothing anyone sees until the upload completes.
   if (segments[0] === "uploads" && segments[2] === "files") return yield* write();
   const touched = yield* touchedBy(actor, segments).pipe(Effect.catch(failed(empty())));
   const before = yield* audience(touched).pipe(Effect.catch(failed<string[]>([])));
@@ -76,11 +68,6 @@ const failed =
     return Effect.succeed(value);
   };
 
-/**
- * What a write is about, from its path: a folder (with its sharing, members
- * and owner), a document (as the API finds it: by id or slug in the actor's
- * folder, else by id), or what a share link opens.
- */
 export const touchedBy = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   segments: string[],
@@ -92,7 +79,6 @@ export const touchedBy = Effect.fnUntraced(function* (
   if (!reference) return touched;
   if (kind === "folders") touched.folders.add(reference);
   if (kind === "artifacts") {
-    // The same queries as artifactRow, so the same document.
     const row =
       (yield* sql`SELECT id FROM artifact WHERE folder_id = ${actor.folderId} AND (id = ${reference} OR slug = ${reference}) LIMIT 1`.pipe(
         decodeFirst(IdRow),
@@ -110,7 +96,6 @@ export const touchedBy = Effect.fnUntraced(function* (
   return touched;
 });
 
-/** What a write's answer names: a folder just made, or a document just published. */
 export const touchedByAnswer = Effect.fnUntraced(function* (
   response: Response,
   touched: Touched,
@@ -123,12 +108,6 @@ export const touchedByAnswer = Effect.fnUntraced(function* (
   else if (body?.data?.id) touched.folders.add(body.data.id);
 });
 
-/**
- * Everyone who can see what was touched now, as their Otter accounts: each
- * folder's drive owner and members, whoever it (or a folder above it) is
- * shared with, and whoever a document is shared with on its own; a document
- * counts in the folder it is in at the time.
- */
 export const audience = Effect.fnUntraced(function* (
   touched: Touched,
 ): Effect.fn.Return<string[], Error | SqlError, D1Client> {
@@ -162,14 +141,8 @@ export const audience = Effect.fnUntraced(function* (
   return [...accounts];
 });
 
-/** As many accounts as the relay takes in one message. */
 const AT_ONCE = 500;
 
-/**
- * Tells Otter's relay that Drive changed for these Otter accounts, signed
- * with Drive's own key (checked at /api/auth/jwks): their apps refresh what
- * they show. Says nothing of what changed.
- */
 export const tellOtter = Effect.fnUntraced(function* (
   env: Env,
   auth: OtterDriveAuth,

@@ -172,7 +172,6 @@ describe("gmail:getThread hydration", () => {
       { accountId: "me@example.test", opts: { force: true, trigger: "push" } },
     ]);
 
-    // Subsequent call hits SQLite cache without another provider fetch.
     const cached = (await readThread({
       accountId: "me@example.test",
       threadId: "t1",
@@ -231,7 +230,6 @@ describe("gmail:getThread hydration", () => {
 
     expect(getThread).toHaveBeenCalledTimes(1);
     expect(rows.map((m) => m.id)).toEqual(["m1", "m2"]);
-    // Only the newly added m2 moves counts; m1 was already cached.
     expect(
       (await Effect.runPromise(mailStore.getLabels("me@example.test"))).find(
         (l) => l.id === "INBOX",
@@ -244,7 +242,6 @@ describe("gmail:getThread hydration", () => {
 
   it("hydrates the full Gmail thread when fullThread is requested after single-message lookup", async () => {
     await Effect.runPromise(mailStore.setSyncState("me@example.test", { fullSyncDone: true }));
-    // Single-message notification lookup cached only m2 before ThreadScreen opened.
     await Effect.runPromise(
       mailStore.upsertMessageDetail(
         "me@example.test",

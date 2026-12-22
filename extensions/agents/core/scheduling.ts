@@ -20,7 +20,6 @@ const scheduler = Effect.fnUntraced(function* (id: AgentId) {
   return { schedules: provider.schedules, settings, kind: entry.kind };
 });
 
-/** Every enabled agent's scheduled tasks; one that can't be reached says so without hiding the rest. */
 export const listScheduledTasks = Effect.gen(function* () {
   const available = runnable(yield* getProviderSettings).map(captureAgent);
   const listed = yield* Effect.forEach(

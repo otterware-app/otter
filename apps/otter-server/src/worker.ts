@@ -190,7 +190,6 @@ app.post("/v1/dev/session", demoOnly, input("json", S.Struct({ email: mailbox })
           maxAge: cookie.attributes.maxAge,
         }),
       );
-      // The iPhone apps sign in with a bearer token, not the cookie.
       return c.json({ email, token: session.token });
     }),
   ),
@@ -251,7 +250,6 @@ authed.route("/", syncRoutes);
 authed.route("/", realtimeRoutes);
 app.route("/v1", authed);
 
-/** Tells the account's Otter Agents iPhones too, when no active computer handles it or the chat started on phone. */
 const notifyAgentDevices = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
@@ -277,8 +275,6 @@ app.route(
 );
 
 app.route("/", pushRoutes);
-
-/** Account lifecycle calls are private Worker RPC, never public HTTP routes. */
 
 export class IdentityLifecycle extends WorkerEntrypoint<Env> implements IdentityLifecycleRpc {
   disconnect(userId: string, sessionId?: string) {

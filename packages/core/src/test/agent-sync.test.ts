@@ -14,16 +14,13 @@ import {
 } from "@otter/contracts/agent-sync";
 import type { Chat, ChatTurn } from "@otter/contracts/chats";
 
-/** The relay, as apps/otter-server keeps it: an entry per key, numbered by the write that last changed it. */
 const relay = {
   entries: new Map<string, { version: number; value: unknown }>(),
   head: 0,
   requests: [] as AgentSyncRequest[],
   clients: new Map<string, number>(),
   down: false,
-  /** The next request is applied, and its answer lost on the way back. */
   loseAnswer: false,
-  /** A request carrying this text is refused, as the relay refuses a change it can't take. */
   refuses: null as string | null,
   hold: null as (() => Promise<void>) | null,
   page: 3,
@@ -129,7 +126,6 @@ vi.mock("@otter/runtime/extensions", () => ({
     ]),
 }));
 
-/** A device of the account: its own database, secrets and files, and its own copy of core. */
 async function device(files = new Map<string, string>(), database = new DatabaseSync(":memory:")) {
   vi.resetModules();
   const { setPlatform } = await import("@otter/runtime/platform");
@@ -205,7 +201,6 @@ function save(
   );
 }
 
-/** Every device as the relay has it: its copy, read the way the app reads it. */
 async function view(on: Device) {
   const { chats } = await Effect.runPromise(on.chats.listChats());
   return {
@@ -467,7 +462,6 @@ describe("agent sync", () => {
       }),
       [{ id: "a-1", role: "assistant", text: "Cedar Hall" }],
     );
-    // Each device shows its own change at once, offline.
     expect((await Effect.runPromise(mac.chats.getChat("c1")))?.title).toBe("Offsite in May");
     expect((await Effect.runPromise(web.chats.getChat("c1")))?.pinnedAt).toBe(30);
 
@@ -583,7 +577,6 @@ describe("agent sync", () => {
     expect(web.secrets.has("agent:oc:device-key")).toBe(false);
     expect(JSON.stringify([...relay.entries])).not.toContain("mac-only");
 
-    // Removed on one, gone on both, with its keys.
     const { agents: all } = Effect.runSync(web.settings.getProviderSettings);
     await Effect.runPromise(
       web.settings.saveProviderSettings({
@@ -1315,7 +1308,6 @@ describe("agent sync", () => {
     const got = await Effect.runPromise(mac.chats.getChat("c1"));
     expect(got?.updatedAt).toBe(20);
     expect(got?.turns.map((t) => t.id)).toEqual(["u-0", "u-1", "a-1"]);
-    // The account's answer stays, with the whole output this device had.
     expect(got?.turns[2]).toEqual({
       ...done,
       items: [{ kind: "step", step: { kind: "command", title: "ls" }, output: "abcdef" }],
@@ -1338,7 +1330,6 @@ describe("agent sync", () => {
     await Effect.runPromise(web.sync.syncAccountData());
 
     expect((await Effect.runPromise(web.chats.getChat("old")))?.provider).toBe("oc");
-    // No agent of that kind: it waits for one.
     expect((await Effect.runPromise(web.chats.getChat("gone")))?.provider).toBe("codex");
   });
 

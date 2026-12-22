@@ -120,10 +120,6 @@ export const readContent = Effect.fnUntraced(function* (
   );
 });
 
-/**
- * One of a version's files, served from the app for it to read. With a
- * `Range`, the part asked for: an app's own player streams a video from here.
- */
 export const versionFile = Effect.fnUntraced(function* (
   env: Env,
   versionId: string,
@@ -175,7 +171,6 @@ export const downloadArtifact = Effect.fnUntraced(function* (
   return yield* versionArchive(env, artifact.slug, version);
 });
 
-/** A version's files, zipped as they stream in. */
 export const versionArchive = Effect.fnUntraced(function* (
   env: Env,
   slug: string,

@@ -150,8 +150,6 @@ export const generateThumbnail = Effect.fnUntraced(function* (
             }),
           );
         } else if (video) {
-          // The browser shows a video on its own media page; pause it on a
-          // frame a little way in, filling the shot.
           yield* attempt(() => page.goto(url, { waitUntil: "load", timeout: 25_000 }));
           yield* attempt(() =>
             page.evaluate(
@@ -220,7 +218,6 @@ export const generateThumbnail = Effect.fnUntraced(function* (
     (browser) => attempt(() => browser.close()),
   );
 
-  // The thumbnail shows the document, so it stays where the document is.
   const r2Key = `previews/${artifactId}/${versionId}.jpg`;
   const backendId = entry?.storage_backend_id ?? null;
   yield* (yield* storageFor(env, backendId)).put(r2Key, new Uint8Array(screenshot), {

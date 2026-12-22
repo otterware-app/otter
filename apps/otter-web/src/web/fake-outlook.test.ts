@@ -40,7 +40,6 @@ function memoryFiles(): Platform["files"] {
   };
 }
 
-/** What the fake doesn't answer: nothing in these tests reaches the network. */
 const offline = async () =>
   new Response(JSON.stringify({ error: "offline in this test" }), { status: 401 });
 
@@ -172,7 +171,6 @@ describe("the pretend Graph", () => {
     const search = await graph(
       `/me/messages?$search=${encodeURIComponent('"from:priya hasattachments:true"')}&$select=id,subject`,
     );
-    // The invitation and its update (Exchange moved the first to Deleted Items).
     expect(search.value.map((m) => m.subject)).toEqual([
       expect.stringContaining("Sprint review"),
       expect.stringContaining("Sprint review"),
@@ -290,7 +288,6 @@ async function boot() {
     offlineDownloads: false,
   };
   vi.spyOn(console, "log").mockImplementation(() => {});
-  // After resetModules: the extensions must share this test's fresh core.
   const { webExtensions } = await import("./extensions");
   const backend = await startCore(platform, webExtensions);
   shutdown = backend.shutdown;
@@ -301,7 +298,6 @@ async function boot() {
 
 type Row = { id: string; threadId: string; subject: string; labelIds: string[] };
 
-// Each test boots core cold, which CI's runners take seconds over.
 describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () => {
   it("saves draft edits and same-named replacement attachments without duplicating drafts", async () => {
     const { invoke } = await boot();

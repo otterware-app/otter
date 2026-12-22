@@ -3,7 +3,6 @@ import { signInMethods } from "./auth.ts";
 import { runDb } from "./store.ts";
 import type { Env } from "./env.ts";
 
-/** What Drizzle throws when D1 fails a query, as Sentry recorded it (OTTER-MAIL-RELAY-D). */
 const failedQuery = (message: string) => {
   const d1 = new Error(`D1_ERROR: ${message}`, { cause: new Error(message) });
   return new Error('Failed query: select "provider_id" from "account"', { cause: d1 });

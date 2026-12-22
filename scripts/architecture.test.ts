@@ -284,7 +284,6 @@ function workspaceDependency(file: string, id: string) {
       return;
     }
     if (extension) {
-      // Products share client APIs and specific rendered surfaces. No domain imports another backend.
       const surface = path[0];
       assert.ok(
         (surface === "client" && ["client", "ui", "mobile", "shared"].includes(part)) ||
@@ -414,7 +413,6 @@ test("Expo DOM screens have the web runtime available to Metro in each app", () 
       .find((path) => /^["']use dom["'];/m.test(readFileSync(path, "utf8")));
     if (!dom) continue;
     const app = createRequire(resolve(manifest));
-    // The development overlay imports React Native Web even in an iOS-only app.
     for (const entry of [
       "@expo/metro-runtime",
       "@expo/dom-webview",
@@ -536,7 +534,6 @@ test("products cannot reach into each other's data, runtime internals or another
     assert.throws(() => workspaceDependency(file, id), /outside its public API/);
 });
 
-// Each of these holds the keyboard for a moment (a tour, a drag) or only watches it.
 const keyListeners = new Set([
   "apps/otter-web/src/main/home/use-routes.ts",
   "apps/otter-web/src/main/onboarding/key-trainer.tsx",

@@ -93,7 +93,6 @@ const readMe = (token?: string) =>
 type PrepareAccount = (user: string | null, discard?: boolean) => Effect.Effect<void, Error>;
 const sessions = backendCache(() => ({
   current: null as Session | null,
-  // Expiry and explicit sign-out may race for the same login.
   login: Symbol(),
   attempt: Symbol(),
   prepare: undefined as PrepareAccount | undefined,
@@ -128,7 +127,6 @@ export function getOtterAccountFlags(): {
 
 const fromMe = ({ user, flags, entitlements }: MeResponse) => ({ user, flags, entitlements });
 
-/** Keeps what `/v1/me` answered for the signed-in account's flags and entitlements. */
 export const followMe = Effect.fnUntraced(function* (
   me: MeResponse,
 ): Effect.fn.Return<void, Error> {
@@ -152,7 +150,6 @@ export const followMe = Effect.fnUntraced(function* (
   );
 });
 
-/** Asks the relay what it sets for the account now. */
 export const refreshOtterAccount = Effect.fnUntraced(function* (): Effect.fn.Return<
   MeResponse,
   Error

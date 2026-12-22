@@ -36,10 +36,6 @@ function undoOrder(steps: readonly Rows.Step[]) {
 export function undoFunction(store: Store, { singleEntry, entriesById }: EntryQueries) {
   const { change, read, apply, lineRow, layerState } = store;
 
-  /**
-   * Whether an entry's amount or account can't go back: its parts, or its transfer's other side,
-   * were decided since on what it has now.
-   */
   const holdsAmount = Effect.fnUntraced(function* (
     id: string,
     before: LineState | null,
@@ -52,7 +48,6 @@ export function undoFunction(store: Store, { singleEntry, entriesById }: EntryQu
     return entry.splits.length > 0 || entry.pairedWith !== null;
   });
 
-  /** Whether two entries are each other's side of a transfer still, for an undo that would pair them again. */
   const stillPair = Effect.fnUntraced(function* (
     id: string,
     otherId: string,
@@ -76,16 +71,11 @@ export function undoFunction(store: Store, { singleEntry, entriesById }: EntryQu
         patch.splits.reduce((sum, part) => sum + part.amountMinor, 0) !== row.amount_minor
       )
         return false;
-      // Amount edits only recorded the splits. Keep a category chosen after that edit.
       if (patch.categoryId === undefined && (yield* layerState(id))?.categoryId) return false;
     }
     return true;
   });
 
-  /**
-   * Takes a batch back, by writing its reverse. What has changed again since is left as it is
-   * now: undoing a bulk edit doesn't overwrite a later correction.
-   */
   return Effect.fnUntraced(function* (
     actor: Actor,
     batch: string,

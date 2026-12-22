@@ -84,7 +84,6 @@ export const identityRequest = Effect.fnUntraced(function* (
   return typeof verified === "string" ? yield* deleteIdentity(verified) : verified;
 });
 
-/** D1 executes the guard, tombstone, and deletion as one transaction. */
 export const deleteIdentity = Effect.fnUntraced(function* (
   subject: string,
 ): Effect.fn.Return<Response, Error | SqlError, D1Client> {

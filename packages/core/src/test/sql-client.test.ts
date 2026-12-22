@@ -11,7 +11,6 @@ function counter() {
   db.exec("CREATE TABLE counter (n INTEGER); INSERT INTO counter VALUES (0);");
   const sql = makeSqlClient(db as unknown as SqlDatabase);
   const read = Effect.map(sql<{ n: number }>`SELECT n FROM counter`, ([row]) => row!.n);
-  /** More steps than a fiber runs before it lets others in. */
   const slowly = Effect.forEach(Array.from({ length: 3_000 }), () => Effect.void, {
     discard: true,
   });

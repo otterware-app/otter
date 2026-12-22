@@ -123,7 +123,6 @@ export const sharedWithMe = Effect.fnUntraced(function* (env: Env, actor: Authen
   }
   for (const row of artifacts) {
     const viaFolder = yield* folderAccessOrNull(userId, row.folder_id);
-    // A direct document share can be outside every folder this user can open.
     const driveId = viaFolder?.driveId ?? (yield* folderChain(row.folder_id)).at(-1)!.id;
     if (memberDriveIds.has(driveId)) continue;
     const role =

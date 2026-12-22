@@ -3,12 +3,6 @@ import * as G from "effect/SchemaGetter";
 import { input, respond, Refused } from "./route-input.ts";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
-/**
- * Agent channels: an agent's gateway (an OpenClaw or Hermes plugin) tells the
- * account's devices it has delivered something for the user. It sends a
- * pointer, with the chat's title and the agent's name for an iPhone's alert, never the text;
- * the devices read that from the gateway themselves. The relay passes pointers on and keeps none.
- */
 
 import { D1Client } from "@effect/sql-d1/D1Client";
 
@@ -38,11 +32,9 @@ const readTarget = S.decodeUnknownEffect(
 
 export const CHANNEL_TOKEN_PREFIX = "otter_ch_";
 const MAX_CHANNELS = 20;
-/** How stale `lastUsedAt` may get before a pointer writes it again. */
 const LAST_USED_EVERY_MS = 60 * 60 * 1000;
 
 const id = S.String.check(S.isMaxLength(200));
-/** Words for an alert, cut to fit rather than turned away: a long title shouldn't cost the push. */
 const shown = (limit: number) =>
   S.Trim.pipe(
     S.decode({
@@ -66,7 +58,6 @@ const pointer = S.Struct({
 const invalid = (): never => {
   throw new HTTPException(400, { message: "Invalid request." });
 };
-/** The account's channels, behind the session check (worker.ts's `authed`). */
 export function routes(): Hono<App> {
   const app = new Hono<App>();
   app.get("/agent-channels", (c) =>
@@ -129,10 +120,8 @@ export function routes(): Hono<App> {
   return app;
 }
 
-/** Where gateways send pointers, with their channel's token instead of a session. */
 export function gatewayRoutes(
   publish: (env: App["Bindings"], userId: string, pointer: AgentPointer) => Promise<unknown>,
-  /** Told after the gateway has its answer: a slow push doesn't hold up the agent's delivery. */
   notify: (
     env: App["Bindings"],
     userId: string,

@@ -1,12 +1,3 @@
-/**
- * Google Calendar: the calendars on the user's list and their events (invitations,
- * RSVP in place with sendUpdates=all, creating and editing on any calendar the user
- * can edit), and teammates' busy times. The sign-in asks for calendar.events,
- * calendar.calendarlist.readonly and calendar.freebusy (contracts' google.ts).
- * Sign-ins without them get NoCalendarAccess: the list falls back to the primary
- * calendar and invitations are answered by email.
- */
-
 import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import * as Struct from "effect/Struct";
@@ -341,7 +332,6 @@ function apiBody(
     body.recurrence = [repeatRule(input.repeat, input.start, timeZone)];
   if (input.start !== undefined) {
     body.start = apiTime(input.start, allDay, timeZone);
-    // Without an end it keeps its length (new events: an hour, or the day).
     const length = current ? duration(current) : allDay ? DAY_MS : 3_600_000;
     const end =
       input.end ??
@@ -507,7 +497,6 @@ export const syncEvents = Effect.fnUntraced(function* (
   return changes;
 });
 
-/** Google's push channels on an account's calendars, by calendar; no `id`: refused, tried again a day later. */
 const channelAnswer = S.StructWithRest(
   S.Struct({
     id: S.String,
@@ -610,7 +599,6 @@ export const watchEvents = Effect.fnUntraced(function* (
           ? result.failure
           : new Error("Missing calendar channel id.");
         yield* evaluate(check);
-        // Some calendars take no channel (holidays, birthdays): they're polled.
         channels[calendarId] = {
           id: "",
           resourceId: "",
@@ -696,7 +684,6 @@ export const updateEvent = Effect.fnUntraced(function* (
 });
 const reminderAnswer = calendarAnswer.mapFields(Struct.pick(["defaultReminders"]));
 
-/** The event's email reminders, its own or its calendar's: setting its pop-ups keeps them. */
 const emailReminders = Effect.fnUntraced(function* (
   accountId: string,
   event: ApiEvent,

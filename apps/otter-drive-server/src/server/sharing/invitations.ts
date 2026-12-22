@@ -96,7 +96,6 @@ const notifyPeople = Effect.fnUntraced(function* (
   const sql = yield* D1Client;
 
   const { env, actor, target } = change;
-  // The email budget applies to the whole invitation, independently of granting access.
   const sent =
     yield* sql`SELECT coalesce(sum(json_extract(metadata_json, '$.notified')), 0) AS count
        FROM audit_event

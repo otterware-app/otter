@@ -1,15 +1,4 @@
 import * as S from "effect/Schema";
-/**
- * Otter account sign-in, with better-auth (served under /v1/auth).
- *
- * The desktop and iPhone apps sign in to Google themselves and hand the relay the ID token
- * (`POST /v1/auth/sign-in/social`, `{ provider: "google", idToken }`); the
- * bearer plugin answers with a session token the app keeps. One session per
- * device, so Settings can list and sign out devices.
- *
- * The browser pages also sign in with Microsoft, and with an email and password once the
- * address is confirmed. One verified address is one account, however it signs in.
- */
 
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
@@ -32,7 +21,6 @@ const DAY_S = 24 * 60 * 60;
 
 export const googleKeys = (env: Env) => remoteKeys(env.GOOGLE_JWKS_URL || GOOGLE_JWKS_URL);
 
-/** The audiences of ID tokens from Otter applications' Google sign-ins. */
 export const googleClientIds = (env: Env) =>
   [
     env.GOOGLE_AUTH_CLIENT_ID,
@@ -44,7 +32,6 @@ export const googleClientIds = (env: Env) =>
     ...(env.GOOGLE_LEGACY_CLIENT_IDS ?? "").split(","),
   ].filter((id): id is string => Boolean(id));
 
-/** The sign-in methods this deployment offers besides Google. */
 export const signInOptions = (env: Env) => ({
   microsoft: Boolean(env.MICROSOFT_CLIENT_ID && env.MICROSOFT_CLIENT_SECRET),
   password: Boolean(env.RESEND_API_KEY),
@@ -57,7 +44,6 @@ const methodOf: Record<string, SignInMethod> = {
 };
 
 const providerRow = S.Struct({ providerId: S.String });
-/** How a user can sign in, in the order the methods were added. */
 export const signInMethods = Effect.fnUntraced(function* (userId: string) {
   const sql = yield* D1Client;
   const read = sql`SELECT provider_id AS providerId FROM account WHERE user_id=${userId} ORDER BY created_at`;
@@ -108,11 +94,9 @@ export function createAuth(env: Env, db: Db, legacy = false) {
     basePath: "/v1/auth",
     secret: env.BETTER_AUTH_SECRET,
     database: drizzleAdapter(db.adapter, { provider: "sqlite", schema }),
-    // The web app signs in with Google by redirect, and comes back to its origin.
     trustedOrigins: [env.APP_ORIGIN, env.BETTER_AUTH_URL, env.MAIL_AUTH_URL],
     socialProviders: {
       google: {
-        // The web client does the redirect sign-in; ID tokens may come from either app.
         clientId: googleClientIds(env),
         clientSecret: env.GOOGLE_AUTH_CLIENT_SECRET ?? env.GOOGLE_WEB_CLIENT_SECRET ?? "",
         redirectURI: `${env.MAIL_AUTH_URL}/v1/auth/callback/google`,
@@ -132,10 +116,8 @@ export function createAuth(env: Env, db: Db, legacy = false) {
         microsoft: {
           clientId: env.MICROSOFT_CLIENT_ID!,
           clientSecret: env.MICROSOFT_CLIENT_SECRET!,
-          // Work, school and personal accounts.
           tenantId: "common",
           redirectURI: `${env.BETTER_AUTH_URL}/v1/auth/callback/microsoft`,
-          // Sign-in only: no Graph access, refresh token or profile photo.
           disableDefaultScope: true,
           scope: ["openid", "email", "profile"],
           disableProfilePhoto: true,
@@ -192,8 +174,6 @@ export function createAuth(env: Env, db: Db, legacy = false) {
       sendVerificationEmail: ({ user, url }) =>
         Effect.runPromise(sendVerificationEmail(env, user.email, url)),
     },
-    // Workers keep nothing between requests, so the password endpoints count attempts in D1,
-    // per client IP. Mail and Code reach the others from shared servers: leave them be.
     rateLimit: {
       enabled: true,
       storage: "database",
@@ -207,10 +187,8 @@ export function createAuth(env: Env, db: Db, legacy = false) {
       },
     },
     session: {
-      // A desktop app stays signed in: sessions last 90 days and renew with use.
       expiresIn: 90 * DAY_S,
       updateAge: DAY_S,
-      // Deleting the account needs no recent sign-in; the app asks for confirmation.
       freshAge: 0,
     },
     // Old Mail clients only confirm deleting Mail data. Shared accounts must
@@ -282,7 +260,6 @@ export function createAuth(env: Env, db: Db, legacy = false) {
     databaseHooks: {
       session: {
         delete: {
-          // Signed out or revoked: close that device's event stream.
           after: (session) =>
             Effect.runPromise(attempt(() => env.MAIL.disconnect(session.userId, session.id))),
         },

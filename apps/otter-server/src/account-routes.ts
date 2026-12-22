@@ -24,18 +24,11 @@ accountRoutes.get("/me", (c) => {
   } satisfies MeResponse);
 });
 
-/**
- * Another Otter module's session for this Otter session, from the module's `suite-session`: it
- * checks the token with Otter Accounts, so the apps reach it as the account they're signed in
- * to, with no sign-in of its own. A module refusing isn't a 401: that would sign the app out of
- * Otter.
- */
 const readSession = S.decodeUnknownEffect(S.Struct({ token: S.String, expiresAt: S.Finite }));
 const suiteSession = Effect.fnUntraced(function* (origin: string, name: string, token: string) {
   const response = yield* attempt((signal) =>
     fetch(`${origin}/api/auth/suite-session`, {
       method: "POST",
-      // Better Auth refuses a POST without a JSON body (415).
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: "{}",
       redirect: "manual",

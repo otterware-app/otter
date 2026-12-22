@@ -8,24 +8,16 @@ import { folderAccessOrNull, type AccessRole } from "./folders";
 const RankRow = S.Struct({ rank: S.NullOr(S.Number) });
 const OpensRow = S.Struct({ opens: S.Number });
 
-/**
- * Access to documents. A folder's access comes from its drive (owning it or
- * being a member) or from sharing on the folder or one above it; see
- * `folderAccess`. A document adds its own sharing on top.
- */
-
 const RANK: Record<AccessRole, number> = { viewer: 1, editor: 2, owner: 3 };
 
 export function roleRank(role: AccessRole | null | undefined): number {
   return role ? RANK[role] : 0;
 }
 
-/** The stronger of two roles; null is no access. */
 export function strongerRole(left: AccessRole | null, right: AccessRole | null): AccessRole | null {
   return roleRank(right) > roleRank(left) ? right : left;
 }
 
-/** The role a document's own sharing gives you. */
 export const artifactShareRole = Effect.fnUntraced(function* (
   userId: string,
   artifactId: string,
@@ -39,11 +31,6 @@ export const artifactShareRole = Effect.fnUntraced(function* (
   return row?.rank === 2 ? "editor" : row?.rank === 1 ? "viewer" : null;
 });
 
-/**
- * Your access to a document: through its folder, or the document being
- * shared with you, whichever is stronger. Pass `folderRole` when it is
- * already known. API keys scoped to a folder only reach documents inside it.
- */
 export const artifactAccess = Effect.fnUntraced(function* (
   principal: { userId: string; keyScopeId?: string | null | undefined },
   artifact: { id: string; folder_id: string },
@@ -58,11 +45,6 @@ export const artifactAccess = Effect.fnUntraced(function* (
   return strongerRole(viaFolder, yield* artifactShareRole(principal.userId, artifact.id));
 });
 
-/**
- * Whether a link opens a document to anyone holding it: the document's own
- * link, or one on its folder or a folder above. Only published documents
- * outside the archive.
- */
 export const linkOpensDocument = Effect.fnUntraced(function* (
   linkId: string,
   artifactId: string,

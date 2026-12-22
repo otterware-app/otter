@@ -33,7 +33,6 @@ export type CatalogState = {
   installs: Installation[];
   unavailable: Map<string, { key: string; record: unknown; count: number }>;
 };
-/** The items to delete: a connection's, or all of an extension's. */
 export type Removal = { id: string; connectionId?: string };
 export type Target = { id: string; connectionId: string };
 
@@ -41,7 +40,6 @@ export const changed = () =>
   new UserError("The extensions on this device changed. Refresh and try again.");
 
 export const clearCatalog = Effect.gen(function* () {
-  // Phones have no catalog, nor its tables.
   if (!(yield* hasTable("extension_catalog"))) return;
   const sql = yield* catalogDb;
   yield* sql`DELETE FROM extension_items`;

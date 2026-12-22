@@ -7,12 +7,6 @@ import { databaseOf } from "@otter/runtime/sql-client";
 import { initial } from "./migrations/001-initial.ts";
 import type { CalendarEvent, CalendarInfo } from "./providers/provider.ts";
 
-/**
- * The calendars' events, kept as their providers last said (calendar-sync.ts keeps them
- * current), so any range draws from here at once. A calendar's window is the range listed
- * from the provider, with the token for what changed since.
- */
-
 export type StoredList = { calendars: CalendarInfo[]; needsAccess?: boolean; syncedAt: number };
 
 export type Window = { fromMs: number; toMs: number; token: string | null };
@@ -21,7 +15,6 @@ const DAY_MS = 86_400_000;
 
 const database = databaseOf("calendar", { "001_initial": initial });
 
-/** All-day dates are local days, their end the day after; as the renderer reads them. */
 function instant(value: string, allDay: boolean): number {
   if (allDay || /^\d{4}-\d{2}-\d{2}$/.test(value)) {
     const [y, m, d] = value.slice(0, 10).split("-").map(Number);
@@ -97,7 +90,6 @@ export const getEvent = Effect.fnUntraced(function* (
 
 const readHolders = S.decodeUnknownEffect(S.Array(S.Struct({ calendarId: S.String })));
 
-/** The calendar the account keeps an event in, when it does. */
 export const calendarHolding = Effect.fnUntraced(function* (accountId: string, id: string) {
   const sql = yield* database;
   const [row] = yield* readHolders(
@@ -107,7 +99,6 @@ export const calendarHolding = Effect.fnUntraced(function* (accountId: string, i
   return row?.calendarId ?? null;
 });
 
-/** Answers every event of a series kept here. */
 export const answerSeries = Effect.fnUntraced(function* (
   accountId: string,
   calendarId: string,
@@ -129,7 +120,6 @@ export const answerSeries = Effect.fnUntraced(function* (
   );
 });
 
-/** The events in [fromMs, toMs); all-day ones as their dates fall in this time zone. */
 export const eventsIn = Effect.fnUntraced(function* (
   accountId: string,
   calendarId: string,
@@ -153,7 +143,6 @@ export const eventsIn = Effect.fnUntraced(function* (
   return out;
 });
 
-/** Changes since the window's token, and the token for the next ones. */
 export const applyChanges = Effect.fnUntraced(function* (
   accountId: string,
   calendarId: string,
@@ -171,7 +160,6 @@ export const applyChanges = Effect.fnUntraced(function* (
   );
 });
 
-/** The window listed whole: what it held and the listing didn't name is gone. */
 export const replaceWindow = Effect.fnUntraced(function* (
   accountId: string,
   calendarId: string,
@@ -245,10 +233,6 @@ export const getList = Effect.fnUntraced(function* (
   return row ? Option.getOrNull(readStoredList(row.list)) : null;
 });
 
-/**
- * The account's calendars; the events of those it no longer lists go, unless the list is only
- * the primary one because the sign-in may not read the rest yet.
- */
 export const saveList = Effect.fnUntraced(function* (accountId: string, list: StoredList) {
   const sql = yield* database;
   yield* sql.withTransaction(

@@ -22,7 +22,6 @@ const answer = Effect.fnUntraced(function* (request: Request) {
   const auth = createAuth(env, yield* D1Client);
   const browser = yield* browserAuth(request, env, auth);
   if (browser) return browser;
-  // Older installed CLIs can still discover/select their existing drives.
   if (new URL(request.url).pathname === "/api/auth/organization/list" && request.method === "GET") {
     return yield* respond(
       Effect.gen(function* () {

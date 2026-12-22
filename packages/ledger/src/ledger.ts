@@ -15,10 +15,6 @@ import { ENTRIES, type LedgerOptions, UNCATEGORIZED } from "./store.ts";
 import { tabFunctions } from "./tabs.ts";
 import { transferFunctions } from "./transfers.ts";
 
-/**
- * A workspace's ledger over any SQLite: the core (`core.ts`, over `store.ts`) with its parts,
- * each in its own file.
- */
 export function openLedger(options: LedgerOptions = {}) {
   const core = openCore(options);
   const { accounts } = core;
@@ -47,7 +43,6 @@ export function openLedger(options: LedgerOptions = {}) {
     };
   });
 
-  // Include checks before the first write, such as duplicate detection and Undo eligibility.
   const run =
     <Args extends unknown[], A>(action: (...args: Args) => QueryEffect<A>) =>
     (...args: Args) =>

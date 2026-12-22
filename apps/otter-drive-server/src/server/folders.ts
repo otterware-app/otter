@@ -65,13 +65,8 @@ export interface FolderAccess {
   driveKind: "personal" | "shared";
   ownerUserId: string;
   role: AccessRole;
-  /** Owner or member of the drive, rather than shared into it. */
   member: boolean;
 }
-/**
- * Your access to a folder: owning its drive, being a member of it, or the
- * folder (or one above it) being shared with you. The strongest one wins.
- */
 export const folderAccess = Effect.fnUntraced(function* (
   userId: string,
   id: string,
@@ -105,7 +100,6 @@ export const folderAccess = Effect.fnUntraced(function* (
     member: Boolean(row.member),
   };
 });
-/** `folderAccess`, or null when you have none. */
 export const folderAccessOrNull = Effect.fnUntraced(function* (
   userId: string,
   id: string,
@@ -134,8 +128,6 @@ const ROLE_BY_RANK = ["viewer", "viewer", "editor", "owner"] as const;
 export const listFolders = Effect.fnUntraced(function* (actor: AuthenticatedActor) {
   const sql = yield* D1Client;
 
-  // Your drives and everything in them, then folders shared with you and
-  // everything in those. A folder reached both ways keeps the stronger role.
   const result = yield* sql`WITH RECURSIVE seeds(id, rank) AS (
     SELECT f.id, CASE WHEN f.owner_user_id=${actor.userId} THEN 3 WHEN m.role='editor' THEN 2 ELSE 1 END
     FROM folder f LEFT JOIN drive_member m ON m.drive_id=f.id AND m.user_id=${actor.userId}
@@ -298,8 +290,6 @@ export const deleteFolder = Effect.fnUntraced(function* (actor: AuthenticatedAct
     return yield* Effect.fail(
       new HttpError(403, "forbidden", "Only the drive owner can delete folders."),
     );
-  // A drive's storage goes with it, unless documents moved to other drives
-  // are still stored there.
   const storage = yield* sql`SELECT count(*) AS backends,
        (SELECT count(*) FROM artifact_file f JOIN storage_backend b ON b.id=f.storage_backend_id WHERE b.drive_id=${id})
        + (SELECT count(*) FROM artifact_version v JOIN storage_backend b ON b.id=v.preview_storage_backend_id WHERE b.drive_id=?1)

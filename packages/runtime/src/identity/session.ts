@@ -85,7 +85,6 @@ const signedIn = (agentDelivered: AgentDelivery) =>
           ),
         );
 
-      // One pending refresh covers every accounts event that arrived during the last one.
       const updates = yield* Queue.dropping<void>(1);
       function requestRefresh() {
         Queue.offerUnsafe(updates, undefined);

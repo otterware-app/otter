@@ -1,7 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
-// Exercise the real auth library and all SQL migrations against SQLite.
 export class Database {
   sqlite = new DatabaseSync(":memory:");
   constructor(beforeMigration?: (db: DatabaseSync, file: string) => void) {
@@ -32,7 +31,6 @@ export class Database {
       async first() {
         return db.prepare(sql).get(...params) ?? null;
       },
-      /** For batch: run now, so nothing else runs inside its transaction. */
       runNow() {
         const results = db.prepare(sql).all(...params);
         const meta = db
@@ -43,8 +41,6 @@ export class Database {
     };
     return statement;
   }
-  // All at once, as D1 runs a batch: awaiting between statements would let
-  // another batch begin inside this one's transaction.
   async batch(statements: ReturnType<Database["prepare"]>[]) {
     this.sqlite.exec("BEGIN");
     try {

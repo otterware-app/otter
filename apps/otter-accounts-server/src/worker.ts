@@ -28,7 +28,6 @@ import {
 } from "./browser.ts";
 
 const app = new Hono<App>();
-// Before the middleware: a static file, cached, that needs no database.
 app.get("/favicon.svg", (c) =>
   c.body(favicon, 200, {
     "Content-Type": "image/svg+xml",
@@ -163,7 +162,6 @@ const socialSignIn = Effect.fnUntraced(function* (
 
 app.get("/.well-known/*", (c) => Effect.runPromise(attempt(() => c.var.auth.handler(c.req.raw))));
 
-/** The env as a Mail relay host listed in MAIL_HOSTS sees it: its own callbacks, web app and cookies. */
 function forMailHost(env: Env, origin: string): Env {
   const host = configuredHosts(env)[origin];
   if (!host) return env;
@@ -192,7 +190,6 @@ const sessionAuth = Effect.fnUntraced(function* (env: Env) {
   return created;
 });
 
-/** Only Mail's private service binding reaches legacy hosts and session RPC. */
 export class MailIdentity extends WorkerEntrypoint<Env> implements MailIdentityRpc {
   override fetch(request: Request) {
     return Effect.runPromise(
@@ -208,7 +205,6 @@ export class MailIdentity extends WorkerEntrypoint<Env> implements MailIdentityR
       }),
     );
   }
-  /** The session, with how its user can sign in: `user.signInMethods`. */
   getSession(headers: Record<string, string>): Promise<IdentitySession | null> {
     const { env } = this;
     return runDb(

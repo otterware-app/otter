@@ -29,7 +29,6 @@ function toChange(row: Rows.Change): Change {
 }
 
 export function historyQueries() {
-  /** The log from `since` on: what another device, a webhook or an audit reads. */
   const changes = Effect.fnUntraced(function* (
     since: number,
     limit: number,

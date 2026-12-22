@@ -12,7 +12,6 @@ export const KEYBINDINGS = "keybindings";
 const uiKeys = new Set<string>(UI_PREFERENCE_FIELDS.keys);
 export const isUiKey = (name: string) => uiKeys.has(name);
 
-/** One saved preference. A damaged one reads as removed, so it can be set again. */
 export const accountPreference = (name: string) =>
   entry(prefKey(name), S.Json).pipe(Effect.catchTag("SchemaError", () => Effect.succeed(null)));
 
@@ -24,7 +23,6 @@ export function accountPreferences(prefix = "") {
   );
 }
 
-/** Only an installation's first account may adopt choices without a known owner. */
 export const canImportPreferences = Effect.suspend(() =>
   getOtterUser() ? canImportLocalPreferences : Effect.succeed(true),
 );

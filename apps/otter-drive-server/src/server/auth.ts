@@ -45,13 +45,10 @@ export function createAuth(env: Env, sql: D1Client) {
     appName: "Otter Drive",
     baseURL: env.APP_URL,
     basePath: "/api/auth",
-    // The jwt plugin signs only what Drive tells Otter's relay (changes.ts): no token for a session.
     disabledPaths: ["/token"],
     database: env.DB,
     secret: env.BETTER_AUTH_SECRET,
     trustedOrigins: (request) => {
-      // PR preview deployments serve the app on the worker's own
-      // *.workers.dev version URL; trust that same-origin host only.
       if (!request) return [env.APP_URL];
       const { hostname, origin } = new URL(request.url);
       return isPreviewHost(hostname) ? [env.APP_URL, origin] : [env.APP_URL];
@@ -104,7 +101,6 @@ export function createAuth(env: Env, sql: D1Client) {
           after: (session) =>
             Effect.runPromise(
               Effect.gen(function* () {
-                // Memberships and shares name an email until its owner signs in.
                 yield* sql.batch(
                   ["drive_member", "share"].map(
                     (table) =>
@@ -293,8 +289,6 @@ export function createAuth(env: Env, sql: D1Client) {
             tokenEndpointAuth: { method: "none" },
             scopes: ["openid", "profile", "email"],
             pkce: true,
-            // The browser logout coordinator visits all three cookie owners.
-            // Bearer/CLI sign-out continues to end only its own local session.
             disableProviderLogout: true,
           },
         ],

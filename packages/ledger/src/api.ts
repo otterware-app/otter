@@ -1,9 +1,3 @@
-/**
- * A workspace's API over its ledger, apart from any server: the Accounting server's Durable
- * Object answers with it, and so does core's made-up Accounting. Who is asking, and as what,
- * is the caller's to have checked.
- */
-
 import * as Effect from "effect/Effect";
 import type { LedgerResult, QueryEffect } from "./sql.ts";
 
@@ -46,7 +40,6 @@ import { LedgerError, type Changed } from "./store.ts";
 
 export type LedgerRequest = {
   method: string;
-  /** The path under the workspace: `["entries", "<id>"]`. */
   path: readonly string[];
   query: URLSearchParams;
   body: unknown;

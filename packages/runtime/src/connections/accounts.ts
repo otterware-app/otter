@@ -34,7 +34,6 @@ const signedIn = Effect.fn("Connections.signedIn")(function* (
 ) {
   yield* evaluate(assertActive);
   forgetRefusals(account.id);
-  // Retire only the resource that lost its grant. Others can share the same sign-in.
   for (const kind of ACCOUNT_SERVICES)
     if (!store.grantsService(account, kind)) resourceFor(kind)?.onGrantLost?.(account.id);
   for (const mailbox of store.sharedWith(account.id)) {

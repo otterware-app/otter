@@ -29,7 +29,6 @@ type Saved = {
   device: string;
   version: number;
   sent: number;
-  /** The account that may import this device's agents, or true once they are imported. */
   "local-agents": string | true;
   "account-cleared": boolean;
   "session-ended": boolean;
@@ -48,7 +47,6 @@ const saved: { [Key in keyof Saved]: S.ConstraintDecoder<Saved[Key]> } = {
   "swift-outbox": S.Boolean,
 };
 
-/** What was saved under `key`, or null. */
 export const savedAs = Effect.fnUntraced(function* <A>(
   key: string,
   schema: S.ConstraintDecoder<A>,

@@ -73,7 +73,6 @@ const handle = Effect.fnUntraced(function* (
   return yield* Effect.fail(new HttpError(404, "not_found", "API endpoint not found."));
 });
 
-/** `/folders/:id/sharing[/people[/:id]|/link]` */
 export const folderSharing = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
@@ -84,7 +83,6 @@ export const folderSharing = Effect.fnUntraced(function* (
   return yield* handle(request, env, actor, yield* loadFolderTarget(actor, folderId), rest);
 });
 
-/** `/artifacts/:ref/sharing[/people[/:id]|/link]` */
 export const artifactSharing = Effect.fnUntraced(function* (
   request: Request,
   env: Env,

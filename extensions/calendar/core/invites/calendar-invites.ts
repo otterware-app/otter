@@ -61,10 +61,8 @@ const summarize = Effect.fnUntraced(function* (
   if (invite.method !== "REPLY" && detail.threadId) {
     for (const row of yield* mail.cachedThread(accountId, detail.threadId)) {
       if (row.id === detail.id || row.labelIds.includes("DRAFT")) continue;
-      // Exchange updates keep the subject. Other messages are only inspected from cache.
       const local = cachedOnly || row.subject !== detail.subject;
       const sibling = yield* load(source, row.id, local).pipe(Effect.orElseSucceed(() => null));
-      // An unavailable sibling is optional. Losing the mailbox invalidates the entire result.
       yield* evaluate(calendar.assertActive);
       const other = sibling?.parsed.invite;
       if (!other || other.method === "REPLY" || other.uid !== invite.uid) continue;

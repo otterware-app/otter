@@ -30,17 +30,6 @@ const readStorageBackendResponse = S.decodeUnknownEffect(storageBackendResponseS
 });
 const readCreateStorageBackendInput = requestBody(createStorageBackendInputSchema);
 
-/**
- * A drive's storage (`/api/v1/folders/<drive>/storage`): the buckets it's
- * connected to, and which one new uploads go to. Only the drive's owner, as
- * a person (never an API key), sees or changes it. A bucket is checked with
- * a write, read and delete before it's saved; its credentials are sealed and
- * never returned.
- *
- * Files stay where they were written: switching the default only moves new
- * uploads, and a bucket can't be removed while any file is stored in it.
- */
-
 const rotateCredentialsSchema = S.Struct({
   name: S.optional(S.Trim.check(S.isBetweenLength(1, 80))),
   accessKeyId: S.optional(S.Trim.check(S.isBetweenLength(1, 4096))),
@@ -65,7 +54,6 @@ const assertDriveOwner = Effect.fnUntraced(function* (actor: AuthenticatedActor,
     );
 });
 
-/** Custom endpoints must be HTTPS, except against a local dev server. */
 function assertEndpoint(env: Env, endpoint: string | undefined) {
   if (!endpoint) return;
   const url = new URL(endpoint);
@@ -304,7 +292,6 @@ const verifyStorage = Effect.fnUntraced(function* (
   );
 });
 
-/** Renames a bucket, or replaces its credentials (checked before they're kept). */
 const updateStorage = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
@@ -349,7 +336,6 @@ const updateStorage = Effect.fnUntraced(function* (
   );
 });
 
-/** Disconnects a bucket that holds nothing (Drive never deletes its contents). */
 const disconnectStorage = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   driveId: string,

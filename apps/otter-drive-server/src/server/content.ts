@@ -49,12 +49,7 @@ type ContentFileRow = typeof ContentFileRow.Type;
 
 const encoder = new TextEncoder();
 
-/** How long a grant in a preview URL lasts: long enough to open it. */
 const GRANT_SECONDS = 5 * 60;
-/**
- * How long the content cookie lasts once a preview is open. A video keeps
- * requesting ranges while it plays and seeks, so this outlives the URL grant.
- */
 const SESSION_SECONDS = 4 * 60 * 60;
 
 function base64Url(bytes: Uint8Array): string {
@@ -90,7 +85,6 @@ const signGrant = Effect.fnUntraced(function* (env: Env, payload: object) {
   return `${body}.${base64Url(new Uint8Array(signature))}`;
 });
 
-/** The JSON a grant carries, once its signature is checked. */
 const openGrant = Effect.fnUntraced(function* (
   env: Env,
   token: string,
@@ -258,10 +252,6 @@ export const startContentSession = Effect.fnUntraced(function* (
   return new Response(null, { status: 302, headers });
 });
 
-/**
- * The byte range a `Range` header asks for. `null` serves the whole file:
- * no header, one we don't understand, or several ranges at once.
- */
 export function requestedRange(
   header: string | null,
   size: number,
@@ -316,8 +306,6 @@ export const serveRawContent = Effect.fnUntraced(function* (
      WHERE version_id = ${versionId} AND path = ${path}`.pipe(decodeFirst(ContentFileRow));
   if (!file)
     return yield* Effect.fail(new HttpError(404, "file_not_found", "Document file not found."));
-  // A version's files never change: one the browser kept is checked for access (above) and not
-  // sent again.
   const etag = `"${file.sha256}"`;
   const cached = `private, no-cache`;
   if (
@@ -330,7 +318,6 @@ export const serveRawContent = Effect.fnUntraced(function* (
       status: 304,
       headers: { etag, "cache-control": cached },
     });
-  // Ranges let video and audio seek, and Safari won't play media without them.
   const range = requestedRange(request.headers.get("range"), file.size);
   if (range === "unsatisfiable") return unsatisfiable(file.size);
   const object = yield* (yield* storageFor(env, file.storage_backend_id)).get(
@@ -375,7 +362,6 @@ export const serveThumbnail = Effect.fnUntraced(function* (
   if (!grant.r2Key.startsWith("previews/")) {
     return yield* Effect.fail(new HttpError(401, "invalid_grant", "Invalid thumbnail grant."));
   }
-  // previews/<artifact>/<version>.jpg: its version says where it's stored.
   const versionId = grant.r2Key.split("/")[2]?.replace(/\.jpg$/, "") ?? "";
   const version =
     yield* sql`SELECT preview_storage_backend_id FROM artifact_version WHERE id = ${versionId} AND preview_r2_key = ${grant.r2Key}`.pipe(

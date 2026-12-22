@@ -158,7 +158,6 @@ const gmailCalls = (path: string, account?: string) =>
     (c) =>
       c.host === GMAIL && c.path.endsWith(path) && (account === undefined || c.account === account),
   );
-/** What other devices wrote to the account's store, after its agent. */
 let storeChanges: AgentChange[] = [];
 
 const relayCalls = (route: string) =>
@@ -176,7 +175,6 @@ async function until(check: () => boolean | Promise<boolean>, what: string): Pro
   throw new Error(`Timed out waiting for ${what}`);
 }
 
-/** Lets pending work (a sync's promise chain) run; what it didn't start by then, it won't. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
 async function boot({
@@ -309,7 +307,6 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-// Real background syncs: well under a second alone, seconds on a busy CI runner.
 describe("Gmail realtime", { timeout: 15_000 }, () => {
   it("opens the event stream with the session, and reports it live", async () => {
     await boot();

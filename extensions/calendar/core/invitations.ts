@@ -22,7 +22,6 @@ const addedEvent = S.StructWithRest(
 type Added = typeof addedEvent.Type;
 const readAddedEvent = S.decodeUnknownEffect(S.fromJsonString(addedEvent));
 
-// Capture both owners before the extension fetches the message and its ICS attachment.
 export function invitations(accountId: string, target?: Destination) {
   const source = calendarSession(accountId);
   const destination = target && calendarSession(target.accountId);

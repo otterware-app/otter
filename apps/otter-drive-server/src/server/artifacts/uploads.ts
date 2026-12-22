@@ -188,8 +188,6 @@ export const createUpload = Effect.fnUntraced(function* (
   const createdAt = new Date();
   const expiresAt = new Date(createdAt.getTime() + 2 * 60 * 60 * 1_000);
   const internalFiles: InternalUploadFile[] = [];
-  // The whole version goes to the drive's storage as it is now; changing the
-  // drive's storage later doesn't split an upload in progress.
   const storageBackendId = yield* uploadStorageId(artifact.folder_id);
   const storage = yield* storageResolver(env);
   const target = yield* storage(storageBackendId);
@@ -207,9 +205,6 @@ export const createUpload = Effect.fnUntraced(function* (
         });
       }
     }
-    // Every version retains its own immutable object keys. Stream companion
-    // files inside the Worker instead of downloading and re-uploading them in
-    // UI, from whichever storage holds them to this version's.
     for (const file of inheritedFiles) {
       const source = yield* (yield* storage(file.storage_backend_id)).get(file.r2_key);
       if (!source || source.size !== file.size || source.sha256 !== file.sha256) {

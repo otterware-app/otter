@@ -47,7 +47,6 @@ export const changeLink = Effect.fnUntraced(function* (request: Request, change:
     );
   const column = resourceColumn(target);
   if (request.method === "DELETE") {
-    // Everyone who joined through the link loses access with it.
     yield* sql`DELETE FROM share_link WHERE ${sql(column)} = ${target.id}`;
     yield* audit(change, "link.disabled", {});
     return;
@@ -65,10 +64,6 @@ export const changeLink = Effect.fnUntraced(function* (request: Request, change:
   yield* audit(change, "link.enabled", { role });
 });
 
-/**
- * Opening a link (`/s/:token`) adds you to what it shares, unless you can
- * already open it with at least the link's role.
- */
 export const acceptLink = Effect.fnUntraced(function* (actor: AuthenticatedActor, token: string) {
   const sql = yield* D1Client;
 

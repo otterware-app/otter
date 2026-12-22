@@ -73,7 +73,6 @@ function actor(userId: string, folderId = `home_${userId}`, roles = ["owner"]) {
     permissions: {},
   } satisfies AuthenticatedActor;
 }
-/** The actor for a request that names `folderId`, as `authenticate` builds it. */
 async function inFolder(userId: string, folderId: string) {
   const access = await runDrive(env, folderAccess(userId, folderId));
   return {
@@ -177,7 +176,6 @@ describe("sharing folders", () => {
       { email: "alex@example.com", userId: "alex", role: "viewer" },
     ]);
 
-    // The folder and its subfolders, but never the drive above them.
     expect((await runDrive(env, folderAccess("alex", design.id))).role).toBe("viewer");
     expect((await runDrive(env, folderAccess("alex", design.id))).member).toBe(false);
     await expect(runDrive(env, folderAccess("alex", "home_owner"))).rejects.toThrow();
@@ -190,7 +188,6 @@ describe("sharing folders", () => {
     );
     expect(folders.some((item) => item.id === "home_owner")).toBe(false);
 
-    // Documents inside it list and open as a viewer, read-only.
     const alex = await inFolder("alex", design.id);
     const listed = await listedItems(
       runDrive(env, listArtifacts(new Request("http://drive.test/api/v1/artifacts"), env, alex)),
@@ -198,7 +195,6 @@ describe("sharing folders", () => {
     expect(listed).toMatchObject([{ id: "spec", role: "viewer" }]);
     await expect(runDrive(env, archiveArtifact(env, alex, "spec"))).rejects.toThrow("edit access");
 
-    // The descendant shows the inherited access in its own dialog.
     const inner = await data(runDrive(env, folderSharing(get(), env, owner, design.id, [])));
     expect(inner.people).toMatchObject([
       {
@@ -207,7 +203,6 @@ describe("sharing folders", () => {
       },
     ]);
 
-    // Revoking the folder share ends access everywhere below it.
     await runDrive(
       env,
       folderSharing(del(), env, owner, projects.id, ["people", sharing.people[0]!.id]),
@@ -403,7 +398,6 @@ describe("sharing documents", () => {
         ["people"],
       ),
     );
-    // Alex's request names Alex's own drive, as a link to the document does.
     const alex = actor("alex");
     const report = await artifactData(runDrive(env, showArtifact(env, alex, "report")));
     expect(report).toMatchObject({ role: "viewer", shared: true });
@@ -412,7 +406,6 @@ describe("sharing documents", () => {
     );
     await expect(runDrive(env, folderAccess("alex", projects.id))).rejects.toThrow();
 
-    // Owning your own drive grants nothing on someone else's document.
     await expect(
       runDrive(env, updateArtifact(body({ title: "Mine" }, "PATCH"), env, alex, "report")),
     ).rejects.toThrow("edit access");
@@ -505,7 +498,6 @@ describe("sharing documents", () => {
     );
     const request = new Request(`http://content.test/raw/session/${token}`);
     expect((await runDrive(env, startContentSession(request, env, token))).status).toBe(302);
-    // Alex leaves it.
     const left = await runDrive(
       env,
       artifactSharing(del(), env, actor("alex"), "report", ["people", sharing.people[0]!.id]),
@@ -627,13 +619,11 @@ describe("links", () => {
     const sharing = await data(runDrive(env, folderSharing(get(), env, owner, projects.id, [])));
     expect(sharing.people).toMatchObject([{ email: "stranger@example.com", viaLink: true }]);
 
-    // The owner doesn't gain a share by opening their own link.
     await runDrive(env, acceptLink(owner, token));
     expect(
       (await data(runDrive(env, folderSharing(get(), env, owner, projects.id, [])))).people,
     ).toHaveLength(1);
 
-    // Raising the link's role raises everyone who joined through it.
     await runDrive(
       env,
       folderSharing(body({ role: "editor" }, "PUT"), env, owner, projects.id, ["link"]),
@@ -669,7 +659,6 @@ describe("links", () => {
 });
 
 describe("links without signing in", () => {
-  /** A current version with one file, kept in a fake bucket. */
   function withVersion(id: string, text = `# ${id}`) {
     db.sqlite
       .prepare(
@@ -729,7 +718,6 @@ describe("links without signing in", () => {
     const content = await open(token, ["documents", "report", "content"]);
     expect(await content.text()).toBe("# report");
     expect(content.headers.get("cache-control")).toBe("private, no-store");
-    // Uploaded content never renders on the app's origin.
     expect(content.headers.get("content-disposition")).toBe("attachment");
     expect(content.headers.get("content-security-policy")).toContain("sandbox");
 
@@ -739,7 +727,6 @@ describe("links without signing in", () => {
     const request = new Request(preview.url);
     expect((await runDrive(env, startContentSession(request, env, grant))).status).toBe(302);
 
-    // Nothing else in the folder, and nothing once the link is off.
     await expect(open(token, ["documents", "secret"])).rejects.toThrow("no longer shared");
     await runDrive(env, artifactSharing(del(), env, owner, "report", ["link"]));
     await expect(open(token)).rejects.toThrow("no longer works");
@@ -775,7 +762,6 @@ describe("links without signing in", () => {
     await expect(open(token, [], "?folder=home_owner")).rejects.toThrow("isn’t shared");
     await expect(open(token, ["documents", "outside"])).rejects.toThrow("no longer shared");
     await expect(open(token, ["documents", "draft-only"])).rejects.toThrow("no longer shared");
-    // Archived documents leave the link.
     await runDrive(env, archiveArtifact(env, await inFolder("owner", projects.id), "plan"));
     await expect(open(token, ["documents", "plan"])).rejects.toThrow("no longer shared");
   });
@@ -811,7 +797,6 @@ describe("shared with me", () => {
         ["people"],
       ),
     );
-    // Alex is a member of Zentio: its documents are Alex's drive, not shares.
     await runDrive(
       env,
       folderSharing(body({ emails: ["alex@example.com"], role: "viewer" }), env, owner, zentio.id, [
@@ -866,7 +851,6 @@ describe("shared with me", () => {
       runDrive(env, suggestPeople(new Request("http://drive.test/api/v1/people?q=SAM"), owner)),
     );
     expect(found.map((entry) => entry.email)).toEqual(["sam@example.com"]);
-    // And the owner from Alex's side.
     const fromAlex = await peopleData(
       runDrive(env, suggestPeople(new Request("http://drive.test/api/v1/people"), actor("alex"))),
     );
@@ -900,7 +884,6 @@ describe("signing in", () => {
     ).toMatchObject({
       role: "viewer",
     });
-    // And their browser requests authenticate as usual.
     const session = db.sqlite.prepare("SELECT token FROM session WHERE userId='newcomer'").get()!;
     const signedIn = await runDrive(
       env,
@@ -1019,13 +1002,11 @@ describe("sharing permissions", () => {
         inheritedFrom: { id: secret.id, name: "a folder above" },
       }),
     ]);
-    // The owner sees everything, the link visitor included.
     const seenByOwner = await data(
       runDrive(env, artifactSharing(get(), env, await inFolder("owner", secret.id), "plan", [])),
     );
     expect(seenByOwner.drive.name).toBe("Zentio");
     expect(seenByOwner.people.map((entry) => entry.email)).toContain("sam@example.com");
-    // Someone the folder was shared with sees the folder's name.
     const seenByStranger = await data(
       runDrive(env, artifactSharing(get(), env, actor("stranger"), "plan", [])),
     );

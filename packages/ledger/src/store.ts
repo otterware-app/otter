@@ -1,10 +1,3 @@
-/**
- * A workspace's ledger. The lines are facts: what a statement said is never rewritten. What
- * someone decides about a line (its merchant, category, splits, note, tags) is a layer over it,
- * and every change to anything is written to an append-only log, a batch per request: the log is
- * the history of corrections, and undoing a batch writes its reverse as a new one.
- */
-
 import * as Snapshots from "./snapshots.ts";
 import * as Effect from "effect/Effect";
 import type { LedgerResult, QueryEffect } from "./sql.ts";
@@ -110,7 +103,6 @@ export type LedgerOptions = { now?: () => number; id?: () => string };
 export const squash = (value: string | null) =>
   (value ?? "").toLowerCase().replace(/\s+/g, " ").trim();
 
-/** What makes two statement lines the same line, where the bank gives no id of its own. */
 export const fingerprint = (
   line: Pick<Line, "bookedOn" | "amountMinor" | "description" | "counterparty" | "reference">,
 ) =>
@@ -154,31 +146,23 @@ export const PROVEN =
   "EXISTS (SELECT 1 FROM ledger_proof_links k JOIN ledger_proofs f ON f.id = k.proof_id AND f.removed = 0 WHERE k.line_id = l.id)";
 export const ENTRIES = "ledger_lines l JOIN ledger_layer y ON y.line_id = l.id";
 export const NO_SPLITS = "NOT EXISTS (SELECT 1 FROM ledger_splits s WHERE s.line_id = l.id)";
-// A transfer while its other side is there: an undone import takes its pairs apart, and back.
 export const paired = (layer: string) =>
   `EXISTS (SELECT 1 FROM ledger_lines p WHERE p.id = ${layer}.paired_with AND p.voided = 0)`;
 export const PAIRED = paired("y");
 export const ON_TAB =
   "EXISTS (SELECT 1 FROM ledger_tabs t WHERE t.id = y.tab_id AND t.removed = 0)";
-// Money owed is no spending or income to name, as a transfer isn't.
 export const UNCATEGORIZED = `y.category_id IS NULL AND ${NO_SPLITS} AND NOT ${PAIRED} AND NOT ${ON_TAB}`;
 
-/** What a change log's kind is read and put back with, for the kinds a feature of the ledger owns. */
 export type KindHandler = {
   state(id: string): QueryEffect<object | null>;
   apply(id: string, state: Rows.Step["before"]): QueryEffect<void>;
 };
 
-/**
- * The ledger's rows and their change log: what each kind of thing is (its state), how a state is
- * put back, and `change`, which runs a request's changes as one batch.
- */
 export function openStore(options: LedgerOptions = {}) {
   const kinds: Partial<Record<Kind, KindHandler>> = {};
   const now = options.now ?? Date.now;
   const newId = options.id ?? (() => crypto.randomUUID());
 
-  /** Runs a request's changes as one batch, all or nothing. Nothing changed: no batch. */
   function change<T>(
     actor: Actor,
     summary: (data: T) => string,
@@ -287,7 +271,6 @@ export function openStore(options: LedgerOptions = {}) {
     return Rows.line(yield* sql`SELECT * FROM ledger_lines WHERE id = ${id}`)[0];
   });
 
-  /** A manual entry's own facts; null once it's deleted. A statement's line has no state to set. */
   const lineState = Effect.fnUntraced(function* (id: string): LedgerResult<LineState | null> {
     const row = yield* lineRow(id);
     return row && row.source === "manual" && row.voided === 0
@@ -395,7 +378,6 @@ export function openStore(options: LedgerOptions = {}) {
       : null;
   });
 
-  /** Each line's proofs that are still there, oldest first. */
   const proofsOf = Effect.fnUntraced(function* (
     ids: readonly string[],
   ): LedgerResult<Map<string, string[]>> {
@@ -522,7 +504,6 @@ export function openStore(options: LedgerOptions = {}) {
     layer: Pick<LayerState, "categoryId" | "note">,
   ): LedgerResult<void> {
     const sql = yield* SqlClient;
-    // Keep statement order (and therefore seq) while binding a whole group as one value.
     for (const group of chunks(lines, 100)) {
       const facts = group.map((line) => ({
         ...line,

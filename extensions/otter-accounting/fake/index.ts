@@ -5,14 +5,6 @@ import * as Struct from "effect/Struct";
 import { readableItems } from "@otter/shared/schema";
 import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
-/**
- * The made-up Otter Accounting for `pnpm dev:fake` (beside core's made-up services, which the
- * shells install it with): accounting.otterware.app as `core/accounting.ts` asks it. It runs the
- * real ledger (@otter/ledger), a workspace each in the app's own database, so what the app shows
- * is what the server would answer. The made-up account's Personal workspace (a main account,
- * savings, a card and a wallet, six months of statements, most of it categorized) and their
- * Holding. Its session is the made-up relay's: any token is whoever is signed in to Otter.
- */
 import {
   API_VERSION,
   DEFAULT_API_URL,
@@ -47,13 +39,11 @@ import {
 } from "@otter/core/extension-kit";
 
 const FILE = "demo-accounting.json";
-/** Seeds again when the seed changes. */
 const STATE_VERSION = 5;
 const LATENCY_MS = 30;
 const DAY = 86_400_000;
 const ROBIN = { id: "demo-user", name: "Robin Otter" };
 
-/** `n` names the workspace's tables: every made-up ledger is in the one database. */
 const listed = S.StructWithRest(
   S.Struct({
     ...workspaceSchema.mapFields(Struct.omit(["role"])).fields,
@@ -65,7 +55,6 @@ const listed = S.StructWithRest(
 type Listed = typeof listed.Type;
 const proofFile = (workspace: Listed, sha256: string) =>
   `demo-accounting-proof/${workspace.n}-${sha256}`;
-/** `application`: the made-up account's Enable Banking application, once it brings one. */
 const savedState = S.StructWithRest(
   S.Struct({
     version: S.Int,
@@ -172,7 +161,6 @@ const MONTHS = [
 
 type Seeded = ImportLine & { amountMinor: number };
 
-/** Sends the lines as the statements they'd have come in: one a month, each an import. */
 function importMonthly(ledger: Ledger, accountId: string, bank: string, lines: Seeded[]): void {
   const months = new Map<string, Seeded[]>();
   for (const line of lines.sort((a, b) => (a.bookedOn < b.bookedOn ? -1 : 1))) {
@@ -191,7 +179,6 @@ function importMonthly(ledger: Ledger, accountId: string, bank: string, lines: S
     );
 }
 
-/** Someone the workspace settles up with, and the entries that are theirs. */
 function onTab(
   ledger: Ledger,
   tab: { name: string; kind: "reimbursement" | "owner" | "loan" | "other" },
@@ -204,7 +191,6 @@ function onTab(
   if (ids.length) ledger.run(ledger.annotate(ROBIN, { ids, set: { tabId: id } }));
 }
 
-/** Names what a merchant's lines are, as someone would have by now; the last days are left to do. */
 function categorize(
   ledger: Ledger,
   until: string,
@@ -326,7 +312,6 @@ function seedPersonal(ledger: Ledger, now: number): void {
       const coffee = pick(["OR COFFEE BRUSSELS", "KAFFABAR FLAGEY"]);
       const price = -between(2_80, 4_90);
       line(price, coffee);
-      // Two the same on one morning: a statement can hold a line twice.
       if (rand() < 0.2) line(price, coffee);
     }
     if (rand() < 0.11)
@@ -359,7 +344,6 @@ function seedPersonal(ledger: Ledger, now: number): void {
       });
   }
 
-  // A work trip Robin paid for, and the part of it Acme has paid back.
   mainLines.push(
     { bookedOn: iso(now - 31 * DAY), amountMinor: -96_40, description: "THALYS PARIS-BRUXELLES" },
     {
@@ -419,7 +403,6 @@ function seedPersonal(ledger: Ledger, now: number): void {
     ["airbnb", "Travel", "Airbnb"],
     ["cinema galeries", "Going out", "Cinéma Galeries"],
   ]);
-  // The merchants seen most often have a rule by now: a new statement's lines arrive decided.
   for (const [text, category, merchant] of [
     ["delhaize", "Groceries", "Delhaize"],
     ["colruyt", "Groceries", "Colruyt"],
@@ -432,12 +415,10 @@ function seedPersonal(ledger: Ledger, now: number): void {
       ledger.createRule(ROBIN, {
         match: { text },
         set: { categoryId: categories.find((c) => c.name === category)!.id, merchant },
-        // The last days' lines came before the rule; it decides them as it would a new statement's.
         applyToPast: true,
       }),
     );
   onTab(ledger, { name: "Acme", kind: "reimbursement" }, ["thalys", "hotel ibis", "travel refund"]);
-  // Money moved between Robin's own accounts is paired, but for the last weeks': left to do.
   const settled = iso(now - 16 * DAY);
   ledger.run(
     ledger.pairTransfers(
@@ -450,7 +431,6 @@ function seedPersonal(ledger: Ledger, now: number): void {
   );
 }
 
-/** Receipts that wait in Personal: one that has been read, its entry in the ledger, and one nobody has read. */
 async function seedReceipts(workspace: Listed, ledger: Ledger): Promise<void> {
   const latest = (q: string) => ledger.run(ledger.entries(readQuery({ q, limit: 1 }))).data[0];
   for (const [q, merchant, read] of [
@@ -542,7 +522,6 @@ function seedHolding(ledger: Ledger, now: number): void {
   onTab(ledger, { name: "Robin's current account", kind: "owner" }, ["advance robin otter"]);
 }
 
-/** A proof's bytes, kept in the app's own files as the server keeps them in its bucket. */
 async function proofBytes(
   workspace: Listed,
   method: string,
@@ -606,17 +585,12 @@ const BANKS: Record<string, readonly string[]> = {
   FR: ["BNP Paribas", "Crédit Agricole", "Boursorama"],
   LU: ["BGL BNP Paribas", "Spuerkeess"],
 };
-/** The seeded accounts a made-up bank is the bank of: connecting it feeds that account. */
 const IBANS: Record<string, string> = {
   N26: "DE89 1001 1001 2625 4521 07",
   Belfius: "BE68 0630 1234 5634",
   KBC: "BE39 7350 1234 5619",
 };
 
-/**
- * A bank with nothing to visit: consent is given at once, and each day it has two lines that
- * weren't there the day before and one still pending, the same however often it's asked.
- */
 const madeUpBank: BankProvider = {
   banks: (country) =>
     Effect.succeed((BANKS[country] ?? []).map((name) => ({ name, country, logo: null }))),
@@ -665,7 +639,6 @@ const madeUpBank: BankProvider = {
 const applicationOf = (s: State, owner: string): StoredBankApplication | null =>
   s.application ? { appId: s.application, sealedKey: "made-up", owner } : null;
 
-/** Any application is accepted, and none is asked of Enable Banking: the bank is made up. */
 const madeUpHost: BankHost = {
   redirectUrl: `${DEFAULT_API_URL}/api/feeds/callback`,
   seal: () => Effect.succeed("made-up"),

@@ -9,7 +9,6 @@ import * as Data from "effect/Data";
 import { input, respond, Refused } from "./route-input.ts";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
-/** Explicit opt-in provider connections for verified alerts. Credentials are never returned to clients. */
 import { Hono } from "hono";
 
 import { base64url, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
@@ -61,7 +60,6 @@ export class NotificationFailure extends Data.TaggedError("NotificationFailure")
       | "provider_authorization"
       | "provider_temporary"
       | "connection_changed" = reauthorize ? "provider_authorization" : "provider_temporary",
-    /** The failed call, its status and the provider's error code (`token 400 invalid_grant`). Never a body. */
     readonly detail?: string,
   ) {
     super({
@@ -251,11 +249,6 @@ export function watcher(env: Env, userId: string, address: string) {
     env.NOTIFICATION_MAILBOX.idFromName(JSON.stringify([userId, address])),
   );
 }
-/**
- * Brings a watcher's next check forward. A watcher Cloudflare resets mid-call (its storage stalled
- * past the runtime's 30-second limit, or new code rolled out) keeps its own alarm, so that check
- * still runs; nothing is lost but the head start.
- */
 export const nudge = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
@@ -690,7 +683,6 @@ export const callbackResponse = Effect.fnUntraced(function* (
     return Effect.succeed(false);
   }
   const returnTo = verified.payload.returnTo;
-  // The iPhone app is still Otter Mail.
   const appName = returnTo === "native" ? "Otter Mail" : "Otter";
   const nonce = crypto.randomUUID();
   const status = success ? "success" : "error";

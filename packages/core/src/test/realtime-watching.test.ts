@@ -88,13 +88,11 @@ it("tells the relay the agent session a focused window shows, desktop activity, 
   start({ onConnected() {}, onEvent() {}, onStateChange() {}, onRefused() {} });
   const socket = FakeSocket.all.at(-1)!;
 
-  // Looked at before the socket is up: said once it is.
   setWatching("window-a", "agent:main:otter-mail:1");
   expect(socket.sent).toEqual([]);
   socket.open();
   expect(socket.sent).toEqual([watching("agent:main:otter-mail:1")]);
 
-  // Another window losing focus doesn't take the first one's chat away.
   setWatching("window-b", null);
   expect(socket.sent).toHaveLength(1);
 
@@ -102,12 +100,10 @@ it("tells the relay the agent session a focused window shows, desktop activity, 
   expect(socket.sent.slice(1)).toEqual(["ping", watching("agent:main:otter-mail:1")]);
   socket.receive("pong");
 
-  // User switches away from the chat but stays active on the computer.
   presenceListener?.(true);
   setWatching("window-a", null);
   expect(socket.sent.at(-1)).toBe(watching(null, true));
 
-  // Sending a message reports the device origin with timestamp; resolving reports ask id.
   noteAgentSent("agent:main:otter-mail:1");
   expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({
     type: "sent",
@@ -120,19 +116,16 @@ it("tells the relay the agent session a focused window shows, desktop activity, 
     JSON.stringify({ type: "resolved", session: "agent:main:otter-mail:1", id: "question:q-1" }),
   );
 
-  // Still active on desktop: keep heartbeat alive.
   await vi.advanceTimersByTimeAsync(30_000);
   expect(socket.sent.slice(-2)).toEqual(["ping", watching(null, true)]);
   socket.receive("pong");
 
-  // Going idle stops waking the DO beyond bare ping.
   presenceListener?.(false);
   expect(socket.sent.at(-1)).toBe(watching(null, false));
   await vi.advanceTimersByTimeAsync(30_000);
   expect(socket.sent.slice(-2)).toEqual([watching(null, false), "ping"]);
   socket.receive("pong");
 
-  // A web tab that stops refreshing presence expires after WATCHING_FOR_MS, tells the relay inactive once, then sends bare pings.
   setWindowPresence("tab-1", true);
   expect(socket.sent.at(-1)).toBe(watching(null, true));
   await vi.advanceTimersByTimeAsync(30_000);

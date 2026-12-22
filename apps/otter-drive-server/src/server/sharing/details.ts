@@ -109,7 +109,6 @@ const readPeople = Effect.fnUntraced(function* (
     { concurrency: "unbounded" },
   );
 
-  // List the closest grant for each email, even when a broader grant gives a stronger role.
   const entries = direct.map((row) => accessEntry(row, null));
   const listed = new Set(entries.map((entry) => entry.email));
   const byFolder = new Map<string, ShareRow[]>(above.map((folder) => [folder.id, []]));
@@ -168,7 +167,6 @@ export const describeSharing = Effect.fnUntraced(function* (
 ): Effect.fn.Return<Sharing, Error | SqlError | HttpError, D1Client> {
   const chain = yield* folderChain(target.folderId);
   const { drive, owner, members, visibleName } = yield* readDrive(actor, chain);
-  // A document inherits from its folder. A folder inherits from its parent.
   const scoped = actor.keyScopeId
     ? chain.slice(0, chain.findIndex((folder) => folder.id === actor.keyScopeId) + 1)
     : chain;
@@ -195,7 +193,6 @@ export const describeSharing = Effect.fnUntraced(function* (
     owner: { userId: owner.id, email: owner.email, name: owner.name, image: owner.image },
     role: target.role,
     canShare: sharer,
-    // Only sharers can see other link visitors.
     people: sharer
       ? people
       : people.filter((entry) => !entry.viaLink || entry.userId === actor.userId),

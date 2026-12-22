@@ -53,11 +53,8 @@ export function createAuth(env: Env, client: typeof D1Client.Service) {
     session: {
       expiresIn: 90 * DAY_S,
       updateAge: DAY_S,
-      // Deleting the account needs no recent sign-in; the app asks for confirmation.
       freshAge: 0,
     },
-    // Old Mail clients only confirm deleting Mail data. Shared accounts must
-    // confirm the wider effect on the account page before this endpoint runs.
     user: {
       deleteUser: {
         enabled: true,

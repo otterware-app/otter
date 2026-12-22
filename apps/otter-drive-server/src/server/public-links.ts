@@ -24,12 +24,6 @@ const ContentTypeRow = S.Struct({ content_type: S.String });
 const readLinkPreviewResponse = S.decodeUnknownSync(linkPreviewResponseSchema, { errors: "all" });
 const readSharedLinkResponse = S.decodeUnknownSync(sharedLinkResponseSchema, { errors: "all" });
 
-/**
- * "Anyone with the link", without signing in: whoever holds a link views
- * what it shares, read-only (`/s/:token`). Signing in instead adds you to it
- * (`acceptLink`), which is how a link's editors edit.
- */
-
 const LinkRow = S.Struct({
   id: S.String,
   folder_id: S.NullOr(S.String),
@@ -54,7 +48,6 @@ const DOCUMENT_COLUMNS = `a.id, a.slug, a.title, a.folder_id, a.updated_at,
   v.id AS version_id, v.number AS version_number, v.entry_path,
   v.byte_size`;
 
-/** At most this many documents show in a folder opened by link. */
 const FOLDER_LIMIT = 500;
 
 function linkGone(): HttpError {
@@ -95,7 +88,6 @@ const linkByToken = Effect.fnUntraced(function* (
   return link;
 });
 
-/** A document the link opens, at its current version. */
 const linkDocument = Effect.fnUntraced(function* (
   link: LinkRow,
   id: string,
@@ -114,7 +106,6 @@ const linkDocument = Effect.fnUntraced(function* (
   return row;
 });
 
-/** A folder link's folder, or one inside it, with the path down to it. */
 const linkFolder = Effect.fnUntraced(function* (link: LinkRow, folderId: string) {
   const sql = yield* D1Client;
 
@@ -144,7 +135,6 @@ const linkFolder = Effect.fnUntraced(function* (link: LinkRow, folderId: string)
   };
 });
 
-/** What a link shares; `?folder=` opens a folder inside a folder link. */
 const describeLink = Effect.fnUntraced(function* (request: Request, link: LinkRow) {
   if (link.artifact_id) {
     const document = yield* linkDocument(link, link.artifact_id);
@@ -219,10 +209,6 @@ const previewDocument = Effect.fnUntraced(function* (env: Env, link: LinkRow, id
   );
 });
 
-/**
- * `GET /links/:token[/documents/:id[/content|/download]]`, open to anyone:
- * no session or API key is needed or used.
- */
 export const openLink = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
@@ -241,7 +227,6 @@ export const openLink = Effect.fnUntraced(function* (
         document.version_id,
         new URL(request.url).searchParams.get("path") ?? document.entry_path,
       );
-      // The URL stays the same across versions and the link can be turned off.
       response.headers.set("cache-control", "private, no-store");
       return response;
     }

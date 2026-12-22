@@ -23,11 +23,6 @@ import {
   undisturbed,
 } from "@otter/runtime/identity/account-sync";
 import { getOtterUser } from "@otter/runtime/identity/otter-account";
-/**
- * Where this device kept agents and chats before the account kept them (agents.json, the `chats`
- * and `chat_turns` tables, the secrets that were its own): sent to the account once, whole. A chat
- * the account has newer keeps its own fields and takes the turns only this device had.
- */
 
 const localAgent = S.Struct({
   id: S.String,

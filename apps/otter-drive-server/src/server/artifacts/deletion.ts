@@ -20,7 +20,6 @@ const PreviewKeyRow = S.Struct({
   preview_storage_backend_id: S.NullOr(S.String),
 });
 
-/** An object to delete, and the storage it's in. */
 interface StoredKey {
   key: string;
   backendId: string | null;

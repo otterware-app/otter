@@ -23,7 +23,6 @@ const attempt = <A>(work: () => A) =>
       }),
   });
 
-// Mail searches and alias filters can produce many different SQL statements.
 const MAX_STATEMENTS = 200;
 
 function connect(db: SqlDatabase): Connection {
@@ -94,11 +93,9 @@ export const makeSqlClient = (db: SqlDatabase): SqlClient.SqlClient => {
 /** Keyed `001_what_it_does`. One that shipped never changes: add the next number instead. */
 export type Migrations = Record<string, Effect.Effect<void, SqlError, SqlClient.SqlClient>>;
 
-/** Runs SQL holding any number of statements. */
 export const script = (statements: string) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => Effect.asVoid(sql.unsafe(statements).unprepared));
 
-/** Runs the migrations `owner`'s tables haven't had, all or none. */
 export const migrate = (sql: SqlClient.SqlClient, owner: string, migrations: Migrations) =>
   Migrator.make({})({
     loader: Migrator.fromRecord(migrations),
@@ -118,7 +115,6 @@ const sharedClient = Effect.sync(() => {
   return sql;
 });
 
-/** The database, once `owner`'s tables are there. Every owner shares one client. */
 export function databaseOf(owner: string, migrations: Migrations) {
   const ready = backendCache(() => new WeakSet<SqlClient.SqlClient>());
   return Effect.gen(function* () {
@@ -131,7 +127,6 @@ export function databaseOf(owner: string, migrations: Migrations) {
   });
 }
 
-/** Whether a feature's tables are here yet, without making them. */
 export const hasTable = Effect.fnUntraced(function* (name: string) {
   const sql = yield* sharedClient;
   const found = yield* sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${name}`;

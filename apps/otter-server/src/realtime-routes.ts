@@ -31,19 +31,8 @@ realtimeRoutes.get("/events", (c) =>
   ),
 );
 
-/**
- * What a tunnel may carry each way (tunnel.ts). The servers of the user's
- * IMAP mailboxes get enough for mail; any other host, only enough to check a
- * password before the mailbox is linked.
- */
 const TUNNEL_BYTES = { linked: 200 * 2 ** 20, unlinked: 2 ** 20 };
 
-/**
- * A TCP connection to a mail server, for the web app (tunnel.ts). Rate
- * limited per user with Workers' rate limiting bindings (wrangler.jsonc),
- * counted in memory at each Cloudflare location: no Durable Object or KV per
- * tunnel.
- */
 realtimeRoutes.get(
   "/tunnel",
   input(

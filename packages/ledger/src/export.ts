@@ -10,11 +10,9 @@ import { csv, decimal } from "./csv.ts";
 
 import { ENTRIES, ENTRY_COLUMNS, type Filter } from "./store.ts";
 
-/** The ledger as a file: the entries shown as CSV, or the whole workspace. */
 export function exportFunctions(core: Core, tabs: () => QueryEffect<Tab[]>) {
   const { now, accounts, categories, toEntries, filterSql, changes } = core;
 
-  /** Every entry the filter matches, a page at a time so no statement grows with the ledger. */
   const matching = Effect.fnUntraced(function* (
     filter: Partial<Filter>,
   ): LedgerResult<Rows.Detail[]> {

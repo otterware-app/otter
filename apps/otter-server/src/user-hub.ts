@@ -6,12 +6,6 @@ import { PreventSchedulerYield } from "effect/Scheduler";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { deliverToAll } from "./delivery.ts";
-/**
- * One Durable Object per Otter account: holds the WebSocket of every device
- * signed in to it and fans relay events out to them. Uses hibernation, so
- * idle connections cost nothing, and answers `ping` with `pong` without
- * waking up.
- */
 
 import { DurableObject } from "cloudflare:workers";
 import type { AgentSyncRequest, AgentSyncResponse } from "@otter/contracts/agent-sync";
@@ -56,7 +50,6 @@ type PendingPush = {
   inboxMessage?: VerifiedMessage;
 };
 
-/** An alert an iPhone got for a message, until the message is read or deleted. */
 type MailAlert = { id: string; at: number; sessions: string[] };
 
 const MAIL_ALERTS_KEPT_MS = 3 * 86_400_000;
@@ -68,7 +61,6 @@ type PendingAgentPush = {
   due: number;
 };
 
-/** The last alert the iPhones got for a chat, until it's opened or answered elsewhere. */
 type PushedAgent = {
   userId: string;
   ask: string;
@@ -81,7 +73,6 @@ type SessionOrigin = {
 
 export const SESSION_HEADER = "x-otter-session";
 
-/** Kept with a device's socket: the agent session it has on screen, whether the computer is active, and when it said so. */
 const attachment = S.Struct({
   session: S.optional(S.String),
   active: S.optional(S.Boolean),
@@ -94,7 +85,6 @@ const readPreferences = S.decodeUnknownEffect(
 const read = S.decodeUnknownOption(attachment);
 type Attachment = typeof attachment.Type;
 
-/** Sends an agent pointer to every eligible Otter Agents iPhone, respecting the account's mode. */
 export const deliverAgentPush = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
@@ -113,7 +103,6 @@ export const deliverAgentPush = Effect.fnUntraced(function* (
   );
 });
 
-/** Tells the account's Otter Agents iPhones to remove a chat's alerts. */
 export const clearAgentPush = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
@@ -150,7 +139,6 @@ export class UserHub extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
-  /** A device's mutations and what changed since it last asked; the account's other devices hear of it. */
   agentSync(
     userId: string,
     sessionId: string,
@@ -168,9 +156,7 @@ export class UserHub extends DurableObject<Env> {
             if (this.ctx.getTags(socket).includes(sessionId)) continue;
             try {
               socket.send(message);
-            } catch {
-              // Already closing; its device reconnects and catches up.
-            }
+            } catch {}
           }
         }
         return response;
@@ -178,7 +164,6 @@ export class UserHub extends DurableObject<Env> {
     );
   }
 
-  /** The account's notification settings, for the pushes. */
   notificationModes(userId: string) {
     return runHub(this.env, this.modes(userId));
   }
@@ -214,7 +199,6 @@ export class UserHub extends DurableObject<Env> {
     });
   }
 
-  /** Where the relay kept preferences and mailboxes' profiles before this store: read once, into it. */
   private oldAccountData(userId: string) {
     return Effect.gen({ self: this }, function* () {
       const sql = yield* D1Client;
@@ -241,7 +225,6 @@ export class UserHub extends DurableObject<Env> {
         const sessionId = request.headers.get(SESSION_HEADER);
         if (!sessionId) return new Response("Missing session", { status: 400 });
         const { 0: client, 1: server } = new WebSocketPair();
-        // Tagged with the session, so signing out closes exactly that device's sockets.
         this.ctx.acceptWebSocket(server, [sessionId]);
         return new Response(null, { status: 101, webSocket: client });
       }),
@@ -255,9 +238,7 @@ export class UserHub extends DurableObject<Env> {
       try {
         socket.send(message);
         delivered += 1;
-      } catch {
-        // Already closing; its device reconnects and catches up.
-      }
+      } catch {}
     }
     return delivered;
   }
@@ -521,7 +502,6 @@ export class UserHub extends DurableObject<Env> {
     });
   }
 
-  /** The messages whose alerts iPhones may still show, for the mailbox's watcher to recheck. */
   mailAlerts(email: string) {
     return runHub(
       this.env,
@@ -534,7 +514,6 @@ export class UserHub extends DurableObject<Env> {
     );
   }
 
-  /** These messages were read or deleted: the iPhones that alerted about them remove the alerts. */
   clearMail(userId: string, email: string, ids: string[]) {
     return runHub(
       this.env,
@@ -619,7 +598,6 @@ export class UserHub extends DurableObject<Env> {
     );
   }
 
-  /** A device of the account has this agent session on screen, with its window in front. */
   watching(session: string): boolean {
     const since = Date.now() - WATCHING_FOR_MS;
     return this.ctx.getWebSockets().some((socket) => {
@@ -628,7 +606,6 @@ export class UserHub extends DurableObject<Env> {
     });
   }
 
-  /** The user is actively using Otter on a desktop or web device right now. */
   computerActive(): boolean {
     const since = Date.now() - WATCHING_FOR_MS;
     return this.ctx.getWebSockets().some((socket) => {
@@ -654,12 +631,6 @@ export class UserHub extends DurableObject<Env> {
     });
   }
 
-  /**
-   * Decides how to route an agent pointer to iPhones:
-   * - `suppress`: resolved, already on screen, redundant `finished`, or non-urgent while computer is active
-   * - `delay`: blocking ask (`approval`/`question`) while computer is active — queued for escalation
-   * - `push`: send to iPhones immediately (originated on iPhone, or computer is idle/away)
-   */
   routeAgentPush(userId: string, pointer: AgentPointer) {
     return runHub(
       this.env,
@@ -749,7 +720,6 @@ export class UserHub extends DurableObject<Env> {
     });
   }
 
-  /** The chat was opened, or its ask (`ask`, else any) answered, on another device: the iPhones' alert for it goes. */
   private clearPushed(session: string, ask?: string) {
     return Effect.gen({ self: this }, function* () {
       const key = `pushed-agent:${session}`;
@@ -760,7 +730,6 @@ export class UserHub extends DurableObject<Env> {
     });
   }
 
-  /** Besides `ping` (answered without waking up), a device reports its presence, watched session, sent origin, or resolved ask. */
   override webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
     return runHub(
       this.env,
@@ -813,8 +782,6 @@ export class UserHub extends DurableObject<Env> {
   override webSocketClose(socket: WebSocket, code: number, reason: string): void {
     try {
       socket.close(code, reason);
-    } catch {
-      // Codes like 1006 can't be echoed; the socket is gone either way.
-    }
+    } catch {}
   }
 }

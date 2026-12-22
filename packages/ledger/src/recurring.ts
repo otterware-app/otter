@@ -10,7 +10,6 @@ import type { Core } from "./core.ts";
 import { project } from "./forecast.ts";
 import { type Changed, ENTRIES, notFound, same } from "./store.ts";
 
-/** The forecast over the booked lines, and the series the user said not to expect. */
 export function recurringFunctions(core: Core) {
   const { now, change, accounts, kinds } = core;
 
@@ -32,7 +31,6 @@ export function recurringFunctions(core: Core) {
     else yield* sql`DELETE FROM ledger_recurring_off WHERE id = ${id}`;
   });
 
-  /** What recurs in the last two years of the ledger, and where it takes each account from today. */
   const forecast = Effect.fnUntraced(function* (days: number): LedgerResult<Forecast> {
     const sql = yield* SqlClient;
     const today = new Date(now()).toISOString().slice(0, 10);
@@ -60,7 +58,6 @@ export function recurringFunctions(core: Core) {
     return project(lines, yield* accounts(), off, today, days);
   });
 
-  /** Says a series the ledger found isn't one to expect (`off`), or that it is after all. */
   const setRecurring = Effect.fnUntraced(function* (
     actor: Actor,
     id: string,

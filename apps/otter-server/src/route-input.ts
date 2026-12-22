@@ -120,7 +120,6 @@ export const mailbox = S.String.pipe(
   S.decode({ decode: G.transform((value) => value.trim().toLowerCase()), encode: G.passthrough() }),
 ).pipe(S.decodeTo(emailAddress));
 
-/** Everywhere but the demo's local relay, these routes don't exist. */
 export const demoOnly: MiddlewareHandler<App> = (c, next) => {
   if (c.env.DEV_DEMO !== "true") throw new HTTPException(404, { message: "Not found." });
   return next();

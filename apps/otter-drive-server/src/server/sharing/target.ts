@@ -62,7 +62,6 @@ export const loadArtifactTarget = Effect.fnUntraced(function* (
   };
 });
 
-/** A folder and the folders above it, nearest first with the drive last. */
 export const folderChain = Effect.fnUntraced(function* (
   folderId: string,
 ): Effect.fn.Return<FolderRow[], Error | SqlError | HttpError, D1Client> {

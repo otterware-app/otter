@@ -86,14 +86,8 @@ export const remove = Effect.fnUntraced(function* (
   yield* sql.batch(statements);
 });
 
-/**
- * The account's notification settings (its store's `settings:notificationsMode` and
- * `settings:agentNotificationsMode`, UserHub's `notificationModes`): a device's own mode
- * goes no further than the account's.
- */
 export type NotificationModes = { mail?: string; agents?: string };
 
-/** Rechecked before every submission/retry, with the account's modes as they are then. */
 export const devices = Effect.fnUntraced(function* (
   userId: string,
   email: string,
@@ -111,7 +105,6 @@ export const devices = Effect.fnUntraced(function* (
   );
 });
 
-/** The account's Otter Agents iPhones with notifications on: they hear what agents ask and send. */
 export const agentDevices = Effect.fnUntraced(function* (
   env: Env,
   userId: string,

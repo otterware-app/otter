@@ -34,7 +34,6 @@ export function importFunctions(
 ) {
   const { now, newId, change, insertLines, importState } = store;
 
-  /** Which of a statement's lines the ledger holds already. `named`: those it held without the bank's id for them. */
   const compare = Effect.fnUntraced(function* (accountId: string, lines: readonly Line[]) {
     const sql = yield* SqlClient;
     const days = lines.map((l) => l.bookedOn).sort();
@@ -67,7 +66,6 @@ export function importFunctions(
       const print = fingerprint(line);
       const nth = met.get(print) ?? 0;
       met.set(print, nth + 1);
-      // One the bank names can only be a line the ledger holds unnamed, from another format.
       if (nth >= ((line.externalId ? unnamed : all).get(print) ?? 0)) return "new";
       if (line.externalId) named.push({ externalId: line.externalId, fingerprint: print });
       return "duplicate";
@@ -92,7 +90,6 @@ export function importFunctions(
     );
   });
 
-  /** Adds the statement's lines the ledger doesn't hold yet. */
   const importLines = Effect.fnUntraced(function* (
     actor: Actor,
     input: ImportInput,
@@ -102,8 +99,6 @@ export function importFunctions(
     if (sent) return { data: toImport(sent), batch: sent.batch };
     const { currency } = yield* usable(input.accountId);
     const preview = yield* compare(input.accountId, input.lines);
-    // When the bank supplies an ID for an existing line, later statements can use that ID
-    // even if the description changes. Learn all IDs in the same transaction as the import.
     const learnBankIds = Effect.fnUntraced(function* () {
       const sql = yield* SqlClient;
       for (const { externalId, fingerprint: print } of preview.named)

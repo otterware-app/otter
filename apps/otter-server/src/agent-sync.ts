@@ -6,13 +6,6 @@ import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 
 import { attempt } from "@otter/shared/effects";
-/**
- * The account's store (contracts' agent-sync.ts: preferences, mailboxes, agents and chats), in its
- * UserHub's SQLite: an entry per
- * key, numbered by the write that last changed it, so a device takes what changed since its last
- * number. Agents' secrets are sealed with a key only the relay holds: storage alone can't reveal
- * them, and the relay opens them for the account's own devices.
- */
 
 import {
   AGENT_SYNC_PAGE,
@@ -140,7 +133,6 @@ export class AgentData {
     };
   }
 
-  /** The secrets sealed before anything is written: the writes themselves don't wait. */
   private sealed(userId: string, mutation: AgentMutation) {
     return Effect.gen({ self: this }, function* () {
       if (mutation.op !== "secret.set" || mutation.value === null) return mutation;
@@ -202,7 +194,6 @@ export class AgentData {
     });
   }
 
-  /** What the relay kept apart before the store held everything, once: see `oldAccountData`. */
   importAccount(mutations: AgentMutation[]) {
     return this.sql.withTransaction(
       Effect.gen({ self: this }, function* () {
@@ -269,10 +260,6 @@ const aliases = S.decodeUnknownOption(
     ),
   ),
 );
-/**
- * The account's preferences document (D1 `preferences`: sections each device replaced whole) and
- * its mailboxes' profiles (D1 `linked_accounts`), as the store's entries.
- */
 export function oldAccountData(
   preferences: S.Json,
   mailboxes: typeof mailboxRows.Type,

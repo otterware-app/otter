@@ -121,7 +121,6 @@ describe("content ranges", () => {
     env.DB = {
       prepare: (sql: string) => ({
         bind: () => ({
-          // A user whose access to the document was removed: the access check finds nothing.
           all: async () => ({
             results: sql.includes("JOIN user")
               ? []

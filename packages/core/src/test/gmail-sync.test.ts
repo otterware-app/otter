@@ -8,7 +8,6 @@ import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import { FakeStream, tagOf } from "@otter/extension-mail/core/protocols/test/fake-stream";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
-// Gmail's pacing spreads a first sync of more than a few messages over seconds.
 vi.mock("@otter/extension-mail/core/providers/gmail/quota", async (original) => ({
   ...(await original<typeof import("@otter/extension-mail/core/providers/gmail/quota")>()),
   takeQuota: () => Effect.void,
@@ -66,9 +65,7 @@ let deletedForever: string[];
 let drafts: Map<string, string>;
 let posted: string[];
 let raws: string[];
-/** Answers the next matching request with `status`; with `apply`, after doing it anyway. */
 let failures: { method: string; path: string; status: number; apply?: boolean }[];
-/** While set, the first fetch of each of `ids` answers as of the request, but only once `until` resolves. */
 let hold: { ids: string[]; until: Promise<void> } | null;
 const held = new Set<string>();
 
@@ -371,7 +368,6 @@ function gmailImap(): FakeStream {
 
 let notified: string[];
 
-/** Stops writing messages after `killAfter` rows, as the app being killed would: what came before is kept. */
 function killableDatabase() {
   const db = new DatabaseSync(":memory:");
   let left = Infinity;
@@ -501,7 +497,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Real background syncs: well under a second alone, seconds on a busy CI runner.
 describe("Gmail sync", { timeout: 15_000 }, () => {
   it("waits for queued mailbox work before finishing a background refresh", async () => {
     deliver("old", ["INBOX"]);

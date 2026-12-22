@@ -39,13 +39,10 @@ import { getOtterUser, RelayError } from "./otter-account.ts";
 
 export const CHATS_CHANGED = "chats:changed";
 
-/** This device, for the settings that are its own and the chats that run on it. */
 export const deviceId = ownId("device");
 
-/** The id this device had before (its chats name it), kept. */
 export const keepDeviceId = (id: string) => setState("device", id);
 
-/** Before the first import finishes, only the original account may resume it after a restart. */
 export const canImportLocalAgents = Effect.map(
   state("local-agents"),
   (owner) => owner === null || owner === getOtterUser()?.id,
@@ -63,10 +60,6 @@ const synced = observers<ReadonlySet<string>>("sync");
 export const onAgentsChanged = agentsChanged.subscribe;
 export const onSynced = synced.subscribe;
 
-/**
- * After the copy catches up, when entries of `kind` arrived from another device, and after each
- * account's first sync here (to give the account what only this device has).
- */
 export function onArrived(kind: string, listener: () => void): () => void {
   let account: string | null = null;
   return onSynced((kinds) => {
@@ -129,7 +122,6 @@ type MutationOptions = {
   deviceSecrets?: ReadonlyMap<string, string | null>;
 };
 
-/** Local entries and relay mutations become visible together, after any keychain changes. */
 export const mutate = Effect.fnUntraced(function* (
   given: AgentMutation[],
   delay = 300,
@@ -181,7 +173,6 @@ export const ownsAccountData = Effect.map(
   (owner) => !owner || owner === getOtterUser()?.id,
 );
 
-/** Reads one entry of the copy (never a secret's value). */
 const savedEntry = Effect.fnUntraced(function* (key: string) {
   if (!(yield* ownsAccountData)) return undefined;
   const sql = yield* accountDb;
@@ -191,7 +182,6 @@ const savedEntry = Effect.fnUntraced(function* (key: string) {
   return row?.value;
 });
 
-/** Undefined when there never was one, null once it's removed. */
 export const entry = Effect.fnUntraced(function* <A>(key: string, schema: S.ConstraintDecoder<A>) {
   const value = yield* savedEntry(key);
   return value == null ? value : yield* S.decodeUnknownEffect(S.fromJsonString(schema))(value);
@@ -200,7 +190,6 @@ export const entry = Effect.fnUntraced(function* <A>(key: string, schema: S.Cons
 export const hasEntry = (key: string) => Effect.map(savedEntry(key), (value) => value != null);
 export const entryRemoved = (key: string) => Effect.map(savedEntry(key), (value) => value === null);
 
-/** The entries under `prefix` that are there and readable: a damaged one hides only itself. */
 export const entries = Effect.fnUntraced(function* <A>(
   prefix: string,
   schema: S.ConstraintDecoder<A>,
@@ -393,7 +382,6 @@ function sync(cycle: Cycle) {
   );
 }
 
-/** Share the in-flight exchange, then check for changes that arrived during it. */
 export const syncAccountData = Effect.fnUntraced(function* () {
   const host = coordinator();
   if (host.stopped || !getOtterUser()) return;

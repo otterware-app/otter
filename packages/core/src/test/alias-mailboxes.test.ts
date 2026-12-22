@@ -42,7 +42,6 @@ async function put(
   return message;
 }
 
-/** The parent sends from these besides its own address (`account`). */
 const scope = (address: string) => ({ address, sendAs: [ME, MAIL] });
 
 const threads = async (labelId: string, alias?: string) =>
@@ -128,7 +127,6 @@ describe("an alias mailbox's mail", () => {
     expect(await folder("INBOX", ME)).toMatchObject({ unread: 1, total: 2 });
     expect(await folder("INBOX", MAIL)).toMatchObject({ unread: 1, total: 1 });
     expect(await folder("DRAFT", ME)).toMatchObject({ unread: 0, total: 1 });
-    // Only the parent's own folders: no user folders.
     expect(
       (await Effect.runPromise(store.getAliasLabels(account, scope(ME)))).map((l) => l.id),
     ).toEqual(["INBOX", "STARRED", "SENT", "DRAFT", "ARCHIVE", "SPAM", "TRASH"]);
@@ -136,7 +134,6 @@ describe("an alias mailbox's mail", () => {
 });
 
 describe("the parent's tab, its alias mailboxes' mail set apart", () => {
-  // Me has a mailbox of its own; Mail is only an address the parent sends from.
   const rest = { aliases: [ME], sendAs: [ME, MAIL] };
   const own = async (labelId: string) =>
     (await Effect.runPromise(store.getThreadsPage(account, labelId, 0, 50, rest))).messages.map(
@@ -167,7 +164,6 @@ describe("the parent's tab, its alias mailboxes' mail set apart", () => {
 });
 
 describe("copies of one message", () => {
-  // Sent To: mail@ with Bcc: me@, it arrives twice, alike but for where it was delivered.
   const bcc = async () => {
     const header = { messageIdHeader: "<bcc@mail.example>", to: MAIL, threadId: "t-bcc" };
     const forMail = await put(["INBOX", "UNREAD"], { ...header, deliveredTo: [MAIL] });
@@ -292,7 +288,6 @@ describe("notifications", () => {
     expect(firstCopy("other@cloud.example", copy, 60_000)).toBe(true);
     expect(firstCopy("robin@cloud.example", {} as MessageSummary, 60_000)).toBe(true);
     expect(firstCopy("robin@cloud.example", {} as MessageSummary, 60_000)).toBe(true);
-    // Long after, it's mail again (a resend).
     expect(firstCopy("robin@cloud.example", copy, 60 * 60_000)).toBe(true);
   });
 });

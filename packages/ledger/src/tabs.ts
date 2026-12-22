@@ -9,7 +9,6 @@ import type { Actor, Tab, createTabSchema, updateTabSchema } from "@otter/contra
 import type { Core } from "./core.ts";
 import { type Changed, ENTRIES, type TabState, conflict, notFound, same } from "./store.ts";
 
-/** Money owed between the workspace and someone: who, and what their entries add up to. */
 export function tabFunctions(core: Core) {
   const { newId, change, kinds } = core;
 
@@ -36,10 +35,6 @@ export function tabFunctions(core: Core) {
          archived = excluded.archived, removed = 0`;
   });
 
-  /**
-   * Money owed, each with what its entries add up to. Money that left on a tab is owed to the
-   * workspace (an expense to be paid back, a loan given); money that came in is owed by it.
-   */
   const tabs = Effect.fnUntraced(function* (): LedgerResult<Tab[]> {
     const sql = yield* SqlClient;
     const sums = new Map<string, { currency: string; balanceMinor: number }[]>();

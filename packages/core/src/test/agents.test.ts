@@ -67,7 +67,6 @@ const claude = {
   deviceFields: ["binaryPath"],
   create: () => ({ shutdown: vi.fn(), checkStatus: answering(ready) }),
 };
-/** A device that can't run Claude (the web, a phone). */
 let withoutClaude = false;
 vi.mock("@otter/runtime/extensions", () => ({
   registeredAgents: () =>

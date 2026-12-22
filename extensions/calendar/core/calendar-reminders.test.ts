@@ -183,7 +183,6 @@ describe("calendar reminders", () => {
       event("Interview", 40, { reminders: [30, 5], meetingLink: "https://meet.google.com/abc" }),
       event("Quiet", 12, { reminders: [] }),
     ];
-    // As the app checks: every five minutes.
     const check = async () => {
       await Effect.runPromise(checkReminders(Date.now()));
       await vi.advanceTimersByTimeAsync(5 * 60_000);
@@ -220,7 +219,6 @@ describe("calendar reminders", () => {
     day.setHours(0, 0, 0, 0);
     day.setDate(day.getDate() + 1);
     const date = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
-    // The day before at 9:00 (900 minutes before its midnight), two minutes from now.
     const now = day.getTime() - 900 * 60_000 - 2 * 60_000;
     vi.useFakeTimers({ now });
     const allDay = { allDay: true, start: date, end: date };

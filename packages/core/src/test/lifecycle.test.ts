@@ -238,7 +238,6 @@ it("reloads local state when the same host object opens a new backend", async ()
   await Effect.runPromise(changeSettings({ usageAnalytics: value }));
   expect((await Effect.runPromise(readSettings)).usageAnalytics).toBe(value);
   await live.shutdown();
-  // The test host discards writes. A fresh read must see the defaults.
   await own(startCore(host, [], { modules: [] }));
   expect(await Effect.runPromise(readSettings)).toEqual(original);
 });

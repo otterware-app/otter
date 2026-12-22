@@ -20,14 +20,12 @@ reserveToolNames(TOOLS.map((t) => t.name));
 
 export const OTTER_TOOLS_SERVER = "otter";
 
-/** Asked for as an agent streams, outside an Effect. The database answers at once. */
 export function toolTitle(name: string): string | undefined {
   return [...TOOLS, ...Effect.runSync(contributedTools)].find((t) => t.name === name)?.title;
 }
 
 export const hostsTools = Effect.map(contributedTools, (tools) => tools.length > 0);
 
-/** The tools a caller can use: attachments need files on the device, and its access may leave out changes. */
 export const agentTools = (caller: ToolCaller) =>
   Effect.map(contributedTools, (contributed): AgentTool[] => {
     const access = caller.access?.() ?? "full-access";
@@ -38,7 +36,6 @@ export const agentTools = (caller: ToolCaller) =>
     );
   });
 
-/** What a tool answers: text, or a picture (a browser tab's). */
 export type ToolResult = {
   text: string;
   image?: { image: string; mimeType: string };
@@ -53,7 +50,6 @@ const isImage = (value: unknown): value is { image: string; mimeType: string } =
 
 const changes = backendCache(() => serialBy<ToolCaller>());
 
-/** Reads can overlap. Changes wait for preceding writes and any approval they requested. */
 export function runAgentTool(
   caller: ToolCaller,
   name: string,

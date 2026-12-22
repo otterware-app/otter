@@ -9,7 +9,6 @@ import {
 } from "@otter/contracts/agent-sync";
 import type { ChatTurn } from "@otter/contracts/chats";
 
-/** The entries a copy keeps, applied to as the relay and every device apply them. */
 function copy() {
   const entries = new Map<string, unknown>();
   const under = (prefix: string) => [...entries.keys()].filter((k) => k.startsWith(prefix));
@@ -53,7 +52,6 @@ describe("a chat's entries", () => {
     c.apply(
       newChat("c"),
       turns("c", [turn("u1"), turn("a1")], ["u1", "a1"]),
-      // Another device adds x after a1; this one, not knowing of it, adds u2.
       turns("c", [turn("x")], ["u1", "a1", "x"]),
       turns("c", [turn("u2")], ["u1", "a1", "u2"]),
     );

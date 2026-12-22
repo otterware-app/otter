@@ -4,7 +4,6 @@ import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { setPlatform, type Platform } from "../platform.ts";
 
 const files = new Map<string, unknown>();
-/** The account's store, as the copy here has it once synced. */
 const store = new Map<string, unknown>();
 const sync = vi.fn(async () => {});
 const mutate = vi.fn(async (_mutations: unknown) => {});

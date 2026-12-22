@@ -16,7 +16,6 @@ const origin = "https://accounting.otterware.app";
 const accounts = "https://accounts.otterware.app/v1/auth";
 const DAY = 86_400_000;
 
-/** Otter sessions, as Otter Accounts would answer for them. */
 const otterSessions: Record<string, { id: string; name: string; expiresIn: number }> = {
   "otter-robin": { id: "user-robin", name: "Robin", expiresIn: 30 * DAY },
   "otter-sam": { id: "user-sam", name: "Sam", expiresIn: 30 * DAY },
@@ -24,10 +23,8 @@ const otterSessions: Record<string, { id: string; name: string; expiresIn: numbe
 };
 
 let runtime: Miniflare;
-/** The key of the Enable Banking application Robin brings. */
 let pem: string;
 
-/** Enable Banking, as this server asks it: what the bank holds, and what was asked of it. */
 const bank = {
   transactions: [] as object[],
   asked: [] as string[],
@@ -257,7 +254,6 @@ describe("workspaces", () => {
     expect((await overview(holding.id)).accounts.map((a) => a.name)).toEqual(["KBC"]);
     expect((await overview(holding.id)).balances).toEqual([{ currency: "EUR", balanceMinor: 0 }]);
 
-    // Sam has a workspace of their own, and Robin's read as not there.
     expect((await call(sam, "GET", `${api}/workspaces/${personal!.id}/overview`)).status).toBe(404);
     expect((await call(sam, "DELETE", `${api}/workspaces/${personal!.id}`)).status).toBe(404);
 
@@ -329,7 +325,6 @@ describe("a bank connection", () => {
       })
     ).body.data;
     const at = `${api}/workspaces/${made.id}`;
-    // No application of the server's stands in: the workspace's owner brings their own.
     expect((await call(robin, "GET", `${at}/banks?country=BE`)).status).toBe(409);
     expect((await call<{ data: unknown }>(robin, "GET", `${api}/bank`)).body.data).toEqual({
       appId: null,
@@ -350,7 +345,6 @@ describe("a bank connection", () => {
     });
     expect(started.body.data).toEqual({ url: "https://bank.example/consent", feeds: [] });
 
-    // Only this server completes a consent, and only for the state it kept.
     expect((await call(robin, "POST", `${at}/feeds/complete`, { code: "x" })).status).toBe(404);
     expect(
       (await call<string>(null, "GET", "/api/feeds/callback?code=c&state=nope")).body,
@@ -365,7 +359,6 @@ describe("a bank connection", () => {
       `/api/feeds/callback?code=the-code&state=${kept!.state}`,
     );
     expect(back.body).toContain("Your bank is connected");
-    // The state is taken once.
     expect(
       (await call<string>(null, "GET", `/api/feeds/callback?code=the-code&state=${kept!.state}`))
         .body,
@@ -398,8 +391,6 @@ describe("a bank connection", () => {
       error: "Your bank's permission has ended. Connect it again.",
     });
 
-    // Brought once, it is the account's: another workspace Robin owns needs no setup, and
-    // someone else's has none.
     const [personal] = (await call<{ data: Workspace[] }>(robin, "GET", `${api}/workspaces`)).body
       .data;
     expect((await call(robin, "GET", `${api}/workspaces/${personal!.id}/banks`)).status).toBe(200);
@@ -407,7 +398,6 @@ describe("a bank connection", () => {
     const [sams] = (await call<{ data: Workspace[] }>(sam, "GET", `${api}/workspaces`)).body.data;
     expect((await call(sam, "GET", `${api}/workspaces/${sams!.id}/banks`)).status).toBe(409);
 
-    // Taking it away ends every connection made with it, wherever Robin owns one.
     const removed = await call<{ data: { appId: string | null } }>(robin, "DELETE", `${api}/bank`);
     expect(removed.body.data.appId).toBeNull();
     expect((await feeds()).length).toBe(0);
@@ -482,7 +472,6 @@ describe("the web app", () => {
       "access-control-request-method": "GET",
     });
     expect(preflight.status).toBe(204);
-    // Every method the app uses: saving the bank application is a PUT.
     expect(preflight.header("access-control-allow-methods")!.split(", ")).toEqual(
       expect.arrayContaining(["GET", "POST", "PUT", "PATCH", "DELETE"]),
     );

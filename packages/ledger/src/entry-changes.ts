@@ -133,7 +133,6 @@ export function entryChanges(
         Effect.gen(function* () {
           if (same(before, after)) return yield* singleEntry(id);
           const other = (yield* singleEntry(id)).pairedWith;
-          // No longer the other side of its transfer: each is an entry of its own again.
           if (
             other &&
             (after.amountMinor !== before.amountMinor || after.accountId !== before.accountId)
@@ -142,7 +141,6 @@ export function entryChanges(
           yield* applyLine(id, after);
           yield* record("line", id, before, after);
           const splits = (yield* layerState(id))!.splits;
-          // Parts that no longer add up to the amount aren't its parts.
           if (after.amountMinor !== before.amountMinor && splits.length) {
             yield* applyLayer(id, { splits: [] });
             yield* record("layer", id, { splits }, { splits: [] });
@@ -163,7 +161,6 @@ export function entryChanges(
       (record) =>
         Effect.gen(function* () {
           const other = (yield* singleEntry(id)).pairedWith;
-          // Its transfer's other side is an entry of its own again.
           if (other) yield* setPair(record, id, null, other, null);
           yield* applyLine(id, null);
           yield* record("line", id, before, null);

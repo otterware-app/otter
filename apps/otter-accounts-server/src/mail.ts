@@ -1,4 +1,3 @@
-/** Mail's installed clients retain their API and cookies. Browser sign-in uses OIDC. */
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
@@ -167,7 +166,6 @@ routes.get("/callback", (c) =>
       );
       if (!found || found.expires_at <= Date.now())
         return yield* Effect.fail(new HTTPException(401));
-      // The Mail cookie retains its original signature and domain. The session is owned by Accounts.
       const legacy = yield* attempt(() => createAuth(c.env, c.var.db, true).$context);
       const cookie = legacy.authCookies.sessionToken;
       yield* attempt(() =>

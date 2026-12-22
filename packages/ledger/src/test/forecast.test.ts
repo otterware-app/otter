@@ -43,7 +43,6 @@ const line = (
   ...more,
 });
 
-/** One a month on `day`, from January to `last`. */
 const monthly = (
   day: number,
   last: number,
@@ -155,7 +154,6 @@ describe("where an account is headed", () => {
   });
 
   it("says the day an account runs short, and counts what's late once", () => {
-    // The phone bill of the 18th hasn't come by the 20th: expected still, today.
     const found = project(
       sorted([...rent, ...salary.slice(0, 4), ...phone]),
       [account("main", 40_00)],

@@ -11,12 +11,10 @@ import {
 } from "@otter/contracts/agent-sync";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
-/** The relay's store, as apps/otter-server keeps it, for every device of the account. */
 const relay = {
   entries: new Map<string, { version: number; value: unknown }>(),
   head: 0,
   clients: new Map<string, number>(),
-  /** Mailboxes linked with proof, by address. */
   linked: new Set<string>(),
   down: false,
 };
@@ -84,7 +82,6 @@ vi.mock("@otter/extension-mail/core/visibility", () => ({ turnedOffMailboxes: ()
 vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
   followMailboxArrangement: () => {},
 }));
-/** Who's signed in, by device. */
 const signedIn = new Map<string, Set<string>>();
 let current = "";
 vi.mock("@otter/runtime/connections/sign-in-state", () => ({
@@ -92,7 +89,6 @@ vi.mock("@otter/runtime/connections/sign-in-state", () => ({
     signedIn.get(current)?.has(typeof a === "string" ? a : a.id) ?? false,
 }));
 
-/** A device of the account: its own database and files, and its own copy of core. */
 async function device(name: string) {
   vi.resetModules();
   current = name;
@@ -140,14 +136,12 @@ async function device(name: string) {
     accounts,
     mailboxes,
     on,
-    /** Signs in to a mailbox here, as adding it does. */
     add: (mailbox: MailAccount) =>
       on(async () => {
         signedIn.get(name)!.add(mailbox.id);
         await Effect.runPromise(accounts.addAccount(mailbox));
         await Effect.runPromise(mailboxes.accountAdded(mailbox));
       }),
-    /** Exchanges with the relay, then lets what followed the copy settle. */
     catchUp: () =>
       on(async () => {
         await Effect.runPromise(sync.syncAccountData());
@@ -229,7 +223,6 @@ describe("the account's preferences", () => {
     const iphone = await device("iphone");
     await iphone.catchUp();
 
-    // The Mac is offline while it changes the contrast; the iPhone changes the theme meanwhile.
     relay.down = true;
     await mac.on(() =>
       Effect.runPromise(mac.preferences.changeUiPreference("otter:contrast", "more")),
@@ -263,7 +256,6 @@ describe("the account's mailboxes", () => {
   it("follow the account to each device, signed out there, with what their sign-in was granted", async () => {
     const mac = await device("mac");
     await mac.add(gmail("me@gmail.test", { color: "#f00" }));
-    // Signed in only for its calendar: not a mailbox.
     await mac.add(gmail("work@example.test", { services: ["calendar"] }));
     await mac.catchUp();
 
@@ -274,7 +266,6 @@ describe("the account's mailboxes", () => {
       ["me@gmail.test", "#f00", undefined],
       ["work@example.test", undefined, ["calendar"]],
     ]);
-    // Never linked from a device that isn't signed in to it.
     expect([...relay.linked].sort()).toEqual(["me@gmail.test", "work@example.test"]);
   });
 
@@ -291,7 +282,6 @@ describe("the account's mailboxes", () => {
   });
 
   it("take a sign-in's grant over a record from before grants were synced, and the next one's after", async () => {
-    // As the relay imported it: no grant, which reads as every service.
     relay.entries.set("mailbox/work@example.test", {
       version: ++relay.head,
       value: { email: "work@example.test", provider: "gmail", addedAt: 1 },
@@ -312,7 +302,6 @@ describe("the account's mailboxes", () => {
         ?.services;
     expect(await services()).toEqual(["calendar"]);
 
-    // Mail allowed too: every service, which a device still signed in for less never narrows.
     await mac.add(gmail("work@example.test"));
     await mac.catchUp();
     const laptop = await device("laptop");

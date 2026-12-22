@@ -179,7 +179,6 @@ describe("activating extensions", () => {
       "otter:modules": JSON.stringify({ "extension:books": false }),
     });
     expect(tools()).not.toContain("read_books");
-    // The Lab is not on stable builds: there it is off, whatever was chosen.
     host.releaseTrack = "stable";
     followUiPreferences({ "otter:labs": JSON.stringify({ "modules:accounting": true }) });
     expect(tools()).not.toContain("read_books");

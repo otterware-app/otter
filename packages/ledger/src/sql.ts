@@ -45,8 +45,6 @@ const MIGRATIONS: readonly (readonly string[])[] = [
       batch TEXT NOT NULL,
       voided INTEGER NOT NULL DEFAULT 0
     )`,
-    // What the bank said. A row from a statement is never updated but for `voided`, when its
-    // import is undone; a manual one is the user's own, and changes through the change log.
     `CREATE TABLE ledger_lines (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       id TEXT NOT NULL UNIQUE,
@@ -70,7 +68,6 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     `CREATE INDEX ledger_lines_by_day ON ledger_lines (booked_on, seq)`,
     `CREATE INDEX ledger_lines_by_account ON ledger_lines (account_id, booked_on, seq)`,
     `CREATE INDEX ledger_lines_by_import ON ledger_lines (import_id)`,
-    // What someone decided about a line: one row for each.
     `CREATE TABLE ledger_layer (
       line_id TEXT PRIMARY KEY,
       merchant TEXT,
@@ -126,8 +123,6 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     `ALTER TABLE ledger_layer ADD COLUMN rule_id TEXT`,
   ],
   [
-    // A bank connection. `session` and `remote` are the provider's names for the consent and
-    // the account; `auth` holds a consent being given, until the bank sends the user back.
     `CREATE TABLE ledger_feeds (
       id TEXT PRIMARY KEY,
       account_id TEXT NOT NULL,
@@ -146,7 +141,6 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     `CREATE UNIQUE INDEX ledger_feeds_by_remote ON ledger_feeds (remote_hash)`,
   ],
   [
-    // A proof's description. Its bytes are kept apart, by `sha256`, by whoever serves the ledger.
     `CREATE TABLE ledger_proofs (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -169,18 +163,13 @@ const MIGRATIONS: readonly (readonly string[])[] = [
     `ALTER TABLE ledger_layer ADD COLUMN proof_mark TEXT`,
   ],
   [
-    // What a proof says, once read: its total, the day on it, who issued it.
     `ALTER TABLE ledger_proofs ADD COLUMN amount_minor INTEGER`,
     `ALTER TABLE ledger_proofs ADD COLUMN currency TEXT`,
     `ALTER TABLE ledger_proofs ADD COLUMN issued_on TEXT`,
     `ALTER TABLE ledger_proofs ADD COLUMN merchant TEXT`,
   ],
+  [`CREATE TABLE ledger_recurring_off (id TEXT PRIMARY KEY, name TEXT NOT NULL)`],
   [
-    // Series the ledger found recurring that the user said aren't to be expected.
-    `CREATE TABLE ledger_recurring_off (id TEXT PRIMARY KEY, name TEXT NOT NULL)`,
-  ],
-  [
-    // Money owed between the workspace and someone, and the entries put on it.
     `CREATE TABLE ledger_tabs (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,

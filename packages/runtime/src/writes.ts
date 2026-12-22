@@ -24,7 +24,6 @@ function track<A>(fiber: Fiber.Fiber<A, Error>) {
   return fiber;
 }
 
-/** Device commits must settle before the host releases its keychain and database. */
 export const commit = Effect.fnUntraced(function* <A>(work: Effect.Effect<A, Error>) {
   const fiber = yield* Effect.forkDetach(work, { startImmediately: true });
   return yield* Fiber.join(track(fiber));

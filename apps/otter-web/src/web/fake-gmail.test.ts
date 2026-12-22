@@ -115,7 +115,6 @@ describe("core's Gmail provider on the made-up mailbox", { timeout: 60_000 }, ()
 
     await invoke("gmail:markLabelRead", { accountId: EMAIL, labelId: "INBOX" });
     expect(await unread()).toEqual([]);
-    // The write can still be on its way (pending) while the first syncs run.
     const labels = async () =>
       readLabels(await (await gmail(`/messages/${ids[0]}`)).json()).labelIds;
     await until(async () => !(await labels()).includes("UNREAD"), "the write to reach Gmail");
