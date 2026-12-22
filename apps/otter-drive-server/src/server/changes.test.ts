@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { createLocalJWKSet, decodeJwt, jwtVerify } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createAuth } from "./auth";
@@ -103,10 +104,14 @@ async function told(segments: string[], write: () => void, method = "PATCH") {
     return new Response(null, { status: 204 });
   });
   vi.mocked(waitUntil).mockClear();
-  await notifying(env, auth, actor, method, segments, async () => {
-    write();
-    return Response.json({ data: {} });
-  });
+  await Effect.runPromise(
+    notifying(env, auth, actor, method, segments, () =>
+      Effect.sync(() => {
+        write();
+        return Response.json({ data: {} });
+      }),
+    ),
+  );
   for (const [promise] of vi.mocked(waitUntil).mock.calls) await promise;
   return sorted(users);
 }
@@ -139,9 +144,9 @@ describe("who hears of a change", () => {
   });
 
   it("a folder made, by the answer that names it; nothing for a read", async () => {
-    const touched = await touchedBy(env, actor, ["folders"]);
-    await touchedByAnswer(Response.json({ data: { id: "other" } }), touched);
-    expect(await audience(env, touched)).toEqual(["otter-owner"]);
+    const touched = await Effect.runPromise(touchedBy(env, actor, ["folders"]));
+    await Effect.runPromise(touchedByAnswer(Response.json({ data: { id: "other" } }), touched));
+    expect(await Effect.runPromise(audience(env, touched))).toEqual(["otter-owner"]);
     expect(await told(["artifacts", "roadmap"], () => {}, "GET")).toEqual([]);
   });
 
@@ -150,16 +155,20 @@ describe("who hears of a change", () => {
       `INSERT INTO artifact(id,folder_id,owner_user_id,created_by_actor_type,created_by_actor_id,slug,title,state,version_count,created_at,updated_at)
        VALUES('roadmap','other','owner','user','owner','elsewhere','Other','published',0,'x','x')`,
     );
-    expect([...(await touchedBy(env, actor, ["artifacts", "roadmap"])).artifacts]).toEqual(["doc"]);
+    expect([
+      ...(await Effect.runPromise(touchedBy(env, actor, ["artifacts", "roadmap"]))).artifacts,
+    ]).toEqual(["doc"]);
   });
 
   it("what a share link opens, for the one accepting it", async () => {
     run(
       "INSERT INTO share_link(id,folder_id,token,role,created_at) VALUES('l1','plans','link-token','viewer','x')",
     );
-    expect(sorted([...(await touchedBy(env, actor, ["links", "link-token"])).folders])).toEqual([
-      "plans",
-    ]);
+    expect(
+      sorted([
+        ...(await Effect.runPromise(touchedBy(env, actor, ["links", "link-token"]))).folders,
+      ]),
+    ).toEqual(["plans"]);
   });
 
   it("as many people as a drive has", async () => {
@@ -182,7 +191,7 @@ describe("telling Otter", () => {
       sent.push(new Request(input, init));
       return new Response(null, { status: 204 });
     });
-    await tellOtter(env, auth, ["otter-owner", "otter-member"]);
+    await Effect.runPromise(tellOtter(env, auth, ["otter-owner", "otter-member"]));
     // Drive's auth also reads Otter's sign-in discovery as it starts; only the relay matters here.
     const told = sent.filter((r) => r.url.startsWith("http://relay.test"));
     expect(told.map((r) => `${r.method} ${r.url}`)).toEqual(["POST http://relay.test/push/drive"]);
@@ -210,7 +219,7 @@ describe("telling Otter", () => {
       return new Response(null, { status: posts === 1 ? 503 : 204 });
     });
     const many = Array.from({ length: 501 }, (_, i) => `otter-${i}`);
-    await expect(tellOtter(env, auth, many)).rejects.toThrow("answered 503");
+    await expect(Effect.runPromise(tellOtter(env, auth, many))).rejects.toThrow("answered 503");
     expect(posts).toBe(2);
   });
 

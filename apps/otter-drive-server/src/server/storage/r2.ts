@@ -1,3 +1,5 @@
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import {
   deleteAll,
   type ByteRange,
@@ -30,36 +32,41 @@ function metadata(options: Omit<PutOptions, "size">) {
 /** Otterware's own bucket, through the Worker's R2 binding. */
 export function r2Driver(bucket: R2Bucket): StorageDriver {
   return {
-    async put(key: string, body: PutBody, options: PutOptions) {
-      await bucket.put(key, body, metadata(options));
-    },
-    async get(key: string, range?: ByteRange): Promise<ObjectBody | null> {
-      const object = await bucket.get(key, range ? { range } : undefined);
+    put: Effect.fnUntraced(function* (key: string, body: PutBody, options: PutOptions) {
+      yield* attempt(() => bucket.put(key, body, metadata(options)));
+    }),
+    get: Effect.fnUntraced(function* (
+      key: string,
+      range?: ByteRange,
+    ): Effect.fn.Return<ObjectBody | null, Error> {
+      const object = yield* attempt(() => bucket.get(key, range ? { range } : undefined));
       return object ? { ...info(object), body: object.body } : null;
-    },
-    async head(key: string) {
-      const object = await bucket.head(key);
+    }),
+    head: Effect.fnUntraced(function* (key: string) {
+      const object = yield* attempt(() => bucket.head(key));
       return object ? info(object) : null;
-    },
+    }),
     delete(keys: string[]) {
       const unique = [...new Set(keys)];
       const batches: string[][] = [];
       for (let index = 0; index < unique.length; index += 1000)
         batches.push(unique.slice(index, index + 1000));
-      return deleteAll(batches, (batch) => bucket.delete(batch));
+      return deleteAll(batches, (batch) => attempt(() => bucket.delete(batch)));
     },
-    async createMultipart(key, options) {
-      return (await bucket.createMultipartUpload(key, metadata(options))).uploadId;
-    },
-    async uploadPart(key, uploadId, partNumber, body) {
-      const part = await bucket.resumeMultipartUpload(key, uploadId).uploadPart(partNumber, body);
+    createMultipart: Effect.fnUntraced(function* (key, options) {
+      return (yield* attempt(() => bucket.createMultipartUpload(key, metadata(options)))).uploadId;
+    }),
+    uploadPart: Effect.fnUntraced(function* (key, uploadId, partNumber, body) {
+      const part = yield* attempt(() =>
+        bucket.resumeMultipartUpload(key, uploadId).uploadPart(partNumber, body),
+      );
       return { partNumber: part.partNumber, etag: part.etag };
-    },
-    async completeMultipart(key, uploadId, parts) {
-      await bucket.resumeMultipartUpload(key, uploadId).complete(parts);
-    },
-    async abortMultipart(key, uploadId) {
-      await bucket.resumeMultipartUpload(key, uploadId).abort();
-    },
+    }),
+    completeMultipart: Effect.fnUntraced(function* (key, uploadId, parts) {
+      yield* attempt(() => bucket.resumeMultipartUpload(key, uploadId).complete(parts));
+    }),
+    abortMultipart: Effect.fnUntraced(function* (key, uploadId) {
+      yield* attempt(() => bucket.resumeMultipartUpload(key, uploadId).abort());
+    }),
   };
 }

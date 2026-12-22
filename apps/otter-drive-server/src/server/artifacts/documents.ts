@@ -1,3 +1,5 @@
+import { attempt, evaluate } from "@otter/shared/effects";
+import { z } from "zod";
 import * as Effect from "effect/Effect";
 import {
   artifactListResponseSchema,
@@ -8,10 +10,10 @@ import {
 } from "@otter/contracts/drive";
 import { assertCanWrite } from "../actor";
 import { strongerRole } from "../access";
-import { HttpError, json, parseJson } from "../http";
+import { HttpError, json, parseJson, parse } from "../http";
 import { folderAccess, type AccessRole } from "../folders";
 import { type AuthenticatedActor, type Env } from "../types";
-import { attempt } from "@otter/shared/effects";
+
 import {
   type VersionRow,
   type ArtifactListRow,
@@ -24,54 +26,67 @@ import {
   thumbnailUrl,
   joinedCurrentVersion,
   artifactRow,
+  editableArtifact,
   audit,
 } from "./records";
 
-export async function moveArtifact(
+export const moveArtifact = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Promise<Response> {
-  const artifact = await artifactRow(env, actor, reference, {
+): Effect.fn.Return<Response, Error | HttpError> {
+  const artifact = yield* artifactRow(env, actor, reference, {
     requireModify: true,
   });
   if (actor.type !== "user" || artifact.role !== "owner") {
-    throw new HttpError(403, "forbidden", "Only drive owners can move documents.");
+    return yield* Effect.fail(
+      new HttpError(403, "forbidden", "Only drive owners can move documents."),
+    );
   }
-  const input = moveArtifactInputSchema.parse(await parseJson(request));
+  const input = yield* parse(moveArtifactInputSchema, yield* parseJson(request));
   if (input.folderId === artifact.folder_id) {
-    throw new HttpError(400, "same_folder", "The document is already in that folder.");
+    return yield* Effect.fail(
+      new HttpError(400, "same_folder", "The document is already in that folder."),
+    );
   }
-  const destination = await folderAccess(env, actor.userId!, input.folderId);
+  const destination = yield* folderAccess(env, actor.userId!, input.folderId);
   if (destination.role !== "owner")
-    throw new HttpError(
-      403,
-      "destination_forbidden",
-      "Only the owner can move documents between folders.",
+    return yield* Effect.fail(
+      new HttpError(
+        403,
+        "destination_forbidden",
+        "Only the owner can move documents between folders.",
+      ),
     );
-  const collision = await env.DB.prepare(
-    "SELECT id FROM artifact WHERE folder_id = ? AND slug = ? LIMIT 1",
-  )
-    .bind(input.folderId, artifact.slug)
-    .first<{ id: string }>();
+  const collision = yield* attempt(() =>
+    env.DB.prepare("SELECT id FROM artifact WHERE folder_id = ? AND slug = ? LIMIT 1")
+      .bind(input.folderId, artifact.slug)
+      .first<{ id: string }>(),
+  );
   if (collision) {
-    throw new HttpError(
-      409,
-      "slug_exists",
-      "That document slug already exists in the destination folder.",
+    return yield* Effect.fail(
+      new HttpError(
+        409,
+        "slug_exists",
+        "That document slug already exists in the destination folder.",
+      ),
     );
   }
-  const pending = await env.DB.prepare(
-    "SELECT id FROM artifact_upload WHERE artifact_id = ? AND state = 'pending' LIMIT 1",
-  )
-    .bind(artifact.id)
-    .first<{ id: string }>();
+  const pending = yield* attempt(() =>
+    env.DB.prepare(
+      "SELECT id FROM artifact_upload WHERE artifact_id = ? AND state = 'pending' LIMIT 1",
+    )
+      .bind(artifact.id)
+      .first<{ id: string }>(),
+  );
   if (pending) {
-    throw new HttpError(
-      409,
-      "upload_in_progress",
-      "Complete or abandon the pending upload before moving this document.",
+    return yield* Effect.fail(
+      new HttpError(
+        409,
+        "upload_in_progress",
+        "Complete or abandon the pending upload before moving this document.",
+      ),
     );
   }
   const now = new Date().toISOString();
@@ -79,41 +94,43 @@ export async function moveArtifact(
     fromFolderId: artifact.folder_id,
     toFolderId: input.folderId,
   });
-  await env.DB.batch([
-    env.DB.prepare(
-      "UPDATE artifact SET folder_id = ?, owner_user_id = ?, updated_at = ? WHERE id = ? AND folder_id = ?",
-    ).bind(input.folderId, destination.ownerUserId, now, artifact.id, artifact.folder_id),
-    ...[artifact.folder_id, input.folderId].map((folderId) =>
+  yield* attempt(() =>
+    env.DB.batch([
       env.DB.prepare(
-        `INSERT INTO audit_event
+        "UPDATE artifact SET folder_id = ?, owner_user_id = ?, updated_at = ? WHERE id = ? AND folder_id = ?",
+      ).bind(input.folderId, destination.ownerUserId, now, artifact.id, artifact.folder_id),
+      ...[artifact.folder_id, input.folderId].map((folderId) =>
+        env.DB.prepare(
+          `INSERT INTO audit_event
           (id, folder_id, actor_type, actor_id, actor_name, action, resource_type, resource_id, metadata_json, created_at)
          VALUES (?, ?, ?, ?, ?, 'artifact.moved', 'artifact', ?, ?, ?)`,
-      ).bind(
-        crypto.randomUUID(),
-        folderId,
-        actor.type,
-        actor.id,
-        actor.name,
-        artifact.id,
-        metadata,
-        now,
+        ).bind(
+          crypto.randomUUID(),
+          folderId,
+          actor.type,
+          actor.id,
+          actor.name,
+          artifact.id,
+          metadata,
+          now,
+        ),
       ),
-    ),
-  ]);
+    ]),
+  );
   const destinationActor: AuthenticatedActor = {
     ...actor,
     folderId: input.folderId,
     roles: [destination.role],
     ownerUserId: destination.ownerUserId,
   };
-  return showArtifact(env, destinationActor, artifact.id);
-}
+  return yield* showArtifact(env, destinationActor, artifact.id);
+});
 
-export async function listArtifacts(
+export const listArtifacts = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   actor: AuthenticatedActor,
-): Promise<Response> {
+): Effect.fn.Return<Response, Error | HttpError> {
   const url = new URL(request.url);
   const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 50, 1), 100);
   const archived = url.searchParams.get("archived");
@@ -131,8 +148,9 @@ export async function listArtifacts(
     bindings.push(cursor);
   }
   bindings.push(limit + 1);
-  const result = await env.DB.prepare(
-    `SELECT a.*, ${CURRENT_VERSION_COLUMNS},
+  const result = yield* attempt(() =>
+    env.DB.prepare(
+      `SELECT a.*, ${CURRENT_VERSION_COLUMNS},
             (SELECT CASE max(CASE s.role WHEN 'editor' THEN 2 ELSE 1 END)
                     WHEN 2 THEN 'editor' WHEN 1 THEN 'viewer' END
                FROM share s WHERE s.artifact_id = a.id AND s.user_id = ?)
@@ -148,74 +166,75 @@ export async function listArtifacts(
       WHERE ${conditions.join(" AND ")}
       ORDER BY a.updated_at DESC
       LIMIT ?`,
-  )
-    .bind(...bindings)
-    .all<
-      ArtifactListRow & {
-        share_role: "editor" | "viewer" | null;
-        is_shared: number;
-        entry_content_type: string | null;
-      }
-    >();
+    )
+      .bind(...bindings)
+      .all<
+        ArtifactListRow & {
+          share_role: "editor" | "viewer" | null;
+          is_shared: number;
+          entry_content_type: string | null;
+        }
+      >(),
+  );
   const hasMore = result.results.length > limit;
   const rows = result.results.slice(0, limit);
-  const activeFolderSlug = await folderSlug(env, actor.folderId);
+  const activeFolderSlug = yield* folderSlug(env, actor.folderId);
   const folderRole = (actor.roles[0] as AccessRole | undefined) ?? null;
-  const artifacts = await Effect.runPromise(
-    Effect.forEach(
-      rows,
-      (row) =>
-        attempt(async () =>
-          mapArtifactRecord(env, row, joinedCurrentVersion(row), activeFolderSlug, {
-            thumbnailUrl: await thumbnailUrl(env, row),
-            role: strongerRole(folderRole, row.share_role) ?? "viewer",
-            shared: Boolean(row.is_shared),
-            ...(withPreview && row.cv_id
-              ? {
-                  preview: {
-                    ...(await previewLink(env, actor, row.id, {
-                      id: row.cv_id,
-                      entry_path: row.cv_entry_path!,
-                    })),
-                    contentType: row.entry_content_type ?? "",
-                  },
-                }
-              : {}),
-          }),
-        ),
-      { concurrency: 8 },
-    ),
+  const artifacts = yield* Effect.forEach(
+    rows,
+    (row) =>
+      Effect.gen(function* () {
+        return mapArtifactRecord(env, row, joinedCurrentVersion(row), activeFolderSlug, {
+          thumbnailUrl: yield* thumbnailUrl(env, row),
+          role: strongerRole(folderRole, row.share_role) ?? "viewer",
+          shared: Boolean(row.is_shared),
+          ...(withPreview && row.cv_id
+            ? {
+                preview: {
+                  ...(yield* previewLink(env, actor, row.id, {
+                    id: row.cv_id,
+                    entry_path: row.cv_entry_path!,
+                  })),
+                  contentType: row.entry_content_type ?? "",
+                },
+              }
+            : {}),
+        });
+      }),
+    { concurrency: 8 },
   );
   return json(
-    artifactListResponseSchema.parse({
-      data: artifacts,
-      pagination: {
-        nextCursor: hasMore ? (rows.at(-1)?.updated_at ?? null) : null,
-      },
-    }),
+    yield* evaluate(() =>
+      artifactListResponseSchema.parse({
+        data: artifacts,
+        pagination: {
+          nextCursor: hasMore ? (rows.at(-1)?.updated_at ?? null) : null,
+        },
+      }),
+    ),
   );
-}
+});
 
-export async function showArtifact(
+export const showArtifact = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Promise<Response> {
-  const row = await artifactRow(env, actor, reference);
-  return json(artifactResponseSchema.parse({ data: await mapArtifact(env, row) }));
-}
+): Effect.fn.Return<Response, Error | HttpError> {
+  const row = yield* artifactRow(env, actor, reference);
+  return json(yield* parse(artifactResponseSchema, { data: yield* mapArtifact(env, row) }));
+});
 
-export async function createArtifact(
+export const createArtifact = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   actor: AuthenticatedActor,
-): Promise<Response> {
-  assertCanWrite(actor, "create");
-  const input = createArtifactInputSchema.parse(await parseJson(request));
+): Effect.fn.Return<Response, Error | HttpError> {
+  yield* evaluate(() => assertCanWrite(actor, "create"));
+  const input = yield* parse(createArtifactInputSchema, yield* parseJson(request));
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  try {
-    await env.DB.prepare(
+  yield* attempt(() =>
+    env.DB.prepare(
       `INSERT INTO artifact
         (id, folder_id, owner_user_id, created_by_actor_type, created_by_actor_id, slug, title, description, state, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
@@ -232,32 +251,32 @@ export async function createArtifact(
         now,
         now,
       )
-      .run();
-  } catch (error) {
-    if (String(error).includes("UNIQUE")) {
-      throw new HttpError(409, "slug_exists", "That document slug already exists in this folder.");
-    }
-    throw error;
-  }
-  const row = await artifactRow(env, actor, id, {
+      .run(),
+  ).pipe(
+    Effect.mapError((error) =>
+      String(error).includes("UNIQUE")
+        ? new HttpError(409, "slug_exists", "That document slug already exists in this folder.")
+        : error,
+    ),
+  );
+  const row = yield* artifactRow(env, actor, id, {
     requireModify: true,
     includeDraft: true,
   });
-  await audit(env, actor, "artifact.created", id, {}, row.folder_id);
-  return json(artifactResponseSchema.parse({ data: await mapArtifact(env, row) }), {
+  yield* audit(env, actor, "artifact.created", id, {}, row.folder_id);
+  return json(yield* parse(artifactResponseSchema, { data: yield* mapArtifact(env, row) }), {
     status: 201,
   });
-}
+});
 
-export async function updateArtifact(
+export const updateArtifact = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Promise<Response> {
-  const row = await artifactRow(env, actor, reference, { requireModify: true });
-  assertCanWrite(onDocument(actor, row), "update");
-  const input = updateArtifactInputSchema.parse(await parseJson(request));
+): Effect.fn.Return<Response, Error | HttpError> {
+  const row = yield* editableArtifact(env, actor, reference);
+  const input = yield* parse(updateArtifactInputSchema, yield* parseJson(request));
   const fields: string[] = [];
   const values: unknown[] = [];
   for (const [key, value] of Object.entries(input)) {
@@ -269,33 +288,36 @@ export async function updateArtifact(
   }
   fields.push("updated_at = ?");
   values.push(new Date().toISOString(), row.id);
-  try {
-    await env.DB.prepare(`UPDATE artifact SET ${fields.join(", ")} WHERE id = ?`)
+  yield* attempt(() =>
+    env.DB.prepare(`UPDATE artifact SET ${fields.join(", ")} WHERE id = ?`)
       .bind(...values)
-      .run();
-  } catch (error) {
-    if (String(error).includes("UNIQUE")) {
-      throw new HttpError(409, "slug_exists", "That document slug already exists.");
-    }
-    throw error;
-  }
-  await audit(env, actor, "artifact.updated", row.id, input, row.folder_id);
-  return showArtifact(env, actor, row.id);
-}
+      .run(),
+  ).pipe(
+    Effect.mapError((error) =>
+      String(error).includes("UNIQUE")
+        ? new HttpError(409, "slug_exists", "That document slug already exists.")
+        : error,
+    ),
+  );
+  yield* audit(env, actor, "artifact.updated", row.id, input, row.folder_id);
+  return yield* showArtifact(env, actor, row.id);
+});
 
-export async function archiveArtifact(
+export const archiveArtifact = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
   restore = false,
-): Promise<Response> {
-  const row = await artifactRow(env, actor, reference, { requireModify: true });
-  assertCanWrite(onDocument(actor, row), "archive");
+): Effect.fn.Return<Response, Error | HttpError> {
+  const row = yield* artifactRow(env, actor, reference, { requireModify: true });
+  yield* evaluate(() => assertCanWrite(onDocument(actor, row), "archive"));
   const now = new Date().toISOString();
-  await env.DB.prepare("UPDATE artifact SET archived_at = ?, updated_at = ? WHERE id = ?")
-    .bind(restore ? null : now, now, row.id)
-    .run();
-  await audit(
+  yield* attempt(() =>
+    env.DB.prepare("UPDATE artifact SET archived_at = ?, updated_at = ? WHERE id = ?")
+      .bind(restore ? null : now, now, row.id)
+      .run(),
+  );
+  yield* audit(
     env,
     actor,
     restore ? "artifact.restored" : "artifact.archived",
@@ -303,34 +325,36 @@ export async function archiveArtifact(
     {},
     row.folder_id,
   );
-  return showArtifact(env, actor, row.id);
-}
+  return yield* showArtifact(env, actor, row.id);
+});
 
-export async function promoteVersion(
+export const promoteVersion = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
-): Promise<Response> {
-  const artifact = await artifactRow(env, actor, reference, {
-    requireModify: true,
-  });
-  assertCanWrite(onDocument(actor, artifact), "update");
-  const input = (await parseJson(request)) as { version?: unknown };
-  const number = Number(input.version);
+): Effect.fn.Return<Response, Error | HttpError> {
+  const artifact = yield* editableArtifact(env, actor, reference);
+  const input = z.object({ version: z.unknown().optional() }).safeParse(yield* parseJson(request));
+  const number = Number(input.data?.version);
   if (!Number.isInteger(number) || number < 1) {
-    throw new HttpError(400, "invalid_version", "Version must be a positive integer.");
+    return yield* Effect.fail(
+      new HttpError(400, "invalid_version", "Version must be a positive integer."),
+    );
   }
-  const version = await env.DB.prepare(
-    "SELECT * FROM artifact_version WHERE artifact_id = ? AND number = ?",
-  )
-    .bind(artifact.id, number)
-    .first<VersionRow>();
-  if (!version) throw new HttpError(404, "version_not_found", "Version not found.");
-  await env.DB.prepare("UPDATE artifact SET current_version_id = ?, updated_at = ? WHERE id = ?")
-    .bind(version.id, new Date().toISOString(), artifact.id)
-    .run();
-  await audit(
+  const version = yield* attempt(() =>
+    env.DB.prepare("SELECT * FROM artifact_version WHERE artifact_id = ? AND number = ?")
+      .bind(artifact.id, number)
+      .first<VersionRow>(),
+  );
+  if (!version)
+    return yield* Effect.fail(new HttpError(404, "version_not_found", "Version not found."));
+  yield* attempt(() =>
+    env.DB.prepare("UPDATE artifact SET current_version_id = ?, updated_at = ? WHERE id = ?")
+      .bind(version.id, new Date().toISOString(), artifact.id)
+      .run(),
+  );
+  yield* audit(
     env,
     actor,
     "artifact.version_promoted",
@@ -338,5 +362,5 @@ export async function promoteVersion(
     { version: number },
     artifact.folder_id,
   );
-  return showArtifact(env, actor, artifact.id);
-}
+  return yield* showArtifact(env, actor, artifact.id);
+});

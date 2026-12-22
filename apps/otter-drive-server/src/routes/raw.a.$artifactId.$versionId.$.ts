@@ -1,24 +1,18 @@
+import * as Effect from "effect/Effect";
 import { env } from "cloudflare:workers";
 import { createFileRoute } from "@tanstack/react-router";
 import { serveRawContent } from "#/server/content";
-import { errorResponse } from "#/server/http";
+import { respond } from "#/server/http";
 
 export const Route = createFileRoute("/raw/a/$artifactId/$versionId/$")({
   server: {
     handlers: {
-      GET: async ({ request, params }) => {
-        try {
-          return await serveRawContent(
-            request,
-            env,
-            params.artifactId,
-            params.versionId,
-            params._splat ?? "",
-          );
-        } catch (error) {
-          return errorResponse(error);
-        }
-      },
+      GET: ({ request, params }) =>
+        Effect.runPromise(
+          respond(
+            serveRawContent(request, env, params.artifactId, params.versionId, params._splat ?? ""),
+          ),
+        ),
     },
   },
 });

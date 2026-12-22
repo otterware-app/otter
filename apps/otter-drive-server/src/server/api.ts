@@ -1,5 +1,6 @@
+import * as Effect from "effect/Effect";
 import { env } from "cloudflare:workers";
-import type { authenticate } from "./actor";
+import type { AuthenticatedActor } from "./types";
 import { deleteDraft, permanentlyDeleteArtifact } from "./artifacts/deletion";
 import {
   archiveArtifact,
@@ -40,17 +41,21 @@ import type { Env } from "./types";
 
 type ApiCall = {
   request: Request;
-  actor: Awaited<ReturnType<typeof authenticate>>;
+  actor: AuthenticatedActor;
   rest: string[];
 };
 type ApiRoute = [
   method: string,
   pattern: string,
-  answer: (call: ApiCall, id: string, childId: string) => Response | Promise<Response>,
+  answer: (
+    call: ApiCall,
+    id: string,
+    childId: string,
+  ) => Effect.Effect<Response, Error | HttpError>,
 ];
 
 type Caller = ApiCall["actor"];
-type Answer = Response | Promise<Response>;
+type Answer = Effect.Effect<Response, Error | HttpError>;
 
 const withRequest =
   (answer: (request: Request, env: Env, actor: Caller, id: string) => Answer): ApiRoute[2] =>
@@ -90,7 +95,7 @@ const ROUTES_IN_ORDER: ApiRoute[] = [
   ["GET", "shared", withoutRequest(sharedWithMe)],
   ["GET", "people", withRequest(suggestPeople)],
   ["POST", "links/:token/*", withoutRequest(acceptLink)],
-  ["GET", "me/*", ({ actor }) => whoAmI(actor)],
+  ["GET", "me/*", ({ actor }) => Effect.succeed(whoAmI(actor))],
 
   ["GET", "artifacts", withRequest(listArtifacts)],
   ["POST", "artifacts", withRequest(createArtifact)],
@@ -117,18 +122,19 @@ const ROUTES_IN_ORDER: ApiRoute[] = [
   ["POST", "uploads/:id/complete/*", withoutRequest(completeUpload)],
 ];
 
-export async function answerApi(
+export const answerApi = Effect.fnUntraced(function* (
   request: Request,
   segments: string[],
   actor: ApiCall["actor"],
-): Promise<Response> {
+): Effect.fn.Return<Response, Error | HttpError> {
   for (const [method, pattern, answer] of ROUTES_IN_ORDER) {
     if (method !== "ANY" && method !== request.method) continue;
     const match = matchPath(pattern, segments);
-    if (match) return answer({ request, actor, rest: match.rest }, match.ids[0]!, match.ids[1]!);
+    if (match)
+      return yield* answer({ request, actor, rest: match.rest }, match.ids[0]!, match.ids[1]!);
   }
-  throw new HttpError(404, "not_found", "API endpoint not found.");
-}
+  return yield* Effect.fail(new HttpError(404, "not_found", "API endpoint not found."));
+});
 
 function matchPath(pattern: string, segments: string[]) {
   const open = pattern.endsWith("/*");

@@ -1,6 +1,7 @@
+import * as Effect from "effect/Effect";
 import { sharingResponseSchema } from "@otter/contracts/drive";
 import { canReadWithKey } from "./actor";
-import { HttpError, json } from "./http";
+import { HttpError, json, parse } from "./http";
 import { describeSharing } from "./sharing/details";
 import { addPeople } from "./sharing/invitations";
 import { changeLink } from "./sharing/links";
@@ -13,75 +14,78 @@ export { suggestPeople } from "./sharing/people";
 export { sharedWithMe } from "./sharing/shared-with-me";
 export { folderChain } from "./sharing/target";
 
-async function respond(
+const respond = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   target: Target,
   extra: { notified?: boolean } = {},
 ) {
   return json(
-    sharingResponseSchema.parse({
-      data: await describeSharing(env, actor, target),
+    yield* parse(sharingResponseSchema, {
+      data: yield* describeSharing(env, actor, target),
       ...extra,
     }),
   );
-}
+});
 
-async function handle(
+const handle = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   actor: AuthenticatedActor,
   target: Target,
   rest: string[],
-): Promise<Response> {
+): Effect.fn.Return<Response, Error | HttpError> {
   const [section, entryId] = rest;
   if (!section && request.method === "GET") {
     if (!canReadWithKey(actor))
-      throw new HttpError(403, "forbidden", "This API key does not have artifact:read permission.");
-    return respond(env, actor, target);
+      return yield* Effect.fail(
+        new HttpError(403, "forbidden", "This API key does not have artifact:read permission."),
+      );
+    return yield* respond(env, actor, target);
   }
-  if (actor.type !== "user") throw new HttpError(403, "forbidden", "Sign in to share documents.");
+  if (actor.type !== "user")
+    return yield* Effect.fail(new HttpError(403, "forbidden", "Sign in to share documents."));
 
-  const chain = await folderChain(env, target.folderId);
+  const chain = yield* folderChain(env, target.folderId);
   const change = { env, actor, target, drive: chain.at(-1)! };
   if (section === "people" && !entryId && request.method === "POST") {
-    const result = await addPeople(request, change);
-    return respond(env, actor, target, result);
+    const result = yield* addPeople(request, change);
+    return yield* respond(env, actor, target, result);
   }
   if (
     section === "people" &&
     entryId &&
     (request.method === "PATCH" || request.method === "DELETE")
   ) {
-    const { removedSelf } = await changePerson(request, change, entryId);
+    const { removedSelf } = yield* changePerson(request, change, entryId);
     if (removedSelf) return new Response(null, { status: 204 });
-    return respond(env, actor, target);
+    return yield* respond(env, actor, target);
   }
   if (section === "link" && (request.method === "PUT" || request.method === "DELETE")) {
-    await changeLink(request, change);
-    return respond(env, actor, target);
+    yield* changeLink(request, change);
+    return yield* respond(env, actor, target);
   }
-  throw new HttpError(404, "not_found", "API endpoint not found.");
-}
+  return yield* Effect.fail(new HttpError(404, "not_found", "API endpoint not found."));
+});
 
 /** `/folders/:id/sharing[/people[/:id]|/link]` */
-export async function folderSharing(
+export const folderSharing = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   actor: AuthenticatedActor,
   folderId: string,
   rest: string[],
 ) {
-  return handle(request, env, actor, await loadFolderTarget(env, actor, folderId), rest);
-}
+  return yield* handle(request, env, actor, yield* loadFolderTarget(env, actor, folderId), rest);
+});
 
 /** `/artifacts/:ref/sharing[/people[/:id]|/link]` */
-export async function artifactSharing(
+export const artifactSharing = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
   rest: string[],
 ) {
-  return handle(request, env, actor, await loadArtifactTarget(env, actor, reference), rest);
-}
+  return yield* handle(request, env, actor, yield* loadArtifactTarget(env, actor, reference), rest);
+});

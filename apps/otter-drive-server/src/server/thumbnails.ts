@@ -1,3 +1,6 @@
+import { attempt, evaluate } from "@otter/shared/effects";
+import * as Schedule from "effect/Schedule";
+import * as Effect from "effect/Effect";
 import puppeteer from "@cloudflare/puppeteer";
 import Papa from "papaparse";
 import { documentKind } from "../lib/document-kind";
@@ -63,11 +66,11 @@ export function spreadsheetThumbnailHtml(rows: unknown[][]): string {
     .join("")}</tbody></table></body></html>`;
 }
 
-async function spreadsheetRows(
+const spreadsheetRows = Effect.fnUntraced(function* (
   contentType: string,
   entryPath: string,
   bytes: ArrayBuffer,
-): Promise<unknown[][] | null> {
+): Effect.fn.Return<unknown[][] | null, Error> {
   const kind = documentKind(contentType, entryPath);
   if (kind === "csv" || kind === "tsv") {
     return Papa.parse<unknown[]>(new TextDecoder().decode(bytes), {
@@ -75,8 +78,8 @@ async function spreadsheetRows(
     }).data;
   }
   if (kind === "workbook") {
-    const XLSX = await import("@e965/xlsx");
-    const workbook = XLSX.read(bytes, { type: "array", cellDates: true });
+    const XLSX = yield* attempt(() => import("@e965/xlsx"));
+    const workbook = yield* evaluate(() => XLSX.read(bytes, { type: "array", cellDates: true }));
     const firstSheet = workbook.SheetNames[0];
     return firstSheet
       ? XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[firstSheet]!, {
@@ -87,138 +90,147 @@ async function spreadsheetRows(
       : [];
   }
   return null;
-}
+});
 
 export function isVideo(contentType: string, entryPath: string): boolean {
   return documentKind(contentType, entryPath) === "video";
 }
 
-async function launchBrowser(env: Env) {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      return await puppeteer.launch(env.BROWSER);
-    } catch (error) {
-      lastError = error;
-      if (attempt < 2) await scheduler.wait((attempt + 1) * 5_000);
-    }
-  }
-  throw lastError;
-}
+const launchBrowser = (env: Env) =>
+  attempt(() => puppeteer.launch(env.BROWSER)).pipe(
+    Effect.retry({ times: 2, schedule: Schedule.exponential(5000) }),
+  );
 
-export async function generateThumbnail(
+export const generateThumbnail = Effect.fnUntraced(function* (
   env: Env,
   artifactId: string,
   versionId: string,
   entryPath: string,
-): Promise<string> {
-  const token = await signContentGrant(env, {
+): Effect.fn.Return<string, Error> {
+  const token = yield* signContentGrant(env, {
     principal: { service: true },
     artifactId,
     versionId,
     entryPath,
   });
   const url = new URL(`/raw/session/${token}`, env.CONTENT_URL).toString();
-  const entry = await env.DB.prepare(
-    "SELECT content_type, r2_key, storage_backend_id FROM artifact_file WHERE version_id = ? AND path = ?",
-  )
-    .bind(versionId, entryPath)
-    .first<ThumbnailEntry>();
+  const entry = yield* attempt(() =>
+    env.DB.prepare(
+      "SELECT content_type, r2_key, storage_backend_id FROM artifact_file WHERE version_id = ? AND path = ?",
+    )
+      .bind(versionId, entryPath)
+      .first<ThumbnailEntry>(),
+  );
   const video = entry ? isVideo(entry.content_type, entryPath) : false;
   let sheetRows: unknown[][] | null = null;
   if (entry && !video) {
-    const object = await (await storageFor(env, entry.storage_backend_id)).get(entry.r2_key);
+    const object = yield* (yield* storageFor(env, entry.storage_backend_id)).get(entry.r2_key);
     if (object) {
-      sheetRows = await spreadsheetRows(
+      sheetRows = yield* spreadsheetRows(
         entry.content_type,
         entryPath,
-        await new Response(object.body).arrayBuffer(),
+        yield* attempt(() => new Response(object.body).arrayBuffer()),
       );
     }
   }
-  const browser = await launchBrowser(env);
-  let screenshot: Uint8Array;
-  try {
-    const page = await browser.newPage();
-    await page.setViewport({ width: 1200, height: 750, deviceScaleFactor: 1 });
-    if (sheetRows) {
-      await page.setContent(spreadsheetThumbnailHtml(sheetRows), {
-        waitUntil: "load",
-      });
-    } else if (video) {
-      // The browser shows a video on its own media page; pause it on a
-      // frame a little way in, filling the shot.
-      await page.goto(url, { waitUntil: "load", timeout: 25_000 });
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve, reject) => {
-            const player = document.querySelector("video");
-            if (!player) return reject(new Error("No video element"));
-            const timeout = setTimeout(() => reject(new Error("The video did not load")), 15_000);
-            const done = () => {
-              clearTimeout(timeout);
-              resolve();
-            };
-            player.autoplay = false;
-            player.muted = true;
-            player.controls = false;
-            player.pause();
-            document.body.style.cssText = "margin:0;background:#000";
-            player.style.cssText =
-              "position:fixed;inset:0;width:100vw;height:100vh;object-fit:cover";
-            player.addEventListener("error", () => {
-              clearTimeout(timeout);
-              reject(new Error("The video could not be decoded"));
-            });
-            const seek = () => {
-              const duration = Number.isFinite(player.duration) ? player.duration : 0;
-              const time = Math.min(1, duration / 10);
-              if (time <= 0 || player.currentTime === time) return done();
-              player.addEventListener("seeked", done, { once: true });
-              player.currentTime = time;
-            };
-            if (player.readyState >= 2) seek();
-            else player.addEventListener("loadeddata", seek, { once: true });
+  const screenshot = yield* Effect.acquireUseRelease(
+    launchBrowser(env),
+    (browser) =>
+      Effect.gen(function* () {
+        const page = yield* attempt(() => browser.newPage());
+        yield* attempt(() => page.setViewport({ width: 1200, height: 750, deviceScaleFactor: 1 }));
+        if (sheetRows) {
+          yield* attempt(() =>
+            page.setContent(spreadsheetThumbnailHtml(sheetRows), {
+              waitUntil: "load",
+            }),
+          );
+        } else if (video) {
+          // The browser shows a video on its own media page; pause it on a
+          // frame a little way in, filling the shot.
+          yield* attempt(() => page.goto(url, { waitUntil: "load", timeout: 25_000 }));
+          yield* attempt(() =>
+            page.evaluate(
+              () =>
+                new Promise<void>((resolve, reject) => {
+                  const player = document.querySelector("video");
+                  if (!player) return reject(new Error("No video element"));
+                  const timeout = setTimeout(
+                    () => reject(new Error("The video did not load")),
+                    15_000,
+                  );
+                  const done = () => {
+                    clearTimeout(timeout);
+                    resolve();
+                  };
+                  player.autoplay = false;
+                  player.muted = true;
+                  player.controls = false;
+                  player.pause();
+                  document.body.style.cssText = "margin:0;background:#000";
+                  player.style.cssText =
+                    "position:fixed;inset:0;width:100vw;height:100vh;object-fit:cover";
+                  player.addEventListener("error", () => {
+                    clearTimeout(timeout);
+                    reject(new Error("The video could not be decoded"));
+                  });
+                  const seek = () => {
+                    const duration = Number.isFinite(player.duration) ? player.duration : 0;
+                    const time = Math.min(1, duration / 10);
+                    if (time <= 0 || player.currentTime === time) return done();
+                    player.addEventListener("seeked", done, { once: true });
+                    player.currentTime = time;
+                  };
+                  if (player.readyState >= 2) seek();
+                  else player.addEventListener("loadeddata", seek, { once: true });
+                }),
+            ),
+          );
+        } else {
+          yield* attempt(() => page.goto(url, { waitUntil: "networkidle2", timeout: 25_000 }));
+        }
+        yield* attempt(() =>
+          page.evaluate(
+            () =>
+              new Promise<void>((resolve) => {
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+              }),
+          ),
+        );
+        yield* Effect.sleep(200);
+        return yield* attempt(() =>
+          page.screenshot({
+            type: "jpeg",
+            quality: 72,
           }),
-      );
-    } else {
-      await page.goto(url, { waitUntil: "networkidle2", timeout: 25_000 });
-    }
-    await page.evaluate(
-      () =>
-        new Promise<void>((resolve) => {
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-        }),
-    );
-    await scheduler.wait(200);
-    screenshot = await page.screenshot({
-      type: "jpeg",
-      quality: 72,
-    });
-  } catch (error) {
-    throw new Error(
-      `Browser Run screenshot failed: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
-  } finally {
-    await browser.close();
-  }
+        );
+      }).pipe(
+        Effect.mapError(
+          (error) =>
+            new Error(
+              `Browser Run screenshot failed: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            ),
+        ),
+      ),
+    (browser) => attempt(() => browser.close()),
+  );
 
   // The thumbnail shows the document, so it stays where the document is.
   const r2Key = `previews/${artifactId}/${versionId}.jpg`;
   const backendId = entry?.storage_backend_id ?? null;
-  await (
-    await storageFor(env, backendId)
-  ).put(r2Key, new Uint8Array(screenshot), {
+  yield* (yield* storageFor(env, backendId)).put(r2Key, new Uint8Array(screenshot), {
     contentType: "image/jpeg",
     size: screenshot.byteLength,
     cacheControl: "private",
   });
-  await env.DB.prepare(
-    `UPDATE artifact_version SET preview_r2_key = ?, preview_storage_backend_id = ?
+  yield* attempt(() =>
+    env.DB.prepare(
+      `UPDATE artifact_version SET preview_r2_key = ?, preview_storage_backend_id = ?
       WHERE id = ? AND artifact_id = ?`,
-  )
-    .bind(r2Key, backendId, versionId, artifactId)
-    .run();
+    )
+      .bind(r2Key, backendId, versionId, artifactId)
+      .run(),
+  );
   return r2Key;
-}
+});

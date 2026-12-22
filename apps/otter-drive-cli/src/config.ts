@@ -1,16 +1,21 @@
+import { z } from "zod";
+import { attempt, evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DEFAULT_API_URL } from "@otter/contracts/drive";
 
-export interface Profile {
-  apiUrl: string;
-  accessToken?: string | undefined;
-  apiKey?: string | undefined;
-  folderId?: string | undefined;
+const profileFields = z.looseObject({
+  apiUrl: z.string(),
+  accessToken: z.string().nullish(),
+  apiKey: z.string().nullish(),
+  folderId: z.string().nullish(),
   /** Read compatibility with CLI profiles created before personal drives. */
-  organizationId?: string | undefined;
-}
+  organizationId: z.string().nullish(),
+});
+export type Profile = z.infer<typeof profileFields>;
+const profileSchema = z.custom<Profile>((value) => profileFields.safeParse(value).success);
 
 export function mergeProfile(existing: Profile | undefined, update: Partial<Profile>): Profile {
   const profile: Profile = {
@@ -30,10 +35,12 @@ export function mergeProfile(existing: Profile | undefined, update: Partial<Prof
   return profile;
 }
 
-interface ConfigFile {
-  activeProfile: string;
-  profiles: Record<string, Profile>;
-}
+const configSchema = z.looseObject({
+  activeProfile: z.string(),
+  profiles: z.record(z.string(), z.unknown()),
+});
+type ConfigFile = z.infer<typeof configSchema>;
+const storedConfig = z.custom<ConfigFile>((value) => configSchema.safeParse(value).success);
 
 const defaultConfig = (): ConfigFile => ({
   activeProfile: "default",
@@ -45,51 +52,61 @@ export function configPath(): string {
   return join(root, "otterdrive", "config.json");
 }
 
-export async function readConfig(): Promise<ConfigFile> {
-  try {
-    return JSON.parse(await readFile(configPath(), "utf8")) as ConfigFile;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
+const readProfiles = (path: string) =>
+  attempt(() => readFile(path, "utf8")).pipe(
+    Effect.flatMap((text) => evaluate(() => storedConfig.parse(JSON.parse(text)))),
+    Effect.catch((error) =>
+      "code" in error && error.code === "ENOENT" ? Effect.succeed(null) : Effect.fail(error),
+    ),
+  );
+export const readConfig = Effect.fnUntraced(function* () {
+  const current = yield* readProfiles(configPath());
+  if (current) return current;
   // Copy legacy profiles once; subsequent logout must not resurrect old tokens.
-  const legacyPath = join(dirname(dirname(configPath())), "otterware", "config.json");
-  let config: ConfigFile;
-  try {
-    config = JSON.parse(await readFile(legacyPath, "utf8")) as ConfigFile;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaultConfig();
-    throw error;
+  const config = yield* readProfiles(
+    join(dirname(dirname(configPath())), "otterware", "config.json"),
+  );
+  if (!config) return defaultConfig();
+  for (const [name, value] of Object.entries(config.profiles)) {
+    const profile = profileSchema.safeParse(value).data;
+    if (profile) config.profiles[name] = { ...profile, apiUrl: migrateApiUrl(profile.apiUrl) };
   }
-  for (const profile of Object.values(config.profiles)) {
-    profile.apiUrl = migrateApiUrl(profile.apiUrl);
-  }
-  await writeConfig(config);
+  yield* writeConfig(config);
   return config;
-}
+});
 
 function migrateApiUrl(url: string): string {
   return /^https:\/\/(?:app|drive)\.otterware\.dev\/?$/.test(url) ? DEFAULT_API_URL : url;
 }
 
-async function writeConfig(config: ConfigFile): Promise<void> {
+const writeConfig = Effect.fnUntraced(function* (
+  config: ConfigFile,
+): Effect.fn.Return<void, Error> {
   const path = configPath();
   const temporary = `${path}.${process.pid}.tmp`;
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFile(temporary, `${JSON.stringify(config, null, 2)}\n`, {
-    mode: 0o600,
-  });
-  await rename(temporary, path);
-  await chmod(path, 0o600);
-}
+  yield* attempt(() => mkdir(dirname(path), { recursive: true, mode: 0o700 }));
+  yield* attempt(() =>
+    writeFile(temporary, `${JSON.stringify(config, null, 2)}\n`, {
+      mode: 0o600,
+    }),
+  );
+  yield* attempt(() => rename(temporary, path));
+  yield* attempt(() => chmod(path, 0o600));
+}, Effect.uninterruptible);
 
-export async function getProfile(name?: string): Promise<{
-  name: string;
-  profile: Profile;
-}> {
-  const config = await readConfig();
+export const getProfile = Effect.fnUntraced(function* (name?: string): Effect.fn.Return<
+  {
+    name: string;
+    profile: Profile;
+  },
+  Error
+> {
+  const config = yield* readConfig();
   const profileName =
     name ?? process.env.OTTERDRIVE_PROFILE ?? process.env.OTTERWARE_PROFILE ?? config.activeProfile;
-  const stored = config.profiles[profileName] ?? { apiUrl: DEFAULT_API_URL };
+  const stored = yield* evaluate(() =>
+    profileSchema.parse(config.profiles[profileName] ?? { apiUrl: DEFAULT_API_URL }),
+  );
   const profile: Profile = {
     ...stored,
     apiUrl: migrateApiUrl(process.env.OTTERDRIVE_URL ?? process.env.OTTERWARE_URL ?? stored.apiUrl),
@@ -111,27 +128,31 @@ export async function getProfile(name?: string): Promise<{
     profile.folderId = folder;
   }
   return { name: profileName, profile };
-}
+});
 
-export async function updateProfile(
+export const updateProfile = Effect.fnUntraced(function* (
   name: string,
   update: Partial<Profile>,
   makeActive = true,
-): Promise<Profile> {
-  const config = await readConfig();
-  const profile = mergeProfile(config.profiles[name], update);
+): Effect.fn.Return<Profile, Error> {
+  const config = yield* readConfig();
+  const stored = yield* evaluate(() => profileSchema.optional().parse(config.profiles[name]));
+  const profile = mergeProfile(stored, update);
   config.profiles[name] = profile;
   if (makeActive) config.activeProfile = name;
-  await writeConfig(config);
+  yield* writeConfig(config);
   return profile;
-}
+});
 
-export async function clearCredentials(name: string): Promise<void> {
-  const config = await readConfig();
-  const profile = config.profiles[name];
+export const clearCredentials = Effect.fnUntraced(function* (
+  name: string,
+): Effect.fn.Return<void, Error> {
+  const config = yield* readConfig();
+  const profile = yield* evaluate(() => profileSchema.optional().parse(config.profiles[name]));
   if (profile) {
     delete profile.accessToken;
     delete profile.apiKey;
-    await writeConfig(config);
+    config.profiles[name] = profile;
+    yield* writeConfig(config);
   }
-}
+});

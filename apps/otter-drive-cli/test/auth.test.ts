@@ -9,10 +9,11 @@ import { ApiClient } from "../src/client";
 
 vi.mock("open", () => ({ default: vi.fn() }));
 vi.mock("../src/config", () => ({
-  getProfile: async () => ({
-    name: "test",
-    profile: { apiUrl: "https://drive.example", accessToken: "old" },
-  }),
+  getProfile: () =>
+    Effect.succeed({
+      name: "test",
+      profile: { apiUrl: "https://drive.example", accessToken: "old" },
+    }),
   updateProfile: vi.fn(),
 }));
 
@@ -70,6 +71,28 @@ it.each([1_000, 2_000, 2_500])("expires at %i ms, even during a request", async 
   if (deadline > 2_000) expect(request.mock.calls[0]![1].signal?.aborted).toBe(true);
 });
 
+it("aborts a pending token body when the login code expires", async () => {
+  const request = vi.fn((_url: string, init: RequestInit) =>
+    Promise.resolve(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            init.signal?.addEventListener("abort", () => controller.error(new Error("cancelled")));
+          },
+        }),
+      ),
+    ),
+  );
+  vi.stubGlobal("fetch", request);
+  const run = Effect.gen(function* () {
+    const fiber = yield* Effect.forkChild(pollDeviceToken(client, code, 2_500));
+    yield* TestClock.adjust(2_500);
+    return yield* Fiber.join(fiber);
+  }).pipe(Effect.provide(TestClock.layer()));
+  await expect(Effect.runPromise(run)).rejects.toThrow("expired");
+  expect(request.mock.calls[0]![1].signal?.aborted).toBe(true);
+});
+
 it("stops immediately on a denial", async () => {
   const request = vi.fn().mockResolvedValueOnce(failure("access_denied"));
   vi.stubGlobal("fetch", request);
@@ -94,7 +117,12 @@ it("respects --no-open and starts a new login without sending the old token", as
   vi.stubGlobal("fetch", request);
   vi.spyOn(process.stdout, "write").mockReturnValue(true);
   const program = new Command();
-  registerAuthCommands(program);
+  registerAuthCommands(
+    program,
+    (command) =>
+      (...args) =>
+        Effect.runPromise(command(...args)),
+  );
   await expect(
     program.parseAsync(["auth", "login", "--no-open", "--url", "https://other.example"], {
       from: "user",

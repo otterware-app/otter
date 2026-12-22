@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { waitUntil } from "cloudflare:workers";
 import { Database } from "./test-database";
 import { deleteDraft } from "./artifacts/deletion";
@@ -28,7 +29,7 @@ import type { AuthenticatedActor, Env } from "./types";
 
 vi.mock("cloudflare:workers", () => ({ waitUntil: vi.fn() }));
 vi.mock("./thumbnails", () => ({
-  generateThumbnail: vi.fn().mockResolvedValue("thumbnail"),
+  generateThumbnail: vi.fn(() => Effect.succeed("thumbnail")),
 }));
 
 const databases: DatabaseSync[] = [];
@@ -169,20 +170,22 @@ async function fixture() {
   async function create(baseVersion?: number, expectedCurrentVersion = 2, caller = actor) {
     return uploadSessionResponseSchema.parse(
       await (
-        await createUpload(
-          new Request("https://drive.otterware.app/api/v1/artifacts/roadmap/uploads", {
-            method: "POST",
-            body: JSON.stringify({
-              label: "Edit",
-              entryPath: file.path,
-              expectedCurrentVersion,
-              baseVersion,
-              files: [file],
+        await Effect.runPromise(
+          createUpload(
+            new Request("https://drive.otterware.app/api/v1/artifacts/roadmap/uploads", {
+              method: "POST",
+              body: JSON.stringify({
+                label: "Edit",
+                entryPath: file.path,
+                expectedCurrentVersion,
+                baseVersion,
+                files: [file],
+              }),
             }),
-          }),
-          env,
-          caller,
-          "roadmap",
+            env,
+            caller,
+            "roadmap",
+          ),
         )
       ).json(),
     ).data;
@@ -202,35 +205,39 @@ async function fixture() {
   async function publish(baseVersion?: number) {
     const session = await create(baseVersion);
     const upload = requestForFile();
-    await uploadFile(upload.request, env, actor, session.id, upload.encodedPath);
+    await Effect.runPromise(uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
     return completeUploadResponseSchema.parse(
-      await (await completeUpload(env, actor, session.id)).json(),
+      await (await Effect.runPromise(completeUpload(env, actor, session.id))).json(),
     ).data;
   }
   async function draft() {
-    await createArtifact(
-      new Request(env.APP_URL, {
-        method: "POST",
-        body: JSON.stringify({ title: "Test", slug: "test", entryPath: file.path }),
-      }),
-      env,
-      actor,
+    await Effect.runPromise(
+      createArtifact(
+        new Request(env.APP_URL, {
+          method: "POST",
+          body: JSON.stringify({ title: "Test", slug: "test", entryPath: file.path }),
+        }),
+        env,
+        actor,
+      ),
     );
     const session = uploadSessionResponseSchema.parse(
       await (
-        await createUpload(
-          new Request(env.APP_URL, {
-            method: "POST",
-            body: JSON.stringify({ label: "Initial", entryPath: file.path, files: [file] }),
-          }),
-          env,
-          actor,
-          "test",
+        await Effect.runPromise(
+          createUpload(
+            new Request(env.APP_URL, {
+              method: "POST",
+              body: JSON.stringify({ label: "Initial", entryPath: file.path, files: [file] }),
+            }),
+            env,
+            actor,
+            "test",
+          ),
         )
       ).json(),
     ).data;
     const upload = requestForFile();
-    await uploadFile(upload.request, env, actor, session.id, upload.encodedPath);
+    await Effect.runPromise(uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
     return session;
   }
   return { db, database, env, objects, create, publish, requestForFile, edited, draft };
@@ -242,12 +249,49 @@ describe("discarding unpublished versions", () => {
     const before = [...objects.keys()];
     const session = await draft();
     expect(objects.size).toBe(before.length + 1);
-    expect((await deleteDraft(env, actor, session.artifactId)).status).toBe(204);
+    expect((await Effect.runPromise(deleteDraft(env, actor, session.artifactId))).status).toBe(204);
     await Promise.all(vi.mocked(waitUntil).mock.calls.map(([work]) => work));
     expect([...objects.keys()]).toEqual(before);
     expect(
       db.prepare("SELECT id FROM artifact_upload WHERE id = ?").get(session.id),
     ).toBeUndefined();
+  });
+
+  it("deletes stored keys even when a manifest lacks file metadata", async () => {
+    const { env, db, draft, objects } = await fixture();
+    const before = [...objects.keys()];
+    const session = await draft();
+    const key = [...objects.keys()].find((key) => !before.includes(key));
+    db.prepare("UPDATE artifact_upload SET manifest_json = ? WHERE id = ?").run(
+      JSON.stringify([{ r2Key: key }]),
+      session.id,
+    );
+    await Effect.runPromise(deleteDraft(env, actor, session.artifactId));
+    await Promise.all(vi.mocked(waitUntil).mock.calls.map(([work]) => work));
+    expect([...objects.keys()]).toEqual(before);
+  });
+
+  it("stops cleanup if an unreadable entry might refer to the same object", async () => {
+    const { env, db, draft, objects } = await fixture();
+    const session = await draft();
+    const key = [...objects.keys()].at(-1);
+    db.prepare("UPDATE artifact_upload SET manifest_json = ? WHERE id = ?").run(
+      JSON.stringify([{ r2Key: key }, { r2Key: key, storageBackendId: {} }]),
+      session.id,
+    );
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await Effect.runPromise(deleteDraft(env, actor, session.artifactId));
+      await Promise.all(vi.mocked(waitUntil).mock.calls.map(([work]) => work));
+      expect(env.ARTIFACTS.delete).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(
+        "Draft storage cleanup failed",
+        session.artifactId,
+        expect.any(Error),
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("cleans up the remaining storage if one bucket is unavailable", async () => {
@@ -265,7 +309,7 @@ describe("discarding unpublished versions", () => {
     );
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      await deleteDraft(env, actor, session.artifactId);
+      await Effect.runPromise(deleteDraft(env, actor, session.artifactId));
       await Promise.all(vi.mocked(waitUntil).mock.calls.map(([work]) => work));
       expect([...objects.keys()]).toEqual(before);
       expect(log).toHaveBeenCalledWith(
@@ -283,10 +327,12 @@ describe("discarding unpublished versions", () => {
     const session = await draft();
     const batch = database.batch.bind(database);
     vi.spyOn(database, "batch").mockImplementationOnce(async (statements) => {
-      await completeUpload(env, actor, session.id);
+      await Effect.runPromise(completeUpload(env, actor, session.id));
       return batch(statements);
     });
-    await expect(deleteDraft(env, actor, session.artifactId)).rejects.toMatchObject({
+    await expect(
+      Effect.runPromise(deleteDraft(env, actor, session.artifactId)),
+    ).rejects.toMatchObject({
       code: "not_a_draft",
     });
     expect(
@@ -315,19 +361,22 @@ describe("discarding unpublished versions", () => {
       session.id,
     );
     await expect(
-      completeMultipartFile(
-        new Request(env.APP_URL, { method: "POST", body: JSON.stringify(body) }),
-        env,
-        actor,
-        session.id,
-        requestForFile().encodedPath,
+      Effect.runPromise(
+        completeMultipartFile(
+          new Request(env.APP_URL, { method: "POST", body: JSON.stringify(body) }),
+          env,
+          actor,
+          session.id,
+          requestForFile().encodedPath,
+        ),
       ),
     ).rejects.toMatchObject({ code: "invalid_parts" });
   });
 });
 
 describe("streaming a version archive", () => {
-  const archive = (env: Env) => versionArchive(env, "roadmap", { id: "version-1", number: 1 });
+  const archive = (env: Env) =>
+    Effect.runPromise(versionArchive(env, "roadmap", { id: "version-1", number: 1 }));
 
   it("reads on demand and finishes empty and multi-chunk members in order", async () => {
     const { env } = await fixture();
@@ -448,29 +497,33 @@ describe("publishing document edits", () => {
       });
     const { encodedPath } = requestForFile();
     const nonempty = await create();
-    await expect(uploadFile(request(), env, actor, nonempty.id, encodedPath)).rejects.toMatchObject(
-      { code: "body_required" },
-    );
+    await expect(
+      Effect.runPromise(uploadFile(request(), env, actor, nonempty.id, encodedPath)),
+    ).rejects.toMatchObject({ code: "body_required" });
     const session = uploadSessionResponseSchema.parse(
       await (
-        await createUpload(
-          new Request(env.APP_URL, {
-            method: "POST",
-            body: JSON.stringify({
-              label: "Empty",
-              entryPath: path,
-              files: [{ path, contentType: "text/markdown", size: 0, sha256 }],
+        await Effect.runPromise(
+          createUpload(
+            new Request(env.APP_URL, {
+              method: "POST",
+              body: JSON.stringify({
+                label: "Empty",
+                entryPath: path,
+                files: [{ path, contentType: "text/markdown", size: 0, sha256 }],
+              }),
             }),
-          }),
-          env,
-          actor,
-          "roadmap",
+            env,
+            actor,
+            "roadmap",
+          ),
         )
       ).json(),
     ).data;
-    expect((await uploadFile(request(), env, actor, session.id, encodedPath)).status).toBe(204);
+    expect(
+      (await Effect.runPromise(uploadFile(request(), env, actor, session.id, encodedPath))).status,
+    ).toBe(204);
     const published = completeUploadResponseSchema.parse(
-      await (await completeUpload(env, actor, session.id)).json(),
+      await (await Effect.runPromise(completeUpload(env, actor, session.id))).json(),
     );
     expect(published.data.version.byteSize).toBe(0);
   });
@@ -481,9 +534,9 @@ describe("publishing document edits", () => {
     const session = await create(1);
     expect(session.files.map((file) => file.path)).toEqual(["docs/README.md"]);
     const upload = requestForFile();
-    await uploadFile(upload.request, env, actor, session.id, upload.encodedPath);
+    await Effect.runPromise(uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
     const published = completeUploadResponseSchema.parse(
-      await (await completeUpload(env, actor, session.id)).json(),
+      await (await Effect.runPromise(completeUpload(env, actor, session.id))).json(),
     ).data;
     expect(published.version.number).toBe(3);
     expect(published.version.fileCount).toBe(3);
@@ -502,23 +555,29 @@ describe("publishing document edits", () => {
       ),
     ).toBe(true);
     for (const [key, object] of before) expect(objects.get(key as string)).toEqual(object);
-    const image = await readContent(
-      new Request(
-        "https://drive.otterware.app/api/v1/artifacts/roadmap/content?version=3&path=docs/images/chart.svg",
+    const image = await Effect.runPromise(
+      readContent(
+        new Request(
+          "https://drive.otterware.app/api/v1/artifacts/roadmap/content?version=3&path=docs/images/chart.svg",
+        ),
+        env,
+        actor,
+        "roadmap",
       ),
-      env,
-      actor,
-      "roadmap",
     );
     expect(await image.text()).toBe("<svg>Chart from version 1</svg>");
     const archive = unzipSync(
       new Uint8Array(
         await (
-          await downloadArtifact(
-            new Request("https://drive.otterware.app/api/v1/artifacts/roadmap/download?version=3"),
-            env,
-            actor,
-            "roadmap",
+          await Effect.runPromise(
+            downloadArtifact(
+              new Request(
+                "https://drive.otterware.app/api/v1/artifacts/roadmap/download?version=3",
+              ),
+              env,
+              actor,
+              "roadmap",
+            ),
           )
         ).arrayBuffer(),
       ),
@@ -538,7 +597,7 @@ describe("publishing document edits", () => {
     const body = "<svg>Chart from version 2</svg>";
     const upload = requestForFile(body, "docs/images/chart.svg", await hash(body));
     await expect(
-      uploadFile(upload.request, env, actor, session.id, upload.encodedPath),
+      Effect.runPromise(uploadFile(upload.request, env, actor, session.id, upload.encodedPath)),
     ).rejects.toMatchObject({ status: 404, code: "file_not_expected" });
   });
 
@@ -560,9 +619,9 @@ describe("publishing document edits", () => {
     expect(env.ARTIFACTS.put).not.toHaveBeenCalled();
     const session = await create(1);
     const upload = requestForFile();
-    await uploadFile(upload.request, env, actor, session.id, upload.encodedPath);
+    await Effect.runPromise(uploadFile(upload.request, env, actor, session.id, upload.encodedPath));
     db.prepare("UPDATE artifact SET version_count = 3").run();
-    await expect(completeUpload(env, actor, session.id)).rejects.toMatchObject({
+    await expect(Effect.runPromise(completeUpload(env, actor, session.id))).rejects.toMatchObject({
       status: 409,
       code: "version_conflict",
     });
@@ -607,11 +666,13 @@ describe("Markdown content sessions", () => {
     const { env } = await fixture();
     const preview = artifactPreviewResponseSchema.parse(
       await (
-        await previewArtifact(
-          new Request("https://drive.otterware.app/api/v1/artifacts/roadmap/preview?version=1"),
-          env,
-          actor,
-          "roadmap",
+        await Effect.runPromise(
+          previewArtifact(
+            new Request("https://drive.otterware.app/api/v1/artifacts/roadmap/preview?version=1"),
+            env,
+            actor,
+            "roadmap",
+          ),
         )
       ).json(),
     ).data;
@@ -619,39 +680,51 @@ describe("Markdown content sessions", () => {
       "https://usercontent.otterware.app/raw/a/artifact-1/version-1/",
     );
     const token = new URL(preview.url).pathname.split("/").pop()!;
-    const session = await startContentSession(new Request(preview.url), env, token);
+    const session = await Effect.runPromise(
+      startContentSession(new Request(preview.url), env, token),
+    );
     const cookie = session.headers.get("set-cookie")!.split(";")[0]!;
     vi.setSystemTime(new Date("2026-10-02T08:06:00Z"));
-    await expect(startContentSession(new Request(preview.url), env, token)).rejects.toMatchObject({
+    await expect(
+      Effect.runPromise(startContentSession(new Request(preview.url), env, token)),
+    ).rejects.toMatchObject({
       code: "expired_grant",
     });
     const imageUrl = new URL("docs/images/chart.svg", preview.resourceBaseUrl);
     const request = new Request(imageUrl, { headers: { cookie } });
     expect(
       await (
-        await serveRawContent(request, env, "artifact-1", "version-1", "docs/images/chart.svg")
+        await Effect.runPromise(
+          serveRawContent(request, env, "artifact-1", "version-1", "docs/images/chart.svg"),
+        )
       ).text(),
     ).toBe("<svg>Chart from version 1</svg>");
     await expect(
-      serveRawContent(request, env, "artifact-1", "version-2", "docs/images/chart.svg"),
+      Effect.runPromise(
+        serveRawContent(request, env, "artifact-1", "version-2", "docs/images/chart.svg"),
+      ),
     ).rejects.toMatchObject({ status: 403 });
     vi.setSystemTime(new Date("2026-10-02T12:01:00Z"));
     await expect(
-      serveRawContent(request, env, "artifact-1", "version-1", "docs/images/chart.svg"),
+      Effect.runPromise(
+        serveRawContent(request, env, "artifact-1", "version-1", "docs/images/chart.svg"),
+      ),
     ).rejects.toMatchObject({ code: "expired_grant" });
   });
 });
 
 describe("an app reading documents in place", () => {
   const content = (env: Env, range?: string) =>
-    readContent(
-      new Request(
-        "https://drive.otterware.app/api/v1/artifacts/roadmap/content?version=1&path=files/report.pdf",
-        range ? { headers: { range } } : {},
+    Effect.runPromise(
+      readContent(
+        new Request(
+          "https://drive.otterware.app/api/v1/artifacts/roadmap/content?version=1&path=files/report.pdf",
+          range ? { headers: { range } } : {},
+        ),
+        env,
+        actor,
+        "roadmap",
       ),
-      env,
-      actor,
-      "roadmap",
     );
 
   it("streams the byte ranges a video player asks for", async () => {
@@ -673,10 +746,12 @@ describe("an app reading documents in place", () => {
     const list = async (query: string) =>
       artifactListResponseSchema.parse(
         await (
-          await listArtifacts(
-            new Request(`https://drive.otterware.app/api/v1/artifacts${query}`),
-            env,
-            actor,
+          await Effect.runPromise(
+            listArtifacts(
+              new Request(`https://drive.otterware.app/api/v1/artifacts${query}`),
+              env,
+              actor,
+            ),
           )
         ).json(),
       ).data;
@@ -685,7 +760,9 @@ describe("an app reading documents in place", () => {
     expect(preview?.url).toMatch(/^https:\/\/usercontent\.otterware\.app\/raw\/session\//);
     expect(preview?.contentType).toBe("text/markdown");
     const token = new URL(preview!.url).pathname.split("/").pop()!;
-    const session = await startContentSession(new Request(preview!.url), env, token);
+    const session = await Effect.runPromise(
+      startContentSession(new Request(preview!.url), env, token),
+    );
     expect(session.headers.get("location")).toBe(
       "https://usercontent.otterware.app/raw/a/artifact-1/version-2/docs/README.md",
     );

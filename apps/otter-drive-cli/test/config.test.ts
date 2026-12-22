@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -68,7 +69,7 @@ describe("Otter Drive configuration migration", () => {
     };
     await mkdir(join(root, "otterware"));
     await writeFile(join(root, "otterware", "config.json"), JSON.stringify(legacy));
-    const config = await readConfig();
+    const config = await Effect.runPromise(readConfig());
     expect(config.activeProfile).toBe("work");
     expect(config.profiles.work).toEqual({
       ...legacy.profiles.work,
@@ -77,11 +78,52 @@ describe("Otter Drive configuration migration", () => {
     expect(config.profiles.local).toEqual(legacy.profiles.local);
     expect(configPath()).toBe(join(root, "otterdrive", "config.json"));
     expect((await stat(configPath())).mode & 0o777).toBe(0o600);
-    await clearCredentials("work");
-    expect((await readConfig()).profiles.work?.accessToken).toBeUndefined();
+    await Effect.runPromise(clearCredentials("work"));
+    expect((await Effect.runPromise(readConfig())).profiles.work).not.toHaveProperty("accessToken");
     expect(JSON.parse(await readFile(join(root, "otterware", "config.json"), "utf8"))).toEqual(
       legacy,
     );
+  });
+
+  it("keeps unfamiliar profiles and fields when signing out of a known profile", async () => {
+    const future = { connection: { id: "other" } };
+    const config = {
+      activeProfile: "work",
+      theme: "blue",
+      profiles: {
+        future,
+        work: { apiUrl: "https://drive.example", accessToken: "old", color: "red" },
+      },
+    };
+    await mkdir(join(root, "otterdrive"));
+    await writeFile(configPath(), JSON.stringify(config));
+    await Effect.runPromise(clearCredentials("work"));
+    expect(JSON.parse(await readFile(configPath(), "utf8"))).toEqual({
+      ...config,
+      profiles: { future, work: { apiUrl: "https://drive.example", color: "red" } },
+    });
+  });
+
+  it("keeps other profile fields and their order when logging out", async () => {
+    const saved = {
+      extra: true,
+      activeProfile: "work",
+      profiles: {
+        work: { extra: true, apiUrl: "https://example.test", accessToken: "token", folderId: null },
+        other: { future: 1, apiUrl: "https://example.test", folderId: null },
+      },
+    };
+    await mkdir(join(root, "otterdrive"));
+    await writeFile(configPath(), JSON.stringify(saved));
+    await Effect.runPromise(clearCredentials("work"));
+    const expected = {
+      ...saved,
+      profiles: {
+        ...saved.profiles,
+        work: { extra: true, apiUrl: saved.profiles.work.apiUrl, folderId: null },
+      },
+    };
+    expect(await readFile(configPath(), "utf8")).toBe(JSON.stringify(expected, null, 2) + "\n");
   });
 
   it("prefers the new config and environment over legacy values", async () => {
@@ -103,7 +145,7 @@ describe("Otter Drive configuration migration", () => {
     vi.stubEnv("OTTERWARE_TOKEN", "legacy-token");
     vi.stubEnv("OTTERDRIVE_TOKEN", "otw_new-key");
     vi.stubEnv("OTTERDRIVE_ORGANIZATION", "new-org");
-    expect((await getProfile()).profile).toEqual({
+    expect((await Effect.runPromise(getProfile())).profile).toEqual({
       apiUrl: "https://custom.example",
       apiKey: "otw_new-key",
       folderId: "new-org",
@@ -113,7 +155,7 @@ describe("Otter Drive configuration migration", () => {
   it("supports legacy environment variables while moving the production URL", async () => {
     vi.stubEnv("OTTERWARE_URL", "https://app.otterware.dev");
     vi.stubEnv("OTTERWARE_TOKEN", "otw_existing");
-    expect((await getProfile()).profile).toEqual({
+    expect((await Effect.runPromise(getProfile())).profile).toEqual({
       apiUrl: "https://drive.otterware.app",
       apiKey: "otw_existing",
     });
@@ -134,7 +176,7 @@ describe("Otter Drive configuration migration", () => {
       };
       await mkdir(join(root, "otterdrive"));
       await writeFile(configPath(), JSON.stringify(saved));
-      expect((await getProfile()).profile).toEqual({
+      expect((await Effect.runPromise(getProfile())).profile).toEqual({
         ...saved.profiles.default,
         folderId: "existing-org",
         apiUrl: "https://drive.otterware.app",
@@ -149,6 +191,6 @@ describe("Otter Drive configuration migration", () => {
     "http://localhost:3000",
   ])("preserves a custom server at %s", async (apiUrl) => {
     vi.stubEnv("OTTERDRIVE_URL", apiUrl);
-    expect((await getProfile()).profile.apiUrl).toBe(apiUrl);
+    expect((await Effect.runPromise(getProfile())).profile.apiUrl).toBe(apiUrl);
   });
 });
