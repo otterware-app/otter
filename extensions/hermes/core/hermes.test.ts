@@ -793,6 +793,23 @@ describe("What Hermes sends to Otter", () => {
     });
   });
 
+  it("follows a chat read up to message 0 from there", async () => {
+    serve({
+      "GET /api/sessions": (url) =>
+        Response.json({
+          data: url.searchParams.get("source") ? [] : [{ id: "chat-1", last_active: now }],
+        }),
+      "GET /api/jobs": () => Response.json({ jobs: [] }),
+      "GET /api/sessions/chat-1/messages": () =>
+        Response.json({ data: [{ id: 1, role: "assistant", content: "The build passed." }] }),
+    });
+    current.settings = settings;
+    const runs: AgentRun[] = [];
+    hermes.watch!(settings, [{ id: "chat-1", since: 0, cursor: "0" }], (r) => runs.push(r));
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    expect(runs[0]).toMatchObject({ requestId: "delivered:chat-1@0" });
+  });
+
   it("tells a delivery right after your turn from the turn itself", async () => {
     // The delivery is in before the turn has said it's done.
     const rows = [

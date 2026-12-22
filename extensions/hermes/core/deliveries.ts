@@ -147,11 +147,18 @@ async function newChats(
   }
 }
 
+const NOTHING_READ = -1;
+
+function readUpTo({ cursor }: WatchedSession): number {
+  const id = Number(cursor ?? NOTHING_READ);
+  return Number.isNaN(id) ? NOTHING_READ : id;
+}
+
 /** A turn of yours ended at message `last`: what follows it is Hermes's own. */
 export function ranTo(d: Deliveries, sessionId: string, last: number): void {
   d.ownTo.set(sessionId, Math.max(last, d.ownTo.get(sessionId) ?? -1));
   const chat = d.watching?.sessions.get(sessionId);
-  if (!chat || Number(chat.cursor ?? -1) >= last) return;
+  if (!chat || readUpTo(chat) >= last) return;
   chat.cursor = String(last);
   d.watching?.read?.(sessionId, chat.cursor);
 }
@@ -192,7 +199,7 @@ function showNewRows(
 ): void {
   const last = rows.at(-1)?.id;
   if (last === undefined) return;
-  const readTo = Math.max(Number(chat.cursor ?? -1) || -1, d.ownTo.get(id) ?? -1);
+  const readTo = Math.max(readUpTo(chat), d.ownTo.get(id) ?? -1);
   if (readTo >= last) return;
   const added = readTo >= 0 ? rowsAfter(rows, readTo) : lastExchangeSince(rows, chat.since);
   w.read?.(id, String(last));
