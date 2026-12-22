@@ -9,11 +9,12 @@ import {
   type CatalogRecord,
 } from "@otterware/sdk/host";
 import { platform } from "../platform.ts";
+import { script } from "../migrations.ts";
 import { databaseFor, stmt, transaction } from "../sqlite.ts";
 import { UserError } from "../logger.ts";
 
-const catalogDb = databaseFor((db) => {
-  db.exec(`
+const catalogDb = databaseFor("catalog", {
+  "001_initial": script(`
     CREATE TABLE IF NOT EXISTS extension_catalog (
       owner TEXT PRIMARY KEY, revision INTEGER NOT NULL, installs TEXT NOT NULL
     );
@@ -22,7 +23,7 @@ const catalogDb = databaseFor((db) => {
       id TEXT PRIMARY KEY, title TEXT NOT NULL, folded TEXT NOT NULL, completed INTEGER NOT NULL, created INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS extension_connection ON extension_items(owner, extension, connection, created);
-  `);
+  `),
 });
 
 export type Installation = typeof storedInstallation.Type;

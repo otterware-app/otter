@@ -1,8 +1,9 @@
+import { script } from "../migrations.ts";
 import { databaseFor } from "../sqlite.ts";
 
-const getDb = databaseFor((db) =>
-  db.exec("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)"),
-);
+const getDb = databaseFor("connections", {
+  "001_initial": script("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)"),
+});
 
 export function getKv(key: string): string | null {
   const d = getDb();

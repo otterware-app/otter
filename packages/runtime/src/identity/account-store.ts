@@ -1,10 +1,11 @@
 import * as S from "effect/Schema";
+import { script } from "../migrations.ts";
 import { databaseFor, stmt } from "../sqlite.ts";
 
 export { transaction } from "../sqlite.ts";
 
-export const accountDb = databaseFor((db) => {
-  db.exec(`
+export const accountDb = databaseFor("account", {
+  "001_initial": script(`
     CREATE TABLE IF NOT EXISTS agent_entries (
       key TEXT PRIMARY KEY,
       value TEXT,
@@ -20,7 +21,7 @@ export const accountDb = databaseFor((db) => {
     CREATE TABLE IF NOT EXISTS agent_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, mutation TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_outbox_groups (first_id INTEGER PRIMARY KEY, size INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-  `);
+  `),
 });
 
 type Saved = {
