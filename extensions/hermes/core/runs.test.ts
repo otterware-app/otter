@@ -136,3 +136,12 @@ it("settles only the prompt answered on another device", () => {
   ]);
   expect([...runs.pendingApprovals.keys()]).toEqual(["first"]);
 });
+
+it("settles only the matching numeric approval, including zero", () => {
+  receive({ event: "approval.request", request_id: 0 });
+  receive({ event: "approval.request", request_id: 1 });
+  expect(receive({ event: "approval.responded", request_id: 0 })).toEqual([
+    emitted({ type: "approvalResolved", approvalId: "0" }),
+  ]);
+  expect([...runs.pendingApprovals.keys()]).toEqual(["1"]);
+});

@@ -30,13 +30,14 @@ import type {
 
 import {
   authHeaders,
-  lastReply,
+  rawMessages,
+  toMessage,
+  toMillis,
   answer,
   field,
   request,
   readError,
   readSse,
-  sessionMessages,
   type Ready,
 } from "./http.ts";
 
@@ -48,6 +49,7 @@ export type Run = {
   requestId: string;
   runId: string;
   sessionId: string;
+  startedAt: number;
   ready: Ready;
   emit: Emit;
   /** The last event read: the stream is picked up after it. */
@@ -74,6 +76,7 @@ export type Runs = {
       ready: Ready;
       emit: Emit;
       approval: ApprovalRequest;
+      wireId: string | number;
       generation?: number;
     }
   >;
@@ -104,7 +107,7 @@ const runEvent = z.object({
   status: field,
   tool_call_id: z.unknown().optional(),
   preview: z.unknown().optional(),
-  request_id: field,
+  request_id: z.union([z.string(), z.number()]).optional().catch(undefined),
   prompt_id: field,
   execution_generation: z.number().int().optional(),
   command: field,
@@ -149,8 +152,9 @@ function knownChoices(choices: unknown): ApprovalDecision[] {
 }
 
 function askApproval(runs: Runs, run: Run, event: RunEvent) {
-  const id = event.prompt_id ?? event.request_id;
-  if (!id) return;
+  const wireId = event.prompt_id ?? event.request_id;
+  if (wireId === undefined || wireId === "") return;
+  const id = String(wireId);
   const { requestId, runId, ready, emit } = run;
   const approval: ApprovalRequest = {
     id,
@@ -166,13 +170,14 @@ function askApproval(runs: Runs, run: Run, event: RunEvent) {
     ready,
     emit,
     approval,
+    wireId,
     generation: event.execution_generation,
   });
   emit({ requestId, type: "approval", approval });
 }
 
 function dropAnsweredApprovals({ pendingApprovals }: Runs, run: Run, event: RunEvent) {
-  const answered = event.prompt_id ?? event.request_id;
+  const answered = String(event.prompt_id ?? event.request_id ?? "");
   if (!answered && event.event === "approval.settled") return;
   for (const [approvalId, { requestId }] of pendingApprovals) {
     if (requestId !== run.requestId || (answered && answered !== approvalId)) continue;
@@ -245,16 +250,8 @@ const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
   if (status && state === "completed" && run.seq >= 0)
     return onRunEvent(runs, run, { ...status, event: "run.completed" });
   // Forgotten by a gateway that restarted since, or never streamed here.
-  const messages = yield* sessionMessages(ready, run.sessionId, 500);
-  const reply = lastReply(messages);
-  const last = reply.at(-1);
-  if (
-    !messages.some((m) => m.role === "user") ||
-    last?.role !== "assistant" ||
-    last.toolCalls?.length ||
-    !last.text.trim()
-  )
-    return { requestId, type: "error", message: RESTARTED } as const;
+  const reply = yield* replyOf(ready, run.sessionId, run.startedAt);
+  if (!reply) return { requestId, type: "error", message: RESTARTED } as const;
   emit({ requestId, type: "transcript", messages: reply });
   return { requestId, type: "done", responseId: null } as const;
 });
@@ -329,8 +326,10 @@ export function newRun(
   sessionId: string,
   ready: Ready,
   emit: Emit,
+  startedAt = Date.now(),
 ): Run {
   return {
+    startedAt,
     requestId,
     runId,
     sessionId,
@@ -375,7 +374,20 @@ export const startRun = Effect.fnUntraced(function* (
   return { runId: body.run_id };
 });
 
-/** The reply so far, for a run another device started or one this device lost track of. */
-export const replyOf = Effect.fnUntraced(function* (ready: Ready, sessionId: string) {
-  return lastReply(yield* sessionMessages(ready, sessionId));
+/** Hermes can accept a run before the user row is durable. Never replay an earlier turn. */
+export const replyOf = Effect.fnUntraced(function* (
+  ready: Ready,
+  sessionId: string,
+  startedAt: number | undefined,
+) {
+  if (!startedAt) return;
+  const rows = yield* rawMessages(ready, sessionId, 500);
+  const user = rows.findLastIndex((row) => row.role === "user");
+  if (user < 0 || toMillis(rows[user].timestamp) < startedAt) return;
+  const reply = rows
+    .slice(user + 1)
+    .map(toMessage)
+    .filter((m) => m.role !== "system");
+  const last = reply.at(-1);
+  if (last?.role === "assistant" && !last.toolCalls?.length && last.text.trim()) return reply;
 });

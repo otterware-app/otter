@@ -1063,6 +1063,7 @@ describe("the chat store", () => {
   it("picks a turn in flight up again on the next launch", async () => {
     const { id, request } = await running();
     event({ requestId: request, type: "session", sessionId: "s1" });
+    const turns = chat(id).turns;
     const listing = { ...chat(id), turns: undefined } as unknown as ChatListing;
     const kept = app.storage;
     expect(JSON.parse(kept.get("gmail:chat-open-requests:copy-a")!)).toEqual({ [id]: request });
@@ -1070,7 +1071,7 @@ describe("the chat store", () => {
     vi.resetModules();
     const next = fakeBridge();
     next.answers["chats:list"] = () => ({ chats: [listing], device: { id: "mac", name: "Mac" } });
-    next.answers["chats:get"] = () => ({ ...listing, turns: chat(id).turns });
+    next.answers["chats:get"] = () => ({ ...listing, turns });
     core = next;
     app = fakeHost(kept);
     (globalThis as { desktopBridge?: unknown }).desktopBridge = next.bridge;
@@ -1082,7 +1083,14 @@ describe("the chat store", () => {
     store.followAgents([agent]);
     await settle();
     expect(next.calls("agent:resume")).toEqual([
-      { owner: "copy-a", provider: agent.id, requestId: request, sessionId: "s1", chatId: id },
+      {
+        owner: "copy-a",
+        provider: agent.id,
+        requestId: request,
+        sessionId: "s1",
+        startedAt: expect.any(Number),
+        chatId: id,
+      },
     ]);
     expect(store.useChats.getState().runs[id].requestId).toBe(request);
   });

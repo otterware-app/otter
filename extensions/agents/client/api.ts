@@ -85,6 +85,7 @@ export const agentApi = {
     provider: ProviderKind;
     requestId: string;
     sessionId: string;
+    startedAt?: number;
     chatId?: string;
   }): Promise<{ resumed: boolean }> => ipc("agent:resume", params),
 

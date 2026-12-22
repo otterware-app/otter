@@ -222,7 +222,7 @@ export type SendTurnInput = {
   previousResponseId?: string;
 };
 
-export type ResumeTurnInput = { requestId: string; sessionId: string };
+export type ResumeTurnInput = { requestId: string; sessionId: string; startedAt?: number };
 
 /**
  * A chat whose session is watched for runs the agent starts itself; `since` is when its last turn

@@ -210,8 +210,8 @@ export function rawMessages(ready: Ready, sessionId: string, latest?: number) {
   );
 }
 
-export const sessionMessages = (ready: Ready, sessionId: string, latest?: number) =>
-  rawMessages(ready, sessionId, latest).pipe(Effect.map((rows) => rows.map(toMessage)));
+export const sessionMessages = (ready: Ready, sessionId: string) =>
+  rawMessages(ready, sessionId).pipe(Effect.map((rows) => rows.map(toMessage)));
 
 export function listSessions(ready: Ready, limit: number, source?: string) {
   return read(
@@ -247,9 +247,3 @@ export const sessionOf = Effect.fnUntraced(function* (ready: Ready, sessionId: s
   if (!response.ok) return yield* Effect.fail(new Error(yield* readError(response)));
   return (yield* answer(response, sessionAnswer)).session ?? null;
 }, Effect.timeout(PROBE_TIMEOUT_MS));
-
-/** What follows the last message of yours: the reply to it, so far. */
-export function lastReply(messages: ChatSessionMessage[]): ChatSessionMessage[] {
-  const last = messages.findLastIndex((m) => m.role === "user");
-  return messages.slice(last + 1).filter((m) => m.role !== "system");
-}

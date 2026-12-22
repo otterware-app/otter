@@ -69,9 +69,16 @@ export const turnOperations = Effect.gen(function* () {
         const sessionId = sessionIdOf(p);
         const chatId = text(p.chatId);
         if (chatId) setTurnChat(requestId, chatId);
-        return Effect.map(running.resumeTurn(provider, { requestId, sessionId }), (resumed) => ({
-          resumed,
-        }));
+        return Effect.map(
+          running.resumeTurn(provider, {
+            requestId,
+            sessionId,
+            startedAt: typeof p.startedAt === "number" ? p.startedAt : undefined,
+          }),
+          (resumed) => ({
+            resumed,
+          }),
+        );
       }),
     respondApproval: (p) =>
       command(() => {

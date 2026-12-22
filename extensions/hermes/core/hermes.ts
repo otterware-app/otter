@@ -451,6 +451,7 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
 
         if (activity.closed) return detached();
         if (sessionId) {
+          const startedAt = Date.now();
           const started = yield* Effect.raceFirst(
             startRun(
               ready,
@@ -473,10 +474,14 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
               : emit({ requestId, type: "error", message: "unreachable" });
           if (started.error !== undefined)
             return emit({ requestId, type: "error", message: started.error });
-          yield* keepRun(id, requestId, { runId: started.runId, sessionId, at: Date.now() });
+          yield* keepRun(id, requestId, { runId: started.runId, sessionId, at: startedAt });
           return yield* follow(
             runs,
-            ownRun(deliveries, newRun(requestId, started.runId, sessionId, ready, emit), first),
+            ownRun(
+              deliveries,
+              newRun(requestId, started.runId, sessionId, ready, emit, startedAt),
+              first,
+            ),
           );
         }
 
@@ -511,7 +516,7 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
      * again from its first event; one started elsewhere, or no longer on the gateway, shows what
      * its session holds. A scheduled run that came to Otter is its session's reply.
      */
-    resume({ requestId, sessionId }, settings, emit) {
+    resume({ requestId, sessionId, startedAt }, settings, emit) {
       return Effect.gen(function* () {
         const current = runs.following.get(requestId);
         if (current) {
@@ -538,12 +543,15 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
             emit({ requestId, type: "transcript", messages: [] });
             return yield* follow(
               runs,
-              ownRun(deliveries, newRun(requestId, kept.runId, sessionId, ready, emit), false),
+              ownRun(
+                deliveries,
+                newRun(requestId, kept.runId, sessionId, ready, emit, kept.at),
+                false,
+              ),
             );
           }
-          const reply = yield* replyOf(ready, sessionId);
-          if (!reply.some((m) => m.role === "assistant" && m.text.trim()))
-            return emit({ requestId, type: "error", message: "detached" });
+          const reply = yield* replyOf(ready, sessionId, startedAt);
+          if (!reply) return emit({ requestId, type: "error", message: "detached" });
           emit({ requestId, type: "transcript", messages: reply });
           emit({ requestId, type: "done", responseId: null });
         }).pipe(
@@ -575,7 +583,7 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
             headers: authHeaders(ready.key, true),
             body: JSON.stringify({
               choice: decision,
-              request_id: approvalId,
+              request_id: pending.wireId,
               execution_generation: pending.generation,
             }),
           },
