@@ -35,7 +35,7 @@ const PAGE = 200;
 /** Without mod-sequences, flags are only compared when STATUS changed, or this often. */
 const FLAG_CHECK_MS = 15 * 60_000;
 
-const decodeFolders = S.decodeUnknownSync(S.Record(recordKey, S.Unknown));
+const decodeFolders = S.decodeUnknownOption(S.fromJsonString(S.Record(recordKey, S.Unknown)));
 const folderStateSchema = S.StructWithRest(
   S.Struct({
     uidValidity: S.Finite,
@@ -73,18 +73,16 @@ const stateKey = (accountId: string) => `imapSync:${accountId}`;
 const deliveredToKey = (accountId: string) => `imapDeliveredTo:${accountId}`;
 
 const readState = Effect.fnUntraced(function* (accountId: string) {
-  try {
-    const raw: unknown = JSON.parse((yield* store.getKv(stateKey(accountId))) ?? "{}");
-    const folders = decodeFolders(raw);
-    return Object.fromEntries(
-      Object.entries(folders).flatMap(([path, value]) => {
-        const state = decodeFolderStateSchema(value);
-        return state._tag === "Success" ? [[path, state.success] as const] : [];
-      }),
-    );
-  } catch {
-    return {};
-  }
+  const folders = Option.getOrElse(
+    decodeFolders(yield* store.getKv(stateKey(accountId))),
+    () => ({}),
+  );
+  return Object.fromEntries(
+    Object.entries(folders).flatMap(([path, value]) => {
+      const state = decodeFolderStateSchema(value);
+      return state._tag === "Success" ? [[path, state.success] as const] : [];
+    }),
+  );
 });
 
 const writeState = Effect.fnUntraced(function* (accountId: string, state: SyncState) {

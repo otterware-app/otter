@@ -81,16 +81,12 @@ const mailbox = S.Struct({
   folders: S.mutable(S.Array(folder)),
   categories: S.mutable(S.Array(S.Struct({ name: S.String, color: S.String }))),
 });
-const decodeMailbox = S.decodeUnknownSync(mailbox);
+const decodeMailbox = S.decodeUnknownOption(S.fromJsonString(mailbox));
 
 export type Mailbox = typeof mailbox.Type;
 
 function savedMailbox(saved: string): Mailbox | null {
-  try {
-    return decodeMailbox(JSON.parse(saved));
-  } catch {
-    return null; // read again
-  }
+  return Option.getOrNull(decodeMailbox(saved));
 }
 
 const mailboxes = backendCache(() => new Map<string, Mailbox>());

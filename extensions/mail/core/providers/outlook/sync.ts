@@ -84,7 +84,7 @@ const folderDelta = S.StructWithRest(
 const readFolderDelta = S.decodeUnknownOption(folderDelta);
 
 const deltaState = S.Record(recordKey, S.Unknown);
-const decodeDeltaState = S.decodeUnknownSync(deltaState);
+const decodeDeltaState = S.decodeUnknownOption(S.fromJsonString(deltaState));
 
 type FolderDelta = typeof folderDelta.Type;
 type DeltaState = Record<string, unknown>;
@@ -93,11 +93,7 @@ const deltaKey = (accountId: string) => `outlookDelta:${accountId}`;
 const peekedKey = (accountId: string) => `outlookPeeked:${accountId}`;
 
 const readDelta = Effect.fnUntraced(function* (accountId: string) {
-  try {
-    return decodeDeltaState(JSON.parse((yield* store.getKv(deltaKey(accountId))) || "{}"));
-  } catch {
-    return {};
-  }
+  return Option.getOrElse(decodeDeltaState(yield* store.getKv(deltaKey(accountId))), () => ({}));
 });
 
 const writeDelta = Effect.fnUntraced(function* (accountId: string, state: DeltaState) {

@@ -1,3 +1,4 @@
+import * as Option from "effect/Option";
 import { atomic } from "../../storage/database.ts";
 import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
@@ -37,7 +38,7 @@ const subscription = S.StructWithRest(
   }),
   [S.Record(recordKey, S.Unknown)],
 );
-const decodeSubscription = S.decodeUnknownSync(subscription);
+const decodeSubscription = S.decodeUnknownOption(S.fromJsonString(subscription));
 
 type Subscription = typeof subscription.Type;
 const destination = S.Struct({ notificationUrl: S.String, clientState: S.String });
@@ -46,13 +47,7 @@ const decodeDestination = S.decodeUnknownSync(destination);
 const subscriptionKey = (accountId: string) => `outlookSubscription:${accountId}`;
 
 const readSubscription = Effect.fnUntraced(function* (accountId: string) {
-  try {
-    return decodeSubscription(
-      JSON.parse((yield* mailStore.getKv(subscriptionKey(accountId))) || "null"),
-    );
-  } catch {
-    return null;
-  }
+  return Option.getOrNull(decodeSubscription(yield* mailStore.getKv(subscriptionKey(accountId))));
 });
 
 export const renewSubscription = Effect.fnUntraced(function* (

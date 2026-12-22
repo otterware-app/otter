@@ -1,3 +1,4 @@
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as S from "effect/Schema";
@@ -34,7 +35,7 @@ const cacheEntry = S.Struct({
   isLogo: S.optional(S.Boolean),
   fetchedAt: S.Finite,
 });
-const decodeCacheEntry = S.decodeUnknownSync(cacheEntry);
+const decodeCacheEntry = S.decodeUnknownOption(S.fromJsonString(cacheEntry));
 
 type CacheEntry = typeof cacheEntry.Type;
 
@@ -159,14 +160,11 @@ const resolveAvatar = Effect.fnUntraced(function* (accountId: string, email: str
 });
 
 const cachedAvatar = Effect.fnUntraced(function* (email: string) {
-  try {
-    const entry = decodeCacheEntry(JSON.parse((yield* getKv(cacheKey(email))) ?? "null"));
-    const fresh = Date.now() - entry.fetchedAt < (entry.dataUrl ? HIT_TTL_MS : MISS_TTL_MS);
-    if (!fresh || (entry.dataUrl && entry.isLogo === undefined)) return null;
-    return { dataUrl: entry.dataUrl, isLogo: entry.isLogo };
-  } catch {
-    return null; // none, or a corrupt one: fetch it again
-  }
+  const entry = Option.getOrNull(decodeCacheEntry(yield* getKv(cacheKey(email))));
+  if (!entry) return null;
+  const fresh = Date.now() - entry.fetchedAt < (entry.dataUrl ? HIT_TTL_MS : MISS_TTL_MS);
+  if (!fresh || (entry.dataUrl && entry.isLogo === undefined)) return null;
+  return { dataUrl: entry.dataUrl, isLogo: entry.isLogo };
 });
 
 export const getSenderAvatar = Effect.fn("Mail.senderAvatar")(function* (

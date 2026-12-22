@@ -1,3 +1,4 @@
+import * as Option from "effect/Option";
 import { evaluate } from "@otter/runtime/effects";
 import { atomic } from "../../storage/database.ts";
 import { recordKey } from "@otter/contracts/formats";
@@ -22,20 +23,14 @@ const watchState = S.StructWithRest(
   }),
   [S.Record(recordKey, S.Unknown)],
 );
-const decodeWatchState = S.decodeUnknownSync(watchState);
+const decodeWatchState = S.decodeUnknownOption(S.fromJsonString(watchState));
 
 type Watch = typeof watchState.Type;
 
 const watchKey = (accountId: string) => `gmailWatch:${accountId}`;
 
 const readWatch = Effect.fnUntraced(function* (accountId: string) {
-  const saved = yield* mailStore.getKv(watchKey(accountId));
-  if (!saved) return null;
-  try {
-    return decodeWatchState(JSON.parse(saved));
-  } catch {
-    return null;
-  }
+  return Option.getOrNull(decodeWatchState(yield* mailStore.getKv(watchKey(accountId))));
 });
 
 /**
