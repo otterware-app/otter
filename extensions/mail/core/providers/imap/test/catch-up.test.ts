@@ -1,0 +1,234 @@
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import type {
+  FetchedMessage,
+  ImapClient,
+  ImapFolder,
+  SearchCriteria,
+  SelectedMailbox,
+} from "../../../protocols/index.ts";
+import * as pending from "../../../storage/pending-label-writes.ts";
+import * as store from "../../../storage/mail-store.ts";
+import type { SyncContext } from "../../provider.ts";
+import { Folders } from "../folders.ts";
+import { syncImap } from "../sync.ts";
+import { useNodePlatform } from "./node-platform.ts";
+
+const FIRST_VALIDITY = 7;
+
+class Server {
+  uidNext = 1;
+  modseq = 1n;
+  readonly mail = new Map<number, { flags: string[]; modseq: bigint }>();
+  readonly expunged: { uid: number; modseq: bigint }[] = [];
+  readonly calls: string[] = [];
+
+  constructor(readonly extension: "none" | "CONDSTORE" | "QRESYNC") {}
+
+  deliver(...flags: string[]): number {
+    this.mail.set(this.uidNext, { flags, modseq: ++this.modseq });
+    return this.uidNext++;
+  }
+
+  flag(uid: number, ...flags: string[]) {
+    this.mail.set(uid, { flags, modseq: ++this.modseq });
+  }
+
+  expunge(uid: number) {
+    this.mail.delete(uid);
+    this.expunged.push({ uid, modseq: ++this.modseq });
+  }
+
+  private fetched(keep: (uid: number, modseq: bigint) => boolean): FetchedMessage[] {
+    return [...this.mail]
+      .filter(([uid, message]) => keep(uid, message.modseq))
+      .map(([uid, { flags }], i) => ({ seq: i + 1, uid, flags: [...flags] }));
+  }
+
+  readonly client = {
+    mailbox: null,
+    enabled: { has: (name: string) => name === this.extension },
+    status: async () => ({
+      messages: this.mail.size,
+      uidNext: this.uidNext,
+      uidValidity: FIRST_VALIDITY,
+      unseen: [...this.mail.values()].filter(({ flags }) => !flags.includes("\\Seen")).length,
+      highestModseq: this.extension === "none" ? null : this.modseq,
+    }),
+    select: async (
+      path: string,
+      { qresync }: { qresync?: { modseq: bigint } } = {},
+    ): Promise<SelectedMailbox> => {
+      const since = this.extension === "QRESYNC" ? qresync?.modseq : undefined;
+      return {
+        path,
+        readOnly: false,
+        exists: this.mail.size,
+        uidValidity: FIRST_VALIDITY,
+        uidNext: this.uidNext,
+        highestModseq: this.extension === "none" ? null : this.modseq,
+        flags: [],
+        permanentFlags: [],
+        vanished:
+          since === undefined
+            ? []
+            : this.expunged.filter((e) => e.modseq > since).map(({ uid }) => [uid, uid]),
+        changed: since === undefined ? [] : this.fetched((_uid, modseq) => modseq > since),
+      };
+    },
+    fetch: async (
+      uids: number[] | string,
+      _query: unknown,
+      { changedSince }: { changedSince?: bigint } = {},
+    ) => {
+      this.calls.push(`fetch ${String(uids)}${changedSince ? ` since ${changedSince}` : ""}`);
+      if (typeof uids === "string")
+        return this.fetched((_uid, modseq) => modseq > (changedSince ?? 0n));
+      return this.fetched((uid) => uids.includes(uid));
+    },
+    search: async ({ uids, deleted }: SearchCriteria) => {
+      this.calls.push(`search ${String(uids ?? "all")}`);
+      const [from = 1, to = "*"] = String(uids ?? "1:*").split(":");
+      const listed = [...this.mail.keys()].filter(
+        (uid) =>
+          uid >= Number(from) &&
+          (to === "*" || uid <= Number(to)) &&
+          !(deleted === false && this.mail.get(uid)!.flags.includes("\\Deleted")),
+      );
+      const lastUid = Math.max(0, ...this.mail.keys());
+      const openRangeNamesLastMessage = to === "*" && uids !== undefined && lastUid > 0;
+      return listed.length === 0 && openRangeNamesLastMessage ? [lastUid] : listed;
+    },
+  };
+}
+
+let server: Server;
+vi.mock("../connection.ts", async (original) => ({
+  ...(await original<typeof import("../connection.ts")>()),
+  withImap: async (_account: string, use: (client: unknown) => unknown) => use(server.client),
+  inFolder: async (
+    _account: string,
+    path: string,
+    use: (client: unknown, mailbox: unknown) => unknown,
+  ) => use(server.client, await server.client.select(path)),
+}));
+const folder: ImapFolder = {
+  path: "INBOX",
+  name: "INBOX",
+  delimiter: "/",
+  flags: [],
+  specialUse: null,
+  selectable: true,
+};
+vi.mock("../folders.ts", async (original) => ({
+  ...(await original<typeof import("../folders.ts")>()),
+  listFolders: async (_account: string, _client: ImapClient) => new Folders([folder]),
+}));
+
+useNodePlatform();
+let account = "";
+let accounts = 0;
+const newMail = vi.fn<SyncContext["newMail"]>(async () => {});
+const sync = async () => {
+  newMail.mockClear();
+  server.calls.length = 0;
+  await syncImap(account, {
+    update() {},
+    bumpRevision() {},
+    assertActive() {},
+    newMail,
+  });
+};
+
+const uidOf = (id: string) => Number(id.split(":")[1]);
+const cached = () =>
+  Object.fromEntries(
+    store
+      .getMessageIdsWithPrefix(account, `${FIRST_VALIDITY}:`)
+      .sort((a, b) => uidOf(a) - uidOf(b))
+      .map((id) => [uidOf(id), store.getMessageLabelIds(account, id)!.toSorted()]),
+  );
+const announced = () =>
+  newMail.mock.calls.flatMap(([messages]) => messages.map((m) => uidOf(m.id)));
+
+beforeEach(() => {
+  account = `ann${++accounts}@example.test`;
+});
+
+describe.each(["none", "CONDSTORE", "QRESYNC"] as const)(
+  "Catching a folder up, server extension: %s",
+  (extension) => {
+    beforeEach(async () => {
+      server = new Server(extension);
+      for (let i = 0; i < 4; i++) server.deliver();
+      await sync();
+      expect(cached()).toEqual({
+        1: ["INBOX", "UNREAD"],
+        2: ["INBOX", "UNREAD"],
+        3: ["INBOX", "UNREAD"],
+        4: ["INBOX", "UNREAD"],
+      });
+    });
+
+    it("applies flags, expunges and arrivals together, and announces only the arrivals", async () => {
+      server.flag(1, "\\Seen", "\\Flagged");
+      server.expunge(3);
+      server.deliver("\\Seen");
+      server.deliver();
+      await sync();
+      expect(cached()).toEqual({
+        1: ["INBOX", "STARRED"],
+        2: ["INBOX", "UNREAD"],
+        4: ["INBOX", "UNREAD"],
+        5: ["INBOX"],
+        6: ["INBOX", "UNREAD"],
+      });
+      expect(announced()).toEqual([5, 6]);
+    });
+
+    it("hides a message marked \\Deleted, though the folder still counts it", async () => {
+      server.flag(2, "\\Deleted");
+      server.flag(3, "\\Seen");
+      await sync();
+      expect(Object.keys(cached())).toEqual(["1", "3", "4"]);
+      await sync();
+      expect(Object.keys(cached())).toEqual(["1", "3", "4"]);
+    });
+
+    it("fetches older mail the cache lost, without announcing it", async () => {
+      store.applyHistoryChanges(account, [{ kind: "deleted", id: `${FIRST_VALIDITY}:2:INBOX` }]);
+      server.flag(1, "\\Seen");
+      await sync();
+      expect(Object.keys(cached())).toEqual(["1", "2", "3", "4"]);
+      expect(announced()).toEqual([]);
+    });
+
+    it("does not take the last message, which an open UID range always names, for a new one", async () => {
+      server.flag(1, "\\Seen");
+      await sync();
+      expect(server.calls.filter((call) => /^fetch \d+$/.test(call))).toEqual([]);
+      expect(announced()).toEqual([]);
+    });
+
+    it("starts the next catch-up from where this one ended", async () => {
+      server.deliver();
+      await sync();
+      server.deliver();
+      await sync();
+      expect(announced()).toEqual([6]);
+      expect(server.calls).toContain("search 6:*");
+    });
+  },
+);
+
+it("leaves the cache's flags alone while label changes are still on their way out", async () => {
+  server = new Server("none");
+  server.deliver();
+  await sync();
+  const writes = vi.spyOn(pending, "hasPendingLabelWrites").mockReturnValue(true);
+  server.flag(1, "\\Seen");
+  server.deliver();
+  await sync();
+  expect(cached()).toEqual({ 1: ["INBOX", "UNREAD"], 2: ["INBOX", "UNREAD"] });
+  writes.mockRestore();
+});

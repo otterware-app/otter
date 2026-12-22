@@ -2,7 +2,7 @@ import { attempt } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import { mail as mailOperations } from "../operations/mail.ts";
 import { toBase64 } from "@otter/shared/bytes";
-import { type ComposeAttachment, type MailAccount } from "@otter/contracts/mail-model";
+import type { ComposeAttachment, MailAccount, MessageDetail } from "@otter/contracts/mail-model";
 import { attachmentBytes } from "../queries.ts";
 import {
   addressesOf,
@@ -64,104 +64,120 @@ const MIME_TYPES: Record<string, string> = {
 const mimeTypeOf = (name: string) =>
   MIME_TYPES[name.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream";
 
+type StartingPoint = Partial<Composed> & {
+  quote?: { text: string; html: string };
+  attachments: ComposeAttachment[];
+};
+
+const attachment = (name: string, mimeType: string, bytes: Uint8Array): ComposeAttachment => ({
+  name,
+  mimeType,
+  size: bytes.length,
+  base64: toBase64(bytes),
+});
+
+const htmlOf = (source: MessageDetail) => source.bodyHtml ?? textToHtml(bodyText(source));
+
+function replyTo(source: MessageDetail, account: MailAccount, replyAll: boolean): StartingPoint {
+  const { to, cc } = (replyAll ? computeReplyAll : computeReply)(source, addressesOf(account));
+  const intro = `On ${fullDate(source.date)}, ${address(source.fromName, source.fromEmail)} wrote:`;
+  const quotedLines = bodyText(source)
+    .split("\n")
+    .map((line) => `> ${line}`);
+  return {
+    from: replyAddress(account, source),
+    to,
+    cc,
+    subject: prefixSubject("Re", source.subject),
+    threadId: source.threadId,
+    quote: {
+      text: `\n\n${intro}\n${quotedLines.join("\n")}`,
+      html:
+        `<br><div class="gmail_quote"><div>${escapeHtml(intro)}</div>` +
+        `<blockquote class="gmail_quote" style="margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex">` +
+        `${htmlOf(source)}</blockquote></div>`,
+    },
+    attachments: [],
+  };
+}
+
+const forward = Effect.fn("Agents.forward")(function* (
+  source: MessageDetail,
+  account: MailAccount,
+): Effect.fn.Return<StartingPoint, Error> {
+  const head = [
+    "---------- Forwarded message ----------",
+    `From: ${address(source.fromName, source.fromEmail)}`,
+    `Date: ${fullDate(source.date)}`,
+    `Subject: ${source.subject}`,
+    `To: ${source.to}`,
+  ];
+  const htmlHead = head.map((line) => `<div>${escapeHtml(line)}</div>`).join("");
+  const attachments: ComposeAttachment[] = [];
+  for (const { id, filename, mimeType } of source.attachments) {
+    const bytes = yield* attachmentBytes(account.id, source.id, id);
+    attachments.push(attachment(filename, mimeType, bytes));
+  }
+  return {
+    subject: prefixSubject("Fwd", source.subject),
+    quote: {
+      text: `\n\n${head.join("\n")}\n\n${bodyText(source)}`,
+      html: `<br><div class="gmail_quote">${htmlHead}<br>${htmlOf(source)}</div>`,
+    },
+    attachments,
+  };
+});
+
+const startingPoint = Effect.fn("Agents.startingPoint")(function* (
+  args: ToolArgs,
+  account: MailAccount,
+): Effect.fn.Return<StartingPoint, Error> {
+  const repliedId = optStr(args, "replyTo");
+  const forwardedId = optStr(args, "forward");
+  if (repliedId && forwardedId)
+    return yield* Effect.fail(new Error(`Use "replyTo" or "forward", not both.`));
+  const messageId = repliedId ?? forwardedId;
+  if (!messageId) return { attachments: [] };
+  const source = yield* mailOperations.getMessage({ accountId: account.id, messageId });
+  if (!source) return yield* Effect.fail(new Error(`Message ${messageId} was deleted.`));
+  return repliedId
+    ? replyTo(source, account, optBool(args, "replyAll") ?? false)
+    : yield* forward(source, account);
+});
+
+function signedBody(written: string, signature: string | undefined, quote: StartingPoint["quote"]) {
+  const text =
+    written + (signature ? `\n\n-- \n${htmlToText(signature)}` : "") + (quote?.text ?? "");
+  if (!signature && !quote) return { body: text };
+  const signatureHtml = signature ? `<br><br><div data-signature="">${signature}</div>` : "";
+  return { body: text, bodyHtml: textToHtml(written) + signatureHtml + (quote?.html ?? "") };
+}
+
 const compose = Effect.fn("Agents.compose")(function* (
   args: ToolArgs,
   account: MailAccount,
   ctx: ToolContext,
 ) {
-  const replyTo = optStr(args, "replyTo");
-  const forward = optStr(args, "forward");
-  if (replyTo && forward)
-    return yield* Effect.fail(new Error(`Use "replyTo" or "forward", not both.`));
-  const sourceId = replyTo ?? forward;
-  const source = sourceId
-    ? yield* mailOperations.getMessage({
-        accountId: account.id,
-        messageId: sourceId,
-      })
-    : null;
-  if (sourceId && !source) return yield* Effect.fail(new Error(`Message ${sourceId} was deleted.`));
-
-  let to = optStr(args, "to");
-  let cc = optStr(args, "cc");
-  let subject = optStr(args, "subject");
-  let quoteText = "";
-  let quoteHtml = "";
-  const attachments: ComposeAttachment[] = [];
-
-  if (source && replyTo) {
-    const reply = optBool(args, "replyAll") ? computeReplyAll : computeReply;
-    const recipients = reply(source, addressesOf(account));
-    to ??= recipients.to;
-    cc ??= recipients.cc;
-    subject ??= prefixSubject("Re", source.subject);
-    const intro = `On ${fullDate(source.date)}, ${address(source.fromName, source.fromEmail)} wrote:`;
-    const quoted = bodyText(source);
-    quoteText = `\n\n${intro}\n${quoted
-      .split("\n")
-      .map((l) => `> ${l}`)
-      .join("\n")}`;
-    quoteHtml =
-      `<br><div class="gmail_quote"><div>${escapeHtml(intro)}</div>` +
-      `<blockquote class="gmail_quote" style="margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex">` +
-      `${source.bodyHtml ?? textToHtml(quoted)}</blockquote></div>`;
-  }
-  if (source && forward) {
-    subject ??= prefixSubject("Fwd", source.subject);
-    const head = [
-      "---------- Forwarded message ----------",
-      `From: ${address(source.fromName, source.fromEmail)}`,
-      `Date: ${fullDate(source.date)}`,
-      `Subject: ${source.subject}`,
-      `To: ${source.to}`,
-    ];
-    quoteText = `\n\n${head.join("\n")}\n\n${bodyText(source)}`;
-    quoteHtml =
-      `<br><div class="gmail_quote">${head.map((l) => `<div>${escapeHtml(l)}</div>`).join("")}` +
-      `<br>${source.bodyHtml ?? textToHtml(bodyText(source))}</div>`;
-    for (const a of source.attachments) {
-      const bytes = yield* attachmentBytes(account.id, source.id, a.id);
-      attachments.push({
-        name: a.filename,
-        mimeType: a.mimeType,
-        size: bytes.length,
-        base64: toBase64(bytes),
-      });
-    }
-  }
+  const start = yield* startingPoint(args, account);
+  const attachments = [...start.attachments];
+  const { files } = ctx.caller;
   for (const path of strList(args, "attachments") ?? []) {
-    if (!ctx.caller.files)
-      return yield* Effect.fail(new Error("Attaching files needs the Mac app."));
-    const file = yield* attempt(() => ctx.caller.files!.read(path));
-    attachments.push({
-      name: file.name,
-      mimeType: mimeTypeOf(file.name),
-      size: file.bytes.length,
-      base64: toBase64(file.bytes),
-    });
+    if (!files) return yield* Effect.fail(new Error("Attaching files needs the Mac app."));
+    const { name, bytes } = yield* attempt(() => files.read(path));
+    attachments.push(attachment(name, mimeTypeOf(name), bytes));
   }
-
-  const body = typeof args.body === "string" ? args.body.trimEnd() : "";
-  const signature = account.signature?.trim();
+  const written = typeof args.body === "string" ? args.body.trimEnd() : "";
   return {
-    from: source && replyTo ? replyAddress(account, source) : undefined,
-    to: to ?? "",
-    cc,
+    from: start.from,
+    to: optStr(args, "to") ?? start.to ?? "",
+    cc: optStr(args, "cc") ?? start.cc,
     bcc: optStr(args, "bcc"),
-    subject: subject ?? "",
-    body: body + (signature ? `\n\n-- \n${htmlToText(signature)}` : "") + quoteText,
-    ...(signature || quoteHtml
-      ? {
-          bodyHtml:
-            textToHtml(body) +
-            (signature ? `<br><br><div data-signature="">${signature}</div>` : "") +
-            quoteHtml,
-        }
-      : {}),
-    threadId: source && replyTo ? source.threadId : undefined,
-    replyToMessageId: replyTo,
+    subject: optStr(args, "subject") ?? start.subject ?? "",
+    ...signedBody(written, account.signature?.trim(), start.quote),
+    threadId: start.threadId,
+    replyToMessageId: optStr(args, "replyTo"),
     attachments,
-  };
+  } satisfies Composed;
 });
 
 function describeMail(account: MailAccount, mail: Composed, body: string): string {

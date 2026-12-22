@@ -169,32 +169,43 @@ export function reportQuotaExceeded(accountId: string, retryAfterMs: number): bo
   return true;
 }
 
+type Price = [method: string, path: RegExp, units: number, fullFormatUnits?: number];
+
+const FIRST_MATCHING_PRICE: Price[] = [
+  ["ANY", /^\/profile$/, 1],
+  ["GET", /^\/labels/, 1],
+  ["ANY", /^\/labels/, 5],
+  ["GET", /^\/settings\/sendAs/, 1],
+  ["ANY", /^\/settings\/sendAs/, 100],
+  ["ANY", /^\/history/, 2],
+  ["ANY", /^\/(watch|messages\/send|drafts\/send)$/, 100],
+  ["ANY", /^\/(stop|messages\/batch(Delete|Modify))$/, 50],
+
+  ["GET", /^\/messages$/, 5],
+  ["ANY", /^\/messages$/, 25],
+  ["ANY", /^\/messages\/[^/]*\/(attachments|trash)(\/|$)/, 20],
+  ["ANY", /^\/messages\/[^/]*\/(modify|untrash)(\/|$)/, 5],
+  ["DELETE", /^\/messages\//, 10],
+  ["ANY", /^\/messages\//, 20, 50],
+
+  ["ANY", /^\/threads$/, 10],
+  ["ANY", /^\/threads\/[^/]*\/trash(\/|$)/, 20],
+  ["ANY", /^\/threads\/[^/]*\/(modify|untrash)(\/|$)/, 10],
+  ["DELETE", /^\/threads\//, 20],
+  ["ANY", /^\/threads\//, 40, 100],
+
+  ["GET", /^\/drafts$/, 5],
+  ["ANY", /^\/drafts$/, 10],
+  ["PUT", /^\/drafts\//, 15],
+  ["DELETE", /^\/drafts\//, 10],
+
+  ["ANY", /^/, 20],
+];
+
 export function quotaCost(method: string, path: string): number {
-  const p = path.split("?")[0]!;
-  const write = method !== "GET";
-  if (p === "/profile") return 1;
-  if (p.startsWith("/labels")) return write ? 5 : 1;
-  if (p.startsWith("/settings/sendAs")) return method === "GET" ? 1 : 100;
-  if (p.startsWith("/history")) return 2;
-  if (p === "/watch" || p === "/messages/send" || p === "/drafts/send") return 100;
-  if (p === "/stop" || /^\/messages\/batch(Delete|Modify)$/.test(p)) return 50;
-  if (p === "/messages") return write ? 25 : 5;
-  if (p === "/threads") return 10;
-  if (p === "/drafts") return write ? 10 : 5;
-  const [, kind, , action] = p.split("/");
-  const full = /[?&]format=full\b/.test(path);
-  if (kind === "messages") {
-    if (action === "attachments" || action === "trash") return 20;
-    if (action === "modify" || action === "untrash") return 5;
-    if (method === "DELETE") return 10;
-    return full ? 50 : 20;
-  }
-  if (kind === "threads") {
-    if (action === "trash") return 20;
-    if (action === "modify" || action === "untrash") return 10;
-    if (method === "DELETE") return 20;
-    return full ? 100 : 40;
-  }
-  if (kind === "drafts") return method === "PUT" ? 15 : method === "DELETE" ? 10 : 20;
-  return 20;
+  const resource = path.split("?")[0]!;
+  const [, , units, fullFormatUnits = units] = FIRST_MATCHING_PRICE.find(
+    ([priced, pattern]) => (priced === "ANY" || priced === method) && pattern.test(resource),
+  )!;
+  return /[?&]format=full\b/.test(path) ? fullFormatUnits : units;
 }

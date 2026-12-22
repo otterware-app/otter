@@ -11,6 +11,7 @@ import { mailActivity } from "../activity.ts";
 import * as mailStore from "../storage/mail-store.ts";
 import type { AliasScope } from "../storage/mail-store.ts";
 import type { MessageSummary } from "@otter/contracts/mail-model";
+import { freeText, labelOf, matches, operatorsOf } from "./search-operators.ts";
 
 const PAGE_SIZE = 50;
 
@@ -50,105 +51,6 @@ const searchAccount = Effect.fn("Mail.searchAccount")(function* (
   const rows = mailStore.getThreadSummaries(accountId, threadIds).map((m) => ({ ...m, accountId }));
   return { owner, rows, next: page.nextPageToken ?? null, estimate: page.resultSizeEstimate };
 });
-
-const SYSTEM_LABELS: Record<string, string> = {
-  inbox: "INBOX",
-  sent: "SENT",
-  draft: "DRAFT",
-  drafts: "DRAFT",
-  spam: "SPAM",
-  junk: "SPAM",
-  trash: "TRASH",
-  starred: "STARRED",
-  flagged: "STARRED",
-  unread: "UNREAD",
-  important: "IMPORTANT",
-};
-const DAY_MS = 86_400_000;
-const AGE_MS: Record<string, number> = {
-  d: DAY_MS,
-  w: 7 * DAY_MS,
-  m: 30 * DAY_MS,
-  y: 365 * DAY_MS,
-};
-const slug = (name: string) => name.toLowerCase().replace(/[\s/]+/g, "-");
-
-type Operator = { key: string; value: string; negated: boolean };
-
-function operatorsOf(q: string): Operator[] {
-  return [...q.matchAll(/(^|\s)(-?)([a-z_]+):("[^"]*"|\S+)/gi)].map((m) => ({
-    key: m[3].toLowerCase(),
-    value: m[4].replace(/^"|"$/g, "").toLowerCase(),
-    negated: m[2] === "-",
-  }));
-}
-
-function labelOf(accountId: string, op: Operator): string | null {
-  if (op.key === "in" || op.key === "is") {
-    if (SYSTEM_LABELS[op.value]) return SYSTEM_LABELS[op.value];
-  }
-  if (op.key !== "in" && op.key !== "label") return null;
-  const label = mailStore
-    .getLabels(accountId)
-    .find((l) => slug(l.name) === slug(op.value) || l.id.toLowerCase() === op.value);
-  return label?.id ?? null;
-}
-
-/** Whether a cached thread summary matches one operator; ones this can't judge match. */
-function matches(accountId: string, m: MessageSummary, op: Operator): boolean {
-  const includes = (...texts: (string | undefined)[]) =>
-    texts.some((t) => t?.toLowerCase().includes(op.value));
-  const labels = m.threadLabelIds?.length ? m.threadLabelIds : m.labelIds;
-  switch (op.key) {
-    case "in":
-    case "label":
-    case "is": {
-      if (op.value === "anywhere") return true;
-      if (op.value === "read") return !(m.threadUnread ?? m.unread);
-      if (op.value === "unread") return Boolean(m.threadUnread ?? m.unread);
-      if (op.value === "starred" || op.value === "flagged")
-        return Boolean(m.threadStarred ?? m.starred) || labels.includes("STARRED");
-      const label = labelOf(accountId, op);
-      return label !== null && labels.includes(label);
-    }
-    case "from": {
-      const target = op.value === "me" ? accountId.toLowerCase() : op.value;
-      const hit = (text?: string) => text?.toLowerCase().includes(target) ?? false;
-      return (
-        hit(m.fromName) ||
-        hit(m.fromEmail) ||
-        (m.threadSenders?.some((s) => hit(s.name) || hit(s.email)) ?? false)
-      );
-    }
-    case "to":
-    case "cc": {
-      const target = op.value === "me" ? accountId.toLowerCase() : op.value;
-      return (
-        (m.to?.toLowerCase().includes(target) ?? false) ||
-        (m.cc?.toLowerCase().includes(target) ?? false)
-      );
-    }
-    case "subject":
-      return includes(m.subject);
-    case "has":
-      return op.value !== "attachment" || m.hasAttachments;
-    case "older_than":
-    case "newer_than": {
-      const age = /^(\d+)([dwmy])$/.exec(op.value);
-      if (!age) return true;
-      const cutoff = Date.now() - Number(age[1]) * AGE_MS[age[2]];
-      return op.key === "older_than" ? m.date < cutoff : m.date > cutoff;
-    }
-    case "after":
-    case "before": {
-      const time = new Date(op.value.replace(/\//g, "-")).getTime();
-      if (Number.isNaN(time)) return true;
-      return op.key === "after" ? m.date >= time : m.date < time;
-    }
-    default:
-      return true;
-  }
-}
 
 /**
  * Search in the local index, with Gmail's common operators (`in:`, `from:`,
@@ -231,13 +133,6 @@ const searchLocal = Effect.fn("Mail.searchLocal")(function* (
 function isOffline(error: unknown): boolean {
   const text = String(error);
   return /fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|network/i.test(text);
-}
-
-function freeText(q: string): string {
-  return q
-    .replace(/(^|\s)-?[a-z_]+:("[^"]*"|\([^)]*\)|\S+)/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 export const searchMail = Effect.fn("Mail.search")(function* (

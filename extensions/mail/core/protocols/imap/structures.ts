@@ -66,32 +66,35 @@ export interface FetchedMessage {
   gmailLabels?: string[];
 }
 
+type FetchItem = [key: RegExp, read: (value: ImapToken | undefined) => Partial<FetchedMessage>];
+
+const textsOf = (token: ImapToken | undefined) => tokenList(token).map((t) => tokenText(t) ?? "");
+const bytesOf = (token: ImapToken | undefined) => tokenBytes(token) ?? new Uint8Array();
+const dateOf = (token: ImapToken | undefined) => parseInternalDate(tokenText(token) ?? "");
+
+const FETCH_ITEMS: FetchItem[] = [
+  [/^UID$/, (value) => ({ uid: tokenNumber(value) ?? 0 })],
+  [/^FLAGS$/, (value) => ({ flags: textsOf(value) })],
+  [/^MODSEQ$/, (value) => ({ modseq: toBigInt(tokenList(value)[0]) })],
+  [/^ENVELOPE$/, (value) => ({ envelope: parseEnvelope(value) })],
+  [/^BODY(STRUCTURE)?$/, (value) => ({ bodyStructure: parseBodyStructure(value) })],
+  [/^INTERNALDATE$/, (value) => ({ internalDate: dateOf(value) ?? undefined })],
+  [/^RFC822\.SIZE$/, (value) => ({ size: tokenNumber(value) ?? undefined })],
+  [/^(BODY\[HEADER|RFC822\.HEADER$)/, (value) => ({ headers: parseHeaders(bytesOf(value)) })],
+  [/^((BODY|BINARY)\[\](<0>)?|RFC822)$/, (value) => ({ source: bytesOf(value) })],
+  [/^BODY\[TEXT\]/, (value) => ({ textStart: bytesOf(value) })],
+  [/^X-GM-MSGID$/, (value) => ({ gmailId: toBigInt(value) })],
+  [/^X-GM-THRID$/, (value) => ({ gmailThreadId: toBigInt(value) })],
+  [/^X-GM-LABELS$/, (value) => ({ gmailLabels: textsOf(value) })],
+];
+
 export function parseFetch(response: ImapResponse): FetchedMessage {
   const message: FetchedMessage = { seq: response.number ?? 0, uid: 0 };
   const items = tokenList(response.args[0]);
   for (let i = 0; i + 1 < items.length; i += 2) {
     const key = (tokenText(items[i]) ?? "").toUpperCase();
-    const value = items[i + 1];
-    if (key === "UID") message.uid = tokenNumber(value) ?? 0;
-    else if (key === "FLAGS") message.flags = tokenList(value).map((flag) => tokenText(flag) ?? "");
-    else if (key === "MODSEQ") message.modseq = toBigInt(tokenList(value)[0]);
-    else if (key === "ENVELOPE") message.envelope = parseEnvelope(value);
-    else if (key === "BODYSTRUCTURE" || key === "BODY") {
-      message.bodyStructure = parseBodyStructure(value);
-    } else if (key === "INTERNALDATE") {
-      message.internalDate = parseInternalDate(tokenText(value) ?? "") ?? undefined;
-    } else if (key === "RFC822.SIZE") message.size = tokenNumber(value) ?? undefined;
-    else if (key.startsWith("BODY[HEADER") || key === "RFC822.HEADER") {
-      message.headers = parseHeaders(tokenBytes(value) ?? new Uint8Array());
-    } else if (/^(BODY|BINARY)\[\](<0>)?$/.test(key) || key === "RFC822") {
-      message.source = tokenBytes(value) ?? new Uint8Array();
-    } else if (key.startsWith("BODY[TEXT]")) {
-      message.textStart = tokenBytes(value) ?? new Uint8Array();
-    } else if (key === "X-GM-MSGID") message.gmailId = toBigInt(value);
-    else if (key === "X-GM-THRID") message.gmailThreadId = toBigInt(value);
-    else if (key === "X-GM-LABELS") {
-      message.gmailLabels = tokenList(value).map((label) => tokenText(label) ?? "");
-    }
+    const item = FETCH_ITEMS.find(([pattern]) => pattern.test(key));
+    if (item) Object.assign(message, item[1](items[i + 1]));
   }
   return message;
 }

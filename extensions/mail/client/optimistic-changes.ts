@@ -9,7 +9,6 @@ import { ALL_MAIL_LABEL_ID } from "./label-names.ts";
 import {
   type MailAccount,
   type MailLabel,
-  type MessageDetail,
   type MessageSummary,
   type CombinedRule,
 } from "./types.ts";
@@ -17,11 +16,12 @@ import { queryKeys } from "./query-keys.ts";
 
 type LabelCountDelta = { total: number; unread: number };
 
-function computeLabelCountDeltas(
+function addLabelCountDeltas(
+  deltas: Map<string, LabelCountDelta>,
   priorLabelIds: string[],
   addLabelIds: string[],
   removeLabelIds: string[],
-): Map<string, LabelCountDelta> {
+) {
   const priorUnread = priorLabelIds.includes("UNREAD");
   const labelSet = new Set(priorLabelIds);
   for (const lid of removeLabelIds) labelSet.delete(lid);
@@ -29,7 +29,6 @@ function computeLabelCountDeltas(
   const newLabelIds = [...labelSet];
   const newUnread = newLabelIds.includes("UNREAD");
 
-  const deltas = new Map<string, LabelCountDelta>();
   const bump = (labelId: string, total: number, unread: number) => {
     const cur = deltas.get(labelId) ?? { total: 0, unread: 0 };
     deltas.set(labelId, { total: cur.total + total, unread: cur.unread + unread });
@@ -51,7 +50,6 @@ function computeLabelCountDeltas(
       bump(lid, 0, sign);
     }
   }
-  return deltas;
 }
 
 function applyLabelCountDeltas(
@@ -186,107 +184,138 @@ function cachedChanges(qc: QueryClient) {
   };
 }
 
-/** Apply a mailbox change across every cached representation of the affected rows. */
-export function previewChange(qc: QueryClient, change: Change) {
-  const { accountId, action } = change;
-  const messageId = "messageId" in change ? change.messageId : undefined;
-  const from = "from" in change ? change.from : undefined;
-  const ids = new Set(
+type RowChange = ReturnType<typeof rowChange>;
+type ChangedRows = Map<string, MessageSummary>;
+type ReplaceCached = ReturnType<typeof cachedChanges>["replace"];
+
+function labelEdit(change: Change): { add: string[]; remove: string[] } {
+  if (change.action === "trash") return { add: ["TRASH"], remove: ["INBOX"] };
+  const { addLabelIds = [], removeLabelIds = [] } = "threadIds" in change ? {} : change;
+  return { add: addLabelIds, remove: change.action === "restore" ? ["TRASH"] : removeLabelIds };
+}
+
+const rowChange = (qc: QueryClient, change: Change) => ({
+  accountId: change.accountId,
+  action: change.action,
+  messageId: "messageId" in change ? change.messageId : undefined,
+  threadIds: new Set(
     "threadIds" in change ? change.threadIds : "threadId" in change ? [change.threadId] : [],
-  );
-  const archiveFolder = archiveFolderOf(qc, accountId);
-  const add =
-    action === "trash"
-      ? ["TRASH"]
-      : (("addLabelIds" in change ? change.addLabelIds : undefined) ?? []);
-  const remove =
-    action === "trash"
-      ? ["INBOX"]
-      : action === "restore"
-        ? ["TRASH"]
-        : (("removeLabelIds" in change ? change.removeLabelIds : undefined) ?? []);
-  const labels = queryKeys.labels(accountId);
+  ),
+  from: "from" in change ? change.from : undefined,
+  ...labelEdit(change),
+  archiveFolder: archiveFolderOf(qc, change.accountId),
+});
+
+function targets(change: RowChange, m: MessageSummary, listOwner?: unknown): boolean {
+  if ((m.accountId ?? listOwner) !== change.accountId) return false;
+  return change.messageId ? m.id === change.messageId : change.threadIds.has(m.threadId || m.id);
+}
+
+function changesLabels(change: RowChange, m: MessageSummary): boolean {
+  const { messageId, archiveFolder, add, remove, from } = change;
+  return !!messageId || !archiveFolder || inThreadChange(m.labelIds, add, remove, from);
+}
+
+const patched = <T extends MessageSummary>(change: RowChange, m: T): T =>
+  changesLabels(change, m)
+    ? applyLabelPatch(
+        m,
+        change.add,
+        change.remove,
+        change.messageId ? "message" : "thread",
+        change.archiveFolder,
+      )
+    : m;
+
+function previewOpenMail(qc: QueryClient, change: RowChange, replace: ReplaceCached): ChangedRows {
+  const { accountId, messageId, action } = change;
+  const changed: ChangedRows = new Map();
+  const preview = (m: MessageSummary): MessageSummary | null => {
+    if (!targets(change, m, accountId)) return m;
+    const deleted = action === "delete";
+    if (deleted || changesLabels(change, m)) changed.set(m.id, m);
+    return deleted ? null : patched(change, m);
+  };
   const threads = ["gmail:thread", accountId];
+  for (const [key, rows] of qc.getQueriesData<MessageSummary[]>({ queryKey: threads })) {
+    if (!rows?.some((row) => targets(change, row, accountId))) continue;
+    replace(
+      key,
+      rows,
+      rows.map(preview).filter((row) => row !== null),
+    );
+  }
   const details = messageId
     ? queryKeys.message(accountId, messageId)
     : ["gmail:message", accountId];
-  const prefixes = lists(accountId);
-  const { replace, rollback } = cachedChanges(qc);
-  const applies = (m: MessageSummary) =>
-    !!messageId || !archiveFolder || inThreadChange(m.labelIds, add, remove, from);
-  const matches = (m: MessageSummary, owner?: unknown) =>
-    (m.accountId ?? owner) === accountId &&
-    (messageId ? m.id === messageId : ids.has(m.threadId || m.id));
-  const patch = <T extends MessageSummary>(m: T) =>
-    applyLabelPatch(m, add, remove, messageId ? "message" : "thread", archiveFolder);
-
-  const changed = new Map<string, MessageSummary>();
-  const preview = (m: MessageSummary) => {
-    if (!matches(m, accountId) || !applies(m)) return m;
-    changed.set(m.id, m);
-    return patch(m);
-  };
-  for (const [key, rows] of qc.getQueriesData<MessageSummary[]>({ queryKey: threads })) {
-    if (!rows || !rows.some((row) => matches(row, accountId))) continue;
-    if (action === "delete") {
-      const kept = rows.filter((m) => !matches(m, accountId));
-      for (const row of rows) if (matches(row, accountId)) changed.set(row.id, row);
-      replace(key, rows, kept);
-    } else replace(key, rows, rows.map(preview));
+  for (const [key, row] of qc.getQueriesData<MessageSummary | null>({ queryKey: details })) {
+    if (row && targets(change, row, accountId)) replace(key, row, preview(row));
   }
-  for (const [key, row] of qc.getQueriesData<MessageDetail | null>({ queryKey: details })) {
-    if (!row || !matches(row, accountId)) continue;
-    if (action === "delete") {
-      changed.set(row.id, row);
-      replace(key, row, null);
-    } else replace(key, row, preview(row));
-  }
+  return changed;
+}
 
+function dropsFromList(key: QueryKey, change: RowChange): boolean {
+  const { accountId, action, messageId, add, remove, archiveFolder } = change;
+  if (action === "delete") return true;
+  if (action === "trash" && key[0] !== "gmail-search") return true;
+  if (messageId) return false;
   const leavesAllMail = add.includes("SPAM") || add.includes("TRASH");
-  const leaves = landLabelChange([], add, remove, { archiveFolder }).remove;
-  for (const queryKey of prefixes) {
-    for (const [key, old] of qc.getQueriesData<InfiniteData<ListMessagesResult>>({ queryKey })) {
-      if (!old) continue;
-      const owner =
-        key[0] === "gmail:messages" || key[0] === "gmail:searchMessages" ? key[1] : undefined;
-      const drop =
-        action === "delete" ||
-        (action === "trash" && key[0] !== "gmail-search") ||
-        (!messageId && leavesList(key, accountId, leaves, leavesAllMail));
-      let touched = false;
-      const pages = old.pages.map((page) => {
-        if (!page.messages.some((m) => matches(m, owner))) return page;
-        touched = true;
-        const messages = page.messages.flatMap((m) => {
-          if (!matches(m, owner)) return [m];
-          if (messageId && !changed.has(m.id)) changed.set(m.id, m);
-          if (drop) return [];
-          return [applies(m) ? patch(m) : m];
-        });
-        return { ...page, messages };
-      });
-      if (touched) replace(key, old, { ...old, pages });
-    }
-  }
+  const removed = landLabelChange([], add, remove, { archiveFolder }).remove;
+  return leavesList(key, accountId, removed, leavesAllMail);
+}
 
-  const counts = qc.getQueryData<MailLabel[]>(labels);
-  if (counts) {
-    const merged = new Map<string, LabelCountDelta>();
-    for (const m of changed.values()) {
-      const landed =
-        action === "delete" || action === "trash"
-          ? { add: [], remove: m.labelIds }
-          : landLabelChange(m.labelIds, add, remove, {
-              archiveFolder,
-              thread: !messageId && !from,
-            });
-      for (const [id, delta] of computeLabelCountDeltas(m.labelIds, landed.add, landed.remove)) {
-        const prior = merged.get(id) ?? { total: 0, unread: 0 };
-        merged.set(id, { total: prior.total + delta.total, unread: prior.unread + delta.unread });
-      }
-    }
-    replace(labels, counts, applyLabelCountDeltas(counts, merged));
+function previewLists(
+  qc: QueryClient,
+  change: RowChange,
+  replace: ReplaceCached,
+  changed: ChangedRows,
+) {
+  const previewPage = (key: QueryKey, page: ListMessagesResult): ListMessagesResult => {
+    const listsOneMailbox = key[0] === "gmail:messages" || key[0] === "gmail:searchMessages";
+    const targeted = (m: MessageSummary) =>
+      targets(change, m, listsOneMailbox ? key[1] : undefined);
+    if (!page.messages.some(targeted)) return page;
+    const dropped = dropsFromList(key, change);
+    const messages = page.messages.flatMap((m) => {
+      if (!targeted(m)) return [m];
+      if (change.messageId && !changed.has(m.id)) changed.set(m.id, m);
+      return dropped ? [] : [patched(change, m)];
+    });
+    return { ...page, messages };
+  };
+  const cached = lists(change.accountId).flatMap((queryKey) =>
+    qc.getQueriesData<InfiniteData<ListMessagesResult>>({ queryKey }),
+  );
+  for (const [key, list] of cached) {
+    if (!list) continue;
+    const pages = list.pages.map((page) => previewPage(key, page));
+    if (pages.some((page, i) => page !== list.pages[i])) replace(key, list, { ...list, pages });
   }
+}
+
+function countDeltas(change: RowChange, changed: ChangedRows): Map<string, LabelCountDelta> {
+  const { action, add, remove, archiveFolder, messageId, from } = change;
+  const leavesMailbox = action === "delete" || action === "trash";
+  const thread = !messageId && !from;
+  const deltas = new Map<string, LabelCountDelta>();
+  for (const { labelIds } of changed.values()) {
+    const landed = leavesMailbox
+      ? { add: [], remove: labelIds }
+      : landLabelChange(labelIds, add, remove, { archiveFolder, thread });
+    addLabelCountDeltas(deltas, labelIds, landed.add, landed.remove);
+  }
+  return deltas;
+}
+
+export function previewChange(qc: QueryClient, requested: Change) {
+  const change = rowChange(qc, requested);
+  const { replace, rollback } = cachedChanges(qc);
+  const changed = previewOpenMail(qc, change, replace);
+  previewLists(qc, change, replace, changed);
+
+  const labels = queryKeys.labels(change.accountId);
+  const counts = qc.getQueryData<MailLabel[]>(labels);
+  if (counts) replace(labels, counts, applyLabelCountDeltas(counts, countDeltas(change, changed)));
   return rollback;
 }
 

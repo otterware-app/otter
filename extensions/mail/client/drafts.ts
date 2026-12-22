@@ -1,3 +1,4 @@
+import type { SaveDraftParams, SaveDraftResult } from "./api.ts";
 import type { MessageDetail } from "./types.ts";
 
 export type DraftSaveState = "idle" | "saving" | "saved" | "error";
@@ -42,6 +43,38 @@ export function newDraft(sessionKey: string = crypto.randomUUID()): DraftBinding
 
 export function revised(draft: DraftBinding, detail: MessageDetail): DraftBinding {
   return { ...draft, revision: detail.draftRevision ?? detail.id, messageId: detail.id };
+}
+
+export type RefusedSave = Extract<SaveDraftResult, { conflict: true } | { gone: true }>;
+export type SavedDraft = Exclude<SaveDraftResult, RefusedSave>;
+
+export function draftInMailbox(draft: DraftBinding, account: string): DraftBinding {
+  const inAnotherMailbox = !!draft.account && draft.account !== account;
+  return inAnotherMailbox ? newDraft(draft.sessionKey) : draft;
+}
+
+export function updateGuard(
+  draft: DraftBinding,
+): Pick<SaveDraftParams, "draftId" | "expectMessageId" | "expectRevision"> {
+  if (!draft.draftId)
+    return { draftId: undefined, expectMessageId: undefined, expectRevision: undefined };
+  return {
+    draftId: draft.draftId,
+    expectMessageId: draft.messageId ?? undefined,
+    expectRevision: draft.revision ?? undefined,
+  };
+}
+
+export function afterSave(draft: DraftBinding, account: string, saved: SavedDraft): DraftBinding {
+  const known = draft.draftId === saved.draftId ? draft : newDraft(draft.sessionKey);
+  return {
+    sessionKey: draft.sessionKey,
+    account,
+    draftId: saved.draftId,
+    messageId: saved.messageId ?? known.messageId,
+    revision: saved.revision ?? saved.messageId ?? known.revision,
+    threadId: saved.threadId ?? draft.threadId,
+  };
 }
 
 export function draftStatus(draft: {

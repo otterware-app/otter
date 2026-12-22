@@ -63,6 +63,69 @@ describe("ImapClient against a pretend server", () => {
     });
   });
 
+  it("asks only for the items wanted, and joins a message split over several answers", async () => {
+    const stream = new FakeStream(
+      "* PREAUTH [CAPABILITY IMAP4rev1 CONDSTORE QRESYNC ENABLE] hi\r\n",
+      (text) => {
+        const tag = tagOf(text);
+        if (text.includes("ENABLE")) return `* ENABLED QRESYNC\r\n${tag} OK\r\n`;
+        return [
+          "* VANISHED (EARLIER) 3:4",
+          "* 1 FETCH (UID 7 FLAGS (\\Seen))",
+          "* 2 FETCH (UID 8 FLAGS ())",
+          "* 1 FETCH (UID 7 X-GM-MSGID 12 X-GM-THRID 34 X-GM-LABELS (\\Inbox Work) X-NEW 1)",
+          "* 3 FETCH (FLAGS (\\Deleted))",
+          `${tag} OK done`,
+          "",
+        ].join("\r\n");
+      },
+    );
+    const client = await connectImap(options(stream, { security: "tls" }));
+    await client.enable(["QRESYNC"]);
+    const { messages, vanished } = await client.fetchChanges("1:*", { flags: true }, 9n);
+    expect(stream.written.at(-1)).toMatch(
+      /^A\d+ UID FETCH 1:\* \(UID FLAGS\) \(CHANGEDSINCE 9 VANISHED\)\r\n$/,
+    );
+    expect(vanished).toEqual([[3, 4]]);
+    expect(messages).toEqual([
+      {
+        seq: 1,
+        uid: 7,
+        flags: ["\\Seen"],
+        gmailId: 12n,
+        gmailThreadId: 34n,
+        gmailLabels: ["\\Inbox", "Work"],
+      },
+      { seq: 2, uid: 8, flags: [] },
+    ]);
+
+    await client.fetch([7, 8], {
+      flags: true,
+      envelope: true,
+      bodyStructure: true,
+      internalDate: true,
+      size: true,
+      modseq: true,
+      headers: ["References"],
+      source: true,
+      textStart: 64,
+      gmail: true,
+    });
+    expect(stream.written.at(-1)).toContain(
+      "UID FETCH 7:8 (UID FLAGS ENVELOPE BODYSTRUCTURE INTERNALDATE RFC822.SIZE MODSEQ " +
+        "BODY.PEEK[HEADER.FIELDS (REFERENCES)] BODY.PEEK[] BODY.PEEK[TEXT]<0.64> " +
+        "X-GM-MSGID X-GM-THRID X-GM-LABELS)\r\n",
+    );
+    await client.fetch([7], { headers: true });
+    expect(stream.written.at(-1)).toContain("UID FETCH 7 (UID BODY.PEEK[HEADER])\r\n");
+    await client.fetch([7], { headers: [] });
+    expect(stream.written.at(-1)).toContain("UID FETCH 7 (UID)\r\n");
+
+    const sent = stream.written.length;
+    expect(await client.fetch([], { flags: true })).toEqual([]);
+    expect(stream.written).toHaveLength(sent);
+  });
+
   it("lists selectable shared and other-user folders outside the personal namespace", async () => {
     const stream = new FakeStream("* PREAUTH [CAPABILITY IMAP4rev1 NAMESPACE] hi\r\n", (text) => {
       const result = text.includes("NAMESPACE")

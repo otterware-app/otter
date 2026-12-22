@@ -41,124 +41,126 @@ export type SearchScope = {
   includeSpamTrash?: boolean;
 };
 
-/**
- * Local message-level search; accountId null searches every account. The scope
- * restricts results to the current view and/or structured filters — filters
- * work with an empty query too (browse-the-view-filtered), so the FTS match is
- * an optional condition rather than the query's spine.
- */
+type SearchPage = { messages: MessageSummary[]; hasMore: boolean };
+type Condition = { clause: string; params: (string | number)[] };
+
+const when = (applies: unknown, clause: string): Condition[] =>
+  applies ? [{ clause, params: [] }] : [];
+const whenGiven = (
+  value: string | number | false | null | undefined,
+  clause: string,
+): Condition[] => (value ? [{ clause, params: [value] }] : []);
+
+const FTS_MATCH = "m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)";
+const DAY_MS = 86_400_000;
+
+const FROM_MESSAGES = "messages m";
+const FROM_DRAFT_LABEL_INDEX =
+  "message_labels d CROSS JOIN messages m ON m.accountId = d.accountId AND m.id = d.messageId";
+const DRAFT_IN_THREAD_COLUMN = ` , EXISTS (SELECT 1 FROM messages other WHERE other.accountId=m.accountId
+      AND other.threadId=m.threadId AND other.id<>m.id AND NOT EXISTS
+      (SELECT 1 FROM message_labels ml WHERE ml.accountId=other.accountId AND ml.messageId=other.id AND ml.labelId='DRAFT')) AS draftInThread`;
+
+const FILTERS = [
+  "postFilter",
+  "labelId",
+  "unread",
+  "starred",
+  "important",
+  "hasAttachments",
+  "withinDays",
+  "includeSpamTrash",
+] as const satisfies (keyof SearchScope)[];
+
+type SearchRow = MessageRow & { draftInThread?: number };
+
+const rowToSearchSummary = (row: SearchRow): MessageSummary =>
+  row.draftInThread ? { ...rowToSummary(row), draftInThread: true } : rowToSummary(row);
+
+const searchesDraftsOnly = ({ rules, labelId }: SearchScope): boolean =>
+  rules ? rules.every((rule) => rule.allOf.includes("DRAFT")) : labelId === "DRAFT";
+
+const accountConditions = (
+  accountId: string | null,
+  { excludeAccounts }: SearchScope,
+): Condition[] => [
+  ...whenGiven(accountId, "m.accountId = ?"),
+  ...whenGiven(
+    excludeAccounts?.length && JSON.stringify(excludeAccounts),
+    "m.accountId NOT IN (SELECT value FROM json_each(?))",
+  ),
+];
+
+const mailboxConditions = ({ labelId, mailbox }: SearchScope): Condition[] =>
+  mailbox ? [scopeWhere(labelId, mailbox)] : [];
+
+function viewConditions({ rules, labelId, includeSpamTrash }: SearchScope): Condition[] {
+  if (rules) {
+    const { clause, params } = rulesWhere(rules);
+    return [{ clause: `(${clause})`, params }];
+  }
+  const hidesSpamTrash = !includeSpamTrash && labelId !== "SPAM" && labelId !== "TRASH";
+  return [
+    ...whenGiven(labelId !== ALL_MAIL_LABEL_ID && labelId, HAS_LABEL),
+    ...when(hidesSpamTrash, NOT_SPAM_TRASH),
+  ];
+}
+
+function filterConditions(scope: SearchScope): Condition[] {
+  const { unread, starred, important, hasAttachments, withinDays } = scope;
+  return [
+    ...when(unread, "m.unread = 1"),
+    ...when(starred, "m.starred = 1"),
+    ...whenGiven(important && "IMPORTANT", HAS_LABEL),
+    ...when(hasAttachments, "m.hasAttachments = 1"),
+    ...whenGiven(withinDays && Date.now() - withinDays * DAY_MS, "m.date >= ?"),
+  ];
+}
+
+const draftConditions = ({ rules }: SearchScope): Condition[] => [
+  ...when(true, "d.labelId = 'DRAFT'"),
+  ...whenGiven(
+    rules && JSON.stringify(rules.map((rule) => rule.accountId)),
+    "d.accountId IN (SELECT value FROM json_each(?))",
+  ),
+];
+
 export function searchMessages(
   queryText: string,
   accountId: string | null,
   offset: number,
   limit: number,
-  scope?: SearchScope,
-): { messages: MessageSummary[]; hasMore: boolean } {
-  const drafts = scope?.rules
-    ? scope.rules.every((rule) => rule.allOf.includes("DRAFT"))
-    : scope?.labelId === "DRAFT";
-  const match = toFtsMatch(
+  scope: SearchScope = {},
+): SearchPage {
+  const { rules } = scope;
+  const drafts = searchesDraftsOnly(scope);
+  const text = toFtsMatch(
     queryText,
-    drafts ? [...FREE_TEXT_FTS_COLUMNS, "toField", "cc"] : FREE_TEXT_FTS_COLUMNS,
+    drafts ? [...FREE_TEXT_FTS_COLUMNS, ...RECIPIENT_FTS_COLUMNS] : FREE_TEXT_FTS_COLUMNS,
   );
-  const recipientMatch = scope?.recipientQuery
-    ? toFtsMatch(scope.recipientQuery, RECIPIENT_FTS_COLUMNS)
-    : null;
-  const hasFilters = Boolean(
-    scope?.rules?.length ||
-    scope?.postFilter ||
-    recipientMatch ||
-    scope?.labelId ||
-    scope?.unread ||
-    scope?.starred ||
-    scope?.important ||
-    scope?.hasAttachments ||
-    scope?.withinDays ||
-    scope?.includeSpamTrash,
-  );
-  if (!match && !hasFilters) return { messages: [], hasMore: false };
-  if (scope?.rules && scope.rules.length === 0) return { messages: [], hasMore: false };
-  const d = getDb();
-  const listed =
-    !scope?.includeSpamTrash && scope?.labelId !== "SPAM" && scope?.labelId !== "TRASH";
-  const conds: string[] = [];
-  const params: (string | number)[] = [];
-  if (match) {
-    conds.push("m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)");
-    params.push(match);
-  }
-  if (recipientMatch) {
-    conds.push("m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)");
-    params.push(recipientMatch);
-  }
-  if (accountId) {
-    conds.push("m.accountId = ?");
-    params.push(accountId);
-  }
-  if (scope?.excludeAccounts?.length) {
-    conds.push("m.accountId NOT IN (SELECT value FROM json_each(?))");
-    params.push(JSON.stringify(scope.excludeAccounts));
-  }
-  if (scope?.rules) {
-    const { clause, params: ruleParams } = rulesWhere(scope.rules);
-    conds.push(`(${clause})`);
-    params.push(...ruleParams);
-  } else if (scope?.labelId && scope.labelId !== ALL_MAIL_LABEL_ID) {
-    conds.push(HAS_LABEL);
-    params.push(scope.labelId);
-    if (listed) conds.push(NOT_SPAM_TRASH);
-  } else if (listed) {
-    conds.push(NOT_SPAM_TRASH);
-  }
-  if (scope?.mailbox) {
-    const own = scopeWhere(scope.labelId, scope.mailbox);
-    conds.push(own.clause);
-    params.push(...own.params);
-  }
-  if (scope?.unread) conds.push("m.unread = 1");
-  if (scope?.starred) conds.push("m.starred = 1");
-  if (scope?.important) {
-    conds.push(HAS_LABEL);
-    params.push("IMPORTANT");
-  }
-  if (scope?.hasAttachments) conds.push("m.hasAttachments = 1");
-  if (scope?.withinDays) {
-    conds.push("m.date >= ?");
-    params.push(Date.now() - scope.withinDays * 86_400_000);
-  }
-  // Most mailboxes have few drafts. Start with their label index, even for the last page.
-  let source = "messages m";
-  if (drafts) {
-    source =
-      "message_labels d CROSS JOIN messages m ON m.accountId = d.accountId AND m.id = d.messageId";
-    conds.push("d.labelId = 'DRAFT'");
-    if (scope?.rules) {
-      conds.push("d.accountId IN (SELECT value FROM json_each(?))");
-      params.push(JSON.stringify(scope.rules.map((r) => r.accountId)));
-    }
-  }
-  const where = conds.length > 0 ? conds.join(" AND ") : "1";
-  const context = drafts
-    ? ` , EXISTS (SELECT 1 FROM messages other WHERE other.accountId=m.accountId
-      AND other.threadId=m.threadId AND other.id<>m.id AND NOT EXISTS
-      (SELECT 1 FROM message_labels ml WHERE ml.accountId=other.accountId AND ml.messageId=other.id AND ml.labelId='DRAFT')) AS draftInThread`
-    : "";
+  const recipients = toFtsMatch(scope.recipientQuery ?? "", RECIPIENT_FTS_COLUMNS);
+  const narrowed = text || recipients || rules || FILTERS.some((filter) => scope[filter]);
+  if (!narrowed || rules?.length === 0) return { messages: [], hasMore: false };
+
+  const conditions = [
+    ...whenGiven(text, FTS_MATCH),
+    ...whenGiven(recipients, FTS_MATCH),
+    ...accountConditions(accountId, scope),
+    ...viewConditions(scope),
+    ...mailboxConditions(scope),
+    ...filterConditions(scope),
+    ...(drafts ? draftConditions(scope) : []),
+  ];
+  const source = drafts ? FROM_DRAFT_LABEL_INDEX : FROM_MESSAGES;
+  const where = conditions.map(({ clause }) => clause).join(" AND ") || "1";
   const rows = stmt(
-    d,
+    getDb(),
     `
-      SELECT ${SUMMARY_COLUMNS}${context} FROM ${source}
+      SELECT ${SUMMARY_COLUMNS}${drafts ? DRAFT_IN_THREAD_COLUMN : ""} FROM ${source}
       WHERE ${where}
       ORDER BY m.date DESC, m.rowid DESC
       LIMIT ? OFFSET ?
     `,
-  ).all(...params, limit + 1, offset) as unknown as (MessageRow & { draftInThread?: number })[];
-  const hasMore = rows.length > limit;
-  return {
-    messages: rows
-      .slice(0, limit)
-      .map((row) =>
-        row.draftInThread ? { ...rowToSummary(row), draftInThread: true } : rowToSummary(row),
-      ),
-    hasMore,
-  };
+  ).all(...conditions.flatMap(({ params }) => params), limit + 1, offset) as unknown as SearchRow[];
+  return { messages: rows.slice(0, limit).map(rowToSearchSummary), hasMore: rows.length > limit };
 }

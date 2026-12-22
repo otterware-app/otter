@@ -14,7 +14,8 @@ import { backendCache } from "@otter/runtime/cache";
  * offered to copy (its Copy & trash button: the mail goes once the code is used).
  */
 
-import { aliasMailboxName, validAliasMailboxes } from "@otter/contracts";
+import { aliasMailboxName, validAliasMailboxes, type AliasMailbox } from "@otter/contracts";
+import type { NotificationsMode } from "@otter/contracts/settings";
 
 import { findVerificationCode, mentionsVerificationCode } from "@otter/shared/verification-code";
 import { logger } from "@otter/runtime/logger";
@@ -27,7 +28,7 @@ import { getSettings } from "@otter/runtime/preferences/settings-store";
 import * as mailStore from "../storage/mail-store.ts";
 import type { MailboxSession } from "@otter/runtime/connections/session";
 import { bodyText } from "../text.ts";
-import type { MessageSummary } from "@otter/contracts/mail-model";
+import type { MailAccount, MessageSummary } from "@otter/contracts/mail-model";
 
 const MAX_INDIVIDUAL_NOTIFICATIONS = 3;
 
@@ -56,11 +57,59 @@ async function codeIn(session: MailboxSession, m: MessageSummary): Promise<strin
   return findVerificationCode(m.subject, detail ? bodyText(detail) : m.snippet) ?? undefined;
 }
 
-/**
- * Notify about messages an incremental sync just stored. Filters by the
- * notifications setting, drops anything older than the account's previous
- * completed sync, and never notifies for the account's own outgoing mail.
- */
+function worthNotifying(
+  account: MailAccount,
+  added: MessageSummary[],
+  lastSyncAt: number,
+  mode: NotificationsMode,
+): MessageSummary[] {
+  const own = new Set([account.email, ...(account.sendAs ?? [])].map((a) => a.toLowerCase()));
+  return added.filter(
+    (m) =>
+      m.date > lastSyncAt &&
+      m.unread &&
+      !own.has(m.fromEmail.toLowerCase()) &&
+      (mode === "all" || m.labelIds.includes("INBOX")) &&
+      firstCopy(account.id, m),
+  );
+}
+
+function notifyOfAll(account: MailAccount, messages: MessageSummary[]): void {
+  const newest = messages.reduce((a, b) => (b.date > a.date ? b : a));
+  platform().notify({
+    category: "mail",
+    title: `Mail · ${accountLabel(account)}`,
+    body: `${messages.length} new messages`,
+    open: { accountId: account.id, messageId: newest.id },
+  });
+}
+
+async function notifyOfEach(
+  session: MailboxSession,
+  account: MailAccount,
+  messages: MessageSummary[],
+  aliases: AliasMailbox[],
+): Promise<void> {
+  for (const m of messages) {
+    const about = m.subject || m.snippet;
+    const code = await codeIn(session, m);
+    if (!session.current()) return;
+    const alias = aliasMailboxFor(aliases, m);
+    platform().notify({
+      category: "mail",
+      title: `Mail · ${alias ? aliasMailboxName(alias) : accountLabel(account)}`,
+      subtitle: m.fromName || m.fromEmail,
+      body: code && !about.includes(code) ? `${about}\nCode: ${code}` : about,
+      open: {
+        accountId: account.id,
+        messageId: m.id,
+        ...(alias ? { mailbox: alias.address.toLowerCase() } : {}),
+      },
+      code,
+    });
+  }
+}
+
 export async function notifyNewMail(
   session: MailboxSession,
   added: MessageSummary[],
@@ -68,60 +117,20 @@ export async function notifyNewMail(
 ): Promise<void> {
   try {
     if (added.length === 0 || !session.current()) return;
-    const { accountId } = session;
-    const settings = await getSettings();
-    if (settings.notificationsMode === "off" || !session.current()) return;
-    const account = await getAccount(accountId);
+    const { notificationsMode } = await getSettings();
+    if (notificationsMode === "off" || !session.current()) return;
+    const account = await getAccount(session.accountId);
     if (!account || !session.current()) return;
-
-    const own = new Set([account.email, ...(account.sendAs ?? [])].map((a) => a.toLowerCase()));
-    const cutoff = prevLastSyncAt ?? 0;
-    const fresh = added.filter(
-      (m) =>
-        m.date > cutoff &&
-        m.unread &&
-        !own.has(m.fromEmail.toLowerCase()) &&
-        (settings.notificationsMode === "all" || m.labelIds.includes("INBOX")) &&
-        firstCopy(accountId, m),
-    );
+    const fresh = worthNotifying(account, added, prevLastSyncAt ?? 0, notificationsMode);
     if (fresh.length === 0) return;
-
     const off = turnedOffMailboxes();
-    const aliases = validAliasMailboxes(
-      account,
-      (await listAccounts()).map((a) => a.email),
-    ).filter((alias) => !off.has(alias.address.toLowerCase()));
+    const addresses = (await listAccounts()).map((a) => a.email);
+    const aliases = validAliasMailboxes(account, addresses).filter(
+      (alias) => !off.has(alias.address.toLowerCase()),
+    );
     if (!session.current()) return;
-    const mailbox = accountLabel(account);
-    if (fresh.length <= MAX_INDIVIDUAL_NOTIFICATIONS) {
-      for (const m of fresh) {
-        const about = m.subject || m.snippet;
-        const code = await codeIn(session, m);
-        if (!session.current()) return;
-        const alias = aliasMailboxFor(aliases, m);
-        platform().notify({
-          category: "mail",
-          title: `Mail · ${alias ? aliasMailboxName(alias) : mailbox}`,
-          subtitle: m.fromName || m.fromEmail,
-          // The code in the text too, for notifications without buttons (Linux, browsers).
-          body: code && !about.includes(code) ? `${about}\nCode: ${code}` : about,
-          open: {
-            accountId,
-            messageId: m.id,
-            ...(alias ? { mailbox: alias.address.toLowerCase() } : {}),
-          },
-          code,
-        });
-      }
-    } else {
-      const newest = fresh.reduce((a, b) => (b.date > a.date ? b : a));
-      platform().notify({
-        category: "mail",
-        title: `Mail · ${mailbox}`,
-        body: `${fresh.length} new messages`,
-        open: { accountId, messageId: newest.id },
-      });
-    }
+    if (fresh.length > MAX_INDIVIDUAL_NOTIFICATIONS) notifyOfAll(account, fresh);
+    else await notifyOfEach(session, account, fresh, aliases);
   } catch (err) {
     if (session.current()) logger.failure("notifier", "notifyNewMail failed", err);
   }

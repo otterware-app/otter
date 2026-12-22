@@ -48,64 +48,66 @@ function isOwnMail(accountId: string, message: ApiMessage): boolean {
   );
 }
 
+const targetFolder = (labelIds: string[]): string | undefined =>
+  ["TRASH", "SPAM"].find((id) => labelIds.includes(id)) ??
+  labelIds.find((id) => id.startsWith(FOLDER_PREFIX)) ??
+  [ARCHIVE_LABEL_ID, SNOOZED_LABEL_ID, "INBOX"].find((id) => labelIds.includes(id));
+
+function folderAfterLeaving(accountId: string, message: ApiMessage, left: string) {
+  if (["SPAM", "TRASH", ARCHIVE_LABEL_ID].includes(left)) {
+    const received = isOwnMail(accountId, message) ? "sentitems" : "inbox";
+    return wellKnownId(accountId, message.isDraft ? "drafts" : received);
+  }
+  const archivable = left === "INBOX" || left.startsWith(FOLDER_PREFIX);
+  return archivable ? wellKnownId(accountId, "archive") : null;
+}
+
 async function destination(
   accountId: string,
   message: ApiMessage,
   change: LabelChange,
   wholeThread: boolean,
 ): Promise<string | null> {
-  const add = change.addLabelIds ?? [];
-  const remove = change.removeLabelIds ?? [];
   const current = folderLabel(accountId, message.parentFolderId);
-  const ownMail = isOwnMail(accountId, message);
-  const target =
-    add.find((l) => l === "TRASH") ??
-    add.find((l) => l === "SPAM") ??
-    add.find((l) => l.startsWith(FOLDER_PREFIX)) ??
-    add.find((l) => l === ARCHIVE_LABEL_ID) ??
-    add.find((l) => l === SNOOZED_LABEL_ID) ??
-    add.find((l) => l === "INBOX");
+  const target = targetFolder(change.addLabelIds ?? []);
   if (target) {
-    if (target === current) return null;
-    if (wholeThread && ownMail && target !== "TRASH") return null;
-    return folderOfLabel(accountId, target);
+    const ownMailStays = wholeThread && target !== "TRASH" && isOwnMail(accountId, message);
+    return target === current || ownMailStays ? null : folderOfLabel(accountId, target);
   }
-  if (current && remove.includes(current)) {
-    if (current === "SPAM" || current === "TRASH" || current === ARCHIVE_LABEL_ID) {
-      return wellKnownId(accountId, message.isDraft ? "drafts" : ownMail ? "sentitems" : "inbox");
-    }
-    if (current === "INBOX" || current.startsWith(FOLDER_PREFIX)) {
-      return wellKnownId(accountId, "archive");
-    }
-  }
-  return null;
+  if (!current || !change.removeLabelIds?.includes(current)) return null;
+  return folderAfterLeaving(accountId, message, current);
+}
+
+function editedCategories(
+  message: ApiMessage,
+  added: Set<string>,
+  removed: Set<string>,
+): string[] | null {
+  const categories = new Set(message.categories ?? []);
+  const namesOf = (labelIds: Set<string>) =>
+    [...labelIds].map(categoryOf).filter((name) => !!name) as string[];
+  const newNames = namesOf(added).filter((name) => !categories.has(name));
+  for (const name of newNames) categories.add(name);
+  const droppedNames = namesOf(removed).filter((name) => categories.delete(name));
+  return newNames.length > 0 || droppedNames.length > 0 ? [...categories] : null;
 }
 
 function patchFor(message: ApiMessage, change: LabelChange): Record<string, unknown> | null {
-  const add = new Set(change.addLabelIds ?? []);
-  const remove = new Set(change.removeLabelIds ?? []);
+  const added = new Set(change.addLabelIds);
+  const removed = new Set(change.removeLabelIds);
+  const switched = (labelId: string, isOn: boolean): "on" | "off" | null => {
+    if (added.has(labelId) && !isOn) return "on";
+    return removed.has(labelId) && isOn ? "off" : null;
+  };
   const patch: Record<string, unknown> = {};
-  if (add.has("UNREAD") && message.isRead !== false) patch.isRead = false;
-  if (remove.has("UNREAD") && message.isRead === false) patch.isRead = true;
-  const flagged = message.flag?.flagStatus === "flagged";
-  if (add.has("STARRED") && !flagged) patch.flag = { flagStatus: "flagged" };
-  if (remove.has("STARRED") && flagged) patch.flag = { flagStatus: "notFlagged" };
-  if (add.has("IMPORTANT") && message.importance !== "high") patch.importance = "high";
-  if (remove.has("IMPORTANT") && message.importance === "high") patch.importance = "normal";
-  const categories = new Set(message.categories ?? []);
-  let edited = false;
-  for (const id of add) {
-    const name = categoryOf(id);
-    if (name && !categories.has(name)) {
-      categories.add(name);
-      edited = true;
-    }
-  }
-  for (const id of remove) {
-    const name = categoryOf(id);
-    if (name && categories.delete(name)) edited = true;
-  }
-  if (edited) patch.categories = [...categories];
+  const unread = switched("UNREAD", message.isRead === false);
+  if (unread) patch.isRead = unread === "off";
+  const starred = switched("STARRED", message.flag?.flagStatus === "flagged");
+  if (starred) patch.flag = { flagStatus: starred === "on" ? "flagged" : "notFlagged" };
+  const important = switched("IMPORTANT", message.importance === "high");
+  if (important) patch.importance = important === "on" ? "high" : "normal";
+  const categories = editedCategories(message, added, removed);
+  if (categories) patch.categories = categories;
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
@@ -333,88 +335,80 @@ async function retag(accountId: string, from: string, to: string | null): Promis
   );
 }
 
-/**
- * Renames and/or recolors a label. Outlook can't rename a category, so a
- * renamed one is made anew and moved onto its messages (nested ones too,
- * "Old/child" → "New/child"). A folder is renamed, or moved under another.
- */
-export async function updateLabel(
-  accountId: string,
-  params: {
-    labelId: string;
-    name?: string;
-    color?: { backgroundColor: string; textColor: string };
-  },
-): Promise<void> {
-  const category = categoryOf(params.labelId);
-  if (category !== null) {
-    const all = await masterCategories(accountId);
-    const own = all.find((c) => c.displayName === category);
-    if (!own) throw new Error(`The category ${category} isn't in Outlook anymore.`);
-    const color = params.color ? nearestPreset(params.color.backgroundColor) : own.color;
-    if (params.name && params.name !== category) {
-      const nested = all.filter((c) => c.displayName.startsWith(`${category}/`));
-      for (const old of [own, ...nested]) {
-        const name = params.name + old.displayName.slice(category.length);
-        if (!all.some((c) => c.displayName === name)) {
-          await graph(accountId, "/me/outlook/masterCategories", {
-            method: "POST",
-            body: { displayName: name, color: old === own ? color : old.color },
-          });
-        }
-        await retag(accountId, old.displayName, name);
-        renameCachedLabel(accountId, categoryLabel(old.displayName), categoryLabel(name));
-        await graph(accountId, `/me/outlook/masterCategories/${encodeURIComponent(old.id)}`, {
-          method: "DELETE",
-        });
-      }
-    } else if (color !== own.color) {
-      await graph(accountId, `/me/outlook/masterCategories/${encodeURIComponent(own.id)}`, {
-        method: "PATCH",
-        body: { color },
-      });
-    }
-    await readMailbox(accountId);
-    return;
-  }
+type LabelEdit = {
+  labelId: string;
+  name?: string;
+  color?: { backgroundColor: string; textColor: string };
+};
 
-  if (!params.labelId.startsWith(FOLDER_PREFIX))
-    throw new Error("Outlook's own folders can't be renamed.");
-  if (!params.name) return;
-  const mailbox = await ensureMailbox(accountId);
-  const folderId = params.labelId.slice(FOLDER_PREFIX.length);
-  const folder = mailbox.folders.find((f) => f.id === folderId);
+const MASTER_CATEGORIES = "/me/outlook/masterCategories";
+const categoryPath = (category: MasterCategory) =>
+  `${MASTER_CATEGORIES}/${encodeURIComponent(category.id)}`;
+
+async function updateCategory(accountId: string, category: string, edit: LabelEdit): Promise<void> {
+  const all = await masterCategories(accountId);
+  const own = all.find((c) => c.displayName === category);
+  if (!own) throw new Error(`The category ${category} isn't in Outlook anymore.`);
+  const color = edit.color ? nearestPreset(edit.color.backgroundColor) : own.color;
+  if (edit.name && edit.name !== category) {
+    const nested = all.filter((c) => c.displayName.startsWith(`${category}/`));
+    for (const old of [{ ...own, color }, ...nested]) {
+      const displayName = edit.name + old.displayName.slice(category.length);
+      if (!all.some((c) => c.displayName === displayName)) {
+        const body = { displayName, color: old.color };
+        await graph(accountId, MASTER_CATEGORIES, { method: "POST", body });
+      }
+      await retag(accountId, old.displayName, displayName);
+      renameCachedLabel(accountId, categoryLabel(old.displayName), categoryLabel(displayName));
+      await graph(accountId, categoryPath(old), { method: "DELETE" });
+    }
+  } else if (color !== own.color) {
+    await graph(accountId, categoryPath(own), { method: "PATCH", body: { color } });
+  }
+  await readMailbox(accountId);
+}
+
+const folderPath = (folderId: string) => `/me/mailFolders/${encodeURIComponent(folderId)}`;
+
+function splitFolderName(name: string): { parent: string; leaf: string } {
+  const cut = name.lastIndexOf("/");
+  return { parent: name.slice(0, Math.max(0, cut)), leaf: name.slice(cut + 1) };
+}
+
+async function renameFolder(accountId: string, folderId: string, name: string): Promise<void> {
+  const { folders } = await ensureMailbox(accountId);
+  const folder = folders.find((f) => f.id === folderId);
   if (!folder) throw new Error("That folder isn't in Outlook anymore.");
-  const cut = params.name.lastIndexOf("/");
-  const parentPath = cut < 0 ? "" : params.name.slice(0, cut);
-  const leaf = params.name.slice(cut + 1);
-  const currentParent = folder.name.includes("/")
-    ? folder.name.slice(0, folder.name.lastIndexOf("/"))
-    : "";
-  let path = `/me/mailFolders/${encodeURIComponent(folderId)}`;
-  if (parentPath !== currentParent) {
-    const parent = parentPath
-      ? mailbox.folders.find((f) => f.name === parentPath)?.id
-      : "msgfolderroot";
-    if (!parent) throw new Error(`There's no folder ${parentPath} to move it into.`);
+  const before = splitFolderName(folder.name);
+  const { parent, leaf } = splitFolderName(name);
+  let path = folderPath(folderId);
+  if (parent !== before.parent) {
+    const destinationId = parent ? folders.find((f) => f.name === parent)?.id : "msgfolderroot";
+    if (!destinationId) throw new Error(`There's no folder ${parent} to move it into.`);
     const moved = await graph<{ id: string }>(accountId, `${path}/move`, {
       method: "POST",
-      body: { destinationId: parent },
+      body: { destinationId },
     });
-    path = `/me/mailFolders/${encodeURIComponent(moved.id)}`;
+    path = folderPath(moved.id);
   }
-  if (leaf !== folder.name.slice(folder.name.lastIndexOf("/") + 1)) {
+  if (leaf !== before.leaf)
     await graph(accountId, path, { method: "PATCH", body: { displayName: leaf } });
-  }
   const after = await readMailbox(accountId);
-  for (const old of mailbox.folders.filter(
-    (f) => f.name === folder.name || f.name.startsWith(`${folder.name}/`),
-  )) {
-    const name = params.name + old.name.slice(folder.name.length);
-    const current = after.folders.find((f) => f.name === name);
-    if (current && current.id !== old.id)
+  for (const old of folders.filter((f) => `${f.name}/`.startsWith(`${folder.name}/`))) {
+    const renamed = name + old.name.slice(folder.name.length);
+    const current = after.folders.find((f) => f.name === renamed) ?? old;
+    if (current.id !== old.id)
       renameCachedLabel(accountId, `${FOLDER_PREFIX}${old.id}`, `${FOLDER_PREFIX}${current.id}`);
   }
+}
+
+export async function updateLabel(accountId: string, edit: LabelEdit): Promise<void> {
+  const category = categoryOf(edit.labelId);
+  if (category !== null) return updateCategory(accountId, category, edit);
+  if (!edit.labelId.startsWith(FOLDER_PREFIX))
+    throw new Error("Outlook's own folders can't be renamed.");
+  if (!edit.name) return;
+  await renameFolder(accountId, edit.labelId.slice(FOLDER_PREFIX.length), edit.name);
 }
 
 export async function deleteLabel(accountId: string, labelId: string): Promise<void> {
@@ -423,20 +417,12 @@ export async function deleteLabel(accountId: string, labelId: string): Promise<v
     await retag(accountId, category, null);
     const own = (await masterCategories(accountId)).find((c) => c.displayName === category);
     if (own) {
-      await graph(accountId, `/me/outlook/masterCategories/${encodeURIComponent(own.id)}`, {
-        method: "DELETE",
-      });
+      await graph(accountId, categoryPath(own), { method: "DELETE" });
     }
   } else if (labelId.startsWith(FOLDER_PREFIX)) {
     const mailbox = await ensureMailbox(accountId);
     const folder = mailbox.folders.find((f) => f.id === labelId.slice(FOLDER_PREFIX.length));
-    await graph(
-      accountId,
-      `/me/mailFolders/${encodeURIComponent(labelId.slice(FOLDER_PREFIX.length))}`,
-      {
-        method: "DELETE",
-      },
-    );
+    await graph(accountId, folderPath(labelId.slice(FOLDER_PREFIX.length)), { method: "DELETE" });
     if (folder)
       for (const child of mailbox.folders.filter(
         (f) => f.name === folder.name || f.name.startsWith(`${folder.name}/`),
