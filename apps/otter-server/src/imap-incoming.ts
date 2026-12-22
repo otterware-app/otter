@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Deferred from "effect/Deferred";
 import { connect } from "cloudflare:sockets";
-import { connectImap, type ImapClient } from "@otter/extension-mail/imap";
+import { openImap, type ScopedImapClient as ImapClient } from "@otter/extension-mail/imap";
 import {
   credential,
   sameSettings,
@@ -13,12 +13,23 @@ import {
 import type { Env } from "./env.ts";
 import { type MailCursor, type CheckResult, type IncomingMessage } from "./incoming.ts";
 
-async function tcp(host: string, port: number, options: { tls: boolean }) {
+async function tcp(host: string, port: number, options: { tls: boolean; signal?: AbortSignal }) {
   let socket = connect(
     { hostname: host, port },
     { secureTransport: options.tls ? "on" : "starttls", allowHalfOpen: false },
   );
-  await socket.opened;
+  const close = () => {
+    void socket.close().catch(() => {});
+  };
+  options.signal?.addEventListener("abort", close, { once: true });
+  try {
+    await socket.opened;
+  } catch (error) {
+    if (!options.signal?.aborted) close();
+    throw error;
+  } finally {
+    options.signal?.removeEventListener("abort", close);
+  }
   let reader = socket.readable.getReader();
   let writer = socket.writable.getWriter();
   return {
@@ -37,9 +48,7 @@ async function tcp(host: string, port: number, options: { tls: boolean }) {
       reader = socket.readable.getReader();
       writer = socket.writable.getWriter();
     },
-    close: () => {
-      void socket.close().catch(() => {});
-    },
+    close,
   };
 }
 
@@ -54,7 +63,7 @@ function imapOptions(
     ...settings.imap,
     security: localTest ? ("none" as const) : settings.imap.security,
     auth: { user: settings.username, pass: password },
-    connect: localTest ? (host: string, port: number) => tcp(host, port, { tls: false }) : tcp,
+    connect: tcp,
     timeoutMs: 8000,
   };
 }
@@ -95,11 +104,7 @@ function inspect<A>(
   return Effect.scoped(
     Effect.gen(function* () {
       const options = yield* savedMailbox(env, row);
-      const client = yield* Effect.acquireRelease(
-        attempt((signal) => connectImap(options, signal)),
-        (client) => Effect.sync(() => client.close()),
-        { interruptible: true },
-      );
+      const client = yield* openImap(options);
       return yield* use(client).pipe(Effect.timeout(timeoutMs));
     }),
   ).pipe(Effect.mapError(asFailure), Effect.withSpan("Notifications.IMAP"));
@@ -107,20 +112,15 @@ function inspect<A>(
 
 const waitForArrival = Effect.fn("IMAP.waitForArrival")(function* (client: ImapClient) {
   const changed = yield* Deferred.make<void>();
-  yield* Effect.acquireUseRelease(
-    attempt(() =>
-      client.idle((update) => {
-        if (update.type === "exists") Deferred.doneUnsafe(changed, Effect.void);
-      }),
-    ),
-    (idle) =>
-      Effect.raceFirst(
-        Deferred.await(changed),
-        attempt(() => idle.done),
-      ).pipe(Effect.timeoutOption(20_000)),
-    (idle) => Effect.promise(() => idle.stop()),
+  const idle = yield* Effect.acquireRelease(
+    client.idle((update) => {
+      if (update.type === "exists") Deferred.doneUnsafe(changed, Effect.void);
+    }),
+    (idle) => idle.stop(),
+    { interruptible: true },
   );
-});
+  yield* Effect.raceFirst(Deferred.await(changed), idle.done).pipe(Effect.timeoutOption(20_000));
+}, Effect.scoped);
 
 export const imapCheck = Effect.fnUntraced(function* (
   env: Env,
@@ -139,7 +139,7 @@ export const imapCheck = Effect.fnUntraced(function* (
           ? structuredClone(previous)
           : { provider: "imap", folders: {} };
       const messages: IncomingMessage[] = [];
-      const listed = yield* attempt(() => client.list());
+      const listed = yield* client.list();
       const excluded = listed.filter(
         (folder) =>
           ["\\Sent", "\\Drafts", "\\Junk", "\\Trash"].includes(folder.specialUse ?? "") ||
@@ -172,18 +172,16 @@ export const imapCheck = Effect.fnUntraced(function* (
       cursor.folderOffset = (offset + 49) % Math.max(1, others.length);
       const seen = new Set(cursor.seen ?? []);
       const check = Effect.fnUntraced(function* (path: string) {
-        const selected = yield* attempt(() => client.select(path, { readOnly: true }));
+        const selected = yield* client.select(path, { readOnly: true });
         const baseline = cursor.folders?.[path];
-        const next = selected.uidNext ?? (yield* attempt(() => client.status(path))).uidNext;
+        const next = selected.uidNext ?? (yield* client.status(path)).uidNext;
         if (next === null) return yield* Effect.fail(new NotificationFailure(false));
         if (baseline?.uidValidity === selected.uidValidity && next > baseline.uidNext) {
-          const found = yield* attempt(() =>
-            client.fetch(`${baseline.uidNext}:*`, {
-              flags: true,
-              internalDate: true,
-              headers: ["Message-ID"],
-            }),
-          );
+          const found = yield* client.fetch(`${baseline.uidNext}:*`, {
+            flags: true,
+            internalDate: true,
+            headers: ["Message-ID"],
+          });
           for (const message of found.slice(-100)) {
             const reference = message.headers?.["message-id"]?.trim();
             const digest = reference
@@ -231,7 +229,7 @@ export const imapCheck = Effect.fnUntraced(function* (
         client.capabilities.has("IDLE") &&
         folders.some((f) => f.path.toUpperCase() === "INBOX")
       ) {
-        yield* attempt(() => client.select("INBOX", { readOnly: true }));
+        yield* client.select("INBOX", { readOnly: true });
         yield* waitForArrival(client);
         yield* check("INBOX");
       }
@@ -255,12 +253,9 @@ export const imapEligible = Effect.fnUntraced(function* (
     row,
     15_000,
     Effect.fnUntraced(function* (client: ImapClient) {
-      if (
-        (yield* attempt(() => client.select(folder, { readOnly: true }))).uidValidity !==
-        message.uidValidity
-      )
+      if ((yield* client.select(folder, { readOnly: true })).uidValidity !== message.uidValidity)
         return false;
-      const current = (yield* attempt(() => client.fetch(message.messageId, { flags: true }))).find(
+      const current = (yield* client.fetch(message.messageId, { flags: true })).find(
         (m) => String(m.uid) === message.messageId,
       );
       return Boolean(

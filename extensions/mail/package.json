@@ -36,7 +36,7 @@
     "./ui/mail-schedule": "./ui/mail-schedule.tsx",
     "./ui/pdf-viewer": "./ui/pdf-viewer.tsx",
     "./ui/provider-mark": "./ui/provider-mark.tsx",
-    "./imap": "./core/protocols/imap/relay.ts",
+    "./imap": "./core/protocols/imap/index.ts",
     "./core": "./core/index.ts"
   },
   "scripts": {

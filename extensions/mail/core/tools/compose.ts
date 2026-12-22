@@ -1,4 +1,3 @@
-import { attempt } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import { mail as mailOperations } from "../operations/mail.ts";
 import { toBase64 } from "@otter/shared/bytes";
@@ -165,7 +164,7 @@ const compose = Effect.fn("Agents.compose")(function* (
   const { files } = ctx.caller;
   for (const path of strList(args, "attachments") ?? []) {
     if (!files) return yield* Effect.fail(new Error("Attaching files needs the Mac app."));
-    const { name, bytes } = yield* attempt(() => files.read(path));
+    const { name, bytes } = yield* files.read(path);
     attachments.push(attachment(name, mimeTypeOf(name), bytes));
   }
   const written = typeof args.body === "string" ? args.body.trimEnd() : "";

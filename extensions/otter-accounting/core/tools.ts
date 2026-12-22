@@ -1,4 +1,4 @@
-import { attempt, evaluate, optInt, optStr, type AgentTool } from "@otter/core/extension-kit";
+import { evaluate, optInt, optStr, type AgentTool } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import { proofSaysSchema } from "@otter/contracts/accounting";
 import { formatMoney } from "../shared/money.ts";
@@ -297,7 +297,7 @@ export const accountingTools: AgentTool[] = [
           evaluate(() => receipt(workspace.id, optStr(args, "receiptId"))),
         );
         const bytes = yield* accounting.proofBytes(workspace.id, proof.id);
-        const path = yield* attempt(() => ctx.caller.files!.save(proof.name, bytes));
+        const path = yield* ctx.caller.files!.save(proof.name, bytes);
         return { path, filename: proof.name, mimeType: proof.contentType, size: bytes.length };
       }),
   },

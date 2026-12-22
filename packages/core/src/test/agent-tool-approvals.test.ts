@@ -50,7 +50,7 @@ function inChat(chatId: string, answer: "session" | "deny", mode = "approval-req
   return {
     asked,
     caller: {
-      mode: async () => mode as "approval-required" | "full-access",
+      mode: () => Effect.succeed(mode as "approval-required" | "full-access"),
       turn: () => ({ requestId, emit }),
     },
   };
@@ -135,11 +135,12 @@ it("drops a queued change and a pending permission check when the login changes"
   const { caller, asked } = inChat("outgoing", "session");
   const reading = gate();
   const finish = gate();
-  caller.mode = async () => {
-    reading.resolve();
-    await finish.promise;
-    return "approval-required";
-  };
+  caller.mode = () =>
+    Effect.promise(async () => {
+      reading.resolve();
+      await finish.promise;
+      return "approval-required" as const;
+    });
   const request = { url: "https://example.test" };
   const check = Effect.runPromise(runAgentTool(caller, "browser_open", request));
   await reading.promise;

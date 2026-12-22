@@ -30,7 +30,7 @@ import {
   maskSecrets,
 } from "./agent-secrets.ts";
 export { accountDb, transaction } from "./account-store.ts";
-export { readAgentSecret, writeDeviceSecret, commitSecrets } from "./agent-secrets.ts";
+export { readAgentSecret, commitSecrets } from "./agent-secrets.ts";
 import { logger } from "../logger.ts";
 import type { SqlDatabase } from "../platform.ts";
 import { getOtterUser, RelayError } from "./otter-account.ts";
@@ -371,7 +371,7 @@ export const syncAccountData = Effect.fnUntraced(function* () {
   }
   cycle.timer?.interruptUnsafe();
   cycle.timer = undefined;
-  const job = Effect.runFork(sync(cycle));
+  const job = yield* Effect.forkDetach(sync(cycle), { startImmediately: true });
   cycle.running = job;
   job.addObserver(() => {
     cycle.running = undefined;

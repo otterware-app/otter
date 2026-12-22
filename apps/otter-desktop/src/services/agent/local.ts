@@ -51,21 +51,20 @@ export function attachmentPath(attachment: ChatAttachment): string {
 }
 
 export const deviceFiles: ToolFiles = {
-  save: (name, bytes) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const dir = path.join(yield* attachmentsDir, "mail", randomUUID());
-        yield* attempt(() => fs.mkdir(dir, { recursive: true }));
-        const file = path.join(dir, path.basename(name).replace(/^\.+/, "_") || "attachment");
-        yield* attempt(() => fs.writeFile(file, bytes));
-        return file;
-      }),
-    ),
-  async read(file) {
+  save: Effect.fnUntraced(function* (name: string, bytes: Uint8Array) {
+    const dir = path.join(yield* attachmentsDir, "mail", randomUUID());
+    yield* attempt(() => fs.mkdir(dir, { recursive: true }));
+    const file = path.join(dir, path.basename(name).replace(/^\.+/, "_") || "attachment");
+    yield* attempt(() => fs.writeFile(file, bytes));
+    return file;
+  }, Effect.uninterruptible),
+  read: Effect.fnUntraced(function* (file: string) {
     const resolved = file.startsWith("~/") ? path.join(os.homedir(), file.slice(2)) : file;
-    if (!path.isAbsolute(resolved)) throw new Error(`Give the file's full path: ${file}`);
-    return { name: path.basename(resolved), bytes: new Uint8Array(await fs.readFile(resolved)) };
-  },
+    if (!path.isAbsolute(resolved))
+      return yield* Effect.fail(new Error(`Give the file's full path: ${file}`));
+    const bytes = yield* attempt((signal) => fs.readFile(resolved, { signal }));
+    return { name: path.basename(resolved), bytes: new Uint8Array(bytes) };
+  }),
 };
 
 /**

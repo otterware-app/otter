@@ -11,9 +11,10 @@ const fixture = vi.hoisted(() => ({
     smtp: { host: "smtp.example.com", port: 465, security: "tls" },
   },
   open: vi.fn(),
+  connect: vi.fn(),
 }));
-vi.mock("cloudflare:sockets", () => ({ connect: vi.fn() }));
-vi.mock("@otter/extension-mail/imap", () => ({ connectImap: fixture.open }));
+vi.mock("cloudflare:sockets", () => ({ connect: fixture.connect }));
+vi.mock("@otter/extension-mail/imap", () => ({ openImap: fixture.open }));
 vi.mock("./notification-connections.ts", async (original) => ({
   ...(await original<typeof import("./notification-connections.ts")>()),
   credential: () =>
@@ -26,15 +27,17 @@ function envFor(settings = fixture.settings) {
 }
 const row = { user_id: "owner", email: "test@example.com", provider: "imap" } as Connection;
 function client() {
-  const stop = vi.fn(async () => {});
+  const stop = vi.fn(() => Effect.void);
   const session = {
-    list: vi.fn(async () => [{ path: "INBOX", selectable: true }]),
-    select: vi.fn(async () => ({ uidNext: 2, uidValidity: 100 })),
+    list: vi.fn(() => Effect.succeed([{ path: "INBOX", selectable: true }])),
+    select: vi.fn(() => Effect.succeed({ uidNext: 2, uidValidity: 100 })),
     capabilities: new Set(["IDLE"]),
-    idle: vi.fn(async () => ({ done: new Promise<void>(() => {}), stop })),
+    idle: vi.fn(() => Effect.succeed({ done: Effect.never, stop })),
     close: vi.fn(),
   };
-  fixture.open.mockResolvedValue(session);
+  fixture.open.mockReturnValue(
+    Effect.acquireRelease(Effect.succeed(session), () => Effect.sync(session.close)),
+  );
   return { ...session, stop };
 }
 beforeEach(() => {
@@ -74,7 +77,7 @@ it("stops a pending IDLE read when the account disconnects", async () => {
 
 it("closes a stuck connection and marks the check retryable", async () => {
   const session = client();
-  session.list.mockReturnValueOnce(new Promise(() => {}));
+  session.list.mockReturnValueOnce(Effect.never);
   const result = expect(
     Effect.runPromise(imapCheck(envFor(), row, undefined, false, false)),
   ).rejects.toMatchObject({
@@ -90,4 +93,38 @@ it("skips a final eligibility read if the linked account has changed", async () 
   const message = { messageId: "1", folder: "INBOX", uidValidity: 100, inbox: true };
   expect(await Effect.runPromise(imapEligible(env, row, message, "inbox"))).toBe(false);
   expect(fixture.open).not.toHaveBeenCalled();
+});
+
+it.each(["dropped", "interrupted"])("closes a socket %s while opening", async (reason) => {
+  const { openImap } = await vi.importActual<typeof import("@otter/extension-mail/imap")>(
+    "@otter/extension-mail/imap",
+  );
+  fixture.open.mockImplementationOnce(openImap);
+  const close = vi.fn(async () => {});
+  fixture.connect.mockImplementationOnce(() => ({
+    opened:
+      reason === "dropped" ? Promise.reject(new Error("disconnected")) : new Promise(() => {}),
+    close,
+  }));
+  const lifetime = new AbortController();
+  const result = Effect.runPromise(imapCheck(envFor(), row, undefined, false, false), {
+    signal: lifetime.signal,
+  });
+  if (reason === "interrupted") {
+    await vi.advanceTimersByTimeAsync(1);
+    lifetime.abort();
+    await expect(result).rejects.toBeDefined();
+  } else {
+    await expect(result).rejects.toMatchObject({ reauthorize: false });
+  }
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("asks for sign-in again on IMAP authentication failure", async () => {
+  fixture.open.mockReturnValueOnce(Effect.fail(Object.assign(new Error(), { kind: "auth" })));
+  await expect(
+    Effect.runPromise(imapCheck(envFor(), row, undefined, false, false)),
+  ).rejects.toMatchObject({
+    reauthorize: true,
+  });
 });

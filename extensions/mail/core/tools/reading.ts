@@ -1,4 +1,4 @@
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import { mail as mailOperations } from "../operations/mail.ts";
 import {
@@ -322,9 +322,7 @@ export const readingTools: AgentTool[] = [
             new Error(`Message ${messageId} has no attachment ${attachmentId}.`),
           );
         const bytes = yield* getAttachmentBytes(account.id, messageId, attachmentId);
-        const path = yield* attempt(() =>
-          ctx.caller.files!.save(meta.filename || "attachment", bytes),
-        );
+        const path = yield* ctx.caller.files!.save(meta.filename || "attachment", bytes);
         return { path, filename: meta.filename, mimeType: meta.mimeType, size: bytes.length };
       }),
   },

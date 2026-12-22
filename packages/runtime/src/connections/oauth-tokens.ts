@@ -50,7 +50,7 @@ export function oauthTokens<T extends Access>(
           return Effect.void;
         }),
       );
-      const fiber = Effect.runFork(read);
+      const fiber = yield* Effect.forkDetach(read, { startImmediately: true });
       cache.loading = fiber;
       fiber.addObserver(() => {
         cache.loading = undefined;
@@ -155,7 +155,7 @@ export function oauthTokens<T extends Access>(
       }
       return result;
     });
-    const result = Effect.runFork(refresh);
+    const result = yield* Effect.forkDetach(refresh, { startImmediately: true });
     cache.refreshes.set(previous, { current: owner.current, result });
     result.addObserver(() => {
       if (cache.refreshes.get(previous)?.result === result) cache.refreshes.delete(previous);

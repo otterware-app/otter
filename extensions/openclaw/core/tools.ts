@@ -101,7 +101,7 @@ export function createToolHost(
     if (!caller) {
       caller = {
         // A change asks in the chat first unless the agent has full access, as Claude's and Codex's do.
-        mode: () => Effect.runPromise(Effect.map(settings, (value) => value.runtimeMode)),
+        mode: () => Effect.map(settings, (value) => value.runtimeMode),
         tools: [updateScheduledTask(sessionKey)],
         turn: () => {
           const turn = turnFor(sessionKey, toolRuns.get(sessionKey));

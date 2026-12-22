@@ -8,13 +8,13 @@ import type { Emit, RuntimeMode } from "@otter/contracts/agent-model";
 import type * as Effect from "effect/Effect";
 
 export type ToolFiles = {
-  save(name: string, bytes: Uint8Array): Promise<string>;
-  read(path: string): Promise<{ name: string; bytes: Uint8Array }>;
+  save(name: string, bytes: Uint8Array): Effect.Effect<string, Error>;
+  read(path: string): Effect.Effect<{ name: string; bytes: Uint8Array }, Error>;
 };
 
 export type ToolCaller = {
   /** The chat's runtime mode now: full access makes changes without asking. */
-  mode(): RuntimeMode | Promise<RuntimeMode>;
+  mode(): RuntimeMode | Effect.Effect<RuntimeMode, Error>;
   turn(): { requestId: string; emit: Emit } | null;
   access?(): AgentAccess;
   files?: ToolFiles;

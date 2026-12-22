@@ -107,10 +107,6 @@ export function commitSecrets(
   );
 }
 
-export function writeDeviceSecret(key: string, value: string | null, current = () => true) {
-  return Effect.runPromise(commitSecrets(new Map([[key, value]]), current, () => undefined));
-}
-
 export function maskSecrets(keys: Iterable<string>, through?: number) {
   for (const key of keys) {
     if (through !== undefined) {

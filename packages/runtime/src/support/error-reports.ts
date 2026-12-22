@@ -30,15 +30,15 @@ const loadId = Effect.gen(function* () {
   return reportId;
 });
 
-const reportId = Effect.suspend(() => {
+const reportId = Effect.gen(function* () {
   const current = installation();
-  if (current.id) return Fiber.join(current.id);
-  const id = Effect.runFork(loadId);
+  if (current.id) return yield* Fiber.join(current.id);
+  const id = yield* Effect.forkDetach(loadId, { startImmediately: true });
   current.id = id;
   id.addObserver((exit) => {
     if (exit._tag === "Failure") current.id = undefined;
   });
-  return Fiber.join(id);
+  return yield* Fiber.join(id);
 });
 
 export const errorReportsConfig = Effect.gen(function* (): Effect.fn.Return<

@@ -3,7 +3,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { AccountChanged, activeAccountDataId } from "@otter/runtime/account-copy";
 import { backendCache } from "@otter/runtime/cache";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { localState } from "@otter/runtime/local-state";
 import { logger } from "@otter/runtime/logger";
 import { toolChanges } from "@otter/runtime/observers";
@@ -76,7 +76,7 @@ export const confirm = Effect.fn("Agents.confirm")(function* (
   yield* stillActive;
   const key = tool.approval ?? tool.name;
   const configured = yield* evaluate(() => caller.mode());
-  const mode = typeof configured === "string" ? configured : yield* attempt(() => configured);
+  const mode = typeof configured === "string" ? configured : yield* configured;
   yield* stillActive;
   if (mode === "full-access") return;
   if (!turn) return yield* Effect.fail(new Error("No one is there to approve this."));

@@ -26,7 +26,11 @@ const { default: mail } = await import("@otter/extension-mail/core");
 const mailTools = mail.manifest.contributes.tools!.map(({ id }) => ({ name: id }));
 const { themeTools } = await import("@otter/extension-agents/core/tools/themes");
 
-const caller = { mode: async () => "full-access" as const, turn: () => null, files: {} as never };
+const caller = {
+  mode: () => Effect.succeed("full-access" as const),
+  turn: () => null,
+  files: {} as never,
+};
 const names = () => new Set(agentTools(caller).map((t) => t.name));
 const has = (tools: { name: string }[]) => tools.every((t) => names().has(t.name));
 const hasNone = (tools: { name: string }[]) => tools.every((t) => !names().has(t.name));

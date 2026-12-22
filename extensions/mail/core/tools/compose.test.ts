@@ -48,11 +48,12 @@ const source: MessageDetail = {
   attachments: [{ id: "file", filename: "offer.pdf", size: 9, mimeType: "application/pdf" }],
 };
 const files: ToolFiles = {
-  save: async () => "",
-  read: async (path: string) => ({
-    name: path.split("/").at(-1)!,
-    bytes: new TextEncoder().encode("hi"),
-  }),
+  save: () => Effect.succeed(""),
+  read: (path: string) =>
+    Effect.succeed({
+      name: path.split("/").at(-1)!,
+      bytes: new TextEncoder().encode("hi"),
+    }),
 };
 
 const draft = async (args: ToolArgs, caller: Partial<ToolContext["caller"]> = {}) => {

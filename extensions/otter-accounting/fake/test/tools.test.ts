@@ -47,13 +47,12 @@ const context = {
     mode: () => "approval-required",
     turn: () => null,
     files: {
-      save: async (name: string, bytes: Uint8Array) => {
-        kept.push({ name, text: utf8Decode(bytes) });
-        return `/tmp/${name}`;
-      },
-      read: async () => {
-        throw new Error("not read here");
-      },
+      save: (name: string, bytes: Uint8Array) =>
+        Effect.sync(() => {
+          kept.push({ name, text: utf8Decode(bytes) });
+          return `/tmp/${name}`;
+        }),
+      read: () => Effect.fail(new Error("not read here")),
     },
   },
   confirm: (detail: string) =>
