@@ -133,6 +133,12 @@ export function waitOn(turn: Turn, waiting: boolean, spawned = turn.spawned): vo
   turn.emit({ requestId: turn.requestId, type: "waiting", subagents: waiting ? spawned : null });
 }
 
+const continuesRestart = S.is(
+  S.Struct({
+    __openclaw: S.Struct({ continuation: S.Struct({ source: S.Literal("restart") }) }),
+  }),
+);
+
 /**
  * Rows grouped by run into what each turn showed: a run that starts after one
  * that yielded is its continuation, one after a message sent mid-turn (a
@@ -153,7 +159,8 @@ export function runChains(rows: Record<string, unknown>[]): Record<string, unkno
     }
     const id = runOf(row) ?? run;
     const sentAfterYield = row.role === "user" && last !== undefined && waitingOnYield(last);
-    if (!last || sentAfterYield || (id !== run && !steered && !waitingOnYield(last))) {
+    const restart = id !== run && row.role === "assistant" && continuesRestart(row);
+    if (!last || sentAfterYield || (id !== run && !restart && !steered && !waitingOnYield(last))) {
       last = [row];
       chains.push(last);
     } else last.push(row);

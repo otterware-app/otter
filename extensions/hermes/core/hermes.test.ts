@@ -117,7 +117,7 @@ describe("Hermes replies", () => {
         ]),
     });
     const events = await send();
-    const post = calls[0];
+    const post = calls.find((c) => c.init.method === "POST")!;
     expect(post.url.pathname).toBe("/v1/runs");
     expect((post.init.headers as Record<string, string>)["Idempotency-Key"]).toBe("req-1");
     expect(JSON.parse(String(post.init.body))).toEqual({ input: "Check", session_id: "session-1" });
@@ -221,9 +221,58 @@ describe("Hermes replies", () => {
     });
     const events = await send({ sessionId: undefined });
     expect(JSON.parse(String(calls[0].init.body))).toEqual({ source: "api_server" });
-    expect(events.map((e) => e.type)).toEqual(["session", "delta", "title", "done"]);
+    expect(events.map((e) => e.type)).toEqual(["session", "resumePoint", "delta", "title", "done"]);
     expect(events.find((e) => e.type === "title")).toMatchObject({ title: "Greeting the user" });
   });
+
+  it.each([
+    { prompt: { prompt_id: "ap", execution_generation: 3 }, decision: "always", status: 200 },
+    { prompt: { request_id: "ap" }, decision: "deny", status: 200 },
+    { prompt: { request_id: 0 }, decision: "once", status: 200 },
+    { prompt: { prompt_id: "ap", execution_generation: 3 }, decision: "once", status: 409 },
+  ] as const)(
+    "answers the exact prompt with $decision ($status)",
+    async ({ prompt, decision, status }) => {
+      const events: ChatEvent[] = [];
+      let answered: Promise<unknown> | undefined;
+      serve({
+        ...started,
+        "GET /v1/runs/run-1/events": () =>
+          sse([
+            { event: "approval.request", ...prompt },
+            { event: "run.completed", output: "Done" },
+          ]),
+        "POST /v1/runs/run-1/approval": () => Response.json({}, { status }),
+      });
+      await Effect.runPromise(
+        hermes.sendTurn(
+          { requestId: "req-1", sessionId: "session-1", input: "Check" },
+          settings,
+          (e) => {
+            events.push(e);
+            if (e.type === "approval")
+              answered = Effect.runPromise(
+                hermes.respondApproval("req-1", e.approval.id, decision),
+              );
+          },
+        ),
+      );
+      expect(events.some((e) => e.type === "approval")).toBe(true);
+      await answered;
+      expect(
+        JSON.parse(String(calls.find((c) => c.url.pathname.endsWith("/approval"))?.init.body)),
+      ).toEqual({
+        request_id: "request_id" in prompt ? prompt.request_id : prompt.prompt_id,
+        choice: decision,
+        ...("execution_generation" in prompt ? { execution_generation: 3 } : {}),
+      });
+      expect(events.filter((e) => e.type === "approvalResolved")).toHaveLength(1);
+      if (status === 409)
+        expect(events).toContainEqual(
+          expect.objectContaining({ type: "approvalResolved", expired: true }),
+        );
+    },
+  );
 
   it("asks before a command, and hears when it was answered elsewhere", async () => {
     serve({
@@ -483,10 +532,10 @@ describe("Attachments Hermes can't take", () => {
 });
 
 describe("A run picked up again", () => {
-  async function resume(requestId: string) {
+  async function resume(requestId: string, resumeFrom?: { runId: string; after?: number }) {
     const events: ChatEvent[] = [];
     await Effect.runPromise(
-      hermes.resume!({ requestId, sessionId: "session-1" }, settings, (event) =>
+      hermes.resume!({ requestId, sessionId: "session-1", resumeFrom }, settings, (event) =>
         events.push(event),
       ),
     );
@@ -558,18 +607,127 @@ describe("A run picked up again", () => {
     expect(JSON.parse(files.get("hermes-runs.json")!)).toEqual({ "hermes-1": { "req-8": other } });
   });
 
-  it("reads the session when the gateway has forgotten the run", async () => {
-    files.set(
-      "hermes-runs.json",
-      JSON.stringify({
-        "hermes-1": { "req-7": { runId: "run-7", sessionId: "session-1", at: Date.now() } },
-      }),
-    );
+  for (const device of ["local", "remote"]) {
+    for (const skew of [-5, 5]) {
+      it.each(["completed", "unknown", "404", "missing", "404 missing", "no boundary"])(
+        `recovers %s on ${device} with Hermes ${skew} minutes off`,
+        async (state) => {
+          const timestamp = Date.now() / 1000 + skew * 60;
+          const previous = [
+            { id: 1, role: "user", content: "Check", timestamp },
+            { id: 2, role: "assistant", content: "Old", timestamp },
+          ];
+          const resumeFrom = {
+            runId: "run-7",
+            after: state === "completed" || state === "no boundary" ? undefined : 2,
+          };
+          if (device === "local")
+            files.set(
+              "hermes-runs.json",
+              JSON.stringify({
+                "hermes-1": { "req-7": { ...resumeFrom, sessionId: "session-1", at: Date.now() } },
+              }),
+            );
+          serve({
+            "GET /v1/runs/run-7": () =>
+              Response.json(
+                { status: state === "completed" ? "completed" : "unknown" },
+                { status: state.startsWith("404") ? 404 : 200 },
+              ),
+            "GET /api/sessions/session-1/messages": () =>
+              Response.json({
+                data:
+                  state.endsWith("missing") || state === "no boundary"
+                    ? previous
+                    : [
+                        ...previous,
+                        { id: 3, role: "user", content: "Check", timestamp },
+                        { id: 4, role: "assistant", content: "New", timestamp },
+                      ],
+              }),
+          });
+          const events = await resume("req-7", device === "remote" ? resumeFrom : undefined);
+          expect(JSON.stringify(events)).not.toContain("Old");
+          if (state.endsWith("missing") || state === "no boundary")
+            expect(events.at(-1)).toMatchObject({
+              type: "error",
+              message: expect.stringContaining("restarted"),
+            });
+          else {
+            expect(JSON.stringify(events)).toContain("New");
+            expect(events.at(-1)?.type).toBe("done");
+          }
+          expect(calls.every((c) => !c.init.method || c.init.method === "GET")).toBe(true);
+        },
+      );
+    }
+  }
+
+  it("records the last row before sending the same prompt again", async () => {
     serve({
+      ...started,
+      "GET /v1/runs/run-1": () => Response.json({ status: "unknown" }),
       "GET /api/sessions/session-1/messages": () =>
         Response.json({
           data: [
-            { role: "user", content: "Build it" },
+            { id: 1, role: "user", content: "Check" },
+            { id: 2, role: "assistant", content: "Old" },
+          ],
+        }),
+    });
+    const events = await send();
+    expect(events[0]).toMatchObject({
+      type: "resumePoint",
+      resumeFrom: { runId: "run-1", after: 2 },
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: "error",
+      message: expect.stringContaining("restarted"),
+    });
+    expect(JSON.stringify(events)).not.toContain("Old");
+  });
+
+  it("reports an interrupted run when only tool work survived", async () => {
+    serve({
+      ...started,
+      "GET /v1/runs/run-1": () => Response.json({ status: "unknown" }),
+      "GET /api/sessions/session-1/messages": (url) =>
+        url.searchParams.get("limit") === "1"
+          ? Response.json({ data: [{ id: 2 }] })
+          : Response.json({
+              data: [
+                { id: 2, role: "assistant", content: "Previous answer" },
+                { id: 3, role: "user", content: "Check" },
+                {
+                  role: "assistant",
+                  content: "Checking now",
+                  tool_calls: [{ function: { name: "terminal" } }],
+                },
+              ],
+            }),
+    });
+    expect((await send()).at(-1)).toMatchObject({
+      type: "error",
+      message: expect.stringContaining("restarted"),
+    });
+    expect(calls.filter((c) => c.init.method === "POST")).toHaveLength(1);
+  });
+
+  it.each([404, 200])("reads the session for a forgotten run (%i)", async (status) => {
+    files.set(
+      "hermes-runs.json",
+      JSON.stringify({
+        "hermes-1": {
+          "req-7": { runId: "run-7", after: 0, sessionId: "session-1", at: Date.now() },
+        },
+      }),
+    );
+    serve({
+      "GET /v1/runs/run-7": () => Response.json({ status: "unknown" }, { status }),
+      "GET /api/sessions/session-1/messages": () =>
+        Response.json({
+          data: [
+            { role: "user", id: 1, content: "Build it" },
             { role: "assistant", content: "", tool_calls: [{ function: { name: "terminal" } }] },
             { role: "tool", content: "ok", tool_name: "terminal" },
             { role: "assistant", content: "Built." },
@@ -577,6 +735,9 @@ describe("A run picked up again", () => {
         }),
     });
     const events = await resume("req-7");
+    expect(
+      calls.find((c) => c.url.pathname.endsWith("/messages"))?.url.searchParams.get("order"),
+    ).toBe("latest");
     expect(events[1]).toMatchObject({ type: "transcript" });
     const transcript = events[1] as Extract<ChatEvent, { type: "transcript" }>;
     expect(transcript.messages.map((m) => m.role)).toEqual(["assistant", "tool", "assistant"]);
@@ -587,12 +748,16 @@ describe("A run picked up again", () => {
     files.set(
       "hermes-runs.json",
       JSON.stringify({
-        "hermes-1": { "req-7": { runId: "run-7", sessionId: "session-1", at: Date.now() } },
+        "hermes-1": {
+          "req-7": { runId: "run-7", after: 0, sessionId: "session-1", at: Date.now() },
+        },
       }),
     );
     serve({
       "GET /api/sessions/session-1/messages": () =>
-        Response.json({ data: [{ role: "user", content: "Build it" }] }),
+        Response.json({
+          data: [{ role: "user", id: 1, content: "Build it" }],
+        }),
     });
     const other = create("hermes-2");
     const events: ChatEvent[] = [];
@@ -601,26 +766,34 @@ describe("A run picked up again", () => {
         events.push(event),
       ),
     );
-    expect(calls.map((c) => c.url.pathname)).toEqual(["/api/sessions/session-1/messages"]);
+    expect(calls).toHaveLength(0);
     expect(events.at(-1)).toMatchObject({ message: "detached" });
   });
 
   it("shows what another device's run wrote, or waits for it", async () => {
     serve({
+      "GET /v1/runs/run-2": () => Response.json({ status: "running" }),
       "GET /api/sessions/session-1/messages": () =>
-        Response.json({ data: [{ role: "user", content: "Build it" }] }),
+        Response.json({
+          data: [{ role: "user", id: 1, content: "Build it" }],
+        }),
     });
-    expect((await resume("req-elsewhere")).at(-1)).toMatchObject({ message: "detached" });
+    expect((await resume("req-elsewhere", { runId: "run-2", after: 0 })).at(-1)).toMatchObject({
+      message: "detached",
+    });
     serve({
+      "GET /v1/runs/run-2": () => Response.json({ status: "completed" }),
       "GET /api/sessions/session-1/messages": () =>
         Response.json({
           data: [
-            { role: "user", content: "Build it" },
+            { role: "user", id: 1, content: "Build it" },
             { role: "assistant", content: "Built." },
           ],
         }),
     });
-    expect((await resume("req-elsewhere")).map((e) => e.type)).toEqual(["transcript", "done"]);
+    expect(
+      (await resume("req-elsewhere", { runId: "run-2", after: 0 })).map((e) => e.type),
+    ).toEqual(["transcript", "done"]);
   });
 
   it("reconnects after 1, 3 and 8 seconds without resubmitting the turn", async () => {
@@ -702,7 +875,7 @@ describe("A run picked up again", () => {
         ),
     });
     const sending = send();
-    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    await vi.waitFor(() => expect(calls.at(-1)?.url.pathname).toBe("/v1/runs/run-1/events"));
     hermes.shutdown();
     const events = await sending;
     expect(events.at(-1)).toMatchObject({ type: "error", message: "detached" });
@@ -1126,4 +1299,14 @@ describe("The sessions listed", () => {
     ).toEqual(["cron-run", "chat-new", "slack-dm", "delivered", "chat-old"]);
     expect(calls.map((c) => c.url.search)).toEqual(["?limit=10"]);
   });
+});
+
+it("explains a blocked browser edit without retrying the write", async () => {
+  setPlatform({ ...platform, kind: "web" });
+  const fetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+  vi.stubGlobal("fetch", fetch);
+  await expect(
+    Effect.runPromise(hermes.retitle!(settings, "session-1", { title: "Trip" })),
+  ).rejects.toThrow("PATCH");
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

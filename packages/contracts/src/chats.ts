@@ -63,6 +63,8 @@ export interface ChatTurn {
   delivered?: ChatDelivery;
   /** Said in a call with the agent, not written. */
   spoken?: true;
+  /** Gateway run and session boundary for a device picking up this turn. */
+  resumeFrom?: { runId: string; after?: number };
   startedAt?: number;
   finishedAt?: number;
 }

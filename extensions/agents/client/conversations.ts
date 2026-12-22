@@ -119,7 +119,16 @@ export async function renameChat(id: string, title: string, onAgent: boolean): P
   if (!convo || !name || name === convo.title) return;
   patchConversation(id, (c) => ({ ...c, title: name, updatedAt: Date.now() }));
   if (onAgent && convo.sessionId)
-    void agentApi.retitle(convo.provider, convo.sessionId, { title: name }).catch(() => {});
+    void agentApi
+      .retitle(convo.provider, convo.sessionId, { title: name })
+      .catch((error: unknown) => {
+        if (current())
+          host().notice({
+            tone: "error",
+            title: "Renamed in Otter, but couldn’t update the agent’s session",
+            body: error instanceof Error ? error.message : String(error),
+          });
+      });
 }
 
 /** A call started in a chat without a session: the session it started is the chat's. */

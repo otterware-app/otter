@@ -863,6 +863,17 @@ describe("what an agent delivers to Otter", () => {
     expect(turnRows(rows, "run:delivery:d-2", "delivery:d-2")).toEqual([rows[3]]);
   });
 
+  it("keeps a restart with its interrupted tool, separate from deliveries and later turns", () => {
+    const tool = row("req-1", [{ type: "toolCall", name: "bash", id: "a" }]);
+    const delivery = delivered("d", "News", 10);
+    const resumed = row("second", [], { turnBoundary: true, continuation: { source: "restart" } });
+    const answer = row("second", [{ type: "text", text: "Done." }]);
+    const other = row("third", [{ type: "text", text: "Unrelated" }]);
+    const rows = [sent, tool, delivery, resumed, answer, other];
+    expect(turnRows(rows, "req-1", "req-1")).toEqual([tool, resumed, answer]);
+    expect(agentRunsSince(rows, 0)).not.toContain("second");
+  });
+
   it("doesn't come between a run that yielded and its continuation", () => {
     const delivery = delivered("d-1", "Daily summary.", 20);
     const continuation = row("announce:1", [{ type: "text", text: "Subagents done." }]);

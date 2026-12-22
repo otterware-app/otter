@@ -50,7 +50,7 @@ import {
   readSessionAnswer,
   type Ready,
 } from "./http.ts";
-import { follow, newRun, newRuns, replyOf, startRun, type Run } from "./runs.ts";
+import { follow, newRun, newRuns, settle, startRun, type Run } from "./runs.ts";
 import {
   DELIVERED,
   deliveredNow,
@@ -490,6 +490,14 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
 
         if (activity.closed) return detached();
         if (sessionId) {
+          // A restart can erase a run before the user row is written, even for identical prompts.
+          const after = first
+            ? 0
+            : yield* rawMessages(ready, sessionId, 1).pipe(
+                Effect.map((rows) => (rows.length ? rows.at(-1)?.id : 0)),
+                Effect.orElseSucceed(() => undefined),
+              );
+          if (activity.closed) return detached();
           const started = yield* Effect.raceFirst(
             startRun(
               ready,
@@ -512,10 +520,16 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
               : emit({ requestId, type: "error", message: "unreachable" });
           if (started.error !== undefined)
             return emit({ requestId, type: "error", message: started.error });
-          yield* keepRun(id, requestId, { runId: started.runId, sessionId, at: Date.now() });
+          const resumeFrom = { runId: started.runId, after };
+          yield* keepRun(id, requestId, { ...resumeFrom, sessionId, at: Date.now() });
+          emit({ requestId, type: "resumePoint", resumeFrom });
           return yield* follow(
             runs,
-            ownRun(deliveries, newRun(requestId, started.runId, sessionId, ready, emit), first),
+            ownRun(
+              deliveries,
+              newRun(requestId, started.runId, sessionId, ready, emit, after),
+              first,
+            ),
           );
         }
 
@@ -550,7 +564,7 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
      * again from its first event; one started elsewhere, or no longer on the gateway, shows what
      * its session holds. A scheduled run that came to Otter is its session's reply.
      */
-    resume({ requestId, sessionId }, settings, emit) {
+    resume({ requestId, sessionId, resumeFrom }, settings, emit) {
       return Effect.gen(function* () {
         const current = runs.following.get(requestId);
         if (current) {
@@ -577,14 +591,21 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
             emit({ requestId, type: "transcript", messages: [] });
             return yield* follow(
               runs,
-              ownRun(deliveries, newRun(requestId, kept.runId, sessionId, ready, emit), false),
+              ownRun(
+                deliveries,
+                newRun(requestId, kept.runId, sessionId, ready, emit, kept.after),
+                false,
+              ),
             );
           }
-          const reply = yield* replyOf(ready, sessionId);
-          if (!reply.some((m) => m.role === "assistant" && m.text.trim()))
-            return emit({ requestId, type: "error", message: "detached" });
-          emit({ requestId, type: "transcript", messages: reply });
-          emit({ requestId, type: "done", responseId: null });
+          // Another device owns the stream. Only read its status and saved transcript.
+          const end =
+            resumeFrom &&
+            (yield* settle(
+              runs,
+              newRun(requestId, resumeFrom.runId, sessionId, ready, emit, resumeFrom.after),
+            ));
+          emit(end ?? { requestId, type: "error", message: "detached" });
         }).pipe(
           Effect.orElseSucceed(() => {
             logger.info("agent", "hermes resume failed", { requestId });
@@ -612,13 +633,18 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
           {
             method: "POST",
             headers: authHeaders(ready.key, true),
-            body: JSON.stringify({ choice: decision, request_id: approvalId }),
+            body: JSON.stringify({
+              choice: decision,
+              request_id: pending.wireId,
+              execution_generation: pending.generation,
+            }),
           },
         );
         if (!response.ok && response.status !== 409)
           return yield* refusal(response, yield* readError(response));
+        if (runs.pendingApprovals.get(approvalId) !== pending) return;
         runs.pendingApprovals.delete(approvalId);
-        emit({ requestId, type: "approvalResolved", approvalId });
+        emit({ requestId, type: "approvalResolved", approvalId, expired: response.status === 409 });
       });
     },
 

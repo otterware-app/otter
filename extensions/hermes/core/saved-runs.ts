@@ -5,9 +5,10 @@ import * as Option from "effect/Option";
 import * as G from "effect/SchemaGetter";
 import { recordKey } from "@otter/contracts/formats";
 
-const kept = S.StructWithRest(S.Struct({ runId: S.String, sessionId: S.String, at: S.Finite }), [
-  S.Record(recordKey, S.Unknown),
-]);
+const kept = S.StructWithRest(
+  S.Struct({ runId: S.String, sessionId: S.String, at: S.Finite, after: S.optional(S.Finite) }),
+  [S.Record(recordKey, S.Unknown)],
+);
 type Kept = typeof kept.Type;
 const agentRuns = S.Record(
   recordKey,

@@ -127,3 +127,21 @@ it.each([
 it.each([{}, { event: "run.started" }, { event: "toString" }])("ignores %j", (event) => {
   expect(receive(event)).toEqual([]);
 });
+
+it("settles only the prompt answered on another device", () => {
+  receive({ event: "approval.request", prompt_id: "first", execution_generation: 1 });
+  receive({ event: "approval.request", prompt_id: "second", execution_generation: 1 });
+  expect(receive({ event: "approval.settled", prompt_id: "second" })).toEqual([
+    emitted({ type: "approvalResolved", approvalId: "second" }),
+  ]);
+  expect([...runs.pendingApprovals.keys()]).toEqual(["first"]);
+});
+
+it("settles only the matching numeric approval, including zero", () => {
+  receive({ event: "approval.request", request_id: 0 });
+  receive({ event: "approval.request", request_id: 1 });
+  expect(receive({ event: "approval.responded", request_id: 0 })).toEqual([
+    emitted({ type: "approvalResolved", approvalId: "0" }),
+  ]);
+  expect([...runs.pendingApprovals.keys()]).toEqual(["1"]);
+});

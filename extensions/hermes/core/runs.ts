@@ -31,14 +31,14 @@ import type {
 
 import {
   authHeaders,
-  lastReply,
+  rawMessages,
+  toMessage,
   answer,
   field,
   request,
   readError,
   refusal,
   readSse,
-  sessionMessages,
   type Ready,
 } from "./http.ts";
 
@@ -53,6 +53,7 @@ export type Run = {
   requestId: string;
   runId: string;
   sessionId: string;
+  after?: number;
   ready: Ready;
   emit: Emit;
   /** The last event read: the stream is picked up after it. */
@@ -73,7 +74,15 @@ export type Runs = {
   following: Map<string, Run>;
   pendingApprovals: Map<
     string,
-    { requestId: string; runId: string; ready: Ready; emit: Emit; approval: ApprovalRequest }
+    {
+      requestId: string;
+      runId: string;
+      ready: Ready;
+      emit: Emit;
+      approval: ApprovalRequest;
+      wireId: string | number;
+      generation?: number;
+    }
   >;
 };
 
@@ -102,7 +111,11 @@ const runEvent = S.Struct({
   status: field,
   tool_call_id: S.optional(S.Unknown),
   preview: S.optional(S.Unknown),
-  request_id: S.optional(S.Unknown),
+  request_id: S.optional(S.Union([S.String, S.Number])).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  prompt_id: field,
+  execution_generation: S.optional(S.Int),
   command: field,
   description: field,
   choices: S.optional(S.Unknown),
@@ -149,8 +162,9 @@ function knownChoices(choices: unknown): ApprovalDecision[] {
 }
 
 function askApproval(runs: Runs, run: Run, event: RunEvent) {
-  const id = String(event.request_id ?? "");
-  if (!id) return;
+  const wireId = event.prompt_id ?? event.request_id;
+  if (wireId === undefined || wireId === "") return;
+  const id = String(wireId);
   const { requestId, runId, ready, emit } = run;
   const approval: ApprovalRequest = {
     id,
@@ -160,14 +174,23 @@ function askApproval(runs: Runs, run: Run, event: RunEvent) {
     reason: event.description ? String(event.description) : undefined,
     choices: knownChoices(event.choices),
   };
-  runs.pendingApprovals.set(id, { requestId, runId, ready, emit, approval });
+  runs.pendingApprovals.set(id, {
+    requestId,
+    runId,
+    ready,
+    emit,
+    approval,
+    wireId,
+    generation: event.execution_generation,
+  });
   emit({ requestId, type: "approval", approval });
 }
 
-function dropAnsweredApprovals({ pendingApprovals }: Runs, run: Run, { request_id }: RunEvent) {
-  const isAnswered = (id: string) => !request_id || id === String(request_id);
+function dropAnsweredApprovals({ pendingApprovals }: Runs, run: Run, event: RunEvent) {
+  const answered = String(event.prompt_id ?? event.request_id ?? "");
+  if (!answered && event.event === "approval.settled") return;
   for (const [approvalId, { requestId }] of pendingApprovals) {
-    if (requestId !== run.requestId || !isAnswered(approvalId)) continue;
+    if (requestId !== run.requestId || (answered && answered !== approvalId)) continue;
     pendingApprovals.delete(approvalId);
     run.emit({ requestId, type: "approvalResolved", approvalId });
   }
@@ -195,6 +218,7 @@ const EVENT_HANDLERS: Record<string, EventHandler> = {
   "tool.failed": (_, run, event) => showToolResult(run, event, true),
   "approval.request": askApproval,
   "approval.responded": dropAnsweredApprovals,
+  "approval.settled": dropAnsweredApprovals,
   "run.completed": (_, { requestId, emit, text }, { output, pending_steer }) => {
     if (isWritten(output)) text.snapshot(output);
     if (isWritten(pending_steer)) emit({ requestId, type: "steerReturned", text: pending_steer });
@@ -219,7 +243,7 @@ export function onRunEvent(runs: Runs, run: Run, event: RunEvent): End | undefin
  * The run as the gateway records it, once its stream is gone: how it ended, or nothing while it
  * goes on. A reply first read now (a run picked up again) comes from the session, tool steps and all.
  */
-const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
+export const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
   const { requestId, ready, emit } = run;
   const status = yield* Effect.gen(function* () {
     const response = yield* request(`${ready.root}/v1/runs/${encodeURIComponent(run.runId)}`, {
@@ -231,13 +255,13 @@ const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
   }).pipe(Effect.timeout(10_000));
   const state = String(status?.status ?? "");
   if (state === "queued" || state === "running" || state.startsWith("waiting")) return undefined;
-  if (status && state !== "completed")
+  if (status && state !== "unknown" && state !== "completed")
     return onRunEvent(runs, run, { ...status, event: `run.${state}` });
-  if (status && run.seq >= 0) return onRunEvent(runs, run, { ...status, event: "run.completed" });
+  if (status && state === "completed" && run.seq >= 0)
+    return onRunEvent(runs, run, { ...status, event: "run.completed" });
   // Forgotten by a gateway that restarted since, or never streamed here.
-  const reply = lastReply(yield* sessionMessages(ready, run.sessionId));
-  if (!reply.some((m) => m.role === "assistant" && m.text.trim()))
-    return { requestId, type: "error", message: RESTARTED } as const;
+  const reply = yield* replyOf(ready, run.sessionId, state === "completed" ? null : run.after);
+  if (!reply) return { requestId, type: "error", message: RESTARTED } as const;
   emit({ requestId, type: "transcript", messages: reply });
   return { requestId, type: "done", responseId: null } as const;
 });
@@ -312,8 +336,10 @@ export function newRun(
   sessionId: string,
   ready: Ready,
   emit: Emit,
+  after?: number,
 ): Run {
   return {
+    after,
     requestId,
     runId,
     sessionId,
@@ -358,7 +384,21 @@ export const startRun = Effect.fnUntraced(function* (
   return { runId: body.run_id };
 });
 
-/** The reply so far, for a run another device started or one this device lost track of. */
-export const replyOf = Effect.fnUntraced(function* (ready: Ready, sessionId: string) {
-  return lastReply(yield* sessionMessages(ready, sessionId));
+/** Hermes can accept a run before the user row is durable. Never replay an earlier turn. */
+const replyOf = Effect.fnUntraced(function* (
+  ready: Ready,
+  sessionId: string,
+  after: number | null | undefined,
+) {
+  // A confirmed completion needs no boundary. An unknown run without one cannot be attributed.
+  if (after === undefined) return;
+  const rows = yield* rawMessages(ready, sessionId, 500);
+  const user = rows.findLastIndex((row) => row.role === "user");
+  if (user < 0 || (after !== null && (rows[user].id ?? 0) <= after)) return;
+  const reply = rows
+    .slice(user + 1)
+    .map(toMessage)
+    .filter((m) => m.role !== "system");
+  const last = reply.at(-1);
+  if (last?.role === "assistant" && !last.toolCalls?.length && last.text.trim()) return reply;
 });

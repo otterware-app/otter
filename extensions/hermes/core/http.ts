@@ -7,6 +7,8 @@ import * as Data from "effect/Data";
 import {
   attempt,
   hermesStep,
+  platform,
+  UserError,
   connectionFailure,
   providerRefusal,
   retryAt,
@@ -52,11 +54,14 @@ export const requireReady = Effect.fnUntraced(function* (
 
 export const request = (url: string, init: RequestInit) =>
   attempt((signal) => fetch(url, { ...init, signal })).pipe(
-    Effect.mapError((error) =>
-      error.message.includes("Bearer ")
-        ? new Error("Invalid authorization header.")
-        : connectionFailure(error),
-    ),
+    Effect.mapError((error) => {
+      if (error.message.includes("Bearer ")) return new Error("Invalid authorization header.");
+      if (init.method === "PATCH" && error instanceof TypeError && platform().kind === "web")
+        return new UserError(
+          "Couldn't save this edit. Check that Hermes is online and allows PATCH requests from this site (CORS).",
+        );
+      return connectionFailure(error);
+    }),
   );
 
 export const refusal = (response: Response, message: string) =>
@@ -306,9 +311,3 @@ export const sessionOf = Effect.fnUntraced(function* (ready: Ready, sessionId: s
     ).pipe(Effect.catchTag("ProviderNotFound", () => Effect.succeed(null)));
   return (yield* answer(response, readSessionAnswer)).session ?? null;
 }, Effect.timeout(PROBE_TIMEOUT_MS));
-
-/** What follows the last message of yours: the reply to it, so far. */
-export function lastReply(messages: ChatSessionMessage[]): ChatSessionMessage[] {
-  const last = messages.findLastIndex((m) => m.role === "user");
-  return messages.slice(last + 1).filter((m) => m.role !== "system");
-}

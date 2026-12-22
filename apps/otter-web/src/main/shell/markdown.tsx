@@ -95,7 +95,11 @@ const COMPONENTS: Components = {
   a: ChatLink,
   img: ChatImage,
   ul: ({ children }) => <ul className="list-disc pl-5">{children}</ul>,
-  ol: ({ children }) => <ol className="list-decimal pl-5">{children}</ol>,
+  ol: ({ children, start }) => (
+    <ol start={start} className="list-decimal pl-5">
+      {children}
+    </ol>
+  ),
   li: ({ children }) => <li className="my-1">{children}</li>,
   h1: ({ children }) => <h1 className="text-base font-semibold text-foreground">{children}</h1>,
   h2: ({ children }) => <h2 className="text-md font-semibold text-foreground">{children}</h2>,

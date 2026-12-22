@@ -1,3 +1,4 @@
+import { host } from "@otter/client/host";
 import { agentApi, type ChatEvent } from "./api.ts";
 import { mergeChatChanges } from "./chat-changes.ts";
 import { placeDelivered } from "./chat-order.ts";
@@ -34,6 +35,11 @@ type RunEventType = Exclude<ChatEvent["type"], "title">;
 
 const onRunEvent: { [Type in RunEventType]: (run: Run, event: EventOf<Type>) => void } = {
   session: linkSession,
+  resumePoint: (run, { resumeFrom }) =>
+    patchConversation(run.convoId, (c) => ({
+      ...c,
+      turns: c.turns.map((t) => (t.id === `u-${run.requestId}` ? { ...t, resumeFrom } : t)),
+    })),
   delta: (run, { id, text }) => writeReplyText(run, { id, text, replaces: false }),
   text: (run, { id, text }) => writeReplyText(run, { id, text, replaces: true }),
   tool: startStep,
@@ -127,7 +133,11 @@ function askApproval(run: Run, { requestId, approval }: EventOf<"approval">) {
   notifyAsk(run, "approval", `approval:${approval.id}`, approval.title, approval.detail);
 }
 
-function resolveApproval(run: Run, { requestId, approvalId }: EventOf<"approvalResolved">) {
+function resolveApproval(
+  run: Run,
+  { requestId, approvalId, expired }: EventOf<"approvalResolved">,
+) {
+  if (expired) host().notice({ tone: "error", title: "This approval is no longer pending" });
   set((s) => ({
     approvals: s.approvals.filter((a) => a.requestId !== requestId || a.approval.id !== approvalId),
   }));
