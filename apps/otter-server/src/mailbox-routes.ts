@@ -63,9 +63,10 @@ const providersQuery = S.Struct({
 
 mailboxRoutes.get("/accounts", input("query", providersQuery), (c) =>
   respond(
+    c,
     Effect.gen(function* () {
       const { providers } = c.req.valid("query");
-      const accounts = yield* store.listAccounts(c.var.db, c.var.session.user.id, providers);
+      const accounts = yield* store.listAccounts(c.var.session.user.id, providers);
       return c.json({ accounts } satisfies ListAccountsResponse);
     }),
   ),
@@ -99,11 +100,12 @@ mailboxRoutes.put(
   ),
   (c) =>
     respond(
+      c,
       Effect.gen(function* () {
         const { email } = c.req.valid("param");
         const { idToken, ...patch } = c.req.valid("json");
-        const { db, session } = c.var;
-        const linked = yield* store.linkedProvider(db, session.user.id, email);
+        const { session } = c.var;
+        const linked = yield* store.linkedProvider(session.user.id, email);
         const provider = patch.provider ?? linked ?? "gmail";
         if (linked && linked !== provider) {
           return yield* new Refused({
@@ -143,7 +145,7 @@ mailboxRoutes.put(
             });
           }
         }
-        yield* store.putAccount(db, session.user.id, email, patch);
+        yield* store.putAccount(session.user.id, email, patch);
         yield* attempt(() => hub(c.env, session.user.id).publish({ type: "accounts" }));
         return c.body(null, 204);
       }),
@@ -156,10 +158,11 @@ mailboxRoutes.delete(
   input("query", providersQuery),
   (c) =>
     respond(
+      c,
       Effect.gen(function* () {
         const userId = c.var.session.user.id;
         const { email } = c.req.valid("param");
-        if (yield* store.deleteAccount(c.var.db, userId, email, c.req.valid("query").providers)) {
+        if (yield* store.deleteAccount(userId, email, c.req.valid("query").providers)) {
           yield* notificationConnections.remove(c.env, userId, email);
           yield* attempt(() => hub(c.env, userId).forgetPush(email));
           yield* attempt(() => hub(c.env, userId).publish({ type: "accounts" }));

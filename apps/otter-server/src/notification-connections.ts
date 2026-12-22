@@ -1,3 +1,5 @@
+import { D1Client } from "@effect/sql-d1/D1Client";
+import { provider, linkedProvider } from "./store.ts";
 import { transportFailure } from "./delivery.ts";
 import * as G from "effect/SchemaGetter";
 import { notificationError } from "./input-errors.ts";
@@ -12,32 +14,40 @@ import { Hono } from "hono";
 import { base64url, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 import * as S from "effect/Schema";
 import type { ImapSettings, MailProviderKind } from "@otter/contracts/mail";
-import type { NotificationConnection } from "@otter/contracts/relay";
+
 import type { App, Env } from "./env.ts";
 import { derivedKey } from "./keys.ts";
 import { allowed } from "./tunnel.ts";
 
 export type Credential = typeof credentialSchema.Type;
-export type Connection = {
-  user_id: string;
-  email: string;
-  provider: MailProviderKind;
-  generation: string;
-  credential: string;
-  status: NotificationConnection["status"];
-  updated_at: number;
-};
-type Authorization = {
-  id: string;
-  user_id: string;
-  email: string;
-  provider: "gmail" | "outlook";
-  session_id: string;
-  session_created_at: number;
-  verifier: string;
-  return_to: string;
-  expires_at: number;
-};
+const status = S.Literals(["connecting", "ready", "reauthorize", "retry"]);
+const connectionRow = S.Struct({
+  user_id: S.String,
+  email: S.String,
+  provider,
+  generation: S.String,
+  credential: S.String,
+  status,
+  updated_at: S.Number,
+});
+export type Connection = typeof connectionRow.Type;
+const authorizationRow = S.Struct({
+  id: S.String,
+  user_id: S.String,
+  email: S.String,
+  provider: S.Literals(["gmail", "outlook"]),
+  session_id: S.String,
+  session_created_at: S.Number,
+  verifier: S.String,
+  return_to: S.String,
+  expires_at: S.Number,
+});
+type Authorization = typeof authorizationRow.Type;
+const readAuthorization = S.decodeUnknownEffect(S.Array(authorizationRow));
+const readConnections = S.decodeUnknownEffect(S.Array(connectionRow));
+const readSummaries = S.decodeUnknownEffect(
+  S.Array(S.Struct({ email: S.String, provider, status, updatedAt: S.Number })),
+);
 export class NotificationFailure extends Data.TaggedError("NotificationFailure")<{
   message: string;
 }> {
@@ -80,7 +90,14 @@ const imapSettings = S.StructWithRest(
   S.Struct({ ...requestSettings.fields, imap: storedServer, smtp: storedServer }),
   extras,
 );
-export const readImapSettings = S.decodeUnknownEffect(imapSettings);
+const readImap = S.decodeUnknownEffect(S.Array(S.Struct({ imap: S.fromJsonString(imapSettings) })));
+export const linkedImap = Effect.fnUntraced(function* (userId: string, email: string) {
+  const sql = yield* D1Client;
+  const [row] = yield* readImap(
+    yield* sql`SELECT imap FROM linked_accounts WHERE user_id=${userId} AND email=${email} AND provider='imap'`,
+  );
+  return row?.imap;
+});
 const credentialSchema = S.Union([
   S.StructWithRest(
     S.Struct({
@@ -161,17 +178,14 @@ export const isAuthorizationState = Effect.fnUntraced(function* (
 });
 
 export const connection = Effect.fnUntraced(function* (
-  env: Env,
   userId: string,
   address: string,
-): Effect.fn.Return<Connection | null, Error> {
-  return yield* attempt(() =>
-    env.DB.prepare(
-      "SELECT n.* FROM notification_connections n JOIN linked_accounts a ON a.user_id=n.user_id AND a.email=n.email AND a.provider=n.provider WHERE n.user_id=? AND n.email=?",
-    )
-      .bind(userId, address)
-      .first<Connection>(),
+): Effect.fn.Return<Connection | null, Error, D1Client> {
+  const sql = yield* D1Client;
+  const [row] = yield* readConnections(
+    yield* sql`SELECT n.* FROM notification_connections n JOIN linked_accounts a ON a.user_id=n.user_id AND a.email=n.email AND a.provider=n.provider WHERE n.user_id=${userId} AND n.email=${address}`,
   );
+  return row ?? null;
 });
 export const credential = Effect.fnUntraced(function* (
   env: Env,
@@ -212,35 +226,21 @@ export const save = Effect.fnUntraced(function* (
   address: string,
   value: Credential,
   session?: { id: string; createdAt: number; expiresAt?: number },
-): Effect.fn.Return<void, Refused | Error | NotificationFailure> {
+): Effect.fn.Return<void, Refused | Error | NotificationFailure, D1Client> {
   const generation = crypto.randomUUID();
   const encrypted = yield* seal(env, userId, address, value);
-  const result = yield* attempt(() =>
-    env.DB.prepare(`INSERT INTO notification_connections (user_id,email,provider,generation,credential,status,updated_at)
-    SELECT user_id,email,provider,?,?,'connecting',? FROM linked_accounts WHERE user_id=? AND email=? AND provider=?
-    AND NOT EXISTS (SELECT 1 FROM push_revocations WHERE user_id=? AND (session_id=? OR (session_id='' AND revoked_at>=?))) AND ? > ?
-    ON CONFLICT(user_id,email) DO UPDATE SET generation=excluded.generation,credential=excluded.credential,status='connecting',updated_at=excluded.updated_at`)
-      .bind(
-        generation,
-        encrypted,
-        Date.now(),
-        userId,
-        address,
-        value.provider,
-        userId,
-        session?.id ?? "",
-        session?.createdAt ?? Date.now(),
-        session?.expiresAt ?? Number.MAX_SAFE_INTEGER,
-        Date.now(),
-      )
-      .run(),
-  );
-  if (!result.meta.changes)
+  const sql = yield* D1Client;
+  const result =
+    yield* sql`INSERT INTO notification_connections (user_id,email,provider,generation,credential,status,updated_at)
+ SELECT user_id,email,provider,${generation},${encrypted},'connecting',${Date.now()} FROM linked_accounts WHERE user_id=${userId} AND email=${address} AND provider=${value.provider}
+ AND NOT EXISTS (SELECT 1 FROM push_revocations WHERE user_id=${userId} AND (session_id=${session?.id ?? ""} OR (session_id='' AND revoked_at>=${session?.createdAt ?? Date.now()}))) AND ${session?.expiresAt ?? Number.MAX_SAFE_INTEGER} > ${Date.now()}
+ ON CONFLICT(user_id,email) DO UPDATE SET generation=excluded.generation,credential=excluded.credential,status='connecting',updated_at=excluded.updated_at RETURNING 1`;
+  if (!result.length)
     return yield* new Refused({ status: 401, message: "Mailbox access ended. Sign in again." });
-  if (!(yield* connection(env, userId, address)))
+  if (!(yield* connection(userId, address)))
     return yield* new Refused({ status: 404, message: "Mailbox was removed." });
   yield* attempt(() => watcher(env, userId, address).start(userId, address));
-  const current = yield* connection(env, userId, address);
+  const current = yield* connection(userId, address);
   if (!current || current.generation !== generation)
     return yield* Effect.fail(new NotificationFailure(true, "connection_changed"));
   if (current.status === "reauthorize") return yield* Effect.fail(new NotificationFailure(true));
@@ -272,19 +272,12 @@ export const remove = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   address: string,
-): Effect.fn.Return<void, Error> {
-  yield* attempt(() =>
-    env.DB.batch([
-      env.DB.prepare("DELETE FROM notification_connections WHERE user_id=? AND email=?").bind(
-        userId,
-        address,
-      ),
-      env.DB.prepare("DELETE FROM notification_authorizations WHERE user_id=? AND email=?").bind(
-        userId,
-        address,
-      ),
-    ]),
-  );
+): Effect.fn.Return<void, Error, D1Client> {
+  const sql = yield* D1Client;
+  yield* sql.batch([
+    sql`DELETE FROM notification_connections WHERE user_id=${userId} AND email=${address}`,
+    sql`DELETE FROM notification_authorizations WHERE user_id=${userId} AND email=${address}`,
+  ]);
   yield* attempt(() => watcher(env, userId, address).stop());
   yield* attempt(() => env.USER_HUB.get(env.USER_HUB.idFromName(userId)).forgetPush(address));
 });
@@ -384,7 +377,7 @@ export const tokenRequest = Effect.fnUntraced(function* (
 export const accessToken = Effect.fnUntraced(function* (
   env: Env,
   row: Connection,
-): Effect.fn.Return<string, Refused | Error | NotificationFailure> {
+): Effect.fn.Return<string, Refused | Error | NotificationFailure, D1Client> {
   const saved = yield* credential(env, row);
   if (saved.provider === "imap") return yield* Effect.fail(new NotificationFailure(true));
   const expected =
@@ -403,19 +396,14 @@ export const accessToken = Effect.fnUntraced(function* (
           ...saved,
           refreshToken: token.refresh_token,
         });
-        yield* attempt(() =>
-          env.DB.prepare(
-            "UPDATE notification_connections SET credential=? WHERE user_id=? AND email=? AND generation=? AND credential=?",
-          )
-            .bind(encrypted, row.user_id, row.email, row.generation, row.credential)
-            .run(),
-        );
+        const sql = yield* D1Client;
+        yield* sql`UPDATE notification_connections SET credential=${encrypted} WHERE user_id=${row.user_id} AND email=${row.email} AND generation=${row.generation} AND credential=${row.credential}`;
         // A concurrent refresh may already have saved a newer rotation. Never overwrite it.
       }
       return token;
     }),
   );
-  const current = yield* connection(env, row.user_id, row.email);
+  const current = yield* connection(row.user_id, row.email);
   if (current?.generation !== row.generation)
     return yield* Effect.fail(new NotificationFailure(true, "connection_changed"));
   return token.access_token;
@@ -425,7 +413,7 @@ export const complete = Effect.fnUntraced(function* (
   env: Env,
   state: string,
   code?: string,
-): Effect.fn.Return<Authorization, Refused | Error | NotificationFailure> {
+): Effect.fn.Return<Authorization, Refused | Error | NotificationFailure, D1Client> {
   const secretKey = yield* stateKey(env);
   const verified = yield* attempt(() =>
     jwtVerify(state, secretKey, {
@@ -435,12 +423,9 @@ export const complete = Effect.fnUntraced(function* (
   );
   const id = verified.payload.jti;
   if (!id) return yield* new Refused({ status: 400 });
-  const request = yield* attempt(() =>
-    env.DB.prepare(
-      "DELETE FROM notification_authorizations WHERE id=? AND expires_at>? RETURNING *",
-    )
-      .bind(id, Date.now())
-      .first<Authorization>(),
+  const sql = yield* D1Client;
+  const [request] = yield* readAuthorization(
+    yield* sql`DELETE FROM notification_authorizations WHERE id=${id} AND expires_at>${Date.now()} RETURNING *`,
   );
   if (!request || request.user_id !== verified.payload.sub)
     return yield* new Refused({
@@ -448,14 +433,8 @@ export const complete = Effect.fnUntraced(function* (
       message: "Authorization expired. Start again in the app.",
     });
   if (!code) return request;
-  const revoked = yield* attempt(() =>
-    env.DB.prepare(
-      "SELECT 1 FROM push_revocations WHERE user_id=? AND (session_id=? OR (session_id='' AND revoked_at>=?))",
-    )
-      .bind(request.user_id, request.session_id, request.session_created_at)
-      .first(),
-  );
-  if (revoked) return yield* new Refused({ status: 401 });
+  const revoked = sql`SELECT 1 FROM push_revocations WHERE user_id=${request.user_id} AND (session_id=${request.session_id} OR (session_id='' AND revoked_at>=${request.session_created_at}))`;
+  if ((yield* revoked).length) return yield* new Refused({ status: 401 });
   const tokens = yield* tokenRequest(env, request.provider, {
     grant_type: "authorization_code",
     code,
@@ -487,16 +466,7 @@ export const complete = Effect.fnUntraced(function* (
       message: "Authorize the mailbox you selected in the app.",
     });
   // Recheck after the network requests: removal or session revocation must win an in-flight exchange.
-  if (
-    yield* attempt(() =>
-      env.DB.prepare(
-        "SELECT 1 FROM push_revocations WHERE user_id=? AND (session_id=? OR (session_id='' AND revoked_at>=?))",
-      )
-        .bind(request.user_id, request.session_id, request.session_created_at)
-        .first(),
-    )
-  )
-    return yield* new Refused({ status: 401 });
+  if ((yield* revoked).length) return yield* new Refused({ status: 401 });
   yield* save(
     env,
     request.user_id,
@@ -521,6 +491,7 @@ export function routes(): Hono<App> {
   const app = new Hono<App>();
   app.use((c, next) =>
     respond(
+      c,
       Effect.gen(function* () {
         if (c.req.header("origin") && c.req.header("origin") !== c.env.APP_ORIGIN)
           return yield* new Refused({ status: 403 });
@@ -530,13 +501,11 @@ export function routes(): Hono<App> {
   );
   app.get("/notification-connections", (c) =>
     respond(
+      c,
       Effect.gen(function* () {
-        const { results } = yield* attempt(() =>
-          c.env.DB.prepare(
-            "SELECT email,provider,status,updated_at AS updatedAt FROM notification_connections WHERE user_id=?",
-          )
-            .bind(c.var.session.user.id)
-            .all<NotificationConnection>(),
+        const sql = yield* D1Client;
+        const results = yield* readSummaries(
+          yield* sql`SELECT email,provider,status,updated_at AS updatedAt FROM notification_connections WHERE user_id=${c.var.session.user.id}`,
         );
         return c.json({
           connections: results,
@@ -557,16 +526,13 @@ export function routes(): Hono<App> {
     }),
     (c) =>
       respond(
+        c,
         Effect.gen(function* () {
           const { email: address, returnTo } = c.req.valid("json");
           const { session } = c.var;
-          const linked = yield* attempt(() =>
-            c.env.DB.prepare("SELECT provider FROM linked_accounts WHERE user_id=? AND email=?")
-              .bind(session.user.id, address)
-              .first<{ provider: MailProviderKind }>(),
-          );
-          if (!linked || linked.provider === "imap") return yield* new Refused({ status: 403 });
-          if (!configured(c.env, linked.provider))
+          const linked = yield* linkedProvider(session.user.id, address);
+          if (!linked || linked === "imap") return yield* new Refused({ status: 403 });
+          if (!configured(c.env, linked))
             return yield* new Refused({
               status: 503,
               message: "Background notifications are not configured for this provider.",
@@ -580,26 +546,11 @@ export function routes(): Hono<App> {
               ),
             ),
           );
-          yield* attempt(() =>
-            c.env.DB.batch([
-              c.env.DB.prepare(
-                "DELETE FROM notification_authorizations WHERE expires_at<? OR (user_id=? AND email=?)",
-              ).bind(Date.now(), session.user.id, address),
-              c.env.DB.prepare(
-                "INSERT INTO notification_authorizations (id,user_id,email,provider,session_id,session_created_at,verifier,return_to,expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
-              ).bind(
-                id,
-                session.user.id,
-                address,
-                linked.provider,
-                session.id,
-                session.createdAt,
-                verifier,
-                returnTo,
-                Math.min(Date.now() + 600_000, session.expiresAt),
-              ),
-            ]),
-          );
+          const sql = yield* D1Client;
+          yield* sql.batch([
+            sql`DELETE FROM notification_authorizations WHERE expires_at<${Date.now()} OR (user_id=${session.user.id} AND email=${address})`,
+            sql`INSERT INTO notification_authorizations ${sql.insert({ id, user_id: session.user.id, email: address, provider: linked, session_id: session.id, session_created_at: session.createdAt, verifier, return_to: returnTo, expires_at: Math.min(Date.now() + 600_000, session.expiresAt) })}`,
+          ]);
           const secretKey = yield* stateKey(c.env);
           const state = yield* attempt(() =>
             new SignJWT({ returnTo })
@@ -610,13 +561,13 @@ export function routes(): Hono<App> {
               .setExpirationTime("10m")
               .sign(secretKey),
           );
-          const google = linked.provider === "gmail";
+          const google = linked === "gmail";
           const url = new URL(
             google ? "https://accounts.google.com/o/oauth2/v2/auth" : `${authority}/authorize`,
           );
           url.search = new URLSearchParams({
             client_id: (google ? googleClient(c.env) : c.env.NOTIFICATION_MICROSOFT_CLIENT_ID)!,
-            redirect_uri: callback(c.env, linked.provider),
+            redirect_uri: callback(c.env, linked),
             response_type: "code",
             scope: google
               ? `openid email ${googleScope}`
@@ -646,17 +597,11 @@ export function routes(): Hono<App> {
     ),
     (c) =>
       respond(
+        c,
         Effect.gen(function* () {
           const { email: address, password, settings } = c.req.valid("json");
-          const linked = yield* attempt(() =>
-            c.env.DB.prepare(
-              "SELECT imap FROM linked_accounts WHERE user_id=? AND email=? AND provider='imap'",
-            )
-              .bind(c.var.session.user.id, address)
-              .first<{ imap: string }>(),
-          );
-          if (!linked) return yield* new Refused({ status: 403 });
-          const stored = yield* readImapSettings(yield* evaluate(() => JSON.parse(linked.imap)));
+          const stored = yield* linkedImap(c.var.session.user.id, address);
+          if (!stored) return yield* new Refused({ status: 403 });
           const supplied = settings;
           if (!sameSettings(stored, supplied))
             return yield* new Refused({
@@ -687,6 +632,7 @@ export function routes(): Hono<App> {
     input("param", S.Struct({ email }), { invalid: notificationError }),
     (c) =>
       respond(
+        c,
         Effect.gen(function* () {
           yield* remove(c.env, c.var.session.user.id, c.req.valid("param").email);
           return c.body(null, 204);
@@ -717,7 +663,7 @@ export const callbackResponse = Effect.fnUntraced(function* (
   env: Env,
   state: string,
   code?: string,
-): Effect.fn.Return<Response, Error> {
+): Effect.fn.Return<Response, Error, D1Client> {
   const secretKey = yield* stateKey(env);
   const verified = yield* attempt(() =>
     jwtVerify(state, secretKey, {

@@ -1,3 +1,4 @@
+import type { D1Client } from "@effect/sql-d1/D1Client";
 import * as Effect from "effect/Effect";
 import type { Env } from "./env.ts";
 import { type IncomingMessage } from "./incoming.ts";
@@ -12,7 +13,7 @@ export const stillEligible = Effect.fnUntraced(function* (
   row: Connection,
   message: IncomingMessage,
   mode: "inbox" | "all",
-): Effect.fn.Return<boolean, Error | NotificationFailure> {
+): Effect.fn.Return<boolean, Error | NotificationFailure, D1Client> {
   switch (row.provider) {
     case "gmail":
       return yield* gmailEligible(env, row, message, mode);

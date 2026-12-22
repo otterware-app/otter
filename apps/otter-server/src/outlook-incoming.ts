@@ -1,3 +1,4 @@
+import type { D1Client } from "@effect/sql-d1/D1Client";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/shared/effects";
 import * as S from "effect/Schema";
@@ -50,7 +51,7 @@ export const outlookCheck = Effect.fnUntraced(function* (
   row: Connection,
   previous?: MailCursor,
   alerted: Alert[] = [],
-): Effect.fn.Return<CheckResult, ReadFailure> {
+): Effect.fn.Return<CheckResult, ReadFailure, D1Client> {
   const token = yield* accessToken(env, row);
   const root = `${env.MICROSOFT_GRAPH_URL ?? "https://graph.microsoft.com"}/v1.0`;
   const graph: Graph = (schema, path, options) => json(schema, root + path, token, options);
@@ -205,7 +206,7 @@ export const outlookEligible = Effect.fnUntraced(function* (
   row: Connection,
   message: IncomingMessage,
   mode: "inbox" | "all",
-): Effect.fn.Return<boolean, ReadFailure> {
+): Effect.fn.Return<boolean, ReadFailure, D1Client> {
   const token = yield* accessToken(env, row);
   const root = `${env.MICROSOFT_GRAPH_URL ?? "https://graph.microsoft.com"}/v1.0`;
   return yield* Effect.gen(function* () {

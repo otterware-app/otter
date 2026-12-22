@@ -1501,6 +1501,39 @@ describe("agent sync", () => {
     expect(order).toEqual(["a", "b", "c", "d"]);
   });
 
+  it("imports once when two devices first sync together", async () => {
+    const { token, user } = await signIn("account-import-race@example.com");
+    d1(
+      `INSERT INTO preferences (user_id,data,updated_at) VALUES ('${user.id}', '{"ui":{"otter:theme:dark":"ocean"}}',0)`,
+    );
+    const pages = await Promise.all(["a", "b"].map((client) => sync(token, [], { client })));
+    for (const page of pages) {
+      expect(page.version).toBe(1);
+      expect(page.changes).toEqual([{ key: "pref/otter:theme:dark", value: "ocean" }]);
+    }
+  });
+
+  it("commits whole batches and their cursors when devices sync together", async () => {
+    const { token } = await signIn("sync-commit-race@example.com");
+    const write = (client: string) =>
+      sync(
+        token,
+        [
+          { op: "pref.set", name: "otter:theme:dark", value: client },
+          { op: "pref.set", name: "otter:contrast", value: client },
+        ],
+        { client, ids: [1, 2] },
+      );
+    const pages = await Promise.all([write("a"), write("b"), write("a")]);
+    for (const page of pages) {
+      expect(page.lastMutationId).toBe(2);
+      expect([2, 4]).toContain(page.version);
+      expect(page.changes).toHaveLength(2);
+      expect(page.changes[0].value).toBe(page.changes[1].value);
+    }
+    expect((await sync(token)).version).toBe(4);
+  });
+
   it("applies each mutation once, and answers what changed since", async () => {
     const { token } = await signIn("agent-sync-once@example.com");
     const first = await sync(token, [agent], { ids: [1] });

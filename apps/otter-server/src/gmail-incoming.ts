@@ -1,3 +1,4 @@
+import type { D1Client } from "@effect/sql-d1/D1Client";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import { accessToken, NotificationFailure, type Connection } from "./notification-connections.ts";
@@ -47,7 +48,7 @@ const readHistory = S.decodeUnknownEffect(history);
 const gmailFor = Effect.fnUntraced(function* (
   env: Env,
   row: Connection,
-): Effect.fn.Return<Gmail, Error> {
+): Effect.fn.Return<Gmail, Error, D1Client> {
   const token = yield* accessToken(env, row);
   const origin = env.NOTIFICATION_GOOGLE_API_ORIGIN ?? "https://gmail.googleapis.com";
   return (schema, path, options) =>
@@ -74,7 +75,7 @@ export const gmailCheck = Effect.fnUntraced(function* (
   row: Connection,
   previous?: MailCursor,
   alerted: Alert[] = [],
-): Effect.fn.Return<CheckResult, ReadFailure> {
+): Effect.fn.Return<CheckResult, ReadFailure, D1Client> {
   const gmail = yield* gmailFor(env, row);
   const cursor: MailCursor =
     previous?.provider === "gmail" ? { ...previous } : { provider: "gmail" };
@@ -168,7 +169,7 @@ export const gmailEligible = Effect.fnUntraced(function* (
   row: Connection,
   message: IncomingMessage,
   mode: "inbox" | "all",
-): Effect.fn.Return<boolean, ReadFailure> {
+): Effect.fn.Return<boolean, ReadFailure, D1Client> {
   const gmail = yield* gmailFor(env, row);
   const labels = yield* unlessMissing(labelsOf(gmail, encodeURIComponent(message.messageId)), null);
   return labels !== null && deservesAlert(labels) && (mode === "all" || labels.has("INBOX"));

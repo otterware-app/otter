@@ -1,3 +1,4 @@
+import { runDb } from "./database.ts";
 import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { NotificationFailure, type Connection } from "./notification-connections.ts";
@@ -23,8 +24,10 @@ describe("provider reads", () => {
           new DOMException("The operation was aborted due to timeout", "TimeoutError"),
         ),
     );
-    const check = Effect.runPromise(
-      gmailCheck({} as Env, row, {
+    const env = {} as Env;
+    const check = runDb(
+      env,
+      gmailCheck(env, row, {
         provider: "gmail",
         historyId: "100",
         watchedUntil: Date.now() + 7 * 86_400_000,
