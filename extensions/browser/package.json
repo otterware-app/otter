@@ -33,6 +33,7 @@
     "@otter/client": "workspace:*",
     "@otter/contracts": "workspace:*",
     "@otter/runtime": "workspace:*",
+    "@otter/shared": "workspace:*",
     "@otter/ui": "workspace:*",
     "effect": "catalog:",
     "electron-chrome-web-store": "^0.13.0",

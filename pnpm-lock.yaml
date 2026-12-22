@@ -1270,6 +1270,9 @@ importers:
       '@otter/runtime':
         specifier: workspace:*
         version: link:../../packages/runtime
+      '@otter/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@otter/ui':
         specifier: workspace:*
         version: link:../../packages/ui
