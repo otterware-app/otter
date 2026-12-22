@@ -320,3 +320,35 @@ it("doesn't submit an Outlook RSVP again after an uncertain response", async () 
   ).rejects.toThrow("Lost confirmation");
   expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
 });
+
+it("retries a throttled Outlook RSVP before reading the updated event", async () => {
+  fetcher
+    .mockResolvedValueOnce(Response.json({ id: "invite" }))
+    .mockResolvedValueOnce(Response.json({}, { status: 429 }))
+    .mockResolvedValueOnce(new Response(null, { status: 202 }))
+    .mockResolvedValueOnce(
+      Response.json({ id: "invite", responseStatus: { response: "accepted" } }),
+    );
+  const event = await Effect.runPromise(outlook.respondToEvent(accountId, "invite", "accepted"));
+  expect(event.response).toBe("accepted");
+  expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual([
+    "GET",
+    "POST",
+    "POST",
+    "GET",
+  ]);
+});
+
+it("keeps a healthy Google channel when another stored channel is unreadable", async () => {
+  const key = "googleCalendarChannels:" + accountId;
+  const live = {
+    ...created("live"),
+    address: target.notificationUrl,
+    expiration: Date.now() + 172_800_000,
+    metadata: "keep",
+  };
+  kv.set(key, JSON.stringify({ primary: live, other: null }));
+  expect(await Effect.runPromise(google.watchEvents(accountId, ["primary"], target))).toBe(true);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(JSON.parse(kv.get(key)!)).toEqual({ primary: live });
+});

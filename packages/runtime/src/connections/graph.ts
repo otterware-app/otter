@@ -208,6 +208,7 @@ export type GraphInit = {
   headers?: Record<string, string>;
   /** Never repeated: a request that may have taken effect (a send). */
   onUncertain?: (cause: unknown) => Error;
+  retryOn429?: boolean;
   /** Check before authorization, submission and retries when the caller can be superseded. */
   assertActive?: () => void;
   opened?: Opened;
@@ -434,7 +435,7 @@ const waitOutThrottle = Effect.fnUntraced(function* (
   { error, retryAfterMs }: Refusal,
   retries: Retries,
 ) {
-  if (call.init.onUncertain) return false;
+  if (call.init.onUncertain && !(error.throttled && call.init.retryOn429)) return false;
   const backoffMs =
     retryAfterMs > 0 ? retryAfterMs : Math.min(1000 * 2 ** retries.throttled, 32_000);
   if (error.throttled)

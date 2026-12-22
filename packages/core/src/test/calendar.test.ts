@@ -310,3 +310,9 @@ it("keeps unfamiliar calendar and event fields and skips unreadable neighbors", 
   );
   expect(store.getList(accountId)).toEqual({ syncedAt: 1, calendars: [item], extra: 4 });
 });
+
+it("keeps an unchanged list identical for the sync change check", () => {
+  const saved = { calendars: [], syncedAt: 123 };
+  store.saveList(accountId, saved);
+  expect(JSON.stringify(store.getList(accountId))).toEqual(JSON.stringify(saved));
+});

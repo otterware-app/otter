@@ -11,7 +11,8 @@ import { isUserExtensionEnabled } from "@otter/runtime/modules";
 import { manifest } from "../manifest.ts";
 import { platform } from "@otter/runtime/platform";
 import { captureBackend } from "@otter/runtime/cache";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { measure } from "@otter/shared/error-reports";
+import { asError, attempt, evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { calendarProvider, providerForAccount, calendarErrorKind } from "./providers/index.ts";
 import { isSignedIn } from "@otter/runtime/connections/sign-in-state";
@@ -82,8 +83,11 @@ const refreshList = Effect.fnUntraced(function* (
   const { accountId, assertActive: check } = session;
   const generation = generationOf(accountId);
   let list: store.StoredList;
-  const provider = yield* evaluate(() => calendarOf(accountId));
-  const result = yield* Effect.result(provider.listCalendars(accountId, check));
+  const result = yield* Effect.result(
+    evaluate(() => calendarOf(accountId)).pipe(
+      Effect.flatMap((provider) => provider.listCalendars(accountId, check)),
+    ),
+  );
   yield* evaluate(check);
   if (Result.isSuccess(result)) {
     const calendars = result.success;
@@ -242,11 +246,20 @@ function startSync(session: CalendarSession) {
     session.rerun = true;
     return current;
   }
-  const work = runSync(session).pipe(
-    Effect.provideService(CurrentLane, "sync"),
-    Effect.withSpan("Calendar.sync", {
-      attributes: { ...syncTags(accountId), "sentry.op": "calendar.sync" },
-    }),
+  const sync = runSync(session).pipe(Effect.provideService(CurrentLane, "sync"));
+  const work = Effect.callback<void, Error | Superseded>((resume, signal) => {
+    const done = measure(
+      "calendar sync",
+      "calendar.sync",
+      () => Effect.runPromise(sync, { signal }),
+      syncTags(accountId),
+    ).then(
+      () => resume(Effect.void),
+      (error) => resume(Effect.fail(asError(error))),
+    );
+    return Effect.promise(() => done);
+  }).pipe(
+    Effect.withSpan("Calendar.sync"),
     Effect.catchTag("Superseded", () => Effect.void),
     Effect.catch((error) =>
       Effect.sync(() => {

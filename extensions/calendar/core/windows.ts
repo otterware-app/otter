@@ -64,8 +64,8 @@ const listWindow = Effect.fnUntraced(function* (
     accountId,
     calendarId,
     {
-      from: new Date(window.fromMs).toISOString(),
-      to: new Date(window.toMs).toISOString(),
+      from: yield* evaluate(() => new Date(window.fromMs).toISOString()),
+      to: yield* evaluate(() => new Date(window.toMs).toISOString()),
       token: null,
     },
     check,
@@ -193,8 +193,8 @@ export const syncCalendar = Effect.fnUntraced(function* (
       accountId,
       calendarId,
       {
-        from: new Date(window.fromMs).toISOString(),
-        to: new Date(window.toMs).toISOString(),
+        from: yield* evaluate(() => new Date(window.fromMs).toISOString()),
+        to: yield* evaluate(() => new Date(window.toMs).toISOString()),
         token: window.token,
       },
       check,

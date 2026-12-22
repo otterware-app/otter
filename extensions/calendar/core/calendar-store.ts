@@ -267,11 +267,11 @@ const calendarFields = z.object({
 });
 const storedCalendar = z.custom<CalendarInfo>((value) => calendarFields.safeParse(value).success);
 const storedList = z.looseObject({
-  syncedAt: z.number(),
-  needsAccess: z.boolean().optional(),
   calendars: z
     .array(storedCalendar.nullable().catch(null))
     .transform((items) => items.filter((item) => item !== null)),
+  needsAccess: z.boolean().optional(),
+  syncedAt: z.number(),
 });
 
 export function getList(accountId: string): StoredList | null {

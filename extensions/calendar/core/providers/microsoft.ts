@@ -56,9 +56,10 @@ const calendarGraph = <A>(
   askGraph(answer, accountId, path, { ...init, prefer: [UTC, ...(init.prefer ?? [])] }).pipe(
     Effect.mapError(accessError),
   );
+const eventWrite = { onUncertain: asError, retryOn429: true };
 const writeGraph = Effect.fnUntraced(function* (accountId: string, path: string, init: GraphInit) {
   const owner = mailboxSession(accountId);
-  yield* tellGraph(accountId, path, { ...init, prefer: [UTC], onUncertain: asError }).pipe(
+  yield* tellGraph(accountId, path, { ...init, prefer: [UTC], ...eventWrite }).pipe(
     Effect.mapError(accessError),
   );
   yield* evaluate(owner.assertActive);
@@ -630,7 +631,7 @@ export const createEvent = Effect.fnUntraced(function* (
   const create = calendarGraph(eventAnswer, accountId, path, {
     method: "POST",
     body,
-    onUncertain: asError,
+    ...eventWrite,
   });
   const result = yield* Effect.result(create);
   if (Result.isSuccess(result)) {
