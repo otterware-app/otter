@@ -488,7 +488,7 @@ export const syncEvents = Effect.fnUntraced(function* (
  * One Graph subscription to the mailbox's events, every calendar's, as mail's
  * (`watch.ts`): to the relay's calendar address, renewed a day before it lapses.
  */
-const subscription = z.object({
+const subscription = z.looseObject({
   id: z.string(),
   notificationUrl: z.string(),
   expiration: z.number(),
@@ -558,6 +558,7 @@ export const watchEvents = Effect.fnUntraced(function* (
         state.setKv(
           subscriptionKey(accountId),
           JSON.stringify({
+            ...(current?.id === id ? current : {}),
             id,
             notificationUrl: target.notificationUrl,
             expiration,

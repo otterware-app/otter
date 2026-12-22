@@ -290,3 +290,23 @@ it("commits an accepted edit once when the caller stops waiting", async () => {
   expect(provider.updateEvent).toHaveBeenCalledOnce();
   expect(read()?.title).toBe("Confirmed");
 });
+
+it("keeps unfamiliar calendar and event fields and skips unreadable neighbors", () => {
+  const event = {
+    ...original,
+    seriesId: "series",
+    extra: { key: 1 },
+    attendees: [{ email: accountId, response: "accepted" as const, extra: 2 }],
+  };
+  store.putEvent(accountId, calendarId, event);
+  store.putEvent(accountId, calendarId, { ...event, id: "broken" });
+  db.prepare("UPDATE calendar_events SET event = ? WHERE id = ?").run("{", "broken");
+  expect(store.eventsIn(accountId, calendarId, 0, Date.parse("2030-01-01"))).toEqual([event]);
+  expect(store.seriesEvents(accountId, calendarId, "series")).toEqual([event]);
+  const item = { id: calendarId, name: "Work", meetings: "other", extra: 3 };
+  db.prepare("INSERT INTO calendar_lists (accountId,list) VALUES (?,?)").run(
+    accountId,
+    JSON.stringify({ syncedAt: 1, calendars: [null, item], extra: 4 }),
+  );
+  expect(store.getList(accountId)).toEqual({ syncedAt: 1, calendars: [item], extra: 4 });
+});

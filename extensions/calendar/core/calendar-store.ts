@@ -96,28 +96,24 @@ export function timesOf(event: CalendarEvent): { startMs: number; endMs: number 
   return { startMs, endMs };
 }
 
-const response = z.enum(["accepted", "declined", "tentative", "needsAction"]);
-const nullableText = z.string().nullable();
-const storedEvent = z.object({
+const eventFields = z.object({
   id: z.string(),
   title: z.string(),
   start: z.string(),
   end: z.string(),
   allDay: z.boolean(),
-  location: nullableText,
-  description: nullableText,
-  status: z.enum(["confirmed", "tentative", "cancelled"]),
-  organizer: nullableText,
-  attendees: z.array(z.object({ email: z.string(), name: z.string().optional(), response })),
-  response: response.nullable(),
-  meetingLink: nullableText,
-  htmlLink: nullableText,
-  recurring: z.boolean(),
-  seriesId: nullableText,
-  reminders: z.array(z.number()).nullable(),
+  attendees: z.array(z.object({ email: z.string() })),
+  reminders: z.array(z.number()).nullish(),
 });
-const parse = (row: Record<string, unknown>): CalendarEvent =>
-  storedEvent.parse(JSON.parse(String(row.event)));
+const storedEvent = z.custom<CalendarEvent>((value) => eventFields.safeParse(value).success);
+
+function parse(row: Record<string, unknown>): CalendarEvent | null {
+  try {
+    return storedEvent.safeParse(JSON.parse(String(row.event))).data ?? null;
+  } catch {
+    return null;
+  }
+}
 
 function put(d: SqlDatabase, accountId: string, calendarId: string, event: CalendarEvent): void {
   const { startMs, endMs } = timesOf(event);
@@ -163,7 +159,8 @@ export function seriesEvents(
       "SELECT event FROM calendar_events WHERE accountId = ? AND calendarId = ? AND seriesId = ?",
     )
     .all(accountId, calendarId, seriesId)
-    .map(parse);
+    .map(parse)
+    .filter((event) => event !== null);
 }
 
 /** The events in [fromMs, toMs); all-day ones as their dates fall in this time zone. */
@@ -186,6 +183,7 @@ export function eventsIn(
   const out: CalendarEvent[] = [];
   for (const row of rows) {
     const event = parse(row);
+    if (!event) continue;
     if (event.allDay) {
       const { startMs, endMs } = timesOf(event);
       if (startMs < toMs && endMs > fromMs) out.push(event);
@@ -262,27 +260,28 @@ export function windowOf(accountId: string, calendarId: string): Window | null {
     : null;
 }
 
-const storedList = z.object({
+const calendarFields = z.object({
+  id: z.string(),
+  name: z.string(),
+  reminders: z.array(z.number()).nullish(),
+});
+const storedCalendar = z.custom<CalendarInfo>((value) => calendarFields.safeParse(value).success);
+const storedList = z.looseObject({
   syncedAt: z.number(),
   needsAccess: z.boolean().optional(),
-  calendars: z.array(
-    z.object({
-      id: z.string(),
-      name: z.string(),
-      color: nullableText,
-      primary: z.boolean(),
-      writable: z.boolean(),
-      hiddenByDefault: z.boolean(),
-      owned: z.boolean(),
-      meetings: z.enum(["googleMeet", "teams"]).nullable(),
-      reminders: z.array(z.number()),
-      reminderLimit: z.number(),
-    }),
-  ),
+  calendars: z
+    .array(storedCalendar.nullable().catch(null))
+    .transform((items) => items.filter((item) => item !== null)),
 });
+
 export function getList(accountId: string): StoredList | null {
   const row = getDb().prepare("SELECT list FROM calendar_lists WHERE accountId = ?").get(accountId);
-  return row ? (storedList.safeParse(JSON.parse(String(row.list))).data ?? null) : null;
+  if (!row) return null;
+  try {
+    return storedList.parse(JSON.parse(String(row.list)));
+  } catch {
+    return null;
+  }
 }
 
 /**

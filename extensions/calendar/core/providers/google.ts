@@ -89,20 +89,14 @@ const str = z.string().optional().catch(undefined);
 const flag = z.boolean().optional().catch(undefined);
 const time = z.object({ date: str, dateTime: str, timeZone: str });
 type ApiTime = z.infer<typeof time>;
-const attendee = z.object({
+const attendee = z.looseObject({
   email: z.string(),
   displayName: str,
   self: flag,
   responseStatus: str,
-  comment: str,
-  optional: flag,
-  resource: flag,
-  organizer: flag,
-  id: str,
-  additionalGuests: z.number().optional().catch(undefined),
 });
 type ApiAttendee = z.infer<typeof attendee>;
-const reminder = z.object({ method: str, minutes: z.number().optional().catch(undefined) });
+const reminder = z.looseObject({ method: str, minutes: z.number().optional().catch(undefined) });
 type ApiReminder = z.infer<typeof reminder>;
 const eventAnswer = z.object({
   id: z.string(),
@@ -449,7 +443,7 @@ export const syncEvents = Effect.fnUntraced(function* (
 });
 
 /** Google's push channels on an account's calendars, by calendar; no `id`: refused, tried again a day later. */
-const channelAnswer = z.object({
+const channelAnswer = z.looseObject({
   id: z.string(),
   resourceId: z.string(),
   address: z.string(),
@@ -462,9 +456,15 @@ const channelsKey = (accountId: string) => `googleCalendarChannels:${accountId}`
 
 function readChannels(accountId: string): Record<string, Channel> {
   try {
-    return z
-      .record(z.string(), channelAnswer)
+    const records = z
+      .record(z.string(), z.unknown())
       .parse(JSON.parse(state.getKv(channelsKey(accountId)) || "{}"));
+    const channels: Record<string, Channel> = {};
+    for (const [key, value] of Object.entries(records)) {
+      const channel = channelAnswer.safeParse(value);
+      if (channel.success) channels[key] = channel.data;
+    }
+    return channels;
   } catch {
     return {};
   }

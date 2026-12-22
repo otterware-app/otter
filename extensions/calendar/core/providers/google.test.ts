@@ -190,7 +190,7 @@ describe("Google Calendar events", () => {
       body: {
         defaultReminders: [
           { method: "popup", minutes: 10 },
-          { method: "email", minutes: 30 },
+          { method: "email", minutes: 30, extra: { policy: "keep" } },
         ],
       },
     });
@@ -206,7 +206,7 @@ describe("Google Calendar events", () => {
         overrides: [
           { method: "popup", minutes: 0 },
           { method: "popup", minutes: 15 },
-          { method: "email", minutes: 30 },
+          { method: "email", minutes: 30, extra: { policy: "keep" } },
         ],
       },
     });
@@ -284,14 +284,18 @@ describe("Google Calendar events", () => {
   });
 
   it("answers an invitation as you, keeping the other attendees", async () => {
-    replies.push({ body: event }, { body: event });
+    const attendees = event.attendees.map((a) => ({ ...a, extra: { key: a.email } }));
+    replies.push(
+      { body: { ...event, attendees, recurrence: ["RRULE:FREQ=DAILY"] } },
+      { body: event },
+    );
     await Effect.runPromise(respondToEvent(ME, "ev1", "accepted"));
     expect(calls[1].method).toBe("PATCH");
     expect(calls[1].url.searchParams.get("sendUpdates")).toBe("all");
     expect(calls[1].body).toEqual({
       attendees: [
-        { email: "ada@example.com", responseStatus: "accepted" },
-        { email: ME, self: true, responseStatus: "accepted" },
+        { email: "ada@example.com", responseStatus: "accepted", extra: { key: "ada@example.com" } },
+        { email: ME, self: true, responseStatus: "accepted", extra: { key: ME } },
       ],
     });
   });

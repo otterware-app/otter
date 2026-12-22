@@ -9,7 +9,7 @@ import { events } from "./events.ts";
 import { calendarSession } from "./session.ts";
 
 type Destination = { accountId: string; calendarId?: string };
-const addedEvent = z.object({
+const addedEvent = z.looseObject({
   accountId: z.string(),
   calendarId: z.string().optional(),
   eventId: z.string(),

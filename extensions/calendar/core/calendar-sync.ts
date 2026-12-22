@@ -124,7 +124,9 @@ const refreshList = Effect.fnUntraced(function* (
   return list;
 });
 
-const listStale = (list: store.StoredList) => Date.now() - list.syncedAt > LIST_STALE_MS;
+const listStale = (list: store.StoredList) =>
+  Date.now() - list.syncedAt > LIST_STALE_MS ||
+  list.calendars.some((c) => typeof c.owned !== "boolean" || !Array.isArray(c.reminders));
 
 /** Stored first: the network's answer, when it differs, comes as a change. */
 export const accountCalendars = Effect.fnUntraced(function* (
